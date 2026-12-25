@@ -1,16 +1,27 @@
 import { captureDomainAdmission } from './domain-admission.js';
 import type { SharedWiringServices } from './wiring/services.js';
+import type { HostAssemblySources } from './context.js';
 import { bindRetiredTaskWriter } from './plugin-task-writer.js';
 import type { createHostPluginRuntime } from '../plugins/runtime.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import type { HostPluginTaskExecutionPorts } from '../plugins/pluginTaskCreationCore.js';
+import { createHostPluginTaskDefaultRoutePorts } from '../plugins/pluginTaskDefaultRouteCore.js';
+import { getHostNewMakerDefaultsByVendor } from '../agent/remote-draft-preferences.js';
+import type { HostAuxiliaryModels } from '../agent/auxiliary-models.js';
+import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
+import { getSelectedNewMakerRoute } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
+import { buildLocalProviderRoutingContext } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
 
 type PluginTaskRuntime = Partial<Pick<Awaited<ReturnType<typeof createHostPluginRuntime>>,
   'profileDir' | 'getGhostReadOnly' | 'bindTaskExecutionPorts'>>;
 
 interface TaskCreationServices extends Partial<Pick<SharedWiringServices,
-  'profileDir' | 'admission' | 'agentGraph' | 'targetedConfirmations' | 'eventHub'>> {
+  'profileDir' | 'admission' | 'agentGraph' | 'targetedConfirmations' | 'eventHub' | 'listProviders' | 'currentGateway' | 'runtime'>> {
+  hostAuxiliaryModels?: Partial<Pick<HostAuxiliaryModels, 'chain' | 'reportPluginTaskAuxiliaryFallback'>>;
+  hostAutoTitle?: HostAssemblySources['titlePrompt'] & {
+    schedulePluginTaskTitle?(sessionId: string, text: string, agentKind: unknown): void;
+  };
   taskWriteAdmission: HostTaskWriteAdmissionDeps;
   inputQueue: Record<string, (id: string) => unknown> & {
     profileHoldGeneration?(): number;
@@ -77,8 +88,44 @@ export function bindPluginTaskCreation(
         }),
       })
     : undefined;
+  const ownerChanged = () => new PluginTaskError('PERMISSION_DENIED', 'Plugin task owner changed');
+  const liveGraph = () => {
+    if (!services.agentGraph || services.agentGraph !== graph) throw ownerChanged();
+    return services.agentGraph;
+  };
+  const { listProviders, currentGateway, hostAuxiliaryModels: auxiliary, hostAutoTitle: titles } = services;
+  const providerRuntime = services.runtime;
+  const defaultRoute = graph && listProviders && currentGateway && providerRuntime && auxiliary?.chain
+    ? createHostPluginTaskDefaultRoutePorts({
+        captureOwner: () => captureHostTaskWriteAdmission(taskWriteAdmission),
+        async readNewTaskRoute() {
+          const scope = activeOwnerScopeKey();
+          await getHostNewMakerDefaultsByVendor();
+          if (activeOwnerScopeKey() !== scope) throw ownerChanged();
+          return getSelectedNewMakerRoute(scope);
+        },
+        availableAgents: () => liveGraph().agents,
+        availableModels: agent => liveGraph().maker.getCapabilities(agent).availableModels,
+        readProviderRouting: async () => buildLocalProviderRoutingContext(
+          (await listProviders({ gateway: currentGateway(), ownerId: providerRuntime.owner })).providers),
+        hasCindyAiApiKey: () => currentGateway() !== null,
+        auxiliaryModels: () => auxiliary.chain!.parsedAuxiliaryModelRefs(auxiliary.chain!.getEffectiveAuxiliaryModelRefs()),
+        reportAuxiliaryFallback: route => auxiliary.reportPluginTaskAuxiliaryFallback?.(route),
+      })
+    : undefined;
   runtime.bindTaskExecutionPorts({
     taskPermissions,
+    ...(defaultRoute ? { defaultRoute } : {}),
+    ...(graph && titles?.schedulePluginTaskTitle ? {
+      scheduleAutoTitle(taskId: string, text: string, assertCurrent: () => void) {
+        const admit = captureHostTaskWriteAdmission(taskWriteAdmission);
+        void liveGraph().maker.getSessionMeta(taskId).then(meta => {
+          admit();
+          assertCurrent();
+          if (meta) titles.schedulePluginTaskTitle!(taskId, text, meta.agentKind);
+        }).catch(() => undefined);
+      },
+    } : {}),
     tasks: typeof taskQueue === 'function' && typeof bind === 'function' ? {
       queue: taskQueue, bind,
       idle: id => inputQueue.hasPendingQueuedWork(id) === false && inputQueue.isTurnRecovering(id) === false

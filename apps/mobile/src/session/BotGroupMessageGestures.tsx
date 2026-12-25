@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Rea
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
 import Animated, { Easing, Extrapolation, interpolate, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { GlassView } from 'expo-glass-effect';
-import { ArrowUpRight, Check, Copy, CornerDownRight, FileText, Lock, MessageSquare, Plus, Reply, Share, Trash2, Unlock } from 'lucide-react-native';
+import { ArrowUpRight, Check, Copy, CornerDownRight, FileText, Lock, MessageSquare, Pencil, Plus, Reply, Share, Trash2, Unlock } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { stripBotGroupAttachmentLinks, type BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
@@ -21,6 +21,7 @@ import type { ChatReaction } from '@cindy/maker-shared/optimistic-reactions';
 import { useNativeSheetPresentation } from './nativeModalPresentation';
 import { CompanionSheet } from './CompanionSheet';
 import { MarkdownSelectableText } from './MarkdownSelectableText';
+import { SelectionQuoteContext } from './selectionQuote';
 import { copyMessageText, type CopyMessageStatus } from './messageActions';
 import { useLiquidGlassAvailable } from './useLiquidGlassAvailable';
 
@@ -35,6 +36,7 @@ const SWIPE_ARM_MS = 110;
 const SWIPE_BADGE_SIZE = 36;
 const QUICK_REACTION_SIZE = 40;
 const QUICK_MORE_SIZE = 36;
+const ACTION_CARD_WIDTH = 236;
 
 export type BotGroupMessageAnchorRect = { x: number; y: number; width: number; height: number };
 
@@ -258,6 +260,7 @@ export type BotGroupMessageOverlayTarget = {
   onShare?: () => void;
   onReveal?: () => void;
   onShareImage?: () => void;
+  onRenameTopic?: () => void;
   onToggleLock?: () => void;
   onDelete?: () => void;
 };
@@ -294,7 +297,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   reactions: readonly ChatReaction[] | undefined;
   onReact(messageId: string, emoji: string, nextPresent: boolean): void;
   onOpenEmojiPicker(messageId: string): void;
-  onSelectText(text: string): void;
+  onSelectText(text: string, authorName: string): void;
   onClose(): void;
 }) {
   const { t } = useTranslation();
@@ -355,7 +358,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
 
   if (!renderedTarget) return null;
 
-  const { message, align, anchorRect, canReact, readOnly, online, shared, onQuote, onThread, onOpenOriginalSession, onShare, onReveal, onShareImage, onToggleLock, onDelete } = renderedTarget;
+  const { message, align, anchorRect, canReact, readOnly, online, shared, onQuote, onThread, onOpenOriginalSession, onShare, onReveal, onShareImage, onRenameTopic, onToggleLock, onDelete } = renderedTarget;
   const copyDisabled = message.threadShare ? message.threadShare.status !== 'available' : !message.content.trim();
   const copyText = stripBotGroupAttachmentLinks(message.threadShare?.status === 'available' ? message.threadShare.content : message.content);
   const activeEmojis = new Set((reactions ?? []).filter(item => item.me).map(item => item.emoji));
@@ -398,9 +401,16 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
         : <Copy size={iconSize.md} strokeWidth={iconStroke.regular} color={copyDisabled ? colors.textTertiary : colors.textPrimary} />,
       onPress: handleCopy,
     },
-    ...(!copyDisabled ? [{ id: 'selectText', label: t('groupChat.thread.selectText'), icon: <FileText size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: handoffAction(() => onSelectText(copyText)) }] : []),
+    ...(!copyDisabled ? [{ id: 'selectText', label: t('groupChat.thread.selectText'), icon: <FileText size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: handoffAction(() => onSelectText(copyText, message.threadShare?.authorName ?? message.authorName)) }] : []),
     ...(onShare && !readOnly ? [{ id: 'share', label: t(shared?.bySelf ? 'groupChat.thread.showInGroup' : 'groupChat.thread.shareToGroup'), disabled: shareDisabled, icon: <CornerDownRight size={iconSize.md} strokeWidth={iconStroke.regular} color={shareDisabled ? colors.textTertiary : colors.textPrimary} />, onPress: runAction(() => (shared?.bySelf ? onReveal?.() : onShare())) }] : []),
     ...(onShareImage ? [{ id: 'image', label: t('session.shareImage.title'), icon: <Share size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: runAction(onShareImage) }] : []),
+    ...(onRenameTopic && !readOnly ? [{
+      id: 'renameTopic',
+      label: t('groupChat.thread.renameTopic'),
+      disabled: !online,
+      icon: <Pencil size={iconSize.md} strokeWidth={iconStroke.regular} color={online ? colors.textPrimary : colors.textTertiary} />,
+      onPress: handoffAction(onRenameTopic),
+    }] : []),
     ...(onToggleLock && !readOnly ? [{
       id: 'lockTopic',
       label: t(message.locked ? 'groupChat.thread.unlockTopic' : 'groupChat.thread.lockTopic'),
@@ -413,12 +423,21 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
     ...(onDelete && !readOnly ? [{ id: 'delete', label: t('groupChat.thread.deleteMessage'), destructive: true, disabled: !online, icon: <Trash2 size={iconSize.md} strokeWidth={iconStroke.regular} color={online ? colors.destructive : colors.textTertiary} />, onPress: runAction(onDelete) }] : []),
   ];
 
-  const menuPaddingLeft = Math.max(0, pane.x) + spacing.lg;
+  const showQuickBar = canReact && !readOnly;
+  const paneLeft = Math.max(0, pane.x) + spacing.lg;
+  const paneRight = Math.min(windowWidth, pane.x + pane.width) - spacing.lg;
   const menuPaddingRight = Math.max(0, windowWidth - pane.x - pane.width) + spacing.lg;
-  const quickBarWidth = Math.max(0, windowWidth - menuPaddingLeft - menuPaddingRight - StyleSheet.hairlineWidth * 2);
+  const quickBarWidth = Math.max(0, paneRight - paneLeft - StyleSheet.hairlineWidth * 2);
   const scrollQuickReactions = Platform.OS === 'android'
     && quickBarWidth < spacing.sm * 2 + QUICK_MORE_SIZE + quickReactions.length * (QUICK_REACTION_SIZE + spacing.xs);
-  const showQuickBar = canReact && !readOnly;
+  const quickBarNaturalWidth = spacing.sm * 2 + QUICK_MORE_SIZE + quickReactions.length * (QUICK_REACTION_SIZE + spacing.xs);
+  const paneWidth = Math.max(0, paneRight - paneLeft);
+  const menuWidth = Math.min(paneWidth, showQuickBar
+    ? (scrollQuickReactions ? quickBarWidth : Math.max(ACTION_CARD_WIDTH, quickBarNaturalWidth))
+    : ACTION_CARD_WIDTH);
+  const menuPaddingLeft = !alignRight && anchorRect && Number.isFinite(anchorRect.x)
+    ? Math.max(paneLeft, Math.min(anchorRect.x, Math.max(paneLeft, paneRight - menuWidth)))
+    : paneLeft;
   const quickButtons = showQuickBar ? quickReactions.map(emoji => {
     const selected = activeEmojis.has(emoji);
     return (
@@ -443,13 +462,30 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   const bottom = windowHeight - Math.max(insets.bottom, spacing.xl) - spacing.sm;
   const maxTop = Math.max(minTop, bottom - estimatedHeight);
   let anchoredTop: number | null = null;
+  let anchoredMenuHeight: number | null = null;
   if (anchorRect) {
     const below = anchorRect.y + anchorRect.height + spacing.sm;
     const above = anchorRect.y - estimatedHeight - spacing.sm;
-    anchoredTop = below <= maxTop ? Math.max(minTop, below) : above >= minTop ? above : Math.min(maxTop, Math.max(minTop, anchorRect.y + spacing.md));
+    const spaceAbove = anchorRect.y - spacing.sm - minTop;
+    const spaceBelow = bottom - below;
+    const minimumAnchoredHeight = quickBarHeight + 44;
+    if (below <= maxTop) {
+      anchoredTop = Math.max(minTop, below);
+    } else if (above >= minTop) {
+      anchoredTop = Math.min(maxTop, above);
+    } else if (spaceBelow >= minimumAnchoredHeight && spaceBelow >= spaceAbove) {
+      anchoredTop = below;
+      anchoredMenuHeight = spaceBelow;
+    } else if (spaceAbove >= minimumAnchoredHeight) {
+      anchoredTop = Math.max(minTop, anchorRect.y - spacing.sm - Math.min(estimatedHeight, spaceAbove));
+      anchoredMenuHeight = spaceAbove;
+    } else {
+      anchoredTop = Math.min(maxTop, Math.max(minTop, anchorRect.y + spacing.md));
+    }
   }
 
-  const maxActionHeight = Math.max(0, bottom - (anchoredTop ?? minTop) - quickBarHeight);
+  const availableHeight = bottom - (anchoredTop ?? minTop);
+  const maxActionHeight = Math.max(0, Math.min(anchoredMenuHeight ?? availableHeight, availableHeight) - quickBarHeight);
 
   return (
     <Modal visible transparent animationType="none" statusBarTranslucent onDismiss={presentation.markDismissed}
@@ -527,9 +563,16 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   );
 }
 
-export function BotGroupSelectTextSheet({ text, onClose }: { text: string | null; onClose(): void }) {
+export function BotGroupSelectTextSheet({ text, onClose, onAddToChat }: {
+  text: string | null;
+  onClose(): void;
+  onAddToChat?: (selection: string) => void;
+}) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
+  const selectionMenu = useMemo(() => onAddToChat ? {
+    commitQuote: (selection: string) => { onAddToChat(selection); onClose(); },
+  } : null, [onAddToChat, onClose]);
   const copyAll = () => {
     if (!text) return;
     playHaptic('commit');
@@ -550,7 +593,9 @@ export function BotGroupSelectTextSheet({ text, onClose }: { text: string | null
       testID="botGroup.selectText.sheet"
     >
       <View style={styles.selectTextBody}>
-        <MarkdownSelectableText selectable style={styles.selectTextContent}>{text ?? ''}</MarkdownSelectableText>
+        <SelectionQuoteContext.Provider value={selectionMenu}>
+          <MarkdownSelectableText selectable style={styles.selectTextContent}>{text ?? ''}</MarkdownSelectableText>
+        </SelectionQuoteContext.Provider>
       </View>
     </CompanionSheet>
   );
@@ -582,7 +627,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   quickButtonPressed: { transform: [{ scale: 0.9 }] },
   quickEmoji: { fontSize: typeScale.title, lineHeight: lineHeight.subtitle },
   quickMoreButton: { width: QUICK_MORE_SIZE, height: QUICK_MORE_SIZE, borderRadius: radius.pill, backgroundColor: colors.surfaceChip, alignItems: 'center', justifyContent: 'center' },
-  actionCard: { width: 236, maxWidth: '100%' },
+  actionCard: { width: ACTION_CARD_WIDTH, maxWidth: '100%' },
   separator: { height: StyleSheet.hairlineWidth, backgroundColor: colors.borderTranslucent },
   actionRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
   actionIconSlot: { width: iconSize.lg, alignItems: 'center', justifyContent: 'center' },

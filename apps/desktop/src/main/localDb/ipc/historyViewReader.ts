@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { throwIpcError } from '../../utils/ipcValidate';
 import { measureTraceOperation } from '../../performance-trace/measure';
-import { isDeliveryProseText } from '@cindy/maker-shared/message-render';
+import { isDeliveryProseText, isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import {
-  HISTORY_VIEW_PAGE_BYTES, HISTORY_VIEW_PAGE_ITEMS, HISTORY_DETAIL_PAGE_BYTES,
+  HISTORY_VIEW_LIMIT_MESSAGES, HISTORY_VIEW_PAGE_BYTES, HISTORY_VIEW_PAGE_ITEMS, HISTORY_DETAIL_PAGE_BYTES,
   HISTORY_WORK_LINE_LIMIT, completesHistoryTurn, projectHistoryView, projectHistoryWorkLines, historySubagentScopes, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries,
   type HistoryMessageSource, type HistoryWorkLine, type HistoryViewItem, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkReference,
 } from '@cindy/maker-shared/message-window';
@@ -25,6 +25,7 @@ export interface HistoryPageShape {
 }
 
 export interface HistoryPageOptions {
+  retryPending?: boolean;
   workLines?: boolean;
   onShape?: (shape: HistoryPageShape) => void;
   onLiveRows?: (ids: readonly string[]) => void;
@@ -54,6 +55,21 @@ function fingerprint(value: unknown): string {
   return createHash('sha1').update(JSON.stringify(value)).digest('base64');
 }
 
+function stampContentRevisions<T extends HistoryMessageSource>(
+  items: readonly HistoryViewItem<T>[], rows: readonly T[], scope: string,
+): void {
+  const indexes = new Map(rows.map((row, index) => [row.id, index]));
+  const settled = historyViewLeaves(items).filter((item) => !isRunningLeafWork(item));
+  for (const summary of historyWorkSummaries(settled)) {
+    const start = indexes.get(summary.firstMessageId);
+    const end = indexes.get(summary.lastMessageId);
+    if (summary.liveMessageIds?.length || start === undefined || end === undefined) continue;
+    const uncounted = !summary.parentToolUseId && end - start + 1 !== summary.messageCount
+      ? rows.slice(start, end + 1) : [];
+    summary.contentRevision = fingerprint([scope, summary.revision, uncounted]);
+  }
+}
+
 function hasVolatileItem<T extends HistoryMessageSource>(
   items: readonly HistoryViewItem<T>[],
   isVolatile: ((id: string) => boolean) | undefined,
@@ -75,6 +91,7 @@ export interface HistoryViewReaderDependencies<T extends HistoryMessageSource> {
   outline?(sessionId: string, opts: ReadOptions, skipImport: boolean): Promise<T[]>;
   hydrate?(sessionId: string, ids: string[]): Promise<T[]>;
   revision?(sessionId: string): Promise<string>;
+  hiddenEditRevision?(revision: string): string | undefined;
   validate?(sessionId: string, ids: string[]): Promise<void>;
   anchor(sessionId: string, id: string, outline?: boolean): Promise<T>;
   running(sessionId: string): boolean;
@@ -98,23 +115,6 @@ function isHistoryPageBoundary(row: HistoryMessageSource): boolean {
     && typeof row.content === 'string' && isDeliveryProseText(row.content);
 }
 
-function cutsHistoryToolContext(rows: readonly HistoryMessageSource[], start: number, knownScopes?: ReadonlyMap<string, string>): boolean {
-  const tools = new Set<string>();
-  for (let i = start; i < rows.length; i++) {
-    if (rows[i].role !== 'tool_use') continue;
-    const id = parseMessageToolUse(rows[i]).toolUseId;
-    if (id) tools.add(id);
-  }
-  for (let i = start; i < rows.length; i++) {
-    const row = rows[i];
-    const parent = knownScopes ? knownScopes.get(row.id)
-      : (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid;
-    if (typeof parent === 'string' && parent && !tools.has(parent)) return true;
-    if (!knownScopes && row.role === 'tool_result' && row.toolUseId && !tools.has(row.toolUseId)) return true;
-  }
-  return false;
-}
-
 function historyPageSafeStarts(rows: readonly HistoryMessageSource[]): Set<string> {
   const scopes = historySubagentScopes(rows);
   const headers = new Map<string, number>();
@@ -134,24 +134,59 @@ function historyPageSafeStarts(rows: readonly HistoryMessageSource[]): Set<strin
   return safe;
 }
 
+interface HistoryCallIndexes { subagent: number; tool: number }
+
+function historyCallIndexes(rows: readonly HistoryMessageSource[]): HistoryCallIndexes[] {
+  const parentOf = (row: HistoryMessageSource) => {
+    const parent = (row.agentMeta as { parentUuid?: unknown } | null | undefined)?.parentUuid;
+    return typeof parent === 'string' && parent ? parent : undefined;
+  };
+  const calls = new Map<string, { index: number; parent?: string }>();
+  rows.forEach((row, index) => {
+    const id = row.role === 'tool_use' ? parseMessageToolUse(row).toolUseId : undefined;
+    if (id) calls.set(id, { index, parent: parentOf(row) });
+  });
+  return rows.map((row, index) => {
+    const parent = parentOf(row);
+    const subagent = parent ?? (row.toolUseId ? calls.get(row.toolUseId)?.parent : undefined);
+    const related = [parent, row.role === 'tool_result' ? row.toolUseId : undefined];
+    return {
+      subagent: subagent ? Math.min(index, calls.get(subagent)?.index ?? (isSubagentParentToolUseId(subagent) ? -1 : index)) : index,
+      tool: Math.min(index, ...related.map((id) => id ? calls.get(id)?.index ?? -1 : index)),
+    };
+  });
+}
+
+function historyPageBoundary(rows: readonly HistoryMessageSource[], calls: readonly HistoryCallIndexes[]): number {
+  let boundary = -1;
+  let subagent = rows.length;
+  let tool = rows.length;
+  for (let index = rows.length - 1; index >= 0; index--) {
+    subagent = Math.min(subagent, calls[index].subagent);
+    tool = Math.min(tool, calls[index].tool);
+    if (subagent >= index && isHistoryPageBoundary(rows[index])
+      && (rows[index].role !== 'assistant' || tool >= index)) boundary = index;
+  }
+  return boundary;
+}
+
 function historyPageStart<T extends HistoryMessageSource>(
   items: readonly HistoryViewItem<T>[], safeStarts: ReadonlySet<string>, measureBytes: boolean,
 ): number {
   let start = items.length;
+  let split = items.length;
   let bytes = 1024;
   for (let index = items.length - 1; index >= 0; index--) {
     if (measureBytes) {
       bytes += Buffer.byteLength(JSON.stringify(items[index]), 'utf8');
       if (index < items.length - 1 && bytes > HISTORY_VIEW_PAGE_BYTES) break;
     }
+    if (items.length - split < HISTORY_VIEW_PAGE_ITEMS) split = index;
     if (!safeStarts.has(firstId(items[index]))) continue;
     start = index;
     if (items.length - index >= HISTORY_VIEW_PAGE_ITEMS) break;
   }
-  if (items.length && start === items.length) {
-    throwIpcError('UNSUPPORTED_CAPABILITY', 'History page would split tool context');
-  }
-  return start;
+  return start === items.length ? split : start;
 }
 
 export function createHistoryViewReader<T extends HistoryMessageSource>(deps: HistoryViewReaderDependencies<T>) {
@@ -168,7 +203,9 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       const batchSize = outlined ? 1000 : 100;
       const rowBudget = outlined ? MAX_HISTORY_OUTLINE_SCAN_ROWS : MAX_HISTORY_SCAN_ROWS;
       const read = outlined ? deps.outline! : deps.list;
-      const outlineRevision = outlined ? `${readerEpoch}:${knownRevision ?? await deps.revision?.(sessionId) ?? ++readRevision}` : undefined;
+      const sourceRevision = outlined ? knownRevision ?? await deps.revision?.(sessionId) : undefined;
+      const outlineRevision = outlined ? `${readerEpoch}:${sourceRevision ?? ++readRevision}` : undefined;
+      const hiddenEdits = sourceRevision === undefined ? undefined : deps.hiddenEditRevision?.(sourceRevision);
       const beforeAnchor = before ? await deps.anchor(sessionId, before, outlined) : undefined;
       let cursor = beforeAnchor?.id.startsWith('history-live:') ? undefined : beforeAnchor?.id;
       const chunks: T[][] = [];
@@ -178,20 +215,29 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let live: T[] = [];
       let scannedRows = 0;
       let scannedBytes = 0;
-      const project = (live: T[]) => {
-        const boundary = exhausted ? 0 : raw.findIndex(isHistoryPageBoundary);
+      const project = (live: T[], split = false) => {
+        const rows = [...raw, ...live];
+        const calls = historyCallIndexes(rows);
+        let boundary = exhausted ? 0 : split ? raw.findIndex(isHistoryPageBoundary) : historyPageBoundary(rows, calls);
         if (boundary < 0) return [];
-        if (!exhausted && raw[boundary].role === 'assistant'
-          && cutsHistoryToolContext([...raw, ...live], boundary)) return [];
+        if (split) {
+          for (let reach = boundary; ; boundary = reach) {
+            for (let index = boundary; index < rows.length; index++) {
+              if (calls[index].subagent >= 0) reach = Math.min(reach, calls[index].subagent);
+            }
+            if (reach === boundary) break;
+          }
+        }
         const context = beforeAnchor?.role === 'assistant' && completesHistoryTurn(beforeAnchor)
           ? beforeAnchor : undefined;
         const projected = projectHistoryView(
-          [...raw.slice(boundary), ...live, ...(context ? [context] : [])],
+          [...rows.slice(boundary), ...(context ? [context] : [])],
           !before && deps.running(sessionId), lazyDetails,
+          new Set(rows.filter((_, index) => index >= boundary && calls[index].subagent < boundary).map((row) => row.id)),
         );
         return context ? projected.filter((item) => firstId(item) !== context.id) : projected;
       };
-      const unavailable = () => throwIpcError('UNSUPPORTED_CAPABILITY', 'History view scan budget exceeded');
+      const unavailable = () => throwIpcError('UNSUPPORTED_CAPABILITY', HISTORY_VIEW_LIMIT_MESSAGES['scan-budget']);
       const liveRows = (stored: readonly T[]) => {
         const ids = new Set(stored.map((row) => row.clientId));
         const live: T[] = [];
@@ -244,7 +290,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         } else if (outlined && !exhausted) {
           if (boundaryRows < HISTORY_VIEW_PAGE_ITEMS + 1) continue;
           projectAll();
-          if (items.length === 0) {
+          if (items.length < HISTORY_VIEW_PAGE_ITEMS) {
             boundaryRows = 0;
             continue;
           }
@@ -258,6 +304,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           || Buffer.byteLength(JSON.stringify(items), 'utf8') + 1024 >= HISTORY_VIEW_PAGE_BYTES) break;
       }
       if (stale) projectAll();
+      if (cut && items.length === 0) items = project(live, true);
       if (cut && items.length === 0) unavailable();
       const safeStarts = historyPageSafeStarts([...raw, ...live]);
       if (outlined) {
@@ -346,6 +393,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           }
         }
       }
+      if (hiddenEdits !== undefined) stampContentRevisions(items, [...raw, ...live], `${readerEpoch}:${hiddenEdits}`);
       const fingerprints = options.onShape && !before ? new Map(items.map((item) => [item,
         isRunningLeafWork(item) ? `running:${item.summary.firstMessageId}` : fingerprint(item)])) : undefined;
       if (outlined) {
@@ -588,7 +636,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           return settled.page;
         }
       }
-      let shared = pendingPages.get(key);
+      let shared = before && options.retryPending ? undefined : pendingPages.get(key);
       if (!shared) {
         let shape: HistoryPageShape | undefined;
         let liveIds: readonly string[] = [];
@@ -599,7 +647,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         }, revision).then(async (page) => {
           const liveIdSet = new Set(liveIds);
           const volatile = hasVolatileItem(page.items, deps.isVolatileItemId, liveIdSet);
-          if (!volatile && !deps.running(sessionId)) {
+          if (pendingPages.get(key) === promise && !volatile && !deps.running(sessionId)) {
             const bytes = Buffer.byteLength(JSON.stringify(page), 'utf8');
             if (bytes <= SETTLED_PAGE_MAX_BYTES) {
               settledPages.set(key, { page, shape, bytes, expiresAt: performance.now() + SETTLED_PAGE_TTL_MS });

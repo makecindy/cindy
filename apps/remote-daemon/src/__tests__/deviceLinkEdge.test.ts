@@ -20,12 +20,14 @@ import {
   MAX_FRAME_BYTES,
   DeviceLinkError,
   PROTOCOL_VERSION,
+  PROVIDER_SHARE_RELAY_CAPABILITY,
   REMOTE_DESKTOP_CHANNEL,
   SERVER_CAPABILITY_NOTIFY,
   decodeTransportJson,
   encodeReliableFrames,
   isTransportSkipPayload,
   parseTransportPayload,
+  providerShareHostPeer,
   type Envelope,
   type PresenceSnapshot,
 } from '@cindy/device-link';
@@ -44,7 +46,7 @@ interface RelayHarness {
   close: () => Promise<void>;
 }
 
-async function createLoopbackRelay(): Promise<RelayHarness> {
+async function createLoopbackRelay(capabilities: string[] = [SERVER_CAPABILITY_NOTIFY]): Promise<RelayHarness> {
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise<void>((resolve) => wss.once('listening', () => resolve()));
   const addr = wss.address();
@@ -72,7 +74,7 @@ async function createLoopbackRelay(): Promise<RelayHarness> {
             deviceId: 'daemon-dev-1',
             userId: 'user-1',
             serverTime: Date.now(),
-            capabilities: [SERVER_CAPABILITY_NOTIFY],
+            capabilities,
           },
         };
         sock.send(JSON.stringify(ack));
@@ -809,6 +811,93 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     }
   });
 
+  it('resets non-desktop inbound links with transport-timeout when upgraded upstream reattaches with identical capabilities while keeping active remote desktop open', async () => {
+    relay = await createLoopbackRelay();
+    const daemonRoot = path.join(tmpRoot, 'upgrade-reattach-reset');
+    daemon = new RemoteDaemonServer({
+      rootDir: daemonRoot,
+      version: '0.1.0',
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+      adapter: { platform: 'darwin', listDisplays: async () => [{ id: 'd1', name: 'Main', width: 1280, height: 720 }], canControl: async () => true },
+    });
+    const edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    const sameCaps = [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1];
+    desktop = new RemoteDaemonBridgeClient({
+      rootDir: daemonRoot,
+      kind: 'desktop',
+      appVersion: '2.0.0',
+      capabilities: sameCaps,
+      onInvoke: async () => ({ ok: true }),
+    });
+    await desktop.connect();
+
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Upgrade-Mac',
+      wsUrl: relay.url,
+      accessToken: 'upgrade-token',
+    });
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+
+    try {
+      const openPeer = async (peer: string, id: string) => {
+        const acceptPromise = relay!.nextFrame((e) => e.kind === 'link-accept' && e.dst === peer);
+        relay!.sendToDaemon({
+          v: PROTOCOL_VERSION,
+          kind: 'link-open',
+          id,
+          src: peer,
+          dst: 'daemon-dev-1',
+          payload: { controllerName: peer, protocolVersion: PROTOCOL_VERSION, appVersion: '2.0.0', capabilities: [] },
+        });
+        return (await acceptPromise).payload as { capabilities?: string[] };
+      };
+
+      expect((await openPeer('biz-peer', 'open-biz-same')).capabilities).toEqual(sameCaps);
+      await openPeer('rd-peer', 'open-rd-same');
+      const rdStart = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'rd-start-same');
+      relay.sendToDaemon({
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        id: 'rd-start-same',
+        src: 'rd-peer',
+        dst: 'daemon-dev-1',
+        payload: { channel: REMOTE_DESKTOP_CHANNEL, args: [{ op: 'start', displayId: 'd1', control: true }] },
+      });
+      expect(((await rdStart).payload as { ok: boolean }).ok).toBe(true);
+
+      desktop.prepareForAppUpgrade('2.1.0');
+      await new Promise((r) => setImmediate(r));
+      desktop.disconnect();
+      await vi.waitFor(() => expect(daemon!.getStatus().upstream.attached).toBe(false));
+
+      expect((await openPeer('during-upgrade-peer', 'open-during-same')).capabilities).toEqual([]);
+
+      const bizReset = relay.nextFrame((e) => e.kind === 'link-close' && e.dst === 'biz-peer');
+      const duringReset = relay.nextFrame((e) => e.kind === 'link-close' && e.dst === 'during-upgrade-peer');
+      desktop = new RemoteDaemonBridgeClient({
+        rootDir: daemonRoot,
+        kind: 'desktop',
+        appVersion: '2.1.0',
+        capabilities: sameCaps,
+        onInvoke: async () => ({ ok: true }),
+      });
+      await desktop.connect();
+
+      expect(((await bizReset).payload as { reason?: string }).reason).toBe('transport-timeout');
+      expect(((await duringReset).payload as { reason?: string }).reason).toBe('transport-timeout');
+      expect(daemon.remoteDesktop.hasActiveSession()).toBe(true);
+      expect(desktop.currentInboundLinks.some((l) => l.srcDeviceId === 'rd-peer')).toBe(true);
+      expect(desktop.currentInboundLinks.some((l) => l.srcDeviceId === 'biz-peer')).toBe(false);
+      expect(desktop.currentInboundLinks.some((l) => l.srcDeviceId === 'during-upgrade-peer')).toBe(false);
+    } finally {
+      edgeManager.dispose();
+    }
+  });
+
   it('forwards outbound link/invoke/close and inbound presence/push/link-close across the daemon bridge and fails closed on disallowed channels or disconnect', async () => {
     relay = await createLoopbackRelay();
     const daemonRoot = path.join(tmpRoot, 'outbound-bridge');
@@ -934,6 +1023,55 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       });
       desktop.disconnect();
       await expect(pending).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    } finally {
+      edgeManager.dispose();
+    }
+  });
+
+  it('forwards the raw relay frame id of inbound pushes across the daemon bridge, including share host pushes, and omits it when the frame has none', async () => {
+    relay = await createLoopbackRelay([SERVER_CAPABILITY_NOTIFY, PROVIDER_SHARE_RELAY_CAPABILITY]);
+    const daemonRoot = path.join(tmpRoot, 'push-frame-id');
+    daemon = new RemoteDaemonServer({
+      rootDir: daemonRoot,
+      version: '0.1.0',
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+      adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => true },
+    });
+    const edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+    const pushes: Array<{ srcDeviceId: string; channel: string; payload: unknown; id?: string }> = [];
+    desktop = new RemoteDaemonBridgeClient({
+      rootDir: daemonRoot,
+      kind: 'desktop',
+      appVersion: '2.0.0',
+      onInvoke: async () => ({ ok: true }),
+      onRemotePush: (ev) => pushes.push(ev),
+    });
+    await desktop.connect();
+    await edgeManager.applyConfig({ mode: 'delegated-relay', deviceName: 'Guest-Mac', wsUrl: relay.url, accessToken: 'guest-token' });
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+    try {
+      relay.sendToDaemon({
+        v: PROTOCOL_VERSION, kind: 'push', id: 'frame-share-1', src: 'owner-pc', dst: 'daemon-dev-1',
+        providerShare: { shareId: 'share-1', source: { role: 'host' }, target: { role: 'guest', memberId: 'member-1' } },
+        payload: { channel: 'maker:provider:changed', payload: {} },
+      } as Envelope);
+      relay.sendToDaemon({
+        v: PROTOCOL_VERSION, kind: 'push', id: 'frame-plain-1', src: 'remote-mac', dst: 'daemon-dev-1',
+        payload: { channel: 'sessions:changed', payload: { added: 's1' } },
+      });
+      relay.sendToDaemon({
+        v: PROTOCOL_VERSION, kind: 'push', src: 'remote-mac', dst: 'daemon-dev-1',
+        payload: { channel: 'sessions:changed', payload: { added: 's2' } },
+      });
+      await vi.waitFor(() => expect(pushes).toHaveLength(3));
+      expect(pushes).toEqual([
+        { srcDeviceId: providerShareHostPeer('share-1', 'owner-pc'), channel: 'maker:provider:changed', payload: {}, id: 'frame-share-1' },
+        { srcDeviceId: 'remote-mac', channel: 'sessions:changed', payload: { added: 's1' }, id: 'frame-plain-1' },
+        { srcDeviceId: 'remote-mac', channel: 'sessions:changed', payload: { added: 's2' } },
+      ]);
+      expect(Object.hasOwn(pushes[2], 'id')).toBe(false);
     } finally {
       edgeManager.dispose();
     }

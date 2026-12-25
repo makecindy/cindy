@@ -259,6 +259,7 @@ const PROVIDER_LOGO_KIND_BY_ID: Readonly<Record<string, ProviderLogoKind>> = {
   'siliconflow-cn': 'siliconflow',
   'siliconflow-global': 'siliconflow',
   'volcengine-agent-plan': 'volcengine',
+  'tencent-tokenhub': 'tencentcloud',
   'tencentcloud-coding-plan': 'tencentcloud',
   'opencode-go': 'opencode',
   'vercel-ai-gateway': 'vercel',
@@ -319,6 +320,7 @@ const PROVIDER_LOGO_KIND_BY_HOST: readonly (readonly [string, ProviderLogoKind])
   ['api.llama.com', 'meta'],
   ['stepfun.com', 'stepfun'],
   ['volces.com', 'volcengine'],
+  ['tokenhub.tencentmaas.com', 'tencentcloud'],
   ['cloud.tencent.com', 'tencentcloud'],
   ['opencode.ai', 'opencode'],
   ['ai-gateway.vercel.sh', 'vercel'],
@@ -362,6 +364,16 @@ export function resolveProviderLogoKind(
     }
   }
   return routedKind;
+}
+
+const MEDIA_PROTOCOL_LOGO_KINDS: ReadonlyArray<readonly [prefix: string, kind: ProviderLogoKind]> = [
+  ['tokenhub-minimax-', 'minimax'],
+  ['tokenhub-si-', 'volcengine'],
+  ['tokenhub-', 'tencentcloud'],
+];
+
+export function mediaProtocolLogoKind(nativeApi: string | undefined): ProviderLogoKind | undefined {
+  return nativeApi ? MEDIA_PROTOCOL_LOGO_KINDS.find(([prefix]) => nativeApi.startsWith(prefix))?.[1] : undefined;
 }
 
 export function hasProviderLogo(providerId: string, routing?: ProviderLogoRouting): boolean {

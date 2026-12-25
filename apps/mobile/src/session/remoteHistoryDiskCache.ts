@@ -82,6 +82,10 @@ export function historyDiskAuthority(deviceId: string, sessionId: string) {
     deviceId,
     sessionId,
     ownerCurrent,
+    deviceCurrent: () => !!owner.accountId && !!deviceId
+      && generation === epoch
+      && deviceEpoch === (deviceEpochs.get(deviceId) ?? 0)
+      && ownerCurrent(),
     current: () => !!owner.accountId && !!deviceId && !!sessionId
       && generation === epoch
       && deviceEpoch === (deviceEpochs.get(deviceId) ?? 0)

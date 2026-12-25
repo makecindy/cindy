@@ -26,6 +26,7 @@ const h = vi.hoisted(() => ({
   remoteModels: null as string[] | null,
   placement: {} as Record<string, string>,
   accountNames: {} as Record<string, string>,
+  strategies: {} as Record<string, string>,
   created: {} as Record<string, import('../placement.js').CreatedSubscriptionProvider>,
   placementChecks: vi.fn(),
   apiMembers: {} as Record<string, { id: string; connectionId: string; providerId: string }>,
@@ -87,13 +88,14 @@ vi.mock('../../maker-host/override-settings-file.js', () => ({
     ? {
         invalidateIfChanged: h.placementChecks,
         isUnreadable: () => h.placementUnreadable,
-        read: () => ({ accounts: h.placement, providers: h.created, strategies: {}, ...(Object.keys(h.accountNames).length ? { accountNames: h.accountNames } : {}) }),
-        updateAtomic: async (edit: (input: { value: { accounts: typeof h.placement; providers: typeof h.created; strategies: Record<string, never>; accountNames?: typeof h.accountNames } }) => { accounts?: typeof h.placement; providers?: typeof h.created; accountNames?: typeof h.accountNames }) => {
+        read: () => ({ accounts: h.placement, providers: h.created, strategies: h.strategies, ...(Object.keys(h.accountNames).length ? { accountNames: h.accountNames } : {}) }),
+        updateAtomic: async (edit: (input: { value: { accounts: typeof h.placement; providers: typeof h.created; strategies: typeof h.strategies; accountNames?: typeof h.accountNames } }) => { accounts?: typeof h.placement; providers?: typeof h.created; strategies?: typeof h.strategies; accountNames?: typeof h.accountNames }) => {
           h.beforeWrite?.();
-          const next = edit({ value: { accounts: h.placement, providers: h.created, strategies: {}, ...(Object.keys(h.accountNames).length ? { accountNames: h.accountNames } : {}) } });
+          const next = edit({ value: { accounts: h.placement, providers: h.created, strategies: h.strategies, ...(Object.keys(h.accountNames).length ? { accountNames: h.accountNames } : {}) } });
           if (h.placementWriteFails) throw new Error('placement write unavailable');
           if (next.accounts) h.placement = next.accounts;
           if (next.providers) h.created = next.providers;
+          if (next.strategies) h.strategies = next.strategies;
           if ('accountNames' in next) h.accountNames = next.accountNames ?? {};
         },
       }
@@ -156,7 +158,7 @@ import { accountDirectory, accountOwnerPrefix, deleteAccountBindings, migrateLeg
   readProviderBoundAccountIds, updatePool, writeAccountBindings } from '../store.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../../shared/subscriptionAccounts.js';
 import { mapIpcErrorToI18nKey } from '../../../shared/ipcError.js';
-import { AccountServiceUnreachableError, PluginAccountLoginError } from '../accountServiceError.js';
+import { AccountServiceUnreachableError, CodexAccountReadClosedError, PluginAccountLoginError } from '../accountServiceError.js';
 import { legacyCodexAccountCanRun, openAiRouteAllowsModel, setLegacyCodexAccountPaused } from '../legacyAccountAccess.js';
 import {
   normalizePlacementFile,
@@ -168,8 +170,11 @@ import {
   placeSubscriptionAccount,
   readMergedLegacyCodexAccountId,
   readOpenAiMergedLegacyAccountsIfReadable,
+  readProviderStrategy,
   readSubscriptionAccountName,
+  renameCreatedSubscriptionProvider,
   restoreAutoMergedLegacyCodexAccounts,
+  writeProviderStrategy,
   writeSubscriptionAccountName,
 } from '../placement.js';
 import { findUpgradeSplitRepair, recordUpgradeSplitRepairStarted, settleUpgradeSplitRepairs, type UpgradeSplitRepairDeps } from '../upgradeSplitRepair.js';
@@ -185,6 +190,24 @@ it.each(['anthropic', 'openai'] as const)('persists CLI-origin %s placement with
   await placeSubscriptionAccount(kind, 'default', kind);
   expect(accountProviderId(kind, 'default')).toBe(kind);
   expect(accountDirectory(kind, 'default')).toBe(directory);
+});
+
+it('writes a pool strategy or a provider name only while its caller is still current inside the placement lock', async () => {
+  const provider = await createSubscriptionProvider('openai', 'default', 'Account', () => '12345678');
+  let current = true;
+  const assertCurrent = () => { if (!current) throw new Error('Profile held'); };
+  h.beforeWrite = () => { current = false; };
+  await expect(writeProviderStrategy(provider, 'weighted', assertCurrent)).rejects.toThrow('Profile held');
+  await expect(renameCreatedSubscriptionProvider(provider, 'ChatGPT', { assertCurrent })).rejects.toThrow('Profile held');
+  expect(readProviderStrategy(provider)).toBeUndefined();
+  expect(h.created[provider].name).toBe('Account');
+
+  h.beforeWrite = undefined;
+  current = true;
+  await writeProviderStrategy(provider, 'weighted', assertCurrent);
+  await renameCreatedSubscriptionProvider(provider, 'ChatGPT', { assertCurrent });
+  expect(readProviderStrategy(provider)).toBe('weighted');
+  expect(h.created[provider].name).toBe('ChatGPT');
 });
 
 it('forwards scoped reset invalidation without marking ordinary pool changes', () => {
@@ -211,6 +234,7 @@ beforeEach(() => {
   h.remoteModels = null;
   h.placement = {};
   h.accountNames = {};
+  h.strategies = {};
   h.order = [];
   h.apiMembers = {};
   h.created = {};
@@ -584,9 +608,27 @@ describe('subscription management boundary', () => {
     const command = { action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'retry' };
     await expect(invoke(command)).rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${detail}`);
     await expect(invoke({ ...command, providerId: 'anthropic' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update');
-    await expect(invoke({ action: 'read', providerId: 'openai' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update');
+    await expect(invoke({ action: 'read', providerId: 'openai' })).rejects.toThrow(
+      detail === 'codex_binary_missing' ? '[SUBSCRIPTION_ACCOUNT_FAILED] codex_binary_missing' : '[SUBSCRIPTION_ACCOUNT_FAILED] Could not update',
+    );
     h.context = {};
     await expect(invoke(command)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update');
+  });
+
+  it.each(['codex_config_invalid', 'codex_rpc_error', 'codex_cli_exited', 'codex_auth_mode_apikey'])(
+    'reports the fixed Codex failure %s on read and login', async reason => {
+      h.execute.mockRejectedValue(new Error(reason));
+      await expect(invoke({ action: 'read', providerId: 'openai' }))
+        .rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${reason}`);
+      await expect(invoke({ action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'retry' }))
+        .rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${reason}`);
+    },
+  );
+
+  it('reports the exit diagnosis when the OpenAI account read closes before login', async () => {
+    h.execute.mockRejectedValue(new CodexAccountReadClosedError('codex_cli_exited'));
+    await expect(invoke({ action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'retry' }))
+      .rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] codex_cli_exited');
   });
 
   it('does not forward an unrecognized reason that resembles a known Codex failure', async () => {
@@ -618,12 +660,36 @@ describe('subscription management boundary', () => {
     h.execute.mockRejectedValue(new PluginAccountLoginError(stage));
     for (const input of [command, { ...command, action: 'create' }, { ...command, action: 'login', accountId: 'default' }])
       await expect(invoke(input)).rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${detail}`);
-    expect(h.warn).toHaveBeenLastCalledWith('subscription account command failed',
-      { action: 'login', providerId: command.providerId, reason: 'login_failed' });
+    expect(h.warn).toHaveBeenLastCalledWith('plugin account login failed',
+      { stage, reason: detail });
     await expect(invoke({ action: 'read', providerId: command.providerId })).rejects.toThrow(generic);
     await expect(invoke({ ...command, providerId: 'anthropic' })).rejects.toThrow(generic);
     h.context = {};
     await expect(invoke(command)).rejects.toThrow(generic);
+  });
+
+  it('logs fixed plugin sign-in stage fields without repeating generic command fields', async () => {
+    const command = { action: 'add', providerId: 'acp-plugin:sample:engine', loginKey: 'test' };
+    for (const [stage, reason] of [
+      ['login', 'plugin_login_failed'],
+      ['confirmation', 'plugin_login_unconfirmed'],
+    ] as const) {
+      h.warn.mockClear();
+      h.execute.mockRejectedValueOnce(new PluginAccountLoginError(stage));
+      await expect(invoke(command)).rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${reason}`);
+      expect(h.warn).toHaveBeenCalledExactlyOnceWith('plugin account login failed', { stage, reason });
+      expect(h.warn).not.toHaveBeenCalledWith('subscription account command failed', expect.anything());
+      const meta = h.warn.mock.calls[0][1] as Record<string, unknown>;
+      expect(Object.keys(meta)).toEqual(['stage', 'reason']);
+      expect(meta.stage).toBe(stage);
+      expect(meta.reason).toBe(reason);
+    }
+    h.warn.mockClear();
+    h.execute.mockRejectedValueOnce(new Error('login_failed'));
+    await expect(invoke(command)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update the subscription account');
+    expect(h.warn).toHaveBeenCalledExactlyOnceWith('subscription account command failed',
+      { action: 'add', providerId: command.providerId, reason: 'login_failed' });
+    expect(h.warn).not.toHaveBeenCalledWith('plugin account login failed', expect.anything());
   });
 
   it('logs the fixed plugin reason and limits the detailed hint to local account management', async () => {
