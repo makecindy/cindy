@@ -1463,6 +1463,7 @@
     "disconnectRevokeHint": "Il ne pourra plus se connecter à cette machine tant que vous ne l'aurez pas rétabli dans Paramètres → Connexion à distance.",
     "back": "Retour",
     "connect": "Se connecter",
+    "reconnect": "Se reconnecter",
     "connecting": "Connexion…",
     "disconnected": "Déconnecté",
     "compatibility": "Mode compatibilité · fréquence d'images réduite",

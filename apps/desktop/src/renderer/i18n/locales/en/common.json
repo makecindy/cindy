@@ -1445,6 +1445,7 @@
     "disconnectRevokeHint": "It can no longer connect to this machine until you restore it under Settings → Remote Connection.",
     "back": "Back",
     "connect": "Connect",
+    "reconnect": "Reconnect",
     "connecting": "Connecting…",
     "disconnected": "Disconnected",
     "compatibility": "Compatibility mode · lower frame rate",

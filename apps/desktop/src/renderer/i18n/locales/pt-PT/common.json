@@ -1463,6 +1463,7 @@
     "disconnectRevokeHint": "Deixará de poder ligar-se a este computador até restaurar o acesso em Definições → Ligação remota.",
     "back": "Voltar",
     "connect": "Ligar",
+    "reconnect": "Restabelecer ligação",
     "connecting": "A ligar…",
     "disconnected": "Desligado",
     "compatibility": "Modo de compatibilidade · menor taxa de fotogramas",

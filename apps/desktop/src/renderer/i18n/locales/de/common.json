@@ -1445,6 +1445,7 @@
     "disconnectRevokeHint": "Es kann sich nicht mehr mit diesem Computer verbinden, bis du den Zugriff unter Einstellungen → Remote-Verbindung wiederherstellst.",
     "back": "Zurück",
     "connect": "Verbinden",
+    "reconnect": "Erneut verbinden",
     "connecting": "Verbindung wird hergestellt…",
     "disconnected": "Getrennt",
     "compatibility": "Kompatibilitätsmodus · niedrigere Bildrate",
