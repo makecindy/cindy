@@ -3,7 +3,7 @@ import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId, type Agen
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { throwContextUsageUnknownError } from './contextUsageUnknownError.js';
 import { sessions } from '../localDb/schema.js';
-import { hasFreshCrossEngineHandoff } from '../localDb/agentHandoffPendingQueries.js';
+import { hasFreshPendingHandoff } from '../localDb/agentHandoffPendingQueries.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, deviceLinkInvokeControllerSupports } from '../device-link/invoke-context.js';
 import { normalizeSessionProviderId, getSessionProvider, hasSessionProvider, setSessionProvider, hydrateSessionProvider, clearSessionProvider } from '../maker-host/session-provider-store.js';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
@@ -1383,7 +1383,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         let rebuildFreshSwitchHandoff = false;
         if (shrinkingWithUnknownUsage && verifiedTargetWindow && !runtimeStatus.remoteHostId &&
             !runtimeStatus.agentDeviceId && !runtimeStatus.orcaRole && !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead)) {
-          rebuildFreshSwitchHandoff = await hasFreshCrossEngineHandoff(
+          rebuildFreshSwitchHandoff = await hasFreshPendingHandoff(
             sessionId,
             runtimeStatus.agentKind,
             Math.max(runtimeStatus.lastTurnEndedAt ?? 0, runtimeStatus.clearedAt ?? 0),
