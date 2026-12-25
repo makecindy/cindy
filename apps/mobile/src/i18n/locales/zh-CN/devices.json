@@ -1151,6 +1151,9 @@
     "createTeammate": "新建伙伴",
     "createMenu": "新建",
     "awaiting": "等你确认",
+    "needsResponse_other": "{{count}} 项需回应",
+    "expandNested": "展开伙伴任务",
+    "collapseNested": "收起伙伴任务",
     "taskResult": "任务结果",
     "collapseResult": "收起结果",
     "avatarStatus": {

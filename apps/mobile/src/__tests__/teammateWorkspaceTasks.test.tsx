@@ -379,35 +379,80 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     expect(more.textContent).toBe(`${i18n.t('devices.glance.showMore')} (19)`);
   });
 
-  it.each([
-    ['zh-CN', 0, 0, null],
-    ['zh-CN', 1, 0, '1 个任务'],
-    ['zh-CN', 2, 1, '2 个任务 · 进行中 1'],
-    ['zh-CN', 2, 2, '进行中 2'],
-    ['en', 1, 0, '1 session'],
-    ['en', 2, 0, '2 sessions'],
-  ] as const)('labels the summary in %s for %i tasks with %i running', async (locale, total, running, label) => {
-    await i18n.changeLanguage(locale);
-    const sessions = Array.from({ length: total }, (_, index) =>
-      makeSession({ id: `task-${index}`, title: `Task ${index}` }),
-    );
+  it('hides the avatar strip summary count when tasks are only running or reported', async () => {
+    await i18n.changeLanguage('en');
+    const sessions = [
+      makeSession({ id: 'task-running', title: 'Running task' }),
+      makeSession({ id: 'task-reported', title: 'Reported task' }),
+    ];
     const summary = classifyMobileTeammateTasks(sessions, {
-      runningSessionIds: new Set(sessions.slice(0, running).map(session => session.id)),
-      getLiveActivity: () => null,
+      runningSessionIds: new Set(['task-running']),
+      getLiveActivity: sessionId => sessionId === 'task-reported'
+        ? ({ phase: 'completed', attention: true } as any)
+        : null,
     }, Date.parse('2026-12-06T10:00:00Z'));
+    expect(summary.awaitingCount).toBe(0);
+    expect(summary.sidebarTasks).toHaveLength(2);
     const entries = summary.sidebarTasks.map(item => ({
       teammateKey: 'cindy', teammateName: 'Cindy', deviceId: 'mac-1', avatar: undefined, online: true, item,
     }));
     await act(async () => root.render(el(HomeTeammatesStripActiveTasks, {
       entries, expanded: false, onToggleExpand: vi.fn(), onOpenTask: vi.fn(),
     })));
-    const toggle = container.querySelector('[data-testid="home.teammatesStripTasksToggle"]');
-    if (label === null) {
-      expect(container.childElementCount).toBe(0);
-    } else {
-      expect(toggle?.textContent).toBe(label);
-      expect(toggle?.getAttribute('aria-label')).toBe(label);
-    }
+    const toggle = container.querySelector('[data-testid="home.teammatesStripTasksToggle"]')!;
+    expect(toggle.textContent).toBe('');
+    expect(toggle.getAttribute('aria-label')).toBe(i18n.t('devices.companions.expandNested'));
+
+    await act(async () => root.render(el(HomeTeammatesStripActiveTasks, {
+      entries, expanded: true, onToggleExpand: vi.fn(), onOpenTask: vi.fn(),
+    })));
+    const expandedToggle = container.querySelector('[data-testid="home.teammatesStripTasksToggle"]')!;
+    expect(expandedToggle.textContent).toBe('');
+    expect(expandedToggle.getAttribute('aria-label')).toBe(i18n.t('devices.companions.collapseNested'));
+    expect(container.querySelectorAll('[data-testid^="home.teammatesStripTask."]')).toHaveLength(2);
+  });
+
+  it.each([
+    ['zh-CN', 1, '1 项需回应'],
+    ['zh-CN', 2, '2 项需回应'],
+    ['en', 1, '1 session needs your response'],
+    ['en', 2, '2 sessions need your response'],
+  ] as const)('counts only awaiting tasks in the avatar strip summary (%s, %i awaiting)', async (locale, waiting, label) => {
+    await i18n.changeLanguage(locale);
+    const sessions = [
+      ...Array.from({ length: waiting }, (_, index) => makeSession({ id: `waiting-${index}`, title: `Waiting ${index}` })),
+      makeSession({ id: 'running', title: 'Running' }),
+      makeSession({ id: 'reported', title: 'Reported' }),
+    ];
+    const summary = classifyMobileTeammateTasks(sessions, {
+      runningSessionIds: new Set(['running']),
+      getLiveActivity: sessionId => sessionId.startsWith('waiting-')
+        ? ({ phase: 'needs-interaction', attention: true } as any)
+        : sessionId === 'reported'
+          ? ({ phase: 'completed', attention: true } as any)
+          : null,
+    }, Date.parse('2026-12-06T10:00:00Z'));
+    expect(summary.awaitingCount).toBe(waiting);
+    expect(summary.sidebarTasks).toHaveLength(waiting + 2);
+    const entries = summary.sidebarTasks.map(item => ({
+      teammateKey: 'cindy', teammateName: 'Cindy', deviceId: 'mac-1', avatar: undefined, online: true, item,
+    }));
+    await act(async () => root.render(el(HomeTeammatesStripActiveTasks, {
+      entries, expanded: false, onToggleExpand: vi.fn(), onOpenTask: vi.fn(),
+    })));
+    const toggle = container.querySelector('[data-testid="home.teammatesStripTasksToggle"]')!;
+    expect(toggle.textContent).toBe(label);
+    expect(toggle.getAttribute('aria-label')).toBe(label);
+  });
+
+  it('hides the avatar strip summary when there are no active tasks', async () => {
+    const summary = classifyMobileTeammateTasks([], {
+      runningSessionIds: new Set(), getLiveActivity: () => null,
+    }, Date.parse('2026-12-06T10:00:00Z'));
+    await act(async () => root.render(el(HomeTeammatesStripActiveTasks, {
+      entries: [], expanded: false, onToggleExpand: vi.fn(), onOpenTask: vi.fn(),
+    })));
+    expect(container.childElementCount).toBe(0);
   });
 
   it('renders List Mode nested active tasks without a home-chat row and opens the task directly on tap', async () => {
@@ -496,7 +541,8 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     expect(container.querySelector('[data-testid="home.teammatesStripTasksSectionToggle.inbox"]')).toBeNull();
     const toggle = container.querySelector<HTMLButtonElement>('[data-testid="home.teammatesStripTasksToggle"]');
     expect(toggle!.dataset.height).toBe('32');
-    expect(toggle!.textContent).toBe(i18n.t('devices.sessionImport.groupTasks', { count: 1 }));
+    expect(toggle!.textContent).toBe('');
+    expect(toggle!.getAttribute('aria-label')).toBe(i18n.t('devices.companions.collapseNested'));
     await act(async () => toggle!.click());
     expect(onToggle).toHaveBeenCalledTimes(1);
 

@@ -263,16 +263,17 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
 
   const uniquePartnerCount = new Set(entries.map((entry) => entry.teammateKey)).size;
   const workingCount = entries.filter((entry) => entry.item.status === 'running').length;
+  const awaitingCount = entries.filter((entry) => entry.item.status === 'awaiting').length;
   const hasError = entries.some((entry) => entry.item.status === 'error');
-  const hasAwaiting = entries.some((entry) => entry.item.status === 'awaiting');
+  const hasAwaiting = awaitingCount > 0;
   const hasUnreadDone = entries.some((entry) => entry.item.unreadDone);
 
-  const summaryLabel =
-    workingCount > 0 && workingCount < entries.length
-      ? `${t('devices.sessionImport.groupTasks', { count: entries.length })} · ${t('devices.list.menu.inbox.working')} ${workingCount}`
-      : workingCount > 0
-        ? `${t('devices.list.menu.inbox.working')} ${workingCount}`
-        : t('devices.sessionImport.groupTasks', { count: entries.length });
+  const summaryLabel = hasAwaiting
+    ? t('devices.companions.needsResponse', { count: awaitingCount })
+    : '';
+  const toggleLabel = summaryLabel || (expanded
+    ? t('devices.companions.collapseNested')
+    : t('devices.companions.expandNested'));
 
   const visibleEntries = showAll ? entries : entries.slice(0, MAX_NESTED_PREVIEW);
   const hiddenCount = entries.length - visibleEntries.length;
@@ -283,7 +284,7 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        accessibilityLabel={summaryLabel}
+        accessibilityLabel={toggleLabel}
         onPress={onToggleExpand}
         style={({ pressed }) => [styles.stripHeaderRow, pressed && mobileInteractionStyles.pressed]}
         testID="home.teammatesStripTasksToggle"

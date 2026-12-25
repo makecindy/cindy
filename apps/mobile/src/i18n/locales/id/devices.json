@@ -1151,6 +1151,10 @@
     "createTeammate": "Rekan baru",
     "createMenu": "Baru",
     "awaiting": "Menunggu konfirmasimu",
+    "needsResponse_one": "{{count}} tugas menunggu tanggapan Anda",
+    "needsResponse_other": "{{count}} tugas menunggu tanggapan Anda",
+    "expandNested": "Tampilkan tugas",
+    "collapseNested": "Ciutkan tugas",
     "taskResult": "Hasil tugas",
     "collapseResult": "Sembunyikan hasil",
     "avatarStatus": {
