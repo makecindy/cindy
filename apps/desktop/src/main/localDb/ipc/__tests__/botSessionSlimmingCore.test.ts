@@ -11,9 +11,11 @@ import {
   BOT_GROUP_IDLE_SUBLANE_CANDIDATES_SQL,
   BOT_GROUP_MAIN_ROTATION_CANDIDATES_SQL,
   compactBotActiveSessionPrefixes,
+  maintainBotSessionsSlimming,
   rotateOversizedBotGroupMainLanes,
   type BotActivePrefixCompactionWatermark,
 } from '../botSessionSlimmingCore.js';
+import { createAgentHandoffPendingRegistry } from '../../../maker-ipc/agentHandoff.js';
 import { BOT_CONTEXT_BOUNDARIES_CTE_SQL } from '../../worker/opHandlers/toolResultCompactionTx.js';
 import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
 import { loadSqliteVec, supportsBundledSqliteVec } from '../../__tests__/sqliteVecTestUtils.js';
@@ -549,4 +551,73 @@ describeWithDb('botSessionSlimmingCore', () => {
       expect(projected.truncated).toBe(true);
     });
   });
+
+  it('publishes the rotation handoff so the first group message after main-lane rotation carries it', async () => {
+    await withWorkerDb(false, async ({ client }) => {
+      const staleAt = 1_000;
+      const now = 50_000;
+      await client.exec(
+        `INSERT INTO bot_profiles (id, display_name, status, current_version, created_at, updated_at)
+         VALUES ('bot-main', 'Group Bot', 'active', 1, ?, ?)`,
+        [staleAt, now],
+      );
+      await client.exec(
+        `INSERT INTO sessions (id, title, status, source, agent_kind, sdk_session_id, created_at, updated_at, last_activity_at)
+         VALUES ('lane-main', 'Group Bot', 'active', 'bot', 'cc', 'sdk-main', ?, ?, ?)`,
+        [staleAt, staleAt + 3000, staleAt + 3000],
+      );
+      await client.exec(
+        `INSERT INTO bot_session_links (id, session_id, bot_id, role, route_key, profile_version, created_at)
+         VALUES ('bsl-main', 'lane-main', 'bot-main', 'group', 'group:grp:access:owner:1', 1, ?)`,
+        [staleAt],
+      );
+      await client.exec(
+        `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+         VALUES
+           ('m1', 'c1', 'lane-main', 'user', 'remember the blue folder', ?),
+           ('m2', 'c2', 'lane-main', 'assistant', 'noted', ?),
+           ('m3', 'c3', 'lane-main', 'user', 'continue', ?),
+           ('m4', 'c4', 'lane-main', 'assistant', 'ok', ?)`,
+        [staleAt + 1000, staleAt + 2000, staleAt + 2500, staleAt + 3000],
+      );
+      const pendingHandoff = createAgentHandoffPendingRegistry(async (sessionId) => {
+        const row = await client.queryOne<{ content: string }>(
+          `SELECT content FROM messages
+            WHERE session_id = ? AND role = 'context_rebuild'
+            ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+          [sessionId],
+        );
+        if (!row) return null;
+        const parsed = JSON.parse(row.content) as { handoff?: unknown; consumed?: unknown };
+        return parsed.consumed === false && typeof parsed.handoff === 'string' ? parsed.handoff : null;
+      });
+      expect(await pendingHandoff.peek('lane-main')).toBeNull();
+
+      const outcome = await maintainBotSessionsSlimming({
+        client,
+        pendingHandoff,
+        assertCurrent: () => {},
+        closeSession: async () => {},
+        now: () => now,
+        groupMainPolicy: {
+          softMessages: 3,
+          hardMessages: 100,
+          softBytes: 10_000_000,
+          hardBytes: 20_000_000,
+          maxAgeMs: 14 * 24 * 60 * 60 * 1000,
+          ageMinMessages: 30,
+          idleMs: 1_000,
+        },
+      });
+      expect(outcome.rotatedGroupMainLanes).toHaveLength(1);
+      const marker = await client.queryOne<{ content: string }>(
+        "SELECT content FROM messages WHERE session_id = 'lane-main' AND role = 'context_rebuild'",
+      );
+      const handoff = (JSON.parse(marker!.content) as { handoff: string }).handoff;
+      expect(handoff).toContain('remember the blue folder');
+      expect(await pendingHandoff.peek('lane-main')).toBe(handoff);
+      pendingHandoff.consume('lane-main');
+      expect(await pendingHandoff.peek('lane-main')).toBeNull();
+    });
+  }, 30_000);
 });
