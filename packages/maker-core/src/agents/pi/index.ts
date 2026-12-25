@@ -98,6 +98,7 @@ import {
   PiManagedPackageMutationFailedError,
   projectPiPackageCommandDiagnostic,
   PiNativeProviderProxyNotReadyError,
+  PiByomModelAbsentError,
   PiByomRouteAbsentError,
   TurnDispatchRejectedError,
   TurnDispatchUnconfirmedError,
@@ -2637,8 +2638,11 @@ export class PiAgent extends BaseAgent {
           ? ' (native provider resolution failed)'
           : ' (provider absent, or it no longer offers this model)'}; ` +
         'refusing to fall back to the Cindy gateway (would send prompts to the wrong endpoint).';
-      if (!nativeResolveFailed && resolvePiNativeProviders && !nativeProviderForSource(opts.providerId)) {
-        throw new PiByomRouteAbsentError(opts.providerId, message);
+      if (!nativeResolveFailed && resolvePiNativeProviders) {
+        if (!nativeProviderForSource(opts.providerId)) {
+          throw new PiByomRouteAbsentError(opts.providerId, message);
+        }
+        throw new PiByomModelAbsentError(opts.providerId, opts.model, message);
       }
       throw new Error(message);
     }

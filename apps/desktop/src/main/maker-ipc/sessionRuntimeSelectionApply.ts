@@ -10,7 +10,7 @@ import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, isPluginEngineEffort } from '../../shared/pluginEngines.js';
 import { getSessionFastMode, getSessionEffort, setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
-import { customProviderExists } from '../maker-host/custom-provider-store.js';
+import { customProviderExists, getCustomProvider } from '../maker-host/custom-provider-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { sessionRuntimeControlOwnerEpochMatches, acceptSessionRuntimeMutation, getSessionRuntimeControlSnapshot, captureSessionRuntimeControlOwnerEpoch, resolveSessionRuntimeRefreshEffort, resolveSessionRuntimeAxes, deferSessionRuntimeAxisMutation, recordRecoveredSessionRuntimeMutation, recordRecoveredSessionRuntimeAxisMutation, recordUserSessionRuntimeMutation, settlePendingSessionRuntimeMutation, acceptSessionRuntimeAxisMutation, recordSessionRuntimeRouteChange } from './sessionRuntimeControl.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
@@ -31,7 +31,7 @@ import { isExplicitAgentSwitchIntent, projectPendingAgentSwitchIntent, rememberE
 import { assertStoredLocalModelAvailable } from './modelRouteAdmission.js';
 import { closeRejectedRuntimeAndRestoreControlStores, applyRuntimeSetModelChange } from './runtimeSetModel.js';
 import { getSessionLastLiveUsage } from './sessionLastLiveUsage.js';
-import { describeMissingColdPiConnection, isMissingSavedCustomProvider, logColdPiRehydrationFailure, reportColdPiRehydrationFailure, ColdPiRehydrationError } from './coldPiRehydrationFailure.js';
+import { describeMissingColdPiConnection, isMissingSavedCustomModel, isMissingSavedCustomProvider, logColdPiRehydrationFailure, reportColdPiRehydrationFailure, ColdPiRehydrationError } from './coldPiRehydrationFailure.js';
 import { classifyColdPiRehydrationOutcome } from './coldPiRehydration.js';
 import { resolveVerifiedContextWindow } from '../maker-host/catalog-to-descriptors.js';
 import { resolveModelSwitchWindows, resolveFinalPiSwitchWindow, resolveModelSwitchContextTokens, describeModelWindowGateFailure } from './modelSwitchGateInput.js';
@@ -1280,11 +1280,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             targetRouteProviderId,
             runtimeAgentKind,
           );
-        const canRecoverMissingCustomConnection =
-          internalOptions.source === 'user' &&
-          internalOptions.configStaged !== true &&
-          internalOptions.runtimeSource !== 'agent' &&
-          internalOptions.applyingUnattendedSelection !== true &&
+        const canRecoverMissingCustomRoute =
           !runtimeStatus.remoteHostId &&
           !runtimeStatus.orcaRole &&
           !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead) &&
@@ -1294,7 +1290,41 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           !!runtimeStatus.sdkSessionId &&
           typeof currentProviderId === 'string' &&
           currentProviderId.length > 0 &&
-          currentProviderId !== targetRouteProviderId;
+          (
+            (internalOptions.source === 'user' &&
+              internalOptions.runtimeSource !== 'agent' &&
+              internalOptions.applyingUnattendedSelection !== true &&
+              (internalOptions.configStaged !== true || runtimeStatus.source === 'bot')) ||
+            (internalOptions.source === 'agent' &&
+              internalOptions.persistRenamedSessionModel === true &&
+              internalOptions.applyingUnattendedSelection !== true) ||
+            (internalOptions.source === 'fallback' &&
+              internalOptions.applyingUnattendedSelection !== true)
+          );
+        const canRecoverMissingCustomConnection =
+          canRecoverMissingCustomRoute && currentProviderId !== targetRouteProviderId;
+        const isMissingSavedCustomRoute = async (): Promise<boolean> => {
+          if (canRecoverMissingCustomConnection && await isMissingSavedCustomProvider({
+            providerId: currentProviderId,
+            providers: runtimeProviders,
+            providerExists: customProviderExists,
+          })) {
+            return true;
+          }
+          if (
+            canRecoverMissingCustomRoute &&
+            (runtimeAgentKind === 'pi' || runtimeAgentKind === 'claude-code' || runtimeAgentKind === 'codex')
+          ) {
+            return isMissingSavedCustomModel({
+              providerId: currentProviderId,
+              modelId: currentRuntimeModel,
+              agentKind: runtimeAgentKind,
+              providers: runtimeProviders,
+              readCustomProvider: getCustomProvider,
+            });
+          }
+          return false;
+        };
         let missingCurrentColdPiConnection: { category: string; detail: string } | null = null;
         if (
           runtimeAgentKind === 'pi' &&
@@ -1306,8 +1336,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           missingCurrentColdPiConnection = await describeMissingColdPiConnection({
             error: coldPiRecoveryError,
             currentProviderId,
+            currentModel: currentRuntimeModel,
             providers: runtimeProviders,
             providerExists: customProviderExists,
+            readCustomProvider: getCustomProvider,
             applyingOnSend: internalOptions.applyingUserSelectionOnSend,
           });
           assertRuntimeOwnerCurrent();
@@ -1315,19 +1347,16 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           if (isSessionInTurn(sessionId)) return deferLockedSelection();
         }
         let recoveringMissingCustomConnection =
-          canRecoverMissingCustomConnection && missingCurrentColdPiConnection !== null;
+          (missingCurrentColdPiConnection?.category === 'current-provider-missing' && canRecoverMissingCustomConnection) ||
+          (missingCurrentColdPiConnection?.category === 'current-model-missing' && canRecoverMissingCustomRoute);
         if (
           !recoveringMissingCustomConnection &&
-          canRecoverMissingCustomConnection &&
+          canRecoverMissingCustomRoute &&
           runtimeAgentKind === 'pi' &&
           liveSessionBeforeRouteChange !== undefined &&
           piPreview?.action === 'rebuild'
         ) {
-          recoveringMissingCustomConnection = await isMissingSavedCustomProvider({
-            providerId: currentProviderId,
-            providers: runtimeProviders,
-            providerExists: customProviderExists,
-          });
+          recoveringMissingCustomConnection = await isMissingSavedCustomRoute();
           assertRuntimeOwnerCurrent();
           assertSharedTaskCurrent.admit();
           if (isSessionInTurn(sessionId)) return deferLockedSelection();
@@ -1420,15 +1449,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           !modelSwitchPreservesContextWindow(budgetCompareWindow ?? runtimeStatus.contextWindow, targetContextWindow);
         if (
           !recoveringMissingCustomConnection &&
-          canRecoverMissingCustomConnection &&
-          runtimeAgentKind !== 'pi' &&
-          zeroUsageWindowUnverified
+          canRecoverMissingCustomRoute &&
+          zeroUsageWindowUnverified &&
+          (runtimeAgentKind !== 'pi' || liveSessionBeforeRouteChange !== undefined)
         ) {
-          recoveringMissingCustomConnection = await isMissingSavedCustomProvider({
-            providerId: currentProviderId,
-            providers: runtimeProviders,
-            providerExists: customProviderExists,
-          });
+          recoveringMissingCustomConnection = await isMissingSavedCustomRoute();
           assertRuntimeOwnerCurrent();
           assertSharedTaskCurrent.admit();
           if (isSessionInTurn(sessionId)) return deferLockedSelection();
@@ -1521,6 +1546,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               confirmedTargetPressure:
                 (internalOptions.source === 'user' &&
                   (ownerWindowRebuild || localWindowRebuild)) || unattendedWindowRebuild ||
+                recoveringMissingCustomConnection ||
                 (modelSelectionOrigin === undefined && !isDeviceLinkInvoke() && confirmedContextWindow === targetContextWindow),
               ...(recoveringMissingCustomConnection && runtimeAgentKind === 'pi' && !liveSessionBeforeRouteChange
                 ? { allowPersistedColdPiHandoff: true }

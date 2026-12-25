@@ -135,6 +135,7 @@ const PROVIDER_TURN_FAILURE_REASONS = new Set([
 const NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE = /\b(?:acp-image-prompt-too-large|pi-retry-history-frame-too-large|BOT_WORKDIR_UNAVAILABLE)\b/i;
 
 const MODEL_GROUP_UNAVAILABLE_TEXT = /\bmodel_not_found\b|model.{0,80}(?:not found|does not exist|unavailable)|(?:failed to (?:start|spawn)|could not start) (?:the )?(?:agent|pi|codex|claude)/i;
+const PI_BYOM_UNAVAILABLE_TEXT = /pi: BYOM provider '[^']+' cannot serve model '[^']+' \(provider absent, or it no longer offers this model\)/;
 const SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT = /\[(?:SUBSCRIPTION_(?:ACCOUNT_LIMITED|POOL_MODEL_LIMITED|ACCOUNT_UNAVAILABLE|ACCOUNTS_FULL)|CODEX_ACCOUNT_SERVICE_UNREACHABLE)\]|\bno subscription account is available\b/i;
 
 export function isSafetyRefusalErrorSignals(signals: InterruptedTurnErrorSignals): boolean {
@@ -162,6 +163,9 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   const message = signals.message ?? '';
   if (isSafetyRefusalErrorSignals(signals)) {
     return false;
+  }
+  if (MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason) && PI_BYOM_UNAVAILABLE_TEXT.test(message)) {
+    return true;
   }
   if (reason && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return false;
   const agentCode = parseAgentErrorCode(message)?.code;
@@ -405,6 +409,7 @@ export function modelGroupSwitchCause(raw: InterruptedTurnErrorSignals, scope: M
     || status === 410 || tag === 'model_not_found'
     || Boolean(agentCode && (REMOTE_CONNECTION_UNAVAILABLE_CODES.has(agentCode) || REMOTE_MODEL_UNAVAILABLE_CODES.has(agentCode)))
     || isMemberBudgetPaused(text)
+    || PI_BYOM_UNAVAILABLE_TEXT.test(text)
     || /\bmodel_not_found\b/i.test(text)) return 'unavailable';
   return 'failed';
 }

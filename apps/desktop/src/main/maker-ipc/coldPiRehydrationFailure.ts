@@ -1,5 +1,5 @@
 import { isByokProviderId } from '@cindy/model-providers';
-import { AgentStartupStoppedError, PiByomRouteAbsentError } from '@cindy/maker-core';
+import { AgentStartupStoppedError, PiByomModelAbsentError, PiByomRouteAbsentError } from '@cindy/maker-core';
 import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 
 export type ColdPiRehydrationFailureCategory =
@@ -43,6 +43,16 @@ const CUSTOM_PROVIDER_ID_RE = /^[a-z0-9_-]{1,40}$/;
 const SPLIT_SUBSCRIPTION_PROVIDER_ID_RE = /^(openai|anthropic)-sub-[a-f0-9]{8}$/;
 const RESERVED_BUILTIN_PROVIDER_IDS = new Set(['anthropic', 'openai', 'gemini', 'xai', 'xd', 'cindy']);
 
+function isCustomProviderId(providerId: string | null | undefined): providerId is string {
+  return (
+    typeof providerId === 'string' &&
+    CUSTOM_PROVIDER_ID_RE.test(providerId) &&
+    !SPLIT_SUBSCRIPTION_PROVIDER_ID_RE.test(providerId) &&
+    !RESERVED_BUILTIN_PROVIDER_IDS.has(providerId) &&
+    !isByokProviderId(providerId)
+  );
+}
+
 export async function isMissingSavedCustomProvider(input: {
   providerId: string | null | undefined;
   providers: readonly { id: string }[];
@@ -50,11 +60,7 @@ export async function isMissingSavedCustomProvider(input: {
 }): Promise<boolean> {
   const { providerId } = input;
   if (
-    !providerId ||
-    !CUSTOM_PROVIDER_ID_RE.test(providerId) ||
-    SPLIT_SUBSCRIPTION_PROVIDER_ID_RE.test(providerId) ||
-    RESERVED_BUILTIN_PROVIDER_IDS.has(providerId) ||
-    isByokProviderId(providerId) ||
+    !isCustomProviderId(providerId) ||
     input.providers.some(provider => provider.id === providerId)
   ) {
     return false;
@@ -63,29 +69,88 @@ export async function isMissingSavedCustomProvider(input: {
   return exists === false;
 }
 
+export type StoredCustomProviderModelsReader = (id: string) => Promise<{
+  runtimes?: Partial<Record<'pi' | 'claude-code' | 'codex', { models: readonly { id: string }[] }>>;
+} | null>;
+
+export async function isMissingSavedCustomModel(input: {
+  providerId: string | null | undefined;
+  modelId: string | null | undefined;
+  agentKind: 'pi' | 'claude-code' | 'codex';
+  providers: readonly {
+    id: string;
+    models?: Partial<Record<'pi' | 'claude-code' | 'codex', readonly { id: string }[]>>;
+  }[];
+  readCustomProvider: StoredCustomProviderModelsReader;
+}): Promise<boolean> {
+  const { providerId, modelId, agentKind } = input;
+  if (!isCustomProviderId(providerId) || typeof modelId !== 'string' || !modelId.trim()) {
+    return false;
+  }
+  const activeProvider = input.providers.find(provider => provider.id === providerId);
+  if (!activeProvider) return false;
+  if (activeProvider.models?.[agentKind]?.some(model => model.id === modelId)) {
+    return false;
+  }
+  const stored = await input.readCustomProvider(providerId).catch(() => undefined);
+  if (!stored) return false;
+  const storedModels = stored.runtimes?.[agentKind]?.models;
+  if (!Array.isArray(storedModels)) return false;
+  return !storedModels.some(model => model.id === modelId);
+}
+
 export async function describeMissingColdPiConnection(input: {
   error: unknown;
   currentProviderId: string | null | undefined;
-  providers: readonly { id: string }[];
+  currentModel?: string | null;
+  providers: readonly {
+    id: string;
+    models?: Partial<Record<'pi' | 'claude-code' | 'codex', readonly { id: string }[]>>;
+  }[];
   providerExists: (id: string) => Promise<boolean>;
+  readCustomProvider?: StoredCustomProviderModelsReader;
   applyingOnSend?: boolean;
 }): Promise<{ category: string; detail: string } | null> {
   const { error, currentProviderId } = input;
   if (!(error instanceof ColdPiRehydrationError) || error.category !== 'bootstrap-failed') return null;
   const cause = error.cause instanceof AgentStartupStoppedError ? error.cause.cause : error.cause;
-  if (!(cause instanceof PiByomRouteAbsentError) || cause.providerId !== currentProviderId) return null;
-  if (!await isMissingSavedCustomProvider({
-    providerId: currentProviderId,
-    providers: input.providers,
-    providerExists: input.providerExists,
-  })) {
-    return null;
+  if (cause instanceof PiByomRouteAbsentError && cause.providerId === currentProviderId) {
+    if (!await isMissingSavedCustomProvider({
+      providerId: currentProviderId,
+      providers: input.providers,
+      providerExists: input.providerExists,
+    })) {
+      return null;
+    }
+    return {
+      category: 'current-provider-missing',
+      detail: `the previous model connection '${currentProviderId}' is missing on this computer` +
+        (input.applyingOnSend ? '; the message was not sent' : ''),
+    };
   }
-  return {
-    category: 'current-provider-missing',
-    detail: `the previous model connection '${currentProviderId}' is missing on this computer` +
-      (input.applyingOnSend ? '; the message was not sent' : ''),
-  };
+  if (
+    cause instanceof PiByomModelAbsentError &&
+    cause.providerId === currentProviderId &&
+    typeof input.currentModel === 'string' &&
+    cause.modelId === input.currentModel &&
+    input.readCustomProvider
+  ) {
+    if (!await isMissingSavedCustomModel({
+      providerId: currentProviderId,
+      modelId: input.currentModel,
+      agentKind: 'pi',
+      providers: input.providers,
+      readCustomProvider: input.readCustomProvider,
+    })) {
+      return null;
+    }
+    return {
+      category: 'current-model-missing',
+      detail: `the previous model '${input.currentModel}' is no longer offered by connection '${currentProviderId}'` +
+        (input.applyingOnSend ? '; the message was not sent' : ''),
+    };
+  }
+  return null;
 }
 
 export function sanitizeColdPiRehydrationReason(raw: unknown): string {

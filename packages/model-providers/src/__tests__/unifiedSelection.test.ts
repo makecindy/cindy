@@ -1270,6 +1270,51 @@ describe('uniqueRenamedSessionModelId', () => {
     provider.models.codex!.push(m('gpt-6-luna'));
     expect(uniqueRenamedSessionModelId(provider, 'gpt-6-luna', 'codex')).toBeNull();
   });
+
+  it('migrates a uniquely channel-prefixed custom provider model ID without guessing ambiguous or generic suffixes', () => {
+    const prefixed = {
+      id: 'my-relay',
+      source: 'user',
+      models: { pi: [m('百炼-deepseek-v4.1-flash-1214')] },
+    } as unknown as ProviderView;
+    expect(uniqueRenamedSessionModelId(prefixed, 'deepseek-v4.1-flash-1214', 'pi')).toBe('百炼-deepseek-v4.1-flash-1214');
+    expect(uniqueRenamedSessionModelId(prefixed, 'deepseek-v4.1-flash-1214', 'codex')).toBeNull();
+
+    const slashPrefixed = {
+      id: 'my-relay',
+      source: 'user',
+      models: { pi: [m('bailian/deepseek-v4.1-flash-1214')] },
+    } as unknown as ProviderView;
+    expect(uniqueRenamedSessionModelId(slashPrefixed, 'deepseek-v4.1-flash-1214', 'pi')).toBe('bailian/deepseek-v4.1-flash-1214');
+
+    const stripped = {
+      id: 'my-relay',
+      source: 'user',
+      models: { pi: [m('deepseek-v4.1-flash-1214')] },
+    } as unknown as ProviderView;
+    expect(uniqueRenamedSessionModelId(stripped, '百炼-deepseek-v4.1-flash-1214', 'pi')).toBe('deepseek-v4.1-flash-1214');
+
+    const ambiguous = {
+      id: 'my-relay',
+      source: 'user',
+      models: { pi: [m('百炼-deepseek-v4.1-flash-1214'), m('火山-deepseek-v4.1-flash-1214')] },
+    } as unknown as ProviderView;
+    expect(uniqueRenamedSessionModelId(ambiguous, 'deepseek-v4.1-flash-1214', 'pi')).toBeNull();
+
+    const genericSuffix = {
+      id: 'my-relay',
+      source: 'user',
+      models: { pi: [m('gemini-2.5-flash')] },
+    } as unknown as ProviderView;
+    expect(uniqueRenamedSessionModelId(genericSuffix, 'flash', 'pi')).toBeNull();
+
+    const builtin = {
+      id: 'xd',
+      source: 'builtin',
+      models: { pi: [m('百炼-deepseek-v4.1-flash-1214')] },
+    } as unknown as ProviderView;
+    expect(uniqueRenamedSessionModelId(builtin, 'deepseek-v4.1-flash-1214', 'pi')).toBeNull();
+  });
 });
 
 describe('admitted aliases in unified rows', () => {

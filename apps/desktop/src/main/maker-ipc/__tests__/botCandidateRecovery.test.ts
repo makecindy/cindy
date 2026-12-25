@@ -1626,3 +1626,28 @@ it('classifies connection-unreachable, billing depletion, and revoked-key errors
     expect(modelGroupFailureCooldown({ reason: 'LAZY_CREATE_FAILED', message: localGateMessage })).toBeNull();
   }
 });
+
+it('classifies Pi BYOM missing-model startup failures and custom 400 model_not_found turns for companion fallback', () => {
+  const byomStartupMissing = {
+    reason: 'LAZY_CREATE_FAILED',
+    message: "pi: BYOM provider 'my-relay' cannot serve model 'deepseek-v4.1-flash-1214' (provider absent, or it no longer offers this model); refusing to fall back to the Cindy gateway (would send prompts to the wrong endpoint).",
+  };
+  expect(isBotCandidateUnavailable(byomStartupMissing)).toBe(true);
+  expect(modelGroupFailureScope(byomStartupMissing)).toBe('model');
+  expect(modelGroupSwitchCause(byomStartupMissing, 'model')).toBe('unavailable');
+
+  const byomResolveFailed = {
+    reason: 'LAZY_CREATE_FAILED',
+    message: "pi: BYOM provider 'my-relay' cannot serve model 'deepseek-v4.1-flash-1214' (native provider resolution failed); refusing to fall back to the Cindy gateway (would send prompts to the wrong endpoint).",
+  };
+  expect(isBotCandidateUnavailable(byomResolveFailed)).toBe(false);
+
+  const custom400ModelNotFound = {
+    reason: 'model_unavailable',
+    errorStatus: 400,
+    message: '400: {"message":"unknown provider for model deepseek-v4.1-flash-1214","type":"invalid_request_error","code":"model_not_found","param":"model"}',
+  };
+  expect(isBotCandidateUnavailable(custom400ModelNotFound)).toBe(true);
+  expect(modelGroupFailureScope(custom400ModelNotFound)).toBe('model');
+  expect(modelGroupSwitchCause(custom400ModelNotFound, 'model')).toBe('unavailable');
+});

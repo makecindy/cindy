@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { openAcpSession, PiByomRouteAbsentError, type AcpLineTransport } from '@cindy/maker-core';
+import { openAcpSession, PiByomModelAbsentError, PiByomRouteAbsentError, type AcpLineTransport } from '@cindy/maker-core';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { BUNDLED_CATALOG, type Catalog, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { customProviders } from '../../localDb/schema.js';
@@ -1951,5 +1951,334 @@ describe('switching away from a deleted custom provider connection', () => {
 
     const scopedDeviceLink = setupDeletedCustomFixture({ contextTokens: 190_000 });
     await expect(scopedDeviceLink.apply({ origin: 'scoped', deviceLink: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  });
+});
+
+describe('switching away from a renamed or removed custom provider model (#25261)', () => {
+  function setupRenamedCustomModelFixture(options: {
+    source?: 'desktop' | 'bot';
+    contextTokens?: number;
+    contextWindow?: number;
+    targetWindow?: number | null;
+    targetWindowVerified?: boolean;
+    liveSession?: boolean;
+    piPreviewAction?: 'hot' | 'refresh' | 'rebuild';
+    oldModelStillOffered?: boolean;
+    customProviderLookupError?: Error;
+    sameProvider?: boolean;
+  } = {}) {
+    const id = 'renamed-custom-model-session';
+    const providerId = 'custom-relay';
+    const targetProviderId = options.sameProvider === false ? 'healthy-custom-conn' : providerId;
+    const oldModel = 'deepseek-v4.1-flash-1214';
+    const newModel = '百炼-deepseek-v4.1-flash-1214';
+    const targetWindow = options.targetWindow === undefined ? 128_000 : options.targetWindow;
+    const row = {
+      id,
+      source: options.source ?? 'desktop',
+      status: 'active',
+      agentKind: 'pi' as const,
+      agentDeviceId: null as string | null,
+      model: oldModel,
+      providerId,
+      effort: '',
+      fastMode: false,
+      remoteHostId: null as string | null,
+      orcaRole: null as 'worker' | 'lead' | null,
+      orcaRemoteLead: null as string | null,
+      clearedAt: null as number | null,
+      sdkSessionId: 'native-pi-history' as string | null,
+      contextTokens: options.contextTokens ?? 0,
+      contextWindow: options.contextWindow ?? 200_000,
+      lastTurnEndedAt: Date.now(),
+      workingDir: '/tmp/renamed-custom-model-work',
+      scheduledModelBaseline: null,
+    };
+    const offeredModels = [
+      {
+        id: newModel,
+        name: newModel,
+        contextWindow: targetWindow ?? undefined,
+        contextWindowVerified: targetWindow !== null && options.targetWindowVerified !== false,
+        efforts: [],
+        defaultEffort: null,
+        piApi: 'openai-completions' as const,
+      },
+      ...(options.oldModelStillOffered
+        ? [{
+            id: oldModel,
+            name: oldModel,
+            contextWindow: 200_000,
+            contextWindowVerified: true,
+            efforts: [],
+            defaultEffort: null,
+            piApi: 'openai-completions' as const,
+          }]
+        : []),
+    ];
+    const providers: ProviderView[] = [
+      {
+        id: providerId,
+        name: 'Custom Relay',
+        source: 'user',
+        connected: true,
+        agents: ['pi'],
+        routing: { pi: {} },
+        models: { pi: offeredModels },
+      } as unknown as ProviderView,
+      ...(options.sameProvider === false
+        ? [{
+            id: targetProviderId,
+            name: 'Other Healthy',
+            source: 'user',
+            connected: true,
+            agents: ['pi'],
+            routing: { pi: {} },
+            models: { pi: [offeredModels[0]!] },
+          } as unknown as ProviderView]
+        : []),
+    ];
+    const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+    const closeSession = vi.fn(async () => { active = undefined; });
+    let active: Record<string, unknown> | undefined = options.liveSession
+      ? {
+          id,
+          agentKind: 'pi',
+          model: oldModel,
+          remoteHostId: null,
+          isTurnRunning: () => false,
+          getUsageSnapshot: () => ({ contextTokens: row.contextTokens, contextWindow: row.contextWindow }),
+          getContextUsage: vi.fn(async () => ({ totalTokens: 0 })),
+          previewModelSwitch: vi.fn(async () => ({
+            action: options.piPreviewAction ?? 'hot',
+            targetContextWindow: targetWindow,
+            windowVerified: targetWindow !== null && options.targetWindowVerified !== false,
+          })),
+          setModel: vi.fn(async (next: string) => { if (active) active.model = next; }),
+          setEffort: vi.fn(async () => {}),
+          setFastMode: vi.fn(async () => {}),
+          getEffort: () => null,
+          getFastMode: () => false,
+        }
+      : undefined;
+    const rehydrate = vi.fn(async () => {
+      const cause = new PiByomModelAbsentError(
+        providerId,
+        oldModel,
+        `pi: BYOM provider '${providerId}' cannot serve model '${oldModel}' (provider absent, or it no longer offers this model); refusing to fall back to the Cindy gateway (would send prompts to the wrong endpoint).`,
+      );
+      throw new ColdPiRehydrationError('bootstrap-failed', `session ${id} bootstrap failed`, { cause });
+    });
+    const commitRebuild = vi.fn(async (_sid: string, handoff: string) => {
+      row.sdkSessionId = null;
+      row.contextTokens = 0;
+      handoffs.push(handoff);
+    });
+    const handoffs: string[] = [];
+    const rollover = createContextOverflowRollover({
+      getSessionRow: async () => row,
+      listMessages: async () => [{ role: 'user', content: 'Continue work after rename', clientId: 'u1', createdAt: 1 }],
+      findLatestRebuildMeta: async () => null,
+      getLiveSession: () => active as never,
+      rehydrateColdPiRuntimeForWindowVerification: rehydrate,
+      closeSession,
+      drainPersistQueue: async () => {},
+      commitRebuild,
+      setPendingHandoff: vi.fn(),
+      replayUserMessage: vi.fn(async () => ({ accepted: true })),
+      withCloseSuppressed: async (_sid, fn) => fn(),
+      log,
+    });
+    const pendingSwitches = createPendingAgentSwitchRegistry();
+    const select = createHandleSetModel(() => ({
+      maker: {
+        getSession: () => active,
+        getSessionMeta: async () => ({ id, agentKind: 'pi', model: row.model }),
+        closeSession,
+        listActiveSessions: () => (active ? [active] : []),
+        requiresCodexThreadHostTransfer: async () => false,
+      },
+      needsSubscriptionAccountHandoff: undefined,
+      agentSwitchPending: pendingSwitches,
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      assertReviewSettingsUnlocked: vi.fn(async () => {}),
+      canApplyAutomaticRuntimeSelection: () => true,
+      applyAgentDeviceRuntimeSelection: vi.fn(),
+      assertModelRouteUsable: vi.fn(async () => undefined),
+      agentSwitchDeps: {},
+      resolvePendingRuntimeAxisPatch: vi.fn(async (_sid, patch) => patch),
+      rehydrateColdPiRuntimeForWindowVerification: rehydrate,
+      updateScheduledPreference: vi.fn(async () => {}),
+      reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
+      log,
+      localModelWindowSwitchErrorCode: (code: string) => (isDeviceLinkInvoke() ? 'PRECONDITION_FAILED' : code),
+      wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      pendingCredentialSwitchHolder: null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      isSessionInTurn: () => false,
+      contextOverflowRolloverHolder: rollover,
+      getPendingCredentialSwitchTarget: () => undefined,
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      registerPendingCredentialSwitchForSession: vi.fn(async () => {}),
+      agentInputCoordinatorHolder: null,
+      getSessionDbAgentKind: () => 'pi',
+      broadcastSessionPatched: vi.fn(),
+      persistSessionFields: async (_sid: string, patch: Record<string, unknown>) => { Object.assign(row, patch); },
+      markRemoteSettingPersistedInsideHandler: vi.fn(),
+      getDesktopProviderService: () => ({ listProviders: async () => providers }),
+      resolveConfiguredContextWindow: (
+        _catalog: unknown, _kind: string, pid: string | null, modelId: string,
+        budget?: number | null, verification?: 'required',
+      ) => {
+        if (pid !== targetProviderId || modelId !== newModel) return null;
+        if (options.targetWindowVerified === false) {
+          return verification === 'required' ? null : (budget ?? null);
+        }
+        return targetWindow;
+      },
+      readStoredSessionContextWindowBudget: async () => null,
+      listSshCodexProviders: async () => [],
+      getCodexProxyAuthInjectionState: () => null,
+      recordSessionContextSnapshot: vi.fn(async () => {}),
+    } as unknown as SessionRuntimeSelectionPorts));
+    const storedRuntimes = JSON.stringify({
+      pi: {
+        baseUrl: 'https://relay.example.invalid/v1',
+        models: offeredModels.map(entry => ({ id: entry.id, name: entry.name })),
+      },
+    });
+    setCurrentDbClient({
+      drizzle: {
+        select: () => ({
+          from: (table: unknown) => ({
+            where: () => ({
+              orderBy: () => ({ limit: async () => [] }),
+              limit: async () => [row],
+              get: async () => {
+                if (table === customProviders) {
+                  if (options.customProviderLookupError) throw options.customProviderLookupError;
+                  return { id: providerId, name: 'Custom Relay', runtimes: storedRuntimes, auth: null, sortOrder: 0, createdAt: 1, updatedAt: 1 };
+                }
+                return row;
+              },
+            }),
+          }),
+        }),
+      },
+    } as never, 'fixture-owner');
+    setSessionProvider(id, providerId);
+    const cleanup = () => {
+      forgetSessionLastLiveUsage(id);
+      clearSessionProvider(id);
+      clearSessionRuntimeControlState(id);
+    };
+    return {
+      id,
+      row,
+      rehydrate,
+      commitRebuild,
+      handoffs,
+      closeSession,
+      cleanup,
+      apply: (opts: {
+        source?: 'user' | 'agent' | 'fallback';
+        configStaged?: boolean;
+        persistRenamedSessionModel?: boolean;
+        applyingUserSelectionOnSend?: boolean;
+        origin?: 'owner' | 'scoped';
+        deviceLink?: boolean;
+      } = {}) => {
+        const run = () => select(id, newModel, targetProviderId, undefined, undefined, {
+          source: opts.source ?? 'user',
+          applyingUserSelectionOnSend: opts.applyingUserSelectionOnSend ?? true,
+          ...(opts.configStaged ? { configStaged: true } : {}),
+          ...(opts.persistRenamedSessionModel ? { persistRenamedSessionModel: true } : {}),
+          ...(opts.origin ? { deviceLinkModelSelectionOrigin: opts.origin } : {}),
+        });
+        return opts.deviceLink
+          ? runDeviceLinkInvokeContext({ channel: 'maker:set-model', controllerId: 'phone-1',
+              modelSelectionOrigin: opts.origin } as never, run)
+          : run();
+      },
+    };
+  }
+
+  it.each(['local', 'owner'] as const)(
+    'recovers a cold Pi task switching to a renamed model on the same custom provider when contextTokens is 0 (%s)',
+    async (entry) => {
+      const f = setupRenamedCustomModelFixture({ liveSession: false, contextTokens: 0 });
+      try {
+        await expect(f.apply(entry === 'owner' ? { origin: 'owner', deviceLink: true } : {}))
+          .resolves.toMatchObject({ deferred: false, superseded: false });
+        expect(f.rehydrate).toHaveBeenCalledOnce();
+        expect(f.commitRebuild).toHaveBeenCalledOnce();
+        expect(f.handoffs[0]).toContain('Continue work after rename');
+        expect(f.row).toMatchObject({ model: '百炼-deepseek-v4.1-flash-1214', providerId: 'custom-relay', sdkSessionId: null });
+      } finally {
+        f.cleanup();
+      }
+    },
+  );
+
+  it('recovers a live Pi task switching to a renamed model on the same custom provider when contextTokens is 0', async () => {
+    const f = setupRenamedCustomModelFixture({ liveSession: true, piPreviewAction: 'hot', contextTokens: 0 });
+    try {
+      await expect(f.apply()).resolves.toMatchObject({ deferred: false, superseded: false });
+      expect(f.commitRebuild).toHaveBeenCalledOnce();
+      expect(f.handoffs[0]).toContain('Continue work after rename');
+      expect(f.row).toMatchObject({ model: '百炼-deepseek-v4.1-flash-1214', providerId: 'custom-relay', sdkSessionId: null });
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  it('recovers send-time renamed custom model migration with persistRenamedSessionModel when contextTokens is 0', async () => {
+    const f = setupRenamedCustomModelFixture({ liveSession: false, contextTokens: 0 });
+    try {
+      await expect(f.apply({ source: 'agent', persistRenamedSessionModel: true }))
+        .resolves.toMatchObject({ deferred: false, superseded: false });
+      expect(f.commitRebuild).toHaveBeenCalledOnce();
+      expect(f.row).toMatchObject({ model: '百炼-deepseek-v4.1-flash-1214', providerId: 'custom-relay', sdkSessionId: null });
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  it('recovers a companion default session via configStaged reconciliation and fallback when its saved custom model was renamed', async () => {
+    const reconciled = setupRenamedCustomModelFixture({ source: 'bot', liveSession: false, contextTokens: 0 });
+    try {
+      await expect(reconciled.apply({ source: 'user', configStaged: true })).resolves.toMatchObject({ deferred: false, superseded: false });
+      expect(reconciled.commitRebuild).toHaveBeenCalledOnce();
+      expect(reconciled.row).toMatchObject({ model: '百炼-deepseek-v4.1-flash-1214', providerId: 'custom-relay', sdkSessionId: null });
+    } finally {
+      reconciled.cleanup();
+    }
+
+    const fallback = setupRenamedCustomModelFixture({ source: 'bot', liveSession: true, piPreviewAction: 'hot', contextTokens: 0, sameProvider: false });
+    try {
+      await expect(fallback.apply({ source: 'fallback' })).resolves.toMatchObject({ deferred: false, superseded: false });
+      expect(fallback.commitRebuild).toHaveBeenCalledOnce();
+      expect(fallback.row).toMatchObject({ model: '百炼-deepseek-v4.1-flash-1214', providerId: 'healthy-custom-conn', sdkSessionId: null });
+    } finally {
+      fallback.cleanup();
+    }
+  });
+
+  it('stays fail-closed when the old custom model is still offered or the target window is unverified', async () => {
+    const stillOffered = setupRenamedCustomModelFixture({ liveSession: true, piPreviewAction: 'hot', contextTokens: 0, oldModelStillOffered: true });
+    try {
+      await expect(stillOffered.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+      expect(stillOffered.commitRebuild).not.toHaveBeenCalled();
+    } finally {
+      stillOffered.cleanup();
+    }
+
+    const unverifiedTarget = setupRenamedCustomModelFixture({ liveSession: true, piPreviewAction: 'hot', contextTokens: 0, targetWindow: null, targetWindowVerified: false });
+    try {
+      await expect(unverifiedTarget.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+      expect(unverifiedTarget.commitRebuild).not.toHaveBeenCalled();
+    } finally {
+      unverifiedTarget.cleanup();
+    }
   });
 });

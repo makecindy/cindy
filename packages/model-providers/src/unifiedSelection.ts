@@ -76,15 +76,35 @@ export function findCatalogModel(
   return undefined;
 }
 
+const MULTI_SEGMENT_MODEL_ID_RE = /[-./:]/;
+
+function matchesCustomChannelPrefixRename(baseId: string, candidateId: string): boolean {
+  if (!baseId || candidateId.length <= baseId.length || !candidateId.endsWith(baseId)) return false;
+  const prefix = candidateId.slice(0, candidateId.length - baseId.length);
+  const sep = prefix.at(-1);
+  const label = prefix.slice(0, -1);
+  if (!label) return false;
+  if (sep === '/' || sep === ':') return true;
+  return sep === '-' && !label.includes('-') && MULTI_SEGMENT_MODEL_ID_RE.test(baseId);
+}
+
 export function uniqueRenamedSessionModelId(
   provider: Provider | ProviderView | undefined,
   savedModelId: string,
   agent: AgentKind,
 ): string | null {
   if (!provider || getModel(provider, savedModelId, agent)) return null;
-  const matches = (provider.models[agent] ?? []).filter(candidate =>
+  const models = provider.models[agent] ?? [];
+  const bridgeMatches = models.filter(candidate =>
     candidate.id !== savedModelId && unifiedModelKeyId(candidate.id) === savedModelId);
-  return matches.length === 1 ? matches[0]!.id : null;
+  if (bridgeMatches.length === 1) return bridgeMatches[0]!.id;
+  if (bridgeMatches.length > 1 || !('source' in provider) || provider.source !== 'user') return null;
+  const customMatches = models.filter(candidate =>
+    candidate.id !== savedModelId && (
+      matchesCustomChannelPrefixRename(savedModelId, candidate.id) ||
+      matchesCustomChannelPrefixRename(candidate.id, savedModelId)
+    ));
+  return customMatches.length === 1 ? customMatches[0]!.id : null;
 }
 
 export function resolveWireModelId(

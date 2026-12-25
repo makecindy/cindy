@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PiByomRouteAbsentError } from '@cindy/maker-core';
+import { PiByomModelAbsentError, PiByomRouteAbsentError } from '@cindy/maker-core';
 import { createIpcError } from '../../../shared/ipc-errors';
 import {
   classifyColdPiRehydrationOutcome,
@@ -9,6 +9,7 @@ import {
 import {
   ColdPiRehydrationError,
   describeMissingColdPiConnection,
+  isMissingSavedCustomModel,
   isMissingSavedCustomProvider,
   reportColdPiRehydrationFailure,
 } from '../coldPiRehydrationFailure';
@@ -125,6 +126,65 @@ describe('cold Pi rehydration for window verification (#5508)', () => {
     await expect(isMissingSavedCustomProvider({
       providerId: 'db-failed', providers: [], providerExists: async () => { throw new Error('sqlite busy'); },
     })).resolves.toBe(false);
+  });
+
+  it('verifies missing saved custom provider models and classifies PiByomModelAbsentError strictly', async () => {
+    const providerId = 'custom-relay';
+    const oldModel = 'deepseek-v4.1-flash-1214';
+    const newModel = '百炼-deepseek-v4.1-flash-1214';
+    const providers = [{ id: providerId, models: { pi: [{ id: newModel }] } }];
+    const readCustomProvider = async () => ({ runtimes: { pi: { models: [{ id: newModel }] } } });
+
+    await expect(isMissingSavedCustomModel({
+      providerId, modelId: oldModel, agentKind: 'pi', providers, readCustomProvider,
+    })).resolves.toBe(true);
+    await expect(isMissingSavedCustomModel({
+      providerId, modelId: newModel, agentKind: 'pi', providers, readCustomProvider,
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomModel({
+      providerId, modelId: oldModel, agentKind: 'pi', providers: [], readCustomProvider,
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomModel({
+      providerId, modelId: oldModel, agentKind: 'pi', providers,
+      readCustomProvider: async () => ({ runtimes: {} }),
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomModel({
+      providerId, modelId: oldModel, agentKind: 'pi', providers,
+      readCustomProvider: async () => ({ runtimes: { pi: { models: [{ id: oldModel }] } } }),
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomModel({
+      providerId, modelId: oldModel, agentKind: 'pi', providers,
+      readCustomProvider: async () => { throw new Error('sqlite busy'); },
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomModel({
+      providerId: 'openai', modelId: oldModel, agentKind: 'pi',
+      providers: [{ id: 'openai', models: { pi: [{ id: newModel }] } }], readCustomProvider,
+    })).resolves.toBe(false);
+
+    const { rehydrate } = harness({ bootstrapSession: async () => {
+      throw new PiByomModelAbsentError(providerId, oldModel, 'model absent');
+    } });
+    const rehydrateErr = await failure(rehydrate('s-1'));
+    await expect(describeMissingColdPiConnection({
+      error: rehydrateErr,
+      currentProviderId: providerId,
+      currentModel: oldModel,
+      providers,
+      providerExists: async () => true,
+      readCustomProvider,
+      applyingOnSend: true,
+    })).resolves.toEqual({
+      category: 'current-model-missing',
+      detail: `the previous model '${oldModel}' is no longer offered by connection '${providerId}'; the message was not sent`,
+    });
+    await expect(describeMissingColdPiConnection({
+      error: rehydrateErr,
+      currentProviderId: providerId,
+      currentModel: 'other-model',
+      providers,
+      providerExists: async () => true,
+      readCustomProvider,
+    })).resolves.toBeNull();
   });
 
   it('does nothing when the runtime is already live', async () => {
