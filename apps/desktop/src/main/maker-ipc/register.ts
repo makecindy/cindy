@@ -7977,6 +7977,29 @@ function dispatchAgentIslandUserPrompt(sessionId: string): void {
   }
 }
 
+function dispatchAgentIslandTurn(sessionId: string): boolean {
+  try {
+    return getAgentIslandService()?.handleTurnDispatching(sessionId) ?? false;
+  } catch (error) {
+    log.warn('Agent Island turn dispatch update failed', {
+      sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
+
+function restoreAgentIslandStop(sessionId: string): void {
+  try {
+    getAgentIslandService()?.handleTurnUndispatchedAfterStop(sessionId);
+  } catch (error) {
+    log.warn('Agent Island stop restore failed', {
+      sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 function commitAgentIslandUserPrompt(sessionId: string, clientId: string | undefined): void {
   if (!shouldNotifyAgentIslandForSession(sessionId)) return;
   try {
@@ -8810,6 +8833,8 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
 };
 
 const sessionTurnObserverDependencies = {
+  onTurnDispatching: dispatchAgentIslandTurn,
+  onTurnUndispatchedAfterStop: restoreAgentIslandStop,
   onLocalTurnTerminal: settleDirectProviderDispatch,
   onProviderInitiatedTurn: (session: Session, generation: number) =>
     agentInputCoordinatorHolder?.noteProviderInitiatedTurn(session.id, generation),

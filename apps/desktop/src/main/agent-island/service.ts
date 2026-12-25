@@ -1502,6 +1502,17 @@ export class AgentIslandService {
     this.replacementTurnDispatchingSessionIds.add(sessionId);
   }
 
+  handleTurnDispatching(sessionId: string): boolean {
+    if (!this.stoppedSessionIds.delete(sessionId)) return false;
+    this.replacementTurnPendingSessionIds.add(sessionId);
+    this.handleUserPromptDispatching(sessionId);
+    return true;
+  }
+
+  handleTurnUndispatchedAfterStop(sessionId: string): void {
+    this.handleSessionStopped(sessionId, this.stoppedProviderTurnIdBySession.get(sessionId) ?? null);
+  }
+
   isInteractionCurrent(sessionId: string, interactionEpoch: number): boolean {
     if (this.interactionEpochBySession.get(sessionId) !== interactionEpoch) return false;
     if (this.stoppedSessionIds.has(sessionId)) return false;
