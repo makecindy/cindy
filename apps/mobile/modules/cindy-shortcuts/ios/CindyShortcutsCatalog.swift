@@ -291,13 +291,30 @@ public enum CindyShortcutsStore {
     loadCatalog()?.companions ?? []
   }
 
+  private static func currentCatalogAccountId(in root: URL?) -> String? {
+    guard let accountId = loadCatalog(in: root)?.accountId?
+      .trimmingCharacters(in: .whitespacesAndNewlines),
+      !accountId.isEmpty
+    else {
+      return nil
+    }
+    return accountId
+  }
+
   public static func loadCachedTaskStatus(
     expectedAccountId: String? = nil,
     in root: URL? = containerURL()
   ) -> CindyShortcutTaskStatus? {
-    guard let catalog = loadCatalog(in: root) else { return nil }
+    guard let catalog = loadCatalog(in: root),
+          let currentAccountId = catalog.accountId?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+          !currentAccountId.isEmpty
+    else {
+      return nil
+    }
     if let expectedAccountId {
-      guard !expectedAccountId.isEmpty, catalog.accountId == expectedAccountId else { return nil }
+      let trimmedExpected = expectedAccountId.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmedExpected.isEmpty, trimmedExpected == currentAccountId else { return nil }
     }
     return catalog.taskStatus
   }
@@ -307,12 +324,16 @@ public enum CindyShortcutsStore {
     expectedAccountId: String? = nil,
     in root: URL? = containerURL()
   ) -> CindyShortcutQuotaReading? {
-    guard let envelope = loadUsageEnvelope(in: root) else { return nil }
+    guard let currentAccountId = currentCatalogAccountId(in: root) else { return nil }
     if let expectedAccountId {
-      guard !expectedAccountId.isEmpty, envelope.accountId == expectedAccountId else { return nil }
-    } else if let catalogAccountId = loadCatalog(in: root)?.accountId,
-              !catalogAccountId.isEmpty,
-              envelope.accountId != catalogAccountId {
+      let trimmedExpected = expectedAccountId.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmedExpected.isEmpty, trimmedExpected == currentAccountId else { return nil }
+    }
+    guard let envelope = loadUsageEnvelope(in: root),
+          let envelopeAccountId = envelope.accountId?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+          envelopeAccountId == currentAccountId
+    else {
       return nil
     }
     let requested = (deviceId?.isEmpty == false && deviceId != "auto") ? deviceId : nil

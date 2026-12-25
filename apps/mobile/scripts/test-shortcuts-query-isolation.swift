@@ -222,6 +222,65 @@ enum ShortcutsQueryIsolationTest {
     }
     precondition(staleQuotaAfterSwitch == nil, "refreshLive=false must not return Account A usage snapshot once catalog moved to Account B")
 
-    print("PASS: shortcuts native query isolation verified (not_signed_in, timed_out, native cancel/timeout, account-scoped fallback)")
+    let lateAccountAFailureOnB = try await CindyShortcutsQueryResolver.resolveSubscriptionQuota(
+      requestedDeviceId: nil,
+      refreshLive: true,
+      containerURL: root
+    ) { _, _, _ in
+      ["ok": false, "errorCode": "failed", "accountId": "account-A"]
+    }
+    precondition(lateAccountAFailureOnB == nil, "Late Account A live failure must not return Account A usage snapshot once catalog moved to Account B")
+
+    try FileManager.default.removeItem(at: root.appendingPathComponent(CindyShortcutsStore.catalogFileName))
+    let quotaWithoutCatalog = try await CindyShortcutsQueryResolver.resolveSubscriptionQuota(
+      requestedDeviceId: nil,
+      refreshLive: false,
+      containerURL: root
+    ) { _, _, _ in
+      fatalError("refreshLive=false must not call bridge")
+    }
+    precondition(quotaWithoutCatalog == nil, "refreshLive=false must refuse usage snapshot when catalog has been cleared")
+
+    let lateFailureWithoutCatalog = try await CindyShortcutsQueryResolver.resolveSubscriptionQuota(
+      requestedDeviceId: nil,
+      refreshLive: true,
+      containerURL: root
+    ) { _, _, _ in
+      ["ok": false, "errorCode": "failed", "accountId": "account-A"]
+    }
+    precondition(lateFailureWithoutCatalog == nil, "Late live failure must refuse usage snapshot when catalog has been cleared")
+
+    let catalogWithoutAccount: [String: Any] = [
+      "version": 1,
+      "updatedAtMs": 1_700_000_002_000.0,
+      "computers": [],
+      "companions": [],
+      "taskStatus": [
+        "waitingCount": 1,
+        "unreadCount": 0,
+        "runningCount": 0,
+        "updatedAtMs": 1_700_000_002_000.0,
+      ],
+    ]
+    try JSONSerialization.data(withJSONObject: catalogWithoutAccount)
+      .write(to: root.appendingPathComponent(CindyShortcutsStore.catalogFileName), options: .atomic)
+    let quotaWithoutCatalogAccount = try await CindyShortcutsQueryResolver.resolveSubscriptionQuota(
+      requestedDeviceId: nil,
+      refreshLive: false,
+      containerURL: root
+    ) { _, _, _ in
+      fatalError("refreshLive=false must not call bridge")
+    }
+    precondition(quotaWithoutCatalogAccount == nil, "refreshLive=false must refuse usage snapshot when catalog lacks accountId")
+
+    let taskWithoutCatalogAccount = try await CindyShortcutsQueryResolver.resolveTaskStatus(
+      refreshLive: false,
+      containerURL: root
+    ) { _, _, _ in
+      fatalError("refreshLive=false must not call bridge")
+    }
+    precondition(taskWithoutCatalogAccount == nil, "refreshLive=false must refuse cached task status when catalog lacks accountId")
+
+    print("PASS: shortcuts native query isolation verified (not_signed_in, timed_out, native cancel/timeout, account-scoped fallback, cleared/mismatched catalog)")
   }
 }
