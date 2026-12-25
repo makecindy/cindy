@@ -2639,7 +2639,10 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       : new Map<string, BotGroupExecutionFailureView[]>()),
     [group.executionFailures, messages, group.members, selfActorId],
   );
-  const quotableMessages = useMemo(() => messages.map(mobileGroupQuoteSource), [messages]);
+  const quotableMessageMap = useMemo(
+    () => new Map(messages.map(message => [message.id, mobileGroupQuoteSource(message)])),
+    [messages],
+  );
   const { messages: displayMessages, joinedNamesByMessageId } = useMemo(
     () => (threadRootId ? { messages, joinedNamesByMessageId: new Map<string, readonly string[]>() } : collapseBotGroupMemberJoined(messages)),
     [messages, threadRootId],
@@ -2942,7 +2945,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
           onRichSend={onRichSend ? text => onRichSend(text, message) : undefined}
           topic={!!threadRootId} isRoot={isRoot} active={active} interactive={!selectedImages && (!longRoot || expandedRoot)} onOpenDiagram={onOpenDiagram ? source => onOpenDiagram(source, message) : undefined} onRetrySource={onRetrySource} message={displayMessage} continued={topicCardMode ? false : continued} inlineDate={inlineDate} repeatsOwnMinute={repeatsOwnMinute} timelineDay={timelineDay} dateLabels={dateLabels} member={message.authorBotId ? memberById.get(message.authorBotId) : undefined}
           onMentionMember={onMentionMember} assistantEnabled={group.assistantEnabled}
-          quoteDisplay={message.quote ? resolveBotGroupQuote(message.quote, quotableMessages, message.threadRootId) : undefined}
+          quoteDisplay={message.quote ? resolveBotGroupQuote(message.quote, quotableMessageMap, message.threadRootId) : undefined}
           onLocateQuote={message.quote && onLocateMessage ? () => onLocateMessage(message.quote!.messageId) : undefined}
           members={group.members} deviceId={deviceId} online={online} identityFor={identityFor} mentionLabels={mentionLabels}
           mentionContext={{ members: group.members, mentions: message.mentions, serverBacked: !!group.serverBacked,
@@ -3114,7 +3117,7 @@ function MobileTopicCardBody({ children }: { children: ReactNode }) {
   </View>;
 }
 
-function BotGroupTimelineItem({
+const BotGroupTimelineItem = memo(function BotGroupTimelineItem({
   groupId, historyRevision, message, footer, shareThreadHeader, onLongPressMessage, highlighted = false, highlightNonce = 0, topic = false, isRoot = false, topicCardMode = false, onOpenTopicCard, onRetrySource, continued = false, inlineDate = false, repeatsOwnMinute, timelineDay, dateLabels, quoteDisplay, onLocateQuote, member, members, deviceId, online, identityFor, mentionLabels, mentionContext, resolveMedia, resolveServerMedia, canContinue, continuing, onContinue,
   plan, planMessages, runningSince, planActionable, planReassignable, planPending, onPlanAction, onEditStep, onPlanAutoContinue, onOpenDiagram, onChooseComputer, onMentionMember, assistantEnabled, interactive = true, active = true,
   joinedNames, joinedExpanded = false, onToggleJoinedExpanded, onRichSend,
@@ -3558,7 +3561,7 @@ function BotGroupTimelineItem({
     </GroupMessageOriginal>
     {footer}
   </View>;
-}
+});
 
 const BotGroupMessageFooterSlot = memo(function BotGroupMessageFooterSlot({
   groupId,

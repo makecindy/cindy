@@ -984,7 +984,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     return () => publishDetail?.(null);
   }, [direct, group, confirmed, publishDetail]);
   const headerGroup = group ?? listed;
-  const members = useStableByKey(headerGroup?.members ?? [], JSON.stringify(headerGroup?.members ?? []));
+  const rawMembers = headerGroup?.members;
+  const membersKey = useMemo(() => JSON.stringify(rawMembers ?? []), [rawMembers]);
+  const members = useStableByKey(rawMembers ?? [], membersKey);
   const memberById = useMemo(() => new Map(members.map((member) => [member.botId, member])), [members]);
   const displayName = useCallback((member: BotGroupMemberView) => botGroupMemberDisplayName(member), []);
   const avatarById = useMemo(() => new Map(members.map((member) => [member.botId, {
@@ -1157,19 +1159,23 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     () => (unverifiedOriginals.size > 0 ? realMessages.filter((message) => !unverifiedOriginals.has(message.id)) : realMessages),
     [realMessages, unverifiedOriginals],
   );
+  const quoteSourceMap = useMemo(
+    () => new Map(quoteSources.map((message) => [message.id, message])),
+    [quoteSources],
+  );
   const quoteDisplayCache = useRef(new Map<string, { key: string; display: BotGroupQuoteDisplay }>());
   const quoteDisplays = useMemo(() => {
     const next = new Map<string, { key: string; display: BotGroupQuoteDisplay }>();
     for (const message of rows) {
       if (!message.quote) continue;
-      const display = resolveBotGroupQuote(message.quote, quoteSources);
+      const display = resolveBotGroupQuote(message.quote, quoteSourceMap);
       const key = JSON.stringify(display);
       const cached = quoteDisplayCache.current.get(message.id);
       next.set(message.id, cached && cached.key === key ? cached : { key, display });
     }
     quoteDisplayCache.current = next;
     return next;
-  }, [rows, quoteSources]);
+  }, [rows, quoteSourceMap]);
 
   const latestIncomingAt = useMemo(() => realMessages.reduce((latest, message) =>
     (message.kind === 'message' || message.kind === 'plan') && (message.authorKind === 'bot' || message.isSelf === false)
@@ -2486,7 +2492,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   reactionReads={reactionReads}
                   reactionRevision={messageReactionRevision(group, message.id)}
                   readOnly={Boolean(group.archived || group.dissolvedAt)}
-                  onRichSend={text => sendRichAnswer(text, message)}
+                  onRichSend={sendRichAnswer}
                   quoteDisplay={quoteDisplays.get(message.id)?.display}
                   onLocateQuote={onLocateQuote}
                   onQuote={quotable ? onQuote : undefined}

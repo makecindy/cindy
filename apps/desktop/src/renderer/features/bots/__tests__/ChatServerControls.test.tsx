@@ -1107,18 +1107,18 @@ describe('chat interaction controls', () => {
 
   it('retains the loaded Thread when a full adjacent page of replies arrives', async () => {
     const replies = (start: number) => Array.from({ length: 50 }, (_, i) => ({
-      ...message, id: `reply-${start + i}`, sequence: start + i, content: `Reply ${start + i}`, reactions: [],
+      ...message, id: `reply-${start + i}`, sequence: start + i, content: `Reply ${start + i}`,
+      reactions: start + i === 51 ? message.reactions : [],
     }));
     mocks.thread.mockResolvedValueOnce({ ok: true, root: message, replies: replies(2), hasMore: false })
       .mockResolvedValue({ ok: true, root: message, replies: replies(52), hasMore: true });
     render(<ChatThreadPanel group={group} rootId="root" onClose={vi.fn()} />);
-    const oldRow = (await screen.findByText('Reply 2')).closest('article');
-    const root = screen.getByText('Root message').closest('article')!;
-    fireEvent.click(within(root).getByRole('button', { name: k('reactionCount') }));
+    const oldRow = (await screen.findByText('Reply 51')).closest('article')!;
+    fireEvent.click(within(oldRow).getByRole('button', { name: k('reactionCount') }));
     act(() => shareSelectionStore.enter('bot-group:room:thread:root'));
     await screen.findByText('Reply 101');
-    expect(screen.getByText('Reply 2').closest('article')).toBe(oldRow);
-    expect(screen.getByText('Reply 51')).toBeTruthy();
+    expect(screen.getByText('Reply 51').closest('article')).toBe(oldRow);
+    expect(screen.getByText('Reply 2')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' })).toBeNull();
   });
 
