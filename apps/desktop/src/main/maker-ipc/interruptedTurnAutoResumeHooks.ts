@@ -230,6 +230,9 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
         log.debug('interrupted-turn auto-resume not granted', {
           sessionId,
           action: decision.action,
+          ...(groupRecovery && decision.action === 'exhausted'
+            ? { stop: 'recovery-budget-exhausted', budget: decision.reason }
+            : {}),
         });
         if (signals.reason === 'codex_reconnect_stalled') {
           if (decision.action === 'exhausted') signals.recordReconnectHandoff?.('exhausted');
