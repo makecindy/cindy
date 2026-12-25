@@ -1,7 +1,5 @@
 import { constants, createReadStream, promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { Transform, type Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import type { MigrationFile, MigrationFileRef } from '@cindy/device-link';
 
 import { sanitizeSaveFileName } from '../cindy-brain/dirDeposit.js';
@@ -10,6 +8,12 @@ import { assertDiskCapacity } from '../task-migration/resources.js';
 import { receiveParts } from '../task-migration/transferParts.js';
 import type { ChatFileDeps, ChatFileFetchArgs, ChatFileFetchResult } from './chat-file.js';
 import { isForbiddenError, isSymlinkEscapeError, toWorkdirRel } from './chat-file.js';
+import {
+  cleanupStagingDirCore,
+  downloadSshDirectoryCore,
+  throwIfDownloadAborted as throwIfAborted,
+  type SshTarStream,
+} from './chatDownloadCore.js';
 import { isWorkdirRoot } from '../../shared/workdirPath.js';
 import { isTransientDeviceExportStatusError } from './device-export-status-error.js';
 import { extractDirectoryArchive } from './dir-archive.js';
@@ -34,39 +38,7 @@ export type ChatDownloadResult =
       message?: string;
     };
 
-export interface SshTarStream {
-  stream: Readable;
-  done: Promise<number | null>;
-  stderr(): string;
-  kill(): void;
-}
-
-function throwIfAborted(signal?: AbortSignal): void {
-  if (signal?.aborted) throw new Error('DOWNLOAD_CANCELLED');
-}
-
-function isPrematureCloseError(err: unknown): boolean {
-  return (err as NodeJS.ErrnoException | null)?.code === 'ERR_STREAM_PREMATURE_CLOSE';
-}
-
-function waitForTarDone(done: Promise<number | null>, signal?: AbortSignal): Promise<number | null> {
-  if (!signal) return done;
-  if (signal.aborted) return Promise.reject(new Error('DOWNLOAD_CANCELLED'));
-  return new Promise<number | null>((resolve, reject) => {
-    const onAbort = () => reject(new Error('DOWNLOAD_CANCELLED'));
-    signal.addEventListener('abort', onAbort, { once: true });
-    done.then(
-      (code) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(code);
-      },
-      (err) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(err);
-      },
-    );
-  });
-}
+export type { SshTarStream };
 
 export interface ChatDownloadDeps extends Pick<ChatFileDeps, 'sshStat' | 'sshStatAbs' | 'deviceStat'> {
   downloadsDir(): string;
@@ -277,65 +249,15 @@ async function downloadSshDirectory(
   deps: ChatDownloadDeps,
   signal?: AbortSignal,
 ): Promise<number> {
-  throwIfAborted(signal);
-  const tar = await deps.sshTar(hostId, absDir);
-  let killed = false;
-  const killTar = () => {
-    if (killed) return;
-    killed = true;
-    tar.kill();
-  };
-  if (signal?.aborted) {
-    killTar();
-    tar.stream.destroy();
-    throw new Error('DOWNLOAD_CANCELLED');
-  }
-  const onAbort = () => killTar();
-  signal?.addEventListener('abort', onAbort, { once: true });
-  let received = 0;
-  const count = new Transform({
-    transform(chunk: Buffer, _enc, done) {
-      received += chunk.length;
-      onProgress(received, 0, 'download');
-      done(null, chunk);
+  return downloadSshDirectoryCore(
+    root,
+    {
+      openTar: () => deps.sshTar(hostId, absDir),
+      extractArchive: extractDirectoryArchive,
+      onProgress,
     },
-  });
-  let skipped: number;
-  try {
-    const piped = pipeline(tar.stream, count, { signal });
-    const extracted = extractDirectoryArchive(count, root, { signal }).catch((err: unknown) => {
-      count.destroy(err as Error);
-      throw err;
-    });
-    const [pipeResult, extractResult] = await Promise.allSettled([piped, extracted]);
-    if (pipeResult.status === 'rejected' || extractResult.status === 'rejected') {
-      if (pipeResult.status === 'rejected' && !isPrematureCloseError(pipeResult.reason)) {
-        throw pipeResult.reason;
-      }
-      if (extractResult.status === 'rejected' && !isPrematureCloseError(extractResult.reason)) {
-        throw extractResult.reason;
-      }
-      throw pipeResult.status === 'rejected'
-        ? pipeResult.reason
-        : (extractResult as PromiseRejectedResult).reason;
-    }
-    skipped = extractResult.value;
-    tar.stream.destroy();
-    throwIfAborted(signal);
-    const code = await waitForTarDone(tar.done, signal);
-    throwIfAborted(signal);
-    if (code === 0) return skipped;
-    if (code == null || received === 0) {
-      throw new Error(`remote tar failed (${code}): ${tar.stderr()}`);
-    }
-    return skipped + 1;
-  } catch (err) {
-    killTar();
-    tar.stream.destroy();
-    throw signal?.aborted ? new Error('DOWNLOAD_CANCELLED') : err;
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-  }
+    signal,
+  );
 }
 
 export async function downloadChatEntry(
@@ -470,17 +392,6 @@ export async function downloadChatEntry(
   } catch (err) {
     return { ok: false, code: errorCode(err), message: String(err) };
   } finally {
-    if (staging) {
-      const dir = staging;
-      await fsp
-        .rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
-        .catch((err) => {
-          log.warn('failed to remove chat download staging directory', {
-            staging: path.basename(dir),
-            code: (err as NodeJS.ErrnoException | null)?.code,
-            message: err instanceof Error ? err.message : String(err),
-          });
-        });
-    }
+    if (staging) await cleanupStagingDirCore(staging, { logger: log });
   }
 }
