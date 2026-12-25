@@ -386,11 +386,20 @@ export class MemoryStorage {
           fileText = `${updated}\n`;
         } else if (!current.hasFrontmatter) {
           const trimmedBody = changes.body.trim();
-          const cleanTitle = changes.title.replace(/\r?\n/g, ' ').trim();
-          const hasH1 = /^#\s+[^\r\n]*/.test(trimmedBody);
-          fileText = hasH1
-            ? `${trimmedBody.replace(/^#\s+[^\r\n]*/, () => `# ${cleanTitle}`)}\n`
-            : `# ${cleanTitle}\n\n${trimmedBody}\n`;
+          const cleanTitle = changes.title.replace(/\s+/g, ' ').trim();
+          const heading = findCoreHeading(trimmedBody);
+          if (heading) {
+            const headingTitle = heading.title.replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim();
+            fileText = headingTitle === cleanTitle
+              ? `${trimmedBody}\n`
+              : `${trimmedBody.slice(0, heading.start)}${heading.indent}# ${cleanTitle}${trimmedBody.slice(heading.end)}\n`;
+          } else {
+            const stemTitle = freeformStemTitle(filename);
+            const derivedTitle = stemTitle.replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim() || stemTitle;
+            fileText = cleanTitle === derivedTitle
+              ? `${trimmedBody}\n`
+              : `# ${cleanTitle}\n\n${trimmedBody}\n`;
+          }
         } else {
           let existingData: Record<string, unknown> = {};
           try {
@@ -867,6 +876,10 @@ function inferFreeformType(filename: string, rawType: unknown): MemoryType {
   return 'project';
 }
 
+function freeformStemTitle(filename: string): string {
+  return filename.replace(/\.md$/i, '').replace(/[_-]+/g, ' ').trim() || filename;
+}
+
 function findCoreHeading(body: string): { start: number; end: number; indent: string; title: string } | null {
   let fence: string | null = null;
   for (const match of body.matchAll(/[^\r\n]+/g)) {
@@ -915,10 +928,8 @@ function parseFreeformShard(
     }
   }
   const trimmedBody = content.trim();
-  const headingTitle = filename === INDEX_FILENAME
-    ? findCoreHeading(content)?.title
-    : /^#\s+(.+?)\s*$/m.exec(trimmedBody)?.[1]?.trim();
-  const stemTitle = filename.replace(/\.md$/i, '').replace(/[_-]+/g, ' ').trim() || filename;
+  const headingTitle = findCoreHeading(content)?.title;
+  const stemTitle = freeformStemTitle(filename);
   const rawTitle = typeof data.title === 'string' && data.title.trim()
     ? data.title.trim()
     : headingTitle || stemTitle;

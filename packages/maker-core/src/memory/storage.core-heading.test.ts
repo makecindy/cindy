@@ -69,3 +69,44 @@ describe('native core memory heading', () => {
     expect(await fs.readFile(path.join(dir, filename), 'utf8')).toContain('custom: Keep me');
   });
 });
+
+describe('native topic note heading', () => {
+  it('ignores fenced example headings and syncs with a real heading after the fence', async () => {
+    await storage.writeRaw('release-notes.md', ['```markdown', '# Example heading', '```', '', 'Notes'].join('\n'));
+    expect((await storage.read('release-notes.md')).frontmatter.title).toBe('release notes');
+
+    await storage.writeRaw('release-rules.md', ['```markdown', '# Example heading', '```', '', '# Release rules', '', 'Notes'].join('\n'));
+    expect((await storage.read('release-rules.md')).frontmatter.title).toBe('Release rules');
+  });
+
+  it('renames a heading that is not on the first line instead of prepending another one', async () => {
+    const body = ['Intro line.', '', '# Old title', '', 'Body'].join('\n');
+    await storage.writeRaw('notes.md', body);
+    const opened = await storage.read('notes.md');
+    expect(opened.frontmatter.title).toBe('Old title');
+    const saved = await storage.update('notes.md', opened.frontmatter.updatedAt, {
+      title: 'New title', description: 'Body', body,
+    });
+    expect(saved.frontmatter.title).toBe('New title');
+    expect(await fs.readFile(path.join(dir, 'notes.md'), 'utf8')).toBe(
+      ['Intro line.', '', '# New title', '', 'Body', ''].join('\n'),
+    );
+  });
+
+  it('does not insert a heading when editing the body of a headingless note without renaming it', async () => {
+    const body = '- buy milk\n- call mom';
+    await storage.writeRaw('todo.md', body);
+    const opened = await storage.read('todo.md');
+    expect(opened.frontmatter.title).toBe('todo');
+    const saved = await storage.update('todo.md', opened.frontmatter.updatedAt, {
+      title: opened.frontmatter.title, description: 'buy milk', body: `${body}\n- ship`,
+    });
+    expect(saved.body).toBe(`${body}\n- ship`);
+    expect(await fs.readFile(path.join(dir, 'todo.md'), 'utf8')).toBe(`${body}\n- ship\n`);
+
+    const renamed = await storage.update('todo.md', saved.frontmatter.updatedAt, {
+      title: 'Groceries', description: 'buy milk', body: saved.body,
+    });
+    expect(renamed.body).toBe(`# Groceries\n\n${body}\n- ship`);
+  });
+});
