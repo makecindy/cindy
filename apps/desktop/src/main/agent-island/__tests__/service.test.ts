@@ -112,6 +112,7 @@ const mocks = vi.hoisted(() => ({
   } | null>>(() => Promise.resolve(null)),
   readSessionInboxFacts: vi.fn<(sessionId: string) => Promise<import('../../localDb/sessionInboxFacts.js').SessionInboxFacts | null>>(() => Promise.resolve(null)),
   isSessionNotificationsMutedSync: vi.fn((_sessionId: string) => false),
+  isSessionHiddenSync: vi.fn((_sessionId: string) => false),
   readAgentIslandCompanion: vi.fn<(sessionId: string) => Promise<AgentIslandCompanionIdentity | null>>(() => Promise.resolve(null)),
   companionAvatarThumbnail: vi.fn<(avatar: string, deviceId?: string | null) => Promise<string | undefined>>(() => Promise.resolve(undefined)),
   primaryDisplay: {
@@ -194,6 +195,7 @@ vi.mock('../../localDb/sessionInboxFacts.js', () => ({ readSessionInboxFacts: mo
 
 vi.mock('../../localDb/sessionFlagRegistry', () => ({
   isSessionNotificationsMutedSync: mocks.isSessionNotificationsMutedSync,
+  isSessionHiddenSync: mocks.isSessionHiddenSync,
   isPersistedOrcaWorkerSessionSync: () => false,
 }));
 
@@ -10307,9 +10309,16 @@ describe('async questions handed off across a restart', () => {
     } finally {
       mocks.isSessionNotificationsMutedSync.mockReturnValue(false);
     }
+    const sidebarHidden = await restart(await quitAsking());
+    sidebarHidden.setSidebarVisibility({ hiddenSessionIds: ['s1'], knownSessionIds: ['s1'], fallbackRules: { hideAutomations: false, hideTaskCreated: false, hideTeammates: false } });
+    expect(view(sidebarHidden)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
     const hidden = await restart(await quitAsking());
-    hidden.setSidebarVisibility({ hiddenSessionIds: ['s1'], knownSessionIds: ['s1'], fallbackRules: { hideAutomations: false, hideTaskCreated: false, hideTeammates: false } });
-    expect(view(hidden)).toMatchObject({ waitingCount: 0, restored: ['s1'] });
+    mocks.isSessionHiddenSync.mockImplementation((id: string) => id === 's1');
+    try {
+      expect(view(hidden)).toMatchObject({ waitingCount: 0, restored: ['s1'] });
+    } finally {
+      mocks.isSessionHiddenSync.mockReturnValue(false);
+    }
     const dir = await quitAsking();
     const later = new Date(Date.now() + 3_600_000).toISOString();
     mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task', snoozedUntil: later, snoozedAt: new Date().toISOString() } as never);
@@ -10330,5 +10339,17 @@ describe('async questions handed off across a restart', () => {
     await settleAsyncReads();
     expect(changed).toHaveBeenCalled();
     expect(service.getForegroundTaskActivity().selected).toMatchObject({ sessionId: 's1', title: 'Weekly report' });
+  });
+
+  it('reads inbox facts a bounded number of times when the restored task runs again', async () => {
+    const service = await restart(await quitAsking());
+    service.handleUserPrompt(meta, 'pick up again');
+    await settleAsyncReads();
+    const before = mocks.readSessionInboxFacts.mock.calls.length;
+    for (let read = 0; read < 10; read += 1) {
+      service.getForegroundTaskActivity();
+      await settleAsyncReads();
+    }
+    expect(mocks.readSessionInboxFacts.mock.calls.length - before).toBeLessThanOrEqual(1);
   });
 });

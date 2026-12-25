@@ -119,7 +119,7 @@ import {
   type AgentIslandScreenLayoutMetrics,
 } from '../../shared/agentIsland.js';
 import { getSessionRowSnapshot, patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
-import { isPersistedOrcaWorkerSessionSync, isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry';
+import { isPersistedOrcaWorkerSessionSync, isSessionHiddenSync, isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry';
 import { isKnownOrcaWorkerSession } from '../maker-ipc/orcaManualInterrupt.js';
 import { shouldNotifyAgentIslandForSession } from './notificationPolicy.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
@@ -1930,7 +1930,7 @@ export class AgentIslandService {
   restoredAwaitingQuestionTasks(): StartupInterruptedTask[] {
     const now = Date.now();
     const rows = this.restoredAwaitingRows(now).filter(({ sessionId }) => this.inboxFacts.get(sessionId)?.facts
-      && !isLocalActivitySuppressed(sessionId) && !this.isLocalSessionSidebarHidden(sessionId, { phase: 'needs-interaction', attention: true }));
+      && !isLocalActivitySuppressed(sessionId) && !isSessionHiddenSync(sessionId));
     return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now).map(({ sessionId, title }) => {
       if (!this.metadataCache.has(sessionId)) this.ensureMetadata(sessionId);
       return { sessionId, title, startedAt: 0, direct: true, interruptions: [[sessionId, 0]] };
@@ -2468,7 +2468,7 @@ export class AgentIslandService {
         ? [{ ...row, title: meta.title ?? '', ...(meta.agentKind ? { agentKind: meta.agentKind } : {}) }] : [];
     });
     const rows = [...buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections()), ...restored];
-    this.refreshInboxFacts([...rows, ...this.restoredAwaitingRows(now)], now);
+    this.refreshInboxFacts([...rows, ...this.restoredAwaitingRows(now).filter(({ sessionId }) => !rows.some((row) => row.sessionId === sessionId))], now);
     return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now)
       .filter((row) => !restored.includes(row) || this.inboxFacts.get(row.sessionId)?.facts);
   }
