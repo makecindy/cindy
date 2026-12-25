@@ -32,7 +32,7 @@ import {
 } from './pushTransfer.js';
 import { decodeScopedEnvelope, encodeScopedEnvelope, type ScopeSupport } from './providerShareEnvelope.js';
 import { isProviderSharePeer, parseProviderSharePeer } from './providerSharePeer.js';
-import { isSharedTaskPeer } from './sharedTaskPeer.js';
+import { isSharedTaskPeer, parseSharedTaskPeer } from './sharedTaskPeer.js';
 import { PROVIDER_SHARE_RELAY_CAPABILITY, PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY, ROUTED_KINDS, SHARED_TASK_RELAY_CAPABILITY } from '@cindy/device-link-protocol';
 import { PeerOfflineGate } from './peerOfflineGate.js';
 import {
@@ -660,6 +660,10 @@ interface PendingReliableMessage {
 
 type ReliableSendPhase = 'down' | 'awaiting-confirm' | 'ready';
 
+type LinkDownReason = 'new' | 'direct-grace-expired' | 'share-direct-lease-expired' | 'local-close'
+  | 'superseded-session' | 'relay-reconnect' | 'route-failure' | 'peer-transport-timeout' | 'peer-close'
+  | 'direct-signaling-lost' | 'renegotiated' | 'ack-timeout';
+
 interface ReliableResumePlan {
   duplicateOpen: boolean;
   resumedLink: boolean;
@@ -698,6 +702,8 @@ interface PeerTransportState {
   nextSeq: number;
   reliable: boolean;
   sendPhase: ReliableSendPhase;
+  sendPhaseSince: number;
+  linkDown?: { reason: LinkDownReason; since: number };
   relayPeerWentOffline?: boolean;
   receiveReady: boolean;
   stalledRecovery?: {
@@ -855,6 +861,7 @@ export class DeviceLinkClient {
   private slowPongBudget: { pingAt: number; timeoutMs: number } | undefined;
   private slowPongReconnectStreak = 0;
   private relayOnlineAt = 0;
+  private statusOnlineAt: number | undefined;
   private lastSlowPongAt = 0;
   private relayHeartbeat: RelayHeartbeatMeasurements | null = null;
   private lastInboundAt = 0;
@@ -932,6 +939,7 @@ export class DeviceLinkClient {
     logged: Partial<Record<DirectDiagnosticReason, number>>; hash: Promise<string>;
   }>();
   private readonly recoveryPresence = new Map<string, boolean>();
+  private readonly presenceOnlineAt = new Map<string, number>();
   private readonly remoteControlDisabled = new Set<string>();
   private readonly sameAccountDirectGrace = new Map<string, {
     wallUntil: number; monotonicUntil: number; timer: ReturnType<typeof setTimeout>; peerOffline: boolean;
@@ -1699,7 +1707,7 @@ export class DeviceLinkClient {
     if (this.status !== 'online' || grace.peerOffline) {
       this.invokeScheduler.cancel(deviceId, new DeviceLinkError('NOT_CONNECTED', 'direct signaling grace expired'));
       const peer = this.peerTransport.get(deviceId);
-      if (peer) this.markPeerLinkDown(peer);
+      if (peer) this.markPeerLinkDown(peer, 'direct-grace-expired');
       this.notifyPeerRouteOffline(deviceId, this.getPeerLinkGeneration(deviceId));
     }
   }
@@ -1741,7 +1749,7 @@ export class DeviceLinkClient {
     this.detachDirectPath(deviceId, 'link-closed');
     if (this.status !== 'online') {
       const peer = this.peerTransport.get(deviceId);
-      if (peer) this.markPeerLinkDown(peer);
+      if (peer) this.markPeerLinkDown(peer, 'share-direct-lease-expired');
     }
   }
 
@@ -2021,7 +2029,7 @@ export class DeviceLinkClient {
       );
       if (peer) {
         this.supersededInboundPeers.delete(dst);
-        this.markPeerLinkDown(peer);
+        this.markPeerLinkDown(peer, 'local-close');
         peer.explicitlyClosed = true;
         peer.unlinkedLegacyResponses.clear();
         peer.linkOpenedOutbound = false;
@@ -2085,7 +2093,7 @@ export class DeviceLinkClient {
     peer.remoteStreamId = null;
     peer.remoteBaseSeq = 1;
     peer.receive.clear();
-    this.markPeerLinkDown(peer);
+    this.markPeerLinkDown(peer, 'superseded-session');
     this.abandonReliablePending(dst, 'superseded by Agent-Net session');
   }
 
@@ -3402,6 +3410,7 @@ export class DeviceLinkClient {
 
   private resetLinkStateForReconnect(allowOrdinaryDirectGrace = true): void {
     this.recoveryPresence.clear();
+    this.presenceOnlineAt.clear();
     for (const peer of this.peerTransport.values()) this.clearStalledPeerRecovery(peer);
     this.peerOfflineGate.clear();
     this.clearPendingPresence();
@@ -3419,7 +3428,7 @@ export class DeviceLinkClient {
       peer.inboundSessionToken = undefined;
       peer.inboundSessionDirectPath = undefined;
       peer.detachedInboundSession = undefined;
-      this.markPeerLinkDown(peer);
+      this.markPeerLinkDown(peer, 'relay-reconnect');
       peer.linkOpenedOutbound = false;
       peer.recoveryNeedsAck = true;
       peer.recoveryFramesSent = 0;
@@ -4123,6 +4132,10 @@ export class DeviceLinkClient {
           if (snap.remoteControlEnabled === false) this.remoteControlDisabled.add(snap.deviceId);
           else this.remoteControlDisabled.delete(snap.deviceId);
         }
+        if (!isScopedPeer(snap.deviceId)) {
+          if (snap.online === true) this.presenceOnlineAt.set(snap.deviceId, this.monotonicNow());
+          else this.presenceOnlineAt.delete(snap.deviceId);
+        }
         if (snap.online === false) {
           for (const pending of this.pending.values()) {
             if (pending.expectKind === 'link-accept' && pending.dst === snap.deviceId && pending.linkOpenRetry) {
@@ -4294,7 +4307,7 @@ export class DeviceLinkClient {
           if (routeDeviceId) this.discardOutboundRouteAttemptsForId(routeDeviceId, env.id);
           if (p.reliableDst) {
             if (terminalRouteFailure && !stalePeerRouteError) {
-              this.markPeerLinkDown(this.getPeerTransport(p.reliableDst));
+              this.markPeerLinkDown(this.getPeerTransport(p.reliableDst), 'route-failure');
               this.abandonReliablePending(
                 p.reliableDst,
                 `relay rejected reliable link (${payload.code})`,
@@ -4308,7 +4321,7 @@ export class DeviceLinkClient {
         }
         if (payload.dst && terminalRouteFailure && !stalePeerRouteError) {
           const peer = this.getPeerTransport(payload.dst);
-          this.markPeerLinkDown(peer);
+          this.markPeerLinkDown(peer, 'route-failure');
           peer.linkOpenedOutbound = false;
           peer.recoveryNeedsAck = true;
           peer.recoveryFramesSent = 0;
@@ -4358,7 +4371,7 @@ export class DeviceLinkClient {
               return true;
             }
             const peer = this.getPeerTransport(env.src);
-            this.markPeerLinkDown(peer, isScopedPeer(env.src) ? 'full' : 'crossed-timeout');
+            this.markPeerLinkDown(peer, 'peer-transport-timeout', isScopedPeer(env.src) ? 'full' : 'crossed-timeout');
             this.retryReadRequestsAfterPeerReset(env.src, 0);
             if (peer.retryTimer) {
               clearInterval(peer.retryTimer);
@@ -4383,7 +4396,7 @@ export class DeviceLinkClient {
           );
           const peer = this.getPeerTransport(env.src);
           peer.linkAcceptedInbound = false;
-          this.markPeerLinkDown(peer);
+          this.markPeerLinkDown(peer, 'peer-close');
           this.clearStalledPeerRecovery(peer);
           peer.explicitlyClosed = true;
           peer.unlinkedLegacyResponses.clear();
@@ -5727,7 +5740,7 @@ export class DeviceLinkClient {
     this.emitPeerPathChanged({ deviceId, path: 'relay', reason, ...(resent > 0 ? { resent } : {}) });
     if (signalingLost) {
       this.invokeScheduler.cancel(deviceId, new DeviceLinkError('NOT_CONNECTED', 'direct path lost during signaling outage'));
-      if (peer) this.markPeerLinkDown(peer);
+      if (peer) this.markPeerLinkDown(peer, 'direct-signaling-lost');
       this.notifyPeerRouteOffline(deviceId, this.getPeerLinkGeneration(deviceId));
     }
     if (resent === 0) return;
@@ -6889,7 +6902,17 @@ export class DeviceLinkClient {
     return this.isPeerSendReady(peer) && peer.receiveReady;
   }
 
-  private markPeerLinkDown(peer: PeerTransportState, mode: 'full' | 'crossed-timeout' = 'full'): void {
+  private setSendPhase(peer: PeerTransportState, phase: ReliableSendPhase): void {
+    if (peer.sendPhase !== phase) {
+      peer.sendPhaseSince = phase === 'down' && peer.linkDown ? peer.linkDown.since : this.monotonicNow();
+    }
+    if (phase === 'ready') peer.linkDown = undefined;
+    peer.sendPhase = phase;
+  }
+
+  private markPeerLinkDown(peer: PeerTransportState, reason: LinkDownReason,
+    mode: 'full' | 'crossed-timeout' = 'full'): void {
+    peer.linkDown ??= { reason, since: this.monotonicNow() };
     peer.controllerOpen = undefined;
     if (peer.sendPhase !== 'down') this.cancelStalledPeerTimer(peer);
     let dst: string | undefined;
@@ -6912,7 +6935,7 @@ export class DeviceLinkClient {
       clearTimeout(peer.outboundLinkConfirmationAck.timer);
     }
     if (crossedConfirmation) crossedConfirmation.previousSendPhase = 'down';
-    peer.sendPhase = crossedConfirmation ? 'awaiting-confirm' : 'down';
+    this.setSendPhase(peer, crossedConfirmation ? 'awaiting-confirm' : 'down');
     peer.receiveReady = false;
     peer.pendingLinkConfirmation = crossedConfirmation;
     peer.outboundLinkConfirmationAck = null;
@@ -6931,6 +6954,8 @@ export class DeviceLinkClient {
         nextSeq: 1,
         reliable: false,
         sendPhase: 'down',
+        sendPhaseSince: this.monotonicNow(),
+        linkDown: { reason: 'new', since: this.monotonicNow() },
         receiveReady: false,
         pendingLinkConfirmation: null,
         outboundLinkConfirmationAck: null,
@@ -7105,7 +7130,7 @@ export class DeviceLinkClient {
       this.abandonReliablePending(dst, 'peer no longer supports reliable transport');
     }
     if (!reliable) {
-      this.markPeerLinkDown(peer);
+      this.markPeerLinkDown(peer, 'renegotiated');
     } else {
       peer.receiveReady = false;
     }
@@ -7899,7 +7924,7 @@ export class DeviceLinkClient {
     }
     const previousSendPhase: 'down' | 'ready' = previousConfirmation?.previousSendPhase
       ?? (peer.sendPhase === 'ready' ? 'ready' : 'down');
-    peer.sendPhase = 'awaiting-confirm';
+    this.setSendPhase(peer, 'awaiting-confirm');
     const confirmation: PendingLinkConfirmation = {
       requestId,
       minimumAckSeq: this.getTransportBaseSeq(peer) - 1,
@@ -7966,7 +7991,7 @@ export class DeviceLinkClient {
     }
     this.cancelStalledPeerTimer(peer);
     if (peer.stalledRecovery) peer.stalledRecovery.hasStagedPush = undefined;
-    peer.sendPhase = 'ready';
+    this.setSendPhase(peer, 'ready');
     peer.relayPeerWentOffline = false;
     peer.pendingLinkConfirmation = null;
     this.emitPeerSendProgress(dst);
@@ -8127,7 +8152,7 @@ export class DeviceLinkClient {
       `reliable transport ACK timeout; resetting peer link (relay connection kept alive)`
       + ` ${this.describeReliableTimeout(dst, seq, peer)}`,
     );
-    this.markPeerLinkDown(peer);
+    this.markPeerLinkDown(peer, 'ack-timeout');
     this.retryReadRequestsAfterPeerReset(dst, seq);
     if (peer.retryTimer) {
       clearInterval(peer.retryTimer);
@@ -8199,8 +8224,8 @@ export class DeviceLinkClient {
     if (confirmation.timer) clearTimeout(confirmation.timer);
     peer.pendingLinkConfirmation = null;
     if (restorePreviousSendPhase && peer.sendPhase === 'awaiting-confirm') {
-      peer.sendPhase = confirmation.previousSendPhase;
-      if (peer.sendPhase === 'ready' && peer.pending.size > 0) {
+      this.setSendPhase(peer, confirmation.previousSendPhase);
+      if (confirmation.previousSendPhase === 'ready' && peer.pending.size > 0) {
         this.ensureRetryTimer(dst);
       }
     }
@@ -8274,8 +8299,15 @@ export class DeviceLinkClient {
       .map(([id, p]) => ({ peer: diagnosticRef(id), pending: p.pending.size, bytes: p.pendingBytes,
         relayBytes: [...p.pending.values()].reduce((sum, frame) => sum + (frame.path === 'direct' ? 0 : frame.bytes), 0) }))
       .sort((a, b) => b.relayBytes - a.relayBytes || b.bytes - a.bytes);
+    const ageMs = (at: number | undefined) => at === undefined || !Number.isFinite(at) ? null : Math.round(Math.max(0, now - at));
+    const peerDevice = parseProviderSharePeer(dst)?.deviceId ?? parseSharedTaskPeer(dst)?.deviceId ?? dst;
     return { stream: diagnosticRef(peer?.streamId), relay: this.status, relayRttMs: this.getRelayRttMs(), socketBytes: this.ws?.bufferedAmount ?? 0, directBytes: this.directPaths.get(dst)?.bufferedAmount ?? null,
-      sendPhase: peer?.sendPhase ?? 'absent', ack: peer?.highestAckSeq ?? null, next: peer?.nextSeq ?? null,
+      peerKind: isProviderSharePeer(dst) ? 'provider-share' : isSharedTaskPeer(dst) ? 'shared-task' : 'device',
+      sendPhase: peer?.sendPhase ?? 'absent', phaseMs: ageMs(peer?.sendPhaseSince),
+      ...(peer?.linkDown ? { downReason: peer.linkDown.reason } : {}),
+      relayInboundMs: ageMs(peer?.lastFrameReceivedAt), presenceAgeMs: ageMs(this.presenceOnlineAt.get(peerDevice)),
+      relayOnlineMs: ageMs(this.statusOnlineAt),
+      ack: peer?.highestAckSeq ?? null, next: peer?.nextSeq ?? null,
       pending: peer?.pending.size ?? 0, bytes: peer?.pendingBytes ?? 0,
       head: [...(peer?.pending.values() ?? [])].slice(0, 3).map(p => ({ seq: p.seq, request: diagnosticRef(p.envelope.id),
         channel: p.diagChannel ?? 'unknown', bytes: p.bytes, path: p.path ?? 'unsent', sent: p.sent,
@@ -8359,6 +8391,7 @@ export class DeviceLinkClient {
   }
 
   private clearPeerTransport(): void {
+    this.presenceOnlineAt.clear();
     this.recentOutboundLinkOpens.clear();
     this.recoveryPresence.clear();
     for (const peer of this.peerTransport.values()) this.clearStalledPeerRecovery(peer);
@@ -8445,6 +8478,7 @@ export class DeviceLinkClient {
   private setStatus(s: DeviceLinkStatus): void {
     if (this.status === s) return;
     this.status = s;
+    this.statusOnlineAt = s === 'online' ? this.monotonicNow() : undefined;
     this.clearSlowPongWatchdog();
     this.relayHeartbeat?.stop();
     this.relayHeartbeat = s === 'online' ? new RelayHeartbeatMeasurements(this.stallDiagnostics) : null;

@@ -1,4 +1,4 @@
-export type CrashDiagnosisCause = 'window-process-killed';
+export type CrashDiagnosisCause = 'window-process-killed' | 'renderer-crashed';
 
 export interface CrashDiagnosisSummary {
   count: number;

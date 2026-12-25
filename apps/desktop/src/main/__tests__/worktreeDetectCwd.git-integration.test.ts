@@ -873,6 +873,9 @@ it('cuts a task worktree from an explicit base, fetching a remote branch another
   await git(repo, 'update-ref', 'refs/remotes/origin/team/gone', latest);
   expect(await resolveExplicitSourceRef(repo, 'origin/team/gone'))
     .toEqual({ sourceBranch: 'refs/remotes/origin/team/gone', fetched: false, reason: 'not-on-remote' });
+  const cached = await prepare('origin/team/gone');
+  expect(cached).toMatchObject({ ok: true, staleBaseReason: 'not-on-remote' });
+  if (cached.ok) expect(await git(cached.meta.path, 'rev-parse', 'HEAD')).toBe(latest);
 
   await git(repo, 'branch', 'origin/team/work', 'main');
   for (const ref of ['main', latest, 'origin/team/work', 'refs/heads/main', 'origin/HEAD', 'origin/team/fresh~0']) {
