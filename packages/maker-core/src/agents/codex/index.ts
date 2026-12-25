@@ -25,6 +25,7 @@ import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
 import { hasLinkedCodexSessions } from './linked-sessions.js';
 import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
+import { unwrapCindyCallToolEnvelope, unwrapOrcaCallToolEnvelope } from './cindy-call-tool.js';
 import {
   canonicalMcpFingerprint,
   diffMcpFingerprints,
@@ -3739,6 +3740,11 @@ assertRouteCurrent();
 
   async oneShot(prompt: string, opts?: OneShotOptions): Promise<string> {
     const log = this.deps.logger.child('codex/oneShot');
+    let cancellation: DOMException | undefined;
+    const abort = (): never => {
+      cancellation = new DOMException('aborted', 'AbortError');
+      throw cancellation;
+    };
     const timeoutMs = opts?.timeoutMs ?? 30_000;
     const developerInstructions = [opts?.systemPrompt, opts?.responseInstructions]
       .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
@@ -3873,7 +3879,7 @@ assertRouteCurrent();
         resolve({ kind: 'error', message: '__ABORTED__' });
         interrupt();
       };
-      if (opts?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+      if (opts?.signal?.aborted) abort();
       opts?.signal?.addEventListener('abort', onAbort, { once: true });
       const started = await host.request<TurnStartResponse>(Method.TurnStart, {
         threadId,
@@ -3898,9 +3904,7 @@ assertRouteCurrent();
       if (r.message === '__TIMEOUT__') {
         throw new OneShotError('timeout', `Codex oneShot timed out after ${timeoutMs}ms`);
       }
-      if (r.message === '__ABORTED__') {
-        throw new DOMException('aborted', 'AbortError');
-      }
+      if (r.message === '__ABORTED__') abort();
       throw new OneShotError('malformed', `Codex error: ${r.message}`);
     } catch (err) {
       if (err instanceof OneShotError) {
@@ -3908,7 +3912,8 @@ assertRouteCurrent();
         throw err;
       }
       log.error('oneShot failed', { error: String(err) });
-      throw new OneShotError('network', err instanceof Error ? err.message : String(err));
+      throw new OneShotError('network', err instanceof Error ? err.message : String(err),
+        cancellation && err === cancellation ? { cause: cancellation } : undefined);
     } finally {
       if (timer) clearTimeout(timer);
       if (onAbort) opts?.signal?.removeEventListener('abort', onAbort);
@@ -10024,6 +10029,15 @@ assertRouteCurrent();
 
     function mcpInnerToolName(params: McpServerElicitationRequestParams): string | undefined {
       const context = mcpToolApprovalContext(params);
+      if (
+        (context.serverName === 'cindy' || context.serverName === 'cindy_orca')
+        && (context.toolName === 'call_tool' || !context.toolName)
+      ) {
+        const unwrapped = context.serverName === 'cindy'
+          ? unwrapCindyCallToolEnvelope(context.toolParams)
+          : unwrapOrcaCallToolEnvelope(context.toolParams);
+        return unwrapped?.name;
+      }
       return stringFromMeta(recordFromUnknown(context.toolParams), 'name');
     }
 
@@ -10209,7 +10223,7 @@ assertRouteCurrent();
       const innerToolName = mcpInnerToolName(params);
       const toolUseId = activeMcpToolUseId(params);
       const approvalContext = mcpToolApprovalContext(params);
-      const isCindyMultiplexedCall = approvalContext.serverName === 'cindy' && (
+      const isMultiplexedCall = (approvalContext.serverName === 'cindy' || approvalContext.serverName === 'cindy_orca') && (
         approvalContext.toolName === 'call_tool'
         || !approvalContext.toolName
       );
@@ -10229,7 +10243,7 @@ assertRouteCurrent();
           title: `Allow Codex to use ${innerToolName ?? toolTitle ?? params.serverName}?`,
           description: params.message,
           suggestions:
-            !isCindyMultiplexedCall && approvalPolicy !== 'prompt-each-time' && mcpElicitationAllowsSession(params)
+            !isMultiplexedCall && approvalPolicy !== 'prompt-each-time' && mcpElicitationAllowsSession(params)
               ? codexSessionApprovalSuggestions()
               : undefined,
         },
@@ -10249,7 +10263,7 @@ assertRouteCurrent();
         return { action: 'accept', content: null, _meta: null };
       }
       if (decision.decision === 'acceptForSession') {
-        return isCindyMultiplexedCall || approvalPolicy === 'prompt-each-time'
+        return isMultiplexedCall || approvalPolicy === 'prompt-each-time'
           ? { action: 'accept', content: null, _meta: null }
           : { action: 'accept', content: null, _meta: { persist: 'session' } };
       }

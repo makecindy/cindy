@@ -9288,6 +9288,7 @@
         },
         "officialHint": "Sin crear una app propia: se conecta directamente a tu cuenta de Cindy.",
         "added": "Añadido",
+        "wechatOnlyOne": "Solo puedes conectar una cuenta personal de WeChat a la vez en este equipo. Una vez conectada, vuelve atrás, abre «{{bot}}» y elige en «{{target}}» qué amigo responderá.",
         "personalOnlyOne": "Por ahora cada app solo puede conectar un bot tuyo. Para añadir más, añádelos a un amigo en Plataformas de mensajería."
       },
       "rows": {
@@ -22977,6 +22978,7 @@
         "menuInsertTable": "Insertar tabla",
         "externalChangeBlocked": "El archivo cambió en el disco. El guardado automático está en pausa; guarda manualmente para sobrescribirlo.",
         "targetChanged": "El archivo ahora apunta a otra ubicación. Tu borrador sigue en el editor. Cópialo antes de volver a abrir el archivo.",
+        "notUtf8": "El archivo no está codificado en UTF-8, así que no se guardó para no dañar su contenido. Copia solo el texto que agregaste y edita el archivo en un editor compatible con su codificación.",
         "tableMenu": {
           "addRowAbove": "Agregar fila arriba",
           "addRowBelow": "Agregar fila abajo",
@@ -26674,8 +26676,9 @@
         "description": "Envía la siguiente información a {{email}} para solicitar una factura.",
         "requiredInfo": "Incluye estos datos en tu correo:",
         "emailSubject": "Solicitud de factura para el pedido {{orderId}}",
-        "personalInvoicePolicy": "Las facturas de las recargas de Cindy Personal se emiten a <strong>nombre de una persona</strong> de forma predeterminada. Puedes usar tu nombre o “Persona física” como nombre de facturación. Si necesitas una factura a nombre de tu empresa para el reembolso de gastos, proporciona <strong>una declaración de reembolso con el sello oficial de la empresa</strong> que especifique el nombre de facturación.",
-        "invoiceTitleHint": "Instrucciones: Para una factura personal, ingresa tu nombre o “Persona física”. Para una factura a nombre de tu empresa para el reembolso de gastos, adjunta una declaración de reembolso con el sello oficial de la empresa que especifique el nombre de facturación.",
+        "personalApplication": "Cindy Personal",
+        "invoiceTitleHint": "Para una factura personal, indica tu nombre o «Particular». Para una factura de empresa, indica la razón social y el número de identificación fiscal.",
+        "overseasTitleHint": "Para una factura personal, indica tu nombre o «Particular». Para una factura de empresa, indica la razón social, el domicilio social y el número de identificación fiscal, si lo tienes.",
         "emailBody": "Hola:\n\nQuisiera solicitar una factura para el siguiente pedido:\n\n────────────────────\nID del pedido: {{orderId}}\nID de transacción del proveedor: {{providerTransactionId}}\nAplicación: {{application}}\nMétodo de pago: {{paymentMethod}}\nImporte de la factura: {{amount}}\nNombre de facturación: \n{{invoiceTitleHint}}\n\nPersona de contacto: \nNúmero de teléfono: \nCorreo electrónico: \n────────────────────\n\nGracias.",
         "sendAction": "Enviar solicitud de factura",
         "emailCopied": "Correo de soporte copiado",
@@ -26691,6 +26694,8 @@
           "application": "Aplicación",
           "paymentMethod": "Método de pago",
           "amount": "Importe de la factura",
+          "companyAddress": "Domicilio social",
+          "taxId": "Número de identificación fiscal",
           "invoiceTitle": "Nombre de facturación",
           "contact": "Persona de contacto",
           "phone": "Número de teléfono",
@@ -26710,7 +26715,9 @@
           "phoneOptional": "Teléfono (opcional)",
           "phonePlaceholder": "Número de teléfono",
           "holdHint": "La solicitud se enviará a finanzas 7 días después del pago y recibirás la factura por correo al emitirse.",
-          "companyMailHint": "Envía el justificante de reembolso sellado y los datos del pedido a",
+          "companyName": "Razón social",
+          "taxIdOptional": "Número de identificación fiscal (opcional)",
+          "domesticInvoiceOnly": "Solo se emiten facturas ordinarias de IVA.",
           "submitAction": "Enviar solicitud",
           "submitting": "Enviando…",
           "detailTitle": "Estado de la factura",
@@ -26731,7 +26738,7 @@
           },
           "statusHints": {
             "REQUESTED": "Se enviará a finanzas 7 días después del pago. Puedes retirarla antes.",
-            "SENT": "Enviada a finanzas. Recibirás la factura por correo en cuanto se emita.",
+            "SENT": "La solicitud se ha remitido a Finanzas. Se prevé emitir la factura y enviarla al correo indicado en un plazo de 3 días hábiles.",
             "ISSUED": "La factura se ha emitido y enviado al correo indicado.",
             "VOID_REQUESTED": "Esperando a que finanzas anule esta factura.",
             "VOIDED": "Esta factura ha sido anulada.",
@@ -26745,6 +26752,7 @@
             "numberCopyFailed": "No se pudo copiar el número de factura"
           },
           "errors": {
+            "taxIdInvalid": "Introduce un número de identificación fiscal de 15 a 20 caracteres alfanuméricos.",
             "titleRequired": "Introduce el titular de la factura.",
             "emailInvalid": "Introduce un correo electrónico válido.",
             "invalidParams": "Revisa el titular y el correo electrónico e inténtalo de nuevo.",

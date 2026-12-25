@@ -9288,6 +9288,7 @@
         },
         "officialHint": "Sem criar app próprio — conecta-se diretamente à sua conta Cindy.",
         "added": "Adicionado",
+        "wechatOnlyOne": "Você só pode conectar uma conta pessoal do WeChat por vez neste computador. Depois de conectar, volte, abra “{{bot}}” e escolha um amigo para responder em “{{target}}”.",
         "personalOnlyOne": "Por enquanto, cada app conecta só um bot seu. Para adicionar mais, adicione a um amigo em Plataformas de mensagens."
       },
       "rows": {
@@ -22977,6 +22978,7 @@
         "menuInsertTable": "Inserir tabela",
         "externalChangeBlocked": "O arquivo foi alterado no disco. O salvamento automático foi pausado; salve manualmente para sobrescrever.",
         "targetChanged": "O arquivo agora aponta para outro local. Seu rascunho continua no editor. Copie-o antes de reabrir o arquivo.",
+        "notUtf8": "O arquivo não está codificado em UTF-8, por isso não foi salvo para evitar danificar o conteúdo. Copie apenas o texto que você adicionou e edite o arquivo em um editor compatível com a codificação dele.",
         "tableMenu": {
           "addRowAbove": "Adicionar linha acima",
           "addRowBelow": "Adicionar linha abaixo",
@@ -26674,8 +26676,9 @@
         "description": "Envie as informações abaixo para {{email}} para solicitar uma nota fiscal.",
         "requiredInfo": "Inclua estes dados no seu e-mail:",
         "emailSubject": "Solicitação de nota fiscal para o pedido {{orderId}}",
-        "personalInvoicePolicy": "As notas fiscais de recargas do Cindy Personal são emitidas <strong>em nome de uma pessoa física</strong> por padrão. Você pode usar seu nome ou “Pessoa física” como nome do destinatário da nota. Se precisar de uma nota fiscal em nome da sua empresa para reembolso de despesas, forneça <strong>uma declaração de reembolso com o carimbo oficial da empresa</strong> e especificando o nome do destinatário da nota.",
-        "invoiceTitleHint": "Instruções: Para uma nota fiscal de pessoa física, informe seu nome ou “Pessoa física”. Para uma nota fiscal em nome da sua empresa para reembolso de despesas, anexe uma declaração de reembolso com o carimbo oficial da empresa e especificando o nome do destinatário da nota.",
+        "personalApplication": "Cindy Pessoal",
+        "invoiceTitleHint": "Para uma nota fiscal de pessoa física, informe seu nome ou “Pessoa física”. Para uma nota fiscal de empresa, informe a razão social e o número de identificação fiscal.",
+        "overseasTitleHint": "Para uma nota fiscal de pessoa física, informe seu nome ou “Pessoa física”. Para uma nota fiscal de empresa, informe a razão social, o endereço registrado e o número de identificação fiscal, se houver.",
         "emailBody": "Olá,\n\nGostaria de solicitar uma nota fiscal para o seguinte pedido:\n\n────────────────────\nID do pedido: {{orderId}}\nID da transação do provedor: {{providerTransactionId}}\nAplicativo: {{application}}\nForma de pagamento: {{paymentMethod}}\nValor da nota fiscal: {{amount}}\nNome do destinatário da nota: \n{{invoiceTitleHint}}\n\nPessoa de contato: \nTelefone: \nE-mail: \n────────────────────\n\nAgradeço.",
         "sendAction": "Enviar solicitação de nota fiscal",
         "emailCopied": "E-mail de suporte copiado",
@@ -26691,6 +26694,8 @@
           "application": "Aplicativo",
           "paymentMethod": "Forma de pagamento",
           "amount": "Valor da nota fiscal",
+          "companyAddress": "Endereço registrado",
+          "taxId": "Número de identificação fiscal",
           "invoiceTitle": "Nome do destinatário da nota",
           "contact": "Pessoa de contato",
           "phone": "Telefone",
@@ -26710,7 +26715,9 @@
           "phoneOptional": "Telefone (opcional)",
           "phonePlaceholder": "Número de telefone",
           "holdHint": "A solicitação é enviada ao financeiro 7 dias após o pagamento e a nota fiscal será enviada por e-mail assim que emitida.",
-          "companyMailHint": "Envie a declaração de reembolso carimbada pela empresa e os dados do pedido para",
+          "companyName": "Razão social",
+          "taxIdOptional": "Número de identificação fiscal (opcional)",
+          "domesticInvoiceOnly": "Apenas notas fiscais comuns de IVA estão disponíveis.",
           "submitAction": "Enviar solicitação",
           "submitting": "Enviando…",
           "detailTitle": "Status da nota fiscal",
@@ -26731,7 +26738,7 @@
           },
           "statusHints": {
             "REQUESTED": "Será enviada ao financeiro 7 dias após o pagamento. Você pode retirá-la antes disso.",
-            "SENT": "Enviada ao financeiro. A nota será enviada por e-mail assim que emitida.",
+            "SENT": "A solicitação foi enviada ao financeiro. A previsão é que a nota fiscal seja emitida e enviada ao e-mail informado em até 3 dias úteis.",
             "ISSUED": "Sua nota fiscal foi emitida e enviada ao e-mail informado.",
             "VOID_REQUESTED": "Aguardando cancelamento pelo financeiro.",
             "VOIDED": "Esta nota fiscal foi cancelada.",
@@ -26745,6 +26752,7 @@
             "numberCopyFailed": "Não foi possível copiar o número da nota"
           },
           "errors": {
+            "taxIdInvalid": "Informe um número de identificação fiscal com 15 a 20 letras ou dígitos.",
             "titleRequired": "Informe o titular da nota fiscal.",
             "emailInvalid": "Informe um e-mail válido.",
             "invalidParams": "Verifique o titular e o e-mail e tente novamente.",
