@@ -76,7 +76,7 @@ On Windows, if you stop the standby service and disable or delete its scheduled 
 
 Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC and approve the administrator request locally. Canceling leaves regular desktop access available. Approve again after restarting or updating Cindy.
 
-If the status is unclear, select **Check again**. When finished, select **Remove service** and check that lock screen control is off.
+Approval lasts only while Cindy is running. The service may remain registered in Windows. If it stops, its version differs, or it refuses the connection, select **Authorize** again or select **Remove service** directly and approve the administrator prompt. If the status is unclear, select **Check again**.
 
 ## Transfer files between computers
 
