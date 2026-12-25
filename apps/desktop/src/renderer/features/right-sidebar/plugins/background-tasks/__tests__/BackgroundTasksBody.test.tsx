@@ -168,6 +168,13 @@ describe('BackgroundTasksBody 历史中已有明确终态', () => {
     expect(text()).not.toContain(UNCONFIRMED);
   });
 
+  it('TaskStop 已停止的后台命令不算未确认', async () => {
+    h.rows.push(toolUse('q', 5, 'TaskStop', { task_id: 'job-a' }), result('q', 6, 'Successfully stopped task: job-a (run-a)'));
+    await mount();
+    expect(row('tu-a').textContent).toContain('已完成');
+    expect(text()).not.toContain(UNCONFIRMED);
+  });
+
   it('只有带隐藏前缀的持久化唤醒时不改成未确认,也不显示隐藏内容或增加请求', async () => {
     h.rows.push({ id: 'n', clientId: 'remote-exec-bg:n', sessionId: 'x', role: 'user', createdAt: at(5),
       content: '[UI_ACTION_TRIGGER]Background command job-a completed (exit code 0). Call BashOutput with bash_id="job-a" to read the remaining output and continue the task.' });

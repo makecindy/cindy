@@ -12,6 +12,7 @@ const TASK_ID_FIELDS: ReadonlyMap<string | undefined, readonly string[]> = new M
   ['BashOutput', ['bash_id', 'task_id', 'shell_id']],
   ['TaskOutput', ['task_id']],
   ['KillShell', ['shell_id', 'task_id', 'bash_id']],
+  ['TaskStop', ['task_id', 'shell_id']],
 ]);
 
 interface Launch {
@@ -47,6 +48,12 @@ function confirmsEnd({ toolName, taskId }: Query, result: string): boolean {
     return result.startsWith(`Successfully killed background command ${taskId} `)
       || result === `Successfully killed background command ${taskId}`
       || result === `Background command ${taskId} has already finished.`;
+  }
+  if (toolName === 'TaskStop') {
+    return result.startsWith(`Successfully stopped task: ${taskId} `)
+      || result === `Successfully stopped task: ${taskId}`
+      || result.startsWith(`Successfully stopped background command ${taskId} `)
+      || result === `Successfully stopped background command ${taskId}`;
   }
   if (!result.startsWith('<status>') && !result.startsWith('<retrieval_status>')) return false;
   const [header] = result.split('<output>', 1);

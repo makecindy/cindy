@@ -92,6 +92,15 @@ describe('findUnconfirmedCommands', () => {
       }
     });
 
+    it('TaskStop 按 task_id 优先于 shell_id 确认停止', () => {
+      const STOPPED = 'Successfully stopped task: job-a (pnpm dev)';
+      expect(isUnconfirmed('TaskStop', { task_id: 'job-a' }, STOPPED)).toBe(false);
+      expect(isUnconfirmed('TaskStop', { shell_id: 'job-a' }, STOPPED)).toBe(false);
+      expect(isUnconfirmed('TaskStop', { shell_id: 'job-z', task_id: 'job-a' }, STOPPED)).toBe(false);
+      expect(isUnconfirmed('TaskStop', { shell_id: 'job-a', task_id: 'job-z' }, STOPPED)).toBe(true);
+      expect(isUnconfirmed('TaskStop', { task_id: 'job-a' }, 'No task found with ID: job-a')).toBe(true);
+    });
+
     it('TaskOutput 和无关工具不接受别名', () => {
       expect(isUnconfirmed('TaskOutput', { task_id: 'job-a' }, ENDED)).toBe(false);
       for (const field of ['bash_id', 'shell_id']) {
