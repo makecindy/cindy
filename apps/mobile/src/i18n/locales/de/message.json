@@ -434,6 +434,7 @@
     "attachmentMessage": "Nachricht mit Anhang",
     "steeringLabel": "Einschub: {{text}}",
     "queuedMessageLabel": "Nachricht {{index}} in der Warteschlange: {{text}}",
+    "letterSending": "Wird gesendet…",
     "editingInComposer": "Wird im Eingabefeld unten bearbeitet…",
     "cancel": "Abbrechen",
     "edit": "Bearbeiten",
