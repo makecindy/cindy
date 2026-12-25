@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 
 import { cancelActiveSortable } from '@/components/sidebar/SortableList';
 import { resolveSessionDragPreviewPalette } from '@/features/cc-agent/splitGroupDnd';
+import { acquireDragSurface } from '@/lib/dragSurfaceLock';
 import { moveTabToGroup } from './moveTab';
 import { TAB_GROUP_IDS, type TabGroupId } from './tabGroups';
 
@@ -134,6 +135,7 @@ export function TabDragController({
 }: TabDragControllerProps): ReactNode {
   const [drag, setDrag] = useState<DragRenderState | null>(null);
   const activeRef = useRef(false);
+  const activePointerIdRef = useRef<number | undefined>(undefined);
   const ghostRef = useRef<HTMLDivElement | null>(null);
   const pointRef = useRef({ x: 0, y: 0 });
   const cleanupRef = useRef<(() => void) | null>(null);
@@ -157,12 +159,14 @@ export function TabDragController({
       label: string,
       x: number,
       y: number,
+      activePointerId?: number,
     ) => {
       const zones = collectZones(sourceGroup);
       const canPopOut = Boolean(onPopOutRef.current);
       if (zones.length === 0 && !canPopOut) return false;
       cancelActiveSortable();
       activeRef.current = true;
+      activePointerIdRef.current = activePointerId;
       let current: TabDropZone | null = null;
       let outside = false;
       let lastScreen = { x: 0, y: 0 };
@@ -173,16 +177,20 @@ export function TabDragController({
       if (previewApi?.beginDragPreview && palette) {
         void previewApi.beginDragPreview(label, palette).catch(() => undefined);
       }
-      document.body.classList.add('resizing-pane');
-      const prevUserSelect = document.body.style.userSelect;
-      const prevPointerEvents = document.body.style.pointerEvents;
-      const prevCursor = document.documentElement.style.cursor;
-      document.body.style.userSelect = 'none';
-      document.body.style.pointerEvents = 'none';
-      document.documentElement.style.cursor = 'grabbing';
+      const dragSurface = acquireDragSurface();
       window.getSelection()?.removeAllRanges();
 
+      const isForeignPointer = (e: PointerEvent) =>
+        activePointerId !== undefined &&
+        typeof e.pointerId === 'number' &&
+        e.pointerId !== activePointerId;
+
       const onMove = (e: PointerEvent) => {
+        if (isForeignPointer(e)) return;
+        if (typeof e.buttons === 'number' && e.buttons === 0) {
+          finish(false);
+          return;
+        }
         moveGhost(e.clientX, e.clientY);
         lastScreen = { x: e.screenX, y: e.screenY };
         const nextOutside =
@@ -195,16 +203,18 @@ export function TabDragController({
           setDrag({ label, zone: next, outside: nextOutside });
         }
       };
+      let finished = false;
       const finish = (commit: boolean) => {
+        if (finished) return;
+        finished = true;
         activeRef.current = false;
+        activePointerIdRef.current = undefined;
         setDrag(null);
-        document.body.classList.remove('resizing-pane');
-        document.body.style.userSelect = prevUserSelect;
-        document.body.style.pointerEvents = prevPointerEvents;
-        document.documentElement.style.cursor = prevCursor;
+        dragSurface.release();
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', onUp);
-        document.removeEventListener('pointercancel', onCancel);
+        document.removeEventListener('pointercancel', onPointerCancel);
+        document.removeEventListener('visibilitychange', onHidden);
         window.removeEventListener('blur', onCancel);
         window.removeEventListener('keydown', onKey, true);
         cleanupRef.current = null;
@@ -229,6 +239,7 @@ export function TabDragController({
         );
       };
       const onUp = (e: PointerEvent) => {
+        if (isForeignPointer(e)) return;
         lastScreen = { x: e.screenX, y: e.screenY };
         if (canPopOut) {
           outside = isPointerOutsideWindow(
@@ -240,13 +251,21 @@ export function TabDragController({
         }
         finish(true);
       };
+      const onPointerCancel = (e: PointerEvent) => {
+        if (isForeignPointer(e)) return;
+        finish(false);
+      };
       const onCancel = () => finish(false);
+      const onHidden = () => {
+        if (document.visibilityState === 'hidden') finish(false);
+      };
       const onKey = (e: KeyboardEvent) => {
         if (e.key === 'Escape') finish(false);
       };
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', onUp);
-      document.addEventListener('pointercancel', onCancel);
+      document.addEventListener('pointercancel', onPointerCancel);
+      document.addEventListener('visibilitychange', onHidden);
       window.addEventListener('blur', onCancel);
       window.addEventListener('keydown', onKey, true);
       cleanupRef.current = () => finish(false);
@@ -254,7 +273,12 @@ export function TabDragController({
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (activeRef.current) cleanupRef.current?.();
+      const downPointerId = typeof e.pointerId === 'number' ? e.pointerId : undefined;
+      if (activeRef.current) {
+        const activePointerId = activePointerIdRef.current;
+        if (activePointerId !== undefined && downPointerId !== undefined && downPointerId !== activePointerId) return;
+        cleanupRef.current?.();
+      }
       if (e.button !== 0) return;
       const target = e.target as HTMLElement | null;
       const pill = target?.closest<HTMLElement>('[data-tab-pill]');
@@ -267,8 +291,16 @@ export function TabDragController({
       if (!tabId) return;
       const stripRect = strip.getBoundingClientRect();
       const label = pill.textContent?.trim() ?? '';
+      const pointerId = typeof e.pointerId === 'number' ? e.pointerId : undefined;
 
       const onMove = (me: PointerEvent) => {
+        if (
+          pointerId !== undefined &&
+          typeof me.pointerId === 'number' &&
+          me.pointerId !== pointerId
+        ) {
+          return;
+        }
         const outside =
           me.clientY < stripRect.top - LEAVE_STRIP_MARGIN_PX ||
           me.clientY > stripRect.bottom + LEAVE_STRIP_MARGIN_PX ||
@@ -276,7 +308,7 @@ export function TabDragController({
           me.clientX > stripRect.right + LEAVE_STRIP_MARGIN_PX;
         if (!outside) return;
         stop();
-        takeOver(tabId, sourceGroup as TabGroupId, label, me.clientX, me.clientY);
+        takeOver(tabId, sourceGroup as TabGroupId, label, me.clientX, me.clientY, pointerId);
       };
       const stop = () => {
         document.removeEventListener('pointermove', onMove);

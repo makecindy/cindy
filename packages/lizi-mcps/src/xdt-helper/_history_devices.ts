@@ -27,18 +27,22 @@ export interface HistoryRemoteDeps {
   ): Promise<Record<string, unknown>>;
 }
 
-export const historyDeviceShape = {
+export const historyDeviceShape = (history: Pick<XdtHelperHistoryDeps, "remote">) => ({
   device: z
     .string()
     .min(1)
     .max(256)
     .default("local")
     .describe(
-      "local (default), all (local + online authorized computers), or exact deviceId from list_history_devices. Cross-device results are grouped by device; limit applies per device. Continue each group with its deviceId and nextCursor.",
+      !history.remote
+        ? "Omit or pass local. This host does not support cross-device history queries as an initiator yet."
+        : "local (default), all (local + online authorized computers), or exact deviceId from list_history_devices. Cross-device results are grouped by device; limit applies per device. Continue each group with its deviceId and nextCursor.",
     ),
-};
-export const HISTORY_DEVICE_DESCRIPTION =
-  'Use device="all" to discover/query local and online authorized computers, or list_history_devices then device=<exact id>. Results are grouped per device, with independent nextCursor values; paginate each device separately. Unavailable devices and partial coverage are explicit. Remote session IDs can be passed directly to get_chat_history. Local-only remains the default.';
+});
+export const historyDeviceDescription = (history: Pick<XdtHelperHistoryDeps, "remote">): string =>
+  !history.remote
+    ? "Queries this computer only. This host does not support cross-device history queries as an initiator yet; reconnecting or updating other computers does not help."
+    : 'Use device="all" to discover/query local and online authorized computers, or list_history_devices then device=<exact id>. Results are grouped per device, with independent nextCursor values; paginate each device separately. Unavailable devices and partial coverage are explicit. Remote session IDs can be passed directly to get_chat_history. Local-only remains the default.';
 
 export function historyPayload(
   result: XdtHelperToolResult,

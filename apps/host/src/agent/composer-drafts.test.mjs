@@ -5,7 +5,13 @@ import path from 'node:path';
 import test from 'node:test';
 import { once } from 'node:events';
 import { COMPOSER_DRAFTS_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/composerDrafts.ts';
-import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import {
+  HOST_INSTANCE_HEADER,
+  HOST_IPC_CALLER_DOCUMENT_HEADER,
+  HOST_IPC_CONTRACT_HEADER,
+  findHostIpcEntry,
+  hostIpcFingerprint,
+} from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { composerDraftsAssembly } from '../assembly/composer-drafts.ts';
@@ -190,4 +196,92 @@ test('Host composer drafts persist, broadcast changes, protect blob URLs, and cl
   assert.deepEqual(fs.readFileSync(file), priorBytes);
   assert.equal(events.filter(event => event.sessionKey === 'late').length, 0);
 
+});
+
+test('Host IPC contract validation keeps cacheUrlShared and stagedPathShared on mutate and list without result_mismatch', async (t) => {
+  fs.mkdirSync(profile, { recursive: true });
+  resetHostComposerDraftsCacheForTest();
+  configureHostComposerDraftWrites(() => () => {});
+  t.after(() => {
+    resetHostComposerDraftsCacheForTest();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  const mismatches = [];
+  const owner = getActiveDataOwnerPushStamp();
+  const assertWritable = () => {};
+  const localDbAdmission = {
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    profileHoldGeneration: () => 1,
+    isOwnerBoundaryPending: () => false,
+    assertWritable,
+  };
+  const bindings = composerDraftsAssembly.bind({ localDbAdmission });
+  const instanceId = 'shared-flags-contract-test';
+  const ipcRoute = createSkillhubHostIpcRoute({
+    instanceId,
+    bindings,
+    entries: COMPOSER_DRAFTS_IPC,
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    assertWritable,
+    log: (event) => {
+      if (event.outcome === 'result_mismatch') mismatches.push(event);
+    },
+  });
+  const mutateEntry = findHostIpcEntry('maker:composer-draft:mutate', COMPOSER_DRAFTS_IPC);
+  const listEntry = findHostIpcEntry('maker:composer-draft:list', COMPOSER_DRAFTS_IPC);
+  const baseHeaders = {
+    [HOST_INSTANCE_HEADER]: instanceId,
+    [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc-shared-contract',
+  };
+  const stagedPath = path.join(profile, 'shared-contract-deploy.bin');
+  fs.writeFileSync(stagedPath, '#!/bin/sh\necho shared\n');
+
+  const mutateReply = await ipcRoute.handle({
+    channel: mutateEntry.channel,
+    caller: 'local-api:test',
+    trustedNativeClient: true,
+    assertCallerAuthorized: () => {},
+    headers: { ...baseHeaders, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(mutateEntry) },
+    body: {
+      owner,
+      args: [{
+        op: 'addAttachment',
+        sessionKey: 'sess-shared-contract',
+        attachment: {
+          id: 'att-shared-contract',
+          name: 'deploy.sh',
+          mimeType: 'application/x-sh',
+          size: 22,
+          ext: '.sh',
+          category: 'file',
+          stagedPath,
+          cacheUrlShared: true,
+          stagedPathShared: true,
+        },
+        updatedAt: Date.now(),
+      }],
+    },
+  });
+  assert.equal(mutateReply.status, 200, JSON.stringify(mutateReply.body));
+  assert.equal(mutateReply.body.ok, true);
+  assert.equal(mutateReply.body.result.applied, true);
+  assert.equal(mutateReply.body.result.attachment.cacheUrlShared, true);
+  assert.equal(mutateReply.body.result.attachment.stagedPathShared, true);
+  assert.equal(mutateReply.body.result.draft.attachments[0].cacheUrlShared, true);
+  assert.equal(mutateReply.body.result.draft.attachments[0].stagedPathShared, true);
+
+  const listReply = await ipcRoute.handle({
+    channel: listEntry.channel,
+    caller: 'local-api:test',
+    trustedNativeClient: true,
+    assertCallerAuthorized: () => {},
+    headers: { ...baseHeaders, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(listEntry) },
+    body: { owner, args: [] },
+  });
+  assert.equal(listReply.status, 200);
+  assert.equal(listReply.body.ok, true);
+  const draft = listReply.body.result.drafts.find(item => item.sessionKey === 'sess-shared-contract');
+  assert.equal(draft.attachments[0].cacheUrlShared, true);
+  assert.equal(draft.attachments[0].stagedPathShared, true);
+  assert.deepEqual(mismatches, []);
 });

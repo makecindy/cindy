@@ -54,6 +54,13 @@ function initializeFailureData(error: unknown): McpAppInitializeDiagnostic | und
   };
 }
 
+function initializeFailureMessage(data: McpAppInitializeDiagnostic | undefined): string {
+  if (!data) return 'MCP_APP_INITIALIZE_FAILED';
+  return data.httpStatus !== undefined
+    ? `MCP_APP_INITIALIZE_FAILED: HTTP ${data.httpStatus} ${data.category}`
+    : `MCP_APP_INITIALIZE_FAILED: ${data.category}`;
+}
+
 function modelToolResult<T extends { _meta?: unknown }>(result: T) {
   const modelResult = { ...result };
   delete modelResult._meta;
@@ -119,7 +126,7 @@ class AppProxyServer extends McpServer {
               id: message.id,
               error: {
                 code: ErrorCode.InternalError,
-                message: 'MCP_APP_INITIALIZE_FAILED',
+                message: initializeFailureMessage(data),
                 ...(data ? { data } : {}),
               },
             };

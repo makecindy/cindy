@@ -524,6 +524,59 @@ describe('plugin target queries and delivery', () => {
     expect(prompts).toEqual([['agent:tasks'], ['agent:targets'], ['agent:observe']]);
     expect(approveTaskCapability.mock.calls.map(call => call[3])).toEqual(['tasks', 'targets']);
   });
+  it('records fixed stage and reason codes for rejected target requests without identifiers', async () => {
+    const warnings: unknown[][] = [];
+    const log = { warn: (...args: unknown[]) => { warnings.push(args); } };
+    const sender = { sender: { id: 1, isDestroyed: () => false } };
+    const deps = (ghost: unknown, slot: PluginTargetSlot) => ({
+      ghostIdForLogicWebContents: () => 'plugin-secret-id',
+      requireGhostAvailableForActiveSession: () => {},
+      getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+      findGhostForInstanceId: () => ghost,
+      handlePluginTaskRequest: async () => ({ ok: true }),
+      pluginTaskHandler: null,
+      requestPluginTaskApproval: async () => true,
+      pluginTargetAuthorizationRevision: () => 'approved-install',
+      pluginTargetSlot: slot,
+      log,
+    });
+    const manifest = { schemaVersion: 3, id: 'plugin-secret-id', name: 'Secret Plugin Name', version: '1.0.0',
+      kind: 'chip', entry: 'main.js', agent: { targets: true } };
+    const missingCapability = loadPipe(deps({ manifest: { ...manifest, agent: {} } }, fixture().slot));
+    expect(await missingCapability.send(sender, {
+      type: 'targets-request', kind: 'resolve', session: 'group-session-secret',
+    })).toEqual({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } });
+    const deniedApproval = loadPipe({ ...deps({ manifest }, fixture().slot), requestPluginTaskApproval: async () => false });
+    expect(await deniedApproval.send(sender, {
+      type: 'targets-request', kind: 'resolve', session: 'group-session-secret',
+    })).toEqual({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } });
+    const unavailable = fixture();
+    unavailable.slot.adapter!.targetForSession = async () => {
+      throw Object.assign(new Error('TARGET_UNAVAILABLE'), { code: 'TARGET_UNAVAILABLE' });
+    };
+    const groupSession = loadPipe(deps({ manifest }, unavailable.slot));
+    expect(await groupSession.send(sender, {
+      type: 'targets-request', kind: 'resolve', session: 'group-session-secret',
+    })).toEqual({ ok: false, error: { code: 'TARGET_UNAVAILABLE', message: 'TARGET_UNAVAILABLE', retryable: false } });
+    const canonical = fixture();
+    canonical.candidates.mockResolvedValue([{ id: 'bot-secret', label: 'Partner', detail: '' }]);
+    canonical.slot.adapter!.targetForSession = async () => ({ kind: 'bot', id: 'bot-secret' });
+    canonical.slot.adapter!.session = async () => 'canonical-session-secret';
+    const resolved = loadPipe(deps({ manifest }, canonical.slot));
+    expect(await resolved.send(sender, {
+      type: 'targets-request', kind: 'resolve', session: 'canonical-session-secret',
+    })).toEqual({ ok: true, data: { kind: 'bot', id: 'bot-secret', label: 'Partner', detail: '' } });
+    expect(warnings).toEqual([
+      ['plugin target request failed', { stage: 'capability', code: 'PERMISSION_DENIED' }],
+      ['plugin target request failed', { stage: 'authorization', code: 'PERMISSION_DENIED' }],
+      ['plugin target request failed', { stage: 'resolve', code: 'TARGET_UNAVAILABLE' }],
+    ]);
+    const logged = JSON.stringify(warnings);
+    expect(logged).not.toContain('plugin-secret-id');
+    expect(logged).not.toContain('Secret Plugin Name');
+    expect(logged).not.toContain('group-session-secret');
+    expect(logged).not.toContain('canonical-session-secret');
+  });
   it('records accepted target input once and preserves the Host parent across receipt replay', async () => {
     const f = fixture();
     const accepted: string[] = [];
