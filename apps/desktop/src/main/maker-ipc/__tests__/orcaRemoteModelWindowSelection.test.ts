@@ -421,7 +421,10 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
     const persist = vi.fn(async () => {});
     const catalog = vi.fn(async (): Promise<DeviceProviderCatalogRead> => ({ stale: false, views: [{
       id: 'provider', connected: true, routing: { codex: {} },
-      models: { codex: [{ id: 'old', efforts: ['medium', 'high'], defaultEffort: 'high' }] },
+      models: { codex: [
+        { id: 'old', efforts: ['medium', 'high'], defaultEffort: 'high' },
+        { id: 'new', efforts: ['medium', 'high'], defaultEffort: 'high' },
+      ] },
     } as unknown as ProviderView] }));
     const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
     const applyRemote = createAgentDeviceRuntimeSelection(() => ({
@@ -454,7 +457,7 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
       keepSessionTaskChoice: async () => {},
       settlePendingRuntimeControlIfIdle: (id: string) => { if (!state.inTurn) settle(id, 'agent-change-after-turn-end'); },
     } as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
-    const set = (patch: { model?: string; providerId?: string; effort?: 'medium' | 'high' | 'max' | 'ultra' }) =>
+    const set = (patch: { model?: string; providerId?: string; effort?: 'medium' | 'high' | 'max' | 'ultra'; fastMode?: boolean }) =>
       write({ targetSessionId: 's1', expectedGeneration: getSessionRuntimeControlSnapshot('s1').generation, patch });
     const settled = async () => { await work; };
     const turnEnds = async () => {
@@ -487,7 +490,7 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
   it('persists a model switch on that computer for the next message after a restart', async () => {
     const h = setupTool();
     expect(await h.set({ model: 'new', providerId: 'provider' })).toMatchObject({
-      ok: true, status: 'deferred',
+      ok: true, status: 'deferred', effectiveBoundary: 'next_send',
       pendingMutation: { source: 'agent', profile: { agentDeviceId: 'executor', model: 'new', providerId: 'provider' } },
     });
     expect(h.runtime.setModel).not.toHaveBeenCalled();
@@ -509,6 +512,24 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
     expect(await h.set({ effort: 'max' })).toMatchObject({ ok: false, errorCode: 'ROUTE_UNAVAILABLE',
       message: '[INVALID_PARAMS] effort "max" is unavailable for model "old"' });
     expect(getSessionRuntimeControlSnapshot('s1')).toMatchObject({ generation: 0, pending: null });
+  });
+
+  it('checks effort and Fast against that computer’s catalog before queuing a model switch', async () => {
+    const h = setupTool();
+
+    expect(await h.set({ model: 'new', providerId: 'provider', effort: 'max' })).toMatchObject({
+      ok: false, errorCode: 'ROUTE_UNAVAILABLE',
+      message: '[INVALID_PARAMS] effort "max" is unavailable for model "new"',
+    });
+    expect(h.pending.get('s1')).toBeUndefined();
+    expect(await h.choices.read('s1')).toBeNull();
+    expect(await h.set({ model: 'new', providerId: 'provider', fastMode: true })).toMatchObject({
+      ok: false, errorCode: 'ROUTE_UNAVAILABLE',
+      message: '[INVALID_PARAMS] Fast is unavailable for model "new"',
+    });
+    expect(h.pending.get('s1')).toBeUndefined();
+    expect(await h.choices.read('s1')).toBeNull();
+    expect(h.catalog).toHaveBeenCalledWith('executor', 'codex', 'new', 'provider');
   });
 
   it('lets a compatible later effort choice replace the queued one', async () => {

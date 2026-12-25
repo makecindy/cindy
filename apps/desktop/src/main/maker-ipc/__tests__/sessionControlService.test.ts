@@ -780,6 +780,19 @@ describe('session control domain service', () => {
     expect(deps.setSessionPermissionMode).toHaveBeenCalledOnce();
   });
 
+  it('keeps the next_send boundary when a later permission commit fails', async () => {
+    const { deps, service } = setup();
+    const runtime = { ...await deps.setSessionRuntime(), status: 'deferred', effectiveBoundary: 'next_send', generation: 7 };
+    deps.setSessionRuntime.mockClear().mockResolvedValueOnce(runtime as Awaited<ReturnType<typeof deps.setSessionRuntime>>);
+    deps.setSessionPermissionMode.mockRejectedValueOnce(Object.assign(new Error('permission persistence failed'), { code: 'WRITE_FAILED' }));
+    const result = await service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0,
+      patch: { model: 'next', permissionMode: 'auto' } });
+    expect(result).toMatchObject({ ok: false, errorCode: 'INTERNAL', data: {
+      runtime: { status: 'deferred', generation: 7, fields: ['model'], effective_boundary: 'next_send' },
+      failed: 'permission_mode',
+    } });
+  });
+
   it('keeps a supported model and permission change in one successful call', async () => {
     const { deps, service } = setup();
     await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0,

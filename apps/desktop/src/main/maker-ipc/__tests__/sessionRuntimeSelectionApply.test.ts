@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openAcpSession, PiByomRouteAbsentError, type AcpLineTransport } from '@cindy/maker-core';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { BUNDLED_CATALOG, type Catalog, type CatalogModel, type ProviderView } from '@cindy/model-providers';
@@ -40,6 +43,17 @@ import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { createIpcError } from '../../../shared/ipc-errors.js';
 import { modelGroupCandidateKey } from '../../../shared/modelGroups.js';
+import { bindModelGroupSession, unbindModelGroupSession } from '../../model-groups/sessionBindings.js';
+
+const ownerFixture = vi.hoisted(() => ({ file: '' }));
+vi.mock('../../ownerContext.js', () => ({
+  configureOwnerContext: () => {},
+  activeDataOwnerId: () => 'fixture',
+  ownerScopedPath: () => ownerFixture.file,
+  hasCommittedOwner: () => true,
+  isOwnerBoundaryPending: () => false,
+  ownerGeneration: () => 1,
+}));
 
 const limits = vi.hoisted(() => ({ target: 272_000 as number | null }));
 vi.mock('../../maker-host/model-context-limit-store.js', () => ({
@@ -1975,6 +1989,16 @@ describe('switching away from a deleted custom provider connection', () => {
 });
 
 describe('explicit tool model switches deferred by a running turn', () => {
+  let bindingDir = '';
+  beforeEach(() => {
+    bindingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-selection-'));
+    ownerFixture.file = path.join(bindingDir, 'bindings.json');
+  });
+  afterEach(() => {
+    unbindModelGroupSession('pi-pool-window');
+    fs.rmSync(bindingDir, { recursive: true, force: true });
+  });
+
   async function deferredToolWriter() {
     const f = await selectPoolModel('hot', 'local', { inTurn: true });
     const { id } = f.row;
@@ -2017,7 +2041,7 @@ describe('explicit tool model switches deferred by a running turn', () => {
       targetSessionId: id, expectedGeneration: 0,
       patch: { model: after, providerId, effort: 'high', fastMode: false },
     })).resolves.toMatchObject({
-      ok: true, status: 'deferred',
+      ok: true, status: 'deferred', effectiveBoundary: 'next_send',
       pendingMutation: { source: 'agent', profile: { model: after, providerId } },
     });
     expect(await f.choices.read(id)).toMatchObject({ choice: { kind: 'manual', intent: {
@@ -2050,22 +2074,39 @@ describe('explicit tool model switches deferred by a running turn', () => {
       preserveModelGroupBinding: true, modelGroupPickedKey: pickedKey,
       patch: { model: after, providerId, effort: 'high', fastMode: false },
     })).resolves.toMatchObject({
-      ok: true, status: 'deferred',
+      ok: true, status: 'deferred', effectiveBoundary: 'next_send',
       pendingMutation: { source: 'agent', profile: { model: after, providerId } },
     });
     expect(f.pendingSwitches.get(id)).toMatchObject({
       modelGroupPickedKey: pickedKey, preserveModelGroupBinding: true, runtimeSource: 'agent',
     });
-    expect(await f.choices.read(id)).toMatchObject({ choice: { kind: 'manual', intent: {
+    const stored = await f.choices.read(id);
+    expect(stored?.choice).toMatchObject({ kind: 'manual', intent: {
       sameAgentSelection: true, runtimeSource: 'agent', targetAgentKind: 'claude-code',
       targetAgentDeviceId: null, model: after, providerId,
-    } } });
+    } });
     expect(f.row).toMatchObject({ model: before });
+    if (!stored) throw new Error('missing stored choice');
+    bindModelGroupSession(id, { type: 'route', id: 'coding' }, pickedKey, Date.now(), {
+      manualChoiceRevision: stored.revision,
+    });
     const restarted = createPendingAgentSwitchRegistry(f.choices);
     await restarted.restore?.(id);
     expect(restarted.get(id)).toMatchObject({
       model: after, providerId, runtimeSource: 'agent', targetAgentDeviceId: null,
-      rememberAgentSelection: { targetAgentDeviceId: null },
+      modelGroupPickedKey: pickedKey, rememberAgentSelection: { targetAgentDeviceId: null },
     });
+  });
+
+  it('does not save a route pick that differs from the resolved target while running', async () => {
+    const { f, id, providerId, after, writer } = await deferredToolWriter();
+    const other = modelGroupCandidateKey({ agentKind: 'cc', providerId: 'another-source', model: after });
+    await expect(writer({
+      targetSessionId: id, expectedGeneration: 0,
+      preserveModelGroupBinding: true, modelGroupPickedKey: other,
+      patch: { model: after, providerId, effort: 'high', fastMode: false },
+    })).resolves.toMatchObject({ ok: true, status: 'deferred', effectiveBoundary: 'next_send' });
+    expect(f.pendingSwitches.get(id)?.modelGroupPickedKey).toBeUndefined();
+    expect(await f.choices.read(id)).toBeNull();
   });
 });
