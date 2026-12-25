@@ -43,14 +43,14 @@ export function tagFilterPredicate(filter: FilterTags = 'all') {
 export function sidebarTagOptions(sessions: readonly TagSession[]) {
   const devices = new Map<string | null, { name?: string; tags: Map<string, TaskTag> }>();
   for (const session of sessions) {
-    if (!session.tags?.length) continue;
     const deviceId = session.deviceLinkDeviceId ?? null;
+    if (!deviceId && !session.tags?.length) continue;
     let device = devices.get(deviceId);
     if (!device) {
       device = { name: session.deviceLinkDeviceName, tags: new Map() };
       devices.set(deviceId, device);
     }
-    for (const tag of session.tags) {
+    for (const tag of session.tags ?? []) {
       const previous = device.tags.get(tag.id);
       if (!previous || tag.revision > previous.revision) device.tags.set(tag.id, tag);
     }

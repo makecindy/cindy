@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { useContext } from 'react';
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { CCAgentSidebarUpper } from '../CCAgentSidebarUpper';
 import { pinnedProjectEntryId, type PinnedSidebarEntry } from '../lib/pinnedSidebarOrder';
 import { groupSessions } from '../lib/projectGrouping';
@@ -153,7 +154,39 @@ describe('inbox device lamps', () => {
     const lamps = mount();
     expect(state.pins).toEqual(['direct', 'l-a']);
     expect(state.rows).toEqual([]);
-    if (mode === 'inbox') expect(lamps).toEqual({ local: 'done', remote: null });
+    expect(lamps).toEqual({ local: 'done', remote: null });
+  });
+
+  it.each(['task', 'project'] as const)('keeps only pinned %s lamps across task device selections', kind => {
+    state.mode = 'tasks';
+    const pinned = row('r-a', {
+      deviceLinkDeviceId: 'dev-r',
+      ...(kind === 'task' ? { pinnedAt: '2026-01-02T00:00:00Z' } : {}),
+    });
+    state.remote = [pinned];
+    const tags = [['dev-r', 'missing']];
+    const manualPinnedOrder = kind === 'task' ? [] :
+      [pinnedProjectEntryId(groupSessions([pinned], {}).projects[0]!.projectKey)];
+    state.filter = { tags, manualPinnedOrder };
+    const sidebar = () => <MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>;
+    const view = render(sidebar());
+    expect(state.pins).toEqual(['r-a']);
+    expect(state.lamps?.get('dev-r')?.dotTone).toBe('done');
+    expect(state.lamps?.has('local')).toBe(false);
+    state.selection = ['local'];
+    view.rerender(sidebar());
+    expect(state.pins).toEqual([]);
+    expect(state.lamps?.get('dev-r')?.dotTone).toBe('done');
+    state.filter = { tags, manualPinnedOrder, status: 'archived' };
+    view.rerender(sidebar());
+    expect(state.lamps?.has('dev-r')).toBe(false);
+    state.filter = { tags, manualPinnedOrder, pluginSources: 'plugins' };
+    view.rerender(sidebar());
+    expect(state.lamps?.has('dev-r')).toBe(false);
+    state.remote = [row('r-a', { deviceLinkDeviceId: 'dev-r' })];
+    state.filter = { tags, manualPinnedOrder: [] };
+    view.rerender(sidebar());
+    expect(state.lamps?.has('dev-r')).toBe(false);
   });
 
   it('uses inbox tags for its rows and lamps even when the task list has another selection', () => {
@@ -191,6 +224,40 @@ describe('inbox device lamps', () => {
     state.filter = state.inbox = { tags: 'all' };
     view.rerender(sidebar());
     check(['l-a', 'r-a'], true, true);
+  });
+
+  it('keeps cached remote tags offline and refreshes the same task on reconnect', () => {
+    const work = { id: 'work', name: 'Work', color: 'indigo', revision: 1, favoriteOrder: null } as const;
+    const device = 'dev-r';
+    state.local = [row('l-a', { tags: [work] })];
+    state.inbox = { tags: [[device, work.id]] };
+    const sidebar = () => <MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>;
+    const refresh = (tags: Session['tags']) => {
+      remoteProjectsStore.setDeviceSessions(device, 'Studio', [row('r-a', { tags })]);
+    };
+    try {
+      refresh([work]);
+      state.remote = [...remoteProjectsStore.getDeviceSessions(device)];
+      const view = render(sidebar());
+      const check = (connection: 'connected' | 'disconnected', matches: boolean) => {
+        const sessions = remoteProjectsStore.getDeviceSessions(device);
+        expect(sessions).toMatchObject([{ id: 'r-a', deviceLinkConnectionStatus: connection }]);
+        state.remote = [...sessions];
+        view.rerender(sidebar());
+        expect(state.rows).toEqual(matches ? ['r-a'] : []);
+        expect(state.lamps?.get(device)?.dotTone ?? null).toBe(matches ? 'done' : null);
+        expect(state.lamps?.has('local')).toBe(false);
+      };
+      check('connected', true);
+      act(() => remoteProjectsStore.markDeviceDisconnected(device));
+      check('disconnected', true);
+      act(() => refresh([]));
+      check('connected', false);
+      act(() => refresh([{ ...work, name: 'Renamed', revision: 2 }]));
+      check('connected', true);
+    } finally {
+      act(() => remoteProjectsStore.clear());
+    }
   });
 
   it('uses the task tag selection for other device lamps when one device is selected', () => {

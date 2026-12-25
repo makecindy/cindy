@@ -401,12 +401,15 @@ function TagFilterMenu({ filter }: { filter: UseSidebarFilterReturn }) {
   const { tags = 'all', tagSessions, setTags } = filter;
   const groups = useMemo(() => sidebarTagOptions(tagSessions ?? []), [tagSessions]);
   const devices = groups.flatMap(({ deviceId, name }) => deviceId ? [{ deviceId, name }] : []);
+  const hasRemoteTags = groups.some(group => group.deviceId && group.tags.length);
   const selected = new Map((tags === 'all' ? [] : tags).map(choice => [JSON.stringify(choice), choice]));
   const options = new Map<string, { choice: TagChoice; label: string; icon?: ReactNode; deviceName?: string }>();
   options.set(JSON.stringify('untagged'), { choice: 'untagged', label: t('ccAgent.sidebar.filterUntagged') });
   for (const group of groups) {
-    const deviceName = group.deviceId ? deviceDisplayName(group.deviceId, group.name, devices)
-      : devices.length ? t('ccAgent.sidebar.deviceGroup.local') : undefined;
+    if (!group.tags.length) continue;
+    const deviceName = group.deviceId
+      ? filter.tagDeviceIndex?.get(group.deviceId)?.name ?? deviceDisplayName(group.deviceId, group.name, devices)
+      : hasRemoteTags ? t('ccAgent.sidebar.deviceGroup.local') : undefined;
     for (const tag of group.tags) {
       const choice: TagChoice = [group.deviceId, tag.id];
       const key = taskTagNameKey(tag);

@@ -9,6 +9,8 @@ import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import type { ProjectNode } from '../../lib/projectGrouping';
 import type { MachineSelection } from '@/features/device-link/selectedMachineStore';
+import { buildSwitcherDevices } from '@/features/device-link/switcherDevices';
+import { buildSidebarDeviceIndex } from '../../lib/sidebarDeviceGrouping';
 import {
   SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL,
   SIDEBAR_GET_PROJECT_ORDER_CHANNEL,
@@ -477,6 +479,43 @@ it('resolves the latest tag name and distinguishes two devices with the same dis
   expect(choice('发布 Studio (1)').getAttribute('aria-checked')).toBe('true');
   fireEvent.click(choice('发布 Studio (2)'));
   expect(filter.setTags).toHaveBeenCalledWith([['a', tag.id], ['b', tag.id]]);
+});
+
+it('keeps switcher numbers when the first namesake has no tags or is out of scope', async () => {
+  const tag = { id: 'release', name: '发布', color: 'indigo', revision: 1, favoriteOrder: null } as const;
+  const ids = ['c', 'a', 'b'];
+  const devices = (online: boolean) => buildSidebarDeviceIndex(buildSwitcherDevices({
+    fullList: null, revoked: new Set(),
+    syncedDevices: ids.map(deviceId => ({
+      deviceId, deviceName: 'Studio', sessionCount: 1, connected: deviceId !== 'b' || online,
+    })),
+  }));
+  const tagSessions = ids.map(deviceId => ({
+    deviceLinkDeviceId: deviceId, deviceLinkDeviceName: 'Studio', tags: deviceId === 'a' ? [] : [tag],
+  }));
+  const filter = makeFilter({ tagSessions, tagDeviceIndex: devices(true) });
+  const view = render(<Preview filter={filter} />);
+  await openSubmenu(/^筛选/);
+  const menu = within(await openSubmenu(/^标签/));
+  fireEvent.click(menu.getByRole('menuitemcheckbox', { name: '发布 Studio (2)' }));
+  expect(filter.setTags).toHaveBeenCalledWith([['b', tag.id]]);
+  expect(menu.queryByRole('menuitemcheckbox', { name: /Studio \(1\)/ })).toBeNull();
+  view.rerender(<Preview filter={{ ...filter, tags: [['b', tag.id]], tagDeviceIndex: new Map() }} />);
+  expect(menu.getByRole('menuitemcheckbox', { name: '发布 Studio (2)' }).getAttribute('aria-checked')).toBe('true');
+  for (const online of [false, true]) {
+    view.rerender(<Preview filter={{ ...filter, tags: [['b', tag.id]], tagDeviceIndex: devices(online) }} />);
+    expect(menu.getByRole('menuitemcheckbox', { name: '发布 Studio (2)' }).getAttribute('aria-checked')).toBe('true');
+    expect(menu.getByRole('menuitemcheckbox', { name: '发布 Studio (3)' }).getAttribute('aria-checked')).toBe('false');
+  }
+  Object.assign(window.electronAPI, { deviceLink: {
+    onRemotePush: () => vi.fn(),
+    invoke: async () => ({ projectOrder: 'custom', manualProjectOrder: [], authoritative: true, available: true }),
+  } });
+  machine.selection = ['c'];
+  view.rerender(<Preview filter={{ ...filter, tagSessions: tagSessions.filter(s => s.deviceLinkDeviceId === 'c') }} />);
+  expect(menu.queryByRole('menuitemcheckbox', { name: /Studio \(2\)/ })).toBeNull();
+  fireEvent.click(menu.getByRole('menuitemcheckbox', { name: '发布 Studio (3)' }));
+  expect(filter.setTags).toHaveBeenLastCalledWith([['c', tag.id]]);
 });
 
 it('keeps a remote tag selected across disconnect and reconnect without adopting a local namesake', async () => {

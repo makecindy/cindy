@@ -151,6 +151,7 @@ export interface UseSidebarFilterReturn {
   projectsAsSet: Set<string> | null;
   tags: FilterTags;
   tagSessions?: readonly TagSession[];
+  tagDeviceIndex?: ReadonlyMap<string, { name: string }>;
   setTags: (tags: FilterTags) => void;
   isFilterActive: boolean;
   isSessionContentFiltered: boolean;
