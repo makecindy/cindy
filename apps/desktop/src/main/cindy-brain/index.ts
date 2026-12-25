@@ -1028,6 +1028,7 @@ import {
 import type { PrRef } from '../git-context/prRefExtractor.js';
 import { trackCardPrRefs } from '../git-context/prRefsStore.js';
 import { setTaskChangeListener } from '../localDb/taskEvents.js';
+import { prepareMissingWorkspaceRestore } from '../worktree/restore.js';
 import {
   GhostExternalLinkGate,
   GhostPreviewGate,
@@ -3714,6 +3715,8 @@ export function getGhostCardActionDispatcher(): GhostCardActionDispatcher {
       },
       prepareMailUpload: prepareMailAttachmentUpload,
       get pending() { return getCardActionPendingTracker(); },
+      prepareWorkspaceRestore: sessionId => prepareMissingWorkspaceRestore(sessionId),
+      restoringWorkspaceLabel: () => t('chat.worktreeRestoreBanner.restoring'),
       isModelRouteAvailable: isPluginModelRouteAvailableNow,
       onActivityStart: (key, sessionId, ghostId) => getGhostSessionActivityTracker().begin(key, sessionId, ghostId),
       now: () => Date.now(),
