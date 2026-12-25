@@ -254,7 +254,8 @@ class CrashDiagnosticsLogicTest {
     assertTrue(summary.contains("libhermes.so"))
     assertTrue(summary.contains("_ZN6hermes2vm11Interpreter8execImplEv"))
     assertTrue(summary.contains("_ZN6hermes2vm11Interpreter24veryLongDiagnosticSymbolNameForChunkTest10Ev"))
-    assertTrue(summary.contains("libsys1.so"))
+    assertFalse(summary.contains("libsys1.so"))
+    assertTrue(summary.contains("libc.so"))
   }
 
   @Test
@@ -305,10 +306,13 @@ class CrashDiagnosticsLogicTest {
       s1, emptyList(), listOf(retrySnapshot.copy(traceSummary = CrashDiagnosticsLogic.NATIVE_TRACE_FAILED)), t0 + 120_000L,
     )
     assertEquals(2, s2.records.single().traceRetries)
-    assertEquals(CrashDiagnosticsLogic.NATIVE_TRACE_MISSING, s2.records.single().detailTrace)
+    assertEquals(CrashDiagnosticsLogic.NATIVE_TRACE_FAILED, s2.records.single().detailTrace)
+    val pending = org.json.JSONArray(CrashDiagnosticsLogic.encodeRecordsForBridge(s2.records, t0 + 120_000L))
+    assertEquals(CrashDiagnosticsLogic.NATIVE_TRACE_MISSING, pending.getJSONObject(0).getString("detailTrace"))
 
     val s3 = CrashDiagnosticsLogic.mergeCrashHistory(s2, emptyList(), listOf(retrySnapshot), t0 + 180_000L)
     assertEquals(3, s3.records.single().traceRetries)
+    assertEquals(CrashDiagnosticsLogic.NATIVE_TRACE_FAILED, s3.records.single().detailTrace)
     assertFalse(CrashDiagnosticsLogic.shouldRetryMissingTrace(s3.records.single(), t0 + 300_000L))
 
     val frames = "native-fault: tid=7001 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: aabbccdd)"
@@ -319,7 +323,7 @@ class CrashDiagnosticsLogicTest {
     assertEquals(frames, resolvedRecord.detailTrace)
     assertEquals(true, resolvedRecord.foreground)
     assertEquals("256m-512m", resolvedRecord.pssBucket)
-    assertFalse(resolvedRecord.tracePendingReport)
+    assertFalse(resolvedRecord.tracePendingReport(t0 + 120_000L))
     assertFalse(CrashDiagnosticsLogic.shouldRetryMissingTrace(resolvedRecord, t0 + 600_000L))
 
     val noDowngrade = CrashDiagnosticsLogic.mergeCrashHistory(
@@ -377,13 +381,13 @@ class CrashDiagnosticsLogicTest {
     val upRec = upgraded.records.first { it.pid == 8001 }
     assertTrue(upRec.autoReported)
     assertTrue(upRec.reportedMissingTrace)
-    assertTrue(upRec.tracePendingReport)
+    assertTrue(upRec.tracePendingReport(t0 + 120_000L))
     assertEquals("main", upRec.processClass)
     assertTrue(CrashDiagnosticsLogic.encodeRecordsForBridge(upgraded.records).contains("\"tracePendingReport\":true"))
 
     val ackedTrace = CrashDiagnosticsLogic.acknowledgeRecords(upgraded, setOf("trace:${upRec.id}"))
     assertTrue(ackedTrace.records.first { it.pid == 8001 }.autoReported)
-    assertFalse(ackedTrace.records.first { it.pid == 8001 }.tracePendingReport)
+    assertFalse(ackedTrace.records.first { it.pid == 8001 }.tracePendingReport(t0 + 120_000L))
 
     val outOfOrderStart = CrashDiagnosticsLogic.mergeCrashHistory(
       CrashHistoryState(),
@@ -424,7 +428,7 @@ class CrashDiagnosticsLogicTest {
     val traceAckFirst = CrashDiagnosticsLogic.acknowledgeRecords(resolvedBeforeAck, setOf("trace:$id3"))
     val mainAckLater = CrashDiagnosticsLogic.acknowledgeRecords(traceAckFirst, setOf(id3, "missing:$id3"))
     assertTrue(mainAckLater.records.single().autoReported)
-    assertFalse(mainAckLater.records.single().tracePendingReport)
+    assertFalse(mainAckLater.records.single().tracePendingReport(t0 + 120_000L))
   }
 
   @Test
@@ -455,5 +459,45 @@ class CrashDiagnosticsLogicTest {
 
     val roundTrip = CrashDiagnosticsLogic.decodeCrashHistory(CrashDiagnosticsLogic.encodeCrashHistory(merged))
     assertEquals(merged, roundTrip)
+  }
+
+  @Test
+  fun retriesMarkerOnlyReadsAndReportsOnlyTheFinalEvidenceOrFailure() {
+    val now = System.currentTimeMillis()
+    val initial = HistoricalExitSnapshot(now - 2_000, 42, 2, 11, 100, 0, 0, "native-trace: missing")
+    val fresh = CrashDiagnosticsLogic.mergeCrashHistory(CrashHistoryState(), emptyList(), listOf(initial), now)
+    val id = fresh.records.single().id
+    val reported = CrashDiagnosticsLogic.acknowledgeRecords(fresh, setOf(id, "missing:$id"))
+    fun retry(state: CrashHistoryState, trace: String, attempt: Int) = CrashDiagnosticsLogic.mergeCrashHistory(
+      state, emptyList(), listOf(initial.copy(traceSummary = trace, traceRetry = true)), now + attempt * 60_000L,
+    )
+    fun bridge(state: CrashHistoryState, at: Long = now) =
+      org.json.JSONArray(CrashDiagnosticsLogic.encodeRecordsForBridge(state.records, at)).getJSONObject(0)
+    for (marker in listOf("invalid_wire", "invalid_pid", "truncated", "no_frames", "invalid_gzip")) {
+      val first = retry(reported, "native-trace: $marker", 1)
+      val restored = CrashDiagnosticsLogic.decodeCrashHistory(CrashDiagnosticsLogic.encodeCrashHistory(first))
+      assertTrue(CrashDiagnosticsLogic.shouldRetryMissingTrace(restored.records.single(), now + 120_000))
+      assertFalse(restored.records.single().tracePendingReport(now + 60_000L))
+      assertEquals("native-trace: missing", bridge(restored).getString("detailTrace"))
+      assertEquals(now + 120_000, bridge(restored).getLong("traceRetryAtMs"))
+      val second = retry(restored, "native-trace: missing", 2)
+      val last = retry(second, "native-trace: missing", 3)
+      assertFalse(CrashDiagnosticsLogic.shouldRetryMissingTrace(last.records.single(), now + 240_000))
+      assertEquals("native-trace: $marker", bridge(last).getString("detailTrace"))
+      assertTrue(bridge(last).getBoolean("tracePendingReport"))
+      assertFalse(bridge(last).has("traceRetryAtMs"))
+      assertFalse(bridge(CrashDiagnosticsLogic.acknowledgeRecords(last, setOf("trace:$id"))).has("tracePendingReport"))
+      val expired = CrashDiagnosticsLogic.mergeCrashHistory(restored, emptyList(), emptyList(),
+        now + CrashDiagnosticsLogic.TRACE_RETRY_WINDOW_MS)
+      assertTrue(bridge(expired, now + CrashDiagnosticsLogic.TRACE_RETRY_WINDOW_MS).getBoolean("tracePendingReport"))
+      for (trace in listOf("native-trace: invalid_wire\nnative-tombstone-signals: SIGSEGV",
+        "native-fault: tid=42 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: aabbccdd)")) {
+        val resolved = retry(restored, trace, 2)
+        assertEquals(trace, bridge(resolved).getString("detailTrace"))
+        assertTrue(bridge(resolved).getBoolean("tracePendingReport"))
+        assertFalse(bridge(resolved).has("traceRetryAtMs"))
+        assertEquals(trace, retry(resolved, "native-trace: invalid_text", 3).records.single().detailTrace)
+      }
+    }
   }
 }

@@ -4,7 +4,7 @@ import {
   DIAGNOSTIC_QUEUE_STORAGE_KEY,
   type DiagnosticUploadPermission,
 } from '@cindy/maker-shared/diagnostic-events';
-import type { StoredCrashDiagnosticsSnapshot } from './nativeCrashDiagnostics';
+import { parseNativeCrashRecords, type StoredCrashDiagnosticsSnapshot } from './nativeCrashDiagnostics';
 import { AUTO_DIAGNOSTICS_PREFERENCE_KEY } from './autoDiagnosticsSettingsStore';
 import { buildMediaUploadFailureDiagnostic, buildJsErrorDiagnostic, buildNativeCrashDiagnostic } from './structuredDiagnosticEvents';
 import {
@@ -1599,4 +1599,126 @@ it('uploads NATIVE_EXIT_TRACE during manual uploadRecord when a queued missing-t
   expect(flatAcks).toContain(`missing:${id}`);
   expect(flatAcks).toContain(`trace:${id}`);
   env.diagnostics.dispose();
+});
+
+describe('Android foreground trace retry', () => {
+  const start = 1_700_000_000_000;
+  const id = 'exit:1699999998000:42';
+  const missing = {
+    id, source: 'exit_info', timestampMs: start - 2000, pid: 42, reason: 'signaled', status: 11,
+    detailTrace: 'native-trace: missing', traceRetryAtMs: start + 60_000, autoReported: false,
+  };
+  async function launch(options: Parameters<typeof setup>[0] = {}, rows: object[] = [missing]) {
+    let records = rows;
+    const read = vi.fn(async () => ({
+      nativeCrashes: parseNativeCrashRecords(JSON.stringify(records), start), launchJsCrashes: [],
+    }));
+    const acknowledge = vi.fn(async (_ids: { nativeIds?: string[] }) => {});
+    const env = setup({
+      platform: 'android', preference: true, readStoredCrashes: read, acknowledgeStoredCrashes: acknowledge, ...options,
+    });
+    env.diagnostics.setAuthScope('first');
+    await env.diagnostics.start();
+    await flushPromises();
+    await env.scheduler.advance(2000);
+    function resume() {
+      env.diagnostics.handleAppStateChange('background');
+      env.diagnostics.handleAppStateChange('active');
+    }
+    return { ...env, read, acknowledge, resume, replace: (next: object[]) => { records = next; } };
+  }
+
+  it.each([
+    'native-fault: tid=42 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: aabbccdd)',
+    'native-trace: invalid_wire',
+  ])('automatically backfills once in the same process for %s', async detailTrace => {
+    const env = await launch();
+    expect(env.read).toHaveBeenCalledTimes(1);
+    await env.scheduler.advance(117_999);
+    expect(env.read).toHaveBeenCalledTimes(1);
+    env.replace([{ ...missing, traceRetryAtMs: undefined, detailTrace, tracePendingReport: true, autoReported: true }]);
+    await env.scheduler.advance(60_000);
+    expect(env.read).toHaveBeenCalledTimes(2);
+    await env.scheduler.advance(30_000);
+    env.resume();
+    await env.scheduler.advance(180_000);
+    expect(env.read).toHaveBeenCalledTimes(2);
+    const logs = env.bodies().flatMap(body => body.__logs__).map(log => JSON.parse(log.msg));
+    expect(logs.filter(event => event.code === 'NATIVE_SIGNALED')).toHaveLength(1);
+    const traces = logs.filter(event => event.code === 'NATIVE_EXIT_TRACE');
+    expect(traces).toHaveLength(1);
+    expect(traces[0].meta).toMatchObject({ code: id, kind: detailTrace.includes('invalid') ? 'native_trace_invalid_wire' : 'native_frames' });
+    expect(env.acknowledge).toHaveBeenCalledWith({ nativeIds: ['trace:' + id], jsIds: [] });
+    env.diagnostics.dispose();
+  });
+
+  it('checks due time on resume, throttles rapid transitions and never polls', async () => {
+    const env = await launch();
+    env.resume();
+    await env.scheduler.advance(55_000);
+    expect(env.read).toHaveBeenCalledTimes(1);
+    env.diagnostics.handleAppStateChange('background');
+    await env.scheduler.advance(180_000);
+    expect(env.read).toHaveBeenCalledTimes(1);
+    env.diagnostics.handleAppStateChange('active');
+    await flushPromises();
+    expect(env.read).toHaveBeenCalledTimes(2);
+    for (let i = 0; i < 5; i++) {
+      env.resume();
+      await flushPromises();
+    }
+    expect(env.read).toHaveBeenCalledTimes(2);
+    await env.scheduler.advance(180_000);
+    const count = env.read.mock.calls.length;
+    await env.scheduler.advance(180_000);
+    expect(env.read).toHaveBeenCalledTimes(count);
+    env.diagnostics.dispose();
+  });
+
+  it('rechecks foreground after asynchronous permission and preserves remaining retries on resume', async () => {
+    let release!: (permission: DiagnosticUploadPermission) => void;
+    let pause = false;
+    const env = await launch({
+      readUploadPermission: () => pause
+        ? new Promise(resolve => { release = resolve; })
+        : Promise.resolve('allowed'),
+    });
+    pause = true;
+    await env.scheduler.advance(150_000);
+    env.diagnostics.handleAppStateChange('background');
+    pause = false;
+    release('allowed');
+    await flushPromises();
+    expect(env.read).toHaveBeenCalledTimes(1);
+    env.diagnostics.handleAppStateChange('active');
+    await flushPromises();
+    expect(env.read).toHaveBeenCalledTimes(2);
+    await env.scheduler.advance(300_000);
+    expect(env.read).toHaveBeenCalledTimes(2);
+    env.resume();
+    await flushPromises();
+    expect(env.read).toHaveBeenCalledTimes(3);
+    env.diagnostics.dispose();
+  });
+
+  it.each(['iOS', 'empty', 'expired', 'no-budget', 'denied', 'disabled', 'revoked', 'dispose', 'switch', 'lost-permission'])(
+    'does not retry on %s', async mode => {
+      const env = await launch({
+        platform: mode === 'iOS' ? 'ios' : 'android', preference: mode !== 'disabled',
+        permission: mode === 'denied' ? 'denied' : 'allowed',
+      }, mode === 'empty' ? [] : [{
+        ...missing, traceRetryAtMs: mode === 'no-budget' ? undefined : missing.traceRetryAtMs,
+        timestampMs: mode === 'expired' ? start - 72 * 3600_000 + 5_000 : missing.timestampMs,
+      }]);
+      if (mode === 'revoked') env.diagnostics.refreshCrashPermission(false);
+      if (mode === 'lost-permission') env.setPermission('denied');
+      if (mode === 'dispose') env.diagnostics.dispose();
+      if (mode === 'switch') env.diagnostics.setAuthScope('second');
+      await env.scheduler.advance(180_000);
+      env.resume();
+      await flushPromises();
+      expect(env.read).toHaveBeenCalledTimes(['denied', 'disabled'].includes(mode) ? 0 : 1);
+      env.diagnostics.dispose();
+    },
+  );
 });

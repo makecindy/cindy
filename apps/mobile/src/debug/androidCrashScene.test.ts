@@ -1,3 +1,4 @@
+import tokenCases from '../../modules/cindy-crash-diagnostics/android/src/test/resources/native-token-cases.json';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createCrashSceneSampler } from './androidCrashScene';
 import { crashEvidence, safeCrashScene, safeProcessEvidence } from './androidCrashEvidence';
@@ -275,4 +276,14 @@ it('accepts granular native trace sub-reasons, allowlisted SIGSEGV fallback toke
   expect(safeProcessEvidence({ reason: 'native_crash', processClass: 'other' })).toEqual({ processClass: 'other' });
   expect(safeProcessEvidence({ reason: 'anr', processClass: 'main' })).toEqual({});
   expect(safeProcessEvidence({ reason: 'low_memory', processClass: 'sandboxed' })).toEqual({});
+});
+
+it('applies the same binary token corpus as the Kotlin reader', () => {
+  for (const token of tokenCases.allow) {
+    const line = 'native-tombstone: ' + token;
+    expect(crashEvidence('signaled', 'native-trace: invalid_wire\n' + line, undefined, 11).stack).toBe(line);
+  }
+  for (const token of tokenCases.deny) {
+    expect(crashEvidence('signaled', 'native-trace: invalid_wire\nnative-tombstone: ' + token, undefined, 11).stack).toBeUndefined();
+  }
 });

@@ -140,8 +140,7 @@ export function isResolvedNativeTraceEvidence(record: NativeCrashRecord): boolea
   const { anr } = safeProcessEvidence(record);
   const evidence = crashEvidence(record.reason, record.detailTrace, anr, record.status);
   return evidence.kind !== 'unavailable' &&
-    evidence.kind !== 'native_trace_missing' &&
-    evidence.kind !== 'native_trace_failed';
+    evidence.kind !== 'native_trace_missing';
 }
 
 export function buildNativeCrashDiagnostic(
@@ -189,8 +188,7 @@ export function buildNativeCrashTraceBackfillDiagnostic(
   const evidence = crashEvidence(record.reason, record.detailTrace, anr, record.status);
   if (
     evidence.kind === 'unavailable' ||
-    evidence.kind === 'native_trace_missing' ||
-    evidence.kind === 'native_trace_failed'
+    evidence.kind === 'native_trace_missing'
   ) {
     return null;
   }

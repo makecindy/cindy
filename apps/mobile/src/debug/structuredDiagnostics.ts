@@ -41,6 +41,9 @@ export const STRUCTURED_DIAGNOSTIC_FETCH_TIMEOUT_MS = 20_000;
 const MAX_REMEMBERED_UPLOAD_CODES = 8;
 const MAX_SNAPSHOT_FLUSH_ATTEMPTS = 4;
 const MAX_KNOWN_AUTO_REPORTED_KEYS = 128;
+const TRACE_RETRY_DELAY_MS = 150_000;
+const TRACE_RETRY_COOLDOWN_MS = 60_000;
+const TRACE_RETRY_WINDOW_MS = 72 * 3600_000;
 
 export interface DiagnosticFetchResponse {
   status: number;
@@ -252,6 +255,9 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
   let crashAckEpoch = 0;
   let crashAckSeq = 0;
   let crashSyncInFlight: Promise<void> | null = null;
+  let traceWindows: Array<{ due: number; expires: number }> = [];
+  let delayedTraceAt: number | null = null;
+  let cancelTraceTimer: DiagnosticTimerCancel | undefined;
   let oneShotInFlight = false;
   const pendingCrashAckByEventKey = new Map<string, { kind: 'native' | 'js'; id: string }>();
   const knownAutoReportedKeys = new Map<string, { seq: number; missingTrace: boolean }>();
@@ -264,7 +270,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       kind === 'native_frames_truncated' ||
       kind === 'native_tokens' ||
       kind === 'native_tokens_truncated' ||
-      (kind.startsWith('native_trace_') && kind !== 'native_trace_missing' && kind !== 'native_trace_failed')
+      (kind.startsWith('native_trace_') && kind !== 'native_trace_missing')
     );
   }
 
@@ -566,7 +572,52 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     }
   }
 
+  function stopTraceTimer(): void {
+    cancelTraceTimer?.();
+    cancelTraceTimer = undefined;
+  }
+
+  function traceDue(now: number): boolean {
+    return traceWindows.some(({ due, expires }) => due <= now && now <= expires);
+  }
+
+  function scheduleTraceCheck(): void {
+    stopTraceTimer();
+    const targetAt = delayedTraceAt;
+    if (activeSinceAt === null || targetAt === null || disposed) return;
+    const now = deps.now();
+    const next = Math.min(...traceWindows.filter(({ expires }) => expires >= now)
+      .map(({ due, expires }) => Math.max(due, Math.min(targetAt, expires - 1000))));
+    if (!Number.isFinite(next)) return;
+    cancelTraceTimer = deps.scheduleTimer(() => {
+      cancelTraceTimer = undefined;
+      if (activeSinceAt === null || !traceDue(deps.now())) return;
+      delayedTraceAt = null;
+      void syncUnreportedCrashes({ foregroundRetry: true });
+    }, Math.max(0, next - now));
+  }
+
+  function updateTraceWindows(records: NativeCrashRecord[], now: number): void {
+    if (deps.platform !== 'android') return;
+    const hadPending = traceWindows.length > 0;
+    traceWindows = [];
+    for (const record of records) {
+      if (record.source !== 'exit_info' || record.detailTrace !== 'native-trace: missing' ||
+        record.traceRetryAtMs === undefined ||
+        !(record.reason === 'native_crash' || (record.reason === 'signaled' && record.status === 11))) continue;
+      const expires = record.timestampMs + TRACE_RETRY_WINDOW_MS;
+      const due = Math.max(record.traceRetryAtMs, now + TRACE_RETRY_COOLDOWN_MS);
+      if (due <= expires) traceWindows.push({ due, expires });
+    }
+    if (!traceWindows.length) delayedTraceAt = null;
+    else if (!hadPending) delayedTraceAt = now + TRACE_RETRY_DELAY_MS;
+    scheduleTraceCheck();
+  }
+
   function invalidateCrashReads(): void {
+    stopTraceTimer();
+    traceWindows = [];
+    delayedTraceAt = null;
     crashEpoch++;
     crashSyncInFlight = null;
   }
@@ -579,7 +630,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     }
   }
 
-  function syncUnreportedCrashes(options?: { skipTraceBackfill?: boolean }): Promise<void> {
+  function syncUnreportedCrashes(options?: { skipTraceBackfill?: boolean; foregroundRetry?: boolean }): Promise<void> {
     if (disposed || !ready || !effectiveEnabled() || !reporter || !deps.readStoredCrashes) {
       return Promise.resolve();
     }
@@ -591,10 +642,13 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     const current = reporter;
     const task = (async () => {
       if (!await canCollectCrashes(epoch)) return;
+      if (options?.foregroundRetry && (activeSinceAt === null || deps.getAppState() !== 'active' ||
+        !traceDue(deps.now()) || !effectiveEnabled())) return;
       const [stored] = await Promise.all([safeReadStoredCrashes(), current.start()]);
       if (!await canCollectCrashes(epoch)) return;
       if (disposed || !ready || !effectiveEnabled() || !reporter || ackEpoch !== crashAckEpoch) return;
       const now = deps.now();
+      updateTraceWindows(stored.nativeCrashes, now);
       const queuedByKey = new Map<string, StructuredDiagnosticEventInput>();
       for (const entry of reporter.peekQueue()) {
         queuedByKey.set(crashEventKey(entry.event), entry.event);
@@ -792,6 +846,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       if (!await canCollectCrashes(epoch)) return { kind: 'consent-unknown' };
       if (disposed || !effectiveEnabled()) return { kind: 'disabled' };
       const now = deps.now();
+      updateTraceWindows(stored.nativeCrashes, now);
       const queuedByKey = new Map<string, StructuredDiagnosticEventInput>();
       for (const entry of current.peekQueue()) {
         queuedByKey.set(crashEventKey(entry.event), entry.event);
@@ -942,8 +997,15 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     },
 
     handleAppStateChange(next: string): void {
-      if (next === 'active') activeSinceAt ??= deps.now();
-      else activeSinceAt = null;
+      if (next === 'active') {
+        if (activeSinceAt !== null || disposed) return;
+        activeSinceAt = deps.now();
+        if (traceDue(activeSinceAt)) void syncUnreportedCrashes({ foregroundRetry: true });
+        else scheduleTraceCheck();
+        return;
+      }
+      activeSinceAt = null;
+      stopTraceTimer();
       if (next !== 'background' && next !== 'inactive') return;
       if (!reporter || !effectiveEnabled() || reporter.getStatus().pendingCount === 0) return;
       void reporter.flush({ reason: 'drain' }).catch(() => undefined);
@@ -966,6 +1028,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      invalidateCrashReads();
       invalidateCrashAcks();
       abortInFlight();
       syncStallMonitor(false);

@@ -13,12 +13,12 @@ internal object NativeTombstone {
   private const val MAX_GZIP_DECOMPRESSED_BYTES = 4L * 1024L * 1024L
   private val buildId = Regex("(?:[a-fA-F0-9]{2}){4,64}")
   private val textPidHeader = Regex("""(?m)^(?:-----\s+pid\s+|pid:\s*)(\d{1,9})\b""")
-  private val tombstonePidHeader = Regex("""(?m)^pid:\s*(\d{1,9})\b""")
-  private val anrDumpHeader = Regex("""(?m)^-----\s+pid\b""")
-  private val textSignalNumber = Regex("""(?m)\bsignal\s+(\d{1,2})\b""")
+  private val tombstonePidHeader = Regex("""pid:\s*(\d+)""")
+  private val anrDumpHeader = Regex("""-----\s+pid\b""")
+  private val textSignalNumber = Regex("""signal\s+(\d+)\b""")
   private val segvTextMarker = Regex("""\b(?:signal\s+11|SIGSEGV)\b""")
   private val conflictingFatalSignal = Regex(
-    """\b(?:SIGABRT|SIGBUS|SIGFPE|SIGILL|SIGTRAP|SIGKILL|SIGSYS|SIGPIPE|(?:BUS|FPE|ILL|ABRT)_[A-Z0-9_]+)\b""",
+    """(?:SIGABRT|SIGBUS|SIGFPE|SIGILL|SIGTRAP|SIGKILL|SIGSYS|SIGPIPE|SIGTERM|SIGSTKFLT|SIGQUIT|SIGXCPU|SIGXFSZ|(?:BUS|FPE|ILL|ABRT)_[A-Z0-9_]+)""",
   )
   private val fallbackAllowedFailures = setOf(
     "truncated",
@@ -43,30 +43,24 @@ internal object NativeTombstone {
       var scanned = false
       var parseFailure: String? = null
       val opened = withTraceStream(open) { stream ->
-        try {
+        val malformed = try {
           scanned = snapshot.scan(Wire(stream))
+          null
         } catch (_: EOFException) {
-          parseFailure = when {
-            snapshot.pid != 0L && snapshot.pid != pid.toLong() -> "invalid_pid"
-            expectedSignal != null && snapshot.signal in 1L..64L && snapshot.signal != expectedSignal.toLong() -> "mismatch"
-            snapshot.pid == 0L && snapshot.tid == 0L && snapshot.signal == 0L && snapshot.frames == null -> {
-              stream.drainToLimit()
-              classifyTextOrNull(stream.capturedBytes(), pid, expectedSignal) ?: "truncated"
-            }
-            else -> "truncated"
-          }
+          "truncated"
         } catch (_: IllegalArgumentException) {
+          "invalid_wire"
+        }
+        if (malformed != null || snapshot.frames.isNullOrEmpty()) stream.drainToLimit()
+        prefix = stream.capturedBytes()
+        if (malformed != null) {
           parseFailure = when {
             snapshot.pid != 0L && snapshot.pid != pid.toLong() -> "invalid_pid"
             expectedSignal != null && snapshot.signal in 1L..64L && snapshot.signal != expectedSignal.toLong() -> "mismatch"
-            snapshot.pid == 0L && snapshot.tid == 0L && snapshot.signal == 0L && snapshot.frames == null -> {
-              stream.drainToLimit()
-              classifyTextOrNull(stream.capturedBytes(), pid, expectedSignal) ?: "invalid_wire"
-            }
-            else -> "invalid_wire"
+            snapshot.pid == 0L && snapshot.tid == 0L && snapshot.signal == 0L && snapshot.frames == null ->
+              classifyTextOrNull(prefix, pid, expectedSignal) ?: malformed
+            else -> malformed
           }
-        } finally {
-          prefix = stream.capturedBytes()
         }
       }
       if (!opened) return "native-trace: missing"
@@ -128,24 +122,18 @@ internal object NativeTombstone {
     prefix: ByteArray,
     tokens: String,
   ): Boolean {
+    if (expectedSignal != 11 || pid <= 0) return false
+    val text = String(prefix, Charsets.ISO_8859_1)
+    if (anrDumpHeader.containsMatchIn(text) || conflictingFatalSignal.containsMatchIn(text)) return false
+    if (tombstonePidHeader.findAll(text).any { it.groupValues[1].toLongOrNull() != pid.toLong() }) return false
+    if (textSignalNumber.findAll(text).any { it.groupValues[1].toIntOrNull() != expectedSignal }) return false
     if (failure == "invalid_text") {
-      if (expectedSignal != 11) return false
-      val text = String(prefix, Charsets.UTF_8)
-      if (anrDumpHeader.containsMatchIn(text)) return false
-      val matchedPid = tombstonePidHeader.find(text)?.groupValues?.get(1)?.toLongOrNull()
-      if (matchedPid != pid.toLong()) return false
-      if (!segvTextMarker.containsMatchIn(text)) return false
-      return !conflictingFatalSignal.containsMatchIn(tokens)
+      return tombstonePidHeader.containsMatchIn(text) && segvTextMarker.containsMatchIn(text)
     }
-    if (snapshot.pid == pid.toLong() && snapshot.signal == expectedSignal.toLong()) return true
-    if (snapshot.pid == pid.toLong() && snapshot.signal == 0L) {
-      return !conflictingFatalSignal.containsMatchIn(tokens)
-    }
-    if (snapshot.pid == 0L && expectedSignal == 11) {
-      return (tokens.contains("SIGSEGV") || tokens.contains("SEGV_")) &&
-        !conflictingFatalSignal.containsMatchIn(tokens)
-    }
-    return false
+    if (snapshot.signal != 0L && snapshot.signal != expectedSignal.toLong()) return false
+    if (snapshot.pid == pid.toLong()) return true
+    val signals = tokens.substringBefore('\n').substringAfter("native-tombstone-signals: ", "")
+    return signals.split(", ").any { it == "SIGSEGV" || it.startsWith("SEGV_") }
   }
 
   private fun isPlainTextPrefix(bytes: ByteArray): Boolean {
@@ -196,7 +184,10 @@ internal object NativeTombstone {
           throw GzipFormatException()
         }
         gzip.use { gz ->
-          block(PrefixCaptureStream(BoundedDecompressedStream(gz, MAX_GZIP_DECOMPRESSED_BYTES), CrashDiagnosticsLogic.MAX_TRACE_BYTES))
+          val bounded = BoundedDecompressedStream(gz, MAX_GZIP_DECOMPRESSED_BYTES)
+          block(PrefixCaptureStream(bounded, CrashDiagnosticsLogic.MAX_TRACE_BYTES))
+          val scratch = ByteArray(8192)
+          while (bounded.read(scratch) != -1) Unit
         }
       } else {
         block(PrefixCaptureStream(pushback.buffered(), CrashDiagnosticsLogic.MAX_TRACE_BYTES))
@@ -300,13 +291,7 @@ internal object NativeTombstone {
       if (buffer.size() >= limit) return
       val scratch = ByteArray(1024)
       while (buffer.size() < limit) {
-        val count = try {
-          inner.read(scratch, 0, minOf(scratch.size, limit - buffer.size()))
-        } catch (error: GzipFormatException) {
-          throw error
-        } catch (_: IOException) {
-          break
-        }
+        val count = inner.read(scratch, 0, minOf(scratch.size, limit - buffer.size()))
         if (count <= 0) break
         buffer.write(scratch, 0, count)
       }

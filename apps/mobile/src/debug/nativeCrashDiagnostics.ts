@@ -63,6 +63,7 @@ export interface NativeCrashRecord {
   detailTrace?: string;
   autoReported: boolean;
   tracePendingReport?: boolean;
+  traceRetryAtMs?: number;
 }
 
 export const LAUNCH_JS_CRASH_STAGES = ["launch", "runtime"] as const;
@@ -346,6 +347,8 @@ export function parseNativeCrashRecords(raw: unknown, now = Date.now()): NativeC
       ...(detailTrace ? { detailTrace } : {}),
       autoReported: row.autoReported === true,
       ...(row.tracePendingReport === true ? { tracePendingReport: true } : {}),
+      ...(isFiniteNonNegative(row.traceRetryAtMs) && Number.isSafeInteger(row.traceRetryAtMs)
+        ? { traceRetryAtMs: row.traceRetryAtMs } : {}),
     });
     if (records.length >= MAX_NATIVE_RECORDS) break;
   }

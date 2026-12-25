@@ -258,4 +258,59 @@ class NativeTombstoneTest {
     }
     assertEquals(modules.mapIndexed { index, name -> "#$index pc 1 lib$name.so (BuildId: -)" }, trace.lines().drop(1))
   }
+
+  @Test
+  fun rejectsConflictingRawHeadersEvenBeforeTextDetectionOrAfterTokenBudget() {
+    for (bad in listOf("----- pid 42 at now -----", "----- pid 99 -----", "prefix pid: 99", "pid: 42, pid: 99",
+      "signal 6", "SIGABRT", "x".repeat(600) + " SIGBUS")) {
+      val bytes = "\u0000SIGSEGV libhermes.so $bad".toByteArray()
+      assertEquals(bad, "native-trace: invalid_wire", NativeTombstone.read(42, 11) { bytes.inputStream() })
+    }
+  }
+
+  @Test
+  fun requiresAnIndependentSegvSignalTokenWhenThePidIsMissing() {
+    val bytes = "\u0000libhermesSIGSEGV.so Java_android_SEGV_MAPERR".toByteArray()
+    assertEquals("native-trace: invalid_wire", NativeTombstone.read(42, 11) { bytes.inputStream() })
+  }
+
+  @Test
+  fun rejectsConflictsEvenWithMatchingProtobufHeaders() {
+    val partial = number(5, 42) + message(10, number(1, 11)) + text(14, "libhermes.so SIGABRT")
+    assertEquals("native-trace: invalid_tid", NativeTombstone.read(42, 11) { partial.inputStream() })
+  }
+
+  @Test
+  fun validatesGzipCrcAfterReadingTargetThread() {
+    val corrupt = gzip(data)
+    corrupt[corrupt.size - 8] = (corrupt[corrupt.size - 8].toInt() xor 1).toByte()
+    assertEquals("native-trace: invalid_gzip", NativeTombstone.read(42, 11) { corrupt.inputStream() })
+  }
+
+  @Test
+  fun rejectsOversizedGzipTailAfterReadingTargetThread() {
+    val oversized = gzip(data + ByteArray(4 * 1024 * 1024))
+    assertEquals("native-trace: invalid_gzip", NativeTombstone.read(42, 11) { oversized.inputStream() })
+  }
+
+  @Test
+  fun rejectsCorruptGzipTokensBeyondThePrefix() {
+    val corrupt = gzip("\u0000SIGSEGV libhermes.so".toByteArray() + ByteArray(10_000))
+    corrupt[corrupt.size - 8] = (corrupt[corrupt.size - 8].toInt() xor 1).toByte()
+    assertEquals("native-trace: invalid_gzip", NativeTombstone.read(42, 11) { corrupt.inputStream() })
+  }
+
+  @Test
+  fun appliesTheSameBinaryTokenCorpusAsJavaScript() {
+    val cases = org.json.JSONObject(javaClass.getResourceAsStream("/native-token-cases.json")!!.bufferedReader().use { it.readText() })
+    for (key in listOf("allow", "deny")) {
+      val tokens = cases.getJSONArray(key)
+      for (i in 0 until tokens.length()) {
+        val token = tokens.getString(i)
+        val input = if (token.endsWith(".so")) "/system/lib64/$token" else token
+        val result = CrashDiagnosticsLogic.extractNativeBinaryTokens(input.toByteArray())
+        if (key == "allow") assertEquals(token, result?.substringAfter(": ")) else assertNull(token, result)
+      }
+    }
+  }
 }
