@@ -10,7 +10,7 @@ vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
 
 function connect(maxMessageBytes?: number) {
   const stdout = new EventEmitter();
-  const stdin = { writable: true, write: vi.fn(), end: vi.fn() };
+  const stdin = { writable: true, write: vi.fn(), end: vi.fn(), on: vi.fn() };
   const child = Object.assign(new EventEmitter(), {
     stdin,
     stdout,
