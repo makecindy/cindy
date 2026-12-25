@@ -158,6 +158,7 @@ export interface WorkGroupBlockProps {
   onExpandSummary?: () => void;
   onJumpToMessage?: (clientId: string) => void;
   highlightClientId?: string | null;
+  pinnedKeys?: readonly string[];
 }
 
 const LOCATED_STEP_CLASS = 'bg-[var(--msg-code-inline-bg)]';
@@ -454,11 +455,14 @@ export function WorkGroupBlock(props: WorkGroupBlockProps) {
 
 const InspectTeammateProcess = createContext<(() => void) | null>(null);
 
-function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journalTitle, deferred, durationMs, startedAtMs, pluginUi, autoExpand = true, expandable = true }: WorkGroupBlockProps) {
+function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journalTitle, deferred, durationMs, startedAtMs, pluginUi, autoExpand = true, expandable = true, pinnedKeys = [] }: WorkGroupBlockProps) {
   const { t } = useTranslation();
   const memory = useExpandedBlockMemory(blockId);
   const manual = useExpandedBlockMemory(`${blockId}:manual`);
   const expanded = expandable && (manual.expanded ? memory.expanded : isStreaming && autoExpand);
+  const pinned = pinnedKeys.length > 0;
+  const open = expanded || pinned;
+  const showsDetails = expanded || !pinned;
   const flattened = useMemo(() => {
     const leaves: WorkGroupChild[] = [];
     const loaders: NonNullable<WorkGroupBlockProps['deferred']>[] = [];
@@ -476,6 +480,7 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
   loadersRef.current = flattened.loaders;
   const loaderKey = flattened.loaders.map(loader => `${loader.owner}:${loader.key}`).join('|');
   useLayoutEffect(() => {
+    if (!showsDetails) return;
     const loaders = loadersRef.current;
     const releases = loaders.map(loader => {
       if (loader.setVisible) return loader.setVisible(expanded, false);
@@ -483,9 +488,10 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
       return undefined;
     });
     return () => releases.forEach(release => release?.());
-  }, [loaderKey, expanded]);
+  }, [loaderKey, expanded, showsDetails]);
   const segments = useMemo(() => segmentTeammateWork(flattened.leaves, child => child.kind === 'tools' || child.kind === 'thinking'), [flattened.leaves]);
-  const loadingDetails = flattened.loaders.some(isFirstHistoryDetailLoad);
+  const visible = showsDetails ? segments : segments.filter(segment => segment.kind === 'content' && pinnedKeys.includes(segment.key));
+  const loadingDetails = showsDetails && flattened.loaders.some(isFirstHistoryDetailLoad);
   const inspect = () => { memory.setExpanded(true); manual.setExpanded(true); };
   const elapsed = <TeammateElapsedTitle running={isStreaming} durationMs={durationMs} startedAtMs={startedAtMs} />;
   const title = typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
@@ -507,16 +513,16 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
       {heading}
       <ChevronRight size={13} className={cn(CHAT_CHEVRON_TRANSITION_CLASS, 'shrink-0', expanded && 'rotate-90')} />
     </button>
-    <Collapse open={expanded}>
+    <Collapse open={open}>
       <div className="relative ml-2 mb-2 mt-1 min-w-0 pl-4 py-0.5">
         <span aria-hidden data-process-guide="" className="pointer-events-none absolute -left-[0.5px] top-0.5 bottom-0.5 w-px bg-[var(--agent-actions-rail)]" />
         <InspectTeammateProcess.Provider value={inspect}><div className="flex min-w-0 flex-col gap-3 text-[var(--text-primary)]">
-          {segments.map((segment, index) => segment.kind === 'content'
+          {visible.map((segment, index) => segment.kind === 'content'
             ? <Fragment key={segment.key}>{segment.item.kind === 'rendered' && segment.item.renderNode()}</Fragment>
             : <TeammateWorkSegment key={segment.key} blockId={`${blockId}:${segment.key}`} childItems={segment.items}
                 pluginUi={pluginUi}
-                active={isStreaming && index === segments.length - 1} onInspect={inspect} />)}
-          {flattened.loaders.filter(loader => loader.failed).map(loader => <Button key={loader.key} variant="secondary" onClick={loader.retry}>{t('chat.errorBanner.retry')}</Button>)}
+                active={isStreaming && index === visible.length - 1} onInspect={inspect} />)}
+          {showsDetails && flattened.loaders.filter(loader => loader.failed).map(loader => <Button key={loader.key} variant="secondary" onClick={loader.retry}>{t('chat.errorBanner.retry')}</Button>)}
         </div></InspectTeammateProcess.Provider>
       </div>
     </Collapse>

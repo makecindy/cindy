@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ChatMessage } from '@/lib/makerChatStore';
+import type { AgentTaskUpdate, ChatMessage } from '@/lib/makerChatStore';
 import { groupWorkRuns, type MessageRenderItem, type ToolSegmentRenderItem, type RenderItem } from '@/components/chat/messageWorkGroups';
 import { readBotGroupProcessMessages, projectBotGroupProcess, type BotGroupProcessMessage } from '@cindy/maker-shared/botGroupChat';
 import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, simplifyBotRenderItems, tailReplyClientIds } from '../botConversationPresentation';
@@ -910,5 +910,46 @@ describe('botProcessItems duration', () => {
         deferred: { owner: {}, key: 'k', expanded: false, loading: false, failed: false, previewComplete: false, toggle: vi.fn(), retry: vi.fn() } },
     ], false);
     expect(unknownDuration[0]?.type === 'work_group' && unknownDuration[0].durationMs).toBeUndefined();
+  });
+});
+
+describe('companion running subtask journal', () => {
+  const at = (offsetMs: number) => new Date(Date.parse('2026-10-15T08:00:00Z') + offsetMs).toISOString();
+  const task = (status: AgentTaskUpdate['status'], createdAt: string): RenderItem => ({
+    type: 'agent_task',
+    key: 'task-task-a',
+    toolCall: {
+      clientId: 'task-a', role: 'tool_use', content: '', toolUseId: 'tu-task-a',
+      toolName: 'Task', toolInput: { description: 'Audit', prompt: 'go' }, createdAt,
+    },
+    update: {
+      provider: 'claude-code', taskId: 'run-a', parentToolUseId: 'tu-task-a', status,
+      createdAt, updatedAt: createdAt,
+    },
+  });
+  const containsTask = (item: RenderItem): boolean => item.type === 'agent_task'
+    ? item.key === 'task-task-a'
+    : item.type === 'work_group' && item.children.some(containsTask);
+
+  it('keeps a running subtask inside the same journal that holds it after completion', () => {
+    const user = message('u1', 'user', 'Audit the project', { createdAt: at(0) });
+    const running = botProcessItems(groupWorkRuns([user, task('running', at(1_000))], true), true);
+    const completed = botProcessItems(groupWorkRuns([user, task('completed', at(1_500))], true), true);
+
+    expect(running.map((item) => item.key)).toEqual(completed.map((item) => item.key));
+    expect(running.some((item) => item.type === 'agent_task')).toBe(false);
+    expect(running.some(containsTask)).toBe(true);
+    expect(completed.some(containsTask)).toBe(true);
+  });
+
+  it('keeps a running subtask in the journal after the turn folds', () => {
+    const rows: RenderItem[] = [
+      message('u1', 'user', 'Audit the project', { createdAt: at(0) }),
+      task('running', at(1_000)),
+      message('answer', 'assistant', 'Kicked off', { createdAt: at(2_000), turnCompleted: true }),
+    ];
+    const items = botProcessItems(groupWorkRuns(rows, false), false);
+    const journal = items.find(containsTask);
+    expect(journal?.type === 'work_group' ? journal.isStreaming : null).toBe(false);
   });
 });

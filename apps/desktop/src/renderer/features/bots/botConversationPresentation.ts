@@ -203,10 +203,11 @@ export function botProcessItems(
   const liveItems = new Set(isStreaming ? projected.slice(Math.max(lastUser, lastCompleted) + 1) : []);
   return groupTeammateProcess(projected, {
     children: item => item.type === 'work_group' ? item.children : undefined,
-    isProgress: item => !addressed.has(item) && isProse(item) && !isCompletedAssistantMessage(item.message)
-      && item.message.assistantPhase !== 'final_answer' && !item.message.explicitDelivery
-      && !item.message.sourceGroup && !hasRichAnswer(item.message.content)
-      && (item.message.assistantPhase === 'commentary' || (liveItems.has(item))),
+    isProgress: item => item.type === 'agent_task'
+      || (!addressed.has(item) && isProse(item) && !isCompletedAssistantMessage(item.message)
+        && item.message.assistantPhase !== 'final_answer' && !item.message.explicitDelivery
+        && !item.message.sourceGroup && !hasRichAnswer(item.message.content)
+        && (item.message.assistantPhase === 'commentary' || (liveItems.has(item)))),
     isRecovery: item => item.type === 'message' && ['auto-resume', 'context-rebuild'].includes(item.message.systemCardType ?? ''),
     start: itemSpanStartMs, end: itemSpanEndMs,
     isReply: isProse,

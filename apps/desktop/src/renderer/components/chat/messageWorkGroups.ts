@@ -161,6 +161,16 @@ function isRunningAgentTask(it: RenderItem): boolean {
   return status === 'running';
 }
 
+export function collectRunningAgentTaskKeys(items: readonly (RenderItem | WorkGroupChildItem)[]): string[] {
+  const keys: string[] = [];
+  const visit = (item: RenderItem | WorkGroupChildItem) => {
+    if (item.type === 'work_group') item.children.forEach(visit);
+    else if (item.type === 'agent_task' && isRunningAgentTask(item)) keys.push(item.key);
+  };
+  items.forEach(visit);
+  return keys;
+}
+
 function isWorkflowTaskItem(it: RenderItem): boolean {
   return (
     it.type === 'agent_task' &&
