@@ -7,6 +7,7 @@ import { SessionTaskMenu } from './SessionTaskMenu';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   getSessionArchivedActivityAt,
+  getSessionInboxActivityAt,
   getSessionListActivityAt,
 } from '@cindy/maker-shared/session-activity';
 import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
@@ -290,9 +291,11 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const isPinned = session.pinnedAt != null;
   const inPinnedSection = isPinned || pinnedRow;
   const isEmpty = isEmptyDraftSession(session);
-  const activityIso = inboxMode && session.status === 'archived'
-    ? getSessionArchivedActivityAt(session)
-    : getSessionListActivityAt(session);
+  const activityIso = !inboxMode
+    ? getSessionListActivityAt(session)
+    : session.status === 'archived'
+      ? getSessionArchivedActivityAt(session)
+      : getSessionInboxActivityAt(session);
   const remoteIconKind = session.deviceLinkDeviceId
     ? 'device-link'
     : session.remoteHostId

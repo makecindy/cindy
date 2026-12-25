@@ -233,6 +233,41 @@ describe('plugin engines with the settings from Settings → Model providers', (
     expect(ipc.listFromAnotherDevice()).toStrictEqual([picker]);
   });
 
+  it('waits for remote model refresh by default and only serves stale models when requested', async () => {
+    const refresh = Promise.withResolvers<void>();
+    let models: Array<{ id: string; displayName: string; efforts?: ('high' | 'low' | 'max' | 'medium' | 'minimal' | 'xhigh')[] }> = [
+      { id: 'retired', displayName: 'Retired model', efforts: ['high'] },
+    ];
+    host.harnesses = [dsh({ models: [], accounts: { methods: [{ id: 'api-key', label: 'API key', kind: 'secret' }] } })];
+    const handlers = new Map<string, (event: unknown, input?: unknown) => unknown>();
+    disposers.push(registerPluginEnginesIpc({
+      handle: (channel, listener) => { handlers.set(channel, listener as (event: unknown, input?: unknown) => unknown); },
+      assertTrusted: () => {},
+      broadcast: () => {},
+      isDeviceLinkInvoke: () => true,
+      remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
+      settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
+      accountProviders: {
+        list: () => [],
+        models: (_providerId, pending, options) => {
+          if (!options?.allowStale) pending?.push(refresh.promise);
+          return models;
+        },
+        sources: () => null,
+        onChange: () => () => {},
+      },
+    }));
+    const list = handlers.get(PLUGIN_ENGINES_INVOKE.LIST)!;
+    const stale = list({}, { includeIcons: false, staleWhileRevalidate: true }) as PluginEngineView[];
+    expect(stale[0]?.models.map((model) => model.id)).toEqual(['retired']);
+
+    const fresh = list({}, { includeIcons: false }) as Promise<PluginEngineView[]>;
+    models = [];
+    refresh.resolve();
+    const updated = await fresh;
+    expect(updated[0]?.models).toEqual([]);
+  });
+
   it('persists and restores a per-model reasoning default and refuses invalid or stale choices', async () => {
     const ipc = register();
     const ownerStamp = { dataOwnerId: host.owner, ownerGeneration: 1 };
@@ -871,5 +906,39 @@ describe('plugin engines with accounts', () => {
         { id: 'deepseek-lite', efforts: ['medium', 'high'], defaultEffort: 'medium', declaredDefaultEffort: 'high' },
       ],
     });
+  });
+
+  it('uses SWR for remote plugin usage by default and bypasses SWR on explicit forceRefresh', async () => {
+    const pluginHarnesses = await import('../../cindy-brain/pluginHarnesses.js');
+    const readUsageSpy = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+    const handlers = new Map<string, (event: unknown, ...input: unknown[]) => unknown>();
+    let deviceLink = true;
+    host.harnesses = [dsh()];
+    disposers.push(registerPluginEnginesIpc({
+      handle: (channel, listener) => { handlers.set(channel, listener as (event: unknown, ...input: unknown[]) => unknown); },
+      assertTrusted: () => {},
+      broadcast: () => {},
+      isDeviceLinkInvoke: () => deviceLink,
+      remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
+      settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
+      accountProviders: { list: () => [], models: () => [], sources: () => null, onChange: () => () => {} },
+    }));
+    const usage = handlers.get(PLUGIN_ENGINES_INVOKE.USAGE)!;
+    await usage({}, KEY);
+    expect(readUsageSpy).toHaveBeenLastCalledWith(KEY, undefined, {
+      reportWorkerFailure: true,
+      staleWhileRevalidate: true,
+    });
+    await usage({}, KEY, { forceRefresh: true });
+    expect(readUsageSpy).toHaveBeenLastCalledWith(KEY, undefined, {
+      reportWorkerFailure: true,
+      force: true,
+    });
+    deviceLink = false;
+    await usage({}, KEY);
+    expect(readUsageSpy).toHaveBeenLastCalledWith(KEY, undefined, {
+      reportWorkerFailure: false,
+    });
+    readUsageSpy.mockRestore();
   });
 });

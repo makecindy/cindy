@@ -13,7 +13,7 @@ import type { LocalPluginEngineAccountSource } from '../../plugin-engine-account
 import type { ProviderGroupRouter } from '../../provider-group/router.js';
 import type { LocalSubscriptionAccountSource } from '../../subscription-accounts/runtime.js';
 import { clearSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
-import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, readModelGroupRecoveryOffer, resolver } from '../desktopResolver.js';
+import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, readModelGroupRecoveryOffer, resolver, toModelGroupWindows } from '../desktopResolver.js';
 import type { AutoUsageSample } from '../autoUsageProfile.js';
 import type { ModelGroupSessionBinding } from '../sessionBindings.js';
 import { createModelGroupSessionStart } from '../sessionStart.js';
@@ -1974,4 +1974,18 @@ it.each([
     expect(exhausted).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
     expect(exhausted.trace[1]).toMatchObject({ state: 'skipped', why: 'limited' });
   } finally { reader.setOpen(false); }
+});
+
+it('preserves short session classification when windowMinutes is 0 while keeping period windows long in toModelGroupWindows', () => {
+  const now = Date.UTC(2026, 11, 25, 10, 0, 0);
+  const windows = toModelGroupWindows([
+    { kind: 'session', label: 'Gemini Models · 5h', usedPercent: 100, resetsAtMs: now + 3_600_000, windowMinutes: 0 },
+    { kind: 'week', label: 'Gemini Models · weekly', usedPercent: 20, resetsAtMs: now + 3 * 86_400_000, windowMinutes: 0 },
+    { kind: 'period', label: 'monthly', usedPercent: 100, resetsAtMs: now + 16 * 3_600_000, windowMinutes: 0 },
+  ]);
+  expect(windows.map((w) => [w.label, w.windowMs])).toEqual([
+    ['Gemini Models · 5h', 5 * 3_600_000],
+    ['Gemini Models · weekly', 0],
+    ['monthly', 0],
+  ]);
 });

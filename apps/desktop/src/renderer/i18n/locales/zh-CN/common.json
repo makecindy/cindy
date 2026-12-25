@@ -20,6 +20,15 @@
     "unavailable": "无法打开设置助手",
     "manual": "请确认本机有可用终端，且管理员已将同版本的 Cindy 后台服务安装在 /opt/cindy-host。也可以在已核验的安装目录中运行 {{command}}。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "后台服务模式下暂不支持在其他电脑上运行",
+      "share": "后台服务模式下暂不支持使用共享模型",
+      "shareCrossRegion": "后台服务模式下暂不支持使用跨区共享模型",
+      "ssh": "后台服务模式下暂不支持 SSH 远程项目"
+    },
+    "providerGroup": "后台服务模式下暂不支持使用电脑组"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "已连接本机的 Cindy 后台服务",
     "SERVICE_HISTORY": "桌面和远程设备现在使用同一批任务。退出桌面后，后台任务会继续运行。原桌面历史已单独保留，停用开机服务并重新打开 Cindy 即可查看。",
@@ -223,7 +232,9 @@
     "connectMessage": "允许「{{app}}」使用 Cindy？",
     "connectDetail": "此应用可以查看模型与供应商目录、创建自己的执行并提供工具。原生执行可以按当前系统用户的权限读写文件、运行命令；工作目录不限制访问范围。供应商凭证保留在 Cindy。可在设置 → 远程连接 → 本机应用连接中单独撤销连接。",
     "cancel": "取消",
-    "allow": "允许连接",
+    "allowAlways": "永久授权",
+    "allowOnce": "单次授权",
+    "deny": "拒绝授权",
     "revokeMessage": "撤销所有本机应用连接？",
     "revokeDetail": "所有本机应用的连接会失效，正在运行的接入任务会停止。需要使用时可重新申请连接。",
     "clientIdentity": "应用自报编号：{{id}}\n版本：{{version}}\n名称和编号由申请方提供，不代表 Cindy 已验证其发布者。",
@@ -3516,6 +3527,10 @@
       "storage": {
         "dialogueDirectoryTitle": "对话工作区",
         "dialogueDirectoryDescription": "仅用于新建任务，已有文件保持原位置。",
+        "engineRoot": "Claude Code 和 Codex 下载目录",
+        "engineRootHint": "重启后生效，已有文件留在原处。",
+        "engineRootUnavailable": "无法验证引擎或其目录。请重新连接磁盘，或在「设置 → 关于」更换目录，然后重启应用。",
+        "engineRootError": "无法使用此目录，请选择可写的空目录。",
         "projectsRootTitle": "新项目存放位置",
         "projectsRootInferred": "推荐",
         "projectsRootDefault": "默认",
@@ -8942,7 +8957,7 @@
           "reasonExpired": "云主机已到期，续费后才能更新。",
           "reasonReleaseUnavailable": "暂时取不到新版本，请稍后再试。",
           "reasonUnsupported": "这台云主机暂不支持在这里更新。",
-          "reasonHostOutdated": "这台云主机上的 Cindy 后台服务版本过旧，不能在线更新。在网页控制台重装一次系统后即可在线更新；重装会清空系统盘中的环境与文件。",
+          "reasonHostOutdated": "这台云主机上的 Cindy 后台服务版本过旧，需重装系统才能在线更新。重装会清空系统盘，请先在网页控制台核对保留范围，另行备份重要数据。",
           "outcomeUpdated": "已更新到 {{version}}。",
           "outcomeAlreadyCurrent": "已是最新版本，无需更新。",
           "outcomeBusy": "有任务正在运行，这次没有更新。",
@@ -11005,6 +11020,11 @@
         "uiHost": "在 Cindy 中提供界面和宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "点击插件按钮时读取这条 AI 回复。",
+            "append": "点击插件按钮时读取这条 AI 回复，并在原文旁添加内容。",
+            "transform": "点击插件按钮时读取这条 AI 回复，并可临时隐藏、重排或替换原文的显示。"
+          },
           "composerPet": "在输入框上方显示宠物，感知对话区域内的鼠标相对移动、打字状态、光标位置和任务状态，不含消息正文。",
           "viewScope": "提供插件页面（{{scope}}）",
           "view": "显示{{scope}}页面，使用资源「{{name}}」",
@@ -12061,7 +12081,14 @@
         "saveFailed": "未能保存，连接可能已变化。请根据当前列表重新选择。",
         "keepThis": "保留此连接",
         "keepThese": "保留这些连接"
-      }
+      },
+      "oauthNotAuthorized": "未授权",
+      "oauthNeedsRelogin": "需重新登录",
+      "oauthAuthorize": "授权",
+      "oauthRelogin": "重新登录",
+      "oauthDisconnect": "断开",
+      "oauthDisconnected": "已断开 OAuth 授权",
+      "oauthActionFailed": "OAuth 授权失败，请重试。"
     },
     "remotePermission": {
       "label": "权限模式",
@@ -12918,10 +12945,10 @@
       "sessionValueLabel": "本任务价值 {{cost}}",
       "planCreditsLine": "{{plan}} · 剩余 {{credits}} credits",
       "planLine": "套餐 {{plan}}",
-      "creditsLine": "剩余 {{credits}} credits",
-      "balanceAvailable": "余额可用",
-      "balanceDepleted": "余额已耗尽",
-      "balanceUnlimited": "余额不限",
+      "creditsLine": "额外 credits 剩余 {{credits}}",
+      "balanceAvailable": "有可用的额外 credits",
+      "balanceDepleted": "无可用的额外 credits",
+      "balanceUnlimited": "额外 credits 不限量",
       "resetCreditsAvailableLine": "可用重置：{{count}} 次",
       "resetCreditEarliestExpiryLine": "最早过期：{{at}}",
       "windowLine": "{{label}} 剩余 {{remaining}} (已用 {{used}})",
@@ -13733,6 +13760,22 @@
         "label": "提交或推送",
         "disabledWriteGate": "当前状态不允许提交或推送。",
         "disabledWriteGateWithReasons": "当前暂不能提交或推送：{{reasons}}。"
+      },
+      "localMerge": {
+        "target": "合并到本地分支",
+        "preview": "预览合并",
+        "confirm": "确认快进",
+        "summary": "{{commits}} 个提交 · {{files}} 个文件",
+        "excluded": "未提交的改动不会合入。",
+        "merged": "已在本地合并，未推送远端，已保留 worktree。",
+        "stale": "状态已变化，请重新预览。",
+        "blocked": "请检查分支和读写权限后重新预览。",
+        "dirty": "请先处理目标工作区的改动，再重新预览。",
+        "operation": "请先结束正在进行的 Git 操作，再重新预览。",
+        "diverged": "分支已分叉，未检测到冲突。请手动变基或合并。",
+        "conflict": "请先手动解决以下冲突再重试。",
+        "current": "没有新提交需要合并。",
+        "running": "请等待任务结束。"
       },
       "push": {
         "submit": "推送",
@@ -17350,7 +17393,10 @@
           "dirUnmapped": "这个任务所在的目录已不属于任何项目，本条消息没有执行。在侧栏把它所在的目录添加为项目后再发一次。",
           "worktreeRetry": "独立 worktree 准备失败，项目未修改。可重新发送请求再试。",
           "preparingWorktree": "正在准备 worktree…",
-          "preparingWorktreeProgress": "正在准备 worktree（{{percent}}%）…"
+          "preparingWorktreeProgress": "正在准备 worktree（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} 的模型当前不可用，这条消息没有处理。请在 {{appName}} 的「设置 → 模型供应商 → 智能路由」里给它换一个模型，再发一次。",
+          "companionNoModel": "{{name}} 还没有可用的模型，这条消息没有处理。请在 {{appName}} 的「设置 → 模型供应商 → 智能路由」里给它选一个模型，再发一次。",
+          "companionUnavailable": "负责回复的伙伴当前不可用，这条消息没有处理。请在 {{appName}} 的「设置 → IM 机器人」里重新选择「收到消息后」交给谁，再发一次。"
         }
       },
       "wecom": {
@@ -18210,11 +18256,14 @@
         "action": "查看付费方式"
       },
       "groupQuota": {
-        "short": "余 {{amount}}",
+        "dailyExhausted": "今日已用尽",
+        "dailyUsed": "今日已用 / 日上限",
+        "dailyShared": "同组模型共享今日配额",
+        "dailyShort": "今日余 {{amount}}",
+        "short": "本月余 {{amount}}",
         "exhausted": "本月已用尽",
         "details": "模型组配额详情",
         "remainingAmount": "剩余 {{amount}}",
-        "remainingPercent": "本月剩余 {{percent}}",
         "usedTotal": "本月已用 / 总额",
         "models": "组内模型",
         "reset": "重置时间：{{at}}",
@@ -21923,6 +21972,14 @@
         "hideProjectTitle": "从项目列表隐藏「{{name}}」？",
         "hideProjectDescription": "{{path}} 中的文件和任务历史都会保留。你可以在「搜索」中打开以前的任务，包括已归档的任务。",
         "hideProjectFailed": "未能隐藏项目。",
+        "emptyProjects": "批量移除本机空项目",
+        "noProjectTasks": "无任务",
+        "onlyArchived": "仅有归档任务",
+        "reviewEmpty": "核对所选项目",
+        "checkingProjects": "正在检查任务…",
+        "noneEmpty": "没有可移除的本机空项目。",
+        "emptyEffects": "移除会清除所选项目的别名、图标、置顶和最近目录记录，保留任务和磁盘文件。",
+        "emptyFailed": "以下项目已变化或未能完全移除。请核对项目设置后重试。",
         "removeFromSidebar": "从 Cindy 移除项目…",
         "removeFromSidebarConfirmTitle": "从 Cindy 移除「{{name}}」？",
         "removeFromSidebarConfirmDescription": "未归档的 {{count}} 个任务仍可在「对话」中继续使用。",
@@ -21939,6 +21996,7 @@
         "openInFinder": "在访达中打开",
         "openInExplorer": "在资源管理器中打开",
         "openInFileManager": "在文件管理器中打开",
+        "showHiddenProject": "重新在侧栏显示此项目？",
         "newInDirectory": "在此目录新建任务",
         "copyDeepLink": "复制项目链接",
         "search": "搜索任务"
@@ -22349,6 +22407,9 @@
           "reviewRequired": "等待审核"
         },
         "checksTotal": "共 {{count}} 项",
+        "cancelled": "已取消",
+        "timedOut": "超时",
+        "notPassed": "未通过",
         "failed": "失败",
         "passed": "通过",
         "pending": "进行中",
@@ -24712,6 +24773,7 @@
       "visibilityPublicTitle": "公开",
       "visibilityPublicDesc": "所有用户可见 · 默认",
       "versionLabel": "版本号",
+      "numericVersionHint": "SKILL.md 中的版本号是数字，末尾的零可能丢失。发布前请核对并修正版本号；在 SKILL.md 中为版本号加引号可保留原值。",
       "versionFormatHint": "格式：x.y.z（例如 1.0.1）",
       "categoryLabel": "标签",
       "categoryPlaceholder": "请选择标签（可选）",
@@ -27630,6 +27692,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "恢复原文",
     "settings": "插件设置",
     "save": "保存",
     "settingsFailed": "未能读取或保存插件设置，请重新打开此页再试。",
@@ -27686,7 +27749,11 @@
     "customMcp": "自定义 MCP",
     "sourceLabel": "来源",
     "signatureLabel": "签名",
-    "fullscreen": "全屏"
+    "fullscreen": "全屏",
+    "unauthorized": "MCP 服务器需要授权（HTTP 401）。请在设置中完成授权。",
+    "httpClientError": "MCP 服务器拒绝了请求，请检查 URL 和设置。",
+    "httpServerError": "MCP 服务器返回服务器错误，请稍后重试。",
+    "networkError": "无法连接 MCP 服务器，请检查网络后重试。"
   },
   "richAnswer": {
     "rejection": {
@@ -28599,6 +28666,10 @@
       "title": "Cindy 上次的窗口进程被外部终止了",
       "description": "窗口进程被其他程序或系统强制结束，导致 Cindy 退出。要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。"
     },
+    "rendererCrashed": {
+      "title": "Cindy 上次的界面进程崩溃了",
+      "description": "主窗口的界面进程崩溃，导致 Cindy 退出。要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。"
+    },
     "diagnose": "诊断问题",
     "later": "暂不处理",
     "logExcerpt": "相关日志（节选，可能不完整）",
@@ -29263,7 +29334,8 @@
     "saveFailed": "设置未保存，请重新操作。",
     "archivedNotice": "已自动归档 {{count}} 个闲置任务",
     "undo": "撤销",
-    "undoFailed": "未能撤销，请在已归档任务中恢复。"
+    "undoFailed": "未能撤销，请在已归档任务中恢复。",
+    "undoPartial": "已恢复 {{restored}} / {{total}} 个任务，其余请在已归档任务中查看。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
@@ -29457,7 +29529,7 @@
       "rebootTitle": "重启「{{name}}」？",
       "rebootDescription": "重启会短暂中断正在运行的任务与远程连接，完成后云主机将自动重新上线。",
       "reinstallTitle": "重装「{{name}}」的系统？",
-      "reinstallDescription": "重装系统会清空系统盘中的环境与文件并恢复初始镜像。点击继续将前往网页控制台确认并完成重装。",
+      "reinstallDescription": "重装会清空系统盘。即使选择保留数据，个人目录外的文件和 Docker 数据卷也不会恢复。请先备份重要数据，再到网页控制台确认重装。",
       "reinstallAction": "前往控制台重装"
     },
     "reconnect": {

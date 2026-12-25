@@ -367,6 +367,39 @@ describe('local-db:messages:list cursor', () => {
     expect(await invoke('local-db:messages:view', { lazyDetails: true, workLines: true })).not.toEqual(page);
     expect(shapes.at(-1)?.fingerprints).not.toEqual(shapes.at(-2)?.fingerprints);
   });
+  it('keeps a finished range current across unrelated writes but not across an edit its outline cannot see', async () => {
+    const sqlite = createDb();
+    installHistorySessionWriteCounters(sqlite);
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+    const add = (n: number, role: string, content: unknown) => sqlite.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(String(n), String(n), 's1', role, JSON.stringify(content),
+      role === 'assistant' ? JSON.stringify({ turnCompleted: true }) : null, n);
+    const tail = 'q'.repeat(200);
+    add(1, 'user', 'Question');
+    add(2, 'thinking', { text: `first ${tail}`, durationMs: 10 });
+    add(3, 'assistant', 'Answer');
+    registerMessageIpc();
+    const channel = 'local-db:messages:view';
+    const read = async () => {
+      const page = await runDeviceLinkInvokeContext({ controllerDeviceId: 'd', channel },
+        () => h.handlers.get(channel)!({}, 's1', { lazyDetails: true })) as HistoryViewPage<HistoryMessageSource>;
+      const work = historyViewLeaves(page.items).find((item) => item.type === 'work');
+      if (work?.type !== 'work') throw new Error('Missing finished work');
+      return work.summary;
+    };
+    const initial = await read();
+    expect(initial.contentRevision).toBeTruthy();
+    add(4, 'user', 'Next question');
+    const unrelated = await read();
+    expect(unrelated.revision).not.toBe(initial.revision);
+    expect(unrelated.contentRevision).toBe(initial.contentRevision);
+    sqlite.prepare('UPDATE messages SET content = ? WHERE id = ?')
+      .run(JSON.stringify({ text: `other ${tail}`, durationMs: 10 }), '2');
+    expect((await read()).contentRevision).not.toBe(initial.contentRevision);
+    sqlite.close();
+  });
+
   it('keeps a command larger than the scan budget folded without losing its trailing artifact or full details', async () => {
     const sqlite = createDb();
     sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');

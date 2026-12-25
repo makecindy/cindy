@@ -42,6 +42,7 @@ export function parseSessionSidebarPreferences(raw: string | null | undefined): 
 
 export async function readSessionSidebarPreferences(): Promise<SessionSidebarPreferences | null> {
   try {
+    await writeChain;
     const { default: AsyncStorage } = await import('@react-native-async-storage/async-storage');
     const raw = await AsyncStorage?.getItem?.(STORAGE_KEY);
     return parseSessionSidebarPreferences(raw);
@@ -51,15 +52,22 @@ export async function readSessionSidebarPreferences(): Promise<SessionSidebarPre
   }
 }
 
-export function writeSessionSidebarPreferences(preferences: SessionSidebarPreferences): Promise<void> {
-  const serialized = JSON.stringify({
-    width: normalizeWidth(preferences.width),
-    collapsed: preferences.collapsed,
-  });
+export function writeSessionSidebarPreferences(preferences: Partial<SessionSidebarPreferences>): Promise<void> {
+  const width = preferences.width === undefined ? undefined : normalizeWidth(preferences.width);
+  const collapsed = preferences.collapsed;
   const next = writeChain
     .catch(() => undefined)
     .then(() => import('@react-native-async-storage/async-storage'))
-    .then(({ default: AsyncStorage }) => AsyncStorage?.setItem?.(STORAGE_KEY, serialized))
+    .then(async ({ default: AsyncStorage }) => {
+      const stored = width === undefined || collapsed === undefined
+        ? parseSessionSidebarPreferences(await AsyncStorage?.getItem?.(STORAGE_KEY))
+        : null;
+      const serialized = JSON.stringify({
+        width: width === undefined ? stored?.width ?? null : width,
+        collapsed: collapsed ?? stored?.collapsed ?? false,
+      });
+      await AsyncStorage?.setItem?.(STORAGE_KEY, serialized);
+    })
     .catch(error => {
       reportStorageFailure('write', error);
     });

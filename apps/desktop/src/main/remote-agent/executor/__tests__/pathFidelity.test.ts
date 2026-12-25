@@ -670,6 +670,93 @@ describe('remote provider file paths', () => {
     }
   });
 
+  it.skipIf(resolveExecutorShell().dialect !== 'bash').each([
+    ['short-circuited AND', 'suffix=-backup; false && suffix=/sub; cat "@"$suffix/file', 'p-backup'],
+    ['short-circuited OR', 'suffix=-backup; true || suffix=/sub; cat "@"$suffix/file', 'p-backup'],
+    ['executed AND', 'suffix=-backup; true && suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['executed OR', 'suffix=-backup; false || suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['empty expansion with a name suffix', 'suffix=; cat "@"${suffix}-backup/file', 'p-backup'],
+    ['subshell assignment', 'suffix=-backup; (suffix=/sub; :); cat "@"$suffix/file', 'p-backup'],
+    ['quoted parentheses', 'suffix=-backup; echo "(" >/dev/null; suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['command substitution', 'suffix=-backup; ignored=$(suffix=/sub; :); cat "@"$suffix/file', 'p-backup'],
+    ['nested shell short-circuit', `bash -c 'suffix=-backup; false && suffix=/sub; cat "@"$suffix/file'`, 'p-backup'],
+    ['nested shell subshell', `bash -c 'suffix=-backup; (suffix=/sub; :); cat "@"$suffix/file'`, 'p-backup'],
+    ['assignment in the active subshell', 'suffix=-backup; (suffix=/sub; cat "@"$suffix/file)', 'project/sub'],
+    ['conditional command with unknown status', 'suffix=-backup; test -n "" && suffix=/sub; cat "@"$suffix/file', 'p-backup'],
+    ['export', 'suffix=/sub; export suffix=-backup; cat "@"$suffix/file', 'p-backup'],
+    ['nested command environment', `bash -c 'suffix=-backup; echo "suffix=/sub" >/dev/null; env suffix=/sub cat "@"$suffix/file'`, 'p-backup'],
+    ['nested empty expansion', `bash -c 'suffix=; cat "@"\${suffix}-backup/file'`, 'p-backup'],
+    ['path suffix', 'suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['empty expansion with a separator', 'suffix=; cat "@"${suffix}/file', 'project'],
+    ['AND after an unrelated assignment', 'suffix=-backup; x=1 && suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['OR after an unrelated assignment', 'suffix=-backup; x=1 || suffix=/sub; cat "@"$suffix/file', 'p-backup'],
+    ['empty expansion before a quoted separator', 'suffix=; cat "@"${suffix}"/file"', 'project'],
+    ['empty expansion before a quoted name suffix', 'suffix=; cat "@"${suffix}"-backup/file"', 'p-backup'],
+    ['nested empty expansion before a quoted separator', `bash -c 'suffix=; cat "@"\${suffix}"/file"'`, 'project'],
+    ['continued AND assignment', 'suffix=-backup; true && \\\n suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['continued name suffix', 'suffix=; cat "@"${suffix}\\\n-backup/file', 'p-backup'],
+    ['continued second expansion', 'suffix=; tail=-backup; cat "@"${suffix}\\\n${tail}/file', 'p-backup'],
+    ['nested continued assignment', `bash -c 'suffix=-backup; true && \\\n suffix=/sub; cat "@"$suffix/file'`, 'project/sub'],
+    ['nested continued suffix', `bash -c 'suffix=; cat "@"\${suffix}\\\n-backup/file'`, 'p-backup'],
+    ['quoted continuation with a directory', 'gap=; part=/sub; cat "@"$gap"$part"/file', 'project/sub'],
+    ['quoted continuation with an empty value', 'gap=; part=; cat "@"$gap"${part}"/file', 'project'],
+    ['quoted continuation with a name', 'gap=; part=-backup; cat "@"$gap"$part"/file', 'p-backup'],
+    ['nested quoted continuation', `bash -c 'gap=; part=/sub; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['inherited directory', `export part=/sub; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['unexported name', `part=-backup; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project'],
+    ['child override', `export part=/sub; bash -c 'gap=; part=-backup; cat "@"$gap"$part"/file'`, 'p-backup'],
+    ['explicit empty override', `export part=-backup; bash -c 'gap=; part=; cat "@"$gap"$part"/file'`, 'project'],
+    ['export followed by reassignment', `export part=-backup; part=/sub; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['short-circuited export', `part=-backup; false && export part=-backup; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project'],
+    ['command prefix', `part=/sub bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['prefix overriding export', `export part=-backup; part=/sub bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['empty prefix overriding export', `export part=-backup; part= bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project'],
+    ['child unset', `export part=-backup; bash -c 'gap=; unset part; cat "@"$gap"$part"/file'`, 'project'],
+    ['unset first name', `export part=-backup; bash -c 'gap=; unset part extra; cat "@"$gap"$part"/file'`, 'project'],
+    ['unset middle name', `export part=-backup; bash -c 'gap=; unset -v one pa"rt" two; cat "@"$gap"$part"/file'`, 'project'],
+    ['unset last name', `export part=-backup; bash -c 'gap=; unset extra part; cat "@"$gap"$part"/file'`, 'project'],
+    ['unset quoted name', `export part=-backup; bash -c 'gap=; unset "part"; cat "@"$gap"$part"/file'`, 'project'],
+    ['unset single quoted name', `part=-backup; gap=; unset -v 'part'; cat "@"$gap"$part"/file`, 'project'],
+    ['unset unrelated names', `export part=-backup; bash -c 'gap=; unset extra "partner"; cat "@"$gap"$part"/file'`, 'p-backup'],
+    ['skipped multi-name unset', `export part=-backup; bash -c 'gap=; true || unset extra part; cat "@"$gap"$part"/file'`, 'p-backup'],
+    ['nested escaped space before a literal hash', `bash -c 'part=-backup; : a\\ #b; part=/sub # ignored\ncat "@"$part/file'`, 'project/sub'],
+    ['commented child unset', `export part=-backup; bash -c 'gap=; # ignored; unset extra part\ncat "@"$gap"$part"/file'`, 'p-backup'],
+    ['commented assignment', 'part=-backup; # "; part=/sub\ncat "@"$part/file', 'p-backup'],
+    ['comment after unset', 'part=-backup; unset extra part # ignored; part=-backup\ncat "@"$part/file', 'project'],
+    ['comment after AND', 'part=-backup; false && # ignored; true\npart=/sub; cat "@"$part/file', 'p-backup'],
+    ['assignment after a comment', 'part=-backup; # ignored\\\npart=/sub; cat "@"$part/file', 'project/sub'],
+    ['literal hashes before a trailing comment', 'part=-backup; : a#b "#" \\#; part=/sub # ignored\ncat "@"$part/file', 'project/sub'],
+    ['probe nested comment', 'part=-backup; bash -c ": # \\"; part=/sub; :"\ncat "@"$part/file', 'p-backup'],
+    ['nested escaped comment closed normally after short-circuit', 'part=-backup; bash -c ": # \\"; part=/sub; :"\nfalse && part=/sub; cat "@"$part/file', 'p-backup'],
+    ['nested escaped comment closed after an escaped backslash', 'part=-backup; bash -c ": # \\"; part=/sub; \\\\"\nfalse && part=/sub; cat "@"$part/file', 'p-backup'],
+    ['nested comment ended by a real newline', 'part=-backup; bash -c ": # \\"; part=/sub\n:"\ncat "@"$part/file', 'p-backup'],
+    ['nested comment escape with short-circuit and unset', 'export part=-backup; bash -c ": # \\"; unset part; :"; true || unset part; cat "@"$part/file', 'p-backup'],
+    ['child reassignment after multi-name unset', `export part=-backup; bash -c 'gap=; unset extra part; part=/sub; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['parent after multi-name unset', `export part=-backup; bash -c 'unset extra part'; gap=; cat "@"$gap"$part"/file`, 'p-backup'],
+    ['reassignment after unset', `export part=-backup; bash -c 'gap=; unset part; part=/sub; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['parent after temporary override and child unset', `export part=-backup; part=/sub bash -c 'unset part'; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'p-backup'],
+    ['skipped child unset', `export part=-backup; bash -c 'gap=; false && unset part; cat "@"$gap"$part"/file'`, 'p-backup'],
+    ['skipped child reassignment', `part=/sub bash -c 'gap=; true || part=-backup; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['skipped temporary override', `export part=/sub; false && part=-backup bash -c ':'; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['consecutive expansions', 'suffix=; tail=-backup; cat "@"${suffix}${tail}/file', 'p-backup'],
+  ])('maps and reads the Bash path after %s', async (_case, script, destination) => {
+    const { parent, workingDir, workspace, executor } = setup(path.join(root, 'project'));
+    try {
+      for (const dir of ['project', 'project/sub', 'project-backup', 'p', 'p/sub', 'p-backup']) {
+        fs.mkdirSync(path.join(parent, dir), { recursive: true });
+        fs.writeFileSync(path.join(parent, dir, 'file'), dir);
+      }
+      const localRoot = destination === 'p-backup' ? path.join(parent, 'p') : workingDir;
+      const command = script.replace('@', SHADOW);
+      const mapped = workspace.mapCommand(command);
+      const result = await executor.handle('exec.run', { command }) as { output: string };
+      expect.soft(mapped).toBe(script.replace('@', agentStyle(localRoot)));
+      expect(Buffer.from(result.output, 'base64').toString('utf8')).toBe(destination);
+    } finally {
+      await executor.close();
+    }
+  });
+
   it('reads the last standalone assignment before a variable suffix', async () => {
     const { parent, workingDir, workspace, executor } = setup();
     const localWorkspace = agentStyle(workingDir);
