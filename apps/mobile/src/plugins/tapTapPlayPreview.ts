@@ -6,7 +6,7 @@ const baseUrl = 'http://127.0.0.1:1/?noguide=1&nosplash=1';
 
 export function isPlayPreview(pluginId: string, source: string) {
   const remote = new URL(source);
-  return pluginId === 'taptap-play' && remote.protocol === 'http:' && remote.hostname === '127.0.0.1'
+  return ['taptap-play', '_root__taptap-play'].includes(pluginId) && remote.protocol === 'http:' && remote.hostname === '127.0.0.1'
     && remote.pathname === '/_m/index.html' && remote.searchParams.get('cindyView') === 'immersive';
 }
 
