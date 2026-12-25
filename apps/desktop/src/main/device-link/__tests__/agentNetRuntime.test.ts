@@ -35,7 +35,8 @@ import { ensureOwnerAgentNetBootstrap, currentAgentNetClient, agentNetAllowsLega
   verifyAgentNetTransportAttestation, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed,
   agentNetTransportCapabilities, agentNetTransportAttestation, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
   useDeviceLinkDeviceList, openScopedAgentNetAppSocket, connectAgentNetSessionPeer, agentNetPeerState,
-  setAgentNetPendingScopedSocket, setAgentNetScopedSessionRoute } from '../agentNetRuntime.js';
+  setAgentNetPendingScopedSocket, setAgentNetScopedSessionRoute, agentNetMediaTarget } from '../agentNetRuntime.js';
+import { agentNetMediaFailureReason } from '../agentNetMediaFailure.js';
 import { evaluateTransportStatement } from '../agentNetTransportStatement.js';
 import { installAgentNetSharingPolicy } from '../agentNetSharingPolicy.js';
 import { AGENT_NET_UDP_PORT_ENV, resetPeerOfficialStunCacheForTest } from '../agentNetStunDiscovery.js';
@@ -1084,5 +1085,48 @@ it('falls back cleanly to Device Link on AGENT_NET_IDENTITY_UNREADABLE when lega
   } finally {
     clearAgentNetLocalIdentityRefusal();
     off();
+  }
+});
+
+it('keeps refusing encrypted media for a known peer without a usable certificate and separates why', async () => {
+  state.official = true; state.enabled = true; state.onlyEncrypted = false; state.owner = 'media-target-reasons';
+  vi.spyOn(fs.promises, 'stat').mockRejectedValue(Object.assign(new Error('absent'), { code: 'ENOENT' }));
+  vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+  vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+  const root = generateKeyPairSync('ed25519').privateKey, self = generateIdentity('device-a');
+  const issue = (identity: ReturnType<typeof generateIdentity>, key = root) =>
+    issueCertificate(key, { networkId: 'account:media', subject: state.owner, identity, role: 'member' });
+  const api = new AgentNetClient(state.officialBase, self, issue(self), publicBytes(root));
+  state.officialApi = api; state.officialEnsure.mockResolvedValue(api);
+  vi.mocked(outboundFetch).mockResolvedValue(Response.json({ protocolVersion: 2, mode: 'official', features: [] }));
+  const peer = generateIdentity('peer'), listed = issue(peer);
+  let certificate: ReturnType<typeof issue> | undefined = listed;
+  const socket = Object.assign(new EventEmitter(), { deviceId: 'device-a', close: vi.fn(), relayConnected: () => true,
+    knowsPeer: (id: string) => id === 'peer', certificateFor: () => certificate, restrictPeers: vi.fn(), setStunServers: vi.fn() });
+  socket.close.mockImplementation(() => socket.emit('close', 1000));
+  const open = vi.spyOn(AgentNetWorkerSocket, 'open').mockResolvedValueOnce(socket as unknown as AgentNetWorkerSocket);
+  const refusal = () => {
+    try { agentNetMediaTarget('peer'); } catch (error) {
+      return { message: (error as Error).message, reason: agentNetMediaFailureReason(error as Error) };
+    }
+    return null;
+  };
+  const refused = (reason: string) => ({ message: 'AGENT_NET_MEDIA_PEER_UNAVAILABLE', reason });
+  try {
+    await createAgentNetAppSocket();
+    expect(agentNetMediaTarget('stranger')).toBeNull();
+    expect(agentNetMediaTarget('peer')).toMatchObject({ recipient: 'peer', transportKey: listed.transportKey });
+    certificate = undefined;
+    expect(refusal()).toEqual(refused('PEER_CERT_MISSING'));
+    certificate = { ...listed, issuedAt: listed.issuedAt - 2 * (listed.expiresAt - listed.issuedAt), expiresAt: Date.now() - 1 };
+    expect(refusal()).toEqual(refused('PEER_CERT_EXPIRED'));
+    certificate = issue(peer, generateKeyPairSync('ed25519').privateKey);
+    expect(refusal()).toEqual(refused('PEER_CERT_INVALID'));
+    state.officialApi = null;
+    expect(refusal()).toEqual(refused('PEER_CLIENT_MISSING'));
+  } finally {
+    socket.close();
+    open.mockRestore();
+    vi.mocked(outboundFetch).mockReset();
   }
 });

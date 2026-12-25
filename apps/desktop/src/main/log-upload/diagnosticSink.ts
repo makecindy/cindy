@@ -8,6 +8,7 @@ import {
   type StructuredDiagnosticEventInput,
   type TurnErrorInput,
 } from '@cindy/maker-shared/diagnostic-events';
+import { agentNetMediaFailureReason } from '../device-link/agentNetMediaFailure.js';
 
 const ERROR_CODES = {
   DEVICE_OFFLINE: true,
@@ -161,6 +162,8 @@ export function recordTurnDiagnostic(input: TurnDiagnosticInput): void {
 const MEDIA_UPLOAD_REASON_CODES = new Set([
   'UPLOAD_CANCELLED', 'FILE_PEER_CANCELLED', 'FILE_PEER_CHANGED', 'MEDIA_SOURCE_CHANGED',
   'AGENT_NET_MEDIA_TARGET_CHANGED', 'REMOTE_FILE_TOO_LARGE', 'INVALID_FILE_SIZE_LIMIT',
+  'AGENT_NET_MEDIA_PEER_UNAVAILABLE', 'AGENT_NET_ENCRYPTED_MEDIA_TARGET_REQUIRED', 'AGENT_NET_ENCRYPTED_MEDIA_REQUIRED',
+  'DEVICE_OFFLINE', 'DEVICE_LINK_DEVICE_OFFLINE', 'FILE_PEER_UNAVAILABLE',
   'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'EBUSY',
 ]);
 
@@ -181,6 +184,8 @@ function mediaUploadFailureReason(error: unknown, cancelledBy: MediaUploadCancel
   try {
     if (cancelledBy && Object.hasOwn(MEDIA_UPLOAD_CANCEL_REASONS, cancelledBy)) return MEDIA_UPLOAD_CANCEL_REASONS[cancelledBy];
     if (!error || typeof error !== 'object') return 'OTHER';
+    const peerReason = agentNetMediaFailureReason(error);
+    if (peerReason) return peerReason;
     const { code, message, name } = error as { code?: unknown; message?: unknown; name?: unknown };
     for (const token of [code, message]) {
       if (typeof token === 'string' && MEDIA_UPLOAD_REASON_CODES.has(token)) return token;
