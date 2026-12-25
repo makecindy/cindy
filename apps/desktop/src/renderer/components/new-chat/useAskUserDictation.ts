@@ -742,11 +742,14 @@ export function useAskUserDictation(
             setLiveText(null);
             audioAccumulatorRef.current.clear();
             clearRetainedAudio();
-            await window.electronAPI.voiceInput.cancel({ runId }).catch((error) => {
+            try {
+              await window.electronAPI.voiceInput.cancel({ runId });
+            } catch (error) {
               log.warn('ask-user dictation cancel failed after long silence', {
                 error: error instanceof Error ? error.message : String(error),
               });
-            });
+            }
+            if (attemptRef.current !== attempt) return false;
             setVoiceState('error');
             reportError(t('voiceInputOverlay.noSoundDetectedCheckMicrophone'));
             return false;
