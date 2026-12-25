@@ -20,6 +20,15 @@
     "unavailable": "Asisten tidak dapat dibuka",
     "manual": "Pastikan terminal tersedia dan administrator telah memasang layanan latar belakang Cindy versi yang sama di /opt/cindy-host. Anda juga bisa menjalankan {{command}} dari folder instalasi yang terverifikasi."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "Belum tersedia dalam mode layanan latar belakang: menjalankan di komputer lain",
+      "share": "Belum tersedia dalam mode layanan latar belakang: model bersama",
+      "shareCrossRegion": "Belum tersedia dalam mode layanan latar belakang: model bersama dari wilayah lain",
+      "ssh": "Belum tersedia dalam mode layanan latar belakang: proyek jarak jauh SSH"
+    },
+    "providerGroup": "Belum tersedia dalam mode layanan latar belakang: grup komputer"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "Terhubung ke layanan Cindy di komputer ini",
     "SERVICE_HISTORY": "Desktop dan perangkat jarak jauh kini berbagi tugas yang sama. Tugas latar belakang terus berjalan saat aplikasi desktop ditutup. Riwayat lama disimpan terpisah. Untuk melihatnya, nonaktifkan layanan saat boot dan buka kembali Cindy.",
@@ -3551,6 +3560,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Ruang kerja obrolan",
         "dialogueDirectoryDescription": "Hanya untuk tugas baru, berkas yang sudah ada tetap di lokasinya.",
+        "engineRoot": "Folder unduhan Claude Code dan Codex",
+        "engineRootHint": "Perubahan berlaku setelah mulai ulang. File yang ada tetap di tempatnya.",
+        "engineRootUnavailable": "Mesin atau foldernya tidak dapat diverifikasi. Sambungkan kembali drive atau ubah folder di Pengaturan → Tentang, lalu mulai ulang aplikasi.",
+        "engineRootError": "Folder ini tidak dapat digunakan. Pilih folder kosong yang dapat ditulisi.",
         "projectsRootTitle": "Lokasi penyimpanan proyek baru",
         "projectsRootInferred": "Disarankan",
         "projectsRootDefault": "Default",
@@ -8995,7 +9008,7 @@
           "reasonExpired": "Masa berbayar komputer cloud telah berakhir. Perpanjang untuk memperbaruinya.",
           "reasonReleaseUnavailable": "Versi baru belum tersedia saat ini. Coba lagi nanti.",
           "reasonUnsupported": "Komputer cloud ini belum dapat diperbarui di sini.",
-          "reasonHostOutdated": "Layanan latar belakang Cindy di komputer cloud ini terlalu lama untuk diperbarui secara online. Instal ulang sekali dari konsol web agar pembaruan online dapat digunakan. Instal ulang akan menghapus disk sistem.",
+          "reasonHostOutdated": "Layanan latar belakang Cindy di komputer cloud ini sudah terlalu lama untuk diperbarui secara online. Instal ulang sistem diperlukan dan akan menghapus isi disk sistem. Periksa data yang dapat dipulihkan di konsol web dan cadangkan data penting terlebih dahulu.",
           "outcomeUpdated": "Diperbarui ke {{version}}.",
           "outcomeAlreadyCurrent": "Sudah versi terbaru.",
           "outcomeBusy": "Ada tugas yang sedang berjalan, jadi tidak diperbarui.",
@@ -11058,6 +11071,11 @@
         "uiHost": "Menyediakan antarmuka dan aksi Host di Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "Membaca balasan AI ini saat Anda mengeklik tombol plugin.",
+            "append": "Membaca balasan AI ini dan menambahkan konten di samping teks asli saat Anda mengeklik tombol plugin.",
+            "transform": "Membaca balasan AI ini dan menyembunyikan, menyusun ulang, atau mengganti tampilan teks untuk sementara saat Anda mengeklik tombol plugin."
+          },
           "composerPet": "Tampilkan hewan di atas kotak input. Hewan menerima gerakan relatif penunjuk dalam obrolan, aktivitas mengetik, posisi kursor, dan status tugas tanpa teks pesan.",
           "viewScope": "Tampilkan halaman Plugin ({{scope}})",
           "view": "Tampilkan halaman {{scope}} memakai sumber daya “{{name}}”",
@@ -12114,7 +12132,14 @@
         "saveFailed": "Tidak dapat menyimpan, koneksi mungkin sudah berubah. Pilih ulang berdasarkan daftar saat ini.",
         "keepThis": "Pertahankan koneksi ini",
         "keepThese": "Pertahankan semua koneksi ini"
-      }
+      },
+      "oauthNotAuthorized": "Belum diotorisasi",
+      "oauthNeedsRelogin": "Perlu masuk lagi",
+      "oauthAuthorize": "Otorisasi",
+      "oauthRelogin": "Masuk lagi",
+      "oauthDisconnect": "Putuskan",
+      "oauthDisconnected": "Otorisasi OAuth dihapus",
+      "oauthActionFailed": "Otorisasi OAuth gagal. Coba lagi."
     },
     "remotePermission": {
       "label": "Mode izin",
@@ -18285,11 +18310,14 @@
         "action": "Lihat opsi pembayaran"
       },
       "groupQuota": {
-        "short": "Sisa {{amount}}",
+        "dailyExhausted": "Batas harian tercapai",
+        "dailyUsed": "Terpakai hari ini / Batas harian",
+        "dailyShared": "Model dalam grup ini berbagi kuota harian",
+        "dailyShort": "Sisa hari ini {{amount}}",
+        "short": "Sisa bulan ini {{amount}}",
         "exhausted": "Kuota bulan ini habis",
         "details": "Rincian kuota grup",
         "remainingAmount": "Tersisa {{amount}}",
-        "remainingPercent": "Tersisa {{percent}}",
         "usedTotal": "Terpakai bulan ini / total",
         "models": "Model dalam grup ini",
         "reset": "Diatur ulang pada {{at}}",
@@ -27755,6 +27783,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "Pulihkan teks asli",
     "settings": "Pengaturan Plugin",
     "save": "Simpan",
     "settingsFailed": "Pengaturan Plugin tidak bisa dibaca atau disimpan. Buka lagi halaman ini lalu coba lagi.",
@@ -27811,7 +27840,11 @@
     "customMcp": "MCP kustom",
     "sourceLabel": "Sumber",
     "signatureLabel": "Tanda tangan",
-    "fullscreen": "Layar penuh"
+    "fullscreen": "Layar penuh",
+    "unauthorized": "Server MCP memerlukan otorisasi (HTTP 401). Otorisasi di Pengaturan.",
+    "httpClientError": "Server MCP menolak permintaan. Periksa URL dan pengaturannya.",
+    "httpServerError": "Server MCP mengembalikan kesalahan server. Coba lagi nanti.",
+    "networkError": "Tidak dapat menjangkau server MCP. Periksa koneksi lalu coba lagi."
   },
   "richAnswer": {
     "rejection": {
@@ -28729,6 +28762,10 @@
       "title": "Proses jendela Cindy dihentikan dari luar",
       "description": "Proses jendela dihentikan paksa oleh program lain atau sistem, sehingga Cindy tertutup. Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim."
     },
+    "rendererCrashed": {
+      "title": "Proses UI Cindy mengalami crash",
+      "description": "Proses UI jendela utama mengalami crash sehingga Cindy tertutup. Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim."
+    },
     "diagnose": "Diagnosis masalah",
     "later": "Nanti saja",
     "logExcerpt": "Log terkait (kutipan, mungkin tidak lengkap)",
@@ -29402,7 +29439,8 @@
     "saveFailed": "Pengaturan tidak tersimpan. Coba lagi.",
     "archivedNotice": "{{count}} tugas menganggur diarsipkan otomatis",
     "undo": "Batalkan",
-    "undoFailed": "Tidak bisa dibatalkan. Pulihkan tugasnya dari Diarsipkan."
+    "undoFailed": "Tidak bisa dibatalkan. Pulihkan tugasnya dari Diarsipkan.",
+    "undoPartial": "Memulihkan {{restored}} dari {{total}} tugas. Periksa Diarsipkan untuk sisanya."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
@@ -29596,7 +29634,7 @@
       "rebootTitle": "Mulai ulang “{{name}}”?",
       "rebootDescription": "Memulai ulang akan memutus sementara tugas berjalan dan koneksi jarak jauh. komputer cloud akan terhubung kembali secara otomatis.",
       "reinstallTitle": "Instal ulang OS di “{{name}}”?",
-      "reinstallDescription": "Instal ulang akan menghapus disk sistem dan mengembalikan citra awal. Lanjutkan untuk membuka konsol web guna konfirmasi.",
+      "reinstallDescription": "Instal ulang akan menghapus isi disk sistem. Meski Anda memilih untuk menyimpan data, file di luar folder pribadi dan volume Docker tidak akan dipulihkan. Cadangkan data penting sebelum mengonfirmasi di konsol web.",
       "reinstallAction": "Buka konsol untuk instal ulang"
     },
     "reconnect": {

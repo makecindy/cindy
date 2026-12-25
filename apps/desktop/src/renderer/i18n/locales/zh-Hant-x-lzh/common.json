@@ -20,6 +20,15 @@
     "unavailable": "設定助手未能開啟",
     "manual": "請核管理員已裝同版 Cindy 背景服務於 /opt/cindy-host，且終端機可用。亦可於已核之安裝目錄執行 {{command}}。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "後臺服務之時，暫不可於他機運行",
+      "share": "後臺服務之時，暫不可用共享之模型",
+      "shareCrossRegion": "後臺服務之時，暫不可用跨區共享之模型",
+      "ssh": "後臺服務之時，暫不可用 SSH 遠端專案"
+    },
+    "providerGroup": "後臺服務之時，暫不可用電腦組"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "已接本機 Cindy 後臺",
     "SERVICE_HISTORY": "桌面與遠端共用諸務。雖退桌面，後臺仍行。舊錄另存，停用開機服務，重啟 Cindy 即可閱之。",
@@ -3516,6 +3525,10 @@
       "storage": {
         "dialogueDirectoryTitle": "言談工作區",
         "dialogueDirectoryDescription": "僅用於新開差事，舊卷仍居原處。",
+        "engineRoot": "Claude Code 與 Codex 下載之所",
+        "engineRootHint": "重啟乃效，舊檔不移。",
+        "engineRootUnavailable": "引擎或其目錄未能核驗。請重接磁碟，或於「設定 → 關於」易其目錄，再啟應用。",
+        "engineRootError": "此處不可用，請擇可寫之空目錄。",
         "projectsRootTitle": "新案存放處",
         "projectsRootInferred": "薦",
         "projectsRootDefault": "常例",
@@ -8948,7 +8961,7 @@
           "reasonExpired": "雲主機期滿，續費後方可更新。",
           "reasonReleaseUnavailable": "暫未能取新版，請稍後再試。",
           "reasonUnsupported": "此雲主機暫不可於此更新。",
-          "reasonHostOutdated": "此雲主機之 Cindy 背景服務版本過舊，不可線上更新。於網頁控制台重裝系統一次，即可線上更新；重裝將清系統碟之環境與文檔。",
+          "reasonHostOutdated": "此雲主機之 Cindy 背景服務版本過舊，須重裝系統方可線上更新。重裝將清系統碟，請先於網頁控制台查明所留，另存要件。",
           "outcomeUpdated": "已升至 {{version}}。",
           "outcomeAlreadyCurrent": "已臻最新，無須更新。",
           "outcomeBusy": "有差事方行，故未更新。",
@@ -10977,6 +10990,11 @@
         "uiHost": "於 Cindy 提供介面及宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "點法器時，讀此答。",
+            "append": "點法器時，讀此答，旁附新文。",
+            "transform": "點法器時，讀此答，可暫隱其文、易其次序或改其所示。"
+          },
           "composerPet": "置寵於輸入框上，知指針相移、錄入動靜、游標所在與任務之態，不取文辭。",
           "viewScope": "提供法器頁面（{{scope}}）",
           "view": "顯示{{scope}}頁面，使用資源「{{name}}」",
@@ -12067,7 +12085,14 @@
         "saveFailed": "未能存之，連線或已變更。請依今之清單重擇。",
         "keepThis": "留此連線",
         "keepThese": "留此諸連線"
-      }
+      },
+      "oauthNotAuthorized": "未授權",
+      "oauthNeedsRelogin": "須復登入",
+      "oauthAuthorize": "授權",
+      "oauthRelogin": "復登入",
+      "oauthDisconnect": "斷之",
+      "oauthDisconnected": "已斷 OAuth 授權",
+      "oauthActionFailed": "OAuth 授權未成，請再試。"
     },
     "remotePermission": {
       "label": "權柄之式",
@@ -18216,11 +18241,14 @@
         "action": "覽付費之法"
       },
       "groupQuota": {
-        "short": "餘 {{amount}}",
+        "dailyExhausted": "今日已盡",
+        "dailyUsed": "今日已用 / 日限",
+        "dailyShared": "同組諸模型共此日額",
+        "dailyShort": "今餘 {{amount}}",
+        "short": "月餘 {{amount}}",
         "exhausted": "本月已盡",
         "details": "模型組配額詳情",
         "remainingAmount": "尚餘 {{amount}}",
-        "remainingPercent": "本月尚餘 {{percent}}",
         "usedTotal": "本月所用 / 總額",
         "models": "組中模型",
         "reset": "重置之時：{{at}}",
@@ -27642,6 +27670,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "復原文",
     "settings": "法器設定",
     "save": "存定",
     "settingsFailed": "法器設定未能讀取或存定，請重開此頁。",
@@ -27698,7 +27727,11 @@
     "customMcp": "自訂 MCP",
     "sourceLabel": "來源",
     "signatureLabel": "簽章",
-    "fullscreen": "滿屏"
+    "fullscreen": "滿屏",
+    "unauthorized": "MCP 伺服器須授權（HTTP 401）。請於設定中授之。",
+    "httpClientError": "MCP 伺服器拒其請，請核其址與設定。",
+    "httpServerError": "MCP 伺服器返伺服器之謬，請稍後再試。",
+    "networkError": "未能達 MCP 伺服器，請核其網而後試。"
   },
   "richAnswer": {
     "rejection": {
@@ -28611,6 +28644,10 @@
       "title": "Cindy 前次窗程為外所止",
       "description": "窗程為他程式或系統強止，致 Cindy 閉。欲究其因乎？將取退出之記與已隱敏文之日誌，備為差事草稿，閱定乃發。"
     },
+    "rendererCrashed": {
+      "title": "Cindy 前次介面處理程序崩矣",
+      "description": "主窗介面處理程序崩，致 Cindy 閉。欲究其因乎？將取退出之記與已隱敏文之日誌，備為差事草稿，閱定乃發。"
+    },
     "diagnose": "診斷其因",
     "later": "暫置",
     "logExcerpt": "相關日誌（節錄，或有未全）",
@@ -29280,7 +29317,8 @@
     "saveFailed": "規制未存，請重行之。",
     "archivedNotice": "已自動封存 {{count}} 件閒置差事",
     "undo": "復原",
-    "undoFailed": "未能復原，請於已封存差事中恢復。"
+    "undoFailed": "未能復原，請於已封存差事中恢復。",
+    "undoPartial": "僅復原 {{restored}} / {{total}} 件差事，餘者請於已封存差事中查看。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
@@ -29474,7 +29512,7 @@
       "rebootTitle": "重啟「{{name}}」乎？",
       "rebootDescription": "重啟將暫斷方行差事與連線，畢則自復在線。",
       "reinstallTitle": "重裝「{{name}}」之系統乎？",
-      "reinstallDescription": "重裝將清系統碟之環境與文檔，復歸初像。續行將赴網頁控制台確認。",
+      "reinstallDescription": "重裝將清系統碟。雖擇保留資料，個人目錄之外諸檔案及 Docker 資料卷亦不復原。請先備份要件，再赴網頁控制台確認。",
       "reinstallAction": "赴控制台重裝"
     },
     "reconnect": {

@@ -38,6 +38,7 @@ const CACHE_PATH = '/tmp/cindy-cache/notes.txt';
 const chatFetch = vi.fn();
 const readFile = vi.fn();
 const openPath = vi.fn();
+const showItemInFolder = vi.fn();
 const openCindyFile = vi.fn();
 const inspectGhost = vi.fn();
 const installGhost = vi.fn();
@@ -128,6 +129,8 @@ beforeEach(() => {
   chatFetch.mockReset();
   chatFetch.mockResolvedValue({ ok: true, cachePath: CACHE_PATH, size: 2, stale: false });
   openPath.mockReset();
+  showItemInFolder.mockReset();
+  showItemInFolder.mockResolvedValue({ success: true });
   openCindyFile.mockReset();
   inspectGhost.mockReset();
   installGhost.mockReset();
@@ -147,6 +150,7 @@ beforeEach(() => {
     value: {
       platform: 'darwin',
       openPath,
+      showItemInFolder,
       cindyFiles: { open: openCindyFile },
       ghosts: {
         inspect: inspectGhost,
@@ -309,3 +313,94 @@ it('clears the changed prompt once a fresh copy is fetched', async () => {
   await waitFor(() => expect(screen.queryByText(i18n.t('chat.filePreview.changed'))).toBeNull());
   expect(screen.getByTestId('file-body').textContent).toBe('v2');
 });
+
+async function openMoreMenuAndFindRevealItem(): Promise<HTMLElement> {
+  fireEvent.pointerDown(screen.getByRole('button', { name: i18n.t('attachmentPreview.more') }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  return screen.findByRole('menuitem', { name: i18n.t('chat.lightbox.openInExplorer') });
+}
+
+it('allows revealing a local .dmg file in the file manager while keeping direct open blocked', async () => {
+  readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+  render(<LocalPreview filePath="/workdir/启动台+.dmg" />);
+  await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported'));
+
+  expect(
+    screen.queryByRole('button', {
+      name: i18n.t('ccAgent.workdirBrowse.unrenderable.openInSystem'),
+    }),
+  ).toBeNull();
+
+  const revealItem = await openMoreMenuAndFindRevealItem();
+  expect(revealItem.getAttribute('aria-disabled')).not.toBe('true');
+  expect(revealItem.hasAttribute('data-disabled')).toBe(false);
+
+  await act(async () => fireEvent.click(revealItem));
+
+  expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath: '/workdir/启动台+.dmg' });
+});
+
+it.each([
+  {
+    label: 'downgraded .bin cache copy',
+    filePath: '/cache/random.bin',
+    fileName: '启动台+.dmg',
+  },
+  {
+    label: 'chat-attachment-cache copy',
+    filePath: '/Users/a/Library/Application Support/Cindy/chat-attachment-cache/owner/installer.dmg',
+    fileName: '启动台+.dmg',
+  },
+  {
+    label: 'remote-file-cache copy',
+    filePath: '/Users/a/Library/Application Support/Cindy/remote-file-cache/hash-installer.dmg',
+    fileName: '启动台+.dmg',
+  },
+])('keeps open in file manager disabled for a local $label', async ({ filePath, fileName }) => {
+  readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+  render(<FileLightbox filePath={filePath} fileName={fileName} onClose={() => {}} />);
+  await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported'));
+
+  const revealItem = await openMoreMenuAndFindRevealItem();
+  expect(revealItem.getAttribute('aria-disabled')).toBe('true');
+  expect(revealItem.hasAttribute('data-disabled')).toBe(true);
+
+  await act(async () => fireEvent.click(revealItem));
+
+  expect(showItemInFolder).not.toHaveBeenCalled();
+});
+
+it.each(['/remote/workdir/启动台+.dmg', '/remote/workdir/archive.zip'])(
+  'keeps open in file manager disabled for remote file %s',
+  async (remoteFilePath) => {
+    readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+    chatFetch.mockResolvedValue({
+      ok: true,
+      cachePath: '/tmp/remote-file-cache/fetched-copy',
+      size: 42,
+      stale: false,
+    });
+    render(
+      <ChatSessionFileProvider
+        value={{
+          sessionId: SESSION_ID,
+          workingDir: WORKDIR,
+          origin: { kind: 'device', deviceId: 'device-1' },
+        }}
+      >
+        <FileLightbox filePath={remoteFilePath} onClose={() => {}} />
+      </ChatSessionFileProvider>,
+    );
+    await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported'));
+
+    const revealItem = await openMoreMenuAndFindRevealItem();
+    expect(revealItem.getAttribute('aria-disabled')).toBe('true');
+    expect(revealItem.hasAttribute('data-disabled')).toBe(true);
+
+    await act(async () => fireEvent.click(revealItem));
+
+    expect(showItemInFolder).not.toHaveBeenCalled();
+  },
+);

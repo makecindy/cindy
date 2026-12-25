@@ -120,7 +120,12 @@ export function NativeVideoPlayer({
     checkStart.current = start?.check;
     const wait = localStream && autoPlay ? createForegroundWait(10_000, durationMs => {
       if (active.current && player.status === "loading" && !player.playing && player.currentTime === 0) {
-        recordMobileHealth({ code: "MOBILE_VIDEO_START_SLOW", durationMs });
+        recordMobileHealth({
+          code: "MOBILE_VIDEO_START_SLOW",
+          durationMs,
+          action: displayed.current ? "frame" : "no_frame",
+          phase: start?.stage() ?? "unwatched",
+        });
       }
     }) : undefined;
     wait?.sync(AppState.currentState === "active");

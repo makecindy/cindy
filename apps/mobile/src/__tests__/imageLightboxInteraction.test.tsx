@@ -2439,6 +2439,30 @@ describe("chrome toggle, loading and video pages", () => {
     expect(asked()).toBe(1);
   });
 
+  it('requests adaptive playback on iOS full-screen open and drops it when switching to original', async () => {
+    vi.spyOn(Platform, 'OS', 'get').mockReturnValue('ios');
+    const url = 'xdt-video://cache/route-slow.mp4';
+    const video = { key: 'route-slow', title: 'route-slow.mp4', url,
+      payload: { kind: 'media', media: { kind: 'video', url, previewable: false } } } as ImageLightboxProps['images'][number];
+    const media = (name: string, extra = {}) => ({ url: 'https://cdn.invalid/' + name, previewable: true, mimeType: 'video/mp4',
+      ossKey: '', size: 1, expiresAt: '2099-01-01T00:00:00Z', closeUnusedStream: vi.fn(),
+      protectLocalFile: () => () => undefined, ...extra });
+    const small = media('small.mp4', { playbackPreview: 'mobile' });
+    const original = media('original.mp4');
+    const resolve = vi.fn(async (request: { thumbnail?: boolean; adaptivePlayback?: unknown }) => {
+      if (request.thumbnail) throw new Error('no thumb');
+      return request.adaptivePlayback ? small : original;
+    });
+    await act(async () => { mount({ images: [video], initialUrl: url, onResolveRemoteMedia: resolve as never }); });
+    const videoCalls = () => resolve.mock.calls.filter(([req]) => !req.thumbnail).map(([req]) => req.adaptivePlayback);
+    expect(videoCalls()).toEqual([true]);
+    expect(runtime.nodes.get('message.imageLightboxVideoPlayer').url).toBe(small.url);
+    expect((runtime.nodes.get('preview.menu').actions as Array<{ id: string }>).map(action => action.id)).toContain('original');
+    await act(async () => runtime.nodes.get('preview.menu').onAction('original'));
+    expect(videoCalls()).toEqual([true, undefined]);
+    expect(runtime.nodes.get('message.imageLightboxVideoPlayer').url).toBe(original.url);
+  });
+
   it("plays video pages with the native player, falls back to the web player and releases on close", async () => {
     const url = "xdt-video://cache/clip.mp4";
     const video = {

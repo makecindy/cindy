@@ -14,6 +14,7 @@ import type {
   CindyGhostsMcpDeps,
   CindyHostConnectionId,
   CindyMediaCapability,
+  GhostRosterFormatResult,
   GhostRosterItem,
   GhostRosterOptions,
   GhostRosterRank,
@@ -399,8 +400,8 @@ function fitColdRosterRows(rows: readonly { line: string }[], budget: number) {
   return { included, length, notice };
 }
 
-export function formatGhostRoster(items: readonly GhostRosterItem[], options?: GhostRosterOptions): string {
-  if (!items.length) return "";
+export function formatGhostRosterWithMeta(items: readonly GhostRosterItem[], options?: GhostRosterOptions): GhostRosterFormatResult {
+  if (!items.length) return { text: "", fullCount: 0, shortCount: 0, omittedCount: 0 };
   const ordered = orderedRosterItems(items, options);
   const prefix = [GHOST_ROSTER_PREFIX, GHOST_ROSTER_OPEN].join("\n");
   const suffix = [GHOST_ROSTER_CLOSE, GHOST_ROSTER_SUFFIX].join("\n");
@@ -449,7 +450,16 @@ export function formatGhostRoster(items: readonly GhostRosterItem[], options?: G
     short.push({ item, line });
   }
   const lines = (rows: typeof full) => rows.sort((a, b) => compareRosterIds(a.item, b.item)).map(row => row.line);
-  return [prefix, ...lines(full), ...lines(short), notice, suffix].filter(Boolean).join("\n");
+  return {
+    text: [prefix, ...lines(full), ...lines(short), notice, suffix].filter(Boolean).join("\n"),
+    fullCount: full.length,
+    shortCount: short.length,
+    omittedCount: cold.length - included,
+  };
+}
+
+export function formatGhostRoster(items: readonly GhostRosterItem[], options?: GhostRosterOptions): string {
+  return formatGhostRosterWithMeta(items, options).text;
 }
 
 export function buildGhostRosterPrompt(
