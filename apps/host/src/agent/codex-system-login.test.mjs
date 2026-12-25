@@ -787,6 +787,8 @@ test('hostCoordinatorDeps wires retryCodexSharedAuthLink and publishes OAuth rec
   }]);
 });
 
+import { execFileSync } from 'node:child_process';
+import { resolveWindowsAclPrincipal } from '../../../desktop/src/main/maker-host/codex-auth-link.ts';
 import { initLogger, flushMainLogSync, getCurrentMainLogPath } from '../../../desktop/src/main/logger.ts';
 import { createCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { parseCodexAccountIdentity } from '../../../desktop/src/main/maker-host/codex-account-auth.ts';
@@ -795,6 +797,7 @@ const RENEWED_LOGINS = {
   default: 'the default account', shared: 'the default account linked to the system login', added: 'an added account',
 };
 const STAGED_LOGIN = /^\.cindy-.*\.tmp$/;
+const WINDOWS = process.platform === 'win32';
 
 async function renewableLogin(t, kind) {
   const f = await productionRuntime(t, `renewal-${kind}-owner`, kind === 'shared');
@@ -812,7 +815,8 @@ async function renewableLogin(t, kind) {
   const login = (name, seconds = 3600) => JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: accessToken(name, seconds),
     refresh_token: `rt-${name}`, id_token: `h.${claims}.s`, account_id: 'workspace-a' } });
   const writeFile = fs.writeFileSync;
-  const signIn = (name, seconds) => writeFile(file, login(name, seconds), { mode: 0o600 });
+  const signInAt = (at, name, seconds) => writeFile(at, login(name, seconds), { mode: 0o600 });
+  const signIn = (name, seconds) => signInAt(file, name, seconds);
   for (const dir of [home, path.dirname(file)]) fs.mkdirSync(dir, { recursive: true });
   signIn('old', -60);
   if (kind === 'shared') fs.symlinkSync(file, authPath, 'file');
@@ -827,7 +831,7 @@ async function renewableLogin(t, kind) {
     return Response.json({ access_token: accessToken('new', 3600), refresh_token: 'rt-new' });
   });
   const nameOf = raw => { try { return JSON.parse(raw).tokens.refresh_token; } catch { return `incomplete (${raw.length} bytes)`; } };
-  return { ...f, home, authPath, file, signIn, renewals, onReply, nameOf,
+  return { ...f, home, authPath, file, signIn, signInAt, renewals, onReply, nameOf,
     saved: (at = file) => (fs.existsSync(at) ? nameOf(fs.readFileSync(at, 'utf8')) : 'no file'),
     staged: () => fs.readdirSync(path.dirname(file)).filter(name => STAGED_LOGIN.test(name)),
     async renew() {
@@ -842,7 +846,18 @@ async function renewableLogin(t, kind) {
         const { writeFile: writeAsync } = fsp;
         t.mock.method(fs, 'fsyncSync', fd => { fsyncSync(fd); once(); });
         t.mock.method(fsp, 'writeFile', (...args) => { if (args[0] === authPath) once(); return writeAsync(...args); });
+        if (WINDOWS) this.whenOpenedInPlace(once);
       };
+    },
+    whenOpenedInPlace(before, after = () => {}) {
+      const { openSync } = fs;
+      t.mock.method(fs, 'openSync', (target, flags, ...rest) => {
+        const inPlace = target === authPath && flags === 'r+';
+        if (inPlace) before();
+        const fd = openSync(target, flags, ...rest);
+        if (inPlace) after();
+        return fd;
+      });
     },
   };
 }
@@ -858,6 +873,15 @@ function logLines() {
 }
 
 const fail = code => { throw Object.assign(new Error(`${code}: fixture`), { code }); };
+
+function refuseRename(t, f) {
+  const { renameSync } = fs;
+  t.mock.method(fs, 'renameSync', (from, to) => (to === f.file ? fail('EPERM') : renameSync(from, to)));
+}
+
+const icacls = (file, ...args) => execFileSync(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'icacls.exe'), [file, ...args],
+  { encoding: 'utf8', windowsHide: true });
+const readers = file => (WINDOWS ? icacls(file).replace(file, '').replace(/\s+/g, ' ') : (fs.statSync(file).mode & 0o777).toString(8));
 
 function fullDisk(t, f, fits) {
   const { writeFileSync, writeSync } = fs;
@@ -880,14 +904,14 @@ function fullDisk(t, f, fits) {
 }
 
 for (const [kind, name] of Object.entries(RENEWED_LOGINS)) {
-  test(`a login renewed by the Host replaces the file whole, even while a desktop has it open: ${name}`, { timeout: TEST_TIMEOUT_MS }, async t => {
+  test(`a login renewed by the Host is saved whole, even while a desktop has it open: ${name}`, { timeout: TEST_TIMEOUT_MS }, async t => {
     t = lifoCleanup(t);
     const closed = await renewableLogin(t, kind);
     const identity = () => fs.statSync(closed.file, { bigint: true }).ino;
     const replaced = identity();
     assert.equal(await closed.renew(), 'new');
     assert.deepEqual([closed.saved(), closed.staged()], ['rt-new', []]);
-    assert.notEqual(identity(), replaced, 'a login nobody has open is always replaced');
+    assert.equal(identity() === replaced, WINDOWS, 'the file is replaced, except on Windows where that would cost its permissions');
     for (const flags of ['r', 'r+']) {
       const f = await renewableLogin(t, kind);
       f.onReply.run = () => f.setHeld(true);
@@ -898,13 +922,7 @@ for (const [kind, name] of Object.entries(RENEWED_LOGINS)) {
         assert.equal(f.saved(), 'rt-new', 'a desktop that opened during the renewal finds the renewed login');
         seen = f.nameOf(fs.readFileSync(desktop, 'utf8'));
       } finally { fs.closeSync(desktop); }
-      if (process.platform === 'win32') {
-        t.diagnostic(`${flags}: the open file was ${seen === 'rt-old' ? 'replaced' : 'written in place'}`);
-        assert.ok(['rt-old', 'rt-new'].includes(seen), seen);
-      } else {
-        assert.equal(seen, 'rt-old', 'what the desktop had open stays complete');
-        assert.equal(fs.statSync(f.file).mode & 0o777, 0o600);
-      }
+      assert.equal(seen, WINDOWS ? 'rt-new' : 'rt-old', 'what the desktop had open is complete');
       assert.equal(fs.lstatSync(f.authPath).isSymbolicLink(), kind === 'shared');
       assert.deepEqual([f.renewals, f.staged()], [['rt-old'], []]);
     }
@@ -923,8 +941,63 @@ for (const [kind, name] of Object.entries(RENEWED_LOGINS)) {
     const f = await renewableLogin(t, kind);
     f.beforeWrite(() => fs.unlinkSync(f.authPath));
     const [used] = await Promise.allSettled([f.renew()]);
-    assert.notEqual(used.value, 'new', 'the renewed login is not used either');
+    assert.equal(used.value, undefined, 'the removed account is not used either');
     assert.deepEqual([f.saved(f.authPath), f.saved(), f.staged()], ['no file', kind === 'shared' ? 'rt-old' : 'no file', []]);
+  });
+
+  test(`a sign-in or sign-out while the Host falls back to writing in place wins: ${name}`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    t = lifoCleanup(t);
+    for (const moment of ['before', 'after']) {
+      for (const [action, saved, used] of [['sign-in', 'rt-desktop', 'desktop'], ['sign-out', 'no file', undefined]]) {
+        const f = await renewableLogin(t, kind);
+        const desktop = () => {
+          if (moment === 'after' || action === 'sign-out') fs.unlinkSync(f.authPath);
+          if (action === 'sign-in') (moment === 'after' ? f.signInAt(f.authPath, 'desktop') : f.signIn('desktop'));
+        };
+        f.onReply.run = () => {
+          refuseRename(t, f);
+          f.whenOpenedInPlace(...(moment === 'before' ? [desktop] : [() => {}, desktop]));
+        };
+        const [result] = await Promise.allSettled([f.renew()]);
+        assert.deepEqual([f.saved(f.authPath), result.value, f.staged()], [saved, used, []], `${action} ${moment} the file is opened`);
+        for (const method of ['renameSync', 'openSync']) fs[method].mock.restore();
+      }
+    }
+  });
+
+  test(`a renewed login is never readable by more people than the one it renews: ${name}`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    t = lifoCleanup(t);
+    for (const inPlace of [false, true]) {
+      const f = await renewableLogin(t, kind);
+      const directory = path.dirname(f.file);
+      if (WINDOWS) {
+        icacls(directory, '/grant', '*S-1-1-0:(OI)(CI)R');
+        icacls(f.file, '/grant:r', `${resolveWindowsAclPrincipal()}:F`);
+        icacls(f.file, '/inheritance:r');
+      }
+      const before = readers(f.file);
+      const seen = new Set();
+      f.onReply.run = () => {
+        if (inPlace) refuseRename(t, f);
+        const { openSync } = fs;
+        t.mock.method(fs, 'openSync', (target, ...rest) => {
+          const fd = openSync(target, ...rest);
+          if (path.dirname(fs.realpathSync(target)) === directory) seen.add(readers(fs.realpathSync(target)));
+          return fd;
+        });
+      };
+      assert.equal(await f.renew(), 'new');
+      if (inPlace) fs.renameSync.mock.restore();
+      fs.openSync.mock.restore();
+      assert.equal(f.saved(), 'rt-new');
+      assert.deepEqual([...seen, readers(f.file)], [before, before]);
+      if (WINDOWS) {
+        const other = path.join(directory, 'other.json');
+        fs.writeFileSync(other, 'fixture');
+        assert.notEqual(readers(other), before, 'a new file in this folder is readable by more people');
+        t.diagnostic('the private permissions of the Windows login file are unchanged');
+      }
+    }
   });
 
   test(`a full disk never costs the login: ${name}`, { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -941,21 +1014,19 @@ for (const [kind, name] of Object.entries(RENEWED_LOGINS)) {
       assert.deepEqual(f.staged(), []);
       for (const mocked of restore) mocked.mock.restore();
     }
-    const [saved, unsaved, ...others] = lines();
-    assert.deepEqual(others, []);
-    assert.match(saved, /WARN.*written in place.*ENOSPC/);
-    assert.match(unsaved, /WARN.*was not saved.*ENOSPC/);
-    for (const line of [saved, unsaved]) assert.doesNotMatch(line, /rt-|h\.|fixture@/);
+    const logged = lines();
+    const expected = [...(WINDOWS ? [] : [/WARN.*written in place.*ENOSPC/]), /WARN.*was not saved.*ENOSPC/];
+    assert.equal(logged.length, expected.length);
+    for (const [index, line] of logged.entries()) {
+      assert.match(line, expected[index]);
+      assert.doesNotMatch(line, /rt-|h\.|fixture@/);
+    }
   });
 }
 
 test('a login file that cannot be replaced is written in place after the same check', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   const lines = logLines();
-  const refuseRename = f => {
-    const { renameSync } = fs;
-    t.mock.method(fs, 'renameSync', (from, to) => (to === f.file ? fail('EPERM') : renameSync(from, to)));
-  };
   const f = await renewableLogin(t, 'shared');
   const old = JSON.parse(fs.readFileSync(f.file, 'utf8'));
   old.tokens.access_token += 'x'.repeat(4096);
@@ -963,7 +1034,7 @@ test('a login file that cannot be replaced is written in place after the same ch
   const longer = fs.statSync(f.file).size;
   const seen = [];
   f.onReply.run = () => {
-    refuseRename(f);
+    refuseRename(t, f);
     const { ftruncateSync } = fs;
     t.mock.method(fs, 'ftruncateSync', (fd, length) => { seen.push(f.saved()); return ftruncateSync(fd, length); });
   };
@@ -971,7 +1042,8 @@ test('a login file that cannot be replaced is written in place after the same ch
   assert.deepEqual([f.saved(), fs.lstatSync(f.authPath).isSymbolicLink(), f.staged()], ['rt-new', true, []]);
   assert.deepEqual(seen, ['rt-new'], 'a desktop reading at any moment finds a complete login');
   assert.ok(fs.statSync(f.file).size < longer - 2048, 'nothing of the longer old login is left');
-  assert.match(lines().join('\n'), /WARN.*written in place.*EPERM/);
+  if (WINDOWS) assert.deepEqual(lines(), [], 'writing in place is how Windows always saves it');
+  else assert.match(lines().join('\n'), /WARN.*written in place.*EPERM/);
   fs.renameSync.mock.restore();
   fs.ftruncateSync.mock.restore();
 
@@ -982,23 +1054,10 @@ test('a login file that cannot be replaced is written in place after the same ch
   assert.deepEqual([unresolved.saved(), unresolved.staged()], ['rt-new', []]);
   fs.realpathSync.mock.restore();
 
-  const changed = await renewableLogin(t, 'default');
-  changed.onReply.run = () => {
-    const { renameSync } = fs;
-    t.mock.method(fs, 'renameSync', (from, to) => {
-      if (to !== changed.file) return renameSync(from, to);
-      changed.signIn('desktop');
-      return fail('EPERM');
-    });
-  };
-  assert.equal(await changed.renew(), 'desktop');
-  assert.deepEqual([changed.saved(), changed.staged()], ['rt-desktop', []]);
-  fs.renameSync.mock.restore();
-
   const refused = await renewableLogin(t, 'default');
   const { openSync } = fs;
   refused.onReply.run = () => {
-    refuseRename(refused);
+    refuseRename(t, refused);
     t.mock.method(fs, 'openSync', (target, ...rest) => (target === refused.authPath ? fail('EACCES') : openSync(target, ...rest)));
   };
   assert.equal(await refused.renew(), 'new');
@@ -1024,7 +1083,7 @@ test('a renewed login follows the login path as it is when it is written', { tim
   assert.equal(await linked.renew(), 'new');
   const { nlink, mode } = fs.statSync(other);
   assert.deepEqual([linked.saved(), linked.saved(other), nlink, linked.staged()], ['rt-new', 'rt-new', 2, []]);
-  if (process.platform !== 'win32') assert.equal(mode & 0o777, 0o600);
+  if (!WINDOWS) assert.equal(mode & 0o777, 0o600);
 });
 
 test('the next renewal removes a staged login left by a killed Host, and nothing else', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -1036,5 +1095,5 @@ test('the next renewal removes a staged login left by a killed Host, and nothing
   const old = new Date(Date.now() - 2 * 3_600_000);
   for (const file of [files[0], files[2]]) fs.utimesSync(path.join(f.home, file), old, old);
   assert.equal(await f.renew(), 'new');
-  assert.deepEqual(f.staged().sort(), files.slice(1));
+  assert.deepEqual(f.staged().sort(), WINDOWS ? files : files.slice(1), 'Windows never stages one');
 });

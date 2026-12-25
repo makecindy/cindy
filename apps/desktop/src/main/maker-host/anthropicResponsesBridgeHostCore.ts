@@ -175,7 +175,7 @@ async function refreshIfNeeded(authPath: string, current: CodexAuthFile): Promis
       },
     };
     if (commitRenewedCodexLogin) {
-      result = commitRenewedCodexLogin(authPath, refreshToken, next) ?? fresh;
+      result = commitRenewedCodexLogin(authPath, refreshToken, next) ?? {};
       return;
     }
     const beforeWrite = await readAuthFile(authPath);
