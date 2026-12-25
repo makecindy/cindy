@@ -2272,6 +2272,24 @@ describe("app-owned delivery and reconciliation", () => {
       });
     });
 
+    it('settles a confirmed non-durable send deleted on a peer that denies the history channel', async () => {
+      const { store, deps } = await setup();
+      await store.add({ ...stuck(), state: 'confirming', cancelRequested: true });
+      deps.projection.mockResolvedValue({ ...EMPTY_INPUT_PROJECTION, sessionId: 'session-a' });
+      deps.history.mockRejectedValue(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'channel unavailable'));
+      const legacyHistory = vi.fn(async () => anchor);
+      const cacheWithAnchor = vi.fn(async (record, passed) =>
+        (passed ?? record.historyAnchor)?.rowid === anchor.rowid);
+      await createDurableOutboxDelivery({ ...deps, legacyHistory, cacheHistory: cacheWithAnchor }).run();
+      expect(legacyHistory).toHaveBeenCalledOnce();
+      expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        item: expect.objectContaining({ clientId: 'id-1' }), cleanupOutcome: 'accepted',
+      }), false);
+      expect(store.getSnapshot()).toEqual([]);
+      expect(deps.cancel).not.toHaveBeenCalled();
+      expect(deps.enqueue).not.toHaveBeenCalled();
+    });
+
     it('persists the anchor while the history window lags and settles without another read', async () => {
       const { store, deps } = await setup();
       await store.add(stuck());

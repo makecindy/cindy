@@ -2693,6 +2693,7 @@ describe('AcpSession stop and failure', () => {
       message: `ACP session/prompt failed (-32603): ${message}`,
     });
     expect(data.errorStatus).toBe(errorStatus);
+    expect(data.unreadableMedia).toBe(errorStatus === 400 ? true : undefined);
     expect(agent.prompts).toHaveLength(1);
     await session.close();
   });

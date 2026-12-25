@@ -5715,6 +5715,7 @@
         "manualAdd": "Add a model manually",
         "manualId": "Model ID",
         "saveProvider": "Save provider",
+        "piOnlyHint": "This connection starts with Pi only. After saving, use “{{edit}}” to set up Claude Code or Codex.",
         "removeModel": "Remove model",
         "manualContextWindow": "Context limit (optional)",
         "manualContextWindowHint": "Enter tokens, K, or M based on the model’s actual capacity. Leave blank if unknown.",
@@ -19770,7 +19771,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.",
-      "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing.",
+      "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing. If switching still fails, open buddy settings and choose “Restart buddy” to rebuild the context (conversation history and pending messages are kept, and the failed pending model choice is cleared), then choose an available model or one with a smaller context window and send again.",
       "companionRequestTooLarge": "This buddy conversation exceeded the local proxy request size limit. Compact or rebuild this conversation to keep text progress and queued messages, then continue.",
       "requestStillTooLarge": "The request still exceeds the size limit after compaction or rebuild. Shorten the message or remove large attachments before trying again; nothing was resent.",
       "compactAndRecoverCompanion": "Compact and resume buddy",

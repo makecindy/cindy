@@ -5701,6 +5701,7 @@
         "manualAdd": "Tambah model secara manual",
         "manualId": "Model ID",
         "saveProvider": "Simpan penyedia",
+        "piOnlyHint": "Koneksi ini awalnya hanya digunakan oleh Pi. Setelah disimpan, gunakan “{{edit}}” untuk menyiapkan Claude Code atau Codex.",
         "removeModel": "Hapus model",
         "manualContextWindow": "Batas konteks (opsional)",
         "manualContextWindowHint": "Masukkan jumlah token, K, atau M sesuai kapasitas asli model. Biarkan kosong jika tidak diketahui.",
@@ -19749,7 +19750,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "Pilih model yang tersedia untuk obrolan ini, atau atur model rekan di Pengaturan → Penyedia model → Perutean cerdas pada komputer utamanya, lalu coba lagi pesan awal.",
-      "companionDefaultModelHint": "{{message}} Jika Anda baru saja mengubah model default para rekan, Anda bisa mengembalikannya di Penyedia model → Grup model.",
+      "companionDefaultModelHint": "{{message}} Jika Anda baru saja mengubah model default untuk rekan, Anda bisa mengembalikannya di Penyedia model → Grup model. Jika penggantian masih gagal, buka pengaturan rekan dan pilih “Mulai ulang Rekan” untuk membangun ulang konteks (riwayat obrolan dan pesan tertunda tetap disimpan, sedangkan pilihan model tertunda yang gagal akan dihapus); setelah itu pilih model yang tersedia atau dengan jendela konteks lebih kecil lalu kirim lagi.",
       "companionRequestTooLarge": "Percakapan rekan ini melebihi batas ukuran permintaan Proxy lokal. Kompres atau bangun ulang percakapan untuk mempertahankan progres teks dan antrean pesan.",
       "requestStillTooLarge": "Permintaan masih melebihi batas ukuran setelah dikompres atau dibangun ulang. Tidak ada yang dikirim ulang; persingkat pesan atau hapus lampiran besar lalu coba lagi.",
       "compactAndRecoverCompanion": "Kompres dan lanjutkan rekan",

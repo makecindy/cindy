@@ -5792,6 +5792,7 @@
         "manualAdd": "Adicionar um modelo manualmente",
         "manualId": "ID do modelo",
         "saveProvider": "Guardar fornecedor",
+        "piOnlyHint": "Esta ligação começa por ser usada apenas pelo Pi. Depois de guardar, use “{{edit}}” para configurar o Claude Code ou o Codex.",
         "removeModel": "Remover modelo",
         "manualContextWindow": "Limite de contexto (opcional)",
         "manualContextWindowHint": "Introduza tokens, K ou M consoante a capacidade real do modelo. Deixe em branco se não souber.",
@@ -19933,7 +19934,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Definições → Fornecedores de modelos → Encaminhamento inteligente no computador principal. Depois, tente enviar novamente a mensagem original.",
-      "companionDefaultModelHint": "{{message}} Se acabou de alterar o modelo predefinido dos amigos, pode voltar ao anterior em Fornecedores → Roteamento inteligente.",
+      "companionDefaultModelHint": "{{message}} Se acabou de alterar o modelo predefinido dos amigos, pode voltar ao anterior em Fornecedores → Roteamento inteligente. Se a mudança continuar a falhar, abra as definições dos amigos e escolha «Reiniciar amigo» para reconstruir o contexto (o histórico de conversas e as mensagens pendentes são mantidos e a seleção de modelo pendente que falhou é limpa); depois escolha um modelo disponível ou com uma janela de contexto menor e volte a enviar.",
       "companionRequestTooLarge": "Esta conversa com o seu amigo excedeu o limite de tamanho do proxy local. Compacte ou reconstrua a conversa para manter o progresso em texto e a fila pendente.",
       "requestStillTooLarge": "O pedido ainda excede o limite de tamanho após compactação ou reconstrução. Nada foi reenviado; reduza a mensagem ou remova anexos grandes antes de tentar novamente.",
       "compactAndRecoverCompanion": "Compactar e retomar amigo",

@@ -107,6 +107,7 @@ import {
 import { assembleCompanionLiveReader, type CompanionLiveMount } from './assembly/companion-live.js';
 import { catalogSendGuard } from './device-link/receivedCatalogDeliveryCore.js';
 import { createSharePeerPushRouter, type SharePeerPushSource } from './device-link/sharePeerPushCore.ts';
+import { createShareGuestOutboundLink } from './device-link/shareGuestOutboundLinkCore.ts';
 import { attachReceivedCatalogTransport, type ProviderDirectoryServices } from './assembly/wiring/provider-directory.js';
 import type { CatalogInvoke } from '../../desktop/src/main/device-link/providerShareCommandsCore.js';
 import { providerCatalogLinkOpen, type PeerCatalog } from '../../desktop/src/main/device-link/providerShareGuestCore.js';
@@ -683,6 +684,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
   }
   const receivedCatalogStops = new Set<() => void>();
+  const shareOutboundStops = new Set<() => void>();
   const sharePeerCloseListeners = new Set<(wirePeer: string) => void>();
   const readReceivedCatalogRegionScope = () => `${catalog.authRealm?.() ?? ''}\0${deps.getWsUrl()}`;
   const directory = deps.providerDirectory;
@@ -4078,6 +4080,50 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     async drainGuardedDeviceReads() {
       await Promise.allSettled(guardedReads.works());
     },
+    createShareGuestOutboundLink: () => createShareGuestOutboundLink({
+      current,
+      canRegister: () => deps.canRegister(),
+      ownerScopeKey: activeOwnerScopeKey,
+      profileHoldGeneration: () => deps.profileHoldGeneration?.(),
+      assertWritable: () => { deps.maintenance?.assertAccepting(); refuseWhileHeld(); },
+      receivedShareHost: shareId => catalog.receivedShareHost?.(shareId) ?? null,
+      isLinkReady: wirePeer => client.isLinkReady(wirePeer),
+      needsLinkRecovery: wirePeer => client.needsLinkRecovery(wirePeer),
+      isOutboundExplicitlyClosed: wirePeer => client.isOutboundExplicitlyClosed(wirePeer),
+      connectionIdentity: wirePeer => {
+        const connection = client.connectionFor(wirePeer);
+        return {
+          connection,
+          connectionEpoch: connection.getConnectionEpoch(),
+          peerLinkGeneration: client.getPeerLinkGeneration(wirePeer),
+          closeEpoch: readCloseEpoch(wirePeer),
+        };
+      },
+      captureShareRevocation: (shareId, hostDeviceId, wirePeer) => captureHostShareRevocation({
+        committedSettings: committedSettings(),
+        readDisabledControlDeviceIds: () => settings.readDeviceLinkSettings().disabledControlDeviceIds,
+        remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
+        deviceAccessGeneration: deviceId => access.deviceAccessGeneration(deviceId),
+        readCloseEpoch,
+      }, shareId, hostDeviceId, wirePeer),
+      openLink: (wirePeer, preSend) => openBackgroundLink(wirePeer, preSend),
+      invoke: (wirePeer, args, guards) => trackOutboundInvoke(() => client.invoke(wirePeer, { channel: REMOTE_AGENT_CHANNEL, args },
+        resolveRemoteInvokeTimeoutMs(REMOTE_AGENT_CHANNEL, args, 'desktop'), { ...guards, background: true, noResultCache: true })),
+      onAccessChanged: listener => access.onRemoteControlAccessChanged(listener),
+      onSharePeerClosed: listener => {
+        sharePeerCloseListeners.add(listener);
+        return () => { sharePeerCloseListeners.delete(listener); };
+      },
+      onLinkLost: listener => {
+        const offStatus = client.onStatusChange(status => { if (status !== 'online') listener(null); });
+        const offRoute = client.onPeerRouteStateChanged(change => { if (change.state === 'offline') listener(change.deviceId); });
+        return () => { offStatus(); offRoute(); };
+      },
+      registerStop: listener => {
+        shareOutboundStops.add(listener);
+        return () => { shareOutboundStops.delete(listener); };
+      },
+    }),
     invokeRemoteAgent(peer: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void; noResultCache?: boolean; cancelBeforeWrite?: AbortSignal }) {
       return invokeSameAccountDevice(peer, channel, args, true, options?.beforeDispatch, options?.noResultCache, options?.cancelBeforeWrite);
     },
@@ -4481,6 +4527,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         try { stopRequest(); } catch { }
       }
       receivedCatalogStops.clear();
+      for (const stopShareOutbound of [...shareOutboundStops]) {
+        try { stopShareOutbound(); } catch { }
+      }
+      shareOutboundStops.clear();
       sharePeerCloseListeners.clear();
       sameAccountPeerOnlineListeners.clear();
       cancelPluginOauth(); sshAccess?.deactivate(); sshTunnel?.dispose();
