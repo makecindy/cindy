@@ -1096,6 +1096,36 @@ describe('scheduleToUserCreateInput', () => {
     expect(input).not.toHaveProperty('projectConfigId');
     expect(original.agentKind).toBe('codex');
   });
+
+  it('preserves preRunHook and silentWhenIdle when converting a project schedule to a user schedule', () => {
+    const original = {
+      id: 'project-job-2',
+      name: 'Guarded Job',
+      prompt: 'Check repo',
+      source: 'project',
+      projectConfigId: 'auto-guard',
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      manual: false,
+      agentKind: 'claude-code',
+      workspaceKind: 'project',
+      workingDir: '/repo',
+      useWorktree: true,
+      persistentSession: false,
+      silentWhenIdle: true,
+      preRunHook: { command: 'node scripts/check.mjs', timeoutMs: 25_000 },
+      notify: { desktop: true, feishu: true, wecomGroup: true },
+      status: 'paused',
+      createdAt: 1,
+      updatedAt: 1,
+    } as Schedule;
+    const input = scheduleToUserCreateInput(original);
+    expect(input.silentWhenIdle).toBe(true);
+    expect(input.preRunHook).toEqual({ command: 'node scripts/check.mjs', timeoutMs: 25_000 });
+    expect(input.notify).toEqual({ desktop: true, feishu: true, wecomGroup: true });
+  });
 });
 
 
