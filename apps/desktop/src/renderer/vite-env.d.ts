@@ -5371,6 +5371,8 @@ interface ElectronAPI {
   worktreeStorageOverview?: () => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
   worktreeStorageOverviewV2?: (refreshSizes: boolean, cacheOnly?: boolean) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
   worktreeStorageOverviewV3?: (refreshSizes: boolean, cacheOnly?: boolean, viewId?: string, baseRepo?: string, page?: import('../shared/worktreeWorkspaceClutter').WorktreeStoragePageRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
+  worktreeDependencyStatus: (sessionId: string) => Promise<import('../shared/worktreeDependencies').WorktreeDependencyStatus>;
+  worktreeDependencyControl: (req: import('../shared/worktreeDependencies').WorktreeDependencyControl) => Promise<import('../shared/worktreeDependencies').WorktreeDependencyStatus>;
   worktreeListBranches: (req: {
     baseRepo: string;
   }) => Promise<import('@/lib/worktree.types').ListBranchesResp>;

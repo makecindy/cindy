@@ -20241,6 +20241,33 @@
       "dismissTitle": "Fermer l'avis d'échec passé"
     },
     "worktreeCheckoutPending": "Extraction en attente. La branche réservée {{branch}} sera créée lors de l’extraction de l’espace de travail de la tâche. D’ici là, les appels aux extensions et les accès externes sont limités. L’absence d’un outil dans cet état ne permet pas de diagnostiquer l’installation, les autorisations ou l’état de la passerelle.",
+    "worktreeDependencies": {
+      "label": "Préparation des dépendances",
+      "approvalTitle": "Préparer les dépendances de ce worktree ?",
+      "changedTitle": "Les dépendances ou les scripts d’installation ont changé. Les préparer à nouveau ?",
+      "approvalDescription": "D’après {{lockfile}}, cette commande s’exécutera en arrière-plan. Les scripts d’installation du projet et de ses paquets peuvent aussi s’exécuter. La tâche n’attend pas la fin.",
+      "checkLimit": "Si vous autorisez, cet ordinateur retient votre choix pour le projet. La question vous sera reposée si la commande, le fichier de verrouillage, la configuration, les scripts d’installation ou les fichiers qu’ils appellent directement changent. Les autres fichiers chargés par ceux-ci ne sont pas vérifiés.",
+      "approve": "Autoriser et préparer",
+      "skip": "Pas cette fois",
+      "showScripts": "Afficher les scripts d’installation du projet ({{count}})",
+      "hideScripts": "Masquer les scripts d’installation",
+      "moreScripts": "{{count}} autres non affichés",
+      "queued": "En attente de préparation des dépendances…",
+      "running": "Préparation des dépendances…",
+      "cancel": "Annuler",
+      "done": "Les dépendances sont prêtes",
+      "cancelled": "Préparation des dépendances annulée",
+      "canContinue": "La tâche peut continuer normalement.",
+      "retry": "Réessayer",
+      "dismiss": "Fermer",
+      "actionFailed": "L’opération a échoué. Réessayez.",
+      "failures": {
+        "missingManager": "{{manager}} est introuvable : impossible de préparer les dépendances. Installez-le, puis réessayez.",
+        "timeout": "La préparation des dépendances a dépassé 30 minutes et a été arrêtée.",
+        "exit": "Les dépendances ne sont pas prêtes : la commande d’installation a échoué.",
+        "start": "Les dépendances ne sont pas prêtes : la commande d’installation n’a pas pu démarrer."
+      }
+    },
     "worktreeRestoreBanner": {
       "text": "Le worktree « {{name}} » de cette tâche a été nettoyé (répertoire manquant).",
       "textAutoRestoreFailed": "Le worktree « {{name}} » n'a pas pu être restauré automatiquement à l'envoi du message : {{message}}.",

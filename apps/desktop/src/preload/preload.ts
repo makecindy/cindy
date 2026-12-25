@@ -5716,6 +5716,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   worktreeStorageOverview: (): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse> => ipcRenderer.invoke('worktree:storage-overview'),
   worktreeStorageOverviewV2: (refreshSizes: boolean, cacheOnly?: boolean): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse> => ipcRenderer.invoke('worktree:storage-overview:v2', refreshSizes, ...(cacheOnly === true ? [true] : [])),
   worktreeStorageOverviewV3: (refreshSizes: boolean, cacheOnly?: boolean, viewId?: string, baseRepo?: string, page?: import('../shared/worktreeWorkspaceClutter').WorktreeStoragePageRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse> => ipcRenderer.invoke('worktree:storage-overview:v3', refreshSizes, ...(viewId ? [cacheOnly === true, viewId, ...(page ? [baseRepo ?? null, page] : baseRepo ? [baseRepo] : [])] : cacheOnly === true ? [true] : [])),
+  worktreeDependencyStatus: (sessionId: string): Promise<import('../shared/worktreeDependencies').WorktreeDependencyStatus> =>
+    ipcRenderer.invoke('worktree:dependencies:status', sessionId),
+  worktreeDependencyControl: (req: import('../shared/worktreeDependencies').WorktreeDependencyControl): Promise<import('../shared/worktreeDependencies').WorktreeDependencyStatus> =>
+    ipcRenderer.invoke('worktree:dependencies:control', req),
   worktreeListBranches: (req: { baseRepo: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:list-branches', req),
   worktreeListSparseProfiles: (req: {

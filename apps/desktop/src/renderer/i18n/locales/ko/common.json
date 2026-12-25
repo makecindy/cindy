@@ -19965,6 +19965,33 @@
       "dismissTitle": "이전 실패 알림 닫기"
     },
     "worktreeCheckoutPending": "체크아웃 대기 중입니다. 예약된 브랜치 {{branch}}는 작업 공간을 체크아웃할 때 생성됩니다. 그 전에는 플러그인 호출과 외부 접근이 제한됩니다. 이 상태에서 도구가 보이지 않아도 플러그인 설치, 권한 또는 게이트웨이 상태를 판단할 수 없습니다.",
+    "worktreeDependencies": {
+      "label": "의존성 준비",
+      "approvalTitle": "이 worktree의 의존성을 준비할까요?",
+      "changedTitle": "의존성 또는 설치 스크립트가 바뀌었습니다. 다시 준비할까요?",
+      "approvalDescription": "{{lockfile}}에 따라 아래 명령을 백그라운드에서 실행합니다. 프로젝트와 패키지의 설치 스크립트도 함께 실행될 수 있습니다. 작업은 완료를 기다리지 않습니다.",
+      "checkLimit": "허용하면 이 컴퓨터가 이 프로젝트에 대한 선택을 기억합니다. 명령, 잠금 파일, 설정, 설치 스크립트 또는 스크립트가 직접 호출하는 파일이 바뀌면 다시 묻습니다. 그 파일들이 다시 불러오는 다른 파일은 확인하지 않습니다.",
+      "approve": "허용하고 준비",
+      "skip": "이번에는 안 함",
+      "showScripts": "프로젝트 설치 스크립트 보기({{count}})",
+      "hideScripts": "설치 스크립트 숨기기",
+      "moreScripts": "{{count}}개 더 있음",
+      "queued": "의존성 준비 대기 중…",
+      "running": "의존성 준비 중…",
+      "cancel": "취소",
+      "done": "의존성이 준비되었습니다",
+      "cancelled": "의존성 준비를 취소했습니다",
+      "canContinue": "작업은 평소처럼 계속할 수 있습니다.",
+      "retry": "다시 시도",
+      "dismiss": "닫기",
+      "actionFailed": "완료하지 못했습니다. 다시 시도하세요.",
+      "failures": {
+        "missingManager": "{{manager}}을(를) 찾을 수 없어 의존성을 준비하지 못했습니다. 설치한 후 다시 시도하세요.",
+        "timeout": "의존성 준비가 30분을 넘어 중지되었습니다.",
+        "exit": "의존성을 준비하지 못했습니다: 설치 명령이 실패했습니다.",
+        "start": "의존성을 준비하지 못했습니다: 설치 명령을 시작할 수 없습니다."
+      }
+    },
     "worktreeRestoreBanner": {
       "text": "이 작업의 worktree({{name}})가 정리되었습니다(디렉터리가 존재하지 않음).",
       "textAutoRestoreFailed": "메시지를 보낼 때 worktree({{name}})를 자동으로 복원하지 못했습니다: {{message}}.",

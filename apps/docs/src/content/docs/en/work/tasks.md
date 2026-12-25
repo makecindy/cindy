@@ -65,6 +65,8 @@ sources:
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeDependenciesBanner.tsx"
+  - "apps/desktop/src/main/worktree/dependencyPrepCore.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
@@ -127,6 +129,16 @@ For independent pieces of work, ask Cindy to create Workers and give each a scop
 On the computer you assign work from, open **Settings → General → Collaboration → Default model for remote Workers**. Choose a model and reasoning effort in the same picker. New Workers sent to other computers use these defaults, including when Cindy assigns the work. The computer running each Worker chooses the provider. Existing tasks stay as they are, and you can override the model for a single assignment. Select **Automatic** to clear the default.
 
 If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
+
+### Set up dependencies automatically
+
+A new separate copy never copies or shares `node_modules` from the main directory. If the project root has a `package.json` and a pnpm, npm, Yarn or Bun lockfile, Cindy can install dependencies in the background. Your task doesn’t wait for it.
+
+Before the first setup for a project, a card above the input shows the command and the project’s install scripts. Nothing runs until you select **Allow and set up**. Select **Not this time** to skip it. Your approval is stored only on this computer, under the current account. Later copies are set up automatically while the command, lockfile, package manager configuration, install scripts and files those scripts call directly stay the same. If any of them change, Cindy asks again. Other files that those files load aren’t checked.
+
+You can select **Cancel** during setup. If setup fails or is canceled, the copy stays, your task can continue, and you can select **Retry**. Automations and tasks started from a phone or chat only use an existing approval. Without one, they continue without installing.
+
+Cindy doesn’t guess when a project has lockfiles for several package managers and `packageManager` in `package.json` doesn’t name one. Copies that use a sparse checkout profile aren’t set up automatically either.
 
 ## Continue a project task from chat
 

@@ -19965,6 +19965,33 @@
       "dismissTitle": "关闭历史失败提示"
     },
     "worktreeCheckoutPending": "工作区待检出。正式检出时才会创建预留分支 {{branch}}。检出前，插件调用和外部访问受限。此时缺少工具入口，无法据此判断插件是否已安装、是否获得授权或网关是否正常。",
+    "worktreeDependencies": {
+      "label": "准备依赖",
+      "approvalTitle": "要为这个 worktree 准备依赖吗？",
+      "changedTitle": "依赖或安装脚本有变化，要重新准备吗？",
+      "approvalDescription": "根据 {{lockfile}}，将在后台运行下面的命令。项目和依赖包自带的安装脚本也可能随之运行。任务不用等它完成。",
+      "checkLimit": "允许后，这台电脑会记住此项目的选择。命令、锁文件、配置、安装脚本或脚本直接调用的文件有变化时，会再次询问；这些文件再引用的其他文件不在检查范围内。",
+      "approve": "允许并准备",
+      "skip": "这次不用",
+      "showScripts": "查看项目安装脚本（{{count}}）",
+      "hideScripts": "收起安装脚本",
+      "moreScripts": "另有 {{count}} 个未列出",
+      "queued": "等待准备依赖…",
+      "running": "正在准备依赖…",
+      "cancel": "取消",
+      "done": "依赖已准备好",
+      "cancelled": "已取消准备依赖",
+      "canContinue": "任务可以照常继续。",
+      "retry": "重试",
+      "dismiss": "关闭",
+      "actionFailed": "操作没有成功，请重试。",
+      "failures": {
+        "missingManager": "没有找到 {{manager}}，无法准备依赖。安装后可以重试。",
+        "timeout": "准备依赖超过 30 分钟，已停止。",
+        "exit": "依赖没有准备好：安装命令执行失败。",
+        "start": "依赖没有准备好：安装命令无法启动。"
+      }
+    },
     "worktreeRestoreBanner": {
       "text": "该任务的 worktree「{{name}}」已被回收（目录不存在）。",
       "textAutoRestoreFailed": "发消息时未能自动恢复 worktree「{{name}}」：{{message}}。",

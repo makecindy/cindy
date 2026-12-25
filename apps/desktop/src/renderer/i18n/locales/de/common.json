@@ -20036,6 +20036,33 @@
       "dismissTitle": "Hinweis auf früheren Fehler schließen"
     },
     "worktreeCheckoutPending": "Checkout ausstehend. Der reservierte Branch {{branch}} wird beim Checkout des Aufgabenarbeitsbereichs erstellt. Bis dahin sind Plugin-Aufrufe und externe Zugriffe eingeschränkt. Ein fehlendes Werkzeug gibt in diesem Zustand keinen Aufschluss über Installation, Autorisierung oder Gateway-Status.",
+    "worktreeDependencies": {
+      "label": "Abhängigkeiten einrichten",
+      "approvalTitle": "Abhängigkeiten für diesen Worktree einrichten?",
+      "changedTitle": "Abhängigkeiten oder Installationsskripte haben sich geändert. Erneut einrichten?",
+      "approvalDescription": "Auf Grundlage von {{lockfile}} wird dieser Befehl im Hintergrund ausgeführt. Dabei können auch Installationsskripte des Projekts und seiner Pakete laufen. Die Aufgabe wartet nicht darauf.",
+      "checkLimit": "Wenn du zustimmst, merkt sich dieser Computer deine Auswahl für das Projekt. Du wirst erneut gefragt, wenn sich der Befehl, die Lockdatei, die Konfiguration, Installationsskripte oder direkt von ihnen aufgerufene Dateien ändern. Weitere Dateien, die diese laden, werden nicht geprüft.",
+      "approve": "Erlauben und einrichten",
+      "skip": "Diesmal nicht",
+      "showScripts": "Installationsskripte des Projekts anzeigen ({{count}})",
+      "hideScripts": "Installationsskripte ausblenden",
+      "moreScripts": "{{count}} weitere nicht aufgeführt",
+      "queued": "Einrichten der Abhängigkeiten wartet…",
+      "running": "Abhängigkeiten werden eingerichtet…",
+      "cancel": "Abbrechen",
+      "done": "Abhängigkeiten sind bereit",
+      "cancelled": "Einrichten der Abhängigkeiten abgebrochen",
+      "canContinue": "Die Aufgabe kann normal weiterlaufen.",
+      "retry": "Erneut versuchen",
+      "dismiss": "Schließen",
+      "actionFailed": "Das hat nicht geklappt. Versuche es erneut.",
+      "failures": {
+        "missingManager": "{{manager}} wurde nicht gefunden, daher konnten die Abhängigkeiten nicht eingerichtet werden. Installiere es und versuche es erneut.",
+        "timeout": "Das Einrichten der Abhängigkeiten dauerte länger als 30 Minuten und wurde beendet.",
+        "exit": "Abhängigkeiten sind nicht bereit: Der Installationsbefehl ist fehlgeschlagen.",
+        "start": "Abhängigkeiten sind nicht bereit: Der Installationsbefehl konnte nicht gestartet werden."
+      }
+    },
     "worktreeRestoreBanner": {
       "text": "Der Worktree „{{name}}“ dieser Aufgabe wurde bereinigt (Verzeichnis fehlt).",
       "textAutoRestoreFailed": "Der Worktree „{{name}}“ konnte beim Senden nicht automatisch wiederhergestellt werden: {{message}}.",

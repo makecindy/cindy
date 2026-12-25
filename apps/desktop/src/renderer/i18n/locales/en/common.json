@@ -20071,6 +20071,33 @@
       "dismissTitle": "Dismiss past failure notice"
     },
     "worktreeCheckoutPending": "Checkout pending. The reserved branch {{branch}} will be created when the workspace is checked out. Until then, plugin calls and external access are limited. A missing tool in this state cannot diagnose plugin installation, authorization, or gateway health.",
+    "worktreeDependencies": {
+      "label": "Dependency setup",
+      "approvalTitle": "Set up dependencies for this worktree?",
+      "changedTitle": "Dependencies or install scripts changed. Set up again?",
+      "approvalDescription": "Based on {{lockfile}}, this command will run in the background. Install scripts from the project and its packages may run too. Your session doesn’t wait for it.",
+      "checkLimit": "If you allow this, this computer remembers your choice for the project. You’ll be asked again when the command, lockfile, configuration, install scripts, or files those scripts call directly change. Other files that those files load aren’t checked.",
+      "approve": "Allow and set up",
+      "skip": "Not this time",
+      "showScripts": "Show project install scripts ({{count}})",
+      "hideScripts": "Hide install scripts",
+      "moreScripts": "{{count}} more not listed",
+      "queued": "Waiting to set up dependencies…",
+      "running": "Setting up dependencies…",
+      "cancel": "Cancel",
+      "done": "Dependencies are ready",
+      "cancelled": "Dependency setup canceled",
+      "canContinue": "Your session can continue as usual.",
+      "retry": "Retry",
+      "dismiss": "Dismiss",
+      "actionFailed": "That didn’t work. Try again.",
+      "failures": {
+        "missingManager": "{{manager}} wasn’t found, so dependencies couldn’t be set up. Install it, then retry.",
+        "timeout": "Dependency setup took more than 30 minutes and was stopped.",
+        "exit": "Dependencies aren’t ready: the install command failed.",
+        "start": "Dependencies aren’t ready: the install command couldn’t start."
+      }
+    },
     "worktreeRestoreBanner": {
       "text": "This session's worktree “{{name}}” has been cleaned up (directory missing).",
       "textAutoRestoreFailed": "Worktree “{{name}}” couldn't be restored automatically when your message was sent: {{message}}.",

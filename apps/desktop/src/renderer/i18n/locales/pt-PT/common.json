@@ -20241,6 +20241,33 @@
       "dismissTitle": "Fechar aviso de falha anterior"
     },
     "worktreeCheckoutPending": "Checkout pendente. O ramo reservado {{branch}} será criado quando for feito o checkout do espaço de trabalho da tarefa. Até lá, as chamadas a extensões e o acesso externo são limitados. A ausência de uma ferramenta neste estado não permite diagnosticar a instalação da extensão, a autorização ou o estado do gateway.",
+    "worktreeDependencies": {
+      "label": "Preparação de dependências",
+      "approvalTitle": "Preparar as dependências deste worktree?",
+      "changedTitle": "As dependências ou os scripts de instalação mudaram. Preparar novamente?",
+      "approvalDescription": "Com base em {{lockfile}}, este comando será executado em segundo plano. Os scripts de instalação do projeto e dos pacotes também podem ser executados. A tarefa não espera pela conclusão.",
+      "checkLimit": "Se permitir, este computador memoriza a sua escolha para o projeto. A pergunta volta a surgir quando o comando, o ficheiro de bloqueio, a configuração, os scripts de instalação ou os ficheiros chamados diretamente por estes mudarem. Outros ficheiros carregados por esses ficheiros não são verificados.",
+      "approve": "Permitir e preparar",
+      "skip": "Desta vez não",
+      "showScripts": "Ver scripts de instalação do projeto ({{count}})",
+      "hideScripts": "Ocultar scripts de instalação",
+      "moreScripts": "Mais {{count}} não listados",
+      "queued": "A aguardar para preparar as dependências…",
+      "running": "A preparar as dependências…",
+      "cancel": "Cancelar",
+      "done": "As dependências estão prontas",
+      "cancelled": "Preparação de dependências cancelada",
+      "canContinue": "A tarefa pode continuar normalmente.",
+      "retry": "Tentar novamente",
+      "dismiss": "Fechar",
+      "actionFailed": "Não resultou. Tente novamente.",
+      "failures": {
+        "missingManager": "{{manager}} não foi encontrado, pelo que não foi possível preparar as dependências. Instale-o e tente novamente.",
+        "timeout": "A preparação das dependências excedeu 30 minutos e foi interrompida.",
+        "exit": "As dependências não estão prontas: o comando de instalação falhou.",
+        "start": "As dependências não estão prontas: não foi possível iniciar o comando de instalação."
+      }
+    },
     "worktreeRestoreBanner": {
       "text": "O worktree «{{name}}» desta tarefa foi limpo (diretório em falta).",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree «{{name}}» ao enviar a mensagem: {{message}}.",

@@ -20241,6 +20241,33 @@
       "dismissTitle": "Cerrar aviso de error anterior"
     },
     "worktreeCheckoutPending": "Extracción pendiente. La rama reservada {{branch}} se creará al extraer el espacio de trabajo de la tarea. Hasta entonces, las llamadas a complementos y el acceso externo son limitados. La ausencia de una herramienta en este estado no permite diagnosticar la instalación, la autorización ni el estado de la puerta de enlace.",
+    "worktreeDependencies": {
+      "label": "Preparación de dependencias",
+      "approvalTitle": "¿Preparar las dependencias de este worktree?",
+      "changedTitle": "Las dependencias o los scripts de instalación han cambiado. ¿Prepararlas de nuevo?",
+      "approvalDescription": "Según {{lockfile}}, este comando se ejecutará en segundo plano. También pueden ejecutarse los scripts de instalación del proyecto y de sus paquetes. La tarea no espera a que termine.",
+      "checkLimit": "Si lo permites, este ordenador recordará tu elección para el proyecto. Se te volverá a preguntar cuando cambien el comando, el archivo de bloqueo, la configuración, los scripts de instalación o los archivos que estos llaman directamente. No se comprueban otros archivos que esos archivos carguen.",
+      "approve": "Permitir y preparar",
+      "skip": "Esta vez no",
+      "showScripts": "Ver scripts de instalación del proyecto ({{count}})",
+      "hideScripts": "Ocultar scripts de instalación",
+      "moreScripts": "{{count}} más sin mostrar",
+      "queued": "Esperando para preparar las dependencias…",
+      "running": "Preparando las dependencias…",
+      "cancel": "Cancelar",
+      "done": "Las dependencias están listas",
+      "cancelled": "Preparación de dependencias cancelada",
+      "canContinue": "La tarea puede continuar con normalidad.",
+      "retry": "Reintentar",
+      "dismiss": "Cerrar",
+      "actionFailed": "No ha funcionado. Inténtalo de nuevo.",
+      "failures": {
+        "missingManager": "No se encontró {{manager}}, por lo que no se pudieron preparar las dependencias. Instálalo y vuelve a intentarlo.",
+        "timeout": "La preparación de dependencias superó los 30 minutos y se detuvo.",
+        "exit": "Las dependencias no están listas: el comando de instalación falló.",
+        "start": "Las dependencias no están listas: no se pudo iniciar el comando de instalación."
+      }
+    },
     "worktreeRestoreBanner": {
       "text": "Se eliminó el worktree «{{name}}» de esta tarea (falta el directorio).",
       "textAutoRestoreFailed": "No se pudo restaurar automáticamente el worktree «{{name}}» al enviar el mensaje: {{message}}.",

@@ -19956,6 +19956,33 @@
       "dismissTitle": "阖往昔未成之示"
     },
     "worktreeCheckoutPending": "工作区待检出。及正式检出，始建所预留之分支 {{branch}}。未检出时，法器调用及外部访问皆受限。此时工具不见，未可据以断法器之装设、授权或网关之常否。",
+    "worktreeDependencies": {
+      "label": "备依赖",
+      "approvalTitle": "欲为此 worktree 备依赖乎？",
+      "changedTitle": "依赖或安装脚本有变，欲重备乎？",
+      "approvalDescription": "据 {{lockfile}}，将于后台行下列之命。项目及依赖包所附安装脚本，亦或随之而行。差事无须待其毕。",
+      "checkLimit": "既允，此机即记此项目之择。命令、锁文件、配置、安装脚本，或脚本径调之文件有变，则复问；诸文件更引之他文件，不在所检之列。",
+      "approve": "允而备之",
+      "skip": "此番不用",
+      "showScripts": "观项目安装脚本（{{count}}）",
+      "hideScripts": "收安装脚本",
+      "moreScripts": "另有 {{count}} 未列",
+      "queued": "待备依赖…",
+      "running": "方备依赖…",
+      "cancel": "罢",
+      "done": "依赖已备",
+      "cancelled": "已罢备依赖",
+      "canContinue": "差事可如常续行。",
+      "retry": "再试",
+      "dismiss": "闭",
+      "actionFailed": "事未成，请再试。",
+      "failures": {
+        "missingManager": "未见 {{manager}}，不能备依赖。装毕可再试。",
+        "timeout": "备依赖逾三十分钟，已止。",
+        "exit": "依赖未备：安装之命行而败。",
+        "start": "依赖未备：安装之命不能启。"
+      }
+    },
     "worktreeRestoreBanner": {
       "text": "此差事之 worktree「{{name}}」已被收回（目录不存）。",
       "textAutoRestoreFailed": "发言之时，worktree「{{name}}」未能自复：{{message}}。",

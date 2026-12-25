@@ -19956,6 +19956,33 @@
       "dismissTitle": "闔往昔未成之示"
     },
     "worktreeCheckoutPending": "工作區待檢出。及正式檢出，始建所預留之分支 {{branch}}。未檢出時，法器呼叫及外部存取皆受限。此時工具不見，未可據以斷法器之裝設、授權或閘道之常否。",
+    "worktreeDependencies": {
+      "label": "備依賴",
+      "approvalTitle": "欲為此 worktree 備依賴乎？",
+      "changedTitle": "依賴或安裝腳本有變，欲重備乎？",
+      "approvalDescription": "據 {{lockfile}}，將於後台行下列之命。項目及依賴包所附安裝腳本，亦或隨之而行。差事無須待其畢。",
+      "checkLimit": "既允，此機即記此項目之擇。命令、鎖文件、配置、安裝腳本，或腳本徑調之文件有變，則復問；諸文件更引之他文件，不在所檢之列。",
+      "approve": "允而備之",
+      "skip": "此番不用",
+      "showScripts": "觀項目安裝腳本（{{count}}）",
+      "hideScripts": "收安裝腳本",
+      "moreScripts": "另有 {{count}} 未列",
+      "queued": "待備依賴…",
+      "running": "方備依賴…",
+      "cancel": "罷",
+      "done": "依賴已備",
+      "cancelled": "已罷備依賴",
+      "canContinue": "差事可如常續行。",
+      "retry": "再試",
+      "dismiss": "閉",
+      "actionFailed": "事未成，請再試。",
+      "failures": {
+        "missingManager": "未見 {{manager}}，不能備依賴。裝畢可再試。",
+        "timeout": "備依賴逾三十分鐘，已止。",
+        "exit": "依賴未備：安裝之命行而敗。",
+        "start": "依賴未備：安裝之命不能啟。"
+      }
+    },
     "worktreeRestoreBanner": {
       "text": "此差事之 worktree「{{name}}」已被收回（目錄不存）。",
       "textAutoRestoreFailed": "發言之時，worktree「{{name}}」未能自復：{{message}}。",

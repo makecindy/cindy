@@ -11,6 +11,8 @@ import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import type { CreateWorktreeReq, CreateWorktreeResp, WorktreeError, WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 import { isValidWorktreeSparseProfileId } from '../../../desktop/src/shared/worktreeSparseProfile.js';
 import type { WorktreeProvisioningProgress } from '../../../desktop/src/shared/worktreeProvisioning.js';
+import { controlWorktreeDependencies, readWorktreeDependencyStatus } from '../../../desktop/src/main/worktree/dependencyPrepCore.js';
+import { parseWorktreeDependencyControl, type WorktreeDependencyStatus } from '../../../desktop/src/shared/worktreeDependencies.js';
 import { captureHostWorktreeWrite, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import type { HostCreatedWorktreeMeta } from '../agent/worktree-read-scope.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -24,6 +26,11 @@ export interface HostWorktreeWritePorts extends HostTaskWriteAdmissionDeps {
 }
 
 const discardResult = { result: { discarded: 'required', branchDeleted: 'optional' } } as const;
+
+const dependencyStatusResult = { result: {
+  state: 'required', manager: 'optional', command: 'optional', lockfile: 'optional', fingerprint: 'optional',
+  approval: 'optional', scripts: 'optional', scriptCount: 'optional', failure: 'optional', output: 'optional',
+} satisfies ResultFields<WorktreeDependencyStatus> } as const;
 
 const worktreeMetaFields = {
   sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
@@ -55,6 +62,8 @@ export const WORKTREE_LIFECYCLE_RESULT_FIELDS = {
       ResultFields<Omit<WorktreeError, 'rawStderr'>>,
   },
   'worktree:cancel-precreated': discardResult,
+  'worktree:dependencies:control': dependencyStatusResult,
+  'worktree:dependencies:status': dependencyStatusResult,
   'worktree:discard-precreated': discardResult,
 } satisfies HostIpcResultFields;
 
@@ -149,6 +158,12 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
       }, { allowRegisteredProjects: true });
     }),
     'worktree:cancel-precreated': ([raw], ctx) => compensate('worktree:cancel-precreated', raw, ctx),
+    'worktree:dependencies:control': ([raw], ctx) => write(ctx, () => true, async (_ports, scope) => {
+      const request = parseWorktreeDependencyControl(raw);
+      if (!request) throwIpcError('INVALID_PARAMS', 'Invalid dependency preparation request');
+      return controlWorktreeDependencies(request, scope.assertWriteAllowed);
+    }),
+    'worktree:dependencies:status': ([raw]) => readWorktreeDependencyStatus(raw as string),
     'worktree:discard-precreated': ([raw], ctx) => compensate('worktree:discard-precreated', raw, ctx),
   };
 }

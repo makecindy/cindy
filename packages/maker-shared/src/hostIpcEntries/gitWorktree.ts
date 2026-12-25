@@ -237,6 +237,19 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
 
 const createdWorktreeMeta = object({ ...worktreeMeta.properties, multiboxWarnings: optional(array(text)) });
 
+const dependencyStatus = object({
+  state: choice('none', 'checking', 'needs-approval', 'queued', 'running', 'done', 'failed', 'cancelled'),
+  manager: optional(choice('pnpm', 'npm', 'yarn', 'bun')),
+  command: optional(text),
+  lockfile: optional(text),
+  fingerprint: optional(text),
+  approval: optional(choice('first', 'changed')),
+  scripts: optional(array(text)),
+  scriptCount: optional(number),
+  failure: optional(choice('missing-manager', 'timeout', 'exit', 'start')),
+  output: optional(text),
+});
+
 export const WORKTREE_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
   { ...write, channel: 'worktree:cancel-precreated', params: [precreatedLocator], result: discardResult },
   { ...write, timeoutMs: 300_000, channel: 'worktree:create', params: [object({
@@ -252,5 +265,9 @@ export const WORKTREE_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
       message: text, hint: optional(text),
     }), recoverable: optional(yes), meta: optional(createdWorktreeMeta) }),
   ] } },
+  { ...write, timeoutMs: 60_000, channel: 'worktree:dependencies:control', params: [object({
+    sessionId, action: choice('approve', 'skip', 'cancel', 'retry'), fingerprint: optional(bounded(64)),
+  })], result: dependencyStatus },
+  { ...read, channel: 'worktree:dependencies:status', params: [sessionId], result: dependencyStatus },
   { ...write, channel: 'worktree:discard-precreated', params: [precreatedLocator], result: discardResult },
 ];
