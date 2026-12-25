@@ -2103,6 +2103,146 @@ describe('composerDraftSyncBridge', () => {
     expect(activeText.get(sessionKey)).toEqual(mode === 'untouched' ? remote : current);
   });
 
+  it.each([
+    ['dirty-empty', 'untouched'],
+    ['dirty-empty', 'edited'],
+    ['dirty-empty', 'pending'],
+    ['dirty-empty', 'composing'],
+    ['dirty-empty', 'older'],
+    ['pending-clear', 'untouched'],
+    ['pending-clear', 'edited'],
+    ['pending-clear', 'pending'],
+    ['pending-clear', 'composing'],
+    ['pending-clear', 'older'],
+    ['replay-only-empty', 'untouched'],
+  ] as const)('reconciles a winning empty remote snapshot over a restored fallback: %s (%s)', async (kind, mode) => {
+    const sessionKey = 'deferred-empty-snapshot';
+    const key = ownerPrefix + sessionKey;
+    const fallback = await seedMissingHandlerDraft(sessionKey);
+    const updatedAt = Date.now();
+    if (kind !== 'replay-only-empty') {
+      expect(writePersistedComposerDraft(key, fallback, updatedAt)).toBe(true);
+    }
+    const snapshotAt = updatedAt + (mode === 'older' ? -1000 : 1000);
+    expect(writePersistedRemoteComposerDraft(key, {
+      v: 1,
+      sessionKey,
+      deviceId: 'mac-mini',
+      text: null,
+      revision: 2,
+      updatedAt: snapshotAt,
+      ...(kind === 'pending-clear'
+        ? { pendingClear: { reason: 'sent', clearedAt: snapshotAt } }
+        : { dirtyText: true }),
+    })).toBe(true);
+    let device: string | null = null;
+    const bridge = createBridge({ isKnownLocalSession: () => false, resolveRemoteSessionDeviceId: () => device });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey)).toEqual(fallback);
+    const current = mode === 'edited' ? plainTextToComposerDocument('local edit') : { ...fallback };
+    activeText.set(sessionKey, current);
+    if (mode === 'pending') pendingLocalTimerKeys.add(sessionKey);
+    if (mode === 'composing') bridge.setImeComposing(true, sessionKey);
+    device = 'mac-mini';
+    bridge.resumeLegacyDrafts();
+    expect(activeText.get(sessionKey)).toEqual(mode === 'untouched' ? null : current);
+    if (mode === 'untouched') {
+      expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+    }
+  });
+
+  it.each(['resume', 'open-direct', 'offline-stale-get', 'startup-remote', 'same-session'] as const)(
+    'retargets a replay-only recovery before remote hydration: %s',
+    async mode => {
+      const sessionKey = 'replay-only-retarget';
+      let fallback: JSONContent;
+      let device: string | null = mode === 'startup-remote' ? 'mac-mini' : null;
+      const options = { isKnownLocalSession: () => false, resolveRemoteSessionDeviceId: () => device };
+      let bridge: ReturnType<typeof createBridge>;
+      if (mode === 'same-session') {
+        setDataOwnerGeneration(ownerId, 1);
+        Object.assign(window.electronAPI!, { hostClientMode: true });
+        fallback = plainTextToComposerDocument('fallback');
+        bridge = createBridge(options);
+        await bridge.hydrateOwner(ownerId, ownerPrefix);
+        localMutate.mockRejectedValueOnce(new Error('No handler registered'));
+        activeText.set(sessionKey, fallback);
+        bridge.stageLocalTextEdit(sessionKey, fallback);
+        await bridge.pushText(sessionKey, fallback);
+      } else {
+        fallback = await seedMissingHandlerDraft(sessionKey);
+        expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+        bridge = createBridge(options);
+        await bridge.hydrateOwner(ownerId, ownerPrefix);
+      }
+      expect(activeText.get(sessionKey)).toEqual(fallback);
+      device = 'mac-mini';
+      if (mode === 'resume') bridge.resumeLegacyDrafts();
+      const olderRecord = {
+        sessionKey,
+        text: 'older remote',
+        richDoc: plainTextToComposerDocument('older remote'),
+        attachments: [],
+        revision: 1,
+        updatedAt: Date.now() - 5000,
+      };
+      const channels: string[] = [];
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        channels.push(channel);
+        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+          if (mode === 'offline-stale-get') throw new Error('offline');
+          const mutation = args[0] as ComposerDraftMutation;
+          if (mutation.op === 'setText') {
+            return {
+              applied: true,
+              revision: 2,
+              draft: {
+                sessionKey,
+                text: mutation.text,
+                richDoc: mutation.richDoc,
+                attachments: [],
+                revision: 2,
+                updatedAt: Date.now(),
+              },
+            };
+          }
+        }
+        return {
+          draft: mode === 'offline-stale-get'
+            ? olderRecord
+            : {
+                sessionKey,
+                text: 'fallback',
+                richDoc: fallback,
+                attachments: [],
+                revision: 2,
+                updatedAt: Date.now(),
+              },
+          revision: mode === 'offline-stale-get' ? 1 : 2,
+        };
+      });
+      await bridge.syncRemoteDraft('mac-mini', sessionKey);
+      expect(channels[0]).toBe(COMPOSER_DRAFT_MUTATE_CHANNEL);
+      expect(activeText.get(sessionKey)).toEqual(fallback);
+      expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toMatchObject([
+        {
+          localKey: sessionKey,
+          snapshot: {
+            deviceId: 'mac-mini',
+            text: fallback,
+            ...(mode === 'offline-stale-get' ? { dirtyText: true } : {}),
+          },
+        },
+      ]);
+      bridge.resetForTest();
+      activeText.clear();
+      const restarted = createBridge({ isKnownLocalSession: () => false, resolveRemoteSessionDeviceId: () => 'mac-mini' });
+      await restarted.hydrateOwner(ownerId, ownerPrefix);
+      expect(activeText.get(sessionKey)).toEqual(fallback);
+    },
+  );
+
   it.each(['write', 'snapshot', 'late failure', 'newer'])('retires local replay on remote legacy handoff: %s', async mode => {
     setDataOwnerGeneration(ownerId, 1);
     Object.assign(window.electronAPI!, { hostClientMode: true });
