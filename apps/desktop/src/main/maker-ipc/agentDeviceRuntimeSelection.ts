@@ -167,7 +167,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       });
       agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(remoteChoice));
       wakeSessionInputAfterCredentialSwitch(sessionId);
-      const response = { deferred: true, superseded: false, pendingUntilSend: true };
+      const response = { deferred: true, superseded: false, pendingUntilSend: true as const };
       if (isDeviceLinkInvoke()) markRemoteSettingPersistedInsideHandler(response);
       return response;
     }
