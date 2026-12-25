@@ -16,6 +16,11 @@ type DesktopMcpOAuth = McpOAuth & { binding: string; state(): CustomMcpOAuthStat
 const log = createLogger('mcp-oauth');
 const sessions = new WeakMap<CurrentDbClientSnapshot, Map<string, DesktopMcpOAuth>>();
 const pending = new WeakSet<McpOAuth>();
+let notifyOAuthChanged: (() => void) | undefined;
+
+export function setMcpOAuthChangedListener(listener: () => void) {
+  notifyOAuthChanged = listener;
+}
 const storage = (id: string) => customMcpOAuthStorage(createHash('sha256').update(id).digest('hex'));
 
 function storedBinding(raw: string): string | undefined {
@@ -79,6 +84,7 @@ export function desktopMcpOAuth(config: CustomMcpConfig): DesktopMcpOAuth | unde
     markRelogin() {
       assertCurrent();
       store.write(JSON.stringify({ binding, needsRelogin: true }));
+      notifyOAuthChanged?.();
     },
     async open(target) {
       assertCurrent();
