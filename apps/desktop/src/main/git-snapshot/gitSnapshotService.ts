@@ -40,6 +40,7 @@ import {
 } from './snapshotTrailers';
 import {
   InvalidSavepointSessionIdError,
+  preRollbackRefForSession,
   readSavepointTip,
   savepointRefForSession,
 } from './savepointRefs';
@@ -737,6 +738,24 @@ export async function createShadowMarker(
     },
     deadlineAtMs,
   );
+}
+
+export async function protectPreRollbackTree(
+  repoPath: string,
+  sessionId: string,
+  tree: string,
+): Promise<() => Promise<void>> {
+  const ref = preRollbackRefForSession(sessionId);
+  const { stdout } = await gitExec(
+    ['-c', 'commit.gpgsign=false', 'commit-tree', tree, '-m', 'Cindy pre-rollback files'],
+    repoPath,
+    { extraEnv: SHADOW_IDENTITY_ENV },
+  );
+  const noHooksArgs = await snapshotNoHooksArgs();
+  await gitExec([...noHooksArgs, 'update-ref', ref, stdout.trim()], repoPath);
+  return async () => {
+    await gitExec([...noHooksArgs, 'update-ref', '-d', ref], repoPath);
+  };
 }
 
 export interface ListShadowSavepointsResult {

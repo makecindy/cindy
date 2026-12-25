@@ -38,6 +38,7 @@ import {
   listUnprotectedPaths,
   writeWorktreeTreeForPaths,
 } from '../git-snapshot/gitSnapshotService';
+import { listPathsHiddenFromSnapshot } from '../git-snapshot/snapshotIgnoreRules';
 import { detectCwd } from '../worktree/WorktreeManager.js';
 import { withWorktreeGitAdmission, gitExec } from '../worktree/gitExec';
 import { readBoundClaudeConfigDir } from '../subscription-accounts/store.js';
@@ -583,16 +584,22 @@ async function previewCodexFileRestorePlan(plan: CodexFileRestorePlan): Promise<
     }
     const affectedPathspecs = affectedPaths.map((p) => `:(literal)${p}`);
     const inspect = async (tree: string, diff: (args: string[]) => Promise<string>) => {
-      const files = new Set<string>(); let insertions = 0; let deletions = 0;
+      const changes: Array<{ file: string; added: number; deleted: number }> = [];
       for (const chunk of chunkPathspecArgs(affectedPathspecs)) {
         const stdout = await diff(['--numstat', '--no-renames', '-z', tree, plan.baselineCommit, '--', ...chunk]);
         for (const record of stdout.split('\0')) {
           const [added, deleted, file] = record.split('\t');
-          if (!file) continue;
-          files.add(file); insertions += parseNumstat(added); deletions += parseNumstat(deleted);
+          if (file) changes.push({ file, added: parseNumstat(added), deleted: parseNumstat(deleted) });
         }
       }
-      return { canRewind: true, filesChanged: [...files], insertions, deletions };
+      const kept = await listPathsHiddenFromSnapshot(plan.repoRoot, plan.baselineCommit, changes.map(({ file }) => file));
+      const applied = changes.filter(({ file }) => !kept.has(file));
+      return {
+        canRewind: true,
+        filesChanged: [...new Set(applied.map(({ file }) => file))],
+        insertions: applied.reduce((total, { added }) => total + added, 0),
+        deletions: applied.reduce((total, { deleted }) => total + deleted, 0),
+      };
     };
     if (isolatedPreview.getStore()) return writeWorktreeTreeForPaths(plan.repoRoot, affectedPaths, inspect);
     const tree = await writeWorktreeTreeForPaths(plan.repoRoot, affectedPaths);
