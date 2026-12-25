@@ -1,3 +1,4 @@
+import http from 'node:http';
 import { registerAppServer, clearAppServerConfigs } from '../../mcp-apps/runtime.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -1688,6 +1689,93 @@ describe('codexHttpBridge', () => {
     expect(response.status).toBe(410);
     expect(factory).not.toHaveBeenCalled();
     expect(bridge.mcpSessionCount()).toBe(0);
+  });
+
+  it.each([
+    { state: 'released', level: 'info', taskContext: 'none' },
+    { state: 'still registered', level: 'warn', taskContext: 'active' },
+    { state: 'still starting', level: 'warn', taskContext: 'starting' },
+  ] as const)('reports requests rejected after an instance ended while its task was $state', async ({ state, level, taskContext }) => {
+    const records: Array<{ level: string; meta: unknown }> = [];
+    const capture = (recordLevel: string) => (message: string, meta?: unknown) => {
+      if (message === 'rejected MCP request from ended Agent instance') records.push({ level: recordLevel, meta });
+    };
+    const logger = { ...noopLogger(), info: capture('info'), warn: capture('warn') } as Logger;
+    logger.child = () => logger;
+    const active = bridge = await startCodexHttpBridge({ serverFactories: { cindy_orca: createTestServer }, logger });
+    const ctx = { agentKind: 'codex' as const, sessionId: 'private-task', sessionInstanceId: 'private-instance',
+      workingDir: '/private-dir', vendorOptions: {}, mcpCallerKind: 'root' as const, mcpCallerAttested: true };
+    const url = (server: string) => withMcpRouteIdentity(active.url(server), { sessionInstanceId: 'private-instance' });
+    const headers = { authorization: `Bearer ${active.token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+    const post = (method: string, sessionId?: string, server = 'cindy_orca', params: unknown = {}) => fetch(url(server), {
+      method: 'POST', headers: { ...headers, ...(sessionId ? { 'mcp-session-id': sessionId } : {}) },
+      body: JSON.stringify({ jsonrpc: '2.0', ...(method.startsWith('notifications/') ? {} : { id: 1 }), method, params }),
+    });
+    const initialize = () => post('initialize', undefined, 'cindy_orca',
+      { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'codex', version: '1' } });
+
+    active.registerThreadContext('private-thread', ctx);
+    const init = await initialize();
+    const mcpSessionId = init.headers.get('mcp-session-id')!;
+    await init.text();
+    if (state !== 'still registered') active.unregisterThreadContext('private-thread', 'private-instance');
+    if (state === 'still starting') {
+      await active.withDiscoveryContext(ctx, async () => active.closeSessionInstance('private-instance'));
+    } else {
+      active.closeSessionInstance('private-instance');
+    }
+    active.closeSessionInstance('private-instance');
+
+    const withSession = { ...headers, 'mcp-session-id': mcpSessionId };
+    const rejected = [
+      { send: () => post('notifications/initialized', mcpSessionId), phase: 'initialized' },
+      { send: () => post('notifications/initialized', mcpSessionId) },
+      { send: () => fetch(url('cindy_orca'), { method: 'DELETE', headers: withSession }) },
+      { send: () => fetch(url('cindy_orca'), { headers: withSession }), phase: 'event_stream' },
+      { send: () => post('tools/call', mcpSessionId, 'cindy_orca', { arguments: { text: 'private-input' } }), phase: 'tool_call' },
+      { send: () => post('tools/list', mcpSessionId, 'private-server'), phase: 'other', serverKnown: false },
+      { send: () => post('tools/call', mcpSessionId, 'cindy_orca', { arguments: { text: 'x'.repeat(80 * 1024) } }), phase: 'unknown' },
+      { send: () => initialize(), phase: 'initialize' },
+    ];
+    const expected: typeof records = [];
+    for (const { send, phase, serverKnown = true } of rejected) {
+      const response = await send();
+      expect(response.status).toBe(410);
+      expect(await response.text()).toBe('');
+      if (phase) expected.push({ level, meta: { phase, taskContext, serverKnown } });
+      await vi.waitFor(() => expect(records).toEqual(expected));
+    }
+
+    active.registerThreadContext('private-thread', ctx);
+    const revived = await initialize();
+    expect(revived.status).toBe(200);
+    await revived.text();
+  });
+
+  it('rejects a request from an ended instance before its body has arrived', async () => {
+    const info = vi.fn();
+    const logger = { ...noopLogger(), info } as Logger;
+    logger.child = () => logger;
+    bridge = await startCodexHttpBridge({ serverFactories: { cindy_orca: createTestServer }, logger });
+    bridge.closeSessionInstance('ended');
+    const body = JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    const agent = new http.Agent({ keepAlive: true });
+    const request = http.request(withMcpRouteIdentity(bridge.url('cindy_orca'), { sessionInstanceId: 'ended' }), {
+      method: 'POST',
+      agent,
+      headers: { authorization: `Bearer ${bridge.token}`, 'mcp-session-id': 'old', 'content-length': body.length },
+    });
+    const status = new Promise<number | undefined>((resolve, reject) => {
+      request.once('error', reject);
+      request.once('response', (response) => { response.resume(); resolve(response.statusCode); });
+    });
+    request.write(body.slice(0, 1));
+    expect(await status).toBe(410);
+    expect(info).not.toHaveBeenCalledWith('rejected MCP request from ended Agent instance', expect.anything());
+    request.end(body.slice(1));
+    await vi.waitFor(() => expect(info).toHaveBeenCalledWith('rejected MCP request from ended Agent instance',
+      { phase: 'initialized', taskContext: 'none', serverKnown: true }));
+    agent.destroy();
   });
 
   it.each(['task', 'instance'] as const)('closes a handshake crossing %s cleanup', async scope => {

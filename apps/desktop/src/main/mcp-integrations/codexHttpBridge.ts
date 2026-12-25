@@ -115,6 +115,14 @@ interface SessionTransport {
   activeRequests: number;
 }
 
+type RetiredInstanceTaskContext = 'active' | 'starting' | 'none';
+type RetiredRequestPhase = 'initialize' | 'initialized' | 'event_stream' | 'tool_call' | 'other' | 'unknown';
+
+interface RetiredInstance {
+  taskContext: RetiredInstanceTaskContext;
+  reportedPhases: Set<RetiredRequestPhase>;
+}
+
 interface BlockedToolCall {
   reason: 'disabled' | 'missing_thread_context' | 'ambiguous_thread_context';
   context?: LiziMcpSessionContext;
@@ -200,6 +208,7 @@ function withMcpRouteIdentity(
 }
 const INIT_BODY_MAX_BYTES = 1 * 1024 * 1024;
 const POST_INIT_BODY_MAX_BYTES = 64 * 1024 * 1024;
+const RETIRED_REQUEST_BODY_MAX_BYTES = 64 * 1024;
 
 const liveBridges = new Set<CodexHttpBridge>();
 function countLiveBridgeMcpSessions(): number {
@@ -229,7 +238,7 @@ async function startCodexHttpBridge(
   const liveDescendantInstanceByThread = new Map<string, string>();
   const toolCancellation = new AppToolCancellation();
   const discoveryContexts = new Map<string, LiziMcpSessionContext>();
-  const retiredInstances = new Set<string>();
+  const retiredInstances = new Map<string, RetiredInstance>();
   const instanceHandshakes = new Map<string, { generation: number; pending: number }>();
   const sessionCtxById = new Map<string, LiziMcpSessionContext[]>();
   const sessionTokenBySessionId = new Map<string, Array<{ token: string; generation: number }>>();
@@ -521,7 +530,18 @@ async function startCodexHttpBridge(
       }
 
       const instanceQuery = url.searchParams.get('instance');
-      if (sessionQuery === null && instanceQuery && retiredInstances.has(instanceQuery)) {
+      const retiredInstance = sessionQuery === null && instanceQuery
+        ? retiredInstances.get(instanceQuery) : undefined;
+      if (retiredInstance) {
+        const serverKnown = transportsByServer.has(decodeMcpServerName(url.pathname) ?? '');
+        void readRetiredRequestPhase(req).then((phase) => {
+          const { taskContext, reportedPhases } = retiredInstance;
+          if (!phase || reportedPhases.has(phase)) return;
+          reportedPhases.add(phase);
+          log[taskContext === 'none' ? 'info' : 'warn']('rejected MCP request from ended Agent instance', {
+            phase, taskContext, serverKnown,
+          });
+        });
         res.statusCode = 410;
         res.end();
         return;
@@ -762,14 +782,18 @@ async function startCodexHttpBridge(
   };
 
   const closeSessionInstance = (sessionInstanceId: string): void => {
+    const taskContext = [...liveRootInstanceByThread.values()].includes(sessionInstanceId) ? 'active'
+      : discoveryContexts.has(sessionInstanceId) ? 'starting' : 'none';
     for (const [threadId, instanceId] of liveRootInstanceByThread) {
       if (instanceId === sessionInstanceId) liveRootInstanceByThread.delete(threadId);
     }
     for (const [threadId, instanceId] of liveDescendantInstanceByThread) {
       if (instanceId === sessionInstanceId) liveDescendantInstanceByThread.delete(threadId);
     }
-    retiredInstances.add(sessionInstanceId);
-    if (retiredInstances.size > 4096) retiredInstances.delete(retiredInstances.values().next().value!);
+    if (!retiredInstances.has(sessionInstanceId)) {
+      retiredInstances.set(sessionInstanceId, { taskContext, reportedPhases: new Set() });
+    }
+    if (retiredInstances.size > 4096) retiredInstances.delete(retiredInstances.keys().next().value!);
     const handshake = instanceHandshakes.get(sessionInstanceId);
     if (handshake) handshake.generation++;
     let closed = 0;
@@ -1489,6 +1513,22 @@ async function readJsonBody(
   const text = Buffer.concat(chunks).toString('utf8');
   if (!text.trim()) return undefined;
   return JSON.parse(text);
+}
+
+async function readRetiredRequestPhase(req: http.IncomingMessage): Promise<RetiredRequestPhase | null> {
+  if (req.method === 'DELETE') return null;
+  if (req.method === 'GET') return 'event_stream';
+  if (req.method !== 'POST') return 'other';
+  if (!req.headers['mcp-session-id']) return 'initialize';
+  const length = Number(req.headers['content-length']);
+  if (!(length > 0 && length <= RETIRED_REQUEST_BODY_MAX_BYTES)) return 'unknown';
+  try {
+    const body = await readJsonBody(req, RETIRED_REQUEST_BODY_MAX_BYTES);
+    if (hasToolCall(body)) return 'tool_call';
+    return (body as { method?: unknown } | null)?.method === 'notifications/initialized' ? 'initialized' : 'other';
+  } catch {
+    return 'unknown';
+  }
 }
 
 function extractCodexThreadId(body: unknown): string | undefined {
