@@ -12397,8 +12397,11 @@ async function settleRemoteQueueHeadFromHistory(
 ): Promise<void> {
   const record = firstUnacceptedRemoteOptimisticSend(sessionId);
   const clientId = record?.queued.clientId;
-  if (!record || !clientId || record.deliveryMode !== 'queue' || record.localDelivery?.state !== 'unconfirmed'
-      || record.localDelivery.checking || record.dispatching) return;
+  const delivery = record?.localDelivery;
+  if (!record || !clientId || record.deliveryMode !== 'queue'
+      || (delivery?.state !== 'unconfirmed'
+        && !(delivery?.state === 'failed' && record.needsDeliveryProof))
+      || delivery?.checking || record.dispatching) return;
   const confirmation = beginRemoteQueueConfirmation(sessionId, record);
   if (!confirmation.isCurrent()) return;
   const attempt = [remoteQueueHistoryReconnects, record.receiptEpoch, confirmation.operation.epoch, record.deviceId].join(':');
@@ -13883,6 +13886,7 @@ function ensureInitialMessages(sessionId: string): void {
           ),
         };
       });
+      void settleRemoteQueueHeadFromHistory(sessionId, merged);
       if (import.meta.env.DEV) {
         const ingestDurMs = performance.now() - ingestStartMs;
         if (ingestDurMs >= 30) {
@@ -14554,6 +14558,7 @@ function runRemoteReconcile(sessionId: string, opts?: {
             : EMPTY_WINDOW_ISLANDS,
         };
       });
+      void settleRemoteQueueHeadFromHistory(sessionId, visibleHistoryRows(sessionId, collected));
     } finally {
       await interactionsSync;
     }
