@@ -16,6 +16,7 @@ enum XdtEngineConfigChangeAction: Equatable {
   case ignore
   case failVoiceCall(reason: String)
   case recoverDictation(reason: String)
+  case recoverVoiceCall(reason: String)
 }
 
 struct XdtDictationRecoveryState {
@@ -98,6 +99,33 @@ struct XdtDictationRecoveryState {
     return .proceed
   }
 
+  mutating func beginVoiceCallRecovery(
+    isCapturing: Bool,
+    ownedVoiceProcessing: Bool,
+    reason: String
+  ) -> XdtDictationRecoveryDecision {
+    guard isCapturing, ownedVoiceProcessing else {
+      return .ignore
+    }
+    guard configRecoveryAttempts < maxConfigRecoveryAttempts else {
+      return .fail(reason: reason)
+    }
+    configRecoveryAttempts += 1
+    return .proceed
+  }
+
+  func canContinueVoiceCallRecovery(
+    isCapturing: Bool,
+    ownedVoiceProcessing: Bool,
+    voiceProcessingActive: Bool,
+    allowCarRouteFallback: Bool
+  ) -> Bool {
+    guard isCapturing, ownedVoiceProcessing else {
+      return false
+    }
+    return voiceProcessingActive || allowCarRouteFallback
+  }
+
   func handleEngineConfigurationChange(
     isCapturing: Bool,
     ownedVoiceProcessing: Bool,
@@ -108,7 +136,9 @@ struct XdtDictationRecoveryState {
       return .ignore
     }
     if ownedVoiceProcessing {
-      return .failVoiceCall(reason: Self.routeConfigChangedReason)
+      return currentEngineReceivedChunk
+        ? .failVoiceCall(reason: Self.routeConfigChangedReason)
+        : .recoverVoiceCall(reason: Self.routeConfigChangedReason)
     }
     return .recoverDictation(reason: Self.routeConfigChangedReason)
   }

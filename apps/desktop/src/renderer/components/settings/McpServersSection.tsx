@@ -12,14 +12,20 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
-import { deleteCustomMcpServer, listCustomMcpServers } from '@/lib/customMcpServers';
+import {
+  authorizeCustomMcpServer,
+  deleteCustomMcpServer,
+  disconnectCustomMcpServer,
+  listCustomMcpServers,
+} from '@/lib/customMcpServers';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { McpServerDialog } from './McpServerDialog';
 import { McpDuplicateNotice } from './McpDuplicateNotice';
 
-import type { CustomMcpConfig, CustomMcpListEntry } from '@/../shared/customMcp';
+import type { CustomMcpConfig } from '@/../shared/customMcp';
+import type { CustomMcpServerEntry } from '@/lib/customMcpServers';
 
 type DialogState = { mode: 'create' } | { mode: 'edit'; config: CustomMcpConfig } | null;
 
@@ -51,12 +57,18 @@ function Divider() {
 export function McpRow({
   config,
   description,
+  oauthBusy = false,
+  onAuthorize,
+  onDisconnect,
   onEdit,
   onDelete,
   actions,
 }: {
-  config: CustomMcpListEntry & { oauthState?: 'connected' | 'available' };
+  config: CustomMcpServerEntry;
   description?: string;
+  oauthBusy?: boolean;
+  onAuthorize?: () => void;
+  onDisconnect?: () => void;
   onEdit?: () => void;
   onDelete?: () => void;
   actions?: React.ReactNode;
@@ -88,15 +100,51 @@ export function McpRow({
           {config.url}
         </span>
         {description && <span className="text-13 text-[var(--text-secondary)]">{description}</span>}
-        {config.oauthState && onEdit && (
-          <button
-            type="button"
-            data-settings-search-action="Open the selected MCP server editor to manage OAuth sign-in"
-            onClick={onEdit}
-            className="self-start text-13 text-[var(--text-secondary)] underline"
-          >
-            {config.oauthState === 'connected' ? t('settings.mcp.oauthConnected') : t('settings.mcp.oauthSignIn')}
-          </button>
+        {config.oauthState && onAuthorize && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <span
+              className="text-12 leading-tight"
+              style={{
+                color:
+                  config.oauthState === 'connected'
+                    ? 'var(--settings-integration-subtitle)'
+                    : 'var(--text-tertiary)',
+              }}
+            >
+              {t(
+                config.oauthState === 'connected'
+                  ? 'settings.mcp.oauthConnected'
+                  : config.oauthState === 'needs_relogin'
+                    ? 'settings.mcp.oauthNeedsRelogin'
+                    : 'settings.mcp.oauthNotAuthorized',
+              )}
+            </span>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={oauthBusy}
+              disabled={oauthBusy}
+              data-settings-search-action="Start OAuth sign-in for the selected MCP server"
+              onClick={onAuthorize}
+            >
+              {t(
+                config.oauthState === 'available'
+                  ? 'settings.mcp.oauthAuthorize'
+                  : 'settings.mcp.oauthRelogin',
+              )}
+            </Button>
+            {config.oauthState !== 'available' && onDisconnect && (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={oauthBusy}
+                data-settings-search-action="Disconnect OAuth authorization for the selected MCP server"
+                onClick={onDisconnect}
+              >
+                {t('settings.mcp.oauthDisconnect')}
+              </Button>
+            )}
+          </div>
         )}
         {config.initializeIssue && (
           <span role="status" className="text-13 text-[var(--text-danger)]">
@@ -152,17 +200,18 @@ export function McpAddRow({ onClick }: { onClick: () => void }) {
   );
 }
 
-const mcpServersCache = createOwnerScopedLruCache<string, CustomMcpConfig[]>(4);
+const mcpServersCache = createOwnerScopedLruCache<string, CustomMcpServerEntry[]>(4);
 const MCP_SERVERS_CACHE_KEY = 'local';
 
 export function McpServersSection() {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const [state, setState] = useState<{ owner: DataOwnerGeneration; servers: CustomMcpListEntry[] | null; failed?: boolean }>(() => ({
+  const [state, setState] = useState<{ owner: DataOwnerGeneration; servers: CustomMcpServerEntry[] | null; failed?: boolean }>(() => ({
     owner,
     servers: mcpServersCache.get(MCP_SERVERS_CACHE_KEY, owner) ?? null,
   }));
+  const [oauthBusy, setOauthBusy] = useState<string | null>(null);
   const [dialog, setDialog] = useState<DialogState>(null);
   const ownerState = state.owner === owner ? state.servers : null;
   const servers = ownerState ?? mcpServersCache.get(MCP_SERVERS_CACHE_KEY, owner) ?? [];
@@ -197,6 +246,42 @@ export function McpServersSection() {
       off();
     };
   }, [refetch, owner]);
+
+  const handleAuthorize = useCallback(
+    async (config: CustomMcpConfig) => {
+      if (oauthBusy) return;
+      setOauthBusy(config.id);
+      try {
+        const ok = await authorizeCustomMcpServer({
+          id: config.id,
+          url: config.url,
+          transport: config.transport,
+        });
+        if (!ok) toast.error(t('settings.mcp.oauthActionFailed'));
+      } finally {
+        setOauthBusy(null);
+        void refetch();
+      }
+    },
+    [oauthBusy, refetch, t],
+  );
+
+  const handleDisconnect = useCallback(
+    async (config: CustomMcpConfig) => {
+      if (oauthBusy) return;
+      setOauthBusy(config.id);
+      try {
+        await disconnectCustomMcpServer(config.id);
+        toast.success(t('settings.mcp.oauthDisconnected'));
+      } catch {
+        toast.error(t('settings.mcp.oauthActionFailed'));
+      } finally {
+        setOauthBusy(null);
+        void refetch();
+      }
+    },
+    [oauthBusy, refetch, t],
+  );
 
   const handleDelete = useCallback(
     async (config: CustomMcpConfig) => {
@@ -241,6 +326,9 @@ export function McpServersSection() {
                 config={s}
                 onEdit={() => setDialog({ mode: 'edit', config: s })}
                 onDelete={() => void handleDelete(s)}
+                oauthBusy={oauthBusy === s.id}
+                onAuthorize={s.oauthState ? () => void handleAuthorize(s) : undefined}
+                onDisconnect={s.oauthState ? () => void handleDisconnect(s) : undefined}
               />
             </Fragment>
           ))}

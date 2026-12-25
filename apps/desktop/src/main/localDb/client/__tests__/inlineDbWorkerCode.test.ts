@@ -35,6 +35,7 @@ import { buildDbWorkerBundle, createMigratedSmokeDb } from '../../__tests__/dbWo
 import { batchAutoReviewProjection, readAutoReviewProjection } from '../../autoReviewProjection.js';
 import { installDeletedTaskVectorCleanup } from '../../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../../historySessionWrites.js';
+import { installScheduleIndexWriteCounters } from '../../scheduleIndexWrites.js';
 import { applyManualAcpRebuild, pendingAcpRebuild } from '../../manualAcpRebuild.js';
 import {
   ACTIVE_REMOTE_WORKER_PROXY_SQL,
@@ -115,6 +116,7 @@ const EMBEDDED_FUNCTIONS: ReadonlyArray<[string, (...args: never[]) => unknown]>
   ['updatePluginPage', updatePluginPage],
   ['installDeletedTaskVectorCleanup', installDeletedTaskVectorCleanup],
   ['installHistorySessionWriteCounters', installHistorySessionWriteCounters],
+  ['installScheduleIndexWriteCounters', installScheduleIndexWriteCounters],
   ['isSqliteCorruption', isSqliteCorruption],
   ['createCorruptDbUnavailableError', createCorruptDbUnavailableError],
   ['viewStateCardSql', viewStateCardSql],
@@ -358,7 +360,7 @@ describe('inlineDbWorkerCode lazy loading', () => {
   });
 
   it('produces identical cached worker source with all embedded handlers and valid syntax', () => {
-    expect(EMBEDDED_FUNCTIONS).toHaveLength(53);
+    expect(EMBEDDED_FUNCTIONS).toHaveLength(54);
     expect(EMBEDDED_JSON_CONSTANTS).toHaveLength(15);
 
     const code = inlineDbWorkerCode.getInlineDbWorkerCode();
