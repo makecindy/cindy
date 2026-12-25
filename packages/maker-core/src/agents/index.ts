@@ -177,4 +177,4 @@ export {
 
 export type { PiCacheCompatibility } from './pi/cache-compatibility.js';
 export type * from './shared/mcp-auth.js';
-export { MCP_AUTH_LOGIN_TIMEOUT_MS, describeMcpAuthConnection } from './shared/mcp-auth.js';
+export { MCP_AUTH_LOGIN_TIMEOUT_MS, describeMcpAuthConnection, nextMcpAuthOrder } from './shared/mcp-auth.js';

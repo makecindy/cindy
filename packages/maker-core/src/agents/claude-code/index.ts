@@ -1,4 +1,4 @@
-import { MCP_AUTH_LOGIN_TIMEOUT_MS, describeMcpAuthConnection, type McpAuthConnection, type McpAuthLogin, type McpAuthRuntime } from '../shared/mcp-auth.js';
+import { MCP_AUTH_LOGIN_TIMEOUT_MS, describeMcpAuthConnection, nextMcpAuthOrder, type McpAuthConnection, type McpAuthLogin, type McpAuthRuntime } from '../shared/mcp-auth.js';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
 import { claudeProfileSessionStore } from './profile-session-store.js';
@@ -1789,14 +1789,28 @@ export class ClaudeCodeAgent extends BaseAgent {
       return true;
     };
     let mcpAuthRuntime: McpAuthRuntime | undefined;
+    let mcpAuthQuery: Query | undefined;
+    let mcpAuthOrder = 0;
     let mcpAuthUnsettled = false;
     let mcpAuthReading = false;
     const mcpAuthConnections = new Map<string, McpAuthConnection>();
     const mcpAuthToolCalls = new Set<string>();
     const observesMcpAuth = !!opts.sessionId && !hardReadOnly && !hosted && !opts[LOCAL_AGENT_CLIENT]
       && !isolatedBotProfile(opts.botRuntimeProfile);
+    const retireMcpAuthQuery = (): void => {
+      mcpAuthRuntime?.close();
+      mcpAuthRuntime = undefined;
+      mcpAuthQuery = undefined;
+    };
+    const bindMcpAuthQuery = (nextQuery: Query): void => {
+      retireMcpAuthQuery();
+      mcpAuthConnections.clear();
+      mcpAuthToolCalls.clear();
+      mcpAuthQuery = nextQuery;
+      mcpAuthOrder = nextMcpAuthOrder();
+    };
     const reportMcpAuth = (name: string, state: 'ready' | 'required'): void => {
-      if (!observesMcpAuth || closed) return;
+      if (!observesMcpAuth || closed || !mcpAuthQuery) return;
       mcpAuthRuntime ??= this.deps.openMcpAuthRuntime?.({
         sessionId: opts.sessionId!,
         engine: 'claude-code',
@@ -1821,7 +1835,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (hostMcpServerNames.has(server.name) || !isUserSettingsMcpScope(server.scope)) continue;
         if (server.status === 'pending' || server.status === 'needs-auth') mcpAuthUnsettled = true;
         if (server.status !== 'connected' && server.status !== 'needs-auth') continue;
-        mcpAuthConnections.set(server.name, describeMcpAuthConnection(server.config, env.CLAUDE_CONFIG_DIR ?? null));
+        mcpAuthConnections.set(server.name, {
+          ...describeMcpAuthConnection(server.config, env.CLAUDE_CONFIG_DIR ?? null), order: mcpAuthOrder,
+        });
         reportMcpAuth(server.name, server.status === 'connected' ? 'ready' : 'required');
       }
     };
@@ -1855,11 +1871,11 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
     };
     const recheckMcpAuth = async (currentQ: Query): Promise<void> => {
-      if (!mcpAuthUnsettled || mcpAuthReading || closed || currentQ !== q) return;
+      if (!mcpAuthUnsettled || mcpAuthReading || closed || currentQ !== mcpAuthQuery) return;
       mcpAuthReading = true;
       try {
         const statuses = await readMcpAuthStatuses(currentQ);
-        if (currentQ === q && !closed) observeMcpAuth(statuses);
+        if (currentQ === mcpAuthQuery && !closed) observeMcpAuth(statuses);
       } catch {
         log.debug('MCP authorization recheck failed');
       } finally {
@@ -1867,22 +1883,24 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
     };
     const startMcpLogin = async (name: string, signal: AbortSignal): Promise<McpAuthLogin> => {
-      const currentQ = q as Query & { mcpAuthenticate?: (serverName: string) => Promise<{ authUrl?: string }> };
-      if (typeof currentQ.mcpAuthenticate !== 'function') throw new Error('Claude Code MCP login is unavailable');
+      const currentQ = mcpAuthQuery as (Query & {
+        mcpAuthenticate?: (serverName: string) => Promise<{ authUrl?: string }>;
+      }) | undefined;
+      if (typeof currentQ?.mcpAuthenticate !== 'function') throw new Error('Claude Code MCP login is unavailable');
       const { authUrl } = await currentQ.mcpAuthenticate(name);
       signal.throwIfAborted();
-      if (!authUrl || currentQ !== q || closed) throw new Error('Claude Code MCP login is no longer current');
+      if (!authUrl || currentQ !== mcpAuthQuery || closed) throw new Error('Claude Code MCP login is no longer current');
       const waitForConnection = async (): Promise<boolean> => {
         const deadline = Date.now() + MCP_AUTH_LOGIN_TIMEOUT_MS;
         while (Date.now() < deadline) {
           await new Promise<void>(resolve => { setTimeout(resolve, MCP_AUTH_LOGIN_POLL_MS).unref?.(); });
-          if (signal.aborted || closed || currentQ !== q) return false;
+          if (signal.aborted || closed || currentQ !== mcpAuthQuery) return false;
           const statuses = await readMcpAuthStatuses(currentQ).catch(() => {
             log.debug('MCP login status check failed');
             return [];
           });
           const server = statuses.find(item => item.name === name);
-          if (server?.status === 'connected') return currentQ === q && !closed;
+          if (server?.status === 'connected') return currentQ === mcpAuthQuery && !closed;
         }
         return false;
       };
@@ -1919,7 +1937,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
         if (currentQ === q) {
           nonHarnessMcpServerNames = connectedNonHarnessNames;
-          observeMcpAuth(statuses);
+          if (currentQ === mcpAuthQuery) observeMcpAuth(statuses);
         }
         return;
       } catch (error) {
@@ -4130,6 +4148,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (finalRemotePermissionMode === 'auto') nativeAutoQueries.add(remoteQuery);
         if (modelUsageCumulativeStartsAtZero) modelUsageStartsAtZeroQueries.add(remoteQuery);
         if (resumeSdkSid) resumedStartupQueries.add(remoteQuery);
+        bindMcpAuthQuery(remoteQuery);
         return remoteQuery;
       }
 
@@ -4530,6 +4549,15 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (flagSettingsFile) await flagSettingsFile.dispose();
         flagSettingsFile = null;
         throw error;
+      }
+      bindMcpAuthQuery(query);
+      if (observesMcpAuth && this.deps.openMcpAuthRuntime) {
+        const boundQuery = query;
+        const closeQueryForMcpAuth = query.close.bind(query);
+        query.close = () => {
+          if (mcpAuthQuery === boundQuery) retireMcpAuthQuery();
+          return closeQueryForMcpAuth();
+        };
       }
       if (queryGate) {
         queryCommandGates.set(query, queryGate);

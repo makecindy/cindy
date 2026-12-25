@@ -717,7 +717,7 @@ describe('AppServerHost MCP authorization', () => {
     return host;
   };
 
-  it('forwards only a recovery or an explicit authorization failure to the owning thread', async () => {
+  it('forwards only a start, a recovery or an explicit authorization failure to the owning thread', async () => {
     const transport = new NotificationTransport();
     const host = await start(transport);
     const initialize = transport.lines.map(line => JSON.parse(line)).find(message => message.method === 'initialize');
@@ -733,12 +733,12 @@ describe('AppServerHost MCP authorization', () => {
     status('mine', 'failed', 'future');
     status('mine', 'cancelled');
     status(null, 'failed', 'reauthenticationRequired');
-    expect(mine).not.toHaveBeenCalled();
+    expect(mine.mock.calls.map(([params]) => params.status)).toEqual(['starting']);
     status('mine', 'failed', 'reauthenticationRequired');
     status('mine', 'ready');
     host.registerDescendantLineage('child', 'mine');
     status('child', 'failed', 'reauthenticationRequired');
-    expect(mine.mock.calls.map(([params]) => params.status)).toEqual(['failed', 'ready']);
+    expect(mine.mock.calls.map(([params]) => params.status)).toEqual(['starting', 'failed', 'ready']);
     expect(other).not.toHaveBeenCalled();
     await host.shutdown();
   });

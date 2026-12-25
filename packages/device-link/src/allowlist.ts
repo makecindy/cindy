@@ -521,6 +521,7 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   "device-link:remote-desktop:v1": REMOTE_DESKTOP_INVOKE_MS,
   [AI_VIRTUAL_DISPLAY_CHANNEL]: AI_VIRTUAL_DISPLAY_TIMEOUT_MS,
   'desktop-cmd:run': 40_000,
+  'engine-mcp-auth:login': 45_000,
   'worktree:create': 300_000,
   'worktree:restore-for-session': 300_000,
   'maker:create-session': 120_000,

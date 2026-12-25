@@ -6,6 +6,7 @@ export interface McpAuthConnection {
   configHome: string | null;
   url: string | null;
   isolated: boolean;
+  order?: number;
 }
 
 export interface McpAuthLogin {
@@ -31,6 +32,13 @@ export interface McpAuthRuntime {
 export type OpenMcpAuthRuntime = (context: McpAuthRuntimeContext) => McpAuthRuntime;
 
 export const MCP_AUTH_LOGIN_TIMEOUT_MS = 5 * 60_000;
+
+let lastMcpAuthOrder = 0;
+
+export function nextMcpAuthOrder(): number {
+  lastMcpAuthOrder += 1;
+  return lastMcpAuthOrder;
+}
 
 const PLAIN_CONNECTION_FIELDS = new Set([
   'type', 'url', 'enabled', 'required', 'scopes', 'timeout', 'startup_timeout_sec', 'startup_timeout_ms', 'tool_timeout_sec',

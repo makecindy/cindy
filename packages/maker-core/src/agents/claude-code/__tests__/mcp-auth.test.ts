@@ -32,30 +32,37 @@ afterEach(async () => {
 async function start(initial: ReturnType<typeof server>[]) {
   let statuses = initial;
   let stuck = false;
-  let release!: () => void;
-  let crash!: (error: Error) => void;
-  const done = new Promise<void>((resolve, reject) => { release = resolve; crash = reject; });
-  void done.catch(() => {});
-  const messages: unknown[] = [];
-  let wake = () => {};
   const readStatus = vi.fn(async () => stuck ? await new Promise<typeof statuses>(() => {}) : statuses);
   const mcpAuthenticate = vi.fn(async (_name: string) => ({ authUrl: 'https://login.example/authorize' }));
-  query.mockReturnValue({
-    setMcpServers: vi.fn(async () => ({ added: [], removed: [], errors: {} })),
-    mcpServerStatus: readStatus,
-    mcpAuthenticate,
-    interrupt: vi.fn(async () => {}),
-    close: vi.fn(() => { release(); }),
-    async *[Symbol.asyncIterator]() {
-      yield { type: 'system', subtype: 'init', session_id: 'native', mcp_servers: [] };
-      let open = true;
-      const ended = done.then(() => { open = false; });
-      while (open) {
-        while (messages.length > 0) yield messages.shift();
-        await Promise.race([ended, new Promise<void>(resolve => { wake = resolve; })]);
-      }
-    },
-  });
+  const makeQuery = () => {
+    let release!: () => void;
+    let crash!: (error: Error) => void;
+    const done = new Promise<void>((resolve, reject) => { release = resolve; crash = reject; });
+    void done.catch(() => {});
+    const messages: unknown[] = [];
+    let wake = () => {};
+    return {
+      crash: (error: Error) => crash(error),
+      push: (...next: unknown[]) => { messages.push(...next); wake(); },
+      setMcpServers: vi.fn(async () => ({ added: [], removed: [], errors: {} })),
+      mcpServerStatus: readStatus,
+      mcpAuthenticate,
+      interrupt: vi.fn(async () => {}),
+      rewindFiles: vi.fn(async () => ({ canRewind: true, filesChanged: [], insertions: 0, deletions: 0 })),
+      close: vi.fn(() => { release(); }),
+      async *[Symbol.asyncIterator]() {
+        yield { type: 'system', subtype: 'init', session_id: 'native', mcp_servers: [] };
+        let open = true;
+        const ended = done.then(() => { open = false; });
+        while (open) {
+          while (messages.length > 0) yield messages.shift();
+          await Promise.race([ended, new Promise<void>(resolve => { wake = resolve; })]);
+        }
+      },
+    };
+  };
+  const queries: ReturnType<typeof makeQuery>[] = [];
+  query.mockImplementation(() => { queries.push(makeQuery()); return queries.at(-1); });
   const report = vi.fn();
   const close = vi.fn();
   const openMcpAuthRuntime = vi.fn((_context: McpAuthRuntimeContext) => ({ report, close }));
@@ -69,10 +76,10 @@ async function start(initial: ReturnType<typeof server>[]) {
   handle = await new ClaudeCodeAgent(deps).startSession({ sessionId: 'task', workingDir, model: 'claude-sonnet-4-6' });
   void (async () => { for await (const _event of handle!.events()) void _event; })().catch(() => {});
   return {
-    report, close, crash, openMcpAuthRuntime, mcpAuthenticate, readStatus,
+    report, close, openMcpAuthRuntime, crash: (error: Error) => queries.at(-1)!.crash(error), mcpAuthenticate, readStatus,
     setStatuses: (next: typeof statuses) => { statuses = next; },
     setStuck: (next: boolean) => { stuck = next; },
-    push: (...next: unknown[]) => { messages.push(...next); wake(); },
+    push: (...next: unknown[]) => queries.at(-1)!.push(...next),
   };
 }
 
@@ -131,6 +138,35 @@ it('returns the login address and finishes only once the service is connected', 
   await vi.advanceTimersByTimeAsync(2_000);
   await expect(cancelled.completed).resolves.toBe(false);
 });
+
+it('ends the old process login and starts over when a rewind replaces the Claude process', async () => {
+  const { report, close, openMcpAuthRuntime, readStatus, push, setStatuses } = await start([server('docs', 'needs-auth')]);
+  await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+  const first = openMcpAuthRuntime.mock.calls[0]![0];
+  const old = await first.resolveConnection('docs');
+  const login = await first.startLogin!('docs', new AbortController().signal);
+
+  let answer!: (statuses: ReturnType<typeof server>[]) => void;
+  const late = new Promise<ReturnType<typeof server>[]>(resolve => { answer = resolve; });
+  readStatus.mockImplementationOnce(() => late);
+  push(turnEnd);
+  await settle();
+  await handle!.commitRewindFiles!('user', 'assistant');
+  expect(close).toHaveBeenCalledOnce();
+  answer([server('docs', 'connected')]);
+  await settle();
+  expect(report).toHaveBeenCalledTimes(1);
+  await expect(first.startLogin!('docs', new AbortController().signal)).rejects.toThrow();
+
+  setStatuses([server('docs', 'connected')]);
+  await handle!.send({ type: 'user', content: 'continue' });
+  await vi.waitFor(() => expect(openMcpAuthRuntime).toHaveBeenCalledTimes(2));
+  expect(report.mock.calls).toEqual([['docs', 'required'], ['docs', 'ready']]);
+  const second = openMcpAuthRuntime.mock.calls[1]![0];
+  expect(second.processKey).not.toBe(first.processKey);
+  expect((await second.resolveConnection('docs'))!.order).toBeGreaterThan(old!.order!);
+  await expect(login.completed).resolves.toBe(false);
+}, 10_000);
 
 it('ends the wait for a login when the status query never answers', async () => {
   const { report, openMcpAuthRuntime, setStuck } = await start([server('docs', 'needs-auth')]);

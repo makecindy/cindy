@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { MCP_AUTH_LOGIN_TIMEOUT_MS } from '@cindy/maker-core';
+import { MCP_AUTH_LOGIN_TIMEOUT_MS, nextMcpAuthOrder } from '@cindy/maker-core';
 import type {
   McpAuthConnection,
   McpAuthLogin,
@@ -16,7 +16,7 @@ import type {
 const MAX_SESSIONS_PER_NOTICE = 64;
 const MAX_SERVICE_NAME = 80;
 const REOPEN_SUFFIX = ':reopen';
-const LOGIN_START_TIMEOUT_MS = 30_000;
+export const LOGIN_START_TIMEOUT_MS = 30_000;
 const LOGIN_COMPLETE_TIMEOUT_MS = MCP_AUTH_LOGIN_TIMEOUT_MS + 30_000;
 
 export type DismissedMcpAuth = Readonly<Record<string, string>>;
@@ -47,6 +47,7 @@ interface Runtime {
   context: McpAuthRuntimeContext;
   scope: { isCurrent(): boolean };
   live: boolean;
+  order: number;
   marks: Map<string, Mark>;
   revisions: Map<string, number>;
 }
@@ -60,6 +61,7 @@ interface ResolvedService {
   identity: string;
   configKey: string | null;
   localOrigin: string | null;
+  order: number;
 }
 
 const digest = (...parts: string[]) =>
@@ -84,6 +86,7 @@ function isThisComputer(hostname: string): boolean {
 function browserUrl(raw: string, localOrigin: string | null): string | null {
   if (!URL.canParse(raw)) return null;
   const url = new URL(raw);
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
   if (url.username || url.password || url.hash) return null;
   if (localOrigin !== null && url.origin === localOrigin) return url.href;
   return url.protocol === 'https:' && !isThisComputer(url.hostname) ? url.href : null;
@@ -93,6 +96,7 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
   const runtimes = new Map<string, Runtime>();
   const attempts = new Map<string, Attempt>();
   const failedLogins = new Set<string>();
+  const addresses = new Map<string, { identity: string; order: number }>();
 
   const isCurrent = (runtime: Runtime) =>
     runtimes.get(runtime.context.sessionId) === runtime && runtime.scope.isCurrent();
@@ -137,23 +141,33 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
     });
     return {
       identity: identify(runtime, serverName, connection),
-      configKey: connection
+      configKey: connection?.url
         ? digest(serviceKeyOf(runtime, serverName), connection.configHome ?? '', runtime.context.workingDir) : null,
       localOrigin: localServiceOrigin(connection?.url),
+      order: connection?.order ?? runtime.order,
     };
   };
 
-  const dropOutdated = ({ identity, configKey }: ResolvedService, recovered: boolean): boolean => {
+  const adoptAddress = ({ identity, configKey, order }: ResolvedService): boolean => {
+    if (configKey === null) return true;
+    const known = addresses.get(configKey);
+    if (known && known.identity !== identity && order < known.order) return false;
+    addresses.set(configKey, { identity, order: Math.max(order, known?.order ?? order) });
+    return true;
+  };
+
+  const dropMarks = (matches: (mark: Mark, runtime: Runtime) => boolean): boolean => {
     let changed = false;
     for (const runtime of runtimes.values()) {
-      if (runtime.live) continue;
       for (const [name, mark] of [...runtime.marks]) {
-        const outdated = mark.identity === identity ? recovered : configKey !== null && mark.configKey === configKey;
-        if (outdated) changed = !!removeMark(runtime, name) || changed;
+        if (matches(mark, runtime)) changed = !!removeMark(runtime, name) || changed;
       }
     }
     return changed;
   };
+
+  const dropReplaced = ({ identity, configKey }: ResolvedService): boolean =>
+    configKey !== null && dropMarks(mark => mark.configKey === configKey && mark.identity !== identity);
 
   const confirmLogin = (identity: string, source: Runtime) => {
     settleIdentity(identity);
@@ -172,26 +186,17 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
   };
 
   const observeReady = async (runtime: Runtime, serverName: string, revision: number): Promise<void> => {
-    const mark = runtime.marks.get(serverName);
+    const mark = removeMark(runtime, serverName);
     if (mark) {
-      if (attempts.get(mark.identity)?.runtime === runtime) {
-        confirmLogin(mark.identity, runtime);
-        return;
-      }
-      removeMark(runtime, serverName);
       forgetDismissal(mark.identity);
       ports.publish();
-      return;
     }
-    const serviceKey = serviceKeyOf(runtime, serverName);
-    const mayMatch = Object.values(ports.readDismissed()).includes(serviceKey)
-      || [...runtimes.values()].some(item => !item.live
-        && [...item.marks.values()].some(candidate => candidate.serviceKey === serviceKey));
-    if (!mayMatch) return;
     const service = await resolveService(runtime, serverName);
     if (!isCurrent(runtime) || runtime.revisions.get(serverName) !== revision) return;
     forgetDismissal(service.identity);
-    if (dropOutdated(service, true)) ports.publish();
+    const replaced = adoptAddress(service) && dropReplaced(service);
+    const recovered = dropMarks((other, owner) => !owner.live && other.identity === service.identity);
+    if (replaced || recovered) ports.publish();
   };
 
   const observeLapse = async (
@@ -199,9 +204,11 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
   ): Promise<void> => {
     const existing = runtime.marks.get(serverName);
     if (existing && (existing.state === 'needs-login' || reason === 'required')) return;
-    const service: ResolvedService = existing ?? await resolveService(runtime, serverName);
+    const service = existing ? null : await resolveService(runtime, serverName);
     if (!isCurrent(runtime) || runtime.revisions.get(serverName) !== revision) return;
-    const { identity, configKey, localOrigin } = service;
+    if (service && !adoptAddress(service)) return;
+    if (service) dropReplaced(service);
+    const { identity, configKey, localOrigin } = (service ?? existing)!;
     runtime.marks.set(serverName, {
       identity,
       serviceKey: serviceKeyOf(runtime, serverName),
@@ -212,13 +219,12 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
       state: 'needs-login',
       dismissed: identity in ports.readDismissed(),
     });
-    dropOutdated(service, false);
     ports.publish();
   };
 
   const openRuntime = (context: McpAuthRuntimeContext): McpAuthRuntime => {
     const runtime: Runtime = {
-      context, scope: ports.captureScope(), live: true, marks: new Map(), revisions: new Map(),
+      context, scope: ports.captureScope(), live: true, order: nextMcpAuthOrder(), marks: new Map(), revisions: new Map(),
     };
     const previous = runtimes.get(context.sessionId);
     runtimes.delete(context.sessionId);
@@ -308,7 +314,7 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
     if (!runtime || !mark) return { status: hasMark(id) ? 'task-not-running' : 'unavailable' };
     const scope = ports.captureScope();
     const attempt: Attempt = { controller: new AbortController(), runtime };
-    const active = () => attempts.get(id) === attempt && scope.isCurrent() && isCurrent(runtime);
+    const active = () => attempts.get(id) === attempt && scope.isCurrent() && candidates(id).includes(runtime);
     const fail = (status: EngineMcpAuthLoginStatus, operation: string) => {
       if (attempts.get(id) !== attempt) return { status: hasMark(id) ? status : 'unavailable' as const };
       ports.warn(operation);
@@ -395,6 +401,7 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
       runtimes.clear();
       attempts.clear();
       failedLogins.clear();
+      addresses.clear();
       if (changed) ports.publish();
     },
   };

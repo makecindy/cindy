@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { describeMcpAuthConnection, type McpAuthConnection, type McpAuthLogin, type McpAuthRuntimeContext } from '@cindy/maker-core';
-import { createEngineMcpAuth, type DismissedMcpAuth } from '../engineMcpAuthCore';
+import { resolveRemoteInvokeTimeoutMs } from '@cindy/device-link';
+import { createEngineMcpAuth, LOGIN_START_TIMEOUT_MS, type DismissedMcpAuth } from '../engineMcpAuthCore';
 
 const URL_A = 'https://service.example/mcp';
+const MOVED = { url: 'https://moved.example/mcp' };
 const flush = () => new Promise<void>(resolve => { setImmediate(resolve); });
 
 function deferred<T>() {
@@ -69,7 +71,7 @@ describe('engine MCP authorization notices', () => {
   it('keeps services apart when their address, config home, computer or private settings differ', async () => {
     const { auth, open } = setup();
     open('base').report('docs', 'expired');
-    open('url', {}, { url: 'https://other.example/mcp' }).report('docs', 'expired');
+    open('url', { workingDir: '/moved' }, MOVED).report('docs', 'expired');
     open('home', {}, { configHome: '/other' }).report('docs', 'expired');
     open('ssh', { remoteHostId: 'box' }).report('docs', 'expired');
     open('left', { workingDir: '/left' }, { isolated: true }).report('docs', 'expired');
@@ -345,6 +347,10 @@ describe('engine MCP authorization notices', () => {
     ['another port on this computer', 'http://127.0.0.1:3000/mcp', 'http://127.0.0.1:8080/authorize'],
     ['another host name of this computer', 'http://127.0.0.1:3000/mcp', 'http://localhost:3000/authorize'],
     ['http elsewhere for a local service', 'http://localhost:3000/mcp', 'http://login.example/authorize'],
+    ['a blob of a local service', 'http://localhost:3000/mcp', 'blob:http://localhost:3000/1b9d6bcd'],
+    ['ftp for a local ftp service', 'ftp://localhost:2121/mcp', 'ftp://localhost:2121/authorize'],
+    ['a blob of a service elsewhere', URL_A, 'blob:https://service.example/1b9d6bcd'],
+    ['ftp for a service elsewhere', URL_A, 'ftp://login.example/authorize'],
   ])('refuses a login address with %s', async (_label, url, authorizationUrl) => {
     const { auth, open, openExternal } = setup();
     open('one', { startLogin: async () => ({ authorizationUrl, completed: new Promise(() => {}) }) }, { url })
@@ -444,6 +450,234 @@ describe('engine MCP authorization notices', () => {
       expect(auth.list().flatMap(notice => notice.sessionIds).sort())
         .toEqual(state === 'ready' ? ['elsewhere'] : ['elsewhere', 'new']);
     });
+
+  describe('after a service address changed', () => {
+    const tasks = (auth: ReturnType<typeof setup>['auth']) => auth.list().map(notice => [...notice.sessionIds].sort());
+
+    it('keeps one steady notice while the old and the new task both run and keep reporting', async () => {
+      const { auth, open, publish } = setup();
+      const old = open('old');
+      const next = open('new', {}, MOVED);
+      old.report('docs', 'expired');
+      await flush();
+      expect(tasks(auth)).toEqual([['old']]);
+      next.report('docs', 'expired');
+      await flush();
+      expect(tasks(auth)).toEqual([['new']]);
+      const before = auth.list();
+      publish.mockClear();
+      for (let round = 0; round < 3; round += 1) {
+        old.report('docs', 'expired');
+        await flush();
+        next.report('docs', 'expired');
+        await flush();
+        expect(auth.list()).toEqual(before);
+      }
+      expect(publish).not.toHaveBeenCalled();
+    });
+
+    it('keeps only the new notice after either task closes or the old one restarts', async () => {
+      const { auth, open } = setup();
+      const old = open('old');
+      const next = open('new', {}, MOVED);
+      old.report('docs', 'expired');
+      next.report('docs', 'expired');
+      await flush();
+      old.close();
+      next.report('docs', 'expired');
+      await flush();
+      expect(tasks(auth)).toEqual([['new']]);
+      open('old', {}, MOVED).report('docs', 'expired');
+      await flush();
+      expect(tasks(auth)).toEqual([['new', 'old']]);
+      next.close();
+      expect(tasks(auth)).toEqual([['new', 'old']]);
+    });
+
+    it.each(['closed', 'deleted'] as const)('does not bring the old notice back once the new task is %s', async end => {
+      const { auth, open } = setup();
+      const old = open('old');
+      const next = open('new', {}, MOVED);
+      next.report('docs', 'expired');
+      await flush();
+      if (end === 'closed') next.close();
+      else auth.forgetSession('new');
+      old.report('docs', 'expired');
+      await flush();
+      expect(tasks(auth)).toEqual(end === 'closed' ? [['new']] : []);
+    });
+
+    it('clears the old notice when the new task is ready, and later old reports stay quiet', async () => {
+      const { auth, open } = setup();
+      const old = open('old');
+      const next = open('new', {}, MOVED);
+      old.report('docs', 'expired');
+      await flush();
+      next.report('docs', 'ready');
+      await flush();
+      expect(auth.list()).toEqual([]);
+      old.report('docs', 'expired');
+      await flush();
+      expect(auth.list()).toEqual([]);
+    });
+
+    it('stays quiet when the new task was ready before the old address was even known', async () => {
+      const { auth, open } = setup();
+      const address = deferred<McpAuthConnection | null>();
+      const old = open('old', { resolveConnection: () => address.promise });
+      const next = open('new', {}, MOVED);
+      old.report('docs', 'expired');
+      next.report('docs', 'ready');
+      await flush();
+      address.resolve({ configHome: '/home', url: URL_A, isolated: false });
+      await flush();
+      expect(auth.list()).toEqual([]);
+    });
+
+    it('clears other tasks when one task moves to the new address and is ready there', async () => {
+      const { auth, open } = setup();
+      const { startLogin } = loginPort();
+      const moving = open('moving', { startLogin });
+      const staying = open('staying');
+      moving.report('docs', 'expired');
+      staying.report('docs', 'expired');
+      await flush();
+      moving.close();
+      await expect(auth.login(auth.list()[0]!.id, 'moving')).resolves.toEqual({ status: 'task-not-running' });
+      expect(startLogin).not.toHaveBeenCalled();
+      open('moving', {}, MOVED).report('docs', 'ready');
+      await flush();
+      expect(auth.list()).toEqual([]);
+      staying.report('docs', 'expired');
+      await flush();
+      expect(auth.list()).toEqual([]);
+    });
+
+    it('follows the address back once a newer task uses it again', async () => {
+      const { auth, open } = setup();
+      open('old').report('docs', 'expired');
+      const moved = open('moved', {}, MOVED);
+      moved.report('docs', 'expired');
+      open('back').report('docs', 'expired');
+      await flush();
+      moved.report('docs', 'expired');
+      await flush();
+      expect(tasks(auth)).toEqual([['back']]);
+    });
+
+    it('goes by when the address was read, not by who reports last', async () => {
+      const { auth, open } = setup();
+      open('newer', {}, { ...MOVED, order: 1_000_002 }).report('docs', 'expired');
+      await flush();
+      open('older', {}, { order: 1_000_001 }).report('docs', 'expired');
+      await flush();
+      expect(tasks(auth)).toEqual([['newer']]);
+    });
+
+    it('does not compare a task whose address could not be read', async () => {
+      const { auth, open } = setup();
+      open('known').report('docs', 'expired');
+      open('unknown', { resolveConnection: async () => null }).report('docs', 'expired');
+      open('missing', {}, { url: null, isolated: true }).report('docs', 'expired');
+      await flush();
+      expect(tasks(auth).flat().sort()).toEqual(['known', 'missing', 'unknown']);
+    });
+
+    it('ends a login at the old address before the browser opens, and another folder can still log in', async () => {
+      const { auth, open, openExternal } = setup();
+      const started = deferred<McpAuthLogin>();
+      open('old', { startLogin: () => started.promise }).report('docs', 'expired');
+      open('elsewhere', { workingDir: '/elsewhere', startLogin: loginPort().startLogin }).report('docs', 'expired');
+      await flush();
+      const { id } = auth.list()[0]!;
+      const pending = auth.login(id, 'old');
+      open('new', {}, MOVED).report('docs', 'expired');
+      await flush();
+      started.resolve({ authorizationUrl: 'https://login.example/authorize', completed: new Promise(() => {}) });
+      await expect(pending).resolves.toEqual({ status: 'unavailable' });
+      expect(openExternal).not.toHaveBeenCalled();
+      expect(auth.list().find(notice => notice.id === id))
+        .toMatchObject({ state: 'needs-login', action: 'login', sessionIds: ['elsewhere'] });
+      await expect(auth.login(id)).resolves.toEqual({ status: 'opened' });
+    });
+  });
+
+  it.each([
+    ['the only task', false, 'start-task'],
+    ['one of two tasks', true, 'login'],
+  ])('does not open the browser when %s closed before the engine returned the address', async (_label, second, action) => {
+    const { auth, open, openExternal } = setup();
+    const started = deferred<McpAuthLogin>();
+    const startLogin = vi.fn((_name: string, _signal: AbortSignal) => started.promise);
+    const source = open('source', { startLogin });
+    source.report('docs', 'expired');
+    if (second) open('other', { startLogin: loginPort().startLogin }).report('docs', 'expired');
+    await flush();
+    const { id } = auth.list()[0]!;
+    const pending = auth.login(id, 'source');
+    source.close();
+    started.resolve({ authorizationUrl: 'https://login.example/authorize', completed: new Promise(() => {}) });
+    await expect(pending).resolves.toEqual({ status: 'unavailable' });
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(startLogin.mock.calls[0]![1].aborted).toBe(true);
+    expect(auth.list()).toMatchObject([{ state: 'needs-login', action }]);
+    if (second) await expect(auth.login(id)).resolves.toEqual({ status: 'opened' });
+  });
+
+  it('still counts a login the engine confirms after its task closed with the browser already open', async () => {
+    const { auth, open } = setup();
+    const { startLogin, completed } = loginPort();
+    const source = open('source', { startLogin });
+    source.report('docs', 'expired');
+    open('other', { startLogin }).report('docs', 'expired');
+    await flush();
+    await expect(auth.login(auth.list()[0]!.id, 'source')).resolves.toEqual({ status: 'opened' });
+    source.close();
+    completed.resolve(true);
+    await flush();
+    expect(auth.list()).toMatchObject([{ state: 'reopen-task', sessionIds: ['other'] }]);
+  });
+
+  it.each([
+    [true, { state: 'reopen-task', action: 'none' }],
+    [false, { state: 'needs-login', action: 'login', loginFailed: true }],
+  ])('lets only the login result settle other tasks, not the task merely becoming ready (success %s)', async (success, expected) => {
+    const { auth, open } = setup();
+    const { startLogin, completed, signals } = loginPort();
+    const process = {};
+    const source = open('source', { startLogin, processKey: process });
+    source.report('docs', 'expired');
+    if (success) open('sibling', { startLogin, processKey: process }).report('docs', 'expired');
+    open('other', { startLogin }).report('docs', 'expired');
+    await flush();
+    await auth.login(auth.list()[0]!.id, 'source');
+    source.report('docs', 'ready');
+    await flush();
+    expect(auth.list()).toMatchObject([{ state: 'waiting', action: 'none' }]);
+    expect(auth.list()[0]!.sessionIds).toContain('other');
+    expect(signals[0]!.aborted).toBe(false);
+    completed.resolve(success);
+    await flush();
+    expect(auth.list()).toMatchObject([{ ...expected, sessionIds: ['other'] }]);
+  });
+
+  it('announces a recovery even when the task closes right after reporting it', async () => {
+    const { auth, open, publish } = setup();
+    const runtime = open('one');
+    runtime.report('docs', 'expired');
+    await flush();
+    publish.mockClear();
+    runtime.report('docs', 'ready');
+    runtime.report('docs', 'ready');
+    runtime.close();
+    await flush();
+    expect(auth.list()).toEqual([]);
+    expect(publish).toHaveBeenCalled();
+  });
+
+  it.each(['mobile', 'desktop'] as const)('lets a %s caller wait longer than this computer waits for the login page', platform => {
+    expect(resolveRemoteInvokeTimeoutMs('engine-mcp-auth:login', [], platform)).toBeGreaterThanOrEqual(LOGIN_START_TIMEOUT_MS + 10_000);
+  });
 
   it('explains instead of offering a button when the engine version cannot report how a login ended', async () => {
     const { auth, open } = setup();

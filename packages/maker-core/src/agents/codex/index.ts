@@ -23,7 +23,7 @@ import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
 import { hasLinkedCodexSessions } from './linked-sessions.js';
-import { MCP_AUTH_LOGIN_TIMEOUT_MS, describeMcpAuthConnection, type McpAuthRuntime, type McpAuthServerState } from '../shared/mcp-auth.js';
+import { MCP_AUTH_LOGIN_TIMEOUT_MS, describeMcpAuthConnection, nextMcpAuthOrder, type McpAuthConnection, type McpAuthRuntime, type McpAuthServerState } from '../shared/mcp-auth.js';
 import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
 import {
   canonicalMcpFingerprint,
@@ -6699,9 +6699,11 @@ assertRouteCurrent();
     let reconnectStallRemainingMs = 0;
     let reconnectStallSliceStartedAt = 0;
     let mcpAuthRuntime: McpAuthRuntime | undefined;
+    let mcpAuthConnections: Promise<ReadonlyMap<string, McpAuthConnection>> | undefined;
     const closeMcpAuthRuntime = (): void => {
       mcpAuthRuntime?.close();
       mcpAuthRuntime = undefined;
+      mcpAuthConnections = undefined;
     };
     const terminateHandleAfterThreadCleanupFailure = (reason: string): void => {
       if (closed) return;
@@ -8193,6 +8195,7 @@ assertRouteCurrent();
             );
             throw new Error('Codex session closed during workspace permission profile replacement');
           }
+          closeMcpAuthRuntime();
           threadId = nextThreadId;
           sdkSessionId = nextThreadId;
           if (retainHistory) {
@@ -12394,25 +12397,36 @@ assertRouteCurrent();
 
     const observesMcpAuth = !!opts.sessionId && !hardReadOnly && !hosted && !opts[LOCAL_AGENT_CLIENT]
       && !isolatedBotProfile(opts.botRuntimeProfile);
-    const reportMcpAuth = (serverName: string, state: McpAuthServerState): void => {
+    const readMcpAuthConnections = async (): Promise<ReadonlyMap<string, McpAuthConnection>> => {
+      const order = nextMcpAuthOrder();
+      try {
+        const response = await host.request<{ config?: Record<string, unknown> }>(
+          Method.ConfigRead, { cwd: opts.workingDir, includeLayers: false },
+          { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS },
+        );
+        return new Map(Object.entries(asRecord(asRecord(response.config).mcp_servers))
+          .map(([name, server]) => [name, { ...describeMcpAuthConnection(server, sessionCodexHome), order }]));
+      } catch {
+        log.debug('MCP service addresses could not be read');
+        return new Map();
+      }
+    };
+    const observeMcpAuth = (serverName: string, state: McpAuthServerState | 'starting'): void => {
       if (!observesMcpAuth || closed || serverName === CODEX_APPS_MCP_SERVER_NAME
         || Object.keys(readSessionMcpConfig()).some(key => key.startsWith(`mcp_servers.${serverName}.`))) return;
+      const connections = mcpAuthConnections ??= readMcpAuthConnections();
+      if (state === 'starting') return;
+      const loginThreadId = threadId;
       mcpAuthRuntime ??= this.deps.openMcpAuthRuntime?.({
         sessionId: opts.sessionId!,
         engine: 'codex',
         workingDir: opts.workingDir,
         ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
         processKey: host,
-        resolveConnection: async name => {
-          const response = await host.request<{ config?: Record<string, unknown> }>(
-            Method.ConfigRead, { cwd: opts.workingDir, includeLayers: false },
-            { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS },
-          );
-          return describeMcpAuthConnection(asRecord(asRecord(response.config).mcp_servers)[name], sessionCodexHome);
-        },
+        resolveConnection: async name => (await connections).get(name) ?? null,
         ...(opts.remoteHostId || !supportsCodexMcpLoginId(initResp.userAgent) ? {} : {
           startLogin: (name: string, signal: AbortSignal) =>
-            host.startMcpLogin(threadId, name, MCP_AUTH_LOGIN_TIMEOUT_MS, signal),
+            host.startMcpLogin(loginThreadId, name, MCP_AUTH_LOGIN_TIMEOUT_MS, signal),
         }),
       });
       mcpAuthRuntime?.report(serverName, state);
@@ -12420,7 +12434,8 @@ assertRouteCurrent();
 
     const handlers: ThreadEventHandlers = {
       mcpServerStartupStatus: (params) => {
-        if (params.threadId === threadId) reportMcpAuth(params.name, params.status === 'ready' ? 'ready' : 'expired');
+        if (params.threadId !== threadId) return;
+        observeMcpAuth(params.name, params.status === 'ready' || params.status === 'starting' ? params.status : 'expired');
       },
       hostForcedRetire: ({ reason }) => {
         sessionHostForceRetired = true;
@@ -13517,6 +13532,7 @@ assertRouteCurrent();
     function resubscribeAfterTransportErrorIfNeeded(): void {
       if (!subscriptionInvalidatedByTransport) return;
       assertCurrentHost('resubscribe');
+      closeMcpAuthRuntime();
       subscription = host.subscribeThread(threadId, handlers, threadOwner);
       subscriptionInvalidatedByTransport = false;
     }
@@ -14137,6 +14153,7 @@ assertRouteCurrent();
             });
             try {
               assertCurrentHost('thread/resume retry subscribe');
+              closeMcpAuthRuntime();
               subscription = host.subscribeThread(threadId, handlers, threadOwner);
               const resumeModel = mutableModel;
               const resumeServiceTierGeneration = serviceTierMutationGeneration;
@@ -15075,6 +15092,7 @@ assertRouteCurrent();
             });
             return sdkSessionId ? { sdkSessionId } : {};
           }
+          closeMcpAuthRuntime();
           threadId = nextThreadId;
           sdkSessionId = nextThreadId;
           workspacePermissionProfileActive = false;

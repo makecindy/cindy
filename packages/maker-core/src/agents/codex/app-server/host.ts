@@ -1352,8 +1352,8 @@ export class AppServerHost {
   private routeNotification(method: string, params: unknown): void {
     if (method === MCP_STARTUP_STATUS_METHOD) {
       const { threadId, status, failureReason } = params as McpServerStartupStatusNotification['params'];
-      const conclusive = status === 'ready' || (status === 'failed' && failureReason === 'reauthenticationRequired');
-      if (!threadId || !conclusive || (this.lineageRoots.get(threadId) ?? threadId) !== threadId) return;
+      const relevant = status === 'starting' || status === 'ready' || (status === 'failed' && failureReason === 'reauthenticationRequired');
+      if (!threadId || !relevant || (this.lineageRoots.get(threadId) ?? threadId) !== threadId) return;
     }
     if (method === 'account/rateLimits/updated') {
       const p = params as AccountRateLimitsUpdatedNotification['params'];
