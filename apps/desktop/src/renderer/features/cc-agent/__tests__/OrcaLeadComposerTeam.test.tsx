@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   createSingle: vi.fn(),
   archive: vi.fn(),
   dialog: null as CreateWorkerPopoverProps | null,
+  reveal: vi.fn(),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -57,6 +58,7 @@ vi.mock('../orcaTeamEnableRun', () => ({
   },
 }));
 vi.mock('../orcaMemberCreation', () => ({ requestCreateOrcaMember: vi.fn() }));
+vi.mock('@/features/right-sidebar/plugins/orca-workers/actions', () => ({ revealOrcaWorkersTab: mocks.reveal }));
 vi.mock('../orcaMemberCreationState', async importOriginal => ({
   ...await importOriginal<typeof import('../orcaMemberCreationState')>(),
   readOrcaCreationRoster: mocks.readRoster,
@@ -269,6 +271,23 @@ describe('Orca Lead composer team entry', () => {
     expect(submit([], draft, canvas)).toBe(false);
     mocks.dialog!.teamEnable!.onSubmit([], draft, canvas);
     expect(mocks.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ expectedTeamId: 'team' }), draft, undefined, expect.any(Object));
+  });
+
+  it('closes the team editor and opens the chosen member session in the workers panel', async () => {
+    const other = { ...existing, workerId: 'other', sessionId: 'other-session',
+      executionDevice: { deviceId: 'studio', deviceName: 'Studio', remoteSessionId: 'remote-worker' } };
+    mocks.refresh.mockResolvedValue({ status: 'applied', workers: [existing, other], hardLimit: 3 });
+    mocks.reveal.mockResolvedValue('attached');
+    render(team());
+    fireEvent.click(screen.getByRole('button'));
+    await screen.findByRole('dialog');
+    expect(mocks.dialog?.appendMemberOpenSession).toBeTypeOf('function');
+    act(() => mocks.dialog!.appendMemberOpenSession!('missing'));
+    expect(mocks.reveal).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    act(() => mocks.dialog!.appendMemberOpenSession!('other'));
+    expect(mocks.reveal).toHaveBeenCalledExactlyOnceWith('lead', { focusWorkerSessionId: 'other-session' });
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('blocks single-worker creation while an archive is pending', async () => {

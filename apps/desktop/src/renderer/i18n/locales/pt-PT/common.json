@@ -25855,6 +25855,8 @@
         "saveChanges": "Guardar alterações",
         "saving": "A guardar…",
         "saved": "Guardado",
+        "openSession": "Ir para a tarefa",
+        "openSessionAria": "Ir para a tarefa de {{name}}",
         "saveAndContinue": "Guardar e continuar",
         "editingMember": "A editar {{name}}",
         "remainingChanges": "Algumas alterações foram guardadas. Tente guardar as restantes novamente.",

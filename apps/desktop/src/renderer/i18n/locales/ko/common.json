@@ -25422,6 +25422,8 @@
         "saveChanges": "변경 사항 저장",
         "saving": "저장 중…",
         "saved": "저장됨",
+        "openSession": "작업으로 이동",
+        "openSessionAria": "{{name}} 작업으로 이동",
         "saveAndContinue": "저장하고 계속",
         "editingMember": "{{name}} 편집 중",
         "remainingChanges": "일부 변경 사항을 저장했습니다. 나머지 항목을 다시 시도하세요.",

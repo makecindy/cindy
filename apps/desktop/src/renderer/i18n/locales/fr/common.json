@@ -25855,6 +25855,8 @@
         "saveChanges": "Enregistrer les modifications",
         "saving": "Enregistrement…",
         "saved": "Enregistré",
+        "openSession": "Aller à la tâche",
+        "openSessionAria": "Aller à la tâche de {{name}}",
         "saveAndContinue": "Enregistrer et continuer",
         "editingMember": "Modification de {{name}}",
         "remainingChanges": "Certaines modifications ont été enregistrées. Réessayez pour les autres.",

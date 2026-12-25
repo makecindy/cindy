@@ -25523,6 +25523,8 @@
         "saveChanges": "Simpan perubahan",
         "saving": "Menyimpan…",
         "saved": "Tersimpan",
+        "openSession": "Buka tugas",
+        "openSessionAria": "Buka tugas {{name}}",
         "saveAndContinue": "Simpan dan lanjutkan",
         "editingMember": "Mengedit {{name}}",
         "remainingChanges": "Sebagian perubahan telah disimpan. Coba lagi untuk perubahan yang tersisa.",

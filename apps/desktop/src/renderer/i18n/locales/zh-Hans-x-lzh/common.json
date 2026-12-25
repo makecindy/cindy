@@ -25422,6 +25422,8 @@
         "saveChanges": "存改",
         "saving": "存改中…",
         "saved": "已存",
+        "openSession": "赴差事",
+        "openSessionAria": "赴{{name}}之差事",
         "saveAndContinue": "存改而后继续",
         "editingMember": "正修 {{name}}",
         "remainingChanges": "部分已存，请再试余项。",

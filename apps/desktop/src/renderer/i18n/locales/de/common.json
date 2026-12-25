@@ -25567,6 +25567,8 @@
         "saveChanges": "Änderungen speichern",
         "saving": "Wird gespeichert…",
         "saved": "Gespeichert",
+        "openSession": "Zur Aufgabe",
+        "openSessionAria": "Zur Aufgabe von {{name}}",
         "saveAndContinue": "Speichern und fortfahren",
         "editingMember": "{{name}} wird bearbeitet",
         "remainingChanges": "Einige Änderungen wurden gespeichert. Versuche es mit den übrigen erneut.",

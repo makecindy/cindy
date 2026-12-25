@@ -25565,6 +25565,8 @@
         "saveChanges": "Save changes",
         "saving": "Saving…",
         "saved": "Saved",
+        "openSession": "Go to session",
+        "openSessionAria": "Go to {{name}}'s session",
         "saveAndContinue": "Save and continue",
         "editingMember": "Editing {{name}}",
         "remainingChanges": "Some changes were saved. Retry the remaining changes.",

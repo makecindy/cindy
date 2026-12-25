@@ -25422,6 +25422,8 @@
         "saveChanges": "儲存變更",
         "saving": "儲存中…",
         "saved": "已儲存",
+        "openSession": "前往任務",
+        "openSessionAria": "前往 {{name}} 的任務",
         "saveAndContinue": "儲存並繼續",
         "editingMember": "正在編輯 {{name}}",
         "remainingChanges": "已儲存部分變更，請重試其餘項目。",
