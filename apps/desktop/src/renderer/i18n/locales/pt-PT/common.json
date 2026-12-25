@@ -22978,6 +22978,7 @@
         "menuInsertTable": "Inserir tabela",
         "externalChangeBlocked": "O ficheiro foi alterado no disco. A gravação automática foi suspensa; guarde manualmente para substituir.",
         "targetChanged": "O ficheiro aponta agora para outra localização. O rascunho continua no editor. Copie-o antes de voltar a abrir o ficheiro.",
+        "notUtf8": "O ficheiro não está codificado em UTF-8, por isso não foi guardado para evitar danificar o conteúdo. Copie apenas o texto que adicionou e edite o ficheiro num editor compatível com a sua codificação.",
         "tableMenu": {
           "addRowAbove": "Adicionar linha acima",
           "addRowBelow": "Adicionar linha abaixo",

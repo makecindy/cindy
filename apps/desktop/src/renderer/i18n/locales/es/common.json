@@ -22978,6 +22978,7 @@
         "menuInsertTable": "Insertar tabla",
         "externalChangeBlocked": "El archivo cambió en el disco. El guardado automático está en pausa; guarda manualmente para sobrescribirlo.",
         "targetChanged": "El archivo ahora apunta a otra ubicación. Tu borrador sigue en el editor. Cópialo antes de volver a abrir el archivo.",
+        "notUtf8": "El archivo no está codificado en UTF-8, así que no se guardó para no dañar su contenido. Copia solo el texto que agregaste y edita el archivo en un editor compatible con su codificación.",
         "tableMenu": {
           "addRowAbove": "Agregar fila arriba",
           "addRowBelow": "Agregar fila abajo",

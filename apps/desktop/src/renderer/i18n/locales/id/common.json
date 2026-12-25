@@ -22669,6 +22669,7 @@
         "menuInsertTable": "Sisipkan tabel",
         "externalChangeBlocked": "Berkas diubah dari luar, simpan otomatis dijeda. Setelah dikonfirmasi, simpan manual untuk menimpa.",
         "targetChanged": "Lokasi berkas sudah berubah; draf saat ini tetap tersimpan di editor. Salin draf dulu, lalu buka ulang berkasnya",
+        "notUtf8": "Berkas ini tidak berenkode UTF-8, jadi tidak disimpan agar isinya tidak rusak. Salin hanya teks yang Anda tambahkan, lalu edit berkas dengan editor yang mendukung enkodenya",
         "tableMenu": {
           "addRowAbove": "Tambah baris di atas",
           "addRowBelow": "Tambah baris di bawah",
