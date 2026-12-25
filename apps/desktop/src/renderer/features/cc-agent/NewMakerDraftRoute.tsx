@@ -1590,6 +1590,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       const selectPluginEngine = (selection: PluginEngineSelection) => {
         if (controlledPluginEnginesAllowed && effectiveDeviceLinkDeviceId) {
+          markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, {
+            generation: dataOwnerGeneration,
+            deviceId: catalogDeviceId,
+          });
           const currentDraft = rebaseDraftFromStorage();
           if (currentDraft.agentDeviceId) {
             setDlSel(null);
@@ -1682,6 +1686,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             selectPluginEngine(selection);
             return;
           }
+          markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, {
+            generation: dataOwnerGeneration,
+            deviceId: catalogDeviceId,
+          });
           dlRuntimeTouchedRef.current = true;
           const carriedEffort = selection.effort ?? dlPluginEngine?.effort;
           setRemoteDraftPluginEngine((prev) => {
@@ -1841,6 +1849,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       pluginEnginesAllowed,
       controlledPluginEnginesAllowed,
       effectiveDeviceLinkDeviceId,
+      dataOwnerGeneration,
+      catalogDeviceId,
+      NEW_MAKER_DRAFT_KEY,
       pluginEngineList,
       pluginEngineDevices,
       pluginEngineChoices,
@@ -3185,6 +3196,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           config: modelGroupsConfig,
           active: effectiveDisplayModelGroup,
           onSelect: (selection: ModelGroupSelection) => {
+            markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, {
+              generation: dataOwnerGeneration,
+              sshHostId: sshCodexDraftHostId ?? undefined,
+              deviceId: catalogDeviceId ?? undefined,
+            });
             setRouteTaskEffort(null);
             setAlternateModel(null);
             forgetRemoteAlternateDraftModel();
@@ -3215,6 +3231,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           },
           ...(effectiveRemoteHostId ? {} : {
             onAttach: (selection: ModelGroupSelection, taskEffort?: string) => {
+              markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, {
+                generation: dataOwnerGeneration,
+                sshHostId: sshCodexDraftHostId ?? undefined,
+                deviceId: catalogDeviceId ?? undefined,
+              });
               if (isDeviceLinkDraft && effectiveDeviceLinkDeviceId) {
                 dlRuntimeTouchedRef.current = true;
                 setRemoteDraftModelGroup({ deviceId: effectiveDeviceLinkDeviceId, selection, manual: true });
@@ -3303,12 +3324,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           ...(routeTaskEffortKey ? {
             taskEffort: {
               value: routeTaskEffortValue,
-              onChange: (effort: string | null) => setRouteTaskEffort(effort ? { key: routeTaskEffortKey, effort } : null),
+              onChange: (effort: string | null) => {
+                markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, {
+                  generation: dataOwnerGeneration,
+                  sshHostId: sshCodexDraftHostId ?? undefined,
+                  deviceId: catalogDeviceId ?? undefined,
+                });
+                setRouteTaskEffort(effort ? { key: routeTaskEffortKey, effort } : null);
+              },
             },
           } : {}),
         }
       : undefined,
-    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveDeviceLinkDeviceId, effectiveRemoteHostId, pluginEngineChoices, localProviders, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, attachAlternateModelGroup, sourcePinnedForRouting, unresolvedDraftPluginEngine, rememberLocalWorkdirModelChoice, clearPendingLocalWorkdirModelRestore],
+    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveDeviceLinkDeviceId, effectiveRemoteHostId, pluginEngineChoices, localProviders, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, attachAlternateModelGroup, sourcePinnedForRouting, unresolvedDraftPluginEngine, rememberLocalWorkdirModelChoice, clearPendingLocalWorkdirModelRestore, dataOwnerGeneration, sshCodexDraftHostId, catalogDeviceId, NEW_MAKER_DRAFT_KEY],
   );
 
   const readModelGroupDevices = deviceLinkModelGroupsId

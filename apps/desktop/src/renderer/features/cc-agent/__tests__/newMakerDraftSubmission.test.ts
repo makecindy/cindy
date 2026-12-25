@@ -4516,6 +4516,209 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
       vi.unstubAllGlobals();
     }
   });
+  it.each(['selectPluginEngine', 'selectPluginEngineEffort'] as const)(
+    'preserves a reopened remote draft after %s during Goal acceptance',
+    async kind => {
+      const key = newMakerDraftKeyForDevice('host');
+      const text = plainTextToTiptapDoc('hello goal');
+      vi.stubGlobal('window', {});
+      try {
+        saveDraft(key, { text, attachments: [] });
+        const setRemoteDraftPluginEngine = vi.fn();
+        const setRemoteDraftModelGroup = vi.fn();
+        const patchDraft = vi.fn();
+        const edit = vi.fn(() => {
+          const props = runInNewContext(executable('pluginEnginesProps'), {
+            pluginEnginesAllowed: false,
+            controlledPluginEnginesAllowed: true,
+            effectiveDeviceLinkDeviceId: 'host',
+            pluginEngineList: [],
+            pluginEngineDevices: [],
+            pluginEngineChoices: [syntheticPluginEngine.engine],
+            activePluginEngine: null,
+            draft: { pluginEngine: null, agentDeviceId: null },
+            pinnedRemotePluginEngine: null,
+            dlPluginEngine: kind === 'selectPluginEngineEffort'
+              ? { providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', effort: 'medium' }
+              : null,
+            savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,
+            readPluginEngineCatalogues: vi.fn(),
+            setAlternateModel: vi.fn(),
+            forgetRemoteAlternateDraftModel: vi.fn(),
+            forgetRemoteDraftDefaults: vi.fn(),
+            window: { electronAPI: { deviceLink: { invoke: vi.fn(async () => ({})) } } },
+            rebaseDraftFromStorage: () => ({ agentDeviceId: null }),
+            patchDraft,
+            getDraftPermissionPreference: () => 'default',
+            isPluginEnginePermissionModeId: () => true,
+            setDlSel: vi.fn(),
+            dlSeedKeyRef: { current: null },
+            dlSeedCapabilitiesRef: { current: null },
+            dlRuntimeTouchedRef: { current: false },
+            dlExplicitChoiceRef: { current: false },
+            setRemoteDraftPluginEngine,
+            setRemoteDraftModelGroup,
+            remoteDraftPermissionForDevice: null,
+            remoteDraftPermissionRef: { current: null },
+            localModelGroupsRef: { current: { allowed: false, config: { routes: [], sourceRoutes: [] } } },
+            resolveDraftPluginSourceRoute,
+            rememberLocalWorkdirModelChoice: vi.fn(),
+            clearPendingLocalWorkdirModelRestore: vi.fn(),
+            activeRestoredWorkdir: null,
+            setRestoredWorkdirModel: vi.fn(),
+            markDraftSelectionEdited,
+            NEW_MAKER_DRAFT_KEY: key,
+            dataOwnerGeneration: 1,
+            catalogDeviceId: 'host',
+          })();
+          if (kind === 'selectPluginEngine') {
+            props.onSelect({ providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro' });
+          } else {
+            props.onSelectEffort({ providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', effort: 'high' });
+          }
+        });
+        const result = await submit({ entry: 'goal', deviceId: 'host', composerKey: key, leaveDuringGoal: 'create', onRemoteGoal: edit });
+        expect(result.errors).toEqual([]);
+        expect(edit).toHaveBeenCalledOnce();
+        expect(setRemoteDraftPluginEngine).toHaveBeenCalledOnce();
+        expect(patchDraft).not.toHaveBeenCalled();
+        expect(result.clearDraft).not.toHaveBeenCalled();
+        expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
+        expect(getComposerDraft(key)).toEqual({ text, attachments: [] });
+      } finally {
+        vi.stubGlobal('window', {});
+        clearDraftAndNotify(key);
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+  it.each(['onSelect', 'onAttach'] as const)(
+    'preserves a reopened remote draft after model group %s during Goal acceptance',
+    async kind => {
+      const key = newMakerDraftKeyForDevice('host');
+      const text = plainTextToTiptapDoc('hello goal');
+      vi.stubGlobal('window', {});
+      try {
+        saveDraft(key, { text, attachments: [] });
+        const setRemoteDraftModelGroup = vi.fn();
+        const remoteInvoke = vi.fn(async () => ({}));
+        const edit = vi.fn(() => {
+          const props = runInNewContext(executable('modelGroupsProps'), {
+            modelGroupsAllowed: true,
+            modelGroupsConfig: { routes: [], sourceRoutes: [] },
+            effectiveDisplayModelGroup: { type: 'route', id: 'g1' },
+            navigate: vi.fn(),
+            isDeviceLinkDraft: true,
+            effectiveDeviceLinkDeviceId: 'host',
+            effectiveRemoteHostId: null,
+            modelGroupDevices: [],
+            setAlternateModel: vi.fn(),
+            forgetRemoteAlternateDraftModel: vi.fn(),
+            forgetRemoteDraftDefaults: vi.fn(),
+            sanitizeLocalCustomModelGroupSelection: (raw: unknown) => raw,
+            window: { electronAPI: { deviceLink: { invoke: remoteInvoke } } },
+            dlRuntimeTouchedRef: { current: false },
+            setRemoteDraftPluginEngine: vi.fn(),
+            setRemoteDraftModelGroup,
+            attachAlternateModelGroup: vi.fn(() => false),
+            routeTaskEffortKey: 'host\ng1',
+            routeTaskEffortValue: null,
+            setRouteTaskEffort: vi.fn(),
+            getDraft: () => ({ sourcePinned: false, remoteTargetSourcePinned: false }),
+            patchDraft: vi.fn(),
+            pluginEngineChoices: [],
+            rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
+            sourcePinnedForRouting: false,
+            unresolvedDraftPluginEngine: false,
+            rememberLocalWorkdirModelChoice: vi.fn(),
+            clearPendingLocalWorkdirModelRestore: vi.fn(),
+            markDraftSelectionEdited,
+            NEW_MAKER_DRAFT_KEY: key,
+            dataOwnerGeneration: 1,
+            catalogDeviceId: 'host',
+            sshCodexDraftHostId: null,
+          })();
+          const selection = { type: 'route' as const, id: 'g1' };
+          if (kind === 'onSelect') props.onSelect(selection);
+          else props.onAttach(selection);
+        });
+        const result = await submit({ entry: 'goal', deviceId: 'host', composerKey: key, leaveDuringGoal: 'create', onRemoteGoal: edit });
+        expect(result.errors).toEqual([]);
+        expect(edit).toHaveBeenCalledOnce();
+        expect(setRemoteDraftModelGroup).toHaveBeenCalledOnce();
+        expect(result.clearDraft).not.toHaveBeenCalled();
+        expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
+        expect(getComposerDraft(key)).toEqual({ text, attachments: [] });
+      } finally {
+        vi.stubGlobal('window', {});
+        clearDraftAndNotify(key);
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+  it.each(['local', 'remote'] as const)(
+    'preserves a reopened %s draft after a task-effort edit during Goal acceptance',
+    async scope => {
+      const key = scope === 'remote' ? newMakerDraftKeyForDevice('host') : newMakerDraftKeyForDevice(null);
+      const text = plainTextToTiptapDoc('hello goal');
+      vi.stubGlobal('window', {});
+      try {
+        saveDraft(key, { text, attachments: [] });
+        const setRouteTaskEffort = vi.fn();
+        const edit = vi.fn(() => {
+          const props = runInNewContext(executable('modelGroupsProps'), {
+            modelGroupsAllowed: true,
+            modelGroupsConfig: { routes: [], sourceRoutes: [] },
+            effectiveDisplayModelGroup: { type: 'route', id: 'g1' },
+            navigate: vi.fn(),
+            isDeviceLinkDraft: scope === 'remote',
+            effectiveDeviceLinkDeviceId: scope === 'remote' ? 'host' : undefined,
+            effectiveRemoteHostId: null,
+            modelGroupDevices: [],
+            setAlternateModel: vi.fn(),
+            forgetRemoteAlternateDraftModel: vi.fn(),
+            forgetRemoteDraftDefaults: vi.fn(),
+            sanitizeLocalCustomModelGroupSelection: (raw: unknown) => raw,
+            window: { electronAPI: { deviceLink: { invoke: vi.fn(async () => ({})) } } },
+            dlRuntimeTouchedRef: { current: false },
+            setRemoteDraftPluginEngine: vi.fn(),
+            setRemoteDraftModelGroup: vi.fn(),
+            attachAlternateModelGroup: vi.fn(() => false),
+            routeTaskEffortKey: `${scope === 'remote' ? 'host' : ''}\ng1`,
+            routeTaskEffortValue: 'medium',
+            setRouteTaskEffort,
+            getDraft: () => ({ sourcePinned: false, remoteTargetSourcePinned: false }),
+            patchDraft: vi.fn(),
+            pluginEngineChoices: [],
+            rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
+            sourcePinnedForRouting: false,
+            unresolvedDraftPluginEngine: false,
+            rememberLocalWorkdirModelChoice: vi.fn(),
+            clearPendingLocalWorkdirModelRestore: vi.fn(),
+            markDraftSelectionEdited,
+            NEW_MAKER_DRAFT_KEY: key,
+            dataOwnerGeneration: 1,
+            catalogDeviceId: scope === 'remote' ? 'host' : undefined,
+            sshCodexDraftHostId: null,
+          })();
+          props.taskEffort.onChange('high');
+        });
+        const result = scope === 'remote'
+          ? await submit({ entry: 'goal', deviceId: 'host', composerKey: key, leaveDuringGoal: 'create', onRemoteGoal: edit })
+          : await submit({ entry: 'goal', composerKey: key, leaveDuringGoal: 'accept', onGoalAccept: edit });
+        expect(result.errors).toEqual([]);
+        expect(edit).toHaveBeenCalledOnce();
+        expect(setRouteTaskEffort).toHaveBeenCalledWith({ key: `${scope === 'remote' ? 'host' : ''}\ng1`, effort: 'high' });
+        expect(result.clearDraft).not.toHaveBeenCalled();
+        expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
+        expect(getComposerDraft(key)).toEqual({ text, attachments: [] });
+      } finally {
+        vi.stubGlobal('window', {});
+        clearDraftAndNotify(key);
+        vi.unstubAllGlobals();
+      }
+    },
+  );
   it.each([{ model: 'other-model' }, { effort: 'high' }] as const)('preserves alternate edits %j during off-page Goal acceptance', async patch => {
     const original: AlternateDraftModel = {
       ownerGeneration: 1, pageKey: 'draft', vendor: 'pi', fast: false, favoriteUid: null,
@@ -5436,6 +5639,10 @@ describe('controlled-computer plugin engine submission', () => {
       clearPendingLocalWorkdirModelRestore: vi.fn(),
       activeRestoredWorkdir: null,
       setRestoredWorkdirModel: vi.fn(),
+      markDraftSelectionEdited: vi.fn(),
+      NEW_MAKER_DRAFT_KEY: 'fixture',
+      dataOwnerGeneration: 1,
+      catalogDeviceId: 'task-b',
     });
     const controlledProps = buildControlledProps();
     expect(controlledProps.active).toEqual(remoteSel.selection);
@@ -5896,6 +6103,11 @@ describe('controlled-computer plugin engine submission', () => {
             isDraftSourcePinned: store.isDraftSourcePinned,
           }),
           unresolvedDraftPluginEngine: false,
+          markDraftSelectionEdited: vi.fn(),
+          NEW_MAKER_DRAFT_KEY: 'fixture',
+          dataOwnerGeneration: 1,
+          sshCodexDraftHostId: null,
+          catalogDeviceId: undefined,
         })();
         return { pluginEngines, modelGroups };
       };
@@ -6167,6 +6379,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
         setRouteTaskEffort: vi.fn(), setAlternateModel: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
         setRemoteDraftPluginEngine: vi.fn(), patchDraft: vi.fn(),
         rememberLocalWorkdirModelChoice, clearPendingLocalWorkdirModelRestore,
+        markDraftSelectionEdited: vi.fn(), NEW_MAKER_DRAFT_KEY: 'fixture',
+        dataOwnerGeneration: 1, sshCodexDraftHostId: null, catalogDeviceId: undefined,
       })();
       props.onSelect(group);
       expect(workdirModelMemory.getWorkdirModelChoice(workingDir, { remoteHostId })).toEqual({
@@ -6323,6 +6537,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
           unresolvedDraftPluginEngine: false,
           rememberLocalWorkdirModelChoice,
           clearPendingLocalWorkdirModelRestore,
+          markDraftSelectionEdited: vi.fn(), NEW_MAKER_DRAFT_KEY: 'fixture',
+          dataOwnerGeneration: 1, sshCodexDraftHostId: null, catalogDeviceId: undefined,
         })();
 
       buildPluginProps().onSelect({ providerId: engine.providerId, modelId: 'gemini-3-pro', effort: 'medium' });
