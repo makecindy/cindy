@@ -561,3 +561,28 @@ it.each([
   orcaTeamEnableRuns.background(viewId);
   unregister();
 });
+
+it('badges only the member created through the merged source route it followed from the Lead', () => {
+  const lead = 'merged-route-mark-lead';
+  const sourced: TeamEnableMember[] = [
+    { id: 'merged', displayName: '合并路由开发', modelLabel: 'Anthropic', form: {
+      role: 'developer', model: 'claude-opus-5-5', agent: 'claude-code', providerId: 'anthropic', modelGroup: 'src:merged-anthropic', initialTask: '',
+    } },
+    { id: 'single', displayName: '单来源审查', form: {
+      role: 'reviewer', model: 'claude-opus-5-5', agent: 'claude-code', providerId: 'anthropic', initialTask: '',
+    } },
+  ];
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead, members: sourced, enableFirst: () => new Promise(() => {}),
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), { viewId })!;
+  void run.queue.start();
+  render(<LeadTimeline sessionId={lead} />);
+  const [mergedRow, singleRow] = screen.getAllByRole('listitem');
+  const merged = within(mergedRow!).getByRole('img', { name: 'Claude Code' });
+  expect(merged.querySelector('[data-route-source-mark] [data-model-icon="anthropic"]')).toBeTruthy();
+  const single = within(singleRow!).getByRole('img', { name: 'Claude Code' });
+  expect(single.querySelector('[data-model-icon="anthropic"]')).toBeTruthy();
+  expect(single.querySelector('[data-route-source-mark]')).toBeNull();
+});

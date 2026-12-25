@@ -397,12 +397,14 @@ export async function watchCloudGuestReconnect(guest, deviceId, authBase, store,
     }
   }
 }
-let ready;
-export function confirmCloudGuestWhenOnline(modelBase, token, serviceFetch = directFetch) {
-  if (process.platform !== "linux" || ready) return;
-  ready = (async () => {
+let confirmation;
+export function confirmCloudGuestWhenOnline(modelBase, token, serviceFetch = directFetch, signal) {
+  if (process.platform !== "linux" || signal?.aborted || (confirmation && !confirmation.signal?.aborted)) return;
+  const attempt = { signal };
+  confirmation = attempt;
+  void (async () => {
     const guest = await readCloudGuest();
-    if (!guest) return;
+    if (!guest || signal?.aborted) return;
     const base = origin(modelBase());
     if (
       (await readFile(marker(guest, "linked"), "utf8").catch(() => "")) ===
@@ -410,7 +412,7 @@ export function confirmCloudGuestWhenOnline(modelBase, token, serviceFetch = dir
     )
       return;
     const deadline = Date.now() + 3600000;
-    while (Date.now() < deadline) {
+    while (!signal?.aborted && Date.now() < deadline) {
       const access = token();
       if (access) {
         const claims = JSON.parse(
@@ -434,7 +436,7 @@ export function confirmCloudGuestWhenOnline(modelBase, token, serviceFetch = dir
               authorization: "Bearer " + access,
             },
             redirect: "error",
-            signal: AbortSignal.timeout(10000),
+            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
             body: JSON.stringify({ receipt: guest.receipt }),
           },
         ).catch(() => undefined);
@@ -442,9 +444,11 @@ export function confirmCloudGuestWhenOnline(modelBase, token, serviceFetch = dir
           const receipt = await response.json();
           if (
             receipt.status === "linked" &&
-            receipt.deviceId === claims.device
+            receipt.deviceId === claims.device &&
+            !signal?.aborted
           ) {
             await mkdir(dirFor(guest), { recursive: true, mode: 0o700 });
+            if (signal?.aborted) return;
             await writeFile(marker(guest, "linked"), guest.membershipId, {
               mode: 0o600,
             });
@@ -455,11 +459,12 @@ export function confirmCloudGuestWhenOnline(modelBase, token, serviceFetch = dir
           if (response?.status === 403 || response?.status === 410) return;
         }
       }
+      if (signal?.aborted) return;
       await new Promise((resolve) => setTimeout(resolve, 5000).unref());
     }
   })()
     .catch(() => {})
     .finally(() => {
-      ready = undefined;
+      if (confirmation === attempt) confirmation = undefined;
     });
 }

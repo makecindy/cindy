@@ -28,6 +28,7 @@ import { openCindyPackageFile } from '@/cindy-brain/importCindyFile';
 import { toast } from '@/lib/toast';
 import { isCindyPackageFilePath } from '../../../shared/cindyFile';
 import {
+  canRevealChatFileInFolder,
   isSafetyDowngradedAttachment,
   saveChatAttachmentWithToasts,
 } from '@/lib/chatAttachmentSave';
@@ -92,6 +93,8 @@ export function FileLightbox({
   const kind = attachmentPreviewKind(filePath);
   const isCindyPackage = isCindyPackageFilePath(filePath);
   const downloadOnly = isSafetyDowngradedAttachment({ name, path: filePath });
+  const canRevealInFolder =
+    Boolean(local) && canRevealChatFileInFolder(ctx.origin, { name, path: filePath });
   const rereadLocal = useRef<(() => void) | null>(null);
   const onRefreshedRef = useRef(onRefreshed);
   onRefreshedRef.current = onRefreshed;
@@ -354,9 +357,9 @@ export function FileLightbox({
                 </DropdownMenuItem>
               )}
               <DropdownMenuItem
-                disabled={!local || downloadOnly}
+                disabled={!canRevealInFolder}
                 onClick={() => {
-                  if (local) void revealFileInFolder(local, t);
+                  if (local && canRevealInFolder) void revealFileInFolder(local, t);
                 }}
               >
                 {t('chat.lightbox.openInExplorer')}
