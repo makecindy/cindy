@@ -714,13 +714,21 @@ export function useAskUserDictation(
     const stopping = (async () => {
       try {
         const completion = completionRef.current;
+        const stopSettled = async (): Promise<boolean | null> => {
+          if (attemptRef.current !== attempt) return false;
+          if (stateRef.current === 'submitting') return null;
+          if (stateRef.current === 'done') return completion ? await completion.promise : true;
+          return false;
+        };
         await stopEngine();
         await (completion ? Promise.race([startReadyRef.current, completion.promise]) : startReadyRef.current);
-        if (attemptRef.current !== attempt) return false;
+        const settledAfterStart = await stopSettled();
+        if (settledAfterStart !== null) return settledAfterStart;
         const settings = getVoiceInputSettings();
         if (settings.playInteractionSound) playVoiceInputEndCue();
         await stopEngine();
-        if (attemptRef.current !== attempt) return false;
+        const settledAfterDrain = await stopSettled();
+        if (settledAfterDrain !== null) return settledAfterDrain;
         if (hasCaptureSoundRef.current?.()) hasRecordingContentRef.current = true;
         if (!hasRecordingContentRef.current) {
           const silentAudioMs = silentAudioMsRef.current;
@@ -746,11 +754,13 @@ export function useAskUserDictation(
                 );
               });
             }
+            if (attemptRef.current !== attempt) return false;
+            if (stateRef.current === 'error' || stateRef.current === 'idle') return false;
             reportError(t('voiceInputOverlay.noSoundDetectedCheckMicrophone'));
-            setVoiceState('done');
-            return completion ? await completion.promise : true;
+            setVoiceState('error');
+            return false;
           }
-          log.info('silent recording ended without ASR finalization', diagnostic);
+          log.info('ask-user voice input stopped after short silence', diagnostic);
         }
         if (runIdRef.current) {
           if (stateRef.current === 'listening') setVoiceState('submitting');
