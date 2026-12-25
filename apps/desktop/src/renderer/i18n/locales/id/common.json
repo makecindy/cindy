@@ -3422,7 +3422,9 @@
         "downloadingTooltip": "Mengunduh di latar belakang — mulai ulang dari jendela utama setelah selesai",
         "downloadingTooltipVersion": "Mengunduh {{version}} di latar belakang — mulai ulang dari jendela utama setelah selesai",
         "readyTooltip": "Pembaruan siap — mulai ulang dari jendela utama untuk menerapkan",
-        "readyTooltipVersion": "Pembaruan {{version}} siap — mulai ulang dari jendela utama untuk menerapkan"
+        "readyTooltipVersion": "Pembaruan {{version}} siap — mulai ulang dari jendela utama untuk menerapkan",
+        "downloadingProgressLabel": "Unduhan pembaruan",
+        "downloadingProgressLabelVersion": "Mengunduh versi {{version}}"
       },
       "hostVersionLabel": "Versi {{name}} di layanan latar belakang",
       "hostHarnessUpdateUnavailable": "Layanan latar belakang Cindy mengelola pembaruan mesin. Versi ini belum mendukung pembaruan dari klien desktop.",
@@ -14178,7 +14180,13 @@
       "confirmAria": "Mulai ulang dan terapkan pembaruan; tugas percakapan yang memenuhi syarat akan berlanjut otomatis, sedangkan pekerjaan latar belakang akan dihentikan",
       "cancelAria": "Batalkan pembaruan",
       "dismiss": "Nanti saja",
-      "dismissAria": "Tutup pemberitahuan pembaruan untuk sekarang"
+      "dismissAria": "Tutup pemberitahuan pembaruan untuk sekarang",
+      "downloadingTitle": "Mengunduh versi {{version}}",
+      "downloadingTitleNoVersion": "Mengunduh pembaruan",
+      "downloadingSubtitle": "Mulai ulang untuk memperbarui setelah unduhan selesai",
+      "downloadingLabel": "Kemajuan unduhan",
+      "downloadingTooltip": "Mengunduh pembaruan",
+      "downloadingTooltipVersion": "Mengunduh pembaruan {{version}}"
     },
     "notice": {
       "title": "Yang baru",

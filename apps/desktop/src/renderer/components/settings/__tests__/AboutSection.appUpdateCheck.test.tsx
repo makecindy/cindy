@@ -15,10 +15,22 @@ const requestUpdateBannerReveal = vi.hoisted(() => vi.fn());
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     i18n: { language: 'zh-CN' },
-    t: (key: string, values?: { version?: string; progress?: number; document?: string }) => {
+    t: (
+      key: string,
+      values?: {
+        version?: string;
+        progress?: number;
+        document?: string;
+        done?: string;
+        total?: string;
+        attempt?: number;
+      },
+    ) => {
       if (values?.version !== undefined) return `${key}:${values.version}`;
       if (values?.progress !== undefined) return `${key}:${values.progress}`;
       if (values?.document !== undefined) return `${key}:${values.document}`;
+      if (values?.done !== undefined) return `${key}:${values.done}/${values.total}`;
+      if (values?.attempt !== undefined) return `${key}:${values.attempt}`;
       return key;
     },
   }),
@@ -52,7 +64,13 @@ vi.mock('../PiKernelVersionRow', () => ({ PiKernelVersionRow: () => null }));
 import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
 import { AboutSection } from '../AboutSection';
 
-type StatusPayload = { status: string; version?: string; progress?: number; errorCode?: string };
+type StatusPayload = {
+  status: string;
+  version?: string;
+  downloadingVersion?: string;
+  progress?: number;
+  errorCode?: string;
+};
 type DownloadPayload = {
   phase: string;
   loaded: number;
@@ -60,6 +78,8 @@ type DownloadPayload = {
   percent: number | null;
   speedBps: number;
   etaSeconds: number | null;
+  attempt?: number;
+  retryReason?: string;
 };
 type ProgressPayload = {
   progress: number;
@@ -75,7 +95,13 @@ type ProgressListener = (payload: ProgressPayload) => void;
 describe('AboutSection app version check-for-updates control', () => {
   let statusListeners: Set<StatusListener>;
   let progressListeners: Set<ProgressListener>;
-  let mainSnapshot: { status: string; version?: string; errorCode?: string };
+  let mainSnapshot: {
+    status: string;
+    version?: string;
+    downloadingVersion?: string;
+    download?: DownloadPayload;
+    errorCode?: string;
+  };
   let checkForUpdate: ReturnType<typeof vi.fn>;
   let relaunchToUpdate: ReturnType<typeof vi.fn>;
   let getUpdateStatus: ReturnType<typeof vi.fn>;
@@ -508,6 +534,221 @@ describe('AboutSection app version check-for-updates control', () => {
     expect(
       screen.getByRole('button', { name: 'settings.about.checkForUpdates.downloadingProgress:30' }),
     ).toBeTruthy();
+  });
+
+  it('shows full trusted download progress, bytes and phases in the update row', async () => {
+    const MB = 1024 * 1024;
+    render(<AboutSection />);
+    await screen.findByRole('button', { name: 'settings.about.checkForUpdates.button' });
+
+    emitStatus({ status: 'downloading', version: '0.1.192', progress: 68 });
+    emitProgress({
+      progress: 68,
+      received: 20 * MB,
+      total: 100 * MB,
+      download: {
+        phase: 'downloading',
+        loaded: 20 * MB,
+        total: 100 * MB,
+        percent: 20,
+        speedBps: 2 * MB,
+        etaSeconds: 40,
+      },
+    });
+
+    expect(
+      screen.getByRole('button', { name: 'settings.about.checkForUpdates.downloadingProgress:20' }),
+    ).toBeTruthy();
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('20');
+    expect(screen.getByText('20%')).toBeTruthy();
+    expect(screen.getByText('downloadProgress.bytes:20 MB/100 MB')).toBeTruthy();
+    expect(screen.getByText(/downloadProgress.eta/)).toBeTruthy();
+
+    emitProgress({
+      progress: 68,
+      received: 20 * MB,
+      total: 100 * MB,
+      download: {
+        phase: 'retrying',
+        loaded: 20 * MB,
+        total: 100 * MB,
+        percent: 20,
+        speedBps: 0,
+        etaSeconds: null,
+        attempt: 2,
+        retryReason: 'network',
+      },
+    });
+    expect(screen.getByText('downloadProgress.retry.network')).toBeTruthy();
+    expect(screen.getByText('downloadProgress.attempt:2')).toBeTruthy();
+
+    emitProgress({
+      progress: 68,
+      received: 20 * MB,
+      total: 100 * MB,
+      download: {
+        phase: 'verifying',
+        loaded: 20 * MB,
+        total: 100 * MB,
+        percent: 20,
+        speedBps: 0,
+        etaSeconds: null,
+      },
+    });
+    expect(screen.getByText('downloadProgress.phase.verifying')).toBeTruthy();
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('20');
+  });
+
+  it('shows downloaded bytes without an inferred percentage when the total is unknown', async () => {
+    const MB = 1024 * 1024;
+    render(<AboutSection />);
+    await screen.findByRole('button', { name: 'settings.about.checkForUpdates.button' });
+
+    emitStatus({ status: 'downloading', version: '0.1.192', progress: 27 });
+    emitProgress({
+      progress: 27,
+      received: 12 * MB,
+      total: 0,
+      download: {
+        phase: 'downloading',
+        loaded: 12 * MB,
+        total: null,
+        percent: 27,
+        speedBps: 1024,
+        etaSeconds: null,
+      },
+    });
+
+    expect(screen.getByText('12 MB')).toBeTruthy();
+    expect(screen.queryByText('27%')).toBeNull();
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBeNull();
+  });
+
+  it('restores download progress and target version from the status snapshot after remounting mid-download', async () => {
+    const first = render(<AboutSection />);
+    await screen.findByRole('button', { name: 'settings.about.checkForUpdates.button' });
+    emitStatus({ status: 'downloading', version: '0.1.192', progress: 20 });
+    emitProgress({
+      progress: 20,
+      received: 20,
+      total: 100,
+      download: {
+        phase: 'downloading',
+        loaded: 20,
+        total: 100,
+        percent: 20,
+        speedBps: 0,
+        etaSeconds: null,
+      },
+    });
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('20');
+    first.unmount();
+
+    mainSnapshot = {
+      status: 'downloading',
+      downloadingVersion: '0.1.193',
+      download: {
+        phase: 'downloading',
+        loaded: 55,
+        total: 100,
+        percent: 55,
+        speedBps: 10,
+        etaSeconds: 5,
+      },
+    };
+    render(<AboutSection />);
+
+    const button = await screen.findByRole('button', {
+      name: 'settings.about.checkForUpdates.downloadingProgress:55',
+    });
+    expect(button.getAttribute('title')).toBe(
+      'settings.about.checkForUpdates.downloadingTooltipVersion:0.1.193',
+    );
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('55');
+    expect(
+      screen.getByText('settings.about.checkForUpdates.downloadingProgressLabelVersion:0.1.193'),
+    ).toBeTruthy();
+  });
+
+  it('restores superseding progress and the new target version from the status snapshot', async () => {
+    mainSnapshot = {
+      status: 'superseding',
+      version: '0.1.192',
+      downloadingVersion: '0.1.193',
+      download: {
+        phase: 'downloading',
+        loaded: 30,
+        total: 100,
+        percent: 30,
+        speedBps: 10,
+        etaSeconds: 7,
+      },
+    };
+    render(<AboutSection />);
+
+    const button = await screen.findByRole('button', {
+      name: 'settings.about.checkForUpdates.downloadingProgress:30',
+    });
+    expect(button.getAttribute('title')).toBe(
+      'settings.about.checkForUpdates.downloadingTooltipVersion:0.1.193',
+    );
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('30');
+  });
+
+  it('clears the progress display when the download finishes or fails', async () => {
+    render(<AboutSection />);
+    await screen.findByRole('button', { name: 'settings.about.checkForUpdates.button' });
+
+    mainSnapshot = { status: 'downloading', downloadingVersion: '0.1.192' };
+    emitStatus({ status: 'downloading', version: '0.1.192', progress: 42 });
+    emitProgress({
+      progress: 42,
+      received: 42,
+      total: 100,
+      download: {
+        phase: 'downloading',
+        loaded: 42,
+        total: 100,
+        percent: 42,
+        speedBps: 0,
+        etaSeconds: null,
+      },
+    });
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('42');
+
+    mainSnapshot = { status: 'ready', version: '0.1.192' };
+    emitStatus({ status: 'ready', version: '0.1.192' });
+    expect(
+      screen.getByRole('button', { name: 'settings.about.checkForUpdates.ready' }),
+    ).toBeTruthy();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+
+    mainSnapshot = { status: 'downloading', downloadingVersion: '0.1.193' };
+    emitStatus({ status: 'downloading', version: '0.1.193', progress: 10 });
+    emitProgress({
+      progress: 10,
+      received: 10,
+      total: 100,
+      download: {
+        phase: 'downloading',
+        loaded: 10,
+        total: 100,
+        percent: 10,
+        speedBps: 0,
+        etaSeconds: null,
+      },
+    });
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('10');
+
+    mainSnapshot = { status: 'error' };
+    emitProgress({ progress: 10, received: 10, total: 100, failed: true, error: 'NETWORK' });
+    await waitFor(() => {
+      const recovered = screen.getByRole('button', {
+        name: 'settings.about.checkForUpdates.button',
+      });
+      expect(recovered.hasAttribute('disabled')).toBe(false);
+    });
+    expect(screen.queryByRole('progressbar')).toBeNull();
   });
 
   it('omits the check button when checkForUpdate API is unavailable', async () => {

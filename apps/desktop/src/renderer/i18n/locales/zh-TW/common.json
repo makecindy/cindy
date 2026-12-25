@@ -3387,7 +3387,9 @@
         "downloadingTooltip": "新版本正在背景下載，完成後可在主畫面重新啟動更新",
         "downloadingTooltipVersion": "新版本 {{version}} 正在背景下載，完成後可在主畫面重新啟動更新",
         "readyTooltip": "新版本已就緒，可在主畫面重新啟動以套用更新",
-        "readyTooltipVersion": "新版本 {{version}} 已就緒，可在主畫面重新啟動以套用更新"
+        "readyTooltipVersion": "新版本 {{version}} 已就緒，可在主畫面重新啟動以套用更新",
+        "downloadingProgressLabel": "更新下載進度",
+        "downloadingProgressLabelVersion": "正在下載新版本 {{version}}"
       },
       "hostVersionLabel": "背景服務的 {{name}} 版本",
       "hostHarnessUpdateUnavailable": "引擎由 Cindy 背景服務更新，此版本暫不支援從視窗更新。",
@@ -14127,7 +14129,13 @@
       "confirmAria": "重啟並套用更新；符合條件的對話任務會在重啟後自動繼續，背景工作會被中止",
       "cancelAria": "取消更新",
       "dismiss": "稍後再說",
-      "dismissAria": "關閉更新提示，稍後再決定"
+      "dismissAria": "關閉更新提示，稍後再決定",
+      "downloadingTitle": "正在下載新版本 {{version}}",
+      "downloadingTitleNoVersion": "正在下載新版本",
+      "downloadingSubtitle": "下載完成後可重新啟動更新",
+      "downloadingLabel": "下載進度",
+      "downloadingTooltip": "正在下載更新",
+      "downloadingTooltipVersion": "正在下載更新 {{version}}"
     },
     "notice": {
       "title": "更新公告",

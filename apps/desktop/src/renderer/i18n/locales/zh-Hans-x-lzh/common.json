@@ -3387,7 +3387,9 @@
         "downloadingTooltip": "新版方于后台取之，毕后可于主界面重启更新",
         "downloadingTooltipVersion": "新版 {{version}} 方于后台取之，毕后可于主界面重启更新",
         "readyTooltip": "新版已就，可于主界面重启以竟更新",
-        "readyTooltipVersion": "新版 {{version}} 已就，可于主界面重启以竟更新"
+        "readyTooltipVersion": "新版 {{version}} 已就，可于主界面重启以竟更新",
+        "downloadingProgressLabel": "更新取進",
+        "downloadingProgressLabelVersion": "方取新版 {{version}}"
       },
       "hostVersionLabel": "后台服务的 {{name}} 版本",
       "hostHarnessUpdateUnavailable": "引擎由 Cindy 后台服务更新，此版暂不能经窗口更新。",
@@ -14127,7 +14129,13 @@
       "confirmAria": "重启并施更新；合条件之对话事务将于重启后自续，幕后之务则止",
       "cancelAria": "罢更新",
       "dismiss": "容后再议",
-      "dismissAria": "阖更新之告，容后再定"
+      "dismissAria": "阖更新之告，容后再定",
+      "downloadingTitle": "方取新版 {{version}}",
+      "downloadingTitleNoVersion": "方取新版",
+      "downloadingSubtitle": "取畢可重啟更新",
+      "downloadingLabel": "取進",
+      "downloadingTooltip": "方取更新",
+      "downloadingTooltipVersion": "方取更新 {{version}}"
     },
     "notice": {
       "title": "新版之告",

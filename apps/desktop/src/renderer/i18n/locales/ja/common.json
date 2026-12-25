@@ -3387,7 +3387,9 @@
         "downloadingTooltip": "新しいバージョンをバックグラウンドでダウンロード中です。完了後にメイン画面から再起動して適用できます",
         "downloadingTooltipVersion": "新しいバージョン {{version}} をバックグラウンドでダウンロード中です。完了後にメイン画面から再起動して適用できます",
         "readyTooltip": "更新の準備ができました。メイン画面から再起動して適用できます",
-        "readyTooltipVersion": "新しいバージョン {{version}} の準備ができました。メイン画面から再起動して適用できます"
+        "readyTooltipVersion": "新しいバージョン {{version}} の準備ができました。メイン画面から再起動して適用できます",
+        "downloadingProgressLabel": "更新のダウンロード",
+        "downloadingProgressLabelVersion": "バージョン {{version}} をダウンロード中"
       },
       "hostVersionLabel": "バックグラウンドサービスの {{name}} バージョン",
       "hostHarnessUpdateUnavailable": "エンジンは Cindy バックグラウンドサービスが更新します。このバージョンではデスクトップから更新できません。",
@@ -14127,7 +14129,13 @@
       "confirmAria": "再起動して更新を適用します。再開条件を満たす会話タスクは自動再開されますが、バックグラウンド処理は停止されます",
       "cancelAria": "更新をキャンセル",
       "dismiss": "後で",
-      "dismissAria": "更新通知を一時的に閉じる"
+      "dismissAria": "更新通知を一時的に閉じる",
+      "downloadingTitle": "バージョン {{version}} をダウンロード中",
+      "downloadingTitleNoVersion": "更新をダウンロード中",
+      "downloadingSubtitle": "ダウンロード完了後に再起動して更新できます",
+      "downloadingLabel": "ダウンロードの進行状況",
+      "downloadingTooltip": "更新をダウンロード中",
+      "downloadingTooltipVersion": "更新 {{version}} をダウンロード中"
     },
     "notice": {
       "title": "更新情報",

@@ -10,6 +10,7 @@ export function useUpdateStatus() {
   const [errorCode, setErrorCode] = useState<string | undefined>();
   const [progress, setProgress] = useState<number | undefined>();
   const [download, setDownload] = useState<DownloadProgress | undefined>();
+  const [downloadingVersion, setDownloadingVersion] = useState<string | undefined>();
 
   useEffect(() => {
     const api = window.electronAPI;
@@ -50,9 +51,13 @@ export function useUpdateStatus() {
             setVersion(undefined);
           }
           setErrorCode(snapshot.errorCode);
-          if (nextStatus !== 'downloading' && nextStatus !== 'superseding') {
+          if (nextStatus === 'downloading' || nextStatus === 'superseding') {
+            if (snapshot.download) setDownload(snapshot.download);
+            if (snapshot.downloadingVersion) setDownloadingVersion(snapshot.downloadingVersion);
+          } else {
             setProgress(undefined);
             setDownload(undefined);
+            setDownloadingVersion(undefined);
           }
         }
       }).catch(() => {});
@@ -78,14 +83,21 @@ export function useUpdateStatus() {
         }
         setErrorCode(payload.errorCode);
         setProgress(typeof payload.progress === 'number' ? payload.progress : undefined);
-        if (payload.status !== 'downloading' && payload.status !== 'superseding')
+        if (payload.status === 'downloading' || payload.status === 'superseding') {
+          if (payload.downloadingVersion) setDownloadingVersion(payload.downloadingVersion);
+          else if (payload.status === 'downloading' && payload.version) setDownloadingVersion(payload.version);
+        } else {
           setDownload(undefined);
+          setDownloadingVersion(undefined);
+        }
       }
     });
     const unsubscribeProgress = api.onAppUpdateProgress?.((payload) => {
       if (cancelled) return;
-      if (payload?.download) setDownload(payload.download);
-      if (payload?.failed || payload?.download?.phase === 'failed') {
+      const failed = Boolean(payload?.failed) || payload?.download?.phase === 'failed';
+      if (payload?.download && !failed) setDownload(payload.download);
+      if (failed) {
+        setDownload(undefined);
         syncStatus();
       }
     });
@@ -99,5 +111,5 @@ export function useUpdateStatus() {
     };
   }, []);
 
-  return { status, version, errorCode, progress, download };
+  return { status, version, errorCode, progress, download, downloadingVersion };
 }

@@ -3387,7 +3387,9 @@
         "downloadingTooltip": "새 버전을 백그라운드에서 다운로드하고 있습니다. 완료 후 메인 화면에서 재시작해 적용할 수 있습니다",
         "downloadingTooltipVersion": "새 버전 {{version}}을 백그라운드에서 다운로드하고 있습니다. 완료 후 메인 화면에서 재시작해 적용할 수 있습니다",
         "readyTooltip": "업데이트가 준비되었습니다. 메인 화면에서 재시작해 적용할 수 있습니다",
-        "readyTooltipVersion": "새 버전 {{version}}이 준비되었습니다. 메인 화면에서 재시작해 적용할 수 있습니다"
+        "readyTooltipVersion": "새 버전 {{version}}이 준비되었습니다. 메인 화면에서 재시작해 적용할 수 있습니다",
+        "downloadingProgressLabel": "업데이트 다운로드",
+        "downloadingProgressLabelVersion": "버전 {{version}} 다운로드 중"
       },
       "hostVersionLabel": "백그라운드 서비스의 {{name}} 버전",
       "hostHarnessUpdateUnavailable": "Cindy 백그라운드 서비스가 엔진을 업데이트합니다. 이 버전에서는 데스크톱에서 업데이트할 수 없습니다.",
@@ -14127,7 +14129,13 @@
       "confirmAria": "다시 시작하여 업데이트 적용; 재개 조건을 충족하는 대화 작업은 자동으로 이어지지만 백그라운드 작업은 중단됩니다",
       "cancelAria": "업데이트 취소",
       "dismiss": "나중에",
-      "dismissAria": "업데이트 알림 일시 숨김"
+      "dismissAria": "업데이트 알림 일시 숨김",
+      "downloadingTitle": "버전 {{version}} 다운로드 중",
+      "downloadingTitleNoVersion": "업데이트 다운로드 중",
+      "downloadingSubtitle": "다운로드가 완료되면 재시작하여 업데이트할 수 있습니다",
+      "downloadingLabel": "다운로드 진행 상황",
+      "downloadingTooltip": "업데이트 다운로드 중",
+      "downloadingTooltipVersion": "업데이트 {{version}} 다운로드 중"
     },
     "notice": {
       "title": "업데이트 소식",

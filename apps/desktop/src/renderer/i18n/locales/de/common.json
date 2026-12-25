@@ -3425,7 +3425,9 @@
         "downloadingTooltip": "Wird im Hintergrund heruntergeladen — nach Abschluss im Hauptfenster neu starten",
         "downloadingTooltipVersion": "Version {{version}} wird im Hintergrund heruntergeladen — nach Abschluss im Hauptfenster neu starten",
         "readyTooltip": "Update ist bereit — im Hauptfenster neu starten, um es anzuwenden",
-        "readyTooltipVersion": "Update {{version}} ist bereit — im Hauptfenster neu starten, um es anzuwenden"
+        "readyTooltipVersion": "Update {{version}} ist bereit — im Hauptfenster neu starten, um es anzuwenden",
+        "downloadingProgressLabel": "Update-Download",
+        "downloadingProgressLabelVersion": "Version {{version}} wird heruntergeladen"
       },
       "hostVersionLabel": "{{name}}-Version im Hintergrunddienst",
       "hostHarnessUpdateUnavailable": "Der Cindy-Hintergrunddienst verwaltet Engine-Updates. Diese Version unterstützt keine Updates über den Desktop-Client.",
@@ -14195,7 +14197,13 @@
       "confirmAria": "Neu starten und Update anwenden; Geeignete Gesprächsaufgaben werden automatisch fortgesetzt, Hintergrundarbeit wird beendet",
       "cancelAria": "Update abbrechen",
       "dismiss": "Später",
-      "dismissAria": "Update-Banner vorerst schließen"
+      "dismissAria": "Update-Banner vorerst schließen",
+      "downloadingTitle": "Version {{version}} wird heruntergeladen",
+      "downloadingTitleNoVersion": "Update wird heruntergeladen",
+      "downloadingSubtitle": "Nach Abschluss neu starten, um zu aktualisieren",
+      "downloadingLabel": "Downloadfortschritt",
+      "downloadingTooltip": "Update wird heruntergeladen",
+      "downloadingTooltipVersion": "Update {{version}} wird heruntergeladen"
     },
     "notice": {
       "title": "Neuigkeiten",

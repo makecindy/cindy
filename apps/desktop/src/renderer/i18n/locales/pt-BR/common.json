@@ -3473,7 +3473,9 @@
         "downloadingTooltip": "Baixando em segundo plano — reinicie pela janela principal quando terminar",
         "downloadingTooltipVersion": "Baixando {{version}} em segundo plano — reinicie pela janela principal quando terminar",
         "readyTooltip": "Atualização pronta — reinicie pela janela principal para aplicar",
-        "readyTooltipVersion": "Atualização {{version}} pronta — reinicie pela janela principal para aplicar"
+        "readyTooltipVersion": "Atualização {{version}} pronta — reinicie pela janela principal para aplicar",
+        "downloadingProgressLabel": "Download da atualização",
+        "downloadingProgressLabelVersion": "Baixando a versão {{version}}"
       },
       "hostVersionLabel": "Versão do {{name}} no serviço em segundo plano",
       "hostHarnessUpdateUnavailable": "O serviço em segundo plano do Cindy gerencia as atualizações dos mecanismos. Esta versão não permite atualizá-los pelo cliente desktop.",
@@ -14317,7 +14319,13 @@
       "confirmAria": "Reiniciar e aplicar a atualização; conversas elegíveis serão retomadas automaticamente, enquanto trabalhos em segundo plano serão encerrados",
       "cancelAria": "Cancelar atualização",
       "dismiss": "Mais tarde",
-      "dismissAria": "Fechar aviso de atualização por enquanto"
+      "dismissAria": "Fechar aviso de atualização por enquanto",
+      "downloadingTitle": "Baixando a versão {{version}}",
+      "downloadingTitleNoVersion": "Baixando atualização",
+      "downloadingSubtitle": "Reinicie para atualizar quando o download terminar",
+      "downloadingLabel": "Progresso do download",
+      "downloadingTooltip": "Baixando atualização",
+      "downloadingTooltipVersion": "Baixando atualização {{version}}"
     },
     "notice": {
       "title": "Novidades",

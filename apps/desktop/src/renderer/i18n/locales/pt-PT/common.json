@@ -3473,7 +3473,9 @@
         "downloadingTooltip": "A transferir em segundo plano — reinicie a partir da janela principal quando terminar",
         "downloadingTooltipVersion": "A transferir {{version}} em segundo plano — reinicie a partir da janela principal quando terminar",
         "readyTooltip": "Atualização pronta — reinicie a partir da janela principal para aplicar",
-        "readyTooltipVersion": "Atualização {{version}} pronta — reinicie a partir da janela principal para aplicar"
+        "readyTooltipVersion": "Atualização {{version}} pronta — reinicie a partir da janela principal para aplicar",
+        "downloadingProgressLabel": "Transferência da atualização",
+        "downloadingProgressLabelVersion": "A transferir a versão {{version}}"
       },
       "hostVersionLabel": "Versão do {{name}} no serviço em segundo plano",
       "hostHarnessUpdateUnavailable": "O serviço em segundo plano do Cindy gere as atualizações dos motores. Esta versão não permite atualizar pelo cliente de computador.",
@@ -14317,7 +14319,13 @@
       "confirmAria": "Reiniciar e aplicar a atualização; as conversas elegíveis serão retomadas automaticamente, enquanto o trabalho em segundo plano será terminado",
       "cancelAria": "Cancelar atualização",
       "dismiss": "Mais tarde",
-      "dismissAria": "Fechar a faixa de atualização por agora"
+      "dismissAria": "Fechar a faixa de atualização por agora",
+      "downloadingTitle": "A transferir a versão {{version}}",
+      "downloadingTitleNoVersion": "A transferir atualização",
+      "downloadingSubtitle": "Reinicie para atualizar quando a transferência terminar",
+      "downloadingLabel": "Progresso da transferência",
+      "downloadingTooltip": "A transferir atualização",
+      "downloadingTooltipVersion": "A transferir atualização {{version}}"
     },
     "notice": {
       "title": "Novidades",

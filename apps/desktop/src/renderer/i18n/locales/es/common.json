@@ -3473,7 +3473,9 @@
         "downloadingTooltip": "Descargando en segundo plano — reinicia desde la ventana principal al terminar",
         "downloadingTooltipVersion": "Descargando {{version}} en segundo plano — reinicia desde la ventana principal al terminar",
         "readyTooltip": "Actualización lista — reinicia desde la ventana principal para aplicarla",
-        "readyTooltipVersion": "Actualización {{version}} lista — reinicia desde la ventana principal para aplicarla"
+        "readyTooltipVersion": "Actualización {{version}} lista — reinicia desde la ventana principal para aplicarla",
+        "downloadingProgressLabel": "Descarga de la actualización",
+        "downloadingProgressLabelVersion": "Descargando la versión {{version}}"
       },
       "hostVersionLabel": "Versión de {{name}} en el servicio en segundo plano",
       "hostHarnessUpdateUnavailable": "El servicio en segundo plano de Cindy gestiona las actualizaciones de los motores. Esta versión no permite actualizarlos desde el cliente de escritorio.",
@@ -14317,7 +14319,13 @@
       "confirmAria": "Reiniciar y aplicar la actualización; las tareas de conversación que cumplan los requisitos continuarán automáticamente y el trabajo en segundo plano se detendrá",
       "cancelAria": "Cancelar actualización",
       "dismiss": "Más tarde",
-      "dismissAria": "Ocultar el aviso de actualización por ahora"
+      "dismissAria": "Ocultar el aviso de actualización por ahora",
+      "downloadingTitle": "Descargando la versión {{version}}",
+      "downloadingTitleNoVersion": "Descargando actualización",
+      "downloadingSubtitle": "Reinicia para actualizar cuando termine la descarga",
+      "downloadingLabel": "Progreso de descarga",
+      "downloadingTooltip": "Descargando actualización",
+      "downloadingTooltipVersion": "Descargando actualización {{version}}"
     },
     "notice": {
       "title": "¿Qué hay de nuevo?",

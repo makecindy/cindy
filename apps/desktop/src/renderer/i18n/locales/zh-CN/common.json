@@ -3387,7 +3387,9 @@
         "downloadingTooltip": "新版本正在后台下载，完成后可在主界面重启更新",
         "downloadingTooltipVersion": "新版本 {{version}} 正在后台下载，完成后可在主界面重启更新",
         "readyTooltip": "新版本已就绪，可在主界面重启以应用更新",
-        "readyTooltipVersion": "新版本 {{version}} 已就绪，可在主界面重启以应用更新"
+        "readyTooltipVersion": "新版本 {{version}} 已就绪，可在主界面重启以应用更新",
+        "downloadingProgressLabel": "更新下载进度",
+        "downloadingProgressLabelVersion": "正在下载新版本 {{version}}"
       },
       "hostVersionLabel": "后台服务的 {{name}} 版本",
       "hostHarnessUpdateUnavailable": "引擎由 Cindy 后台服务更新，本版本暂不支持从窗口更新。",
@@ -14127,7 +14129,13 @@
       "confirmAria": "重启并应用更新；符合条件的对话任务会在重启后自动继续，后台工作会被中止",
       "cancelAria": "取消更新",
       "dismiss": "稍后再说",
-      "dismissAria": "关闭更新提示，稍后再决定"
+      "dismissAria": "关闭更新提示，稍后再决定",
+      "downloadingTitle": "正在下载新版本 {{version}}",
+      "downloadingTitleNoVersion": "正在下载新版本",
+      "downloadingSubtitle": "下载完成后可重启更新",
+      "downloadingLabel": "下载进度",
+      "downloadingTooltip": "正在下载更新",
+      "downloadingTooltipVersion": "正在下载更新 {{version}}"
     },
     "notice": {
       "title": "更新公告",

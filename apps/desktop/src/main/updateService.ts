@@ -125,6 +125,7 @@ type UpdateStatus = 'idle' | 'checking' | 'downloading' | 'ready' | 'superseding
 interface UpdateStatusPayload {
   status: UpdateStatus;
   version?: string;
+  downloadingVersion?: string;
   progress?: number;
   errorCode?: string;
 }
@@ -182,6 +183,7 @@ let currentStatus: UpdateStatus = 'idle';
 let readyVersion: string | undefined;
 let interruptedMacUpdate: { version: string; channelEpoch: number; applyAttempts: number } | undefined;
 let downloadingVersion: string | undefined;
+let lastDownloadProgress: DownloadProgress | undefined;
 let readyFilePath: string | undefined;
 let readyChannelEpoch: number | undefined;
 let readyTargetArch: string | undefined;
@@ -244,9 +246,16 @@ function broadcastChannelSettings(): void {
 
 function setStatus(status: UpdateStatus, extra?: Partial<UpdateStatusPayload>): void {
   currentStatus = status;
-  if (status !== 'downloading' && status !== 'superseding') downloadingVersion = undefined;
+  if (status !== 'downloading' && status !== 'superseding') {
+    downloadingVersion = undefined;
+    lastDownloadProgress = undefined;
+  }
   lastErrorCode = extra?.errorCode;
-  broadcastStatus({ status, ...extra });
+  broadcastStatus({
+    status,
+    ...extra,
+    ...(downloadingVersion ? { downloadingVersion } : {}),
+  });
   if (status === 'ready' && !startupUpdateCheckInProgress && !extra?.errorCode) {
     void evaluateAutoRelaunch('status-ready');
   }
@@ -1290,6 +1299,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
   const destPath = path.join(getUpdatesDir(), fileName);
 
   downloadingVersion = latestVersion;
+  lastDownloadProgress = undefined;
   if (!wasReady) {
     cleanOldFiles(fileName);
     setStatus('downloading', { version: latestVersion, progress: 0 });
@@ -1306,6 +1316,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
     initialPhase: 'downloading',
     total: lastTotal > 0 ? lastTotal : null,
     emit: (download) => {
+      lastDownloadProgress = download;
       if (download.phase === lastPushedPhase || download.phase === 'completed') return;
       lastPushedPhase = download.phase;
       broadcastUpdateProgress({
@@ -1317,9 +1328,15 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
       });
     },
   });
+  lastDownloadProgress = reporter.snapshot();
 
   if (!wasReady) {
-    broadcastUpdateProgress({ progress: 0, received: 0, total: lastTotal });
+    broadcastUpdateProgress({
+      progress: 0,
+      received: 0,
+      total: lastTotal,
+      download: reporter.snapshot(),
+    });
   }
 
   const normalizer = new ProgressNormalizer({
@@ -1328,16 +1345,19 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
         broadcastStatus({
           status: 'downloading',
           version: latestVersion,
+          downloadingVersion: latestVersion,
           progress,
         });
       }
       lastBar = progress;
+      const snapshot = reporter.snapshot();
+      lastDownloadProgress = snapshot;
       broadcastUpdateProgress({
         progress,
         received: lastReceived,
         total: lastTotal,
         speed: lastSpeed,
-        download: reporter.snapshot(),
+        download: snapshot,
       });
     },
   });
@@ -1354,6 +1374,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
         if (e.total !== null) lastTotal = e.total;
         lastSpeed = e.speedBps > 0 ? `${formatBytes(e.speedBps)}/s` : undefined;
         reporter.callbacks.onProgress(e);
+        lastDownloadProgress = reporter.snapshot();
         normalizer.handle(e);
       },
       onRetry: (e) => {
@@ -1457,6 +1478,8 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
       return 'ready';
     }
 
+    lastDownloadProgress = undefined;
+    downloadingVersion = undefined;
     broadcastUpdateProgress({
       progress: normalizer.getCurrent(),
       received: lastReceived,
@@ -2563,7 +2586,14 @@ export function initUpdateService({
   );
 
   ipcMain.handle('update-get-status', () => {
-    return { status: currentStatus, version: readyVersion, errorCode: lastErrorCode };
+    const downloading = currentStatus === 'downloading' || currentStatus === 'superseding';
+    return {
+      status: currentStatus,
+      version: readyVersion,
+      errorCode: lastErrorCode,
+      ...(downloading && downloadingVersion ? { downloadingVersion } : {}),
+      ...(downloading && lastDownloadProgress ? { download: { ...lastDownloadProgress } } : {}),
+    };
   });
 
   ipcMain.handle('update-auto-settings-get', () => {

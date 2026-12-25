@@ -3425,7 +3425,9 @@
         "downloadingTooltip": "Downloading in the background — restart from the main window when ready",
         "downloadingTooltipVersion": "Downloading {{version}} in the background — restart from the main window when ready",
         "readyTooltip": "Update is ready — restart from the main window to apply",
-        "readyTooltipVersion": "Update {{version}} is ready — restart from the main window to apply"
+        "readyTooltipVersion": "Update {{version}} is ready — restart from the main window to apply",
+        "downloadingProgressLabel": "Update download",
+        "downloadingProgressLabelVersion": "Downloading version {{version}}"
       },
       "hostVersionLabel": "{{name}} version (background service)",
       "hostHarnessUpdateUnavailable": "The Cindy background service manages engine updates. Updating from the desktop client is unavailable in this version.",
@@ -14194,7 +14196,13 @@
       "confirmAria": "Restart and apply the update; eligible conversation sessions will continue automatically, while background work will be stopped",
       "cancelAria": "Cancel update",
       "dismiss": "Later",
-      "dismissAria": "Dismiss update banner for now"
+      "dismissAria": "Dismiss update banner for now",
+      "downloadingTitle": "Downloading version {{version}}",
+      "downloadingTitleNoVersion": "Downloading update",
+      "downloadingSubtitle": "Restart to update when the download finishes",
+      "downloadingLabel": "Download progress",
+      "downloadingTooltip": "Downloading update",
+      "downloadingTooltipVersion": "Downloading update {{version}}"
     },
     "notice": {
       "title": "What's New",

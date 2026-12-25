@@ -103,7 +103,8 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
   const { status } = useUpdateStatus();
   const { dismissed, restore } = useUpdateBannerDismiss();
   const { state: betaChannelState } = useBetaChannelSettings();
-  const hasPendingUpdate = status === 'ready' || status === 'superseding';
+  const hasPendingUpdate =
+    status === 'ready' || status === 'superseding' || status === 'downloading';
   const isFlameReopen = hasPendingUpdate && dismissed;
   const showBetaLabel = !betaChannelState.loading && betaChannelState.enableBeta;
 

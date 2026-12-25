@@ -18,7 +18,9 @@ import {
   restoreUpdateBanner,
 } from '@/hooks/useUpdateBannerDismiss';
 
-vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }));
+vi.mock('@/lib/toast', () => ({
+  toast: { info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() },
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -30,10 +32,23 @@ vi.mock('@/hooks/useLocale', () => ({
   useLocale: () => ({ locale: 'en', effectiveLocale: 'en', setLocale: vi.fn() }),
 }));
 
+type BannerDownload = {
+  phase: string;
+  loaded: number;
+  total: number | null;
+  percent: number | null;
+  speedBps: number;
+  etaSeconds: number | null;
+  attempt?: number;
+  retryReason?: string;
+};
+
 const updateStatus = vi.hoisted(() => ({
   current: { status: 'ready', version: '1.2.3', errorCode: null } as {
     status: string;
     version?: string;
+    downloadingVersion?: string;
+    download?: BannerDownload;
     errorCode: string | null;
   },
 }));
@@ -394,5 +409,79 @@ describe('manual update check reveals banner', () => {
     expect(await screen.findByRole('button', { name: EXPANDED })).toBeTruthy();
     expect(getUpdateBannerDismissState().revealRequested).toBe(false);
     expect(isUpdateBannerPinnedFor('1.2.4')).toBe(true);
+  });
+});
+
+describe('downloading update banner', () => {
+  const download = (overrides: Partial<BannerDownload> = {}): BannerDownload => ({
+    phase: 'downloading',
+    loaded: 42,
+    total: 100,
+    percent: 42,
+    speedBps: 10,
+    etaSeconds: 8,
+    ...overrides,
+  });
+
+  it('keeps a background download quiet and shows live progress when a manual check reveals it', async () => {
+    anyActivityBlockingRelaunch.mockResolvedValue(true);
+    updateStatus.current = {
+      status: 'downloading',
+      version: '1.2.4',
+      downloadingVersion: '1.2.4',
+      download: download(),
+      errorCode: null,
+    };
+    window.electronAPI.checkForUpdate = vi.fn().mockResolvedValue({ result: 'downloading' });
+    const { rerender } = render(<UpdateBanner isCollapsed={false} />);
+
+    expect(screen.queryByRole('progressbar')).toBeNull();
+
+    await act(async () => { await checkForUpdateWithToast((key) => key); });
+    const bar = await screen.findByRole('progressbar');
+    expect(bar.getAttribute('aria-valuenow')).toBe('42');
+    expect(screen.getByText('update.banner.downloadingTitle')).toBeTruthy();
+    expect(screen.getByText('downloadProgress.bytes')).toBeTruthy();
+    expect(screen.getByText(/downloadProgress.eta/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: EXPANDED })).toBeNull();
+
+    updateStatus.current = {
+      ...updateStatus.current,
+      download: download({
+        phase: 'retrying',
+        speedBps: 0,
+        etaSeconds: null,
+        attempt: 2,
+        retryReason: 'network',
+      }),
+    };
+    rerender(<UpdateBanner isCollapsed={false} />);
+    expect(screen.getByText('downloadProgress.retry.network')).toBeTruthy();
+    expect(screen.getByText('downloadProgress.attempt')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'update.banner.dismissAria' }));
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(getUpdateBannerDismissState().reason).toBe('user');
+  });
+
+  it('shows downloading progress in the collapsed banner after a manual check reveal', async () => {
+    anyActivityBlockingRelaunch.mockResolvedValue(true);
+    updateStatus.current = {
+      status: 'downloading',
+      version: '1.2.4',
+      downloadingVersion: '1.2.4',
+      download: download(),
+      errorCode: null,
+    };
+    window.electronAPI.checkForUpdate = vi.fn().mockResolvedValue({ result: 'downloading' });
+    render(<UpdateBanner isCollapsed />);
+
+    expect(screen.queryByRole('progressbar')).toBeNull();
+
+    await act(async () => { await checkForUpdateWithToast((key) => key); });
+    const bar = await screen.findByRole('progressbar');
+    expect(bar.getAttribute('aria-valuenow')).toBe('42');
+    expect(screen.getByText('42%')).toBeTruthy();
+    expect(bar.getAttribute('aria-valuetext')).toContain('downloadProgress.bytes');
   });
 });

@@ -5,7 +5,14 @@ import { useTranslation } from 'react-i18next';
 import { Flame, Check, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Spinner } from '@/components/ui/spinner';
+import {
+  DownloadMeter,
+  DownloadRing,
+  downloadPercentLabel,
+  formatDownloadBytes,
+} from '@/components/ui/download-meter';
 import { useUpdateStatus } from '@/hooks/useUpdateStatus';
+import { initialDownloadProgress } from '../../../shared/downloadProgress';
 import { useUpdateBannerDismiss } from '@/hooks/useUpdateBannerDismiss';
 import { useDeferUpdateBannerWhileBusy } from '@/hooks/useDeferUpdateBannerWhileBusy';
 import { regionalWebsiteUrl } from '@/lib/regionalWebsiteUrl';
@@ -37,10 +44,13 @@ export function UpdateBanner({
   onOpenVersionNotice,
   autoOpenPrerequisiteDialogs = true,
 }: UpdateBannerProps) {
-  const { status, version, errorCode } = useUpdateStatus();
+  const { status, version, downloadingVersion, errorCode, download } = useUpdateStatus();
   const { effectiveLocale } = useLocale();
-  const { dismissed, dismiss, reason } = useUpdateBannerDismiss();
-  const hideUntilBusyDecision = useDeferUpdateBannerWhileBusy(status, version);
+  const { dismissed, dismiss, reason, revealRequested, pinnedByUser } = useUpdateBannerDismiss();
+  const isDownloading = status === 'downloading';
+  const downloadingTarget = isDownloading ? (downloadingVersion ?? version) : undefined;
+  const statusVersion = isDownloading ? downloadingTarget : version;
+  const hideUntilBusyDecision = useDeferUpdateBannerWhileBusy(status, statusVersion);
   const [confirming, setConfirming] = useState(false);
   const [activitySummary, setActivitySummary] = useState<RelaunchActivitySummary | null>(null);
   const relaunchProbeRef = useRef(false);
@@ -65,6 +75,27 @@ export function UpdateBanner({
   const isLinuxInstallationUnsupported =
     status === 'ready' && errorCode === 'linux_installation_unsupported';
   const isPreparing = status === 'superseding';
+  const isDownloadingRevealed =
+    isDownloading && !dismissed && (revealRequested || pinnedByUser);
+  const trustedDownload = download
+    ? typeof download.total === 'number' && download.total > 0
+      ? download
+      : { ...download, percent: null }
+    : undefined;
+  const downloadPercent = trustedDownload ? downloadPercentLabel(trustedDownload.percent) : null;
+  const meterProgress = trustedDownload ?? initialDownloadProgress('downloading', null);
+  const downloadingLabel = downloadingTarget
+    ? t('update.banner.downloadingTooltipVersion', { version: downloadingTarget })
+    : t('update.banner.downloadingTooltip');
+  const downloadingBytesNote =
+    meterProgress.phase === 'downloading'
+      ? typeof meterProgress.total === 'number' && meterProgress.total > 0
+        ? t('downloadProgress.bytes', {
+            done: formatDownloadBytes(meterProgress.loaded) || '0 KB',
+            total: formatDownloadBytes(meterProgress.total),
+          })
+        : formatDownloadBytes(meterProgress.loaded) || undefined
+      : undefined;
 
   useEffect(() => {
     if (autoOpenPrerequisiteDialogs && isLinuxInstallationUnsupported) setShowLinuxInstallationDialog(true);
@@ -126,12 +157,12 @@ export function UpdateBanner({
     relaunchEpochRef.current += 1;
     setActivitySummary(null);
     setConfirming(false);
-    dismiss(status, version ?? null);
+    dismiss(status, statusVersion ?? null);
   };
 
   const hideExpandedBanner =
     hideUntilBusyDecision
-    || (dismissed && (status === 'ready' || isPreparing));
+    || (dismissed && (status === 'ready' || isPreparing || isDownloading));
 
   const handleRelaunch = () => {
     if (isLinuxInstallationUnsupported) {
@@ -279,7 +310,7 @@ export function UpdateBanner({
     </>
   );
 
-  if (status !== 'ready' && !isPreparing && !isTranslocated && !isSpawnFailed) return null;
+  if (status !== 'ready' && !isPreparing && !isDownloadingRevealed && !isTranslocated && !isSpawnFailed) return null;
 
   if (isErrorOnly) {
     return (
@@ -315,6 +346,29 @@ export function UpdateBanner({
   }
 
   if (isCollapsed) {
+    if (isDownloadingRevealed) {
+      return withPrerequisiteDialogs(
+        <div className="flex flex-col items-center border-t border-sidebar-border">
+          <Tip text={downloadingLabel} side="right">
+            <div className="flex w-full items-center justify-center py-2">
+              <DownloadRing
+                label={downloadingLabel}
+                progress={meterProgress}
+                size={20}
+                explainRetry
+                note={downloadingBytesNote}
+                status={
+                  meterProgress.phase === 'downloading' && downloadPercent !== null
+                    ? `${downloadPercent}%`
+                    : undefined
+                }
+                className="flex flex-col gap-0.5 text-11"
+              />
+            </div>
+          </Tip>
+        </div>,
+      );
+    }
     if (confirming && !isPreparing) {
       return withPrerequisiteDialogs(
         <div className="flex flex-col items-center gap-0.5 border-t border-sidebar-border py-1.5">
@@ -378,6 +432,43 @@ export function UpdateBanner({
             </div>
           </button>
         </Tip>
+      </div>,
+    );
+  }
+
+  if (isDownloadingRevealed) {
+    return withPrerequisiteDialogs(
+      <div className="flex select-none flex-col border-t border-sidebar-border">
+        <div className="relative flex flex-col items-center gap-2.5 px-4 py-3">
+          <Tip text={t('update.banner.dismiss')} side="left">
+            <button
+              onClick={handleDismiss}
+              aria-label={t('update.banner.dismissAria')}
+              className={cn(
+                'absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full',
+                'text-sidebar-muted transition-colors hover:bg-sidebar-item-hover hover:text-foreground',
+              )}
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={2} />
+            </button>
+          </Tip>
+
+          <Spinner size={36} className="text-sidebar-muted" strokeWidth={1.5} />
+
+          <p className="text-sm font-medium text-foreground">
+            {downloadingTarget
+              ? t('update.banner.downloadingTitle', { version: downloadingTarget })
+              : t('update.banner.downloadingTitleNoVersion')}
+          </p>
+
+          <p className="text-center text-xs text-sidebar-muted">
+            {t('update.banner.downloadingSubtitle')}
+          </p>
+
+          <div className="w-full">
+            <DownloadMeter label={t('update.banner.downloadingLabel')} progress={meterProgress} />
+          </div>
+        </div>
       </div>,
     );
   }

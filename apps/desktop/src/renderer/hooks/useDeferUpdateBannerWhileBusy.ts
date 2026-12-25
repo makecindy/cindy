@@ -15,6 +15,10 @@ function isActiveUpdateStatus(status: string): boolean {
   return status === 'ready' || status === 'superseding';
 }
 
+function isRevealableUpdateStatus(status: string): boolean {
+  return status === 'downloading' || isActiveUpdateStatus(status);
+}
+
 async function probeBusy(): Promise<boolean> {
   try {
     return await window.electronAPI.anyActivityBlockingRelaunch({ silent: true });
@@ -38,12 +42,13 @@ export function useDeferUpdateBannerWhileBusy(
     && !dismissApi.isDecidedFor(versionOrNull);
 
   useEffect(() => {
-    if (!isActiveUpdateStatus(status)) return;
+    if (!isRevealableUpdateStatus(status)) return;
 
     if (getUpdateBannerDismissState().revealRequested) {
       revealRequestedUpdateBanner(status, versionOrNull, status === 'ready');
       return;
     }
+    if (!isActiveUpdateStatus(status)) return;
 
     const read = () => apiRef.current;
 
