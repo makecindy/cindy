@@ -8,6 +8,7 @@ import {
 
 import {
   DeviceLinkError,
+  isLegacyRemoteChannelDenial,
   REMOTE_AGENT_CHANNEL,
   REMOTE_AGENT_INVOKE_TIMEOUT_MS,
   REMOTE_AGENT_MAX_INLINE_PAYLOAD_CHARS,
@@ -36,6 +37,7 @@ import { LineSplitter } from '../eventLog';
 import { openPayloadFieldBytes, remoteAgentStartupTiming, type StartupPayloadStats } from '../startupTiming';
 import { isRetryableLinkError, RemoteAgentPoller, type PolledRun, type RemoteAgentInvoke } from './poller';
 import { isDeliveryBackpressure, RemoteAgentDeliveryGate } from './deliveryPressure';
+import type { PushTiming } from './pushTiming';
 import { currentScheduledModelDispatch } from './scheduledModelDispatch';
 import { MAX_REMOTE_READ_PARTIAL_BYTES, type RemoteRunReadPosition } from './readRecovery';
 
@@ -534,7 +536,7 @@ export class RemoteAgentRunClient implements PolledRun {
     });
   }
 
-  async push(frames: RemoteAgentPushFrame[]): Promise<void> {
+  async push(frames: RemoteAgentPushFrame[], timing?: PushTiming): Promise<void> {
     if (this.closed || frames.length === 0) return;
     this.pushSeq += 1;
     const seq = this.pushSeq;
@@ -544,8 +546,15 @@ export class RemoteAgentRunClient implements PolledRun {
       for (let attempt = 1; ; attempt += 1) {
         if (this.closed) return;
         try {
-          await this.deliveryGate.invoke(() => this.invoke([{ op: 'push', runId: this.runId, seq, frames,
-            ...(this.holdsRemote() ? { hold: true } : {}) }]), this.deliveryAbort.signal);
+          const observation = timing?.beginAttempt();
+          try {
+            await this.deliveryGate.invoke(() => {
+              const args = [{ op: 'push', runId: this.runId, seq, frames, ...(this.holdsRemote() ? { hold: true } : {}) }];
+              return observation ? this.invoke(args, observation.enter()) : this.invoke(args);
+            }, this.deliveryAbort.signal);
+          } finally {
+            observation?.finish();
+          }
           return;
         } catch (error) {
           this.recordInvokeTimeout(error, 'push-invoke-timeout', () => ({ pushSeq: seq, attempt }));
@@ -782,7 +791,7 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
     : typeof (error as { message?: unknown })?.message === 'string'
       ? (error as { message: string }).message
       : 'remote agent request failed';
-  if (code === 'CHANNEL_NOT_ALLOWED') {
+  if (code === 'CHANNEL_NOT_ALLOWED' && isLegacyRemoteChannelDenial(code, message)) {
     return Object.assign(
       new Error("[REMOTE_AGENT_PEER_TOO_OLD] Cindy on the other computer is too old to run agents for this computer."),
       { code: 'REMOTE_AGENT_PEER_TOO_OLD' },

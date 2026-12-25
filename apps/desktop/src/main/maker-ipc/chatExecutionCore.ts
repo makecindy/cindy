@@ -765,7 +765,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       ? availableQuotedOriginal(quoted, { ...source, threadRootId: null }) : undefined;
     const attachmentSource = original ?? legacyAttachment;
     const explicitAttachments = [source, ...(attachmentSource ? [attachmentSource] : [])];
-    const backgroundAttachments = [...others.included].reverse().filter(message => message.id !== quote?.messageId);
+    const backgroundAttachments = [...visibleOthers.included].reverse().filter(message => message.id !== quote?.messageId);
     const { attachments, explicitDownloadFailed, explicitLimitReached } = await downloadTaskAttachments(
       s.room.id, [...explicitAttachments, ...backgroundAttachments], explicitAttachments.length,
     );
@@ -906,7 +906,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     );
     return {
       rootTitleText: await quotes.titleSubject(root),
-      attachmentSources: [...rootContext.included, ...[...replies.included].reverse()].filter(m => m.id !== quote?.messageId),
+      attachmentSources: [...visibleRoot.included, ...[...visibleReplies.included].reverse()].filter(m => m.id !== quote?.messageId),
       visibleBackground: [...visibleOmitted, ...visibleLines.filter((_, i) => visibleMessages[i].id !== quote?.messageId)],
       heading: t(`bots.groupChat.assistant.${threadRootId ? first ? 'threadRecent' : 'threadNew' : first ? 'groupRecent' : 'groupNew'}`),
       background: [...omitted, ...recentLines],

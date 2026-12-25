@@ -6,6 +6,7 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -82,16 +83,24 @@ verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 
 When starting a local task on desktop, Cindy remembers the model you choose. If the saved model is unavailable, choose another available model below the input box to update the default for future tasks. When selecting a model from Recent, its historical reasoning effort applies only to the current task.
 
+### Choose where desktop engines are stored
+
+Before the first download, you can choose a shared folder for Claude Code and Codex or keep the default. To change or reset it later, open **Settings → About** and restart the app after making your choice. Existing files stay in place. Missing engines download again in the selected folder.
+
+If the app can’t verify the custom folder or engine file, the task won’t start. If the drive is disconnected or the folder has been replaced, reconnect the original drive or choose a new empty folder in **Settings → About**, then restart the app.
+
 ### Choose when to create a separate copy
 
 When you turn on a separate copy on desktop or mobile, Cindy defaults to **On demand** if the computer and engine support it. To prepare the copy up front, select **Immediately** in the branch menu. On a phone, this menu is called **Branch and workspace**.
 
-- **On demand** lets you ask about code first. Cindy reads the commit selected when you start the session. For edits, builds or tests, Cindy checks out that same commit in an isolated workspace and continues your request. The copy excludes uncommitted changes from the main folder.
+- **On demand** lets you ask about code first. Cindy reads files only at the commit selected when you start the session. Before checkout, you can also ask for local history, changed files and local branches containing that commit or any of its ancestors. For edits, builds or tests, Cindy checks out that same commit in an isolated workspace and continues your request. The copy excludes uncommitted changes from the main folder.
 - **Immediately** prepares the copy before you start. Choose this if you want to pick files with `@` from the start. Both options respect the selected sparse checkout profile when creating the copy.
 
 The permission selector shows **Read-only snapshot** while a task uses the snapshot. The browser can only read approved documentation sites, and desktop tools are unavailable. If the snapshot blocks a URL, Cindy can tell you that the request never reached the site. The selected permission mode takes effect after Cindy checks out an isolated copy.
 
-In local Claude Code tasks, Cindy asks you to confirm before creating an isolated copy from a read-only snapshot. If the snapshot blocks a repository lookup, switching to Auto keeps the snapshot in place. Ask Cindy to “request an isolated copy and continue the lookup” in the same task. Once you confirm, Cindy checks out the same commit and continues. Commands and network requests still follow your current permissions. Declining keeps the snapshot read-only. If GitHub queries are unavailable, check that the cindy-github plugin is installed, enabled and authorized.
+For local desktop tasks, the chat shows the reserved branch while checkout is pending. The branch is created at checkout. Until then, plugin calls and external access are limited. A missing tool during this stage cannot diagnose plugin installation, authorization, or gateway health.
+
+In local Claude Code tasks, Cindy asks you to confirm before creating an isolated copy from a read-only snapshot. If the snapshot blocks a repository lookup, switching to Auto keeps the snapshot in place. Ask Cindy to “request an isolated copy and continue the lookup” in the same task. Once you confirm, Cindy checks out the same commit and continues. Commands and network requests still follow your current permissions. Declining keeps the snapshot read-only. If GitHub queries are still unavailable after checkout, check that the cindy-github plugin is installed, enabled and authorized.
 
 When you select a subfolder of a Git repository on desktop, Cindy uses the selected folder directly by default. If the folder contains several repositories, select the root of the one you want to edit and turn on **New separate copy** to isolate your changes. Turning this on for a subfolder creates a copy of the enclosing repository with only the contents of the selected commit.
 
@@ -102,6 +111,8 @@ With automatic cleanup enabled, an idle worktree used by one session may hiberna
 **Done** still archives ordinary sessions under the existing rules. Open an archived session and send a message to resume it. Cindy attempts to restore the workspace first. If recovery fails, follow the recovery prompt and retry.
 
 If an automation attached to a session will run again within 10 minutes, a new result first stays in **Working** in the inbox. The session moves to **Pending** if that run does not start on time. If a run fails or needs your answer, the session moves to **Pending** right away.
+
+At other times, an automation that runs in the background does not move the session. The row only shows that it is running. A session moves when you send a message, a new result arrives, or it needs you. Your phone and computer use the same order.
 
 In your phone’s inbox, swipe left on a pinned session, a session linked to a chat, or one with an active automation and tap **Done**. If the computer has newer activity, Cindy refreshes the list, keeps the session open and leaves new replies unread. A brief notice appears at the bottom of the list. Review the updates and tap **Done** again if you’re finished.
 
@@ -131,7 +142,7 @@ If you enable automatic worktree cleanup, processed tasks may hibernate after yo
 
 Select a model beside the message box and send your next message. If the engine changes, select the switch notice in the conversation to inspect the handoff. If a work log count appears, select the heading below it for details. When you switch back, the notice distinguishes a resumed session with updates from one with condensed updates. You can still scroll up to read the original messages.
 
-On desktop, if Cindy can’t verify how much context your Pi task uses, your message stays in the queue. Click **Select a model and provider** and choose the original model or one with an equally large or larger context window. Retry the queued message when you’re ready. To use a smaller window, start a new task.
+On desktop, if Cindy can’t verify how much context your Pi task uses, your message stays in the queue. Click **Select a model and provider** and choose the original model or one with an equally large or larger context window. Retry the queued message when you’re ready. To use a smaller window, start a new task. A buddy’s main conversation is a long-lived shared session, so starting a new task is not a workaround; open buddy settings and choose **Restart buddy** to rebuild the context (conversation history and pending messages are kept, and the failed pending model switch is cleared), then choose an available model or one with a smaller context window and send again.
 
 If a model reaches its usage limit on your phone, the notice may show an automatic retry time. Wait until then or tap **Cancel Auto-Retry** to stop this retry. Tap the heading to see error details, retry manually, or open diagnostics.
 
@@ -150,6 +161,12 @@ If Claude Code says the current sign-in can’t resume the session, switch back 
 
 For an idle plugin-engine (ACP) task that uses a shared model or an engine running on another computer, click the context ring or type `/compact` on desktop. The engine compacts the original session when it supports the command. Leave out any extra instructions.
 
+## Merge task commits locally
+
+In desktop branch review for a local worktree task, select a local target independently of the comparison branch. Preview the commit and file counts, then confirm the fast-forward. Uncommitted edits stay in the task. Nothing is pushed and the worktree is retained.
+
+If the target has pending edits or a Git operation in progress, handle those first and preview again. Diverged branches require a manual merge or rebase.
+
 ## Restore an archived task’s worktree
 
 Open the archived task and select **Restore worktree** in the banner. If another task is still using the worktree, or Cindy cannot verify whether one is, recovery pauses and the saved draft stays in the snapshot. If the worktree folder changed after the snapshot was saved, Cindy leaves it as is rather than overwrite it, and the banner says so. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.
@@ -159,6 +176,10 @@ Open the archived task and select **Restore worktree** in the banner. If another
 On desktop, right-click a local file link in a message. Choose **Open with** followed by the plugin name. If several plugins support the extension, you can choose one each time. This leaves your default and click behavior unchanged.
 
 Only enabled plugins with permission to open that file type appear. If the selected plugin can’t open it, choose another option from the menu. Files on another computer and cached attachments don’t offer plugin actions.
+
+## Open a side chat with a buddy
+
+After the first reply finishes in your main one-to-one chat with a buddy, use **+** in the right sidebar and select **New side chat**, select text in a reply and choose **Side chat**, or enter `/side`. Selected text becomes a quote, and text after `/side` becomes a draft question. The side chat uses earlier completed turns as context, and the main chat can keep running.
 
 ## Return to an earlier question
 
@@ -208,3 +229,9 @@ Click a thread reply link in a message to open the thread at that reply. Send yo
 ## Pin a buddy
 
 Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddies on this computer or another connected computer. Your other devices show the same pin when they connect to the computer that runs the buddy. Unpin from any connected device to update the others.
+
+## Remove empty local projects
+
+Open any local project’s settings in the sidebar and choose **Remove empty local projects**. Each entry shows **No sessions** or **Archived sessions only**. Active sessions hidden by filters still count.
+
+Select projects and choose **Review selection**. Check the folder paths and choose **Remove project**. This clears each selected project’s alias, icon, pin and recent folder entry. Sessions and files are kept. If any projects remain listed after removal, check them for new active sessions and review their settings before trying again.

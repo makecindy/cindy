@@ -178,7 +178,15 @@ function listParagraphs(
     const marker = numbering ? { numbering } : { bullet: { level } };
     let markerWritten = false;
     const writeMarker = (children: ParagraphChild[]): void => {
-      out.push(new Paragraph({ children, ...marker, spacing: { after: 60 } }));
+      out.push(
+        new Paragraph({
+          children: item.task
+            ? [new TextRun({ text: item.checked ? '☑ ' : '☐ ' }), ...children]
+            : children,
+          ...marker,
+          spacing: { after: 60 },
+        }),
+      );
       markerWritten = true;
     };
 

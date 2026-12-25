@@ -100,6 +100,7 @@ export type SendToSessionCallback = (params: {
     | "UNSUPPORTED_CAPABILITY"
     | "BUDGET_MODEL_REQUIRES_API_MODE"
     | "PROVIDER_ROUTE_UNAVAILABLE"
+    | "MODEL_CATALOG_UNCONFIRMED"
     | "INVALID_ARGS"
     | "LEAD_NOT_SUPPORTED"
     | "WORKTREE_UNAVAILABLE"
@@ -267,7 +268,9 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   "- PROVIDER_ROUTE_UNAVAILABLE: 仅 create:目标位置(agent_device_id 或继承的位置)没有提供所需模型的已连接供应商，或指定的电脑读不到供应商(离线 / 未开启远程控制 / 分享不可用)。没有创建任务；可换一台电脑或换模型重试。",
   "- INVALID_ARGS: 参数不合法(含 agent_device_id 格式不对、SSH 任务指定 agent_device_id)。没有创建任务。",
   "- REMOTE_DEVICE_OFFLINE / REMOTE_DISABLED / REMOTE_UNAVAILABLE: 目标电脑离线、未开启远程控制或暂时连不上,消息没有发出。",
-  "- REMOTE_UNSUPPORTED: 目标电脑的版本不支持接收其它电脑的任务消息，或不支持本次用到的创建参数(如 base_ref)；消息没有发出、任务没有创建，需要对方升级。",
+  "- REMOTE_UNSUPPORTED: " + (supportsRemote
+    ? "目标电脑的版本不支持接收其它电脑的任务消息，或不支持本次用到的创建参数(如 base_ref)；消息没有发出、任务没有创建，需要对方升级。"
+    : "当前宿主尚不支持作为发起端给其它电脑上的任务发消息（目标电脑在线也一样）；消息没有发出，重连或升级目标电脑均无效。"),
   "- DELIVERY_UNKNOWN: 请求已发往目标电脑但没有收到可信回执(含对方 Agent 没能启动),可能已送达。重发前先用 get_chat_history(deviceId::sessionId) 确认,避免重复。",
   "- RATE_LIMITED: 仅 create:触发了新建任务熔断保护（本机运行并发上限、短时/小时/单日新建频次上限或嵌套派单深度上限）。未创建新任务，不要循环重试；可继续给已有任务发消息（传 target_session_id 不受限）或向用户汇报。",
   "",
@@ -440,7 +443,9 @@ export function registerSendToSessionTool(
     description: describeSendToSession(!!deps.sendToRemoteSession, !!deps.sendToSharedTask),
     inputShape: {
       device: z.string().trim().min(1).max(128).optional().describe(
-        '仅 create：任务、目录和文件所在电脑，取 list_machines 的 machines.computers[].deviceId；省略或 local 为当前宿主。远程项目/目录按目标电脑解析；未选项目不继承本机路径，未选模型用目标默认。已有任务使用 target_session_id，不同时传 device。',
+        !deps.sendToRemoteSession
+          ? '仅 create：省略或传 local，在当前宿主新建。当前宿主尚不支持作为发起端在其它电脑上新建任务。已有任务使用 target_session_id，不同时传 device。'
+          : '仅 create：任务、目录和文件所在电脑，取 list_machines 的 machines.computers[].deviceId；省略或 local 为当前宿主。远程项目/目录按目标电脑解析；未选项目不继承本机路径，未选模型用目标默认。已有任务使用 target_session_id，不同时传 device。',
       ),
       provider_id: z.string().trim().min(1).optional().describe(
         '仅 create 模式可选：内置引擎用于本机新建任务，从 list_available_models 对应模型的 providers 选取本机连接 ID；插件引擎(agent_kind="acp")必传(来源本身已是插件引擎且未换引擎时可省)，取 list_available_models 的 plugin_engines[].provider_id(形如 acp-plugin:…)，支持本机、远程任务电脑(device)及远程/分享供应商(provider_device_id)。省略沿用原选路；jump 忽略。',
@@ -658,7 +663,7 @@ export function registerSendToSessionTool(
       const localTargetId = qualified?.deviceId === "local" ? qualified.sessionId : target_session_id;
       if (qualified && qualified.deviceId !== "local") {
         if (!deps.sendToRemoteSession) {
-          return errorPayload("REMOTE_UNSUPPORTED", "当前宿主不支持给其它电脑上的任务发消息。");
+          return errorPayload("REMOTE_UNSUPPORTED", "当前宿主尚不支持作为发起端给其它电脑上的任务发消息（目标电脑在线也一样）；消息没有发出，重连或升级目标电脑均无效。");
         }
         if (!ctx.sessionId && ctx.hostCaller?.kind !== 'plugin') {
           return errorPayload("LEAD_NOT_SUPPORTED", "当前调用未绑定任务,无法标明消息来源。");

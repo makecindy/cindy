@@ -881,6 +881,8 @@ interface CCAgentStreamEvent {
    * 类型不下发。
    */
   resolvedContent?: string;
+  /** ACP 普通工具结果的明确成功/失败状态；缺省时沿用正文兼容判断。 */
+  toolResultIsError?: boolean;
 }
 
 /**
@@ -1340,7 +1342,6 @@ interface ElectronAPI {
   windowBackdropMaterial: import('../shared/windowBackdrop').WindowsBackdropMaterial;
   /** 硬件加速回退(软件渲染)模式标记：渲染进程据此关闭昂贵的 CSS backdrop-filter。 */
   gpuFallback?: boolean;
-  onSoftwareCompositingChanged?: (listener: (software: boolean) => void) => () => void;
   onWindowBackdropMaterialChanged?: (
     cb: (material: import('../shared/windowBackdrop').WindowsBackdropMaterial) => void,
   ) => () => void;
@@ -2338,6 +2339,11 @@ interface ElectronAPI {
     setAwayGuardDelay: (
       delaySeconds: import('../shared/awayGuard').AwayGuardDelaySeconds | null,
     ) => Promise<import('../shared/awayGuard').AwayGuardState>;
+    setAwayGuardAppearance: (
+      appearance: import('../shared/awayGuard').AwayGuardAppearance,
+    ) => Promise<import('../shared/awayGuard').AwayGuardState>;
+    chooseAwayGuardCustomImage: () => Promise<import('../shared/awayGuard').AwayGuardState>;
+    clearAwayGuardCustomImage: () => Promise<import('../shared/awayGuard').AwayGuardState>;
     previewAwayGuard: () => Promise<import('../shared/awayGuard').AwayGuardPreviewResult>;
     setSwallowActivationClick: (enabled: boolean) => Promise<{ ok: true }>;
     getWindowsCloseBehavior: () => Promise<'quit' | 'tray' | null>;
@@ -3801,7 +3807,7 @@ interface ElectronAPI {
    */
   listFileOpeners: (filePath: string) => Promise<import('../shared/openPathResult').PluginFileOpener[]>;
   openWithPlugin: (filePath: string, instanceId: string) => Promise<boolean>;
-  openPath: (filePath: string) => Promise<import('../shared/openPathResult').OpenPathResult>;
+  openPath: (filePath: string, editor?: import('../shared/openPathResult').TaskEditor) => Promise<import('../shared/openPathResult').OpenPathResult>;
 
   /**
    * 文件 chip 右键「打开方式」:枚举可打开该文件的应用(Windows 注册表;
@@ -4616,6 +4622,11 @@ interface ElectronAPI {
     choose(): Promise<import('../shared/buddyWorkspaceSettings').BuddyWorkspaceSettingsState>;
     reset(): Promise<import('../shared/buddyWorkspaceSettings').BuddyWorkspaceSettingsState>;
   };
+  engineRoot: {
+    get(): Promise<string>;
+    choose(): Promise<string>;
+    reset(): Promise<string>;
+  };
   projectsRoot: {
     get(): Promise<import('../shared/projectsRoot').ProjectsRootState>;
     choose(): Promise<import('../shared/projectsRoot').ProjectsRootState>;
@@ -4924,6 +4935,7 @@ interface ElectronAPI {
   deviceLink: {
     cloudComputerEntry(): Promise<unknown>;
     cloudComputerList(): Promise<import('../shared/cloudComputer').CloudComputerListResult>;
+    cloudComputerRestoredModel?(previous: string): Promise<{ deviceId: string | null }>;
     cloudComputerPower(
       request: import('../shared/cloudComputer').CloudComputerPowerRequest,
     ): Promise<import('../shared/cloudComputer').CloudComputerPowerResult>;
@@ -5674,6 +5686,8 @@ interface ElectronAPI {
     commit: (
       params: import('@/lib/gitReview.types').ReviewCommitRequest,
     ) => Promise<import('@/lib/gitReview.types').ReviewCommitResult>;
+    previewLocalMerge?: (params: import('../shared/gitReviewWire').LocalMergeRequest) => Promise<import('../shared/gitReviewWire').LocalMergeResult>;
+    localMerge?: (params: import('../shared/gitReviewWire').LocalMergeRequest & { lease: string }) => Promise<import('../shared/gitReviewWire').LocalMergeResult>;
     push: (params: {
       sessionId: string;
       confirmForce?: import('@/lib/gitReview.types').ReviewPushConfirmForce;
@@ -6970,6 +6984,8 @@ interface ElectronAPI {
     deleteCustomMcpServer: (mcpId: string) => Promise<{ ok: true }>;
     /** token-only 后置刷新：safeStorage write/remove 完成后调用，消除竞态窗口。 */
     refreshCustomMcpCodex: () => Promise<{ ok: true }>;
+    authorizeCustomMcp: (config: Pick<import('../shared/customMcp').CustomMcpConfig, 'id' | 'url' | 'transport'>) => Promise<boolean>;
+    disconnectCustomMcp: (mcpId: string) => Promise<boolean>;
     listMcpDuplicates: () => Promise<import('../shared/customMcp').McpDuplicateReport>;
     chooseMcpDuplicate: (input: { id: string; choice: import('../shared/customMcp').McpDuplicateChoice | null }) => Promise<{ ok: true }>;
     /** 自定义 MCP 变更广播订阅（返回 off）。 */

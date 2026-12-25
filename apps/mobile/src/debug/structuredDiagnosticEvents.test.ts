@@ -1,4 +1,5 @@
 import { classifySyncErrorCode } from './syncErrorCode';
+import { DeviceLinkError } from '@cindy/device-link';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MAX_META_KEYS, sanitizeStructuredDiagnosticEvent } from '@cindy/maker-shared/diagnostic-events';
 import {
@@ -66,6 +67,44 @@ describe('structured diagnostic events', () => {
       expect(buildSyncFailureDiagnostic({ phase: 'pending', errorCode: classifySyncErrorCode(error) })?.meta).toMatchObject({ reason });
     }
     expect(buildSyncFailureDiagnostic({ phase: 'pending', errorCode: 'SYNC_ALICE' })?.meta).toMatchObject({ reason: 'SYNC_FAILED' });
+  });
+
+  it.each([
+    ['Encrypted transport required', 'SYNC_ENCRYPTION_REQUIRED'],
+    ['Untrusted transport mode', 'SYNC_UNTRUSTED_TRANSPORT'],
+    ['Transport disabled by current host policy', 'SYNC_TRANSPORT_DISABLED'],
+    ["channel 'device-link:subscribe' not allowed remotely", 'SYNC_CHANNEL_NOT_ALLOWED'],
+    ['Encrypted transport required by alice@example.com', 'SYNC_CHANNEL_NOT_ALLOWED'],
+  ])('separates transport refusals from channel denials without the original text: %s', (message, reason) => {
+    const errorCode = classifySyncErrorCode(new DeviceLinkError('CHANNEL_NOT_ALLOWED', message));
+    expect(queued(buildSyncFailureDiagnostic({ phase: 'subscription', errorCode, elapsedMs: 3487 })!)).toMatchObject({
+      code: 'SYNC_CHANNEL_NOT_ALLOWED',
+      message: 'sync phase failed',
+      meta: { source: 'recovery', phase: 'subscription', reason, elapsedMs: 3487 },
+    });
+  });
+
+  it('keeps the channel denial when reading the error message throws', () => {
+    const errorCode = classifySyncErrorCode({
+      code: 'CHANNEL_NOT_ALLOWED',
+      get message() { throw new Error('private'); },
+    });
+    expect(buildSyncFailureDiagnostic({ phase: 'subscription', errorCode })).toMatchObject({
+      code: 'SYNC_CHANNEL_NOT_ALLOWED',
+      meta: { phase: 'subscription', reason: 'SYNC_CHANNEL_NOT_ALLOWED' },
+    });
+  });
+
+  it('keeps a missing task distinguishable from an unrecognized projection failure', () => {
+    const report = (message: string) => buildSyncFailureDiagnostic({
+      phase: 'projection', errorCode: classifySyncErrorCode(new Error(message)),
+    });
+    expect(report('[NOT_FOUND] Session private-id not found')).toMatchObject({
+      code: 'SYNC_FAILED', meta: { phase: 'projection', reason: 'SYNC_NOT_FOUND' },
+    });
+    expect(report('unexpected private detail')).toMatchObject({
+      code: 'SYNC_FAILED', meta: { phase: 'projection', reason: 'SYNC_FAILED' },
+    });
   });
 
   it('maps render and uncaught JS errors with numeric frames and closed-enum context without free text', () => {
@@ -340,11 +379,33 @@ it('keeps every experience signal field through the sanitizer', () => {
   })));
 });
 
+it('queues only controlled voice engine names and bounded measurements', () => {
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  const fields = { action: 'empty_transcript', phase: 'recognition', durationMs: 4200 };
+  recordMobileHealth({ code: 'MOBILE_VOICE_RESULT_LOST', ...fields,
+    engine: 'litellm-qwen3-asr-flash-realtime', retryCount: 1, capturedAudioMs: 250 }, 0);
+  recordMobileHealth({ code: 'MOBILE_VOICE_INPUT_FAILED', ...fields,
+    engine: 'private', retryCount: -1, capturedAudioMs: Infinity }, 0);
+  expect(queued(sink.mock.calls[0][0])?.meta).toEqual({ ...fields, engine: 'qwen', retryCount: 1, capturedAudioMs: 250 });
+  expect(queued(sink.mock.calls[1][0])?.meta).toEqual({ ...fields, engine: 'unknown' });
+});
+
 it('replaces a free-form action or phase with a fixed label', () => {
   const sink = vi.fn();
   setStructuredDiagnosticSink(sink);
   recordMobileHealth({ code: 'MOBILE_VOICE_INPUT_FAILED', action: '明天去 /Users/alice', phase: 'alice@example.com', durationMs: 10 }, 0);
   expect(sanitized(sink.mock.calls[0]?.[0])?.meta).toEqual({ action: 'other', phase: 'other', durationMs: 10 });
+});
+
+it('keeps where a slow video start was waiting', () => {
+  const sink = vi.fn().mockReturnValue(true);
+  setStructuredDiagnosticSink(sink);
+  recordMobileHealth({ code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000, action: 'frame', phase: 'beyond' }, 0);
+  expect(sanitized(sink.mock.calls[0]?.[0])).toMatchObject({
+    code: 'MOBILE_VIDEO_START_SLOW',
+    meta: { appState: 'active', action: 'frame', phase: 'beyond', durationMs: 10000 },
+  });
 });
 
 it('tells the caller whether a health signal was accepted', () => {

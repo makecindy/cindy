@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderShareRegionBudget } from '../../../../desktop/src/shared/providerShare.js';
 import {
@@ -16,9 +17,50 @@ import {
   type CrossRegionListState,
   type CrossRegionMarkerFs,
   type CrossRegionMarkerState,
+  type CrossRegionMarkerStore,
+  type CrossRegionMarkerStorePorts,
 } from '../../../../desktop/src/main/device-link/providerShareCrossRegionCore.js';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 
 export type HostCrossRegionStatus = 'confirmed' | 'failed' | 'unconfirmed';
+export type HostCrossRegionMarkerWriteSerializer = (file: string, work: () => Promise<void>) => Promise<void>;
+
+function normalizeMarkerPath(file: string): string {
+  const resolved = path.resolve(file);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function createHostCrossRegionMarkerWriteSerializer(): HostCrossRegionMarkerWriteSerializer {
+  const tails = new Map<string, Promise<void>>();
+  return (file, work) => {
+    const key = normalizeMarkerPath(file);
+    const prev = tails.get(key) ?? Promise.resolve();
+    const run = prev.then(work, work);
+    const settled = run.then(() => undefined, () => undefined);
+    tails.set(key, settled);
+    void settled.finally(() => {
+      if (tails.get(key) === settled) tails.delete(key);
+    });
+    return run;
+  };
+}
+
+export function createSerializedCrossRegionMarkerStore(
+  ports: CrossRegionMarkerStorePorts,
+  serialize?: HostCrossRegionMarkerWriteSerializer,
+): CrossRegionMarkerStore {
+  if (!serialize) return createCrossRegionMarkerStore(ports);
+  const reader = createCrossRegionMarkerStore(ports);
+  return {
+    read: account => reader.read(account),
+    write(account, region, present, confirmedEmpty = false, isCurrent = () => true) {
+      const file = ports.file();
+      if (!file) return Promise.resolve();
+      return serialize(file, () => createCrossRegionMarkerStore({ ...ports, file: () => file })
+        .write(account, region, present, confirmedEmpty, isCurrent));
+    },
+  };
+}
 
 export interface HostCrossRegionPeerRead {
   shares: ProviderShareReceived[];
@@ -40,6 +82,7 @@ export interface HostCrossRegionPorts {
   markerFile(): string | null;
   markerFs?: CrossRegionMarkerFs;
   assertMarkerWritable?(): void;
+  serializeMarkerWrite?: HostCrossRegionMarkerWriteSerializer;
   changed(): void;
   log?: { warn(message: string, detail?: Record<string, unknown>): void };
 }
@@ -70,9 +113,9 @@ interface HostRuntime {
 export function createHostCrossRegionReceived(ports: HostCrossRegionPorts) {
   const clock = ports.clock ?? { wall: () => Date.now(), mono: () => performance.now() };
   const anchors = createCrossRegionViewAnchors(clock);
-  const markers = createCrossRegionMarkerStore({
+  const markers = createSerializedCrossRegionMarkerStore({
     file: ports.markerFile, fs: ports.markerFs ?? nodeCrossRegionMarkerFs, preserve: true, assertWritable: ports.assertMarkerWritable,
-  });
+  }, ports.serializeMarkerWrite);
   let runtime: HostRuntime | null = null;
 
   const identical = (rt: HostRuntime) => ports.account() === rt.account && ports.epoch() === rt.epoch;
@@ -136,6 +179,9 @@ export function createHostCrossRegionReceived(ports: HostCrossRegionPorts) {
       try {
         const result = await ports.readPeerList(region, { signal: rt.abort.signal, isCurrent });
         if (!isCurrent()) return;
+        if (result.shares.some(share => share.owner.region !== region)) {
+          throwIpcError('INTERNAL', 'Cross-region share list contained mismatched owner region');
+        }
         applyCrossRegionListSuccess(target, result.shares);
         target.confirmedRevision = revision;
         target.outcome = 'success';

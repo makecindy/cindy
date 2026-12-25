@@ -16,7 +16,7 @@ import type {
   ForkSdkSessionResult,
   SendOrigin,
 } from '../types/events.js';
-import type { ContextUsageData } from '../types/context-usage.js';
+import type { ContextUsageData, ModelSwitchContextUsage } from '../types/context-usage.js';
 import {
   coerceSessionPermissionUpdates,
   createSessionPermissionUpdate,
@@ -1076,8 +1076,9 @@ export class OneShotError extends Error {
   constructor(
     public readonly reason: OneShotErrorReason,
     msg?: string,
+    options?: ErrorOptions,
   ) {
-    super(msg ?? `oneshot-failed:${reason}`);
+    super(msg ?? `oneshot-failed:${reason}`, options);
     this.name = 'OneShotError';
   }
 }
@@ -1682,6 +1683,7 @@ export interface AgentSessionHandle {
   isCompactingDeliveredReply?(): boolean;
 
   getContextUsage?(): Promise<ContextUsageData>;
+  getModelSwitchContextUsage?(): Promise<ModelSwitchContextUsage>;
 
   setInteractionResolver(resolver: InteractionResolver): void;
 

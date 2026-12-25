@@ -17,7 +17,15 @@ function estimate(text: string): number {
   return Math.ceil(units);
 }
 
-export function estimatePiContext(messages: unknown, sources: PiPromptSource[]): ContextTextEstimate | undefined {
+export interface PiContextEstimateCoverage {
+  estimate: ContextTextEstimate;
+  coversAllMessageContent: boolean;
+}
+
+export function estimatePiContextCoverage(
+  messages: unknown,
+  sources: PiPromptSource[],
+): PiContextEstimateCoverage | undefined {
   if (!Array.isArray(messages)) return undefined;
   let coversAllMessageContent = true;
   const contentText = (message: RecordValue): string => {
@@ -93,8 +101,18 @@ export function estimatePiContext(messages: unknown, sources: PiPromptSource[]):
   }
   const order = ['delivery', 'host', 'plugins', 'memoryRules', 'memoryIndex', 'profile',
     'user', 'directories', 'native', 'skills', 'project', 'other', 'tools', 'messages'];
-  return { method: 'text-heuristic', coversAllMessageContent, items: order.flatMap(source => {
-    const tokens = totals.get(source);
-    return tokens === undefined ? [] : [{ source, tokens }];
-  }) };
+  return {
+    coversAllMessageContent,
+    estimate: {
+      method: 'text-heuristic',
+      items: order.flatMap(source => {
+        const tokens = totals.get(source);
+        return tokens === undefined ? [] : [{ source, tokens }];
+      }),
+    },
+  };
+}
+
+export function estimatePiContext(messages: unknown, sources: PiPromptSource[]): ContextTextEstimate | undefined {
+  return estimatePiContextCoverage(messages, sources)?.estimate;
 }

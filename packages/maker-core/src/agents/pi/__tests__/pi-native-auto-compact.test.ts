@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertPiSpawnArgvFitsPlatform } from '../project-resource-cli.js';
 import { preparePinnedPiSkillInvocation } from '../runtime-capabilities.js';
-import { estimatePiContext } from '../context-estimate.js';
+import { estimatePiContext, estimatePiContextCoverage } from '../context-estimate.js';
 
 const knobs = vi.hoisted(() => ({
   spawnArgs: [] as string[],
@@ -303,16 +303,20 @@ describe("PiAgent native auto-compaction ownership", () => {
       knobs.contextTokens = 0;
       knobs.contextMessages = messages;
       knobs.rpcCalls = [];
-      const usage = await handle.getContextUsage!();
+      const usage = await handle.getModelSwitchContextUsage!();
       expect(knobs.rpcCalls.map(call => call.type)).toEqual(['get_session_stats', 'get_messages']);
       expect(usage.totalTokens).toBe(0);
       expect(usage.textEstimate?.items).toContainEqual({ source: 'messages', tokens: 105_003 });
+      expect(usage.textEstimate?.coversAllMessageContent).toBe(true);
       expect(usage.textEstimate?.serializedMessageBytes).toBe(Buffer.byteLength(JSON.stringify(messages)));
+      const ipcUsage = await handle.getContextUsage!();
+      expect(ipcUsage.textEstimate).toEqual({ method: 'text-heuristic', items: usage.textEstimate?.items });
       knobs.contextTokens = 42;
-      expect((await handle.getContextUsage!()).textEstimate?.serializedMessageBytes).toBeUndefined();
+      expect((await handle.getModelSwitchContextUsage!()).textEstimate?.serializedMessageBytes).toBeUndefined();
       knobs.contextTokens = 0;
       knobs.contextMessages = [...messages, { role: 'user', content: [{ type: 'image', data: 'abc' }] }];
-      const partial = await handle.getContextUsage!();
+      const partial = await handle.getModelSwitchContextUsage!();
+      expect(partial.textEstimate?.coversAllMessageContent).toBe(false);
       expect(partial.textEstimate?.serializedMessageBytes).toBeUndefined();
       expect(partial.textEstimate?.items).toEqual(usage.textEstimate?.items);
     } finally { await handle.close(); }
@@ -709,6 +713,116 @@ describe("PiAgent native auto-compaction ownership", () => {
     expect(handle.getUsageSnapshot().needsRollover).toBeUndefined();
     expect(knobs.compactCalls).toEqual([]);
     await handle.close();
+  });
+
+  it("reconciles a drifted live model after native compaction and restores the reselected model", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      expect(handle.model).toBe("p");
+      knobs.runtimeModel = "m";
+      knobs.rpcCalls = [];
+      knobs.onEvent?.({ type: "compaction_start", reason: "threshold" });
+      knobs.onEvent?.({
+        type: "compaction_end",
+        reason: "threshold",
+        result: { tokensBefore: 200_000, estimatedTokensAfter: 20_000 },
+        aborted: false,
+      });
+      await vi.waitFor(() => expect(handle.model).toBe("m"));
+      expect(knobs.rpcCalls.filter((call) => call.type === "set_model")).toEqual([]);
+      knobs.rpcCalls = [];
+      await handle.setModel!("p");
+      expect(knobs.rpcCalls.filter((call) => call.type === "set_model")).toEqual([
+        { type: "set_model", provider: "cindy", modelId: "p" },
+      ]);
+      expect(handle.model).toBe("p");
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("sends set_model when reselecting the current model while Pi runs a different model", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      knobs.runtimeModel = "m";
+      knobs.rpcCalls = [];
+      await handle.setModel!("p");
+      expect(knobs.rpcCalls.filter((call) => call.type === "set_model")).toEqual([
+        { type: "set_model", provider: "cindy", modelId: "p" },
+      ]);
+      expect(handle.model).toBe("p");
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("skips set_model when reselecting the current model and Pi already matches", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      knobs.rpcCalls = [];
+      await handle.setModel!("p");
+      expect(handle.model).toBe("p");
+      expect(knobs.rpcCalls.some((call) => call.type === "get_state")).toBe(true);
+      expect(knobs.rpcCalls.some((call) => call.type === "set_model")).toBe(false);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("reconciles a native wire model drift to its catalog model", async () => {
+    const deps = buildDeps();
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{
+        id: "pi-native", sourceProviderId: "native-account", name: "Native",
+        baseUrl: "http://a.test", api: "openai-responses",
+        models: [
+          { id: "first-model", wireId: "first-wire", contextWindow: 200_000, api: "openai-responses" },
+          { id: "second-model", wireId: "second-wire", contextWindow: 200_000, api: "openai-responses" },
+        ],
+      }],
+      env: {},
+    });
+    knobs.runtimeProvider = "pi-native";
+    knobs.runtimeModel = "first-wire";
+    knobs.runtimeContextWindow = 200_000;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "native-model-drift", workingDir: cwd, model: "first-model", providerId: "native-account",
+    });
+    try {
+      await handle.setModel!("second-model");
+      expect(handle.model).toBe("second-model");
+      knobs.runtimeModel = "first-wire";
+      knobs.rpcCalls = [];
+      knobs.onEvent?.({
+        type: "compaction_end",
+        reason: "threshold",
+        result: { tokensBefore: 200_000, estimatedTokensAfter: 20_000 },
+        aborted: false,
+      });
+      await vi.waitFor(() => expect(handle.model).toBe("first-model"));
+      knobs.rpcCalls = [];
+      await handle.setModel!("second-model");
+      expect(knobs.rpcCalls.filter((call) => call.type === "set_model")).toEqual([
+        { type: "set_model", provider: "pi-native", modelId: "second-wire" },
+      ]);
+      expect(handle.model).toBe("second-model");
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("reconciles the model from an assistant message carrying the real model", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      knobs.onEvent?.({ type: "message_start", message: { role: "assistant", provider: "cindy", model: "m" } });
+      expect(handle.model).toBe("m");
+    } finally {
+      await handle.close();
+    }
   });
 
   it.each(["threshold", "overflow"])(
@@ -1296,8 +1410,10 @@ describe('Pi context text diagnostics', () => {
       { role: 'system', content: '', sections: { skills: 'abcd', project_context: null }, toolsRemoved: [{ name: 'gone' }], toolsAdded: [{ ...tool, description: 'updated' }] },
       { role: 'user', content: [{ type: 'text', text: '你好' }, { type: 'image', data: 'a'.repeat(10000) }] },
     ];
+    const coverage = estimatePiContextCoverage(messages, [{ source: 'host', text: 'host' }, { source: 'user', text: 'user' }]);
     const result = estimatePiContext(messages, [{ source: 'host', text: 'host' }, { source: 'user', text: 'user' }]);
-    expect(result?.coversAllMessageContent).toBe(false);
+    expect(coverage?.coversAllMessageContent).toBe(false);
+    expect(result).toEqual(coverage?.estimate);
     expect(result?.items).toEqual(expect.arrayContaining([
       { source: 'host', tokens: 1 }, { source: 'user', tokens: 1 },
       { source: 'skills', tokens: 1 }, { source: 'messages', tokens: 2 },
@@ -1315,14 +1431,14 @@ describe('Pi context text diagnostics', () => {
       { role: 'assistant', content: [{ type: 'toolCall', name: 'read', arguments: {} }] },
     ];
     const text = { type: 'text', text: 'done' };
-    const complete = estimatePiContext([...history, { role: 'toolResult', content: [text] }], []);
+    const complete = estimatePiContextCoverage([...history, { role: 'toolResult', content: [text] }], []);
     expect(complete?.coversAllMessageContent).toBe(true);
     for (const omitted of [{ type: 'image', data: 'a' }, { type: 'unknown' }]) {
-      const partial = estimatePiContext([...history, { role: 'toolResult', content: [text, omitted] }], []);
+      const partial = estimatePiContextCoverage([...history, { role: 'toolResult', content: [text, omitted] }], []);
       expect(partial?.coversAllMessageContent).toBe(false);
-      expect(partial?.items).toEqual(complete?.items);
+      expect(partial?.estimate.items).toEqual(complete?.estimate.items);
     }
-    expect(estimatePiContext([...history, { role: 'bashExecution', output: 'unmeasured' }], [])?.coversAllMessageContent).toBe(false);
+    expect(estimatePiContextCoverage([...history, { role: 'bashExecution', output: 'unmeasured' }], [])?.coversAllMessageContent).toBe(false);
   });
 
   it('reports no breakdown without a native system snapshot and keeps checkpoint summaries', () => {

@@ -1,5 +1,7 @@
+import type { ContextTextEstimate } from '@cindy/maker-shared/session-controls';
+
 export interface ContextUsageData {
-  textEstimate?: import('@cindy/maker-shared/session-controls').ContextTextEstimate;
+  textEstimate?: ContextTextEstimate;
   categories: Array<{
     name: string;
     tokens: number;
@@ -89,4 +91,14 @@ export interface ContextUsageData {
     cache_creation_input_tokens: number;
     cache_read_input_tokens: number;
   } | null;
+}
+
+export interface ModelSwitchContextEstimate extends ContextTextEstimate {
+  coversAllMessageContent?: boolean;
+  serializedMessageBytes?: number;
+}
+
+export interface ModelSwitchContextUsage {
+  totalTokens: number;
+  textEstimate?: ModelSwitchContextEstimate;
 }

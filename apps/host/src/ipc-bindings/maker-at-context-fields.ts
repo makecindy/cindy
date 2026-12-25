@@ -13,7 +13,7 @@ export const AT_CONTEXT_RESULT_FIELDS = {
       messageBreakdown: 'optional', apiUsage: 'required',
     } satisfies ResultFields<ContextUsageData>,
     'result.textEstimate': {
-      method: 'required', coversAllMessageContent: 'optional', serializedMessageBytes: 'optional', items: 'required',
+      method: 'required', items: 'required',
     } satisfies ResultFields<NonNullable<ContextUsageData['textEstimate']>>,
     'result.textEstimate.items[]': {
       source: 'required', tokens: 'required',

@@ -567,11 +567,23 @@ describe("cindy_scheduler cross-device routing", () => {
     for (const [tool, args] of [
       ["schedule_list", { device: "all" }],
       ["schedule_resume", { id: "r1", device: "mbp" }],
+      ["schedule_delete", { id: "r1", device: "all" }],
+      ["schedule_update", { id: "r1", device: "mbp", bindToCurrentSession: true }],
     ] as const) {
       expect(parse(await none.registry.call(tool, args))).toMatchObject({
         ok: false,
         code: "REMOTE_UNSUPPORTED",
+        message: expect.stringMatching(/当前宿主尚不支持作为发起端.*重连或升级目标电脑均无效/),
       });
+    }
+    for (const tool of none.registry.list()) {
+      const device = (none.registry.get(tool.name)!.inputShape.device as { description?: string }).description;
+      expect(`${tool.description} ${device}`, tool.name).toContain("当前宿主尚不支持");
+      expect(`${tool.description} ${device}`, tool.name).not.toMatch(/传 device|device="all"|device=</);
+    }
+    for (const tool of setup().registry.list()) {
+      expect(tool.description, tool.name).toMatch(/传 device/);
+      expect(tool.description, tool.name).not.toContain("当前宿主尚不支持");
     }
   });
 });

@@ -76,8 +76,6 @@ export function summarizeSessionSpend(session: Pick<
 
 export interface ContextTextEstimate {
   method: 'text-heuristic';
-  coversAllMessageContent?: boolean;
-  serializedMessageBytes?: number;
   items: Array<{ source: string; tokens: number }>;
 }
 

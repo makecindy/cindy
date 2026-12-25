@@ -1,4 +1,4 @@
-import type { ContextUsageData } from '@cindy/maker-core';
+import type { ModelSwitchContextUsage } from '@cindy/maker-core';
 import { lookupVerifiedContextWindow } from './contextOverflowRollover.js';
 
 export function resolveModelSwitchWindows(input: {
@@ -57,7 +57,7 @@ export function resolveFinalPiSwitchWindow(
 }
 
 export function resolvePiSwitchContextTokens(
-  usage: Pick<ContextUsageData, 'totalTokens' | 'textEstimate'> | undefined,
+  usage: ModelSwitchContextUsage | undefined,
 ): number {
   if (!usage || !Number.isSafeInteger(usage.totalTokens) || usage.totalTokens < 0) return 0;
   if (usage.totalTokens > 0) return usage.totalTokens;

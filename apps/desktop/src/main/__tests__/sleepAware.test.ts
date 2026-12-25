@@ -61,6 +61,36 @@ function harness(platform: NodeJS.Platform = 'darwin', mode?: SleepAwareMode) {
   return { ...h, tracker };
 }
 
+describe('system presence', () => {
+  it('reports sleep until the wake is confirmed and reads the lock state on demand', () => {
+    const h = sleepEvents();
+    let locked = false;
+    const tracker = createSleepAware({ ...h.deps, platform: 'darwin', isScreenLocked: () => locked });
+    expect(tracker.getPresence()).toBe('active');
+    locked = true;
+    expect(tracker.getPresence()).toBe('locked');
+    h.emit('suspend');
+    expect(tracker.getPresence()).toBe('asleep');
+    h.emit('resume');
+    expect(tracker.getPresence()).toBe('asleep');
+    h.advance(SLEEP_WAKE_STABLE_MS);
+    expect(tracker.getPresence()).toBe('locked');
+    locked = false;
+    expect(tracker.getPresence()).toBe('active');
+  });
+
+  it('keeps lock detection where sleep tracking is off and falls back to lock events when the probe fails', () => {
+    const windows = createSleepAware({ ...sleepEvents().deps, platform: 'win32', isScreenLocked: () => true });
+    expect(windows.getPresence()).toBe('locked');
+
+    const h = sleepEvents();
+    const mac = createSleepAware({ ...h.deps, platform: 'darwin', isScreenLocked: () => { throw new Error('unavailable'); } });
+    expect(mac.getPresence()).toBe('active');
+    h.emit('lock-screen');
+    expect(mac.getPresence()).toBe('locked');
+  });
+});
+
 describe('power-event awake clock', () => {
   it.each(['shadow', 'enforce', 'off'] as const)('records paired power events in %s mode', mode => {
     const h = harness('darwin', mode);
