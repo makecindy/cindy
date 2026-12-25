@@ -323,10 +323,10 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
         if (!live()) return false;
         const cancelled = recoveryScheduler.cancelAutoResume(sessionId, runId);
         if (cancelled) {
-          if (ownedRuns.get(sessionId)?.runId === runId) ownedRuns.delete(sessionId);
           if (recoveryScheduler.get(sessionId)?.runId === runId) {
             autoResumeBookkeeping.teardown(sessionId);
           }
+          if (ownedRuns.get(sessionId)?.runId === runId) ownedRuns.delete(sessionId);
         }
         return cancelled;
       }
@@ -337,8 +337,16 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     disposeOwnedSchedulerRuns() {
       for (const [sessionId, owned] of [...ownedRuns]) {
         ownedRuns.delete(sessionId);
-        if (recoveryScheduler) recoveryScheduler.notifyFailed(sessionId, owned.runId, owned.attemptToken);
-        else fallbackScheduler!.fail(sessionId, owned.attemptToken);
+        try {
+          if (recoveryScheduler) recoveryScheduler.notifyFailed(sessionId, owned.runId, owned.attemptToken);
+          else fallbackScheduler!.fail(sessionId, owned.attemptToken);
+        } catch (error) {
+          ports.log.warn('disposing owned scheduler auto-resume run failed', {
+            sessionId,
+            runId: owned.runId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
     },
     usageLimitAutoResume: recovery.usage,

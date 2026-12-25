@@ -160,6 +160,82 @@ test('with a supplied recovery.scheduler registry, begin and fail write only onc
   instance.schedulerAutoResume.begin('s', 'run-reg', 4, 'drop');
   instance.autoResumeBookkeeping.teardown('s');
   assert.deepEqual(calls, ['begin:run-reg:4', 'notify:run-reg:4']);
+
+  calls.length = 0;
+  instance.autoResumeBookkeeping.beginAttempt('s', 5);
+  instance.schedulerAutoResume.begin('s', 'run-cancel-interrupted', 5, 'drop');
+  assert.equal(instance.cancelSchedulerAutoResume('s', 'run-cancel-interrupted'), true);
+  instance.disposeOwnedSchedulerRuns();
+  assert.deepEqual(calls, ['begin:run-cancel-interrupted:5', 'cancel:run-cancel-interrupted', 'notify:run-cancel-interrupted:5']);
+
+  calls.length = 0;
+  const instanceCleared = createHostAutoResume({
+    userDataDir: () => dir,
+    coordinator: () => ({ abandonAutoResume() {} }) as never,
+    history: () => ({
+      onTurnErrorEvent() {},
+      markAutoResumeOutcome: async () => true,
+      saveTurnStartedAtForDeferred() {},
+      getLastAssistantTranscriptUuid: () => undefined,
+      getSessionDbAgentKind: () => undefined,
+      enqueueDurableWrite: async (_label: string, fn: (scope: never) => unknown) => fn(undefined as never),
+    }) as never,
+    getSession: () => null,
+    createDbMessage: (async () => ({})) as never,
+    rearmScheduledModelPreparation: (() => {}) as never,
+    isProfileHeld: () => false,
+    recovery: {
+      scheduler: {
+        begin(_id, runId, token) { calls.push(`begin:${runId}:${token}`); pending = { runId, attemptToken: token }; },
+        get: () => pending,
+        notifyFailed(_id, runId, token) { calls.push(`notify:${runId}:${token}`); pending = undefined; },
+        failPending(_id, token) { calls.push(`failPending:${token}`); pending = undefined; },
+        finishScheduledUsageLimitWait() {},
+        bindRetryDispatch: () => () => {},
+        clear(_id, runId, token) { calls.push(`clear:${runId}:${token}`); pending = undefined; },
+        isAutoResumePending: (_id, runId) => pending?.runId === runId,
+        onAutoResumeFailed: () => () => {},
+        cancelAutoResume(_id, runId) {
+          calls.push(`cancel:${runId}`);
+          if (pending?.runId !== runId) return false;
+          pending = undefined;
+          return true;
+        },
+      },
+    },
+    log: quiet,
+  });
+  instanceCleared.schedulerAutoResume.begin('s', 'run-cancel-wait', 6, 'usage-wait');
+  assert.equal(instanceCleared.cancelSchedulerAutoResume('s', 'run-cancel-wait'), true);
+  instanceCleared.disposeOwnedSchedulerRuns();
+  assert.deepEqual(calls, ['begin:run-cancel-wait:6', 'cancel:run-cancel-wait']);
+
+  const throwWarnings: unknown[] = [];
+  const isolatedInstance = createHostAutoResume({
+    userDataDir: () => dir,
+    coordinator: () => ({ abandonAutoResume() {} }) as never,
+    history: () => ({
+      onTurnErrorEvent() {},
+      markAutoResumeOutcome: async () => true,
+      saveTurnStartedAtForDeferred() {},
+      getLastAssistantTranscriptUuid: () => undefined,
+      getSessionDbAgentKind: () => undefined,
+      enqueueDurableWrite: async (_label: string, fn: (scope: never) => unknown) => fn(undefined as never),
+    }) as never,
+    getSession: () => null,
+    createDbMessage: (async () => ({})) as never,
+    rearmScheduledModelPreparation: (() => {}) as never,
+    isProfileHeld: () => false,
+    log: { debug() {}, info() {}, warn: (...args: unknown[]) => { throwWarnings.push(args); } } as never,
+  });
+  const survivingFails: Array<string | undefined> = [];
+  isolatedInstance.schedulerAutoResume.onFailed('s-throw', 'run-throw', () => { throw new Error('listener boom'); });
+  isolatedInstance.schedulerAutoResume.onFailed('s-survive', 'run-survive', err => { survivingFails.push(err); });
+  isolatedInstance.schedulerAutoResume.begin('s-throw', 'run-throw', 1, 'first');
+  isolatedInstance.schedulerAutoResume.begin('s-survive', 'run-survive', 2, 'second');
+  isolatedInstance.disposeOwnedSchedulerRuns();
+  assert.deepEqual(survivingFails, ['second']);
+  assert.equal(throwWarnings.length, 1);
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -303,15 +379,39 @@ test('input-queue profile hold hooks run in order, isolate hook throws, and skip
     intervals.push(handle);
     return handle;
   }) as typeof setInterval;
+  let stopReleaseResult: boolean | undefined;
   try {
-    await queue.releaseDesktopHold();
+    stopReleaseResult = await queue.releaseDesktopHold();
   } finally {
     globalThis.setInterval = origSetInterval;
     for (const h of intervals) clearInterval(h as ReturnType<typeof setInterval>);
   }
+  assert.equal(stopReleaseResult, false);
   assert.deepEqual(order, ['beforeProfileReopen']);
   assert.equal(deferredCalls, 1);
   assert.equal(intervals.length, 0);
+
+  let afterReopenDeferred = 0;
+  const afterGate = Promise.withResolvers<void>();
+  const stopAfterQueue = createInputQueue({
+    getMaker: () => null,
+    hub: { publish() {} },
+    afterProfileReopen: async () => {
+      await afterGate.promise;
+    },
+    deferredTurnSettlements: () => {
+      afterReopenDeferred += 1;
+      return [];
+    },
+  });
+  t.after(() => stopAfterQueue.dispose());
+  stopAfterQueue.holdForDesktop('hold 3');
+  const releasingDuringAfter = stopAfterQueue.releaseDesktopHold();
+  await new Promise(resolve => setImmediate(resolve));
+  stopAfterQueue.beginStop();
+  afterGate.resolve();
+  assert.equal(await releasingDuringAfter, false);
+  assert.equal(afterReopenDeferred, 0);
 });
 
 test('turn-executor optional observeTurnEvent and usageLimitAutoResume.noteProgress are dormant when omitted and active when supplied', async (t) => {

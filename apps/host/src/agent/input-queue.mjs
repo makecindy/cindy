@@ -2825,8 +2825,8 @@ export function createInputQueue(deps) {
         for (const id of documentLocks.keys()) forgetDocumentLocks(id);
         panelLockHolders.dispose();
         const retry = closing ? canRetryPersistence : undefined;
-        autoResume.disposeOwnedSchedulerRuns();
         closing = true;
+        autoResume.disposeOwnedSchedulerRuns();
         turnNotificationRegistry.clearAll();
         coordinator.disposeRemoteStartupRecoveries();
         idleRelease?.stop();
@@ -2987,7 +2987,7 @@ export function createInputQueue(deps) {
         catch (error) { settlementLog.warn('task settlement failed after profile release', { id, error: errorText(error) }); }
       }
     }
-    return profileHold === null;
+    return profileHold === null && !ownerStopping;
   }
   api.releaseDesktopHold = () => {
     if (profileHold === null) return Promise.resolve(true);
