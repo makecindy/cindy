@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { extractNonSecretErrorSignals, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { AgentEvent } from '@cindy/maker-core';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
+import { newCodexRuntimeState, translateErrorNotification } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
 import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import {
   canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit,
@@ -997,6 +998,25 @@ describe('model group failure handling', () => {
     expect(sameSource).toEqual([true, true, false, true, true, false]);
     expect(h.resume).toHaveBeenCalledTimes(6);
     expect(h.delays).toEqual([3000, 6000, 0, 3000, 6000, 0]);
+  });
+
+  it.each([false, true])('does not automatically resubmit Codex’s final tool-call warning (observed progress: %s)', async progress => {
+    const h = groupHarness();
+    if (progress) h.noteProgress();
+    const message = 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.';
+    const queue = createAsyncQueue<AgentEvent>();
+    translateErrorNotification({ threadId: 't', turnId: 'u', willRetry: false, error: { message, codexErrorInfo: 'other' } },
+      queue, { rt: newCodexRuntimeState(), log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    queue.end();
+    const events: AgentEvent[] = [];
+    for await (const event of queue) events.push(event);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'error', source: 'codex', data: { message, isTerminal: true, willRetry: false } });
+    const parsed = readTerminalTurnErrorSignals(events[0], events[0]);
+    expect(await h.fail({ message: parsed.message, ...parsed.signals })).toBeNull();
+    expect(h.resume).not.toHaveBeenCalled();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.delays).toEqual([]);
   });
 
   it('keeps the retry count through malformed text and starts fresh after switching sources', async () => {

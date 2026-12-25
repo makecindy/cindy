@@ -10159,7 +10159,7 @@ export function messageAttachmentPages(
       mediaKind: audio || kind === 'audio' ? 'audio' : kind === 'video' ? 'video' : undefined,
       onClose,
       onAudioPhaseChange: entry.onAudioPhaseChange,
-      resolve: (signal, force) => entry.preparedAudioSource && !force
+      resolve: (signal, force) => entry.preparedAudioSource && !force && entry.preparedAudioSource.isAvailable?.() !== false
         ? Promise.resolve(entry.preparedAudioSource)
         : resolveAttachmentPreviewSource(entry, resolve, signal, force, videoCompat),
       resolveForShare: videoCompat ? signal => resolveAttachmentPreviewSource(entry, resolve, signal) : attachmentFileForShare(entry, resolve),
@@ -10340,7 +10340,7 @@ function MessagePayloadModalContent({
         onClose={onClose}
         onAudioPhaseChange={payload.onAudioPhaseChange}
         resolve={(signal, forceRefresh) => {
-          if (payload.preparedAudioSource && !forceRefresh) {
+          if (payload.preparedAudioSource && !forceRefresh && payload.preparedAudioSource.isAvailable?.() !== false) {
             return Promise.resolve(payload.preparedAudioSource);
           }
           return resolveAttachmentPreviewSource(

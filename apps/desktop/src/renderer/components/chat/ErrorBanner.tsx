@@ -62,6 +62,7 @@ import { AlertCircle, ArrowRightLeft, Check, Split, Play, RotateCcw, RefreshCw, 
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { Spinner } from '@/components/ui/spinner';
+import { modelSwitchErrorText } from '@/utils/modelSwitchError';
 import { extractIpcError } from '@/utils/ipcError';
 import { parseAttachmentSourceUnavailable } from '../../../shared/attachmentSafety';
 import { buildCodexSyncWarning } from '@/utils/codexAuthSync';
@@ -674,7 +675,7 @@ export function ErrorBanner({
   } else if (companionModelRequired) {
     displayError = t('chat.errorBanner.companionModelRequired');
   } else if (windowRefused || usageUnknown) {
-    displayError = t(`ipcError.${ipcRefusal.code}`);
+    displayError = modelSwitchErrorText(new Error(error), t);
     if (usageUnknown && sessionSource === 'bot' && !isAnyRemoteSession && !agentDeviceId) {
       displayError = t('chat.errorBanner.companionDefaultModelHint', { message: displayError });
     }

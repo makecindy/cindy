@@ -322,6 +322,7 @@ export interface AgentInputQueuedMessage {
         senderSessionTitle?: string;
         replyUnavailable?: true;
         groupReplyUnavailable?: true;
+        groupTaskReturnUnavailable?: true;
         dispatchReceipt?: { status?: 'done' | 'failed' | 'blocked' };
         senderBotId?: string;
         senderBotName?: string;

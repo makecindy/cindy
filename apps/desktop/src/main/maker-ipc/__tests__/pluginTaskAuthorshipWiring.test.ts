@@ -23,6 +23,7 @@ import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetRe
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
 import { createOrcaWorkerApprovalContext } from '../orcaWorkerApprovalContext.js';
 import { canRecoverDirectSessionOrigin } from '../queuedInputOrigin.js';
+import { prepareDispatcherReply } from '../archivedDispatcherRestoreCore.js';
 
 const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
 const compile = (code: string) => ts.transpileModule(code, {
@@ -248,9 +249,11 @@ it.each(['codex', 'claude-code'] as const)(
         agentDeviceId: agentKind === 'claude-code' ? 'share:attachment-fixture' : undefined }),
       isProviderShareAgentDeviceId,
       canRecoverDirectSessionOrigin,
+      prepareDispatcherReply,
       inputCoordinator: { ensureQueueRestored: async () => {}, setInteractionLock: vi.fn(), wakeSession: vi.fn() },
       handoffProvisioningHolder: null,
       enqueueSendToSessionMessage: enqueue,
+      awaitAgentInputQueueSnapshotPersistence: async () => {},
     };
     const start = source.indexOf('  async function sendToSessionInternal(params: {');
     const end = source.indexOf('  const welcomeDispatchReceipts', start);
