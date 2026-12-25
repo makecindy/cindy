@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { providerShareGuestPeer, providerShareHostPeer, type InvokeResultPayload } from '@cindy/device-link';
 import {
-  createShareGuestOutboundLink, type ShareGuestOutboundInvokeOptions, type ShareGuestOutboundLinkPorts,
+  createShareGuestOutboundLink, createShareLinks, type ShareGuestOutboundInvokeOptions, type ShareGuestOutboundLinkPorts,
   type ShareGuestOutboundSendOptions,
 } from './shareGuestOutboundLinkCore.ts';
 
@@ -10,7 +11,7 @@ const PEER = providerShareHostPeer('share-1', 'owner-pc');
 
 function fixture(overrides: Partial<ShareGuestOutboundLinkPorts> = {}) {
   const state = {
-    current: true, owner: 'owner-a', hold: 0 as number | undefined, held: false, host: 'owner-pc' as string | null,
+    current: true, owner: 'owner-a', regionScope: 'global\0ws://relay.global', hold: 0 as number | undefined, held: false, host: 'owner-pc' as string | null,
     ready: true, recovery: false, explicitlyClosed: false, connection: {} as object, epoch: 1, linkGen: 1, closeEpoch: 0,
     revoked: false, opens: [] as string[],
     preSendCalls: 3,
@@ -29,6 +30,7 @@ function fixture(overrides: Partial<ShareGuestOutboundLinkPorts> = {}) {
     current: () => state.current,
     canRegister: () => true,
     ownerScopeKey: () => state.owner,
+    readRegionScope: () => state.regionScope,
     profileHoldGeneration: () => state.hold,
     assertWritable: () => { if (state.held) throw new Error('[PROFILE_HOLD] held'); },
     receivedShareHost: shareId => (shareId === 'share-1' ? state.host : null),
@@ -62,12 +64,14 @@ function fixture(overrides: Partial<ShareGuestOutboundLinkPorts> = {}) {
     onRequestWritten() { calls.written++; calls.order.push('written'); },
     ...extra,
   });
-  return { state, listeners, link, calls, guards };
+  return { state, listeners, link, calls, guards, ports };
 }
 
-const open = [{ op: 'open', runId: 'run-1', agentKind: 'claude-code', payload: {} }];
-const poll = [{ op: 'poll', runs: [{ runId: 'run-1', cursor: 0 }], waitMs: 0, maxBytes: 1 }];
-const call = [{ op: 'call', runId: 'run-1', callId: 'c-1', method: 'send', payload: {} }];
+const RUN = randomUUID();
+const open = [{ op: 'open', runId: RUN, agentKind: 'claude-code', payload: { json: {} } }];
+const poll = [{ op: 'poll', runs: [{ runId: RUN, cursor: 0 }], waitMs: 0, maxBytes: 1 }];
+const call = [{ op: 'call', runId: RUN, callId: randomUUID(), method: 'send', payload: { json: [] } }];
+const upload = [{ op: 'upload', uploadId: randomUUID(), index: 0, data: Buffer.from('chunk').toString('base64') }];
 
 test('accepts only the current received share owner on the remote conversation run requests', async () => {
   const f = fixture();
@@ -77,9 +81,12 @@ test('accepts only the current received share owner on the remote conversation r
     [providerShareHostPeer('share-2', 'owner-pc'), open],
     [providerShareHostPeer('share-1', 'other-pc'), open],
     [PEER, [{ op: 'caps' }]],
-    [PEER, [{ op: 'upload', runId: 'run-1' }]],
-    [PEER, [{ op: 'fork', runId: 'run-1' }]],
+    [PEER, [{ op: 'allocate', agentKind: 'claude-code', model: 'm', sessionId: 's' }]],
+    [PEER, [{ op: 'images', sessionId: 's', action: 'list', offset: 0 }]],
+    [PEER, [{ op: 'upload', uploadId: 'not-a-uuid', index: 0, data: 'AA==' }]],
+    [PEER, [{ op: 'fork', runId: RUN }]],
     [PEER, [{ op: 'call', callId: 'c' }]],
+    [PEER, [{ op: 'open', runId: 'run-1', agentKind: 'claude-code', payload: { json: {} } }]],
     [PEER, [{ op: 'poll' }]],
     [PEER, [open[0], open[0]]],
     [PEER, ['open']],
@@ -90,11 +97,14 @@ test('accepts only the current received share owner on the remote conversation r
   await assert.rejects(f.link.send(PEER, open, f.guards()), /PERMISSION_DENIED/);
   assert.equal(f.state.writes.length, 0);
   assert.equal(f.calls.preSend + f.calls.beforeDispatch, 0);
-  for (const args of [open, poll, call, [{ op: 'push', runId: 'run-1' }], [{ op: 'reply', runId: 'run-1' }], [{ op: 'close', runId: 'run-1' }]]) {
+  for (const args of [open, poll, call, upload,
+    [{ op: 'push', runId: RUN, seq: 0, frames: [{ connId: 'c1', kind: 'message', data: 'x' }] }],
+    [{ op: 'reply', runId: RUN, requestId: randomUUID(), payload: { json: null } }],
+    [{ op: 'close', runId: RUN, mode: 'close', reason: 'navigation' }]]) {
     f.state.host = 'owner-pc';
     assert.equal((await f.link.send(PEER, args, f.guards())).ok, true);
   }
-  assert.equal(f.state.writes.length, 6);
+  assert.equal(f.state.writes.length, 7);
 });
 
 test('hands every pre-write recheck to the caller preSend, one beforeDispatch per request, all before the write', async () => {
@@ -257,7 +267,7 @@ test('connection stamps follow the live share link identity and changes fan out 
     [() => { f.state.ready = false; }, () => { f.state.ready = true; }],
     [() => { f.state.recovery = true; }, () => { f.state.recovery = false; }],
     [() => { f.state.explicitlyClosed = true; }, () => { f.state.explicitlyClosed = false; }],
-    [() => { f.state.host = 'other-pc'; }, () => { f.state.host = 'owner-pc'; }],
+    [() => { f.state.host = null; }, () => { f.state.host = 'owner-pc'; }],
     [() => { f.state.current = false; }, () => { f.state.current = true; }],
     [() => { f.state.held = true; }, () => { f.state.held = false; }],
   ] as Array<[() => void, () => void]>) {
@@ -276,4 +286,67 @@ test('connection stamps follow the live share link identity and changes fan out 
   assert.equal(fired, 4);
   for (const off of offs) off();
   for (const set of Object.values(f.listeners)) assert.equal(set.size, 0);
+});
+
+test('the executor connect returns a stamp only after a last check passes once the link is open', async () => {
+  const grant = { current: true };
+  const f = fixture({
+    openLink: async (_peer, preSend) => { preSend(); grant.current = false; f.state.ready = true; },
+  });
+  f.state.ready = false;
+  const executor = createShareLinks(f.ports).executor;
+  const target = {
+    role: 'executor', shareId: 'share-1', wirePeer: PEER,
+    grant: { shareId: 'share-1', sessionId: 's', memberKey: 'm', hostDeviceId: 'owner-pc', executorDeviceId: 'owner-pc', executorPeer: PEER,
+      generation: randomUUID(), expiresAt: 0, phase: 'granted',
+      assertCurrent() { if (!grant.current) throw new Error('[PERMISSION_DENIED] grant ended while the link opened'); } },
+  } as const;
+  await assert.rejects(executor.connect(target, new AbortController().signal), /grant ended while the link opened/);
+  grant.current = true;
+  assert.ok(await executor.connect(target, new AbortController().signal));
+  await assert.rejects(executor.connect(target, AbortSignal.abort()), /abort/i);
+});
+
+test('wrong-region shares are refused unwritten and a region scope change invalidates stamps and in-flight sends', async () => {
+  const f = fixture();
+  const executor = createShareLinks(f.ports).executor;
+  const crossPeer = providerShareHostPeer('share-cross', 'owner-pc');
+  const crossAccess = {
+    shareId: 'share-cross', memberId: 'member-1', hostDeviceId: 'owner-pc', accessEpoch: 1,
+    assertCurrent() {},
+  } as never;
+  const crossGrant = {
+    shareId: 'share-cross', sessionId: 's', memberKey: 'm', hostDeviceId: 'owner-pc',
+    executorDeviceId: 'exec-pc', executorPeer: providerShareHostPeer('share-cross', 'exec-pc'),
+    generation: randomUUID(), expiresAt: Date.now() + 60_000, phase: 'granted' as const,
+    assertCurrent() {},
+  };
+  assert.equal(executor.connectionStamp(crossPeer), null);
+  assert.equal(executor.connectionStamp(crossGrant.executorPeer), null);
+  await assert.rejects(executor.connect({ role: 'owner', shareId: 'share-cross', wirePeer: crossPeer, access: crossAccess }, new AbortController().signal), /PERMISSION_DENIED/);
+  await assert.rejects(executor.connect({ role: 'executor', shareId: 'share-cross', wirePeer: crossGrant.executorPeer, grant: crossGrant }, new AbortController().signal), /PERMISSION_DENIED/);
+  await assert.rejects(executor.send({ role: 'owner', shareId: 'share-cross', wirePeer: crossPeer, access: crossAccess }, [{ op: 'caps' }], f.guards()), /PERMISSION_DENIED/);
+  await assert.rejects(executor.send({ role: 'executor', shareId: 'share-cross', wirePeer: crossGrant.executorPeer, grant: crossGrant }, open, f.guards()), /PERMISSION_DENIED/);
+  assert.equal(f.state.opens.length, 0);
+  assert.equal(f.state.writes.length, 0);
+
+  const beforeStamp = executor.connectionStamp(PEER);
+  assert.ok(beforeStamp);
+  f.state.regionScope = 'cn\0ws://relay.cn';
+  assert.notEqual(executor.connectionStamp(PEER), beforeStamp);
+
+  f.state.regionScope = 'global\0ws://relay.global';
+  f.state.autoReply = false;
+  const sameGrant = {
+    shareId: 'share-1', sessionId: 's', memberKey: 'm', hostDeviceId: 'owner-pc',
+    executorDeviceId: 'owner-pc', executorPeer: PEER, generation: randomUUID(),
+    expiresAt: Date.now() + 60_000, phase: 'granted' as const,
+    assertCurrent() {},
+  };
+  const pending = executor.send({ role: 'executor', shareId: 'share-1', wirePeer: PEER, grant: sameGrant }, call, f.guards());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.pending.length, 1);
+  f.state.regionScope = 'cn\0ws://relay.cn';
+  f.state.pending.shift()!.resolve({ ok: true, result: { late: true } });
+  await assert.rejects(pending, /region scope changed/i);
 });

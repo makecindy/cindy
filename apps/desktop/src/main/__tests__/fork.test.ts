@@ -1445,10 +1445,23 @@ describe('forkSessionAtMessage', () => {
     expect(txCalls).toHaveLength(1);
   });
 
-  it.each([false, true])('uses a completed Codex reply instead of a route card after a handoff (prior reply: %s)', async hasReply => {
+  it.each([
+    ['desktop', null, false, true],
+    ['desktop', null, false, false],
+    ['canonical', null, false, true],
+    ['canonical', null, false, false],
+    ['canonical', null, true, true],
+    ['thread', 'dm-thread:1', false, true],
+    ['group', 'group:1', false, true],
+    ['canonical', 'im:telegram:g:stale', false, true],
+    ['canonical', null, false, true, { canonicalSessionId: null }],
+    ['canonical', null, false, true, { hiddenAt: 2 }],
+    ['canonical', null, false, true, { status: 'paused' }],
+    [null, null, false, true],
+  ] as const)('forks only completed history of an eligible main chat (%s, %s, %s, %s, %j)', async (role, routeKey, archived, hasReply, profileOverrides?) => {
     const sqlite = new Database(':memory:');
     try {
-      for (const table of [sessions, messages]) {
+      for (const table of [sessions, messages, schema.botProfiles, schema.botSessionLinks]) {
         const config = getTableConfig(table);
         sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(column =>
           `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`,
@@ -1456,8 +1469,15 @@ describe('forkSessionAtMessage', () => {
       }
       const db = drizzle(sqlite, { schema });
       db.insert(sessions).values({
-        id: 'src-session', title: 'Codex task', agentKind: 'codex', sdkSessionId: 'source-sdk',
-        activeTurnStartedAt: 3000, lastTurnEndedAt: 2500, createdAt: 1, updatedAt: 1,
+        id: 'src-session', title: 'Companion chat', source: role === 'desktop' ? 'desktop' : 'bot', agentKind: 'codex', sdkSessionId: 'source-sdk',
+        activeTurnStartedAt: 3000, lastTurnEndedAt: hasReply || role === 'desktop' ? 2500 : null, createdAt: 1, updatedAt: 1,
+      }).run();
+      db.insert(schema.botProfiles).values({
+        id: 'bot', displayName: 'Companion', canonicalSessionId: 'src-session', createdAt: 1, updatedAt: 1, ...profileOverrides,
+      }).run();
+      if (role && role !== 'desktop') db.insert(schema.botSessionLinks).values({
+        id: 'link', botId: 'bot', sessionId: 'src-session', role, routeKey, createdAt: 1,
+        archivedAt: archived ? 2 : null,
       }).run();
       const insertMessage = (id: string, role: 'user' | 'assistant', createdAt: number, agentMeta?: object) => {
         db.insert(messages).values({
@@ -1493,12 +1513,20 @@ describe('forkSessionAtMessage', () => {
         return { newSdkSessionId: 'child-sdk', uuidMap: new Map(), usedNativeForkAnchor: true };
       });
 
+      if ((role !== 'canonical' && role !== 'desktop') || archived || routeKey || profileOverrides) {
+        await expect(createSideChat('src-session')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+        expect(forkSdkSessionMock).not.toHaveBeenCalled();
+        return;
+      }
       if (!hasReply) {
         await expect(createSideChat('src-session')).rejects.toMatchObject({ code: 'NO_PRIOR_ASSISTANT' });
         expect(forkSdkSessionMock).not.toHaveBeenCalled();
         return;
       }
       const child = await createSideChat('src-session');
+      expect(db.select().from(sessions).where(eq(sessions.id, 'src-session')).get()).toMatchObject({
+        status: 'active', activeTurnStartedAt: 3000, lastTurnEndedAt: 2500,
+      });
       expect(forkSdkSessionMock).toHaveBeenCalledExactlyOnceWith('codex', expect.objectContaining({
         lastTurnId: 'completed-turn', sourceSdkSessionId: 'source-sdk',
       }));

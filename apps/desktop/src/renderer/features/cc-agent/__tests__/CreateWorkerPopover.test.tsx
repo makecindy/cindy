@@ -169,6 +169,7 @@ const mocks = vi.hoisted(() => ({
   localExecutionSourceReads: vi.fn(),
   confirm: vi.fn<(_options: { content?: ReactNode }) => Promise<boolean>>(async () => true),
   directoryPath: '/Users/demo/Interviews',
+  realDirectoryDialog: false,
   deviceProvidersFor: undefined as string | undefined,
   deviceProviderReads: [] as Array<string | undefined>,
   capabilityReads: [] as Array<{ agent: string; deviceId?: string }>,
@@ -213,6 +214,7 @@ vi.mock('@/features/model-groups/modelGroupsClient', () => ({
 }));
 
 vi.mock('@/hooks/useControllableDevices', () => ({
+  useControllableDevices: () => mocks.controllerDevices,
   useSelectableDevices: () => ({ devices: mocks.controllerDevices, loaded: true }),
 }));
 
@@ -266,17 +268,20 @@ vi.mock('@/hooks/usePluginEngines', () => ({
   requestPluginEnginesRefresh: () => {},
 }));
 
-vi.mock('@/components/new-chat/AddRemoteProjectDialog', () => ({
-  AddRemoteProjectDialog: (props: {
-    open: boolean; fixedDeviceId: string; existingOnly?: boolean; initialMode?: string;
-    existingDeviceProjects?: { rows: readonly { path: string }[] }; onOpenChange(open: boolean): void;
-    onProjectAdded(target: { kind: 'device-link'; deviceId: string; deviceName: string; path: string }): void;
-  }) => props.open ? <button data-testid="choose-worker-folder" data-device={props.fixedDeviceId} data-existing-only={String(props.existingOnly === true)} data-initial-mode={props.initialMode} data-existing-projects={props.existingDeviceProjects?.rows.map(row => row.path).join(",")}
+vi.mock('@/hooks/useCCSessions', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/hooks/useCCSessions')>(),
+  useCCSessions: () => ({ sessions: [] }),
+}));
+
+vi.mock('@/components/new-chat/AddRemoteProjectDialog', async (importOriginal) => {
+  const { AddRemoteProjectDialog: RealDialog } = await importOriginal<typeof import('@/components/new-chat/AddRemoteProjectDialog')>();
+  return { AddRemoteProjectDialog: (props: Parameters<typeof RealDialog>[0] & { fixedDeviceId: string }) =>
+    mocks.realDirectoryDialog ? <RealDialog {...props} /> : props.open ? <button data-testid="choose-worker-folder" data-device={props.fixedDeviceId} data-existing-only={String(props.existingOnly === true)} data-initial-mode={props.initialMode} data-existing-projects={props.existingDeviceProjects?.rows.map(row => row.path).join(",")}
     onClick={() => {
       props.onProjectAdded({ kind: 'device-link', deviceId: props.fixedDeviceId, deviceName: 'Mac mini', path: mocks.directoryPath });
       props.onOpenChange(false);
-    }}>Choose worker folder</button> : null,
-}));
+    }}>Choose worker folder</button> : null };
+});
 
 function model(id: string, efforts = ['high'], defaultEffort = 'high') {
   return { id, efforts, defaultEffort, supportsFastMode: true };
@@ -8819,6 +8824,36 @@ describe('CreateWorkerPopover execution device', () => {
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
     expect(onCreate.mock.calls[0]![0]).toMatchObject({ executionDeviceId: 'mac-mini', workingDir: '/selected-old-host' });
     expect(invoke.mock.calls.filter(([, channel]) => channel === 'local-db:recent-workdirs:list')).toEqual([['mac-mini', 'local-db:recent-workdirs:list', []]]);
+  });
+
+  it('says the project list could not be read instead of empty, then retries it from the folder dialog', async () => {
+    mocks.realDirectoryDialog = true;
+    onTestFinished(() => { mocks.realDirectoryDialog = false; });
+    mocks.controllerDevices = [{ deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', online: true }];
+    let failing = true;
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel !== 'local-db:recent-workdirs:list') return undefined;
+      if (failing) throw new Error('[DEVICE_LINK_TIMEOUT] timed out');
+      return [{ path: '/projects/alpha', lastUsedAt: '2026-12-07', exists: true }];
+    });
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    render(<CreateWorkerPopover open executionDevicesEnabled onClose={vi.fn()} onCreate={vi.fn()} />);
+    await openMoreSettings();
+    fireEvent.keyDown(await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' }), { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.remoteDirLabel' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('newChat.folderPicker.remoteProjectsLoadFailed');
+    expect(screen.queryByText('newChat.addRemoteProject.existingEmpty')).toBeNull();
+    const reads = () => invoke.mock.calls.filter(([, channel]) => channel === 'local-db:recent-workdirs:list');
+    expect(reads()).toHaveLength(1);
+
+    failing = false;
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.retryRemoteProjects' }));
+    expect(await screen.findByTitle('/projects/alpha')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(reads()).toHaveLength(2);
   });
 
   it('drops a late list for the previous execution computer and resets the new target to dialogue', async () => {
