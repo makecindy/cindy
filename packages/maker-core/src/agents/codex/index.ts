@@ -2169,6 +2169,7 @@ export class CodexAgent extends BaseAgent {
   private hostEffectiveCredentialModes = new Map<string, AgentCredentialMode | undefined>();
 
   private hostGenerations = new Map<string, number>();
+  private hostGuestLeaseAccounts = new Map<string, NativeSubscriptionAccount>();
 
   private createHostSeqByKey = new Map<string, number>();
 
@@ -2760,6 +2761,7 @@ export class CodexAgent extends BaseAgent {
     this.cancelIdleHostRetirement(key);
     const retirement = this.beginHostRetirement(key, host, 'CodexAgent credential mode changed');
     this.hosts.delete(key);
+    this.hostGuestLeaseAccounts.delete(key);
     this.hostCredentialModes.delete(key);
     this.hostEffectiveCredentialModes.delete(key);
     this.memoryOverridePushedByHost.delete(key);
@@ -2893,6 +2895,16 @@ export class CodexAgent extends BaseAgent {
 
       const existing = this.hosts.get(key);
       if (existing) {
+        if (opts.deviceHostedGuestProviderId && opts.nativeSubscriptionAccount
+          && this.hostGuestLeaseAccounts.get(key) !== opts.nativeSubscriptionAccount) {
+          await this.retireHostKey(key, 'Codex guest lease changed', {
+            failIfActive: false,
+            logPrefix: 'codex guest lease host cleanup',
+            expectedHost: existing,
+            expectedGeneration: this.hostGenerations.get(key) ?? 0,
+          });
+          continue;
+        }
         if (opts.reuseExistingUtilityHost) {
           this.scheduleIdleHostRetirement(key, existing);
           return existing;
@@ -3711,6 +3723,8 @@ assertRouteCurrent();
       generation,
     });
     this.hosts.set(key, host);
+    if (deviceHostedGuestProviderId && nativeSubscriptionAccount) this.hostGuestLeaseAccounts.set(key, nativeSubscriptionAccount);
+    else this.hostGuestLeaseAccounts.delete(key);
     if (nativeSubscriptionAccount) this.subscriptionAccountHosts.add(host);
     this.hostCredentialModes.set(key, spawnCredentialMode);
     this.hostEffectiveCredentialModes.set(key, effectiveMode);
@@ -15786,6 +15800,7 @@ assertRouteCurrent();
       this.hostGenerations.set(key, (this.hostGenerations.get(key) ?? 0) + 1);
     }
     this.hosts.clear();
+    this.hostGuestLeaseAccounts.clear();
     this.hostPromises.clear();
     this.hostCredentialModes.clear();
     this.hostEffectiveCredentialModes.clear();
@@ -15990,6 +16005,7 @@ assertRouteCurrent();
     this.cancelIdleHostRetirement(key);
     const retirement = host ? this.beginHostRetirement(key, host, reason) : undefined;
     this.hosts.delete(key);
+    this.hostGuestLeaseAccounts.delete(key);
     this.hostPromises.delete(key);
     this.hostCredentialModes.delete(key);
     this.hostEffectiveCredentialModes.delete(key);
