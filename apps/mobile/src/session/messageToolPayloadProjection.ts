@@ -112,7 +112,10 @@ export function buildMobileToolInputDetail(
   ) return null;
 
   const tool = parseMessageToolUse(message);
-  if (tool.toolUseId !== ref.toolUseId || tool.toolName !== ref.toolName) return null;
+  if (
+    tool.toolUseId !== ref.toolUseId
+    || !matchesProjectedToolName(tool.toolName, message, ref.toolName)
+  ) return null;
   const body = formatFullToolInput(tool.input);
   return body ? { body, toolName: tool.toolName } : null;
 }
@@ -143,6 +146,27 @@ function readToolUseId(message: RemoteMessage): string | null {
   }
   const toolUseId = (message.content as Record<string, unknown>).toolUseId;
   return typeof toolUseId === 'string' && toolUseId.length > 0 ? toolUseId : null;
+}
+
+function readRawToolName(message: RemoteMessage): string | null {
+  if (!message.content || typeof message.content !== 'object' || Array.isArray(message.content)) {
+    return null;
+  }
+  const toolName = (message.content as Record<string, unknown>).toolName;
+  return typeof toolName === 'string' && toolName.length > 0 ? toolName : null;
+}
+
+function isOrcaCallToolWrapperName(toolName: string): boolean {
+  return toolName === 'mcp__cindy_orca__call_tool' || toolName === 'mcp:cindy_orca:call_tool';
+}
+
+function matchesProjectedToolName(
+  parsedToolName: string,
+  message: RemoteMessage,
+  refToolName: string,
+): boolean {
+  if (parsedToolName === refToolName) return true;
+  return isOrcaCallToolWrapperName(refToolName) && readRawToolName(message) === refToolName;
 }
 
 interface JsonByteBudget {

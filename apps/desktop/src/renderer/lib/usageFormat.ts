@@ -34,8 +34,15 @@ export function formatCompactMoney(money: RegionalMoney): string {
   return `${prefix}${fixed.endsWith('.00') ? fixed.slice(0, -3) : fixed}`;
 }
 
+const centsFormatter = new Intl.NumberFormat('en-US', {
+  useGrouping: false,
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
 function formatCents(amount: number): string {
-  return (Math.round(amount * 100 + 1e-9) / 100).toFixed(2);
+  if (amount === 0) return '0.00';
+  return centsFormatter.format(amount);
 }
 
 export function formatMoney(money: RegionalMoney): string {
