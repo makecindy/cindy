@@ -916,6 +916,7 @@ const responsesReasoningContentRecoveryRule = createResponsesReasoningContentRec
 const responsesToolAudioRecoveryRule = createResponsesToolAudioRecoveryRule({
   onRetry: (threadId, model, upstreamBase) => responsesToolAudioStripController.markActive(threadId, model, upstreamBase),
 });
+const responsesCumulativeAudioRecoveryRule = createResponsesCumulativeAudioRecoveryRule();
 const emptyResponsesAssistantRecoveryRule = createEmptyResponsesAssistantMessageRecoveryRule({
   onRetry: (threadId, model, upstreamBase) => emptyResponsesAssistantStripController.markActive(threadId, model, upstreamBase),
 });
@@ -950,6 +951,7 @@ const CODEX_BODY_RECOVERY_RULES = [
   },
   responsesReasoningContentRecoveryRule,
   responsesToolAudioRecoveryRule,
+  responsesCumulativeAudioRecoveryRule,
   emptyResponsesAssistantRecoveryRule,
   duplicateResponsesToolCallRecoveryRule,
   xaiModelInputRecoveryRule,
@@ -5138,7 +5140,7 @@ async function createCodexProxyHandle(
     oversizedRequestRecovery: attachmentRecovery,
     requestSizeController,
     debugDumpRequestBody: process.env.XDT_PROXY_DUMP_REQUEST_BODY === '1',
-    recoveryRules: [...CODEX_BODY_RECOVERY_RULES, emptyResponsesAssistantOpaque500RecoveryRule, createResponsesCumulativeAudioRecoveryRule(), createCodexWebSearchDialectRecoveryRule()],
+    recoveryRules: [...CODEX_BODY_RECOVERY_RULES, emptyResponsesAssistantOpaque500RecoveryRule, createCodexWebSearchDialectRecoveryRule()],
     logger: log,
     resolveOutboundProxy: resolveDesktopOutboundProxy,
     retryProvenWebSocketUpgrades: true,
