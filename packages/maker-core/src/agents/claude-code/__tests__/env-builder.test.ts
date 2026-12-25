@@ -630,36 +630,47 @@ describe('buildClaudeEnv', () => {
       restore('NODE_DEBUG', origNodeDebug);
     });
 
-    it('injects ANTHROPIC_LOG=debug (full request incl. headers) + NODE_DEBUG when toggle on', async () => {
+    it('enables NODE_DEBUG without ANTHROPIC_LOG when toggle on', async () => {
       process.env.XDT_CC_DEBUG_NET = '1';
       delete process.env.ANTHROPIC_LOG;
       delete process.env.NODE_DEBUG;
 
       const env = await buildClaudeEnv(createAuthAdapter(), {});
 
-      expect(env.ANTHROPIC_LOG).toBe('debug');
+      expect(env).not.toHaveProperty('ANTHROPIC_LOG');
       expect(env.NODE_DEBUG).toBe('http,https,net,tls');
     });
 
-    it('does NOT inject ANTHROPIC_LOG / NODE_DEBUG when toggle off (env deleted)', async () => {
+    it('does not inject NODE_DEBUG when toggle off', async () => {
       delete process.env.XDT_CC_DEBUG_NET;
       delete process.env.ANTHROPIC_LOG;
       delete process.env.NODE_DEBUG;
 
       const env = await buildClaudeEnv(createAuthAdapter(), {});
 
-      expect(env.ANTHROPIC_LOG).toBeUndefined();
+      expect(env).not.toHaveProperty('ANTHROPIC_LOG');
       expect(env.NODE_DEBUG).toBeUndefined();
     });
 
-    it('respects an explicit ANTHROPIC_LOG override (escape hatch to降噪) when toggle on', async () => {
-      process.env.XDT_CC_DEBUG_NET = '1';
-      process.env.ANTHROPIC_LOG = 'info';
+    it.each([
+      { toggle: '1', mode: 'local' },
+      { toggle: undefined, mode: 'local' },
+      { toggle: '1', mode: 'remote' },
+    ] as const)(
+      'keeps SDK request logs off the stream-json stdout (toggle=$toggle, mode=$mode)',
+      async ({ toggle, mode }) => {
+        restore('XDT_CC_DEBUG_NET', toggle);
+        process.env.ANTHROPIC_LOG = 'debug';
 
-      const env = await buildClaudeEnv(createAuthAdapter(), {});
+        const env = await buildClaudeEnv(
+          createAuthAdapter(),
+          { behaviorFlags: { ANTHROPIC_LOG: 'info' } },
+          { mode },
+        );
 
-      expect(env.ANTHROPIC_LOG).toBe('info');
-    });
+        expect(env).not.toHaveProperty('ANTHROPIC_LOG');
+      },
+    );
   });
 
   describe('ANTHROPIC_BASE_URL endpoint selection', () => {
