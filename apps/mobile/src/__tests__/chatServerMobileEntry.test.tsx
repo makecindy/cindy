@@ -2479,21 +2479,37 @@ describe('incremental mobile group sync and 429 resilience', () => {
     return { opened, deliver };
   }
 
-  it('applies contiguous WS message.created directly into ChatHistory with zero HTTP calls and ACKs after commit', async () => {
+  it.each([0, 60_000])('subscribes after a %i ms group sync, applies contiguous WS messages without HTTP and ACKs after commit', async delay => {
+    vi.useFakeTimers();
     const { opened, deliver } = fakeSockets();
     const msg1 = { id: self, seq: '1', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'First' }], createdAt: '2026-11-26T01:00:00Z', deleted: false, threadRootId: null };
     const msg2Id = '00000000-0000-4000-8000-000000000202';
     const msg2 = { id: msg2Id, seq: '2', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Live push' }], createdAt: '2026-11-26T01:01:00Z', deleted: false, threadRootId: null };
     const original = h.auth.apiFetch.getMockImplementation()!;
+    let gate: Promise<void> | undefined;
     h.auth.apiFetch.mockImplementation(async (path, options) => {
       if (path === '/v1/actors') return [];
-      if (path.endsWith('/snapshot')) return { room, members: [{ id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null }], messages: [msg1], cursor: '1' };
+      if (path.endsWith('/snapshot')) {
+        await gate;
+        return { ...await original(path, options), messages: [msg1] };
+      }
       if (path.includes('/messages?')) return [msg1];
       return original(path, options);
     });
     showChat = true; await render();
     const ws = opened.at(-1)!;
+    h.auth.apiFetch.mockClear();
+    let release!: () => void;
+    gate = new Promise<void>(resolve => { release = resolve; });
+    const snapshots = () => h.auth.apiFetch.mock.calls.filter(([path]) => path.endsWith('/snapshot'));
     await deliver(ws, { type: 'ready', actorId: self });
+    expect(snapshots()).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(delay); });
+    expect(opened).toHaveLength(1);
+    expect(ws.close).not.toHaveBeenCalled();
+    expect(ws.send).not.toHaveBeenCalled();
+    await act(async () => { release(); });
+    expect(snapshots()).toHaveLength(1);
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `conversation:${id}`, after: '1' }));
 
     h.auth.apiFetch.mockClear();
@@ -2508,6 +2524,75 @@ describe('incremental mobile group sync and 429 resilience', () => {
     expect(h.auth.apiFetch).not.toHaveBeenCalled();
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: 'ack', scope: `conversation:${id}`, cursor: '2' }));
     expect(ws.close).not.toHaveBeenCalled();
+  });
+
+  function mockActorHead(readHead: () => Promise<string>) {
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' }, capabilities: { conversationListStateVersion: 1 } };
+      if (path.startsWith('/v1/conversation-list-state?')) return [];
+      if (path.startsWith('/v1/changes?scope=actor:')) return { head: await readHead() };
+      return original(path, options);
+    });
+  }
+
+  it.each(['disconnect', 'blur', 'account', 'background'])('discards a late group handshake after %s', async transition => {
+    vi.useFakeTimers();
+    const { opened, deliver } = fakeSockets();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const readHead = vi.fn(async () => '8').mockImplementationOnce(async () => { await gate; return '7'; });
+    mockActorHead(readHead);
+    showChat = true; await render();
+    const ws = opened[0]!;
+    await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+    await deliver(ws, { type: 'ready', actorId: self });
+    expect(readHead).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(18_000); });
+    expect(ws.close).not.toHaveBeenCalled();
+    if (transition === 'disconnect') {
+      await act(async () => { ws.close(); await vi.advanceTimersByTimeAsync(999); });
+      expect(opened).toHaveLength(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    } else if (transition === 'background') {
+      await act(async () => {
+        for (const state of ['background', 'active']) {
+          h.appState = state;
+          for (const listener of h.foreground) listener(state);
+        }
+      });
+    } else {
+      if (transition === 'blur') h.focused = false;
+      else h.auth.accountGeneration++;
+      await render();
+    }
+    expect(ws.close).toHaveBeenCalledOnce();
+    if (transition !== 'blur') {
+      await deliver(opened[1]!, { type: 'ready', actorId: self });
+      expect(opened[1]!.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `actor:${self}`, after: '8' }));
+    }
+    h.auth.apiFetch.mockClear();
+    await act(async () => { release(); await vi.advanceTimersByTimeAsync(60_000); });
+    expect(ws.send).not.toHaveBeenCalled();
+    expect(h.auth.apiFetch).not.toHaveBeenCalled();
+    expect(opened).toHaveLength(transition === 'blur' ? 1 : 2);
+  });
+
+  it('times out an unready group socket and respects a rate-limited handshake retry', async () => {
+    vi.useFakeTimers();
+    const { opened, deliver } = fakeSockets();
+    mockActorHead(vi.fn(async () => '8').mockRejectedValueOnce({ status: 429, retryAt: Date.now() + 23_000 }));
+    showChat = true; await render();
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(opened[0]!.close).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    await deliver(opened[1]!, { type: 'ready', actorId: self });
+    expect(opened[1]!.close).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_999); });
+    expect(opened).toHaveLength(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    await deliver(opened[2]!, { type: 'ready', actorId: self });
+    expect(opened[2]!.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `conversation:${id}`, after: '1' }));
   });
 
   it('shows fresh messages immediately on open and degrades secondary 429 metadata without 30s stall, while still enforcing 403 revocation', async () => {

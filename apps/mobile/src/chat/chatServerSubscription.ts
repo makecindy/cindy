@@ -21,7 +21,7 @@ export interface ChatChangesFrame {
 export function subscribeChatServer(options: {
   baseUrl: string; token(): Promise<string | null>; current(): boolean;
   socket(url: string): ChatSocket;
-  ready(actorId: string): Promise<{ scope: string; cursor: string } | Array<{ scope: string; cursor: string }>>;
+  ready(actorId: string, isCurrent: () => boolean): Promise<{ scope: string; cursor: string } | Array<{ scope: string; cursor: string }>>;
   changed(changes?: Array<{ type: string; entityId?: string; data: unknown }>): void | Promise<void>;
   receive?(frame: ChatChangesFrame): void | Promise<void>;
   unavailable(): void; available?(): void;
@@ -62,7 +62,7 @@ export function subscribeChatServer(options: {
           const value = JSON.parse(String(event.data));
           if (value.type === 'ready') {
             clearTimeout(deadline);
-            const subscription = await options.ready(chatId(value.actorId));
+            const subscription = await options.ready(chatId(value.actorId), () => current(ws));
             if (current(ws) && ws.readyState === 1) {
               delay = 1000; nextRetryAt = 0;
               for (const entry of Array.isArray(subscription) ? subscription : [subscription]) {

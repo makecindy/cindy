@@ -1049,7 +1049,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   useFocusEffect(useCallback(() => {
     if (!enabled || !api.enabled || !groupId) return;
     let stop: (() => void) | undefined;
-    let subscribed = false;
     let recovery: ReturnType<typeof setInterval> | undefined;
     let backoffTimer: ReturnType<typeof setTimeout> | undefined;
     let backoffAttempts = 0;
@@ -1110,25 +1109,32 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       }
     };
     const start = (opened = false) => {
-      stop?.(); subscribed = false; clearInterval(recovery); control.reset();
+      stop?.(); clearInterval(recovery); control.reset();
       if (AppState.currentState !== 'active') return;
+      let socketState: 'connecting' | 'syncing' | 'subscribed' = 'connecting';
       if (opened) void request({ reason: 'changed' }); else reload();
       recovery = setInterval(() => {
         if (api.optimisticReads.hasPending(groupId)) void api.flushOptimisticReads(groupId);
-        if (!subscribed) start(); else if (!freshRead.current && !backoffTimer) reload();
-      }, 30000);
+        if (socketState === 'connecting') start();
+        else if (socketState === 'subscribed' && !freshRead.current && !backoffTimer) reload();
+      }, 30_000);
       let cancelled = false;
       let disposeSocket: (() => void) | undefined;
-      stop = () => { cancelled = true; disposeSocket?.(); };
+      stop = () => { cancelled = true; stop = undefined; disposeSocket?.(); };
       void api.endpoint().then(baseUrl => {
         if (cancelled || !api.current() || active.current !== identity) return;
         disposeSocket = subscribeChatServer({ baseUrl, token: api.token, current: () => api.current() && active.current === identity,
-        socket: url => new WebSocket(url), ready: async actorId => {
+        socket: url => new WebSocket(url), ready: async (actorId, isCurrent) => {
+          socketState = 'syncing';
           const head = api.client.lifecycleCapabilities().supportsListRemoval ? await api.request<{ head: string }>(`/changes?scope=actor:${actorId}&after=0&limit=1`).then(value => chatCursor(value.head)).catch(error => {
             if ((error as { code?: string }).code !== 'RESET_REQUIRED') throw error;
             return '0';
           }) : null;
-          if (api.optimisticReads.hasPending(groupId)) await api.flushOptimisticReads(groupId);
+          if (!isCurrent()) return [];
+          if (api.optimisticReads.hasPending(groupId)) {
+            await api.flushOptimisticReads(groupId);
+            if (!isCurrent()) return [];
+          }
           api.client.invalidateHistory(groupId, true);
           await request({ reason: 'connected' });
           const latest = page.current;
@@ -1279,7 +1285,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
             throw error;
           }
           void request({ reason: 'changed' });
-        }, available: () => { subscribed = true; }, unavailable: () => { subscribed = false; freshRead.current = false; api.client.invalidateHistory(groupId); } });
+        }, available: () => { socketState = 'subscribed'; }, unavailable: () => { socketState = 'connecting'; freshRead.current = false; api.client.invalidateHistory(groupId); } });
       }).catch(() => {});
     };
     start(true);
