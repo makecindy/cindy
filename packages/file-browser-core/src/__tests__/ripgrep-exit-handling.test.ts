@@ -49,7 +49,7 @@ vi.mock('node:child_process', () => ({
   spawn: (...args: Parameters<SpawnHandler>) => spawnHandler(...args),
 }));
 
-function createFakeChild(exitCode: number, stdoutLines: string[] = [], delimiter = '\n'): ChildProcessWithoutNullStreams {
+function createFakeChild(exitCode: number, stdoutLines: string[] = [], delimiter = '\n', stderrText = ''): ChildProcessWithoutNullStreams {
   const child = new EventEmitter() as ChildProcessWithoutNullStreams;
   const stdout = new PassThrough();
   (child as any).stdout = stdout;
@@ -60,6 +60,7 @@ function createFakeChild(exitCode: number, stdoutLines: string[] = [], delimiter
   let ended = false;
   process.nextTick(() => {
     if (ended) return;
+    for (const chunk of stderrText.match(/[^]{1,50}/g) ?? []) child.stderr.emit('data', chunk);
     for (const line of stdoutLines) {
       if (ended) break;
       stdout.write(line + delimiter);
@@ -84,6 +85,21 @@ function createFakeChild(exitCode: number, stdoutLines: string[] = [], delimiter
   return child;
 }
 
+const FATAL_STDERR = [
+  ['a regex error', 'rg: regex parse error:\n    (?:()\n    ^\nerror: unclosed group\n'],
+  ['a bad argument', 'rg: unrecognized flag --bogus\n'],
+  ['a disk error next to a deleted file', 'rg: ./gone: No such file or directory (os error 2)\nrg: ./disk: Input/output error (os error 1117)\n'],
+  ['an endless line', 'x'.repeat(70_000)],
+  ['no reason at all', ''],
+] as const;
+
+const SKIPPED_STDERR = [
+  "rg: ./src/.ignore: line 1: error parsing glob '{a': unclosed alternate group",
+  "./src/.ignore: line 2: error parsing glob '{b': unclosed alternate group",
+  `rg: ./locked: 拒绝访问。 (os error ${process.platform === 'win32' ? 5 : 13})\r`,
+  `rg: ./busy: unavailable (os error ${process.platform === 'win32' ? 32 : 2})`,
+].join('\n');
+
 describe('listAllFiles error handling', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -96,6 +112,24 @@ describe('listAllFiles error handling', () => {
     await expect(
       listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work' }),
     ).rejects.toThrow(/ripgrep exited with code 2/);
+  });
+
+  it.each(FATAL_STDERR)('still rejects code 2 with files listed when rg reports %s', async (_reason, stderrText) => {
+    spawnHandler = () => createFakeChild(2, ['a.ts'], '\0', stderrText);
+
+    const { listAllFiles } = await import('../listAllFiles.js');
+    await expect(
+      listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work' }),
+    ).rejects.toThrow(/ripgrep exited with code 2/);
+  });
+
+  it('keeps the listed files when rg only skipped paths, but rejects when it listed none', async () => {
+    const { listAllFiles } = await import('../listAllFiles.js');
+    spawnHandler = () => createFakeChild(2, ['a.ts'], '\0', SKIPPED_STDERR);
+    expect(await listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work' })).toMatchObject({ files: ['a.ts'], truncated: false });
+
+    spawnHandler = () => createFakeChild(2, [], '\0', SKIPPED_STDERR);
+    await expect(listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work' })).rejects.toThrow(/ripgrep exited with code 2/);
   });
 
   it('resolves when rg exits with code 0', async () => {
@@ -293,6 +327,74 @@ describe('RipgrepSearcher fatal exit handling', () => {
       (e: any) => e.type === 'end' && e.searchId === searchId,
     );
     expect(endEvents.length).toBe(0);
+  });
+
+  it.each([...FATAL_STDERR.map(([reason, text]) => [reason, text, 'error']), ['only skipped paths', SKIPPED_STDERR, 'end']])('finishes a code 2 search with matches when rg reports %s', async (_reason, stderrText, last) => {
+    spawnHandler = () =>
+      createFakeChild(2, [
+        JSON.stringify({ type: 'match', data: { path: { text: 'a.ts' }, lines: { text: 'needle' }, line_number: 1, submatches: [] } }),
+      ], '\n', stderrText);
+
+    const RipgrepSearcher = await importSearcher();
+    const searcher = new RipgrepSearcher({ rgPath: '/fake/rg', logger: makeLogger() });
+    const types: string[] = [];
+    searcher.on('event', (ev) => types.push(ev.type));
+
+    const searchId = searcher.start({ query: 'needle', workdir: '/tmp/work', caseSensitive: false, maxMatches: 100 });
+    await waitForSearch(searcher, searchId);
+    expect(types).toEqual(['match', last]);
+  });
+
+  describe('when rg exits with code 2 without a match', () => {
+    const denied = process.platform === 'win32' ? 'Access is denied. (os error 5)' : 'Permission denied (os error 13)';
+    const workdir = '/tmp/work (a+b)[1]';
+    type Case = [name: string, stderr: string, options: { workdir?: string; projectRootOnly?: boolean }];
+
+    async function searchWithStderr(stderr: string, options: Case[2]) {
+      const child = createSigtermIgnoringChild();
+      spawnHandler = () => child;
+      const RipgrepSearcher = await importSearcher();
+      const searcher = new RipgrepSearcher({
+        rgPath: '/fake/rg', logger: makeLogger(), projectRootOnly: options.projectRootOnly,
+      });
+      const events: unknown[] = [];
+      searcher.on('event', (event) => events.push(event));
+      searcher.start({ query: 'absent', workdir: options.workdir ?? workdir, caseSensitive: false, maxMatches: 100 });
+      const drained = new Promise((resolve) => child.stderr.once('end', resolve));
+      (child.stderr as PassThrough).end(stderr);
+      await drained;
+      finishFakeChild(child, 2);
+      return events;
+    }
+
+    it.each<Case>([
+      ['rg 14+', `rg: ${workdir}/data: ${denied}\n`, {}],
+      ['rg 13', `${workdir}/data: ${denied}\n`, {}],
+      ['a workdir with a trailing slash', `rg: ${workdir}/data: ${denied}\n`, { workdir: `${workdir}/` }],
+      ['rg 14+ searching .', `rg: ./data: ${denied}\n`, { projectRootOnly: true }],
+      ['rg 13 searching .', `./data: ${denied}\n`, { projectRootOnly: true }],
+    ])('ends with no results when only paths inside the target were skipped (%s)', async (_name, stderr, options) => {
+      expect(await searchWithStderr(stderr, options)).toEqual([
+        expect.objectContaining({ type: 'end', totalMatches: 0, truncated: false }),
+      ]);
+    });
+
+    it.each<Case>([
+      ['rg 14+', `rg: ${workdir}: ${denied}\n`, {}],
+      ['rg 13', `${workdir}: ${denied}\n`, {}],
+      ['a trailing slash', `rg: ${workdir}/: ${denied}\n`, { workdir: `${workdir}/` }],
+      ['rg 14+ searching .', `rg: .: ${denied}\n`, { projectRootOnly: true }],
+      ['rg 13 searching .', `.: ${denied}\n`, { projectRootOnly: true }],
+      ['another error besides a skipped path', `rg: ${workdir}/data: ${denied}\nrg: unexpected failure\n`, {}],
+      ...(process.platform === 'win32' ? [
+        ['Windows separators', `rg: C:\\work: ${denied}\r\n`, { workdir: 'C:/work/' }],
+        ['Windows .\\', `rg: .\\: ${denied}\r\n`, { projectRootOnly: true }],
+      ] satisfies Case[] : []),
+    ])('still fails when the target itself was unreadable or the cause is unknown (%s)', async (_name, stderr, options) => {
+      expect(await searchWithStderr(stderr, options)).toEqual([
+        expect.objectContaining({ type: 'error', message: expect.stringMatching(/fatal error/) }),
+      ]);
+    });
   });
 
   it('emits type:end when rg exits with code 1 (no matches)', async () => {

@@ -235,6 +235,69 @@ describe('sessionImageInputCore', () => {
     else expect(sendImage).toThrow(expect.objectContaining({ code: MODEL_IMAGE_INPUT_UNSUPPORTED_CODE }));
   });
 
+  it.each([
+    'deepseek-v4-1-flash-economy-261214',
+    'deepseek-v4.1-flash-1017',
+    'deepseek/deepseek-v4.1-flash:batch',
+  ])('allows DeepSeek V4.1 Flash variant %s on Codex without catalog metadata', (model) => {
+    const catalog = makeCatalog([
+      makeProvider({
+        id: 'custom-relay',
+        source: 'user',
+        models: { codex: [makeModel({ id: model })] },
+      }),
+    ]);
+    expect(() =>
+      assertSessionImageInputSupported(
+        { id: 'sess-codex-v41', agentKind: 'codex', model },
+        IMAGE_MESSAGE,
+        {
+          getCatalog: () => catalog,
+          getSessionProvider: () => 'custom-relay',
+          resolveContextProviderId: () => 'custom-relay',
+        },
+      ),
+    ).not.toThrow();
+
+    const emptyCatalog = makeCatalog([]);
+    expect(() =>
+      assertSessionImageInputSupported(
+        { id: 'sess-codex-v41-absent', agentKind: 'codex', model },
+        IMAGE_MESSAGE,
+        {
+          getCatalog: () => emptyCatalog,
+          getSessionProvider: () => null,
+          resolveContextProviderId: () => null,
+        },
+      ),
+    ).not.toThrow();
+  });
+
+  it.each<[string, Partial<CatalogModel>]>([
+    ['disabled', { supportsImageInput: false }],
+    ['text only', { modalities: { input: ['text'], output: ['text'] } }],
+  ])('still rejects DeepSeek V4.1 Flash variants on Codex when catalog declares %s image input', (_, metadata) => {
+    const model = 'deepseek-v4-1-flash-economy-261214';
+    const catalog = makeCatalog([
+      makeProvider({
+        id: 'custom-relay',
+        source: 'user',
+        models: { codex: [makeModel({ id: model, ...metadata })] },
+      }),
+    ]);
+    expect(() =>
+      assertSessionImageInputSupported(
+        { id: 'sess-codex-v41-text', agentKind: 'codex', model },
+        IMAGE_MESSAGE,
+        {
+          getCatalog: () => catalog,
+          getSessionProvider: () => 'custom-relay',
+          resolveContextProviderId: () => 'custom-relay',
+        },
+      ),
+    ).toThrow(expect.objectContaining({ code: MODEL_IMAGE_INPUT_UNSUPPORTED_CODE }));
+  });
+
   it('blocks known non-vision models via fallback classification when catalog entry is absent', () => {
     const emptyCatalog = makeCatalog([]);
 

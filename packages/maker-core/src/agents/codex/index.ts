@@ -13228,6 +13228,7 @@ assertRouteCurrent();
           interruptTurnForProviderFailure({
             reason: rejection.reason,
             message: rejection.message,
+            errorStatus: rejection.errorStatus,
             logLabel: 'Codex provider rejected model access — interrupting current turn',
             ignorePendingTools: true,
             modelRejectionError: params.error,
