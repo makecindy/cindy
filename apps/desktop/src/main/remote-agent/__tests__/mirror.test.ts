@@ -24,6 +24,7 @@ import { RemoteAgentPoller, RemoteAgentRunClient } from '../controller/runClient
 import { EXEC_SERVER_NOT_FOUND_CODE } from '../host/execServerShortcut';
 import { createRemoteAgentHost, mirrorSegments, type HostedStartInput } from '../host/runHost';
 import { createProviderShareMemberPurger, hostedStartOptions } from '../host/service';
+import { createWorkspaceLayoutStore } from '../host/workspaceLayout';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { managedSkillDigest } from '../managedSkillDigest';
 import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS, namedWorkspaceSegments, twinWorkspaceDir } from '../workspaceNames';
@@ -44,6 +45,22 @@ afterEach(() => {
 function write(file: string, content: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, content);
+}
+
+function pathAtDepth(depth: number): string {
+  let current = root;
+  for (let index = 0; ; index += 1) {
+    let probe = path.resolve(current);
+    let levels = 0;
+    for (;;) {
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+      levels += 1;
+    }
+    if (levels >= depth) return current;
+    current = path.join(current, `d${index}`);
+  }
 }
 
 it('propagates strict standby cleanup failure without an owner usage-ledger entry', async () => {
@@ -268,6 +285,25 @@ describe('shadowAliases', () => {
         }
       }
       expect(workspace.virtualizeDirs([project]).map(slashed)).toEqual([slashed(current)]);
+    }
+  });
+
+  it.each(['/runs', 'C:\\runs'])('never maps the shared workspace container for projects deeper than the shorter layout from %s', (runs) => {
+    const native = runs.startsWith('C:') ? path.win32 : path.posix;
+    const project = pathAtDepth(16);
+    write(path.join(project, 'probe.txt'), 'deep probe');
+    const controllerKey = createHash('sha256').update('deep-task-controller').digest('hex').slice(0, 16);
+    const mirrorRoot = native.join(runs, 'workspaces', controllerKey, 'deep-task', 'fs');
+    const legacy = native.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    const named = native.join(mirrorRoot, 'workspace', ...namedWorkspaceSegments(controllerKey));
+    for (const shadowDir of [legacy, named]) {
+      const workspace = new ExecutorWorkspace({ workingDir: project });
+      workspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, project, []));
+      workspace.setVirtualRoot(mirrorRoot);
+      expect(fs.readFileSync(workspace.resolve(native.join(shadowDir, 'probe.txt')), 'utf8')).toBe('deep probe');
+      const sibling = native.join(mirrorRoot, 'workspace', 'another-task', 'other.txt');
+      expect(workspace.localPathFromAgent(sibling)).toBeNull();
+      expect(() => workspace.resolve(sibling)).toThrow(/does not map to a directory/);
     }
   });
 
@@ -1238,6 +1274,75 @@ describe('shadow on the other computer', () => {
       await handle.close({ reason: 'navigation' });
       host.dispose();
     }
+  });
+
+  it.each(['legacy', 'named'] as const)('shortcuts lookups outside the workspace layout of a deep project with a %s active directory', async (active) => {
+    const project = pathAtDepth(16);
+    write(path.join(project, 'probe.txt'), 'deep probe');
+    const controllerKey = createHash('sha256').update('controller-1').digest('hex').slice(0, 16);
+    if (active === 'named') {
+      const store = createWorkspaceLayoutStore(path.join(root, 'host', 'workspace-layouts'), () => {});
+      await store.record(controllerKey, ['sdk-1'], namedWorkspaceSegments(controllerKey));
+      await store.flush();
+    }
+    const inputs: HostedStartInput[] = [];
+    let stop!: () => void;
+    const stopped = new Promise<void>((resolve) => { stop = resolve; });
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        inputs.push(input);
+        return {
+          ...idleHandle(input),
+          async close() { stop(); },
+          events: () => ({
+            [Symbol.asyncIterator]: (): AsyncIterator<AgentEvent> => ({
+              next: async () => {
+                await stopped;
+                return { done: true, value: undefined };
+              },
+            }),
+          }),
+        };
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host'),
+    });
+    const handle = await startRemoteAgentSession('claude-code', {
+      sessionId: 'deep-workspace-lookups',
+      workingDir: project,
+      model: 'claude-opus',
+      permissionMode: 'default',
+      ...(active === 'named' ? { resumeSessionId: 'sdk-1' } : {}),
+    }, {
+      invoke: async (args) => {
+        const request = JSON.parse(JSON.stringify(args[0])) as { op: string };
+        if (request.op === 'push') return {};
+        return JSON.parse(JSON.stringify(await host.handle('controller-1', request) ?? null));
+      },
+      rgPath: RG,
+      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+      collectProjectFiles: async () => [],
+      collectAncestorMarkers,
+      isGitRepo: async () => false,
+      newId: randomUUID,
+    });
+    const [input] = inputs;
+    const activeSegments = path.relative(path.join(input.mirrorRoot, 'workspace'), input.shadowDir).split(path.sep);
+    expect(activeSegments).toHaveLength(active === 'named' ? NAMED_WORKSPACE_LEVELS : LEGACY_WORKSPACE_SEGMENTS.length);
+    const mapped = new ExecutorWorkspace({
+      workingDir: project,
+      aliases: shadowAliases({ ...input, virtualWorkspace: true }, project, []),
+    });
+    mapped.setVirtualRoot(input.mirrorRoot);
+    expect(mapped.resolve(path.join(input.shadowDir, 'probe.txt'))).toBe(path.join(project, 'probe.txt'));
+    const sibling = path.join(input.mirrorRoot, 'workspace', 'another-task', 'other.txt');
+    expect(mapped.localPathFromAgent(sibling)).toBeNull();
+    expect(() => mapped.resolve(sibling)).toThrow(/does not map to a directory/);
+    await handle.close({ reason: 'navigation' });
+    await host.dispose();
   });
 
   it('re-arms manifest batching during hosted send turns and records link progress for synthetic replies', async () => {
