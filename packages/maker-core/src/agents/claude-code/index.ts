@@ -186,6 +186,7 @@ import {
   normalizedExistingPath,
   parseClaudeToolResultPath,
 } from './claude-projects-fs.js';
+import { cleanupClaudeSessionJsonlUnparsedToolBlocks } from './jsonl-unparsed-tool-cleanup.js';
 import { normalizeClaudeSessionJsonlToolIds } from './jsonl-tool-id-normalize.js';
 import { isClaudeResumeSessionNotFound } from './invalid-resume.js';
 import { claudeDoneUsageSnapshot, mapTaskUpdatedStatus, translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
@@ -1668,12 +1669,22 @@ export class ClaudeCodeAgent extends BaseAgent {
       ? undefined
       : this.deps.runtimeConfig.systemPrompt;
     const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile ? opts.imProjectQuery : undefined;
-    const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
+    const localGhostRoster = (): string => {
+      try {
+        return this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
+      } catch (err) {
+        log.warn('claude ghost roster prompt failed; keeping MCP ghost_list fallback', {
+          errorType: err instanceof Error ? err.name : typeof err,
+        });
+        return '';
+      }
+    };
     const ghostRosterPrompt = opts.remoteHostId || (hardReadOnly && !imQuery) || isolatedBotProfile(opts.botRuntimeProfile)
       ? ''
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
         : localGhostRoster();
+    const systemGhostRosterPrompt = ghostRosterPrompt.trim() ? ghostRosterPrompt : undefined;
 
     const vo: Record<string, unknown> = { ...(opts.vendorOptions ?? {}) };
     const requireNativeResume = vo._cindyRequireNativeResume === true && !!opts.resumeSessionId;
@@ -1691,7 +1702,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       claudeCodePath: binaryPath ?? 'default',
       mcpProvidersCount: this.deps.mcpProviders?.length ?? 0,
       endpoint: env.ANTHROPIC_BASE_URL ?? '<sdk-default>',
-      debugNet: env.ANTHROPIC_LOG ? `on (ANTHROPIC_LOG=${env.ANTHROPIC_LOG})` : 'off',
+      debugNet: process.env.XDT_CC_DEBUG_NET === '1' ? 'on' : 'off',
     });
 
     let mutableModel = opts.model;
@@ -1885,6 +1896,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         sessionId: opts.sessionId,
         mcpCallerKind: 'root',
         mcpCallerAttested: true,
+        ...(systemGhostRosterPrompt ? { systemGhostRosterPrompt } : {}),
         ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
         getSessionContext: () => context,
       };
@@ -3216,6 +3228,9 @@ export class ClaudeCodeAgent extends BaseAgent {
       turnState.rejectedSubscriptionWindows = undefined;
       turnState.lastAssistantRequestId = undefined;
       turnState.lastAssistantMsgHadSubstance = true;
+      turnState.sawUnparsedToolInput = undefined;
+      turnState.unparsedToolUseIds = undefined;
+      runtimeState.pendingStreamingToolStarts.clear();
       turnState.generation += 1;
     };
 
@@ -4081,6 +4096,16 @@ export class ClaudeCodeAgent extends BaseAgent {
                   path.join(claudeConfigDir, 'projects'),
                 );
                 if (transcriptFile) {
+                  const cleaned = await cleanupClaudeSessionJsonlUnparsedToolBlocks(transcriptFile);
+                  if (cleaned.changed) {
+                    log.info('resume transcript unparsed tool blocks removed', {
+                      resumeSdkSid,
+                      removedToolUses: cleaned.removedToolUseCount,
+                      removedToolResults: cleaned.removedToolResultCount,
+                      removedBlobs: cleaned.removedBlobCount,
+                      backupPath: cleaned.backupPath,
+                    });
+                  }
                   const normalized = await normalizeClaudeSessionJsonlToolIds(transcriptFile);
                   if (normalized.changed) {
                     log.info('resume transcript tool ids normalized', {
