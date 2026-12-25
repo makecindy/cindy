@@ -18,7 +18,7 @@ const m = vi.hoisted(() => {
     readonly plan = plans.shift()!;
     readonly activeProviderKind = 'litellm-volcengine-sauc-asr';
     listener?: (event: AsrEvent) => void;
-    constructor(readonly candidates?: Array<{ kind: string; lastResort?: boolean }>) { providers.push(this); }
+    constructor(readonly candidates?: Array<{ kind: string; lastResort?: boolean; create?: () => unknown }>) { providers.push(this); }
     start = vi.fn(async () => { this.plan.started.resolve(); await this.plan.connect.promise; });
     stop = vi.fn(async () => {});
     flushAudio = vi.fn(async () => { this.plan.flushing.resolve(); await this.plan.flush; this.listener?.({ type: 'stable', text: 'spoken', at: 0 }); });
@@ -28,7 +28,7 @@ const m = vi.hoisted(() => {
   }
   return {
     deferred, plan, plans, providers, Provider, owner: 'owner-a', boundary: false, muted: false,
-    offlineEnabled: false, offlineReady: false, cloud: true, serviceReady: true,
+    offlineEnabled: false, offlineReady: false, offlineAlwaysLocal: false, cloud: true, serviceReady: true,
     localEngine: null as null | { warm: ReturnType<typeof vi.fn>; transcribe: ReturnType<typeof vi.fn> },
     cancelOfflineDownload: vi.fn(), releaseOfflineEngine: vi.fn(),
     settingsUpdated: null as null | ((before: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }, after: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }) => void),
@@ -125,13 +125,14 @@ vi.mock('../VoiceInputModelSelection.js', () => ({
   setVoiceInputModelSelection: vi.fn(), validateVoiceInputCustomAsrConfig: vi.fn(),
 }));
 vi.mock('../VoiceInputDataStore.js', () => ({ registerVoiceInputDataStoreIpc: vi.fn(),
-  voiceInputDataStore: { getSettings: () => ({ speakerFilterEnabled: false, offlineAsrEnabled: m.offlineEnabled }), updateSettings: vi.fn(), onSettingsUpdated: (callback: typeof m.settingsUpdated) => { m.settingsUpdated = callback; } } }));
+  voiceInputDataStore: { getSettings: () => ({ speakerFilterEnabled: false, offlineAsrEnabled: m.offlineEnabled, offlineAsrAlwaysLocal: m.offlineAlwaysLocal }), updateSettings: vi.fn(), onSettingsUpdated: (callback: typeof m.settingsUpdated) => { m.settingsUpdated = callback; } } }));
 vi.mock('../speaker/index.js', () => ({ registerVoiceSpeakerFilterIpc: vi.fn(), getSpeakerFilterService: () => ({ createGate: () => undefined }) }));
 vi.mock('../local-asr/index.js', () => ({
   registerVoiceLocalAsrIpc: vi.fn(),
   getLocalAsrService: () => ({
     supported: true,
     isReady: () => m.offlineReady,
+    warm: vi.fn(async () => {}),
     cancelDownload: m.cancelOfflineDownload,
     releaseEngine: m.releaseOfflineEngine,
     ...(m.localEngine ? { getEngine: () => m.localEngine } : {}),
@@ -181,6 +182,8 @@ vi.mock('../VoiceInputProviderHealth.js', () => ({ orderVoiceInputProvidersByHea
 
 import { canGlobalVoiceInputOverlayStartDictation, onVoiceInputReadinessChanged, prewarmVoiceInputProvider, registerVoiceInputIpc, transcribeVoiceInputAudioFile } from '../index.js';
 import { systemAudioMuteGuard } from '../SystemAudioMuteGuard.js';
+import { __macOnDeviceAsrTesting, MacOnDeviceAsrProvider, type MacSpeechHelperTransport } from '../MacOnDeviceAsrProvider.js';
+import { LocalSherpaAsrProvider } from '../local-asr/LocalSherpaAsrProvider.js';
 
 let nextId = 100;
 let windows: ReturnType<typeof createWindowEvent>[];
@@ -207,6 +210,7 @@ beforeEach(() => {
   m.serviceReady = true;
   m.offlineEnabled = false;
   m.offlineReady = false;
+  m.offlineAlwaysLocal = false;
   m.localEngine = null;
   m.cancelOfflineDownload.mockClear();
   m.releaseOfflineEngine.mockClear();
@@ -479,6 +483,42 @@ describe('registered main dictation lifecycle (#6656)', () => {
     warmup.connect.resolve();
     expect((await starting).ok).toBe(true);
     expect(m.providers).toHaveLength(1);
+  });
+  it.each([
+    ['ja', ['litellm-volcengine-sauc-asr', 'local-sherpa-onnx']],
+    ['th', ['litellm-volcengine-sauc-asr']],
+  ])('offers the offline model as a cloud fallback only for languages it recognizes (%s)', async (sourceLanguage, kinds) => {
+    m.offlineEnabled = true;
+    m.offlineReady = true;
+    const provider = plan();
+    provider.connect.resolve();
+    provider.disposed.resolve();
+    expect((await invoke('start', windowEvent(), { refinementEnabled: false, sourceLanguage })).ok).toBe(true);
+    expect(m.providers[0]?.candidates?.map((candidate) => candidate.kind)).toEqual(kinds);
+  });
+  it('never hands an unsupported language to the offline model when recognition stays on this computer', async () => {
+    m.offlineEnabled = true;
+    m.offlineReady = true;
+    m.offlineAlwaysLocal = true;
+    m.localEngine = { warm: vi.fn(async () => {}), transcribe: vi.fn(async () => '') };
+    const createLocal = async (sourceLanguage: string) => {
+      const provider = plan();
+      provider.connect.resolve();
+      provider.disposed.resolve();
+      expect((await invoke('start', windowEvent(), { refinementEnabled: false, sourceLanguage })).ok).toBe(true);
+      const candidates = m.providers.at(-1)!.candidates!;
+      expect(candidates.map((candidate) => candidate.kind)).toEqual(['local-sherpa-onnx']);
+      return candidates[0]!.create!();
+    };
+    try {
+      __macOnDeviceAsrTesting.reset(null);
+      await expect(createLocal('ja')).resolves.toBeInstanceOf(LocalSherpaAsrProvider);
+      await expect(createLocal('th')).rejects.toThrow('not available for this language');
+      __macOnDeviceAsrTesting.reset({ shutdown: vi.fn() } as unknown as MacSpeechHelperTransport);
+      await expect(createLocal('th')).resolves.toBeInstanceOf(MacOnDeviceAsrProvider);
+    } finally {
+      __macOnDeviceAsrTesting.reset(undefined);
+    }
   });
   it('runs ready local SenseVoice in parallel with a claimed prewarmed cloud chain', async () => {
     m.offlineEnabled = true;
