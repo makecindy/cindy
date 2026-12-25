@@ -56,10 +56,11 @@ export interface AnthropicResponsesBridgeHostPorts {
   invalidateCodexAccount: typeof import('./codex-account-auth.desktop.js').invalidateCodexAccount;
   isOpenAiSubscriptionProviderId: typeof import('./codex-account-auth.desktop.js').isOpenAiSubscriptionProviderId;
   recordXaiRateLimitSnapshot: typeof import('../usageBroadcaster.js').recordXaiRateLimitSnapshot;
+  commitRenewedCodexLogin?<T extends { tokens?: { refresh_token?: string } }>(authPath: string, renewedFrom: string, next: T): T | null;
 }
 
 export function createAnthropicResponsesBridgeHost(ports: AnthropicResponsesBridgeHostPorts) {
-const { subscriptionRequestAllowsFast, isXaiSubscriptionProviderId, app, outboundFetch, getGrokAccessToken, peekGrokAccessToken, invalidateXaiBridgeAuth, chatgptAccountIdFromTokens, desktopCodexAuthAdapter, codexAccountHome, codexAccountState, invalidateCodexAccount, isOpenAiSubscriptionProviderId, recordXaiRateLimitSnapshot } = ports;
+const { subscriptionRequestAllowsFast, isXaiSubscriptionProviderId, app, outboundFetch, getGrokAccessToken, peekGrokAccessToken, invalidateXaiBridgeAuth, chatgptAccountIdFromTokens, desktopCodexAuthAdapter, codexAccountHome, codexAccountState, invalidateCodexAccount, isOpenAiSubscriptionProviderId, recordXaiRateLimitSnapshot, commitRenewedCodexLogin } = ports;
 
 
 const zstdCompressAsync = promisify(zstdCompress);
@@ -173,6 +174,10 @@ async function refreshIfNeeded(authPath: string, current: CodexAuthFile): Promis
         id_token: tok.id_token ?? fresh.tokens?.id_token,
       },
     };
+    if (commitRenewedCodexLogin) {
+      result = commitRenewedCodexLogin(authPath, refreshToken, next) ?? {};
+      return;
+    }
     const beforeWrite = await readAuthFile(authPath);
     if (beforeWrite === null) {
       result = fresh;
@@ -391,6 +396,10 @@ function getResponsesBridgeHandler(providerId = 'openai', account?: NativeSubscr
   }
   if (providerId !== 'openai' && providerId !== 'xai') {
     if (!isOpenAiSubscriptionProviderId(providerId)) return null;
+    const poolOnly = getActiveCatalog().providers.some(
+      (provider) => provider.id === providerId && provider.auth?.method === 'oauth' && provider.subscriptionPool === 'openai',
+    );
+    if (poolOnly) return null;
     return createResponsesHandler({ providers: [codexProviderConfig(providerId), xaiProviderConfig()], logger: log, fetchImpl: outboundFetch });
   }
   if (_initialized) return _handler;

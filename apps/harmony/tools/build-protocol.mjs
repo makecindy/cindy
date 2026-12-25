@@ -210,8 +210,8 @@ const bundle = await build({
       export { mobileSessionBulkPatch } from './packages/maker-shared/src/sessionSelection.ts';
       export { resolveTeammateStatus } from './packages/maker-shared/src/teammateStatus.ts';
       export { isTeammateTask } from './apps/mobile/src/session/teammateTaskSource.ts';
-      export { taskInboxSection, taskSnoozeUntil, isTeammateOwnInboxTask, liveTaskPriorityRank } from './packages/maker-shared/src/liveTaskPriority.ts';
-      export { remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, buildSessionScheduleIndex, automationGroupKey } from './packages/maker-shared/src/sessionList.ts';
+      export { taskInboxSection, taskSnoozeUntil, isTeammateOwnInboxTask, liveTaskPriorityRank, parseAutoRunStartedAt } from './packages/maker-shared/src/liveTaskPriority.ts';
+      export { remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, buildSessionScheduleIndex, automationGroupKey, inboxAutoRunStartedAt } from './packages/maker-shared/src/sessionList.ts';
       export { normalizeScheduleList, normalizeScheduleRuns } from './packages/maker-shared/src/scheduleModel.ts';
       export { historyAfter } from './packages/maker-shared/src/historyAfter.ts';
       export { HistoryViewController } from './packages/maker-shared/src/historyViewController.ts';
@@ -221,7 +221,7 @@ const bundle = await build({
       export { readTokenSpeedSnapshot, receiveTokenSpeedSnapshot, emptyRateHistory, recordTokenSpeed, recordRunningTokenRate, RATE_SAMPLE_FRESH_MS } from './packages/maker-shared/src/runningTokenRateHistory.ts';
       export { getSessionListCollapseView } from './packages/maker-shared/src/sessionListCollapse.ts';
       export { sessionTaskProjectIconDirectory } from './packages/maker-shared/src/worktreePaths.ts';
-      export { getSessionArchivedActivityAt, hasPendingSessionInterruption } from './packages/maker-shared/src/sessionActivity.ts';
+      export { getSessionArchivedActivityAt, getSessionInboxActivityAt, hasPendingSessionInterruption } from './packages/maker-shared/src/sessionActivity.ts';
       export { resolveLoginStage } from './apps/mobile/src/auth/loginSkinLayout.ts';
       export { buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey } from './packages/device-link/src/attachmentOssRef.ts';
       export { DeviceLinkClient } from './packages/device-link/src/client.ts';
@@ -253,7 +253,7 @@ const bundle = await build({
       export { resolveProviderSvgColorScheme } from './apps/mobile/src/session/resolveProviderSvgColorScheme.ts';
       export { PROTOCOL_VERSION, providerPickerListArgs, isScopedPeer, CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1, CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1 } from './packages/device-link/src/protocol.ts';
       export { readVoiceCallRecord } from './apps/desktop/src/shared/voiceConversation.ts';
-      export { dbToMakerEngineKind } from './apps/desktop/src/shared/agentKindConversion.ts';
+      export { dbToMakerAgentKind, dbToMakerEngineKind } from './apps/desktop/src/shared/agentKindConversion.ts';
       export { BOT_AVATAR_MAX_BYTES, isManagedBotAvatarUrl } from './apps/desktop/src/shared/botAvatarValue.ts';
       export { sniffMediaMime } from './apps/desktop/src/main/cindy-media/sniffMediaMime.ts';
       export { classifyChatPathLinkTarget, classifyInlineCodePathCandidate, findBareFilePathMatch, resolveChatAbsPath, toWorkdirRel } from './apps/mobile/src/session/chatPathCandidate.ts';

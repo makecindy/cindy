@@ -1,11 +1,20 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { SESSION_IMPORT_PROGRESS_CHANNEL, type ImportJobView } from '../../shared/sessionImport';
+import { CardActionPendingTracker } from '../cindy-brain/cardActionPending';
 import {
   MARKET_REMOVAL_NOTICE_PUSH_CHANNEL,
   MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL,
 } from '../../../../../packages/maker-shared/src/hostMarketInstallProtocol';
+import { ORCA_SAVED_TEAMS_CHANGED } from '@cindy/maker-shared/host-ipc-registry';
+import { PROJECT_IMPORTS_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
+import { HOOK_CONTROL_EVENT } from '../../shared/hookControlIpc';
+import { MODEL_ACCESS_STATUS_CHANNEL } from '../../shared/modelAccess';
+import { PEER_INBOX_CHANGED_CHANNEL } from '../../shared/peerInbox';
+import { PLUGIN_ENGINES_PUSH } from '../../shared/pluginEngines';
+import { TASK_ARCHIVE_NOTICE, TASK_MANAGEMENT_CHANGED } from '../../shared/taskManagement';
+import { MAKER_PUSH } from '../maker-ipc/channels';
 import { deliverHostPluginPush, deliverHostPreferencePush, deliverHostSkillhubRefresh, isHostActiveOwnerPush, type HostPluginPushWindow } from '../hostPluginPushDelivery';
 
 const activeOwner = { dataOwnerId: 'account-a', ownerGeneration: 7 };
@@ -42,6 +51,8 @@ describe('deliverHostPluginPush', () => {
   it.each([
     [SESSION_IMPORT_PROGRESS_CHANNEL, importJob],
     ['maker:cross-agent:step', { itemId: 'mcp:demo', status: 'success' }],
+    ['ghosts:card-pending', { callId: 'card', sessionId: 'task', pending: null }],
+    ['worktree:changed', { sessionId: 'task' }],
   ])('routes %s only to trusted windows in the active account generation', (channel, payload) => {
     expect(isHostActiveOwnerPush(channel)).toBe(true);
     expect(isHostActiveOwnerPush(channel + ':other')).toBe(false);
@@ -86,6 +97,45 @@ describe('deliverHostPluginPush', () => {
       expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(channel, undefined);
     }
     expect(untrusted.webContents.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['done', 'Saving', [['pending', undefined], [null, undefined]]],
+    ['rejected', 'Saving', [['pending', undefined], ['rejected', 'Declined']]],
+    ['revoked', 'Saving', [['pending', undefined], [null, undefined]]],
+    ['timeout', 'Saving', [['pending', undefined], ['slow', undefined], ['unconfirmed', undefined]]],
+    ['timeout', undefined, [['pending', undefined], [null, undefined]]],
+  ] as const)('forwards a card action that ends as %s with label %s to its own account windows', (end, label, expected) => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const windows = [windowFixture(true), windowFixture(true), windowFixture(false)];
+    let current = activeOwner;
+    const tracker = new CardActionPendingTracker({
+      now: Date.now, newClickId: () => 'cardclick1',
+      setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
+      onChange: payload => {
+        const channel = 'ghosts:card-pending';
+        if (isHostActiveOwnerPush(channel)) deliver(windows, { channel, payload, activeOwner: current });
+      },
+    });
+    onTestFinished(() => tracker.clear());
+    const run = () => {
+      const clickId = tracker.begin({ callId: 'card', spawnCallId: 'next', ghostId: 'demo', sessionId: 'task', actionId: 'save', label });
+      if (end === 'timeout') vi.advanceTimersByTime(45_000);
+      else if (end === 'revoked') tracker.cancel('card', clickId);
+      else tracker.acknowledge('demo', { clickId, status: end, note: 'Declined' });
+    };
+    run();
+    for (const window of windows.slice(0, 2)) {
+      expect(vi.mocked(window.webContents.send).mock.calls.map(([, change]) => {
+        const { pending } = change as { pending: { phase: string; note?: string } | null };
+        return [pending?.phase ?? null, pending?.note];
+      })).toEqual(expected);
+    }
+    current = { dataOwnerId: 'account-b', ownerGeneration: 8 };
+    run();
+    for (const window of windows.slice(0, 2)) expect(window.webContents.send).toHaveBeenCalledTimes(expected.length);
+    expect(windows[2]!.webContents.send).not.toHaveBeenCalled();
   });
 
   it('delivers a Host ghost push once to each trusted window of the same owner generation', () => {
@@ -269,6 +319,43 @@ describe('deliverHostPluginPush', () => {
     expect(deliver(windows, event)).toBe(1);
     expect(windows[0].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
     expect(windows[1].webContents.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [MAKER_PUSH.BOT_WORKBENCH_CHANGED, { botId: 'bot-fixture' }],
+    [PEER_INBOX_CHANGED_CHANNEL, null],
+    [PROJECT_IMPORTS_CHANGED_CHANNEL, { jobs: [] }],
+    [ORCA_SAVED_TEAMS_CHANGED, 3],
+    [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, { sessionId: 'task' }],
+    [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED, { sessionId: 'task' }],
+    [HOOK_CONTROL_EVENT.STATUS_CHANGED, { enabled: true }],
+    [HOOK_CONTROL_EVENT.SHARED_PREFS_CHANGED, { prefs: {} }],
+    [HOOK_CONTROL_EVENT.TELEGRAM_BEHAVIOR_CHANGED, { bindingId: 'binding' }],
+    [HOOK_CONTROL_EVENT.WORKSPACE_PROVIDER_SOURCE_CHANGED, []],
+    [PLUGIN_ENGINES_PUSH.CHANGED, []],
+    [MODEL_ACCESS_STATUS_CHANNEL, { state: 'ok', source: 'server', endpoint: null, accountTier: 'free' }],
+    [TASK_ARCHIVE_NOTICE, { ownerId: 'account-a', batchId: 'batch', count: 2 }],
+    [TASK_MANAGEMENT_CHANGED, { ownerId: 'account-a' }],
+  ])('forwards host live push %s only to trusted windows in the active account generation', (channel, payload) => {
+    expect(isHostActiveOwnerPush(channel)).toBe(true);
+    expect(isHostActiveOwnerPush(channel + ':other')).toBe(false);
+    const main = windowFixture(true);
+    const secondary = windowFixture(true);
+    const untrusted = windowFixture(false);
+    const windows = [main, secondary, untrusted];
+    const signedOut = { ...activeOwner, dataOwnerId: null };
+    for (const overrides of [
+      { ownerStamp: undefined },
+      { ownerStamp: { ...activeOwner, dataOwnerId: 'account-b' } },
+      { ownerStamp: { ...activeOwner, ownerGeneration: 6 } },
+      { activeOwner: signedOut, ownerStamp: signedOut },
+      { boundaryPending: true },
+    ]) expect(deliver(windows, { channel, payload, ...overrides })).toBe(0);
+    expect(deliver(windows, { channel, payload })).toBe(2);
+    for (const window of [main, secondary]) {
+      expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(channel, payload, activeOwner);
+    }
+    expect(untrusted.webContents.send).not.toHaveBeenCalled();
   });
 });
 

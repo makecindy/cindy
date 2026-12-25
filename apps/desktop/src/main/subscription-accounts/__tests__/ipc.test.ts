@@ -158,7 +158,7 @@ import { accountDirectory, accountOwnerPrefix, deleteAccountBindings, migrateLeg
   readProviderBoundAccountIds, updatePool, writeAccountBindings } from '../store.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../../shared/subscriptionAccounts.js';
 import { mapIpcErrorToI18nKey } from '../../../shared/ipcError.js';
-import { AccountServiceUnreachableError, PluginAccountLoginError } from '../accountServiceError.js';
+import { AccountServiceUnreachableError, CodexAccountReadClosedError, PluginAccountLoginError } from '../accountServiceError.js';
 import { legacyCodexAccountCanRun, openAiRouteAllowsModel, setLegacyCodexAccountPaused } from '../legacyAccountAccess.js';
 import {
   normalizePlacementFile,
@@ -608,9 +608,27 @@ describe('subscription management boundary', () => {
     const command = { action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'retry' };
     await expect(invoke(command)).rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${detail}`);
     await expect(invoke({ ...command, providerId: 'anthropic' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update');
-    await expect(invoke({ action: 'read', providerId: 'openai' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update');
+    await expect(invoke({ action: 'read', providerId: 'openai' })).rejects.toThrow(
+      detail === 'codex_binary_missing' ? '[SUBSCRIPTION_ACCOUNT_FAILED] codex_binary_missing' : '[SUBSCRIPTION_ACCOUNT_FAILED] Could not update',
+    );
     h.context = {};
     await expect(invoke(command)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update');
+  });
+
+  it.each(['codex_config_invalid', 'codex_rpc_error', 'codex_cli_exited', 'codex_auth_mode_apikey'])(
+    'reports the fixed Codex failure %s on read and login', async reason => {
+      h.execute.mockRejectedValue(new Error(reason));
+      await expect(invoke({ action: 'read', providerId: 'openai' }))
+        .rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${reason}`);
+      await expect(invoke({ action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'retry' }))
+        .rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${reason}`);
+    },
+  );
+
+  it('reports the exit diagnosis when the OpenAI account read closes before login', async () => {
+    h.execute.mockRejectedValue(new CodexAccountReadClosedError('codex_cli_exited'));
+    await expect(invoke({ action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'retry' }))
+      .rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] codex_cli_exited');
   });
 
   it('does not forward an unrecognized reason that resembles a known Codex failure', async () => {
@@ -642,12 +660,36 @@ describe('subscription management boundary', () => {
     h.execute.mockRejectedValue(new PluginAccountLoginError(stage));
     for (const input of [command, { ...command, action: 'create' }, { ...command, action: 'login', accountId: 'default' }])
       await expect(invoke(input)).rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${detail}`);
-    expect(h.warn).toHaveBeenLastCalledWith('subscription account command failed',
-      { action: 'login', providerId: command.providerId, reason: 'login_failed' });
+    expect(h.warn).toHaveBeenLastCalledWith('plugin account login failed',
+      { stage, reason: detail });
     await expect(invoke({ action: 'read', providerId: command.providerId })).rejects.toThrow(generic);
     await expect(invoke({ ...command, providerId: 'anthropic' })).rejects.toThrow(generic);
     h.context = {};
     await expect(invoke(command)).rejects.toThrow(generic);
+  });
+
+  it('logs fixed plugin sign-in stage fields without repeating generic command fields', async () => {
+    const command = { action: 'add', providerId: 'acp-plugin:sample:engine', loginKey: 'test' };
+    for (const [stage, reason] of [
+      ['login', 'plugin_login_failed'],
+      ['confirmation', 'plugin_login_unconfirmed'],
+    ] as const) {
+      h.warn.mockClear();
+      h.execute.mockRejectedValueOnce(new PluginAccountLoginError(stage));
+      await expect(invoke(command)).rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${reason}`);
+      expect(h.warn).toHaveBeenCalledExactlyOnceWith('plugin account login failed', { stage, reason });
+      expect(h.warn).not.toHaveBeenCalledWith('subscription account command failed', expect.anything());
+      const meta = h.warn.mock.calls[0][1] as Record<string, unknown>;
+      expect(Object.keys(meta)).toEqual(['stage', 'reason']);
+      expect(meta.stage).toBe(stage);
+      expect(meta.reason).toBe(reason);
+    }
+    h.warn.mockClear();
+    h.execute.mockRejectedValueOnce(new Error('login_failed'));
+    await expect(invoke(command)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update the subscription account');
+    expect(h.warn).toHaveBeenCalledExactlyOnceWith('subscription account command failed',
+      { action: 'add', providerId: command.providerId, reason: 'login_failed' });
+    expect(h.warn).not.toHaveBeenCalledWith('plugin account login failed', expect.anything());
   });
 
   it('logs the fixed plugin reason and limits the detailed hint to local account management', async () => {

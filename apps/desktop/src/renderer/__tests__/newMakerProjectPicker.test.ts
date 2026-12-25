@@ -14,6 +14,7 @@ const worktreeChipsSource = readSource('components', 'new-chat', 'WorktreeChipsR
 
 const folderPickerPopoverSource = readSource('components', 'new-chat', 'FolderPickerPopover.tsx');
 const mainLayoutSource = readSource('components', 'layout', 'MainLayout.tsx');
+const sidebarShellSource = readSource('components', 'sidebar', 'Sidebar.tsx');
 
 const addRemoteProjectDialogSource = readSource(
   'components',
@@ -178,10 +179,12 @@ describe('Shared create project picker', () => {
     );
   });
 
-  it('keeps the sidebar restore owner mounted on the new-task route', () => {
-    expect(mainLayoutSource).toContain(
+  it('mounts the sidebar restore owner on demand instead of keeping collapsed new-task content mounted', () => {
+    expect(mainLayoutSource).not.toContain(
       "forceMountFeatureContent={location.pathname === '/cc-agent/new'}",
     );
+    expect(sidebarShellSource).toContain('usePendingSidebarProjectRestore()');
+    expect(sidebarShellSource).toContain('settleUnfulfilledSidebarProjectRestoreRequests()');
   });
 
   it('invalidates an in-flight folder restore before applying a same-route dialogue target', () => {
@@ -1287,16 +1290,18 @@ describe('Shared create project picker', () => {
       newMakerDraftRouteSource.indexOf('const handleUnifiedDraftSelect = useCallback('),
       newMakerDraftRouteSource.indexOf('const projectInfo = useProjectInfo('),
     );
-    expect(unified).toContain(
-      'dlSeedKeyRef.current = `${catalogDeviceId}:${dbToMakerAgentKind(',
-    );
-    expect(unified).toContain('normalizeDbAgentKind(selection.vendor),');
-    expect(unified.indexOf('dlSeedKeyRef.current =')).toBeLessThan(
-      unified.indexOf('setDlSel((prev) => {'),
-    );
-    expect(unified.indexOf('dlRuntimeTouchedRef.current = true;')).toBeLessThan(
-      unified.indexOf('dlSeedKeyRef.current ='),
-    );
+    const branch = unified.indexOf('if (usesDeviceCatalog && !switchesAgentDevice) {');
+    const touched = unified.indexOf('dlRuntimeTouchedRef.current = true;', branch);
+    const seedKey = unified.indexOf('dlSeedKeyRef.current = `${catalogDeviceId}:${dbToMakerAgentKind(', branch);
+    const edit = unified.indexOf('editDlSelection((prev) => {', branch);
+    expect(branch).toBeGreaterThan(-1);
+    expect(touched).toBeGreaterThan(branch);
+    expect(seedKey).toBeGreaterThan(touched);
+    expect(edit).toBeGreaterThan(seedKey);
+    expect(unified.slice(seedKey, edit)).toContain('normalizeDbAgentKind(selection.vendor),');
+    const wrapper = newMakerDraftRouteSource.indexOf('const editDlSelection = useCallback(');
+    expect(wrapper).toBeGreaterThan(-1);
+    expect(newMakerDraftRouteSource.slice(wrapper, newMakerDraftRouteSource.indexOf('}, [', wrapper))).toContain('setDlSel(update);');
   });
 
   it('shows a token-backed focus ring on device menu rows', () => {

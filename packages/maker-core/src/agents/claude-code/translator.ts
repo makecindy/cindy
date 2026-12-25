@@ -36,8 +36,9 @@ import {
   llamaContextSizeRejection,
 } from '../shared/context-overflow-error.js';
 import type { ClaudeSubagentTaskUsage } from '../base-agent.js';
-import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
+import { CLAUDE_SUBAGENT_PROMPT_ESTIMATE, MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import type { UsageSegment, UsageTracker } from '../shared/usage-tracker.js';
+import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '../shared/stream-interrupt-error.js';
 import { isModelAccessDenied } from './model-access-error.js';
 import { attachLiveGeneration, sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
 import {
@@ -57,7 +58,11 @@ import {
 } from './generation-timing.js';
 
 export interface TurnState {
-  subagentTasks?: Map<string, { startedAt: number; taskId?: string }>;
+  subagentTasks?: Map<string, {
+    startedAt: number;
+    taskId?: string;
+    completion?: { taskId: string; totalTokens: number } | null;
+  }>;
   messageIdBySegment?: Map<string, string>;
   assistantOnlyUsage?: Set<string>;
   mainAssistantCachePresence?: { segmentId: string; read: boolean; create: boolean };
@@ -65,6 +70,7 @@ export interface TurnState {
   toolUses: number;
   apiCalls: number;
   sawCompactBoundary: boolean;
+  compactingStatusActive?: boolean;
   hasEmittedText: boolean;
   uiEmittedText: string;
   pendingApiError: {
@@ -93,6 +99,8 @@ export interface TurnState {
   generation: number;
   interruptGeneration: number;
   lastAssistantMsgHadSubstance: boolean;
+  sawUnparsedToolInput?: boolean;
+  unparsedToolUseIds?: Set<string>;
   nextRequestPriceVariant?: 'standard' | 'priority';
   lastAssistantRequestId?: string;
 }
@@ -101,6 +109,7 @@ export interface RuntimeState {
   currentThinking: { blockId: string; startedAt: number; text: string } | null;
   toolUseIdToName: Map<string, string>;
   mainRequestToolUseIds: Set<string>;
+  pendingStreamingToolStarts: Map<string, { toolName: unknown; input: unknown; parentToolUseId?: string }>;
   streamModelByParentToolUseId: Map<string, string>;
   resolvedSubagentModelByParentToolUseId: Map<string, string>;
   publishedSubagentModelByParentToolUseId: Map<string, string>;
@@ -133,6 +142,7 @@ export function newRuntimeState(): RuntimeState {
     currentThinking: null,
     toolUseIdToName: new Map(),
     mainRequestToolUseIds: new Set(),
+    pendingStreamingToolStarts: new Map(),
     streamModelByParentToolUseId: new Map(),
     resolvedSubagentModelByParentToolUseId: new Map(),
     publishedSubagentModelByParentToolUseId: new Map(),
@@ -274,6 +284,29 @@ function ccLiveStatus(
   };
 }
 
+function matchesConfirmedReceipt(receipt: UsageSegment, sdk: UsageSegment, assistantOnly: boolean): boolean {
+  const estimate = receipt[CLAUDE_SUBAGENT_PROMPT_ESTIMATE];
+  if (!estimate || !receipt.complete || receipt.model !== sdk.model || receipt.priceVariant !== sdk.priceVariant ||
+      sdk.ambiguousPriceVariant || sdk.requestBoundaryUnknown || sdk.outputTokens > receipt.outputTokens) return false;
+  const expected = assistantOnly ? estimate : receipt;
+  return (assistantOnly || sdk.outputTokens === receipt.outputTokens) &&
+    expected.inputTokens === sdk.inputTokens && expected.cacheReadTokens === sdk.cacheReadTokens &&
+    expected.cacheCreateTokens === sdk.cacheCreateTokens &&
+    (expected.cacheCreate1hTokens ?? 0) === (sdk.cacheCreate1hTokens ?? 0);
+}
+
+function hasConfirmedChildTotal(
+  turn: TurnState, child: UsageSegment, parent: string | undefined,
+): boolean {
+  const task = parent ? turn.subagentTasks?.get(parent) : undefined;
+  const estimate = child[CLAUDE_SUBAGENT_PROMPT_ESTIMATE];
+  if (!task?.completion || task.taskId !== task.completion.taskId || !estimate) return false;
+  const reported = child.outputTokens + Math.max(child.inputTokens, estimate.inputTokens) +
+    Math.max(child.cacheReadTokens ?? 0, estimate.cacheReadTokens) +
+    Math.max(child.cacheCreateTokens ?? 0, estimate.cacheCreateTokens);
+  return task.completion.totalTokens === reported;
+}
+
 function compatibleReceiptCounts(receipt: UsageSegment, sdk: UsageSegment): boolean {
   return (['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const).every(key => {
     const proxyCount = receipt[key] ?? 0;
@@ -405,6 +438,9 @@ function mergeProxyUsage(
       else candidates.set(id, [request]);
     }
     for (const [id, group] of candidates) {
+      if (billing.requestCount !== 1 || group.length > 1) {
+        for (const receipt of group) delete receipt[CLAUDE_SUBAGENT_PROMPT_ESTIMATE];
+      }
       const request = group[0]!;
       const index = indexBySegment.get(id);
       if (group.some(receipt => receipt !== request && !isDeepStrictEqual(receipt, request))) {
@@ -421,6 +457,9 @@ function mergeProxyUsage(
       if (index === undefined) {
         const proxyRequestedAt = resolveProxyRequestedAt();
         merged.push({ ...request, id, ...(proxyRequestedAt !== undefined ? { requestedAt: proxyRequestedAt } : {}) });
+      } else if (matchesConfirmedReceipt(request, sdk[index]!, ctx.turn.assistantOnlyUsage?.has(id) === true)) {
+        const mergedRequestedAt = sdk[index]!.requestedAt ?? resolveProxyRequestedAt();
+        merged[index] = { ...request, id, ...(mergedRequestedAt !== undefined ? { requestedAt: mergedRequestedAt } : {}) };
       } else if (!merged[index]?.complete) {
         const previous = merged[index]!;
         const sdk1h = previous.cacheCreate1hTokens ?? 0;
@@ -459,6 +498,7 @@ function resetTurnState(turn: TurnState): void {
   turn.toolUses = 0;
   turn.apiCalls = 0;
   turn.sawCompactBoundary = false;
+  turn.compactingStatusActive = false;
   turn.hasEmittedText = false;
   turn.uiEmittedText = '';
   turn.pendingApiError = null;
@@ -467,6 +507,8 @@ function resetTurnState(turn: TurnState): void {
   turn.rejectedSubscriptionWindows = undefined;
   turn.interruptRequested = false;
   turn.lastAssistantMsgHadSubstance = true;
+  turn.sawUnparsedToolInput = undefined;
+  turn.unparsedToolUseIds = undefined;
   turn.lastAssistantRequestId = undefined;
 }
 
@@ -782,7 +824,7 @@ interface TranslateContext {
   }) => void;
   getSubagentTaskUsage?: (taskId: string, sdkSessionId?: string) => (AgentTaskUsage & Pick<ClaudeSubagentTaskUsage, 'billing'>) | undefined;
   onUsageUpdate?: (contextTokens: number, contextWindow: number) => void;
-  onCompactBoundary?: () => void;
+  onCompactBoundary?: (postTokens?: number) => void;
 }
 
 export function claudeDoneUsageSnapshot(
@@ -845,7 +887,10 @@ export function translateSdkMessage(
       const parentToolUseId = typeof msg.parent_tool_use_id === 'string' && msg.parent_tool_use_id
         ? msg.parent_tool_use_id
         : undefined;
-      const content = msg.message?.content;
+      const rawContent = msg.message?.content;
+      const content = Array.isArray(rawContent)
+        ? rawContent.filter((blockRaw) => !isUnparsedToolInputValidationBlock(blockRaw, ctx))
+        : rawContent;
       const hasToolResult = Array.isArray(content)
         && content.some((blockRaw) => readToolResultFullText(blockRaw) !== null);
       if (hasToolResult) {
@@ -854,7 +899,10 @@ export function translateSdkMessage(
       const toolResultBatchId = hasToolResult
         ? `tool-result-batch-${++ctx.rt.toolResultBatchSeq}`
         : undefined;
-      const fullPairs = extractToolResultFullText(msg.message, ctx.rt);
+      const fullPairs = extractToolResultFullText(
+        Array.isArray(content) ? { content } : undefined,
+        ctx.rt,
+      );
       for (const pair of fullPairs) {
         queue.push({
           type: 'tool_result_full',
@@ -1061,7 +1109,7 @@ function handleSystem(
     session_id?: string;
     model?: string;
     permissionMode?: string;
-    status?: string;
+    status?: string | null;
     compact_metadata?: { trigger?: 'manual' | 'auto'; pre_tokens?: number; post_tokens?: number; duration_ms?: number };
     task_id?: string;
     tool_use_id?: string;
@@ -1140,11 +1188,38 @@ function handleSystem(
     return;
   }
   if (msg.subtype === 'status') {
-    if (msg.status === 'compacting' || msg.status === 'thinking') {
+    if (msg.status === 'compacting') {
+      ctx.turn.compactingStatusActive = true;
       queue.push({
         type: 'status',
         data: {
-          status: msg.status === 'compacting' ? 'Compacting...' : 'Thinking...',
+          status: 'Compacting...',
+          tokenUsage: 0,
+          contextTokens: 0,
+          contextWindow: 0,
+          isRunning: true,
+        },
+        source: 'claude-code',
+      });
+    } else if (msg.status === 'thinking') {
+      ctx.turn.compactingStatusActive = false;
+      queue.push({
+        type: 'status',
+        data: {
+          status: 'Thinking...',
+          tokenUsage: 0,
+          contextTokens: 0,
+          contextWindow: 0,
+          isRunning: true,
+        },
+        source: 'claude-code',
+      });
+    } else if ((msg.status === null || msg.status === '') && ctx.turn.compactingStatusActive) {
+      ctx.turn.compactingStatusActive = false;
+      queue.push({
+        type: 'status',
+        data: {
+          status: 'Thinking...',
           tokenUsage: 0,
           contextTokens: 0,
           contextWindow: 0,
@@ -1232,7 +1307,21 @@ function handleSystem(
       },
       source: 'claude-code',
     });
-    ctx.onCompactBoundary?.();
+    if (ctx.turn.compactingStatusActive) {
+      ctx.turn.compactingStatusActive = false;
+      queue.push({
+        type: 'status',
+        data: {
+          status: 'Thinking...',
+          tokenUsage: 0,
+          contextTokens: 0,
+          contextWindow: 0,
+          isRunning: true,
+        },
+        source: 'claude-code',
+      });
+    }
+    ctx.onCompactBoundary?.(postTokens > 0 ? postTokens : undefined);
     return;
   }
   if (
@@ -1240,6 +1329,17 @@ function handleSystem(
     msg.subtype === 'task_progress' ||
     msg.subtype === 'task_notification'
   ) {
+    if (msg.subtype === 'task_notification' && msg.tool_use_id) {
+      const invocation = ctx.turn.subagentTasks?.get(msg.tool_use_id);
+      if (invocation) {
+        const total = msg.usage?.total_tokens;
+        const completion = msg.task_id && (msg.status === 'completed' || msg.status === undefined) &&
+          msg.usage?.tool_uses === 0 && typeof total === 'number' && Number.isSafeInteger(total) && total >= 0
+          ? { taskId: msg.task_id, totalTokens: total } : null;
+        invocation.completion = invocation.completion === undefined || isDeepStrictEqual(invocation.completion, completion)
+          ? completion : null;
+      }
+    }
     const update = toClaudeTaskUpdate(msg, ctx.rt, ctx.getSubagentTaskUsage);
     if (update) {
       queue.push({
@@ -1282,7 +1382,7 @@ function toClaudeTaskUpdate(msg: {
   prompt?: string;
   task_type?: string;
   workflow_name?: string;
-  status?: string;
+  status?: string | null;
   output_file?: string;
   summary?: string;
   usage?: Record<string, number | undefined>;
@@ -1423,11 +1523,37 @@ export function mapTaskUpdatedStatus(status: string | undefined, hasError: boole
   }
 }
 
-function assistantBlockHasSubstance(block: Record<string, unknown>): boolean {
+const UNPARSED_TOOL_INPUT_KEY = '__unparsedToolInput';
+const UNPARSED_TOOL_INPUT_VALIDATION_RE = /InputValidationError:[\s\S]*could not be parsed as JSON/;
+
+export function isUnparsedToolInput(input: unknown): boolean {
+  return typeof input === 'object' && input !== null && !Array.isArray(input)
+    && Object.prototype.hasOwnProperty.call(input, UNPARSED_TOOL_INPUT_KEY);
+}
+
+function unparsedToolInputRawLength(input: unknown): number | undefined {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined;
+  const marker = (input as Record<string, unknown>)[UNPARSED_TOOL_INPUT_KEY];
+  if (typeof marker !== 'object' || marker === null || Array.isArray(marker)) return undefined;
+  const len = (marker as Record<string, unknown>).len;
+  return typeof len === 'number' && Number.isFinite(len) ? len : undefined;
+}
+
+function isUnparsedToolInputValidationBlock(blockRaw: unknown, ctx: TranslateContext): boolean {
+  const pair = readToolResultFullText(blockRaw);
+  if (!pair) return false;
+  if (!ctx.turn.unparsedToolUseIds?.delete(pair.toolUseId)) return false;
+  return pair.isError && UNPARSED_TOOL_INPUT_VALIDATION_RE.test(pair.fullText);
+}
+
+export function assistantBlockHasSubstance(block: Record<string, unknown>): boolean {
   if (block.type === 'text') {
     return typeof block.text === 'string' && block.text.length > 0;
   }
   if (block.type === 'thinking' || block.type === 'redacted_thinking') {
+    return false;
+  }
+  if (block.type === 'tool_use' && isUnparsedToolInput(block.input)) {
     return false;
   }
   return true;
@@ -1637,7 +1763,7 @@ function handleAssistant(
         });
       }
       if (assistantRequestId) {
-        if (parentToolUseId && !reusedSegmentId && ctx.rt.settledProxyUsage?.requests.size) {
+        if (parentToolUseId && !reusedSegmentId) {
           (ctx.turn.assistantOnlyUsage ??= new Set()).add(segmentId);
         }
         (ctx.turn.messageIdBySegment ??= new Map()).set(segmentId, assistantRequestId);
@@ -1723,6 +1849,7 @@ function handleAssistant(
   const content = msg.message?.content ?? [];
   if (!parentToolUseId) {
     ctx.turn.lastAssistantMsgHadSubstance = content.some(assistantBlockHasSubstance);
+    ctx.turn.sawUnparsedToolInput = undefined;
   }
   for (const blockRaw of content) {
     const block = blockRaw as { type?: string; text?: string; name?: string; id?: string; input?: unknown; thinking?: string; signature?: string };
@@ -1745,9 +1872,39 @@ function handleAssistant(
         });
       }
     } else if (block.type === 'tool_use') {
+      if (isUnparsedToolInput(block.input)) {
+        if (!parentToolUseId) ctx.turn.sawUnparsedToolInput = true;
+        const unparsedId = typeof block.id === 'string' && block.id.length > 0 ? block.id : undefined;
+        if (unparsedId) {
+          (ctx.turn.unparsedToolUseIds ??= new Set()).add(unparsedId);
+          ctx.rt.toolUseIdToName.delete(unparsedId);
+          ctx.rt.mainRequestToolUseIds.delete(unparsedId);
+          ctx.rt.pendingStreamingToolStarts.delete(unparsedId);
+          ctx.turn.subagentTasks?.delete(unparsedId);
+        }
+        ctx.log.warn('SDK ◀ ignoring tool_use block with unparsed input', {
+          toolUseId: unparsedId,
+          toolName: typeof block.name === 'string' ? block.name : undefined,
+          parentToolUseId,
+          rawLength: unparsedToolInputRawLength(block.input),
+        });
+        continue;
+      }
       ctx.turn.toolUses += 1;
       const toolUseId = rememberClaudeToolUseId(ctx, block.id, block.name);
       if (toolUseId) {
+        ctx.turn.unparsedToolUseIds?.delete(toolUseId);
+        const streamingStart = ctx.rt.pendingStreamingToolStarts.get(toolUseId);
+        if (streamingStart) {
+          ctx.rt.pendingStreamingToolStarts.delete(toolUseId);
+          ctx.onToolUseStart?.(
+            toolUseId,
+            streamingStart.toolName,
+            streamingStart.input,
+            streamingStart.parentToolUseId,
+            true,
+          );
+        }
         if (!parentToolUseId) pauseClaudeGenerationForToolUse(ctx, toolUseId);
         ctx.onToolUseStart?.(toolUseId, block.name, block.input, parentToolUseId);
       }
@@ -1877,7 +2034,11 @@ function handleStreamEvent(
       const toolUseId = rememberClaudeToolUseId(ctx, cb.id, cb.name);
       if (toolUseId) {
         if (!parentToolUseId) ctx.rt.mainRequestToolUseIds.add(toolUseId);
-        ctx.onToolUseStart?.(toolUseId, cb.name, cb.input, parentToolUseId, true);
+        ctx.rt.pendingStreamingToolStarts.set(toolUseId, {
+          toolName: cb.name,
+          input: cb.input,
+          parentToolUseId,
+        });
       }
     }
   }
@@ -2050,6 +2211,8 @@ function handleStreamEvent(
       delete retry.errorStatus;
     }
     ctx.rt.currentThinking = null;
+    ctx.rt.pendingStreamingToolStarts.clear();
+    if (!parentToolUseId) ctx.turn.sawUnparsedToolInput = undefined;
     ctx.log.debug('SDK ▷ API call start (message_start)', {
       model: event.message?.model ?? ctx.getModel(),
     });
@@ -2356,6 +2519,7 @@ function handleResult(
     sumCounter(proposedSegments, key) > resultUsage[key]!);
   const sdkOnlyTotal = !proposalMatches && proposedSegments.length > sdkSegments.length && matchesResult(sdkSegments);
   const turnUsageSegments = proposalMatches ? proposedSegments : proposedSegments.map((proposal, index): UsageSegment => {
+    if (proposal[CLAUDE_SUBAGENT_PROMPT_ESTIMATE]) return proposal;
     const observed = sdkSegments[index];
     if (sdkOnlyTotal && observed) {
       return { ...observed, complete: true, ambiguousPriceVariant: proposal.ambiguousPriceVariant ?? observed.ambiguousPriceVariant };
@@ -2527,6 +2691,7 @@ function handleResult(
     ctx.rt.lastResultUsageAggregate = aggregateBeforeThisResult;
     resetTurnState(ctx.turn);
     ctx.rt.mainRequestToolUseIds.clear();
+    ctx.rt.pendingStreamingToolStarts.clear();
     resetClaudeGenerationTiming(ctx.rt.generation);
     ctx.onTurnEnd?.();
     return;
@@ -2564,6 +2729,32 @@ function handleResult(
           '模型输出了格式错误的工具调用块,未能解析为结构化调用,本轮工具未执行,可重新发送重试。',
         isTerminal: true,
         reason: 'malformed-tool-markup',
+      },
+      source: 'claude-code',
+    });
+  }
+  const unparsedStreamInterruptedTurn =
+    !msg.is_error &&
+    !isRefusalStop &&
+    !ctx.turn.interruptRequested &&
+    !ctx.turn.sawCompactBoundary &&
+    ctx.turn.sawUnparsedToolInput === true &&
+    ctx.turn.toolUses === 0 &&
+    ctx.turn.uiEmittedText.length === 0 &&
+    full.length === 0;
+  if (unparsedStreamInterruptedTurn) {
+    ctx.log.warn('SDK ◀ turn ended after unparsed tool input without output', {
+      apiCalls: ctx.turn.apiCalls,
+      stopReason: msg.stop_reason ?? null,
+      terminalReason: msg.terminal_reason,
+      model: currentModel,
+    });
+    queue.push({
+      type: 'error',
+      data: {
+        message: '上游流在工具调用参数传输完成前中断，本轮未执行该工具，可重新发送重试。',
+        isTerminal: true,
+        reason: UPSTREAM_STREAM_INTERRUPTED_REASON,
       },
       source: 'claude-code',
     });
@@ -2699,7 +2890,11 @@ function handleResult(
               message: [errorMessage, errDetail, pendingApiError?.message].filter(Boolean).join('\n'),
             })
           ? { reason: GATEWAY_PROXY_TOKEN_INVALID_REASON }
-          : {};
+          : ctx.turn.sawUnparsedToolInput === true
+            && !usageLimit
+            && !modelAccessDenied
+            ? { reason: UPSTREAM_STREAM_INTERRUPTED_REASON }
+            : {};
     queue.push({
       type: 'error',
       data: confirmedReset !== undefined
@@ -2744,7 +2939,11 @@ function handleResult(
             reason: PROVIDER_SAFETY_REFUSAL_REASON,
             ...(refusalCategory ? { refusalCategory } : {}),
           }
-        : { message: '任务执行失败（模型未返回错误详情）。', isTerminal: true, reason: 'turn-failed' },
+        : {
+            message: '任务执行失败（模型未返回错误详情）。',
+            isTerminal: true,
+            ...('reason' in classifiedReason ? classifiedReason : { reason: 'turn-failed' }),
+          },
       source: 'claude-code',
       ...(retryRequestId
         ? { agentMeta: { requestId: retryRequestId, ...(streamModel ? { model: streamModel } : {}) } }
@@ -2780,6 +2979,11 @@ function handleResult(
         }
       : msg;
   const settled = reconcileSettledProxyUsage(ctx, turnUsageSegments, usageSegmentsComplete, origins, msg.modelUsage);
+  const mainSegments = ctx.turn.subagentTasks?.size === 1 && settled.usageSegments.some(s => s[CLAUDE_SUBAGENT_PROMPT_ESTIMATE])
+    ? settled.usageSegments.filter(s => isMainUsageSegmentId(s.id)) : [];
+  const mainUsageConfirmed = mainSegments.length > 0 && settled.usageSegments.length === mainSegments.length + 1 &&
+    knownCacheBaseline && msg.usage?.input_tokens !== undefined && msg.usage.output_tokens !== undefined &&
+    resultUsage?.cacheReadTokens !== undefined && resultUsage.cacheCreateTokens !== undefined && matchesResult(mainSegments);
   const resultWithUsageSegments = {
     ...safeResult,
     requestUsage: ctx.tracker.getRequestMetering(),
@@ -2787,7 +2991,13 @@ function handleResult(
     usageSegments: settled.usageSegments.map(segment => {
       const origin = segment.id ? origins.get(segment.id) : undefined;
       const includedInTurnTotal = segmentsMatchResult ? true : sdkOnlyTotal ? !origin : undefined;
-      return tagClaudeUsageSegment(segment, ctx.turn, origin, includedInTurnTotal);
+      const tagged = tagClaudeUsageSegment(segment, ctx.turn, origin, includedInTurnTotal);
+      const estimate = tagged[CLAUDE_SUBAGENT_PROMPT_ESTIMATE];
+      if (estimate && mainUsageConfirmed && segment.id &&
+          hasConfirmedChildTotal(ctx.turn, segment, origin?.parent ?? sdkParent(segment.id))) {
+        tagged[CLAUDE_SUBAGENT_PROMPT_ESTIMATE] = { ...estimate, requestCoverageConfirmed: true };
+      }
+      return tagged;
     }),
     modelUsageCumulativeStartsAtZero: ctx.modelUsageCumulativeStartsAtZero?.() === true,
     ...(generationTrace ? { generationTrace } : {}),
@@ -2808,6 +3018,7 @@ function handleResult(
   ctx.rt.activeUsageRequestedAtBySegment.clear();
   ctx.rt.usageSegmentIdByRequest.clear();
   ctx.rt.mainRequestToolUseIds.clear();
+  ctx.rt.pendingStreamingToolStarts.clear();
   resetClaudeGenerationTiming(ctx.rt.generation);
   ctx.onTurnEnd?.();
 }

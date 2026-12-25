@@ -142,6 +142,28 @@ function hasRemoteCode(error: unknown, code: string): boolean {
   return !!error && typeof error === 'object' && 'code' in error && error.code === code;
 }
 
+const ANCHOR_FAILURE_TRACE_INTERVAL_MS = 60_000;
+const ANCHOR_FAILURE_CODES = [
+  'INVOKE_TIMEOUT', 'PEER_RESET', 'LINK_NOT_OPEN', 'NOT_CONNECTED', 'BACKPRESSURE', 'DEVICE_OFFLINE',
+  'ACCESS_REVOKED', 'REMOTE_DISABLED', 'CHANNEL_NOT_ALLOWED', 'PAYLOAD_TOO_LARGE', 'RATE_LIMITED',
+  'VERSION_MISMATCH', 'PERMISSION_DENIED', 'PRECONDITION_FAILED', 'INVALID_PARAMS', 'INTERNAL', 'IPC_ERROR',
+] as const;
+
+function anchorFailureCode(error: unknown): string {
+  try {
+    const { code, message } = Object(error) as { code?: unknown; message?: unknown };
+    const inner = typeof message === 'string'
+      ? /^(?:\[IPC_ERROR\]\s*)?\[([A-Z_]+)\]/.exec(message.slice(0, 80))?.[1]
+      : undefined;
+    const listed = (value: unknown) => ANCHOR_FAILURE_CODES.find(known => known === value);
+    const outer = listed(code);
+    const known = outer && outer !== 'IPC_ERROR' ? outer : listed(inner) ?? outer;
+    return known ? `SYNC_${known}` : 'UNKNOWN';
+  } catch {
+    return 'UNKNOWN';
+  }
+}
+
 export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   let scanning = false;
   let rescan = false;
@@ -155,6 +177,13 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   const attempts = new Map<string, number>();
   const inFlight = new Set<string>();
   const requireProjection = new Set<string>();
+  const anchorReads = new Set<string>();
+  const blockedReads = new Set<string>();
+  const anchorWakes = new Map<string, { timedOut: boolean }>();
+  const anchorFailureTracedAt = new Map<string, number>();
+  const peerWakes = new Map<string, number>();
+  const legacyConfirmedLinks = new Map<string, string>();
+  const peerLink = (deviceId: string) => `${deps.connectionEpoch?.(deviceId)}:${peerWakes.get(deviceId) ?? 0}`;
   const id = (r: DurableOutboxRecord) =>
     JSON.stringify([r.deviceId, r.item.sessionId, r.item.clientId]);
   const current = (r: DurableOutboxRecord) =>
@@ -169,6 +198,14 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       deps.trace?.(event, fields);
     } catch {
     }
+  };
+  const traceAnchorFailure = (error: unknown) => {
+    const code = anchorFailureCode(error);
+    const now = Date.now();
+    const elapsed = now - (anchorFailureTracedAt.get(code) ?? -Infinity);
+    if (elapsed >= 0 && elapsed < ANCHOR_FAILURE_TRACE_INTERVAL_MS) return;
+    anchorFailureTracedAt.set(code, now);
+    trace('history anchor read failed', { phase: 'history-anchor', code });
   };
   const readHistory = async (
     record: DurableOutboxRecord,
@@ -185,10 +222,10 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       throw error;
     }
   };
-  async function deliver(initial: DurableOutboxRecord) {
+  async function deliver(initial: DurableOutboxRecord, inspectOnly = false) {
     let record = initial;
-    attempted.add(initial);
-    const creationStatusCurrent = record.creation ? deps.observeCreationStatus?.(record) : undefined;
+    if (!inspectOnly) attempted.add(initial);
+    const creationStatusCurrent = !inspectOnly && record.creation ? deps.observeCreationStatus?.(record) : undefined;
     let resending = false;
     const retryDeadline = directRetryUntil.get(initial);
     let retryWithDurableDelivery = false;
@@ -200,7 +237,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     };
     let uploadingSlot: number | undefined;
     let preparation: Partial<DurableOutboxRecord> | undefined;
-    due.set(id(record), Date.now() + 5_000);
     const startedAt = Date.now();
     let markAt = startedAt;
     const stagesMs: Record<string, number> = {};
@@ -272,6 +308,29 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       }
       if (current(record)) await finish();
     };
+    const recoverHistoryAnchor = async () => {
+      const key = id(record);
+      const canRead = () => current(record) && deps.canRun(record) && !deps.retainedInView?.(record);
+      if (!canRead()) return;
+      const observed = deps.observedHistory?.(record);
+      if (isDurableHistoryAnchor(observed)) return await finishHistory(false, observed);
+      if (observed || isDurableOutboxUnsent(record)) return;
+      const wakeState = anchorWakes.get(record.deviceId) ?? { timedOut: false };
+      const epoch = deps.connectionEpoch?.(record.deviceId);
+      const link = peerLink(record.deviceId);
+      if (wakeState.timedOut || anchorReads.has(key) || legacyConfirmedLinks.get(key) === link) return;
+      anchorWakes.set(record.deviceId, wakeState);
+      anchorReads.add(key);
+      const history = await readHistory(record).catch((error: unknown) => {
+        if (hasRemoteCode(error, 'INVOKE_TIMEOUT')) wakeState.timedOut = true;
+        if (hasRemoteCode(error, 'CHANNEL_NOT_ALLOWED') && legacyConfirmedLinks.has(key)) legacyConfirmedLinks.set(key, link);
+        if (current(record)) traceAnchorFailure(error);
+        return undefined;
+      });
+      if (history?.kind !== 'found' || !history.anchor || !canRead()
+        || deps.connectionEpoch?.(record.deviceId) !== epoch) return;
+      await finishHistory(false, history.anchor);
+    };
     const holdForHistoryConfirmation = () => update({
       state: 'failed',
       historyConfirmation: 'unconfirmed',
@@ -288,6 +347,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         return 'handled';
       }
       let history: { kind: 'found'; anchor?: DurableHistoryAnchor } | { kind: 'missing' | 'unknown' };
+      const link = peerLink(record.deviceId);
       try {
         history = await readHistory(record, fresh);
       } catch (error) {
@@ -304,6 +364,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           return 'handled';
         }
         history = { kind: 'found', anchor: isDurableHistoryAnchor(found) ? found : undefined };
+        if (!history.anchor) legacyConfirmedLinks.set(id(record), link);
       }
       if (!current(record)) return 'handled';
       if (history.kind !== 'found') {
@@ -338,6 +399,26 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       }
     };
     try {
+      if (inspectOnly) {
+        if (!current(record) || !deps.canRun(record) || !inspectSent(record)) return;
+        const observed = deps.observedHistory?.(record);
+        if (observed) {
+          await finishHistory(false, isDurableHistoryAnchor(observed) ? observed : undefined);
+          return;
+        }
+        const epoch = deps.connectionEpoch?.(record.deviceId);
+        blockedReads.add(id(record));
+        const history = await readHistory(record).catch((error: unknown) => {
+          if (current(record)) traceAnchorFailure(error);
+          return undefined;
+        });
+        if (history?.kind === 'found' && current(record) && deps.canRun(record)
+          && deps.connectionEpoch?.(record.deviceId) === epoch) {
+          await finishHistory(false, history.anchor);
+        }
+        return;
+      }
+      due.set(id(record), Date.now() + 5_000);
       if (hasUncreatedHostSession(record) && record.cancelRequested) {
         if (!canDiscardUncreatedSession(record)) {
           if (!deps.cancelUncreatedSession) return;
@@ -595,10 +676,12 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       if (record.retryAfterConfirmedMiss && record.state === 'sending') return await holdForHistoryConfirmation();
       const requested = record.historyConfirmation === 'requested';
       resending = requested || (record.retryAfterConfirmedMiss === true && record.state === 'queued' && !record.cancelRequested);
-      if (hasDurableOwnership(record) && !record.cancelRequested && deps.cacheHistory
-        && await deps.cacheHistory(record)) {
-        await finishHistory(true);
-        return;
+      if (historyOnly(record)) {
+        if (deps.cacheHistory && await deps.cacheHistory(record)) {
+          await finishHistory(true);
+          return;
+        }
+        if (needsAnchor(record)) return await recoverHistoryAnchor();
       }
       if (record.historyConfirmed && !record.retrySafe && !record.cancelRequested) {
         if (!record.historyAnchor) {
@@ -678,6 +761,19 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             return await retireDeletedSession();
           }
         }
+        if (deps.retryable(error) && inspectSent(record)
+          && (retryDeadline === undefined || retryDeadline <= Date.now())) {
+          const epoch = deps.connectionEpoch?.(record.deviceId);
+          const history = await readHistory(record).catch((readError: unknown) => {
+            if (current(record)) traceAnchorFailure(readError);
+            return undefined;
+          });
+          if (history?.kind === 'found' && current(record) && deps.canRun(record)
+            && deps.connectionEpoch?.(record.deviceId) === epoch) {
+            await finishHistory(false, history.anchor);
+            return;
+          }
+        }
         throw error;
       }
       if (!current(record)) return;
@@ -731,7 +827,17 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         } else if (state === "pending") {
           await update({ state: "failed", error: deps.confirmationMessage });
         } else {
-          const history = await readHistory(record);
+          let history: Awaited<ReturnType<typeof readHistory>>;
+          try {
+            history = await readHistory(record);
+          } catch (error) {
+            if (!deps.legacyHistory || !hasRemoteCode(error, 'CHANNEL_NOT_ALLOWED') || !deps.canRun(record)) throw error;
+            const found = await deps.legacyHistory(record).catch(() => false);
+            if (!current(record)) return;
+            history = found
+              ? { kind: 'found', anchor: isDurableHistoryAnchor(found) ? found : undefined }
+              : { kind: 'unknown' };
+          }
           if (history.kind === 'found') {
             await finishHistory(false, history.anchor);
           } else if (current(record)) {
@@ -1104,6 +1210,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   const MAX_IN_FLIGHT = 2;
   const historyOnly = (record: DurableOutboxRecord) => hasDurableOwnership(record)
     && !record.cancelRequested && !isDurableOutboxSettled(record);
+  const needsAnchor = (record: DurableOutboxRecord) => historyOnly(record)
+    && record.historyConfirmed === true && !record.retrySafe && !record.historyAnchor;
+  const inspectSent = (record: DurableOutboxRecord) => (record.state === 'sending'
+      || record.state === 'confirming' || record.state === 'host-owned')
+    && !isDurableOutboxHandedOff(record) && !record.chat && !record.cancelRequested
+    && !record.suspended && !record.historyConfirmation
+    && !(record.creation && !record.creation.hostCreated)
+    && !deps.retainedInView?.(record)
+    && (record.state === 'host-owned' || !isDurableOutboxUnsent(record));
   let historyInFlight = false;
   async function run(): Promise<void> {
     if (stopped || !deps.isCurrent()) return;
@@ -1114,6 +1229,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     scanning = true;
     rescan = false;
     const work: DurableOutboxRecord[] = [];
+    const inspectKeys = new Set<string>();
     try {
       await deps.store.ready();
       if (stopped || !deps.isCurrent()) return;
@@ -1126,8 +1242,17 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         rotation.add(key);
         if (!isDurableOutboxHandedOff(record)) {
           const session = JSON.stringify([record.deviceId, record.item.sessionId]);
-          if (sessions.has(session)) continue;
-          sessions.add(session);
+          if (sessions.has(session)) {
+            if (!record.cancelRequested) {
+              if (!inspectSent(record) || inFlight.has(key) || blockedReads.has(key)
+                || !deps.canRun(record)) continue;
+              inspectKeys.add(key);
+              candidates.set(key, record);
+              continue;
+            }
+          } else {
+            sessions.add(session);
+          }
         }
         if (inFlight.has(key) || !deps.canRun(record)) continue;
         if (record.state === 'failed' && (record.cancelRequested ? hasUncreatedHostSession(record)
@@ -1135,17 +1260,21 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if ((due.get(key) ?? 0) > Date.now() && (!manualRequest(record) || attempted.has(record))) continue;
         candidates.set(key, record);
       }
-      for (const entries of [attempts, due, requireProjection, rotation]) {
+      for (const entries of [attempts, due, requireProjection, rotation, anchorReads, blockedReads, legacyConfirmedLinks]) {
         for (const key of entries.keys()) {
           if (!liveKeys.has(key) && !inFlight.has(key)) entries.delete(key);
         }
       }
       const capacity = MAX_IN_FLIGHT - inFlight.size;
+      const readOnly = (record: DurableOutboxRecord) => historyOnly(record) || inspectKeys.has(id(record));
+      let waitingSends = [...candidates.values()].filter(record => !readOnly(record)).length;
       for (const key of rotation) {
         if (work.length === capacity) break;
         const candidate = candidates.get(key);
         if (!candidate) continue;
-        if (historyOnly(candidate)) {
+        if (!readOnly(candidate)) waitingSends--;
+        else if ((needsAnchor(candidate) || inspectKeys.has(key)) && waitingSends >= capacity - work.length) continue;
+        if (readOnly(candidate)) {
           if (historyInFlight) continue;
           historyInFlight = true;
         }
@@ -1164,12 +1293,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     await Promise.all(
       work.map(async (record) => {
         const key = id(record);
+        const inspect = inspectKeys.has(key);
         let retryable = false;
         try {
-          retryable = await deliver(record) === 'retryable';
+          if (inspect) {
+            await deliver(record, true);
+          } else retryable = await deliver(record) === 'retryable';
         } finally {
           inFlight.delete(key);
-          if (historyOnly(record)) historyInFlight = false;
+          if (historyOnly(record) || inspect) historyInFlight = false;
           if (!stopped && (rescan || (retryable && !due.has(key)))) {
             rescan = false;
             void run().catch(() => undefined);
@@ -1185,11 +1317,18 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     wake(deviceId?: string) {
       if (!deviceId) {
         due.clear();
+        anchorReads.clear();
+        blockedReads.clear();
+        anchorWakes.clear();
         return;
       }
+      anchorWakes.delete(deviceId);
+      peerWakes.set(deviceId, (peerWakes.get(deviceId) ?? 0) + 1);
       const prefix = `[${JSON.stringify(deviceId)},`;
-      for (const key of due.keys()) {
-        if (key.startsWith(prefix)) due.delete(key);
+      for (const entries of [due, anchorReads, blockedReads]) {
+        for (const key of entries.keys()) {
+          if (key.startsWith(prefix)) entries.delete(key);
+        }
       }
     },
     run,

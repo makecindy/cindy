@@ -310,6 +310,21 @@ describe('group list activity', () => {
     });
   });
 
+  it('propagates effective notificationMode on group rows from room default and main read state', () => {
+    const base = snapshot();
+    expect(chatRoomRow(base.room, { ...base, reads: [{ thread_key: 'main', read_seq: '0' }] }, id(11)).notificationMode).toBe('all');
+    expect(chatRoomRow(
+      { ...base.room, default_notification_scope: 'mentions' },
+      { ...base, room: { ...base.room, default_notification_scope: 'mentions' }, reads: [{ thread_key: 'main', read_seq: '0', notification_scope: null }] },
+      id(11),
+    ).notificationMode).toBe('mentions');
+    expect(chatRoomRow(
+      base.room,
+      { ...base, reads: [{ thread_key: 'main', read_seq: '0', muted: true }] },
+      id(11),
+    ).notificationMode).toBe('none');
+  });
+
   it('keeps in-progress executions idle outside the group while surfacing needs_input and tolerating an older server', async () => {
     const request = vi.fn().mockResolvedValueOnce([{ status: 'running' }]).mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ status: 'needs_input' }]).mockResolvedValueOnce([])
@@ -1531,6 +1546,16 @@ it('projects real cached read fields through load, not only a hand-built UI fixt
   const client = createChatServerClient(request as any, undefined, async () => history);
   const view = chatGroupView(await client.load(id(1)), id(11));
   expect(view.messages[0]).toMatchObject({ replyCount: 3, reactions: [{ emoji: '👍', count: 2, me: true }], threadUnread: { count: 1 }, threadPreview: { replies: [{ id: reply.id }] } });
+});
+
+it('labels image-only thread replies as images in the preview', () => {
+  const root = { ...message(20), replyCount: 2 };
+  const reply = (seq: number, caption: string) => ({ ...message(seq), threadRootId: root.id, content: [{ type: 'media', mediaId: id(90 + seq), caption }] });
+  const page = { snapshot: { ...snapshot(), messages: [root, reply(21, 'Report.PDF'), reply(22, 'Shot.PNG')], reads: [] }, messages: [root], before: null };
+  expect(chatGroupView(page, id(11)).messages[0]?.threadPreview?.replies.map(item => item.attachments)).toEqual([
+    [{ name: 'Report.PDF', category: 'file' }],
+    [{ name: 'Shot.PNG', category: 'image' }],
+  ]);
 });
 
 it.each([403, 404, 410])('treats source %s as terminal unavailability without posting', async status => {

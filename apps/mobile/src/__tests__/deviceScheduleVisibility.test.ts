@@ -13,6 +13,7 @@ import {
 } from '@/session/scheduleIndex';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { readHomeSessionList } from '@/session/homeDeviceSync';
+import { firstRemoteTaskPage } from '@/session/remoteTaskPages';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
 import { createRemoteSyncRunner } from '@/device-link/remoteSyncTask';
@@ -39,6 +40,7 @@ const runSessionSync = new Function('bindings', ts.transpile(`
   const { deviceId, deviceName, getMobileAuthOwner, isMobileAuthOwnerCurrent, listQueryScope,
     listQueryScopeRef, scheduleRefreshRequestRef, setLoading, setError, remoteSessionStore, withTransientRemoteRetry, subscribe,
     getSubscriptionIdentity, invoke, LIST_LIMIT, requestedListFilter, readHomeSessionList, readTeammateTasks,
+    firstRemoteTaskPage, initialTaskPagesRef,
     remoteScheduleEventStore, invalidateOfflineScheduleIndexFailureFor, loadSharedSessionScheduleIndex,
     maker, canLoadScheduleIndex, includeScheduleHistory, setLastSyncedAt, setSyncedListQueryScope,
     formatRemoteError } = bindings;
@@ -97,7 +99,8 @@ it.each([
       withTransientRemoteRetry: (operation: () => unknown) => operation(),
       subscribe: async () => {},
       getSubscriptionIdentity: () => subscription,
-      invoke, readHomeSessionList,
+      invoke, readHomeSessionList, firstRemoteTaskPage,
+      initialTaskPagesRef: { current: undefined },
       LIST_LIMIT: 200,
       requestedListFilter: status,
       readTeammateTasks,
@@ -186,7 +189,8 @@ it.each(['current', 'scope changed', 'mutation reseed'] as const)('consumes pull
     const loads: ReturnType<typeof loadSharedSessionScheduleIndex>[] = [];
     const bindings = {
       deviceId, deviceName: 'Mac', maker, listQueryScope, listQueryScopeRef, invoke, setScheduleIndex,
-      scheduleRefreshRequestRef: { current: null }, getMobileAuthOwner, isMobileAuthOwnerCurrent,
+      scheduleRefreshRequestRef: { current: null }, initialTaskPagesRef: { current: undefined },
+      getMobileAuthOwner, isMobileAuthOwnerCurrent, firstRemoteTaskPage,
       useCallback: (fn: unknown) => fn,
       useRemoteSyncTask: (task: () => Promise<void>) => createRemoteSyncRunner(task).run,
       withTransientRemoteRetry: (task: () => Promise<unknown>) => task(),
