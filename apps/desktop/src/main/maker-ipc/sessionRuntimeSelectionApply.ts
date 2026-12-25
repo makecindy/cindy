@@ -1546,7 +1546,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               confirmedTargetPressure:
                 (internalOptions.source === 'user' &&
                   (ownerWindowRebuild || localWindowRebuild)) || unattendedWindowRebuild ||
-                recoveringMissingCustomConnection ||
+                (recoveringMissingCustomConnection && (ownerWindowRebuild || localWindowRebuild)) ||
                 (modelSelectionOrigin === undefined && !isDeviceLinkInvoke() && confirmedContextWindow === targetContextWindow),
               ...(recoveringMissingCustomConnection && runtimeAgentKind === 'pi' && !liveSessionBeforeRouteChange
                 ? { allowPersistedColdPiHandoff: true }
