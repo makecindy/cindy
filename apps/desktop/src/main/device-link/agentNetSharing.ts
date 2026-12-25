@@ -946,8 +946,9 @@ export function agentNetSharingMediaTarget(peer: string) {
   if (!api) throw agentNetMediaPeerUnavailable('SHARE_CLIENT_MISSING');
   if (!target) throw agentNetMediaPeerUnavailable(sharingTargetMissingReason(route, live?.api.delegation, !!live));
   if (target.delegation.resourceId !== route.resourceId || target.delegation.networkId !== route.networkId) throw agentNetMediaPeerUnavailable('SHARE_TARGET_MISMATCH');
+  const { expiresAt } = target.delegation;
   if (!verifyDelegation(route.rootPublicKey, target.delegation)) {
-    throw agentNetMediaPeerUnavailable(target.delegation.expiresAt <= Date.now() ? 'SHARE_GRANT_EXPIRED' : 'SHARE_GRANT_INVALID');
+    throw agentNetMediaPeerUnavailable(expiresAt <= Date.now() ? 'SHARE_GRANT_EXPIRED' : 'SHARE_GRANT_INVALID');
   }
   const slot = mediaSlot(route, target.delegation.scope!.memberId);
   return { api, recipient: target.relayId, transportKey: target.transportKey, slot, grantId: target.delegation.id, binding: agentNetMediaBinding(slot) };
