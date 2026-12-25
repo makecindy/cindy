@@ -743,7 +743,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
             await writer?.check();
           }
         : setSkillEnabled,
-      findSkill: setupSkillLookup(globalSkills, (name) => getSkillInstallLockOwner(name)),
+      findSkill: setupSkillLookup(scanSkills, (name) => getSkillInstallLockOwner(name)),
       pluginSetupMissing,
     },
     readState: () => {

@@ -6520,6 +6520,27 @@
           "idle": "诸忆录技艺皆已清整，无须更易",
           "skipped": "暂无待理之伴",
           "failed": "理辑未成"
+        },
+        "history": {
+          "title": "近次理辑之录",
+          "empty": "尚无所录",
+          "period": "始于 {{start}}，终于 {{end}}",
+          "triggers": {
+            "manual": "手启",
+            "scheduled": "依期"
+          },
+          "outcomes": {
+            "idle": "无须更易",
+            "updated": "已更",
+            "error": "未成"
+          },
+          "reasons": {
+            "usageLimited": "模型用量已尽。请稍后再试，或易他模型。",
+            "timeout": "历时过久，已止。请稍后再试。",
+            "notReady": "Cindy 尚未备妥，请稍后再试。",
+            "noModel": "无可用之模型。请察模型设置而后再试。",
+            "failed": "理辑未竟，请稍后再试。"
+          }
         }
       }
     },
