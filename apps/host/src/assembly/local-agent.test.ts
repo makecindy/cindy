@@ -42,7 +42,7 @@ import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck, isS
 import { createHostMessageStore } from '../message-store.js';
 import { createHostAgentHandoffPending } from '../agent/handoff-pending.js';
 
-const [control, list, dev, revoke, preference] = LOCAL_AGENT_IPC;
+const [legacyControl, control, list, dev, revoke, preference] = LOCAL_AGENT_IPC;
 type Doc = { id: string; signal: AbortSignal };
 async function fixture(t: TestContext, packaged = false, visible = false) {
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agent-read-')));
@@ -213,6 +213,11 @@ async function fixture(t: TestContext, packaged = false, visible = false) {
         if ((args[0] as { wait?: boolean }).wait) waiters.shift()?.();
         return result;
       },
+      [legacyControl.channel]: (args, ctx) => {
+        const result = agent.bindings[legacyControl.channel](args, ctx);
+        if ((args[0] as { wait?: boolean }).wait) waiters.shift()?.();
+        return result;
+      },
     },
   });
   const streams: Array<ReturnType<typeof startHostEventStream>> = [];
@@ -319,6 +324,7 @@ async function fixture(t: TestContext, packaged = false, visible = false) {
           await handlers.get(key)!({ sender, senderFrame }, ...args) as T,
 
         control: (command: object) => proxy.invoke(control, [command], docs.get(sender)),
+        legacyControl: (command: object) => proxy.invoke(legacyControl, [command], docs.get(sender)),
         relay: (window: Parameters<typeof relayLocalAgentConfirmations>[3]) =>
           relayLocalAgentConfirmations(proxy, control, docs.get(sender)!, window),
         close() { dead = true; sender.emit('destroyed'); windows.delete(sender); },
@@ -344,8 +350,10 @@ async function fixture(t: TestContext, packaged = false, visible = false) {
 }
 
 test('attached and standalone select a single settings writer and never proxy renderer prompt answers', () => {
-  assert.deepEqual(localAgentRegistration([], false), { desktop: true, proxy: [], control: undefined });
-  assert.throws(() => localAgentRegistration(LOCAL_AGENT_IPC.slice(1), true));
+  assert.deepEqual(localAgentRegistration([], false), { desktop: true, proxy: [], control: undefined, controls: [] });
+  assert.equal(localAgentRegistration(LOCAL_AGENT_IPC.filter(entry => entry !== control), true).control, legacyControl);
+  assert.equal(localAgentRegistration(LOCAL_AGENT_IPC, true).control, control);
+  assert.throws(() => localAgentRegistration(LOCAL_AGENT_IPC.filter(entry => entry !== list), true));
   assert.throws(() => localAgentRegistration([...LOCAL_AGENT_IPC, control], true));
 });
 
@@ -700,4 +708,68 @@ test('the current Host task gate cannot substitute a scheduled device for a visi
     assert.throws(() => assertHostTaskExecutionSupported(task, false, false, isScheduledDeviceAgentTask(task)),
       /remote execution/);
   }
+});
+
+test('v2 confirmation control delivers tertiaryText and relays once and deny decisions without persisting grants', async t => {
+  const f = await fixture(t);
+  await f.main.send(list.channel);
+  const { port } = JSON.parse(fs.readFileSync(f.discovery, 'utf8')) as { port: number };
+  const anonRpc = async (method: string, params: Record<string, unknown>) => {
+    const response = await fetch(`http://127.0.0.1:${port}/rpc`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version: 1, method, params }),
+    });
+    assert.equal(response.status, 200);
+    return (await response.json() as { result: Record<string, unknown> }).result;
+  };
+  const waitingOnce = f.waiting();
+  const oncePrompt = f.main.control({ wait: true }) as Promise<Record<string, unknown>>;
+  await Promise.race([waitingOnce, oncePrompt.then(() => assert.fail())]);
+  const onceStart = await anonRpc('connect/start', { client: { id: 'host-once', name: 'Host Once' } });
+  const promptPayload = await oncePrompt;
+  assert.equal(promptPayload.tertiaryText, 'localAgent.allowOnce');
+  assert.equal(await f.main.control({ ticket: promptPayload.ticket, decision: 'once' }), true);
+  await (await fetch(`http://127.0.0.1:${port}/connect/${onceStart.id}`)).arrayBuffer();
+  const onceGrant = await anonRpc('connect/poll', { id: onceStart.id, claim: onceStart.claim });
+  assert.equal(onceGrant.state, 'approved');
+  assert.equal(typeof onceGrant.token, 'string');
+  assert.deepEqual(f.read().map((grant: { client: { id: string } }) => grant.client.id), ['demo']);
+  assert.equal((await f.main.send<unknown[]>(list.channel)).length, 1);
+
+  const waitingDeny = f.waiting();
+  const denyPrompt = f.main.control({ wait: true }) as Promise<Record<string, unknown>>;
+  await Promise.race([waitingDeny, denyPrompt.then(() => assert.fail())]);
+  const denyStart = await anonRpc('connect/start', { client: { id: 'host-deny', name: 'Host Deny' } });
+  const denyPayload = await denyPrompt;
+  assert.equal(await f.main.control({ ticket: denyPayload.ticket, decision: 'deny' }), true);
+  await (await fetch(`http://127.0.0.1:${port}/connect/${denyStart.id}`)).arrayBuffer();
+  const denyResult = await anonRpc('connect/poll', { id: denyStart.id, claim: denyStart.claim });
+  assert.equal(denyResult.state, 'denied');
+});
+
+test('v1 confirmation control strips tertiaryText and rejects structured decision payloads', async t => {
+  const f = await fixture(t);
+  await f.main.send(list.channel);
+  const { port } = JSON.parse(fs.readFileSync(f.discovery, 'utf8')) as { port: number };
+  const anonRpc = async (method: string, params: Record<string, unknown>) => {
+    const response = await fetch(`http://127.0.0.1:${port}/rpc`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version: 1, method, params }),
+    });
+    assert.equal(response.status, 200);
+    return (await response.json() as { result: Record<string, unknown> }).result;
+  };
+  const waiting = f.waiting();
+  const legacyPrompt = f.main.legacyControl({ wait: true }) as Promise<Record<string, unknown>>;
+  await Promise.race([waiting, legacyPrompt.then(() => assert.fail())]);
+  const start = await anonRpc('connect/start', { client: { id: 'host-v1', name: 'Host V1' } });
+  const payload = await legacyPrompt;
+  assert.equal('tertiaryText' in payload, false);
+  await assert.rejects(f.main.legacyControl({ ticket: payload.ticket, decision: 'once' }));
+  assert.equal(await f.main.legacyControl({ ticket: payload.ticket, accepted: false }), true);
+  await (await fetch(`http://127.0.0.1:${port}/connect/${start.id}`)).arrayBuffer();
+  const result = await anonRpc('connect/poll', { id: start.id, claim: start.claim });
+  assert.equal(result.state, 'denied');
 });

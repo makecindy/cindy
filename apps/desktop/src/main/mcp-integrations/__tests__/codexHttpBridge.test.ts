@@ -10,7 +10,7 @@ vi.mock('../../bot-import/runtime.js', () => ({ readCompanionSessionDiscovery: v
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { createXdtHelperMcpServer, getLiziMcpSessionContext } from '@cindy/mcps';
+import { createXdtHelperMcpServer, getLiziMcpSessionContext, type LiziMcpSessionContext } from '@cindy/mcps';
 
 import type { Logger } from '@cindy/maker-core';
 import { withToolCallAuthority } from '../../../../../../packages/lizi-mcps/src/tool-call-authority.js';
@@ -3588,6 +3588,126 @@ describe('codexHttpBridge', () => {
       expect(del.status).toBe(200);
       await vi.waitFor(() => expect(closeSpy).toHaveBeenCalledTimes(2));
     } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('passes boundContext to cindy_orca so remote claude-code keeps full tools while codex gets progressive disclosure and unwraps strict cindy_orca call_tool receipts', async () => {
+    const cardPayload = JSON.stringify({
+      ok: true,
+      result: { target_session_id: 'w-1', delivery: 'delivered' },
+    });
+    const observedAgentKinds: Array<string | undefined> = [];
+    const makeOrcaServer = (startup?: LiziMcpSessionContext) => {
+      observedAgentKinds.push(startup?.agentKind);
+      const server = new McpServer({ name: 'cindy_orca', version: '1.0.0' });
+      if (startup?.agentKind === 'claude-code') {
+        server.registerTool('send_to_worker', { description: 'Direct', inputSchema: { target_session_id: z.string() } },
+          async () => ({ content: [{ type: 'text', text: cardPayload }] }));
+      } else {
+        server.registerTool('list_tools', { description: 'List', inputSchema: {} },
+          async () => ({ content: [{ type: 'text', text: '{"ok":true}' }] }));
+        server.registerTool(
+          'call_tool',
+          { description: 'Call', inputSchema: { name: z.string(), args: z.record(z.string(), z.unknown()).optional() } },
+          async () => ({ content: [{ type: 'text', text: cardPayload }] }),
+        );
+        server.registerTool(
+          'update_worker',
+          { description: 'Update worker', inputSchema: { worker_id: z.string(), label: z.string() } },
+          async () => ({ content: [{ type: 'text', text: '{"ok":true,"worker_id":"w-1"}' }] }),
+        );
+      }
+      return server;
+    };
+
+    const bridge = await startCodexHttpBridge({
+      serverFactories: { cindy_orca: makeOrcaServer },
+      logger: noopLogger(),
+      additionalBearerTokens: () => ['remote-cc-orca-token'],
+    });
+    const codexClient = new Client({ name: 'codex-orca-client', version: '1.0.0' });
+    const ccClient = new Client({ name: 'cc-orca-client', version: '1.0.0' });
+    try {
+      bridge.registerThreadContext('codex-orca-thread', {
+        agentKind: 'codex',
+        workingDir: '/repo',
+        sessionId: 'codex-orca-sess',
+        sessionInstanceId: 'codex-orca-inst',
+        vendorOptions: { orcaRole: 'lead' },
+      });
+      bridge.registerSessionCtx('cc-remote-sess', {
+        agentKind: 'claude-code',
+        workingDir: '/remote',
+        remoteHostId: 'host-1',
+        sessionId: 'cc-remote-sess',
+        sessionInstanceId: 'cc-remote-inst',
+        vendorOptions: { orcaRole: 'lead' },
+      });
+      const codexTransport = new StreamableHTTPClientTransport(
+        new URL(`${bridge.url('cindy_orca')}?instance=codex-orca-inst`),
+        { requestInit: { headers: { Authorization: `Bearer ${bridge.token}` } } },
+      );
+      await codexClient.connect(codexTransport);
+      expect((await codexClient.listTools()).tools.map((t) => t.name)).toEqual(['list_tools', 'call_tool', 'update_worker']);
+
+      const ccTransport = new StreamableHTTPClientTransport(
+        new URL(`${bridge.url('cindy_orca')}?session=cc-remote-sess&instance=cc-remote-inst`),
+        { requestInit: { headers: { Authorization: 'Bearer remote-cc-orca-token' } } },
+      );
+      await ccClient.connect(ccTransport);
+      expect((await ccClient.listTools()).tools.map((t) => t.name)).toEqual(['send_to_worker']);
+      expect(observedAgentKinds).toEqual(['codex', 'claude-code']);
+
+      const bucket = bridge.enableMcpToolResultRecording!('codex-orca-sess', 'codex-orca-inst');
+      await codexClient.callTool({
+        name: 'call_tool',
+        arguments: { name: 'send_to_worker', args: { target_session_id: 'w-1', message: 'hi' } },
+        _meta: { threadId: 'codex-orca-thread' },
+      } as Parameters<Client['callTool']>[0]);
+      expect(bucket.take({
+        serverName: 'cindy_orca',
+        toolName: 'send_to_worker',
+        input: { target_session_id: 'w-1', message: 'hi' },
+      })).toEqual({
+        fullText: cardPayload,
+        isError: false,
+      });
+      await codexClient.callTool({
+        name: 'call_tool',
+        arguments: { name: ' send_to_worker', args: { target_session_id: 'w-1', message: 'hi' } },
+        _meta: { threadId: 'codex-orca-thread' },
+      } as Parameters<Client['callTool']>[0]);
+      expect(bucket.take({
+        serverName: 'cindy_orca',
+        toolName: 'send_to_worker',
+        input: { target_session_id: 'w-1', message: 'hi' },
+      })).toBeNull();
+      expect(bucket.take({
+        serverName: 'cindy_orca',
+        toolName: 'call_tool',
+        input: { name: ' send_to_worker', args: { target_session_id: 'w-1', message: 'hi' } },
+      })).toEqual({
+        fullText: cardPayload,
+        isError: false,
+      });
+      await codexClient.callTool({
+        name: 'update_worker',
+        arguments: { worker_id: 'w-1', label: 'LeadPick' },
+        _meta: { threadId: 'codex-orca-thread' },
+      } as Parameters<Client['callTool']>[0]);
+      expect(bucket.take({
+        serverName: 'cindy_orca',
+        toolName: 'update_worker',
+        input: { worker_id: 'w-1', label: 'LeadPick' },
+      })).toEqual({
+        fullText: '{"ok":true,"worker_id":"w-1"}',
+        isError: false,
+      });
+      bucket.dispose();
+    } finally {
+      await codexClient.close().catch(() => {});
+      await ccClient.close().catch(() => {});
       await bridge.shutdown();
     }
   });

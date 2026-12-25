@@ -15,7 +15,7 @@ import {
   stripInternalWebCitations,
 } from '@cindy/maker-shared/internal-citation';
 import { formatWaitDuration } from '@cindy/maker-shared/tool-use-descriptor';
-import { unwrapCindyCallTool } from './cindy-call-tool.js';
+import { unwrapProgressiveCallTool } from './cindy-call-tool.js';
 
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
@@ -1877,8 +1877,8 @@ function handleMcpToolCall(
   queue: AsyncQueue<AgentEvent>,
   ctx: CodexTranslateContext,
 ): void {
-  const unwrapped = unwrapCindyCallTool(item.server, item.tool, item.arguments);
-  const toolName = unwrapped ? `mcp:cindy:${unwrapped.name}` : `mcp:${item.server}:${item.tool}`;
+  const unwrapped = unwrapProgressiveCallTool(item.server, item.tool, item.arguments);
+  const toolName = unwrapped ? `mcp:${unwrapped.server}:${unwrapped.name}` : `mcp:${item.server}:${item.tool}`;
   const input = unwrapped?.args ?? (item.arguments as Record<string, unknown>) ?? {};
 
   if (phase === 'started') {

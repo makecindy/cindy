@@ -1,4 +1,4 @@
-import { readModelRecoveryAction, type ModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
+import { OPEN_CODE_GO_REGION_GUIDANCE, readModelRecoveryAction, type ModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
 import { UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
 import { isStreamInterruptedErrorMessage } from '@/utils/streamInterruptError';
 import {
@@ -14,6 +14,7 @@ import type { ChatMessage, ContinuationInFlightProjectionCapability } from './ma
 
 export interface AutoResumeCardInfo {
   recoveryAction?: ModelRecoveryAction;
+  providerGuidance?: string;
   usageLimitReset?: boolean;
   networkRecovery?: boolean;
   reconnectStalled?: boolean;
@@ -50,6 +51,7 @@ export function readAutoResumeInfo(data?: Record<string, unknown>): AutoResumeCa
     typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
   return {
     recoveryAction: readModelRecoveryAction(data?.recoveryAction),
+    ...(data?.providerGuidance === OPEN_CODE_GO_REGION_GUIDANCE ? { providerGuidance: OPEN_CODE_GO_REGION_GUIDANCE } : {}),
     ...(data?.reason === 'codex_reconnect_stalled' ? { reconnectStalled: true } : {}),
     ...(data?.geminiInputRetry === true ? { geminiInputRetry: true as const } : {}),
     ...(data?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON ? { usageLimitReset: true } : {}),

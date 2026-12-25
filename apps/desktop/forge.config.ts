@@ -2183,6 +2183,11 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          entry: 'src/main/cindy-media/composerPreviewWorker.ts',
+          config: 'vite.node-worker.config.ts',
+          target: 'preload',
+        },
+        {
           entry: 'src/main/bot-import/openclawCronWorker.ts',
           config: 'vite.node-worker.config.ts',
           target: 'preload',
