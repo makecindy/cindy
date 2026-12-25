@@ -10,6 +10,7 @@ import {
 import { isImageInputUnsupportedError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
 import {
   extractNonSecretErrorSignals,
+  isAcpSourceUnavailableError,
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
   PROVIDER_SAFETY_REFUSAL_REASON,
@@ -58,6 +59,10 @@ export function botGroupRuntimeFailureCode(error: unknown): BotGroupRuntimeFailu
     : extractNonSecretErrorSignals(text).errorStatus
       ?? (explicitStatus ? Number(explicitStatus[1]) : undefined);
   if (data?.modelAccessDenied === true || /\b(?:NO_MODEL|MODEL_NOT_FOUND|MODEL_UNAVAILABLE|NO_AVAILABLE_MODEL|BOT_MODEL_REQUIRED|MODEL_REQUIRED|user_model_access_denied)\b/i.test(text)) return 'MODEL_UNAVAILABLE';
+  const message = typeof data?.message === 'string'
+    ? data.message
+    : error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  if (isAcpSourceUnavailableError(message, data?.reason)) return 'RUNTIME_ERROR';
   if (status === 401 || status === 403 || /\b(?:AUTH_REQUIRED|INVALID_TOKEN|TOKEN_EXPIRED|UNAUTHORIZED|invalid_api_key|authentication_error|authentication_failed|provider_auth_or_access)\b/i.test(text)) return 'AUTH_REQUIRED';
   if (data?.reason === UPSTREAM_OVERLOAD_REASON
     || parseOverloadError(text, status, typeof data?.codexErrorInfo === 'string' ? data.codexErrorInfo : undefined)) return 'UPSTREAM_OVERLOADED';
