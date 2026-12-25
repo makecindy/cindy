@@ -4307,9 +4307,12 @@ describe('multi-display concurrent leases', () => {
     }) as RemoteDesktopLease;
     const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
     await enteredPromise;
+    const changed = vi.fn(() => { void h.controller.state; });
+    h.deps.changed = changed;
     if (reason === 'authorization-lost') h.revoke();
     else authentication = 'replacement';
     h.controller.tick();
+    expect(changed).toHaveBeenCalledOnce();
     expect(h.controller.hasLease(lease.lease)).toBe(false);
     expect(() => h.controller.input(lease.lease, 1, [{ kind: 'release' }])).toThrow();
     expect(h.deps.input).not.toHaveBeenCalled();

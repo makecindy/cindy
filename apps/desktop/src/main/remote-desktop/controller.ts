@@ -423,6 +423,7 @@ export class RemoteDesktopController {
   private lockAbort: AbortController | null = null;
   private stopping: Promise<void> | null = null;
   private stoppingMode: 'remote-force-stop' | 'other' | null = null;
+  private stoppingControlRevoked = false;
   private get lockingForExit(): boolean {
     return this.locking && this.stoppingMode !== 'remote-force-stop';
   }
@@ -964,7 +965,6 @@ export class RemoteDesktopController {
     }
     if (this.stopping) {
       if (this.stoppingReason !== 'remote-force-stop') return this.stopping;
-      if (FORCED_REVOCATION_REASONS.has(reason)) this.revokeControlForForcedStop();
       const currentPriority = this.deferredStopReason === 'privacy-exit'
         ? 3
         : this.deferredStopReason
@@ -975,6 +975,10 @@ export class RemoteDesktopController {
         this.deferredStopReason = reason;
         this.deferredStopPeer = peer;
         this.deferredStopLockScreen = lockScreen;
+      }
+      if (FORCED_REVOCATION_REASONS.has(reason) && !this.stoppingControlRevoked) {
+        this.stoppingControlRevoked = true;
+        this.revokeControlForForcedStop();
       }
       if (!this.deferredStopPromise) {
         const waiting = this.stopping;
@@ -1081,6 +1085,7 @@ export class RemoteDesktopController {
           this.stopping = null;
           this.stoppingMode = null;
           this.stoppingReason = null;
+          this.stoppingControlRevoked = false;
           this.lockAbort = null;
           this.locking = false;
           if ((!preserveOnLockFailure || protectedSuccessfully) && allActive.some((item) => this.hasActiveLease(item)))
