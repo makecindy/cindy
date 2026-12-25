@@ -532,6 +532,7 @@ export class Session {
   private lastEventType: string | null = null;
   private turnControlState: TurnControlState | null = null;
   private manualCompactInFlight = false;
+  private manualCompactGracefulStopPromise: Promise<SessionGracefulStopResult> | null = null;
   private codexManualCompactStatusOpen = false;
   private readonly asyncUserQuestions: AsyncUserQuestions;
 
@@ -1773,6 +1774,7 @@ export class Session {
         });
       }
       this.sendReservation = null;
+      this.manualCompactGracefulStopPromise = null;
       this.unacceptedSendGeneration = null;
       this.currentTurnOrigin = null;
       this.currentTurnAttemptToken = null;
@@ -1847,6 +1849,7 @@ export class Session {
       detachSucceeded = true;
     } finally {
       this.sendReservation = null;
+      this.manualCompactGracefulStopPromise = null;
       this.unacceptedSendGeneration = null;
       this.currentTurnOrigin = null;
       this.currentTurnAttemptToken = null;
@@ -2265,10 +2268,12 @@ export class Session {
       }
       this.cancelAbortRecovery();
       this.manualCompactInFlight = true;
+      this.manualCompactGracefulStopPromise = null;
       try {
         return await this.handle.compactSession(instructions, beforeDispatch);
       } finally {
         this.manualCompactInFlight = false;
+        this.manualCompactGracefulStopPromise = null;
       }
     }
     return this.handle.compactSession(instructions, beforeDispatch);
@@ -2666,12 +2671,13 @@ export class Session {
   }
 
   private issueGracefulStopForManualCompact(): Promise<SessionGracefulStopResult> {
+    if (this.manualCompactGracefulStopPromise) return this.manualCompactGracefulStopPromise;
     const turnGeneration = this.turnGeneration;
     const abortController = new AbortController();
     const request = Promise.resolve().then(() =>
       this.handle.requestGracefulStop!({ signal: abortController.signal }),
     );
-    return new Promise<SessionGracefulStopResult>((resolve) => {
+    const result = new Promise<SessionGracefulStopResult>((resolve) => {
       let settled = false;
       const timeout = setTimeout(() => {
         settled = true;
@@ -2706,6 +2712,8 @@ export class Session {
         },
       );
     });
+    this.manualCompactGracefulStopPromise = result;
+    return result;
   }
 
   private observeTurnControl(event: AgentEvent, observedGeneration: number): void {
@@ -2989,7 +2997,7 @@ export class Session {
     queuedGeneration = observedGeneration,
     fromEventLoop = false,
   ): void {
-    if (event.type === 'status' && event.source === 'codex') {
+    if (event.type === 'status' && event.source === 'codex' && event.turnScope !== 'background') {
       const statusData = event.data as { isRunning?: unknown; manualCompact?: unknown } | null | undefined;
       if (statusData?.isRunning === true && statusData?.manualCompact === true) {
         this.codexManualCompactStatusOpen = true;

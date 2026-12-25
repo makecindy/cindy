@@ -39686,16 +39686,24 @@ describe('Codex native manual compaction', () => {
     expect(handle.isTurnRunning?.()).toBe(false);
     await session.close();
 
-    const startedCase = await setup();
-    const startedResult = startedCase.handle.compactSession!();
+    const startedCase = await setup(undefined, false);
+    const startedSession = new Session({ id: 'manual-compact-stop-dedupe', agentKind: 'codex', workDir: '/repo',
+      handle: startedCase.handle, capabilities: startedCase.agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    startedSession.onEvent(() => {});
+    const startedResult = startedSession.compactSession();
     const startedStopped = expect(startedResult).rejects.toThrow('interrupted');
     startedCase.started();
-    await expect(startedCase.handle.requestGracefulStop?.()).resolves.toBeUndefined();
-    expect(startedCase.host.request).toHaveBeenCalledWith(Method.TurnInterrupt, { threadId: startedCase.handle.id, turnId: 'manual-turn' });
+    const [firstStop, secondStop] = await Promise.all([
+      startedSession.requestGracefulStop(),
+      startedSession.requestGracefulStop(),
+    ]);
+    expect(firstStop).toMatchObject({ status: 'requested' });
+    expect(secondStop).toEqual(firstStop);
+    expect(startedCase.host.request.mock.calls.filter(([m]) => m === Method.TurnInterrupt)).toHaveLength(1);
     startedCase.completed('interrupted');
     await startedStopped;
     expect(startedCase.handle.isTurnRunning?.()).toBe(false);
-    await startedCase.handle.close();
+    await startedSession.close();
   });
 
   it('delivers idle status when a session closes immediately after failed manual compaction', async () => {
