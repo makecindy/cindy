@@ -433,7 +433,7 @@ export const ImageLightbox = memo(function ImageLightbox({
       requests.clear();
     };
   }, []);
-  const smallerVideosRef = useRef(new Map<string, { original: MobileResolvedRemoteMedia; request: AbortController }>());
+  const smallerVideosRef = useRef(new Map<string, { original: MobileResolvedRemoteMedia; request: AbortController; slow: SlowVideoStart }>());
   const originalVideosRef = useRef(new Set<string>());
   useEffect(() => {
     const requests = smallerVideosRef.current;
@@ -527,21 +527,28 @@ export const ImageLightbox = memo(function ImageLightbox({
     const { kind, url, previewable } = image.payload.media;
     const waiting = resolveMapRef.current[key]?.media;
     if (!onResolveRemoteMedia || resolveOpaqueSource || previewable || !waiting || waiting.playbackPreview || Platform.OS !== 'ios'
-      || originalVideosRef.current.has(key) || smallerVideosRef.current.get(key)?.original === waiting
+      || originalVideosRef.current.has(key)
       || videoCompatForPlatform(url, Platform.OS) || videoCompatForPlatform(image.title, Platform.OS)) return;
+    const inFlight = smallerVideosRef.current.get(key);
+    if (inFlight?.original === waiting) {
+      inFlight.slow = slow;
+      return;
+    }
     const request = new AbortController();
-    smallerVideosRef.current.get(key)?.request.abort();
-    smallerVideosRef.current.set(key, { original: waiting, request });
+    inFlight?.request.abort();
+    const pending = { original: waiting, request, slow };
+    smallerVideosRef.current.set(key, pending);
     return onResolveRemoteMedia({ kind, url, previewable, adaptivePlayback: 'stalled' }, { front: true, signal: request.signal })
       .then((smaller) => {
+        const current = smallerVideosRef.current.get(key)?.request === request ? smallerVideosRef.current.get(key)!.slow : slow;
         if (request.signal.aborted || selectedUrlRef.current !== key || resolveMapRef.current[key]?.media !== waiting
-          || !smaller.playbackPreview || !smaller.previewable || !slow.needed()) {
+          || !smaller.playbackPreview || !smaller.previewable || !current.needed()) {
           smaller.closeUnusedStream?.();
           if (smaller.playbackPreview && smallerVideosRef.current.get(key)?.request === request) smallerVideosRef.current.delete(key);
           return;
         }
         setResolveMap((prev) => ({ ...prev, [key]: { status: 'ready', media: smaller,
-          autoPlay: slow.playRequested(), startAt: slow.startAt() } }));
+          autoPlay: current.playRequested(), startAt: current.startAt() } }));
       })
       .catch(() => undefined);
   }, [onResolveRemoteMedia, resolveOpaqueSource]);

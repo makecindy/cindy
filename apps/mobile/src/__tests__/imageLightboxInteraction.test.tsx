@@ -2476,6 +2476,37 @@ describe("chrome toggle, loading and video pages", () => {
     expect(asked()).toBe(1);
   });
 
+  it('uses a preview that finishes preparing after a mid-play stall replaces the earlier startup wait', async () => {
+    vi.spyOn(Platform, 'OS', 'get').mockReturnValue('ios');
+    const url = 'xdt-video://cache/startup-then-stalled.mp4';
+    const video = { key: 'startup-then-stalled', title: 'startup-then-stalled.mp4', url,
+      payload: { kind: 'media', media: { kind: 'video', url, previewable: false } } } as ImageLightboxProps['images'][number];
+    const media = (name: string, extra = {}) => ({ url: 'https://cdn.invalid/' + name, previewable: true, mimeType: 'video/mp4',
+      ossKey: '', size: 1, expiresAt: '2099-01-01T00:00:00Z', closeUnusedStream: vi.fn(), ...extra });
+    const small = media('small.mp4', { playbackPreview: 'mobile' });
+    let finish!: (value: typeof small) => void;
+    const resolve = vi.fn((request: { thumbnail?: boolean; adaptivePlayback?: unknown }) => {
+      if (request.thumbnail) return Promise.reject(new Error('no thumb'));
+      if (request.adaptivePlayback === 'stalled') return new Promise<typeof small>(done => { finish = done; });
+      return Promise.resolve(media('original.mp4'));
+    });
+    await act(async () => { mount({ images: [video], initialUrl: url, onResolveRemoteMedia: resolve as never }); });
+    const player = () => runtime.nodes.get('message.imageLightboxVideoPlayer');
+    const asked = () => resolve.mock.calls.filter(([request]) => request.adaptivePlayback === 'stalled').length;
+    let waitingAtStart = true;
+    const startupWait = { needed: () => waitingAtStart, playRequested: () => true, startAt: () => 0 };
+    await act(async () => { player().onSlowStart(startupWait); });
+    expect(asked()).toBe(1);
+    waitingAtStart = false;
+    const stalledMidPlay = { needed: () => true, playRequested: () => true, startAt: () => 41.5 };
+    await act(async () => { await player().onSlowStart(stalledMidPlay); });
+    expect(asked()).toBe(1);
+    await act(async () => { finish(small); });
+    expect(player().url).toBe(small.url);
+    expect(runtime.resumes).toContainEqual({ url: small.url, startAt: 41.5 });
+    expect(small.closeUnusedStream).not.toHaveBeenCalled();
+  });
+
   it('requests adaptive playback on iOS full-screen open and drops it when switching to original', async () => {
     vi.spyOn(Platform, 'OS', 'get').mockReturnValue('ios');
     const url = 'xdt-video://cache/route-slow.mp4';
