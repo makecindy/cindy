@@ -195,12 +195,14 @@ async function verifyCachedBundleStampsAsync(entries: ReadonlyMap<string, fs.Big
 export async function builtInSkillDescriptorsAsync(
   userDataDir: string,
   appDataDir?: string,
+  options: { cache?: boolean } = {},
 ): Promise<BuiltInSkillDescriptor[]> {
   try {
     const snapshot = readBuiltInSkillSnapshot(userDataDir, appDataDir);
     if (!snapshot) return [];
+    const useCache = options.cache !== false;
     const cacheKey = `${snapshot.realTarget}\0${userDataDir}`;
-    const cached = verifiedBuiltInBundleStamps.get(cacheKey);
+    const cached = useCache ? verifiedBuiltInBundleStamps.get(cacheKey) : undefined;
     if (
       cached
       && Date.now() < cached.until
@@ -225,7 +227,7 @@ export async function builtInSkillDescriptorsAsync(
           return snapshot.descriptors;
         }
       }
-      verifiedBuiltInBundleStamps.delete(cacheKey);
+      if (useCache) verifiedBuiltInBundleStamps.delete(cacheKey);
     }
 
     const entries = new Map<string, fs.BigIntStats>();
@@ -242,27 +244,26 @@ export async function builtInSkillDescriptorsAsync(
       }));
       if (verified.some(valid => !valid)) return [];
     }
+    if (!(await verifyCachedBundleStampsAsync(entries))) return [];
     const current = readBuiltInSkillSnapshot(userDataDir, appDataDir);
     if (!current || current.raw !== snapshot.raw || current.target !== snapshot.target
       || current.realTarget !== snapshot.realTarget
       || current.targetStat.dev !== snapshot.targetStat.dev
       || current.targetStat.ino !== snapshot.targetStat.ino) return [];
-    for (const [entry, before] of entries) {
-      const after = fs.lstatSync(entry, { bigint: true });
-      if (!sameBigIntStat(before, after)) return [];
-    }
-    verifiedBuiltInBundleStamps.delete(cacheKey);
-    verifiedBuiltInBundleStamps.set(cacheKey, {
-      raw: snapshot.raw,
-      target: snapshot.target,
-      realTarget: snapshot.realTarget,
-      targetDev: snapshot.targetStat.dev,
-      targetIno: snapshot.targetStat.ino,
-      entries,
-      until: Date.now() + VERIFIED_BUILT_IN_STAMPS_TTL_MS,
-    });
-    while (verifiedBuiltInBundleStamps.size > VERIFIED_BUILT_IN_STAMPS_MAX) {
-      verifiedBuiltInBundleStamps.delete(verifiedBuiltInBundleStamps.keys().next().value!);
+    if (useCache) {
+      verifiedBuiltInBundleStamps.delete(cacheKey);
+      verifiedBuiltInBundleStamps.set(cacheKey, {
+        raw: snapshot.raw,
+        target: snapshot.target,
+        realTarget: snapshot.realTarget,
+        targetDev: snapshot.targetStat.dev,
+        targetIno: snapshot.targetStat.ino,
+        entries,
+        until: Date.now() + VERIFIED_BUILT_IN_STAMPS_TTL_MS,
+      });
+      while (verifiedBuiltInBundleStamps.size > VERIFIED_BUILT_IN_STAMPS_MAX) {
+        verifiedBuiltInBundleStamps.delete(verifiedBuiltInBundleStamps.keys().next().value!);
+      }
     }
     return snapshot.descriptors;
   } catch {
@@ -1372,7 +1373,7 @@ export async function prepareBuiltInSkills(
     }> = [];
     for (let offset = 0; offset < descriptors.length; offset += 4) {
       const outcomes = await Promise.all(descriptors.slice(offset, offset + 4).map(async (descriptor): Promise<
-        { plan: (typeof plans)[number] } | { warning: string }
+        { plan: (typeof plans)[number] } | { warning: string; persistent: boolean }
       > => {
         const source = path.join(options.bundledRoot, descriptor.name);
         try {
@@ -1387,20 +1388,24 @@ export async function prepareBuiltInSkills(
             recordedFingerprint !== undefined &&
             recordedFingerprint !== fingerprint;
           if (sameVersionConflict) {
-            return { warning:
-              `kept built-in Skill ${descriptor.name} because bundle version ${bundleVersion} was reused for different bytes`,
-            };
+            const warning =
+              `kept built-in Skill ${descriptor.name} because bundle version ${bundleVersion} was reused for different bytes`;
+            return { warning, persistent: projectionSafe };
           }
           return { plan: { descriptor, source, fingerprint, installedFingerprint } };
         } catch (error) {
           return { warning:
             `could not materialize built-in Skill ${descriptor.name}: ${error instanceof Error ? error.message : String(error)}`,
+            persistent: false,
           };
         }
       }));
       for (const outcome of outcomes) {
         if ('plan' in outcome) plans.push(outcome.plan);
-        else warnings.push(outcome.warning);
+        else {
+          warnings.push(outcome.warning);
+          if (outcome.persistent) persistentWarnings.push(outcome.warning);
+        }
       }
     }
 
@@ -1495,7 +1500,9 @@ export async function prepareBuiltInSkills(
   }
 
   return {
-    descriptors: projectionSafe ? builtInSkillDescriptors(options.userDataDir, options.appDataDir) : [],
+    descriptors: projectionSafe
+      ? await builtInSkillDescriptorsAsync(options.userDataDir, options.appDataDir, { cache: false })
+      : [],
     projectionSafe,
     changed,
     warnings,

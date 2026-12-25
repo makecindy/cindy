@@ -235,6 +235,7 @@
     "statusCompleted": "已完成",
     "statusFailed": "失敗",
     "statusStopped": "已停止",
+    "statusBackgroundTaskFailed": "背景任務失敗",
     "toolUseCount": "{{n}} 次工具呼叫",
     "subagentTaskTitle": "Subagent 任務",
     "subagentRequestedCount_one": "要求 {{count}} 項",
@@ -421,6 +422,7 @@
     "codexResumeNotReady": "Codex 暫時無法恢復這個任務，請稍後重試",
     "targetModelWindowUnverified": "目標型號的視窗大小暫時無法確認，因此未切換型號。可在模型清單中改選可用的型號，再繼續傳送佇列。",
     "acpModelNotOffered": "插件引擎未提供所選型號。任務擁有者可嘗試在輸入框旁改選其他型號後重試。若沒有可用型號，請檢查引擎連線。",
+    "workdirMissing": "該任務的工作目錄已不存在，訊息未送出。恢復原目錄後重試，或新建任務繼續。",
     "credentialSwitchWait": "正在等待其它 Codex 任務結束，結束後自動傳送",
     "aborting": "正在停止，排隊訊息會保留在這裡",
     "paused": "佇列已暫停，排隊訊息不會自動傳送",
@@ -750,6 +752,8 @@
     "redo": "重做",
     "wrap": "自動換行",
     "lineNumbers": "行號",
+    "copyCurrentPage": "複製當前頁",
+    "copyCurrentPageDone": "已複製當前頁（第 {{page}} / {{count}} 頁）",
     "rendered": "查看文件"
   },
   "modelMismatch": {

@@ -88,6 +88,11 @@ const noopLogger: Logger = {
   child: () => noopLogger,
 };
 
+const TURN_TIME_BLOCK = {
+  type: 'text',
+  text: expect.stringMatching(/^Current local time at the start of this turn: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/),
+};
+
 function sse(events: Array<{ event: string; data: unknown }>): string {
   return events
     .map(({ event, data }) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
@@ -596,7 +601,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     providerId: string | undefined;
     body: string;
   }> = [];
-  const scriptedResponses: Array<string | { status: number }> = [];
+  const scriptedResponses: Array<string | { status: number; message?: string; type?: string }> = [];
   let validateRequest: ((body: any) => string | undefined) | undefined;
 
   beforeAll(async () => {
@@ -622,7 +627,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         const scripted = scriptedResponses.shift();
         if (scripted && typeof scripted !== 'string') {
           res.writeHead(scripted.status, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ error: { type: 'api_error', message: 'fixture temporarily unavailable' } }));
+          res.end(JSON.stringify({
+            error: { type: scripted.type ?? 'api_error', message: scripted.message ?? 'fixture temporarily unavailable' },
+          }));
           return;
         }
         res.writeHead(200, {
@@ -1258,6 +1265,45 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       }
     } finally { rmSync(workingDir, { recursive: true, force: true }); scriptedResponses.length = 0; }
   });
+  it('keeps local turn time stable across a tool continuation and later turns', { timeout: 30_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-turn-time-'));
+    const before = seenRequests.length;
+    let handle: AgentSessionHandle | undefined;
+    try {
+      const fixture = path.join(workingDir, 'fixture.txt');
+      writeFileSync(fixture, 'fixture data '.repeat(300));
+      scriptedResponses.push(anthropicToolUseBody('read', { path: fixture }), anthropicStreamBody('read complete'),
+        anthropicStreamBody('second reply'), anthropicStreamBody('third reply'));
+      handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: 'local-turn-time', workingDir, model: 'pi-test-model', permissionMode: 'bypassPermissions',
+      });
+      for (const prompt of ['Read fixture.txt', 'Second turn', 'Third turn']) await sendCompletedTurn(handle, prompt);
+      const bodies = seenRequests.slice(before).map(row => JSON.parse(row.body));
+      expect(bodies).toHaveLength(4);
+      const clock = /Current local time at the start of this turn: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}/g;
+      const transcript = readFileSync(handle.id, 'utf8');
+      expect(transcript).not.toContain('Current local time at the start of this turn:');
+      const starts = transcript.trim().split('\n').map(line => JSON.parse(line).message)
+        .filter(message => message?.role === 'user').map(message => Math.floor(message.timestamp / 1000));
+      const times = JSON.stringify(bodies[3].messages).match(clock) ?? [];
+      expect(times.map(time => Date.parse(time.slice(-25)) / 1000)).toEqual(starts);
+      const serialize = (message: unknown) =>
+        JSON.stringify(message, (key, value) => key === 'cache_control' ? undefined : value);
+      expect(bodies.map(body => JSON.stringify(body.messages).match(clock)?.length)).toEqual([1, 1, 2, 3]);
+      expect(JSON.stringify(bodies[1].messages)).toContain('"type":"tool_result"');
+      for (const [index, body] of bodies.slice(1).entries()) {
+        const prev = bodies[index];
+        expect(body.system).toEqual(prev.system);
+        expect(body.tools).toEqual(prev.tools);
+        expect(body.messages.slice(0, prev.messages.length).map(serialize)).toEqual(prev.messages.map(serialize));
+      }
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('routes and transforms each selected model request across a real tool continuation', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-request-control-'));
     const fixtureFile = path.join(workingDir, 'fixture.txt');
@@ -1394,7 +1440,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(retained?.token).toMatch(/^[0-9a-f]{16}$/);
       expect(projected.failure).toBeUndefined();
       expect(projected.request?.messages).toMatchObject([
-        { role: 'user', content: [{ type: 'text', text: '__cindy_retained__:' + retained!.token }] },
+        { role: 'user', content: [{ type: 'text', text: '__cindy_retained__:' + retained!.token }, TURN_TIME_BLOCK] },
       ]);
       expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThan(1024 * 1024);
       const requests = seenRequests.slice(before);
@@ -1461,7 +1507,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           expect(text).toContain('start_skill_learning');
           expect(text).toContain('release workflow');
         } else {
-          expect(text).toBe(input);
+          expect(message.content).toMatchObject([{ type: 'text', text: input }, TURN_TIME_BLOCK]);
         }
       }
     } finally {
@@ -1648,6 +1694,93 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const live = events.filter(e => e.type === 'account_usage');
       expect(live.length).toBeGreaterThanOrEqual(2);
       expect(live.every(e => (e.data as { usage: { settlementId: string } }).usage.settlementId === usage.settlementId)).toBe(true);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { status: 400, type: 'invalid_request_error', message: 'Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes', attempts: 1, oversized: true },
+    { status: 400, type: 'invalid_request_error', message: 'Upstream request failed: BadRequest.TooLarge', attempts: 1, oversized: true },
+    { status: 400, type: 'invalid_request_error', message: 'Upstream request failed: Exceeded limit on max bytes to request body: 16777216', attempts: 1, oversized: true },
+    { status: 400, type: 'invalid_request_error', message: 'Upstream request failed: Failed to buffer the request body: length limit exceeded', attempts: 1, oversized: true },
+    { status: 400, type: 'invalid_request_error', message: 'invalid parameter', attempts: 2, oversized: false },
+    { status: 413, type: 'invalid_request_error', message: 'length limit exceeded', attempts: 1, oversized: true },
+    { status: 413, type: 'invalid_request_error', message: 'Upstream request failed: length limit exceeded', attempts: 1, oversized: true },
+  ])('handles a provider rejection without ordinary retries for body limits ($status $message)', { timeout: 30_000 }, async ({
+    status, type, message, attempts, oversized,
+  }) => {
+    const deps = buildDeps();
+    deps.resolvePiGatewayModelApi = () => 'openai-completions';
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-body-limit-'));
+    const offset = seenRequests.length;
+    let handle: AgentSessionHandle | undefined;
+    let entryId: string | undefined;
+    const prompt = { type: 'user' as const, content: 'Small synthetic prompt.' };
+    try {
+      handle = await new PiAgent(deps).startSession({
+        sessionId: 'body-limit-probe', workingDir, model: 'pi-test-model', permissionMode: 'bypassPermissions',
+      });
+      scriptedResponses.push(...Array.from({ length: 5 }, () => ({ status, type, message })));
+      const events: AgentEvent[] = [];
+      const collectDone = async (session: AgentSessionHandle) => {
+        for await (const event of session.events()) {
+          events.push(event);
+          if (event.type === 'done') return event.data;
+        }
+      };
+      const done = collectDone(handle);
+      await handle.send(prompt, { onTranscriptUserEntry: id => { entryId = id; } });
+      const outcome = await done;
+      expect(seenRequests.slice(offset)).toHaveLength(attempts);
+      expect(outcome).toMatchObject({ status: 'failed' });
+      expect(entryId).toBeTruthy();
+      if (oversized) {
+        const reportedError = events.find(event => event.type === 'error')?.data as { message?: string } | undefined;
+        expect(reportedError?.message).toContain(String(status));
+        expect(reportedError?.message).toContain(message.replace(/^Upstream request failed:\s*/, ''));
+        await expect(handle.send(prompt, { retryTranscriptUserEntryId: entryId })).rejects.toThrow(
+          /PI_REQUEST_BODY_RECOVERY_EXHAUSTED/,
+        );
+        expect(seenRequests.slice(offset)).toHaveLength(attempts);
+      } else {
+        scriptedResponses.length = 0;
+        const retryDone = collectDone(handle);
+        await handle.send(prompt, { retryTranscriptUserEntryId: entryId });
+        expect(await retryDone).toMatchObject({ status: 'completed' });
+        expect(seenRequests.slice(offset)).toHaveLength(attempts + 1);
+      }
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it('still allows real native retry for a 502 mentioning a body limit', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-usage-502-body-'));
+    const offset = seenRequests.length;
+    let handle: AgentSessionHandle | undefined;
+    try {
+      scriptedResponses.push(
+        { status: 502, message: 'Upstream request failed: BadRequest.TooLarge' },
+        anthropicStreamBody('recovered-502'),
+      );
+      handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: 'usage-502-body-text', workingDir, model: 'pi-test-model', permissionMode: 'bypassPermissions',
+      });
+      const events: AgentEvent[] = [];
+      const done = (async () => {
+        for await (const event of handle!.events()) {
+          events.push(event);
+          if (event.type === 'done') return event.data;
+        }
+      })();
+      await handle.send({ type: 'user', content: 'Say recovered.' });
+      expect(await done).toMatchObject({ status: 'completed' });
+      expect(seenRequests.slice(offset)).toHaveLength(2);
     } finally {
       await handle?.close();
       scriptedResponses.length = 0;

@@ -62,7 +62,7 @@ function linkFixture(): {
     cancelSubscriptionReplay: vi.fn(), linkedShareUpgrade: null, client: { closeLink }, stopFilePeers,
     daemonOutboundLinks: new Set<string>(), isDelegatedToLiveDaemon: () => false,
     closeOutboundLinkViaRemoteDaemon: vi.fn(),
-    broadcast: vi.fn(), DEVICE_LINK_PUSH,
+    refreshRemoteStatus: vi.fn(), broadcast: vi.fn(), DEVICE_LINK_PUSH,
   };
   const api = new Function(...Object.keys(deps), closeCode +
     '; return { closeEpoch: getRemoteLinkCloseEpoch, close: closeRemoteLink, onClose: onRemoteLinkClosed };')(...Object.values(deps));

@@ -35,3 +35,24 @@ export async function restartBotRuntime(
     clearTimeout(timer);
   }
 }
+
+export async function rebuildAndClearPendingSwitch<TCaptured>(
+  sessionId: string,
+  assertCurrent: () => void,
+  deps: {
+    capturePending(sessionId: string): Promise<TCaptured | undefined>;
+    prepareRebuild(sessionId: string, assertCurrent: () => void): Promise<void>;
+    clearPendingIfUnchanged(sessionId: string, captured: TCaptured): Promise<boolean>;
+    onPendingCleared?(sessionId: string): void;
+  },
+): Promise<void> {
+  const pendingBeforeRebuild = await deps.capturePending(sessionId);
+  assertCurrent();
+  await deps.prepareRebuild(sessionId, assertCurrent);
+  if (pendingBeforeRebuild !== undefined) {
+    assertCurrent();
+    if (await deps.clearPendingIfUnchanged(sessionId, pendingBeforeRebuild)) {
+      deps.onPendingCleared?.(sessionId);
+    }
+  }
+}

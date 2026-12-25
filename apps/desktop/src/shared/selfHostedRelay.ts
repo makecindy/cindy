@@ -32,6 +32,7 @@ export type SelfHostedRelayCommand =
   | { type: 'cancel-join' }
   | { type: 'use-official' }
   | { type: 'deploy'; sshHostId: string; address: string; name: string; replaceExisting: boolean }
+  | { type: 'export-agent-net-bootstrap'; relayId: string }
   | { type: 'upgrade-deployment'; relayId: string }
   | { type: 'uninstall-deployment'; relayId: string; removeData: boolean }
   | { type: 'forget-deployment'; relayId: string }
@@ -95,6 +96,7 @@ export type SelfHostedRelayErrorCode =
   | 'NOT_OWNER'
   | 'BUSY'
   | 'INVALID_ADDRESS'
+  | 'BOOTSTRAP_SAVE_FAILED'
   | 'NO_DEPLOYMENT'
   | 'OWNER_UNAVAILABLE'
   | 'RELAY_UNAVAILABLE'
@@ -314,6 +316,7 @@ export function parseSelfHostedRelayCommand(raw: unknown): SelfHostedRelayComman
       const tenantId = typeof raw.tenantId === 'string' && RELAY_ID_PATTERN.test(raw.tenantId) ? raw.tenantId : null;
       return tenantId ? { type: 'revoke-tenant', tenantId } : null;
     }
+    case 'export-agent-net-bootstrap':
     case 'upgrade-deployment':
     case 'forget-deployment':
     case 'use-deployment':

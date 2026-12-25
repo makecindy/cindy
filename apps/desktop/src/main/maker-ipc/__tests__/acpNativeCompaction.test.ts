@@ -106,13 +106,31 @@ describe('plugin engine manual compaction in its own session', () => {
     { name: 'the task is gone', options: { row: null }, restored: false },
     { name: 'the task is archived', options: { row: { status: 'archived' } }, restored: false },
     { name: 'a turn is running', options: { running: true }, restored: false },
-    { name: 'the engine runs on another computer', options: { row: { agentDeviceId: 'device-2' } }, restored: false },
+    { name: 'the share source is invalid', options: { row: { agentDeviceId: 'share:' } }, restored: false },
     { name: 'the task is on SSH', options: { row: { remoteHostId: 'ssh-1' } }, restored: false },
   ])('leaves the handoff rebuild in place when $name', async ({ options, restored }) => {
     const h = harness(options as Parameters<typeof harness>[0]);
     await expect(h.run()).resolves.toBeNull();
     expect(h.restore).toHaveBeenCalledTimes(restored ? 1 : 0);
     expect(h.release).toHaveBeenCalledTimes(restored ? 1 : 0);
+  });
+
+  it.each(['share:original', 'device-2'].flatMap(agentDeviceId =>
+    [true, false].map(live => ({ agentDeviceId, live })),
+  ))('compacts remote ACP natively with source $agentDeviceId and live=$live', async ({ agentDeviceId, live }) => {
+    const h = harness({ row: { agentDeviceId }, live });
+    await expect(h.run()).resolves.toEqual({ result: { tokensBefore: 120_000 } });
+    expect(h.order).toEqual(['beforeMutation', 'beforeDelivery']);
+    expect(h.release).toHaveBeenCalledOnce();
+    const unsupported = harness({ row: { agentDeviceId }, live, compact: async () => { throw notSupported(); } });
+    await expect(unsupported.run()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(unsupported.release).toHaveBeenCalledOnce();
+  });
+
+  it('keeps independent Host compaction local', async () => {
+    const h = harness({ row: { agentDeviceId: 'device-2' }, restorePolicy: 'host' });
+    await expect(h.run()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(h.restore).not.toHaveBeenCalled();
   });
 
   it('reports failures instead of falling back to the handoff, which would drop the native context', async () => {

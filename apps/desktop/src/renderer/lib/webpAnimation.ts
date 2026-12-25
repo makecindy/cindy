@@ -44,6 +44,65 @@ function isWebp(bytes: Uint8Array): boolean {
   return ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 12) === 'WEBP';
 }
 
+export function isGif(bytes: Uint8Array): boolean {
+  return ascii(bytes, 0, 6) === 'GIF87a' || ascii(bytes, 0, 6) === 'GIF89a';
+}
+
+interface GifInfo {
+  width: number;
+  height: number;
+  frameCount: number;
+}
+
+function parseGif(bytes: Uint8Array): GifInfo | null {
+  if (bytes.length < 13 || !isGif(bytes)) return null;
+  const view = viewOf(bytes);
+  const width = view.getUint16(6, true);
+  const height = view.getUint16(8, true);
+  if (width < 1 || height < 1) return null;
+  let offset = 13;
+  if (bytes[10] & 0x80) offset += 3 * (1 << ((bytes[10] & 0x07) + 1));
+  const skipSubBlocks = (): boolean => {
+    while (offset < bytes.length) {
+      const size = bytes[offset];
+      offset += 1;
+      if (size === 0) return true;
+      offset += size;
+      if (offset > bytes.length) return false;
+    }
+    return false;
+  };
+  let frameCount = 0;
+  while (offset < bytes.length) {
+    const marker = bytes[offset];
+    offset += 1;
+    if (marker === 0x3b) {
+      return offset === bytes.length && frameCount > 0 ? { width, height, frameCount } : null;
+    }
+    if (marker === 0x21) {
+      if (offset >= bytes.length) return null;
+      offset += 1;
+      if (!skipSubBlocks()) return null;
+    } else if (marker === 0x2c) {
+      if (offset + 9 > bytes.length) return null;
+      const local = bytes[offset + 8];
+      offset += 9;
+      if (local & 0x80) offset += 3 * (1 << ((local & 0x07) + 1));
+      if (offset >= bytes.length) return null;
+      offset += 1;
+      if (!skipSubBlocks()) return null;
+      frameCount += 1;
+    } else {
+      return null;
+    }
+  }
+  return null;
+}
+
+function exceedsGifDecodeBudget({ width, height, frameCount }: GifInfo): boolean {
+  return frameCount > SUGGESTED_MAX_FRAMES || frameCount * width * height > SUGGESTED_MAX_TOTAL_PIXELS;
+}
+
 function viewOf(bytes: Uint8Array): DataView {
   return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
@@ -141,10 +200,11 @@ async function decodesAsAnimation(
   data: Uint8Array<ArrayBuffer>,
   signal: AbortSignal,
   enter: (stage: PrepareStage) => void,
+  type: 'image/webp' | 'image/gif' = 'image/webp',
 ): Promise<boolean> {
   if (signal.aborted) return false;
   enter('open');
-  const decoder = new ImageDecoder({ data, type: 'image/webp' });
+  const decoder = new ImageDecoder({ data, type });
   const stop = () => decoder.close();
   signal.addEventListener('abort', stop, { once: true });
   try {
@@ -194,6 +254,7 @@ async function prepareUpload(
 ): Promise<PreparedUpload | null> {
   const payload = dataUrl.indexOf(',') + 1;
   const bytes = base64ToUint8Array(dataUrl.slice(payload));
+  if (isGif(bytes)) return prepareGifUpload(dataUrl, bytes, signal, enter);
   if (!isWebp(bytes)) return { dataUrl, animated: false };
   if (bytes.length <= BOT_AVATAR_MAX_BYTES && exceedsDecodeBudget(bytes)) return null;
   const stripped = stripAnimatedWebpMetadata(bytes);
@@ -207,6 +268,20 @@ async function prepareUpload(
   return { dataUrl: dataUrl.slice(0, payload) + cleaned, animated: true };
 }
 
+async function prepareGifUpload(
+  dataUrl: string,
+  bytes: Uint8Array,
+  signal: AbortSignal,
+  enter: (stage: PrepareStage) => void,
+): Promise<PreparedUpload | null> {
+  const info = parseGif(bytes);
+  if (!info || info.frameCount < 2 || typeof ImageDecoder === 'undefined') return null;
+  if (bytes.length > BOT_AVATAR_MAX_BYTES) return { dataUrl, animated: true };
+  if (exceedsGifDecodeBudget(info)) return null;
+  if (!(await decodesAsAnimation(new Uint8Array(bytes), signal, enter, 'image/gif'))) return null;
+  return { dataUrl, animated: true };
+}
+
 export async function hasWebpAnimation(bytes: Uint8Array<ArrayBuffer>): Promise<boolean | undefined> {
   if (!isWebp(bytes)) return false;
   if (typeof ImageDecoder === 'undefined') return undefined;
@@ -218,4 +293,28 @@ export async function hasWebpAnimation(bytes: Uint8Array<ArrayBuffer>): Promise<
   } finally {
     decoder.close();
   }
+}
+
+export async function hasGifAnimation(bytes: Uint8Array<ArrayBuffer>): Promise<boolean | undefined> {
+  if (!isGif(bytes)) return false;
+  if (typeof ImageDecoder === 'undefined') return undefined;
+  const decoder = new ImageDecoder({ data: bytes, type: 'image/gif' });
+  try {
+    await decoder.tracks.ready;
+    const count = decoder.tracks.selectedTrack?.frameCount;
+    return count ? count > 1 : undefined;
+  } finally {
+    decoder.close();
+  }
+}
+
+export type AvatarAnimationKind = 'webp' | 'gif';
+
+export async function detectAvatarAnimation(
+  bytes: Uint8Array<ArrayBuffer>,
+): Promise<AvatarAnimationKind | false | undefined> {
+  const animated = isGif(bytes) ? await hasGifAnimation(bytes) : await hasWebpAnimation(bytes);
+  if (animated === undefined) return undefined;
+  if (!animated) return false;
+  return isGif(bytes) ? 'gif' : 'webp';
 }

@@ -4,12 +4,16 @@ description: "Send a first message using Cindy AI, a subscription, an API key or
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/new-chat/ByokGroupQuota.tsx"
+  - "apps/desktop/src/renderer/components/new-chat/useByokGroupQuota.ts"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
   - "apps/desktop/src/renderer/components/settings/ProvidersSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/OwnRemoteProviders.tsx"
+  - "apps/desktop/src/renderer/components/settings/ReadOnlyProviderModels.tsx"
   - "apps/desktop/src/renderer/components/settings/SubscriptionAccountsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/subscriptionAccountErrors.ts"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
@@ -33,8 +37,8 @@ sources:
   - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-20
-verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
+verified: 2026-12-25
+verifiedRevision: c05787698a849534973c4b583fed0da3d93e297d
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -45,6 +49,14 @@ Open **Settings → Model Providers** and choose a source you have access to.
 - **Local or self-hosted service** — Start the service and load a model first. Choose the detected service or add a custom connection using the endpoint and model ID it actually serves.
 
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
+
+To see the latest models from another computer signed in to your account, select its provider in **Settings → Model Providers**. In **Available Models**, click **Refresh Model List**. If the refresh fails, select **Retry** in the notification.
+
+## Check your organization’s model group quotas on desktop
+
+Sign in with your organization account and open the model selector in a new task. Click the balance or limit notice next to a model to see how much you’ve used, the limit, the remaining balance and the reset time when available.
+
+When both limits apply, the list shows the smaller remaining balance and its period. Click the badge to see both. If both limits are exhausted, the badge shows the one that resets later. You can use the model again when both periods have a balance.
 
 ## Why don’t I see a year in review card?
 
@@ -77,6 +89,9 @@ If the task is already waiting for the network to return, Cindy rechecks any unc
 
 - **Codex component unavailable**: Restart Cindy, then try again in **Settings → Model Providers → OpenAI**.
 - **ChatGPT sign-in could not be verified**: Check that Codex is signed in with the intended ChatGPT account. An API key alone does not confirm a ChatGPT sign-in. This message does not mean your subscription has expired.
+- **Codex is using an API key**: Sign in to Codex with ChatGPT, or choose **Sign in to another account** to use a separate configuration.
+- **Codex configuration or account request error**: Check the Codex configuration and your ChatGPT sign-in, then try again. If the Codex process exited, restart Cindy and retry.
+- **Account service unreachable**: Check your network connection and try again.
 
 ## Reuse an existing Codex login
 
