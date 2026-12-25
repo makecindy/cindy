@@ -109,7 +109,7 @@ import { getCindyGhostsMcpDeps } from '../mcp-integrations/ghost.desktop.js';
 import { pluginAppResult } from '../mcp-apps/pluginCards.js';
 import { createPluginPageColdRestorer } from './pluginPageColdRestore.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
-import { archiveQuietSilentTask } from '../scheduler-host/quietRunArchive.desktop.js';
+import { archiveQuietScheduledTarget, archiveQuietSilentTask } from '../scheduler-host/quietRunArchive.desktop.js';
 import {
   createTurnNotificationRegistry,
   setTurnSilenceProbe,
@@ -2258,6 +2258,8 @@ import {
   type ChildTaskFailureExecutionKey,
   type ChildTaskTerminalFailureKind,
 } from './childTaskFailureReceiptCore.js';
+import { prepareDispatcherReply, type DispatcherReply } from './archivedDispatcherRestoreCore.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { getDeepLinkMainWindow, openMainWindowSession } from '../deepLink.js';
 import { handleSessionEvent, type SessionEventDependencies } from './sessionEventPipeline.js';
 import { createAutoResumeTurnEnd } from './autoResumeTurnEnd.js';
@@ -4896,6 +4898,7 @@ type SendToSessionInternalResult =
       fastMode?: boolean | 'ultrafast';
       providerId?: string | null;
       modelGroup?: string;
+      restoredFromArchive?: true;
     }
   | {
       ok: false;
@@ -16993,11 +16996,44 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     let lockStage = 'resolve-session-meta+row';
     let admissionLock: string | undefined;
-    return withSendToSessionLockAndWake(targetSessionId, async () => {
+    let dispatcherReply: DispatcherReply | null = null;
+    const rearchiveUndeliveredDispatcher = async () => {
+      if (!dispatcherReply?.restored) return;
+      const { startedAtMs, priorArchivedAt } = dispatcherReply.quietArchive;
+      await archiveQuietScheduledTarget(targetSessionId, startedAtMs, priorArchivedAt).catch((error) => {
+        log.warn('archived dispatcher stayed open after an undelivered reply', {
+          targetSessionId, error: describeErrorChain(error),
+        });
+      });
+    };
+    return withSendToSessionLockAndWake(targetSessionId, async (): Promise<SendToSessionInternalResult> => {
       await assertTaskActionCurrent();
       assertInboxCurrent?.();
       const rejected = await rejectUnsupportedTarget(targetSessionId);
       if (rejected) return rejected;
+      lockStage = 'restore-archived-dispatcher';
+      await inputCoordinator.ensureQueueRestored(targetSessionId).catch(() => undefined);
+      dispatcherReply = await prepareDispatcherReply({
+        senderSessionId: dispatcherSessionId, targetSessionId,
+        answersCurrentDispatch: dispatchReceipt !== undefined, senderVerified: localSessionTool,
+      }, {
+        db: getDbClient,
+        readTarget: getSessionRowSnapshot,
+        pendingQuietArchive: id => [
+          turnNotificationRegistry.getActiveRecord(id)?.quietArchive,
+          ...inputCoordinator.getQueueControlSnapshot(id).pendingQueue.map(item => item.quietArchiveOnSilentComplete),
+        ].find(policy => policy?.priorArchivedAt != null),
+        restoreArchived: id => restoreArchivedSessionForSend(id, { routeLockHeld: true }),
+        onRestoreFailed: error => log.warn('archived dispatcher could not be restored for a reply', {
+          targetSessionId, dispatcherSessionId, error: describeErrorChain(error),
+        }),
+        now: Date.now,
+      });
+      if (dispatcherReply) {
+        params = { ...params, silent: true, quietArchiveOnSilentComplete: dispatcherReply.quietArchive };
+        if (dispatcherReply.restored) log.info('archived dispatcher restored for a reply', { targetSessionId, dispatcherSessionId });
+      }
+      lockStage = 'resolve-session-meta+row';
       await scheduledModelScope.restoreBeforeSend(targetSessionId, { hasImages: params.files?.some(f => f?.category === 'image') });
       const savedChoice = await modelChoiceStore.read(targetSessionId);
       let deferredRouteUntilIdle = deferredBeforeSendUntilIdle
@@ -17032,14 +17068,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return {
           ok: false as const,
           errorCode: 'ARCHIVED' as const,
-          message: `session ${targetSessionId} is archived`,
+          message: `session ${targetSessionId} is archived; the message was not delivered`,
         };
       }
       if (dbRow.status === 'deleted') {
         return {
           ok: false as const,
           errorCode: 'DELETED' as const,
-          message: `session ${targetSessionId} is deleted`,
+          message: `session ${targetSessionId} is deleted; the message was not delivered`,
         };
       }
 
@@ -17584,7 +17620,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }, () => {
       if (admissionLock) inputCoordinator.setInteractionLock(targetSessionId, admissionLock, false);
       inputCoordinator.wakeSession(targetSessionId, 'send-to-session-lock-released');
-    }, () => lockStage).catch(refuseBeforeSend);
+    }, () => lockStage).catch(refuseBeforeSend).then(async (sent) => {
+      if (!sent.ok) await rearchiveUndeliveredDispatcher();
+      return sent.ok && dispatcherReply?.restored ? { ...sent, restoredFromArchive: true as const } : sent;
+    }, async (error) => {
+      await rearchiveUndeliveredDispatcher();
+      throw error;
+    });
   }
 
   const welcomeDispatchReceipts = createQueuedDispatchReceipts();
