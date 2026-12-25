@@ -29692,6 +29692,7 @@ describe('CodexAgent turn lifecycle', () => {
         data: {
           message: expect.stringContaining(status === 407 ? 'https://example.invalid/apply' : '[MODEL_SELECTION_UNAVAILABLE]'),
           reason: status === 407 ? 'account_access_denied' : 'model_unavailable', isTerminal: true, willRetry: false,
+          ...(status === 403 ? { errorStatus: 403 } : {}),
         },
       });
       expect(await nextEvent(iterator)).toMatchObject({ type: 'status', data: { isRunning: false } });
@@ -38554,6 +38555,39 @@ describe('CodexAgent custom provider context window override', () => {
     await agent.dispose();
   });
 
+  it.each([
+    { contextProviderId: undefined, expected: 240_000, compact: 216_000 },
+    { contextProviderId: 'openai-sub-local', expected: 640_000, compact: 480_000 },
+  ])('uses the local subscription window and compaction settings for $contextProviderId', async ({ contextProviderId, expected, compact }) => {
+    const windowFor = (source?: string | null) => source === 'openai-sub-local' ? 640_000 : 240_000;
+    const resolveInfo = vi.fn<NonNullable<AgentDeps['resolveCodexContextWindowInfo']>>(async () => null);
+    const agent = new CodexAgent(createDeps({}, {
+      resolveCodexThreadContextWindow: windowFor,
+      resolveModelContextLimit: windowFor,
+      resolveModelCompactionPct: source => source === 'openai-sub-local' ? 75 : 90,
+      resolveCodexContextWindowInfo: resolveInfo,
+    }));
+    const host = installFakeHost(agent, method => method === Method.ConfigRead ? { config: {} } : undefined);
+    const handle = await agent.startSession({
+      sessionId: 'local-subscription-context', model: 'gpt-5.4', providerId: 'openai', workingDir: '/repo',
+      [NATIVE_SUBSCRIPTION_ACCOUNT]: {
+        id: 'local', configDir: '/fixture/.codex-local', contextProviderId,
+        assertCurrent() {}, readState: async () => ({ authenticated: true }),
+      },
+    });
+    try {
+      expect(host.getHost.mock.calls[0]?.[2]).toMatchObject({
+        customContextProviderId: contextProviderId ?? 'openai', customContextWindow: expected,
+      });
+      await handle.getCodexContextWindowInfo?.();
+      expect(resolveInfo.mock.calls[0]?.[1]).toMatchObject({
+        model_context_window: expected, model_auto_compact_token_limit: compact,
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('uses a one-session host and injects the explicit window with the real model slug', async () => {
     const agent = new CodexAgent(createDeps({}, {
       resolveCodexThreadContextWindow: async (providerId, modelId) =>
@@ -39181,6 +39215,62 @@ describe('CodexAgent compaction storm escalation', () => {
       pushCompactionBoundary(handlers, 'turn-1', i);
       pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
       pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('压缩后仅输出增量帧不冒用旧输入水位触发熔断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-output-only-delta',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const pushFrame = (
+      totalInput: number,
+      totalOutput: number,
+      lastInput: number,
+      lastOutput: number,
+    ): void => {
+      handlers.tokenUsageUpdated?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        tokenUsage: {
+          total: {
+            totalTokens: totalInput + totalOutput,
+            inputTokens: totalInput,
+            cachedInputTokens: 0,
+            outputTokens: totalOutput,
+          },
+          last: { inputTokens: lastInput, cachedInputTokens: 0, outputTokens: lastOutput },
+          modelContextWindow: 258_400,
+        },
+      } as never);
+    };
+
+    pushFrame(286_000, 1_000, 286_000, 1_000);
+    const rounds: ReadonlyArray<readonly [number, number, number, number]> = [
+      [286_000, 286_000, 30_000, 1_200],
+      [316_000, 30_000, 10_000, 1_400],
+      [326_000, 10_000, 5_000, 1_600],
+    ];
+    for (const [i, [preTotal, staleLastInput, postInput, output]] of rounds.entries()) {
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushFrame(preTotal, output, staleLastInput, 200);
+      pushFrame(preTotal + postInput, output, postInput, 0);
     }
 
     await flushEvents();

@@ -2729,7 +2729,7 @@ test('room mention picker groups eligible members, filters at the caret and keep
   const picker = new RoomMentionPicker(profile, 'zh-CN');
   const options = picker.options('');
   assert.deepEqual(options.map(row => [row.id, row.hint, row.divider]), [
-    ['@bots', '仅伙伴', false], ['group', '群伙伴', false], ['mine', '伙伴', false], ['other', '伙伴', false],
+    ['group', '群伙伴', false], ['mine', '伙伴', false], ['@bots', '仅伙伴', false], ['other', '伙伴', false],
     ['@all', '仅真人', true], ['owner', '群主', false], ['admin', '管理员', false], ['visitor', '', false],
   ]);
   assert.equal(picker.options(''), options);
@@ -4724,6 +4724,28 @@ test('keep a silently completed home task out of Pending from its persisted poli
   assert.deepEqual(pending.sort(), ['corrupt', 'older-host', 'ordinary']);
 });
 
+test('keep a home result in Pending at the same place while an automatic follow-up runs', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeTask, inboxGroups } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#background-run');
+  const now = Date.UTC(2026, 11, 24, 12);
+  const ago = minutes => new Date(now - minutes * 60_000).toISOString();
+  const row = (id, patch, signal, schedule) => homeTask({ id, title: id, status: 'active', workingDir: '/repo',
+    createdAt: ago(600), userSendAt: ago(500), updatedAt: ago(0), ...patch }, signal, schedule);
+  const sections = (signal, schedule, patch) => Object.fromEntries(inboxGroups([
+    row('silent', { createdAt: ago(300), userSendAt: null, lastActivityAt: null }),
+    row('second', { lastActivityAt: ago(60), ...patch }, signal, schedule),
+    row('first', { lastActivityAt: ago(30) }),
+  ], now).map(section => [section.key, section.rows.map(item => item.id)]));
+  const running = { isTurnRunning: true, activityPhase: 'running' };
+  const settled = ['first', 'second', 'silent'];
+  assert.deepEqual(sections()['inbox-inbox'], settled);
+  assert.deepEqual(sections({ ...running, autoRunStartedAtMs: now })['inbox-inbox'], settled);
+  assert.deepEqual(sections(undefined, { running: true, latestRunAt: now })['inbox-inbox'], settled);
+  assert.deepEqual(sections(running)['inbox-working'], ['second']);
+  assert.deepEqual(sections({ ...running, autoRunStartedAtMs: now }, undefined, { orcaRole: 'lead' })['inbox-working'], ['second']);
+});
+
 test('read the voice dictionary from its Host and reject a late reply after switching accounts', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -6637,7 +6659,8 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
     { id: 'side-chat-row', title: 'Side Chat', source: 'side-chat', status: 'active', updatedAt: '2026-12-06T08:00:00.000Z' },
     { id: 'muted-idle', title: 'Muted Idle', status: 'active', workingDir: '/muted', inboxHandledAt: null, lastActivityAt: '2026-12-06T08:50:00.000Z', updatedAt: '2026-12-06T08:50:00.000Z' },
     { id: 'muted-error', title: 'Muted Error', status: 'active', workingDir: '/muted', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:15:00.000Z', updatedAt: '2026-12-06T09:15:00.000Z' },
-    { id: 'silent-turn', title: 'Silent Turn', status: 'active', workingDir: '/repo', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:10:00.000Z', updatedAt: '2026-12-06T09:10:00.000Z' },
+    { id: 'silent-turn', title: 'Silent Turn', status: 'active', workingDir: '/repo', inboxHandledAt: null, lastActivityAt: null, updatedAt: '2026-12-06T09:10:00.000Z' },
+    { id: 'silent-after-delivery', title: 'Pending Result', status: 'active', workingDir: '/repo', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:10:00.000Z', updatedAt: '2026-12-06T09:10:00.000Z' },
     { id: 'pin-unhandled', title: 'Pinned Pending', status: 'active', workingDir: '/repo', pinnedAt: '2026-12-06T09:20:00.000Z', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:20:00.000Z', updatedAt: '2026-12-06T09:20:00.000Z' },
     { id: 'pin-handled', title: 'Pinned Settled', status: 'active', workingDir: '/repo', pinnedAt: '2026-12-06T07:00:00.000Z', inboxHandledAt: '2026-12-06T09:30:00.000Z', lastActivityAt: '2026-12-06T09:00:00.000Z', updatedAt: '2026-12-06T09:00:00.000Z' },
     { id: 'arch-old-just-done', title: 'Old Just Done', status: 'archived', workingDir: '/repo', lastActivityAt: '2026-12-01T00:00:00.000Z', archivedAt: '2026-12-06T10:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
@@ -6692,7 +6715,11 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
     return cron?.rightStatus === 'error' && muted?.projectMuted === true && lead?.followingSchedule === true;
   });
 
-  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'silent-turn', phase: 'completed', attention: false, turnInboxPolicy: 'silent' });
+  for (const sessionId of ['silent-turn', 'silent-after-delivery']) {
+    app.home.push(host, 'local-db:sessions:activity', { sessionId, phase: 'completed', attention: false, turnInboxPolicy: 'silent' });
+  }
+  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'bound-unhandled', phase: 'running', attention: false,
+    autoRunStartedAtMs: Date.parse('2026-12-06T10:00:00.000Z') });
 
   const byId = id => app.state.homeIndex.find(r => r.id === id);
   assert.equal(byId('orca-worker-follow'), undefined);
@@ -6709,7 +6736,7 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
   const sections = inboxGroups(app.state.homeIndex, Date.parse('2026-12-06T10:30:00.000Z'));
   const ids = key => sections.find(s => s.key === key).rows.map(r => r.id);
   assert.deepEqual(ids('pinned'), ['pin-unhandled', 'pin-handled']);
-  assert.deepEqual(ids('inbox-inbox'), ['pin-unhandled', 'muted-error', 'cron-failed', 'cron-run', 'bound-unhandled']);
+  assert.deepEqual(ids('inbox-inbox'), ['pin-unhandled', 'muted-error', 'silent-after-delivery', 'cron-failed', 'cron-run', 'bound-unhandled']);
   assert.deepEqual(ids('inbox-working'), ['bound-handled', 'orca-lead']);
   assert.deepEqual(ids('inbox-snoozed'), []);
   assert.deepEqual(ids('inbox-archived'), ['arch-old-just-done', 'arch-newer-earlier-done']);

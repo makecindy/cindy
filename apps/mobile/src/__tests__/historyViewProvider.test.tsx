@@ -27,6 +27,7 @@ import {
   type PresenceSnapshot,
 } from '@cindy/device-link';
 import { HISTORY_VIEW_VERSION, isHistoryViewUnavailable, type HistoryViewPage } from '@cindy/maker-shared/message-window';
+import { BACKGROUND_STOP_GRACE_MS } from '../device-link/backgroundConnection';
 import { clearDeviceDirectoryCache, getCachedDeviceDirectory } from '../device-link/deviceDirectoryCache';
 import { DeviceLinkProvider, isLocalIpRouteReplaced, normalizeLocalIpSignature, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
 import { createPluginManagementClient, type PluginManagementInvoke } from '../plugins/pluginManagementClient';
@@ -3541,7 +3542,7 @@ it('uses the new session after a background suspension with Agent-Net enabled', 
     await act(async () => {
       networkEvents.state = 'background';
       networkEvents.app('background');
-      await vi.advanceTimersByTimeAsync(4_000);
+      await vi.advanceTimersByTimeAsync(BACKGROUND_STOP_GRACE_MS + 1_500);
     });
     expect(client.stop).toHaveBeenCalled();
     const session = { closedReason: null, open: vi.fn(async () => accepted(supported)),

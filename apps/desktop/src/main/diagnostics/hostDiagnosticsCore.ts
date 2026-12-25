@@ -7,7 +7,6 @@ import type { GhostRuntimeState } from '../cindy-brain/runtime/GhostRuntime.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import type { GhostNodeRuntimeDiagnosticsSnapshot } from '../cindy-brain/nodeRuntimeBroker.js';
 import type { LogStreamHealth } from '../logger.js';
-import { MAX_BYTES_PER_FILE } from '../log-upload/limits.js';
 import {
   parseMainLogText,
   startsWithFormatSentinel,
@@ -102,6 +101,9 @@ const MAIN_LOG_FILE_RE = /^main-(\d{4}-\d{2}-\d{2})\.log$/;
 const DEFAULT_LINES = 80;
 const MAX_LINES = 200;
 const TAIL_READ_BYTES = 512 * 1024;
+const FORMAT_SCAN_WINDOW_BYTES = 1024 * 1024;
+const FORMAT_SCAN_BUDGET_MS = 20_000;
+const FORMAT_SCAN_MAX_LINE_BYTES = 8 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 32 * 1024;
 const MAX_AVAILABLE_DATES = 14;
 
@@ -206,6 +208,29 @@ export async function readPluginRuntimeDiagnostics(
   };
 }
 
+function createFormatScanFile(file: RandomAccessFile, endOffset: number): RandomAccessFile {
+  const deadline = performance.now() + FORMAT_SCAN_BUDGET_MS;
+  let window: Buffer = Buffer.alloc(0);
+  let windowStart = 0;
+  let openLineBytes = 0;
+  return {
+    size: async () => endOffset,
+    read: async (offset, length) => {
+      if (offset < windowStart || offset >= windowStart + window.length) {
+        window = await file.read(offset, Math.min(FORMAT_SCAN_WINDOW_BYTES, endOffset - offset));
+        if (performance.now() > deadline) throw new Error('日志格式校验超过时限，请稍后重试。');
+        windowStart = offset;
+        const firstNewline = window.indexOf(10);
+        const carriedLineBytes = openLineBytes + (firstNewline < 0 ? window.length : firstNewline);
+        if (carriedLineBytes > FORMAT_SCAN_MAX_LINE_BYTES) throw new Error('日志单行过长，无法完成格式校验。');
+        openLineBytes = firstNewline < 0 ? carriedLineBytes : window.length - window.lastIndexOf(10) - 1;
+      }
+      const start = offset - windowStart;
+      return window.subarray(start, start + length);
+    },
+  };
+}
+
 export async function readHostMainLogTail(
   deps: Pick<HostDiagnosticsCoreDeps, 'getLogDir' | 'homeDir' | 'now'>,
   options: HostDiagnosticsLogOptions = {},
@@ -286,9 +311,6 @@ export async function readHostMainLogTail(
         entries: [],
       };
     }
-    if (stat.size > MAX_BYTES_PER_FILE) {
-      return { ok: false, errorCode: 'LOG_UNAVAILABLE', message: `${fileName} 超出日志格式校验的单文件读取上限。` };
-    }
     const readLen = Math.min(stat.size, TAIL_READ_BYTES);
     const startOffset = stat.size - readLen;
     fromFileStart = startOffset === 0;
@@ -298,12 +320,22 @@ export async function readHostMainLogTail(
     }
 
     if (fromFileStart) {
+      escapedFormat = await startsWithFormatSentinel({
+        size: async () => tail.length,
+        read: async (offset, length) => tail.subarray(offset, offset + length),
+      });
       rawText = tail.toString('utf8');
     } else {
       const newline = tail.indexOf(10);
-      if (newline >= 0 && await validateMainLogPrefix(randomFile, startOffset + newline + 1)) {
-        rawText = tail.toString('utf8');
+      const prefixEnd = startOffset + newline + 1;
+      const scanFile = createFormatScanFile(randomFile, prefixEnd);
+      const prefixValid = newline >= 0
+        && await startsWithFormatSentinel(scanFile)
+        && await validateMainLogPrefix(scanFile, prefixEnd);
+      if (!tail.equals(await randomFile.read(startOffset, readLen))) {
+        return { ok: false, errorCode: 'LOG_UNAVAILABLE', message: `${fileName} 在读取期间发生变化，请重试。` };
       }
+      if (prefixValid) rawText = tail.toString('utf8');
     }
   } catch (error) {
     return {
