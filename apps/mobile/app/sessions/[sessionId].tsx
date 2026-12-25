@@ -209,6 +209,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '@/auth/AuthContext';
 import { usePromptRecommendation } from '@/session/usePromptRecommendation';
 import { PromptRecommendation } from '@/session/PromptRecommendation';
+import { ComposerBackdropStart } from '@/session/ComposerBackdropStart';
 import { usePromptRecommendationVisibility } from '@/session/usePromptRecommendationVisibility';
 import { useGuardedBack } from '@/utils/useGuardedBack';
 import { useSessionSendNavigation, useVoiceSendHandoff } from '@/session/useSessionSendNavigation';
@@ -2594,11 +2595,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     preserveShareForCanonicalRedirect);
   const companionResource = companionEntry.resource;
 
-  const remoteRealtimeControlsUnavailable = status !== 'online'
+  const remoteTransportUnavailable = status !== 'online'
     || targetAvailableForDispatch === false
     || isDeviceUnresponsive
-    || outboxRecoverySyncHeld || !companionEntry.ready;
-  const remoteStopUnavailable = remoteRealtimeControlsUnavailable;
+    || outboxRecoverySyncHeld;
+  const remoteRealtimeControlsUnavailable = remoteTransportUnavailable || !companionEntry.ready;
   const outboxConnectionState = useMemo<MobileOutboxConnectionState>(() => ({
     relayOnline: status === 'online',
     targetAvailable: targetAvailableForDispatch,
@@ -2977,6 +2978,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       throw error;
     }
   }, [deviceId, invoke, sessionId, t]);
+  const remoteStopUnavailable = !canUseComposer || sessionSettingsLocked || remoteTransportUnavailable || !companionEntry.stopReady;
   const canUseRemoteSessionControls = canUseComposer
     && !sessionSettingsLocked
     && !remoteRealtimeControlsUnavailable;
@@ -15495,6 +15497,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   {renderActivity(false)}
                 </View>
               ) : null}
+              {showComposerActivity && remoteSessionRunStatus.reconnectAttempt?.providerGuidance ? (
+                <Text
+                  accessibilityLiveRegion="polite"
+                  style={[styles.composerHeaderMetric, { marginHorizontal: composerTouchLayout.composerPaddingHorizontal }]}
+                >
+                  {remoteSessionRunStatus.reconnectAttempt.providerGuidance}
+                </Text>
+              ) : null}
               {companionChat && (preparationLabel || companionWorkingLabel) && !messageListItems.some(
                           (item) => item.type === 'work_group' && item.teammateJournal && item.isStreaming) && !companionInlineInteraction
                 && (preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
@@ -15798,7 +15808,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 composerInputRef={composerInputRef}
                 canUseComposer={canUseComposer}
                 canStopComposer={canStopComposer}
-                canUseRemoteSessionControls={canUseRemoteSessionControls}
+                remoteStopUnavailable={remoteStopUnavailable}
                 remoteUnavailableReason={remoteUnavailableReason}
                 voiceState={voiceState}
                 voiceStartPending={voiceStartPending}
@@ -16536,7 +16546,7 @@ interface SessionComposerInputProps {
   composerInputRef: RefObject<ComposerRichInputHandle | null>;
   canUseComposer: boolean;
   canStopComposer: boolean;
-  canUseRemoteSessionControls: boolean;
+  remoteStopUnavailable: boolean;
   remoteUnavailableReason: string | null;
   composerSendUnavailableReason: string | null;
   voiceState: MobileVoiceState;
@@ -16593,7 +16603,7 @@ function SessionComposerInput({
   promptRecommendation,
   onDismissPromptRecommendation,
   preserveEditsBeforeSendClear,
-  source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, onKeyboardVoice, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
+  source, sessionId, composerInputRef, canUseComposer, canStopComposer, remoteStopUnavailable, remoteUnavailableReason, voiceState, voiceStartPending, onKeyboardVoice, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
   onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, voiceBubbleShown, onVoiceSendPending, onHoldToTalkActiveChange, beginSendHandoff, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
 }: SessionComposerInputProps) {
@@ -16668,8 +16678,8 @@ function SessionComposerInput({
     && !voiceStartPending;
   const composerSendDisabled = composerLayout.send.disabled
     || (Platform.OS === 'ios' && !composerLayout.send.visible && !voiceStartPending);
-  const composerStopDisabled = composerLayout.stop.disabled || !canUseRemoteSessionControls;
-  const composerStopDisabledReason = !canUseRemoteSessionControls
+  const composerStopDisabled = composerLayout.stop.disabled || remoteStopUnavailable;
+  const composerStopDisabledReason = remoteStopUnavailable
     ? (remoteUnavailableReason ?? t('session.menu.aiRenameOffline'))
     : composerLayout.stop.disabledReason;
   const composerShowInlineStop = composerLayout.stop.visible && !composerSendSlotIsStop && !composerSending;
@@ -16972,10 +16982,11 @@ function SessionComposerInput({
   ) : null;
   return (
     <>
-      {!split && suggestion ? (
-        <View style={{ paddingHorizontal: composerTouchLayout.composerPaddingHorizontal }}>{suggestion}</View>
-      ) : null}
-      <View onLayout={onInputTopLayout} pointerEvents="none" testID="session.composerInputTop" />
+      <ComposerBackdropStart onLayout={onInputTopLayout}>
+        {!split && suggestion ? (
+          <View style={{ paddingHorizontal: composerTouchLayout.composerPaddingHorizontal }}>{suggestion}</View>
+        ) : null}
+      </ComposerBackdropStart>
               <Reanimated.View
                 style={[
                   styles.composer,
