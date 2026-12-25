@@ -11090,7 +11090,8 @@
             "composer_completion": "입력 자동 완성",
             "composer_attachment": "첨부 파일 작업",
             "sidebar_section": "사이드바 콘텐츠",
-            "window_titlebar": "창 제목 표시줄"
+            "window_titlebar": "창 제목 표시줄",
+            "message_selection": "AI 응답 선택 부분"
           },
           "kinds": {
             "button": "버튼",

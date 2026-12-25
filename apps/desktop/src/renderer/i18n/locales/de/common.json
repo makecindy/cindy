@@ -11153,7 +11153,8 @@
             "composer_completion": "Eingabevervollständigung",
             "composer_attachment": "Anhangaktionen",
             "sidebar_section": "Seitenleistenbereich",
-            "window_titlebar": "Fenstertitelleiste"
+            "window_titlebar": "Fenstertitelleiste",
+            "message_selection": "Auswahl in einer KI-Antwort"
           },
           "kinds": {
             "button": "Schaltfläche",

@@ -290,13 +290,14 @@ export function registerMcpAppsIpc(
         return { updates: nativePluginUi.subscribe(caller, subscription.epoch, parsePluginUiInterests(subscription.entries)) };
       }
       if (!remote && raw && typeof raw === 'object' && 'op' in raw && raw.op === 'plugin-action') {
-        const action = raw as { instanceId?: unknown; id?: unknown; kind?: unknown; value?: unknown; input?: unknown; requestId?: unknown };
+        const action = raw as { instanceId?: unknown; id?: unknown; kind?: unknown; value?: unknown; input?: unknown; requestId?: unknown; selection?: unknown };
         if (typeof action.instanceId !== 'string' || typeof action.id !== 'string') throw new Error('MCP_APP_INVALID_REQUEST');
         const entry = readPluginHostUi(action.instanceId);
         const declaration = action.kind === 'command' ? entry?.host.commands?.find(command => command.id === action.id)
           : entry?.host.contributions?.find(contribution => contribution.id === action.id);
         if (!entry || !declaration?.tool) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
         const position = 'position' in declaration ? declaration.position : undefined;
+        if (action.selection !== undefined && position !== 'message.selection') throw new Error('MCP_APP_INVALID_REQUEST');
         const ownerId = position === 'composer.attachment' ? getActiveAppSession().dataOwnerId : null;
         const cleanup = (paths: string[]) => ownerId
           ? cleanupOwnedUnpersistedStagedChatAttachments({ ownerId, filePaths: paths }) : Promise.resolve();
@@ -372,6 +373,10 @@ export function registerMcpAppsIpc(
                   file as { name: string; mimeType: string })) throw new Error('MCP_APP_INVALID_REQUEST');
             args.attachment = { name: file.name, size: file.size, mimeType: file.mimeType };
             attachmentBytes = Uint8Array.from(file.bytes);
+          } else if (position === 'message.selection') {
+            if (typeof action.selection !== 'string' || !action.selection.trim() || action.selection.length > 128000 ||
+                action.input !== undefined || action.requestId !== undefined) throw new Error('MCP_APP_INVALID_REQUEST');
+            args.selection = action.selection;
           } else if (action.input !== undefined || action.requestId !== undefined) throw new Error('MCP_APP_INVALID_REQUEST');
           signal.throwIfAborted();
           const result = await host.callPluginAction(caller, sessionId, { id: action.id, config: entry.config,

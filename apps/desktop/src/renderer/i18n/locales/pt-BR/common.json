@@ -11259,7 +11259,8 @@
             "composer_completion": "preenchimento automático",
             "composer_attachment": "ações de anexos",
             "sidebar_section": "seção lateral",
-            "window_titlebar": "barra de título da janela"
+            "window_titlebar": "barra de título da janela",
+            "message_selection": "seleção em uma resposta da IA"
           },
           "kinds": {
             "button": "botão",

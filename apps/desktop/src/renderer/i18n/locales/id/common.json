@@ -11137,7 +11137,8 @@
             "composer_completion": "pelengkapan input",
             "composer_attachment": "aksi lampiran",
             "sidebar_section": "bagian sidebar",
-            "window_titlebar": "bar judul jendela"
+            "window_titlebar": "bar judul jendela",
+            "message_selection": "pilihan dalam balasan AI"
           },
           "kinds": {
             "button": "tombol",
