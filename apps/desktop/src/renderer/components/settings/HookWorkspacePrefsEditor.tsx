@@ -13,6 +13,8 @@ import { MODEL_GROUPS_DEFAULTS, type ModelGroupSelection } from '../../../shared
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { useSettingsTarget } from './settingsTarget';
+import { imBotSettings } from './ImBotSection.settings-search';
+import { useSettingDefinition } from './useSettingDefinition';
 import { agentDeviceModelMemoryAccessors } from '@/state/agentDeviceModelMemory';
 import { PermissionSelector } from '@/components/new-chat/PermissionSelector';
 import { Select } from '@/components/ui/select';
@@ -287,6 +289,7 @@ export function WorkspacePrefsEditor({
   modelOnly?: boolean;
 }) {
   const { t } = useTranslation();
+  const projectsSetting = useSettingDefinition(imBotSettings.projects, t);
   const { deviceId: targetDeviceId } = useSettingsTarget();
   const prefs = state.prefsFor(alias);
   const providerSource = state.providerSourceFor(alias);
@@ -536,6 +539,7 @@ export function WorkspacePrefsEditor({
       {modelOnly || alias === HOOK_CHAT_WORKSPACE_ALIAS ? null : (
         <PrefsField label={t('settings.tina.prefs.worktreeModeLabel')} className="basis-[148px]">
           <Select
+            {...projectsSetting.controlProps}
             size="compact"
             width="full"
             label={`${t('settings.tina.prefs.worktreeModeLabel')} · ${alias}`}
