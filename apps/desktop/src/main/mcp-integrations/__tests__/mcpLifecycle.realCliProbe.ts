@@ -177,7 +177,7 @@ async function runOne(input: {
     }, 2_000).unref();
   });
   const maxBeforeClose = Math.max(maxSeen, input.bridge.mcpSessionCount());
-  input.bridge.closeSessionInstance(input.instance);
+  input.bridge.closeSessionInstance(input.instance, 'task');
   const remaining = input.bridge.mcpSessionCount();
   input.bridge.unregisterThreadContext(threadId, input.instance);
   maxSeen = Math.max(maxSeen, remaining);
