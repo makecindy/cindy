@@ -7329,7 +7329,7 @@
         "description": "Permite que los Agents consulten y controlen un dispositivo Android conectado mediante ADB",
         "toggleAria": "Activar o desactivar la automatización de Android",
         "refresh": "Volver a comprobar",
-        "toggleHint": "Se aplica en toda la máquina a las nuevas sesiones Agent únicamente.",
+        "toggleHint": "Se aplica en todo este ordenador. Las nuevas sesiones de Agent usan el ajuste actual y las sesiones compatibles en ejecución sincronizan los cambios al quedar inactivas o en el siguiente turno.",
         "status": {
           "checking": "Comprobando el estado del ADB…",
           "disabled": "La automatización de Android está desactivada. Actívala para detectar ADB y dispositivos.",
@@ -7467,7 +7467,7 @@
           "windowsHint": "Windows no requiere permisos adicionales del sistema. Mantén visible la aplicación de destino en el escritorio activo mientras trabaja el Agent.",
           "linuxHint": "Linux no usa los permisos TCC de macOS; asegúrate de que la sesión de escritorio actual permita inspeccionar ventanas y automatizar la entrada."
         },
-        "toggleHint": "Esta opción solo se aplica a las sesiones de Agent que se inicien después; no afecta a las sesiones que ya están en ejecución.",
+        "toggleHint": "Las nuevas sesiones de Agent usan el ajuste actual y las sesiones compatibles en ejecución sincronizan los cambios al quedar inactivas o en el siguiente turno. Las sesiones sin actualización automática necesitan una nueva sesión.",
         "noProjectHint": "Abre Configuración desde una tarea de proyecto para activar o desactivar el control directo de la computadora para ese proyecto.",
         "update": {
           "available": "Nueva versión v{{version}} disponible. Es posible que debas volver a conceder los permisos del sistema después de actualizar.",

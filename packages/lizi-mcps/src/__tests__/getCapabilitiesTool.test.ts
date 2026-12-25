@@ -82,6 +82,8 @@ describe('capabilities data source', () => {
       expect(oneLiner).toContain('当前任务');
       expect(detail).toContain('check_permissions');
       expect(detail).toContain('osascript');
+      expect(detail).toContain('支持自动更新的运行中会话会在空闲或下一轮时自动同步');
+      expect(detail).not.toContain('MCP 列表在任务启动时固定');
       const page = detail.match(/get_settings_link\(page="([^"]+)"\)/)?.[1];
       const link = parsePayload(await server.hostTools.call('get_settings_link', { page }));
       expect(link.markdown).toContain('cindy://settings-link/computer-use?device=computer-a');
@@ -99,7 +101,9 @@ describe('capabilities data source', () => {
         expect(detail, key).toContain('send_to_session 指定 device');
         expect(detail, key).toContain('检出、构建、测试和桌面自动操作');
         expect(detail, key).toContain('Windows 上自动操作默认关闭，无需额外系统权限');
-        expect(detail, key).toContain('开启后只对新开或重启的会话生效（Claude Code 的 MCP 列表在会话启动时固定）');
+        expect(detail, key).toContain('新会话使用当前设置，支持自动更新的运行中会话会在空闲或下一轮时同步，不支持的会话需新建会话后生效');
+        expect(detail, key).not.toContain('开启后只对新开或重启的会话生效');
+        expect(detail, key).not.toContain('MCP 列表在会话启动时固定');
         expect(detail, key).toContain('改走远程桌面或请用户在目标机协助');
         expect(detail, key).toContain('不继承源端路径');
         expect(detail, key).toContain('结果和文件留在目标机');

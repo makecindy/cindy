@@ -7250,7 +7250,7 @@
         "description": "Agents erlauben, ein verbundenes Android-Gerät über ADB zu untersuchen und zu bedienen",
         "toggleAria": "Android-Automatisierung umschalten",
         "refresh": "Erneut prüfen",
-        "toggleHint": "Gilt systemweit nur für neue Agent-Sitzungen.",
+        "toggleHint": "Gilt für diesen gesamten Computer. Neue Agent-Sitzungen verwenden die aktuelle Einstellung, und unterstützte laufende Sitzungen synchronisieren Änderungen im Leerlauf oder in der nächsten Runde.",
         "status": {
           "checking": "ADB-Status wird geprüft…",
           "disabled": "Die Android-Automatisierung ist deaktiviert. Aktiviere sie, um ADB und Geräte zu erkennen.",
@@ -7388,7 +7388,7 @@
           "windowsHint": "Windows benötigt keine zusätzlichen Systemberechtigungen. Lass die Ziel-App auf dem aktiven Desktop sichtbar, während der Agent arbeitet.",
           "linuxHint": "Linux verwendet keine macOS-TCC-Berechtigungen. Stelle sicher, dass die aktuelle Desktop-Sitzung das Untersuchen von Fenstern und die Automatisierung von Eingaben erlaubt."
         },
-        "toggleHint": "Dieser Schalter gilt nur für danach gestartete Agent-Sitzungen. Eine bereits laufende Sitzung ist davon nicht betroffen.",
+        "toggleHint": "Neue Agent-Sitzungen verwenden die aktuelle Einstellung; unterstützte laufende Sitzungen synchronisieren Änderungen im Leerlauf oder in der nächsten Runde. Sitzungen ohne automatische Aktualisierung brauchen eine neue Sitzung.",
         "noProjectHint": "Öffne die Einstellungen aus einer Projektaufgabe, um die direkte Computersteuerung für dieses Projekt umzuschalten.",
         "update": {
           "available": "Neue Version v{{version}} verfügbar. Nach dem Update musst du möglicherweise die Systemberechtigungen erneut erteilen.",

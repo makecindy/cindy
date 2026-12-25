@@ -7235,7 +7235,7 @@
         "description": "Biarkan Agent memeriksa dan mengoperasikan perangkat Android yang terhubung lewat ADB",
         "toggleAria": "Alihkan otomasi Android",
         "refresh": "Periksa ulang",
-        "toggleHint": "Berlaku untuk komputer ini dan hanya untuk sesi Agent baru",
+        "toggleHint": "Berlaku untuk seluruh komputer ini. Sesi Agent baru memakai pengaturan saat ini, dan sesi berjalan yang didukung otomatis menyinkronkan perubahan saat menganggur atau pada giliran berikutnya.",
         "status": {
           "checking": "Memeriksa status ADB…",
           "disabled": "Otomasi Android nonaktif. Sesudah diaktifkan, ADB dan perangkat akan dideteksi.",
@@ -7373,7 +7373,7 @@
           "windowsHint": "Windows tidak memerlukan izin sistem tambahan. Saat dipakai, biarkan App tujuan tetap terlihat di desktop aktif; Agent akan mengambil alih operasi di latar depan.",
           "linuxHint": "Linux tidak memakai izin TCC macOS; pastikan sesi desktop saat ini mengizinkan pembacaan jendela dan otomasi input."
         },
-        "toggleHint": "Tombol ini hanya berlaku untuk sesi Agent yang dibuat setelahnya; sesi Agent yang sedang berjalan tidak terpengaruh.",
+        "toggleHint": "Sesi Agent baru memakai pengaturan saat ini, dan sesi berjalan yang didukung otomatis menyinkronkan perubahan saat menganggur atau pada giliran berikutnya. Sesi tanpa pembaruan otomatis perlu membuat sesi baru.",
         "noProjectHint": "Buka Setelan dari tugas proyek untuk mengalihkan kontrol komputer langsung bagi proyek tersebut.",
         "update": {
           "available": "Versi baru tersedia: versi {{version}}. Setelah diperbarui, izin sistem mungkin perlu diberikan ulang.",

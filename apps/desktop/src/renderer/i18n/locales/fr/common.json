@@ -7329,7 +7329,7 @@
         "description": "Laissez les Agents inspecter et utiliser un appareil Android connecté via ADB",
         "toggleAria": "Activer ou désactiver l'automatisation Android",
         "refresh": "Revérifier",
-        "toggleHint": "S'applique à toute la machine, uniquement aux nouvelles sessions Agent.",
+        "toggleHint": "S’applique à tout cet ordinateur. Les nouvelles sessions Agent utilisent le réglage actuel et les sessions en cours compatibles synchronisent les modifications dès qu’elles sont inactives ou au tour suivant.",
         "status": {
           "checking": "Vérification du statut d'ADB…",
           "disabled": "L'automatisation Android est désactivée. Activez-la pour détecter ADB et les appareils.",
@@ -7467,7 +7467,7 @@
           "windowsHint": "Windows ne nécessite aucune autorisation système supplémentaire. Gardez l'application cible visible sur le bureau actif pendant que l'Agent travaille.",
           "linuxHint": "Linux n'utilise pas les autorisations TCC de macOS ; assurez-vous que la session de bureau actuelle autorise l'inspection des fenêtres et l'automatisation des saisies."
         },
-        "toggleHint": "Cette option s'applique uniquement aux sessions Agent démarrées ensuite ; elle n'affecte pas une session déjà en cours d'exécution.",
+        "toggleHint": "Les nouvelles sessions Agent utilisent le réglage actuel et les sessions en cours compatibles synchronisent les modifications dès qu’elles sont inactives ou au tour suivant. Les sessions sans mise à jour automatique doivent en démarrer une nouvelle.",
         "noProjectHint": "Ouvrez les Paramètres depuis une tâche de projet pour activer ou désactiver le contrôle direct de l'ordinateur pour ce projet.",
         "update": {
           "available": "Nouvelle version v{{version}} disponible. Vous devrez peut-être accorder à nouveau les autorisations système après la mise à jour.",

@@ -7188,7 +7188,7 @@
         "description": "讓 Agent 透過 ADB 檢查並操作已連線的 Android 裝置",
         "toggleAria": "切換 Android 自動化",
         "refresh": "重新檢查",
-        "toggleHint": "影響這台電腦，僅對新建的 Agent 會話生效",
+        "toggleHint": "適用於這台電腦上的所有專案。新建 Agent 會話使用目前設定，支援熱同步的執行中會話會在閒置或下一輪時自動同步變更。",
         "status": {
           "checking": "正在檢查 ADB 狀態…",
           "disabled": "Android 自動化未啟用。啟用後將檢測 ADB 與裝置。",
@@ -7326,7 +7326,7 @@
           "windowsHint": "Windows 不需要額外系統授權。使用時請保持目標應用在當前活動桌面中可見，Agent 會接管前景操作。",
           "linuxHint": "Linux 不需要 macOS 的 TCC 授權；請確保當前桌面會話允許視窗讀取和輸入自動化。"
         },
-        "toggleHint": "這個開關只對之後新建的 Agent 會話生效；已在執行的 Agent 會話不受影響。",
+        "toggleHint": "新建 Agent 會話使用目前設定，支援熱同步的執行中會話會在閒置或下一輪時自動同步變更；不支援自動更新的會話需要新建會話。",
         "noProjectHint": "從專案任務中開啟「設定」可針對該專案開關直接電腦控制。",
         "update": {
           "available": "發現新版本 v{{version}}，更新後如系統權限失效需重新授權。",

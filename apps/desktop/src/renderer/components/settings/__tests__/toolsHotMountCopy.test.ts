@@ -10,17 +10,21 @@ const HOT_MOUNT_KEYS = [
   'settings.builtinTools.toast.disabled',
   'settings.computerUse.browser.toggleHint',
   'settings.computerUse.browser.userDefaultToggleHint',
+  'settings.computerUse.android.toggleHint',
+  'settings.computerUse.directControl.toggleHint',
   'settings.mcp.dialog.desc',
   'settings.mcp.deleteConfirm.message',
 ] as const;
 
 const STALE_PATTERNS: readonly RegExp[] = [
-  /不受影响|不受影響|unaffected|not affected|bleiben unverändert|no se verán afectadas|pas affectées|tidak terpengaruh|影響しません|영향을 주지|não serão afetadas|não são afetadas/i,
+  /不受影响|不受影響|unaffected|not affected|does not affect|bleiben unverändert|davon nicht betroffen|no se verán afectadas|no afecta|pas affectées|n'affecte pas|tidak terpengaruh|影響しません|影響を及ぼしません|영향을 주지|não serão afetadas|não são afetadas|não afeta/i,
   /下次\s*Agent\s*会话生效|下次\s*Agent\s*會話生效|takes effect on next session|gilt ab der nächsten Sitzung|próxima sesión|prochaine session|sesi Agent berikutnya|次回セッションから反映|다음 세션부터 적용|próxima sessão/i,
   /新建或重启的\s*Agent\s*会话|新建或重新啟動的\s*Agent\s*會話|新建或重啟的\s*Agent\s*會話|新开或重启之?\s*Agent\s*会话|新開或重啟之?\s*Agent\s*會話|New or restarted agent sessions|Neue oder neu gestartete Agent-Sitzungen|sesiones de Agent nuevas o reiniciadas|sessions Agent nouvelles ou redémarrées|sesi Agent baru atau yang dimulai ulang|Sessões de Agent novas ou reiniciadas|sessões do Agent novas ou reiniciadas/i,
   /在下次启动或重启时|在下次啟動或重新啟動時|俟再启之时|俟再啟之時|next time they start or restart|nächsten Start oder Neustart|próxima vez que se inician o reinician|prochain démarrage ou redémarrage|mulai atau dimulai ulang berikutnya|次回の起動または再起動時|다음에 시작하거나 다시 시작할 때|próxima vez que iniciarem ou reiniciarem/i,
   /在该项目的\s*Agent\s*会话启动或重启时生效|在該專案的\s*Agent\s*會話啟動或重新啟動時生效|于本案\s*Agent\s*会话开启或重启时生效|於本案\s*Agent\s*會話開啟或重啟時生效|when its agent sessions start or restart|ab dem Start oder Neustart seiner Agent-Sitzungen|al iniciar o reiniciar sus sesiones de Agent|au démarrage ou au redémarrage de ses sessions Agent|Hanya berlaku untuk sesi Agent baru|開始または再起動したときに反映|시작하거나 다시 시작할 때 브라우저 설정이 적용|ao iniciar ou reiniciar suas sessões de Agent|ao iniciar ou reiniciar as suas sessões do Agent/i,
   /^New sessions will no longer load this MCP\.$/i,
+  /new Agent sessions only|nur für neue Agent-Sitzungen|nuevas sesiones Agent únicamente|uniquement aux nouvelles sessions Agent|hanya untuk sesi Agent baru|新しく開始する Agent セッションでのみ|새로 시작하는 Agent 세션에만|apenas para novas sessões de Agent|apenas a novas sessões de Agent|仅对新建的 Agent 会话生效|僅對新建的 Agent 會話生效|仅于新开之 Agent 会话生效|僅於新開之 Agent 會話生效/i,
+  /started afterward|danach gestartete Agent-Sitzungen|se inicien después|démarrées ensuite|dibuat setelahnya|以降に開始した Agent セッション|이후 시작하는 Agent 세션|iniciadas depois|iniciadas posteriormente|只对之后新建|只對之後新建|仅于此后新开|僅於此後新開/i,
 ];
 
 const UNCONDITIONAL_NO_RESTART_PATTERNS: readonly RegExp[] = [
@@ -115,6 +119,10 @@ describe('Settings Tools and MCP hot-mount copy (#19096)', () => {
     expect(readKey(en, 'settings.builtinTools.toast.disabled')).toMatch(/new and supported running agent sessions/i);
     expect(readKey(en, 'settings.computerUse.browser.toggleHint')).toMatch(/supported running sessions/i);
     expect(readKey(en, 'settings.computerUse.browser.userDefaultToggleHint')).toMatch(/supported agents.*automatically sync/i);
+    expect(readKey(zh, 'settings.computerUse.android.toggleHint')).toContain('运行中');
+    expect(readKey(zh, 'settings.computerUse.directControl.toggleHint')).toContain('运行中');
+    expect(readKey(en, 'settings.computerUse.android.toggleHint')).toMatch(/supported running sessions/i);
+    expect(readKey(en, 'settings.computerUse.directControl.toggleHint')).toMatch(/supported running sessions/i);
     expect(readKey(en, 'settings.mcp.dialog.desc')).toMatch(/supported running sessions/i);
     expect(readKey(en, 'settings.mcp.deleteConfirm.message')).toMatch(/supported running sessions/i);
   });

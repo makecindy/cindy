@@ -7188,7 +7188,7 @@
         "description": "让 Agent 通过 ADB 检查并操作已连接的 Android 设备",
         "toggleAria": "切换 Android 自动化",
         "refresh": "重新检查",
-        "toggleHint": "影响这台电脑，仅对新建的 Agent 会话生效",
+        "toggleHint": "适用于这台电脑上的所有项目。新建 Agent 会话使用当前设置，支持热同步的运行中会话会在空闲或下一轮时自动同步更改。",
         "status": {
           "checking": "正在检查 ADB 状态…",
           "disabled": "Android 自动化未启用。启用后将检测 ADB 与设备。",
@@ -7326,7 +7326,7 @@
           "windowsHint": "Windows 不需要额外系统授权。使用时请保持目标应用在当前活动桌面中可见，Agent 会接管前台操作。",
           "linuxHint": "Linux 不需要 macOS 的 TCC 授权；请确保当前桌面会话允许窗口读取和输入自动化。"
         },
-        "toggleHint": "这个开关只对之后新建的 Agent 会话生效；已在运行的 Agent 会话不受影响。",
+        "toggleHint": "新建 Agent 会话使用当前设置，支持热同步的运行中会话会在空闲或下一轮时自动同步更改；不支持自动更新的会话需要新建会话。",
         "noProjectHint": "从项目任务中打开「设置」可针对该项目开关直接电脑控制。",
         "update": {
           "available": "发现新版本 v{{version}}，更新后如系统权限失效需重新授权。",
