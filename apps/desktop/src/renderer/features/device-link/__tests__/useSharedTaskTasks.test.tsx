@@ -446,3 +446,47 @@ it('resumes shared-task polling immediately when the sharing vault unreadable st
   await act(async () => { emitRelay?.(relayState(false)); });
   expect(lists()).toBe(2);
 });
+
+it('ignores a stale account vault failure after switching accounts', async () => {
+  const pending: Array<{ resolve: (value: unknown) => void; reject: (error: unknown) => void }> = [];
+  state.account.mockImplementation(command => command.action === 'list'
+    ? new Promise((resolve, reject) => { pending.push({ resolve, reject }); })
+    : Promise.resolve({}));
+  await render();
+  await act(async () => { await Promise.resolve(); });
+  expect(pending).toHaveLength(1);
+  setDataOwnerGeneration('other');
+  await act(async () => { root.render(createElement(Probe)); });
+  await act(async () => { await Promise.resolve(); });
+  expect(pending).toHaveLength(2);
+  await act(async () => { pending[1].resolve([]); await Promise.resolve(); await Promise.resolve(); });
+  await act(async () => {
+    pending[0].reject(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  await act(async () => { notifySharedTaskMembershipChanged(); await Promise.resolve(); });
+  expect(pending).toHaveLength(3);
+});
+
+it('ignores a stale account success after the new account entered vault cooldown', async () => {
+  const pending: Array<{ resolve: (value: unknown) => void; reject: (error: unknown) => void }> = [];
+  state.account.mockImplementation(command => command.action === 'list'
+    ? new Promise((resolve, reject) => { pending.push({ resolve, reject }); })
+    : Promise.resolve({}));
+  await render();
+  await act(async () => { await Promise.resolve(); });
+  expect(pending).toHaveLength(1);
+  setDataOwnerGeneration('other');
+  await act(async () => { root.render(createElement(Probe)); });
+  await act(async () => { await Promise.resolve(); });
+  expect(pending).toHaveLength(2);
+  await act(async () => {
+    pending[1].reject(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  await act(async () => { pending[0].resolve([]); await Promise.resolve(); await Promise.resolve(); });
+  await act(async () => { notifySharedTaskMembershipChanged(); await Promise.resolve(); });
+  expect(pending).toHaveLength(2);
+});

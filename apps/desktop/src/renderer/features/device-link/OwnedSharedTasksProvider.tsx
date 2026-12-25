@@ -30,7 +30,10 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
   const sharingVaultUnreadable = useRemoteConnectionV2().localCredentialsUnreadable?.sharingVault === true;
   const sharingVaultUnreadableRef = useRef(sharingVaultUnreadable);
   sharingVaultUnreadableRef.current = sharingVaultUnreadable;
-  const vaultRetryAtRef = useRef(0);
+  const vaultRetryRef = useRef<{
+    owner: ReturnType<typeof getDataOwnerGeneration>;
+    retryAt: number;
+  } | null>(null);
   const wasSharingVaultUnreadableRef = useRef(sharingVaultUnreadable);
   const pollerRefreshRef = useRef<(() => void) | null>(null);
   const prevControllableRef = useRef<Map<string, boolean>>(new Map());
@@ -55,23 +58,27 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
     const owner = getDataOwnerGeneration();
     setSnapshot(undefined);
     if (!isAuthenticated || waitingForAssignment) return;
-    vaultRetryAtRef.current = sharingVaultUnreadableRef.current
-      ? Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS
-      : 0;
+    const vaultRetry = {
+      owner,
+      retryAt: sharingVaultUnreadableRef.current
+        ? Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS
+        : 0,
+    };
+    vaultRetryRef.current = vaultRetry;
     let bypassNextPoll = false;
     const current = () => !disposed && isDataOwnerGenerationCurrent(owner);
     const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
       if (!current()) return null;
       const bypassRemoteDisabledCooldown = bypassNextPoll;
       bypassNextPoll = false;
-      if (Date.now() < vaultRetryAtRef.current) return null;
+      if (Date.now() < vaultRetry.retryAt) return null;
       try {
         const items = await window.electronAPI.sharedTask.account({
           action: 'owned',
           ...(fresh ? { fresh: true } : {}),
         }) as SharedTaskOwnedItem[];
-        vaultRetryAtRef.current = 0;
         if (!current()) return null;
+        vaultRetry.retryAt = 0;
         const visible = await filterVisibleSharedTasks(items, current, {
           bypassRemoteDisabledCooldown,
           devices: devicesRef.current,
@@ -79,8 +86,9 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
         if (current()) setSnapshot({ owner, tasks: excludeClosedOwnedShares(visible) });
         return items.length;
       } catch (error) {
+        if (!current()) return null;
         if (isSharedTaskVaultUnreadableError(error)) {
-          vaultRetryAtRef.current = Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS;
+          vaultRetry.retryAt = Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS;
         }
         return null;
       }
@@ -135,6 +143,7 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
     });
     return () => {
       disposed = true;
+      if (vaultRetryRef.current === vaultRetry) vaultRetryRef.current = null;
       pollerRefreshRef.current = null;
       poller.dispose();
       window.removeEventListener('cindy:shared-task-owned-changed', refreshOwnedChanged);
@@ -149,19 +158,24 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
     };
   }, [isAuthenticated, dataOwnerId, generation, waitingForAssignment]);
   useEffect(() => {
+    const retry = vaultRetryRef.current;
     if (sharingVaultUnreadable) {
       wasSharingVaultUnreadableRef.current = true;
-      vaultRetryAtRef.current = Math.max(
-        vaultRetryAtRef.current,
-        Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS,
-      );
+      if (retry && isDataOwnerGenerationCurrent(retry.owner)) {
+        retry.retryAt = Math.max(
+          retry.retryAt,
+          Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS,
+        );
+      }
       return;
     }
     const wasUnreadable = wasSharingVaultUnreadableRef.current;
     wasSharingVaultUnreadableRef.current = false;
     if (!wasUnreadable) return;
-    vaultRetryAtRef.current = 0;
-    pollerRefreshRef.current?.();
+    if (retry && isDataOwnerGenerationCurrent(retry.owner)) {
+      retry.retryAt = 0;
+      pollerRefreshRef.current?.();
+    }
   }, [sharingVaultUnreadable]);
   const owned = isAuthenticated && !waitingForAssignment && snapshot?.tasks.length && isDataOwnerGenerationCurrent(snapshot.owner)
     ? snapshot.tasks : EMPTY_TASKS;

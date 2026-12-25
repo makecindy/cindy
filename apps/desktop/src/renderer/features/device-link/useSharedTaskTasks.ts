@@ -44,30 +44,37 @@ export function useSharedTaskTasks(): void {
   const sharingVaultUnreadable = useRemoteConnectionV2().localCredentialsUnreadable?.sharingVault === true;
   const sharingVaultUnreadableRef = useRef(sharingVaultUnreadable);
   sharingVaultUnreadableRef.current = sharingVaultUnreadable;
-  const vaultRetryAtRef = useRef(0);
+  const vaultRetryRef = useRef<{
+    owner: ReturnType<typeof getDataOwnerGeneration>;
+    retryAt: number;
+  } | null>(null);
   const pollerRefreshRef = useRef<(() => void) | null>(null);
   const wasSharingVaultUnreadableRef = useRef(sharingVaultUnreadable);
   useEffect(() => {
     if (!isAuthenticated || waitingForAssignment) return;
     let disposed = false;
-    vaultRetryAtRef.current = sharingVaultUnreadableRef.current
-      ? Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS
-      : 0;
     const owner = getDataOwnerGeneration();
     const currentOwner = () => !disposed && isDataOwnerGenerationCurrent(owner);
+    const vaultRetry = {
+      owner,
+      retryAt: sharingVaultUnreadableRef.current
+        ? Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS
+        : 0,
+    };
+    vaultRetryRef.current = vaultRetry;
     const linked = new Map<string, string>();
     let bypassNextPoll = false;
     const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
       if (!currentOwner()) return null;
       const bypassAllCooldown = bypassNextPoll;
       bypassNextPoll = false;
-      if (Date.now() < vaultRetryAtRef.current) return null;
+      if (Date.now() < vaultRetry.retryAt) return null;
       try {
         const result = await window.electronAPI.sharedTask.account({
           action: 'list', includePendingGuests: true, ...(fresh ? { fresh: true } : {}),
         }) as SharedTaskGuestList | SharedTaskListItem[];
-        vaultRetryAtRef.current = 0;
         if (!currentOwner()) return null;
+        vaultRetry.retryAt = 0;
         const sharedTasks = Array.isArray(result) ? result : result.sharedTasks;
         const current = new Set(sharedTasks.map((sharedTask) => sharedTaskHostPeer(sharedTask.sharedTaskId, sharedTask.hostDeviceId)));
         if (!Array.isArray(result)) for (const peer of result.pendingGuestPeers) current.add(peer);
@@ -123,8 +130,9 @@ export function useSharedTaskTasks(): void {
         }
         return sharedTasks.length;
       } catch (error) {
+        if (!currentOwner()) return null;
         if (isSharedTaskVaultUnreadableError(error)) {
-          vaultRetryAtRef.current = Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS;
+          vaultRetry.retryAt = Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS;
         }
         return null;
       }
@@ -164,6 +172,7 @@ export function useSharedTaskTasks(): void {
     const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(handlePeerReopened);
     return () => {
       disposed = true;
+      if (vaultRetryRef.current === vaultRetry) vaultRetryRef.current = null;
       pollerRefreshRef.current = null;
       poller.dispose();
       document.removeEventListener('visibilitychange', visibilityChanged);
@@ -183,18 +192,23 @@ export function useSharedTaskTasks(): void {
     };
   }, [dataOwnerId, ownerGeneration, dataOwnerRecoveryEpoch, isAuthenticated, waitingForAssignment]);
   useEffect(() => {
+    const retry = vaultRetryRef.current;
     if (sharingVaultUnreadable) {
       wasSharingVaultUnreadableRef.current = true;
-      vaultRetryAtRef.current = Math.max(
-        vaultRetryAtRef.current,
-        Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS,
-      );
+      if (retry && isDataOwnerGenerationCurrent(retry.owner)) {
+        retry.retryAt = Math.max(
+          retry.retryAt,
+          Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS,
+        );
+      }
       return;
     }
     const wasUnreadable = wasSharingVaultUnreadableRef.current;
     wasSharingVaultUnreadableRef.current = false;
     if (!wasUnreadable) return;
-    vaultRetryAtRef.current = 0;
-    pollerRefreshRef.current?.();
+    if (retry && isDataOwnerGenerationCurrent(retry.owner)) {
+      retry.retryAt = 0;
+      pollerRefreshRef.current?.();
+    }
   }, [sharingVaultUnreadable]);
 }
