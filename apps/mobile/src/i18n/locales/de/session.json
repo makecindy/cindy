@@ -802,6 +802,7 @@
     "dismissNotice": "Hinweis schließen",
     "ignore": "Ignorieren",
     "executionResultUnavailable": "Das Ausführungsergebnis konnte nicht abgerufen werden. Die automatische Fortsetzung wurde gestoppt. Bitte den Assistenten, das vorhandene Ausführungsergebnis zu prüfen.",
+    "codexUnrecoverableToolCall": "Das Modell hat einen nicht wiederherstellbaren Werkzeugaufruf zurückgegeben. Prüfe vor dem Fortfahren die vorhandenen Ergebnisse. Führe bereits übermittelte Werkzeugaufrufe nicht erneut aus.",
     "worktreeReservationConflict": "Zusätzliche Dateien oder Ordner haben den Checkout blockiert. Alles blieb erhalten. Nur wenn der Checkout für diesen Arbeitsbereich noch aussteht, prüfe auch versteckte Einträge auf dem ausführenden Computer. Lass .git an Ort und Stelle, verschiebe nur eindeutig zusätzliche Einträge und versuche es erneut.",
     "unexecutedToolMarkup": "Das Modell hat einen Werkzeugaufruf als Text ausgegeben. Die Ausführung konnte nicht bestätigt werden, daher wurde dieser Durchgang nicht abgeschlossen.",
     "codexReconnectStalled": "Die Modellverbindung konnte innerhalb von 2 Minuten nicht wiederhergestellt werden.",
