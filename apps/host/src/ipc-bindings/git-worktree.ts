@@ -2,9 +2,8 @@ import type { WorktreeStoragePageRequest } from '../../../desktop/src/shared/wor
 import { CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from '../../../desktop/src/main/worktree/worktreeProbeDemand.js';
 import { legacyWorktreeCandidates, legacyWorktreeOverview, readWorktreeDiskSnapshot } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { checkoutAdvice } from '../../../desktop/src/main/worktree/checkoutAdviceCore.js';
-import { lstat, realpath } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import path from 'node:path';
-import { MANAGED_WORKTREE_DIR_NAMES } from '@cindy/maker-shared/worktree-paths';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
@@ -27,7 +26,7 @@ import {
 import { isDeviceLinkInvoke } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { listAllPrRefs, listPrRefs, listRemoteListablePrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { GitExecError } from '../../../desktop/src/main/worktree/gitExec.js';
-import { isConfirmedNonRepository, isDirectManagedWorktreeChild, isVanishedGitDir, logRepositoryCheckFailure, runOverviewDirectoryCheck } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
+import { isConfirmedNonRepository, isDirectManagedWorktreeChild, isVanishedGitDir, logRepositoryCheckFailure } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { assertReadOnlyGitReady, createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import { detectHostWorktreeForRead, type HostBranchSyncReadOptions, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
@@ -557,37 +556,6 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     };
   }
 
-  async function countDeniedManagedDirectories(roots: readonly string[], requestSignal: AbortSignal): Promise<number> {
-    if (process.platform === 'win32' || roots.length === 0) return 0;
-    let denied = 0;
-    const isDenied = async (directory: string, signal: AbortSignal) => {
-      try {
-        if (!(await lstat(directory)).isDirectory() || signal.aborted) return false;
-        if (await realpath(directory) !== directory || signal.aborted) return false;
-      } catch {
-        return false;
-      }
-      return lstat(directory + path.sep + '.').then(() => false,
-        error => ['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? ''));
-    };
-    try {
-      await runOverviewDirectoryCheck(roots[0], requestSignal, async signal => {
-        for (const root of roots) {
-          for (const name of MANAGED_WORKTREE_DIR_NAMES) {
-            if (signal.aborted) return;
-            if (await isDenied(path.join(root, name), signal)) {
-              if (!signal.aborted) denied += 1;
-              break;
-            }
-          }
-        }
-      });
-    } catch {
-      return denied;
-    }
-    return denied;
-  }
-
   const storageOwner = (ctx: HostIpcHandlerContext) => JSON.stringify([ctx.owner.dataOwnerId, ctx.owner.ownerGeneration]);
 
   const cleanupCandidates = (args: readonly unknown[], ctx: HostIpcHandlerContext, includeSizeTimestamp: boolean) => {
@@ -663,12 +631,8 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       repos.set(scan.root, scan.input);
       if (repos.size === (demand ? 1 : 24)) break;
     }
-    const [overview, deniedCount] = await Promise.all([
-      deps.getWorktree().browse.storageOverview(repos, includeSizeTimestamp, 'background', demand,
-        (args[4] as WorktreeStoragePageRequest | undefined) ?? { forceRefresh: !viewId && args[0] === true }),
-      countDeniedManagedDirectories([...repos.keys()], input.budget.signal),
-    ]);
-    return deniedCount ? { ...overview, unavailableCount: (overview.unavailableCount ?? 0) + deniedCount } : overview;
+    return deps.getWorktree().browse.storageOverview(repos, includeSizeTimestamp, 'background', demand,
+      (args[4] as WorktreeStoragePageRequest | undefined) ?? { forceRefresh: !viewId && args[0] === true });
   }));
 
   const bindings: Record<string, HostIpcBinding> = {

@@ -347,7 +347,8 @@ export function registerSidebarTabWindowIpc(opts: {
       sent = sendWindowDeepLink(main, { type: 'chat-message', groupId, messageId: requireId(target.messageId, 'messageId') });
     } else if (target.type === 'session') {
       const deviceId = optionalNullableString(target.deviceId, 'deviceId');
-      sent = sendWindowDeepLink(main, { type: 'session', id: requireId(target.sessionId, 'sessionId'), ...(deviceId ? { deviceId } : {}) });
+      const messageClientId = optionalNullableString(target.messageClientId, 'messageClientId');
+      sent = sendWindowDeepLink(main, { type: 'session', id: requireId(target.sessionId, 'sessionId'), ...(deviceId ? { deviceId } : {}), ...(messageClientId ? { messageClientId } : {}) });
     } else {
       throwIpcError('INVALID_PARAMS', 'unknown group topic navigation target');
     }
