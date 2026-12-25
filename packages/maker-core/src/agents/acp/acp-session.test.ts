@@ -687,6 +687,49 @@ describe('openAcpSession handshake', () => {
     expect((failure as AcpAccountError).signals).toEqual({ usageLimit: true, usageResetAt: 1_900_000_000_000 });
   });
 
+  it('keeps the failing model in a classified resume error and prompt turn signals', async () => {
+    const oldModel = 'claude-opus-5-5';
+    const resumeAgent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      handlers: {
+        'session/resume': () => {
+          throw Object.assign(new Error('quota'), {
+            code: -32603,
+            data: { _meta: { cindy: { kind: 'usage-limit', resetsAt: 1_900_000_000_000, model: oldModel } } },
+          });
+        },
+      },
+    });
+    const failure = await openAcpSession({
+      transport: resumeAgent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' },
+      resumeSessionId: 'old-1', model: 'gemini-4-neon',
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AcpAccountError);
+    expect((failure as AcpAccountError).classified).toEqual({
+      kind: 'usage-limit', resetsAt: 1_900_000_000_000, model: oldModel,
+    });
+    expect((failure as AcpAccountError).signals).toEqual({
+      usageLimit: true, usageResetAt: 1_900_000_000_000, model: oldModel,
+    });
+
+    const promptAgent = createFakeAgent();
+    const { session, events } = await open(promptAgent);
+    try {
+      await session.send({ type: 'user', content: 'go' });
+      await vi.waitFor(() => expect(promptAgent.prompts).toHaveLength(1));
+      promptAgent.prompts[0]!.settle.reject(Object.assign(new Error('quota'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'usage-limit', resetsAt: 1_900_000_000_000, model: oldModel } } },
+      }));
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+      expect(events.at(-1)?.data).toMatchObject({
+        reason: 'acp-usage-limit', usageLimit: true, usageResetAt: 1_900_000_000_000, model: oldModel,
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
   it.each([
     {
       name: 'session/new with classified proxy error redacts userinfo in both proxy and message and avoids account cooling',
@@ -7067,6 +7110,28 @@ describe('AcpSession turnChangeCapture', () => {
 });
 
 describe('AcpSession form elicitation, plans, additionalDirectories, planMode and context usage', () => {
+  it('declines a Worker form before touching the resolver, then accepts after release', async () => {
+    const agent = createFakeAgent();
+    let worker = true;
+    const { session } = await open(agent, { isOrcaWorker: () => worker,
+      onVendorOptionsChange: patch => { worker = patch.orcaRemoteWorker === true; } });
+    const resolve = vi.fn(async () => ({ kind: 'ask_user_question' as const, answers: { scope: 'Build' } }));
+    session.setInteractionResolver(resolve);
+    try {
+      await session.send({ type: 'user', content: 'Review' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const form = { mode: 'form', message: 'Which scope?', requestedSchema: { type: 'object',
+        properties: { scope: { type: 'string', title: 'Which scope?' } } } };
+      expect(await agent.requestElicitation(form)).toMatchObject({ result: { action: 'decline' } });
+      expect(resolve).not.toHaveBeenCalled();
+      await session.setVendorOptions({ orcaRemoteWorker: false });
+      expect(await agent.requestElicitation(form)).toMatchObject({ result: { action: 'accept', content: { scope: 'Build' } } });
+      expect(resolve).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+    }
+  });
+
   it('translates ACP form elicitation (single, multi-select, write-in) into ask_user_question cards', async () => {
     const agent = createFakeAgent();
     const { session } = await open(agent);
@@ -9165,6 +9230,34 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     expect((agent.prompts[2]!.params.prompt as Array<{ text: string }>)[0]!.text).not.toContain('INITIAL_WORKER_CONTRACT');
     agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
     await session.close();
+  });
+
+  it('withdraws a resumed remote Worker briefing after compaction and release', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { loadSession: true }, handlers: { 'session/load': () => ({}) } });
+    let worker = true;
+    const { session } = await open(agent, {
+      resumeSessionId: 'old-worker',
+      initialRemoteWorkerBriefing: 'REMOTE_WORKER_QUESTION_RULE',
+      getPersistentRoleBriefing: () => 'REMOTE_WORKER_QUESTION_RULE',
+      refreshDurableBriefing: async () => ({ text: 'DURABLE_MEMORY' }),
+      isOrcaWorker: () => worker,
+      onVendorOptionsChange: patch => { worker = patch.orcaRemoteWorker === true; },
+    });
+    try {
+      await session.send({ type: 'user', content: 'Continue as a Worker' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      expect(JSON.stringify(agent.prompts[0]!.params.prompt)).toContain('REMOTE_WORKER_QUESTION_RULE');
+      agent.update({ sessionUpdate: 'context_compacted' }, 'old-worker');
+      await session.setVendorOptions({ orcaRemoteWorker: false });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await session.send({ type: 'user', content: 'Continue after release' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      const prompt = JSON.stringify(agent.prompts[1]!.params.prompt);
+      expect(prompt).toContain('Your Orca Worker assignment has ended.');
+      expect(prompt).toContain('DURABLE_MEMORY');
+      expect(prompt).not.toContain('REMOTE_WORKER_QUESTION_RULE');
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally { await session.close(); }
   });
 
   function makeWatermarkStore() {

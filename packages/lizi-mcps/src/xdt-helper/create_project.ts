@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { XdtHelperToolRegistry } from "../lizi_xdtHelperToolRegistry.js";
 import type { ControlResult, LiziMcpSessionContext } from "../types.js";
 import { errorPayload, okPayload } from "./_payload.js";
+import { PROJECT_LOCAL_DEVICE_DESCRIPTION, PROJECT_LOCAL_ONLY_DESCRIPTION } from "./project_management.js";
 
 export type CreateProjectCallback = (params: {
   callerSessionId?: string;
@@ -18,13 +19,15 @@ export function registerCreateProjectTool(
   deps: {
     getSessionContext: () => LiziMcpSessionContext;
     createProject: CreateProjectCallback;
+    crossDeviceAvailable?: boolean;
   },
 ): void {
+  const crossDevice = deps.crossDeviceAvailable !== false;
   registry.register({
     name: "create_project",
     category: "control",
     description:
-      "Create a Cindy project or add an existing directory on the selected computer (device; omitted means local). Omit working_dir to allocate a directory using this computer's project location preference, common project parent or ~/Projects; name supplies the folder name and collisions receive a number. Paste a GitHub, GitLab (including self-hosted) or Git HTTPS/SSH URL in repository_url to clone; an explicit clone directory must be empty. Git uses the selected computer's existing access. Set icon and directories in this same call to match the creation form; directories are additional roots, the returned project_path is the main directory. New directories default to write. Creation, repository access and directory grants go through the task's existing per-call permissions. Does not publish a repository or send a message. Use only when the user has asked to create, register or restore a project. Opening a session needs no project creation. Use list_projects to reuse related projects. Pass the returned project_path to send_to_session, or project_key with the same device to get_project_info/update_project_info. Existing directories can also restore hidden projects.",
+      `${crossDevice ? "" : `${PROJECT_LOCAL_ONLY_DESCRIPTION} `}Create a Cindy project or add an existing directory on ${crossDevice ? "the selected computer (device; omitted means local)" : "this computer"}. Omit working_dir to allocate a directory using this computer's project location preference, common project parent or ~/Projects; name supplies the folder name and collisions receive a number. Paste a GitHub, GitLab (including self-hosted) or Git HTTPS/SSH URL in repository_url to clone; an explicit clone directory must be empty. Git uses the selected computer's existing access. Set icon and directories in this same call to match the creation form; directories are additional roots, the returned project_path is the main directory. New directories default to write. Creation, repository access and directory grants go through the task's existing per-call permissions. Does not publish a repository or send a message. Use only when the user has asked to create, register or restore a project. Opening a session needs no project creation. Use list_projects to reuse related projects. Pass the returned project_path to send_to_session, or project_key with the same device to get_project_info/update_project_info. Existing directories can also restore hidden projects.`,
     inputShape: {
       device: z
         .string()
@@ -32,7 +35,7 @@ export function registerCreateProjectTool(
         .max(128)
         .optional()
         .describe(
-          "Computer ID from list_machines; omitted or local means this computer.",
+          !crossDevice ? PROJECT_LOCAL_DEVICE_DESCRIPTION : "Computer ID from list_machines; omitted or local means this computer.",
         ),
       name: z
         .string()

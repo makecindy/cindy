@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { DeviceLinkClient, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
+import { gzipSync } from 'node:zlib';
+import { DeviceLinkClient, REMOTE_AGENT_CHANNEL, providerShareHostPeer } from '@cindy/device-link';
 import type { ShareGuestOutboundSendOptions } from './device-link/shareGuestOutboundLinkCore.ts';
-import { OWNER_PEER, shareOutboundLinkHarness, until, wireRequest } from './test-support/share-guest-outbound-link.ts';
+import { OWNER_PEER, SHARE_ID, shareOutboundLinkHarness, until, wireRequest } from './test-support/share-guest-outbound-link.ts';
 
 function counted() {
   const calls = { beforeDispatch: 0, preSend: 0, written: 0 };
@@ -17,8 +19,20 @@ function counted() {
   return { calls, options };
 }
 
-const open = (runId = 'run-1') => [{ op: 'open', runId, agentKind: 'claude-code', payload: {} }];
-const call = (callId: string, runId = 'run-1') => [{ op: 'call', runId, callId, method: 'send', payload: {} }];
+const ids = new Map<string, string>();
+const names = new Map<string, string>();
+const id = (label: string) => {
+  let value = ids.get(label);
+  if (!value) {
+    value = randomUUID();
+    ids.set(label, value);
+    names.set(value, label);
+  }
+  return value;
+};
+const name = (row: { request: { callId?: string; op?: string } }) => (row.request.callId ? names.get(row.request.callId) : undefined) ?? row.request.op;
+const open = (runId = 'run-1') => [{ op: 'open', runId: id(runId), agentKind: 'claude-code', payload: { json: {} } }];
+const call = (callId: string, runId = 'run-1') => [{ op: 'call', runId: id(runId), callId: id(callId), method: 'send', payload: { json: [] } }];
 
 function spyClientPreSend(t: Parameters<typeof shareOutboundLinkHarness>[0]) {
   const seen: number[] = [];
@@ -49,8 +63,8 @@ test('opens the share link only for an open and writes each conversation request
   assert.equal(h.owner.linkOpens.length, 1);
   const stamp = link.connectionStamp(OWNER_PEER);
   assert.ok(stamp);
-  assert.deepEqual(await link.send(OWNER_PEER, call('c-1'), c.options()), { ok: true, result: { echo: 'call', callId: 'c-1' } });
-  assert.deepEqual(await link.send(OWNER_PEER, [{ op: 'poll', runs: [{ runId: 'run-1', cursor: 0 }], waitMs: 0, maxBytes: 1024 }], c.options()),
+  assert.deepEqual(await link.send(OWNER_PEER, call('c-1'), c.options()), { ok: true, result: { echo: 'call', callId: id('c-1') } });
+  assert.deepEqual(await link.send(OWNER_PEER, [{ op: 'poll', runs: [{ runId: id('run-1'), cursor: 0 }], waitMs: 0, maxBytes: 1024 }], c.options()),
     { ok: true, result: { echo: 'poll', callId: null } });
   assert.equal(link.connectionStamp(OWNER_PEER), stamp);
   assert.equal(h.owner.linkOpens.length, 1);
@@ -93,13 +107,14 @@ test('while a reply is pending, owner close, relay reconnect, revocation, hold, 
       const next = link.send(OWNER_PEER, call('c-after'), c.options());
       if (refusesNext) {
         await assert.rejects(next);
-        assert.equal(stamp, null, `${label}: the old connection no longer has a stamp`);
+        if (label === 'share moved to another owner device') assert.ok(stamp, 'a stamp is not authorization: the old owner is still a host of a received share');
+        else assert.equal(stamp, null, `${label}: the old connection no longer has a stamp`);
       } else {
         assert.equal((await next).ok, true, label);
       }
       // real-wait: an unsent frame has no event to await, so give a resend time to reach the owner.
       await new Promise(resolve => setTimeout(resolve, 100));
-      const seen = h.remoteAgentInvokes().map(row => row.request.callId ?? row.request.op);
+      const seen = h.remoteAgentInvokes().map(name);
       assert.deepEqual(seen, refusesNext ? ['open', 'c-held'] : ['open', 'c-held', 'c-after'], `${label}: the held call is never resent`);
       const writes = refusesNext ? 2 : 3;
       assert.deepEqual({ ...c.calls, preSend: c.calls.preSend >= writes }, { beforeDispatch: writes, preSend: true, written: writes }, label);
@@ -123,7 +138,7 @@ test('a relay reconnect never carries a written request onto the new connection'
   // real-wait: an unsent frame has no event to await, so give a post-reconnect resend time to reach the owner.
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.notEqual(link.connectionStamp(OWNER_PEER), before);
-  assert.deepEqual(h.remoteAgentInvokes().map(row => row.request.callId ?? row.request.op), ['open', 'c-1']);
+  assert.deepEqual(h.remoteAgentInvokes().map(name), ['open', 'c-1']);
   await assert.rejects(link.send(OWNER_PEER, call('c-2'), c.options()), /link is not open|PERMISSION_DENIED/);
   assert.equal(h.remoteAgentInvokes().length, 2);
 });
@@ -133,7 +148,7 @@ test('a written request whose reply is lost with the connection is retracted, no
   const link = h.host.createShareGuestOutboundLink();
   const c = counted();
   await link.send(OWNER_PEER, open(), c.options());
-  h.wire.swallow.add('c-lost');
+  h.wire.swallow.add(id('c-lost'));
   const pending = link.send(OWNER_PEER, call('c-lost'), c.options());
   void pending.catch(() => undefined);
   await until(() => c.calls.written === 2, 'the call is written to the relay');
@@ -145,8 +160,8 @@ test('a written request whose reply is lost with the connection is retracted, no
   await link.send(OWNER_PEER, call('c-next', 'run-2'), c.options());
   // real-wait: a retransmitted frame has no guest-side event, so give the restored link time to replay anything still queued.
   await new Promise(resolve => setTimeout(resolve, 1_500));
-  assert.deepEqual(h.remoteAgentInvokes().map(row => row.request.callId ?? row.request.op), ['open', 'open', 'c-next']);
-  const lostOnWire = h.wire.sent.filter(frame => frame.kind === 'invoke' && wireRequest(frame)?.callId === 'c-lost').length;
+  assert.deepEqual(h.remoteAgentInvokes().map(name), ['open', 'open', 'c-next']);
+  const lostOnWire = h.wire.sent.filter(frame => frame.kind === 'invoke' && wireRequest(frame)?.callId === id('c-lost')).length;
   assert.ok(lostOnWire <= 1, `the lost call was never retransmitted (${lostOnWire} copies on the wire)`);
   assert.ok(c.calls.preSend >= 4);
   assert.equal(c.calls.beforeDispatch, 4);
@@ -159,19 +174,93 @@ test('a frame lost once on the same connection is retransmitted by the link and 
   const c = counted();
   await link.send(OWNER_PEER, open(), c.options());
   const before = link.connectionStamp(OWNER_PEER);
-  h.wire.swallow.add('c-again');
+  h.wire.swallow.add(id('c-again'));
   const preSendsBefore = c.calls.preSend;
   let preSendsAtWrite = -1;
   const reply = await link.send(OWNER_PEER, call('c-again'), { ...c.options(), onRequestWritten() { c.calls.written++; preSendsAtWrite = c.calls.preSend; } });
   assert.deepEqual(reply, { ok: true, result: { echo: 'call' } });
-  const copies = h.wire.sent.filter(frame => frame.kind === 'invoke' && wireRequest(frame)?.callId === 'c-again').length;
+  const copies = h.wire.sent.filter(frame => frame.kind === 'invoke' && wireRequest(frame)?.callId === id('c-again')).length;
   assert.ok(copies >= 2, `the link retransmitted the lost frame (${copies} copies on the wire)`);
-  assert.deepEqual(h.remoteAgentInvokes().map(row => row.request.callId ?? row.request.op), ['open', 'c-again']);
+  assert.deepEqual(h.remoteAgentInvokes().map(name), ['open', 'c-again']);
   assert.equal(c.calls.written, 2);
   assert.ok(preSendsAtWrite > preSendsBefore);
   assert.equal(c.calls.preSend, preSendsAtWrite, 'the retransmit ran no further pre-write check');
   assert.equal(link.connectionStamp(OWNER_PEER), before);
   assert.deepEqual(await link.send(OWNER_PEER, call('c-after'), c.options()), { ok: true, result: { echo: 'call' } });
+});
+
+test('owner cold-start and link-recovery large uploads establish the link once, refuse unauthorized peers, and never resend written chunks', { timeout: 60_000 }, async t => {
+  const h = await shareOutboundLinkHarness(t, async (_controller, request) => ({ echo: request.op, index: (request as { index?: number }).index ?? null }));
+  const link = h.host.createShareGuestOutboundLink();
+  const c = counted();
+
+  const poll = [{ op: 'poll', runs: [{ runId: id('run-cold'), cursor: 0 }], waitMs: 0, maxBytes: 1024 }];
+  const push = [{ op: 'push', runId: id('run-cold'), seq: 0, frames: [{ connId: 'c1', kind: 'message', data: 'x' }] }];
+  const reply = [{ op: 'reply', runId: id('run-cold'), requestId: randomUUID(), payload: { json: null } }];
+  const close = [{ op: 'close', runId: id('run-cold'), mode: 'close', reason: 'navigation' }];
+  for (const args of [call('early-cold'), poll, push, reply, close]) {
+    await assert.rejects(link.send(OWNER_PEER, args, c.options()), /link is not open/);
+  }
+  assert.equal(h.owner.linkOpens.length, 0);
+
+  const gz = gzipSync(Buffer.from(JSON.stringify({ padding: randomBytes(200_000).toString('base64') }), 'utf8'));
+  assert.ok(gz.length > 64 * 1024);
+  const chunkBytes = 64 * 1024;
+  const chunks = Math.ceil(gz.length / chunkBytes);
+  const uploadChunk = (uploadId: string, index: number) => [{
+    op: 'upload', uploadId, index, data: gz.subarray(index * chunkBytes, (index + 1) * chunkBytes).toString('base64'),
+  }];
+
+  await assert.rejects(link.send(providerShareHostPeer('share-other', 'owner-pc'), uploadChunk(randomUUID(), 0), c.options()), /PERMISSION_DENIED/);
+  await assert.rejects(link.send(providerShareHostPeer(SHARE_ID, 'other-pc'), uploadChunk(randomUUID(), 0), c.options()), /PERMISSION_DENIED/);
+  h.guest.shareRegion = 'cn';
+  await assert.rejects(link.send(OWNER_PEER, uploadChunk(randomUUID(), 0), c.options()), /PERMISSION_DENIED/);
+  h.guest.shareRegion = 'global';
+  assert.equal(h.owner.linkOpens.length, 0);
+  assert.equal(h.remoteAgentInvokes().length, 0);
+
+  const firstUpload = randomUUID();
+  const coldResults = await Promise.all(Array.from({ length: chunks }, (_, index) => link.send(OWNER_PEER, uploadChunk(firstUpload, index), c.options())));
+  assert.ok(coldResults.every(result => result.ok));
+  assert.equal(h.owner.linkOpens.length, 1);
+  assert.equal((await link.send(OWNER_PEER, [{ op: 'open', runId: id('run-big-1'), agentKind: 'claude-code', payload: { uploadId: firstUpload, chunks, bytes: gz.length } }], c.options())).ok, true);
+  assert.equal(h.owner.linkOpens.length, 1);
+
+  h.ownerCloseLink('user');
+  await until(() => link.connectionStamp(OWNER_PEER) === null, 'owner link closed for recovery');
+  for (const args of [call('recover-call'), poll, reply, close]) {
+    await assert.rejects(link.send(OWNER_PEER, args, c.options()), /link is not open/);
+  }
+  assert.equal(h.owner.linkOpens.length, 1);
+
+  const secondUpload = randomUUID();
+  for (let index = 0; index < chunks; index++) {
+    assert.equal((await link.send(OWNER_PEER, uploadChunk(secondUpload, index), c.options())).ok, true);
+  }
+  assert.equal(h.owner.linkOpens.length, 2);
+  assert.equal((await link.send(OWNER_PEER, [{ op: 'open', runId: id('run-big-2'), agentKind: 'claude-code', payload: { uploadId: secondUpload, chunks, bytes: gz.length } }], c.options())).ok, true);
+
+  const thirdUpload = randomUUID();
+  h.owner.holdNext = 1;
+  const racedChunk = link.send(OWNER_PEER, uploadChunk(thirdUpload, 0), c.options());
+  void racedChunk.catch(() => undefined);
+  await until(() => h.owner.held.length === 1, 'owner holds raced upload chunk');
+  h.dropGuestSocket();
+  await assert.rejects(racedChunk);
+  await until(() => h.host.state().status === 'online' && h.sockets.has('host'), 'guest reconnected');
+  await h.owner.held.shift()!.release();
+  const countBeforeWait = h.remoteAgentInvokes().length;
+  // real-wait: a written chunk whose connection dropped has no replay event, so wait briefly to ensure no resend reaches the owner.
+  await new Promise(resolve => setTimeout(resolve, 600));
+  assert.equal(h.remoteAgentInvokes().length, countBeforeWait);
+
+  const fourthUpload = randomUUID();
+  assert.equal((await link.send(OWNER_PEER, uploadChunk(fourthUpload, 0), c.options())).ok, true);
+  const invokesBeforeRevoke = h.remoteAgentInvokes().length;
+  h.guest.host = null;
+  await assert.rejects(link.send(OWNER_PEER, uploadChunk(fourthUpload, 1), c.options()), /PERMISSION_DENIED/);
+  await assert.rejects(link.send(OWNER_PEER, [{ op: 'open', runId: id('run-revoked'), agentKind: 'claude-code', payload: { uploadId: fourthUpload, chunks, bytes: gz.length } }], c.options()), /PERMISSION_DENIED/);
+  assert.equal(h.remoteAgentInvokes().length, invokesBeforeRevoke);
 });
 
 test('the share conversation send port stays dormant: nothing outside device-link uses it', () => {
@@ -182,7 +271,7 @@ test('the share conversation send port stays dormant: nothing outside device-lin
     'apps/host/src/device-link/shareGuestOutboundLinkCore.test.ts',
     'apps/host/src/device-link-share-guest-outbound.test.ts',
     'apps/host/src/test-support/share-guest-outbound-link.ts',
-    'apps/host/src/assembly/provider-share-guest-outbound-link.test.ts',
+    'apps/host/src/assembly/provider-share-guest-outbound-link.test.ts', 'apps/host/src/device-link-share-executor-link.test.ts',
   ]);
   const hits: string[] = [];
   const walk = (dir: string) => {

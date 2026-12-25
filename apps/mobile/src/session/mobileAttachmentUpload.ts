@@ -734,6 +734,7 @@ export async function uploadMobileAttachmentFromFile(
       encrypted = await tryUploadEncryptedMobileMedia({ deviceId: options.deviceId,
         size: candidate.size, contentType: effectiveUploadMimeType(candidate.mimeType), signal: options.signal,
         assertCurrent,
+        onProgress: reportProgress,
         read: async (offset, length) => {
           if (!options.deps?.readFileChunk && (options.deps?.openFile || snapshot.uri.startsWith('file://'))) {
             if (!nativeEncryptedReadHandle) {

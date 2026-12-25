@@ -20,6 +20,15 @@
     "unavailable": "设置助手未能开启",
     "manual": "请核管理员已装同版 Cindy 后台服务于 /opt/cindy-host，且终端可用。亦可于已核之安装目录运行 {{command}}。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "后台服务之时，暂不可于他机运行",
+      "share": "后台服务之时，暂不可用共享之模型",
+      "shareCrossRegion": "后台服务之时，暂不可用跨区共享之模型",
+      "ssh": "后台服务之时，暂不可用 SSH 远程项目"
+    },
+    "providerGroup": "后台服务之时，暂不可用电脑组"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "已接本机 Cindy 后台",
     "SERVICE_HISTORY": "桌面与远端共用诸务。虽退桌面，后台仍行。旧录另存，停用开机服务，重启 Cindy 即可阅之。",
@@ -223,7 +232,9 @@
     "connectMessage": "许「{{app}}」用 Cindy 乎？",
     "connectDetail": "此应用程序可览模型与供方之目录、自立运行并供工具。原生运行可依今系统用户之权柄读写文件、运行命令；工作目录不限其访问之范围。供方凭证留于 Cindy。可于 规制 → 远程连接 → 此机应用程序之连接 中逐一撤其连接。",
     "cancel": "罢",
-    "allow": "许连",
+    "allowAlways": "永许",
+    "allowOnce": "暂许一次",
+    "deny": "却之",
     "revokeMessage": "撤所有此机应用程序之连接乎？",
     "revokeDetail": "此机应用程序之连接将尽失效，方行之接入差事将止。需时可再请连接。",
     "clientIdentity": "应用程序自报编号：{{id}}\n版本：{{version}}\n名与编号皆申请方自供，非 Cindy 已验其发行者。",
@@ -3516,6 +3527,10 @@
       "storage": {
         "dialogueDirectoryTitle": "言谈工作区",
         "dialogueDirectoryDescription": "仅用于新开差事，旧卷仍居原处。",
+        "engineRoot": "Claude Code 与 Codex 下载之所",
+        "engineRootHint": "重启乃效，旧档不移。",
+        "engineRootUnavailable": "引擎或其目录未能核验。请重接磁盘，或于「设置 → 关于」易其目录，再启应用。",
+        "engineRootError": "此处不可用，请择可写之空目录。",
         "projectsRootTitle": "新案存放处",
         "projectsRootInferred": "荐",
         "projectsRootDefault": "常例",
@@ -8942,7 +8957,7 @@
           "reasonExpired": "云主机期满，续费后方可更新。",
           "reasonReleaseUnavailable": "暂未能取新版，请稍后再试。",
           "reasonUnsupported": "此云主机暂不可于此更新。",
-          "reasonHostOutdated": "此云主机之 Cindy 后台服务版本过旧，不可在线更新。于网页控制台重装系统一次，即可在线更新；重装将清系统盘之环境与文档。",
+          "reasonHostOutdated": "此云主机之 Cindy 后台服务版本过旧，须重装系统方可在线更新。重装将清系统盘，请先于网页控制台查明所留，另存要件。",
           "outcomeUpdated": "已升至 {{version}}。",
           "outcomeAlreadyCurrent": "已臻最新，无须更新。",
           "outcomeBusy": "有差事方行，故未更新。",
@@ -10971,6 +10986,11 @@
         "uiHost": "于 Cindy 提供界面及宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "点法器时，读此答。",
+            "append": "点法器时，读此答，旁附新文。",
+            "transform": "点法器时，读此答，可暂隐其文、易其次序或改其所示。"
+          },
           "composerPet": "置宠于输入框上，知指针相移、录入动静、光标所在与任务之态，不取文辞。",
           "viewScope": "提供法器页面（{{scope}}）",
           "view": "显示{{scope}}页面，使用资源「{{name}}」",
@@ -12061,7 +12081,14 @@
         "saveFailed": "未能存之，连接或已变更。请依今之清单重择。",
         "keepThis": "留此连接",
         "keepThese": "留此诸连接"
-      }
+      },
+      "oauthNotAuthorized": "未授权",
+      "oauthNeedsRelogin": "须复登入",
+      "oauthAuthorize": "授权",
+      "oauthRelogin": "复登入",
+      "oauthDisconnect": "断之",
+      "oauthDisconnected": "已断 OAuth 授权",
+      "oauthActionFailed": "OAuth 授权未成，请再试。"
     },
     "remotePermission": {
       "label": "权柄之式",
@@ -17350,7 +17377,10 @@
           "dirUnmapped": "此差事所在之目录已不属任何一案，此讯未行。请于侧栏将其目录增为一案，再遣一次。",
           "worktreeRetry": "独立 worktree 未备，项目未改。可重发再试。",
           "preparingWorktree": "方备 worktree…",
-          "preparingWorktreeProgress": "方备 worktree（{{percent}}%）…"
+          "preparingWorktreeProgress": "方备 worktree（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} 之模型今不可用，此讯未行。请于 {{appName}} 之「规制 → 模型供方 → 智能路由」为其另择一模型，再遣一次。",
+          "companionNoModel": "{{name}} 尚无可用之模型，此讯未行。请于 {{appName}} 之「规制 → 模型供方 → 智能路由」为其择一模型，再遣一次。",
+          "companionUnavailable": "司答之同伴今不可用，此讯未行。请于 {{appName}} 之「规制 → IM 机器人」重择「得讯之后」所付，再遣一次。"
         }
       },
       "wecom": {
@@ -18210,11 +18240,14 @@
         "action": "览付费之法"
       },
       "groupQuota": {
-        "short": "余 {{amount}}",
+        "dailyExhausted": "今日已尽",
+        "dailyUsed": "今日已用 / 日限",
+        "dailyShared": "同组诸模型共此日额",
+        "dailyShort": "今余 {{amount}}",
+        "short": "月余 {{amount}}",
         "exhausted": "本月已尽",
         "details": "模型组配额详情",
         "remainingAmount": "尚余 {{amount}}",
-        "remainingPercent": "本月尚余 {{percent}}",
         "usedTotal": "本月所用 / 总额",
         "models": "组中模型",
         "reset": "重置之时：{{at}}",
@@ -22358,6 +22391,9 @@
           "reviewRequired": "待审"
         },
         "checksTotal": "凡 {{count}} 项",
+        "cancelled": "已撤",
+        "timedOut": "逾时",
+        "notPassed": "未过",
         "failed": "未成",
         "passed": "已过",
         "pending": "方行",
@@ -24721,6 +24757,7 @@
       "visibilityPublicTitle": "公",
       "visibilityPublicDesc": "凡用户皆可见 · 预设",
       "versionLabel": "版号",
+      "numericVersionHint": "SKILL.md 版本号为数字，末尾零或失。发布前请核正版本号；于 SKILL.md 中为版本号加引号可保留原值。",
       "versionFormatHint": "格式：x.y.z (如 1.0.1)",
       "categoryLabel": "标签",
       "categoryPlaceholder": "请择标签（可略）",
@@ -27636,6 +27673,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "复原文",
     "settings": "法器设定",
     "save": "存定",
     "settingsFailed": "法器设定未能读取或存定，请重开此页。",
@@ -27692,7 +27730,11 @@
     "customMcp": "自定 MCP",
     "sourceLabel": "来源",
     "signatureLabel": "签名",
-    "fullscreen": "满屏"
+    "fullscreen": "满屏",
+    "unauthorized": "MCP 服务器须授权（HTTP 401）。请于设置中授之。",
+    "httpClientError": "MCP 服务器拒其请，请核其址与设置。",
+    "httpServerError": "MCP 服务器返服务器之谬，请稍后再试。",
+    "networkError": "未能达 MCP 服务器，请核其网而后试。"
   },
   "richAnswer": {
     "rejection": {
@@ -28605,6 +28647,10 @@
       "title": "Cindy 前次窗程为外所止",
       "description": "窗程为他程序或系统强止，致 Cindy 闭。欲究其因乎？将取退出之记与已隐敏文之日志，备为差事草稿，阅定乃发。"
     },
+    "rendererCrashed": {
+      "title": "Cindy 前次界面进程崩矣",
+      "description": "主窗界面进程崩，致 Cindy 闭。欲究其因乎？将取退出之记与已隐敏文之日志，备为差事草稿，阅定乃发。"
+    },
     "diagnose": "诊断其因",
     "later": "暂置",
     "logExcerpt": "相关日志（节录，或有未全）",
@@ -29274,7 +29320,8 @@
     "saveFailed": "规制未存，请重行之。",
     "archivedNotice": "已自动封存 {{count}} 件闲置差事",
     "undo": "复原",
-    "undoFailed": "未能复原，请於已封存差事中恢复。"
+    "undoFailed": "未能复原，请於已封存差事中恢复。",
+    "undoPartial": "仅复原 {{restored}} / {{total}} 件差事，余者请於已封存差事中查看。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
@@ -29468,7 +29515,7 @@
       "rebootTitle": "重启「{{name}}」乎？",
       "rebootDescription": "重启将暂断方行差事与连线，毕则自复在线。",
       "reinstallTitle": "重装「{{name}}」之系统乎？",
-      "reinstallDescription": "重装将清系统盘之环境与文档，复归初像。续行将赴网页控制台确认。",
+      "reinstallDescription": "重装将清系统盘。虽择保留数据，个人目录之外诸文件及 Docker 数据卷亦不复原。请先备份要件，再赴网页控制台确认。",
       "reinstallAction": "赴控制台重装"
     },
     "reconnect": {
