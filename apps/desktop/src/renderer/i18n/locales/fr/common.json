@@ -13090,10 +13090,10 @@
       "sessionValueLabel": "Valeur de la tâche {{cost}}",
       "planCreditsLine": "{{plan}} · {{credits}} crédits restants",
       "planLine": "Forfait {{plan}}",
-      "creditsLine": "{{credits}} crédits restants",
-      "balanceAvailable": "Solde disponible",
-      "balanceDepleted": "Solde épuisé",
-      "balanceUnlimited": "Solde illimité",
+      "creditsLine": "{{credits}} crédits supplémentaires restants",
+      "balanceAvailable": "Crédits supplémentaires disponibles",
+      "balanceDepleted": "Aucun crédit supplémentaire disponible",
+      "balanceUnlimited": "Crédits supplémentaires illimités",
       "resetCreditsAvailableLine": "Réinitialisations disponibles : {{count}}",
       "resetCreditEarliestExpiryLine": "Expiration la plus proche : {{at}}",
       "windowLine": "{{label}} : {{remaining}} restant ({{used}} utilisé)",
@@ -18476,11 +18476,14 @@
         "action": "Voir les options de facturation"
       },
       "groupQuota": {
-        "short": "Reste {{amount}}",
+        "dailyExhausted": "Limite quotidienne atteinte",
+        "dailyUsed": "Utilisé aujourd’hui / Limite quotidienne",
+        "dailyShared": "Ces modèles partagent le même quota quotidien",
+        "dailyShort": "Reste du jour {{amount}}",
+        "short": "Reste du mois {{amount}}",
         "exhausted": "Quota mensuel épuisé",
         "details": "Détails du quota du groupe",
         "remainingAmount": "Il reste {{amount}}",
-        "remainingPercent": "Il reste {{percent}}",
         "usedTotal": "Utilisé ce mois-ci / total",
         "models": "Modèles de ce groupe",
         "reset": "Réinitialisation le {{at}}",
@@ -22303,6 +22306,7 @@
         "openInFinder": "Ouvrir dans le Finder",
         "openInExplorer": "Ouvrir dans l’Explorateur de fichiers",
         "openInFileManager": "Ouvrir dans le gestionnaire de fichiers",
+        "showHiddenProject": "Afficher à nouveau ce projet dans la barre latérale ?",
         "newInDirectory": "Nouvelle tâche dans ce répertoire",
         "copyDeepLink": "Copier le lien du projet",
         "search": "Rechercher des tâches"
@@ -29805,7 +29809,8 @@
     "saveFailed": "Réglages non enregistrés. Réessayez.",
     "archivedNotice": "Tâches inactives archivées automatiquement : {{count}}",
     "undo": "Annuler",
-    "undoFailed": "Annulation impossible. Restaurez les tâches depuis les archives."
+    "undoFailed": "Annulation impossible. Restaurez les tâches depuis les archives.",
+    "undoPartial": "{{restored}} sur {{total}} tâches restaurées. Consultez les archives pour le reste."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

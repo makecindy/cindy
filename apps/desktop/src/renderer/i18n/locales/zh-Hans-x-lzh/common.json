@@ -12918,10 +12918,10 @@
       "sessionValueLabel": "此差事价值 {{cost}}",
       "planCreditsLine": "{{plan}} · 余 {{credits}} credits",
       "planLine": "所订 {{plan}}",
-      "creditsLine": "余 {{credits}} credits",
-      "balanceAvailable": "余资可用",
-      "balanceDepleted": "余资已罄",
-      "balanceUnlimited": "余资无限",
+      "creditsLine": "额外 credits 余 {{credits}}",
+      "balanceAvailable": "额外 credits 可用",
+      "balanceDepleted": "无可用之额外 credits",
+      "balanceUnlimited": "额外 credits 无上限",
       "resetCreditsAvailableLine": "可复初：{{count}} 次",
       "resetCreditEarliestExpiryLine": "最先逾期：{{at}}",
       "windowLine": "{{label}} 余 {{remaining}} (已用 {{used}})",
@@ -18210,11 +18210,14 @@
         "action": "览付费之法"
       },
       "groupQuota": {
-        "short": "余 {{amount}}",
+        "dailyExhausted": "今日已尽",
+        "dailyUsed": "今日已用 / 日限",
+        "dailyShared": "同组诸模型共此日额",
+        "dailyShort": "今余 {{amount}}",
+        "short": "月余 {{amount}}",
         "exhausted": "本月已尽",
         "details": "模型组配额详情",
         "remainingAmount": "尚余 {{amount}}",
-        "remainingPercent": "本月尚余 {{percent}}",
         "usedTotal": "本月所用 / 总额",
         "models": "组中模型",
         "reset": "重置之时：{{at}}",
@@ -21947,6 +21950,7 @@
         "openInFinder": "于访达中启之",
         "openInExplorer": "于资源管理器中启之",
         "openInFileManager": "于卷管理器中启之",
+        "showHiddenProject": "复显此项目于侧栏乎？",
         "newInDirectory": "于此目录新开差事",
         "copyDeepLink": "录案之链接",
         "search": "寻差事"
@@ -29273,7 +29277,8 @@
     "saveFailed": "规制未存，请重行之。",
     "archivedNotice": "已自动封存 {{count}} 件闲置差事",
     "undo": "复原",
-    "undoFailed": "未能复原，请於已封存差事中恢复。"
+    "undoFailed": "未能复原，请於已封存差事中恢复。",
+    "undoPartial": "仅复原 {{restored}} / {{total}} 件差事，余者请於已封存差事中查看。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

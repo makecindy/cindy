@@ -12918,10 +12918,10 @@
       "sessionValueLabel": "작업 가치 {{cost}}",
       "planCreditsLine": "{{plan}} · {{credits}} credits 남음",
       "planLine": "플랜 {{plan}}",
-      "creditsLine": "{{credits}} credits 남음",
-      "balanceAvailable": "잔액 사용 가능",
-      "balanceDepleted": "잔액 소진",
-      "balanceUnlimited": "잔액 무제한",
+      "creditsLine": "추가 크레딧 {{credits}} 남음",
+      "balanceAvailable": "추가 크레딧 사용 가능",
+      "balanceDepleted": "사용 가능한 추가 크레딧 없음",
+      "balanceUnlimited": "추가 크레딧 무제한",
       "resetCreditsAvailableLine": "사용 가능한 재설정: {{count}}회",
       "resetCreditEarliestExpiryLine": "가장 빠른 만료: {{at}}",
       "windowLine": "{{label}} {{remaining}} 남음 ({{used}} 사용)",
@@ -18210,11 +18210,14 @@
         "action": "결제 방법 보기"
       },
       "groupQuota": {
-        "short": "{{amount}} 남음",
+        "dailyExhausted": "일일 한도 소진",
+        "dailyUsed": "오늘 사용량 / 일일 한도",
+        "dailyShared": "같은 그룹의 모델이 일일 할당량을 공유합니다",
+        "dailyShort": "오늘 잔여 {{amount}}",
+        "short": "이번 달 잔여 {{amount}}",
         "exhausted": "이번 달 할당량 소진",
         "details": "그룹 할당량 상세",
         "remainingAmount": "남은 금액 {{amount}}",
-        "remainingPercent": "이번 달 {{percent}} 남음",
         "usedTotal": "이번 달 사용액 / 총액",
         "models": "그룹 내 모델",
         "reset": "초기화: {{at}}",
@@ -21947,6 +21950,7 @@
         "openInFinder": "Finder에서 열기",
         "openInExplorer": "파일 탐색기에서 열기",
         "openInFileManager": "파일 관리자에서 열기",
+        "showHiddenProject": "이 프로젝트를 사이드바에 다시 표시할까요?",
         "newInDirectory": "이 디렉터리에서 새 작업",
         "copyDeepLink": "프로젝트 링크 복사",
         "search": "작업 검색"
@@ -29273,7 +29277,8 @@
     "saveFailed": "설정이 저장되지 않았습니다. 다시 시도하세요.",
     "archivedNotice": "미사용 작업 {{count}}개를 자동 보관했습니다",
     "undo": "실행 취소",
-    "undoFailed": "취소할 수 없습니다. 보관된 작업에서 복원하세요."
+    "undoFailed": "취소할 수 없습니다. 보관된 작업에서 복원하세요.",
+    "undoPartial": "{{total}}개 중 {{restored}}개 작업을 복원했습니다. 나머지는 보관된 작업에서 확인하세요."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
