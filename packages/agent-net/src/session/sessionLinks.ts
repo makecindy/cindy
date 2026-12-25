@@ -674,7 +674,11 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         (ctx) => executeWire(ctx.payload, ctx.timeoutMs, () => {}, ctx.recheckBeforeRetry,
           () => ctx.recheckBeforeRetry({ preSendOnly: true }), ctx.setUnderlyingControls),
       );
-      if (coalesced) return coalesced.catch(logAdmissionError);
+      if (coalesced) {
+        return coalesced
+          .catch(logAdmissionError)
+          .finally(() => this.listingReadCoalescer.onInvokeSettled(dst, payload.channel, payload.args));
+      }
     }
     const directGuards = () => {
       options?.preSend?.();
@@ -690,7 +694,9 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         request: diagnosticRequest,
         source: options?.diagnosticSource ?? 'client',
       },
-      options?.cancelWhileQueued, typeof payload.args?.[0] === 'string' ? payload.args[0] : undefined)).catch(logAdmissionError);
+      options?.cancelWhileQueued, typeof payload.args?.[0] === 'string' ? payload.args[0] : undefined))
+      .catch(logAdmissionError)
+      .finally(() => this.listingReadCoalescer.onInvokeSettled(dst, payload.channel, payload.args));
   }
 
   isLinkReady(dst: string): boolean { return this.peers.get(dst)?.outbound === 'open' && !!this.live(dst); }
@@ -1131,7 +1137,6 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       for (const topic of changedTopics) {
         if (peer.pendingSubscriptions.get(topic) === originalId) peer.pendingSubscriptions.delete(topic);
       }
-      this.listingReadCoalescer.onInvokeSettled(dst, channel);
       peer.pendingInvokes = Math.max(0, peer.pendingInvokes - 1);
       if (!outcome.ok && peer.pendingInvokes <= 0 && (this.live(dst)?.bufferedAmount ?? 0) <= 0) {
         this.clearDirectStallWatch(peer);
