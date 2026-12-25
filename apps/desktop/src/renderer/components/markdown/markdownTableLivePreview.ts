@@ -26,6 +26,7 @@ export const tableMenuLabelsFacet = Facet.define<TableMenuLabels, TableMenuLabel
 
 const tableMenuCleanup = new WeakMap<HTMLElement, () => void>();
 const tableFocusOutCleanup = new WeakMap<HTMLElement, () => void>();
+const tableResizeCleanup = new WeakMap<HTMLElement, () => void>();
 const closingTableViews = new WeakSet<EditorView>();
 
 const tableViewLifecycle = ViewPlugin.define((view) => {
@@ -637,6 +638,7 @@ class MarkdownTableWidget extends WidgetType {
   }
 
   destroy(dom: HTMLElement): void {
+    tableResizeCleanup.get(dom)?.();
     tableFocusOutCleanup.get(dom)?.();
     tableFocusOutCleanup.delete(dom);
     closeTableMenus(dom);
@@ -816,8 +818,9 @@ class MarkdownTableWidget extends WidgetType {
   ): void {
     event.preventDefault();
     event.stopPropagation();
-    this.commitTable(view, root, { preserveFocus: true });
+    tableResizeCleanup.get(root)?.();
 
+    const initialDoc = view.state.doc;
     const startX = event.clientX;
     const charPx = estimateCharacterWidth(root);
     const resizeStepPx = Math.max(1, charPx * 0.25);
@@ -827,7 +830,19 @@ class MarkdownTableWidget extends WidgetType {
     let nextWidths = [...startWidths];
     applyColumnWidths(root, startWidths);
 
+    const cleanup = () => {
+      document.removeEventListener('pointermove', onPointerMove, true);
+      document.removeEventListener('pointerup', onPointerUp, true);
+      document.removeEventListener('pointercancel', onPointerCancel, true);
+      window.removeEventListener('blur', onPointerCancel);
+      tableResizeCleanup.delete(root);
+    };
+
     const onPointerMove = (moveEvent: PointerEvent) => {
+      if (view.state.doc !== initialDoc) {
+        onPointerCancel();
+        return;
+      }
       moveEvent.preventDefault();
       const deltaChars = Math.round((moveEvent.clientX - startX) / resizeStepPx);
       nextWidths = [...startWidths];
@@ -835,10 +850,18 @@ class MarkdownTableWidget extends WidgetType {
       applyColumnWidths(root, nextWidths);
     };
 
+    const onPointerCancel = () => {
+      cleanup();
+      applyColumnWidths(root, startWidths);
+    };
+
     const onPointerUp = (upEvent: PointerEvent) => {
-      document.removeEventListener('pointermove', onPointerMove, true);
-      document.removeEventListener('pointerup', onPointerUp, true);
       upEvent.preventDefault();
+      if (view.state.doc !== initialDoc || root.querySelector('[data-composing]')) {
+        onPointerCancel();
+        return;
+      }
+      cleanup();
       const nextModel = readTableModelFromDom(root, this.block.model);
       const serialized = serializeMarkdownTable(nextModel, nextWidths);
       if (serialized === this.block.text) return;
@@ -850,8 +873,11 @@ class MarkdownTableWidget extends WidgetType {
       focusRebuiltTableCell(view, tableIndex, 0, columnIndex);
     };
 
+    tableResizeCleanup.set(root, cleanup);
     document.addEventListener('pointermove', onPointerMove, true);
     document.addEventListener('pointerup', onPointerUp, true);
+    document.addEventListener('pointercancel', onPointerCancel, true);
+    window.addEventListener('blur', onPointerCancel);
   }
 
   private applyTableAction(view: EditorView, root: HTMLElement, action: TableAction): void {
