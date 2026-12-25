@@ -156,8 +156,8 @@ function readPromptEstimate(start: unknown, resolved: BillingUsage): ClaudeSubag
   const cacheCreateTokens = start.cache_creation_input_tokens ?? 0;
   if (!validCount(cacheReadTokens) || !validCount(cacheCreateTokens)) return;
   const finalInputTokens = resolved.input_tokens;
-  const finalCacheReadTokens = resolved.cache_read_input_tokens ?? 0;
-  const finalCacheCreateTokens = resolved.cache_creation_input_tokens ?? 0;
+  const finalCacheReadTokens = resolved.cache_read_input_tokens;
+  const finalCacheCreateTokens = resolved.cache_creation_input_tokens;
   if (!validCount(finalInputTokens) || !validCount(finalCacheReadTokens) || !validCount(finalCacheCreateTokens)) return;
   if (inputTokens <= finalInputTokens && cacheReadTokens <= finalCacheReadTokens &&
       cacheCreateTokens <= finalCacheCreateTokens) return;
