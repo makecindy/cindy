@@ -16311,3 +16311,109 @@ test('provider group: real makerSendTransaction canRebuildClosedSession re-fence
     await h.queue.dispose();
   }
 });
+
+test('provider group: turn-executor isolates liveGroupAccount sessions across account switches, API key switches, and pool entry or exit without reusing stale runtimes', async t => {
+  t = lifoCleanup(t);
+  const id = 'group-account-iso';
+  const row = { ...groupRow(id), providerId: 'openai' };
+  let inGroup = true;
+  let nextRoute = { providerId: 'openai', agentDeviceId: null, memberKey: 'local', accountId: 'acct-a' };
+  const executor = {
+    async execute(turn, dispatch) {
+      let sent = false;
+      const settled = await dispatch(nextRoute, () => {
+        if (sent) throw new Error('[PRECONDITION_FAILED] duplicate beforeSend');
+        turn.assertSessionCurrent();
+        turn.assertCallerCurrent();
+        sent = true;
+      });
+      if (settled.kind === 'completed') {
+        assert.equal(sent, true);
+        return settled.result;
+      }
+      throw settled.error;
+    },
+  };
+  const h = createHarness({
+    readSession: async () => ({ ...row }),
+    providerGroupSend: groupSend(executor, {
+      isGroupSession: () => inGroup,
+      readRow: async () => ({ agentKind: 'claude-code', model: 'stored-model', providerId: 'openai', agentDeviceId: null, remoteHostId: null, sdkSessionId: null }),
+    }),
+  });
+  t.after(() => h.queue.dispose());
+
+  let createCount = 0;
+  let closeCount = 0;
+  const baseCreate = h.maker.createSession.bind(h.maker);
+  const baseClose = h.maker.closeSession.bind(h.maker);
+  const baseCloseIfCurrent = h.maker.closeSessionIfCurrent.bind(h.maker);
+  h.maker.createSession = async (...args) => {
+    createCount += 1;
+    const sess = await baseCreate(...args);
+    sess.providerId = args[0]?.providerId ?? null;
+    sess.agentDeviceId = args[0]?.agentDeviceId ?? null;
+    return sess;
+  };
+  h.maker.closeSession = async (...args) => {
+    closeCount += 1;
+    return baseClose(...args);
+  };
+  h.maker.closeSessionIfCurrent = async (...args) => {
+    const closed = await baseCloseIfCurrent(...args);
+    if (closed) closeCount += 1;
+    return closed;
+  };
+
+  async function runTurn(clientId, text) {
+    const prev = h.maker.getSession(id);
+    const prevSent = prev?.sent.length ?? 0;
+    await h.queue.enqueue(id, { clientId, text });
+    await waitFor(() => {
+      const cur = h.maker.getSession(id);
+      return Boolean(cur) && (cur !== prev ? cur.sent.length >= 1 : cur.sent.length >= prevSent + 1);
+    });
+    const live = h.maker.getSession(id);
+    assert.ok(live, `${clientId}: live session must exist`);
+    live.emit({ type: 'done', data: {} });
+    await waitFor(() => !h.queue.projection(id).turnInProgress && !h.queue.hasRunningTurns());
+    assert.equal(h.queue.projection(id).error ?? null, null, `${clientId}: no error`);
+    return live;
+  }
+
+  const s1 = await runTurn('t1-acct-a', 'first on acct-a');
+  assert.deepEqual([createCount, closeCount], [1, 0], 'initial pool account creates once');
+
+  const s1Again = await runTurn('t2-acct-a-same', 'continue on acct-a');
+  assert.equal(s1Again, s1, 'same subscription account reuses live session');
+  assert.deepEqual([createCount, closeCount], [1, 0], 'same subscription account does not close');
+
+  nextRoute = { providerId: 'openai', agentDeviceId: null, memberKey: 'local', accountId: 'acct-b' };
+  const s2 = await runTurn('t3-acct-b', 'switch to acct-b');
+  assert.notEqual(s2, s1, 'switching subscription account on same providerId creates a fresh session');
+  assert.deepEqual([createCount, closeCount], [2, 1], 'previous subscription account session was closed');
+
+  nextRoute = { providerId: 'openai', agentDeviceId: null, memberKey: 'local', apiConnectionId: 'api-work' };
+  const s3 = await runTurn('t4-api-key', 'switch to api key');
+  assert.notEqual(s3, s2, 'switching from subscription account to API key creates a fresh session');
+  assert.deepEqual([createCount, closeCount], [3, 2], 'subscription session was closed before API key session');
+
+  const s3Again = await runTurn('t5-api-key-same', 'continue on api key');
+  assert.equal(s3Again, s3, 'same API key reuses live session');
+  assert.deepEqual([createCount, closeCount], [3, 2], 'same API key does not close');
+
+  inGroup = false;
+  const s4 = await runTurn('t6-exit-pool', 'exit mixed pool');
+  assert.notEqual(s4, s3, 'exiting mixed pool closes stamped pool session and creates a fresh plain session');
+  assert.deepEqual([createCount, closeCount], [4, 3], 'stamped pool session was closed on non-group turn');
+
+  const s4Again = await runTurn('t7-plain-same', 'continue outside pool');
+  assert.equal(s4Again, s4, 'plain non-pool session stays open on subsequent plain turns');
+  assert.deepEqual([createCount, closeCount], [4, 3], 'plain non-pool session does not close');
+
+  inGroup = true;
+  nextRoute = { providerId: 'openai', agentDeviceId: null, memberKey: 'local', accountId: 'acct-a' };
+  const s5 = await runTurn('t8-reenter-pool', 're-enter mixed pool');
+  assert.notEqual(s5, s4, 'entering mixed pool with an account closes unstamped plain session');
+  assert.deepEqual([createCount, closeCount], [5, 4], 'plain session was closed before account-isolated session');
+});

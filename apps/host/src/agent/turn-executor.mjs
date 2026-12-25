@@ -101,6 +101,7 @@ export function createTurnExecutor(deps) {
   const histories = new Map();
   const errorReceipts = new HostTurnErrorReceipts();
   const bindings = new Map();
+  const liveGroupAccount = new WeakMap();
   const wireNotes = createWireNoteMemory();
   const log = createLogger('host-input');
   const installSessionReadHint = session => {
@@ -1243,6 +1244,7 @@ export function createTurnExecutor(deps) {
         const session = await (taskPlugins
           ? taskPlugins.createSessionWithRuntimePlugins({ ...opts }, signal)
           : deps.getMaker().createSession({ ...opts }, signal));
+        if (turn?.groupAccountKey) liveGroupAccount.set(session, turn.groupAccountKey);
         deps.assertCurrent();
         turn?.check();
         if (opts.requireRemoteRuntimeSelection) assertAccess?.();
@@ -1530,7 +1532,14 @@ export function createTurnExecutor(deps) {
   async function dispatchSelectedRoute(sessionId, turn, message, sendOpts) {
     const dispatch = (...args) => transaction.sendToAgentAccepted(...args);
     await turn.preparing;
-    if (!turn.group) return dispatchTurn(sessionId, turn, message, dispatch);
+    if (!turn.group) {
+      const live = deps.getMaker().getSession(sessionId);
+      if (live && liveGroupAccount.has(live)) {
+        await closeRuntime(sessionId);
+        turn.check();
+      }
+      return dispatchTurn(sessionId, turn, message, dispatch);
+    }
     let committed = false;
     const checkGroupSend = () => {
       turn.check();
@@ -1550,8 +1559,13 @@ export function createTurnExecutor(deps) {
         turn.reportStartFailure = hooks.failedStart;
         turn.createOpts.providerId = route.providerId;
         turn.createOpts.agentDeviceId = route.agentDeviceId ?? undefined;
+        const accountKey = !route.agentDeviceId && (route.accountId !== undefined || route.apiConnectionId !== undefined)
+          ? JSON.stringify([route.accountId ?? null, route.apiConnectionId ?? null]) : null;
+        turn.groupAccountKey = accountKey;
         const live = deps.getMaker().getSession(sessionId);
-        if (live && ((live.agentDeviceId ?? null) !== route.agentDeviceId || (live.providerId ?? null) !== route.providerId)) {
+        if (live && ((live.agentDeviceId ?? null) !== route.agentDeviceId
+          || (live.providerId ?? null) !== route.providerId
+          || (liveGroupAccount.get(live) ?? null) !== accountKey)) {
           await closeRuntime(sessionId);
           checkGroupSend();
         }
