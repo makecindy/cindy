@@ -637,7 +637,7 @@ export function BotGroupThreadListSheet({
     reads: typeof mentionReads;
     preview: ReturnType<typeof botGroupThreadPreview>;
   }>());
-  const minuteBucket = activeVisible ? Math.floor(Date.now() / 60_000) : null;
+  const now = activeVisible ? Date.now() : null;
   const { unreadRows, recentRows } = useMemo(() => {
     const cache = previewCache.current;
     const build = (list: readonly BotGroupThreadSummary[]): ThreadRowData[] => list.map(thread => {
@@ -654,7 +654,7 @@ export function BotGroupThreadListSheet({
       };
     });
     return { unreadRows: build(unread), recentRows: build(recent) };
-  }, [filter, mentionReads, minuteBucket, recent, runningIds, t, unread]);
+  }, [filter, mentionReads, now, recent, runningIds, t, unread]);
   const totalShown = unread.length + recent.length;
   const effectiveSyncing = serverIndexEnabled
     ? serverState.status === 'loading' || query.trim() !== debouncedQuery
