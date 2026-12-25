@@ -30,6 +30,7 @@ import { updateScheduleOnDevice } from '../../../renderer/features/scheduler/lib
 import { createScheduleOperations } from '../../maker-ipc/scheduleOperationsCore';
 import { DrizzleScheduleStorage, type SchedulerDrizzleDb } from '../storage.desktop';
 import { failureRecoveredSql, scheduleUnreadSessionStatus } from '../scheduleUnread.js';
+import { queryAutoRunTimings } from '../../localDb/autoRunTimings';
 
 function actualMoneyFromLegacyUsd(amountUsd: number) {
   return {
@@ -646,6 +647,7 @@ it.each(['eligible', 'paused', 'archived', 'finished', 'manual-continue', 'runni
 
 it.each([
   'unchanged', 'interval edited after inserting run', 'interval edited during runner', 'prompt edited during runner',
+  'nearby next check for multiple PRs', 'next check stretched for multiple PRs', 'webhook',
 ] as const)('settles PR watch dispatch failure when the schedule is %s', async mode => {
   const h = createStorageHarness();
   const now = 1_700_000_000_000;
@@ -673,20 +675,27 @@ it.each([
         expect(edited).toMatchObject({ scheduleRevision: dispatched!.scheduleRevision, updatedAt: dispatched!.updatedAt });
       }
       await ctx.onPreRunHookCompleted?.({
-        status: 'passed', decision: 'run', exitCode: 0, checkSucceeded: true, durationMs: 1,
+        status: 'passed', decision: 'run', exitCode: 0, checkSucceeded: true, recheckPending: true, durationMs: 1,
         stdout: 'gate passed', stderr: '', stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
       });
-      if (!await ctx.tryQuietPrGateDispatchFailure?.(sessionId, error)) notify(ctx.runId, error);
+      if (!await ctx.tryQuietRecheckDispatchFailure?.(sessionId, error)) notify(ctx.runId, error);
       throw new Error(error);
     } },
   });
   try {
     h.sqlite.exec("INSERT INTO sessions (id, title) VALUES ('task', 'PR follow-up')");
     const schedule = await h.storage.insert(baseSchedule({
-      targetSessionId: sessionId, intervalMs: 300_000, createdAt: now, updatedAt: now, nextFireAt: now + 300_000,
-      prTrigger: { url, change: 'any' }, preRunHook: { command: 'gate' },
+      targetSessionId: sessionId, intervalMs: 300_000, createdAt: now, updatedAt: now,
+      nextFireAt: now + 300_000,
+      ...(mode.endsWith('multiple PRs')
+        ? { preRunHook: { command: `gate ${url} https://github.com/o/r/pull/2` } }
+        : { prTrigger: { url, change: 'any' }, preRunHook: { command: 'gate' } }),
     }));
     await scheduler.start();
+    if (mode === 'next check stretched for multiple PRs') {
+      await h.storage.update(schedule.id, { nextFireAt: now + 3_600_000 });
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(now + 3_600_000);
+    }
     if (mode === 'interval edited after inserting run') {
       const insertRun = h.storage.insertRun.bind(h.storage);
       vi.spyOn(h.storage, 'insertRun').mockImplementation(async run => {
@@ -696,13 +705,15 @@ it.each([
         return inserted;
       });
     }
-    await scheduler.dispatchEvent(schedule.id, {
+    await scheduler.dispatchEvent(schedule.id, mode === 'webhook' ? {
+      kind: 'webhook', webhook: { events: [], omitted: 0 },
+    } : {
       kind: 'watch', trigger: { kind: 'watch', source: 'pr-status', detail: url },
       expectedSchedule: (await h.storage.get(schedule.id))!,
     });
     const [run] = await h.storage.listRuns(schedule.id);
-    expect(run).toMatchObject({ status: 'failed', triggerSource: 'pr-status', errorMsg: error });
-    if (mode === 'unchanged') {
+    expect(run).toMatchObject({ status: 'failed', triggerSource: mode === 'webhook' ? 'webhook' : 'pr-status', errorMsg: error });
+    if (mode === 'unchanged' || mode === 'nearby next check for multiple PRs') {
       expect(notify).not.toHaveBeenCalled();
       expect(run.preRunHookResult?.transientQuiet).toBe(true);
       expect(run.readAt).toBe(run.finishedAt);
@@ -717,6 +728,89 @@ it.each([
   }
 });
 
+describe.each(['timer', 'PR watch'] as const)('replanning after a quiet dispatch failure (%s)', trigger => {
+  it.each(['write fails after user edit', 'restore unread also fails', 'notification pending'] as const)('%s', async fault => {
+    const h = createStorageHarness();
+    let now = 1_700_000_000_000;
+    const url = 'https://github.com/o/r/pull/1';
+    const error = 'original pre-dispatch timeout';
+    const notification = Promise.withResolvers<void>();
+    const notifyForcedFailure = vi.fn(() => fault === 'notification pending' ? notification.promise : Promise.resolve());
+    const failed = vi.fn();
+    let settled: Promise<unknown> | undefined;
+    const update = h.storage.update.bind(h.storage);
+    const updateRun = h.storage.updateRun.bind(h.storage);
+    let replans = 0;
+    let restoreWrites = 0;
+    const scheduler = new Scheduler({
+      storage: h.storage, clock: { now: () => now }, suspendGapMs: 0,
+      generateId: () => 'recheck-run', notifyForcedFailure,
+      runner: { fire: async (_schedule, ctx) => {
+        await ctx.onPreRunHookCompleted?.({
+          status: 'passed', decision: 'run', exitCode: 0, checkSucceeded: true, recheckPending: true,
+          durationMs: 1, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false,
+          timedOut: false, aborted: false,
+        });
+        expect(await ctx.tryQuietRecheckDispatchFailure?.('task', error)).toBe(true);
+        throw new Error(error);
+      } },
+    });
+    try {
+      h.sqlite.exec("INSERT INTO sessions (id, title) VALUES ('task', 'Recheck')");
+      const schedule = await h.storage.insert(baseSchedule({
+        targetSessionId: 'task', intervalMs: 300_000, createdAt: now, updatedAt: now,
+        nextFireAt: now + 300_000,
+        ...(trigger === 'PR watch' && { prTrigger: { url, change: 'any' } }),
+        preRunHook: { command: 'check' },
+      }));
+      await scheduler.start();
+      scheduler.on('failed', failed);
+      const userNextFireAt = now + 900_000;
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected, mode) => {
+        if (patch.lastFinishedAt !== undefined && (++replans === 1 || fault !== 'write fails after user edit')) {
+          if (fault === 'write fails after user edit') await update(id, { nextFireAt: userNextFireAt });
+          throw new Error('cannot write next fire time');
+        }
+        return update(id, patch, expected, mode);
+      });
+      vi.spyOn(h.storage, 'updateRun').mockImplementation(async (id, patch) => {
+        if (Object.hasOwn(patch, 'readAt') && patch.readAt === undefined) {
+          restoreWrites++;
+          if (fault === 'restore unread also fails') throw new Error('cannot restore unread');
+        }
+        return updateRun(id, patch);
+      });
+      if (trigger === 'timer') now = (await h.storage.get(schedule.id))!.nextFireAt!;
+      const dispatch = trigger === 'timer' ? scheduler.tick() : scheduler.dispatchEvent(schedule.id, {
+        kind: 'watch', trigger: { kind: 'watch', source: 'pr-status', detail: url },
+        expectedSchedule: (await h.storage.get(schedule.id))!,
+      });
+      settled = dispatch.catch(error => error);
+      if (fault === 'notification pending') await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
+      await expect(settled).resolves.toMatchObject({ message: 'cannot write next fire time' });
+      expect(replans).toBe(1);
+      const [run] = await h.storage.listRuns(schedule.id);
+      const remainsQuiet = fault === 'restore unread also fails';
+      expect(run).toMatchObject({ status: 'failed', errorMsg: error, sessionId: 'task' });
+      expect(run.readAt).toBe(remainsQuiet ? run.finishedAt : undefined);
+      expect(run.preRunHookResult?.transientQuiet).toBe(remainsQuiet ? true : undefined);
+      expect(restoreWrites).toBe(remainsQuiet ? 2 : 1);
+      expect(failed).toHaveBeenCalledOnce();
+      expect(failed.mock.lastCall?.[0]).toMatchObject({ error });
+      expect(failed.mock.lastCall?.[0].silenced).toBeUndefined();
+      expect(notifyForcedFailure).toHaveBeenCalledExactlyOnceWith({ scheduleId: schedule.id, runId: run.id, errorMsg: error });
+      if (fault === 'write fails after user edit') {
+        expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(userNextFireAt);
+      }
+    } finally {
+      notification.resolve();
+      await settled;
+      await scheduler.stop();
+      h.close();
+    }
+  });
+});
+
 it.each(['quiet write readback', 'quiet rollback write', 'history lookup'] as const)(
   'keeps PR dispatch failures visible after a %s error', async fault => {
     const h = createStorageHarness();
@@ -726,7 +820,7 @@ it.each(['quiet write readback', 'quiet rollback write', 'history lookup'] as co
     const notify = vi.fn();
     let rollbackWrites = 0;
     const hook = {
-      status: 'passed', decision: 'run', exitCode: 0, checkSucceeded: true, durationMs: 1,
+      status: 'passed', decision: 'run', exitCode: 0, checkSucceeded: true, recheckPending: true, durationMs: 1,
       stdout: 'gate passed', stderr: '', stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
     } as const;
     if (fault !== 'history lookup') {
@@ -748,7 +842,7 @@ it.each(['quiet write readback', 'quiet rollback write', 'history lookup'] as co
       generateId: vi.fn().mockReturnValueOnce('first').mockReturnValueOnce('second'),
       runner: { fire: async (schedule, ctx) => {
         await ctx.onPreRunHookCompleted?.(hook);
-        if (!await ctx.tryQuietPrGateDispatchFailure?.(sessionId, error)) {
+        if (!await ctx.tryQuietRecheckDispatchFailure?.(sessionId, error)) {
           const [beforeNotice] = await h.storage.listRuns(schedule.id);
           notify(ctx.runId, beforeNotice, error);
         }
@@ -1401,6 +1495,25 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     } finally { close(); }
   });
 
+  it('leaves tasks with an unrecovered automation failure out of the automatic-run hold, read or not', async () => {
+    const { sqlite, db, storage, close } = createStorageHarness();
+    try {
+      sqlite.exec("INSERT INTO sessions (id, title) VALUES ('fine',''), ('broken',''), ('recovered',''), ('headless','')");
+      for (const [id, targetSessionId] of [['ok', 'fine'], ['bad', 'broken'], ['healed', 'recovered'], ['nosession', 'headless']] as const) {
+        await storage.insert(baseSchedule({ id, targetSessionId, nextFireAt: 5_000 }));
+      }
+      sqlite.exec(`INSERT INTO schedule_runs (id, schedule_id, session_id, fired_at, status, read_at) VALUES
+          ('bad-read', 'bad', 'broken', 1, 'failed', 2),
+          ('healed-fail', 'healed', 'recovered', 1, 'failed', 2),
+          ('healed-ok', 'healed', 'recovered', 3, 'success', 4),
+          ('headless-fail', 'nosession', NULL, 1, 'failed', 2)`);
+      const timings = await queryAutoRunTimings(db as unknown as Parameters<typeof queryAutoRunTimings>[0]);
+      expect([...timings.keys()].sort()).toEqual(['fine', 'recovered']);
+      expect([...(await queryAutoRunTimings(db as never, 'broken')).keys()]).toEqual([]);
+      expect([...(await queryAutoRunTimings(db as never, 'headless')).keys()]).toEqual([]);
+    } finally { close(); }
+  });
+
   it('limits hook evaluation to the newest eligible unread runs across schedules', async () => {
     const harness = createStorageHarness();
     const nativeJson = new Database(':memory:');
@@ -1536,68 +1649,62 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     }
   });
 
-  it.each(['same', 'write', 'facade', 'error'] as const)(
-    'shares only matching live sidebar statistics and releases them after settlement: %s',
-    async (change) => {
-      const harness = createStorageHarness();
-      const first = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      try {
-        await harness.storage.insert(baseSchedule({ id: 'sch-shared-stats' }));
-        await harness.storage.insertRun({ id: 'run-shared-stats', scheduleId: 'sch-shared-stats', status: 'success', firedAt: 1 });
-        let scans = 0;
-        const transport: DbTransport = {
-          async send<R>(op: string, args: unknown): Promise<R> {
-            const { sql: query, params } = args as { sql: string; params: unknown[] };
-            if (op === 'run' || op === 'rawRun') {
-              const info = harness.sqlite.prepare(query).run(...params);
-              return { changes: info.changes, lastInsertRowid: Number(info.lastInsertRowid) } as R;
-            }
-            if (op !== 'rawAll') throw new Error('unexpected operation: ' + op);
-            const rows = harness.sqlite.prepare(query).raw().all(...params);
-            if (query.includes('coalesce(max(') && query.includes('fired_at') && query.includes('read_at')) {
-              if (++scans === 1) {
-                first.resolve();
-                await release.promise;
-                if (change === 'error') throw new Error('temporary read failure');
-              }
-            }
-            return rows as R;
-          },
-          on() {},
-          onTerminated() {},
-          async close() {},
-        };
-        let db = createDrizzleProxy(transport) as SchedulerDrizzleDb;
-        const storage = new DrizzleScheduleStorage(() => db);
-        const full = storage.listSidebarIndexRuns();
-        await first.promise;
-        if (change === 'write') {
-          await storage.insertRun({ id: 'post-write', scheduleId: 'sch-shared-stats', status: 'success', firedAt: 2 });
-        } else if (change === 'facade') {
-          db = createDrizzleProxy(transport) as SchedulerDrizzleDb;
-        }
-        const compact = storage.listSidebarIndexRuns({ compact: true });
-        const results = Promise.allSettled([full, compact]);
-        await new Promise<void>(resolve => setImmediate(resolve));
-        release.resolve();
-        if (change === 'error') {
-          expect((await results).map(r => r.status)).toEqual(['rejected', 'rejected']);
-        } else {
-          const [fullRows, compactRows] = await Promise.all([full, compact]);
-          expect(fullRows.some(r => r.runId === 'run-shared-stats')).toBe(true);
-          expect(compactRows).toEqual([]);
-        }
-        const beforeFresh = change === 'write' || change === 'facade' ? 2 : 1;
-        expect(scans).toBe(beforeFresh);
-        await storage.listSidebarIndexRuns({ compact: true });
-        expect(scans).toBe(beforeFresh + 1);
-      } finally {
-        release.resolve();
-        harness.close();
-      }
-    },
-  );
+  it('validates a cached sidebar index without scanning scheduler tables', async () => {
+    const queries: Array<{ query: string; params: unknown[] }> = [];
+    const harness = createStorageHarness(queries);
+    try {
+      await harness.storage.insert(baseSchedule({ id: 'sch-revision' }));
+      await harness.storage.insertRun({
+        id: 'run-revision',
+        scheduleId: 'sch-revision',
+        status: 'skipped',
+        firedAt: 1,
+      });
+      const first = await harness.storage.listSidebarIndexRuns();
+      queries.length = 0;
+      const second = await harness.storage.listSidebarIndexRuns();
+      expect(second).toBe(first);
+      expect(queries.map((entry) => entry.query)).toEqual([expect.stringMatching(/pragma_data_version/i)]);
+    } finally {
+      harness.close();
+    }
+  });
+
+  it('rebuilds the sidebar index after another connection changes scheduler rows', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sidebar-index-revision-'));
+    const path = join(dir, 'schedule.sqlite');
+    const first = createStorageHarness(undefined, path);
+    const second = new Database(path);
+    try {
+      await first.storage.insert(baseSchedule({ id: 'sch-other-connection', nextFireAt: 100 }));
+      await first.storage.insertRun({
+        id: 'run-other-connection',
+        scheduleId: 'sch-other-connection',
+        status: 'running',
+        firedAt: 1,
+      });
+      const cached = await first.storage.listSidebarIndexRuns();
+      expect(await first.storage.listSidebarIndexRuns()).toBe(cached);
+
+      second.prepare(
+        "UPDATE schedule_runs SET status = 'success', finished_at = 2 WHERE id = 'run-other-connection'",
+      ).run();
+      const afterRun = await first.storage.listSidebarIndexRuns();
+      expect(afterRun).not.toBe(cached);
+      expect(afterRun.find((run) => run.runId === 'run-other-connection')?.status).toBe('success');
+
+      second.prepare(
+        "UPDATE schedules SET next_fire_at = 200 WHERE id = 'sch-other-connection'",
+      ).run();
+      const afterSchedule = await first.storage.listSidebarIndexRuns();
+      expect(afterSchedule).not.toBe(afterRun);
+      expect(afterSchedule.find((run) => run.runId === 'run-other-connection')?.nextFireAt).toBe(200);
+    } finally {
+      second.close();
+      first.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it('coalesces concurrent listSidebarIndexRuns reads without parallel fan-out and isolates post-write reads', async () => {
     const harness = createStorageHarness();

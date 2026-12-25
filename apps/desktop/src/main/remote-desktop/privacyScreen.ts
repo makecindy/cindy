@@ -84,7 +84,7 @@ export class PrivacyScreen {
     ) =>
       watchPrivacyInput(localInput, () => failed(true), undefined, pointer, maskWindowIds),
     private readonly options: {
-      html?: () => string;
+      html?: () => string | Promise<string>;
       nonActivating?: boolean;
       heldInput?: () => void;
       failed?: () => void | Promise<void>;
@@ -254,8 +254,9 @@ export class PrivacyScreen {
     const generation = ++this.generation;
     const windowGeneration = ++this.windowGeneration;
     const created: BrowserWindow[] = [];
-    const html =
-      this.options.html?.() ?? privacyScreenHtml(t('privacyExit.status'), t('privacyExit.hint'));
+    const html = this.options.html
+      ? await this.options.html()
+      : privacyScreenHtml(t('privacyExit.status'), t('privacyExit.hint'));
     this.page = html;
     const taskbar = windowsTaskbarWorkaround();
     try {

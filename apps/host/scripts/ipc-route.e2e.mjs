@@ -335,6 +335,8 @@ try {
     assert.equal(sent.length, requestsBefore);
   }
   const upgradedV2Channels = new Set([
+    'maker:model-compaction:set', 'maker:model-context-limit:get',
+    'maker:model-context-limit:reset', 'maker:model-context-limit:set',
     'maker:model-price-override:get', 'maker:model-price-override:reset', 'maker:model-price-override:set',
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
     'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',

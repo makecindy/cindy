@@ -4,13 +4,18 @@ import {
   REMOTE_AGENT_POLL_MIN_BYTES,
   REMOTE_AGENT_READ_WAIT_MS,
   parseRemoteAgentPollResult,
+  type InvokeRequestTiming,
   type RemoteAgentWalkApproval,
   type RemoteAgentErrorInfo,
   type RemoteAgentPollResult,
 } from '@cindy/device-link';
 import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
 
-export type RemoteAgentInvoke = (args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }) => Promise<unknown>;
+export type RemoteAgentInvoke = (args: unknown[], options?: {
+  preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void;
+  onRequestTiming?: (timing: InvokeRequestTiming) => void;
+  assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal;
+}) => Promise<unknown>;
 
 export const REMOTE_AGENT_READ_GIVE_UP_MS = 2 * 60_000;
 export const REMOTE_AGENT_CONGESTED_GIVE_UP_MS = 5 * 60_000;
@@ -98,7 +103,7 @@ export function isSharedTaskAuthorizationDenied(error: unknown): boolean {
   return /\[REMOTE_AGENT_INVALID\] this shared task is not authorized on this computer/i.test(message);
 }
 
-function isAuthoritativeShareAuthRevocation(error: unknown): boolean {
+export function isAuthoritativeShareAuthRevocation(error: unknown): boolean {
   const info = remoteAgentErrorFrom(error);
   const rawCode = (error as { code?: unknown } | null)?.code;
   const code = typeof rawCode === 'string' && rawCode !== 'IPC_ERROR' ? rawCode : info.code;

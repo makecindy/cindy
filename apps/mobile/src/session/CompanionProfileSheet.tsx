@@ -694,7 +694,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const openArtifactTask = (taskId: string) => { pendingTask.current = taskId; onClose(); };
   const confirm = (target: ProfilePanel | null) => { setConfirmation(target); if (target && (target.id === 'delete' || page === 'home')) { setValues({}); setEditing(false); } };
   const selectEditorPanel = (item: ProfilePanel) => { setEditorPanel(item.id); setValues(item.values); setEditing(false); };
-  const retry = () => { if (page === 'editor') void retryEditor(); else void refresh(); };
+  const retry = () => { if (page === 'editor') { void retryEditor(); if (automations.error) automations.retry(); } else void refresh(); };
   const modelPicker = (
     <MountOnFirstOpen open={visible && (modelStage === 'closing-profile' || modelStage === 'picker')}>
       {() => (
@@ -779,7 +779,8 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
         <NativeSwitch accessibilityLabel={label(row.title)} value={row.on} disabled={!online || !!automations.pending}
           onValueChange={on => automations.toggle(row.id, on)} seedColor={colors.inputCaret} />
       </View>)}</View>
-    </View> : null;
+    </View> : automations.emptyText ? noteText(automations.emptyText)
+    : automations.error ? error ? <></> : <View style={styles.field} testID="companionProfile.automationsError"><View accessibilityRole="alert">{noteText(t('devices.resources.loadFailed'))}<MainWindowActionButton action={{ label: t('devices.resources.retry'), disabled: !online, onPress: automations.retry }} /></View></View> : null;
   const editorView = panel?.id === 'automations' && page === 'editor' ? automationsView ?? spinner : panel ? <>
     {formPanel(panel)}
     {editor?.panels.filter(item => item.id === 'remove' && item.action).map(item => <View key={item.id} style={styles.group}>{actionRow(item, () => confirm(item), true)}</View>)}

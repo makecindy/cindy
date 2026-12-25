@@ -64,14 +64,19 @@ export function WechatBotSection({
   onToggle,
   companion,
   host,
+  onReadFailed,
 }: {
   expanded: boolean;
   onToggle: () => void;
   companion?: { id: string; name: string };
   host?: { name: string; api: Window['electronAPI']['wechatBot'] };
+  onReadFailed?: (failed: boolean) => void;
 }) {
   const controller = useWechatBot(host?.api);
+  const { unread } = controller;
+  useEffect(() => onReadFailed?.(unread === 'failed'), [onReadFailed, unread]);
   const [routeSummary, setRouteSummary] = useImChannelSettingsSummary('wechat');
+  if (unread) return null;
   return (
     <WechatBotSectionView
       expanded={expanded}
