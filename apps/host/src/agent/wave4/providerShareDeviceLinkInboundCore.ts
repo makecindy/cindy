@@ -183,25 +183,47 @@ export function createProviderShareDeviceLinkInboundCore(
   let closed = false;
   let generation = 0;
   let activeBinding: ActiveBindingToken | null = null;
+  const pendingDetach = new Set<ActiveBindingToken>();
+  const closedStaleHandles = new WeakSet<object>();
 
-  const liveHost = (): DeviceLinkShareInboundHostPorts | null => {
-    if (closed || !activeBinding || activeBinding.disposed) return null;
-    return activeBinding.host;
-  };
+  const isTokenCurrent = (token: ActiveBindingToken | null): token is ActiveBindingToken =>
+    token !== null && !closed && !token.disposed && activeBinding === token;
+
+  const liveToken = (): ActiveBindingToken | null => (isTokenCurrent(activeBinding) ? activeBinding : null);
+
+  const liveHost = (): DeviceLinkShareInboundHostPorts | null => liveToken()?.host ?? null;
+
+  async function closeStaleHandleOnce(handle: unknown): Promise<void> {
+    if (!handle || typeof handle !== 'object') return;
+    if (closedStaleHandles.has(handle)) return;
+    closedStaleHandles.add(handle);
+    const closeFn = (handle as { close?: unknown }).close;
+    if (typeof closeFn !== 'function') return;
+    try {
+      await (closeFn as () => Promise<unknown>).call(handle);
+    } catch { }
+  }
 
   const builtinProxy: HostBuiltinRemoteHosting = {
     isAgentAvailable: kind => liveHost()?.builtin?.isAgentAvailable(kind) ?? false,
     startHosted: async input => {
-      const host = liveHost();
-      if (!host) notBound();
-      if (!host.builtin) builtinUnavailable();
-      return host.builtin.startHosted(input);
+      const token = liveToken();
+      if (!token) notBound();
+      if (!token.host.builtin) builtinUnavailable();
+      const handle = await token.host.builtin.startHosted(input);
+      if (!isTokenCurrent(token)) {
+        await closeStaleHandleOnce(handle);
+        notBound();
+      }
+      return handle;
     },
     forkHosted: async (kind, forkOptions) => {
-      const host = liveHost();
-      if (!host) notBound();
-      if (!host.builtin) builtinUnavailable();
-      return host.builtin.forkHosted(kind, forkOptions);
+      const token = liveToken();
+      if (!token) notBound();
+      if (!token.host.builtin) builtinUnavailable();
+      const result = await token.host.builtin.forkHosted(kind, forkOptions);
+      if (!isTokenCurrent(token)) notBound();
+      return result;
     },
     bindOwnerProviderRoute: (hostSessionId, providerId, allowsModel) => {
       const host = liveHost();
@@ -218,25 +240,28 @@ export function createProviderShareDeviceLinkInboundCore(
       return host?.builtin ? host.builtin.readHostedSessionProvider(hostSessionId) : null;
     },
     purgeHostedTranscripts: async (hostSessionIds, nativeIds) => {
-      const host = liveHost();
-      if (!host) notBound();
-      if (!host.builtin) builtinUnavailable();
-      return host.builtin.purgeHostedTranscripts(hostSessionIds, nativeIds);
+      const token = liveToken();
+      if (!token) notBound();
+      if (!token.host.builtin) builtinUnavailable();
+      await token.host.builtin.purgeHostedTranscripts(hostSessionIds, nativeIds);
+      if (!isTokenCurrent(token)) notBound();
     },
     providerAccess: {
       resolve: async (...args) => {
-        const host = liveHost();
-        if (!host?.builtin) return null;
-        return host.builtin.providerAccess.resolve(...args);
+        const token = liveToken();
+        if (!token?.host.builtin) return null;
+        const resolved = await token.host.builtin.providerAccess.resolve(...args);
+        return isTokenCurrent(token) ? resolved : null;
       },
       isAllowed: (...args) => {
         const host = liveHost();
         return host?.builtin ? host.builtin.providerAccess.isAllowed(...args) : false;
       },
       models: async (...args) => {
-        const host = liveHost();
-        if (!host?.builtin?.providerAccess.models) return [];
-        return host.builtin.providerAccess.models(...args);
+        const token = liveToken();
+        if (!token?.host.builtin?.providerAccess.models) return [];
+        const list = await token.host.builtin.providerAccess.models(...args);
+        return isTokenCurrent(token) ? list : [];
       },
       restricted: (...args) => {
         const host = liveHost();
@@ -283,9 +308,10 @@ export function createProviderShareDeviceLinkInboundCore(
       supportsHostToolsOnly: (providerId: string) => liveHost()?.pluginEngines.supportsHostToolsOnly(providerId) ?? false,
       isOffered: (providerId: string, model?: string) => liveHost()?.pluginEngines.isOffered(providerId, model) ?? false,
       managedSkills: async () => {
-        const host = liveHost();
-        if (!host?.pluginEngines.managedSkills) return [];
-        return host.pluginEngines.managedSkills();
+        const token = liveToken();
+        if (!token?.host.pluginEngines.managedSkills) return [];
+        const skills = await token.host.pluginEngines.managedSkills();
+        return isTokenCurrent(token) ? skills : [];
       },
     },
     pluginRemoteUse: options.pluginRemoteUse,
@@ -295,14 +321,37 @@ export function createProviderShareDeviceLinkInboundCore(
     ...(options.now ? { now: options.now } : {}),
   };
 
+  function detachTokenHost(token: ActiveBindingToken): void {
+    if (token.attachedHost === null) {
+      pendingDetach.delete(token);
+      return;
+    }
+    pendingDetach.add(token);
+    token.owner.attachRunHost(null);
+    token.attachedHost = null;
+    pendingDetach.delete(token);
+  }
+
+  function flushPendingDetaches(): void {
+    let firstError: unknown;
+    let hasError = false;
+    for (const pending of [...pendingDetach]) {
+      try {
+        detachTokenHost(pending);
+      } catch (error) {
+        if (!hasError) {
+          firstError = error;
+          hasError = true;
+        }
+      }
+    }
+    if (hasError) throw firstError;
+  }
+
   function disposeToken(token: ActiveBindingToken): void {
-    if (token.disposed) return;
     token.disposed = true;
     if (activeBinding === token) activeBinding = null;
-    if (token.attachedHost !== null) {
-      token.attachedHost = null;
-      token.owner.attachRunHost(null);
-    }
+    detachTokenHost(token);
   }
 
   function createSeam(owner: DeviceLinkShareInboundOwnerController): DeviceLinkShareInboundSeam {
@@ -313,6 +362,9 @@ export function createProviderShareDeviceLinkInboundCore(
       if (activeBinding && !activeBinding.disposed) {
         throwIpcError('PRECONDITION_FAILED', 'Device link share guest inbound already has an active host binding');
       }
+      if (pendingDetach.size > 0) {
+        flushPendingDetaches();
+      }
       const token: ActiveBindingToken = {
         id: ++generation,
         host,
@@ -322,7 +374,7 @@ export function createProviderShareDeviceLinkInboundCore(
       };
       activeBinding = token;
 
-      const isTokenActive = () => !closed && !token.disposed && activeBinding === token;
+      const isTokenActive = () => isTokenCurrent(token);
       const dl = owner.deviceLink;
       const baseAccess = dl.providerShareAccess;
       const baseDelegation = dl.dispatchDelegationPorts;
@@ -356,9 +408,11 @@ export function createProviderShareDeviceLinkInboundCore(
           remoteModels: providerId => (isTokenActive() ? baseAccess.remoteModels!(providerId) : null),
         } : {}),
         ...(baseAccess.insights ? {
-          insights: (controller, request) => {
+          insights: async (controller, request) => {
             if (!isTokenActive()) notBound();
-            return baseAccess.insights!(controller, request);
+            const result = await baseAccess.insights!(controller, request);
+            if (!isTokenActive()) notBound();
+            return result;
           },
         } : {}),
         ...(baseAccess.insightsCurrent ? {
@@ -366,9 +420,11 @@ export function createProviderShareDeviceLinkInboundCore(
             (isTokenActive() ? baseAccess.insightsCurrent!(controller, result) : false),
         } : {}),
         ...(baseAccess.agentNetLink ? {
-          agentNetLink: (controller, request) => {
+          agentNetLink: async (controller, request) => {
             if (!isTokenActive()) notBound();
-            return baseAccess.agentNetLink!(controller, request);
+            const result = await baseAccess.agentNetLink!(controller, request);
+            if (!isTokenActive()) notBound();
+            return result;
           },
         } : {}),
         ...(baseAccess.refreshPluginEngine ? {
@@ -397,14 +453,21 @@ export function createProviderShareDeviceLinkInboundCore(
 
       const remoteAgentHostDeps: DeviceLinkShareRemoteAgentHostDeps = {
         isAgentAvailable: kind => (isTokenActive() && hasBuiltin ? baseHostDeps.isAgentAvailable(kind) : false),
-        startHosted: input => {
+        startHosted: async input => {
           if (!isTokenActive()) notBound();
-          return baseHostDeps.startHosted(input);
+          const handle = await baseHostDeps.startHosted(input);
+          if (!isTokenActive()) {
+            await closeStaleHandleOnce(handle);
+            notBound();
+          }
+          return handle;
         },
         ...(hasBuiltin && baseHostDeps.forkHosted ? {
-          forkHosted: (kind, forkOptions) => {
+          forkHosted: async (kind, forkOptions) => {
             if (!isTokenActive()) notBound();
-            return baseHostDeps.forkHosted!(kind, forkOptions);
+            const result = await baseHostDeps.forkHosted!(kind, forkOptions);
+            if (!isTokenActive()) notBound();
+            return result;
           },
         } : {}),
         ...(hasBuiltin && baseHostDeps.bindOwnerProviderRoute ? {
@@ -422,7 +485,8 @@ export function createProviderShareDeviceLinkInboundCore(
         ...(hasBuiltin && baseHostDeps.purgeHostedTranscripts ? {
           purgeHostedTranscripts: async (...args) => {
             if (!isTokenActive()) notBound();
-            return baseHostDeps.purgeHostedTranscripts!(...args);
+            await baseHostDeps.purgeHostedTranscripts!(...args);
+            if (!isTokenActive()) notBound();
           },
         } : {}),
         ...(hasSettleBudget && baseHostDeps.settleContextWindowBudget ? {
@@ -446,13 +510,22 @@ export function createProviderShareDeviceLinkInboundCore(
               baseHostDeps.pluginEngines!.assertBudget!(providerId, controller);
             },
           } : {}),
-          start: input => {
+          start: async input => {
             if (!isTokenActive()) notBound();
-            return baseHostDeps.pluginEngines!.start(input);
+            const handle = await baseHostDeps.pluginEngines!.start(input);
+            if (!isTokenActive()) {
+              await closeStaleHandleOnce(handle);
+              notBound();
+            }
+            return handle;
           },
         } : undefined,
         ...(hasManagedSkills && baseHostDeps.managedSkills ? {
-          managedSkills: async () => (isTokenActive() ? baseHostDeps.managedSkills!() : []),
+          managedSkills: async () => {
+            if (!isTokenActive()) return [];
+            const skills = await baseHostDeps.managedSkills!();
+            return isTokenActive() ? skills : [];
+          },
         } : {}),
         isControllerAuthorized: controller => (isTokenActive() ? baseHostDeps.isControllerAuthorized(controller) : false),
         controllerTrust: baseHostDeps.controllerTrust,
@@ -488,7 +561,7 @@ export function createProviderShareDeviceLinkInboundCore(
             });
             if (!bound) return null;
             if (!isTokenActive()) {
-              bound.release();
+              try { bound.release(); } catch { }
               return null;
             }
             return {
@@ -521,7 +594,9 @@ export function createProviderShareDeviceLinkInboundCore(
             } : {}),
             sync: async (...args) => {
               if (!isTokenActive()) notBound();
-              return baseHostDeps.reshare!.sync(...args);
+              const result = await baseHostDeps.reshare!.sync(...args);
+              if (!isTokenActive()) notBound();
+              return result;
             },
             allows: (...args) => (isTokenActive() ? baseHostDeps.reshare!.allows(...args) : false),
           },
@@ -540,12 +615,16 @@ export function createProviderShareDeviceLinkInboundCore(
             ...handler,
             handle: async (controller, raw) => {
               if (!isTokenActive()) notBound();
-              return handler.handle(controller, raw);
+              const result = await handler.handle(controller, raw);
+              if (!isTokenActive()) notBound();
+              return result;
             },
             ...(handler.purgeControllers ? {
               purgeControllers: async (match, requireComplete) => {
                 if (!isTokenActive()) notBound();
-                return handler.purgeControllers!(match, requireComplete);
+                const result = await handler.purgeControllers!(match, requireComplete);
+                if (!isTokenActive()) notBound();
+                return result;
               },
             } : {}),
           };
@@ -553,8 +632,13 @@ export function createProviderShareDeviceLinkInboundCore(
         attachRunHost(runHost) {
           if (runHost === null) {
             if (token.attachedHost !== null) {
-              token.attachedHost = null;
-              owner.attachRunHost(null);
+              try {
+                detachTokenHost(token);
+              } catch (error) {
+                token.disposed = true;
+                if (activeBinding === token) activeBinding = null;
+                throw error;
+              }
             }
             return;
           }
@@ -578,16 +662,21 @@ export function createProviderShareDeviceLinkInboundCore(
 
   function close(): void {
     closed = true;
-    if (activeBinding) {
-      disposeToken(activeBinding);
+    const prev = activeBinding;
+    if (prev) {
+      prev.disposed = true;
+      activeBinding = null;
+      if (prev.attachedHost !== null) pendingDetach.add(prev);
     }
+    flushPendingDetaches();
   }
 
   function state() {
     return Object.freeze({
       closed,
       bound: activeBinding !== null && !activeBinding.disposed,
-      runHostAttached: activeBinding !== null && !activeBinding.disposed && activeBinding.attachedHost !== null,
+      runHostAttached: (activeBinding !== null && !activeBinding.disposed && activeBinding.attachedHost !== null)
+        || pendingDetach.size > 0,
       generation,
     });
   }

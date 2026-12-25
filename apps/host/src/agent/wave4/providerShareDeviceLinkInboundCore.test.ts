@@ -427,3 +427,221 @@ test('bridge preserves delegated catalogGuestAccess null isolation, null denial,
   binding2.dispose();
   bridge.close();
 });
+
+test('bridge keeps failing detach retryable and fail-closed without blocking close or allowing second host', () => {
+  const bridge = createHostProviderShareDeviceLinkInboundBridge({
+    pluginRemoteUse: {
+      isOfferedToGuests: () => true,
+      isModelTurnedOff: () => false,
+    },
+  });
+  const owner = createFakeOwnerController();
+  let failDetachCount = 0;
+  let detachAttempts = 0;
+  const flakyOwner: DeviceLinkShareInboundOwnerController = {
+    ...owner.controller,
+    attachRunHost(host) {
+      if (host === null) {
+        detachAttempts++;
+        if (failDetachCount > 0) {
+          failDetachCount--;
+          throw new Error('detach-boom');
+        }
+      }
+      owner.controller.attachRunHost(host);
+    },
+  };
+
+  const seam = bridge.createSeam(flakyOwner);
+  const binding1 = seam(createFakeHostPorts().host);
+  assert.ok(binding1);
+  const runHost1 = { id: 'rh-1' } as unknown as RemoteAgentHost;
+  binding1.attachRunHost(runHost1);
+  assert.equal(bridge.state().runHostAttached, true);
+
+  failDetachCount = 2;
+  assert.throws(() => binding1.dispose(), /detach-boom/);
+  assert.equal(detachAttempts, 1);
+  assert.equal(bridge.state().bound, false);
+  assert.equal(bridge.state().runHostAttached, true);
+  assert.equal(bridge.inboundDeps.current(), false);
+  assert.equal(bridge.inboundDeps.businessWriteHold(), true);
+  assert.equal(binding1.providerShareAccess.guestAccess('share-guest'), null);
+  assert.equal(binding1.remoteAgentHostDeps.isControllerAuthorized('share-guest'), false);
+
+  assert.throws(() => seam(createFakeHostPorts().host), /detach-boom/);
+  assert.equal(detachAttempts, 2);
+  assert.equal(bridge.state().bound, false);
+  assert.equal(bridge.state().runHostAttached, true);
+
+  binding1.dispose();
+  assert.equal(detachAttempts, 3);
+  assert.equal(bridge.state().bound, false);
+  assert.equal(bridge.state().runHostAttached, false);
+  assert.equal(binding1.providerShareAccess.guestAccess('share-guest'), null);
+  assert.equal(bridge.inboundDeps.current(), false);
+
+  binding1.dispose();
+  binding1.attachRunHost(null);
+  assert.equal(detachAttempts, 3);
+
+  const binding2 = seam(createFakeHostPorts().host);
+  assert.ok(binding2);
+  const runHost2 = { id: 'rh-2' } as unknown as RemoteAgentHost;
+  binding2.attachRunHost(runHost2);
+  failDetachCount = 2;
+  assert.throws(() => binding2.attachRunHost(null), /detach-boom/);
+  assert.equal(detachAttempts, 4);
+  assert.equal(bridge.state().bound, false);
+  assert.equal(bridge.state().runHostAttached, true);
+  assert.equal(binding2.providerShareAccess.guestAccess('share-guest'), null);
+
+  assert.throws(() => bridge.close(), /detach-boom/);
+  assert.equal(detachAttempts, 5);
+  assert.equal(bridge.state().closed, true);
+  assert.equal(bridge.state().bound, false);
+  assert.equal(bridge.state().runHostAttached, true);
+  assert.equal(seam(createFakeHostPorts().host), null);
+
+  bridge.close();
+  assert.equal(detachAttempts, 6);
+  assert.equal(bridge.state().runHostAttached, false);
+  bridge.close();
+  assert.equal(detachAttempts, 6);
+});
+
+test('bridge closes late handles once and rejects stale results across all in-flight async ports after dispose or rebind', async () => {
+  const bridge = createHostProviderShareDeviceLinkInboundBridge({
+    pluginRemoteUse: {
+      isOfferedToGuests: () => true,
+      isModelTurnedOff: () => false,
+    },
+  });
+
+  const makeDeferred = <T>() => Promise.withResolvers<T>();
+  const h1Start = makeDeferred<{ close: () => Promise<void> }>();
+  const h1Fork = makeDeferred<{ sessionId: string }>();
+  const h1Purge = makeDeferred<void>();
+  const h1Resolve = makeDeferred<string | null>();
+  const h1Models = makeDeferred<string[]>();
+  const h1Skills = makeDeferred<Array<{ command: string; dir: string }>>();
+  const h1PluginStart = makeDeferred<{ close: () => Promise<void> }>();
+  const h1Insights = makeDeferred<unknown>();
+  const h1AgentNet = makeDeferred<unknown>();
+  const h1Reshare = makeDeferred<{ entries: never[] }>();
+  const h1Handle = makeDeferred<unknown>();
+  const h1PurgeCtrl = makeDeferred<void>();
+
+  const host1 = createFakeHostPorts();
+  host1.host.builtin!.startHosted = () => h1Start.promise as never;
+  host1.host.builtin!.forkHosted = () => h1Fork.promise as never;
+  host1.host.builtin!.purgeHostedTranscripts = () => h1Purge.promise;
+  host1.host.builtin!.providerAccess.resolve = () => h1Resolve.promise;
+  host1.host.builtin!.providerAccess.models = () => h1Models.promise;
+  host1.host.pluginEngines.managedSkills = () => h1Skills.promise;
+
+  const owner = createFakeOwnerController();
+  const ownerWithBridge: DeviceLinkShareInboundOwnerController = {
+    ...owner.controller,
+    deviceLink: {
+      ...owner.controller.deviceLink,
+      providerShareAccess: {
+        ...owner.controller.deviceLink.providerShareAccess,
+        insights: () => h1Insights.promise,
+        agentNetLink: () => h1AgentNet.promise,
+      },
+      remoteAgentHostDeps: {
+        ...owner.controller.deviceLink.remoteAgentHostDeps,
+        startHosted: input => bridge.inboundDeps.builtin.startHosted(input),
+        forkHosted: (kind, opts) => bridge.inboundDeps.builtin.forkHosted!(kind, opts),
+        purgeHostedTranscripts: (a, b) => bridge.inboundDeps.builtin.purgeHostedTranscripts!(a, b),
+        managedSkills: () => bridge.inboundDeps.pluginEngines.managedSkills(),
+        pluginEngines: {
+          ...owner.controller.deviceLink.remoteAgentHostDeps.pluginEngines!,
+          start: () => h1PluginStart.promise as never,
+        },
+        reshare: {
+          ...owner.controller.deviceLink.remoteAgentHostDeps.reshare!,
+          sync: () => h1Reshare.promise,
+        },
+      },
+      createRemoteAgentHandler: () => ({
+        handle: () => h1Handle.promise,
+        abortAll: () => {},
+        abortControllers: async () => {},
+        purgeControllers: () => h1PurgeCtrl.promise,
+        abortReshare: async () => {},
+        revalidateModelAccess: async () => {},
+        activeControllers: () => [],
+        limitUsage: () => ({ total: 0, devices: 0, largestDevice: 0 }),
+        turnRunningControllers: () => [],
+      }),
+    },
+  };
+
+  const seam = bridge.createSeam(ownerWithBridge);
+  const binding1 = seam(host1.host);
+  assert.ok(binding1);
+  const handler = binding1.createRemoteAgentHandler({ id: 'rh-async' } as unknown as RemoteAgentHost);
+
+  const pStart = binding1.remoteAgentHostDeps.startHosted({} as never);
+  const pFork = binding1.remoteAgentHostDeps.forkHosted!('claude-code', {} as never);
+  const pPurge = binding1.remoteAgentHostDeps.purgeHostedTranscripts!(['hs'], ['n']);
+  const pPluginStart = binding1.remoteAgentHostDeps.pluginEngines!.start({} as never);
+  const pResolve = bridge.inboundDeps.builtin.providerAccess.resolve('claude-code', 'opus', 'p1', 'share-guest');
+  const pModels = bridge.inboundDeps.builtin.providerAccess.models!('claude-code', 'p1', 'share-guest');
+  const pInboundSkills = bridge.inboundDeps.pluginEngines.managedSkills();
+  const pBindingSkills = binding1.remoteAgentHostDeps.managedSkills!();
+  const pInsights = binding1.providerShareAccess.insights!('share-guest', {});
+  const pAgentNet = binding1.providerShareAccess.agentNetLink!('share-guest', {});
+  const pReshare = binding1.remoteAgentHostDeps.reshare!.sync('share-guest', [], { id: 'b', count: 1, index: 0 });
+  const pHandle = handler.handle('share-guest', { op: 'caps' });
+  const pPurgeCtrl = handler.purgeControllers!(() => true, true);
+
+  binding1.dispose();
+  const binding2 = seam(createFakeHostPorts().host);
+  assert.ok(binding2);
+
+  let startCloses = 0;
+  let pluginCloses = 0;
+  h1Start.resolve({
+    close: async () => {
+      startCloses++;
+    },
+  });
+  h1PluginStart.resolve({
+    close: async () => {
+      pluginCloses++;
+      throw new Error('close-boom');
+    },
+  });
+  h1Fork.resolve({ sessionId: 'stale-fork' });
+  h1Purge.resolve();
+  h1Resolve.resolve('stale-provider');
+  h1Models.resolve(['stale-model']);
+  h1Skills.resolve([{ command: '/stale', dir: '/stale' }]);
+  h1Insights.resolve({ stale: true });
+  h1AgentNet.resolve({ stale: true });
+  h1Reshare.resolve({ entries: [] });
+  h1Handle.resolve({ ok: true });
+  h1PurgeCtrl.resolve();
+
+  await assert.rejects(() => pStart, /PRECONDITION_FAILED/);
+  await assert.rejects(() => pPluginStart, /PRECONDITION_FAILED/);
+  await assert.rejects(() => pFork, /PRECONDITION_FAILED/);
+  await assert.rejects(() => pPurge, /PRECONDITION_FAILED/);
+  await assert.rejects(() => pInsights, /PRECONDITION_FAILED/);
+  await assert.rejects(() => pAgentNet, /PRECONDITION_FAILED/);
+  await assert.rejects(() => pReshare, /PRECONDITION_FAILED/);
+  await assert.rejects(() => pHandle, /PRECONDITION_FAILED/);
+  await assert.rejects(() => pPurgeCtrl, /PRECONDITION_FAILED/);
+  assert.equal(await pResolve, null);
+  assert.deepEqual(await pModels, []);
+  assert.deepEqual(await pInboundSkills, []);
+  assert.deepEqual(await pBindingSkills, []);
+  assert.equal(startCloses, 1, 'late builtin handle must be closed exactly once even across inboundDeps + binding layers');
+  assert.equal(pluginCloses, 1, 'late plugin handle must be closed once and not leaked when close() throws');
+
+  binding2.dispose();
+  bridge.close();
+});
