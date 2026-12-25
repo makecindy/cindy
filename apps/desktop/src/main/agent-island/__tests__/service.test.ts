@@ -9736,6 +9736,35 @@ describe('restored unread results in the phone share', () => {
     }
   });
 
+  it('reads a restored result again after its first lookup finds no row yet', async () => {
+    const service = await launch(await persistUnreadResults(['s1']));
+    mocks.getSessionRowSnapshot.mockReset()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ status: 'active', title: 'Weekly report', archivedAt: null } as never);
+    const changed = vi.fn();
+    service.subscribeTaskOverview(changed);
+    service.getForegroundTaskActivity();
+    await settleAsyncReads();
+    changed.mockClear();
+    service.getForegroundTaskActivity();
+    await vi.waitFor(() => expect(service.getForegroundTaskActivity()).toMatchObject({
+      unreadCount: 1, selected: { sessionId: 's1', title: 'Weekly report' },
+    }));
+    expect(changed).toHaveBeenCalled();
+  });
+
+  it('keeps caching an empty lookup for a live task as before', async () => {
+    mocks.getSessionRowSnapshot.mockReset().mockResolvedValue(null);
+    const dir = mkdtempSync(path.join(tmpdir(), 'island-unread-'));
+    storageDirs.push(dir);
+    const service = await launch(dir);
+    service.handleUserPrompt({ sessionId: 'live-1', agentKind: 'codex' }, 'write the report');
+    await settleAsyncReads();
+    const cache = (service as unknown as { metadataCache: Map<string, { title: unknown; companion?: unknown }> }).metadataCache;
+    expect(mocks.getSessionRowSnapshot).toHaveBeenCalledWith('live-1');
+    expect(cache.get('live-1')).toMatchObject({ title: null, companion: null });
+  });
+
   it.each([
     ['is missing', () => Promise.resolve(null)],
     ['cannot be read', () => Promise.reject(new Error('locked'))],

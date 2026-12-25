@@ -2120,6 +2120,7 @@ export class AgentIslandService {
     this.metadataLoading.add(sessionId);
     void getSessionRowSnapshot(sessionId)
       .then(async (row) => {
+        if (!row && this.state.remoteUnreadTerminals.has(sessionId) && !this.state.sessions.has(sessionId)) return;
         const companion = row?.source === 'bot'
           ? await this.readCompanionIdentityFresh(sessionId).catch((err) => {
             log.warn('companion identity load failed', {
