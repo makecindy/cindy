@@ -30,6 +30,7 @@ import {
   pruneProviderShareReshares, readProviderShareReshares, syncProviderShareReshare,
 } from '../../../desktop/src/main/device-link/providerShareReshareStore.js';
 import { createProviderShareVisibilityStore } from '../../../desktop/src/main/device-link/providerShareVisibility.js';
+import { createProviderShareUsageStore } from '../../../desktop/src/main/device-link/providerShareUsageStore.js';
 import { createRemoteModelAccessStore } from '../../../desktop/src/main/device-link/remoteModelAccessCore.js';
 import { createRemoteAgentHost } from '../../../desktop/src/main/remote-agent/host/runHost.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
@@ -43,6 +44,7 @@ import { createHostShareWriter, shareDeliveryScope } from './provider-share-writ
 import { linkedSharesFile } from './provider-share-linked-host.js';
 import { createProviderShareLinkedHost } from '../agent/wave4/providerShareLinkedHostCore.js';
 import { createHostProviderShareOwnerAccess, type HostShareOwnerAccessScope } from './provider-share-owner-access.js';
+import { createHostProviderShareOwnerInbound, type OwnerInboundShareSession } from './provider-share-owner-inbound.js';
 
 const DEVICE = 'host-integration-device';
 const SHARE = 'share-a';
@@ -75,6 +77,12 @@ interface ComposeOptions {
   timers?: ReconnectGateTimers;
   onPurgeTranscripts?: (hostSessionIds: readonly string[], nativeIds: readonly string[]) => Promise<void> | void;
   onAbortGuests?: () => Promise<void> | void;
+  onPurgeControllers?: (
+    remote: ReturnType<typeof createRemoteAgentHost>,
+    match: (controller: string) => boolean,
+    strict?: boolean,
+    guard?: () => void,
+  ) => Promise<void>;
 }
 
 function compose(t: TestContext, existing?: { dir: string; owner: string }, standby?: Attach, options: ComposeOptions = {}) {
@@ -280,7 +288,10 @@ function compose(t: TestContext, existing?: { dir: string; owner: string }, stan
         }
         await remote.abortControllers(match);
       },
-      purgeControllers: (match: (controller: string) => boolean, strict?: boolean, guard?: () => void) => remote.purgeControllers(match, strict, guard),
+      purgeControllers: (match: (controller: string) => boolean, strict?: boolean, guard?: () => void) =>
+        options.onPurgeControllers
+          ? options.onPurgeControllers(remote, match, strict, guard)
+          : remote.purgeControllers(match, strict, guard),
     };
   })();
   let stopped = false;
@@ -1083,16 +1094,34 @@ function digestHex(value: string, size: number) {
   return createHash('sha256').update(value).digest('hex').slice(0, size);
 }
 
-function writeGuestIndex(dir: string, hostSessionId: string, nativeId: string) {
+function writeGuestIndices(
+  dir: string,
+  entries: ReadonlyArray<{ controller: string; hostSessionId: string; nativeId: string }>,
+) {
   const runsRoot = path.join(dir, 'remote-agent');
   fs.mkdirSync(runsRoot, { recursive: true });
-  fs.writeFileSync(path.join(runsRoot, 'guest-sessions.json'), JSON.stringify({
-    [digestHex(GUEST, 32)]: { controller: GUEST, hostSessionIds: [hostSessionId], nativeIds: [nativeId] },
-  }));
+  const data: Record<string, { controller: string; hostSessionIds: string[]; nativeIds: string[] }> = {};
+  for (const entry of entries) {
+    data[digestHex(entry.controller, 32)] = {
+      controller: entry.controller,
+      hostSessionIds: [entry.hostSessionId],
+      nativeIds: [entry.nativeId],
+    };
+  }
+  fs.writeFileSync(path.join(runsRoot, 'guest-sessions.json'), JSON.stringify(data));
+}
+
+function writeGuestIndex(dir: string, hostSessionId: string, nativeId: string, controller = GUEST) {
+  writeGuestIndices(dir, [{ controller, hostSessionId, nativeId }]);
 }
 
 function readGuestIndex(dir: string) {
   return fs.readFileSync(path.join(dir, 'remote-agent', 'guest-sessions.json'), 'utf8');
+}
+
+function readPersistedPendingMemberCleanups(dir: string, owner: string) {
+  return createProviderShareUsageStore(path.join(dir, 'remote-agent', 'provider-share-usage.json'))
+    .listPendingMemberCleanup('cloud:' + owner, DEVICE);
 }
 
 test('real B11 purgeControllers forwards write-authority guard to atomic guest index write so a retired instance cannot wipe the successor guest index', async t => {
@@ -1499,4 +1528,322 @@ test('handover settlement followed by reconnect (including abort retry) never do
   assert.ok(gen3 > gen2);
   assert.equal(f.admitted(), true);
   assert.ok(f.guestRuntime.admission.state().epoch > epoch2, 'subsequent handover advances admission epoch cleanly for gen3');
+});
+
+function attachOwnerInboundHandler(
+  getFixture: () => ReturnType<typeof compose>,
+  inboundState: { ownerCurrent: boolean; businessHold: boolean },
+) {
+  let cachedHandler: ReturnType<ReturnType<typeof createHostProviderShareOwnerInbound>['createRemoteAgentHandler']> | null = null;
+  let cachedRemote: ReturnType<typeof createRemoteAgentHost> | null = null;
+  const session: OwnerInboundShareSession = {
+    get ownerScope() { return 'cloud:' + getFixture().owner; },
+    ownerDeviceId: DEVICE,
+    runtimeKey: () => getFixture().service.current()?.command.lifecycle.runtimeKey() ?? null,
+    policyRevision: () => getFixture().state.policy + getFixture().state.modelPolicy,
+    captureOwner: () => {
+      const active = getFixture().service.current();
+      if (!active) throw new Error('Share service unavailable');
+      return active.command.owner.capture();
+    },
+    captureWritable: () => {
+      const active = getFixture().service.current();
+      if (!active) throw new Error('Share service unavailable');
+      const check = active.check;
+      return () => { check(); };
+    },
+    get access() { return getFixture().guestRuntime.admission.access; },
+    get guest() { return getFixture().guestRuntime.guest; },
+    pruneReshares: async () => {},
+    models: {
+      read: (providerId, memberId) => getFixture().models.read(providerId, memberId),
+      allows: (providerId, model, memberId) => getFixture().models.allows(providerId, model, memberId),
+    },
+    assertPluginEngineBudget: () => {},
+  };
+  const inbound = createHostProviderShareOwnerInbound({
+    live: () => (getFixture().service.current()?.command.lifecycle.runtimeKey() ? session : null),
+    current: () => inboundState.ownerCurrent,
+    assertCurrent: () => {
+      if (!inboundState.ownerCurrent) throw new Error('Owner changed');
+    },
+    refuseWhileHeld: () => {
+      if (getFixture().state.held || inboundState.businessHold) throw new Error('Profile held');
+    },
+    businessWriteHold: () => getFixture().state.held || inboundState.businessHold,
+    isControllerAuthorized: () => false,
+    pluginEngines: {
+      getMaker: () => null,
+      supportsHostToolsOnly: () => false,
+      isOffered: () => false,
+    },
+    pluginRemoteUse: {
+      isOfferedToGuests: () => true,
+      isModelTurnedOff: () => false,
+    },
+  });
+  return {
+    handler(remote: ReturnType<typeof createRemoteAgentHost>) {
+      if (cachedRemote !== remote || !cachedHandler) {
+        cachedRemote = remote;
+        cachedHandler = inbound.createRemoteAgentHandler(remote);
+      }
+      return cachedHandler;
+    },
+  };
+}
+
+test('owner inbound purgeControllers write guard rejects guest revocation during hold, handover, and authority loss, retaining pending cleanup until B13 recovers', async t => {
+  const MEMBER_B = 'member-b';
+  const MEMBER_C = 'member-c';
+  const MEMBER_D = 'member-d';
+  const GUEST_B = providerShareGuestPeer(SHARE, MEMBER_B, 'guest-pc-b');
+  const GUEST_C = providerShareGuestPeer(SHARE, MEMBER_C, 'guest-pc-c');
+  const GUEST_D = providerShareGuestPeer(SHARE, MEMBER_D, 'guest-pc-d');
+  const inboundState = { ownerCurrent: true, businessHold: false };
+  let onPurge: (() => Promise<void>) | undefined;
+  let f!: ReturnType<typeof compose>;
+  const ownerInbound = attachOwnerInboundHandler(() => f, inboundState);
+  f = compose(t, undefined, undefined, {
+    members: [
+      { memberId: MEMBER, status: 'active' },
+      { memberId: MEMBER_B, status: 'active' },
+      { memberId: MEMBER_C, status: 'active' },
+      { memberId: MEMBER_D, status: 'active' },
+    ],
+    onPurgeTranscripts: async () => {
+      await onPurge?.();
+    },
+    onPurgeControllers: (remote, match, strict) => ownerInbound.handler(remote).purgeControllers!(match, strict),
+  });
+  writeGuestIndices(f.dir, [
+    { controller: GUEST, hostSessionId: randomUUID(), nativeId: 'native-hold-1' },
+    { controller: GUEST_C, hostSessionId: randomUUID(), nativeId: 'native-handover-gen1' },
+    { controller: GUEST_D, hostSessionId: randomUUID(), nativeId: 'native-revoked-1' },
+  ]);
+  assert.ok(await f.service.start());
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST), true);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), true);
+
+  const holdPause = Promise.withResolvers<void>();
+  const releaseHoldPause = Promise.withResolvers<void>();
+  onPurge = async () => {
+    onPurge = undefined;
+    holdPause.resolve();
+    await releaseHoldPause.promise;
+  };
+  try {
+    f.state.members = [
+      { memberId: MEMBER_B, status: 'active' },
+      { memberId: MEMBER_C, status: 'active' },
+      { memberId: MEMBER_D, status: 'active' },
+    ];
+    const holdRefresh = f.service.current()!.refresh();
+    await holdPause.promise;
+    f.hold(true);
+    releaseHoldPause.resolve();
+    assert.equal(await holdRefresh, false, 'hold mid-purgeControllers must not report refresh success');
+  } finally {
+    releaseHoldPause.resolve();
+  }
+  assert.equal(f.service.current()!.reconciled(), false);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), false);
+  await assert.rejects(
+    () => ownerInbound.handler(f.hostRemote).purgeControllers!(peer => peer === GUEST, true),
+    /Profile held|PRECONDITION_FAILED/,
+  );
+  assert.match(readGuestIndex(f.dir), /native-hold-1/, 'hold must prevent owner inbound purgeControllers from wiping guest index');
+  assert.ok(
+    readPersistedPendingMemberCleanups(f.dir, f.owner).some(row => row.memberId === MEMBER),
+    'pending member cleanup must remain persisted while held',
+  );
+
+  f.hold(false);
+  assert.equal(
+    await until(() => f.service.current()!.reconciled() && f.guestRuntime.admission.state().phase === 'ready'),
+    true,
+    'lifting hold must automatically retry and complete pending member cleanup',
+  );
+  assert.doesNotMatch(readGuestIndex(f.dir), /native-hold-1/, 'revoked guest index must be purged after hold lifts');
+  assert.deepEqual(f.ledger.reader().listPendingMemberCleanup('cloud:' + f.owner, DEVICE), []);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST), false);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), true);
+
+  const handoverPause = Promise.withResolvers<void>();
+  const releaseHandoverPause = Promise.withResolvers<void>();
+  onPurge = async () => {
+    onPurge = undefined;
+    handoverPause.resolve();
+    await releaseHandoverPause.promise;
+  };
+  try {
+    const oldOwnerPurge = ownerInbound.handler(f.hostRemote).purgeControllers!(peer => peer === GUEST_C, true);
+    await handoverPause.promise;
+    const genBeforeHandover = f.writer.state().generation;
+    assert.ok(await f.service.handover({ confirmRetired: () => true }));
+    assert.ok(f.writer.state().generation > genBeforeHandover);
+    writeGuestIndices(f.dir, [
+      { controller: GUEST_C, hostSessionId: randomUUID(), nativeId: 'native-handover-gen2' },
+      { controller: GUEST_D, hostSessionId: randomUUID(), nativeId: 'native-revoked-1' },
+    ]);
+    releaseHandoverPause.resolve();
+    await assert.rejects(oldOwnerPurge, /PERMISSION_DENIED|Profile held|PRECONDITION_FAILED/);
+    assert.match(readGuestIndex(f.dir), /native-handover-gen2/, 'retired owner inbound purgeControllers must not overwrite successor guest index');
+  } finally {
+    releaseHandoverPause.resolve();
+  }
+
+  f.state.members = [
+    { memberId: MEMBER_B, status: 'active' },
+    { memberId: MEMBER_D, status: 'active' },
+  ];
+  inboundState.businessHold = true;
+  assert.equal(await f.service.handover({ confirmRetired: () => true }), false, 'handover must not falsely report ready when owner inbound purgeControllers is rejected');
+  assert.equal(f.vault.awaitingRoster(), true);
+  assert.equal(f.service.current()!.reconciled(), false);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), false);
+  assert.match(readGuestIndex(f.dir), /native-handover-gen2/, 'blocked handover purge must not wipe guest index');
+  assert.ok(
+    readPersistedPendingMemberCleanups(f.dir, f.owner).some(row => row.memberId === MEMBER_C),
+    'handover rejection must keep pending member cleanup for successor retry',
+  );
+  inboundState.businessHold = false;
+  assert.ok(await f.service.current()!.refresh(), 'successor refresh after write guard clears must complete purge and settle handover');
+  assert.equal(f.vault.awaitingRoster(), false);
+  assert.equal(f.service.current()!.reconciled(), true);
+  assert.equal(f.guestRuntime.admission.state().phase, 'ready');
+  assert.doesNotMatch(readGuestIndex(f.dir), /native-handover-gen2/);
+  assert.deepEqual(f.ledger.reader().listPendingMemberCleanup('cloud:' + f.owner, DEVICE), []);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_C), false);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), true);
+
+  f.state.members = [{ memberId: MEMBER_B, status: 'active' }];
+  inboundState.ownerCurrent = false;
+  assert.equal(await f.service.current()!.refresh(), false, 'authority loss during purgeControllers must fail closed');
+  assert.equal(f.service.current()!.reconciled(), false);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), false);
+  await assert.rejects(
+    () => ownerInbound.handler(f.hostRemote).purgeControllers!(peer => peer === GUEST_D, true),
+    /Owner changed|PRECONDITION_FAILED/,
+  );
+  assert.match(readGuestIndex(f.dir), /native-revoked-1/);
+  assert.ok(
+    readPersistedPendingMemberCleanups(f.dir, f.owner).some(row => row.memberId === MEMBER_D),
+    'authority loss must leave pending member cleanup persisted on disk',
+  );
+
+  await f.stop();
+  const inboundState2 = { ownerCurrent: true, businessHold: false };
+  let f2!: ReturnType<typeof compose>;
+  const ownerInbound2 = attachOwnerInboundHandler(() => f2, inboundState2);
+  f2 = compose(t, { dir: f.dir, owner: f.owner }, undefined, {
+    members: [{ memberId: MEMBER_B, status: 'active' }],
+    onPurgeControllers: (remote, match, strict) => ownerInbound2.handler(remote).purgeControllers!(match, strict),
+  });
+  assert.ok(await f2.service.start(), 'fresh instance after authority recovery must drain persisted member cleanup');
+  assert.doesNotMatch(readGuestIndex(f.dir), /native-revoked-1/);
+  assert.deepEqual(f2.ledger.reader().listPendingMemberCleanup('cloud:' + f.owner, DEVICE), []);
+  assert.equal(f2.service.current()!.reconciled(), true);
+  assert.equal('access' in f2.guestRuntime.admission.view.guestAccess(GUEST_D), false);
+  assert.equal('access' in f2.guestRuntime.admission.view.guestAccess(GUEST_B), true);
+});
+
+test('reconnect abort retry with owner inbound purgeControllers rejected under hold retains cleanup and only admits after both abort and purge recover', async t => {
+  const MEMBER_B = 'member-b';
+  const MEMBER_C = 'member-c';
+  const GUEST_B = providerShareGuestPeer(SHARE, MEMBER_B, 'guest-pc-b');
+  const GUEST_C = providerShareGuestPeer(SHARE, MEMBER_C, 'guest-pc-c');
+  const scheduled: Array<{ id: number; fn: () => void; ms: number }> = [];
+  let nextTimerId = 1;
+  const timers: ReconnectGateTimers = {
+    set(fn, ms) {
+      const id = nextTimerId++;
+      scheduled.push({ id, fn, ms });
+      return id;
+    },
+    clear(handle) {
+      const index = scheduled.findIndex(entry => entry.id === handle);
+      if (index >= 0) scheduled.splice(index, 1);
+    },
+  };
+  const inboundState = { ownerCurrent: true, businessHold: false };
+  let f!: ReturnType<typeof compose>;
+  const ownerInbound = attachOwnerInboundHandler(() => f, inboundState);
+  f = compose(t, undefined, undefined, {
+    members: [
+      { memberId: MEMBER, status: 'active' },
+      { memberId: MEMBER_B, status: 'active' },
+      { memberId: MEMBER_C, status: 'active' },
+    ],
+    timers,
+    onPurgeControllers: (remote, match, strict) => ownerInbound.handler(remote).purgeControllers!(match, strict),
+  });
+  writeGuestIndices(f.dir, [
+    { controller: GUEST, hostSessionId: randomUUID(), nativeId: 'native-reconnect-hold-1' },
+    { controller: GUEST_B, hostSessionId: randomUUID(), nativeId: 'native-reconnect-hold-2' },
+  ]);
+  assert.ok(await f.service.start());
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST), true);
+
+  f.state.members = [
+    { memberId: MEMBER_B, status: 'active' },
+    { memberId: MEMBER_C, status: 'active' },
+  ];
+  f.state.abortFailRemaining = 3;
+  const abortsBeforeOrderA = f.state.aborts;
+  f.relay(false);
+  f.hold(true);
+  f.relay(true);
+  assert.equal(await until(() => scheduled.length === 1), true);
+  assert.equal(scheduled[0]!.ms, 1000);
+  await f.service.current()!.settled();
+  assert.equal(f.command.reconnect.open(), false);
+  assert.equal(f.service.current()!.reconciled(), false);
+
+  scheduled.shift()!.fn();
+  assert.equal(await until(() => f.state.aborts >= abortsBeforeOrderA + 4), true);
+  await f.service.current()!.settled();
+  await assert.rejects(
+    () => ownerInbound.handler(f.hostRemote).purgeControllers!(peer => peer === GUEST, true),
+    /Profile held|PRECONDITION_FAILED/,
+  );
+  assert.equal(f.service.current()!.reconciled(), false, 'abort settling while held must not admit before purge completes');
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), false);
+  assert.match(readGuestIndex(f.dir), /native-reconnect-hold-1/, 'hold must keep revoked guest index untouched until hold lifts');
+
+  f.hold(false);
+  assert.equal(
+    await until(() => f.service.current()!.reconciled() && f.guestRuntime.admission.state().phase === 'ready'),
+    true,
+    'after hold lifts, B13 must complete member purge and open admission automatically',
+  );
+  assert.doesNotMatch(readGuestIndex(f.dir), /native-reconnect-hold-1/);
+  assert.deepEqual(f.ledger.reader().listPendingMemberCleanup('cloud:' + f.owner, DEVICE), []);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST), false);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), true);
+
+  f.state.members = [{ memberId: MEMBER_C, status: 'active' }];
+  f.state.abortFailRemaining = 3;
+  f.relay(false);
+  f.hold(true);
+  f.relay(true);
+  assert.equal(await until(() => scheduled.length === 1), true);
+  await f.service.current()!.settled();
+
+  f.hold(false);
+  assert.equal(await until(() => !/native-reconnect-hold-2/.test(readGuestIndex(f.dir))), true, 'hold lift purges revoked guest even while reconnect abort retry is still pending');
+  await f.service.current()!.settled();
+  assert.equal(f.command.reconnect.open(), false);
+  assert.equal(f.service.current()!.reconciled(), false, 'completing purge while reconnect abort is still pending must not falsely open admission');
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_C), false);
+
+  scheduled.shift()!.fn();
+  assert.equal(
+    await until(() => f.service.current()!.reconciled() && f.guestRuntime.admission.state().phase === 'ready'),
+    true,
+    'once pending abort retry settles, recoverAfterAbort must open admission without external events',
+  );
+  assert.deepEqual(f.ledger.reader().listPendingMemberCleanup('cloud:' + f.owner, DEVICE), []);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), false);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_C), true);
 });
