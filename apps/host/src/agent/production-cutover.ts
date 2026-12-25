@@ -430,7 +430,10 @@ export async function startHostProfileCutover(profile: string, startup: Awaited<
   const bind = cutover && 'bindSharedTaskRetirement' in cutover && cutover.bindSharedTaskRetirement;
   const lease = occupancy.admission;
   const runtimeAdmission = lease ?? occupancy.attachedAdmission;
-  if (!runtimeAdmission) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  if (!runtimeAdmission) {
+    try { await cutover?.release(); } finally { try { occupancy.release(); } finally { releaseServiceLease(); } }
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  }
   if (lease && cutover && 'bindPluginTaskRetirement' in cutover && typeof cutover.bindPluginTaskRetirement === 'function')
     cutover.bindPluginTaskRetirement(lease);
   let opening: ReturnType<typeof listenForCutoverClient> | undefined;

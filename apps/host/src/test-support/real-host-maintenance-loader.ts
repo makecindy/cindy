@@ -86,8 +86,10 @@ export function load(
             releaseServiceLease();
             throw error;
           });
+          const runtimeAdmission = occupancy.admission ?? occupancy.attachedAdmission;
           return {
             admission: occupancy.admission,
+            runtimeAdmission,
             signal: undefined,
             clientRegistry(directory) { return directory; },
             async listen() { return () => {}; },

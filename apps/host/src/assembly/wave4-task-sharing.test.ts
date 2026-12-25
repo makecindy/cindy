@@ -788,8 +788,13 @@ test('attached profile creates projects from dialogue tasks at the default and a
   const home = path.join(f.root, 'home');
   fs.mkdirSync(home);
   const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
   process.env.HOME = home;
-  t.after(() => { if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome; });
+  process.env.USERPROFILE = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = previousUserProfile;
+  });
   const defaultRoot = await resolveProjectsRoot(getCurrentDbClientSnapshot()!.client);
   assert.equal(defaultRoot.source, 'default');
   assert.ok(defaultRoot.path.startsWith(f.root));
