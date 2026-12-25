@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { pluginTargetWorktreeStatus, type PluginTargetWorktreeStatus } from '../../shared/pluginTargets.js';
 import type {
   PluginTargetCandidate,
   PluginTargetDelivery,
@@ -20,7 +21,7 @@ export interface PluginTargetTerminal {
   outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted';
   outputMessageId?: string;
 }
-export interface PluginTargetReceipt {
+export interface PluginTargetReceipt extends PluginTargetWorktreeStatus {
   terminal?: PluginTargetTerminal;
   id: string;
   pluginId: string;
@@ -39,7 +40,11 @@ export interface PluginTargetStore {
   getById(id: string): Promise<PluginTargetReceipt | undefined>;
   reserve(receipt: PluginTargetReceipt): Promise<boolean>;
   cancel(pluginId: string, requestKey: string): Promise<PluginTargetReceipt>;
-  accept(id: string, delivery: PluginTargetDelivery): Promise<void>;
+  accept(
+    id: string,
+    delivery: PluginTargetDelivery,
+    worktreeBaseStaleReason?: PluginTargetWorktreeStatus['worktreeBaseStaleReason'],
+  ): Promise<void>;
 }
 export interface PluginTargetAdapter {
   store(): PluginTargetStore;
@@ -60,7 +65,7 @@ export interface PluginTargetAdapter {
     autoTitle?: boolean,
     permissionMode?: PluginTaskPermissionMode,
     worktree?: { useWorktree: true; baseRef?: string },
-  ): Promise<void>;
+  ): Promise<void | { staleBaseReason: string }>;
   session(kind: 'task' | 'bot', id: string): Promise<string>;
   send(
     pluginId: string,
@@ -170,6 +175,7 @@ export class PluginTargetSlot {
       authorized();
       return { found: true, executionId: receipt.id, requestKey: receipt.requestKey,
         target: receipt.target, taskId: receipt.taskId, status: receipt.status,
+        ...pluginTargetWorktreeStatus(receipt.worktreeBaseStaleReason),
         delivery: receipt.delivery, settled, ...(receipt.terminal ? { result: receipt.terminal } : {}) };
     }
     if (request.kind === 'cancel') {
@@ -274,6 +280,7 @@ export class PluginTargetSlot {
         if (previous.hash !== hash && previous.hash !== legacyHash) return fail('REQUEST_KEY_CONFLICT');
         if (previous.status === 'accepted')
           return { taskId: previous.taskId, accepted: true, delivery: previous.delivery,
+            ...pluginTargetWorktreeStatus(previous.worktreeBaseStaleReason),
             ...(previous.delegation ? { executionId: previous.id, requestKey: previous.requestKey, target: previous.target } : {}) };
         return fail('DELIVERY_UNCERTAIN');
       };
@@ -304,14 +311,16 @@ export class PluginTargetSlot {
           await this.assertQueuedDelivery(taskId, receipt.id);
           guard();
         };
+        let worktreeStatus: PluginTargetWorktreeStatus = {};
         if (target.kind === 'project') {
           await this.assertTargetReceipt(taskId, receipt.id, 'create');
           guard();
           const title = request.autoTitle ? DEFAULT_DRAFT_SESSION_TITLE : request.title || candidate.label;
-          if (worktree)
-            await adapter.create(pluginId, target.id, taskId, title, route, guard,
+          if (worktree) {
+            const created = await adapter.create(pluginId, target.id, taskId, title, route, guard,
               request.autoTitle || undefined, request.permissionMode, worktree);
-          else if (request.permissionMode !== undefined)
+            worktreeStatus = pluginTargetWorktreeStatus(created?.staleBaseReason);
+          } else if (request.permissionMode !== undefined)
             await adapter.create(pluginId, target.id, taskId, title, route, guard, request.autoTitle || undefined, request.permissionMode);
           else if (request.autoTitle) await adapter.create(pluginId, target.id, taskId, title, route, guard, true);
           else await adapter.create(pluginId, target.id, taskId, title, route, guard);
@@ -325,7 +334,7 @@ export class PluginTargetSlot {
         if (receipt.invocationId) {
           try { adapter.acceptInvocation?.(pluginId, receipt.invocationId); } catch { }
         }
-        await store.accept(receipt.id, actualDelivery);
+        await store.accept(receipt.id, actualDelivery, worktreeStatus.worktreeBaseStaleReason);
         authorized();
         const current = await store.getById(receipt.id);
         authorized();
@@ -337,7 +346,7 @@ export class PluginTargetSlot {
           try { adapter.scheduleAutoTitle?.(pluginId, taskId, request.text, request.text); }
           catch { }
         }
-        return { taskId, accepted: true, delivery: actualDelivery,
+        return { taskId, accepted: true, delivery: actualDelivery, ...worktreeStatus,
           ...(receipt.delegation ? { executionId: receipt.id, requestKey: receipt.requestKey, target: receipt.target } : {}) };
       };
       operation.result = deliver().finally(() => this.inFlight.delete(runtimeKey));

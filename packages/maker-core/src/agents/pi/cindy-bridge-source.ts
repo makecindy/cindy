@@ -5251,6 +5251,28 @@ export default async function cindyBridge(piApi: any) {
     ? createCindyGuestToolGate(piApi, [${JSON.stringify(CINDY_SUBAGENT_TOOL_NAME)}])
     : null;
   const pi = guestToolGate ? guestToolGate.pi : piApi;
+  if (process.env.CINDY_PI_TURN_TOOL_POLICY && !CINDY_HOSTED && !localHostToolsOnly
+    && !currentPermissionState().reviewOnly) {
+    pi.on('context_with_system', (event: any) => {
+      const messages = event.messages.map((message: any) => {
+        if (message.role !== 'user' || !Number.isFinite(message.timestamp)) return message;
+        const start = new Date(message.timestamp);
+        const offset = -start.getTimezoneOffset();
+        const hours = String(Math.floor(Math.abs(offset) / 60)).padStart(2, '0');
+        const minutes = String(Math.abs(offset) % 60).padStart(2, '0');
+        const wallTime = new Date(start.getTime() + offset * 60_000);
+        if (!Number.isFinite(wallTime.getTime())) return message;
+        const local = wallTime.toISOString().slice(0, 19);
+        const time = local + (offset < 0 ? '-' : '+') + hours + ':' + minutes;
+        const content = typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content;
+        return {
+          ...message,
+          content: [...content, { type: 'text', text: 'Current local time at the start of this turn: ' + time }],
+        };
+      });
+      return { messages };
+    });
+  }
   const taskSystemPromptFile = process.env.CINDY_PI_TASK_SYSTEM_PROMPT_FILE;
   const limitSkillPromptDescriptions = ${limitSkillPromptDescriptions.toString()};
   // switch_session reloads extensions. Keep the launch path in this Pi only;

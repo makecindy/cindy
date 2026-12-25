@@ -235,6 +235,7 @@
     "statusCompleted": "Selesai",
     "statusFailed": "Gagal",
     "statusStopped": "Dihentikan",
+    "statusBackgroundTaskFailed": "Tugas latar belakang gagal",
     "toolUseCount": "{{n}} pemanggilan alat",
     "subagentTaskTitle": "Tugas Subagent",
     "subagentRequestedCount_one": "{{count}} item diminta",
