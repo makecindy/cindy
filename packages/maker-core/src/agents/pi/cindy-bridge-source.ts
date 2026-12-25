@@ -1,8 +1,8 @@
 import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL } from '../shared/project-query.js';
 import { formatDirectoryGrantNotice, formatDirectoryGrants, FULL_ACCESS_DISABLED_GUIDANCE } from '../shared/directory-grants.js';
 import { createLibraryNativeRead, parseLibraryAssetRef } from '../shared/library-native-read.js';
-import { isPiPlan } from './plan.js';
 import { installCompletionCheck } from './completion-check.js';
+import { isPiPlan } from './plan.js';
 import { PI_CACHE_RECOVERY_SOURCE } from './cache-recovery-source.js';
 import { completedPiResponsesMessage } from './responses-completion.js';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from './native-provider-adapter-source.js';
