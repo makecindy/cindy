@@ -550,6 +550,7 @@ class ManagementView {
         kind: 'install',
         detail,
         installed: this.snapshot.ghosts.find((g) => marketItemMatchesPlugin(detail, g)),
+        installSource: 'market_list',
       };
     }
     const previous = this.operation;
