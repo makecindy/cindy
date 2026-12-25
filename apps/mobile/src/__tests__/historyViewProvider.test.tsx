@@ -83,7 +83,7 @@ import { getRemoteHistoryView, mountRemoteHistoryView } from '../session/remoteH
 import { normalizeRemoteMessages } from '../session/messageNormalize';
 import type { RemoteMessage, RemoteSession } from '../session/types';
 import { getDeviceFetchEpoch, getDeviceProvidersGen, subscribeDeviceProviders, subscribeDeviceProvidersGen } from '../device-link/deviceProvidersCache';
-import { cachedHostModelGroups, useHostModelGroupsState } from '../session/hostModelGroups';
+import { cachedHostModelGroups, resetHostModelGroupsCacheForTests, useHostModelGroupsState } from '../session/hostModelGroups';
 import { useRemoteAgentCatalogs } from '../session/useRemoteAgentCatalogs';
 import { useAutomationsData } from '../scheduler/useAutomationsData';
 import { buildAgentCapabilitiesCacheKey, getCachedAgentCapabilities, resetAgentCapabilitiesCache } from '../session/agentCapabilitiesCache';
@@ -996,7 +996,7 @@ describe('Provider device roster reads', () => {
       expect(catalogShareVersion).toBe(before);
       client.invoke.mockClear();
       await act(async () => { push('maker:provider:changed'); await vi.advanceTimersByTimeAsync(50); });
-      expect(client.invoke.mock.calls.map(([, { channel }]) => channel)).toEqual(['maker:provider:list']);
+      expect(client.invoke.mock.calls.map(([, { channel }]) => channel).sort()).toEqual(['maker:provider:list', 'model-groups:get']);
       unsubscribe();
       await act(async () => { render(); });
       client.invoke.mockClear();
@@ -1023,6 +1023,92 @@ describe('Provider device roster reads', () => {
     } finally {
       unsubscribe?.();
       catalogEnabled = false;
+      await act(async () => { render(); });
+      vi.useRealTimers();
+    }
+  });
+
+  it('reloads a mounted host route when the host saves its route config and pushes a provider change', async () => {
+    vi.useFakeTimers();
+    const deviceId = 'route-edit-host';
+    const sources: number[] = [];
+    function Picker() {
+      const transport = useMobileMakerTransport(deviceId);
+      const groups = useHostModelGroupsState(deviceId, transport, true);
+      const count = groups.payload?.groups[0]?.sources;
+      if (count !== undefined) sources.push(count);
+      return null;
+    }
+    try {
+      setMobileAuthOwner('owner');
+      auth.accountGeneration++;
+      await act(async () => { render(); });
+      const client = transport.clients.at(-1)!;
+      client.openLink.mockResolvedValue(accepted());
+      await act(async () => { await context.openLink(deviceId); });
+      let candidates: unknown[] = [];
+      client.invoke.mockImplementation(async (_id, { channel }) => {
+        if (channel === 'model-groups:get') {
+          return { ok: true, result: { routes: [{ id: 'pi-route', name: 'Pi', candidates }] } };
+        }
+        return { ok: true, result: { providers: [] } };
+      });
+      await act(async () => { render(createElement(Picker)); });
+      expect(sources.at(-1)).toBe(0);
+      candidates = [{ agentKind: 'pi', providerId: 'pi', model: 'pi-1', agentDeviceId: 'studio' }];
+      client.invoke.mockClear();
+      await act(async () => {
+        client.frame({ v: 1, kind: 'push', src: deviceId, dst: 'mobile',
+          payload: { channel: 'maker:provider:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(sources.at(-1)).toBe(1);
+    } finally {
+      resetHostModelGroupsCacheForTests();
+      await act(async () => { render(); });
+      vi.useRealTimers();
+    }
+  });
+
+  it('invalidates an unmounted host route cache when a provider change arrives', async () => {
+    vi.useFakeTimers();
+    const deviceId = 'route-cache-host';
+    const sources: number[] = [];
+    function Picker() {
+      const transport = useMobileMakerTransport(deviceId);
+      const groups = useHostModelGroupsState(deviceId, transport, true);
+      const count = groups.payload?.groups[0]?.sources;
+      if (count !== undefined) sources.push(count);
+      return null;
+    }
+    try {
+      setMobileAuthOwner('owner');
+      auth.accountGeneration++;
+      await act(async () => { render(); });
+      const client = transport.clients.at(-1)!;
+      client.openLink.mockResolvedValue(accepted());
+      await act(async () => { await context.openLink(deviceId); });
+      let candidates: unknown[] = [];
+      client.invoke.mockImplementation(async (_id, { channel }) => {
+        if (channel === 'model-groups:get') {
+          return { ok: true, result: { routes: [{ id: 'pi-route', name: 'Pi', candidates }] } };
+        }
+        return { ok: true, result: { providers: [] } };
+      });
+      await act(async () => { render(createElement(Picker)); });
+      expect(sources.at(-1)).toBe(0);
+      await act(async () => { render(); });
+      candidates = [{ agentKind: 'pi', providerId: 'pi', model: 'pi-1', agentDeviceId: 'studio' }];
+      await act(async () => {
+        client.frame({ v: 1, kind: 'push', src: deviceId, dst: 'mobile',
+          payload: { channel: 'maker:provider:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      await act(async () => { render(createElement(Picker)); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(sources.at(-1)).toBe(1);
+    } finally {
+      resetHostModelGroupsCacheForTests();
       await act(async () => { render(); });
       vi.useRealTimers();
     }
