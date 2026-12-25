@@ -1502,6 +1502,12 @@ test('runs an authorized group handoff and retries task card updates after the l
   await f.advance(15_000);
   assert.equal(f.profileGenerationReads(), emptyProfileReads, 'a confirmed empty card store does not start a timer');
   const target = await startDetachedReview(t, f);
+  const createdByRow = f.sqlite.prepare('SELECT created_by_session FROM sessions WHERE id = ?').get(target.id);
+  assert.equal(typeof createdByRow?.created_by_session, 'string', 'the new group task persists its creator provenance');
+  const createdBySession = JSON.parse(createdByRow.created_by_session);
+  assert.equal(createdBySession.botId, 'cloud-buddy');
+  assert.equal(createdBySession.groupName, f.scope.name);
+  assert.equal(Object.hasOwn(createdBySession, 'groupId'), false);
   const posts = () => f.requests.filter(req => req.body?.operationId?.startsWith('task-reply:'));
   const edits = () => f.requests.filter(req => req.method === 'PATCH' && req.body?.operationId?.startsWith('task-card:'));
   await f.advance(1_000);
@@ -2191,6 +2197,11 @@ test('native group dispatches all fourteen room, plan and thread actions with or
   await run('chat-server:reply', { groupId, rootId: root.id, text: 'Reply', clientId: randomUUID(), mentions: { all: false, botIds: [] } });
   const reply = f.messages.find(m => m.threadRootId === root.id);
   assert.equal(reply.content[0].text, 'Reply');
+  const botRoot = f.say(f.actor, 'Bot topic');
+  await run('chat-server:reply', { groupId, rootId: botRoot.id, text: 'Plain reply', clientId: randomUUID(), mentions: { all: false, botIds: [] } });
+  assert.deepEqual(writes().at(-1).body.mentions, [f.botActor]);
+  await run('chat-server:reply', { groupId, rootId: botRoot.id, text: 'Rich reply', clientId: randomUUID(), mentions: { all: false, botIds: [] }, skipRootAuthorInference: true });
+  assert.deepEqual(writes().at(-1).body.mentions, []);
   const quoted = await run('chat-server:reply', { groupId, rootId: root.id, text: 'Quoted', clientId: randomUUID(),
     quote: { messageId: reply.id }, mentions: { all: false, botIds: [] } });
   assert.equal(f.messages.find(m => m.id === quoted.messageId).content[0].type, 'card');

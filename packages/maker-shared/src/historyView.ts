@@ -94,6 +94,11 @@ export interface HistoryWorkSummary extends HistoryWorkReference {
   messageCount: number;
   toolCount: number;
   revision: string;
+  contentRevision?: string;
+}
+
+export function historyDetailRevision(summary: Pick<HistoryWorkSummary, 'revision' | 'contentRevision'>): string {
+  return summary.contentRevision ?? summary.revision;
 }
 
 export interface DeferredHistoryWork {
@@ -112,6 +117,10 @@ export interface DeferredHistoryWork {
   failed: boolean;
   toggle(): void;
   retry(): void;
+}
+
+export function isFirstHistoryDetailLoad(deferred: Pick<DeferredHistoryWork, 'loading' | 'awaitingDetails'> | undefined): boolean {
+  return deferred?.loading === true && deferred.awaitingDetails === true;
 }
 
 export type HistoryViewItem<TMessage extends HistoryMessageSource> =

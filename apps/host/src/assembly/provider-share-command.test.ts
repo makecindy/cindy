@@ -307,6 +307,29 @@ test('with every port provided, each local action is answered and every port fol
   for (const [action, port] of ports) assert.throws(() => port.assertCurrent(), held, action);
 });
 
+test('without the guest request port there is no remote receive port', t => {
+  assert.equal(setup(t).command.guestReceive, null);
+});
+
+test('the remote receive port pins the same write authority as the local guest commands', async t => {
+  const f = setup(t, { guestRequest: { authApiBaseUrl: () => PARITY_ENDPOINT } });
+  const port = f.command.guestReceive;
+  assert.ok(port);
+  const status = () => port.receive('phone-device', { action: 'receive-share', operation: 'status', requestId: 'r1' }, () => undefined);
+  await assert.rejects(status(), changed, 'without a live share runtime there is no grant to pin');
+  await f.command.start();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(await status(), { status: 'unknown' });
+  f.state.revoked = true;
+  await assert.rejects(status(), (error: { code?: string }) => error.code === 'WRITE_LEASE_LOST');
+  f.state.revoked = false;
+  assert.deepEqual(await status(), { status: 'unknown' });
+  f.state.held = true;
+  f.notify();
+  await assert.rejects(status(), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED');
+  assert.ok(!f.calls.some(call => call.startsWith('POST ')));
+});
+
 test('the G1 list source is where the live owner generation listed the row', async t => {
   const f = setup(t, { agentNet: legacyNet(), availability: {
     deviceId: () => deviceId, publish: async () => undefined, resetPublishBackoff: () => undefined, resetUsageBackoff: () => undefined,

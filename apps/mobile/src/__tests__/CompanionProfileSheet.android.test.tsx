@@ -16,7 +16,7 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), useIsFocused: () => true }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }));
-vi.mock('@/platform/chrome', () => ({ NativeSwitch: () => null }));
+vi.mock('@/platform/chrome', () => ({ NativeSwitch: (props: any) => <input type="checkbox" aria-label={props.accessibilityLabel} checked={props.value} disabled={props.disabled} onChange={e => props.onValueChange(e.currentTarget.checked)} /> }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('lucide-react-native', () => Object.fromEntries(['AudioLines', 'Brain', 'Camera', 'FileText', 'Hand', 'History', 'Info', 'Link2', 'MessageCircle', 'Monitor', 'Settings2', 'Sparkles']
   .map(name => [name, Object.assign(() => null, { displayName: name })])));
@@ -44,6 +44,7 @@ vi.mock('@/session/CompanionModelChain', () => ({ readCompanionModelChain: (v: s
 vi.mock('@/voice-call/MobileVoiceSettingsSheet', () => ({ MobileVoiceSettingsSheet: () => null }));
 vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'), useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
 vi.mock('@/session/companionProfileData', async original => ({ ...await original<object>(), loadCompanionProfile: (...args: unknown[]) => h.read(...args) }));
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { CompanionCreateSheet, CompanionProfileSheet } from '@/session/CompanionProfileSheet';
 import { parseCompanionProfileData } from '@/session/companionProfileData';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -79,7 +80,7 @@ beforeEach(() => {
   h.read.mockImplementation(async () => home()); h.openLink.mockResolvedValue(undefined); h.invoke.mockResolvedValue({ effects: [] });
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
 });
-afterEach(() => { act(() => root.unmount()); container.remove(); });
+afterEach(() => { act(() => root.unmount()); container.remove(); setMobileAuthOwner(null); });
 
 it('lays out the iOS identity, entry groups, icons and host-ordered management actions', async () => {
   await render();
@@ -380,4 +381,99 @@ it('keeps the Android model draft on save failure and blocks a conflicting heade
   expect(h.sheet.trailingAction.disabled).toBe(true);
   await act(async () => h.sheet.trailingAction.onPress());
   expect(h.invoke).toHaveBeenCalledOnce();
+});
+
+const automationsId = 'settings:bot/automations';
+const automationsHome = () => ({ ...home(), panels: [...home().panels, {
+  id: 'automations', values: {}, entries: [{ id: 'open-automations', title: 'Automations', resourceId: automationsId }],
+}] });
+const automationsEditor = (entries: object[] = [{ id: 'auto-1', title: 'Morning' }], values: Record<string, unknown> = { 'auto-1': true }) => ({
+  resource: { ...resource, ref: { ...ref, id: automationsId }, display: { title: 'Automations' } },
+  panels: [{ id: 'automations', values, action: { id: 'auto-grant', label: 'Save', fields: [] }, entries, text: '' }],
+});
+
+it('shows an automation read failure instead of an endless spinner, retries, and recovers', async () => {
+  let calls = 0;
+  h.read.mockImplementation(async (_invoke: unknown, _device: string, target: { id: string }) => {
+    if (target.id === automationsId) {
+      calls += 1;
+      if (calls === 2) throw new Error('timeout');
+      return automationsEditor();
+    }
+    return automationsHome();
+  });
+  await render();
+  await press(byText('Automations'));
+
+  expect(container.querySelector('[role="progressbar"]')).toBeNull();
+  expect(container.textContent).toContain('devices.resources.loadFailed');
+  const retry = byText('devices.resources.retry');
+  expect(retry).toBeTruthy();
+  await press(retry);
+  expect(calls).toBeGreaterThanOrEqual(3);
+  expect(container.querySelector('[role="progressbar"]')).toBeNull();
+  expect(container.textContent).not.toContain('devices.resources.loadFailed');
+  expect(container.querySelector('input[aria-label="Morning"]')).not.toBeNull();
+});
+
+it('keeps the automation list when toggling a switch fails while the following refresh also fails', async () => {
+  let calls = 0;
+  h.read.mockImplementation(async (_invoke: unknown, _device: string, target: { id: string }) => {
+    if (target.id === automationsId) {
+      calls += 1;
+      if (calls === 3) throw new Error('refresh failed');
+      return automationsEditor();
+    }
+    return automationsHome();
+  });
+  await render();
+  await press(byText('Automations'));
+  const toggle = container.querySelector<HTMLInputElement>('input[aria-label="Morning"]');
+  expect(toggle).not.toBeNull();
+  h.invoke.mockRejectedValueOnce(new Error('save failed'));
+  await press(toggle);
+
+  expect(h.invoke).toHaveBeenCalledOnce();
+  expect(calls).toBeGreaterThanOrEqual(3);
+  expect(container.querySelector('[data-testid="companionProfile.automations"]')).not.toBeNull();
+  expect(container.querySelector('input[aria-label="Morning"]')).not.toBeNull();
+  expect(container.querySelector('[role="progressbar"]')).toBeNull();
+});
+
+it('shows one failure without a spinner when a reopened page and its automations both fail, and one retry restores both', async () => {
+  setMobileAuthOwner('user');
+  let failing = false;
+  h.read.mockImplementation(async (_invoke: unknown, _device: string, target: { id: string }) => {
+    if (target.id !== automationsId) return automationsHome();
+    if (failing) throw new Error('timeout');
+    return automationsEditor();
+  });
+  await render();
+  await press(byText('Automations'));
+  await act(async () => h.sheet.onBack()); await settle();
+  failing = true;
+  await press(byText('Automations'));
+
+  expect(container.querySelector('[role="progressbar"]')).toBeNull();
+  expect(buttons().filter(node => node.textContent === 'devices.resources.retry')).toHaveLength(1);
+  failing = false;
+  await press(byText('devices.resources.retry'));
+  expect(byText('devices.resources.retry')).toBeUndefined();
+  expect(container.querySelector('input[aria-label="Morning"]')).not.toBeNull();
+});
+
+it('shows the empty text instead of a spinner when a reopened page has no automations left', async () => {
+  setMobileAuthOwner('user');
+  let empty = false;
+  h.read.mockImplementation(async (_invoke: unknown, _device: string, target: { id: string }) => target.id !== automationsId ? automationsHome()
+    : empty ? { ...automationsEditor(), panels: [{ id: 'automations', values: {}, text: 'No automations yet' }] } : automationsEditor());
+  await render();
+  await press(byText('Automations'));
+  await act(async () => h.sheet.onBack()); await settle();
+  empty = true;
+  await press(byText('Automations'));
+
+  expect(container.querySelector('[role="progressbar"]')).toBeNull();
+  expect(container.textContent).toContain('No automations yet');
+  expect(byText('devices.resources.retry')).toBeUndefined();
 });

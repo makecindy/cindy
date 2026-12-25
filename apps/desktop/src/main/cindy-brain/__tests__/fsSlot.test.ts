@@ -173,7 +173,7 @@ describe('GhostFsSlot', () => {
   it.each(['before-write', 'accepted-write'] as const)('retirement drains real data fs at %s without reviving the old caller', async point => {
     const { deps } = makeHarness(dataRoot);
     const reached = deferredSignal(), release = deferredSignal();
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
     gate.admit(GHOST_ID);
     const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
     const originalMkdir = fs.promises.mkdir, originalWrite = fs.promises.writeFile;
@@ -216,7 +216,7 @@ describe('GhostFsSlot', () => {
         planModeEnabled: false, remoteHostId: null, reviewAction } });
       const broadcast = vi.fn();
       const bridge = new GhostGrantConfirmBridge({ broadcast });
-      const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+      const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'anonymous', revision: 'r1' }),
         invalidate: id => bridge.invalidate(id), revoke: async () => {} });
       const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id),
         getSessionSnapshot: async (...args) => {
@@ -257,7 +257,7 @@ describe('GhostFsSlot', () => {
     const broadcast = vi.fn((_channel: string, _payload: unknown) => asked.resolve());
     const bridge = new GhostGrantConfirmBridge({ broadcast });
     const { deps } = makeHarness(dataRoot, { session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null } });
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'anonymous', revision: 'r1' }),
       invalidate: id => bridge.invalidate(id), revoke: async () => {} });
     const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id),
       requestWriteConfirm: (id, payload) => bridge.request(id, payload) });
@@ -275,7 +275,7 @@ describe('GhostFsSlot', () => {
     const asked = deferredSignal(), answer = deferredSignal();
     const { deps } = makeHarness(dataRoot, { session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
       confirm: async () => { asked.resolve(); await answer.promise; return { confirmed: true }; } });
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
     gate.admit(GHOST_ID);
     const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
     const pending = slot.handleFsRequest(GHOST_ID, { root: 'workdir', op: 'write', callId: 'call-1', path: 'old.txt', content: 'old' });
@@ -984,7 +984,7 @@ describe('GhostFsSlot', () => {
     let changed!: (event: { path: string; type: 'create' | 'update' | 'delete' }) => void;
     deps.getCallSignal = () => lifetime.signal;
     deps.watchDirectory = async (_root, emit) => { changed = emit; return close; };
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'A', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'A', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
     const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
     const request = { type: 'fs-request', root: 'workdir', callId: 'call-1' };
     const started = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'watch' });

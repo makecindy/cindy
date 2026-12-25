@@ -54,7 +54,7 @@ import {
 import { rewriteToRemoteMedia } from '../../../../shared/remoteMediaUrl';
 import { newTaskTargetWorkingDir } from '../lib/newMakerRouteState';
 import { newMakerDraftKeyForDevice } from '../newMakerDraftKeys';
-import { captureNewTaskDraftSubmission } from '../newTaskDraftSubmission';
+import { captureNewTaskDraftSubmission, markDraftSelectionEdited } from '../newTaskDraftSubmission';
 import { matchWindowSlashCommandName } from '@/lib/navigationCommands';
 import { findSelectedWindowCollision, loadAllCommands, commandsForHelpCard, type UnifiedCommand, leadingSlashInvocation, rebaseInlineRangesAfterSlashCommandRewrite, rewriteBuiltInSkillDraftForSend, reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch, rewriteAgentSkillInvocationForDispatch } from '@/lib/slashCommands';
 import { deviceDisplayName } from '@/lib/deviceName';
@@ -66,6 +66,7 @@ import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from '../draftDirectoryRecovery';
 import { getRemoteCreateEngineErrorMessage } from '@/lib/remoteCapabilityNotices';
 import { isDraftRemoteAccessDenied } from '../draftRemoteAccessDenied';
+import { hostRemoteTargetErrorI18nKey } from '../../../../shared/hostRemoteTargets';
 import { getRemoteWorkingDirErrorMessage } from '../remoteWorkingDirErrors';
 import { applyDraftSourceRouteAttach } from '@/components/new-chat/modelSelectorSmartRouting';
 import { extractIpcError } from '@/utils/ipcError';
@@ -98,6 +99,7 @@ import { resolveDraftWorktreeBeforeSend, type WorktreeDetectView } from '../draf
 import { alternateDraftModelFor, applyAlternateDraftModel, setAlternateDraftModel, type AlternateDraftModel } from '../alternateDraftModel';
 import { isExcludedDraftFallback, modelGroupOwnerDevice } from '../../model-groups/draftModelGroupRouting';
 import { attachedSourceRouteForPluginEngine, implicitSourceRouteSelection, isLocalCustomModelGroupSelection, resolveDraftPluginSourceRoute } from '../../model-groups/sourceRouteProviders';
+import { leadDefaultFromDraft } from '@/state/workerCreationPrefs';
 
 vi.mock('@/lib/makerTransport', () => ({ makerApiFor: vi.fn() }));
 const remoteProjectsStore = vi.hoisted(() => ({
@@ -161,7 +163,7 @@ function visit(node: ts.Node) {
     if (name === 'mirroredControlledPluginEngine') {
       callbacks.mirroredControlledPluginEngineMemo = node.initializer.arguments[0];
     }
-    if (['workdirModelMemoryTarget', 'rememberLocalWorkdirModelChoice', 'prepareWorkdirModelRestore', 'provisionalDraftArgs'].includes(name)) {
+    if (['markWorktreeEdited', 'handleWtSelectExistingWorktree', 'handleWtEnableOneOff', 'handleWtCancelOneOff', 'patchSshDraftSelection', 'editDlSelection', 'workdirModelMemoryTarget', 'rememberLocalWorkdirModelChoice', 'prepareWorkdirModelRestore', 'provisionalDraftArgs'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
   }
@@ -244,6 +246,14 @@ function visitSession(node: ts.Node) {
   if (ts.isCallExpression(node) && node.expression.getText(sessionViewSource) === 'useEffect'
     && node.arguments[0]?.getText(sessionViewSource).includes('const pending = consumePending(sessionId)')) {
     sessionCallbacks.pending = node.arguments[0];
+  }
+  if (ts.isVariableDeclaration(node) && node.name.getText(sessionViewSource) === 'restoreRecoverableHandoff'
+    && node.initializer && ts.isCallExpression(node.initializer)) {
+    sessionCallbacks.restoreHandoff = node.initializer.arguments[0];
+  }
+  if (ts.isCallExpression(node) && node.expression.getText(sessionViewSource) === 'useEffect'
+    && node.arguments[0]?.getText(sessionViewSource).includes('consumePendingGoal(sessionId)')) {
+    sessionCallbacks.pendingGoalEffect = node;
   }
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
     && node.left.getText(sessionViewSource) === 'creationPreview?.editAfterFailure' && ts.isJsxElement(node.right)) {
@@ -351,6 +361,8 @@ async function submit(options: {
   createFailure?: boolean;
   outboxWriteFailure?: boolean;
   goalRejected?: boolean;
+  onRemoteGoal?: (sessionId: string) => void;
+  onGoalAccept?: () => void;
   sourceBranch?: string;
   defaultSourceBranch?: string;
   returnFromExistingWorktree?: boolean;
@@ -405,10 +417,14 @@ async function submit(options: {
   remoteWorktreeCreate?: (request: { sessionId: string; recoveryKey: string }) => unknown;
   parseRemoteWorktreeCreateResult?: typeof parseRemoteWorktreeCreateResult;
   copyAttachments?: () => Promise<AttachedFile[]>;
+  leaveDuringGoal?: 'reserve' | 'create' | 'worktree' | 'accept';
+  editWorkspaceAfterLeaving?: boolean;
   leaveDuringPreflight?: boolean;
   leaveDuringPreview?: boolean;
   composerKey?: string;
   duringPreflight?: () => void;
+  leaveDuringWorktreeDetect?: boolean;
+  leaveDuringRemotePrebind?: boolean;
   worktreeSkillsAfterCollab?: AgentSkillCommand[];
   collab?: CollabDraft;
   collabPolicy?: { enabled: boolean; loading?: boolean; unavailable?: boolean; refresh?: () => Promise<{ enabled: boolean; unavailable?: boolean }> };
@@ -471,6 +487,7 @@ async function submit(options: {
   } : null;
   const chatPrefs = Object.freeze({ effort: options.effort ?? 'medium' });
   const errors: unknown[] = [];
+  const activeDraftPage = { current: {} as object | null };
   let currentOwner = true;
   const resolveTaskWorktreeName = vi.fn(async (_text: string, fallback: string) => {
     if (!options.modelNaming) return fallback;
@@ -494,7 +511,11 @@ async function submit(options: {
     resolveSessionExecutionSelection({ selection, availableAgents: [agentKind],
       availableModels: backend.flatMap(p => p.models[agentKind] ?? []),
       providerRouting: routing, hasCindyAiApiKey: false });
+  const leaveGoalPage = (stage: typeof options['leaveDuringGoal']) => {
+    if (options.leaveDuringGoal === stage) activeDraftPage.current = null;
+  };
   const ipcCreate = vi.fn(async (body) => {
+    leaveGoalPage('create');
     if (options.createFailure) throw new Error('fixture create failed');
     if (options.createLocal) return options.createLocal(body);
     if (options.activePluginEngine) {
@@ -505,6 +526,8 @@ async function submit(options: {
     return { ...body, ...admit(body), id: 'created', workingDir: '/isolated/dialogue' };
   });
   const setGoal = vi.fn(async () => {
+    leaveGoalPage('accept');
+    options.onGoalAccept?.();
     if (options.goalRejected) throw new Error('Goal rejected');
     admit(await ipcCreate.mock.results[0].value);
   });
@@ -512,6 +535,7 @@ async function submit(options: {
   const worktreePath = '/fixture/repo/.cindy-worktrees/creator';
   const hasWorktree = options.worktree?.enabled ?? options.worktreeSkills !== undefined;
   const detectCwd = vi.fn(async () => {
+    if (options.leaveDuringWorktreeDetect) activeDraftPage.current = null;
     if (options.detectCwdImpl) return options.detectCwdImpl();
     if (options.detectFailure) throw new Error('fixture probe failed');
     const gitInstalled = options.gitInstalled ?? true;
@@ -524,6 +548,13 @@ async function submit(options: {
   }));
   const createNote = vi.fn(async () => ({}));
   const invokeRemote = vi.fn(async (_deviceId, channel, args) => {
+    if (channel === 'worktree:create') leaveGoalPage('worktree');
+    if (channel === 'maker:create-session') leaveGoalPage('create');
+    if (channel === 'maker:goal:set') {
+      options.onRemoteGoal?.(args[0].sessionId);
+      if (options.goalRejected) throw new Error('Goal rejected');
+      return {};
+    }
     if (channel === 'worktree:detect-cwd') return detectCwd();
     if (channel === 'maker:get-new-maker-worktree-branch-pref') return null;
     if (channel === 'worktree:list-branches') return { current: options.currentBranch ?? 'main', branches: [options.currentBranch ?? 'main'], remoteDefaultBranch: 'refs/remotes/origin/main' };
@@ -552,7 +583,10 @@ async function submit(options: {
     worktreeSkills = options.worktreeSkillsAfterCollab;
     return { workerSessionId: 'worker' };
   });
-  const createWorktree = vi.fn(async () => ({ ok: true as const, meta: { path: worktreePath, branch: 'cindy/creator' } }));
+  const createWorktree = vi.fn(async () => {
+    leaveGoalPage('worktree');
+    return { ok: true as const, meta: { path: worktreePath, branch: 'cindy/creator' } };
+  });
   precreatedWorktreeTesting.setLedgerApi({
     list: async () => ({ records: [], storageReadable: true }),
     register: async () => ({ persisted: true }),
@@ -624,7 +658,6 @@ async function submit(options: {
   const refreshDisplayedBranch = vi.fn();
   const setWtExistingWorktree = vi.fn();
   let started = false;
-  const activeDraftPage = { current: {} as object | null };
   const checkAndConfirm = vi.fn(async (_vendor, params) => {
     if (options.leaveDuringPreflight) activeDraftPage.current = null;
     options.duringPreflight?.();
@@ -691,7 +724,9 @@ async function submit(options: {
     isBelowReserveUnavailable, isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.resolveDraftModelGroupImpl ? options.resolveDraftModelGroupImpl() : (options.modelGroupRoute ?? null)), writeModelGroupRouteNote: noop,
     bindModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', modelGroupHarnessName: noop, keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
     bindDeviceModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitDeviceModelGroupDecision: vi.fn(),
-    prebindDeviceModelGroupSession: vi.fn(async () => {}),
+    prebindDeviceModelGroupSession: vi.fn(async () => {
+      if (options.leaveDuringRemotePrebind) activeDraftPage.current = null;
+    }),
     writeDeviceModelGroupRouteNote: vi.fn(), buildModelGroupRouteNote: vi.fn(() => ({ pluginName: 'g', outcome: 'routed', modelName: 'm', source: 'model-group' })),
     activePluginModel: options.pluginRoute ? { pluginId: 'router', pluginName: 'Router', id: 'auto', name: 'Auto' } : null,
     activePluginEngine: options.activePluginEngine ?? null,
@@ -705,7 +740,12 @@ async function submit(options: {
     isPluginEngineEffort,
     NO_PROVIDERS: [],
     ensureActiveRemoteSessionSubscription: async () => true,
+    createRemoteSessionSubscription: () => ({ subscribe: async () => {}, release: vi.fn() }),
     setAlternateModel: vi.fn(),
+    alternateDraftModelFor,
+    getRestoredWorkdirDraftState: workdirModelMemory.getRestoredWorkdirDraftState,
+    currentWorkdirKey: options.workingDir ?? null,
+    currentWorkdirRemoteHostId: options.remoteHostId ?? null,
     setAlternateDraftModel,
     localAlternate,
     draftModelChosenByUser: !!localAlternate,
@@ -777,7 +817,7 @@ async function submit(options: {
     wtPreferenceSavingRef: { current: false }, wtPreferenceAuthorityUnknownRef: { current: false },
     wtBranchPreferenceSavingRef: { current: options.branchSaving ?? false },
     wtBranchPreferenceErrorRef: { current: false },
-    getDataOwnerGeneration: () => ({ dataOwnerId: 'fixture' }), dataOwnerId: 'fixture',
+    getDataOwnerGeneration: () => ({ dataOwnerId: 'fixture', generation: 1 }), dataOwnerId: 'fixture',
     isDataOwnerGenerationCurrent: () => currentOwner,
     markSendInFlight: (value: boolean) => {
       if (value) {
@@ -809,16 +849,21 @@ async function submit(options: {
     leadingSlashInvocation, rebaseInlineRangesAfterSlashCommandRewrite, rewriteBuiltInSkillDraftForSend, setPending, setPendingGoal,
     rewritePiSkillMessageForSend: async ({ message }: { message: string }) => message,
     clearComposerDraftAndNotify: clearDraft, attachmentState: { clearFiles: vi.fn() },
-    resetDraftWorkspaceAfterSend: noop, navigate: options.navigate ?? vi.fn(), setWtCreatingInfo: vi.fn(),
+    resetDraftWorkspaceAfterSend: vi.fn(), navigate: options.navigate ?? vi.fn((_path, config) => {
+      if (config?.flushSync) activeDraftPage.current = null;
+    }), setWtCreatingInfo: vi.fn(),
     makeDraftSessionId: () => nextId++ === 0 ? 'remote-created' : `submission-${nextId}`, resolveDeviceLinkSubmission,
     parseRemoteWorktreeCreateResult: options.parseRemoteWorktreeCreateResult ?? parseRemoteWorktreeCreateResult,
     recoverPendingRemotePrecreatedWorktrees: vi.fn(async () => ({ storageReadable: true, retained: 0 })),
-    registerPendingRemotePrecreatedWorktree: vi.fn(async () => true),
+    registerPendingRemotePrecreatedWorktree: vi.fn(async () => {
+      leaveGoalPage('reserve');
+      return true;
+    }),
     forgetPendingRemotePrecreatedWorktree: vi.fn(async () => true),
     createRemoteSessionWithPrecreatedWorktree: async ({ invoke, createArgs }: {
       invoke: (channel: string, args: unknown[]) => Promise<{ sessionId: string }>; createArgs: unknown;
     }) => (await invoke('maker:create-session', [createArgs])).sessionId,
-    getDraft: () => ({}), flushDraft, patchDraft: vi.fn(), remoteCreationRetryId: () => undefined, rememberRemoteCreationRetry: noop, updateRemoteCreationAttachments: noop, updateRemoteCreationPrecreatedWorktree, createRemoteSessionForPreview,
+    getDraft: () => !activeDraftPage.current && options.editWorkspaceAfterLeaving ? { workingDir: '/updated' } : {}, flushDraft, patchDraft: vi.fn(), remoteCreationRetryId: () => undefined, rememberRemoteCreationRetry: noop, updateRemoteCreationAttachments: noop, updateRemoteCreationPrecreatedWorktree, createRemoteSessionForPreview,
     previewRemoteCreation: async (...args: Parameters<typeof previewRemoteCreation>) => {
       await previewRemoteCreation(...args);
       if (options.leaveDuringPreview) activeDraftPage.current = null;
@@ -857,14 +902,15 @@ async function submit(options: {
     }),
     isOmittedHostAcpCollabIncompatibleWithLead: draftStore.isOmittedHostAcpCollabIncompatibleWithLead,
     rememberDeferredUiAssignment: () => {}, getCurrentRoutePath: () => options.currentRoutePath ?? '/elsewhere',
-    dispatchDeferredUiAssignment: async () => {},
+    consumePendingRemoteCollab: vi.fn(async () => ({ ok: true, deferredUiAssignment: { workerSessionId: 'worker' } })),
+    dispatchDeferredUiAssignment: vi.fn(async () => {}),
     isRemotePrecreatedWorktreeOwnerChangedError,
     isRemotePrecreatedWorktreeCleanupPendingError: () => false,
     classifyRemoteWorktreeDiscardFailure,
     getRemoteWorktreeCleanupPendingMessage,
     onDemandWorktreeRequest, precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
     showWorktreeError: (error: unknown) => errors.push(error),
-    isDraftRemoteAccessDenied, getRemoteWorkingDirErrorMessage, getRemoteCreateEngineErrorMessage,
+    isDraftRemoteAccessDenied, hostRemoteTargetErrorI18nKey, getRemoteWorkingDirErrorMessage, getRemoteCreateEngineErrorMessage,
     emitAutoTitlePreview: vi.fn(), emitAutoTitlePreviewCleared: noop, restoreRemoteOptimisticDraft: vi.fn(),
     normalizeAutoTitle: () => options.titlePreview ?? null,
     isLocalGoalWorktreeCleanupPendingError: () => false,
@@ -887,6 +933,7 @@ async function submit(options: {
       const existingWorktree = { path: worktreePath, branch: 'feature' };
       const state = { ...worktreeState, wtExistingWorktree: existingWorktree as typeof existingWorktree | null };
       runInNewContext(executable('handleWtReturnToMain'), {
+        markWorktreeEdited: vi.fn(),
         setWtExistingWorktree: (value: null) => { state.wtExistingWorktree = value; },
         setWtOneOff: (value: null) => { state.wtOneOff = value; },
         setWtUseMainOnce: (value: boolean) => { state.wtUseMainOnce = value; },
@@ -968,6 +1015,7 @@ describe('draft remote creation failures', () => {
       createSessionErrorHandledRef: { current: handled },
       createSessionErrorRef: { current: error },
       isDraftRemoteAccessDenied,
+      hostRemoteTargetErrorI18nKey,
       t: (key: string) => key,
       toast: { error: toastError },
     });
@@ -975,6 +1023,14 @@ describe('draft remote creation failures', () => {
     show();
     return toastError.mock.calls;
   }
+
+  it.each([
+    ['device', "Error invoking remote method 'maker:create-session': Error: [UNSUPPORTED_CAPABILITY] Remote target unavailable (device): Host does not yet support remote execution"],
+    ['ssh', '[UNSUPPORTED_CAPABILITY] Remote target unavailable (ssh): Remote SSH tasks are not yet supported in Host client mode'],
+  ])('names the %s target when the background service refuses the new task', (kind, message) => {
+    const key = `hostClient.remoteTarget.${kind}`;
+    expect(createFailureToast(new Error(message))).toEqual([[key], [key]]);
+  });
 
   function renderFailureAlert(creationPreview: { editAfterFailure: () => void; failureMessage?: string }) {
     const alert = runInNewContext(sessionExecutable('creationFailureAlert'), {
@@ -1312,6 +1368,49 @@ describe('new-task team submission', () => {
     expect(result.setGoal).not.toHaveBeenCalled();
   });
 
+  it('remembers permission after team navigation but not after the user leaves', async () => {
+    const options = { entry: 'goal', collab, permissionModeOverride: 'auto', submittedPermissionMode: 'auto', workingDir: '/fixture/repo' } as const;
+    const own = await submit(options);
+    expect(own.errors).toEqual([]);
+    expect(own.environment.activeDraftPage.current).toBeNull();
+    expect(own.environment.setDraftPermissionMode).toHaveBeenCalledExactlyOnceWith('auto');
+    const left = await submit({ ...options, leaveDuringGoal: 'create' });
+    expect(left.errors).toEqual([]);
+    expect(left.environment.navigate).not.toHaveBeenCalled();
+    expect(left.environment.setDraftPermissionMode).not.toHaveBeenCalled();
+  });
+
+  it('prepares the remote Worker before the off-page Goal and dispatches after acceptance', async () => {
+    const result = await submit({ entry: 'goal', deviceId: 'host-b', workingDir: '/host-b/project',
+      collab: { enabled: true, worker: 'codex', workerConfig: {
+        role: 'developer', model: 'remote-only', providerId: 'remote-provider', agentDeviceId: 'model-pc',
+      } }, leaveDuringGoal: 'create' });
+    expect(result.errors).toEqual([]);
+    const { consumePendingRemoteCollab, dispatchDeferredUiAssignment } = result.environment;
+    expect(consumePendingRemoteCollab).toHaveBeenCalledWith(expect.objectContaining({
+      deviceId: 'host-b', pendingLeadInput: 'hello goal', options: expect.objectContaining({
+        workerAgent: 'codex', model: 'remote-only', providerId: 'remote-provider', agentDeviceId: 'model-pc',
+      }),
+    }), expect.objectContaining({ leadSessionId: 'remote-created' }));
+    const delivery = result.invokeRemote.mock.calls.findIndex(([, channel]) => channel === 'maker:goal:set');
+    const deliveryOrder = result.invokeRemote.mock.invocationCallOrder[delivery];
+    expect(consumePendingRemoteCollab.mock.invocationCallOrder[0]).toBeLessThan(deliveryOrder);
+    expect(dispatchDeferredUiAssignment.mock.invocationCallOrder[0]).toBeGreaterThan(deliveryOrder);
+  });
+
+  it('delivers the remote team Goal off page', async () => {
+    const remoteTeam = { ...team, hostDeviceId: 'host-b' };
+    const result = await submit({ entry: 'goal', deviceId: 'host-b', workingDir: '/host-b/project',
+      collab: { ...collab, team: remoteTeam }, leaveDuringGoal: 'create' });
+    expect(result.errors).toEqual([]);
+    expect(result.environment.startNewTaskTeam).toHaveBeenCalledExactlyOnceWith('remote-created', remoteTeam, 'hello goal', {
+      deviceId: 'host-b', goalInputBeforeMs: expect.any(Number),
+    });
+    expect(result.invokeRemote).toHaveBeenCalledWith('host-b', 'maker:goal:set', [{ sessionId: 'remote-created', objective: 'hello goal', limits: goalLimits }]);
+    expect(result.environment.orcaTeamEnableRuns.noteLeadInputSent).toHaveBeenCalledWith('remote-created');
+    expect(result.setPendingGoal).not.toHaveBeenCalled();
+  });
+
   it('recovers the local Goal text after entering the new task if the Host rejects the Goal', async () => {
     const result = await submit({ entry: 'goal', collab, workingDir: '/fixture/repo', goalRejected: true });
 
@@ -1533,7 +1632,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
     });
     expect(result.accepted).toBe(false);
     expect(result.environment.setDraftHelp).toHaveBeenCalledExactlyOnceWith({
-      owner: { dataOwnerId: 'fixture' },
+      owner: { dataOwnerId: 'fixture', generation: 1 },
       commands: [{ name: 'help', description: 'Help', source: 'desktop' }],
     });
     expect(result.ipcCreate).not.toHaveBeenCalled();
@@ -1894,7 +1993,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
     applyMirror(initial);
     runInNewContext(executable('handlePermissionModeDidChange'), {
       ...bindings, isDeviceLinkDraft: true, activePluginEngine: activeEngine(deviceId), dlPluginEngine: initial,
-      setRemoteDraftPermission: (next: typeof permission) => { permission = next; }, setDlSel: vi.fn(),
+      setRemoteDraftPermission: (next: typeof permission) => { permission = next; }, editDlSelection: vi.fn(),
       pluginEnginePermissionMode,
     })('bypassPermissions');
     expect(isPending(initial)).toBe(false);
@@ -1919,7 +2018,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
       isDeviceLinkDraft: true, usesDeviceCatalog: true, sshCodexDraftHostId: null,
       activePluginEngine: null, localAlternate: null,
       dlRuntimeTouchedRef: { current: false }, shouldApplyControlledDraftMirror,
-      setDlSel: vi.fn(), pushActiveDraftPref: vi.fn(), setRemoteDraftPermission: vi.fn(),
+      editDlSelection: vi.fn(), pushActiveDraftPref: vi.fn(), setRemoteDraftPermission: vi.fn(),
     };
     runInNewContext(executable(handler), bindings)(value);
     expect(bindings.dlRuntimeTouchedRef.current).toBe(true);
@@ -1988,6 +2087,8 @@ describe('homepage submission to Main admission and first-message handoff', () =
     { label: 'remote', deviceId: 'host', entry: 'send' },
     { label: 'local goal', deviceId: undefined, entry: 'goal' },
     { label: 'remote goal', deviceId: 'host', entry: 'goal' },
+    { label: 'local goal after leaving during creation', deviceId: undefined, entry: 'goal', creating: true },
+    { label: 'remote goal after leaving during creation', deviceId: 'host', entry: 'goal', creating: true },
     { label: 'extra writable folder', deviceId: undefined, entry: 'send', writableDirs: ['/fixture/extra'] },
     { label: 'local worktree', deviceId: undefined, entry: 'send', worktree: { enabled: true, sourceBranch: 'main' } },
   ] as const)('keeps text still waiting for the editor to save during $label creation', async row => {
@@ -2003,7 +2104,8 @@ describe('homepage submission to Main admission and first-message handoff', () =
         entry, deviceId, providers: [provider(providerId, ['medium'])],
         writableDirs: 'writableDirs' in row ? row.writableDirs?.slice() : undefined,
         worktree: 'worktree' in row ? row.worktree : undefined,
-        composerKey: key, navigate, leaveDuringPreflight: true,
+        composerKey: key, navigate, leaveDuringPreflight: !('creating' in row),
+        leaveDuringGoal: 'creating' in row ? 'create' : undefined,
         duringPreflight: () => {
           unregister = registerDraftFlush(key, () => saveDraft(key, next, { silent: true }));
         },
@@ -2011,10 +2113,19 @@ describe('homepage submission to Main admission and first-message handoff', () =
       });
       expect(result.errors).toEqual([]);
       if (entry === 'send') expect(result.sendMessage).toHaveBeenCalledTimes(1);
-      else if (!deviceId) expect(result.setGoal).toHaveBeenCalledTimes(1);
-      else expect(result.setPendingGoal).toHaveBeenCalledTimes(1);
+      else if ('creating' in row) {
+        if (deviceId) expect(result.invokeRemote).toHaveBeenCalledWith(deviceId, 'maker:goal:set', [
+          { sessionId: 'remote-created', objective: 'hello goal', limits: goalLimits },
+        ]);
+        else expect(result.setGoal).toHaveBeenCalledTimes(1);
+      } else {
+        expect(result.ipcCreate).not.toHaveBeenCalled();
+        expect(result.invokeRemote.mock.calls.map(([, channel]) => channel)).not.toContain('maker:create-session');
+        expect(result.setGoal).not.toHaveBeenCalled();
+        expect(result.setPendingGoal).not.toHaveBeenCalled();
+      }
       expect(result.clearDraft).not.toHaveBeenCalled();
-      if (entry === 'send') expect(navigate).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
       expect(getComposerDraft(key)).toEqual(next);
     } finally {
       unregister?.();
@@ -2285,6 +2396,53 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.sendMessage).not.toHaveBeenCalled();
     expect(result.clearDraft).not.toHaveBeenCalled();
   });
+  it.each([
+    ['success', false],
+    ['failure', true],
+  ] as const)('cancels a Goal whose worktree detection finishes after leaving the page (%s)', async (_case, detectFailure) => {
+    const result = await submit({
+      entry: 'goal',
+      leaveDuringWorktreeDetect: true,
+      detectFailure,
+      worktree: {
+        enabled: true,
+        sourceBranch: '',
+        baseRepo: null,
+        confirmedIneligible: null,
+        branchPreferenceReady: false,
+        sparseProfile: undefined,
+      },
+    });
+    expect(result.detectCwd).toHaveBeenCalledOnce();
+    expect(result.errors).toEqual([]);
+    expect(result.toastError).not.toHaveBeenCalled();
+    expect(result.createSession).not.toHaveBeenCalled();
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.createWorktree).not.toHaveBeenCalled();
+    expect(result.setGoal).not.toHaveBeenCalled();
+    expect(result.setPendingGoal).not.toHaveBeenCalled();
+    expect(result.environment.navigate).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.environment.setDraftPermissionMode).not.toHaveBeenCalled();
+  });
+
+  it('cancels a Goal that leaves the page during its remaining readiness checks', async () => {
+    const result = await submit({
+      entry: 'goal',
+      leaveDuringPreflight: true,
+      worktree: { enabled: false, sourceBranch: 'main' },
+    });
+    expect(result.checkAndConfirm).toHaveBeenCalledOnce();
+    expect(result.errors).toEqual([]);
+    expect(result.toastError).not.toHaveBeenCalled();
+    expect(result.createSession).not.toHaveBeenCalled();
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.setGoal).not.toHaveBeenCalled();
+    expect(result.setPendingGoal).not.toHaveBeenCalled();
+    expect(result.environment.navigate).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['send', undefined, undefined],
     ['send', 'task-computer', undefined],
@@ -3335,7 +3493,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
           forgetRemoteAlternateDraftModel: vi.fn(),
           setRemoteDraftPluginEngine: vi.fn(),
           setDraftFavoriteAnchor: vi.fn(),
-          setDlSel: vi.fn(),
+          setDlSel: vi.fn(), editDlSelection: vi.fn(),
           dlSeedKeyRef: { current: null },
           dlSeedCapabilitiesRef: { current: null },
           dlRuntimeTouchedRef: { current: false },
@@ -3481,7 +3639,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
           forgetRemoteAlternateDraftModel: vi.fn(),
           setRemoteDraftPluginEngine: vi.fn(),
           setDraftFavoriteAnchor: vi.fn(),
-          setDlSel: vi.fn(),
+          setDlSel: vi.fn(), editDlSelection: vi.fn(),
           dlSeedKeyRef: { current: null },
           dlSeedCapabilitiesRef: { current: null },
           dlRuntimeTouchedRef: { current: false },
@@ -3619,7 +3777,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
           forgetRemoteAlternateDraftModel: vi.fn(),
           setRemoteDraftPluginEngine: vi.fn(),
           setDraftFavoriteAnchor: vi.fn(),
-          setDlSel: vi.fn(),
+          setDlSel: vi.fn(), editDlSelection: vi.fn(),
           dlSeedKeyRef: { current: null },
           dlSeedCapabilitiesRef: { current: null },
           dlRuntimeTouchedRef: { current: false },
@@ -3753,6 +3911,25 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(env.writeDeviceModelGroupRouteNote).toHaveBeenCalledWith('host', expect.any(String), expect.objectContaining({ source: 'model-group' }));
     expect(env.bindModelGroupSession).not.toHaveBeenCalled();
     expect(env.commitModelGroupDecision).not.toHaveBeenCalled();
+  });
+  it('cancels a remote Goal if the draft page was left while prebinding the model group', async () => {
+    const modelGroupRoute: ModelGroupResolveResult = {
+      outcome: 'routed', groupName: 'Host', modelName: modelId, sourceName: 'Host source',
+      route: { agentKind: 'pi', model: modelId, providerId, accountId: 'acct-b' },
+      why: 'order', quota: null, trace: [], decisionId: 'host-receipt',
+    };
+    const navigate = vi.fn();
+    const result = await submit({
+      entry: 'goal', deviceId: 'host', providers: [provider(providerId, ['medium'])],
+      modelGroupRoute, leaveDuringRemotePrebind: true, navigate,
+    });
+    expect(result.environment.prebindDeviceModelGroupSession).toHaveBeenCalledOnce();
+    expect(result.invokeRemote.mock.calls.map(([, channel]) => channel)).not.toContain('maker:create-session');
+    expect(result.invokeRemote.mock.calls.map(([, channel]) => channel)).not.toContain('maker:goal:set');
+    expect(result.environment.commitDeviceModelGroupDecision).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.errors).toEqual([]);
   });
   it.each(['send', 'goal'] as const)('does not commit remote %s model group decision when create-session fails', async (entry) => {
     const modelGroupRoute: ModelGroupResolveResult = {
@@ -4170,6 +4347,258 @@ describe('homepage submission to Main admission and first-message handoff', () =
 });
 
 describe('homepage New Goal submission to Main admission and goal start', () => {
+  it.each([
+    [undefined, 'create'], [undefined, 'worktree'], [undefined, 'accept'], ['host', 'create'], ['host', 'worktree'],
+  ] as const)('finishes a committed Goal without returning to its page (%s, %s)', async (deviceId, leaveDuringGoal) => {
+    const result = await submit({
+      entry: 'goal', deviceId, leaveDuringGoal,
+      ...(leaveDuringGoal === 'worktree' ? {
+        workingDir: '/fixture/repo', worktree: { enabled: true, sourceBranch: 'main', supportsRecoveryKeyDiscard: true },
+      } : {}),
+    });
+    expect(result.errors).toEqual([]);
+    if (deviceId) {
+      expect(result.setPendingGoal).not.toHaveBeenCalled();
+      const deliveries = result.invokeRemote.mock.calls.filter(([, channel]) => channel === 'maker:goal:set');
+      expect(deliveries).toEqual([[deviceId, 'maker:goal:set', [{ sessionId: expect.any(String), objective: 'hello goal', limits: goalLimits }]]]);
+    } else expect(result.setGoal).toHaveBeenCalledOnce();
+    expect(result.environment.navigate).not.toHaveBeenCalled();
+    expect(result.clearDraft).toHaveBeenCalledOnce();
+    expect(result.environment.resetDraftWorkspaceAfterSend).toHaveBeenCalledOnce();
+  });
+  it.each([false, true])('holds the off-page Goal until remote delivery settles (rejected: %s)', async goalRejected => {
+    const observed = vi.fn((sessionId: string) => worktreeCreationStore.get(sessionId)?.status);
+    const result = await submit({ entry: 'goal', deviceId: 'host', leaveDuringGoal: 'create', goalRejected, onRemoteGoal: observed });
+    expect(observed).toHaveBeenCalledExactlyOnceWith('remote-created');
+    expect(observed).toHaveReturnedWith('handing-off-first-input');
+    expect(result.errors).toHaveLength(goalRejected ? 1 : 0);
+    expect(worktreeCreationStore.get('remote-created')).toBeUndefined();
+  });
+  it.each(['rejected', 'accepted', 'edited'] as const)('recovers an already open Goal target after handoff (%s)', async outcome => {
+    const sessionId = 'remote-created';
+    const saveComposerDraft = vi.fn();
+    const takeRecoverableHandoffPayload = vi.fn(() => outcome === 'accepted' ? null : { text: 'hello goal' });
+    const t = (key: string) => key;
+    const restoreRecoverableHandoff = runInNewContext(sessionExecutable('restoreHandoff'), {
+      sessionId, worktreeCreationStore, handoffRestoredRef: { current: null },
+      getComposerDraftPresence: () => outcome === 'edited', takeRecoverableHandoffPayload,
+      clearComposerVoiceDictation: vi.fn(), saveComposerDraft, plainTextToTiptapDoc, toast: { info: vi.fn() }, t,
+    });
+    const pendingGoalConsumedRef = { current: false };
+    const effect = sessionExecutable('pendingGoalEffect');
+    let previous: unknown[] | undefined;
+    const render = () => runInNewContext(effect, {
+      sessionId, historyLoaded: true, worktreeCreation: worktreeCreationStore.get(sessionId),
+      pendingGoalConsumedRef, consumePendingGoal: () => null, restoreRecoverableHandoff, t,
+      useEffect: (run: () => void, deps: unknown[]) => {
+        if (!previous || deps.some((value, i) => !Object.is(value, previous?.[i]))) run();
+        previous = deps;
+      },
+    });
+    const result = await submit({
+      entry: 'goal', deviceId: 'host', leaveDuringGoal: 'create', goalRejected: outcome !== 'accepted',
+      onRemoteGoal: render,
+    });
+    expect(result.errors).toHaveLength(outcome === 'accepted' ? 0 : 1);
+    expect(previous).toBeDefined();
+    expect(takeRecoverableHandoffPayload).not.toHaveBeenCalled();
+    render();
+    expect(takeRecoverableHandoffPayload).toHaveBeenCalledTimes(outcome === 'edited' ? 0 : 1);
+    expect(saveComposerDraft).toHaveBeenCalledTimes(outcome === 'rejected' ? 1 : 0);
+    if (outcome === 'rejected') {
+      expect(saveComposerDraft).toHaveBeenCalledWith(sessionId, expect.objectContaining({ text: plainTextToTiptapDoc('hello goal') }));
+    }
+  });
+  it('preserves the source draft when off-page remote Goal delivery fails', async () => {
+    const result = await submit({ entry: 'goal', deviceId: 'host', leaveDuringGoal: 'create', goalRejected: true });
+    expect(result.errors).toMatchObject([{ message: 'Goal rejected' }]);
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
+    expect(result.setPendingGoal).not.toHaveBeenCalled();
+  });
+  it('releases the unused reservation when leaving before remote worktree creation', async () => {
+    const result = await submit({
+      entry: 'goal', deviceId: 'host', leaveDuringGoal: 'reserve', workingDir: '/fixture/repo',
+      worktree: { enabled: true, sourceBranch: 'main', supportsRecoveryKeyDiscard: true },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.environment.forgetPendingRemotePrecreatedWorktree).toHaveBeenCalledOnce();
+    expect(result.invokeRemote.mock.calls.map(([, channel]) => channel)).not.toContain('worktree:create');
+    expect(result.setPendingGoal).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+  });
+  it('does not start a Goal or consume the next account’s draft after an owner change', async () => {
+    const result = await submit({ entry: 'goal', switchOwnerDuringCreate: true });
+    expect(result.createSession).toHaveBeenCalledOnce();
+    expect(result.setGoal).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.environment.navigate).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['handleWtSelectExistingWorktree', '/fixture/repo', 0],
+    ['handleWtEnableOneOff', '/fixture/repo', 0],
+    ['handleWtCancelOneOff', '/fixture/repo', 0],
+    ['handleWtReturnToMain', '/fixture/repo', 0],
+    ['handleWtSelectExistingWorktree', '/fixture/other', 1],
+  ] as const)('checks reopened worktree edits via %s in %s before consuming the Goal draft', async (handler, dir, clears) => {
+    const edit = vi.fn(() => {
+      const markWorktreeEdited = runInNewContext(executable('markWorktreeEdited'), {
+        NEW_MAKER_DRAFT_KEY: 'fixture', dataOwnerGeneration: 1, markDraftSelectionEdited,
+        effectiveWorkingDir: dir, sshCodexDraftHostId: null, catalogDeviceId: null,
+      });
+      runInNewContext(executable(handler), {
+        markWorktreeEdited, setWtExistingWorktree: vi.fn(), setWtOneOff: vi.fn(), setWtUseMainOnce: vi.fn(),
+      })(handler === 'handleWtSelectExistingWorktree' ? { path: '/fixture/other-tree', branch: 'feature' } : 'feature');
+    });
+    const result = await submit({ entry: 'goal', workingDir: '/fixture/repo', leaveDuringGoal: 'accept', onGoalAccept: edit });
+    expect(result.errors).toEqual([]);
+    expect(edit).toHaveBeenCalledOnce();
+    expect(result.clearDraft).toHaveBeenCalledTimes(clears);
+    expect(result.environment.resetDraftWorkspaceAfterSend).toHaveBeenCalledTimes(clears);
+  });
+  it.each(['ssh', 'device', 'other device'] as const)('checks a reopened %s draft after an effort-only edit during Goal acceptance', async target => {
+    const ssh = target === 'ssh';
+    const patch = vi.fn();
+    const edit = vi.fn(() => {
+      const bindings = {
+        NEW_MAKER_DRAFT_KEY: 'fixture', dataOwnerGeneration: 1, markDraftSelectionEdited,
+        sshCodexDraftHostId: ssh ? 'host' : null, patchSshSelection: patch,
+        catalogDeviceId: target === 'other device' ? 'other' : 'host', setDlSel: patch,
+      };
+      runInNewContext(executable('handleEffortDidChange'), {
+        ...bindings, usesDeviceCatalog: !ssh, dlRuntimeTouchedRef: { current: false },
+        patchSshDraftSelection: runInNewContext(executable('patchSshDraftSelection'), bindings),
+        editDlSelection: runInNewContext(executable('editDlSelection'), bindings),
+        localAlternate: null, pushActiveDraftPref: vi.fn(),
+      })('high');
+    });
+    const result = ssh ? await submit({
+      entry: 'goal', remoteHostId: 'host', agentKind: 'codex',
+      providers: [sshNativeCodexProvider([sshModel('remote-model')])],
+      model: 'remote-model', providerId: 'openai', effort: 'low', leaveDuringGoal: 'accept', onGoalAccept: edit,
+    }) : await submit({ entry: 'goal', deviceId: 'host', leaveDuringGoal: 'create', onRemoteGoal: edit });
+    expect(result.errors).toEqual([]);
+    expect(edit).toHaveBeenCalledOnce();
+    expect(patch).toHaveBeenCalledOnce();
+    const clears = target === 'other device' ? 1 : 0;
+    expect(result.clearDraft).toHaveBeenCalledTimes(clears);
+    expect(result.environment.resetDraftWorkspaceAfterSend).toHaveBeenCalledTimes(clears);
+  });
+  it.each([{ model: 'other-model' }, { effort: 'high' }] as const)('preserves alternate edits %j during off-page Goal acceptance', async patch => {
+    const original: AlternateDraftModel = {
+      ownerGeneration: 1, pageKey: 'draft', vendor: 'pi', fast: false, favoriteUid: null,
+      prefs: { model: modelId, providerId, effort: 'medium' },
+    };
+    setAlternateDraftModel('fixture', original, true);
+    try {
+      const result = await submit({
+        entry: 'goal', localAlternate: true, leaveDuringGoal: 'accept',
+        onGoalAccept: () => setAlternateDraftModel('fixture', { ...original, prefs: { ...original.prefs, ...patch } }, true),
+      });
+      expect(result.errors).toEqual([]);
+      expect(result.setGoal).toHaveBeenCalledOnce();
+      expect(result.environment.setAlternateModel).not.toHaveBeenCalled();
+      expect(result.clearDraft).not.toHaveBeenCalled();
+      expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
+    } finally {
+      setAlternateDraftModel('fixture', null, true);
+    }
+  });
+  it.each(['model', 'effort', 'other project'] as const)('checks restored project changes during Goal acceptance (%s)', async change => {
+    const workingDir = '/fixture/repo';
+    const original: workdirModelMemory.RestoredWorkdirDraftState = {
+      ownerGeneration: 1, workdirKey: workingDir, remoteHostId: null, kind: 'builtin',
+      builtin: { vendor: 'pi', model: modelId, providerId, effort: 'medium' },
+    };
+    workdirModelMemory.setRestoredWorkdirDraftState(change === 'other project' ? null : original);
+    try {
+      const result = await submit({
+        entry: 'goal', workingDir, leaveDuringGoal: 'accept',
+        onGoalAccept: () => workdirModelMemory.setRestoredWorkdirDraftState({
+          ...original, workdirKey: change === 'other project' ? '/other' : workingDir,
+          builtin: { vendor: 'pi', providerId, model: change === 'model' ? 'other-model' : modelId,
+            effort: change === 'effort' ? 'high' : 'medium' },
+        }),
+      });
+      expect(result.errors).toEqual([]);
+      expect(result.setGoal).toHaveBeenCalledOnce();
+      const clears = change === 'other project' ? 1 : 0;
+      expect(result.clearDraft).toHaveBeenCalledTimes(clears);
+      expect(result.environment.resetDraftWorkspaceAfterSend).toHaveBeenCalledTimes(clears);
+    } finally {
+      workdirModelMemory.setRestoredWorkdirDraftState(null);
+    }
+  });
+
+  it.each(['staged path', 'remote media', 'edited image'] as const)('checks %s during off-page Goal delivery', async change => {
+    const key = newMakerDraftKeyForDevice('host');
+    const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const image: AttachedFile = {
+      id: 'shot', name: 'shot.png', path: 'clipboard://shot', url,
+      ext: '.png', size: 16, category: 'image', mimeType: 'image/png',
+    };
+    const text = plainTextToTiptapDoc('hello goal');
+    const synced = {
+      ...image, remoteTargetDeviceId: 'host', remoteMaterializedSourceUrl: url,
+      ...(change === 'remote media'
+        ? { remoteMediaUrl: url, url: rewriteToRemoteMedia(url, 'host'), path: url }
+        : { remoteStagedPath: '/remote/shot.png' }),
+      ...(change === 'edited image' ? { annotationStrokes: [{ points: [{ x: 1, y: 1 }] }] } : {}),
+    };
+    vi.stubGlobal('window', {});
+    try {
+      saveDraft(key, { text, attachments: [image] });
+      const onRemoteGoal = vi.fn(() => saveDraft(key, { text, attachments: [synced] }, { silent: true }));
+      const result = await submit({
+        entry: 'goal', deviceId: 'host', composerKey: key, leaveDuringGoal: 'create', onRemoteGoal,
+      });
+      expect(result.errors).toEqual([]);
+      expect(onRemoteGoal).toHaveBeenCalledExactlyOnceWith('remote-created');
+      expect(result.environment.navigate).not.toHaveBeenCalled();
+      if (change === 'edited image') {
+        expect(result.clearDraft).not.toHaveBeenCalled();
+        expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
+        expect(getComposerDraft(key)).toEqual({ text, attachments: [synced] });
+      } else {
+        expect(result.clearDraft).toHaveBeenCalledExactlyOnceWith(key, { reason: 'sent' });
+        expect(result.environment.resetDraftWorkspaceAfterSend).toHaveBeenCalledOnce();
+        expect(getComposerDraft(key)).toBeUndefined();
+      }
+    } finally {
+      vi.stubGlobal('window', {});
+      clearDraftAndNotify(key);
+      vi.unstubAllGlobals();
+    }
+  });
+  it('preserves changed composer text while accepting a Goal off page', async () => {
+    const key = newMakerDraftKeyForDevice(null);
+    const next = { text: plainTextToTiptapDoc('updated'), attachments: [] };
+    vi.stubGlobal('window', {});
+    try {
+      saveDraft(key, { text: plainTextToTiptapDoc('hello goal'), attachments: [] });
+      const result = await submit({
+        entry: 'goal', composerKey: key, leaveDuringGoal: 'accept', onGoalAccept: () => saveDraft(key, next),
+      });
+      expect(result.errors).toEqual([]);
+      expect(result.setGoal).toHaveBeenCalledOnce();
+      expect(result.environment.navigate).not.toHaveBeenCalled();
+      expect(result.clearDraft).not.toHaveBeenCalled();
+      expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
+      expect(getComposerDraft(key)).toEqual(next);
+    } finally {
+      vi.stubGlobal('window', {});
+      clearDraftAndNotify(key);
+      vi.unstubAllGlobals();
+    }
+  });
+  it('preserves the changed workspace while accepting a Goal off page', async () => {
+    const result = await submit({ entry: 'goal', leaveDuringGoal: 'accept', editWorkspaceAfterLeaving: true });
+    expect(result.errors).toEqual([]);
+    expect(result.setGoal).toHaveBeenCalledOnce();
+    expect(result.environment.navigate).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
+  });
   it.each(['low', 'medium', 'high', 'xhigh'] as const)('omits remembered %s for a known no-effort Pi model before starting the goal', async effort => {
     const result = await submit({ entry: 'goal', effort });
     expect(result.errors).toEqual([]);
@@ -5658,7 +6087,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
       const select = runInNewContext(executable('handleUnifiedDraftSelect'), {
         ...scope, ...draftStore, normalizeDbAgentKind, usesDeviceCatalog: true, catalogDeviceId: 'remote',
         localAlternate: null, localModelIssue: null, setAlternateModel: vi.fn(), setDraftFavoriteAnchor: vi.fn(),
-        forgetRemoteAlternateDraftModel: vi.fn(), setRemoteDraftPluginEngine: vi.fn(), setDlSel: vi.fn(),
+        forgetRemoteAlternateDraftModel: vi.fn(), setRemoteDraftPluginEngine: vi.fn(), setDlSel: vi.fn(), editDlSelection: vi.fn(),
         dlSeedKeyRef: { current: 'remote' }, dlSeedCapabilitiesRef: { current: null },
         dlRuntimeTouchedRef: { current: true }, dlExplicitChoiceRef: { current: true },
         hasAnyModelEngineOverride: () => false, hasAnyProviderModelOverride: () => false,
@@ -7410,5 +7839,82 @@ describe('custom smart route picked with a built-in model', () => {
     });
     expect({ toast: result.toastError.mock.calls, errors: result.errors.map(String) }).toEqual({ toast: [], errors: [] });
     expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'independent' }));
+  });
+});
+
+describe('the Lead default handed to a new-task team before the first send', () => {
+  const names = ['restrictedDraftPluginEngine', 'sourcePinnedForRouting', 'sourceRoutesImplicit', 'unresolvedDraftPluginEngine',
+    'activeModelGroup', 'implicitDraftSourceRoute', 'effectiveDisplayModelGroup', 'workerLeadVendor', 'workerLead'];
+  const found = new Map<string, string>();
+  const collect = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && names.includes(node.name.text) && node.initializer) {
+      const memo = ts.isCallExpression(node.initializer) && node.initializer.expression.getText(source) === 'useMemo';
+      found.set(node.name.text, memo
+        ? `(${(node.initializer as ts.CallExpression).arguments[0]!.getText(source)})()` : node.initializer.getText(source));
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(source);
+  const leadCode = ts.transpileModule(`${names.map((name) => `const ${name} = ${found.get(name)};`).join('\n')}
+    ({ effectiveDisplayModelGroup, workerLead });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+
+  const engine = syntheticPluginEngine.engine;
+  const merged = { type: 'route' as const, id: 'src:merged-anthropic' };
+  const pluginMerged = { type: 'route' as const, id: 'src:merged-agy' };
+  const custom = { type: 'route' as const, id: 'custom:fast' };
+  const config: ModelGroupsConfig = { routes: [
+    { id: merged.id, name: 'Anthropic', strategy: 'order', parent: { id: 'merged-anthropic', name: 'Anthropic' }, candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5' },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: 'device-studio' }] },
+    { id: pluginMerged.id, name: 'Antigravity', strategy: 'order', parent: { id: 'merged-agy', name: 'Antigravity' }, candidates: [
+      { agentKind: 'acp', providerId: engine.providerId, model: syntheticPluginEngine.modelId }] },
+    { id: custom.id, name: 'Fast', strategy: 'order', candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5' }] },
+  ] };
+  const lead = (options: {
+    providerId?: string; modelGroup?: { type: 'route'; id: string; deviceId?: string } | null; sourcePinned?: boolean;
+    remoteHostId?: string | null; modelGroupsAllowed?: boolean; plugin?: { deviceId?: string }; agentDeviceId?: string | null;
+  } = {}) => {
+    const modelGroup = options.modelGroup ?? null;
+    const pluginEngine = options.plugin ? { ...syntheticPluginEngine, engine: { ...engine, ...options.plugin } } : null;
+    const draft = { vendor: 'claude-code', deviceLinkDeviceId: null, remoteHostId: options.remoteHostId ?? null, remoteModelChoice: undefined,
+      modelGroup, pluginEngine: pluginEngine && { providerId: engine.providerId, modelId: pluginEngine.modelId },
+      pluginEngineSourcePinned: options.plugin ? options.sourcePinned ?? false : undefined, sourcePinned: options.sourcePinned ?? false };
+    const deviceConfig: ModelGroupsConfig = { routes: config.routes.slice(0, 1) };
+    return runInNewContext(leadCode, {
+      draft, activePluginEngine: pluginEngine, restrictedPluginEngine, pluginEngineChoices: [engine],
+      controlledPluginEnginesAllowed: false, pluginEnginesAllowed: true, dlPluginEngine: null, rememberedPluginEngineDeviceId: undefined,
+      activeDraftModelGroupSelection: modelGroup, isDraftSourcePinned: draftStore.isDraftSourcePinned,
+      modelGroupsAllowed: options.modelGroupsAllowed ?? true, modelGroupsConfig: config, isDeviceLinkDraft: false,
+      devicesModelGroups: new Map([['device-studio', { config: deviceConfig, unsupported: false }]]),
+      effectiveRemoteHostId: options.remoteHostId ?? null, effectiveAgentDeviceId: options.agentDeviceId ?? null, activePluginModel: null,
+      attachedSourceRouteForPluginEngine, implicitSourceRouteSelection, isLocalCustomModelGroupSelection, findModelGroupRoute,
+      chatInitialProviderId: options.providerId ?? 'anthropic', draftInitialModel: 'claude-opus-5-5', draftInitialEffort: 'high',
+      effectiveFastMode: false, normalizeDbAgentKind, leadDefaultFromDraft,
+    }) as { effectiveDisplayModelGroup: { id: string } | null; workerLead: ReturnType<typeof leadDefaultFromDraft> };
+  };
+
+  it.each([
+    { name: 'an explicitly picked merged route', options: { modelGroup: merged }, route: merged.id },
+    { name: 'an explicitly picked custom route', options: { modelGroup: custom }, route: custom.id },
+    { name: 'a source inside a merged route', options: {}, route: merged.id },
+    { name: 'a source on another computer inside a merged route', options: { agentDeviceId: 'device-studio' }, route: merged.id },
+    { name: 'a plugin engine inside a merged route', options: { plugin: {} }, route: pluginMerged.id },
+  ])('hands the route the first send binds for $name to the team Lead and its members', ({ options, route }) => {
+    const { effectiveDisplayModelGroup, workerLead } = lead(options);
+    expect(effectiveDisplayModelGroup?.id).toBe(route);
+    expect(workerLead.model?.modelGroup).toBe(route);
+  });
+
+  it.each([
+    { name: 'a source outside every merged route', options: { providerId: 'openai' } },
+    { name: 'a source the user pinned', options: { sourcePinned: true } },
+    { name: 'a plugin engine source the user pinned', options: { plugin: {}, sourcePinned: true } },
+    { name: 'a plugin engine on another computer outside the merged route', options: { plugin: { deviceId: 'device-studio' } } },
+    { name: 'a task on an SSH host', options: { remoteHostId: 'ssh-host' } },
+    { name: 'a host without model groups', options: { modelGroupsAllowed: false } },
+    { name: 'a route picked on another computer', options: { modelGroup: { ...merged, deviceId: 'device-studio' } } },
+  ])('keeps the team Lead on its single source for $name', ({ options }) => {
+    expect(lead(options).workerLead.model).not.toHaveProperty('modelGroup');
   });
 });

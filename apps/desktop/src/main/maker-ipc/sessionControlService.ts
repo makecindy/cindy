@@ -1,4 +1,4 @@
-import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
+import { sanitizeSourceMessageClientId, type MessageSourceGroupThread } from '@cindy/maker-shared/message-source';
 import { formatForwardedRequest, type CapturedAgentRequest } from './forwardedRequest.js';
 import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import type {
@@ -840,6 +840,8 @@ export function sessionQueueOriginForDispatcher(params: {
   dispatcherSessionTitle?: string | null;
   dispatcherMessageClientId?: string | null;
   dispatcherBot?: { id: string; name: string } | null;
+  dispatcherGroupThread?: MessageSourceGroupThread | null;
+  dispatcherGroupReplyUnavailable?: boolean;
   message: string;
   explicitOrigin?: AgentInputQueuedMessage['origin'];
   pluginReply?: Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'session' }>['pluginReply'];
@@ -858,6 +860,8 @@ export function sessionQueueOriginForDispatcher(params: {
     ...(params.dispatcherBot
       ? { senderBotId: params.dispatcherBot.id, senderBotName: params.dispatcherBot.name }
       : {}),
+    ...(params.dispatcherGroupThread ? { groupThread: params.dispatcherGroupThread } : {}),
+    ...(params.dispatcherGroupReplyUnavailable ? { groupReplyUnavailable: true as const } : {}),
     ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
     ...(params.dispatchReceipt
       ? { dispatchReceipt: params.dispatchReceipt.status ? { status: params.dispatchReceipt.status } : {} }

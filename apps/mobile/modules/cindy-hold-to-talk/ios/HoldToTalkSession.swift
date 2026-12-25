@@ -392,6 +392,16 @@ final class HoldToTalkController {
   }
 }
 
+enum VoiceKeyboardEvents {
+  static let enabled = ProcessInfo.processInfo.environment["CINDY_VOICE_KEYBOARD_TRACE"] == "1"
+
+  static func post(_ round: String?, _ stage: String, window: UIWindow? = nil) {
+    guard enabled, let round, round.hasPrefix("ios-tap-") else { return }
+    NotificationCenter.default.post(name: Notification.Name("CindyVoiceKeyboardTrace"), object: window,
+                                    userInfo: ["round": round, "stage": stage])
+  }
+}
+
 @available(iOS 18.0, *)
 @MainActor
 final class HoldToTalkDriver {
@@ -449,7 +459,7 @@ final class HoldToTalkDriver {
       elapsedSeconds: elapsedSeconds,
       onExternalAction: { [weak self] action in
         if action == .cancel || action == .edit || action == .interrupted || action == .minimize {
-          self?.dismissExternal(sessionId: sessionId, animated: action != .minimize)
+          self?.dismissExternal(sessionId: sessionId)
         }
         onAction(action)
       },
@@ -479,7 +489,9 @@ final class HoldToTalkDriver {
       .compactMap { $0 as? UIWindowScene }
       .first { $0.activationState == .foregroundActive }
     let window = scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first
+    VoiceKeyboardEvents.post(sessionId, "beforeTap", window: window)
     window?.endEditing(true)
+    VoiceKeyboardEvents.post(sessionId, "afterEndEditing")
     return beginExternal(
       owner: self,
       window: window,
@@ -500,13 +512,17 @@ final class HoldToTalkDriver {
     current?.updateExternal(settled: settled, pending: pending, level: level, phase: phase)
   }
 
-  func dismissExternal(sessionId: String? = nil, animated: Bool = true) {
+  func dismissExternal(sessionId: String? = nil) {
     if let sessionId, sessionId != activeExternalSessionId {
       return
     }
     guard let current, current.externalMode else { return }
+    let round = activeExternalSessionId
+    VoiceKeyboardEvents.post(round, "dismissRequest")
     current.completeExternalDismiss()
-    HoldToTalkPresenter.shared.dismiss(animated: animated)
+    HoldToTalkPresenter.shared.dismiss {
+      VoiceKeyboardEvents.post(round, "dismissComplete")
+    }
     unwatch()
     self.current = nil
     self.owner = nil

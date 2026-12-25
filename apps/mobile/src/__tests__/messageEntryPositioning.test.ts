@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { MOBILE_FOCUS_SETTLE_MAX_MS } from '@/session/messageHistoryAnchor';
 import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
 import {
   computeMobileFocusViewportOffset,
@@ -48,7 +49,7 @@ function fixture(focused: string | null = null, saved?: object) {
     isDraggingRef: ref(false), isMomentumScrollingRef: ref(false), historyTouchStartYRef: ref(null),
     scrollMetricsRef: ref({ contentHeight: 0, offsetY: 0, viewportHeight: 0 }),
     topOverlayHeightRef: ref(0), bottomOverlayHeightRef: ref(0),
-    computeMobileFocusViewportOffset, shouldAnimateMobileFocusScroll,
+    computeMobileFocusViewportOffset, shouldAnimateMobileFocusScroll, MOBILE_FOCUS_SETTLE_MAX_MS,
     resolveMobileMessageHistoryAnchorOffset: vi.fn(() => null),
     getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
     mobileMessageHistoryAnchorIdentity: undefined,
@@ -60,6 +61,7 @@ function fixture(focused: string | null = null, saved?: object) {
     shouldRestoreMobileReadingPosition, canUseReadingTail: () => true, readingTailRef: ref({ clientId: 'latest' }),
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),
     lastAppliedFocusKeyRef: ref(null), userScrollForOlderRef: ref(false), lastAutoLoadEarlierKeyRef: ref(null),
+    lastLoadNewerKeyRef: ref(null),
     focusRunKey: focused ? `request:${focused}` : null, focusedItemKey: focused,
   };
   bindings.listDataRef = ref(bindings.listData);
@@ -116,6 +118,18 @@ describe('message entry lifecycle', () => {
     h.layout();
     expect(h.state.revealed).toBe(true);
     expect(h.bindings.scrollToEndProgrammatically).toHaveBeenCalledTimes(1);
+  });
+  it('shows a just-sent first message immediately but still covers a task that has history', () => {
+    const sent = { key: 'sent', type: 'pending_send' };
+    const fresh = fixture();
+    fresh.bindings.listData = [sent];
+    fresh.layout();
+    expect(fresh.state.revealed).toBe(true);
+    expect(fresh.bindings.scrollToEndProgrammatically).toHaveBeenCalledTimes(1);
+    const withHistory = fixture();
+    withHistory.bindings.listData = [{ key: 'older', type: 'message' }, sent];
+    withHistory.layout();
+    expect(withHistory.state.revealed).toBe(false);
   });
   it.each([true, false])('ignores an old native animation after changing histories (finished=%s)', (finished) => {
     const h = fixture();
@@ -203,12 +217,20 @@ it('reconciles late attachment, composer and keyboard measurements through the p
         layoutSettleAt: 0, animatedScrollUntil: 0 }),
       seekEnd: vi.fn(), correctOffset: correct,
     });
-    const bindings = {
-      scrollMetricsRef: metrics, nearBottomRef: nearBottom, readingOlderRef: readingOlder,
-      focusedItemKeyRef: ref<string | null>(null),
+    const disclosure = {
+      nearBottomRef: nearBottom,
+      previousItemKeysRef: ref(['latest']), listDataRef: ref([{ key: 'latest' }]),
       disclosureResizePendingRef: ref(new Map<string, boolean>()),
+      disclosureViewportRef: ref(null),
+    };
+    const bindings = {
+      ...disclosure,
+      releaseDisclosureForNewTail: callback('const previousTail = previousItemKeysRef.current.at(-1)', disclosure),
+      scrollMetricsRef: metrics, readingOlderRef: readingOlder,
+      focusedItemKeyRef: ref<string | null>(null),
       disclosureFollowSuspendedRef: ref(false),
-      disclosureViewportRef: ref(null), listRef: ref(null),
+      loadNewerNearEnd: vi.fn(), requestLoadNewer: vi.fn(), loadingNewerRef: { current: false }, lastLoadNewerKeyRef: { current: null }, detachedReadingRef: { current: false }, detachedReading: false, previousWindowDetachedRef: { current: false },
+      listRef: ref(null),
       processViewport: { inspecting: ref(false) },
       clearProgrammaticScroll: vi.fn(), setIsAwayFromBottom: vi.fn(),
       scrollToOffsetProgrammatically: (offset: number) => correct(offset),

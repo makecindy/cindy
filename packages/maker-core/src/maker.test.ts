@@ -756,6 +756,31 @@ describe('Maker local Pi package generation fence', () => {
     expect(maker.listActiveSessions()).toEqual([]);
   });
 
+  it('does not publish a remote Worker whose release patch is rejected during startup', async () => {
+    const entered = createDeferred();
+    const released = createDeferred();
+    const handle = createHandle({ id: 'released-during-start' });
+    handle.setVendorOptions = vi.fn(async () => { throw new Error('release patch rejected'); });
+    const storage = createStorage();
+    const maker = new Maker({
+      agents: { codex: createAgent(async () => handle) }, storage, logger: createLogger(),
+      lifecycleHooks: {
+        async onStartSucceeded() { entered.resolve(); await released.promise; },
+        async beforeSessionPublish(session) { await session.setVendorOptions({ orcaRemoteWorker: false }); },
+      },
+    });
+    const create = () => maker.createSession({ id: 'startup-release', agentKind: 'codex',
+      workingDir: '/repo', model: 'm', vendorOptions: { orcaRemoteWorker: true } });
+    try {
+      const starting = create();
+      await entered.promise;
+      released.resolve();
+      await expect(starting).rejects.toThrow('release patch rejected');
+      expect(maker.getSession('startup-release')).toBeUndefined();
+      expect(await storage.get('startup-release')).toBeNull();
+    } finally { await maker.shutdown(); }
+  });
+
   it('publishes a local Pi startup when generation stays unchanged across async hooks', async () => {
     const allowHook = createDeferred();
     const handle = createHandle({ id: 'pi-thread-current', agentKind: 'pi' });
@@ -5346,6 +5371,7 @@ describe('ordinary task on-demand checkout', () => {
       await session.send('What changed?');
       expect(f.start.mock.calls[0][0]).toMatchObject({ readOnlyTools: true, extraDirs: [], writableDirs: [] });
       expect(f.initial.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('snapshot_read') }), expect.anything());
+      expect(f.initial.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('snapshot_log') }), expect.anything());
       f.read.push({ type: 'done', data: {} });
       await vi.waitFor(() => expect(terminal).toHaveLength(1));
       expect(f.query.snapshot.activate).not.toHaveBeenCalled();

@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type {
@@ -16,6 +16,7 @@ import { modelGroupCandidateKey, type ModelGroupRoute } from '../../../shared/mo
 import { parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
 import {
   NATIVE_SUBSCRIPTION_ACCOUNT,
+  resolveAgentCredentialMode,
   Session,
   AgentStartupStoppedError,
   TurnDispatchRejectedError,
@@ -405,6 +406,7 @@ import {
   isSubscriptionPoolReadUnreachable,
   needsSubscriptionAccountHandoff as probeSubscriptionAccountHandoff,
   readSubscriptionPool,
+  readSubscriptionPoolInBackground,
   readSubscriptionUsage,
   refreshSubscriptionPool,
   refreshCodexSourceModels,
@@ -444,13 +446,14 @@ import {
   hasRestoredPooledCodexQuota,
 } from '../runtime.js';
 import { AccountServiceUnreachableError, CodexAccountReadClosedError, runCodexAccountReadRetry } from '../accountServiceError.js';
+import { installSleepAware } from '../../sleepAware.js';
 import { codexAccountDisplayKey } from '../../maker-host/codex-auth-identity.js';
 import { createCodexRateLimitResetService } from '../../usage/codexRateLimitReset.js';
 import { CodexResetAutoUse, DEFAULT_CODEX_RESET_AUTO_USE } from '../../usage/codexResetAutoUse.js';
 import { providerGroupMemberUsageState, providerGroupCodexUsageFromReads, providerGroupUsageSnapshot } from '../../provider-group/usage.js';
 import { readLegacySubscriptionQuota } from '../legacyQuota.js';
 import { withSubscriptionAccounts } from '../agent.js';
-import { getSessionSubscriptionAccount, getSessionSubscriptionAccountSignal, registerSessionSubscriptionAccount, poolFailuresAfterOutput, isLocalAccountPoolTurn } from '../session.js';
+import { getSessionSubscriptionAccount, getSessionSubscriptionAccountSignal, registerSessionSubscriptionAccount, poolFailuresAfterOutput, isLocalAccountPoolTurn, readPoolSessionExecution } from '../session.js';
 import { createModelGroupResolver } from '../../model-groups/resolver.js';
 import { applyRuntimeSetModelChange } from '../../maker-ipc/runtimeSetModel.js';
 import { clearSessionProvider, getSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
@@ -1167,6 +1170,46 @@ it('selects a subscription account when switching existing Pi history into the O
   h.pools.openai.accounts[1].paused = true;
   await expect(agent.startSession({ providerId: 'openai', model: 'chatgpt/gpt-6', sessionId: 'old-pi', resumeSessionId: previous.id } as StartSessionOptions)).rejects.toThrow();
   expect(start).toHaveBeenCalledTimes(2);
+});
+
+it('resumes unbound local Codex history with a matching account from the selected OpenAI pool', async () => {
+  const providerId = 'openai-sub-12345678';
+  h.pools.openai = { strategy: 'order', accounts: [account('default'), account('first'), account('second')] };
+  h.created[providerId] = { kind: 'openai', name: 'Work Codex', account: 'first' };
+  h.placement['openai:first'] = providerId;
+  h.placement['openai:second'] = providerId;
+  h.rpc.mockImplementation(async (directory: string) => ({
+    data: [{ id: directory.endsWith('first') ? 'other-model' : 'gpt-6.3-astra' }], nextCursor: null,
+  }));
+  const start = vi.fn<BaseAgent['startSession']>(async () => ({ id: 'codex-history', close: async () => {} } as unknown as AgentSessionHandle));
+  const agent = withSubscriptionAccounts({ kind: 'codex', startSession: start } as unknown as BaseAgent);
+  const options = { providerId, model: 'gpt-6.3-astra', sessionId: 'old-task', resumeSessionId: 'codex-history' } as StartSessionOptions;
+  const handle = await agent.startSession(options);
+  const routed = start.mock.lastCall![0];
+  expect(routed).toMatchObject({ ...options, providerId: 'openai' });
+  expect(resolveAgentCredentialMode({ agentKind: 'codex', providerId: routed.providerId, model: routed.model })).toBe('oauth-bearer');
+  expect(routed[NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/second');
+  expect(readPoolSessionExecution(options.sessionId)).toMatchObject({ providerId, connectionId: 'openai' });
+  const binding = { providerId: 'openai', accountId: 'second', via: providerId };
+  expect(h.bindings.get('task:old-task')).toEqual(binding);
+  expect(h.bindings.get('native:codex-history')).toEqual(binding);
+  await handle.close();
+  expect(readPoolSessionExecution(options.sessionId)).toBeUndefined();
+});
+
+it.each(['paused', 'missing'])('stops an unbound local Codex resume when the selected OpenAI pool is %s', async state => {
+  const providerId = 'openai-sub-12345678';
+  if (state === 'paused')
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), { ...account('second'), paused: true }] };
+  h.created[providerId] = { kind: 'openai', name: 'Work Codex', account: 'second' };
+  h.placement['openai:second'] = providerId;
+  const start = vi.fn<BaseAgent['startSession']>(async () => ({ id: 'codex-history', close: async () => {} } as unknown as AgentSessionHandle));
+  const agent = withSubscriptionAccounts({ kind: 'codex', startSession: start } as unknown as BaseAgent);
+  await expect(agent.startSession({
+    providerId, model: 'gpt-6.3-astra', sessionId: 'old-task', resumeSessionId: 'codex-history',
+  } as StartSessionOptions)).rejects.toThrow('No subscription account is available');
+  expect(start).not.toHaveBeenCalled();
+  expect(h.bindings.size).toBe(0);
 });
 
 it('keeps the selected created or legacy OpenAI subscription providerId for Pi sessions', async () => {
@@ -2285,9 +2328,81 @@ describe('read-only subscription usage', () => {
           : { limitId: 'codex', primary: { usedPercent: 30, windowMinutes: 300, resetsAt: now / 1000 + 3600 } });
         h.usage.mockRejectedValue(new Error('endpoint unavailable'));
         const result = (await readSubscriptionUsage(provider)).accounts[0];
-        expect(result).toMatchObject({ usageStatus: 'stale', updatedAt: null });
+        const expectedUpdatedAt = provider === 'anthropic' ? now : null;
+        expect(result).toMatchObject({ usageStatus: 'stale', updatedAt: expectedUpdatedAt });
         expect(result.windows.find(window => window.id === (provider === 'anthropic' ? 'weekly:Sonnet' : 'codex:secondary')))
-          .toMatchObject({ usedPercent: 60, updatedAt: null });
+          .toMatchObject({ usedPercent: 60, updatedAt: expectedUpdatedAt });
+      } finally { lease.release(); }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps managed Claude accounts available with their original endpoint timestamp after partial SDK events within TTL', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = Date.now();
+    const reset5h = Math.floor(now / 1000) + 3600;
+    const reset7d = Math.floor(now / 1000) + 86400;
+    try {
+      h.pools.anthropic = { strategy: 'rotate', accounts: [account('second')] };
+      h.usage.mockResolvedValue({
+        claudeUsage: {
+          source: 'oauth-endpoint',
+          updatedAt: now,
+          fiveHour: { utilization: 20, resetsAt: reset5h },
+          sevenDay: { utilization: 45, resetsAt: reset7d },
+          scoped: [{ modelDisplayName: 'Sonnet', utilization: 60, resetsAt: reset7d }],
+        },
+      });
+      expect((await readSubscriptionUsage('anthropic')).accounts[0]).toMatchObject({
+        accountId: 'second', usageStatus: 'available', updatedAt: now,
+      });
+      const lease = (await acquireSubscriptionAccount('anthropic', undefined, []))!;
+      try {
+        vi.setSystemTime(now + 30_000);
+        observeSubscriptionAccountUsage(lease.account, {
+          status: 'allowed', rateLimitType: 'five_hour', utilization: 0.3, resetsAt: reset5h,
+        });
+        vi.setSystemTime(now + 60_000);
+        const withinTtl = (await readSubscriptionUsage('anthropic')).accounts[0];
+        expect(withinTtl).toMatchObject({
+          accountId: 'second',
+          usageStatus: 'available',
+          updatedAt: now,
+          windows: [
+            { id: 'five_hour', usedPercent: 20, updatedAt: now },
+            { id: 'seven_day', usedPercent: 45, updatedAt: now },
+            { id: 'weekly:Sonnet', usedPercent: 60, updatedAt: now },
+          ],
+        });
+        vi.setSystemTime(now + 180_000);
+        h.usage.mockRejectedValue(new Error('endpoint unavailable'));
+        const expired = (await readSubscriptionUsage('anthropic')).accounts[0];
+        expect(expired).toMatchObject({
+          accountId: 'second',
+          usageStatus: 'stale',
+          updatedAt: now,
+        });
+      } finally { lease.release(); }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps header-only managed Claude accounts stale with null updatedAt when no oauth-endpoint read succeeded', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = Date.now();
+    try {
+      h.pools.anthropic = { strategy: 'rotate', accounts: [account('second')] };
+      h.usage.mockRejectedValue(new Error('endpoint unavailable'));
+      const lease = (await acquireSubscriptionAccount('anthropic', undefined, []))!;
+      try {
+        observeSubscriptionAccountUsage(lease.account, {
+          status: 'allowed', rateLimitType: 'five_hour', utilization: 0.3, resetsAt: now / 1000 + 3600,
+        });
+        const result = (await readSubscriptionUsage('anthropic')).accounts[0];
+        expect(result).toMatchObject({
+          accountId: 'second',
+          usageStatus: 'stale',
+          updatedAt: null,
+          windows: [{ id: 'five_hour', usedPercent: 30, updatedAt: null }],
+        });
       } finally { lease.release(); }
     } finally { vi.useRealTimers(); }
   });
@@ -7413,6 +7528,26 @@ describe('native account assignment on the executing computer', () => {
     expect(await prepareSubscriptionAccountForSend('created', deps)).toBe(true);
     expect(h.bindings.get('task:created')?.accountId).toBe('second');
     expect(rebuild).toHaveBeenCalledTimes(2);
+  });
+  it('keeps the local subscription context separate from the native Codex route and guest grant', async () => {
+    const providerId = 'openai-sub-12345678';
+    h.created[providerId] = { kind: 'openai', name: 'Separate', account: 'second' };
+    h.placement = { 'openai:second': providerId };
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    const startSession = vi.fn(async (options: StartSessionOptions) => ({ id: options.sessionId, close: async () => {} }));
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession } as unknown as BaseAgent);
+    const handle = await agent.startSession({ sessionId: 'local-context', providerId, model: 'gpt-6' } as StartSessionOptions);
+    try {
+      const invoked = startSession.mock.calls[0]![0];
+      expect(invoked.providerId).toBe('openai');
+      const profile = invoked[NATIVE_SUBSCRIPTION_ACCOUNT];
+      expect(profile?.configDir).toBe('openai/second');
+      expect(profile?.sharedProviderId).toBeUndefined();
+      expect(profile?.contextProviderId).toBe(providerId);
+      expect(getSessionSubscriptionAccount('local-context')).toBe(profile);
+    } finally {
+      await handle.close();
+    }
   });
   it.each(['anthropic', 'openai'] as const)('keeps shared %s starts within their original provider grant', async kind => {
     const providerId = `${kind}-sub-12345678`;
@@ -12676,6 +12811,310 @@ describe('local credential directory hardening scope', () => {
 });
 
 describe('pooled Claude shared quota throttling and live-window retention', () => {
+  let randomSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => { randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0); });
+  afterEach(() => { randomSpy.mockRestore(); });
+
+  const claudeQuota = (now: number, used: number) => ({
+    claudeUsage: {
+      source: 'oauth-endpoint',
+      updatedAt: now,
+      fiveHour: { utilization: used, resetsAt: now / 1000 + 5 * 86_400 },
+      scoped: [],
+    },
+  });
+
+  it('refreshes unattended panel reads on the idle schedule while an open panel keeps the short one', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.anthropic = { strategy: 'expiring', accounts: [account('default')] };
+      h.read.mockResolvedValue({ authenticated: true, identity: 'shared@example.test', plan: 'max' });
+      h.usage.mockImplementation(async () => claudeQuota(now, 25));
+      await readSubscriptionPoolInBackground('anthropic');
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      for (let tick = 0; tick < 5; tick++) {
+        now += 5 * 60_000;
+        await readSubscriptionPoolInBackground('anthropic');
+      }
+      expect(h.usage).toHaveBeenCalledTimes(1);
+      now += 5 * 60_000;
+      await readSubscriptionPoolInBackground('anthropic');
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      now += 5 * 60_000;
+      await readSubscriptionPool('anthropic');
+      expect(h.usage).toHaveBeenCalledTimes(3);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each([
+    { status: 401, retriesAfterHours: false },
+    { status: 429, retriesAfterHours: true },
+  ])('stops unattended retries after HTTP $status, including at a quota reset', async ({ status, retriesAfterHours }) => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.anthropic = { strategy: 'expiring', accounts: [account('default')] };
+      h.read.mockResolvedValue({ authenticated: true, identity: 'shared@example.test', plan: 'max' });
+      h.usage.mockRejectedValue(new Error(`claude get_usage failed: Request failed with status code ${status}`));
+      await readSubscriptionPoolInBackground('anthropic');
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += 4 * 60_000;
+      await readSubscriptionPool('anthropic');
+      await readSubscriptionPoolInBackground('anthropic', true);
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += 3 * 60 * 60_000;
+      await readSubscriptionPoolInBackground('anthropic', true);
+      expect(h.usage).toHaveBeenCalledTimes(retriesAfterHours ? 2 : 1);
+
+      h.usage.mockImplementation(async () => claudeQuota(now, 35));
+      const recovered = await refreshSubscriptionPool('anthropic', true);
+      expect(recovered.accounts[0].usage?.claude?.fiveHour?.utilization).toBe(35);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps reads from another device from retrying a rejected Claude login', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const readFromDevice = () => runSubscriptionAccountCommand(
+      { action: 'read', providerId: 'anthropic' }, undefined, undefined, { staleWhileRevalidate: true },
+    );
+    try {
+      h.pools.anthropic = { strategy: 'expiring', accounts: [account('default')] };
+      h.read.mockResolvedValue({ authenticated: true, identity: 'shared@example.test', plan: 'max' });
+      h.usage.mockRejectedValue(new Error('claude get_usage failed: Request failed with status code 401'));
+      await readFromDevice();
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      const readsBefore = h.read.mock.calls.length;
+      now += 3 * 60 * 60_000;
+      await readFromDevice();
+      expect(h.read.mock.calls.length).toBeGreaterThan(readsBefore);
+      expect(h.usage).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('skips unattended reads while the screen is locked and resumes after unlock', async () => {
+    let now = 1_900_000_000_000;
+    let locked = true;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const stopSleepAware = installSleepAware({
+      platform: 'win32', subscribe: () => () => {}, now: () => now, getSystemIdleTime: () => 0,
+      isScreenLocked: () => locked, startSampling: () => () => {}, log: () => {},
+    });
+    try {
+      h.pools.anthropic = { strategy: 'expiring', accounts: [account('default')] };
+      h.read.mockResolvedValue({ authenticated: true, identity: 'shared@example.test', plan: 'max' });
+      h.usage.mockImplementation(async () => claudeQuota(now, 25));
+      await readSubscriptionPool('anthropic');
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += 2 * 60 * 60_000;
+      const view = await readSubscriptionPoolInBackground('anthropic', true);
+      expect(view.accounts[0].usage?.claude?.fiveHour?.utilization).toBe(25);
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += 60_000;
+      locked = false;
+      await readSubscriptionPoolInBackground('anthropic');
+      expect(h.usage).toHaveBeenCalledTimes(2);
+    } finally {
+      stopSleepAware();
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps attended quota resets from bypassing Claude 429 stop, 401 hold, and sleep pause', async () => {
+    let now = 1_900_000_000_000;
+    const listeners = new Map<string, Set<() => void>>();
+    const emit = (event: 'suspend' | 'resume' | 'lock-screen' | 'unlock-screen') => {
+      for (const listener of listeners.get(event) ?? []) listener();
+    };
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const stopSleepAware = installSleepAware({
+      platform: 'darwin',
+      subscribe: (event, listener) => {
+        const set = listeners.get(event) ?? new Set<() => void>();
+        set.add(listener);
+        listeners.set(event, set);
+        return () => { set.delete(listener); };
+      },
+      now: () => now,
+      getSystemIdleTime: () => 0,
+      startSampling: () => () => {},
+      log: () => {},
+    });
+    try {
+      h.pools.anthropic = { strategy: 'expiring', accounts: [account('default')] };
+      h.read.mockResolvedValue({ authenticated: true, identity: 'shared@example.test', plan: 'max' });
+      h.usage.mockRejectedValueOnce(new Error('claude get_usage failed: Request failed with status code 429'));
+      await readSubscriptionPool('anthropic');
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += 10 * 60_000;
+      await refreshSubscriptionPool('anthropic', 'reset');
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += 2 * 60 * 60_000;
+      h.usage.mockRejectedValueOnce(new Error('claude get_usage failed: Request failed with status code 401'));
+      await refreshSubscriptionPool('anthropic', 'reset');
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      now += 2 * 60 * 60_000;
+      await refreshSubscriptionPool('anthropic', 'reset');
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      resetDefaultSubscriptionClaudeDiscovery(true);
+      h.usage.mockImplementation(async () => claudeQuota(now, 40));
+      emit('suspend');
+      await refreshSubscriptionPool('anthropic', 'reset');
+      await readSubscriptionPool('anthropic');
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      emit('resume');
+      emit('unlock-screen');
+      now += 30_000;
+      await refreshSubscriptionPool('anthropic', 'reset');
+      expect(h.usage).toHaveBeenCalledTimes(3);
+    } finally {
+      stopSleepAware();
+      clock.mockRestore();
+    }
+  });
+
+  it('still fetches fresh Claude usage during post-login verification in the wake window', async () => {
+    const now = 1_900_000_000_000;
+    const listeners = new Map<string, Set<() => void>>();
+    const emit = (event: 'suspend' | 'resume' | 'lock-screen' | 'unlock-screen') => {
+      for (const listener of listeners.get(event) ?? []) listener();
+    };
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const stopSleepAware = installSleepAware({
+      platform: 'darwin',
+      subscribe: (event, listener) => {
+        const set = listeners.get(event) ?? new Set<() => void>();
+        set.add(listener);
+        listeners.set(event, set);
+        return () => { set.delete(listener); };
+      },
+      now: () => now,
+      getSystemIdleTime: () => 0,
+      startSampling: () => () => {},
+      log: () => {},
+    });
+    try {
+      h.pools.anthropic = { strategy: 'expiring', accounts: [account('second')] };
+      h.read.mockResolvedValue({ authenticated: true, identity: 'wake@example.test', plan: 'max' });
+      h.usage.mockResolvedValue(claudeQuota(now, 42));
+      emit('suspend');
+      emit('resume');
+
+      const view = await runSubscriptionAccountCommand({
+        action: 'login',
+        providerId: 'anthropic',
+        accountId: 'second',
+        loginKey: 'wake-login',
+      });
+      expect(h.usage).toHaveBeenCalledTimes(1);
+      expect(view.accounts[0].usage?.claude?.fiveHour?.utilization).toBe(42);
+    } finally {
+      stopSleepAware();
+      clock.mockRestore();
+    }
+  });
+
+  it('preserves background Claude policy when a due reset waits on an in-flight read', async () => {
+    const now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.anthropic = { strategy: 'expiring', accounts: [account('default')] };
+      h.read.mockResolvedValue({ authenticated: true, identity: 'shared@example.test', plan: 'max' });
+      let rejectFirst!: (err: Error) => void;
+      h.usage.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }));
+
+      const first = readSubscriptionPoolInBackground('anthropic');
+      await vi.waitFor(() => expect(h.usage).toHaveBeenCalledTimes(1));
+      const waitingReset = readSubscriptionPoolInBackground('anthropic', true);
+
+      rejectFirst(new Error('claude get_usage failed: Request failed with status code 401'));
+      await Promise.all([first, waitingReset]);
+      expect(h.usage).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('rechecks attended Claude refresh policy when overlapping a stricter background flight', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.anthropic = { strategy: 'expiring', accounts: [account('default')] };
+      h.read.mockResolvedValue({ authenticated: true, identity: 'shared@example.test', plan: 'max' });
+      h.usage.mockResolvedValueOnce(claudeQuota(now, 10));
+      await readSubscriptionPool('anthropic');
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += 10 * 60_000;
+      let releaseAuth!: (value: { authenticated: true; identity: string; plan: string }) => void;
+      h.read.mockImplementationOnce(() => new Promise(resolve => { releaseAuth = resolve; }));
+      const background = readSubscriptionPoolInBackground('anthropic');
+      await vi.waitFor(() => expect(releaseAuth).toBeTypeOf('function'));
+
+      h.usage.mockResolvedValueOnce(claudeQuota(now, 55));
+      const attended = readSubscriptionPool('anthropic');
+      releaseAuth({ authenticated: true, identity: 'shared@example.test', plan: 'max' });
+      const [, attendedView] = await Promise.all([background, attended]);
+      expect(h.usage).toHaveBeenCalledTimes(2);
+      expect(attendedView.accounts[0].usage?.claude?.fiveHour?.utilization).toBe(55);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('recovers a pooled Claude 401 immediately after overlapping or later Claude activity', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.anthropic = { strategy: 'expiring', accounts: [account('default')] };
+      h.read.mockResolvedValue({ authenticated: true, identity: 'shared@example.test', plan: 'max' });
+      h.usage.mockResolvedValueOnce(claudeQuota(now, 15));
+      const lease = await acquireSubscriptionAccount('anthropic', 'claude-sonnet-5', []);
+      expect(lease).not.toBeNull();
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += 60 * 60_000;
+      let rejectInFlight!: (err: Error) => void;
+      h.usage.mockImplementationOnce(() => new Promise((_, reject) => { rejectInFlight = reject; }));
+      const pending = readSubscriptionPoolInBackground('anthropic');
+      await vi.waitFor(() => expect(h.usage).toHaveBeenCalledTimes(2));
+
+      observeSubscriptionAccountUsage(lease!.account, {
+        status: 'allowed', rateLimitType: 'five_hour', utilization: 0.25,
+      });
+      rejectInFlight(new Error('claude get_usage failed: Request failed with status code 401'));
+      await pending;
+
+      now += 60_000;
+      h.usage.mockResolvedValueOnce(claudeQuota(now, 30));
+      const recovered = await readSubscriptionPoolInBackground('anthropic');
+      expect(h.usage).toHaveBeenCalledTimes(3);
+      expect(recovered.accounts[0].usage?.claude?.fiveHour?.utilization).toBe(30);
+      lease!.running(false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it.each([false, true])('retries an empty Claude quota after backoff (expired prior window: %s)', async hasExpiredWindow => {
     let now = 1_900_000_000_000;
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -12854,6 +13293,124 @@ describe('pooled OpenAI passive quota snapshots', () => {
       expect(h.usage).toHaveBeenCalledTimes(3);
       expect(h.read.mock.calls.slice(2).map(([, directory]) => directory)).toEqual(['openai/second']);
     } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
+describe('stale-while-revalidate remote pool reads', () => {
+  it('serves stale snapshots immediately within the SWR window, deduplicates background refresh, broadcasts usage updates, honors forceRefresh, and isolates owners', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const changes: Array<{ providerId?: string; change?: string }> = [];
+    const unsubscribe = onSubscriptionAccountsChanged((providerId, _resetAccountId, change) => {
+      changes.push({ providerId, change });
+    });
+    const quota = (usedPercent: number) => ({
+      codexUsage: {
+        appServerBuckets: {
+          codex: {
+            limitId: 'codex',
+            updatedAt: now,
+            primary: null,
+            secondary: { usedPercent, windowMinutes: 10080, resetsAt: now / 1000 + 86400 },
+          },
+        },
+        webSnapshot: null,
+      },
+    });
+    const usedOf = (view: Awaited<ReturnType<typeof runSubscriptionAccountCommand>>) =>
+      view.accounts[0]?.usage?.codex?.buckets.codex.secondary?.usedPercent;
+    try {
+      h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+      h.usage.mockResolvedValue(quota(10));
+
+      const cold = await runSubscriptionAccountCommand(
+        { action: 'read', providerId: 'openai' },
+        undefined,
+        undefined,
+        { staleWhileRevalidate: true },
+      );
+      expect(cold.accounts).toHaveLength(1);
+      expect(usedOf(cold)).toBe(10);
+      expect(h.read).toHaveBeenCalledTimes(1);
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += 60_000;
+      const warm = await runSubscriptionAccountCommand(
+        { action: 'read', providerId: 'openai' },
+        undefined,
+        undefined,
+        { staleWhileRevalidate: true },
+      );
+      expect(usedOf(warm)).toBe(10);
+      expect(h.read).toHaveBeenCalledTimes(1);
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      let finishRefresh!: (value: unknown) => void;
+      h.usage.mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve; }));
+      now += 130_000;
+
+      const [stale1, stale2] = await Promise.all([
+        runSubscriptionAccountCommand({ action: 'read', providerId: 'openai' }, undefined, undefined, { staleWhileRevalidate: true }),
+        runSubscriptionAccountCommand({ action: 'read', providerId: 'openai' }, undefined, undefined, { staleWhileRevalidate: true }),
+      ]);
+      expect(usedOf(stale1)).toBe(10);
+      expect(usedOf(stale2)).toBe(10);
+      expect(h.read).toHaveBeenCalledTimes(2);
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const staggered = await runSubscriptionAccountCommand(
+        { action: 'read', providerId: 'openai' },
+        undefined,
+        undefined,
+        { staleWhileRevalidate: true },
+      );
+      expect(usedOf(staggered)).toBe(10);
+      expect(h.read).toHaveBeenCalledTimes(2);
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      finishRefresh(quota(40));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(changes.some(event => event.providerId === 'openai' && event.change === 'usage')).toBe(true);
+
+      const refreshed = await runSubscriptionAccountCommand(
+        { action: 'read', providerId: 'openai' },
+        undefined,
+        undefined,
+        { staleWhileRevalidate: true },
+      );
+      expect(usedOf(refreshed)).toBe(40);
+      expect(h.read).toHaveBeenCalledTimes(2);
+
+      h.usage.mockResolvedValueOnce(quota(70));
+      const forced = await runSubscriptionAccountCommand(
+        { action: 'read', providerId: 'openai', forceRefresh: true },
+        undefined,
+        undefined,
+        { staleWhileRevalidate: true },
+      );
+      expect(usedOf(forced)).toBe(70);
+      expect(h.read).toHaveBeenCalledTimes(3);
+      expect(h.usage).toHaveBeenCalledTimes(3);
+
+      h.owner = 'owner-b:2';
+      h.storedUsage.clear();
+      h.usage.mockResolvedValueOnce(quota(90));
+      const isolated = await runSubscriptionAccountCommand(
+        { action: 'read', providerId: 'openai' },
+        undefined,
+        undefined,
+        { staleWhileRevalidate: true },
+      );
+      expect(usedOf(isolated)).toBe(90);
+      expect(h.read).toHaveBeenCalledTimes(4);
+      expect(h.usage).toHaveBeenCalledTimes(4);
+    } finally {
+      unsubscribe();
       clock.mockRestore();
     }
   });

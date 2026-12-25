@@ -85,7 +85,6 @@ import { checkProviderShareDelegation, isAgentNetProviderShare, isLegacyProvider
 import { forgetSharedTaskList, sharedTaskApi } from '../sharedTaskApi.js';
 import { executeSharedTaskAccountCommand } from '../sharedTaskAccountCore.js';
 import { openScopedAgentNetAppSocket } from '../agentNetRuntime.js';
-import { sharedTaskApi } from '../sharedTaskApi.js';
 import { exportProviderShareRoster } from '../providerShareRosterExport.js';
 import { onProviderShareAuthorityObservation } from '../providerShareListContinuity.js';
 import { installSleepAware, type SleepAwareDeps } from '../../sleepAware.js';

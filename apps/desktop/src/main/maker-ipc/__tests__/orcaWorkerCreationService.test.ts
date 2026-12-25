@@ -685,6 +685,7 @@ it.each([
   expect(prepare).toHaveBeenCalledExactlyOnceWith(modelGroup, {
     keptModelName: withoutFallback ? 'gpt-5.5' : 'claude-sonnet-4-6',
     ...(context ? { context } : {}),
+    onResolveError: expect.any(Function),
   });
   expect(result).toMatchObject({ ok: true, resolved: { effort: resultEffort } });
   expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ effort: resultEffort, modelGroupStart: 'group-receipt' }));
