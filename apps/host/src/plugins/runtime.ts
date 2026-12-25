@@ -78,6 +78,7 @@ import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, findInstalledGhostByIdentity, createPluginLogicalIdentity, deliveryNamespaceFields, isOrganizationPluginNamespace, LOCAL_PLUGIN_NAMESPACE, pluginStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
+import type { HostPluginObserveDeviceLink } from './pluginObserveRemoteStatusCore.js';
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, type ActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import {
   availableGhostsIn,
@@ -185,6 +186,7 @@ interface PluginRuntimeOptions {
   requestFileConfirmation: GhostGrantConfirmBridge['request'];
   invalidateFileConfirmations: GhostGrantConfirmBridge['invalidate'];
   pipeInteractions?: HostPluginPipeInteractions;
+  deviceLink?(): HostPluginObserveDeviceLink | null;
   pluginWindowPrompts?: HostPluginWindowPrompts & {
     readonly windowOpens?: HostPluginWindowOpens;
     readonly pickDialogs?: HostPluginPickDialogs;
@@ -833,6 +835,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     execution: () => taskExecution,
     taskControls: () => options.taskControls,
     taskWindow: () => options.pluginWindowPrompts?.taskFocus,
+    ...(options.deviceLink ? { observeDevices: { link: options.deviceLink, canUseDeviceLink: () => getAppCapabilities().canUseDeviceLink } } : {}),
     modelRouteSources: options.modelRouteSources,
     ownerId: options.ownerId,
     ownerRoot: () => root(),

@@ -82,6 +82,9 @@ export interface HostPluginPipeObservePorts {
   selfDeviceId?(): string | null;
   projectTasks(project: string, assertAuthorized: () => void): Promise<PluginObserveTask[]>;
   sessionStatus(ids: string[], assertAuthorized: () => void): Promise<PluginSessionStatus[]>;
+  remoteSessionStatus?(ids: string[], deviceId: string, guard: () => void): Promise<PluginSessionStatus[]>;
+  openTask?(taskId: string, guard: () => void): Promise<void>;
+  openSession?(sessionId: string, guard: () => void): Promise<void>;
 }
 
 export interface HostPluginPipeCompanionsPorts {
@@ -90,6 +93,7 @@ export interface HostPluginPipeCompanionsPorts {
   reply(companionId: string, assertAuthorized: () => void): Promise<PluginCompanionReply | null>;
   history(companionId: string, limit: number, assertAuthorized: () => void): Promise<PluginCompanionHistory | null>;
   interaction?(companionId: string, ref: string, assertAuthorized: () => void): Promise<PluginCompanionInteractionDetail>;
+  open?(companionId: string, ref: string | undefined, assertAuthorized: () => void): Promise<void>;
   answer?(
     ghostId: string,
     companionId: string,
@@ -363,23 +367,25 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         throw codedError('PERMISSION_DENIED');
       }
     };
+    const isLocalDevice = (deviceId: string | undefined) =>
+      deviceId === undefined || deviceId === 'local' || deviceId === (ports.observe.selfDeviceId?.() ?? null);
     const adapter: PluginObserveAdapter = {
       projectTasks: project => ports.observe.projectTasks(project, assertAuthorized),
-      openTask: async (_taskId, guard) => {
+      openTask: async (taskId, guard) => {
         guard();
-        throw codedError('UNSUPPORTED_CAPABILITY');
+        if (!ports.observe.openTask) throw codedError('UNSUPPORTED_CAPABILITY');
+        await ports.observe.openTask(taskId, guard);
       },
-      openSession: async (_sessionId, _deviceId, guard) => {
+      openSession: async (sessionId, deviceId, guard) => {
         guard();
-        throw codedError('UNSUPPORTED_CAPABILITY');
+        if (!isLocalDevice(deviceId) || !ports.observe.openSession) throw codedError('UNSUPPORTED_CAPABILITY');
+        await ports.observe.openSession(sessionId, guard);
       },
       sessionStatus: async (ids, deviceId, guard) => {
         guard();
-        const selfId = ports.observe.selfDeviceId?.() ?? null;
-        if (deviceId !== undefined && deviceId !== 'local' && deviceId !== selfId) {
-          throw codedError('UNSUPPORTED_CAPABILITY');
-        }
-        return await ports.observe.sessionStatus(ids, guard);
+        if (isLocalDevice(deviceId)) return await ports.observe.sessionStatus(ids, guard);
+        if (!ports.observe.remoteSessionStatus) throw codedError('UNSUPPORTED_CAPABILITY');
+        return await ports.observe.remoteSessionStatus(ids, deviceId!, guard);
       },
     };
     return await handlePluginObserveRequest(
@@ -406,7 +412,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (answering && ports.getGhost(id)?.manifest.agent?.targets !== true) {
       return structuredFailure('PERMISSION_DENIED');
     }
-    const unsupported = request?.kind === 'open' || (answering && !ports.companions.answer);
+    const unsupported = (request?.kind === 'open' && !ports.companions.open) || (answering && !ports.companions.answer);
     if (!unsupported && !await consented(id, ctx, answering ? ['companions', 'tasks', 'targets'] : ['companions'])) {
       return structuredFailure('PERMISSION_DENIED');
     }
@@ -436,9 +442,10 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       avatar: (companionId, guard) => ports.companions.avatar(companionId, guard),
       reply: (companionId, guard) => ports.companions.reply(companionId, guard),
       history: (companionId, limit, guard) => ports.companions.history(companionId, limit, guard),
-      open: async (_companionId, _ref, guard) => {
+      open: async (companionId, ref, guard) => {
         guard();
-        throw codedError('UNSUPPORTED_CAPABILITY');
+        if (!ports.companions.open) throw codedError('TARGET_UNAVAILABLE');
+        await ports.companions.open(companionId, ref, guard);
       },
       interaction: async (companionId, ref, guard) => {
         guard();
