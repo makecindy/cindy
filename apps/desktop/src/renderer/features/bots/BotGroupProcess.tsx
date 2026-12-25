@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { isScopedPeer, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
@@ -9,7 +9,7 @@ import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { createRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useBotProfiles } from './botStore';
 import { companionRunsHere } from './companionCloudPresentation';
 import { useCompanionCloud } from './companionCloudStore';
@@ -51,17 +51,80 @@ export function BotGroupProcess({ process, member }: { process: BotGroupProcessR
   if (!origin) return null;
   return <BotGroupProcessHistory key={`${origin.deviceId ?? 'local'}:${process.sessionId}:${process.clientId}:${process.executionId}`} process={process} deviceId={origin.deviceId} />;
 }
+type BotGroupProcessResult = { messages: BotGroupProcessMessage[]; failed: boolean };
+type CachedBotGroupProcess = { result: BotGroupProcessResult; durationMs?: number; closed: boolean };
+const BOT_GROUP_PROCESS_CACHE_LIMIT = 128;
+const processCache = new Map<string, CachedBotGroupProcess>();
+let stopProcessCacheOwner: (() => void) | undefined;
+
+function readCachedBotGroupProcess(cacheKey: string): CachedBotGroupProcess | undefined {
+  const entry = processCache.get(cacheKey);
+  if (!entry) return undefined;
+  processCache.delete(cacheKey);
+  processCache.set(cacheKey, entry);
+  return entry;
+}
+
+function writeCachedBotGroupProcess(cacheKey: string, entry: CachedBotGroupProcess) {
+  stopProcessCacheOwner ??= subscribeDataOwnerGeneration(() => processCache.clear());
+  processCache.delete(cacheKey);
+  processCache.set(cacheKey, entry);
+  while (processCache.size > BOT_GROUP_PROCESS_CACHE_LIMIT) {
+    processCache.delete(processCache.keys().next().value!);
+  }
+}
+
 function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProcessRef; deviceId?: string }) {
+  const owner = getDataOwnerGeneration();
+  const cacheKey = JSON.stringify([owner.dataOwnerId, owner.generation, deviceId ?? 'local', process.sessionId, process.clientId, process.executionId]);
+  const [cachedDurationMs, setCachedDurationMs] = useState<number | undefined>(() => readCachedBotGroupProcess(cacheKey)?.durationMs);
+  const handleResult = useCallback((next: BotGroupProcessResult, closed: boolean, durationMs?: number) => {
+    writeCachedBotGroupProcess(cacheKey, { result: next, closed, durationMs });
+    if (durationMs !== undefined) setCachedDurationMs(previous => (previous === durationMs ? previous : durationMs));
+  }, [cacheKey]);
+  const childItems = useMemo<WorkGroupChild[]>(() => [{
+    kind: 'rendered',
+    key: process.executionId,
+    renderNode: () => (
+      <BotGroupProcessContent
+        cacheKey={cacheKey}
+        process={process}
+        deviceId={deviceId}
+        onResult={handleResult}
+      />
+    ),
+  }], [cacheKey, deviceId, handleResult, process]);
+  return <WorkGroupBlock pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} blockId={`group-process:${process.executionId}`} journal durationMs={process.durationMs ?? cachedDurationMs}
+    childItems={childItems} />;
+}
+
+function BotGroupProcessContent({ cacheKey, process, deviceId, onResult }: {
+  cacheKey: string;
+  process: BotGroupProcessRef;
+  deviceId?: string;
+  onResult: (result: BotGroupProcessResult, closed: boolean, durationMs?: number) => void;
+}) {
   const { t } = useTranslation();
-  const [result, setResult] = useState<{ messages: BotGroupProcessMessage[]; failed: boolean }>();
+  const initialCached = useMemo(() => readCachedBotGroupProcess(cacheKey), [cacheKey]);
+  const [result, setResult] = useState<BotGroupProcessResult | undefined>(initialCached?.result);
+  const resultRef = useRef<BotGroupProcessResult | undefined>(result);
+  resultRef.current = result;
   const [attempt, retry] = useState(0);
   const [subscriptionFailed, setSubscriptionFailed] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialCached?.result);
+  const settledCached = attempt === 0 && Boolean(initialCached?.closed && !initialCached.result.failed);
   const revoked = useSyncExternalStore(revokedDevicesStore.subscribe,
     () => !!deviceId && !isScopedPeer(deviceId) && revokedDevicesStore.has(deviceId));
   useEffect(() => {
     if (revoked) {
-      setResult({ messages: [], failed: true });
+      const failedResult = { messages: [], failed: true };
+      resultRef.current = failedResult;
+      setResult(failedResult);
+      onResult(failedResult, false);
+      setLoading(false);
+      return;
+    }
+    if (settledCached) {
       setLoading(false);
       return;
     }
@@ -90,9 +153,21 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
       const active = () => current();
       setLoading(true);
       void readBotGroupProcessMessages(process, read, () => !active(), () => { if (active()) stopUpdates(); }).then(messages => {
-        if (active()) { setResult({ messages, failed: false }); setLoading(false); }
+        if (active()) {
+          const next = { messages, failed: false };
+          resultRef.current = next;
+          setResult(next);
+          onResult(next, closed, projectBotGroupProcess(messages, false).durationMs);
+          setLoading(false);
+        }
       }).catch(() => {
-        if (active()) { setResult(previous => ({ messages: previous?.messages ?? [], failed: true })); setLoading(false); }
+        if (active()) {
+          const next = { messages: resultRef.current?.messages ?? [], failed: true };
+          resultRef.current = next;
+          setResult(next);
+          onResult(next, false);
+          setLoading(false);
+        }
       }).finally(() => {
         reading = false;
         if (refreshPending) refresh();
@@ -156,25 +231,23 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
       cancelled = true;
       stopUpdates();
     };
-  }, [process.sessionId, process.clientId, deviceId, attempt, revoked]);
-  const projection = projectBotGroupProcess(result?.messages ?? [], false);
+  }, [process.sessionId, process.clientId, deviceId, attempt, revoked, onResult]);
+  const projection = useMemo(() => projectBotGroupProcess(result?.messages ?? [], false), [result]);
   const failed = result?.failed || subscriptionFailed;
-  if (!result) return null;
-  return <WorkGroupBlock pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} blockId={`group-process:${process.executionId}`} journal durationMs={process.durationMs ?? projection.durationMs}
-    childItems={[{ kind: 'rendered', key: process.executionId, renderNode: () => <>
-      {loading && <Spinner size={14} />}
-      {failed && !loading && <>
-        <p className="text-14 text-[var(--text-secondary)]">{t('chat.teammateProcess.unavailable')}</p>
-        <Button variant="secondary" tone="quiet" size="sm" onClick={() => retry(v => v + 1)}>{t('chat.errorBanner.retry')}</Button>
-      </>}
-      {projection.segments.length
-        ? <BotGroupProcessEntries messages={result.messages} id={`group-process:${process.executionId}`} />
-        : !failed && !loading && <p className="text-14 text-[var(--text-secondary)]">{t('chat.teammateProcess.empty')}</p>}
-    </> }]} />;
+  return <>
+    {loading && <Spinner size={14} />}
+    {failed && !loading && <>
+      <p className="text-14 text-[var(--text-secondary)]">{t('chat.teammateProcess.unavailable')}</p>
+      <Button variant="secondary" tone="quiet" size="sm" onClick={() => retry(v => v + 1)}>{t('chat.errorBanner.retry')}</Button>
+    </>}
+    {projection.segments.length
+      ? <BotGroupProcessEntries messages={result?.messages ?? []} id={`group-process:${process.executionId}`} />
+      : !failed && !loading && <p className="text-14 text-[var(--text-secondary)]">{t('chat.teammateProcess.empty')}</p>}
+  </>;
 }
 
 export function BotGroupProcessEntries({ messages, id, running = false }: { messages: readonly BotGroupProcessMessage[]; id: string; running?: boolean }) {
-  const projection = projectBotGroupProcess(messages, running);
+  const projection = useMemo(() => projectBotGroupProcess(messages, running), [messages, running]);
   return <div data-testid="bot-group-process-notes" className="flex min-w-0 flex-col gap-3">
     {projection.segments.map((segment, index) => segment.kind === 'content'
       ? <MarkdownRenderer key={segment.key} content={segment.item.text ?? ''} workingDir="" />

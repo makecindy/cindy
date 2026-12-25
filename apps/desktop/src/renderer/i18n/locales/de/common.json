@@ -9014,7 +9014,7 @@
           "reasonExpired": "Der bezahlte Zeitraum des Cloud-Computers ist abgelaufen. Nach der Verlängerung kann er aktualisiert werden.",
           "reasonReleaseUnavailable": "Die neue Version ist gerade nicht verfügbar. Versuchen Sie es später erneut.",
           "reasonUnsupported": "Dieser Cloud-Computer kann hier noch nicht aktualisiert werden.",
-          "reasonHostOutdated": "Der Cindy-Hintergrunddienst auf diesem Cloud-Computer ist zu alt für Online-Updates. Installiere ihn einmal über die Web-Konsole neu, danach sind Online-Updates möglich. Die Neuinstallation setzt das Systemlaufwerk zurück.",
+          "reasonHostOutdated": "Der Cindy-Hintergrunddienst auf diesem Cloud-Computer ist zu alt für Online-Updates. Dafür musst du das System neu installieren. Dabei wird das Systemlaufwerk gelöscht. Prüfe in der Web-Konsole, was sich wiederherstellen lässt, und sichere wichtige Daten vorab.",
           "outcomeUpdated": "Auf {{version}} aktualisiert.",
           "outcomeAlreadyCurrent": "Bereits auf dem neuesten Stand.",
           "outcomeBusy": "Es lief eine Aufgabe, daher wurde nicht aktualisiert.",
@@ -18311,11 +18311,14 @@
         "action": "Abrechnungsoptionen ansehen"
       },
       "groupQuota": {
-        "short": "Noch {{amount}}",
+        "dailyExhausted": "Tageslimit erreicht",
+        "dailyUsed": "Heute genutzt / Tageslimit",
+        "dailyShared": "Alle Modelle dieser Gruppe teilen sich das Tageskontingent",
+        "dailyShort": "Heute noch {{amount}}",
+        "short": "Diesen Monat noch {{amount}}",
         "exhausted": "Monatskontingent aufgebraucht",
         "details": "Details zum Gruppenkontingent",
         "remainingAmount": "{{amount}} verbleibend",
-        "remainingPercent": "{{percent}} verbleibend",
         "usedTotal": "Diesen Monat verbraucht / gesamt",
         "models": "Modelle in dieser Gruppe",
         "reset": "Wird am {{at}} zurückgesetzt",
@@ -28779,6 +28782,10 @@
       "title": "Der Fensterprozess von Cindy wurde von außen beendet",
       "description": "Der Fensterprozess wurde von einem anderen Programm oder dem System zwangsweise beendet, wodurch Cindy geschlossen wurde. Möchtest du die Ursache untersuchen? Wir bereiten einen Aufgabenentwurf mit Beendigungsdetails und bereinigten Protokollen vor, den du vor dem Senden prüfen kannst."
     },
+    "rendererCrashed": {
+      "title": "Der UI-Prozess von Cindy ist abgestürzt",
+      "description": "Der UI-Prozess des Hauptfensters ist abgestürzt, wodurch Cindy geschlossen wurde. Möchtest du die Ursache untersuchen? Wir bereiten einen Aufgabenentwurf mit Beendigungsdetails und bereinigten Protokollen vor, den du vor dem Senden prüfen kannst."
+    },
     "diagnose": "Problem untersuchen",
     "later": "Nicht jetzt",
     "logExcerpt": "Relevante Protokolle (Auszug, möglicherweise unvollständig)",
@@ -29655,7 +29662,7 @@
       "rebootTitle": "„{{name}}“ neu starten?",
       "rebootDescription": "Ein Neustart unterbricht laufende Aufgaben und Verbindungen kurzzeitig. Danach verbindet sich der Cloud-Computer automatisch wieder.",
       "reinstallTitle": "System auf „{{name}}“ neu installieren?",
-      "reinstallDescription": "Durch die Neuinstallation werden Systemlaufwerk und Umgebung zurückgesetzt. Weiter öffnet die Web-Konsole zur Bestätigung.",
+      "reinstallDescription": "Bei der Neuinstallation wird das Systemlaufwerk gelöscht. Auch wenn du deine Daten behältst, werden Dateien außerhalb deines Benutzerordners und Docker-Volumes nicht wiederhergestellt. Sichere wichtige Daten, bevor du die Neuinstallation in der Web-Konsole bestätigst.",
       "reinstallAction": "Konsole zur Neuinstallation öffnen"
     },
     "reconnect": {

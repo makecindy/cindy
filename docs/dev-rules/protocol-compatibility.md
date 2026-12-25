@@ -87,6 +87,12 @@ try {
 - 只接受同账号控制端。来源须开启远程调用并通过远程模型范围，否则返回 `REMOTE_AGENT_PROVIDER_NOT_ALLOWED`；分享来宾和供应商组任务返回 `REMOTE_AGENT_UNSUPPORTED`。Host 仍不声明 `guestRelay`、`directGuestExecution`、`runtimeSelectionReceipt` 和 `nativeHistoryTransfer`。
 - 同账号控制端不变，照旧直接发起 `open`：旧 Host 仍以 `REMOTE_AGENT_UNSUPPORTED` 拒绝，新 Host 正常启动。
 
+## 云机保留数据重装后的模型来源
+
+- 同账号电脑上的普通本地任务保留原模型、供应商和引擎。若旧设备已不可达，桌面端可用机主的 `GET /personal/cloud-computer/requests` 回执判断模型所在云机是否已更换设备。可选的 `modelSourceHashes` 最多包含同一备份链上 16 个旧设备的 SHA-256 摘要（UTF-8 的 `cindy/cloud-model-route/v1`、一个零字节、设备 ID，结果用小写十六进制）。旧服务端缺少此字段时仍使用原路径。
+- 新增仅本机可信界面可用的只读通道 `device-link:cloud-computer-restored-model`。传入原设备 ID，主进程在本地匹配唯一已绑定的新设备，返回 `{ deviceId: string | null }`。不改变列表通道。旧客户端无需调用，旧 Host 不支持时沿用原路径。发送前的模型检查和实际启动分别复核。原设备 ID 不随查询上传，摘要不传给界面。设备名、地区、在线状态均不能单独证明继承关系。
+- 新设备要在线、有当前控制权限并实时提供原模型。先将设备变更、旧原生会话编号清空和上下文交接记录写入同一事务，随后用任务自己的可用历史在新设备上建立新会话。沿用现有上下文预算，不重发已经提交的指令。换号不迁移授权，跨账号分享、模型组、固定原生历史、远程运行中的任务不走此路径。
+
 ## 远程任务的替身目录名
 
 - `maker:remote-agent:v1` 的 `open` 载荷追加可选 `acceptsWorkspaceNames: true`，由项目所在电脑声明。执行端只对带此声明的全新原生会话使用新目录名，并按原生会话编号记录；旧执行端忽略该字段，旧控制端不发送，两种组合都沿用 24 层 `p`。

@@ -2016,8 +2016,9 @@ function UnifiedModelPanelContent({
   const quotaFor = (entry: ModelDisplayEntry, config: UnifiedRowConfig) => {
     if (!groupQuota || !organizationProviders.has(entry.providerId) || entry.upstreamAccess
       || entry.availability === 'requires_payment') return undefined;
-    const group = groupQuota.models.get(config.wireModelId ?? entry.modelId);
-    return group && { group, currency: groupQuota.currency, consoleUsageUrl: groupQuota.consoleUsageUrl };
+    const id = config.wireModelId ?? entry.modelId;
+    const group = groupQuota.models.get(id);
+    return group && { group, otherPeriod: groupQuota.otherPeriod.get(id), currency: groupQuota.currency, consoleUsageUrl: groupQuota.consoleUsageUrl };
   };
   const aggregateSourceLabel = (providerId: string): string | undefined =>
     ownCatalog && providerId === 'xd' ? undefined : providerLabel(providerId);

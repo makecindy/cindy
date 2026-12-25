@@ -1,6 +1,8 @@
 import { addAbortListener } from 'node:events';
 import {
   REMOTE_AGENT_CHANNEL,
+  REMOTE_AGENT_MAX_UPLOAD_CHUNKS,
+  REMOTE_AGENT_UPLOAD_CHUNK_BYTES,
   isScopedPeer,
   parseProviderSharePeer,
 } from '@cindy/device-link';
@@ -20,7 +22,7 @@ export const CROSS_REGION_SHARE_GUEST_OUTBOUND_LINK_NOTES = {
 } as const;
 
 export const CROSS_REGION_SHARE_GUEST_OUTBOUND_OPS: ReadonlySet<string> = new Set([
-  'open', 'call', 'poll', 'push', 'reply', 'close',
+  'open', 'call', 'poll', 'push', 'reply', 'close', 'upload',
 ]);
 
 export interface CrossRegionShareGuestOutboundSendOptions {
@@ -98,14 +100,31 @@ function verifiedClient(client: HostCrossRegionLinkClient): VerifiedCrossRegionC
   return client as VerifiedCrossRegionClient;
 }
 
+const MAX_UPLOAD_BASE64_CHARS = Math.ceil(REMOTE_AGENT_UPLOAD_CHUNK_BYTES / 3) * 4;
+const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+export function validUploadRequest(request: { uploadId?: unknown; index?: unknown; data?: unknown }): boolean {
+  if (typeof request.uploadId !== 'string' || !request.uploadId || request.uploadId.length > 128) return false;
+  if (typeof request.index !== 'number' || !Number.isInteger(request.index)
+    || request.index < 0 || request.index >= REMOTE_AGENT_MAX_UPLOAD_CHUNKS) return false;
+  if (typeof request.data !== 'string' || request.data.length > MAX_UPLOAD_BASE64_CHARS
+    || !BASE64_PATTERN.test(request.data)) return false;
+  const decodedBytes = Buffer.byteLength(request.data, 'base64');
+  return decodedBytes <= REMOTE_AGENT_UPLOAD_CHUNK_BYTES;
+}
+
 function validRequest(args: unknown[]): { op: string } {
   if (!Array.isArray(args) || args.length !== 1) throw denied('A single shared conversation request is required');
-  const request = args[0] as { op?: unknown; runId?: unknown; runs?: unknown } | null;
+  const request = args[0] as { op?: unknown; runId?: unknown; runs?: unknown; uploadId?: unknown; index?: unknown; data?: unknown } | null;
   if (!request || typeof request !== 'object' || Array.isArray(request)) throw denied('A single shared conversation request is required');
   if (typeof request.op !== 'string' || !CROSS_REGION_SHARE_GUEST_OUTBOUND_OPS.has(request.op)) {
     throw denied('Only shared conversation run requests are permitted');
   }
-  if (request.op === 'poll' ? !Array.isArray(request.runs) : typeof request.runId !== 'string' || !request.runId) {
+  if (request.op === 'poll') {
+    if (!Array.isArray(request.runs)) throw denied('The shared conversation request is malformed');
+  } else if (request.op === 'upload') {
+    if (!validUploadRequest(request)) throw denied('The shared conversation upload chunk is malformed');
+  } else if (typeof request.runId !== 'string' || !request.runId) {
     throw denied('The shared conversation request is malformed');
   }
   return { op: request.op };
@@ -357,8 +376,11 @@ export function createCrossRegionShareGuestOutboundLink(
           onRequestWritten() {
             const duplicate = written;
             written = true;
-            options.onRequestWritten();
-            if (duplicate) invalidate(replayRefused());
+            try {
+              options.onRequestWritten();
+            } finally {
+              if (duplicate) invalidate(replayRefused());
+            }
           },
         },
       );

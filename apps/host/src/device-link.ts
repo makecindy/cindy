@@ -389,6 +389,7 @@ export interface HostDeviceLinkPorts {
   getWsUrl(): string;
   getToken(): Promise<string | null>;
   canRegister(): boolean;
+  getRemoteControlAccount?: () => string | null | false;
   telegram?: {
     source(): TelegramRemoteSource | null;
     officialStatus?(): import('../../desktop/src/shared/hookControlIpc.js').OfficialTelegramStatus | undefined;
@@ -531,7 +532,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const log = createLogger('host-device-link');
   const policy = deps.availabilityPolicy ?? createAvailabilityPolicy(deps.disableShareAvailability);
   const desktopOwnsSettings = deps.settingsAuthority === 'desktop';
-  const settingsStore = createDeviceLinkSettingsStore({ getUserDataDir: () => deps.profileDir, ...policy, preserveUnreadable: desktopOwnsSettings });
+  const settingsStore = createDeviceLinkSettingsStore({ getUserDataDir: () => deps.profileDir, ...policy, preserveUnreadable: desktopOwnsSettings,
+    getRemoteControlAccount: deps.getRemoteControlAccount });
   let sharePeerCloseEpochs: DeviceLinkCloseEpochs = new Map();
   const observedSettings = deps.desktopSettings?.(settingsStore, () => sharePeerCloseEpochs);
   const ownership = desktopOwnsSettings ? undefined : observedSettings?.ownership;
@@ -3615,10 +3617,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (--window.pending === 0 && !window.peers.size) window.release();
     };
   }
+  let activatingControlAccount = false;
   const sync = () => {
     if (!current()) {
       releaseSetupWindows();
       return;
+    }
+    if (deps.getRemoteControlAccount && deps.canRegister() && !deps.profileHold?.() && hostOwnsSettings() && !activatingControlAccount) {
+      activatingControlAccount = true;
+      const activation = settings.activateRemoteControlAccount(() => {
+        assertCurrent();
+        refuseControlWhileHeld();
+      });
+      void activation.catch(() => { log.warn('Could not publish remote control settings for the active account'); })
+        .finally(() => { activatingControlAccount = false; });
     }
     sshAccess?.settingsChanged();
     const value = settings.readDeviceLinkSettings();
