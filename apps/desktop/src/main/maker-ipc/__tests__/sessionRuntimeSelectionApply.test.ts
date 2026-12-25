@@ -23,7 +23,9 @@ import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
 import {
   clearSessionRuntimeControlState,
   getPendingSessionRuntimeMutation,
+  getSessionRuntimeControlSnapshot,
 } from '../sessionRuntimeControl.js';
+import { createSessionRuntimeFallback, type FallbackRouteProfile } from '../sessionRuntimeFallback.js';
 import { createPendingSessionRuntimeControlSettlement } from '../pendingSessionRuntimeControlSettlement.js';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter.js';
 import {
@@ -161,6 +163,47 @@ async function selectPoolModel(
     apply: () => select(id, target, 'openai', undefined, undefined,
       { source: 'user', applyingUserSelectionOnSend: true,
         ...(origin === 'owner' ? { deviceLinkModelSelectionOrigin: origin } : {}) }) };
+}
+
+function automaticFallbackHarness(
+  fixture: Awaited<ReturnType<typeof selectPoolModel>>,
+  candidate: FallbackRouteProfile,
+) {
+  const applySessionRuntimeSelection = vi.fn(async (
+    sessionId: string,
+    model: string,
+    providerId: string | null | undefined,
+    selection: { effort: string | null; fastMode: boolean | 'ultrafast' },
+    options: Parameters<typeof fixture.select>[5],
+  ) => fixture.select(sessionId, model, providerId, undefined, selection as never, options));
+  const readBotFallbackCandidate = vi.fn()
+    .mockResolvedValueOnce({ isBot: true, candidate })
+    .mockResolvedValue({ isBot: true, candidate: null });
+  const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
+  const fallback = createSessionRuntimeFallback({
+    maker: { getSession: () => undefined, closeSession: fixture.closeSession },
+    readSessionRuntimeProfiles: async () => ({
+      effective: {
+        agentKind: 'pi', agentDeviceId: null, model: current, providerId: 'openai', effort: null, fastMode: false,
+      },
+      control: getSessionRuntimeControlSnapshot(fixture.row.id),
+    }),
+    canApplyAutomaticRuntimeSelection: () => true,
+    readBotFallbackCandidate,
+    readSessionAgentDeviceId: async () => null,
+    readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+    getDesktopProviderService: vi.fn() as never,
+    pendingSessionRuntimeFallbackRebuilds: new Map(),
+    applySessionRuntimeSelection: applySessionRuntimeSelection as never,
+    getPendingCredentialSwitchTarget: () => null,
+    clearPendingCredentialSwitchForSession: vi.fn(),
+    broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+    agentSwitchDeps: {} as never,
+    performSessionAgentSwitch: vi.fn() as never,
+    runtimeSelectionRequiresModelWindowConfirmation: () => false,
+    log,
+  });
+  return { fallback, applySessionRuntimeSelection, readBotFallbackCandidate };
 }
 
 describe('local Codex subscription changes before send', () => {
@@ -634,6 +677,110 @@ describe('Pi account-pool model window selection', () => {
     await expect(fixture.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
     expect(fixture.live.setModel).not.toHaveBeenCalled();
     expect(fixture.closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'automatic fallback', options: { source: 'fallback' as const } },
+    { label: 'config-staged model-group fallback', options: {
+      source: 'fallback' as const, configStaged: true, applyingUnattendedSelection: true,
+    } },
+  ])('probes live Pi usage for $label after a failed first turn and leaves truly unknown usage refused', async ({ options }) => {
+    limits.target = 240_000;
+    const selection = { effort: null, fastMode: false };
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const getContextUsage = vi.fn(async () => ({ totalTokens: 1545 }));
+    Object.assign(f.live, { getContextUsage });
+    await expect(f.select(f.row.id, target, 'openai', undefined, selection, options))
+      .resolves.toMatchObject({ deferred: false });
+    expect(getContextUsage).toHaveBeenCalledOnce();
+    expect(f.live.setModel).toHaveBeenCalledOnce();
+    expect(f.row).toMatchObject({ model: target, sdkSessionId: 'native-history' });
+    expect(f.closeSession).not.toHaveBeenCalled();
+
+    const unknown = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(unknown.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    Object.assign(unknown.row, { contextTokens: null, lastTurnEndedAt: Date.now() });
+    const unknownProbe = vi.fn(async () => ({ totalTokens: 1545 }));
+    Object.assign(unknown.live, { getContextUsage: unknownProbe });
+    await expect(unknown.select(unknown.row.id, target, 'openai', undefined, selection, options))
+      .rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(unknownProbe).not.toHaveBeenCalled();
+    expect(unknown.live.setModel).not.toHaveBeenCalled();
+    expect(unknown.closeSession).not.toHaveBeenCalled();
+    expect(unknown.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
+  });
+
+  it.each([
+    { label: 'zero', totalTokens: 0, readFailure: false },
+    { label: 'NaN', totalTokens: Number.NaN, readFailure: false },
+    { label: 'above the target threshold', totalTokens: 220_000, readFailure: false },
+    { label: 'read failure', totalTokens: 0, readFailure: true },
+  ])('refuses automatic Pi selection when live usage is $label', async ({ totalTokens, readFailure }) => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const getContextUsage = readFailure
+      ? vi.fn().mockRejectedValue(Object.assign(new Error('private RPC response'), { code: 'PI_RPC_TIMEOUT' }))
+      : vi.fn(async () => ({ totalTokens }));
+    Object.assign(f.live, { getContextUsage });
+    await expect(f.select(f.row.id, target, 'openai', undefined, { effort: null, fastMode: false },
+      { source: 'fallback', configStaged: true }))
+      .rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(getContextUsage).toHaveBeenCalledOnce();
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+    expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
+  });
+
+  it('completes a smaller-window automatic fallback through createSessionRuntimeFallback when live Pi usage fits', async () => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const getContextUsage = vi.fn(async () => ({ totalTokens: 1545 }));
+    Object.assign(f.live, { getContextUsage });
+    const { fallback, applySessionRuntimeSelection, readBotFallbackCandidate } = automaticFallbackHarness(f, {
+      agentKind: 'pi', agentDeviceId: null, model: target, providerId: 'openai', effort: null, fastMode: false,
+    });
+    const result = await fallback(f.row.id, 1, 1, true, () => true);
+    expect(result).toMatchObject({ outcome: 'switched' });
+    expect(getContextUsage).toHaveBeenCalledOnce();
+    expect(applySessionRuntimeSelection).toHaveBeenCalledOnce();
+    expect(applySessionRuntimeSelection.mock.calls[0]?.[4]).toMatchObject({ source: 'fallback', sessionLockHeld: true });
+    expect(readBotFallbackCandidate).toHaveBeenCalledOnce();
+    expect(f.live.setModel).toHaveBeenCalledOnce();
+    expect(f.row).toMatchObject({ model: target, sdkSessionId: 'native-history' });
+    expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'zero', totalTokens: 0, readFailure: false },
+    { label: 'NaN', totalTokens: Number.NaN, readFailure: false },
+    { label: 'above the target threshold', totalTokens: 220_000, readFailure: false },
+    { label: 'read failure', totalTokens: 0, readFailure: true },
+  ])('rejects automatic fallback when live Pi usage is $label without changing the model or runtime', async ({ totalTokens, readFailure }) => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const getContextUsage = readFailure
+      ? vi.fn().mockRejectedValue(new Error('read failed'))
+      : vi.fn(async () => ({ totalTokens }));
+    Object.assign(f.live, { getContextUsage });
+    const { fallback, readBotFallbackCandidate } = automaticFallbackHarness(f, {
+      agentKind: 'pi', agentDeviceId: null, model: target, providerId: 'openai', effort: null, fastMode: false,
+    });
+    const result = await fallback(f.row.id, 1, 1, true, () => true);
+    expect(result.outcome).toBe('failed');
+    expect(getContextUsage).toHaveBeenCalledOnce();
+    expect(readBotFallbackCandidate).toHaveBeenCalledOnce();
+    expect(getSessionRuntimeControlSnapshot(f.row.id).visitedRoutes).toEqual([]);
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+    expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
   });
 });
 

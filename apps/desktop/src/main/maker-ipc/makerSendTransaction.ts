@@ -357,6 +357,7 @@ export interface MakerSendTransactionSession {
   codexThreadMayHaveRollout?: boolean;
   isTurnRunning(): boolean;
   hasPendingAsyncQuestions?(): boolean;
+  hasAcceptedMcpServer?(name: string): boolean | undefined;
   getPluginEngineCommandNames?(): readonly string[];
   hasRecyclableProjectResourceDrift?(): boolean;
   send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult>;
@@ -2280,7 +2281,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           restoredAutoReviewIntent = restored.intent;
           applyInterruptedScope = Boolean(deps.readAutoReviewHistory) && (restored.intent === '' || restored.scoped);
         } else {
-          restoredAutoReviewIntent = restoreDelegatedAutoReviewIntent(history);
+          restoredAutoReviewIntent = restoreDelegatedAutoReviewIntent(history, forwardedReceipt, sessionId);
         }
       }
       if (!resolveScheduledIntent && restoredAutoReviewIntent === undefined && isOrdinaryUserTurn && trustedUserText !== undefined

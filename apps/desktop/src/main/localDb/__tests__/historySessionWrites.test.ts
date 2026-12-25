@@ -11,7 +11,7 @@ vi.mock('../client/current', () => ({
 }));
 
 import { installHistorySessionWriteCounters } from '../historySessionWrites';
-import { readHistorySessionRevision } from '../ipc/localHistoryViewReader';
+import { historyHiddenEditRevision, readHistorySessionRevision } from '../ipc/localHistoryViewReader';
 
 beforeEach(() => {
   const db = new Database(':memory:');
@@ -61,4 +61,26 @@ it('moves a task revision only for writes to that task, and falls back without t
   const dropped = await readHistorySessionRevision('a');
   db.exec("INSERT INTO messages VALUES ('b3', 'b', 'other task')");
   expect(await readHistorySessionRevision('a')).not.toBe(dropped);
+});
+
+it('separates edits the outline cannot see from ordinary writes in the same task', async () => {
+  const db = h.db!;
+  const hidden = async () => historyHiddenEditRevision(await readHistorySessionRevision('a'));
+  expect(await hidden()).toBeUndefined();
+  installHistorySessionWriteCounters(db);
+  const tail = 'x'.repeat(96);
+  db.prepare("INSERT INTO messages VALUES ('long', 'a', ?)").run(`old ${tail}`);
+  const initial = await hidden();
+  expect(initial).toBeDefined();
+  const edit = (id: string, content: string) => db.prepare('UPDATE messages SET content = ? WHERE id = ?').run(content, id);
+  edit('long', `old ${tail}`);
+  edit('long', `older ${tail}`);
+  edit('a1', 'KEPT');
+  db.exec("INSERT INTO messages VALUES ('a2', 'a', 'new'); DELETE FROM messages WHERE id = 'a2'");
+  expect(await hidden()).toBe(initial);
+  edit('long', `newer ${tail}`);
+  const edited = await hidden();
+  expect(edited).not.toBe(initial);
+  edit('long', `改过的内容。${tail}`);
+  expect(await hidden()).not.toBe(edited);
 });

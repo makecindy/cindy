@@ -3,6 +3,7 @@ import { Directory } from 'expo-file-system';
 import type { SharePayload } from 'expo-sharing';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { INCOMING_SHARE_ACK_FAILED, incomingShareFailureCode } from '@/session/incomingShareFailure';
 
 const native = requireOptionalNativeModule<{
   readSnapshot(): string | null;
@@ -236,8 +237,9 @@ export function clearSharedPayloads(expected: SharePayload[]): void {
   const snapshot = snapshots.get(expected);
   if (snapshot === undefined) {
     if (expected.length === 0) return;
-    throw new Error('INCOMING_SHARE_ACK_FAILED');
+    throw new Error(INCOMING_SHARE_ACK_FAILED);
   }
+  let failureCode = INCOMING_SHARE_ACK_FAILED;
   try {
     if (native?.clearSnapshot(snapshot)) return;
     const current = native?.readSnapshot();
@@ -251,17 +253,19 @@ export function clearSharedPayloads(expected: SharePayload[]): void {
   } catch (error) {
     if (error instanceof Error && error.message === 'INCOMING_SHARE_CANCELLED') throw error;
     mobileDebugLog('warn', 'files', `Incoming share acknowledgement failed (${describeNativeError(error)})`);
+    failureCode = incomingShareFailureCode(error);
   }
-  throw new Error('INCOMING_SHARE_ACK_FAILED');
+  throw new Error(failureCode);
 }
 
 export async function clearSharedPayloadsAsync(expected: SharePayload[]): Promise<void> {
   const snapshot = snapshots.get(expected);
   if (snapshot === undefined) {
     if (expected.length === 0) return;
-    throw new Error('INCOMING_SHARE_ACK_FAILED');
+    throw new Error(INCOMING_SHARE_ACK_FAILED);
   }
   if (native?.clearSnapshotAsync) {
+    let failureCode = INCOMING_SHARE_ACK_FAILED;
     try {
       if (await native.clearSnapshotAsync(snapshot)) return;
       const current = native.readSnapshotAsync ? await native.readSnapshotAsync() : native.readSnapshot();
@@ -275,8 +279,9 @@ export async function clearSharedPayloadsAsync(expected: SharePayload[]): Promis
     } catch (error) {
       if (error instanceof Error && error.message === 'INCOMING_SHARE_CANCELLED') throw error;
       mobileDebugLog('warn', 'files', `Incoming share async acknowledgement failed (${describeNativeError(error)})`);
+      failureCode = incomingShareFailureCode(error);
     }
-    throw new Error('INCOMING_SHARE_ACK_FAILED');
+    throw new Error(failureCode);
   }
   clearSharedPayloads(expected);
 }
