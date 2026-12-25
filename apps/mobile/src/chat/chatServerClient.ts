@@ -414,9 +414,14 @@ export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfI
     ),
   } : 'External') : undefined;
   const avatar = botGroupPictureAvatar(room.name, chatRoomPicture(room));
+  const mainRead = snapshot?.reads?.find(read => read.thread_key === 'main');
+  const notificationMode = room.kind !== 'direct' && snapshot?.reads
+    ? chatGroupNotificationPreference(room, mainRead).notificationMode
+    : undefined;
   return { key: `chat:${room.id}`, host: { deviceId: '', deviceName: '' },
     lastReplySequence: snapshot && selfId ? chatLastReplySequence(snapshot.messages, selfId) : undefined,
     chatUnread: snapshot?.reads && selfId ? chatUnread(snapshot, selfId) : undefined,
+    ...(notificationMode ? { notificationMode } : {}),
     ...(snapshot && builtPreview ? { chatPreview: builtPreview.descriptor } : {}),
     groupMembers: snapshot ? members.map(member => chatMemberIdentity(member, ownerMembers, selfId)) : undefined, item: {
     ref: { collectionId: 'bot-groups', kind: 'bot-group', id: room.id },
@@ -652,7 +657,8 @@ export function chatGroupView(
   };
   const preview = (message: ChatMessage) => ({ id: message.id, authorKind: message.author.kind === 'human' ? 'user' as const : 'bot' as const,
     authorBotId: message.authorId, authorName: authorName(message), isSelf: message.authorId === selfId,
-    text: mobileMarkdownPreviewText(contentText(message)), attachments: chatMessageAttachments(message).map(({ name, category }) => ({ name, category })),
+    text: mobileMarkdownPreviewText(contentText(message)), attachments: chatMessageAttachments(message).map(({ name, category }) => ({ name,
+      category: describeBotGroupThreadRootFallback({ content: [{ type: 'media', caption: name }] })?.kind === 'image' ? 'image' as const : category })),
     createdAt: Date.parse(message.createdAt) });
   const threadRepliesFor = (rootId: string, extra?: ChatMessage) => {
     const replies = new Map([...known.values(), ...(extra ? [extra] : [])]

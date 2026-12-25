@@ -3,7 +3,9 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { validateGhostManifest, type InstalledGhost } from '../../../shared/ghost.js';
+import { createIpcError } from '../../../shared/ipc-errors.js';
 import { isByokRelayOnlyPluginEngine, supportsPluginEngineHostProvider } from '../../../shared/pluginEngines.js';
+import { subscriptionAccountErrorKey } from '../../../renderer/components/settings/subscriptionAccountErrors.js';
 import type { NodeWorkerProcess } from '../nodeRuntimeBroker.js';
 import {
   configurePluginHarnessRegistry,
@@ -15,6 +17,7 @@ import {
   resetPluginHarnessRefreshForTests,
   type PluginHarnessRegistryDeps,
 } from '../pluginHarnesses.js';
+import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 
 const harness = {
   id: 'dsh', name: 'DeepSeek Harness', description: 'Local agent', protocol: 'acp', entry: 'engine.js',
@@ -463,6 +466,51 @@ describe('plugin harness registry', () => {
     expect(await read()).toEqual({ state: 'signed-out' });
   });
 
+  it('keeps a host login timeout through the account bridge and maps it to the timeout notice', async () => {
+    const broker = { handleRequest: vi.fn() };
+    const buildRegistryDeps = createGhostProductionCallbacks<{
+      registryDeps: PluginHarnessRegistryDeps;
+    }>({
+      callbacks: { registryDeps: ['configurePluginHarnessRegistry'] },
+    });
+    const { registryDeps } = buildRegistryDeps({
+      availableGhosts: () => [],
+      readByokModelRelayOrganization: () => null,
+      readBoundByokModels: () => undefined,
+      isGhostAvailableForActiveSession: () => false,
+      publishedHarnessesStore: () => ({ read: () => ({}) }),
+      currentGhostAppContext: () => ({ context: { uiLocale: 'en' } }),
+      captureDataOwnerBroadcastScope: () => 'owner-a:1',
+      isDataOwnerBroadcastScopeCurrent: (scope: string) => scope === 'owner-a:1',
+      isAppSessionBoundaryPending: () => false,
+      sendToGhostLogic: () => false,
+      PLUGIN_USAGE_TIMEOUT: Symbol('timeout'),
+      PLUGIN_USAGE_WORKER_FAILURE: Symbol('failure'),
+      getGhostNodeRuntimeBroker: () => broker,
+      pluginEngineAccountRoot: () => null,
+      createPluginHarnessUsagePersistence: () => undefined,
+      log: { warn: vi.fn() },
+    });
+    const r = setup([ghost()], {
+      harnesses: [{ id: 'dsh', available: true, accounts: { methods: [{ id: 'web', label: 'Web', kind: 'browser' }] } }],
+    }, 'en', { callAccount: registryDeps.callAccount });
+    const errorKey = (result: Awaited<ReturnType<typeof r.registry.loginAccount>>) =>
+      subscriptionAccountErrorKey(createIpcError('SUBSCRIPTION_ACCOUNT_FAILED', result.ok ? 'unexpected' : result.error));
+
+    broker.handleRequest.mockResolvedValueOnce({ ok: false, errorCode: 'TIMEOUT', message: 'private broker detail' });
+    const hostTimeout = await r.registry.loginAccount('dsh-plugin:dsh', undefined, 'web');
+    expect(hostTimeout).toEqual({ ok: false, error: 'timeout' });
+    expect(errorKey(hostTimeout)).toBe('subscriptionAccounts.pluginLoginTimeout');
+
+    broker.handleRequest.mockResolvedValueOnce({ ok: true, result: { ok: false, error: 'timeout', message: 'private plugin detail' } });
+    const pluginTimeout = await r.registry.loginAccount('dsh-plugin:dsh', undefined, 'web');
+    expect(pluginTimeout).toMatchObject({ ok: false, error: 'timeout' });
+    expect(errorKey(pluginTimeout)).toBe('subscriptionAccounts.pluginLoginTimeout');
+
+    broker.handleRequest.mockResolvedValueOnce({ ok: false, errorCode: 'PROCESS_EXITED', message: 'private broker detail' });
+    expect(await r.registry.loginAccount('dsh-plugin:dsh', undefined, 'web')).toEqual({ ok: false, error: 'failed' });
+  });
+
   it('lists only enabled, approved, declared, receipt-approved engines with a known protocol', () => {
     const { registry } = setup([
       ghost(),
@@ -768,4 +816,35 @@ describe('plugin harness registry', () => {
     ).resolves.toBe(r.process);
     expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true, hostToolsOnly: true });
   });
+});
+
+it('keeps an active task on the three-minute quota tier without bypassing sharing or failure backoff', async () => {
+  const start = 1_000_000;
+  let now = start;
+  let failing = false;
+  const probes: number[] = [];
+  const { registry } = setup([ghost()], { harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] }, 'en', {
+    now: () => now,
+    readUsage: async () => {
+      probes.push((now - start) / 60_000);
+      return failing ? PLUGIN_USAGE_WORKER_FAILURE : { updatedAt: now, windows: [{ label: '5h', remainingPercent: 50 }] };
+    },
+  });
+  const poll = async (from: number, to: number) => {
+    for (let minute = from; minute <= to; minute++) {
+      now = start + minute * 60_000;
+      await Promise.all([1, 2].map(() => registry.readUsage('dsh-plugin:dsh', undefined, { treatAsActive: true })));
+    }
+  };
+  await poll(0, 8);
+  expect(probes).toEqual([0, 3, 6]);
+  failing = true;
+  await poll(9, 24);
+  expect(probes).toEqual([0, 3, 6, 9, 14, 24]);
+  failing = false;
+  await poll(25, 44);
+  expect(probes).toEqual([0, 3, 6, 9, 14, 24, 44]);
+  now += 29 * 60_000;
+  await registry.readUsage('dsh-plugin:dsh');
+  expect(probes).toHaveLength(7);
 });

@@ -29,10 +29,12 @@ import {
 import { captureMediaUserTurn, refreshMediaUserTurnCost } from '../../../desktop/src/main/usage/mediaTurnCost.js';
 import { broadcastSessionSpend } from '../../../desktop/src/main/sessionSpendBroadcasterCore.js';
 import { broadcastTurnCostPayload } from '../../../desktop/src/main/turnCostBroadcasterCore.js';
+import { rebroadcastTodaySpend } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { MoneyCurrency } from '../../../desktop/src/shared/regionalMoney.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import { hostOutbound } from '../outbound.mjs';
+import { notifyHostScheduleChanged } from './schedule-changed.js';
 import { createHostImageMediaGate, type HostImageMediaGate } from './wave4/hostImageMediaCore.js';
 
 export interface HostMediaInvocationPorts {
@@ -90,12 +92,12 @@ function createHostMediaBilling(ports: HostMediaInvocationPorts): HostMediaBilli
       assertWritable?.();
       return write();
     },
-    rebroadcastTodaySpend: () => {},
+    rebroadcastTodaySpend: scope => rebroadcastTodaySpend(scope),
     sessionTurn: {
       captureMediaUserTurn: (db, sessionId) => captureMediaUserTurn(db, sessionId),
       refreshMediaUserTurnCost: (db, sessionId, clientId, preSend) => refreshMediaUserTurnCost(db, sessionId, clientId, preSend),
       broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
-      broadcastSchedulerChanged: () => {},
+      broadcastSchedulerChanged: scheduleId => notifyHostScheduleChanged(scheduleId),
       broadcastSessionSpend: (payload, scope) => broadcastSessionSpend(payload, scope),
     },
   }, input);

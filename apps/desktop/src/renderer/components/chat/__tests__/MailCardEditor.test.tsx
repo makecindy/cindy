@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useSyncExternalStore } from 'react';
+import { Activity, useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { GhostCardPreview, GhostToolCard, MailCardEditor } from '../GhostToolCard';
@@ -26,6 +26,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
   useTranslation: () => ({ t: labels.t, i18n: { language: 'zh-CN' } }),
 }));
 vi.mock('@/cindy-brain/useGhostCardThemeVars', () => ({ useGhostCardThemeVars: () => themeVarsState.value }));
+vi.mock('@/lib/mediaPlaybackBus', () => ({ registerMedia: () => () => undefined }));
+vi.mock('@/components/ui/media-scrubber', () => ({ MediaScrubber: () => null }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   useInstalledGhosts: () => [{
     instanceKey: 'xd-sites',
@@ -789,6 +791,51 @@ it.each(['pending', 'slow', 'idle'] as const)('keeps an unsent prompt separate f
   expect(sendToGhost).toHaveBeenCalledTimes(locked ? 2 : 1);
   expect(sendToGhost).toHaveBeenLastCalledWith(info.ghostId, expect.objectContaining({ actionId: 'other', prompt: draft.trim() }));
   expect(screen.queryByPlaceholderText('Details')).toBeNull();
+});
+
+it.each(['pending', 'slow'] as const)('clears a stopped plugin’s %s action while the other window keeps its unsent prompt input', async phase => {
+  const { host, info, callId, pending, dispatcher, dispatchCardAction, sendToGhost, button, error } = renderSharedCard(false, true);
+  const draft = '  details to keep  ';
+  const input = () => screen.getByPlaceholderText<HTMLTextAreaElement>('Details');
+  const submit = () => screen.getByRole<HTMLButtonElement>('button', { name: 'chat.mivoAction.promptSend' });
+  fireEvent.click(button('other'));
+  fireEvent.change(input(), { target: { value: draft } });
+  expect(await dispatcher.dispatch(callId, 'save')).toEqual({ ok: true });
+  await act(async () => { fireEvent.click(button('save')); });
+  expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+  expect(sendToGhost).toHaveBeenCalledTimes(1);
+  expect(error).not.toHaveBeenCalled();
+  expect(pending.view(callId)).toMatchObject({ clickId: 'sharedclick1', phase: 'pending' });
+  expect(button('save').textContent).toBe('Saving…');
+  expect(button('other').getAttribute('aria-disabled')).toBe('true');
+  host.publish = true;
+  if (phase === 'slow') act(() => { vi.advanceTimersByTime(4_000); });
+  expect(pending.view(callId)).toMatchObject({ clickId: 'sharedclick1', phase });
+  if (phase === 'slow') expect(screen.getByRole('status').textContent).toBe('chat.ghostCall.actionSlow');
+
+  host.enabled = false;
+  act(() => { pending.cancelGhost(info.ghostId); });
+  expect(pending.view(callId)).toBeNull();
+  expect(button('save').textContent).toBe('Save');
+  expect(button('save').hasAttribute('aria-busy')).toBe(false);
+  expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+  expect(button('other').getAttribute('aria-disabled')).toBeNull();
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(input().value).toBe(draft);
+
+  await act(async () => { fireEvent.click(submit()); });
+  expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+  expect(dispatchCardAction).toHaveBeenCalledTimes(2);
+  expect(sendToGhost).toHaveBeenCalledTimes(1);
+  expect(input().value).toBe(draft);
+
+  host.enabled = true;
+  await act(async () => { fireEvent.click(button('save')); });
+  expect(dispatchCardAction).toHaveBeenCalledTimes(3);
+  expect(sendToGhost).toHaveBeenCalledTimes(2);
+  expect(sendToGhost).toHaveBeenLastCalledWith(info.ghostId, expect.objectContaining({ actionId: 'save' }));
+  expect(button('save').textContent).toBe('Saving…');
+  expect(input().value).toBe(draft);
 });
 
 it('reports refusal immediately but waits for a missed lock snapshot before allowing a prompt retry', async () => {
@@ -1575,4 +1622,88 @@ it.each(['next', 'first'] as const)('counts another form\'s failed edit only for
   await settle(() => {});
   expect(card.actions.slice(1)).toEqual([[card.editAction, 'Mine'], ...(account === 'next' ? [[card.submitAction, 'Mine']] : [])]);
   expect(card.error.mock.calls.flat()).toEqual(account === 'next' ? [] : ['chat.ghostCall.actionNotSent']);
+});
+
+it('rebinds iframe audio after a retained GhostToolCard returns from a non-retained session', async () => {
+  const url = 'cindy-media://fixture/retained-audio.wav';
+  const created: Array<{ src: string; play: ReturnType<typeof vi.fn> }> = [];
+  class FakeAudio extends EventTarget {
+    src = '';
+    paused = true;
+    currentTime = 0;
+    duration = 0;
+    preload = '';
+    play = vi.fn(() => {
+      this.paused = false;
+      this.dispatchEvent(new Event('play'));
+      return Promise.resolve();
+    });
+    pause = vi.fn(() => {
+      this.paused = true;
+      this.dispatchEvent(new Event('pause'));
+    });
+    load = vi.fn();
+    removeAttribute = vi.fn((name: string) => {
+      if (name === 'src') this.src = '';
+    });
+
+    constructor() {
+      super();
+      created.push(this);
+    }
+  }
+  vi.stubGlobal('Audio', FakeAudio);
+
+  const props = {
+    callId: 'retained-audio-card',
+    sessionId: 'session-a',
+    ghostId: 'xd-sites',
+    toolName: 'demo',
+    toolInput: {},
+    height: 80,
+    running: false,
+    html: `<div data-ghost-audio="${url}"></div><div data-ghost-audio="${url}"></div>`,
+  };
+  const view = render(
+    <>
+      <Activity mode="visible"><GhostToolCard {...props} /></Activity>
+      <Activity mode="hidden"><div data-testid="remote-session" /></Activity>
+    </>,
+  );
+  const frame = view.container.querySelector('iframe')!;
+  const doc = frame.contentDocument!;
+  await measureCard(frame, () => 80);
+  await act(async () => { fireEvent.load(frame); });
+  expect(created).toHaveLength(1);
+  expect(created[0].src).toBe(url);
+
+  await act(async () => {
+    view.rerender(
+      <>
+        <Activity mode="hidden"><GhostToolCard {...props} /></Activity>
+        <Activity mode="visible"><div data-testid="remote-session" /></Activity>
+      </>,
+    );
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
+  expect(frame.isConnected).toBe(true);
+  expect(created[0].src).toBe('');
+  expect([...doc.querySelectorAll<HTMLElement>('[data-ghost-audio]')]
+    .map((slot) => slot.dataset.xdtAudioBridged)).toEqual([undefined, undefined]);
+
+  view.rerender(
+    <>
+      <Activity mode="visible"><GhostToolCard {...props} /></Activity>
+      <Activity mode="hidden"><div data-testid="remote-session" /></Activity>
+    </>,
+  );
+  expect(view.container.querySelector('iframe')).toBe(frame);
+  expect(frame.contentDocument).toBe(doc);
+  expect(created).toHaveLength(2);
+  expect(created[1].src).toBe(url);
+  const play = doc.querySelector<HTMLButtonElement>('[data-x-play]');
+  expect(play).not.toBeNull();
+  await act(async () => { play!.click(); });
+  expect(created).toHaveLength(2);
+  expect(created[1].play).toHaveBeenCalledTimes(1);
 });

@@ -4,6 +4,7 @@ import type { ToolCallAuthorizer } from '@cindy/mcps';
 import type { Session } from '@cindy/maker-core';
 import {
   evaluateTaskActionPolicy,
+  isSessionDispatchAction,
   resolveHostExecutionSubject,
   type ExecutionSubject,
 } from '@cindy/maker-shared/execution-policy';
@@ -17,7 +18,7 @@ import {
 import { tryGetDbClient } from '../localDb/client/current.js';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
-import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
+import { activeSharedGuestTurnToken } from '../maker-host/sharedGuestTurnRegistry.js';
 import { watchCredentialGrantRevocation } from '../remote-agent/executor/credentialGrants.js';
 import {
   admitTaskAction,
@@ -189,6 +190,7 @@ export function createRestoredLocalTaskActionDeliveryGuard(
 
 export function describeTaskActionBlock(params: {
   tool: string;
+  server?: string;
   source: string | null | undefined;
   permission: { permissionMode: string; planModeEnabled?: boolean; isCurrent?: () => boolean } | null | undefined;
   dispatcherSessionId?: string;
@@ -202,6 +204,7 @@ export function describeTaskActionBlock(params: {
       sharedTaskGuest: params.source === 'shared',
     });
   const verdict = evaluateTaskActionPolicy(subject, {
+    action: params.server ? { server: params.server, tool: params.tool } : undefined,
     permission: params.permission,
   });
   const reasons: string[] = [
@@ -258,6 +261,7 @@ function captureScheduledRuntime(
 
 export function createDesktopTaskActionAuthorizer(deps: {
   getUiLocale?: TaskActionScope['getUiLocale'];
+  sharedTaskGuestsMayDelegate?(): boolean;
   input(sessionId: string, forSelfRewind?: boolean): {
     key: string;
     ownerInput: boolean;
@@ -341,7 +345,8 @@ export function createDesktopTaskActionAuthorizer(deps: {
             channelOwnerCurrent = false;
           }
         }
-        const sharedGuestActive = isSharedGuestTurnActive(sessionId);
+        const sharedGuestTurn = activeSharedGuestTurnToken(sessionId);
+        const sharedGuestActive = sharedGuestTurn !== undefined;
         const channelGuestActive = channelScope !== null && !channelOwnerCurrent;
         const scheduled = !caller.botId && caller.source !== 'bot' &&
           deps.getSession(sessionId)?.getCurrentTurnOrigin()?.kind === 'scheduler';
@@ -377,18 +382,21 @@ export function createDesktopTaskActionAuthorizer(deps: {
           botRouteKey: caller.routeKey,
           channelNonOwner: channelGuestActive,
           sharedTaskGuest: caller.source === 'shared' || sharedGuestActive,
+          sharedTaskGuestDelegation: sharedGuestActive && caller.source !== 'shared' &&
+            isSessionDispatchAction(call) && deps.sharedTaskGuestsMayDelegate?.() === true,
         });
         const ownerInput = subject.zone === 'self' && input.ownerInput;
         const receiptRoute = !!dispatchReceipt &&
           subject.zone === 'self' && caller.role !== 'group' &&
           isReceiptRouteEligibleArgs(call.args);
         const policyVerdict = evaluateTaskActionPolicy(subject, {
+          action: call,
           ownerDirectInput: ownerInput,
           permission,
           isReceiptReply: receiptRoute,
         });
         const runtimePermissionApplies =
-          evaluateTaskActionPolicy(subject, { permission }).verdict === 'allow-runtime-permissions';
+          evaluateTaskActionPolicy(subject, { action: call, permission }).verdict === 'allow-runtime-permissions';
         const assertPermissionCurrent = () => {
           if (runtimePermissionApplies && !receiptRoute && permission?.isCurrent?.() !== true)
             throw expired('The task permission changed.');
@@ -444,7 +452,11 @@ export function createDesktopTaskActionAuthorizer(deps: {
             ? { orcaTeam: { teamId: orcaTeam.id, workerSessionId: input.orcaSenderSessionId } }
             : {}),
         };
-        const assertDeliveryCurrent: TaskActionDeliveryGuard = () =>
+        const assertDelegationCurrent = () => {
+          if (sharedGuestActive && deps.sharedTaskGuestsMayDelegate?.() !== true)
+            throw expired('Guest delegation was revoked.');
+        };
+        const verifyDelivery: TaskActionDeliveryGuard = () =>
           verifyLocalTaskActionDelivery({
             db,
             baseline: deliveryBaseline,
@@ -459,7 +471,10 @@ export function createDesktopTaskActionAuthorizer(deps: {
                 }
               : {}),
           });
-        if (!canRewind && caller.role !== 'group') {
+        const assertDeliveryCurrent = sharedGuestActive
+          ? async () => { await verifyDelivery(); assertDelegationCurrent(); }
+          : verifyDelivery;
+        if (!canRewind && !sharedGuestActive && caller.role !== 'group') {
           tagLocalTaskActionDeliveryGuard(assertDeliveryCurrent, deliveryBaseline);
         }
         const assertCurrentSync = () => {
@@ -469,14 +484,16 @@ export function createDesktopTaskActionAuthorizer(deps: {
             assertPermissionCurrent();
           }
           const current = deps.input(sessionId, selfRewind);
-          if (
-            isAppSessionBoundaryPending() || db !== tryGetDbClient() || isSharedGuestTurnActive(sessionId)
-          ) throw expired('The active account is changing.');
-          if (channelScope !== null) {
+          if (isAppSessionBoundaryPending() || db !== tryGetDbClient())
+            throw expired('The active account is changing.');
+          if (activeSharedGuestTurnToken(sessionId) !== sharedGuestTurn)
+            throw expired('The shared guest turn changed.');
+          assertDelegationCurrent();
+          if (channelScope !== null || sharedGuestActive) {
             if (readChannelToolScope({ sessionId, sessionInstanceId: deps.getSession(sessionId)?.instanceId }) !== channelScope) {
               throw expired('The active channel scope changed.');
             }
-            if (channelScope.assertCurrent) {
+            if (channelScope?.assertCurrent) {
               try {
                 channelScope.assertCurrent();
               } catch {
@@ -519,6 +536,7 @@ export function createDesktopTaskActionAuthorizer(deps: {
             ? {
                 deniedReason: describeTaskActionBlock({
                   tool: call.tool,
+                  server: call.server,
                   source: caller.source,
                   permission,
                   dispatcherSessionId: input.dispatcherSessionId,
@@ -532,7 +550,7 @@ export function createDesktopTaskActionAuthorizer(deps: {
             if (fingerprint !== taskActionFingerprint(call) ||
               (canRewind && (call.sessionId !== sessionId || call.server !== 'cindy_helper')))
               throw expired('The requested action changed.');
-            await assertDeliveryCurrent();
+            await verifyDelivery();
             assertCurrentSync();
           },
           ...(canRewind ? {
