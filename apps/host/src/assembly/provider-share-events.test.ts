@@ -318,6 +318,7 @@ test('the share event and roster shells stay dormant: no production importer, ch
   const apps = path.join(import.meta.dirname, '..', '..', '..');
   const mine = [
     path.join('host', 'src', 'assembly', 'provider-share-events.ts'),
+    path.join('host', 'src', 'assembly', 'provider-share-guest-joint.ts'),
     path.join('host', 'src', 'agent', 'wave4', 'providerShareEventsCore.ts'),
     path.join('host', 'src', 'agent', 'wave4', 'providerShareRosterCore.ts'),
     path.join('desktop', 'src', 'main', 'host-window-adapters', 'providerShareWindowPushCore.ts'),
