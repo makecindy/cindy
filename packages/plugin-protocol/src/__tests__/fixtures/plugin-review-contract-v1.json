@@ -1,0 +1,148 @@
+{
+  "unrated": {
+    "review": null,
+    "authorPreview": {
+      "label": "Example User",
+      "avatarUrl": null
+    }
+  },
+  "page": {
+    "items": [
+      {
+        "id": "review-1",
+        "stars": 5,
+        "text": "",
+        "version": "1.0.0",
+        "createdAt": "2026-11-17T00:00:00.000Z",
+        "updatedAt": "2026-11-17T00:00:00.000Z",
+        "author": {
+          "label": "Anonymous",
+          "avatarUrl": null
+        },
+        "anonymous": true
+      }
+    ],
+    "nextCursor": null,
+    "summary": {
+      "average": 3,
+      "count": 5,
+      "distribution": {
+        "1": 1,
+        "2": 1,
+        "3": 1,
+        "4": 1,
+        "5": 1
+      }
+    }
+  },
+  "created": {
+    "review": {
+      "id": "review-1",
+      "stars": 5,
+      "text": "",
+      "version": "1.0.0",
+      "createdAt": "2026-11-17T00:00:00.000Z",
+      "updatedAt": "2026-11-17T00:00:00.000Z",
+      "author": {
+        "label": "Anonymous",
+        "avatarUrl": null
+      },
+      "anonymous": true
+    },
+    "summary": {
+      "average": 3,
+      "count": 5,
+      "distribution": {
+        "1": 1,
+        "2": 1,
+        "3": 1,
+        "4": 1,
+        "5": 1
+      }
+    }
+  },
+  "replaced": {
+    "review": {
+      "id": "review-1",
+      "stars": 4,
+      "text": "Useful",
+      "version": "1.1.0",
+      "createdAt": "2026-11-17T00:00:00.000Z",
+      "updatedAt": "2026-11-17T01:00:00.000Z",
+      "author": {
+        "label": "Example User",
+        "avatarUrl": null
+      },
+      "anonymous": false
+    },
+    "summary": {
+      "average": 2.8,
+      "count": 5,
+      "distribution": {
+        "1": 1,
+        "2": 1,
+        "3": 1,
+        "4": 2,
+        "5": 0
+      }
+    }
+  },
+  "withdrawn": {
+    "review": null,
+    "authorPreview": {
+      "label": "Example User",
+      "avatarUrl": null
+    }
+  },
+  "withdrawnSummary": {
+    "average": 2.5,
+    "count": 4,
+    "distribution": {
+      "1": 1,
+      "2": 1,
+      "3": 1,
+      "4": 1,
+      "5": 0
+    }
+  },
+  "oldDto": {},
+  "boundaryText": "文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文",
+  "namedMine": {
+    "review": {
+      "id": "review-1",
+      "stars": 4,
+      "text": "Useful",
+      "version": "1.1.0",
+      "createdAt": "2026-11-17T00:00:00.000Z",
+      "updatedAt": "2026-11-17T01:00:00.000Z",
+      "author": {
+        "label": "Example User",
+        "avatarUrl": null
+      },
+      "anonymous": false
+    },
+    "authorPreview": {
+      "label": "Example User",
+      "avatarUrl": null
+    }
+  },
+  "anonymousMine": {
+    "review": {
+      "id": "review-1",
+      "stars": 5,
+      "text": "",
+      "version": "1.0.0",
+      "createdAt": "2026-11-17T00:00:00.000Z",
+      "updatedAt": "2026-11-17T00:00:00.000Z",
+      "author": {
+        "label": "Anonymous",
+        "avatarUrl": null
+      },
+      "anonymous": true
+    },
+    "authorPreview": {
+      "label": "Example User",
+      "avatarUrl": null
+    }
+  }
+}

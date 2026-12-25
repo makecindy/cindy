@@ -1,11 +1,3 @@
-/**
- * Manual e2e regression for #9695. jsdom cannot reproduce browser default wheel
- * scrolling. Run the actual new-task page through the public MCP dispatcher,
- * production host guards and installed native driver, inside an opt-in UI mock.
- * Minimum failure: one wheel over a project row must move once, without a
- * passive-listener error. DOM access only sets fixture state and observes it;
- * every click, key and wheel goes through the ordinary Computer Use entry.
- */
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -74,10 +66,7 @@ export async function runFolderPickerWheelSmoke(window: BrowserWindow): Promise<
       }
       throw new Error(`UI did not become ready: ${script}`);
     };
-    // Restored task/companion pages do not have the new-task project picker.
-    // Wait for its controls only after using the shared navigation below.
     await until(`!!window.electronAPI`);
-    // DOM coordinates below assume CSS pixels and window DIPs have the same scale.
     window.webContents.setZoomFactor(1);
     await settle();
     report.zoomFactor = window.webContents.getZoomFactor();
@@ -138,7 +127,6 @@ export async function runFolderPickerWheelSmoke(window: BrowserWindow): Promise<
       const dismiss = `${buttons}.find(e=>/^(暂不处理|Not now)$/.test(e.textContent.trim()))`;
       if (await read(`!!(${dismiss})`)) await click(dismiss);
     };
-    // Use the visible New Task navigation, not a replacement component page.
     step = 'new-task';
     await settle(3500);
     await dismissCrashNotice();
@@ -155,8 +143,6 @@ export async function runFolderPickerWheelSmoke(window: BrowserWindow): Promise<
     const open = async () => {
       step = 'open-picker';
       await click(trigger);
-      // A foreground activation can consume the first click on Windows. Only
-      // retry this local toggle after observing that it is still closed.
       if (!(await read(`!!${list}`))) {
         await settle(1000);
         if (!(await read(`!!${list}`))) await click(trigger);
@@ -164,8 +150,6 @@ export async function runFolderPickerWheelSmoke(window: BrowserWindow): Promise<
       await until(`!!${list}`);
     };
     const search = async (value: string) => {
-      // The long task sidebar can exhaust the default tree budget before the
-      // portalled search input. Request that field explicitly before editing.
       const state = await call('get_window_state', {
         ...targetArgs,
         include_screenshot: false,
@@ -174,8 +158,6 @@ export async function runFolderPickerWheelSmoke(window: BrowserWindow): Promise<
         max_depth: 25,
       });
       report.searchObservation = state.data;
-      // Windows returns UIA `Edit`, not the macOS smoke's AXTextField. Use the
-      // fresh public snapshot's row number, never a cached native element index.
       const input = String(state.data?.tree_markdown ?? '').match(
         /- \[(\d+)\] Edit "(搜索项目|Search projects)"/i,
       );
@@ -203,7 +185,6 @@ export async function runFolderPickerWheelSmoke(window: BrowserWindow): Promise<
       direction = 'down',
     ) => {
       step = name;
-      // Set only the initial position, never the result being asserted.
       await read(
         `(()=>{const l=${list}; l.scrollTop=${top === 'end' ? 'l.scrollHeight' : top === 'start' ? 0 : top};window.__folderWheelEvents=[];if(!window.__folderWheelObserver){window.__folderWheelObserver=true;document.addEventListener('wheel',e=>{const row={trusted:e.isTrusted,x:e.clientX,y:e.clientY,deltaY:e.deltaY,deltaMode:e.deltaMode,cancelable:e.cancelable,target:e.target.tagName,inList:!!e.target.closest('[data-folder-picker-scroll]')};setTimeout(()=>{row.prevented=e.defaultPrevented;window.__folderWheelEvents.push(row)},0);},{capture:true,passive:true})}})()`,
       );
@@ -262,7 +243,6 @@ export async function runFolderPickerWheelSmoke(window: BrowserWindow): Promise<
       assert(errors.length === 0, `${name}: passive listener error`);
     };
     for (const theme of ['light', 'dark']) {
-      // Fixture preference; reload lets the real theme service apply its tokens.
       await read(`localStorage.setItem('theme',${JSON.stringify(theme)})`);
       window.webContents.reload();
       await until(`location.hash.includes('/new') && !!${trigger}`);

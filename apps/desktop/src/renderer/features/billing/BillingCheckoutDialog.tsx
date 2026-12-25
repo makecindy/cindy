@@ -24,7 +24,6 @@ function actionOf(state: BillingCheckoutState) {
   return state.order?.paymentAction ?? state.subscription?.paymentAction ?? null;
 }
 
-/** 礼品卡订单的「面额 × 张数」：订单创建后以订单为准（见 giftCardCheckoutLine）。 */
 function giftCardLine(state: BillingCheckoutState): { unitAmount: string; quantity: number } | null {
   if (!isGiftCardCheckout(state)) return null;
   const intent = state.intent?.kind === 'GIFT_CARD'
@@ -118,9 +117,6 @@ export function BillingCheckoutDialog({
     void billingApi.openPaymentRedirect(redirectUrl);
   }, [redirectKey, redirectUrl, state.open, state.phase]);
 
-  // 过期判定以服务端为权威：服务端只下发仍有效的动作，动作过期后轮询响应里
-  // 会把它置空。因此“曾经有动作、现在没有了”才代表过期，本地时钟偏移不会
-  // 误藏仍可支付的二维码，也不会闪现已过期动作。倒计时仅作展示。
   const hadActionRef = useRef(false);
   useEffect(() => {
     if (action) hadActionRef.current = true;
@@ -129,7 +125,6 @@ export function BillingCheckoutDialog({
   const actionExpired =
     state.phase === 'AWAITING_PAYMENT' && action === null && hadActionRef.current;
 
-  // 购买上限、单笔总额这类明确拒绝，原样重试只会再被拒一次。
   const canRetry =
     (state.error && state.failure === null && state.intent !== null && state.order === null &&
       state.subscription === null) ||

@@ -29,7 +29,6 @@ describe('normalizeGhostModelImages', () => {
 });
 
 describe('fitGhostModelImages', () => {
-  // 小于预算的损坏图片也不能进入模型请求；此前只有文件头便被原样返回。
   it('omits a truncated PNG even when it fits the budget', async () => {
     expect(await fitGhostModelImages([{ data: PNG, mimeType: 'image/png' }], vi.fn()))
       .toEqual({ images: [], omitted: 1 });

@@ -31,8 +31,6 @@ function parseNode(
   depth: number,
   budget: TreeParseBudget,
 ): MobilePiSessionTreeNode | null {
-  // Device-link payload 可被远端构造；限制递归深度和节点总量，避免恶意/损坏树
-  // 触发 JS 栈溢出或长时间占用移动端主线程。超限时拒绝整个快照，不渲染半棵树。
   if (depth > MAX_TREE_DEPTH || budget.visited >= MAX_TREE_NODES) {
     budget.exceeded = true;
     return null;
@@ -60,7 +58,6 @@ function parseNode(
   return parsed;
 }
 
-/** Device-link 是不受信边界；移动端先收窄树形状再渲染/发送 entryId。 */
 export function parseMobilePiSessionTree(value: unknown): MobilePiSessionTreeSnapshot | null {
   const snapshot = objectOf(value);
   if (!snapshot || !Array.isArray(snapshot.roots)) return null;

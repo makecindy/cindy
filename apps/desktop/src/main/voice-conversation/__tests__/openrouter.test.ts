@@ -13,17 +13,17 @@ import { SpeechSynthesisSession, type SpeechConnection } from '../speech.js';
 import { speechRequest } from '../speechProtocols.js';
 import { loadSpeechVoices } from '../voices.js';
 
-// Unit tier: exercise the actual discovery -> saved runtime -> picker -> transport path.
-// The ordinary OpenRouter catalog omits speech; its dedicated list has no Cindy mode.
 const catalogUrl = 'https://openrouter.ai/api/v1/models';
 const speechUrl = `${catalogUrl}?output_modalities=speech`;
+const imageUrl = `${catalogUrl}?output_modalities=image`;
+const imageEntry = { id: 'test/image', architecture: { input_modalities: ['text'], output_modalities: ['image'] } };
 const speechId = 'elevenlabs/eleven-v3';
 const speechEntry = {
   id: speechId,
   name: 'Eleven v3',
   architecture: { input_modalities: ['text'], output_modalities: ['speech'] },
   supported_voices: ['george', 'sarah'],
-  pricing: { prompt: '0.00018' }, // per character, not per token
+  pricing: { prompt: '0.00018' },
 };
 const chatEntry = {
   id: 'openai/audio-chat',
@@ -39,8 +39,6 @@ const connection: SpeechConnection = {
 const current = () => {};
 
 describe('OpenRouter speech integration', () => {
-  // PR #6900: API-key-only fixtures missed discovered OAuth models being removed
-  // from the picker. Unit: real catalog projection and transport for both logins.
   it.each((['claude-code', 'codex', 'pi'] as const).flatMap(agent =>
     (['apiKey', 'oauth'] as const).map(auth => ({ agent, auth }))))(
     'discovers speech alongside chat and executes the owning $agent/$auth connection',
@@ -49,6 +47,7 @@ describe('OpenRouter speech integration', () => {
       const baseUrl = agent === 'claude-code' ? 'https://openrouter.ai/api' : connection.baseUrl;
       const fetcher = vi.fn<typeof fetch>(async (url, init) => {
         expect(init?.headers).toEqual({ authorization: 'Bearer test-openrouter-key' });
+        if (String(url) === imageUrl) return json({ data: [imageEntry] });
         return json({ data: String(url) === speechUrl ? [speechEntry] : [chatEntry] });
       });
       const result = await fetchProviderModels(
@@ -60,9 +59,10 @@ describe('OpenRouter speech integration', () => {
         },
         fetcher,
       );
-      expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([catalogUrl, speechUrl]);
+      expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([catalogUrl, speechUrl, imageUrl]);
       expect(result.ok).toBe(true);
       const discovered = result.models!;
+      expect(discovered.find(m => m.id === imageEntry.id)?.discoveredMetadata?.mode).toBe('image_generation');
       expect(discovered.find((m) => m.id === speechId)?.discoveredCost).toBeUndefined();
       expect(discovered.find((m) => m.id === chatEntry.id)?.discoveredCost).toEqual({ input: 1 });
       const saved = mergeDiscoveredRuntimeModels([], discovered);
@@ -140,8 +140,6 @@ describe('OpenRouter speech integration', () => {
     },
   );
 
-  // Unit boundary: a name/model family or saved API key must not admit another
-  // OAuth contract, a non-official route, or a logged-out OpenRouter connection.
   it.each(['unknown-oauth', 'subscription', 'native', 'proxy', 'wrong-path', 'wrong-auth', 'logged-out'] as const)(
     'keeps OAuth speech unavailable for %s', (kind) => {
       const oauth = kind === 'subscription' ? providerPresetOAuth('minimax')!
@@ -172,19 +170,22 @@ describe('OpenRouter speech integration', () => {
 
   it('retains chat on a failed optional speech query, and honors an explicit catalog filter', async () => {
     const spec = { agent: 'codex' as const, baseUrl: connection.baseUrl, apiKey: 'test-key' };
-    const fetcher = vi.fn<typeof fetch>(async (url) =>
-      String(url) === speechUrl ? new Response(null, { status: 503 }) : json({ data: [chatEntry] }),
-    );
-    expect((await fetchProviderModels(spec, fetcher)).models?.map((m) => m.id)).toEqual([
-      chatEntry.id,
-    ]);
-    expect(fetcher).toHaveBeenCalledTimes(2);
-    fetcher.mockClear();
-    await fetchProviderModels(
-      { ...spec, modelsUrl: `${catalogUrl}?output_modalities=text` },
-      fetcher,
-    );
-    expect(fetcher).toHaveBeenCalledOnce();
+    const textUrl = catalogUrl + '?output_modalities=text';
+    const fetcher = vi.fn<typeof fetch>(async url => {
+      if (String(url) === speechUrl) return new Response(null, { status: 503 });
+      return json({ data: [String(url) === imageUrl ? imageEntry : chatEntry] });
+    });
+    const partial = await fetchProviderModels(spec, fetcher);
+    expect(partial).toMatchObject({ ok: true, complete: false });
+    expect(partial.models?.map(m => m.id)).toEqual([chatEntry.id, imageEntry.id]);
+    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([catalogUrl, speechUrl, imageUrl]);
+    for (const modelsUrl of [textUrl, speechUrl, imageUrl]) {
+      fetcher.mockClear();
+      const filtered = await fetchProviderModels({ ...spec, modelsUrl }, fetcher);
+      expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([modelsUrl]);
+      if (modelsUrl === speechUrl) expect(filtered).toMatchObject({ ok: false, status: 503 });
+      else expect(filtered.models?.map(m => m.id)).toEqual([modelsUrl === imageUrl ? imageEntry.id : chatEntry.id]);
+    }
   });
 
   it('keeps user type/name overrides and does not infer TTS from audio or a different origin', () => {

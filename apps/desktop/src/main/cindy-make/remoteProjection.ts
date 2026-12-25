@@ -35,7 +35,6 @@ export interface MakeRemoteSnapshot {
 
 export interface MakeRemotePersonalSnapshot {
   remote?: { sync?: CindyMakeRemoteSync; error?: CindyMakeRemoteError };
-  /** The single local Sync pipeline, projected separately from GitHub storage status. */
   personalSync?: CindyMakeSyncState;
   contributions?: readonly MakeRemoteContributionSnapshot[];
 }
@@ -46,7 +45,6 @@ export interface MakeRemoteContributionSnapshot {
 }
 type Translate = (key: string, values?: Record<string, string>) => string;
 
-/** Portable projection of Main-owned facts. Only scrubbed, bounded process excerpts may leave the host. */
 export function projectMakeRemoteCard(source: MakeRemoteSnapshot, t: Translate): RemoteResource {
   let title = t('cindyMake.history.lifecycle.running');
   let description = '';

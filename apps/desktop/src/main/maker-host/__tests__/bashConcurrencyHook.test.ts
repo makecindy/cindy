@@ -1,14 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { Logger } from '@cindy/maker-core';
+import {
+  SHELL_DESKTOP_INPUT_DENIAL_REASON,
+  SHELL_MACOS_HEADLESS_CHROME_DENIAL_REASON,
+} from '@cindy/maker-core';
 
 import {
   createBashConcurrencyHooks,
   mergeClaudeHooks,
 } from '../claude-hooks/bash-concurrency-hook';
-import type { CommandConcurrencyGate } from '../command-concurrency-gate';
+import { createDesktopInputShellGuardEvaluator } from '../claude-hooks/desktop-input-shell-guard-hook';
+import { createMacosHeadlessChromeShellGuardEvaluator } from '../claude-hooks/macos-headless-chrome-shell-guard-hook';
+import {
+  createCommandConcurrencyGate,
+  type CommandConcurrencyGate,
+} from '../command-concurrency-gate';
 
 const fakeLogger = {
+  info: vi.fn(),
+  warn: vi.fn(),
+  debug: vi.fn(),
+  error: vi.fn(),
   child: () => ({
     info: vi.fn(),
     warn: vi.fn(),
@@ -152,8 +165,321 @@ describe('bash concurrency hooks', () => {
   it('sets a PreToolUse matcher timeout comfortably above the queue wait ceiling', () => {
     const gate = makeGate();
     const hooks = createBashConcurrencyHooks(gate, fakeLogger);
-    // gate 默认排队上限 120s;matcher timeout 必须显著大于它,否则 SDK 会先掐 hook
     expect(hooks.PreToolUse![0].timeout).toBeGreaterThanOrEqual(300);
+  });
+
+  it('denies desktop-input and macOS headless Chrome Bash before acquiring a slot so subsequent Bash runs immediately', async () => {
+    const realGate = createCommandConcurrencyGate({
+      readMaxConcurrent: () => 1,
+      log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
+    });
+    const hooks = createBashConcurrencyHooks(realGate, fakeLogger, {
+      beforeAcquireGuards: [
+        createDesktopInputShellGuardEvaluator(() => true, fakeLogger),
+        createMacosHeadlessChromeShellGuardEvaluator(fakeLogger, { platform: 'darwin' }),
+      ],
+    });
+    const preHook = hooks.PreToolUse![0].hooks[0];
+
+    const keystrokeResult = await preHook(
+      {
+        ...baseInput,
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_use_id: 'tool-keystroke',
+        tool_input: {
+          command: `osascript -e 'tell application "System Events" to keystroke "x"'`,
+        },
+      } as never,
+      'tool-keystroke',
+      hookOptions,
+    );
+    expect(keystrokeResult).toMatchObject({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: SHELL_DESKTOP_INPUT_DENIAL_REASON,
+      },
+    });
+    expect(realGate.snapshot()).toEqual({ running: 0, queued: 0 });
+
+    const chromeResult = await preHook(
+      {
+        ...baseInput,
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_use_id: 'tool-chrome',
+        tool_input: {
+          command: `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new http://127.0.0.1:3000`,
+        },
+      } as never,
+      'tool-chrome',
+      hookOptions,
+    );
+    expect(chromeResult).toMatchObject({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: SHELL_MACOS_HEADLESS_CHROME_DENIAL_REASON,
+      },
+    });
+    expect(realGate.snapshot()).toEqual({ running: 0, queued: 0 });
+
+    await expect(
+      preHook(preToolUseInput('Bash'), 'tool-real-bash', hookOptions),
+    ).resolves.toEqual({ continue: true });
+    expect(realGate.snapshot()).toEqual({ running: 1, queued: 0 });
+    realGate.release('tool-real-bash', 'test');
+    expect(realGate.snapshot()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it('skips foreground slot acquisition for run_in_background Bash while still enforcing security guards', async () => {
+    const realGate = createCommandConcurrencyGate({
+      readMaxConcurrent: () => 1,
+      log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
+    });
+    const hooks = createBashConcurrencyHooks(realGate, fakeLogger, {
+      beforeAcquireGuards: [createDesktopInputShellGuardEvaluator(() => true, fakeLogger)],
+    });
+    const preHook = hooks.PreToolUse![0].hooks[0];
+
+    await expect(
+      preHook(
+        {
+          ...baseInput,
+          hook_event_name: 'PreToolUse',
+          tool_name: 'Bash',
+          tool_use_id: 'tool-bg',
+          tool_input: { command: 'pnpm dev', run_in_background: true },
+        } as never,
+        'tool-bg',
+        hookOptions,
+      ),
+    ).resolves.toEqual({ continue: true });
+    expect(realGate.snapshot()).toEqual({ running: 0, queued: 0 });
+
+    const deniedBg = await preHook(
+      {
+        ...baseInput,
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_use_id: 'tool-bg-keystroke',
+        tool_input: {
+          command: `osascript -e 'tell application "System Events" to keystroke "x"'`,
+          run_in_background: true,
+        },
+      } as never,
+      'tool-bg-keystroke',
+      hookOptions,
+    );
+    expect(deniedBg).toMatchObject({
+      hookSpecificOutput: { permissionDecision: 'deny' },
+    });
+    expect(realGate.snapshot()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it('isolates slots per queryScope and blocks late PreToolUse and SessionEnd callbacks after query retirement', async () => {
+    const realGate = createCommandConcurrencyGate({
+      readMaxConcurrent: () => 1,
+      log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
+    });
+    const fence1 = new AbortController();
+    const fence2 = new AbortController();
+    const hooks1 = createBashConcurrencyHooks(realGate, fakeLogger, {
+      queryScope: { scopeId: 'cc-query-1', signal: fence1.signal },
+    });
+    const hooks2 = createBashConcurrencyHooks(realGate, fakeLogger, {
+      queryScope: { scopeId: 'cc-query-2', signal: fence2.signal },
+    });
+
+    await hooks1.PreToolUse![0].hooks[0](preToolUseInput('Bash'), 'q1-tool-1', hookOptions);
+    const queuedQ1 = hooks1.PreToolUse![0].hooks[0](
+      preToolUseInput('Bash'),
+      'q1-tool-2',
+      hookOptions,
+    );
+    expect(realGate.snapshot()).toEqual({ running: 1, queued: 1 });
+
+    fence1.abort();
+    realGate.releaseSession('cc-query-1', 'query-closed');
+    await expect(queuedQ1).resolves.toEqual({ continue: true });
+    expect(realGate.snapshot()).toEqual({ running: 0, queued: 0 });
+
+    await hooks2.PreToolUse![0].hooks[0](preToolUseInput('Bash'), 'q2-tool-1', hookOptions);
+    expect(realGate.snapshot()).toEqual({ running: 1, queued: 0 });
+
+    await hooks1.PreToolUse![0].hooks[0](preToolUseInput('Bash'), 'q1-late-tool', hookOptions);
+    await hooks1.SessionEnd![0].hooks[0](
+      { ...baseInput, hook_event_name: 'SessionEnd', reason: 'other' } as never,
+      undefined,
+      hookOptions,
+    );
+    await hooks1.PostToolUse![0].hooks[0](
+      {
+        ...baseInput,
+        hook_event_name: 'PostToolUse',
+        tool_name: 'Bash',
+        tool_input: {},
+        tool_use_id: 'q2-tool-1',
+      } as never,
+      'q2-tool-1',
+      hookOptions,
+    );
+    expect(realGate.snapshot()).toEqual({ running: 1, queued: 0 });
+
+    await hooks2.PostToolUse![0].hooks[0](
+      {
+        ...baseInput,
+        hook_event_name: 'PostToolUse',
+        tool_name: 'Bash',
+        tool_input: {},
+        tool_use_id: 'q2-tool-1',
+      } as never,
+      'q2-tool-1',
+      hookOptions,
+    );
+    expect(realGate.snapshot()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it('forwards agent_id as subagentId when acquiring a slot', async () => {
+    const gate = makeGate();
+    const hooks = createBashConcurrencyHooks(gate, fakeLogger);
+    await hooks.PreToolUse![0].hooks[0](
+      {
+        ...baseInput,
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: 'echo hi' },
+        agent_id: 'subagent-42',
+      } as never,
+      'tool-sub',
+      hookOptions,
+    );
+    expect(gate.acquire).toHaveBeenCalledWith({
+      toolUseId: 'tool-sub',
+      sessionId: 'session-1',
+      signal: hookOptions.signal,
+      subagentId: 'subagent-42',
+    });
+  });
+
+  it('prevents cross-query slot collision when two active queries reuse the same toolUseID', async () => {
+    const realGate = createCommandConcurrencyGate({
+      readMaxConcurrent: () => 1,
+      log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
+    });
+    const fence1 = new AbortController();
+    const fence2 = new AbortController();
+    const hooks1 = createBashConcurrencyHooks(realGate, fakeLogger, {
+      queryScope: { scopeId: 'cc-query-1', signal: fence1.signal },
+    });
+    const hooks2 = createBashConcurrencyHooks(realGate, fakeLogger, {
+      queryScope: { scopeId: 'cc-query-2', signal: fence2.signal },
+    });
+
+    await hooks1.PreToolUse![0].hooks[0](preToolUseInput('Bash'), 'call_42', hookOptions);
+    let q2Admitted = false;
+    const q2Pending = hooks2.PreToolUse![0].hooks[0](
+      preToolUseInput('Bash'),
+      'call_42',
+      hookOptions,
+    ).then((res) => {
+      q2Admitted = true;
+      return res;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(q2Admitted).toBe(false);
+    expect(realGate.snapshot()).toEqual({ running: 1, queued: 1 });
+
+    await hooks1.PostToolUse![0].hooks[0](
+      {
+        ...baseInput,
+        hook_event_name: 'PostToolUse',
+        tool_name: 'Bash',
+        tool_input: {},
+        tool_use_id: 'call_42',
+      } as never,
+      'call_42',
+      hookOptions,
+    );
+    await expect(q2Pending).resolves.toEqual({ continue: true });
+    expect(q2Admitted).toBe(true);
+    expect(realGate.snapshot()).toEqual({ running: 1, queued: 0 });
+
+    await hooks2.PostToolUse![0].hooks[0](
+      {
+        ...baseInput,
+        hook_event_name: 'PostToolUse',
+        tool_name: 'Bash',
+        tool_input: {},
+        tool_use_id: 'call_42',
+      } as never,
+      'call_42',
+      hookOptions,
+    );
+    expect(realGate.snapshot()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it('releases only the stopped subagent on SubagentStop and ignores late SubagentStop after retirement', async () => {
+    const realGate = createCommandConcurrencyGate({
+      readMaxConcurrent: () => 3,
+      log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
+    });
+    const fence = new AbortController();
+    const hooks = createBashConcurrencyHooks(realGate, fakeLogger, {
+      queryScope: { scopeId: 'cc-query-sub', signal: fence.signal },
+    });
+
+    await hooks.PreToolUse![0].hooks[0](preToolUseInput('Bash'), 'main-tool', hookOptions);
+    await hooks.PreToolUse![0].hooks[0](
+      {
+        ...baseInput,
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: 'echo a' },
+        agent_id: 'agent-a',
+      } as never,
+      'sub-a-tool',
+      hookOptions,
+    );
+    await hooks.PreToolUse![0].hooks[0](
+      {
+        ...baseInput,
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: 'echo b' },
+        agent_id: 'agent-b',
+      } as never,
+      'sub-b-tool',
+      hookOptions,
+    );
+    expect(realGate.snapshot()).toEqual({ running: 3, queued: 0 });
+
+    await hooks.SubagentStop![0].hooks[0](
+      {
+        ...baseInput,
+        hook_event_name: 'SubagentStop',
+        agent_id: 'agent-a',
+      } as never,
+      undefined,
+      hookOptions,
+    );
+    expect(realGate.snapshot()).toEqual({ running: 2, queued: 0 });
+
+    fence.abort();
+    await hooks.SubagentStop![0].hooks[0](
+      {
+        ...baseInput,
+        hook_event_name: 'SubagentStop',
+        agent_id: 'agent-b',
+      } as never,
+      undefined,
+      hookOptions,
+    );
+    expect(realGate.snapshot()).toEqual({ running: 2, queued: 0 });
+
+    realGate.releaseSession('cc-query-sub', 'cleanup');
+    expect(realGate.snapshot()).toEqual({ running: 0, queued: 0 });
   });
 });
 

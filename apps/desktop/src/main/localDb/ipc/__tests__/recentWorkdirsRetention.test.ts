@@ -1,9 +1,3 @@
-/**
- * recentWorkdirsRetention.test.ts — 持久项目目录写入契约。
- *
- * 项目目录与会话生命周期解耦：upsert 只新增或刷新时间，任何自动容量淘汰都会让
- * 已清空会话的项目再次从侧栏消失。条目只由显式 remove IPC 删除。
- */
 import Database from 'better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -134,9 +128,6 @@ describe('upsertRecentWorkdir retention', () => {
     expect(rows()).toHaveLength(2);
   });
 
-  // #14452 P1, unit with SQLite: one queued registration, touch or rollback
-  // must leave its row and catalog notice unchanged. Existing tests cover
-  // retention only. Windows registration/removal use separate named writes.
   it.each([
     ['register', 'linux'], ['register', 'win32'], ['touch', 'linux'],
     ['remove', 'linux'], ['remove', 'win32'],

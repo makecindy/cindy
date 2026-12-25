@@ -7,16 +7,13 @@ import {
   type ManualUpdateCheckDeps,
 } from './manualUpdateCheck';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
 
-/** 创建保留字面量结果类型的整包检查 mock。 */
 const bundleCheck = (outcome: BundleUpdateCheckOutcome) =>
   vi.fn(async (): Promise<BundleUpdateCheckOutcome> => outcome);
 
-/** 构造统一更新检查依赖,单测只覆写当前场景关心的能力。 */
 function deps(overrides: Partial<ManualUpdateCheckDeps> = {}): ManualUpdateCheckDeps {
   return {
     otaEnabled: true,
@@ -98,7 +95,6 @@ describe('runManualUpdateCheck', () => {
   });
 
   it('re-checks consent before downloading after the manifest resolves', async () => {
-    // manifest 请求期间用户登出撤销同意:下载前再问一次,不得继续拉取带标识的 bundle。
     let consented = true;
     const input = deps({
       isConsented: () => consented,
@@ -133,8 +129,6 @@ describe('runManualUpdateCheck', () => {
     expect(input.reload).not.toHaveBeenCalled();
   });
 
-  // emergency launch(没有 launchedUpdate)时 reloadAsync 会被原生层拒绝,但 bundle 已落盘:
-  // 这不是一次失败的检查,必须导向"重开 App 生效",否则用户只看到一条无从下手的红字报错。
   it('asks for a manual restart when an emergency launch blocks reloading the downloaded bundle', async () => {
     const input = deps({
       checkOtaUpdate: vi.fn(async () => ({ isAvailable: true })),
@@ -164,7 +158,6 @@ describe('runManualUpdateCheck', () => {
     expect(input.reload).not.toHaveBeenCalled();
   });
 
-  // 非应急启动下的 reload 失败原因未知,原始详情是唯一线索:不能被重启指引盖掉。
   it('keeps the reload failure detail when the app is not in an emergency launch', async () => {
     const input = deps({
       checkOtaUpdate: vi.fn(async () => ({ isAvailable: true })),
@@ -201,7 +194,6 @@ describe('manualUpdateCheckMessage', () => {
   it('does not claim the Google Play app package is current after checking only content updates', async () => {
     await i18n.changeLanguage('zh-CN');
     const options = { isTestFlightBuild: false, isGooglePlayInstallation: true, t: i18n.t };
-    // 结果只说内容更新;「新版本请在 Google Play 中更新」常驻在版本分组的 footer。
     expect(manualUpdateCheckMessage({ kind: 'up-to-date' }, options))
       .toBe('当前没有可用的内容更新。');
     expect(manualUpdateCheckMessage({ kind: 'ota-unavailable' }, options))

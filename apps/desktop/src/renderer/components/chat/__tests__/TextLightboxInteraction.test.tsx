@@ -1,16 +1,17 @@
 // @vitest-environment jsdom
-// #8356 r4436061992/r4436061986: production collection + text/diagram viewer.
-// The existing text tests inspect source/line helpers; they cannot observe lost
-// opening props or a missing close surface. Only editor/diagram engines are stubbed.
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { use, useRef, useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import { TextLightbox } from '../TextLightbox';
+import { ChatSessionFileProvider, type ChatSessionFileContextValue } from '../ChatSessionFileContext';
 import { AttachmentCollectionContext, AttachmentCollectionPreview } from '../AttachmentCollection';
 
 const state = vi.hoisted(() => ({ line: vi.fn(), parse: vi.fn(), pendingFile: null as Promise<void> | null }));
 vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), parse: state.parse } }));
+vi.mock('@/features/right-sidebar/plugins/review/DiffViewer/PlainUnifiedDiff', () => ({
+  PlainUnifiedDiff: ({ diff }: { diff: { hunks: { header: string }[] } }) => <pre>{diff.hunks[0]?.header}</pre>,
+}));
 vi.mock('@/components/markdown/PlaintextEditor', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   return {
@@ -51,6 +52,69 @@ function mockFile(content: string) {
   });
 }
 
+function openFileActions() {
+  fireEvent.keyDown(screen.getByRole('button', { name: i18n.t('attachmentPreview.more') }), { key: 'Enter' });
+}
+
+function gitFileContext(overrides: Partial<ChatSessionFileContextValue> = {}) {
+  return { sessionId: 'task', workingDir: '/alias', localConfirmed: true, origin: { kind: 'local' } as const, ...overrides };
+}
+
+function renderDocument(filePath: string, context = gitFileContext()) {
+  return <ChatSessionFileProvider value={context}><TextLightbox filePath={filePath} onClose={vi.fn()} /></ChatSessionFileProvider>;
+}
+
+function mockReview() {
+  mockFile('current file');
+  const stat = vi.fn(async ({ relPath }) => relPath
+    ? { type: 'file' }
+    : { type: 'directory', resolvedPath: '/repo/src' });
+  const fileDiff = vi.fn(async ({ sessionId, path, source }) => ({
+    scope: { sessionId, repoRoot: '/repo' },
+    diff: { id: source, source, path, kind: 'text', hunks: [{ header: source + ' ' + path }] },
+  }));
+  Object.assign(window.electronAPI, { fileBrowser: { stat }, gitReview: { fileDiff } });
+  return { fileDiff, stat };
+}
+
+it('reads only on demand, rebases an aliased workspace and keeps staged and unstaged changes distinct', async () => {
+  const { fileDiff, stat } = mockReview();
+  render(renderDocument('/alias/file.txt'));
+  await screen.findByText('current file');
+  expect(stat).not.toHaveBeenCalled();
+  openFileActions();
+  fireEvent.click(screen.getByText(i18n.t('chat.agentActionRow.verb.gitDiff')));
+  await screen.findByText('unstaged src/file.txt');
+  expect(screen.getByText('staged src/file.txt')).toBeTruthy();
+  expect(screen.queryByText('unstaged file.txt')).toBeNull();
+  expect(screen.getByText(i18n.t('rightSidebar.review.source.unstaged'))).toBeTruthy();
+  expect(screen.getByText(i18n.t('rightSidebar.review.source.staged'))).toBeTruthy();
+  expect(fileDiff.mock.calls.map(([request]) => request)).toEqual([
+    { sessionId: 'task', source: 'unstaged', path: 'file.txt' },
+    { sessionId: 'task', source: 'unstaged', path: 'src/file.txt' },
+    { sessionId: 'task', source: 'staged', path: 'src/file.txt' },
+  ]);
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.ghostHook.viewOriginal') }));
+  expect(screen.getByText('current file')).toBeTruthy();
+  expect(window.electronAPI.readTextFilePreview).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['/outside/file.txt', gitFileContext()],
+  ['/alias/../file.txt', gitFileContext()],
+  ['/alias/file.txt', gitFileContext({ localConfirmed: false })],
+  ['/alias/file.txt', gitFileContext({ sessionId: undefined })],
+] as const)('does not probe a file outside a confirmed task workspace at %s', async (path, context) => {
+  const { fileDiff, stat } = mockReview();
+  render(renderDocument(path, context));
+  await screen.findByText('current file');
+  openFileActions();
+  expect(screen.getByRole('menu')).toBeTruthy();
+  expect(screen.queryByText(i18n.t('chat.agentActionRow.verb.gitDiff'))).toBeNull();
+  expect(stat).not.toHaveBeenCalled();
+  expect(fileDiff).not.toHaveBeenCalled();
+});
+
 it.each(['single file', 'attachment collection'])('lets Escape close the %s while its viewer is loading without changing its layer on reveal', async (kind) => {
   let reveal!: () => void;
   const pending = new Promise<void>((resolve) => { reveal = resolve; });
@@ -84,9 +148,6 @@ it.each(['single file', 'attachment collection'])('lets Escape close the %s whil
   expect(report).toHaveBeenLastCalledWith(layerId, false);
 });
 
-// Unit regression (#8481): with find closed, Chromium may deliver fullscreenchange
-// before the same Escape keydown. Exercise the real lightbox close handler in both
-// orders; only native fullscreen and document rendering are fixtures in jsdom.
 it.each(['before', 'after'])('keeps the preview open when fullscreen exits %s Escape', async (order) => {
   vi.useFakeTimers();
   mockFile('# Video');
@@ -171,15 +232,12 @@ it.each(['pending', 'invalid'])('keeps the diagram %s state closable', async (ph
   mockFile('invalid diagram');
   const close = vi.fn();
   render(<TextLightbox filePath="/flow.mmd" onClose={close} />);
-  // Opening by pointer must not inherit the preceding test's keyboard tooltip.
   fireEvent.pointerDown(document.body);
   await act(async () => {
     await vi.runOnlyPendingTimersAsync();
   });
   const button = screen.getByRole('button', { name: i18n.t('chat.lightbox.close') });
   if (phase === 'pending') {
-    // FocusScope can open the toolbar tooltip on entry. Its Escape must not
-    // also close the document (the real Chromium regression found both firing).
     if (screen.queryByRole('tooltip')) {
       fireEvent.keyDown(document.body, { key: 'Escape' });
       expect(close).not.toHaveBeenCalled();
@@ -193,9 +251,6 @@ it.each(['pending', 'invalid'])('keeps the diagram %s state closable', async (ph
   expect(close).toHaveBeenCalledOnce();
 });
 
-// Unit regression from markdown-preview-find: the document capture listener
-// closed the preview before Radix could handle its menu Escape. Use the real
-// preview menu; engine stubs above do not replace keyboard ownership.
 it('closes its menu before the document on Escape', async () => {
   vi.useFakeTimers();
   mockFile('content');

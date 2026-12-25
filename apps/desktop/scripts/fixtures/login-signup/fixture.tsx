@@ -5,10 +5,17 @@ import { mountPage, type UiPageContext } from '../../ui-page/harness';
 
 type Login = ReturnType<typeof useLogin>;
 
-/** 场景数据只给 step 名与渠道；邮箱是示例数据。 */
-function stateFor(ctx: UiPageContext): DesktopLoginState {
+function stateFor(ctx: UiPageContext): DesktopLoginState | null {
   const data = ctx.data as { step: string; channel?: string };
   switch (data.step) {
+    case 'recovering-session':
+      return null;
+    case 'saved-login-retry':
+      return {
+        step: 'identifier',
+        canRetrySavedLogin: true,
+        providers: { region: 'cn', attribution: 'phone', email: false, phone: true, social: ['wechat', 'apple'] },
+      };
     case 'identifier':
       return {
         step: 'identifier',
@@ -24,6 +31,12 @@ function stateFor(ctx: UiPageContext): DesktopLoginState {
 }
 
 void mountPage({
+  host: () => ({
+    windowBehavior: {
+      onWindowsCloseBehaviorRequested: () => () => {},
+      onLinuxCloseBehaviorRequested: () => () => {},
+    },
+  }),
   render: (ctx) => {
     const login: Login = {
       isLoading: false,
@@ -31,6 +44,7 @@ void mountPage({
       retryAt: undefined,
       loginState: stateFor(ctx),
       credentialStoreUnavailable: false,
+      recoveringSession: ctx.case === 'recovering-session',
       hostUnavailableReason: null,
       hasAccountDeletionReceipt: false,
       getAccountDeletionStatus: async () => null,
@@ -39,7 +53,10 @@ void mountPage({
       dispatch: async () => false,
       dispatchWithResult: async () => ({ success: false, code: 'UI_PAGE_FIXTURE', state: null }),
       clearError: () => {},
-      enterLocalMode: null,
+      enterLocalMode:
+        ctx.case === 'saved-login-retry' || ctx.case === 'recovering-session'
+          ? async () => {}
+          : null,
     } as unknown as Login;
     return <LoginPageView login={login} />;
   },

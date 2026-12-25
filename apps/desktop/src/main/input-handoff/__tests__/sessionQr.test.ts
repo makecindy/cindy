@@ -10,10 +10,6 @@ const node = (ref: string, role: string, extra: Partial<NativeAxNode> = {}): Nat
 
 type Stage = 'qr' | 'confirm' | 'code' | 'home' | 'closed';
 
-/**
- * A generic scan-to-sign-in window: a QR code with a button (nothing to type),
- * then "confirm on your phone" once scanned, then the app's main window.
- */
 function qrDesktop(options: { web?: boolean; windowId?: number } = {}) {
   let stage: Stage = 'qr';
   let code = 'https://login.example.com/qr?token=first';
@@ -114,13 +110,11 @@ describe('代输入 scan-to-sign-in', () => {
     const { session, latest } = harness(desktop.driver);
     await session.start();
     expect(latest()).toMatchObject({ phase: 'ready', qr: 'scan', picture: true, controls: [], source: { app: 'Chat' } });
-    // The content travels only with the sealed picture, never in the snapshot.
     expect(JSON.stringify(latest())).not.toContain('token=first');
     expect(session.pictureFor(latest().revision)).toMatchObject({
       data: Buffer.from('code:https://login.example.com/qr?token=first').toString('base64'),
       qr: { text: 'https://login.example.com/qr?token=first', url: 'https://login.example.com/qr?token=first' },
     });
-    // The first look brings the window forward; it is not left to an agent's guess.
     expect(desktop.looks).toEqual([null]);
     session.cancel();
   });
@@ -187,8 +181,6 @@ describe('代输入 scan-to-sign-in', () => {
     session.cancel();
   });
 
-  // #8640 review regression, unit: a transient QR read error after a window renames must keep waiting
-  // instead of treating the error as the code disappearing and completing the handoff early.
   it.each([undefined, 101])('keeps waiting when a QR read fails after a window rename with identity %s', async (windowId) => {
     const desktop = qrDesktop({ windowId });
     const { session, published, finished } = harness(desktop.driver);
@@ -201,12 +193,10 @@ describe('代输入 scan-to-sign-in', () => {
     expect(published.length).toBe(before);
     expect(published[published.length - 1]).toMatchObject({ phase: 'ready', qr: 'scan' });
     expect(finished).toEqual([]);
-    // Once reading recovers while the code is still visible, it stays on scan without finishing.
     desktop.broken = false;
     await watch();
     expect(published[published.length - 1]).toMatchObject({ phase: 'ready', qr: 'scan' });
     expect(finished).toEqual([]);
-    // Only when the code genuinely disappears on the next screen does the handoff finish.
     desktop.title = 'Home';
     desktop.stage = 'home';
     await watch();
@@ -222,7 +212,6 @@ describe('代输入 scan-to-sign-in', () => {
     desktop.title = '(1) Sign in';
     await watch();
     expect(published[published.length - 1]).toMatchObject({ phase: 'ready', qr: 'scan' });
-    // The flow then really moves on.
     desktop.title = 'Home';
     desktop.stage = 'home';
     await watch();
@@ -241,11 +230,9 @@ describe('代输入 scan-to-sign-in', () => {
     await watch();
     await watch();
     expect(published.length).toBe(before);
-    // Back in front: now it can be seen that the code was scanned.
     desktop.front = 10;
     await watch();
     expect(published[published.length - 1].qr).toBe('scanned');
-    // A title change while covered still needs a fresh look when the window returns.
     desktop.front = 30;
     desktop.stage = 'home';
     const looks = desktop.looks.length;
@@ -272,9 +259,6 @@ describe('代输入 scan-to-sign-in', () => {
     session.cancel();
   });
 
-  // #8640 unit: the production poll must keep the card when AX omits its ID or its app
-  // leaves the onscreen list. A hidden window with a different ID cannot mask closure,
-  // even when it reuses the bound title and index.
   it('waits for an unavailable bound QR window to return and detects actual closure', async () => {
     const desktop = qrDesktop({ windowId: 101 });
     const windows = desktop.driver.windows;
@@ -312,7 +296,6 @@ describe('代输入 scan-to-sign-in', () => {
     expect(finished).toEqual([expect.objectContaining({ status: 'succeeded', reason: 'detected' })]);
   });
 
-  // #8640 unit: a same-app popup without a code says nothing about the original QR window.
   it('keeps waiting when a different window in the same app takes focus', async () => {
     const desktop = qrDesktop({ windowId: 101 });
     const windows = desktop.driver.windows;

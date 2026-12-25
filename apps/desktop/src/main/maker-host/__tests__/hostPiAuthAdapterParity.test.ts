@@ -1,14 +1,3 @@
-/**
- * 测试价值
- * - 可观察结果：桌面的 desktopPiAuthAdapter（pi-host.ts，桌面自己的端口）与 Host 引擎图里交给 Pi 的
- *   鉴权适配器（apps/host/src/agent/runtime.ts 的 createPiAuthAdapter 实例，Host 自己的端口）对每个
- *   来源给出的 getState 与 getAuthEnv。两边读同一组事实：网关 key、SuperGrok 登录、订阅账号种类、
- *   目录里的 Codex 账号供应商、自定义供应商（各种鉴权方式）及其 key 与 OAuth 令牌、同一个 codex-home。
- * - 规则依据：放行表第 19 行丙 3（审核方 m1-cp18e：只加对照，差异列出，不改代码；m1-cp18b2 对齐
- *   codex-builtin 那一类：判断 OpenAI 订阅时只算用户添加的来源，差别清零）。
- * - 断言方式：逐格比较；不同的格子按类别写死在 KNOWN_DIFFERENCES 里，类别有增减都会失败。
- * - tier：unit（真实临时 profile；HOME 是空目录且跑完仍为空；凭据是合成的，不起 Pi，不连网）。
- */
 import { configureOwnerContext } from '../../ownerContext.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -32,7 +21,6 @@ vi.mock('../../userDataPath.js', async (original) => ({
   ...(await original<typeof import('../../userDataPath.js')>()),
   getUserDataDir: () => h.userDataDir,
   userDataPath: (...parts: string[]) => path.join(h.userDataDir, ...parts),
-  // The Host's configureHostOwner points the same reader at this profile.
   configureUserDataDir: () => {},
 }));
 configureOwnerContext({
@@ -114,8 +102,6 @@ beforeAll(async () => {
   h.keys.set('cprov-key', 'fixture-byom-key');
   h.oauthTokens.add('cprov-oauth');
 
-  // The Host side: the agent graph as Host main builds it, with its own Pi auth ports. The
-  // provider config's readers stand for the Host's own stores and read the same facts.
   const runtimeModule = '../../../../../host/src/agent/runtime.ts';
   const mcpModule = '../../../../../host/src/agent/mcp-runtime.ts';
   const claudeAuthModule = '../../../../../host/src/agent/claude-auth.mjs';
@@ -142,7 +128,6 @@ beforeAll(async () => {
       list: async () => h.customs,
       readKey: (id: string) => h.keys.get(id) ?? null,
       oauth: { readCachedGenericOAuthAccessToken: (id: string) => (h.oauthTokens.has(id) ? 'fixture-oauth-token' : null) },
-      // The Host's own Codex account service over this profile, as provider-config.ts builds it.
       codexAccounts: createHostCodexAccounts({ profileDir: h.userDataDir, getCodexBinary: () => null },
         { owner: 'cloud:owner-a:1', check: () => {}, closed: () => false }),
       publicViews: async () => [],
@@ -170,12 +155,6 @@ function fieldDifferences(a: Record<string, unknown>, b: Record<string, unknown>
 }
 const settle = (promise: Promise<unknown>) => promise.then(value => value as Record<string, unknown>, error => ({ thrown: String((error as Error).message) }));
 
-/**
- * The differences found, by source and field, with the number of fact sets (of 4) where each occurs.
- * m1-cp18e found one class (codex-builtin: the Host took any catalog provider with a native Codex login
- * as an OpenAI subscription); m1-cp18b2 aligned it. Codex-routed sources inherit the Codex adapter, whose
- * differences are recorded in hostCodexAuthAdapterParity; none shows here on these facts.
- */
 const KNOWN_DIFFERENCES: Record<string, number> = {};
 
 describe('Host and desktop Pi auth adapters', () => {

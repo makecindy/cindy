@@ -58,7 +58,6 @@ function toolChoiceAllowsRoutedCustomTool(
   return false;
 }
 
-/** Final upstream identity of a call, including a namespace restored by an earlier rewrite. */
 export function routedCustomToolWireName(value: unknown): string | undefined {
   if (!isPlainObject(value) || typeof value.name !== "string") return undefined;
   return customToolWireName(
@@ -67,7 +66,6 @@ export function routedCustomToolWireName(value: unknown): string | undefined {
   );
 }
 
-/** Resolve a provider-emitted wire name to the routed custom tool the client declared. */
 export function routedCustomToolTargetName(
   value: unknown,
   names: ReadonlySet<string>,
@@ -81,10 +79,6 @@ export function routedCustomToolTargetName(
   return normalized !== wireName && names.has(normalized) ? normalized : undefined;
 }
 
-/**
- * Names of custom declarations after namespace lowering. The selection flag separates converted
- * names from native passthrough names while keeping same-named function and custom children distinct.
- */
 function collectRoutedCustomToolWireNames(
   body: unknown,
   supportsResponsesCustomTools?: boolean,
@@ -156,8 +150,6 @@ export function collectRoutedCustomToolNames(
     ) {
       names.add(value.name);
     }
-    // Only protocol containers contain declarations; schemas, metadata and tool payloads
-    // can legitimately contain {type: "custom", name: ...} as literal user data.
     for (const key of ["tools", "input", "tool_choice"]) visit(value[key]);
   };
   visit(body);
@@ -289,13 +281,9 @@ export function restoreRoutedCustomCalls(
       const sourceInput = item.type === "function_call" ? item.arguments : item.input;
       const aliased = targetName !== wireName;
       const itemNamespace = typeof item.namespace === "string" ? item.namespace : undefined;
-      // Name-based alias first; otherwise let a raw patch envelope submitted as the `exec`
-      // body resolve to the same apply_patch helper (devlog/_plan/260905_apply_patch_envelope_gap).
       const helper = aliased && sourceInput !== ""
         ? item.name
         : resolveCodeModeHelperName(undefined, targetName, sourceInput, itemNamespace, declaredNames);
-      // Native custom input is already the tool's raw grammar. Only a recognized
-      // helper/envelope may reinterpret it; a JSON-looking native body is not a wrapper.
       if (item.type === "custom_tool_call" && !aliased && !helper) {
         const input = repairNames.has(wireName) && typeof sourceInput === "string"
           ? normalizeApplyPatchDelimiters(sourceInput)

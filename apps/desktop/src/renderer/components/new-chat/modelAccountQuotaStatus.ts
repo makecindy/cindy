@@ -1,7 +1,6 @@
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts';
 
-/** Presentation only: never grants an account or changes runtime admission. */
 export function modelAccountQuotaStatus(providerId: string, usage: SubscriptionAccountUsage | null, now: number) {
   const claude = providerId === 'anthropic' ? usage?.claude : null;
   const bucket = providerId === 'openai' ? matchCodexBucketForModel(usage?.codex?.buckets, undefined, now) : null;
@@ -35,7 +34,6 @@ export function modelAccountQuotaStatus(providerId: string, usage: SubscriptionA
   };
 }
 
-/** A pool warns only when every known member is exhausted; an unknown member is not proof. */
 export function modelQuotaWarning(members: ReturnType<typeof modelAccountQuotaStatus>[]) {
   if (!members.length) return null;
   if (members.every(m => m.limited)) {

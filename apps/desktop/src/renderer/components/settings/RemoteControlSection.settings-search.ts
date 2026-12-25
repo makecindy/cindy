@@ -1,7 +1,6 @@
 import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const remoteControlSettings = defineSettings({
   relay: {
     id: 'remoteControl.relay',
@@ -27,12 +26,15 @@ export const remoteControlSettings = defineSettings({
     targetId: 'settings-search-target-remote-devices',
     titleKey: 'settings.remoteControl.sections.myDevices',
     sectionKey: 'settings.sections.remoteControl',
-    // 「重新加入」: a removed computer's own card offers it here, so searching for it lands on this card.
-    keywordKeys: ['settings.devices.delete', 'settings.devices.deleteTitle', 'settings.devices.rejoin.action', 'settings.devices.rejoin.hint'],
+    keywordKeys: [
+      'settings.devices.delete',
+      'settings.devices.deleteTitle',
+      'settings.devices.rejoin.action',
+      'settings.devices.rejoin.hint',
+      'settings.remoteControl.myDevices.identityUntrustedHint',
+    ],
     aliases: ['device link', 'devices', 'device management', '设备互联', '我的设备', '设备列表', '设备管理'],
   },
-  // 「我的设备」里的「云主机」一行:开通、查看进度与管理都在账号中心完成,这里只是入口。
-  // 只有组织成员才有云主机入口(useCloudComputerEntry),个人账号搜不到这一行。
   cloudComputer: {
     id: 'remoteControl.cloudComputer',
     isVisible: ({ mode, membershipKind }) => mode === 'cloud' && membershipKind === 'org',
@@ -40,7 +42,6 @@ export const remoteControlSettings = defineSettings({
     targetId: 'settings-search-target-remote-devices',
     titleKey: 'settings.remoteControl.cloudComputer.title',
     sectionKey: 'settings.remoteControl.sections.myDevices',
-    // 按钮名在各语言里都能搜到(添加云主机 / 查看进度 / 管理云主机)。
     keywordKeys: [
       'settings.remoteControl.cloudComputer.actions.addCloud',
       'settings.remoteControl.cloudComputer.actions.preparingCloud',
@@ -48,7 +49,40 @@ export const remoteControlSettings = defineSettings({
     ],
     aliases: ['cloud computer', 'cloud desktop', 'cloud host', '云主机', '云电脑'],
   },
-  // 「这台电脑」卡片里的 SSH 访问(只在 macOS / Linux、非托管云实例上有;主开关关着时落到「我的设备」)。
+  remoteTerminal: {
+    id: 'remoteControl.remoteTerminal',
+    isVisible: ({ mode, unattendedService }) => mode === 'cloud' && unattendedService !== 'active',
+    tab: 'remote-control',
+    targetId: 'settings-search-target-remote-terminal',
+    fallbackTargetId: 'settings-search-target-remote-devices',
+    titleKey: 'remoteTerminal.allow',
+    descriptionKey: 'remoteTerminal.allowHint',
+    sectionKey: 'settings.remoteControl.sections.myDevices',
+    aliases: ['remote terminal', 'terminal', 'remote cli', 'shell', 'pty', '远程终端', '终端', '命令行'],
+  },
+  remotePowerControl: {
+    id: 'settings.devices.remotePowerControl',
+    isVisible: ({ mode, managedCloudInstance }) => mode === 'cloud' && !managedCloudInstance,
+    tab: 'remote-control',
+    targetId: 'settings-search-settings-devices-remotePowerControl',
+    fallbackTargetId: 'settings-search-target-remote-devices',
+    titleKey: 'settings.devices.remotePowerControl',
+    descriptionKey: 'settings.devices.remotePowerControlHint',
+    sectionKey: 'settings.remoteControl.sections.myDevices',
+    aliases: ['远程休眠', '远程重启', '远程关机', '电源', 'wol', 'wake', 'sleep', 'restart', 'shutdown', 'power'],
+  },
+  unattended: {
+    id: 'remoteControl.unattended',
+    isVisible: ({ mode, platform, managedCloudInstance, unattendedService }) =>
+      mode === 'cloud' && (platform === 'darwin' || platform === 'linux') && !managedCloudInstance && !!unattendedService,
+    tab: 'remote-control',
+    targetId: 'settings-search-target-unattended',
+    fallbackTargetId: 'settings-search-target-remote-devices',
+    titleKey: 'unattendedService.title',
+    descriptionKey: 'unattendedService.hint',
+    sectionKey: 'settings.remoteControl.sections.myDevices',
+    aliases: ['unattended', 'start at boot', 'before login', '开机启动', '无人值守', '登录前', '后台服务'],
+  },
   sshAccess: {
     id: 'remoteControl.sshAccess',
     isVisible: ({ mode, platform, managedCloudInstance }) =>
@@ -64,6 +98,26 @@ export const remoteControlSettings = defineSettings({
       'settings.remoteControl.sshAccess.endSessions',
     ],
     aliases: ['SSH', 'SSH access', 'authorized_keys', 'public key', 'remote login', 'SSH 访问', '公钥', '远程登录'],
+  },
+  aiVirtualDisplay: {
+    id: 'remoteControl.aiVirtualDisplay',
+    tab: 'remote-control',
+    targetId: 'settings-search-target-remote-ai-virtual-display',
+    titleKey: 'aiVirtualDisplay.title',
+    descriptionKey: 'aiVirtualDisplay.description',
+    sectionKey: 'settings.sections.remoteControl',
+    keywordKeys: ['aiVirtualDisplay.start', 'aiVirtualDisplay.stop', 'aiVirtualDisplay.routeBrowser'],
+    aliases: [
+      'AI virtual display',
+      'virtual display',
+      'headless display',
+      'Xvfb',
+      'AI 虚拟屏',
+      '独立虚拟屏',
+      '虚拟显示器',
+      '工作画布',
+      '无头显示',
+    ],
   },
   localNetwork: {
     id: 'remoteControl.localNetwork',
@@ -87,7 +141,7 @@ export const remoteControlSettings = defineSettings({
     titleKey: 'settings.remoteControl.v2.switch.title',
     descriptionKey: 'settings.remoteControl.v2.switch.hint',
     sectionKey: 'settings.remoteControl.v2.sectionTitle',
-    aliases: ['Agent-Net', 'agent net', 'device-link', 'topology', 'new connection', '拓扑', '新版连接', '连接拓扑'],
+    aliases: ['Agent-Net', 'agent net', 'device-link', 'Device Link', 'protocol', 'network protocol', 'topology', '网络协议', '连接协议', '协议', '拓扑', '连接拓扑'],
   },
   ssh: {
     id: 'remoteControl.ssh',
@@ -95,6 +149,8 @@ export const remoteControlSettings = defineSettings({
     targetId: 'settings-search-target-remote-ssh',
     titleKey: 'settings.remoteControl.sections.ssh',
     sectionKey: 'settings.sections.remoteControl',
+    descriptionKeyForContext: ({ hostClientMode }) => hostClientMode
+      ? 'settings.remote.clientModeHint' : undefined,
     keywordKeys: ['settings.remote.importedAgentHint'],
     aliases: ['SSH', 'SSH host', 'SSH hosts', 'SSH主机', 'remote host', '远程主机', '主机'],
   },

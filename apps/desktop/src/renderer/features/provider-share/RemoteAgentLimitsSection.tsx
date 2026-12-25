@@ -31,7 +31,6 @@ interface LimitsDraft {
   guestHomeRetentionDays?: string;
 }
 
-/** 各供应商管理页共用同一份提供方额度与闲置收回时长；只展示提供方自己的占用合计。 */
 export function RemoteAgentLimitsSection({
   deviceId,
   remoteInvocationEnabled = true,
@@ -75,7 +74,7 @@ export function RemoteAgentLimitsSection({
     return () => { sequence.current += 1; reading.current = null; window.clearInterval(timer); };
   }, [load]);
 
-  // 远程管理旧版电脑时它的设置里没有闲置收回或按时间淘汰：不显示这一项，也不提交(旧版会拒绝不认识的字段)。
+  const separateOwnerLimits = view !== null && (view.value.ownerPerDevice !== undefined || view.value.ownerTotal !== undefined);
   const idleSupported = typeof view?.value.idleMinutes === 'number';
   const retentionSupported = typeof view?.value.guestHomeRetentionEnabled === 'boolean'
     && typeof view?.value.guestHomeRetentionDays === 'number';
@@ -147,7 +146,7 @@ export function RemoteAgentLimitsSection({
       <h3 id="remote-agent-limits-title" className={SETTINGS_SECTION_TITLE_CLASS}>
         {t('providerShare.runLimits.title')}
       </h3>
-      <p className="mt-1 text-12 leading-[1.5] text-[var(--settings-section-desc)]">{t('providerShare.runLimits.description')}</p>
+      <p className="mt-1 text-12 leading-[1.5] text-[var(--settings-section-desc)]">{t(separateOwnerLimits ? 'providerShare.runLimits.descriptionOwner' : 'providerShare.runLimits.description')}</p>
       {errorKey && <p role="alert" className="mt-3 text-12 leading-[1.5] text-[var(--text-danger)]">{t(errorKey)}</p>}
       {!view ? (
         <Button variant="secondary" size="sm" onClick={() => void load()}>{t(errorKey ? 'providerShare.runLimits.retry' : 'providerShare.runLimits.loading')}</Button>

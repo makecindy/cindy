@@ -1,13 +1,18 @@
-/**
- * Arbitrates long-press drag-to-reorder vs. holding still to open options (iOS SpringBoard pattern).
- *
- * - Touch-hold for REORDER_DRAG_HOLD_MS lifts the row into drag mode.
- * - Moving >= REORDER_DRAG_MOVE_THRESHOLD_PX commits to dragging and suppresses options.
- * - Continuing to hold still for REORDER_HOLD_STILL_OPTIONS_MS cancels drag and opens options.
- */
 export const REORDER_DRAG_HOLD_MS = 550;
 export const REORDER_HOLD_STILL_OPTIONS_MS = 650;
 export const REORDER_DRAG_MOVE_THRESHOLD_PX = 12;
+export const REORDER_DRAG_PREVENT_DISTANCE_ACTIVATION_PX = 10000;
+
+export interface ReorderDragPanBuilder<T> {
+  activateAfterLongPress(duration: number): T;
+  minDistance(distance: number): T;
+}
+
+export function configureReorderDragPan<T extends ReorderDragPanBuilder<T>>(pan: T): T {
+  return pan
+    .activateAfterLongPress(REORDER_DRAG_HOLD_MS)
+    .minDistance(REORDER_DRAG_PREVENT_DISTANCE_ACTIVATION_PX);
+}
 
 export interface DragOrHoldOptionsController {
   start(input: {

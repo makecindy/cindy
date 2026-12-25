@@ -4,7 +4,6 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import type { useSessionResourceCards } from './useSessionResourceCards';
 
-/** Host text is rendered as text, including fallback content from newer primitives. */
 export function SessionResourceCards({
   state,
 }: {

@@ -7,8 +7,6 @@ import GuestTaskReview from '../GuestTaskReview';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-// A terminal edit in a sibling folder has no chat record. Refresh after the owner
-// restores the file must remove it from the guest's current differences.
 it('reads the host worktree and drops reverted changes on refresh', async () => {
   const peer = sharedTaskHostPeer('share', 'device');
   const file = { id: 'unstaged:other/notes.txt', path: 'other/notes.txt', hunks: [] };

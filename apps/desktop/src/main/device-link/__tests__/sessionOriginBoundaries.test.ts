@@ -1,32 +1,21 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：sessionCreateToRow / sessionToCamel、redactSessionRowForSharedGuest /
- *   redactSharedGuestPush、coerceCachedSession、projectRemoteSessionResult 四条真实边界入口，
- *   验证 createdBySession 的落库往返、与 parentSessionId 隔离、共享访客脱敏、离线缓存保留与隐藏伙伴剥离。
- * - Bug／规则依据：docs/product-rules/message-source.md、docs/dev-rules/protocol-compatibility.md
- *   与 sessions.parent_session_id 仅用于 fork / 侧边追问的不变量。
- * - 现有覆盖缺口：此前无会话级来源列，也没有验证离线缓存保留 orcaRemoteLead / createdBySession
- *   以及共享访客会话行脱敏的回归测试。
- * - 最小失败输入：单条带 createdBySession / orcaRemoteLead 的会话行（含损坏 JSON 与隐藏来源任务 ID）。
- * - tier：unit（纯进程内，无磁盘/网络）。
- */
-
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../../shared/sessionOrigin';
+import { buildSessionCreatedBy, parseSessionCreatedBy, resolveDispatchGroupOrigin } from '../../../shared/sessionOrigin';
 import { sessionCreateToRow, sessionToCamel } from '../../localDb/mapper';
 import { coerceCachedSession } from '../mirrorCacheStore';
 import { projectRemoteSessionResult, setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
-import { redactMessageRowForSharedGuest, redactSessionRowForSharedGuest, redactSharedGuestPush } from '../sharedTaskMessageOrigin';
+import {
+  redactMessageRowForSharedGuest,
+  redactNavRailEntryForSharedGuest,
+  redactSessionRowForSharedGuest,
+  redactSharedGuestPush,
+} from '../sharedTaskMessageOrigin';
 
 afterEach(() => {
   setRemoteBotSessionLookup(null);
 });
 
 describe('session-level origin persistence and privacy boundaries', () => {
-  // Value: shared-task message history and live pushes retain the handoff while
-  // hiding host-only route attribution. Before this fix, both paths disclosed it.
-  // Minimal input: one agent_switch JSON boundary with attribution; tier: unit.
   it('removes route attribution from shared guest history and message pushes', () => {
     const content = JSON.stringify({ handoff: 'Continue task', attribution: {
       by: 'provider-group', reason: 'quota_rebalance',
@@ -41,9 +30,119 @@ describe('session-level origin persistence and privacy boundaries', () => {
     expect(redactMessageRowForSharedGuest({ ...message, content: JSON.parse(content) }).content)
       .toEqual({ handoff: 'Continue task' });
   });
+  it('strips senderMessageClientId from both session and orca origins for shared-task guests', () => {
+    const sessionMsg = {
+      id: 'm-session',
+      role: 'user',
+      content: 'handoff',
+      agentMeta: {
+        origin: {
+          kind: 'session',
+          senderSessionId: 'private-task',
+          senderMessageClientId: 'private-turn-1',
+          senderSessionTitle: 'Private',
+        },
+      },
+    };
+    const orcaMsg = {
+      id: 'm-orca',
+      role: 'user',
+      content: JSON.stringify({ orcaSource: 'worker', content: 'done' }),
+      agentMeta: {
+        origin: {
+          kind: 'orca',
+          senderLabel: 'QA',
+          senderSessionId: 'worker-secret',
+          senderMessageClientId: 'worker-turn-9',
+        },
+      },
+    };
+    const redactedSession = redactMessageRowForSharedGuest(sessionMsg);
+    const redactedOrca = redactMessageRowForSharedGuest(orcaMsg);
+    expect((redactedSession.agentMeta as { origin: unknown }).origin).toEqual({ kind: 'session' });
+    expect((redactedOrca.agentMeta as { origin: unknown }).origin).toEqual({ kind: 'orca', senderLabel: 'QA' });
+    const orcaAnchorOnly = redactMessageRowForSharedGuest({
+      id: 'm-orca-anchor',
+      role: 'user',
+      content: 'done',
+      agentMeta: { origin: { kind: 'orca', senderLabel: 'QA', senderMessageClientId: 'worker-turn-9' } },
+    });
+    expect((orcaAnchorOnly.agentMeta as { origin: unknown }).origin).toEqual({ kind: 'orca', senderLabel: 'QA' });
+  });
+
+  it('redacts account-level and cross-project memoryReads for shared guests while keeping project reads', () => {
+    const mixed = {
+      id: 'm-reads-mixed',
+      role: 'assistant',
+      content: 'Checked',
+      agentMeta: {
+        memoryReads: [
+          { key: 'user_secret.md', title: 'Private Account Note', scope: 'user' },
+          { key: 'other_repo.md', title: 'Other Project Note' },
+          { key: 'project_rule.md', title: 'Repo Rule', scope: 'project' },
+        ],
+      },
+    };
+    const redactedMixed = redactMessageRowForSharedGuest(mixed);
+    expect(redactedMixed.agentMeta).toEqual({
+      memoryReads: [{ key: 'project_rule.md', title: 'Repo Rule', scope: 'project' }],
+    });
+
+    const userOnly = {
+      id: 'm-reads-user',
+      role: 'assistant',
+      content: 'Checked',
+      agentMeta: {
+        memoryReads: [{ key: 'user_secret.md', title: 'Private Account Note', scope: 'user' }],
+      },
+    };
+    expect(redactMessageRowForSharedGuest(userOnly).agentMeta).toEqual({});
+
+    const projectOnly = {
+      id: 'm-reads-project',
+      role: 'assistant',
+      content: 'Checked',
+      agentMeta: {
+        memoryReads: [{ key: 'project_rule.md', title: 'Repo Rule', scope: 'project' }],
+      },
+    };
+    expect(redactMessageRowForSharedGuest(projectOnly)).toBe(projectOnly);
+  });
+
+  it('derives the group name from the active dispatch record after renames and never borrows a name across groups', () => {
+    const named = buildSessionCreatedBy({ sessionId: 'parent', groupId: 'alpha', groupName: 'Alpha Old' });
+    const idOnly = parseSessionCreatedBy(JSON.stringify({ kind: 'session', sessionId: 'legacy', groupId: 'alpha' }));
+    const nameOnly = parseSessionCreatedBy(JSON.stringify({ kind: 'session', sessionId: 'legacy', groupName: 'Alpha Old' }));
+
+    expect(resolveDispatchGroupOrigin(undefined, { groupId: 'alpha', name: 'Alpha New' }, named))
+      .toEqual({ groupId: 'alpha', groupName: 'Alpha New' });
+    expect(resolveDispatchGroupOrigin(undefined, { groupId: 'beta', name: '   ' }, named)).toEqual({ groupId: 'beta' });
+    expect(resolveDispatchGroupOrigin(undefined, { groupId: 'beta', name: '' }, named)).toEqual({ groupId: 'beta' });
+    expect(resolveDispatchGroupOrigin('buddy', { groupId: 'beta', name: ' \n ' }, named)).toEqual({});
+
+    expect(resolveDispatchGroupOrigin(undefined, undefined, idOnly)).toEqual({ groupId: 'alpha' });
+    expect(resolveDispatchGroupOrigin(undefined, { groupId: 'beta', name: 'Beta' }, idOnly))
+      .toEqual({ groupId: 'beta', groupName: 'Beta' });
+    expect(resolveDispatchGroupOrigin(undefined, undefined, nameOnly)).toEqual({});
+    expect(resolveDispatchGroupOrigin('buddy', undefined, named)).toEqual({});
+  });
+
+  it('only attributes buddy tasks to the active group and never turns a display name into an owner', () => {
+    const prior = buildSessionCreatedBy({ sessionId: 'parent', groupId: 'old', groupName: 'Previous' });
+    const active = { groupId: 'current', name: '  Design\nTeam ' };
+    expect(resolveDispatchGroupOrigin('buddy', active, prior)).toEqual({ groupName: 'Design Team' });
+    expect(resolveDispatchGroupOrigin('buddy', undefined, prior)).toEqual({});
+    expect(resolveDispatchGroupOrigin(undefined, undefined, prior)).toEqual({ groupId: 'old', groupName: 'Previous' });
+    expect(resolveDispatchGroupOrigin(undefined, { groupId: 'new' }, prior)).toEqual({ groupId: 'new' });
+    const buddy = buildSessionCreatedBy({ sessionId: 'child', botId: 'buddy', groupName: active.name });
+    expect(resolveDispatchGroupOrigin(undefined, undefined, buddy)).toEqual({});
+    expect(buildSessionCreatedBy({ sessionId: 'plain', groupName: 'Unowned' })).toEqual({ kind: 'session', sessionId: 'plain' });
+  });
+
   it('round-trips createdBySession through mapper without touching parentSessionId and tolerates corrupted JSON', () => {
     const origin = buildSessionCreatedBy({
       sessionId: 'origin-task-1',
+      messageClientId: ' origin-turn-7 ',
       title: 'Fix sidebar\n\rbugs',
       botId: 'bot-1',
       botName: 'Alex',
@@ -51,6 +150,7 @@ describe('session-level origin persistence and privacy boundaries', () => {
     expect(origin).toEqual({
       kind: 'session',
       sessionId: 'origin-task-1',
+      messageClientId: 'origin-turn-7',
       title: 'Fix sidebar bugs',
       botId: 'bot-1',
       botName: 'Alex',
@@ -117,7 +217,7 @@ describe('session-level origin persistence and privacy boundaries', () => {
     const row = {
       id: 'shared-1',
       title: 'Shared task',
-      createdBySession: { kind: 'session', sessionId: 'private-task', title: 'Private plan' },
+      createdBySession: { kind: 'session', sessionId: 'private-task', title: 'Private plan', botId: 'buddy', groupName: 'Private group' },
       orcaRemoteLead: {
         leadDeviceId: 'dev-a',
         leadDeviceName: 'Office Mac',
@@ -125,6 +225,7 @@ describe('session-level origin persistence and privacy boundaries', () => {
         leadTitle: 'Secret team',
         workerLabel: 'worker-a',
       },
+      modelGroupCurrentBinding: { currentSelection: { type: 'route', id: 'private-route' } },
       modelGroupBinding: {
         selection: { type: 'route', id: 'private-route' },
         routeName: 'Private Pool',
@@ -145,13 +246,19 @@ describe('session-level origin persistence and privacy boundaries', () => {
       orcaRemoteLead: null,
     });
     expect(redactedRow).not.toHaveProperty('modelGroupBinding');
+    expect(redactedRow).not.toHaveProperty('modelGroupCurrentBinding');
     expect(redactedRow).not.toHaveProperty('runtimeLastRouteChange');
     expect(redactSharedGuestPush('local-db:sessions:created', { session: row })).toEqual({
       session: { id: 'shared-1', title: 'Shared task', createdBySession: null, orcaRemoteLead: null },
     });
     expect(redactSharedGuestPush('local-db:sessions:patched', {
       sessionId: 'shared-1',
-      patch: { createdBySession: row.createdBySession, modelGroupBinding: row.modelGroupBinding, runtimeLastRouteChange: row.runtimeLastRouteChange },
+      patch: {
+        createdBySession: row.createdBySession,
+        modelGroupBinding: row.modelGroupBinding,
+        modelGroupCurrentBinding: row.modelGroupCurrentBinding,
+        runtimeLastRouteChange: row.runtimeLastRouteChange,
+      },
     })).toEqual({ sessionId: 'shared-1', patch: { createdBySession: null } });
   });
 
@@ -170,13 +277,23 @@ describe('session-level origin persistence and privacy boundaries', () => {
       createdBySession: {
         kind: 'session',
         sessionId: 'dev-a::parent-1',
+        messageClientId: 'parent-turn-3',
         title: 'Triage',
         deviceId: 'dev-a',
         deviceName: 'Studio',
+        botId: 'buddy',
+        groupName: 'Design Team',
       },
     });
     expect(valid?.orcaRemoteLead).toMatchObject({ leadDeviceId: 'dev-a', workerLabel: 'w1' });
-    expect(valid?.createdBySession).toMatchObject({ kind: 'session', sessionId: 'dev-a::parent-1', deviceName: 'Studio' });
+    expect(valid?.createdBySession).toMatchObject({
+      kind: 'session',
+      sessionId: 'dev-a::parent-1',
+      messageClientId: 'parent-turn-3',
+      deviceName: 'Studio',
+      botId: 'buddy',
+      groupName: 'Design Team',
+    });
 
     const invalid = coerceCachedSession({
       id: 's2',
@@ -228,11 +345,95 @@ describe('session-level origin persistence and privacy boundaries', () => {
     expect(await projectRemoteSessionResult('local-db:sessions:get', deniedOriginRow)).toEqual({ id: 'visible-1' });
     expect(await projectRemoteSessionResult('local-db:sessions:get', backgroundCompanionOriginRow)).toEqual(backgroundCompanionOriginRow);
 
-    // Incomplete batch result must fail closed for createdBySession too.
     setRemoteBotSessionLookup(
       async () => 'ordinary',
       async () => new Map([['visible-2', 'ordinary']]),
     );
     expect(await projectRemoteSessionResult('local-db:sessions:list', [visibleOriginRow])).toEqual([{ id: 'visible-2' }]);
+  });
+
+  it('redacts private host origin metadata from nav-index entries for shared task guests', () => {
+    const privateSessionEntry = {
+      id: 'u-session',
+      preview: 'Delegated question',
+      isOwn: false,
+      sender: {
+        sourceDevice: { deviceId: 'mac-owner', deviceName: 'Owner Mac', platform: 'desktop' },
+        sourcePlugin: { pluginId: 'feishu-relay', name: 'Feishu', relay: { im: 'feishu' } },
+        hookSource: { im: 'feishu', sender: 'private-colleague' },
+        automationOrigin: {
+          kind: 'session',
+          senderSessionId: 'private-task-1',
+          senderSessionTitle: 'Secret Roadmap',
+          senderBotId: 'bot-9',
+        },
+        sharedAuthorName: 'Guest Bob',
+        createdAt: '2026-12-09T10:00:00.000Z',
+      },
+    };
+    expect(redactNavRailEntryForSharedGuest(privateSessionEntry)).toEqual({
+      id: 'u-session',
+      preview: 'Delegated question',
+      isOwn: false,
+      sender: {
+        automationOrigin: { kind: 'session' },
+        sharedAuthorName: 'Guest Bob',
+        createdAt: '2026-12-09T10:00:00.000Z',
+      },
+    });
+
+    const schedulerEntry = {
+      id: 'u-sched',
+      preview: 'Daily run',
+      isOwn: false,
+      sender: {
+        automationOrigin: {
+          kind: 'scheduler',
+          scheduleId: 'sched-secret',
+          scheduleName: 'Private Cron',
+          runId: 'run-42',
+        },
+      },
+    };
+    expect(redactNavRailEntryForSharedGuest(schedulerEntry)).toEqual({
+      id: 'u-sched',
+      preview: 'Daily run',
+      isOwn: false,
+      sender: {
+        automationOrigin: { kind: 'scheduler' },
+      },
+    });
+
+    const orcaEntry = {
+      id: 'u-orca',
+      preview: 'Worker report',
+      isOwn: false,
+      orcaSource: 'worker',
+      sender: {
+        automationOrigin: {
+          kind: 'session',
+          orca: true,
+          orcaSenderLabel: 'Backend',
+          senderSessionId: 'worker-secret-id',
+        },
+      },
+    };
+    expect(redactNavRailEntryForSharedGuest(orcaEntry)).toEqual({
+      id: 'u-orca',
+      preview: 'Worker report',
+      isOwn: false,
+      orcaSource: 'worker',
+      sender: {
+        automationOrigin: { kind: 'session', orca: true, orcaSenderLabel: 'Backend' },
+      },
+    });
+
+    const cleanEntry = {
+      id: 'u-clean',
+      preview: 'Plain question',
+      isOwn: true,
+      sender: { createdAt: '2026-12-09T10:00:00.000Z' },
+    };
+    expect(redactNavRailEntryForSharedGuest(cleanEntry)).toBe(cleanEntry);
   });
 });

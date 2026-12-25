@@ -7,6 +7,7 @@ import {
   encodeScopedEnvelope,
 } from '../providerShareEnvelope.js';
 import {
+  PROVIDER_SHARE_LINK_TTL_MS,
   buildProviderShareLink,
   parseProviderShareInvitationIntent,
   parseProviderShareLink,
@@ -20,17 +21,12 @@ const frame = (dst: string): Envelope => ({ v: PROTOCOL_VERSION, kind: 'invoke',
 const BOTH = { sharedTask: true, providerShare: true };
 const TOKEN = 'a'.repeat(43);
 
-// G8 / unit: public SDK parsing is the local aggregation boundary. A malformed
-// retention budget must not create an unbounded membership lease. Existing list
-// parsing cases had no freshness metadata; minimal input is an empty list + budget.
 it.each([-1, Number.NaN, Number.POSITIVE_INFINITY, 120_001])('rejects an invalid membership continuity budget (%s)', async remainingMs => {
   const api = createProviderShareApi({ captureScope: () => ({ isCurrent: () => true }),
     request: async () => ({ shares: [], shareBudgets: [{ shareId: 'share-1', remainingMs }] }) });
   await expect(api.listOwned()).rejects.toThrow('Invalid provider share budget');
 });
 
-// Local receipt crosses the real SDK parser, then changes under its consumer.
-// Serializing a roster must still yield only rows, never executable metadata.
 it('preserves a revocable local authority receipt without serializing it', async () => {
   let current = true;
   const api = createProviderShareApi({ captureScope: () => ({ isCurrent: () => true }),
@@ -43,7 +39,6 @@ it('preserves a revocable local authority receipt without serializing it', async
 });
 
 describe('provider share local handles', () => {
-  // Unit: cross-account catalogs must not reveal enterprise membership via the built-in palette or uploaded SVG.
   it('removes organization branding from shared catalogs while preserving ordinary brands', async () => {
     const { scrubSharedProviderCatalog } = await import('../providerShareCatalog.js');
     const enterprise = { id: 'byok-test', source: 'organization', name: 'Team provider', logoKind: 'openai-spectrum', customIcon: '<svg/>' };
@@ -182,6 +177,25 @@ describe('provider share api', () => {
         displayName: 'Guest', avatarUrl: null, region: 'global', pairingCode: '0042', createdAt: expiresAt, expiresAt }] }] })
       .listOwned()).rejects.toThrow('Invalid provider share link id');
   });
+
+  it('uses a 24h link ttl, parses optional unused links on owned shares, and revokes links by digest', async () => {
+    expect(PROVIDER_SHARE_LINK_TTL_MS).toBe(24 * 60 * 60_000);
+    const createdAt = '2026-12-18T00:00:00.000Z';
+    const expiresAt = '2026-12-19T00:00:00.000Z';
+    const digest = 'b'.repeat(64);
+    const withLinks = await api({ shares: [{ shareId: 's1', providerId: 'anthropic', providerLabel: 'Anthropic',
+      hostDeviceId: 'desktop', createdAt, members: [], requests: [],
+      links: [{ linkId: digest, createdAt, expiresAt }] }] }).listOwned();
+    expect(withLinks[0].links).toEqual([{ linkId: digest, createdAt, expiresAt }]);
+    const withoutLinks = await api({ shares: [{ shareId: 's1', providerId: 'anthropic', providerLabel: 'Anthropic',
+      hostDeviceId: 'desktop', createdAt, members: [], requests: [] }] }).listOwned();
+    expect(withoutLinks[0].links).toBeUndefined();
+    const calls: Array<{ path: string; body?: unknown }> = [];
+    const revoked = await api({ linkId: digest, status: 'withdrawn' }, calls).revokeLink(digest);
+    expect(revoked).toEqual({ linkId: digest, status: 'withdrawn' });
+    expect(calls[0]).toEqual({ path: `/api/device-link/provider-shares/links/${digest}/revoke`, body: {} });
+    await expect(api({ linkId: digest, status: 'withdrawn' }).revokeLink('not-a-digest')).rejects.toThrow('Invalid provider share link id');
+  });
 });
 
 describe('provider share received catalogs', () => {
@@ -217,8 +231,6 @@ describe('provider share received catalogs', () => {
 });
 
 describe('provider share identity scrubbing', () => {
-  // provider-sharing.md §6: org/membership suffixes must not cross accounts.
-  // Existing cases covered subscription identities, not Cindy AI membership names.
   it.each(['Cindy AI · 个人', 'Cindy AI · 心动', 'Cindy AI · Example Studio'])('removes membership identity from shared labels and catalogs: %s', async (name) => {
     const { scrubProviderShareLabel, scrubSharedProviderCatalog, parseProviderShareReceivedCatalogs } = await import('../providerShareCatalog.js');
     const provider = { id: 'xd', name, logoKind: 'xd' };
@@ -231,7 +243,7 @@ describe('provider share identity scrubbing', () => {
     }] });
     expect(entry?.providerLabel).toBe('Cindy AI');
     expect(entry?.catalog).toEqual({ providers: [{ id: 'xd', name: 'Cindy AI' }] });
-    expect(provider.name).toBe(name); // Same-account presentation is not mutated.
+    expect(provider.name).toBe(name);
     expect(provider.logoKind).toBe('xd');
   });
 
@@ -243,7 +255,6 @@ describe('provider share identity scrubbing', () => {
     expect(scrubProviderShareLabel('My Gateway')).toBe('My Gateway');
     const provider = {
       id: 'openai-2', name: 'OpenAI · alice@corp.com', connected: true,
-      // The guest still uses this original shared connection, not the owner's whole account pool.
       subscriptionPoolAlias: true,
       subscriptionPoolTarget: 'private-pool-target',
       subscriptionAccountKeys: ['private-owner-identity-key'],
@@ -253,9 +264,35 @@ describe('provider share identity scrubbing', () => {
     };
     expect(scrubSharedProvider(provider)).toEqual({ id: 'openai-2', name: 'OpenAI', connected: true });
     expect(JSON.stringify(scrubSharedProviderCatalog({ providers: [provider], providerOrder: ['openai-2'] }))).not.toContain('alice');
-    // 供应商组摘要列着组内电脑，只给同账号电脑。
+    const upstreamGuide = { hint: 'Local-only hint', description: 'Local-only explanation' };
+    const publicModels = { pi: [{ id: 'chat' }] };
+    const catalog = scrubSharedProviderCatalog({ providers: [{ id: 'byok-a', upstreamGuide,
+      models: { pi: [{ id: 'chat', upstreamGuide }] }, byokPluginModels: [{ id: 'plugin', upstreamGuide }],
+    }] });
+    expect(catalog).toEqual({ providers: [{ id: 'byok-a', models: publicModels, byokPluginModels: [{ id: 'plugin' }] }] });
     expect(scrubSharedProvider({ id: 'anthropic', name: 'Anthropic', group: { members: [{ label: 'Mini' }] } }))
       .toEqual({ id: 'anthropic', name: 'Anthropic' });
+  });
+
+  it('removes application links and guide copy from a shared BYOK catalog', async () => {
+    const { scrubSharedProviderCatalog } = await import('../providerShareCatalog.js');
+    const lock = { state: 'requires_application', reason: 'revoked' };
+    const upstreamAccess = { ...lock, applyUrl: 'https://apply.example.test/request?invite=fixture' };
+    const upstreamGuide = { hint: 'Local hint', description: 'Local instructions' };
+    const catalog = scrubSharedProviderCatalog({ providers: [{
+      id: 'byok-a', upstreamAccess, upstreamGuide,
+      models: { pi: [{ id: 'chat', upstreamAccess, upstreamGuide }] },
+      byokPluginModels: [{ id: 'plugin', upstreamAccess, upstreamGuide }],
+    }] });
+    expect(catalog).toEqual({ providers: [{
+      id: 'byok-a', upstreamAccess: lock,
+      models: { pi: [{ id: 'chat', upstreamAccess: lock }] },
+      byokPluginModels: [{ id: 'plugin', upstreamAccess: lock }],
+    }] });
+    const serialized = JSON.stringify(catalog);
+    expect(serialized).not.toContain('upstreamGuide');
+    expect(serialized).not.toContain('applyUrl');
+    expect(serialized).not.toContain('apply.example.test');
   });
 
   it('keeps only a sane group size for guests', async () => {
@@ -270,9 +307,6 @@ describe('provider share identity scrubbing', () => {
     expect(readProviderShareGroupSize(null)).toBeNull();
   });
 
-  // provider-groups.md §6 / provider-sharing.md §5.1 (2026-11-02): the sharer's group still places tasks on
-  // other members when its own login is down, so guests (desktop, phone, scheduled checks) must not drop the
-  // whole shared group from the model list because the group computer's own copy reports connected: false.
   it.each([
     ['a shared group whose own login is down stays selectable', { groupSize: 3, connected: false }, true],
     ['a plain share keeps its own connection state', { connected: false }, false],
@@ -314,7 +348,6 @@ describe('provider share identity scrubbing', () => {
   it('keeps the computer-wide running count out of shared catalogs', async () => {
     const { scrubSharedProvider } = await import('../providerShareCatalog.js');
     const { readProviderRunningTurns } = await import('../providerGroup.js');
-    // 那台的总数含分享者本人与其他受邀者的任务，只给同账号电脑。
     expect(scrubSharedProvider({ id: 'anthropic', runningTurns: 5, guestRunning: 1 }))
       .toEqual({ id: 'anthropic', guestRunning: 1 });
     expect(readProviderRunningTurns({ runningTurns: 0 })).toBe(0);
@@ -332,7 +365,6 @@ describe('provider share identity scrubbing', () => {
     const truncated = `OpenAI · ${longName}`.slice(0, 50);
     expect(truncated.includes('@')).toBe(false);
     expect(scrubProviderShareLabel(truncated)).toBe('OpenAI');
-    // 序号保留：同一台电脑分享的两个同类账号分得清。
     expect(scrubProviderShareLabel(`${truncated} (2)`)).toBe('OpenAI (2)');
     expect(scrubProviderShareLabel(`Claude · ${longName}`.slice(0, 50))).toBe('Claude');
     expect(scrubProviderShareLabel('Grok · bob')).toBe('Grok');
@@ -353,7 +385,6 @@ describe('provider share identity scrubbing', () => {
     expect(scrubProviderShareLabel('bob work key', ['bob@x.io'])).toBe('work key');
     expect(scrubProviderShareLabel('Gr+ok (a.b)', ['a.b'])).toBe('Gr+ok');
     expect(scrubProviderShareLabel('Kimi', ['jo@x.io'])).toBe('Kimi');
-    // 用户名部分按整词匹配：不把「OpenAI」里的 open 删掉。
     expect(scrubProviderShareLabel('OpenAI', ['open@x.io'])).toBe('OpenAI');
     expect(scrubProviderShareLabel('Claude Max', ['max@x.io'])).toBe('Claude');
     expect(scrubProviderShareLabel('Claude bob＠corp.com')).toBe('Claude');

@@ -1,15 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * SessionShareExportDialog — 会话导出为 .cshare 的确认弹窗。
- *
- * 职责(纯 UI,业务全在 main 的 session-share/sessionShareExport.ts):
- *   1. 敏感内容确认:导出包含完整工具输出(文件内容、命令结果),提醒用户自查;
- *   2. 可选密码:勾选后输入 + 确认 + 显隐(表单模式对齐 SshKeySetupDialog);
- *   3. 调 sessionShare.export IPC —— 系统保存对话框由 main 弹出;
- *   4. 结果反馈:成功按保真度分级 toast;超限提供「排除媒体重试」;取消静默。
- *
- * 视觉复用 ConfirmDialog 的 --confirm-* token 组(同 CrossAgentConvertDialog)。
- */
 
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { Eye, EyeOff } from 'lucide-react';
@@ -43,7 +32,6 @@ export function SessionShareExportDialog({
   const [passConfirm, setPassConfirm] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [exporting, setExporting] = useState(false);
-  /** 超限一次后置 true:下次导出带 excludeMedia 重试。 */
   const [excludeMedia, setExcludeMedia] = useState(false);
   const [oversizeMediaMb, setOversizeMediaMb] = useState<number | null>(null);
 
@@ -72,13 +60,10 @@ export function SessionShareExportDialog({
       });
       if (result.status === 'canceled') {
         setExporting(false);
-        return; // 用户取消保存对话框:留在弹窗,不打扰
+        return;
       }
       if (result.status === 'oversize') {
         setExporting(false);
-        // 只有「媒体确实占了体积、且还没排除过媒体」时,排除媒体重试才可能奏效;
-        // 否则(超限来自消息/转录本身,或已在排除媒体的重试里)如实报无法导出,
-        // 不进无效重试循环(review bot 指出)。
         if (result.mediaBytes > 0 && !excludeMedia) {
           setExcludeMedia(true);
           setOversizeMediaMb(Math.round(result.mediaBytes / (1024 * 1024)));
@@ -120,10 +105,6 @@ export function SessionShareExportDialog({
       }}
     >
       <AlertDialog.Portal>
-        {/* Radix Portal 只搬 DOM 不搬 React 树:本弹窗仍是 SessionItem 行的 React
-            子节点,click / keydown 会沿 React 树冒泡触发行的选中导航(review bot
-            指出;密码框里敲空格/回车同样会命中行的 onKeyDown)。Overlay 与 Content
-            统一截断冒泡。 */}
         <AlertDialog.Overlay
           className={cn(
             'modal-scrim fixed inset-0 z-modal',

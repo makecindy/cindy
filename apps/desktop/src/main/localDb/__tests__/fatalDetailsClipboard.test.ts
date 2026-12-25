@@ -6,10 +6,6 @@ import { localDbFatalDetailsText } from '../../../shared/localDbFatalDetails';
 import { issueLocalDbFatalDetails, notifyRuntimeDbCorruption } from '../fatalDetailsClipboard';
 import { replyToEnsureReady } from '../ensureReadyReply';
 
-/**
- * #6870 review: the fatal screen copies `code\nmessage` through the main-process clipboard,
- * which rejects text Main did not issue. Without registration every click fell back to manual copy.
- */
 const event = {} as IpcMainInvokeEvent;
 const deps = () => {
   let value: string | undefined;
@@ -39,8 +35,6 @@ describe('local-db fatal details clipboard', () => {
     await replyToEnsureReady('u1', { run: async () => { throw new Error('boom'); }, record, log });
     await copyable('DB_INIT_FAILED\nboom');
 
-    // #9555 / unit: passive readiness must preserve the runtime-corrupt error
-    // so the fatal screen offers the explicit recovery action, without auto retry.
     const corrupt = await replyToEnsureReady('u1', { run: async () => {
       throw Object.assign(new Error('bad page'), { code: 'SQLITE_CORRUPT' });
     }, record, log });
@@ -51,8 +45,6 @@ describe('local-db fatal details clipboard', () => {
     await copyable('DB_INIT_FAILED\ninvalid userId');
   });
 
-  // #11401 review / unit: the actual runtime notification entry must issue
-  // code-only details before a renderer can copy them; startup-only tests missed it.
   it('makes runtime-push details copyable before notifying without allowing other text', async () => {
     const stamp = { dataOwnerId: 'u1', ownerGeneration: 1 };
     let copied: Promise<void> | undefined;

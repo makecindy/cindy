@@ -1,14 +1,13 @@
 import type { DbClient } from '../../desktop/src/main/localDb/client/DbClient.js';
 import {
-  flattenSessionReadRow,
   isSessionImAttachedInDb,
   projectSessionDetail,
-  projectSessionReadResult,
+  projectSessionListRows,
   selectOrdinarySessionListRows,
+  selectOrdinarySessionWithCount,
   selectSessionWithCount,
 } from '../../desktop/src/main/localDb/sessionQueries.js';
 
-/** The authenticated Host entry supplies the current owner's database. */
 export async function readHostSessionList(db: DbClient['drizzle'], body?: Record<string, unknown> | null) {
   const status = body?.status;
   const statusFilter = status === 'active' || status === 'archived' ? status : null;
@@ -18,16 +17,18 @@ export async function readHostSessionList(db: DbClient['drizzle'], body?: Record
   const options = body?.options;
   const includePinned = !!(options && typeof options === 'object'
     && (options as { includePinned?: unknown }).includePinned === true);
-  // Do not forward desktop-only privileged cursor / ID / usage-history reads.
-  const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned });
-  return rows.map(row => projectSessionReadResult(flattenSessionReadRow(row)));
+  const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, includePluginSession: true });
+  return projectSessionListRows(rows);
 }
 
-export async function readHostSession(db: DbClient['drizzle'], sessionId: string) {
+export async function readHostSession(db: DbClient['drizzle'], sessionId: string, ordinaryOnly = false) {
   const [row, imAttached] = await Promise.all([
-    selectSessionWithCount(db, sessionId),
+    ordinaryOnly ? selectOrdinarySessionWithCount(db, sessionId) : selectSessionWithCount(db, sessionId, true),
     isSessionImAttachedInDb(db, sessionId),
   ]);
-  if (!row || row.status === 'deleted') throw new Error('session not found');
+  if (!row || row.status === 'deleted') {
+    if (ordinaryOnly) return null;
+    throw new Error('session not found');
+  }
   return { ...projectSessionDetail(row), imAttached };
 }

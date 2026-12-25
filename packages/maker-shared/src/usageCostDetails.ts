@@ -1,4 +1,3 @@
-/** Non-secret, append-only billing facts shared by desktop and mobile. */
 export interface UsageCostMoney {
   amount: number;
   currency: "USD" | "CNY";
@@ -18,7 +17,6 @@ export interface UsageCostRow extends UsageBillingSource {
   money: UsageCostMoney;
 }
 
-/** The legacy round total includes additional spend; remove it before displaying A + B. */
 export function splitUsageCost(
   total: UsageCostMoney,
   additionalValue: unknown,
@@ -105,15 +103,15 @@ export function normalizeUsageCostRows(value: unknown): UsageCostRow[] {
   });
 }
 
-/** Keep currencies, channels and estimates separate, even for the same model. */
 export function groupUsageCostRows(
   rows: readonly UsageCostRow[],
+  modelKey?: (model: string) => string,
 ): UsageCostRow[] {
   const groups = new Map<string, UsageCostRow>();
   for (const row of rows) {
     const key = JSON.stringify([
       row.category,
-      row.model,
+      modelKey ? modelKey(row.model) : row.model,
       row.providerId,
       row.providerName,
       row.billingSource,
@@ -156,7 +154,6 @@ export function sumUsageAmounts(amounts: readonly UsageCostMoney[]): UsageCostMo
   return [...totals.values()];
 }
 
-/** Subscription value may accompany actual spend. Add it only to display totals. */
 export function supplementalConversationEstimates(
   metaValue: unknown,
 ): UsageCostMoney[] {
@@ -190,7 +187,6 @@ function segmentActualAmounts(usage: Record<string, unknown>): UsageCostMoney[] 
     money?.kind === "actual-cost" && money.amount > 0);
 }
 
-/** Other segment amounts omitted from the scalar compatibility field. */
 export function supplementalConversationAmounts(metaValue: unknown): UsageCostMoney[] {
   const meta = record(metaValue);
   const primary = normalizeUsageCostMoney(meta.turnCost);
@@ -201,15 +197,12 @@ export function supplementalConversationAmounts(metaValue: unknown): UsageCostMo
   return [...sumUsageAmounts(otherActuals), ...estimates];
 }
 
-/** A round total includes media; subtract each media fee only in its own currency. */
 export function messageCostParts(total: UsageCostMoney, detailsValue: unknown) {
   const details = record(detailsValue);
   const { conversation, additional } = splitUsageCost(total, details.additionalCosts);
   const snapshot = Array.isArray(details.userTurnAmounts)
     ? details.userTurnAmounts.map(normalizeUsageCostMoney).filter((v): v is UsageCostMoney => v !== null)
     : [];
-  // A legacy scalar already covers its currency. Recover only other currencies
-  // from the segment facts, even if a same-currency estimate marked that scalar.
   const amounts = snapshot.length > 1
     ? snapshot.map(value => splitUsageCost(value, additional).conversation)
     : [conversation, ...sumUsageAmounts([
@@ -219,31 +212,42 @@ export function messageCostParts(total: UsageCostMoney, detailsValue: unknown) {
   return { conversation: amounts.filter(value => value.amount > 1e-9), additional };
 }
 
-/** Reconstruct only recorded facts. Never infer a historical channel from today's selection. */
+function additionalRowsWithRemainder(
+  detailsValue: unknown,
+  totalsValue: unknown,
+  billingSource: UsageBillingSource["billingSource"],
+  accept: (money: UsageCostMoney) => boolean = () => true,
+): UsageCostRow[] {
+  const details = normalizeUsageCostRows(detailsValue).filter((row) => accept(row.money));
+  const totals = Array.isArray(totalsValue) ? totalsValue : [];
+  for (const raw of totals) {
+    const money = normalizeUsageCostMoney(raw);
+    if (!money || !accept(money)) continue;
+    const known = details
+      .filter((row) => row.money.currency === money.currency)
+      .reduce((sum, row) => sum + row.money.amount, 0);
+    if (money.amount - known > 1e-9)
+      details.push({
+        model: "",
+        category: "additional",
+        billingSource,
+        money: { ...money, amount: money.amount - known },
+      });
+  }
+  return details;
+}
+
 export function messageUsageCostRows(
   metaValue: unknown,
   role: string,
 ): UsageCostRow[] {
   const meta = record(metaValue);
   if (role === "user") {
-    const details = normalizeUsageCostRows(meta.mediaCostDetails);
-    const totals = Array.isArray(meta.mediaCosts) ? meta.mediaCosts : [];
-    // Old totals can predate model-level recording. Preserve that remainder explicitly.
-    for (const raw of totals) {
-      const money = normalizeUsageCostMoney(raw);
-      if (!money) continue;
-      const known = details
-        .filter((row) => row.money.currency === money.currency)
-        .reduce((sum, row) => sum + row.money.amount, 0);
-      if (money.amount - known > 1e-9)
-        details.push({
-          model: "",
-          category: "additional",
-          billingSource: "cindy-ai",
-          money: { ...money, amount: money.amount - known },
-        });
-    }
-    return details;
+    return [
+      ...additionalRowsWithRemainder(meta.mediaCostDetails, meta.mediaCosts, "cindy-ai"),
+      ...additionalRowsWithRemainder(meta.mediaValueDetails, meta.mediaValueEstimates, "provider",
+        (money) => money.kind === "value-estimate"),
+    ];
   }
   if (role !== "assistant") return [];
   const usage = record(meta.turnUsageDetails);

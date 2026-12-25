@@ -1,7 +1,3 @@
-/**
- * 证书签名请求(PKCS#10 CSR)的最小 DER 编码:只含一个名字(域名或 IP)与 ECDSA P-256 公钥。
- * node:crypto 能生成密钥和签名,但不能生成 CSR;为一个结构引入整套 ASN.1 库不值得。
- */
 import { createPublicKey, sign, type KeyObject } from 'node:crypto';
 import { isIP, isIPv4, isIPv6 } from 'node:net';
 
@@ -10,7 +6,6 @@ export interface CertificateIdentifier {
   value: string;
 }
 
-/** 访问地址是 IP 时签 IP 证书,否则签域名证书。 */
 export function identifierFor(address: string): CertificateIdentifier {
   return isIP(address) ? { type: 'ip', value: address } : { type: 'dns', value: address.toLowerCase() };
 }
@@ -59,10 +54,8 @@ const OID_SUBJECT_ALT_NAME = '2.5.29.17';
 const OID_EXTENSION_REQUEST = '1.2.840.113549.1.9.14';
 const OID_ECDSA_WITH_SHA256 = '1.2.840.10045.4.3.2';
 
-/** 用证书私钥(ECDSA P-256)签出 DER 编码的 CSR。 */
 export function buildCsr(privateKey: KeyObject, identifier: CertificateIdentifier): Buffer {
   const spki = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
-  // IP 证书不带 CN(CA 会忽略或拒绝);域名证书 CN 与 SAN 一致。
   const subject =
     identifier.type === 'dns'
       ? sequence(set(sequence(objectId(OID_COMMON_NAME), tlv(0x0c, Buffer.from(identifier.value, 'utf8')))))

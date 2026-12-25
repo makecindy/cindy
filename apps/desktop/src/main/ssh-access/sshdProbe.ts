@@ -1,10 +1,3 @@
-/**
- * What the SSH access target reports about this machine's own sshd: whether it answers on loopback, its port, its host
- * keys and the addresses another device can try. Read-only, no root, no sudo, never changes system settings (macOS
- * Remote Login is only detected, the person turns it on). Shared by the desktop and the Node Host.
- *
- * The banner probe reads at most one line. The target checks loopback; a controller may check a peer's reported addresses.
- */
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -16,8 +9,9 @@ const MAX_BANNER_BYTES = 256;
 const MAX_CONFIG_BYTES = 256 * 1024;
 const HOST_KEY_TYPES = ['ed25519', 'ecdsa', 'rsa'] as const;
 const HOST_KEY_LINE = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z0-9+/]{16,1400}={0,2})(?:\s.*)?$/;
+const IPV4_OCTET = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+const IPV6_HEXTET = /^[0-9a-fA-F]{1,4}$/;
 
-/** True when the given host and port greet with an SSH identification line (`SSH-2.0-…`). */
 export function probeSshBanner(port: number, options: { timeoutMs?: number; host?: string } = {}): Promise<boolean> {
   return new Promise((resolve) => {
     let received = '';
@@ -52,10 +46,6 @@ async function readBounded(file: string): Promise<string | null> {
   }
 }
 
-/**
- * The first `Port` in sshd_config (following `Include` of files and `dir/*.conf` globs, as Ubuntu ships), or 22 when the
- * configuration is unreadable or sets none. Parsing stops at the first `Match` block, where Port is not allowed anyway.
- */
 export async function readSshdPort(configFile = '/etc/ssh/sshd_config'): Promise<number> {
   const visited = new Set<string>();
   const scan = async (file: string, depth: number): Promise<number | null> => {
@@ -65,7 +55,6 @@ export async function readSshdPort(configFile = '/etc/ssh/sshd_config'): Promise
     if (content === null) return null;
     for (const raw of content.split('\n')) {
       const line = raw.replace(/#.*/, '').trim();
-      // `Keyword value` or `Keyword=value` (sshd_config(5)).
       const [keyword, value] = line.split(/\s*=\s*|\s+/, 2) as [string, string | undefined];
       const name = keyword?.toLowerCase();
       if (name === 'match') return null;
@@ -90,7 +79,6 @@ export async function readSshdPort(configFile = '/etc/ssh/sshd_config'): Promise
   return (await scan(configFile, 0)) ?? 22;
 }
 
-/** `<type> <base64>` of the readable sshd host public keys (ed25519 first), at most SSH_ACCESS_MAX_HOST_KEYS. */
 export async function readSshHostKeys(dir = '/etc/ssh'): Promise<string[]> {
   const keys: string[] = [];
   for (const type of HOST_KEY_TYPES) {
@@ -102,21 +90,109 @@ export async function readSshHostKeys(dir = '/etc/ssh'): Promise<string[]> {
   return keys;
 }
 
-/** LAN addresses: non-internal IPv4 first, then global or unique-local IPv6 (link-local needs a zone, so it is left out). */
+function parseIpv4Octets(host: string): [number, number, number, number] | null {
+  const parts = host.split('.');
+  if (parts.length !== 4) return null;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!IPV4_OCTET.test(part)) return null;
+    octets.push(Number(part));
+  }
+  return octets as [number, number, number, number];
+}
+
+function parseIpv6Hextets(host: string): number[] | null {
+  if (!host.includes(':') || host.length > 45) return null;
+  const halves = host.split('::');
+  if (halves.length > 2) return null;
+  const leftRaw = halves[0] ? halves[0].split(':') : [];
+  const rightRaw = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const embeddedOnRight = halves.length === 2;
+  const tail = embeddedOnRight ? rightRaw : leftRaw;
+  let embedded: [number, number] | null = null;
+  const last = tail.at(-1);
+  if (last?.includes('.')) {
+    const v4 = parseIpv4Octets(last);
+    if (!v4) return null;
+    tail.pop();
+    embedded = [((v4[0] << 8) | v4[1]) >>> 0, ((v4[2] << 8) | v4[3]) >>> 0];
+  }
+  const parseGroup = (parts: string[]): number[] | null => {
+    const values: number[] = [];
+    for (const part of parts) {
+      if (!IPV6_HEXTET.test(part)) return null;
+      values.push(Number.parseInt(part, 16));
+    }
+    return values;
+  };
+  const left = parseGroup(leftRaw);
+  const right = parseGroup(rightRaw);
+  if (!left || !right) return null;
+  if (embedded) (embeddedOnRight ? right : left).push(...embedded);
+  if (halves.length === 2) {
+    const missing = 8 - left.length - right.length;
+    if (missing <= 0) return null;
+    return [...left, ...Array<number>(missing).fill(0), ...right];
+  }
+  return left.length === 8 ? left : null;
+}
+
+function isBenchmarkIpv4(a: number, b: number): boolean {
+  return a === 198 && (b === 18 || b === 19);
+}
+
+function isIpv4MappedPrefix(hextets: readonly number[]): boolean {
+  return hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0
+    && hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0xffff;
+}
+
+export function isBenchmarkFakeIp(host: string): boolean {
+  const v4 = parseIpv4Octets(host);
+  if (v4) return isBenchmarkIpv4(v4[0], v4[1]);
+  const v6 = parseIpv6Hextets(host);
+  if (!v6) return false;
+  if (v6[0] === 0x2001 && v6[1] === 0x0002 && v6[2] === 0x0000) return true;
+  return isIpv4MappedPrefix(v6) && ((v6[6]! & 0xfffe) === 0xc612);
+}
+
+function isNonUnicastIpv4([a, b]: readonly [number, number, number, number]): boolean {
+  return a === 0 || a === 127 || (a === 169 && b === 254) || isBenchmarkIpv4(a, b) || a >= 224;
+}
+
+function ipv4SortRank([a, b]: readonly [number, number, number, number]): number {
+  if (a === 100 && b >= 64 && b <= 127) return 2;
+  if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return 1;
+  return 0;
+}
+
+function isNonUnicastIpv6(hextets: readonly number[]): boolean {
+  const allZeroPrefix = hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0
+    && hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0 && hextets[6] === 0;
+  if (allZeroPrefix && (hextets[7] === 0 || hextets[7] === 1)) return true;
+  return (hextets[0]! & 0xffc0) === 0xfe80 || (hextets[0]! & 0xff00) === 0xff00;
+}
+
 export function readLanAddresses(interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces()): SshAccessAddress[] {
-  const v4: SshAccessAddress[] = [];
+  const v4: Array<{ address: SshAccessAddress; rank: number }> = [];
   const v6: SshAccessAddress[] = [];
   for (const rows of Object.values(interfaces)) {
     for (const row of rows ?? []) {
-      if (row.internal || !isSshAccessHost(row.address)) continue;
-      if (row.family === 'IPv4' && !row.address.startsWith('169.254.')) v4.push({ kind: 'lan', host: row.address });
-      else if (row.family === 'IPv6' && !/^fe[89ab]/i.test(row.address)) v6.push({ kind: 'lan', host: row.address });
+      if (row.internal || !isSshAccessHost(row.address) || isBenchmarkFakeIp(row.address)) continue;
+      if (row.family === 'IPv4') {
+        const octets = parseIpv4Octets(row.address);
+        if (!octets || isNonUnicastIpv4(octets)) continue;
+        v4.push({ address: { kind: 'lan', host: row.address }, rank: ipv4SortRank(octets) });
+      } else if (row.family === 'IPv6') {
+        const hextets = parseIpv6Hextets(row.address);
+        if (!hextets || isNonUnicastIpv6(hextets)) continue;
+        v6.push({ kind: 'lan', host: row.address });
+      }
     }
   }
-  return [...v4, ...v6];
+  v4.sort((a, b) => a.rank - b.rank);
+  return [...v4.map(({ address }) => address), ...v6];
 }
 
-/** The Bonjour name other Macs on the network can resolve; only macOS advertises it by default. */
 export function readMdnsName(platform: NodeJS.Platform | string, hostname = os.hostname()): string | null {
   if (platform !== 'darwin') return null;
   const base = hostname.replace(/\.local\.?$/i, '').split('.')[0] ?? '';

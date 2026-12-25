@@ -6,9 +6,6 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// Regression: Hermes resources above 16 MiB were rejected and failed subtrees
-// consumed the shared budget. Existing tests only covered rejection, not a
-// healthy sibling after failure. Unit tier: real readers and temporary files.
 it('imports a resource above 16 MiB intact while retaining the document and total byte bounds', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-import-large-resource-'));
   try {
@@ -34,8 +31,6 @@ it('reclaims a failed skill read without releasing previously retained files', a
     await fs.writeFile(path.join(root, 'healthy'), 'saved');
     const budget = createImportBudget(2000);
     await readImportFile(root, path.join(root, 'healthy'), budget);
-    // The first resource fits; the second exhausts the budget. Repeat to prove
-    // an explicit retry neither leaks nor over-refunds its nested reservations.
     for (let attempt = 0; attempt < 2; attempt++) {
       await expect(readImportSkillTree(broken, undefined, budget)).rejects.toThrow('SOURCE_SNAPSHOT_TOO_LARGE');
     }
@@ -250,8 +245,6 @@ it('accounts a near-budget binary snapshot without serializing or copying its bu
   }));
   const toJSON = vi.spyOn(bytes, 'toJSON').mockImplementation(() => { throw new Error('buffer copied'); });
   try {
-    // #6928 Windows CI: Vitest serializes unrelated IPC buffers during awaits.
-    // Check the same serialization path without spawning a process in this unit test.
     expect(JSON.parse(JSON.stringify(Buffer.from([1])))).toEqual({ type: 'Buffer', data: [1] });
     await reserveSnapshotItems(items, createImportBudget());
     expect(items.every(item => item.asset.bytes === bytes)).toBe(true);

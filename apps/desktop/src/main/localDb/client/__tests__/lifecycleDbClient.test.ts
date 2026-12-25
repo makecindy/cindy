@@ -203,8 +203,6 @@ describe('lifecycle DbClient manager', () => {
     expect(report).not.toHaveBeenCalled();
     await manager.dispose('test-end');
   });
-  // #9555 / unit: a failed native close must not turn the next passive ensure
-  // into a recovery attempt, even after the worker has released main's dbPath.
   it('preserves quarantine when native closure fails and does not close a new owner during retained work', async () => {
     const worker = makeClient('corrupt');
     const corruption = Object.assign(new Error('bad page'), { code: 'SQLITE_CORRUPT' });

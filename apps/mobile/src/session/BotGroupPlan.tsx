@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import { Alert, Animated as RNAnimated, Easing, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import { useEffect, useRef, useState } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Circle, CircleAlert, CircleCheck, CircleDashed, CircleMinus, FileText, ListChecks, Minus, Sparkles } from 'lucide-react-native';
 import { botGroupPlanStepState, botGroupQueueWindow, canSkipBotGroupPlanStep } from '@cindy/maker-shared/botGroupPresentation';
 import { useTranslation } from 'react-i18next';
@@ -9,7 +9,10 @@ import type { BotGroupMemberView, BotGroupPlanStepView, BotGroupPlanView } from 
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { motionDuration, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
-import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
+import { LoopMotion } from '@/components/LoopMotion';
+import { RUNNING_BREATH_CYCLE_MS, RUNNING_BREATH_TRACKS } from '@/components/loopMotionTracks';
+import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
+import { MessageListItemViewableContext } from './messageListVisibility';
 import { CompanionFadeIn } from './CompanionEntering';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import {
@@ -23,6 +26,7 @@ import { BotGroupMenu, type BotGroupMenuSection } from './BotGroupMenu';
 import { NativeSwitch } from '@/platform/chrome/NativeSwitch';
 import { BotGroupPlanActions } from './BotGroupPlanActions';
 import { CompanionSheet } from './CompanionSheet';
+import { presentNativeInformationalAlert } from './nativeInformationalAlert';
 
 export const BOT_GROUP_COMPACT_HIT_SLOP = { top: 4, bottom: 4, left: 4, right: 4 } as const;
 
@@ -43,7 +47,6 @@ function started(plan: BotGroupPlanView): boolean {
   return plan.status !== 'proposed' && plan.status !== 'superseded' && plan.status !== 'dismissed';
 }
 
-// Stopped snapshots can retain a running step.
 function stepState(plan: BotGroupPlanView, step: BotGroupPlanStepView) {
   const state = botGroupPlanStepState(plan, step);
   if (state === 'running' && plan.status === 'stopped') return 'stopped';
@@ -53,16 +56,10 @@ function stepState(plan: BotGroupPlanView, step: BotGroupPlanStepView) {
 
 function RunningDot() {
   const styles = useThemedStyles(makeStyles);
-  const animate = useReduceMotionEnabled() === false;
-  const opacity = useRef(new RNAnimated.Value(1)).current;
-  useEffect(() => {
-    if (!animate) { opacity.setValue(1); return; }
-    const step = (toValue: number) => RNAnimated.timing(opacity, { toValue, duration: 750, easing: Easing.inOut(Easing.ease), useNativeDriver: true });
-    const loop = RNAnimated.loop(RNAnimated.sequence([step(0.3), step(1)]));
-    loop.start();
-    return () => loop.stop();
-  }, [animate, opacity]);
-  return <RNAnimated.View style={[styles.runningDot, { opacity }]} testID="botGroup.plan.running" />;
+  const viewable = useContext(MessageListItemViewableContext) !== false;
+  const animate = useLoopingAnimation(viewable);
+  return <LoopMotion duration={RUNNING_BREATH_CYCLE_MS} playing={animate} style={styles.runningDot}
+    testID="botGroup.plan.running" tracks={RUNNING_BREATH_TRACKS} />;
 }
 
 function StepStatusMark({ plan, step }: { plan: BotGroupPlanView; step: BotGroupPlanStepView }) {
@@ -108,7 +105,6 @@ function StepRowContent({ plan, step, identity, deviceId, online, muted, running
   }, [running, runningSince]);
   const timing = running ? formatLocalizedSeconds((now - runningSince!) / 1000)
     : step.status === 'done' && doneAt !== undefined && Number.isFinite(doneAt) && doneAt > 0 ? new Date(doneAt).toLocaleTimeString(i18n.language, { hour: '2-digit', minute: '2-digit' }) : null;
-  // In a running plan the mark carries routine state; only exceptions need another label.
   const focused = plan.status === 'running';
   const state = stepState(plan, step);
   const status = focused && ['done', 'running', 'pending'].includes(state) ? timing : statusKey ? [t(statusKey), timing].filter(Boolean).join(' · ') : null;
@@ -149,7 +145,6 @@ function BotGroupTalkCard({ plan, identityFor, deviceId, online, pending, onEdit
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const [expanded, setExpanded] = useState(false);
-  // Avoid a narrow name column that wraps past two lines.
   const [wideNames, setWideNames] = useState<ReadonlySet<string>>(() => new Set());
   const cardWidth = useRef<number | null>(null);
   const turns = botGroupQueueWindow(plan);
@@ -343,7 +338,6 @@ export function BotGroupPlanCard({
   </View>;
 }
 
-/** Files a step created or changed, under its hand-off message. They live on the computer. */
 export function BotGroupHandoffFiles({ files }: { files: readonly string[] }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
@@ -354,7 +348,7 @@ export function BotGroupHandoffFiles({ files }: { files: readonly string[] }) {
       const name = botGroupPathBasename(file);
       return <Pressable key={file} accessibilityRole="button" accessibilityLabel={name} accessibilityHint={t('groupChat.files.onComputer')}
         hitSlop={{ top: 6, bottom: 6 }}
-        onPress={() => Alert.alert(file, t('groupChat.files.onComputer'))}
+        onPress={() => presentNativeInformationalAlert(file, t('groupChat.files.onComputer'))}
         style={({ pressed }) => [styles.fileChip, pressed && mobileInteractionStyles.pressed]} testID="botGroup.file">
         <FileText size={iconSize.sm} color={colors.textSecondary} />
         <Text numberOfLines={1} style={styles.fileName}>{name}</Text>
@@ -444,7 +438,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   talkName: { flexGrow: 1, flexShrink: 1, minWidth: 0, color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular },
   talkNameWide: { width: '100%', flexGrow: 0, flexShrink: 0 },
   talkTail: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', alignContent: 'center', gap: spacing.sm, minHeight: lineHeight.bodySmall, marginLeft: 'auto' },
-  // Keep the expanded hitSlop inside the parent's bounds on native platforms.
   talkActionTail: { minHeight: 44 },
   talkStatus: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   talkButton: { minHeight: 28, paddingHorizontal: spacing.md, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },

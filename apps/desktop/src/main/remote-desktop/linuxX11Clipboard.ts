@@ -10,9 +10,6 @@ interface X11LockOptions {
   checkLock?: boolean;
 }
 
-/** Local X11 desktop sessions (Ubuntu Xorg, XFCE desktop, headless Xvfb cloud
- * desktops and managed cloud containers). Never applies to Wayland/XWayland,
- * Hyprland or remote TCP DISPLAY targets. */
 export function isX11Clipboard(env: NodeJS.ProcessEnv = process.env): boolean {
   return (
     process.platform === 'linux' &&
@@ -37,8 +34,6 @@ function isIdleMonitorLocked(): boolean {
 async function openClipboard(checkLock: boolean) {
   if (!isX11Clipboard()) throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
   const loginSession = hasLoginSession();
-  // An OS login session (XDG_SESSION_ID set) must have a verifiable logind lock
-  // probe before remote clipboard access is offered or executed.
   if (loginSession && !supportsLinuxLock()) throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
   try {
     const display = await openLinuxX11Socket();
@@ -91,9 +86,6 @@ export async function readX11ClipboardSnapshot(
   if (formats.length > 64 || formats.some((f) => f.length > 256))
     throw new Error('CLIPBOARD_UNSUPPORTED');
   const content: RemoteClipboardContent = {};
-  // An owner can disappear while the X11 clipboard manager is saving its
-  // targets. Reading a format that is not offered can block Electron's main
-  // thread until that handover times out. An empty offer has no data to read.
   if (!formats.length) {
     await check();
     return { formats, content };
@@ -128,8 +120,6 @@ export async function readX11ClipboardSnapshot(
   return { formats, content };
 }
 
-/** Electron owns the X11 selection, just as for a local Copy. No background
- * process, clipboard watcher, shell command or persisted copy is introduced. */
 export async function writeX11Clipboard(
   content: RemoteClipboardContent,
   current: () => boolean,

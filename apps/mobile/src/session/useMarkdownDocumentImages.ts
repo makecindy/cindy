@@ -1,21 +1,8 @@
-/**
- * useMarkdownDocumentImages — progressive remote image loader and ImageLightbox
- * gallery builder for Markdown files previewed on Mobile.
- *
- * Inline WebView previews request `thumbnail: true` (1024px WebP inline base64
- * from Desktop mediaFetch, zero OSS upload on current hosts) and fall back to
- * bounded data-URI download with guaranteed OSS cleanup on older hosts or
- * SVG/GIF assets. Tapping any image opens Mobile ImageLightbox with the inline
- * thumbnail as an instant backdrop while fetching the full-resolution original.
- */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { releasePeerMedia } from '@/device-link/peerFileRegistry';
-import {
-  createFileBrowserMediaResolver,
-  type RemoteMediaSshContext,
-} from '@/session/fileBrowserGallery';
+import type { RemoteMediaSshContext } from '@/session/fileBrowserGallery';
 import {
   appendRemoteMediaMaxBytes,
   buildMarkdownDocumentGallery,
@@ -31,6 +18,7 @@ import {
   type ResolveRemoteMediaFn,
 } from '@/session/remoteMedia';
 import { downloadRemoteMediaAsDataUri } from '@/session/remoteMediaDiskCacheExpo';
+import { useFileBrowserMedia } from '@/session/useFileBrowserMedia';
 
 export interface MarkdownLightboxSession {
   images: readonly MobileMessageGalleryImage[];
@@ -78,32 +66,15 @@ export function useMarkdownDocumentImages({
   const resolvedRef = useRef<ReadonlyMap<string, MarkdownImageResolution>>(resolvedImages);
   resolvedRef.current = resolvedImages;
 
-  const fullOssKeysRef = useRef<Set<string>>(new Set());
   const deleteOssObjectRef = useRef(deleteOssObject);
   deleteOssObjectRef.current = deleteOssObject;
 
-  // Clean up any OSS objects created while viewing full-resolution images in ImageLightbox.
-  useEffect(() => {
-    const keys = fullOssKeysRef.current;
-    return () => {
-      for (const key of keys) deleteOssObjectRef.current(key);
-      keys.clear();
-    };
-  }, [deviceId, docAbsPath, markdown]);
-
-  const fullImageResolver = useMemo<ResolveRemoteMediaFn>(
-    () =>
-      createFileBrowserMediaResolver({
-        fetchRemoteMedia: async (url, opts) => {
-          await openLink(deviceId);
-          const result = await maker.fetchRemoteMedia(url, opts);
-          if (result.ossKey) fullOssKeysRef.current.add(result.ossKey);
-          return result;
-        },
-        presignGet,
-      }),
-    [deviceId, maker, openLink, presignGet],
-  );
+  const fullImageResolver = useFileBrowserMedia({
+    fetchRemoteMedia: (url, opts) => maker.fetchRemoteMedia(url.replace(/&v=\d+$/, ''), opts),
+    presignGet,
+    deleteOssObject,
+    openLink: () => openLink(deviceId),
+  }, JSON.stringify([deviceId, docAbsPath]));
 
   useEffect(() => {
     if (!enabled || entries.length === 0) {
@@ -164,8 +135,6 @@ export function useMarkdownDocumentImages({
         if (media.url.startsWith('file://')) {
           peerUrlToRelease = media.url;
         }
-        // Reject oversize fallback responses before starting an HTTP download
-        // (e.g. older Desktop hosts that do not enforce `maxBytes`).
         if (media.size > limits.maxBytes) {
           return null;
         }

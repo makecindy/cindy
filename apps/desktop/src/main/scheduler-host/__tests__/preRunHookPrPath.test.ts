@@ -1,0 +1,147 @@
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { executePreRunHook } from '../pre-run-hook.js';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...fs,
+    stat: async (file: string) => {
+      if (file === '/opt/homebrew/bin/node' || file === '/usr/local/bin/node') throw new Error('not installed');
+      return fs.stat(file);
+    },
+  };
+});
+
+const stdinPayload = {
+  event: 'schedule-pre-run', scheduleId: 's', scheduleName: 'PR', runId: 'r', firedAt: 1, webhookHealthy: true,
+} as const;
+
+describe('PR gate tool lookup', () => {
+  let home: string;
+  let nodeBin: string;
+  let bin: string;
+  let command: string;
+  let env: NodeJS.ProcessEnv;
+  const run = (cmd = command) => executePreRunHook({ command: cmd, env, stdinPayload });
+
+  beforeEach(() => {
+    home = mkdtempSync(path.join(os.tmpdir(), 'pr gate '));
+    nodeBin = path.join(home, '.local', 'node', 'bin');
+    bin = path.join(home, '.local', 'bin');
+    mkdirSync(nodeBin, { recursive: true });
+    mkdirSync(bin);
+    const wrapper = path.join(home, 'pr-node.cjs');
+    command = `node "${wrapper}" pr-heartbeat-gate.mjs https://github.com/org/repo/pull/42`;
+    env = { HOME: path.join(home, 'elsewhere'), PATH: path.join(home, 'empty') };
+    writeFileSync(wrapper, `
+      console.log(process.env.PATH);
+      if (process.env.CINDY_PR_WEBHOOK_HEALTHY !== '1') process.exit(3);
+      if (process.env.QUERY && require('node:child_process').spawnSync('gh', ['--version']).status !== 0) process.exit(1);
+      console.log('CINDY_PRECHECK_OK');
+      process.exit(process.env.QUERY ? 0 : 2);
+    `);
+    const account = os.userInfo();
+    vi.spyOn(os, 'userInfo').mockReturnValue({ ...account, homedir: home });
+    Object.defineProperty(process.versions, 'electron', { configurable: true, value: 'test' });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(process.versions, 'electron');
+    vi.restoreAllMocks();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it('preserves an existing Node and the skip protocol', async () => {
+    env.PATH = path.dirname(process.execPath);
+    const result = await run();
+    expect(result).toMatchObject({ decision: 'skip', exitCode: 2, checkSucceeded: true });
+    expect(result.stdout.split(/\r?\n/)[0]).toBe(env.PATH);
+    expect(env.CINDY_PR_WEBHOOK_HEALTHY).toBeUndefined();
+  });
+
+  describe.skipIf(process.platform === 'win32')('POSIX shell', () => {
+    function installNode(dir = nodeBin) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'node'), `#!/bin/sh\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 });
+    }
+    function installGh(dir = bin) {
+      writeFileSync(path.join(dir, 'gh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    }
+
+    it.each(['neither', 'node', 'gh', 'both'])('resolves missing tools with %s on PATH', async (present) => {
+      installNode();
+      installGh();
+      const existing = path.join(home, 'existing');
+      mkdirSync(existing);
+      if (present === 'node' || present === 'both') installNode(existing);
+      if (present === 'gh' || present === 'both') installGh(existing);
+      env.PATH = existing;
+      env.QUERY = '1';
+      const result = await run();
+      expect(result).toMatchObject({ decision: 'run', exitCode: 0, checkSucceeded: true });
+      const expected = [existing];
+      if (present === 'neither' || present === 'gh') expected.push(nodeBin);
+      if (present === 'neither' || present === 'node') expected.push(bin);
+      expect(result.stdout.split('\n')[0]).toBe(expected.join(':'));
+      expect(env.PATH).toBe(existing);
+    });
+
+    it('keeps earlier fallbacks and avoids duplicating a shared bin', async () => {
+      installNode(bin);
+      installGh();
+      env.QUERY = '1';
+      expect((await run()).stdout.split('\n')[0]).toBe(`${env.PATH}:${bin}`);
+      const volta = path.join(home, '.volta', 'bin');
+      installNode(volta);
+      expect((await run()).stdout.split('\n')[0]).toBe(`${env.PATH}:${volta}:${bin}`);
+    });
+
+    it('fails on unavailable tools and recovers without changing a normal skip', async () => {
+      installGh();
+      expect(await run()).toMatchObject({ decision: 'block', exitCode: 127 });
+      installNode();
+      chmodSync(path.join(bin, 'gh'), 0o644);
+      expect(await run()).toMatchObject({ decision: 'skip', checkSucceeded: true });
+      env.QUERY = '1';
+      expect(await run()).toMatchObject({ decision: 'block', exitCode: 1 });
+      chmodSync(path.join(bin, 'gh'), 0o755);
+      expect((await run()).decision).toBe('run');
+    });
+
+    it('does not extend unrelated, compound or overridden hooks', async () => {
+      installNode();
+      installGh();
+      expect((await run('node -v')).exitCode).toBe(127);
+      expect((await run(command + ' && echo done')).exitCode).toBe(127);
+      env.PR_SNAPSHOT_SCRIPT = './custom.mjs';
+      expect((await run()).exitCode).toBe(127);
+    });
+
+    it('does not use a caller-provided gh when the account is unavailable', async () => {
+      const callerBin = path.join(env.HOME!, '.local', 'bin');
+      mkdirSync(callerBin, { recursive: true });
+      installGh(callerBin);
+      installNode();
+      env.PATH = nodeBin;
+      env.QUERY = '1';
+      vi.mocked(os.userInfo).mockImplementation(() => { throw new Error('no account'); });
+      expect(await run()).toMatchObject({ decision: 'block', exitCode: 1 });
+    });
+
+    it('ignores caller HOME, unsafe account paths and non-executables', async () => {
+      installNode(path.join(env.HOME!, '.local', 'node', 'bin'));
+      installNode(path.join(env.HOME!, '.volta', 'bin'));
+      installNode();
+      chmodSync(path.join(nodeBin, 'node'), 0o644);
+      expect((await run()).exitCode).toBe(127);
+      chmodSync(path.join(nodeBin, 'node'), 0o755);
+      for (const homedir of [`${home}:/tmp`, `${home}/../${path.basename(home)}`, 'relative']) {
+        vi.mocked(os.userInfo).mockReturnValue({ ...os.userInfo(), homedir });
+        expect((await run()).exitCode).toBe(127);
+      }
+    });
+  });
+});

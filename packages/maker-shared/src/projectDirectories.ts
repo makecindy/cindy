@@ -1,4 +1,3 @@
-/** Project-owned directory choices. Paths belong to the project's execution computer. */
 export interface ProjectDirectory {
   path: string;
   access: 'read' | 'write';

@@ -13,7 +13,6 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
 
-/** 起桩并登记清理。 */
 async function startSocks5Stub(options: Socks5StubOptions = {}): Promise<Socks5Stub> {
   const stub = await startStub(options);
   cleanups.push(() => stub.close());
@@ -49,7 +48,6 @@ describe('ipv6ToBytes', () => {
 
 describe('socks5Connect', () => {
   it('hands the destination domain to the proxy verbatim (ATYP=0x03, no local DNS)', async () => {
-    // 本 feature 的核心:本机解不出上游域名也要能连上 —— 域名必须原样进 CONNECT 请求。
     const stub = await startSocks5Stub();
     const socket = await socks5Connect(target(stub.port), 'llm-proxy.example.invalid', 443);
     socket.destroy();
@@ -69,9 +67,6 @@ describe('socks5Connect', () => {
   });
 
   it('strips IPv6 brackets before classifying the destination', async () => {
-    // 回归:上游 URL 里的 IPv6 经 WHATWG URL 解析后 hostname 恒带方括号,Node 又把它
-    // 原样传到 agent 的 options.host。不剥就会当成域名(ATYP=0x03)连括号发出去,
-    // 代理拿去做 DNS 解析必然失败。
     const stub = await startSocks5Stub();
     (await socks5Connect(target(stub.port), '[2001:db8::1]', 443)).destroy();
     expect(stub.requests).toEqual([{ atyp: 0x04, host: '2001:db8:0:0:0:0:0:1', port: 443 }]);
@@ -133,14 +128,11 @@ describe('socks5Connect', () => {
     await expect(socks5Connect(target(hostUnreachable.port), 'x.invalid', 443))
       .rejects.toThrow(/CONNECT x\.invalid:443 failed: host unreachable/);
 
-    // 端口 1 基本必然拒绝连接;错误要指向代理不可达而非上游。
     await expect(socks5Connect(target(1), 'x.invalid', 443))
       .rejects.toThrow(/outbound proxy socks5:\/\/127\.0\.0\.1:1 unreachable/);
   });
 
   it('fails fast on credentials too long for the RFC 1929 length prefix', async () => {
-    // parseOutboundProxyUrl 会把超长凭证降级成无凭证,但 agent 是公开导出的 ——
-    // 宿主自己造 target 时长度会静默溢出成错误的帧(300 → 44),必须挡在发送前。
     const stub = await startSocks5Stub({ requireAuth: true });
     await expect(socks5Connect(target(stub.port, { username: 'u'.repeat(256), password: 'p' }), 'x.invalid', 443))
       .rejects.toThrow(/credentials exceed the RFC 1929 limit of 255 bytes/);
@@ -149,15 +141,12 @@ describe('socks5Connect', () => {
   });
 
   it('rejects an auth reply whose subnegotiation version is not 0x01', async () => {
-    // 版本对不上说明流已经错位,status 字节不可信,不能当认证成功继续。
     const stub = await startSocks5Stub({ requireAuth: true, authReplyVersion: 0x05 });
     await expect(socks5Connect(target(stub.port, { username: 'u', password: 'p' }), 'x.invalid', 443))
       .rejects.toThrow(/unexpected auth subnegotiation version 0x05/);
   });
 
   it('fails immediately when the proxy hangs up mid-handshake instead of waiting for the timeout', async () => {
-    // 提前 EOF 必须当场失败:握手超时是 15s,空等到那里等于把一次请求白白挂死。
-    // (本用例默认 5s 超时,退化成空等会直接测超时。)
     const stub = await startSocks5Stub({ closeAfterConnect: true });
     await expect(socks5Connect(target(stub.port), 'x.invalid', 443))
       .rejects.toThrow(/closed the connection during the SOCKS5 handshake/);
@@ -195,14 +184,12 @@ describe('Socks5HttpAgent', () => {
     });
 
     expect(status).toBe(200);
-    // SOCKS 是 L4 隧道:请求行仍是 origin-form,Host 指向真实上游,目标由 CONNECT 携带。
     expect(seen).toEqual([{ url: '/v1/messages', host: 'gateway.invalid:8080' }]);
     expect(stub.requests).toEqual([{ atyp: 0x03, host: 'gateway.invalid', port: 8080 }]);
   });
 });
 
 describe('Socks5HttpsAgent', () => {
-  // 测试自签证书运行时生成(CN/SAN = upstream.test),不在仓库里存任何 PEM 私钥。
   let tlsKey = '';
   let tlsCert = '';
   beforeAll(async () => {
@@ -229,8 +216,6 @@ describe('Socks5HttpsAgent', () => {
     const agent = new Socks5HttpsAgent(target(stub.port));
     cleanups.push(() => agent.destroy());
 
-    // ca + servername:对自签证书走完整 TLS 校验(链 + 身份),不禁用证书验证 ——
-    // 证明隧道之上的 TLS 确实是端到端的。
     const request = (): Promise<number> => new Promise<number>((resolve, reject) => {
       const req = httpsRequest(
         { host: '127.0.0.1', port: tlsPort, path: '/probe', agent, ca: tlsCert, servername: 'upstream.test' },
@@ -245,7 +230,6 @@ describe('Socks5HttpsAgent', () => {
 
     expect(await request()).toBe(200);
     expect(await request()).toBe(200);
-    // keep-alive:第二个请求复用同一条隧道,握手只发生一次。
     expect(stub.requests).toEqual([{ atyp: 0x01, host: '127.0.0.1', port: tlsPort }]);
   });
 

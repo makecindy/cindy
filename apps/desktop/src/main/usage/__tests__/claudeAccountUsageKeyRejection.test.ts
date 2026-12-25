@@ -1,8 +1,3 @@
-/**
- * Unit: production refresh and IPC regressions for disabled idle polling and
- * concurrent windows. A quota read used to rotate inference Keys on 401; quota
- * now uses Model Access. Keep the polling/clear-loop coverage after retiring it.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -48,8 +43,6 @@ describe('claudeAccountUsage polling and concurrent IPC', () => {
   });
   afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
-  // Unit regression: the existing idle poll kept querying and reporting 401
-  // after xd was suspended, which indirectly rotated keys in another instance.
   it('stops quota requests while disabled even when idle polling was already started', async () => {
     await usage.triggerClaudeAccountUsageRefresh(true);
     expect(mocks.readOrganization).toHaveBeenCalledTimes(1);

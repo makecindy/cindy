@@ -1,7 +1,3 @@
-// Test value: approved restart plan O1–O10. Public Main command/send entries with real atomic
-// files cover the durable FIFO/claim/edit races that renderer transport mocks cannot exercise.
-// Minimal failures: B prepares before A; renderer dies during Main send; hold/receipt ENOSPC;
-// two windows consume the same hold. Unit tier: isolated tmp files, no network/SQLite/process.
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,13 +7,8 @@ import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BotGroupSendInput, BotGroupSendResult } from '../../../shared/botGroupChat.js';
 import type { BotGroupOutboxCommandRequest, BotGroupOutboxExecution, BotGroupOutboxStoredEntry } from '../../../shared/botGroupOutboxStorage.js';
-vi.mock('../../appSessionState.js', () => ({ getActiveAppSession: () => ({ dataOwnerId: null, generation: 0 }),
-  isAppSessionBoundaryPending: () => false, ownerScopedUserDataPath: () => '', onAppSessionInvalidated: () => () => {} }));
-vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {} }) }));
-vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ parseBlobUrl: () => null }));
-vi.mock('../../cindy-media/ledger.js', () => ({}));
 import * as atomic from '../../utils/atomicWriteFile.js';
-import { createBotGroupOutboxStorage } from '../botGroupOutboxStorage.js';
+import { createBotGroupOutboxStorage } from '../botGroupOutboxCore.js';
 import { createBotGroupOutboxIpc } from '../botGroupOutboxIpc.js';
 
 type Storage = ReturnType<typeof createBotGroupOutboxStorage>;
@@ -30,9 +21,9 @@ let release: ReturnType<typeof vi.fn>;
 const id = (row: BotGroupOutboxStoredEntry) => JSON.stringify([row.input.groupId, row.input.clientId]);
 const file = (row: BotGroupOutboxStoredEntry) => path.join(root, owner.dataOwnerId,
   `${createHash('sha256').update(id(row)).digest('hex')}.json`);
-const make = (publish?: () => void) => createBotGroupOutboxStorage({ currentOwner: () => owner, boundaryPending: () => boundary,
+const make = (publish?: () => void, legacyPolicy: 'adopt' | 'preserve' = 'adopt') => createBotGroupOutboxStorage({ currentOwner: () => owner, boundaryPending: () => boundary,
   ownerRoot: () => path.join(root, owner.dataOwnerId), retain: (entry, check) => retain(entry, check),
-  release: (groupId, clientId) => release(groupId, clientId), publish });
+  release: (groupId, clientId) => release(groupId, clientId), publish, legacyPolicy });
 function windowSender() {
   const emitter = new EventEmitter();
   let dead = false;
@@ -67,6 +58,84 @@ beforeEach(() => {
   success.mockClear();
 });
 afterEach(() => { vi.restoreAllMocks(); rmSync(root, { recursive: true, force: true }); });
+
+it('Host policy preserves parent-format legacy rows byte-for-byte and only resubmits after explicit enqueue', async () => {
+  const legacySending = draft('legacy-sending');
+  const legacyFailed = { ...draft('legacy-failed', 'other'), status: 'failed' as const, retryable: true, errorKey: 'bots.groupChat.composer.sendFailed' };
+  const legacyEdit = { ...draft('legacy-edit', 'other'), status: 'failed' as const, editHold: { operationId: 'edit-old', revision: 1 } };
+  mkdirSync(path.join(root, owner.dataOwnerId), { recursive: true });
+  for (const row of [legacySending, legacyFailed, legacyEdit]) writeFileSync(file(row), JSON.stringify(row));
+  const before = new Map([legacySending, legacyFailed, legacyEdit].map(row => [row.input.clientId, readFileSync(file(row), 'utf8')]));
+  const storage = make(undefined, 'preserve'); const sender = windowSender().sender;
+  const snapshot = await command(storage, sender, { action: 'snapshot' });
+  expect(snapshot.legacyNeedsExplicitSubmit).toBe(true);
+  expect(snapshot.entries.map(row => row.input.clientId).sort()).toEqual(['legacy-edit', 'legacy-failed', 'legacy-sending']);
+  for (const row of [legacySending, legacyFailed, legacyEdit]) expect(readFileSync(file(row), 'utf8')).toBe(before.get(row.input.clientId));
+  await expect(claim(storage, sender, legacySending)).rejects.toThrow('OUTBOX_LEGACY_EXPLICIT_SUBMIT');
+  expect(readFileSync(file(legacySending), 'utf8')).toBe(before.get('legacy-sending'));
+  const replacement = await enqueue(storage, sender, legacySending, 'legacy-sending');
+  expect(replacement.accepted).toBe(true);
+  const execution = await claim(storage, sender, legacySending);
+  await storage.send(sender, legacySending.input as unknown as BotGroupSendInput, execution, success);
+  expect(success).toHaveBeenCalledTimes(1);
+  expect((await command(storage, sender, { action: 'snapshot' })).entries.find(row => row.input.clientId === 'legacy-sending')).toMatchObject({ status: 'sent' });
+});
+
+it('drops a rejected confirmed settlement in recoverConfirmed instead of projecting sent forever', async () => {
+  const storage = make(undefined, 'preserve');
+  const sender = windowSender().sender;
+  const row = draft('rejected-confirm');
+  await enqueue(storage, sender, row);
+  const execution = await claim(storage, sender, row);
+  let allowConfirm = false;
+  await storage.send(sender, row.input as unknown as BotGroupSendInput, execution, {
+    send: async (_saved, authority) => {
+      authority.acknowledge('msg-stale', () => {
+        if (!allowConfirm) throw new Error('DEFERRED');
+        return false;
+      });
+      boundary = true;
+      return { ok: true, messageId: 'msg-stale' };
+    },
+  });
+  boundary = false;
+  allowConfirm = true;
+  await storage.recoverReceipts();
+  const after = (await command(storage, sender, { action: 'snapshot' })).entries.find(r => r.input.clientId === 'rejected-confirm');
+  expect(after).toMatchObject({ status: 'failed', errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed' });
+  const retried = await command(storage, sender, { action: 'retry', groupId: 'room', clientId: 'rejected-confirm', entryRevision: after!.entryRevision! });
+  expect(retried.entry).toMatchObject({ status: 'sending' });
+  expect(retried.entry?.deliveryPending).toBeUndefined();
+});
+
+it('reports an unknown send result and requires manual retry after an embedded handoff', async () => {
+  const storage = make(undefined, 'preserve');
+  const { sender } = windowSender();
+  const row = draft('rejected-before-reply');
+  await enqueue(storage, sender, row);
+  const execution = await claim(storage, sender, row);
+
+  await expect(storage.send(sender, row.input, execution, {
+    send: async (_saved, authority) => {
+      authority.acknowledge('msg-stale', () => false);
+      return { ok: true, messageId: 'msg-stale' };
+    },
+  })).rejects.toMatchObject({ code: 'RESULT_UNKNOWN' });
+  const snapshot = await command(storage, sender, { action: 'snapshot' });
+  const unconfirmed = { status: 'failed', retryable: true, errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed' };
+  expect(snapshot.entries).toMatchObject([unconfirmed]);
+
+  const embedded = make();
+  const { sender: window } = windowSender();
+  expect((await command(embedded, window, { action: 'snapshot' })).entries).toMatchObject([unconfirmed]);
+  await expect(claim(embedded, window, row)).rejects.toThrow('OUTBOX_NOT_CLAIMABLE');
+  const later = draft('later-in-same-room');
+  await enqueue(embedded, window, later);
+  await expect(claim(embedded, window, later)).resolves.toMatchObject({ clientId: later.input.clientId });
+  const retried = await command(embedded, window, { action: 'retry', ...row.input, entryRevision: snapshot.entries[0]!.entryRevision });
+  expect(retried.entry).toMatchObject({ status: 'sending' });
+  await expect(claim(embedded, window, row)).resolves.toMatchObject({ clientId: row.input.clientId });
+});
 
 it('executes the production IPC adapters with actual sender ownership and legacy-send compatibility', async () => {
   const storage = make(); const a = windowSender().sender; const b = windowSender().sender;
@@ -115,6 +184,49 @@ it('persists Main enqueue order, not renderer clocks or preparation/claim order,
   expect(success.mock.calls.map(([input]) => input.clientId)).toEqual(['a', 'b']);
   expect(JSON.parse(readFileSync(file(first), 'utf8'))).toMatchObject({ status: 'sent', messageId: 'receipt', queueOrdinal: 1 });
 });
+
+function plainText(clientId: string, groupId = 'room') {
+  const row = draft(clientId, groupId);
+  row.input.mentions = { all: false, botIds: [] };
+  return row;
+}
+
+it('keeps a rejected text but releases its group queue in FIFO order across restart', async () => {
+  const rejected = plainText('rejected-text'); const first = plainText('first-text'); const second = plainText('second-text');
+  const control = plainText('control-text', 'other');
+  let storage = make(); const sender = windowSender().sender;
+  for (const row of [rejected, first, second, control]) await enqueue(storage, sender, row);
+  const deliver = vi.fn<(input: BotGroupSendInput) => Promise<BotGroupSendResult>>(async input =>
+    input.clientId === rejected.input.clientId ? { ok: false, errorCode: 'INVALID_PARAMS', message: 'refused' }
+      : { ok: true, messageId: input.clientId });
+  const send = async (row: BotGroupOutboxStoredEntry) =>
+    storage.send(sender, row.input as unknown as BotGroupSendInput, await claim(storage, sender, row), deliver);
+  await send(rejected);
+  await send(control);
+  storage = make();
+  await expect(claim(storage, sender, rejected)).rejects.toThrow('NOT_CLAIMABLE');
+  await expect(send(second)).rejects.toThrow('WAITING_FOR_HEAD');
+  await send(first);
+  await send(second);
+  expect(deliver.mock.calls.map(([input]) => input.clientId)).toEqual(['rejected-text', 'control-text', 'first-text', 'second-text']);
+  const saved = (await command(make(), sender, { action: 'snapshot' })).entries.filter(row => row.input.groupId === 'room');
+  expect(saved.map(row => [row.queueOrdinal, row.status])).toEqual([[1, 'failed'], [2, 'sent'], [3, 'sent']]);
+  expect(saved[0]).toMatchObject({ input: rejected.input, retryable: false });
+});
+
+it.each(['PERMISSION_DENIED', 'NOT_FOUND', 'AUTH_REQUIRED', 'SERVICE_ERROR', 'SLOWMODE_LIMITED'] as const)(
+  'does not bypass a group head on %s after restart', async errorCode => {
+    const sender = windowSender().sender; const storage = make();
+    const head = plainText('head-text'); const next = plainText('next-text');
+    await enqueue(storage, sender, head); await enqueue(storage, sender, next);
+    await storage.send(sender, head.input as unknown as BotGroupSendInput, await claim(storage, sender, head),
+      async () => ({ ok: false, errorCode, message: 'blocked' }));
+    const reopened = make();
+    const execution = await claim(reopened, sender, next);
+    await expect(reopened.send(sender, next.input as unknown as BotGroupSendInput, execution, success)).rejects.toThrow('WAITING_FOR_HEAD');
+    expect(success).not.toHaveBeenCalled();
+  },
+);
 
 it('snapshot does not claim, competing windows cannot steal, same-owner repair preserves an active claim', async () => {
   const storage = make(); const a = windowSender().sender; const b = windowSender().sender; const row = draft('a');
@@ -177,6 +289,37 @@ it('persists cooldowns across restart, fences both windows and leaves a second P
   await storage.send(a, input, await claim(storage, a, row), post);
   expect(post.mock.calls).toEqual([[input], [input], [input], [input]]);
   expect((await command(storage, a, { action: 'snapshot' })).entries[0]).toMatchObject({ status: 'sent', messageId: 'receipt' });
+});
+
+it('clears expired 429 retryAt when the post-cooldown retry fails with AUTH_REQUIRED', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+  const storage = make();
+  const a = windowSender().sender;
+  const row = draft('rate-then-auth');
+  const input = row.input as unknown as BotGroupSendInput;
+  const post = vi.fn()
+    .mockResolvedValueOnce({ ok: false, errorCode: 'SERVICE_ERROR', message: 'limited', retryAt: 8_000, postRateLimited: true })
+    .mockResolvedValueOnce({ ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' })
+    .mockResolvedValueOnce({ ok: true, messageId: 'sent-after-auth' });
+
+  await enqueue(storage, a, row);
+  await storage.send(a, input, await claim(storage, a, row), post);
+  expect((await command(storage, a, { action: 'snapshot' })).entries[0]).toMatchObject({
+    status: 'sending', retryAt: 8_000, postRateLimited: true,
+  });
+
+  now.mockReturnValue(8_000);
+  await storage.send(a, input, await claim(storage, a, row), post);
+  const failed = (await command(storage, a, { action: 'snapshot' })).entries[0]!;
+  expect(failed).toMatchObject({ status: 'failed', retryable: true });
+  expect(failed.retryAt).toBeUndefined();
+  expect(failed.postRateLimited).toBeUndefined();
+
+  await storage.send(a, input, await claim(storage, a, row), post);
+  expect((await command(storage, a, { action: 'snapshot' })).entries[0]).toMatchObject({
+    status: 'sent', messageId: 'sent-after-auth',
+  });
+  expect(post).toHaveBeenCalledTimes(3);
 });
 
 it.each(['destroyed', 'render-process-gone', 'did-navigate'])('%s releases preparation but not a Main request still in flight', async event => {
@@ -359,17 +502,18 @@ it('settlement write failure keeps the head blocked, retries the known result wi
   expect(success).toHaveBeenCalledTimes(1);
 });
 
-it('transport failures retry the original clientId/payload but content refusals do not auto-retry', async () => {
+it.each(['QUOTE_UNAVAILABLE', 'TOPIC_POST_FORBIDDEN'] as const)('transport failures retry the original clientId/payload but %s does not auto-retry', async errorCode => {
   let storage = make(); const sender = windowSender().sender; const row = draft('a');
   await enqueue(storage, sender, row);
   await storage.send(sender, row.input as unknown as BotGroupSendInput, await claim(storage, sender, row), async () => { throw new Error('connection lost'); });
   storage = make();
   const failed = (await command(storage, sender, { action: 'snapshot' })).entries[0]!;
   expect(failed).toMatchObject({ status: 'failed', retryable: true });
-  const refusing = vi.fn<(input: BotGroupSendInput) => Promise<BotGroupSendResult>>(async () => ({ ok: false, errorCode: 'QUOTE_UNAVAILABLE', message: 'gone' }));
+  const refusing = vi.fn<(input: BotGroupSendInput) => Promise<BotGroupSendResult>>(async () => ({ ok: false, errorCode, message: 'refused' }));
   await storage.send(sender, row.input as unknown as BotGroupSendInput, await claim(storage, sender, row), refusing);
   expect(refusing.mock.calls[0]![0]).toEqual(row.input);
-  expect((await command(storage, sender, { action: 'snapshot' })).entries[0]).toMatchObject({ status: 'failed', retryable: false, quote: null });
+  expect((await command(storage, sender, { action: 'snapshot' })).entries[0]).toMatchObject({ status: 'failed', retryable: false });
+  if (errorCode === 'QUOTE_UNAVAILABLE') expect((await command(storage, sender, { action: 'snapshot' })).entries[0]?.quote).toBeNull();
   await expect(claim(storage, sender, row)).rejects.toThrow('NOT_CLAIMABLE');
 });
 

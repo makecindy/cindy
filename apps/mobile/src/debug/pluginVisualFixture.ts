@@ -94,7 +94,6 @@ const search = (configured: boolean) => {
     configuration: { items, alternatives: [["secret:brave", "secret:tavily"]] },
   };
 };
-// Fictional values matching the Host shape. Production configuration never comes from this fixture.
 export const pluginVisualScenarios: PluginVisualScenario[] = [
   {
     id: "0",
@@ -432,7 +431,6 @@ export function pluginVisualFixture(channel: string, args: unknown[]): unknown {
       scenario = pluginVisualScenarios.find(
         (item) => item.id === request.ref!.id,
       )!;
-    // The ready demo also exercises wrapping and the two-row disclosure.
     const tools =
       scenario.usage?.taskUsable === false
         ? []

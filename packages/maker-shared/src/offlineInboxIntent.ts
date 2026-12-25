@@ -1,24 +1,19 @@
 import { INDEFINITE_SNOOZE_UNTIL, taskSnoozeUntil } from './liveTaskPriority.js';
 import { getSessionListActivityAt } from './sessionActivity.js';
 
-export type OfflineInboxIntentKind = 'snooze' | 'complete';
+export type OfflineInboxIntentKind = 'snooze' | 'complete' | 'archive';
 
 export interface OfflineInboxIntent {
   deviceId: string;
   sessionId: string;
   kind: OfflineInboxIntentKind;
-  /** ISO timestamp (including INDEFINITE_SNOOZE_UNTIL) or null (wake). Only present when kind === 'snooze'. */
   snoozedUntil?: string | null;
-  /** ISO timestamp when the user queued the action on this controller. */
   createdAt: string;
-  /** Host-clock activity timestamp captured from the cached snapshot (`lastActivityAt ?? userSendAt ?? updatedAt`). */
   basedOnActivityAt: string | null;
-  /** Host-clock `userSendAt` captured from the cached snapshot. */
   basedOnUserSendAt: string | null;
-  /** Optional truncated title snapshot for bounce-back notices on reconnect. */
   sessionTitle?: string;
-  /** Optional truncated device name snapshot for bounce-back notices on reconnect. */
   deviceName?: string;
+  expectedCompletionToken?: string;
 }
 
 export interface OfflineInboxSessionSnapshot {
@@ -32,7 +27,6 @@ export interface OfflineInboxSessionSnapshot {
   updatedAt?: string | null;
   title?: string | null;
   deviceLinkDeviceName?: string | null;
-  /** Host-authoritative IM attachment flag returned by `local-db:sessions:get`. */
   imAttached?: boolean;
 }
 
@@ -54,7 +48,9 @@ export type OfflineInboxReplayRejectReason =
   | 'running'
   | 'attached'
   | 'dirty-worktree'
-  | 'preflight-unknown';
+  | 'complete-failed'
+  | 'preflight-unknown'
+  | 'automation';
 
 export type OfflineInboxReplayDecision =
   | { action: 'apply-snooze'; snoozedUntil: string | null }
@@ -63,6 +59,10 @@ export type OfflineInboxReplayDecision =
   | { action: 'reject'; reason: OfflineInboxReplayRejectReason };
 
 export const MAX_OFFLINE_INBOX_INTENTS = 200;
+
+export function isOfflineArchiveIntent(intent: Pick<OfflineInboxIntent, 'kind'> | null | undefined): boolean {
+  return intent?.kind === 'complete' || intent?.kind === 'archive';
+}
 const MAX_ID_CHARS = 200;
 const MAX_LABEL_CHARS = 200;
 
@@ -87,6 +87,12 @@ function normalizeOptionalLabel(value: unknown): string | undefined {
   return trimmed ? trimmed.slice(0, MAX_LABEL_CHARS) : undefined;
 }
 
+function normalizeOptionalCompletionToken(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed && trimmed.length <= 128 ? trimmed : undefined;
+}
+
 function maxIsoTimestamp(a: string, b: string | null | undefined): string {
   const aMs = parseIsoMs(a);
   const bMs = parseIsoMs(b);
@@ -103,13 +109,14 @@ export function normalizeOfflineInboxIntent(raw: unknown): OfflineInboxIntent | 
     return null;
   }
   const kind = record.kind;
-  if (kind !== 'snooze' && kind !== 'complete') return null;
+  if (kind !== 'snooze' && kind !== 'complete' && kind !== 'archive') return null;
   const createdAt = normalizeOptionalIso(record.createdAt);
   if (!createdAt) return null;
   const basedOnActivityAt = normalizeOptionalIso(record.basedOnActivityAt);
   const basedOnUserSendAt = normalizeOptionalIso(record.basedOnUserSendAt);
   const sessionTitle = normalizeOptionalLabel(record.sessionTitle);
   const deviceName = normalizeOptionalLabel(record.deviceName);
+  const expectedCompletionToken = normalizeOptionalCompletionToken(record.expectedCompletionToken);
   if (kind === 'snooze') {
     const rawUntil = record.snoozedUntil;
     let snoozedUntil: string | null;
@@ -143,6 +150,7 @@ export function normalizeOfflineInboxIntent(raw: unknown): OfflineInboxIntent | 
     basedOnUserSendAt,
     ...(sessionTitle ? { sessionTitle } : {}),
     ...(deviceName ? { deviceName } : {}),
+    ...(expectedCompletionToken ? { expectedCompletionToken } : {}),
   };
 }
 
@@ -163,7 +171,6 @@ export function normalizeOfflineInboxIntents(raw: unknown): OfflineInboxIntent[]
     .slice(0, MAX_OFFLINE_INBOX_INTENTS);
 }
 
-/** Capture host-clock activity anchors from the cached session snapshot at offline action time. */
 export function captureSessionActivityAnchor(
   session: Pick<OfflineInboxSessionSnapshot, 'lastActivityAt' | 'userSendAt' | 'updatedAt'>,
 ): { basedOnActivityAt: string | null; basedOnUserSendAt: string | null } {
@@ -178,32 +185,50 @@ export function captureSessionActivityAnchor(
   };
 }
 
-export function createOfflineCompleteIntent(
+function createOfflineArchiveLikeIntent(
+  kind: 'complete' | 'archive',
   deviceId: string,
   sessionId: string,
   session: OfflineInboxSessionSnapshot,
-  nowIso: string = new Date().toISOString(),
+  nowIso: string,
+  options?: { expectedCompletionToken?: string },
 ): OfflineInboxIntent {
   const { basedOnActivityAt, basedOnUserSendAt } = captureSessionActivityAnchor(session);
   const sessionTitle = normalizeOptionalLabel(session.title);
   const deviceName = normalizeOptionalLabel(session.deviceLinkDeviceName);
+  const expectedCompletionToken = normalizeOptionalCompletionToken(options?.expectedCompletionToken);
   return {
     deviceId: deviceId.trim(),
     sessionId: sessionId.trim(),
-    kind: 'complete',
+    kind,
     createdAt: nowIso,
     basedOnActivityAt,
     basedOnUserSendAt,
     ...(sessionTitle ? { sessionTitle } : {}),
     ...(deviceName ? { deviceName } : {}),
+    ...(expectedCompletionToken ? { expectedCompletionToken } : {}),
   };
 }
 
-/**
- * Build an offline snooze/wake intent against the host's last known snapshot.
- * Returns `null` when waking a task whose cached host snapshot was not snoozed
- * (the caller should simply remove any queued offline snooze intent instead of queueing a no-op).
- */
+export function createOfflineCompleteIntent(
+  deviceId: string,
+  sessionId: string,
+  session: OfflineInboxSessionSnapshot,
+  nowIso: string = new Date().toISOString(),
+  options?: { expectedCompletionToken?: string },
+): OfflineInboxIntent {
+  return createOfflineArchiveLikeIntent('complete', deviceId, sessionId, session, nowIso, options);
+}
+
+export function createOfflineArchiveIntent(
+  deviceId: string,
+  sessionId: string,
+  session: OfflineInboxSessionSnapshot,
+  nowIso: string = new Date().toISOString(),
+): OfflineInboxIntent {
+  return createOfflineArchiveLikeIntent('archive', deviceId, sessionId, session, nowIso);
+}
+
 export function resolveOfflineSnoozeIntent(
   deviceId: string,
   sessionId: string,
@@ -230,16 +255,12 @@ export function resolveOfflineSnoozeIntent(
   };
 }
 
-/**
- * Apply an offline inbox intent onto a cached session row in the projection layer.
- * Preserves reference identity when no change is needed.
- */
 export function projectSessionWithOfflineInboxIntent<T extends OfflineInboxSessionSnapshot>(
   session: T,
   intent: OfflineInboxIntent | undefined,
 ): T {
   if (!intent) return session;
-  if (intent.kind === 'complete') {
+  if (isOfflineArchiveIntent(intent)) {
     const archivedAt = session.status === 'archived' && session.archivedAt ? session.archivedAt : intent.createdAt;
     if (
       session.status === 'archived' &&
@@ -264,18 +285,11 @@ export function projectSessionWithOfflineInboxIntent<T extends OfflineInboxSessi
     if (session.snoozedUntil == null && session.snoozedAt == null) return session;
     return { ...session, snoozedUntil: null, snoozedAt: null };
   }
-  // Protect local projection from controller clocks trailing the remote host clock:
-  // taskSnoozeUntil treats `userSendAt > snoozedAt` as woken.
   const snoozedAt = maxIsoTimestamp(intent.createdAt, session.userSendAt);
   if (session.snoozedUntil === until && session.snoozedAt === snoozedAt) return session;
   return { ...session, snoozedUntil: until, snoozedAt };
 }
 
-/**
- * Evaluate whether a queued offline inbox intent should be replayed, dropped, or rejected
- * once the owning computer reconnects and returns fresh authoritative session state.
- * All activity comparisons stay strictly in the host's clock domain.
- */
 export function evaluateOfflineInboxIntentReplay(
   intent: OfflineInboxIntent,
   freshSession: OfflineInboxSessionSnapshot | null,
@@ -302,8 +316,6 @@ export function evaluateOfflineInboxIntentReplay(
           return { action: 'drop', reason: 'expired' };
         }
       }
-      // If the host received new user/automation input after our cached snapshot,
-      // new input wakes a snoozed task — drop the stale offline snooze.
       const userSendBaselineMs = Number.isFinite(baseUserSendMs) ? baseUserSendMs : baseActivityMs;
       if (
         Number.isFinite(freshUserSendMs) &&
@@ -318,7 +330,6 @@ export function evaluateOfflineInboxIntentReplay(
     return { action: 'apply-snooze', snoozedUntil: until };
   }
 
-  // kind === 'complete'
   if (freshSession.status === 'archived' || freshSession.status === 'deleted') {
     return { action: 'drop', reason: 'already-applied' };
   }

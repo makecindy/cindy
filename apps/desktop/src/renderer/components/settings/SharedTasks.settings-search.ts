@@ -9,6 +9,16 @@ export const sharedTasksSettings = defineSettings({
     sectionKey: 'sharedTask.manageSharing',
     keywordKeys: ['sharedTask.join', 'sharedTask.invitation'],
   },
+  guestDelegation: {
+    id: 'sharedTasks.guestDelegation',
+    tab: 'shared-tasks',
+    targetId: 'settings-search-target-shared-task-guest-delegation',
+    fallbackTargetId: 'settings-panel-shared-tasks',
+    titleKey: 'sharedTask.guestDelegation',
+    descriptionKey: 'sharedTask.guestDelegationHint',
+    sectionKey: 'sharedTask.manageSharing',
+    aliases: ['delegate', 'delegation', 'guest', '委派', '访客', '派活'],
+  },
 });
 
 export default {

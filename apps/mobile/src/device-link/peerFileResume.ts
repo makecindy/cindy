@@ -1,10 +1,3 @@
-/**
- * Bounded staging store for partial file-peer downloads cancelled mid-transfer by the user.
- * When the user reopens the same file within the retention window, `PeerFileTransport`
- * resumes from the saved byte offset via the existing `rangeReads` (`range: { start, end, version }`)
- * protocol instead of discarding already-transferred megabytes on cellular networks.
- */
-
 export const PARTIAL_RESUME_MAX_ENTRIES = 4;
 export const PARTIAL_RESUME_MAX_BYTES = 32 * 1024 * 1024;
 export const PARTIAL_RESUME_TTL_MS = 5 * 60_000;
@@ -51,7 +44,6 @@ export function createPeerFileResumeStore(options: PeerFileResumeStoreOptions = 
     try {
       entry.dispose();
     } catch {
-      /* Staging file cleanup is best-effort; process start sweeps leftovers. */
     }
   };
 
@@ -122,6 +114,11 @@ export function createPeerFileResumeStore(options: PeerFileResumeStoreOptions = 
       return true;
     },
 
+    peek(owner: string, device: string, url: string) {
+      pruneExpired();
+      return entries.get(partialDownloadKey(owner, device, url));
+    },
+
     take(owner: string, device: string, url: string): PartialPeerDownload | null {
       pruneExpired();
       const key = partialDownloadKey(owner, device, url);
@@ -163,3 +160,34 @@ export function createPeerFileResumeStore(options: PeerFileResumeStoreOptions = 
     },
   };
 }
+
+export function createPeerDownloadResumeStore() {
+  const files = createPeerFileResumeStore();
+  const videos = createPeerFileResumeStore({ maxBytes: 512 * 1024 ** 2, ttlMs: 6 * 60 * 60_000 });
+  return {
+    peekVideo: videos.peek,
+    save(input: SavePartialPeerDownloadInput) {
+      const video = input.mimeType.startsWith('video/');
+      const saved = (video ? videos : files).save(input);
+      if (saved) (video ? files : videos).discard(input.owner, input.device, input.url);
+      return saved;
+    },
+    take(owner: string, device: string, url: string) {
+      return videos.take(owner, device, url) ?? files.take(owner, device, url);
+    },
+    discard(owner: string, device: string, url: string) {
+      videos.discard(owner, device, url);
+      files.discard(owner, device, url);
+    },
+    clearForDevice(device: string) {
+      videos.clearForDevice(device);
+      files.clearForDevice(device);
+    },
+    clearAll() {
+      videos.clearAll();
+      files.clearAll();
+    },
+  };
+}
+
+export const peerDownloadResumes = createPeerDownloadResumeStore();

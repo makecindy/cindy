@@ -1,7 +1,3 @@
-/**
- * 读 SSH 主机此刻的资源（docs/product-rules/cindy-machines.md）。命令写死、只读、不接受任何输入，
- * 所以和读本机状态一样不走 ssh_exec 的审批。读不到的项是 null，不用近似值冒充。
- */
 import type { MachineStatus } from '@cindy/device-link';
 
 export const SSH_STATUS_COMMAND = [
@@ -13,11 +9,9 @@ export const SSH_STATUS_COMMAND = [
   'echo "cores=$(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo)"; grep -E "^(MemTotal|MemAvailable|MemFree|Buffers|Cached):" /proc/meminfo',
   'read -r load _ < /proc/loadavg; echo "load=$load"',
   'fi',
-  // 不用 awk：macOS 的 /bin/sh 解析不了命令替换里嵌套的引号。
   'set -- $(df -Pk "$HOME" | tail -1); echo "disk=$2 $4"',
 ].join('\n');
 
-/** macOS 的 os.freemem() 只算完全空闲的页，不含可回收的缓存，会把健康的电脑读成内存见底。 */
 export function parseVmStatAvailableBytes(output: string): number | null {
   const pageSize = Number(/page size of (\d+) bytes/.exec(output)?.[1]);
   const pages = (name: string) => Number(new RegExp(`^Pages ${name}:\\s+(\\d+)\\.`, 'm').exec(output)?.[1]);
@@ -41,7 +35,6 @@ function linuxAvailable(output: string): number | null {
 
 export interface SshHostStatus { os: string; arch: string; status: MachineStatus }
 
-/** null：那台不是能跑这段命令的系统（例如 Windows 的 OpenSSH），或输出认不出来。 */
 export function parseSshStatus(output: string, now = new Date()): SshHostStatus | null {
   const os = value(output, 'os');
   const cores = positive(value(output, 'cores'));

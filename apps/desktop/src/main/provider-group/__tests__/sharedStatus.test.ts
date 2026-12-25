@@ -74,11 +74,6 @@ describe('anonymous shared group status', () => {
     expect(env.readCaps).toHaveBeenCalledTimes(1);
   });
 
-  // A live answer from O can contain stale member directories: the outer
-  // provider:list stamp is fresh, so the anonymous projection must hide old
-  // busy/available states itself (provider-groups.md short-outage contract).
-  // Real readSharedGroupStatus entry; missing coverage was this inner budget,
-  // rather than a stale outer IPC reply. Unit, no real waits or extra wire data.
   it.each([
     { stale: true, remainingMs: 600_000 },
     { stale: false, remainingMs: 0 },
@@ -226,8 +221,6 @@ describe('anonymous shared group status', () => {
     const env = setup(['available', 'available']);
     env.readCaps.mockResolvedValue({ virtualWorkspace: true } as RemoteAgentCaps);
     expect(await readSharedGroupStatus(env.deps, 'anthropic')).toEqual(['available', 'needs-update']);
-    // A shared member is isolated by its host, but still needs reshareConsent so
-    // the anonymous status matches the actual guest-task admission check.
     env.view.config!.members[1].kind = 'share';
     expect(await readSharedGroupStatus(env.deps, 'anthropic')).toEqual(['available', 'needs-update']);
     env.readCaps.mockResolvedValue({ virtualWorkspace: true, reshareConsent: true } as RemoteAgentCaps);
@@ -235,7 +228,6 @@ describe('anonymous shared group status', () => {
     expect(await readSharedGroupStatus(env.deps, 'anthropic')).toEqual(['available', 'busy']);
   });
 
-  // 转分享(provider-sharing.md §4.3)：主人没同意过读状态的这个人时，分享来的电脑对他显示暂不可用，与实际分配一致。
   it('shows a shared-in computer as unavailable to a shared user its owner has not agreed to', async () => {
     const env = setup(['available', 'available', 'offline']);
     env.view.config!.members[1].kind = 'share';
@@ -244,16 +236,13 @@ describe('anonymous shared group status', () => {
     const reshareState: NonNullable<SharedGroupStatusDeps['reshareState']> = vi.fn((member) =>
       (member.kind === 'share' && !agreed ? 'unavailable' : null));
     expect(await readSharedGroupStatus({ ...env.deps, reshareState }, 'anthropic')).toEqual(['available', 'unavailable', 'offline']);
-    // 离线的照实显示离线；不再为没同意的那台探测能力。
     expect(reshareState).toHaveBeenCalledTimes(2);
     expect(env.readCaps).not.toHaveBeenCalled();
     agreed = true;
     env.readCaps.mockResolvedValue({ virtualWorkspace: true, reshareConsent: true } as RemoteAgentCaps);
-    // 同意后照常显示(这台在跑任务，显示忙碌)。
     expect(await readSharedGroupStatus({ ...env.deps, reshareState }, 'anthropic')).toEqual(['available', 'busy', 'offline']);
   });
 
-  // 受邀者看到的是电脑不是账号(provider-groups.md §10，2026-10-15)：同一台电脑的几个账号合成一项，取最能接任务的状态。
   it('lists one state per computer, taking the most usable account of each computer', async () => {
     const env = setup(['available', 'cooling', 'full', 'offline', 'cooling', 'paused']);
     const members = env.view.config!.members;
@@ -261,7 +250,6 @@ describe('anonymous shared group status', () => {
     for (const index of [3, 4]) {
       Object.assign(members[index], { kind: 'share', agentDeviceId: `share:s${index}`, hostDeviceId: 'kai-pc' });
     }
-    // 本机；同一台(冷却 + 满载仍能接 → 忙碌)；Kai 的那台(离线 + 冷却 → 冷却)；暂停的那台。
     expect(await readSharedGroupStatus(env.deps, 'anthropic')).toEqual(['available', 'busy', 'cooling', 'paused']);
   });
 

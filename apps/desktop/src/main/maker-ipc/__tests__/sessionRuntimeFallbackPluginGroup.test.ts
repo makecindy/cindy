@@ -1,11 +1,3 @@
-/**
- * 生产入口与可观察结果：createSessionRuntimeFallback 对绑定模型组的任务执行自动接替（内置↔插件引擎、
- * 插件引擎→另一插件引擎、同插件引擎换模型），提交后推进模型组绑定。
- * 规则依据：2026-11-27 全系统放开插件引擎；模型组恢复路径必须对 acp 会话与 acp 候选同等生效。
- * 覆盖缺口：此前 sessionRuntimeFallback 仅对 source='bot' 读取 acp 行，且排除 agentKind==='acp'
- * 参与模型组恢复与绑定更新。
- * 最小失败输入与 tier：unit（内存 SQLite sessions 表 + createSessionRuntimeFallback）。
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
@@ -33,8 +25,13 @@ import { sessions } from '../../localDb/schema.js';
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion.js';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../../shared/modelGroups.js';
 import { computeModelGroupSwitchOffer } from '../../model-groups/switchOffer.js';
-import type { performSessionAgentSwitch as switchImplementation } from '../sessionAgentSwitchHandler.js';
+import {
+  performSessionAgentSwitch as realPerformSessionAgentSwitch,
+  type MakerSessionAgentSwitchHandlerDeps,
+  type performSessionAgentSwitch as switchImplementation,
+} from '../sessionAgentSwitchHandler.js';
 import { createSessionRuntimeFallback, type FallbackRouteProfile } from '../sessionRuntimeFallback.js';
+import { throwContextUsageUnknownError } from '../contextUsageUnknownError.js';
 import {
   FAILED_ROUTE_COOLDOWN_MS, getSessionRuntimeControlSnapshot, recordFailedSessionRuntimeFallbackCandidate,
   startSessionRuntimeFallbackTurn, type SessionRuntimeProfile,
@@ -70,9 +67,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     sqlite.close();
   });
 
-  // Test value (unit): createSessionRuntimeFallback must attempt the banner's verified source even when a prior
-  // automatic attempt put it in visitedRoutes; failure must not advance to another configured source (§6.1).
-  // Existing tests had an empty visited set. This one fails before the fix with the minimal nonempty set.
   it('applies the verified manual banner source despite visitedRoutes and never advances on failure', async () => {
     sqlite.prepare(
       `INSERT INTO sessions (id, source, status, agent_kind, model, provider_id, effort)
@@ -148,8 +142,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     }));
   });
 
-  // §4.1, unit: B commits its route then refuses bootstrap for quota. The previous startup
-  // coverage refused a send before the switch committed. Resume only after C accepts the switch.
   it.each([true, false])('reaches the third companion source after the second hits its limit (bound=%s)', async bound => {
     const id = `companion-quota-${bound}`;
     sqlite.prepare('INSERT INTO sessions (id, source) VALUES (?, ?)').run(id, 'bot');
@@ -196,6 +188,139 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     if (bound) expect(readGroup).toHaveBeenLastCalledWith(id, second, expect.any(Array),
       expect.objectContaining({ providerGroupExhausted: true }), 1);
     expect(control().effectiveOverride).toMatchObject({ model: 'gpt', providerId: 'openai' });
+  });
+
+  it('advances past a cooling provider group candidate during bootstrap without marking the whole group exhausted', async () => {
+    const id = 'companion-cooling-bootstrap';
+    sqlite.prepare('INSERT INTO sessions (id, source) VALUES (?, ?)').run(id, 'bot');
+    const first: FallbackRouteProfile = {
+      agentKind: 'claude-code', providerId: 'claude', agentDeviceId: 'first', model: 'claude-fable-5-2', effort: null, fastMode: false,
+    };
+    const second = { ...first, agentDeviceId: 'second' };
+    const third: FallbackRouteProfile = { ...first, agentKind: 'codex', providerId: 'openai', agentDeviceId: null, model: 'gpt' };
+    const control = () => getSessionRuntimeControlSnapshot(id);
+    const eligible = () => [second, third].find(route => !control().visitedRoutes.includes(modelGroupCandidateKey({
+      ...route, providerId: route.providerId ?? '',
+    }))) ?? null;
+    const switchAgent = vi.fn<typeof switchImplementation>(async (_deps, target) => ({
+      switched: true,
+      agentKind: target.model === second.model ? second.agentKind : third.agentKind,
+      model: String(target.model),
+      engineReady: target.model === third.model,
+      ...(target.model === second.model
+        ? { bootstrapError: '[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=1900000000000' }
+        : {}),
+    }));
+    const readGroup = vi.fn(async () => ({ candidate: eligible() }));
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn() },
+      readSessionRuntimeProfiles: async () => ({ effective: first, control: control() }),
+      canApplyAutomaticRuntimeSelection: (_id, generation) => control().generation === generation,
+      readBotFallbackCandidate: async () => ({ isBot: true, candidate: eligible() }),
+      readModelGroupFallbackCandidate: readGroup,
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: vi.fn(),
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: switchAgent,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    expect(await fallback(id, 1, 1, true, () => true, { accountUnavailable: false, hasImages: false }))
+      .toMatchObject({ outcome: 'switched' });
+    expect(switchAgent.mock.calls.map(([, target]) => [target.model, target.agentDeviceId]))
+      .toEqual([['claude-fable-5-2', 'second'], ['gpt', null]]);
+    expect(readGroup).toHaveBeenLastCalledWith(id, second, expect.any(Array),
+      expect.objectContaining({ accountUnavailable: false, providerGroupExhausted: undefined }), 1);
+    expect(control().effectiveOverride).toMatchObject({ model: 'gpt', providerId: 'openai' });
+  });
+
+  it('keeps the original offline device excluded after a different device refuses bootstrap for quota', async () => {
+    const sessionId = 'offline-device-then-quota';
+    sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sessionId);
+    const offline: ModelGroupCandidate = { agentKind: 'codex', providerId: 'offline-primary', model: 'gpt', agentDeviceId: 'offline' };
+    const offlineBackup = { ...offline, providerId: 'offline-backup' };
+    const quota = { ...offline, providerId: 'quota-provider', agentDeviceId: 'online' };
+    const onlineBackup = { ...quota, providerId: 'online-backup' };
+    const candidates = [offline, offlineBackup, quota, onlineBackup];
+    const selection = { type: 'route', id: 'r1' } as const;
+    let pickedKey = modelGroupCandidateKey(offline);
+    const control = () => getSessionRuntimeControlSnapshot(sessionId);
+    const recorded: string[] = [];
+    const offerDeps = {
+      readBinding: () => ({ selection, pickedKey, at: 1 }),
+      readSession: async () => ({ ...offline, source: 'desktop' as const, remoteHostId: null, orcaRole: null }),
+      isShared: () => false,
+      hasGoal: async () => false,
+      config: () => ({ routes: [{ id: 'r1', name: 'route', strategy: 'order' as const, candidates }] }),
+      candidateFacts: async () => candidates.map(({ providerId }) => ({
+        available: true, modelName: 'GPT', sourceName: providerId, windows: null,
+      })),
+      now: () => 1,
+    };
+    const switchAgent = vi.fn<typeof switchImplementation>(async (_deps, target) => ({
+      switched: true,
+      agentKind: 'codex',
+      model: 'gpt',
+      engineReady: target.providerId === onlineBackup.providerId,
+      ...(target.providerId === quota.providerId ? { bootstrapError: '[SUBSCRIPTION_ACCOUNT_LIMITED] exhausted' } : {}),
+    }));
+    const applyRuntimeSelection = vi.fn(async () => ({ deferred: false, superseded: false }));
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn() },
+      readSessionRuntimeProfiles: async () => ({
+        effective: { ...offline, agentKind: 'codex', agentDeviceId: 'offline', effort: null, fastMode: false }, control: control(),
+      }),
+      canApplyAutomaticRuntimeSelection: (_id, generation) => control().generation === generation,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: async (_id, current, visited, recovery) => {
+        const picked = await computeModelGroupSwitchOffer(offerDeps, sessionId, {
+          ...recovery,
+          current: { ...current, agentKind: 'codex', providerId: current.providerId! },
+          visited: new Set(visited),
+          recordUnavailable: (candidate) => {
+            recorded.push(candidate.providerId);
+            recordFailedSessionRuntimeFallbackCandidate(sessionId, control().generation, {
+              ...candidate, agentKind: dbToMakerEngineKind(candidate.agentKind), agentDeviceId: candidate.agentDeviceId ?? null,
+            });
+          },
+        });
+        if (!picked) return { candidate: null };
+        return {
+          candidate: {
+            ...picked, agentKind: 'codex', agentDeviceId: picked.agentDeviceId ?? null, effort: null, fastMode: false,
+          },
+          bindCommittedRoute: () => { pickedKey = modelGroupCandidateKey(picked); },
+        };
+      },
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: applyRuntimeSelection,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: switchAgent,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    const result = await fallback(sessionId, 1, 1, true, () => true, {
+      accountUnavailable: true, hasImages: false, locationUnavailable: true,
+    });
+    expect(result.outcome).toBe('switched');
+    expect(switchAgent.mock.calls.map(([, target]) => target.providerId)).toEqual([quota.providerId]);
+    expect(applyRuntimeSelection).toHaveBeenCalledExactlyOnceWith(
+      sessionId, onlineBackup.model, onlineBackup.providerId, expect.anything(), expect.anything(),
+    );
+    expect(recorded).toContain(offlineBackup.providerId);
+    expect(recorded).not.toContain(onlineBackup.providerId);
   });
 
   it('switches a built-in model-group session onto a plugin engine candidate and updates group binding', async () => {
@@ -280,7 +405,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     const performSessionAgentSwitch = vi.fn(async () => ({ switched: true, engineReady: true }));
     const crossFallback = createSessionRuntimeFallback({
       maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
-      // Real readSessionRuntimeProfiles returns null for acp sessions.
       readSessionRuntimeProfiles: async () => null,
       canApplyAutomaticRuntimeSelection: () => true,
       readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
@@ -390,10 +514,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     ]);
   });
 
-  // PR #13634 review, unit: Smart Routing account sources. Two accounts of one provider share engine,
-  // provider and model, so only the account differs. The first one fails to start and the chain moves
-  // to the second. The committed route and the account bound at commit must both be the second's;
-  // the old code kept the first candidate's callbacks and ran an account-only change as a no-op.
   it('moves between local accounts of one provider through a real switch and commits the account that took over', async () => {
     sqlite.prepare(
       `INSERT INTO sessions (id, source, status, agent_kind, model, provider_id, effort)
@@ -411,7 +531,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     let boundAccount = 'first';
     const bootstrap = vi.fn(() => [routedAccount, boundAccount]);
     const performSessionAgentSwitch = vi.fn<typeof switchImplementation>(async (_deps, params) => {
-      // This port starts the new engine inside the switch, not after returning.
       await params.localSubscriptionAccount?.commit();
       bootstrap();
       return { switched: true, engineReady: true } as Awaited<ReturnType<typeof switchImplementation>>;
@@ -426,7 +545,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
       canApplyAutomaticRuntimeSelection: () => true,
       readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
       readModelGroupFallbackCandidate: async (sessionId, _current, visited, recovery) => {
-        // Use the production picker against the actual session runtime's visited set.
         const offer = await computeModelGroupSwitchOffer({
           readBinding: () => ({ selection, pickedKey: modelGroupCandidateKey(candidates[0]!), at: 1 }),
           readSession: async () => source,
@@ -484,13 +602,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     expect(control.effectiveOverride).not.toHaveProperty('accountId');
   });
 
-  // Test value (unit): 2026-11-29 user report, reproduced on a test build — a companion's Kimi route had three
-  // sources; after the second one failed, the next message's takeover went straight back to the first (dead a
-  // few minutes earlier) and waited out its reconnects again before reaching the third. A new message clears
-  // visitedRoutes (§4.2, 2026-11-26), so the recent failure must survive separately. Entry: the production
-  // fallback with the real group offer. Minimal failing input: A failed, a new turn, B fails → C, not A.
-  // PR #13955 review: when a new turn has an image, the same minimum setup must use A if only A accepts
-  // images. If C also accepts images, the cooldown still sends the turn to C.
   it.each([
     { name: 'skips a source that failed this task recently', cOff: false, visionSources: [], expected: 'src-c' },
     { name: 'returns to it when nothing else can serve', cOff: true, visionSources: [], expected: 'src-a' },
@@ -580,9 +691,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  // Test value (unit): zero-output channel overload fallback switches cross-engine (e.g. codex -> acp)
-  // and must forward retryClientId to performSessionAgentSwitch so replay handoff excludes the persisted
-  // user prompt that the channel replays verbatim on the new engine.
   it('forwards retryClientId from groupRecovery to cross-engine performSessionAgentSwitch', async () => {
     const id = 's-retry-client-id';
     sqlite.prepare(
@@ -661,5 +769,675 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
         routeChangeAttribution: { by: 'model-group', reason: 'overload' },
       }),
     );
+  });
+
+  it.each(['empty-group-initially', 'exhausted-after-group-candidate-fails'] as const)(
+    'falls back to companion static backup chain when Smart Routing is %s',
+    async (mode) => {
+      const id = `bot-group-exhaust-${mode}`;
+      sqlite.prepare(
+        `INSERT INTO sessions (id, source, status, agent_kind, model, provider_id, effort)
+         VALUES (?, 'bot', 'active', 'pi', 'group-a', 'src-a', '')`,
+      ).run(id);
+      const current: FallbackRouteProfile = {
+        agentKind: 'pi', agentDeviceId: null, model: 'group-a', providerId: 'src-a', effort: null, fastMode: false,
+      };
+      const groupCandidate: FallbackRouteProfile = {
+        agentKind: 'pi', agentDeviceId: null, model: 'group-b', providerId: 'src-b', effort: null, fastMode: false,
+      };
+      const botBackup: FallbackRouteProfile = {
+        agentKind: 'pi', agentDeviceId: null, model: 'bot-backup', providerId: 'src-c', effort: null, fastMode: false,
+      };
+      let groupCalls = 0;
+      const readGroup = vi.fn(async () => {
+        groupCalls += 1;
+        if (mode === 'exhausted-after-group-candidate-fails' && groupCalls === 1) {
+          return { candidate: groupCandidate, labels: { from: 'A', to: 'B' } };
+        }
+        return { candidate: null };
+      });
+      const readBot = vi.fn(async () => ({ isBot: true, candidate: botBackup }));
+      const apply = vi.fn(async (_sid: string, model: string, ..._rest: unknown[]) => {
+        if (model === 'group-b') throw new Error('group source B failed to apply');
+        return { deferred: false, superseded: false };
+      });
+      const fallback = createSessionRuntimeFallback({
+        maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
+        readSessionRuntimeProfiles: async () => ({ effective: current, control: getSessionRuntimeControlSnapshot(id) }),
+        canApplyAutomaticRuntimeSelection: () => true,
+        readBotFallbackCandidate: readBot,
+        readModelGroupFallbackCandidate: readGroup,
+        readSessionAgentDeviceId: async () => null,
+        readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+        getDesktopProviderService: vi.fn() as never,
+        pendingSessionRuntimeFallbackRebuilds: new Map(),
+        applySessionRuntimeSelection: apply as never,
+        getPendingCredentialSwitchTarget: () => null,
+        clearPendingCredentialSwitchForSession: vi.fn(),
+        broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+        agentSwitchDeps: {} as never,
+        performSessionAgentSwitch: vi.fn() as never,
+        runtimeSelectionRequiresModelWindowConfirmation: () => false,
+        log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+      });
+
+      const result = await fallback(id, 1, 1, true, () => true, {
+        accountUnavailable: true,
+        hasImages: false,
+      });
+      expect(result).toEqual({ session: null, outcome: 'switched', sourceSwitch: { from: 'group-a', to: 'bot-backup' } });
+      expect(apply).toHaveBeenLastCalledWith(
+        id,
+        'bot-backup',
+        'src-c',
+        expect.anything(),
+        expect.objectContaining({
+          routeChangeAttribution: expect.objectContaining({ by: 'fallback' }),
+        }),
+      );
+      expect(apply.mock.calls.at(-1)?.[4]).not.toHaveProperty('persistRoute', true);
+    },
+  );
+
+  it('forwards standalone retryClientId during cross-engine companion static fallback when groupRecovery is undefined', async () => {
+    const id = 'bot-static-cross-engine-retry-id';
+    const current: FallbackRouteProfile = {
+      agentKind: 'pi', agentDeviceId: null, model: 'claude-sonnet', providerId: 'anthropic', effort: null, fastMode: false,
+    };
+    const backup: FallbackRouteProfile = {
+      agentKind: 'codex', agentDeviceId: null, model: 'gpt-5.4', providerId: 'openai-backup', effort: null, fastMode: false,
+    };
+    const performSwitch = vi.fn(async () => ({ switched: true, engineReady: true })) as unknown as typeof switchImplementation;
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
+      readSessionRuntimeProfiles: async () => ({ effective: current, control: getSessionRuntimeControlSnapshot(id) }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => ({ isBot: true, candidate: backup }),
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: vi.fn() as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: performSwitch as never,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+
+    const result = await fallback(id, 1, 1, true, () => true, undefined, 'auth', 'bot-replay-1');
+    expect(result).toEqual({ session: null, outcome: 'switched', sourceSwitch: { from: 'claude-sonnet', to: 'gpt-5.4' } });
+    expect(performSwitch).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        sessionId: id,
+        targetAgentKind: 'codex',
+        retryClientId: 'bot-replay-1',
+        routeChangeAttribution: { by: 'fallback', reason: 'auth' },
+      }),
+    );
+  });
+
+  it('releases a foreign provider-group binding after in-place fallback detachment on the same remote computer', async () => {
+    const id = 'remote-inplace-detach-provider-group';
+    const current: FallbackRouteProfile = {
+      agentKind: 'claude-code', agentDeviceId: 'studio', model: 'claude-opus-5-5', providerId: 'anthropic', effort: null, fastMode: false,
+    };
+    const bindCommittedRoute = vi.fn();
+    const releaseProviderGroup = vi.fn(async () => {});
+    const apply = vi.fn(async () => ({
+      deferred: false,
+      superseded: false,
+      persistedRoute: true as const,
+      effectiveModelId: 'claude-opus-5-5',
+      effectiveProviderId: 'anthropic',
+    }));
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
+      readSessionRuntimeProfiles: async () => ({ effective: current, control: getSessionRuntimeControlSnapshot(id) }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: async () => ({
+        candidate: current,
+        labels: { from: 'Mac mini', to: 'Mac Studio' },
+        bindCommittedRoute,
+      }),
+      readSessionAgentDeviceId: async () => 'studio',
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: apply as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: vi.fn() as never,
+      releaseProviderGroup,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+
+    const result = await fallback(id, 1, 1, true, () => true, {
+      retrySameSource: false,
+      accountUnavailable: true,
+      providerGroupMemberBlocked: true,
+      hasImages: false,
+    }, 'fallback');
+
+    expect(result).toEqual({ session: null, outcome: 'switched', sourceSwitch: { from: 'Mac mini', to: 'Mac Studio' } });
+    expect(bindCommittedRoute).toHaveBeenCalledWith(expect.objectContaining({
+      agentDeviceId: 'studio',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+    }));
+    expect(releaseProviderGroup).toHaveBeenCalledExactlyOnceWith(id, {
+      agentDeviceId: 'studio',
+      providerId: 'anthropic',
+    });
+  });
+
+  it('rebuilds cleanly via performSessionAgentSwitch on same-engine safety-refusal switches', async () => {
+    const id = 'same-engine-safety-rebuild';
+    const current: FallbackRouteProfile = {
+      agentKind: 'pi', agentDeviceId: null, model: 'openai/gpt-5.4', providerId: 'xd', effort: null, fastMode: false,
+    };
+    const next: FallbackRouteProfile = {
+      agentKind: 'pi', agentDeviceId: null, model: 'claude-opus-4-6', providerId: 'xd', effort: null, fastMode: false,
+    };
+    const performSwitch = vi.fn(async () => ({ switched: true, engineReady: true })) as unknown as typeof switchImplementation;
+    const apply = vi.fn();
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
+      readSessionRuntimeProfiles: async () => ({ effective: current, control: getSessionRuntimeControlSnapshot(id) }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: async () => ({
+        candidate: next,
+        labels: { from: 'GPT-5.4 · XD', to: 'Claude Opus 4.6 · XD' },
+      }),
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: apply as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: performSwitch as never,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+
+    const result = await fallback(id, 1, 1, true, () => true, {
+      retrySameSource: false,
+      accountUnavailable: false,
+      excludeCurrentModel: true,
+      retryClientId: 'refused-user-msg',
+      hasImages: false,
+    }, 'provider_safety_refusal');
+
+    expect(result).toEqual({ session: null, outcome: 'switched', sourceSwitch: { from: 'GPT-5.4 · XD', to: 'Claude Opus 4.6 · XD' } });
+    expect(apply).not.toHaveBeenCalled();
+    expect(performSwitch).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        sessionId: id,
+        targetAgentKind: 'pi',
+        model: 'claude-opus-4-6',
+        applyNow: true,
+        cleanSafetyRebuild: true,
+        retryClientId: 'refused-user-msg',
+        routeChangeAttribution: { by: 'model-group', reason: 'provider_safety_refusal' },
+      }),
+    );
+  });
+
+  it.each([
+    ['offline remote device', '[REMOTE_AGENT_OFFLINE] remote computer offline'],
+    ['out of credit', 'HTTP 402 Payment Required: insufficient_balance'],
+    ['unreachable codex account service', '[CODEX_ACCOUNT_SERVICE_UNREACHABLE] account/rateLimits/read timed out'],
+    ['missing model on backup', 'model_not_found: gpt-6.2-sol unavailable'],
+  ])('advances past a recoverable bootstrap failure (%s) on Candidate #2 to Candidate #3 and notifies onCandidateFailed', async (_label, bootstrapError) => {
+    const id = `multi-hop-bootstrap-${_label.replace(/\s+/g, '-')}`;
+    sqlite.prepare('INSERT INTO sessions (id, source) VALUES (?, ?)').run(id, 'desktop');
+    const first: FallbackRouteProfile = {
+      agentKind: 'codex', providerId: 'openai', agentDeviceId: null, model: 'gpt-6.2-sol', effort: null, fastMode: false,
+    };
+    const second: FallbackRouteProfile = {
+      agentKind: 'codex', providerId: 'openai', agentDeviceId: 'studio-a', model: 'gpt-6.2-sol', effort: null, fastMode: false,
+    };
+    const third: FallbackRouteProfile = {
+      agentKind: 'claude-code', providerId: 'anthropic', agentDeviceId: null, model: 'claude-opus-5-5', effort: null, fastMode: false,
+    };
+    const control = () => getSessionRuntimeControlSnapshot(id);
+    const eligible = () => [second, third].find((route) => !control().visitedRoutes.includes(modelGroupCandidateKey({
+      agentKind: route.agentKind === 'claude-code' ? 'cc' : route.agentKind,
+      providerId: route.providerId ?? '',
+      model: route.model,
+      agentDeviceId: route.agentDeviceId ?? undefined,
+    }))) ?? null;
+    const onCandidateFailed = vi.fn();
+    const switchAgent = vi.fn<typeof switchImplementation>(async (_deps, target) => ({
+      switched: true,
+      agentKind: target.model === second.model ? second.agentKind : third.agentKind,
+      model: String(target.model),
+      engineReady: target.model === third.model,
+      ...(target.model === second.model ? { bootstrapError } : {}),
+    }));
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn() },
+      readSessionRuntimeProfiles: async () => ({ effective: first, control: control() }),
+      canApplyAutomaticRuntimeSelection: (_id, generation) => control().generation === generation,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: async () => ({ candidate: eligible() }),
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: vi.fn() as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: switchAgent,
+      onCandidateFailed,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+
+    const result = await fallback(id, 1, 1, true, () => true, {
+      accountUnavailable: true,
+      hasImages: false,
+    });
+    expect(result).toMatchObject({ outcome: 'switched' });
+    expect(switchAgent.mock.calls.map(([, target]) => [target.model, target.agentDeviceId])).toEqual([
+      ['gpt-6.2-sol', 'studio-a'],
+      ['claude-opus-5-5', null],
+    ]);
+    expect(onCandidateFailed).toHaveBeenCalledWith(
+      second,
+      expect.objectContaining({ reason: 'LAZY_CREATE_FAILED', message: bootstrapError }),
+    );
+  });
+
+  it('never falls through to unfiltered companion fallback chains during safety-refusal recovery', async () => {
+    const id = 'companion-safety-no-bot-fallback';
+    sqlite.prepare(
+      `INSERT INTO sessions (id, source, status, agent_kind, model, provider_id, effort)
+       VALUES (?, 'bot', 'active', 'codex', 'gpt-5.4', 'openai-a', '')`,
+    ).run(id);
+    const current: FallbackRouteProfile = {
+      agentKind: 'codex', agentDeviceId: null, model: 'gpt-5.4', providerId: 'openai-a', effort: null, fastMode: false,
+    };
+    const sameModelOnOtherAccount: FallbackRouteProfile = {
+      agentKind: 'codex', agentDeviceId: 'studio', model: 'gpt-5.4', providerId: 'openai-b', effort: null, fastMode: false,
+    };
+    const readBot = vi.fn(async () => ({ isBot: true, candidate: sameModelOnOtherAccount }));
+    const performSwitch = vi.fn(async () => ({ switched: true, engineReady: true })) as unknown as typeof switchImplementation;
+    const apply = vi.fn();
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
+      readSessionRuntimeProfiles: async () => ({ effective: current, control: getSessionRuntimeControlSnapshot(id) }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: readBot,
+      readModelGroupFallbackCandidate: async () => ({ candidate: null }),
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: apply as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: performSwitch as never,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+
+    const result = await fallback(id, 1, 1, true, () => true, {
+      retrySameSource: false,
+      accountUnavailable: false,
+      excludeCurrentModel: true,
+      retryClientId: 'u-refused',
+      refusedTurnClientId: 'u-refused',
+      hasImages: false,
+    }, 'provider_safety_refusal');
+
+    expect(result).toEqual({ session: null, outcome: 'exhausted' });
+    expect(readBot).not.toHaveBeenCalled();
+    expect(performSwitch).not.toHaveBeenCalled();
+    expect(apply).not.toHaveBeenCalled();
+
+    const failingGroupCandidate: FallbackRouteProfile = {
+      agentKind: 'claude-code', agentDeviceId: null, model: 'claude-opus-4-6', providerId: 'anthropic', effort: null, fastMode: false,
+    };
+    let groupCalls = 0;
+    const fallbackAfterGroupFailure = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
+      readSessionRuntimeProfiles: async () => ({ effective: current, control: getSessionRuntimeControlSnapshot(id) }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: readBot,
+      readModelGroupFallbackCandidate: async () => {
+        groupCalls += 1;
+        return groupCalls === 1 ? { candidate: failingGroupCandidate } : { candidate: null };
+      },
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: apply as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: vi.fn(async () => ({ switched: false, engineReady: false })) as never,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+
+    const afterGroupFailure = await fallbackAfterGroupFailure(id, 1, 1, true, () => true, {
+      retrySameSource: false,
+      accountUnavailable: false,
+      excludeCurrentModel: true,
+      retryClientId: 'u-refused',
+      refusedTurnClientId: 'u-refused',
+      hasImages: false,
+    }, 'provider_safety_refusal');
+
+    expect(afterGroupFailure).toEqual({ session: null, outcome: 'exhausted' });
+    expect(readBot).not.toHaveBeenCalled();
+  });
+
+  it('recovers same-engine SSH safety refusals via clean safety rebuild without SSH_HARNESS_SWITCH_UNSUPPORTED', async () => {
+    const id = 'ssh-same-engine-safety-rebuild';
+    const current: FallbackRouteProfile = {
+      agentKind: 'claude-code', agentDeviceId: null, model: 'claude-opus-4-6', providerId: 'anthropic', effort: null, fastMode: false,
+    };
+    const next: FallbackRouteProfile = {
+      agentKind: 'claude-code', agentDeviceId: null, model: 'claude-sonnet-4-6', providerId: 'anthropic', effort: null, fastMode: false,
+    };
+    const assertModelRouteUsable = vi.fn(async () => undefined);
+    const closeSession = vi.fn(async () => {});
+    const applyAgentSwitchToDb = vi.fn(async () => {});
+    const setPendingHandoff = vi.fn();
+    const bootstrapSwitchedSession = vi.fn(async () => {});
+    const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = {
+      assertModelRouteUsable,
+      getSessionRow: async () => ({
+        id,
+        agentKind: 'cc',
+        model: 'claude-opus-4-6',
+        providerId: 'anthropic',
+        effort: null,
+        status: 'active',
+        remoteHostId: 'ssh-host-1',
+        orcaRole: null,
+        orcaRemoteLead: null,
+        sdkSessionId: 'ssh-sdk-1',
+        contextTokens: 1200,
+        planModeEnabled: false,
+        workingDir: '/remote/repo',
+        source: 'desktop',
+        agentDeviceId: null,
+        permissionMode: 'ask',
+        scheduledModelBaseline: null,
+      }),
+      getLiveSession: () => ({
+        isTurnRunning: () => false,
+        getUsageSnapshot: () => ({ contextTokens: 1200, contextWindow: 200_000 }),
+      }),
+      closeSession,
+      listMessagesForHandoff: async () => [
+        { role: 'user', clientId: 'u1', content: 'Normal request', createdAt: 1 },
+        { role: 'assistant', content: 'Normal answer', createdAt: 2 },
+        { role: 'user', clientId: 'u2', content: 'Refused request', createdAt: 3 },
+        { role: 'assistant', content: 'Blocked partial reply', createdAt: 4 },
+      ],
+      applyAgentSwitchToDb,
+      setSessionProvider: vi.fn(),
+      insertBoundaryMessage: vi.fn(async () => 'boundary-1'),
+      applyResumeFallbackAtomically: vi.fn(async () => {}),
+      setPendingHandoff,
+      bootstrapSwitchedSession,
+      withCloseSuppressed: async (_sessionId, fn) => fn(),
+      log: { info: vi.fn(), warn: vi.fn() },
+    };
+
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
+      readSessionRuntimeProfiles: async () => ({ effective: current, control: getSessionRuntimeControlSnapshot(id) }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: async () => ({
+        candidate: next,
+        labels: { from: 'Claude Opus 4.6 · Anthropic', to: 'Claude Sonnet 4.6 · Anthropic' },
+      }),
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: vi.fn() as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      agentSwitchDeps,
+      performSessionAgentSwitch: realPerformSessionAgentSwitch,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+
+    const result = await fallback(id, 1, 1, true, () => true, {
+      retrySameSource: false,
+      accountUnavailable: false,
+      excludeCurrentModel: true,
+      retryClientId: 'u2',
+      refusedTurnClientId: 'u2',
+      hasImages: false,
+    }, 'provider_safety_refusal');
+
+    expect(result).toEqual({
+      session: null,
+      outcome: 'switched',
+      sourceSwitch: { from: 'Claude Opus 4.6 · Anthropic', to: 'Claude Sonnet 4.6 · Anthropic' },
+    });
+    expect(assertModelRouteUsable).toHaveBeenCalledWith('claude-code', 'claude-sonnet-4-6', 'anthropic', id, null, 'ssh-host-1');
+    expect(closeSession).toHaveBeenCalledWith(id);
+    expect(applyAgentSwitchToDb).toHaveBeenCalledWith(id, expect.objectContaining({
+      agentKind: 'cc',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+      sdkSessionId: null,
+    }));
+    expect(setPendingHandoff).toHaveBeenCalledWith(
+      id,
+      expect.not.stringContaining('Blocked partial reply'),
+      undefined,
+      expect.anything(),
+      { cleanSafetyRebuild: true },
+    );
+    expect(bootstrapSwitchedSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses clean handoff rebuild when same-engine smart-route fallback hits MODEL_CONTEXT_USAGE_UNKNOWN without cooling the healthy target', async () => {
+    const id = 's-pi-window-gate';
+    sqlite.prepare(
+      `INSERT INTO sessions (id, source, status, agent_kind, model, provider_id, effort)
+       VALUES (?, 'desktop', 'active', 'pi', 'broke-model', 'fallback-broke', '')`,
+    ).run(id);
+    const generation = getSessionRuntimeControlSnapshot(id).generation;
+    const onCandidateFailed = vi.fn();
+    const applySessionRuntimeSelection = vi.fn(async () => {
+      throw Object.assign(
+        new Error('[MODEL_CONTEXT_USAGE_UNKNOWN] current context usage is unknown and the target window cannot be verified to retain it'),
+        { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' },
+      );
+    });
+    const closeSession = vi.fn(async () => {});
+    const applyAgentSwitchToDb = vi.fn(async () => {});
+    const setPendingHandoff = vi.fn();
+    const bootstrapSwitchedSession = vi.fn(async () => {});
+    const agentSwitchDeps = {
+      getSessionRow: async () => ({
+        id,
+        source: 'desktop',
+        status: 'active',
+        agentKind: 'pi',
+        model: 'broke-model',
+        providerId: 'fallback-broke',
+        sdkSessionId: 'pi-session-1',
+        effort: '',
+        fastMode: false,
+        permissionMode: 'default',
+        remoteHostId: null,
+        agentDeviceId: null,
+        orcaRole: null,
+        orcaRemoteLead: null,
+        contextTokens: 0,
+        scheduledModelBaseline: null,
+      }),
+      getLiveSession: () => ({ agentKind: 'pi', isTurnRunning: () => false }),
+      listMessagesForHandoff: async () => [
+        { id: 'm1', clientId: 'u1', role: 'user', content: { text: 'Reply OK' }, createdAt: '2026-12-21T00:00:00Z' },
+      ],
+      withCloseSuppressed: async <T,>(_sid: string, fn: () => Promise<T>) => fn(),
+      closeSession,
+      applyAgentSwitchToDb,
+      setSessionProvider: vi.fn(),
+      insertBoundaryMessage: vi.fn(async () => 'b1'),
+      setPendingHandoff,
+      bootstrapSwitchedSession,
+      broadcastSessionPatched: vi.fn(),
+      broadcastRuntimeProjection: vi.fn(async () => {}),
+      log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as Parameters<typeof realPerformSessionAgentSwitch>[0];
+
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => ({ agentKind: 'pi', remoteHostId: null }), closeSession: vi.fn(async () => {}) },
+      readSessionRuntimeProfiles: async () => ({
+        effective: {
+          agentKind: 'pi',
+          agentDeviceId: null,
+          model: 'broke-model',
+          providerId: 'fallback-broke',
+          effort: null,
+          fastMode: false,
+        },
+        control: { pending: null, generation, visitedRoutes: [], fallbackHop: 0 },
+      }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: async () => ({
+        candidate: {
+          agentKind: 'pi',
+          agentDeviceId: null,
+          model: 'healthy-model',
+          providerId: 'fallback-healthy',
+          effort: null,
+          fastMode: false,
+        },
+        labels: { from: 'broke-model · Fallback-Broke', to: 'healthy-model · Fallback-Healthy' },
+      }),
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: applySessionRuntimeSelection as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      agentSwitchDeps,
+      performSessionAgentSwitch: realPerformSessionAgentSwitch,
+      onCandidateFailed,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+
+    const result = await fallback(id, 1, 1, true, () => true, {
+      retrySameSource: false,
+      accountUnavailable: true,
+      hasImages: false,
+    }, 'usage-limit');
+
+    expect(result).toMatchObject({
+      outcome: 'switched',
+      sourceSwitch: { from: 'broke-model · Fallback-Broke', to: 'healthy-model · Fallback-Healthy' },
+    });
+    expect(applySessionRuntimeSelection).toHaveBeenCalledTimes(1);
+    expect(onCandidateFailed).not.toHaveBeenCalled();
+    expect(closeSession).toHaveBeenCalledWith(id);
+    expect(applyAgentSwitchToDb).toHaveBeenCalledWith(id, expect.objectContaining({
+      agentKind: 'pi',
+      model: 'healthy-model',
+      providerId: 'fallback-healthy',
+      sdkSessionId: null,
+    }));
+    expect(setPendingHandoff).toHaveBeenCalledTimes(1);
+    expect(bootstrapSwitchedSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a marked context-usage-unknown fallback failure without handoff rebuild or advancing', async () => {
+    const id = 's-pi-marked-usage-unknown';
+    sqlite.prepare(
+      `INSERT INTO sessions (id, source, status, agent_kind, model, provider_id, effort)
+       VALUES (?, 'bot', 'active', 'pi', 'backup-a', 'openai', '')`,
+    ).run(id);
+    const current: FallbackRouteProfile = {
+      agentKind: 'pi', agentDeviceId: null, model: 'backup-a', providerId: 'openai', effort: null, fastMode: false,
+    };
+    const next: FallbackRouteProfile = {
+      agentKind: 'pi', agentDeviceId: null, model: 'backup-b', providerId: 'openai', effort: null, fastMode: false,
+    };
+    const applySessionRuntimeSelection = vi.fn(async () => {
+      throwContextUsageUnknownError(
+        'MODEL_CONTEXT_USAGE_UNKNOWN',
+        'current context usage is unknown and the target window cannot be verified to retain it',
+      );
+    });
+    const performSessionAgentSwitch = vi.fn(async () => ({ switched: true, engineReady: true }));
+    const closeSession = vi.fn(async () => {});
+    const onCandidateFailed = vi.fn();
+    const readModelGroupFallbackCandidate = vi.fn(async () => ({ candidate: next }));
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => ({ agentKind: 'pi', remoteHostId: null }), closeSession },
+      readSessionRuntimeProfiles: async () => ({
+        effective: current,
+        control: getSessionRuntimeControlSnapshot(id),
+      }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate,
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: applySessionRuntimeSelection as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: performSessionAgentSwitch as never,
+      onCandidateFailed,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+
+    const result = await fallback(id, 1, 1, true, () => true, {
+      accountUnavailable: true,
+      hasImages: false,
+    });
+
+    expect(result).toMatchObject({ outcome: 'failed' });
+    expect(applySessionRuntimeSelection).toHaveBeenCalledOnce();
+    expect((applySessionRuntimeSelection.mock.calls[0] as readonly unknown[] | undefined)?.[4]).toMatchObject({
+      source: 'fallback', sessionLockHeld: true,
+    });
+    expect(performSessionAgentSwitch).not.toHaveBeenCalled();
+    expect(readModelGroupFallbackCandidate).toHaveBeenCalledOnce();
+    expect(onCandidateFailed).not.toHaveBeenCalled();
+    expect(closeSession).not.toHaveBeenCalled();
   });
 });

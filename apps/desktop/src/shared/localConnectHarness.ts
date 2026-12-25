@@ -39,10 +39,6 @@ function isPlainChatRuntime(
   return loopbackOrigin(runtime.baseUrl) !== null;
 }
 
-/**
- * 旧本机预设只有 Pi。把未改过指纹的 LM Studio / llama.cpp / vLLM
- * 补上现在预设里的 harness，不改用户手改过的供应商。
- */
 export function migrateLocalConnectProvider(
   existing: CustomProviderConfig,
 ): CustomProviderConfig | null {

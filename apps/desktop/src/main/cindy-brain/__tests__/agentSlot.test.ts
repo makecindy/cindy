@@ -1,10 +1,3 @@
-/**
- * agentSlot.test — 插件发起 Agent 新回合的纯 DI 单测。
- *
- * 覆盖清单权限、一次性点击票、后台会话边界、模板替换、审计内容、限速和
- * host runner 接线。测试不启动 Electron，也不创建真实 Agent 会话。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import type { InstalledGhost } from '../../../shared/ghost';
@@ -12,6 +5,8 @@ import {
   GhostAgentSlot,
   type GhostAgentSlotDeps,
   type GhostAgentTurnRunner,
+  type GhostAgentUserActionPeek,
+  type GhostAgentUserActions,
 } from '../agentSlot';
 
 function fakeGhost(
@@ -131,8 +126,6 @@ describe('agentSlot · 真人点击一次性票', () => {
   });
 
   it('clearGhost 同步吊销该插件的未消费活票,不吊销别家的', async () => {
-    // 更新/重装同 id 包时旧代码拿到的点击票必须随 clearGhost 作废,
-    // 否则 TTL 窗口内新装入的不同代码可以花旧票起 Agent 轮次。
     const runner = acceptedRunner();
     const slot = makeSlot({ ghosts: [fakeGhost('alpha'), fakeGhost('beta')], runner });
     const alphaToken = slot.issueUserActionToken('alpha', 'session-1')!;
@@ -366,5 +359,72 @@ describe('agentSlot · 可见任务自动切过去', () => {
     const token = slot.issueUserActionToken('alpha', 'session-source')!;
     await slot.handleRequest('alpha', userRequest(token));
     expect(reveal).toHaveBeenCalledWith('session-source');
+  });
+});
+
+describe('agentSlot · 外部注入的用户动作通行票', () => {
+  function injected(options: { peek?: GhostAgentUserActionPeek; consume?: boolean; associated?: boolean } = {}) {
+    const store: GhostAgentUserActions & { consumed: string[][] } = {
+      consumed: [],
+      peek: vi.fn(() => options.peek ?? { ok: true as const, sessionId: 'card-session' }),
+      consume: vi.fn((token: string, ghostId: string, sessionId: string) => {
+        store.consumed.push([token, ghostId, sessionId]);
+        return options.consume ?? true;
+      }),
+      isAssociated: vi.fn((ghostId: string, sessionId: string) =>
+        options.associated === true && ghostId === 'alpha' && sessionId === 'card-session'),
+    };
+    return store;
+  }
+
+  function slotWith(store: GhostAgentUserActions, runner: GhostAgentTurnRunner, background = false) {
+    return new GhostAgentSlot({
+      getGhost: (id) => (id === 'alpha' ? fakeGhost('alpha', { background }) : null),
+      userActions: store,
+      runner,
+      now: () => 50_000,
+    });
+  }
+
+  it('按注入的票据会话派发，并在派发前只消费一次', async () => {
+    const store = injected();
+    const runner = acceptedRunner();
+    const result = await slotWith(store, runner).handleRequest('alpha', userRequest('external'));
+
+    expect(result).toEqual({ ok: true, sessionId: 'card-session', mode: 'continue', disposition: 'active' });
+    expect(store.consumed).toEqual([['external', 'alpha', 'card-session']]);
+    expect(runner).toHaveBeenCalledWith(expect.objectContaining({ sourceSessionId: 'card-session' }));
+  });
+
+  it('查票失败原样返回，消费失败不派发', async () => {
+    const runner = acceptedRunner();
+    const denied = injected({ peek: { ok: false, errorCode: 'PERMISSION_DENIED', message: 'other plugin' } });
+    expect(await slotWith(denied, runner).handleRequest('alpha', userRequest('external')))
+      .toEqual({ ok: false, errorCode: 'PERMISSION_DENIED', message: 'other plugin' });
+    expect(denied.consume).not.toHaveBeenCalled();
+
+    const raced = injected({ consume: false });
+    expect(await slotWith(raced, runner).handleRequest('alpha', userRequest('external')))
+      .toMatchObject({ ok: false, errorCode: 'TOKEN_EXPIRED' });
+    expect(runner).not.toHaveBeenCalled();
+    expect(slotWith(raced, runner).consumeUserActionToken('external', 'alpha')).toBe(false);
+  });
+
+  it('后台唤起只认注入的关联会话', async () => {
+    const runner = acceptedRunner();
+    const background = { trigger: 'background', userActionToken: undefined, sessionId: 'card-session' };
+    expect(await slotWith(injected(), runner, true).handleRequest('alpha', userRequest('x', background)))
+      .toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(runner).not.toHaveBeenCalled();
+    expect(await slotWith(injected({ associated: true }), runner, true).handleRequest('alpha', userRequest('x', background)))
+      .toMatchObject({ ok: true, sessionId: 'card-session' });
+  });
+
+  it('未注入时仍按本机发出的票据一次性消费', async () => {
+    const slot = makeSlot({ runner: acceptedRunner() });
+    const token = slot.issueUserActionToken('alpha', 'session-1')!;
+    expect(slot.consumeUserActionToken(token, 'beta')).toBe(false);
+    expect(slot.consumeUserActionToken(token, 'alpha')).toBe(true);
+    expect(slot.consumeUserActionToken(token, 'alpha')).toBe(false);
   });
 });

@@ -1,8 +1,4 @@
-// 测试价值：保护「插件在自己的页面里查看另一台电脑上的设备画面」这条通道的边界——只有声明了设备画面
-// 能力的插件能用、只能看到并打开那台电脑上同一个插件的设备、画面按插件自己的流格式送达（新读者先拿到
-// 状态与解码配置并要一帧完整画面）、输入只接受触摸 / 设备按键 / 打字、插件停用后地址立即失效。此前
-// 没有这条通道（设备画面由宿主自己画）。最小输入：一个假的转发窗口与一份设备列表；unit tier，真实本机
-// 回环 HTTP，单独约 1 秒。
+import { createPluginScreenRelay } from '../pluginHostRelayCore.js';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -39,7 +35,7 @@ function setup(allowed = ['sim']) {
   const invoke = vi.fn(async (_deviceId: string, request: { op: string }) =>
     request.op === 'capabilities'
       ? { version: 1, enabled: true, liveScreens: true }
-      : // That computer keeps the plugin under its newer install key.
+      :
         { screens: [listed('_root__sim', 'a', ['t1']), listed('other', 'b', ['t1'])] },
   );
   const allow = new Set(allowed);
@@ -53,7 +49,6 @@ function setup(allowed = ['sim']) {
   views.setHost(relay.host);
   return { views, invoke, relay, allow };
 }
-/** Reads the stream until `count` messages arrived, as [type, payload] pairs. */
 function read(url: string, count: number): Promise<[number, Buffer][]> {
   return new Promise((resolve, reject) => {
     const request = http.get(`${url}/stream`, (response) => {
@@ -133,7 +128,6 @@ it('lists and opens only the asking plugin’s own screens on another computer',
   };
   expect(opened.ok).toBe(true);
   expect(opened.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{64}$/);
-  // The window is told which plugin's screen to connect: always the asking plugin's.
   expect(relay.sent).toEqual([
     {
       channel: LIVE_SCREEN_RELAY.START,
@@ -144,12 +138,10 @@ it('lists and opens only the asking plugin’s own screens on another computer',
       },
     },
   ]);
-  // Another plugin's screen there, or one that is not listed, cannot be opened.
   expect(await views.handle('sim', { op: 'open', deviceId: 'remote', id: 'b' })).toEqual({
     ok: false,
     errorCode: 'SCREEN_NOT_FOUND',
   });
-  // The same device again is the same view, not a second connection.
   expect(await views.handle('sim', { op: 'open', deviceId: 'remote', id: 'a' })).toEqual(opened);
   expect(relay.sent).toHaveLength(1);
 });
@@ -171,7 +163,6 @@ it('serves the picture in the plugin stream format and takes only device input',
     keyboard: true,
     buttons: [{ id: 'home', icon: 'home', label: 'Home' }],
   };
-  // Not live yet: nothing may be typed into a device that is still connecting.
   expect((await post(url, { events: [{ kind: 'press', button: 'home' }] })).body).toEqual({
     ok: false,
     errorCode: 'VIEW_NOT_READY',
@@ -180,7 +171,6 @@ it('serves the picture in the plugin stream format and takes only device input',
   views.frame(relay.host, relayId, 1, new Uint8Array([1, 100, 0, 51]));
   const reading = read(url, 5);
   await until(() => relay.sent.some((item) => item.channel === LIVE_SCREEN_RELAY.KEYFRAME));
-  // A delta before the reader's first keyframe is useless to it and is not sent.
   views.frame(relay.host, relayId, 3, new Uint8Array([9]));
   views.frame(relay.host, relayId, 2, new Uint8Array([7, 7]));
   const messages = await reading;
@@ -197,7 +187,6 @@ it('serves the picture in the plugin stream format and takes only device input',
     channel: LIVE_SCREEN_RELAY.INPUT,
     payload: { relayId, events: [touch] },
   });
-  // A computer's mouse and scrolling are not device input.
   expect((await post(url, { events: [{ kind: 'move', x: 0.1, y: 0.1 }] })).status).toBe(400);
   expect(
     (await post(url.replace(/[0-9a-f]{64}$/, 'f'.repeat(64)), { events: [touch] })).status,
@@ -223,9 +212,6 @@ it('ends a view when its plugin is turned off or the connection ends', async () 
   });
 });
 
-// Regression inputs for the public open API: deferred screen discovery creates
-// interleavings not covered by the sequential open and settled-revocation tests.
-// Unit tier: one in-process fake host and the existing loopback listener.
 function deferredScreens(fixture: ReturnType<typeof setup>) {
   let resolve!: (value: unknown) => void;
   const pending = new Promise((done) => {
@@ -289,8 +275,6 @@ it('revokes an open before its loopback listener is ready', async () => {
   expect(fixture.relay.sent).toEqual([]);
 });
 
-// The same physical key can belong to a root or stamped organization install.
-// Source matching must use host-attested identity at both ends, not the key.
 it.each([null, 'acme', 'local'])(
   'authorizes actual %s identity across legacy and new physical keys',
   async (namespace) => {
@@ -360,5 +344,34 @@ it.each([null, 'acme', 'local'])(
     } finally {
       views.endAll();
     }
+  },
+);
+
+it.each(['document', 'stream', 'retire', 'refusal'] as const)(
+  'attached plugin viewer closes its relay on %s without a second Desktop connection', async boundary => {
+    const { views, relay, invoke } = setup([]);
+    current = views;
+    const page = new AbortController();
+    const stream = new AbortController();
+    const origin = { id: 'original', signal: page.signal };
+    const answer = vi.fn(async (_entry: unknown, _args: readonly unknown[], _doc: unknown) => boundary !== 'refusal');
+    const proxy = { invoke: answer };
+    const receive = createPluginScreenRelay(views, () => origin, () => proxy);
+    const identity = pluginStoragePart(parsePluginStoragePart('sim')!);
+    const open = { key: 'test', identity, requestId: 'r', request: { op: 'open', deviceId: 'remote', id: 'a' } };
+    await receive(relay.host, open, stream.signal);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ channel: 'ghosts:live-screen-view:resolve' }),
+      [expect.objectContaining({ key: 'test', requestId: 'r', result: expect.objectContaining({ ok: true }) })], origin);
+    expect(relay.sent.filter(item => item.channel === LIVE_SCREEN_RELAY.START)).toHaveLength(1);
+    if (boundary === 'document') page.abort();
+    if (boundary === 'stream') stream.abort();
+    if (boundary === 'retire') {
+      await receive(fakeHost().host, { key: 'test', retire: true }, stream.signal);
+      expect(views.hasActiveViewsFor('host-view:test')).toBe(true);
+      await receive(relay.host, { key: 'test', retire: true }, stream.signal);
+    }
+    expect(views.hasActiveViewsFor('host-view:test')).toBe(false);
+    expect(relay.sent.filter(item => item.channel === LIVE_SCREEN_RELAY.STOP)).toHaveLength(1);
   },
 );

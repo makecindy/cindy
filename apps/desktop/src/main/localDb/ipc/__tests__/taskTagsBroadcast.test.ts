@@ -18,8 +18,6 @@ vi.mock('../../../device-link/broadcast-tap.js', () => ({
 vi.mock('../sessions', () => ({ broadcastSessionPatched: h.session }));
 import { executeTaskTags } from '../taskTags';
 beforeEach(() => vi.clearAllMocks());
-// Unit: the trusted service sends its tool scope to the transaction and emits
-// the same owner-scoped patches. An unbound plugin write used to have UI scope.
 it.each([
   ['attach', undefined],
   ['detach', {}],
@@ -44,8 +42,6 @@ it.each([
   },
 );
 
-// Unit: the shared service must forward the captured plugin guard to the
-// transaction. A revoked label write must fail without sending any patches.
 it('does not broadcast changes when the transaction rejects a revoked plugin', async () => {
   const revoked = new Error('Plugin disabled');
   h.tx.mockImplementationOnce(async (_name, _args, _transferList, preSend?: () => void) => {

@@ -27,8 +27,6 @@ function harness(overrides = {}) {
 }
 const request = body => Readable.from([Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))]);
 
-// Unit transport contract: every streaming input enters the durable service;
-// Maker restore, permissions and history are covered at that service's entry.
 test('streams only its own queued turn and disconnect does not cancel execution', async () => {
   const h = harness();
   await h.handler(request({ sessionId: 's1', clientId: 'c1', prompt: 'hello' }), h.response);
@@ -56,7 +54,6 @@ test('streams only its own queued turn and disconnect does not cancel execution'
 test('a dispatch that fails after admission releases the stream and keeps the input queued', async () => {
   const h = harness();
   await h.handler(request({ sessionId: 's1', clientId: 'c1', prompt: 'hello' }), h.response);
-  // Another input's recovery is not this input's outcome.
   h.events.publish({ sessionId: 's1', type: 'input_projection',
     projection: { recovery: { kind: 'queue-head', clientId: 'other' }, error: 'boom' } });
   assert.equal(h.response.writableEnded, false);
@@ -67,9 +64,6 @@ test('a dispatch that fails after admission releases the stream and keeps the in
   assert.equal(h.events.size(), 0);
 });
 
-// Native Codex can settle abort without publishing done. The queue's settled
-// receipt must release only this input's stream, without inventing success.
-// Unit transport regression for the isolated native stop timeout.
 test('an interrupted input receipt releases its stream without a provider done', async () => {
   const h = harness();
   await h.handler(request({ sessionId: 's1', clientId: 'c1', prompt: 'hello' }), h.response);
@@ -82,8 +76,6 @@ test('an interrupted input receipt releases its stream without a provider done',
   assert.equal(h.events.size(), 0);
 });
 
-// Unit, chat transport: once the task is deleted, it no longer has a
-// provider terminal event for either active or queued inputs.
 test('committed deletion ends a chat stream with its own interruption receipt', async () => {
   const h = harness();
   await h.handler(request({ sessionId: 's1', clientId: 'c1', prompt: 'hello' }), h.response);

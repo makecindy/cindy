@@ -45,10 +45,6 @@ function pickOllamaRecommend(input: {
   return null;
 }
 
-/**
- * 向导「推荐」短列表：本机模型优先，其次本机已装且未连接的官方 CLI 授权，
- * 都没有才回落第一个未连接订阅。最多 3 条，已添加的供应商不再出现。
- */
 export function pickWizardRecommend(input: {
   ollamaAlreadyAdded: boolean;
   ollamaAppInstalled: boolean;

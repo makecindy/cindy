@@ -6,6 +6,7 @@
   "offline": "Hors ligne",
   "searchPlaceholder": "Rechercher des automatisations",
   "partialLoadError": "Impossible de charger les automatisations de {{devices}}.",
+  "expiredRetention": "Cette automatisation et son historique sont supprimés 7 jours après expiration. Les échecs non lus retardent la suppression. Les tâches associées sont conservées.",
   "projectManagedHint": "Gérée par la configuration du projet. Modifiez-la dans le fichier du projet sur votre ordinateur.",
   "a11y": {
     "chooseComputer": "Filtrer par ordinateur",
@@ -52,7 +53,11 @@
     "expandPrompt": "Tout afficher",
     "collapsePrompt": "Réduire",
     "loadMoreRuns": "Charger plus d’exécutions",
-    "loadConfigError": "Impossible de charger la configuration complète. Veuillez réessayer."
+    "runsCapped": "Les {{count}} dernières exécutions seulement",
+    "loadConfigError": "Impossible de charger la configuration complète. Veuillez réessayer.",
+    "groupDelivery": "Envoyer au groupe",
+    "groupSenderAssistant": "@{{appName}}",
+    "groupSenderBot": "Ami"
   },
   "form": {
     "createTitle": "Nouvelle automatisation",
@@ -85,11 +90,15 @@
     "workingDirPlaceholder": "/chemin/du/projet",
     "options": "Comportement",
     "persistentSession": "Réutiliser la même tâche",
-    "silentWhenIdle": "Rester silencieux sans changement",
-    "optionsHint": "Réutiliser une tâche conserve l’historique entre exécutions. Le mode silencieux évite les alertes inutiles.",
+    "silentWhenIdle": "Exécution silencieuse",
+    "optionsHint": "Réutiliser une tâche conserve l’historique entre exécutions. En exécution silencieuse, les résultats réussis ne sont ni notifiés ni transférés par défaut. L’IA peut demander une notification.",
     "save": "Enregistrer",
     "create": "Créer l’automatisation",
     "saving": "Enregistrement…",
+    "unsavedTitle": "Abandonner les modifications ?",
+    "unsavedBody": "Vos modifications n'ont pas été enregistrées.",
+    "keepEditing": "Continuer",
+    "discard": "Abandonner les modifications",
     "selectComputerRequired": "Choisissez d’abord un ordinateur en ligne.",
     "invalidTime": "Saisissez une heure valide au format HH:MM.",
     "selectTime": "Exécuter à",

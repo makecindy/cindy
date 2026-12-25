@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import settings from '../provider-share-sources/ui-page.mjs';
 
-// Guard for one source-listing rule: the same computers must give the same entries in
-// Settings and in the model picker. Before the shared rule, each surface folded differently.
 export default {
   name: 'provider-listing-consistency',
   entry: './fixture.tsx',
@@ -95,8 +93,6 @@ export default {
       return key.startsWith('provider:') ? `local:${key.slice('provider:'.length)}` : key.slice('remote:'.length);
     }))).sort();
     if (ui.case.startsWith('hidden-provider')) {
-      // Hidden and disabled providers are folded into two groups in Settings, so what stays in
-      // the regular list is exactly what the picker rail offers.
       assert.deepEqual(pickerEntries, settingsEntries, 'the regular Settings list matches the picker rail');
       assert.deepEqual(settingsEntries, ['local:openai', 'mini:xai']);
       const toggle = page.locator('[data-hidden-models-toggle]');
@@ -106,7 +102,6 @@ export default {
       if (ui.case === 'hidden-provider') {
         await toggle.scrollIntoViewIfNeeded();
         await ui.capture('hidden-folded');
-        // Search reaches hidden providers without opening the fold first.
         const search = page.getByRole('textbox', { name: await ui.t('newChat.modelSelector.search.placeholderAll') });
         await search.fill('fab');
         await page.getByRole('option', { name: /Fable/ }).waitFor();
@@ -121,7 +116,6 @@ export default {
         return;
       }
       await page.keyboard.press('Escape');
-      // Settings: both groups start folded and carry their counts.
       for (const group of ['hidden', 'suspended']) {
         const header = page.locator(`[data-provider-rail-group="${group}"] > button`);
         assert.equal(await header.getAttribute('aria-expanded'), 'false', `${group} group starts folded`);

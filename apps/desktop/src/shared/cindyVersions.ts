@@ -1,4 +1,3 @@
-/** Public projection: executable paths and launch capabilities never cross into Renderer. */
 export interface CindyVersionInfo {
   id: string;
   kind: 'original' | 'personal';
@@ -17,7 +16,6 @@ export interface CindyVersionsState {
   selectedId: string;
   switching: boolean;
   versions: CindyVersionInfo[];
-  /** Running binary metadata may lag the single personal slot until the user restarts. */
   currentVersion?: CindyVersionInfo;
   personalUpdateAvailable?: boolean;
 }

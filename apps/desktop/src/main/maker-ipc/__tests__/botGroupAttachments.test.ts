@@ -125,7 +125,6 @@ describe('bot group attachment store', () => {
       { id: 'i1', name: 'shot.png', category: 'image', mimeType: 'image/png', size: 3, url: image.url, path: null },
       { id: 'i2', name: 'shot.png', category: 'image', mimeType: 'image/png', size: 3, url: image.url, path: null },
       { id: 'f1', name: '需求.pdf', category: 'pdf', mimeType: 'application/pdf', size: 4, url: null, path: doc },
-      // The media store cannot take it, so members get it as a file.
       { id: 'f2', name: 'scan.heic', category: 'file', mimeType: 'image/heic', size: 4, url: null, path: odd },
     ]);
     expect(h.refs).toHaveLength(2);
@@ -134,7 +133,6 @@ describe('bot group attachment store', () => {
 
   it('never lets undoing one send unpin an image another send posted', async () => {
     const image = { id: 'i1', name: 'shot.png', path: 'x', category: 'image', mimeType: 'image/png', url: `cindy-media://blobs/${hash}.png` };
-    // The second send starts while the first is still waiting for its group's queue.
     const first = await store().prepare({ groupId: 'g1', attachments: [image] });
     const second = await store().prepare({ groupId: 'g1', attachments: [image] });
     if (!first.ok || !second.ok) throw new Error('prepare failed');
@@ -192,12 +190,32 @@ describe('bot group attachment store', () => {
     expect(path.dirname(path.dirname(brief!.path!))).toBe(dir);
     expect(path.basename(brief!.path!)).toBe('brief.pdf');
     expect(await fs.readFile(brief!.path!, 'utf8')).toBe('pdf-bytes');
-    // Nothing is left half-fetched next to the kept files.
     expect((await fs.readdir(dir)).filter((name) => name.startsWith('.incoming'))).toEqual([]);
 
     expect(h.removed).toEqual([]);
     prepared.commit();
     await vi.waitFor(() => expect(h.removed).toEqual(['oss-photo.png']));
+  });
+
+  it.each([
+    ['long stem', 'a'.repeat(120) + '.pdf'],
+    ['multibyte stem', '报告'.repeat(45) + '.pdf'],
+  ])('saves a remote PDF with a %s and keeps its display name', async (_, name) => {
+    h.uploads.set('brief.pdf', 'pdf-bytes');
+    const prepared = await store().prepare({
+      groupId: 'g1',
+      controllerDeviceId: 'phone-1',
+      attachments: [{ id: 'p1', name, path: 'upload://peer-brief.pdf', category: 'pdf', mimeType: 'application/pdf' }],
+    });
+    if (!prepared.ok) throw new Error(prepared.message);
+    const [file] = prepared.attachments;
+    if (!file?.path) throw new Error('Missing saved attachment');
+    expect(file.name).toBe(name);
+    const savedName = path.basename(file.path);
+    expect(path.extname(savedName)).toBe('.pdf');
+    expect(savedName.length).toBeLessThanOrEqual(120);
+    expect(Buffer.byteLength(savedName)).toBeLessThanOrEqual(255);
+    expect(await fs.readFile(file.path, 'utf8')).toBe('pdf-bytes');
   });
 
   it('never takes a path on this computer from a phone, and undoes a batch that was not posted', async () => {
@@ -239,5 +257,25 @@ describe('bot group attachment store', () => {
     expect(safeAttachmentFileName('C:\\x\\a:b?.txt')).toBe('a_b_.txt');
     expect(safeAttachmentFileName('...')).toBe('attachment');
     expect(safeAttachmentFileName(' 报告.pdf ')).toBe('报告.pdf');
+  });
+
+  it('keeps complete code points and the final extension within both filename limits', () => {
+    const stem = '文'.repeat(83);
+    expect(safeAttachmentFileName(`${stem}ab.pdf`)).toBe(`${stem}ab.pdf`);
+    expect(safeAttachmentFileName(`../${stem}😀.pdf`)).toBe(`${stem}.pdf`);
+    expect(safeAttachmentFileName(`${'文'.repeat(117)}.PDF`)).toBe(`${stem}.PDF`);
+    expect(safeAttachmentFileName(`${'a'.repeat(115)}😀.docx`)).toBe(`${'a'.repeat(115)}.docx`);
+    expect(safeAttachmentFileName(`${'a'.repeat(119)}😀`)).toBe('a'.repeat(119));
+    expect(safeAttachmentFileName(`${'文'.repeat(85)}.tar.gz`)).toBe(`${'文'.repeat(84)}.gz`);
+    expect(safeAttachmentFileName(`${'文'.repeat(84)}.exe`)).toBe(`${stem}.exe`);
+    expect(safeAttachmentFileName('文'.repeat(84) + '.md')).toBe('文'.repeat(84) + '.md');
+    expect(safeAttachmentFileName('文'.repeat(86))).toBe('文'.repeat(85));
+  });
+
+  it('does not turn a truncated suffix into an executable extension or leave a trailing dot', () => {
+    const name = safeAttachmentFileName(`${'a'.repeat(116)}.exe${'x'.repeat(120)}`);
+    expect(name.length).toBeLessThanOrEqual(120);
+    expect(name).not.toMatch(/\.exe$/i);
+    expect(safeAttachmentFileName(`${'a'.repeat(119)}. ${'x'.repeat(120)}`)).not.toMatch(/[.\s]$/);
   });
 });

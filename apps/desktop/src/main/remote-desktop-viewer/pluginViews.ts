@@ -1,3 +1,4 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import http from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
@@ -18,20 +19,15 @@ import {
   type LiveScreenViewMessage,
 } from '../../shared/liveScreenView.js';
 
-/** Same message types as a plugin's own live screen stream. */
 const MESSAGE = { description: 0x01, key: 0x02, delta: 0x03, json: 0x10 } as const;
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
-/** A reader this far behind skips to the next keyframe instead of piling up. */
 const MAX_PENDING_BYTES = 12 * 1024 * 1024;
 const MAX_INPUT_BYTES = 16_384;
 const MAX_INPUT_EVENTS = 64;
-/** A view nobody reads is given back, so that computer's device is free again. */
 const IDLE_MS = 20_000;
 const MAX_VIEWS_PER_PLUGIN = 4;
-/** Every read makes that computer ask its plugins; pages polling together share one. */
 const SCREENS_CACHE_MS = 3_000;
 const DEVICE_ID = /^[A-Za-z0-9._:-]{1,256}$/;
-/** What a plugin page may send: touches, the device's own buttons and typing. */
 const INPUT_KINDS = new Set(['touch', 'press', 'text', 'key', 'release']);
 
 type Reader = { response: http.ServerResponse; awaitingKey: boolean };
@@ -40,7 +36,6 @@ type View = {
   token: string;
   instance: string;
   identity: string;
-  /** The plugin's install key on that computer, as that computer lists it. */
   remotePlugin: string | null;
   deviceId: string;
   screenId: string;
@@ -74,7 +69,6 @@ const json = (message: LiveScreenViewMessage) =>
 function stateMessages(state: LiveScreenRelayState): LiveScreenViewMessage[] {
   const messages: LiveScreenViewMessage[] = [];
   if (state.screen) {
-    // The page is told about the device, never which install key that computer uses.
     const { id, name, platform, cornerRadius, maxTouches, keyboard, buttons } = state.screen;
     messages.push({
       type: 'device',
@@ -97,19 +91,26 @@ function stateMessages(state: LiveScreenRelayState): LiveScreenViewMessage[] {
   return messages;
 }
 
-/**
- * Lets a plugin that provides live screens (`liveScreen: true`) show and
- * operate its own screens on another of the account's computers, in its own
- * page. The plugin names a computer and one of its own screens there; it gets a
- * one-time loopback address serving the picture in the plugin's own stream
- * format and taking input in the remote desktop's device terms. The connection
- * itself is an ordinary device screen view held by an app window, with the
- * same authority rules (Main binds the target and checks every request); a
- * plugin can never name another plugin's screen or a whole desktop.
- */
 export class PluginLiveScreenViews {
+  private hostIdentities = new Map<string, { identity: string; current(): boolean; ended(view: string): void }>();
+
+  bindHostIdentity(instance: string, identity: string, current: () => boolean, ended: (view: string) => void) {
+    const binding = { identity, current, ended };
+    this.hostIdentities.set(instance, binding);
+    return () => {
+      if (this.hostIdentities.get(instance) === binding) this.hostIdentities.delete(instance);
+    };
+  }
+
+  private identity(instance: string) {
+    const bound = this.hostIdentities.get(instance);
+    if (instance.startsWith('host-view:')) return bound?.current() ? bound.identity : null;
+    return this.deps.identity(instance);
+  }
+
   private views = new Map<string, View>();
   private host: WebContents | null = null;
+  private detachHost?: () => void;
   private server: http.Server | null = null;
   private starting: Promise<number> | null = null;
   private port = 0;
@@ -118,11 +119,9 @@ export class PluginLiveScreenViews {
   constructor(
     private readonly deps: {
       available(): boolean;
-      /** Whether this enabled plugin instance may view its screens elsewhere. */
       identity(instance: string): string | null;
     },
   ) {}
-  /** The way to the account's other computers, set once device link is up. */
   connect(link: PluginLiveScreenLink): void {
     this.link = link;
   }
@@ -134,26 +133,35 @@ export class PluginLiveScreenViews {
     return false;
   }
 
-  /** The app window that receives pictures; it registers itself once mounted. */
+  relayHost() {
+    return this.host ?? undefined;
+  }
+
   setHost(sender: WebContents): void {
     if (this.host === sender) return;
     if (this.host) this.endHost(this.host);
-    this.host = sender;
     const gone = () => this.endHost(sender);
-    sender.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-      if (isMainFrame && !isInPlace) gone();
-    });
-    sender.on('render-process-gone', gone);
-    sender.once('destroyed', gone);
+    this.detachHost = subscribeWebContentsEvents(sender,
+      ['did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+        if (isMainFrame && !isInPlace) gone();
+      }],
+      ['render-process-gone', gone],
+      ['destroyed', gone, 'once'],
+    );
+    this.host = sender;
   }
   private endHost(sender: WebContents): void {
+    if (this.host !== sender) return;
+    this.detachHost?.();
+    this.detachHost = undefined;
+    this.host = null;
+    this.lists.clear();
     for (const view of [...this.views.values()])
       if (view.host === sender) this.end(view, 'VIEW_UNAVAILABLE', false);
-    if (this.host === sender) this.host = null;
   }
 
   async handle(instance: string, payload: unknown): Promise<unknown> {
-    const identity = this.deps.identity(instance);
+    const identity = this.identity(instance);
     if (!identity) return fail('PERMISSION_DENIED');
     if (!record(payload)) return fail('INVALID_ARGUMENT');
     if (payload.op === 'close') {
@@ -196,8 +204,6 @@ export class PluginLiveScreenViews {
     if (!view) {
       const host = this.host;
       if (!host || host.isDestroyed()) return fail('HOST_NOT_READY');
-      // Reserve synchronously in the existing table. Revocation and capacity
-      // apply to pending opens too; concurrent callers share this same entry.
       if (
         [...this.views.values()].filter((item) => item.instance === instance).length >=
         MAX_VIEWS_PER_PLUGIN
@@ -238,7 +244,6 @@ export class PluginLiveScreenViews {
           this.end(view, 'SCREEN_NOT_FOUND', false);
           return fail('SCREEN_NOT_FOUND');
         }
-        // No await from the final identity check to START: one owner commits it.
         if (view.remotePlugin === null) {
           view.remotePlugin = remotePlugin;
           view.host.send(LIVE_SCREEN_RELAY.START, {
@@ -274,19 +279,17 @@ export class PluginLiveScreenViews {
     return value;
   }
 
-  /** The plugin was turned off, removed or replaced: nothing of it keeps a view. */
   invalidate(instance: string): void {
     for (const view of [...this.views.values()])
       if (view.instance === instance) this.end(view, 'CLOSED', true);
   }
-  /** Account change, quit, or this computer locking. */
   endAll(): void {
     for (const view of [...this.views.values()]) this.end(view, 'CLOSED', true);
     this.lists.clear();
   }
 
   private matchesIdentity(instance: string, identity: string): boolean {
-    return this.deps.identity(instance) === identity;
+    return this.identity(instance) === identity;
   }
 
   private byRelay(sender: WebContents, relayId: unknown): View | undefined {
@@ -299,7 +302,6 @@ export class PluginLiveScreenViews {
       }
     return undefined;
   }
-  /** The relaying window reports what the connection is doing. */
   state(sender: WebContents, relayId: unknown, value: unknown): void {
     const view = this.byRelay(sender, relayId);
     if (!view || !record(value)) return;
@@ -342,7 +344,6 @@ export class PluginLiveScreenViews {
       for (const reader of view.readers) reader.response.write(bytes);
     }
   }
-  /** One encoded picture message from the relaying window. */
   frame(sender: WebContents, relayId: unknown, kind: unknown, bytes: unknown): void {
     const view = this.byRelay(sender, relayId);
     if (
@@ -382,6 +383,7 @@ export class PluginLiveScreenViews {
   private end(view: View, error: string, stopRelay: boolean): void {
     if (this.views.get(view.id) !== view) return;
     this.views.delete(view.id);
+    this.hostIdentities.get(view.instance)?.ended(view.id);
     if (view.idle) clearTimeout(view.idle);
     const last = json({ type: 'state', state: 'ended', error });
     for (const reader of view.readers) reader.response.end(last);
@@ -431,7 +433,6 @@ export class PluginLiveScreenViews {
     };
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
-    // The address is the capability; a page that holds it may read it from any origin.
     response.setHeader('Access-Control-Allow-Origin', '*');
     if (request.headers.host !== `127.0.0.1:${this.port}`) return reply(403, fail('FORBIDDEN'));
     const match = /^\/([0-9a-f]{64})\/(stream|input|retry)$/.exec(
@@ -452,7 +453,6 @@ export class PluginLiveScreenViews {
     }
     if (match[2] === 'stream' && request.method === 'GET') {
       response.writeHead(200, { 'Content-Type': 'application/octet-stream' });
-      // The response has no end of its own; the request timeout is for input posts.
       request.socket.setTimeout(0);
       const reader: Reader = { response, awaitingKey: true };
       for (const message of stateMessages(view.state)) response.write(json(message));
@@ -468,8 +468,6 @@ export class PluginLiveScreenViews {
     }
     if (request.method !== 'POST') return reply(405, fail('FORBIDDEN'));
     if (match[2] === 'retry') {
-      // The user's own request on the plugin page: connect again now, taking
-      // the view over when another of their devices holds it.
       request.resume();
       if (view.host.isDestroyed()) return reply(409, fail('VIEW_CLOSED'));
       if (view.state.status !== 'live')

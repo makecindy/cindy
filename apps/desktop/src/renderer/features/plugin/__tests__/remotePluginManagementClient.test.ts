@@ -28,7 +28,6 @@ describe('paged Host reads', () => {
     expect(await hasPluginCatalogPaging('target')).toBe(true);
     expect(invoke.mock.calls.every(call => JSON.stringify(call).includes('capabilities'))).toBe(true);
   });
-  // Unit: retained optional response metadata must not change any of the desktop peer readers.
   it.each([{}, { sizeBytes: 1200 }])('accepts market responses with optional package size %o', (metadata) => {
     const item = { pluginId: 'market/weather', ghostId: 'weather', releaseId: 'release', name: 'Weather',
       version: '1.0.0', scope: 'public', publisherKind: 'official', sourceType: 'server', ...metadata };
@@ -40,8 +39,6 @@ describe('paged Host reads', () => {
     expect(parsePluginManagementRecommendations([item])).toEqual([item]);
     expect(parsePluginManagementDetail(detail)).toEqual(detail);
   });
-  // Unit: an opted-in controller may display community and unattributed public
-  // cards, but the catalog parser alone also accepts custom and private entries.
   it('accepts only unique, bounded public server recommendations', () => {
     const official = { pluginId: 'market/weather', ghostId: 'weather', releaseId: 'release', name: 'Weather',
       scope: 'public', publisherKind: 'official', sourceType: 'server' };
@@ -66,6 +63,11 @@ describe('paged Host reads', () => {
       expect(() => parsePluginManagementMarketPage({ ...page, counts: { ...counts, ...change } })).toThrow('INVALID_RESPONSE');
     expect(() => parsePluginManagementMarketPage({ ...page, customSourceCounts: [{ name: 'other', count: 1 }] })).toThrow('INVALID_RESPONSE');
     expect(() => parsePluginManagementMarketPage({ ...page, counts: { ...page.counts, all: 12 } })).toThrow('INVALID_RESPONSE');
+    const publicCounts = { all: 3, public: 2, organization: 0, personal: 0, custom: 1 };
+    expect(parsePluginManagementMarketPage({ ...page, counts: { ...publicCounts, organizationAdopted: 2 } }).counts)
+      .toEqual({ ...publicCounts, organizationAdopted: 2 });
+    for (const organizationAdopted of [-1, 1.5, 3])
+      expect(() => parsePluginManagementMarketPage({ ...page, counts: { ...publicCounts, organizationAdopted } })).toThrow('INVALID_RESPONSE');
   });
 });
 describe('remote project response boundaries', () => {

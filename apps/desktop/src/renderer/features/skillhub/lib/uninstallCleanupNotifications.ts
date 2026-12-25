@@ -25,6 +25,11 @@ export function showUninstallCleanup(token: string, name: string, refresh: () =>
       }).catch((error: unknown) => {
         if (notices.get(token) !== notice) return;
         const code = extractIpcError(error)?.code;
+        if (code === 'OWNER_CHANGED') {
+          notices.delete(token);
+          toast.dismiss(notice.id);
+          return;
+        }
         toast.error(i18n.t(code === 'PRECONDITION_FAILED' || code === 'PERMISSION_DENIED'
           ? 'skillhub.management.refreshRequired' : 'skillhub.management.uninstallFailed'));
       }).finally(() => { notice.retrying = false; });

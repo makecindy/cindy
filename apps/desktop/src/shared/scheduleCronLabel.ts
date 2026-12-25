@@ -1,4 +1,3 @@
-/** Localized, lossless schedule labels. Parsing uses the same rules as execution. */
 import { parseCron } from '@cindy/maker-scheduler/cron';
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
@@ -28,7 +27,6 @@ export function cronToHuman(expr: string, t: Translate, locale: string): string 
   const days = cron.domRestricted && cron.dowRestricted
     ? label('daysOrWeekdays', { days: dates, weekdays: weekday })
     : cron.domRestricted ? dates : cron.dowRestricted ? weekday : '';
-  // Keep familiar compact labels for common templates.
   if (hour.length === 1 && minute.length === 1 && month.length === 12) {
     const clock = `${pad(hour[0])}:${pad(minute[0])}`;
     if (!cron.domRestricted && !cron.dowRestricted) return label('daily', { time: clock });
@@ -43,7 +41,6 @@ export function cronToHuman(expr: string, t: Translate, locale: string): string 
   return [months, days, time].filter(Boolean).join(' · ');
 }
 
-/** Compress only consecutive values, never elide a scheduled hour or minute. */
 function numbers(values: readonly number[]): string {
   const ranges: string[] = [];
   for (let i = 0; i < values.length; i++) {

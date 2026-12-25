@@ -1,12 +1,3 @@
-/**
- * Host-owned routing policy for capabilities that may also be supplied by an
- * agent harness.
- *
- * The model-facing capability id is intentionally separate from a harness
- * implementation id. A future harness can map the same stable capability id to
- * its own plugin/tool name without changing Cindy's product policy.
- */
-
 export type CapabilityInvocationPolicy = 'auto' | 'explicit-only' | 'disabled';
 
 export type CapabilitySourceKind =
@@ -16,42 +7,14 @@ export type CapabilitySourceKind =
   | 'project-skill'
   | 'harness-builtin'
   | 'harness-plugin'
-  /**
-   * An MCP server the user registered in the harness's own config (for
-   * example `~/.claude.json`). It is user-owned, but only that harness can
-   * see it, so a route needs the harness id to be applied. Used only to
-   * replace a server with the Cindy capability that wraps the same engine
-   * (`cua-driver` → `cindy_computer`), never to hide an unrelated user server.
-   */
   | 'user-mcp';
 
 export type CapabilitySurface = 'skill' | 'plugin' | 'mcp' | 'app' | 'tool';
 
 interface CapabilitySourceSelectorBase {
   surface: CapabilitySurface;
-  /**
-   * Harness-native stable id.
-   *
-   * Plugin skills must use the name exposed by the harness, including its
-   * namespace (for example `feishu-delegate:message-feishu-coworkers`).
-   * This keeps a plugin skill distinct from a same-named user or project skill.
-   */
   id: string;
-  /**
-   * Optional on-disk artifact id when it differs from the harness-native id.
-   *
-   * For example, a namespaced plugin skill may be exposed as
-   * `feishu-delegate:message-feishu-coworkers` while its directory remains
-   * `skills/message-feishu-coworkers`.
-   */
   artifactId?: string;
-  /**
-   * Optional owner id for a nested surface.
-   *
-   * Example: a Codex plugin skill uses
-   * `id: feishu-delegate:message-feishu-coworkers` and
-   * `containerId: feishu-delegate@personal`.
-   */
   containerId?: string;
 }
 
@@ -61,12 +24,6 @@ interface HarnessOwnedCapabilitySourceSelector
     CapabilitySourceKind,
     'harness-builtin' | 'harness-plugin' | 'user-mcp'
   >;
-  /**
-   * Adapter id such as `codex` or `claude-code`.
-   *
-   * This remains a string instead of AgentKind so adding a third harness does
-   * not require widening the shared routing contract first.
-   */
   harness: string;
 }
 
@@ -76,7 +33,6 @@ interface NonHarnessCapabilitySourceSelector
     CapabilitySourceKind,
     HarnessOwnedCapabilitySourceSelector['kind']
   >;
-  /** Prevent host/user/project selectors from carrying harness provenance. */
   harness?: never;
 }
 
@@ -90,19 +46,9 @@ export interface CapabilityReplacement {
 }
 
 export interface CapabilityRouteOverride {
-  /** Product-level identity shared across implementations. */
   capabilityId: string;
   source: CapabilitySourceSelector;
   invocation: CapabilityInvocationPolicy;
-  /**
-   * User-visible selectors that explicitly choose this source for the current
-   * turn, for example
-   * `$feishu-delegate:message-feishu-coworkers` or
-   * `/feishu-delegate:message-feishu-coworkers`.
-   *
-   * Only unambiguous command tokens are accepted. A plain display name must
-   * never unlock a source in a sentence such as "do not use Feishu Delegate".
-   */
   explicitSelectors?: readonly string[];
   replacement?: CapabilityReplacement;
   reason?: string;
@@ -128,13 +74,6 @@ export function isHarnessOwnedCapabilitySource(
   );
 }
 
-/**
- * A `user-mcp` route replaces a server registered on THIS computer with a Cindy host
- * capability that exists only in a local in-process runtime. A remote (SSH) runtime
- * reads the remote user's own MCP config and has no such replacement, so the denial
- * must not reach it: dropping the server there would remove a working capability
- * and offer nothing in its place.
- */
 export function withoutUserMcpRoutes(
   policy: CapabilityRoutingPolicy | undefined,
 ): CapabilityRoutingPolicy | undefined {
@@ -203,12 +142,6 @@ export function isCapabilityRouteInvocationAllowed(
   }
 }
 
-/**
- * Return only selectors that a user newly introduced while editing a
- * model-authored plan. Copying the full edited plan into selection state would
- * let a selector already written by the model become an explicit user choice
- * when the user merely approves or edits an unrelated line.
- */
 export function capabilitySelectionAddedByPlanEdit(
   policy: CapabilityRoutingPolicy | undefined,
   harness: string,
@@ -246,8 +179,6 @@ export function findClaudeMcpCapabilityRoute(
       isHarnessOwnedCapabilitySource(directive.source) &&
       directive.source.harness === 'claude-code' &&
       directive.source.surface === 'mcp' &&
-      // A user-mcp route names the user's own server on purpose; the collision
-      // guard below exists only to keep harness routes off user servers.
       (directive.source.kind === 'user-mcp' ||
         !hasClaudeMcpPrefixCollision(
           directive.source.id,
@@ -261,18 +192,6 @@ export function claudeMcpToolPrefix(serverId: string): string {
   return `mcp__${serverId.replace(/[^a-zA-Z0-9_-]/g, '_')}__`;
 }
 
-/**
- * Claude flattens punctuation in MCP server ids before exposing tool names.
- * A harness plugin id such as `plugin:foo:bar` therefore aliases a perfectly
- * valid user MCP id such as `plugin_foo_bar`. Once flattened, PreToolUse only
- * receives the tool name and cannot recover which server produced it.
- * The same ambiguity exists when a user registration uses the exact harness
- * id: the SDK registry reports only the id, not its settings/plugin origin.
- *
- * Prefer the known non-harness registration in that ambiguous case. This may
- * narrow a harness guard for the session, but it never silently disables a
- * user/host MCP merely because its valid id collides after normalization.
- */
 export function hasClaudeMcpPrefixCollision(
   harnessServerId: string,
   nonHarnessServerIds: ReadonlySet<string>,

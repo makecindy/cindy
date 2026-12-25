@@ -1,10 +1,3 @@
-/**
- * PluginModelsSection — 模型选择器里插件提供的模型。
- * ---------------------------------------------------------------------------
- * 名称和说明都来自插件发布的模型，这里不写任何文案。列表是主进程读好的落盘内容，渲染时不调用
- * 插件。选中后新任务第一条消息发出前问一次插件用哪个真实模型，之后任务不再换；手动选普通模型
- * 即取消。行样式与模型行一致：18px 图标盒、名字 14/500、说明 12 次级色，选中整行底色不加勾。
- */
 import { Plug, Star } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -19,12 +12,10 @@ import type { GhostPickerModel } from '../../../shared/ghost';
 
 export interface PluginModelsPickerProps {
   models: readonly GhostPickerModel[];
-  /** 当前选中的插件模型；null = 用普通模型。 */
   active: GhostPickerModel | null;
   onSelect(model: GhostPickerModel): void;
 }
 
-/** 跟随选择器搜索框；面板也用它判断搜索有没有结果。 */
 export function matchPluginModels(models: readonly GhostPickerModel[], query: string): readonly GhostPickerModel[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return models;
@@ -32,7 +23,6 @@ export function matchPluginModels(models: readonly GhostPickerModel[], query: st
     [model.name, model.description, model.pluginName].some((text) => text?.toLowerCase().includes(needle)));
 }
 
-/** 插件图标：加载不到时回落通用图标由调用方决定是否有 pluginIcon，这里只负责尺寸。 */
 export function PluginModelIcon({ model, size }: { model: GhostPickerModel; size: number }) {
   if (!model.pluginIcon) return <Plug size={size} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />;
   return (

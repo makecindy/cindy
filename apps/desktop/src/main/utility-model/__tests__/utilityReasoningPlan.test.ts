@@ -183,7 +183,6 @@ describe('scopeUtilityMemoryKey', () => {
     expect(key).not.toContain('secret');
     expect(key).not.toContain('api_key');
     expect(key).not.toContain('frag');
-    // The fragment never reaches the provider; the query string may be part of the route.
     expect(scopeUtilityMemoryKey('base', steps, {
       responses: 'https://user:secret-pass@gateway.example/v1/responses?api_key=secret-query#other',
       'chat-completions': 'https://gateway.example/v1/chat/completions',

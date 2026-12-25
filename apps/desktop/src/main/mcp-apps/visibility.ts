@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import type { BrowserWindow } from 'electron';
 import { PLUGIN_UI_REGIONS, DEFAULT_PLUGIN_UI_REGIONS, type PluginUiRegion } from '../../shared/pluginUi.js';
 import { getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
@@ -6,7 +7,6 @@ type Lease = { instance: string; token: string };
 type WindowState = { window: BrowserWindow; hidden: Map<PluginUiRegion, Lease>; dispose(): void };
 const windows = new Map<number, WindowState>();
 
-/** Transient window presentation; no timer, initial query or message-path subscription. */
 export function readPluginUiRegions(window: BrowserWindow) {
   const hidden = windows.get(window.webContents.id)?.hidden;
   return Object.fromEntries(PLUGIN_UI_REGIONS.map(region => [region, !hidden?.has(region)])) as typeof DEFAULT_PLUGIN_UI_REGIONS;
@@ -20,8 +20,7 @@ export function setPluginUiRegions(window: BrowserWindow, instance: string, toke
   let state = windows.get(id);
   if (!state) {
     const destroyed = () => windows.delete(id);
-    state = { window, hidden: new Map(), dispose: () => window.webContents.removeListener('destroyed', destroyed) };
-    window.webContents.once('destroyed', destroyed);
+    state = { window, hidden: new Map(), dispose: onceWebContentsEvent(window.webContents, 'destroyed', destroyed) };
     windows.set(id, state);
   }
   for (const [key, value] of Object.entries(raw)) {
@@ -34,7 +33,6 @@ export function setPluginUiRegions(window: BrowserWindow, instance: string, toke
   return values;
 }
 
-/** Called only by existing install/owner/runtime lifecycle changes, never by chat messages. */
 export function reconcilePluginUiRegions(valid: (instance: string, token: string) => boolean): void {
   for (const [id, state] of windows) {
     let changed = false;

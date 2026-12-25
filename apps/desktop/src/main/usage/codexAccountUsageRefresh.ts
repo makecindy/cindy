@@ -1,4 +1,4 @@
-import type { RateLimitSnapshot } from '../usageBroadcaster.js';
+import type { CodexAccountUsagePayload, RateLimitSnapshot } from '../usageBroadcaster.js';
 import {
   ADAPTIVE_QUOTA_TIERS,
   MANUAL_QUOTA_REFRESH_COOLDOWN_MS,
@@ -16,8 +16,9 @@ interface CodexWebUsageRefreshDeps {
     accountId: string | null;
   }): Promise<RateLimitSnapshot | null>;
   recordSnapshot(snapshot: RateLimitSnapshot): Promise<void>;
-  clearSnapshot(): Promise<void>;
-  readCachedSnapshot(): Promise<RateLimitSnapshot | null>;
+  clearSnapshot(options?: { preserveCapacity: boolean }): Promise<void>;
+  reconcileCapacityAccount?(accountId: string | null, cachedAccountId: string | null): boolean;
+  readCachedSnapshot(): Promise<CodexAccountUsagePayload | null>;
   now(): number;
   isUnauthorizedError?(err: unknown): boolean;
   onRefreshError(err: unknown): void;
@@ -81,14 +82,6 @@ function resolveTiming(options: CodexWebUsageRefreshOptions): AdaptiveQuotaRefre
   };
 }
 
-/**
- * Creates a cached-first Codex account usage reader.
- *
- * IPC reads should preserve the immediate warm-start path from SQLite and let
- * the slower ChatGPT web usage fetch update the shared snapshot in the
- * background. Refreshes are coalesced and adaptively throttled (active vs idle
- * + reset-boundary recheck + failure backoff) to avoid unnecessary WHAM traffic.
- */
 export function createCodexAccountUsageSnapshotReader(
   deps: CodexWebUsageRefreshDeps,
   options: CodexWebUsageRefreshOptions = {},
@@ -123,12 +116,12 @@ export function createCodexAccountUsageSnapshotReader(
     return created;
   }
 
-  async function clearCachedSnapshot(): Promise<void> {
+  async function clearCachedSnapshot(preserveCapacity = false): Promise<void> {
     stateByKey.clear();
     refreshInFlightByKey.clear();
     lastUnknownAccountSnapshotAccessToken = null;
     try {
-      await deps.clearSnapshot();
+      await deps.clearSnapshot({ preserveCapacity });
     } catch (err) {
       deps.onRefreshError(err);
     }
@@ -232,7 +225,6 @@ export function createCodexAccountUsageSnapshotReader(
       credentials = await deps.readCredentials();
     } catch (err) {
       deps.onRefreshError(err);
-      // A temporary read failure keeps the warm cache, subject to the current owner guard.
       return deps.readCachedSnapshot();
     }
     if (!credentials) {
@@ -242,10 +234,13 @@ export function createCodexAccountUsageSnapshotReader(
     const { accessToken, accountId } = credentials;
     const cachedSnapshot = await deps.readCachedSnapshot();
     if (!await isRefreshStillCurrent(accessToken, accountId, true)) return null;
-    const cachedAccountId = cachedSnapshot?.accountId ?? null;
+    const cachedIds = [cachedSnapshot?.accountId, cachedSnapshot?.webSnapshot?.accountId,
+      ...Object.values(cachedSnapshot?.appServerBuckets ?? {}).map(bucket => bucket?.accountId)];
+    const cachedAccountId = cachedIds.find(id => id && id !== accountId) ?? cachedSnapshot?.accountId ?? null;
+    const reconciled = deps.reconcileCapacityAccount?.(accountId, cachedAccountId) ?? false;
     if (cachedSnapshot && (cachedAccountId !== accountId
       || (accountId === null && lastUnknownAccountSnapshotAccessToken !== accessToken))) {
-      await clearCachedSnapshot();
+      await clearCachedSnapshot(reconciled);
       if (!readOptions?.fresh) {
         if (await isRefreshStillCurrent(accessToken, accountId)) {
           void triggerRefresh(accessToken, accountId, { activity: readOptions?.activity, manual: readOptions?.manual });
@@ -254,8 +249,6 @@ export function createCodexAccountUsageSnapshotReader(
       }
     }
     if (readOptions?.fresh) {
-      // A request already in flight may have observed quota before the reset. Let it settle,
-      // then fetch again without the UI read throttle; credential checks still guard publication.
       await refreshInFlightByKey.get(refreshKey(accessToken, accountId))?.promise;
       if (!await isRefreshStillCurrent(accessToken, accountId)) return null;
       await triggerRefresh(accessToken, accountId, {

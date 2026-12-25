@@ -27,10 +27,8 @@ import { createLiziMcpProviders } from '@cindy/mcps';
 import { handlePluginHostToolRequest } from '../../desktop/src/main/cindy-brain/hostToolSlot.ts';
 import { createHostToolRuntime, setHostToolProviders } from '../../desktop/src/main/mcp-integrations/hostToolCaller.ts';
 import { HELP_KNOWLEDGE } from '../../desktop/src/main/maker-ipc/helpKnowledge.generated.ts';
+import { Scheduler } from '@cindy/maker-scheduler';
 
-// Unit: existing installation and business confirmations use the Host's
-// window-bound confirmation bridge; a different paired controller, disconnection
-// or stale owner must never become an affirmative owner decision.
 test('plugin confirmations bind the reply to the selected authenticated controller', async () => {
   const confirmations = createHostConfirmations({ current: () => true });
   const first = [], second = [];
@@ -80,9 +78,6 @@ test('disconnect, plugin stop and owner change cancel only their own pending con
   } finally { disconnect(); confirmations.close(); }
 });
 
-// Unit: Node's real provider assembly must dispatch installed declarations
-// without a separate approval. Prior coverage required first-use/per-call UI.
-// Minimal input is terminal_list; it creates no PTY or command process.
 test('Node provider assembly uses installation authority without supplementary confirmation', async () => {
   const database = { drizzle: {} };
   setCurrentDbClient(database, 'owner');
@@ -121,9 +116,25 @@ test('Node provider assembly uses installation authority without supplementary c
   } finally { disconnect(); confirmations.close(); service.close(); clearCurrentDbClient(database); }
 });
 
-// Unit: a headless plugin must read the owner's existing tasks through the
-// production helper provider, not a plugin-only list or a fabricated Session.
-// The minimal failure is one approved history group and one persisted task.
+test('Host exposes card tools only while this owner has a Feishu connection', () => {
+  let connected = false;
+  let current = true;
+  const service = createHostToolService({ profileDir: '/fixture', ownerId: 'owner',
+    current: () => current, hasFeishuConnection: () => connected,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), getGhost: () => null,
+    getSession: () => undefined, confirmations: createHostConfirmations({ current: () => current }), t: key => key,
+  });
+  const card = service.providers.find(provider => provider.name === 'cindy_feishu_bot');
+  const enabled = () => card.isEnabled({ agentKind: 'pi', workingDir: '' });
+  try {
+    assert.equal(enabled(), false);
+    connected = true;
+    assert.equal(enabled(), true);
+    current = false;
+    assert.equal(enabled(), false);
+  } finally { service.close(); }
+});
+
 test('Node history provider reads the current owner database and refuses a stale owner', async () => {
   let ownerCurrent = true;
   let afterRead = () => {};
@@ -131,10 +142,24 @@ test('Node history provider reads the current owner database and refuses a stale
     workspaceKind: 'project', model: 'fixture', status: 'active', source: 'desktop',
     orcaRole: null, parentSessionId: null, createdAt: 1, updatedAt: 1, userSendAt: null,
     hiddenAt: null, lastActivityAt: 1, companionJson: null }];
+  let rewoundInDatabase = 1;
+  const countReads = [];
+  const countResults = {
+    totalCount: () => [{ sessionId: rows[0].id, totalCount: 3 }],
+    rows: () => [{ rows: rewoundInDatabase }],
+    rewoundCount: () => [{ sessionId: rows[0].id, rewoundCount: 1 }],
+    activeCount: () => [{ sessionId: rows[0].id, activeCount: 2 }],
+  };
   const database = { drizzle: { select(fields) {
-    const result = fields.cnt ? [{ sessionId: rows[0].id, cnt: 2 }] : rows;
-    const query = { then: resolve => { afterRead(); resolve(result); } };
-    for (const key of ['from', 'where', 'orderBy', 'groupBy', 'limit']) query[key] = () => query;
+    const countKind = Object.keys(countResults).find(key => key in fields);
+    const all = () => {
+      afterRead();
+      if (!countKind) return rows;
+      countReads.push(countKind);
+      return countResults[countKind]();
+    };
+    const query = { all, then: resolve => resolve(all()) };
+    for (const key of ['from', 'where', 'orderBy', 'groupBy', 'limit', 'as']) query[key] = () => query;
     return query;
   } } };
   setCurrentDbClient(database, 'owner');
@@ -153,15 +178,16 @@ test('Node history provider reads the current owner database and refuses a stale
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.equal(result.sessions[0].id, 'existing-task');
     assert.equal(result.sessions[0].messageCount, 2);
+    assert.deepEqual(countReads.splice(0), ['totalCount', 'rows', 'rewoundCount']);
+    rewoundInDatabase = 4;
+    assert.equal(body(await call()).sessions[0].messageCount, 2);
+    assert.deepEqual(countReads.splice(0), ['totalCount', 'rows', 'activeCount']);
     afterRead = () => { ownerCurrent = false; };
     assert.equal(body(await call()).ok, false, 'an owner change during the read never returns the old account data');
     assert.equal(body(await call()).ok, false);
   } finally { service.close(); confirmations.close(); clearCurrentDbClient(database); }
 });
 
-// Unit: §29 only exposes services supplied by this execution host. A Node
-// launcher without the scheduler port must report unsupported rather than
-// invite retry. The gateway still checks whether the plugin is enabled first.
 test('Node reports an unavailable scheduler as unsupported by the execution environment', async () => {
   const ghost = { enabled: true, dir: '/fixture/scheduler', approvedHostToolGroups: ['scheduler'],
     approval: { state: 'approved', revision: 'r1' }, manifest: { schemaVersion: 3,
@@ -181,9 +207,137 @@ test('Node reports an unavailable scheduler as unsupported by the execution envi
   } finally { service.close(); confirmations.close(); }
 });
 
-// #9825 A/B, unit: use the production Node gateway and discovery executor, not
-// forwarded caller metadata. The Node plugin connection is not assembled;
-// no Node observation runtime may be constructed, while Desktop retains its path.
+test('Node plugin scheduler calls keep the Desktop shell-command boundary and hand the checked definition to the engine', async () => {
+  const database = { drizzle: {} };
+  setCurrentDbClient(database, 'owner');
+  const command = 'node /fixture/project/run.mjs';
+  const ghost = { enabled: true, dir: '/fixture/automation', approvedHostToolGroups: ['scheduler'],
+    approval: { state: 'approved', revision: 'r1' }, manifest: { schemaVersion: 3, id: 'automation', name: 'Automation',
+      version: '1.0.0', kind: 'chip', entry: 'main.js', agent: { hostTools: ['scheduler'] } } };
+  const stored = { id: 'automation', name: 'Automation', prompt: 'run', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC',
+    recurring: true, manual: false, agentKind: 'codex', workingDir: '/fixture/project', workspaceKind: 'project',
+    useWorktree: false, executionMode: 'agent', notify: { desktop: false, feishu: false }, status: 'paused', createdAt: 1, updatedAt: 1 };
+  let schedule = structuredClone(stored);
+  const calls = [];
+  const record = (name, value) => async (...args) => { calls.push([name, ...args]); return value(); };
+  let scheduler = {
+    get: record('get', () => structuredClone(schedule)), create: record('create', () => schedule),
+    updateFromCurrent: record('update', () => schedule), runNow: record('runNow', () => 'run'),
+    resume: record('resume', () => schedule),
+  };
+  const install = record('install', () => { throw new Error('unexpected hook preparation'); });
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = createHostToolService({ profileDir: '/fixture', ownerId: 'owner', current: () => true,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), getGhost: () => ghost, getSession: () => undefined,
+    manager: {}, confirmations, t: key => key,
+    scheduler: { getScheduler: () => scheduler, hookScript: { install } } });
+  const call = (tool, args) => service.request('automation', { type: 'host-tool-request', server: 'cindy_scheduler', tool, args }, () => true);
+  const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
+  const scriptCreate = { name: 'Automation', executionMode: 'script', workingDir: '/fixture/project', cronExpr: '0 9 * * *',
+    timezone: 'UTC', recurring: true, agentKind: 'codex', notify: { desktop: false, feishu: false }, scriptConfig: { command } };
+  try {
+    for (const [tool, args] of [
+      ['schedule_set_pre_run_hook', { script: 'process.exit(0)', workingDir: '/fixture/project' }],
+      ['schedule_create', scriptCreate],
+      ['schedule_update', { id: 'automation', preRunHook: { command } }],
+    ]) assert.equal(body(await call(tool, args)).errorCode, 'UNSUPPORTED_CAPABILITY', tool);
+    assert.deepEqual(calls.splice(0), []);
+
+    schedule = { ...stored, executionMode: 'script', scriptConfig: { command, capabilities: [] } };
+    for (const tool of ['schedule_update', 'schedule_run_now', 'schedule_resume'])
+      assert.equal(body(await call(tool, { id: 'automation', ...(tool === 'schedule_update' ? { recurring: true } : {}) })).errorCode,
+        'UNSUPPORTED_CAPABILITY', tool);
+    assert.deepEqual(calls.splice(0).map(([name]) => name), ['get', 'get', 'get']);
+
+    schedule = structuredClone(stored);
+    assert.equal(body(await call('schedule_run_now', { id: 'automation' })).ok, true);
+    assert.deepEqual(calls.splice(0).map(([name, ...args]) => [name, ...args]), [['get', 'automation'],
+      ['runNow', 'automation', { expectedSchedule: stored }]]);
+
+    ghost.manifest.node = { entry: 'node.cjs', protocol: 'json-rpc-stdio' };
+    assert.equal(body(await call('schedule_create', scriptCreate)).ok, true);
+    assert.deepEqual(calls.splice(0).map(([name]) => name), ['create']);
+    delete ghost.manifest.node;
+
+    let current = structuredClone(stored), reads = 0;
+    const fired = [];
+    scheduler = new Scheduler({ storage: {
+      get: async () => {
+        const snapshot = structuredClone(current);
+        if (++reads === 1) current = { ...current, executionMode: 'script', scriptConfig: { command, capabilities: [] } };
+        return snapshot;
+      },
+      update: async (_id, patch) => { fired.push('update'); return current = { ...current, ...patch }; },
+      insertRun: async () => { fired.push('insertRun'); }, updateRun: async () => {},
+    }, runner: { fire: async () => { fired.push('fire'); return { sessionId: 'result' }; } } });
+    const changed = body(await call('schedule_run_now', { id: 'automation' }));
+    assert.equal(changed.ok, false);
+    assert.match(changed.message, /Schedule changed/);
+    assert.deepEqual(fired, []);
+  } finally { service.close(); confirmations.close(); clearCurrentDbClient(database); }
+});
+
+test('Node plugin scheduler guard lets a deferred non-shell schedule be updated and run, and still rejects a schedule changed underneath', async () => {
+  const database = { drizzle: {} };
+  setCurrentDbClient(database, 'owner');
+  const ghost = { enabled: true, dir: '/fixture/automation', approvedHostToolGroups: ['scheduler'],
+    approval: { state: 'approved', revision: 'r1' }, manifest: { schemaVersion: 3, id: 'automation', name: 'Automation',
+      version: '1.0.0', kind: 'chip', entry: 'main.js', agent: { hostTools: ['scheduler'] } } };
+  let current = { id: 'automation', name: 'Automation', prompt: 'run', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC',
+    recurring: true, manual: true, agentKind: 'codex', workingDir: '/fixture/project', workspaceKind: 'project',
+    useWorktree: false, executionMode: 'agent', notify: { desktop: false, feishu: false }, status: 'active',
+    createdAt: 1, updatedAt: 1 };
+  const runs = new Map();
+  let changeAfterRead = false;
+  const fired = [];
+  const scheduler = new Scheduler({ storage: {
+    get: async () => {
+      const snapshot = structuredClone(current);
+      if (changeAfterRead) {
+        changeAfterRead = false;
+        current = { ...current, prompt: 'changed elsewhere', updatedAt: current.updatedAt + 1 };
+      }
+      return snapshot;
+    },
+    update: async (_id, patch) => current = { ...current, ...patch },
+    list: async () => [structuredClone(current)], listActive: async () => [structuredClone(current)],
+    insertRun: async run => { runs.set(run.id, run); return run; },
+    updateRun: async (id, patch) => { const run = { ...runs.get(id), ...patch }; runs.set(id, run); return run; },
+    deleteRun: async id => { const run = runs.get(id) ?? null; runs.delete(id); return run; },
+    listRuns: async () => [...runs.values()], hasRunningRuns: async () => false, hasFreshRunningRuns: async () => false,
+    hasUnfinishedRuns: async () => false, touchRunHeartbeats: async () => {}, markRunningAsInterrupted: async () => 0,
+  }, runner: { fire: async () => {
+    fired.push(current.prompt);
+    return { sessionId: '', deferred: true, deferRetryMs: 60_000, deferReason: 'session-running' };
+  } } });
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = createHostToolService({ profileDir: '/fixture', ownerId: 'owner', current: () => true,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), getGhost: () => ghost, getSession: () => undefined,
+    manager: {}, confirmations, t: key => key,
+    scheduler: { getScheduler: () => scheduler, hookScript: { install: async () => { throw new Error('unexpected hook preparation'); } } } });
+  const call = (tool, args) => service.request('automation', { type: 'host-tool-request', server: 'cindy_scheduler', tool, args }, () => true);
+  const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
+  try {
+    await scheduler.runNow('automation');
+    assert.equal(body(await call('schedule_get', { id: 'automation' })).data.deferral.count, 1);
+
+    changeAfterRead = true;
+    const changed = body(await call('schedule_update', { id: 'automation', name: 'Renamed' }));
+    assert.equal(changed.ok, false);
+    assert.match(changed.message, /Schedule changed/);
+    assert.equal(current.name, 'Automation');
+
+    const ran = body(await call('schedule_run_now', { id: 'automation' }));
+    assert.equal(ran.ok, true, JSON.stringify(ran));
+    assert.deepEqual(fired, ['run', 'changed elsewhere']);
+    assert.equal(body(await call('schedule_get', { id: 'automation' })).data.deferral.count, 2);
+
+    const updated = body(await call('schedule_update', { id: 'automation', name: 'Renamed' }));
+    assert.equal(updated.ok, true, JSON.stringify(updated));
+    assert.equal(current.name, 'Renamed');
+  } finally { service.close(); confirmations.close(); clearCurrentDbClient(database); }
+});
+
 test('Node plugins cannot create computer snapshots or execute, while Desktop plugins retain the provider', async () => {
   const database = { drizzle: {} };
   setCurrentDbClient(database, 'owner');
@@ -216,6 +370,19 @@ test('Node plugins cannot create computer snapshots or execute, while Desktop pl
     assert.deepEqual(discovery.services.find(s => s.group === 'computer'), {
       group: 'computer', server: 'cindy_computer', tools: [], available: false, reason: 'unsupported', declared: true,
     });
+    assert.equal(discovery.services.find(s => s.group === 'discovery').tools.includes('host_devices'), true);
+    const devicesResult = body(await service.request('computer', { ...request, server: 'cindy_helper', tool: 'host_devices' }, () => true));
+    assert.deepEqual(devicesResult, {
+      ok: true,
+      devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+      crossDeviceAvailable: false,
+    });
+    ghost.manifest.agent.hostTools = ['computer'];
+    assert.equal(
+      body(await service.request('computer', { ...request, server: 'cindy_helper', tool: 'host_devices' }, () => true)).errorCode,
+      'PERMISSION_DENIED',
+    );
+    ghost.manifest.agent.hostTools = ['computer', 'discovery'];
     assert.equal(service.services.list({ agentKind: 'codex', workingDir: '' }).find(s => s.group === 'computer').available, true);
     const agent = provider.toHostTools({ agentKind: 'codex', workingDir: '', sessionId: 'task' });
     try { assert.notEqual((await agent.call('list_windows', {})).isError, true); }
@@ -253,10 +420,6 @@ test('negotiated HTTP event streams deliver one live owner dialog without puttin
     onEvent: event => { received.push(event); if (event.channel === 'ghosts:confirm-request') prompted(event.payload); },
   });
   await ready;
-  // Unit with loopback HTTP: a legitimate business confirmation must report
-  // refusal when the writer cannot deliver, even if a reply arrives. Host tool
-  // calls no longer initiate this UI. Exercise both writable states without
-  // timing-dependent slow-network sleeps or executing a command.
   const write = eventResponse.write;
   for (const initial of [1024 * 1024 + 1, 0]) {
     let buffered = initial;
@@ -274,7 +437,6 @@ test('negotiated HTTP event streams deliver one live owner dialog without puttin
     assert.equal(await confirmations.confirm({ ghostId: 'demo', ghostName: 'Demo', body: 'Confirm selected business operation?',
       confirmText: null, cancelText: null, danger: false }), false);
   }
-  // A false write result whose buffer already drained can still deliver.
   Object.defineProperty(eventResponse, 'writableLength', { configurable: true, get: () => 0 });
   eventResponse.write = function (data, ...rest) { write.call(this, data, ...rest); return false; };
   const answer = confirmations.confirm({ ghostId: 'demo', ghostName: 'Demo', body: 'Run?',
@@ -289,17 +451,7 @@ test('negotiated HTTP event streams deliver one live owner dialog without puttin
   assert.equal(received[0].type, 'plugin_push');
 });
 
-// Test value (engineering-conventions §3.2)
-// - Production entry and observable result: the Host's cindy_helper provider from createHostToolService,
-//   called the way an engine calls it (toHostTools(...).call). get_capabilities({ scope: 'help' }) returns
-//   the desktop's product help (index, then a full document) instead of HELP_UNAVAILABLE.
-// - Rule: release table row 22 (cindy_helper ports); the desktop passes productHelpDocs: HELP_KNOWLEDGE
-//   (mcp-providers.ts). Without it an agent on the Host answers "where is X / how do I" without the docs.
-// - Coverage gap: the tests above call plugin host tools and history; none reads get_capabilities.
-// - Minimal failing input: the Host xdtHelper deps without productHelpDocs.
-// - Tier: unit, in process with an in-memory SQLite task row; no engine or network.
 test('the Host cindy_helper serves the desktop product help to agents', async () => {
-  // An ordinary active task of the current owner, in the real tables the helper's authorizer and surface read.
   const sqlite = new Database(':memory:');
   for (const table of [sessions, botSessionLinks, botProfiles]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
@@ -311,7 +463,6 @@ test('the Host cindy_helper serves the desktop product help to agents', async ()
   const service = createHostToolService({ profileDir: '/fixture', ownerId: 'owner', current: () => true,
     owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), getGhost: () => null,
     getSession: () => undefined, confirmations, t: key => key,
-    // As main.ts: the input coordinator's facts for the calling turn, here an owner-typed turn.
     taskActions: { input: () => ({ key: 'owner-turn', ownerInput: true, boundary: 'fixture' }) } });
   const agent = service.providers.find(p => p.name === 'cindy_helper').toHostTools({ agentKind: 'codex', workingDir: '', sessionId: 'task' });
   const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
@@ -326,10 +477,6 @@ test('the Host cindy_helper serves the desktop product help to agents', async ()
   } finally { await agent.close(); service.close(); confirmations.close(); clearCurrentDbClient(database); sqlite.close(); }
 });
 
-// Test value (engineering-conventions §3.2): release-table 22b. The actual
-// Host cindy_helper provider must route a local Agent's runtime get/set through
-// the same control service used by Device Link. Without the assembly these two
-// calls fail with UNSUPPORTED_CAPABILITY before reaching the service.
 test('the Host cindy_helper uses its local session control service for runtime get and set', async () => {
   const sqlite = new Database(':memory:');
   for (const table of [sessions, botSessionLinks, botProfiles]) {
@@ -373,9 +520,6 @@ test('the Host cindy_helper uses its local session control service for runtime g
   } finally { await agent.close(); service.close(); confirmations.close(); clearCurrentDbClient(database); sqlite.close(); }
 });
 
-// Integration: the Node provider previously exposed no project callbacks. Exercise
-// its actual MCP dispatch, shared core, isolated SQLite and temporary directories;
-// no Electron shim, credentials, Git service or real user paths are involved.
 test('Node AI tools create, inspect and edit the complete project profile in the current owner', async t => {
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-project-tools-')));
   configureHostOwner({ userDataDir: profile, ownerId: 'projects-owner' });
@@ -445,8 +589,6 @@ test('Node AI tools create, inspect and edit the complete project profile in the
   assert.ok(list.projects.some(item => item.working_dir === created.working_dir));
   assert.equal((await call('update_project_info', { project_key: created.project_key, field: 'profile', value: { directories: [] } })).ok, true);
   assert.deepEqual((await call('get_project_info', { project_key: created.project_key })).project.directories, []);
-  // Integration: drive the same four service assemblies as serve. A boolean hold loses
-  // the drain reason here even when an outer HTTP gate would independently refuse.
   await t.test('assembled helper and project writes see queue release and recovery', async t => {
     const fixture = profileReleaseFixture(t);
     const services = bindHostProfileServices(fixture.queue);
@@ -475,9 +617,6 @@ test('Node AI tools create, inspect and edit the complete project profile in the
     await writeProject();
     assert.equal(changes.length, pushes + 2);
   });
-  // §3.2 integration: the MCP entry bypassed the HTTP profile hold. A running task with
-  // a valid owner must get the service's refusal for each new project write. The original
-  // case covered an owner change only. Use the actual profile and SQLite bytes to catch writes.
   await t.test('profile hold refuses project writes and still serves project reads', async () => {
     const before = await snapshot();
     const beforePushes = changes.length;
@@ -503,8 +642,6 @@ test('Node AI tools create, inspect and edit the complete project profile in the
     assert.equal((await call('get_project_info', { project_key: created.project_key })).project.name, 'Updated');
     held = null;
   });
-  // §3.2 integration: the existing entry-held case has no native-confirmation await
-  // or project lock. A request admitted before either wait must leave every profile file intact.
   const holdMessage = 'HOST_PROFILE_IN_USE_BY_DESKTOP: The desktop window is using this profile.';
   await t.test('HTTP project settings recheck profile hold after native confirmation', async () => {
     const before = await snapshot();
@@ -572,8 +709,6 @@ test('Node AI tools create, inspect and edit the complete project profile in the
     assert.equal(changes.length, beforePushes);
   });
   assert.equal((await call('update_project_info', { project_key: created.project_key, field: 'name', value: 'Updated' })).ok, true);
-  // Integration: the installed plugin gateway has no caller task. One project
-  // read exposed a rejected owner-only call that the Agent-only cases missed.
   const pluginCall = async (tool, args) => body(await service.request('project-tools', {
     type: 'host-tool-request', server: 'cindy_helper', tool, args,
   }, () => true));
@@ -586,8 +721,6 @@ test('Node AI tools create, inspect and edit the complete project profile in the
   held = null;
   const pluginWrite = await pluginCall('update_project_info', nameChange);
   assert.equal(pluginWrite.ok, true, JSON.stringify(pluginWrite));
-  // Integration: a successful admission is stale if the plugin is disabled
-  // while the existing sidebar store acquires its write lock.
   await t.test('plugin project removal rechecks approval inside the visibility lock', async t => {
     const open = fs.open;
     const lock = ownerScopedUserDataPath('sidebar-settings.json.lock');
@@ -611,4 +744,216 @@ test('Node AI tools create, inspect and edit the complete project profile in the
   assert.equal(stale.ok, false);
   assert.equal((await pluginCall('update_project_info', { ...nameChange, value: 'Wrong owner' })).errorCode, 'PERMISSION_DENIED');
   assert.equal(sqlite.prepare('SELECT alias FROM project_aliases WHERE project_key = ?').get(created.project_key).alias, expectedName);
+});
+
+test('host tool service enforces send_to_session create circuit breaker for concurrency and delegation depth', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-tools-breaker-'));
+  const sqlite = new Database(':memory:');
+  const createTable = table => {
+    const columns = Object.values(getTableColumns(table)).map(col =>
+      `"${col.name}" ${col.getSQLType()}${col.primary ? ' PRIMARY KEY' : ''}`);
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${columns.join(', ')})`);
+  };
+  for (const table of [sessions, botSessionLinks, botProfiles, projectAliases, recentWorkdirs]) createTable(table);
+  const now = Date.now();
+  const insertSession = (id, createdBySession = null) => {
+    sqlite.prepare(
+      'INSERT INTO sessions (id, title, agent_kind, model, working_dir, created_at, updated_at, status, source, created_by_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(id, id, 'pi', 'm', profile, now, now, 'active', 'desktop', createdBySession ? JSON.stringify(createdBySession) : null);
+  };
+  insertSession('s0');
+  insertSession('s1', { kind: 'session', sessionId: 's0' });
+  insertSession('s2', { kind: 'session', sessionId: 's1' });
+  insertSession('s3', { kind: 'session', sessionId: 's2' });
+  insertSession('s4', { kind: 'session', sessionId: 's3' });
+  configureHostOwner({ userDataDir: profile, ownerId: 'breaker-owner' });
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, 'breaker-owner');
+
+  let running = 64;
+  let calls = 0;
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = createHostToolService({
+    profileDir: profile,
+    ownerId: 'breaker-owner',
+    owner: () => getActiveDataOwnerPushStamp(),
+    current: () => true,
+    deviceId: () => 'host-dev-1',
+    getGhost: () => null,
+    getSession: () => undefined,
+    confirmations,
+    taskActions: {
+      input: () => ({ key: 'owner', ownerInput: true, boundary: 'b1' }),
+    },
+    listActiveSessionIds: () => Array.from({ length: running }, (_, index) => `running-${index}`),
+    groupTasks: async ({ targetSessionId }) => {
+      calls += 1;
+      return {
+        ok: true,
+        targetSessionId: targetSessionId ?? `created-${calls}`,
+        agentKind: 'pi',
+        wakeKind: targetSessionId ? 'queued' : 'created',
+        targetTitle: 'ok',
+        targetLastUserSendAt: null,
+      };
+    },
+    t: key => key,
+  });
+  const helperRoot = service.providers.find(p => p.name === 'cindy_helper').toHostTools({
+    agentKind: 'codex',
+    workingDir: profile,
+    sessionId: 's0',
+  });
+  const helperDeep = service.providers.find(p => p.name === 'cindy_helper').toHostTools({
+    agentKind: 'codex',
+    workingDir: profile,
+    sessionId: 's4',
+  });
+  t.after(async () => {
+    await helperRoot.close();
+    await helperDeep.close();
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(db);
+    sqlite.close();
+    commitVolatileAppSession('signed-out', null, true);
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+  const body = result => JSON.parse(result.content[0].text);
+
+  const blockedConcurrency = body(await helperRoot.call('send_to_session', { message: 'create while busy' }));
+  assert.equal(blockedConcurrency.ok, false);
+  assert.equal(blockedConcurrency.errorCode, 'RATE_LIMITED');
+  assert.equal(blockedConcurrency.data.breaker_reason, 'concurrency_limit');
+  assert.equal(calls, 0);
+
+  const existingAllowed = body(await helperRoot.call('send_to_session', { target_session_id: 's1', message: 'existing ok' }));
+  assert.equal(existingAllowed.ok, true);
+  assert.equal(calls, 1);
+
+  running = 0;
+  const recoveredCreate = body(await helperRoot.call('send_to_session', { message: 'create after idle' }));
+  assert.equal(recoveredCreate.ok, true);
+  assert.equal(calls, 2);
+
+  const blockedDepth = body(await helperDeep.call('send_to_session', { message: 'create too deep' }));
+  assert.equal(blockedDepth.ok, false);
+  assert.equal(blockedDepth.errorCode, 'RATE_LIMITED');
+  assert.equal(blockedDepth.data.breaker_reason, 'delegation_depth_limit');
+  assert.equal(blockedDepth.data.current, 4);
+  assert.equal(blockedDepth.data.limit, 4);
+  assert.equal(calls, 2);
+});
+
+test('Node Host missing cross-device dependencies return initiator diagnostics, not peer upgrade guidance', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-tools-diagnostics-'));
+  const sqlite = new Database(':memory:');
+  for (const table of [sessions, botSessionLinks, botProfiles]) {
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(col => `"${col.name}" ${col.getSQLType()}${col.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
+  }
+  const now = Date.now();
+  sqlite.prepare(
+    'INSERT INTO sessions (id, title, agent_kind, model, working_dir, created_at, updated_at, status, source, created_by_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run('s0', 's0', 'codex', 'm', profile, now, now, 'active', 'desktop', null);
+  configureHostOwner({ userDataDir: profile, ownerId: 'diagnostics-owner' });
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, 'diagnostics-owner');
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = createHostToolService({
+    profileDir: profile,
+    ownerId: 'diagnostics-owner',
+    owner: () => getActiveDataOwnerPushStamp(),
+    current: () => true,
+    deviceId: () => 'host-dev-1',
+    getGhost: () => null,
+    getSession: () => undefined,
+    confirmations,
+    taskActions: { input: () => ({ key: 'owner', ownerInput: true, boundary: 'b1' }) },
+    groupTasks: async () => { throw new Error('local send must not run'); },
+    t: key => key,
+  });
+  const helper = service.providers.find(p => p.name === 'cindy_helper');
+  const agent = helper.toHostTools({ agentKind: 'codex', workingDir: profile, sessionId: 's0' });
+  t.after(async () => {
+    await agent.close();
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(db);
+    sqlite.close();
+    commitVolatileAppSession('signed-out', null, true);
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+  const body = result => JSON.parse(result.content[0].text);
+  for (const [tool, args] of [
+    ['list_history_devices', {}],
+    ['list_sessions', { device: 'all' }],
+    ['send_to_session', { target_session_id: 'peer::task-1', message: 'hi' }],
+  ]) {
+    const result = body(await agent.call(tool, args));
+    assert.equal(result.ok, false, tool);
+    assert.equal(result.errorCode, 'REMOTE_UNSUPPORTED', tool);
+    assert.match(result.data.hint, /当前宿主尚不支持/, tool);
+    assert.match(result.data.hint, /重连.*无效/, tool);
+    assert.doesNotMatch(result.data.hint, /需要对方升级/, tool);
+  }
+});
+
+test('Node Host host_devices enforces session isolation, restricted surface, and stale owner denial', async () => {
+  const sqlite = new Database(':memory:');
+  for (const table of [sessions, botSessionLinks, botProfiles]) {
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+  }
+  sqlite.exec("INSERT INTO sessions(id,title,source,status,created_at,updated_at) VALUES ('owner-task','Owner','desktop','active',1,1),('shared-task','Shared','desktop','active',1,1)");
+  const database = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(database, 'owner');
+  let active = true;
+  const blockedSessions = new Set(['shared-task']);
+  const ghost = {
+    enabled: true,
+    dir: '/fixture/board',
+    approvedHostToolGroups: ['discovery'],
+    approval: { state: 'approved', revision: 'r1' },
+    manifest: { id: 'board', name: 'Board', agent: { hostTools: ['discovery'] } },
+  };
+  const confirmations = createHostConfirmations({ current: () => active });
+  const service = createHostToolService({
+    profileDir: '/fixture',
+    ownerId: 'owner',
+    current: () => active,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+    getGhost: id => (id === 'board' ? ghost : null),
+    getSession: () => undefined,
+    confirmations,
+    isSessionCallerBlocked: id => blockedSessions.has(id),
+    taskActions: { input: () => ({ key: 'owner-turn', ownerInput: true, boundary: 'fixture' }) },
+    t: key => key,
+  });
+  const helper = service.providers.find(p => p.name === 'cindy_helper');
+  const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
+  const ownerAgent = helper.toHostTools({ agentKind: 'codex', workingDir: '', sessionId: 'owner-task' });
+  const sharedAgent = helper.toHostTools({ agentKind: 'codex', workingDir: '', sessionId: 'shared-task' });
+  const restrictedAgent = helper.toHostTools({ agentKind: 'codex', workingDir: '', sessionId: 'missing-task' });
+  try {
+    assert.deepEqual(body(await ownerAgent.call('host_devices', {})), {
+      ok: true,
+      devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+      crossDeviceAvailable: false,
+    });
+    assert.equal(body(await sharedAgent.call('host_devices', {})).errorCode, 'PERMISSION_DENIED');
+    assert.equal(body(await restrictedAgent.call('host_devices', {})).errorCode, 'CAPABILITY_NOT_AVAILABLE');
+    active = false;
+    assert.equal(body(await ownerAgent.call('host_devices', {})).ok, false);
+    assert.equal(
+      body(await service.request('board', { type: 'host-tool-request', server: 'cindy_helper', tool: 'host_devices', args: {} }, () => true)).errorCode,
+      'PERMISSION_DENIED',
+    );
+  } finally {
+    await ownerAgent.close();
+    await sharedAgent.close();
+    await restrictedAgent.close();
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(database);
+    sqlite.close();
+  }
 });

@@ -1,19 +1,24 @@
+import { promises as fsPromises } from 'node:fs';
 import {
+  chmod,
+  chown,
   lstat,
   mkdir,
   mkdtemp,
   readFile as fsReadFile,
   readdir as fsReaddir,
+  realpath,
   rename as fsRename,
   rm,
   stat as fsStat,
   symlink,
+  truncate as fsTruncate,
   writeFile as fsWriteFile,
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   createFile,
@@ -23,6 +28,7 @@ import {
   renameEntry,
   statEntry,
   writeFile,
+  writeFileBytes,
 } from '../scanner';
 
 async function makeSymlinkFixture(): Promise<
@@ -44,9 +50,6 @@ async function makeSymlinkFixture(): Promise<
 }
 
 describe('file-browser scanner symlink boundaries', () => {
-  // #10863 exposes directory links in the tree: rename/delete must act on the
-  // selected link, not its target. Existing tests only cover escaping links.
-  // Unit tier, one real junction is the minimal destructive regression input.
   it('renames and deletes a directory link without changing the target directory', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
     try {
@@ -66,9 +69,6 @@ describe('file-browser scanner symlink boundaries', () => {
     }
   });
 
-  // #10882 review: existing cases only reject links outside the workdir.
-  // Unit: reading A then retargeting the same logical file to B must never
-  // write an A draft into B, even before any watcher notification arrives.
   it('rejects saving a draft after its directory link changes target', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
     try {
@@ -118,7 +118,6 @@ describe('file-browser scanner symlink boundaries', () => {
       const outside = path.join(fixture.root, 'outside.txt');
       const target = path.join(fixture.workdir, 'notes.txt');
       await fsWriteFile(target, 'original', 'utf8');
-      // 旧实现的临时路径固定为 `<target>.xdt-tmp`,预置成逃逸链接即可越界写入。
       await symlink(outside, `${target}.xdt-tmp`, 'file');
 
       await writeFile(fixture.workdir, 'notes.txt', 'edited');
@@ -126,7 +125,6 @@ describe('file-browser scanner symlink boundaries', () => {
       expect(await fsReadFile(outside, 'utf8')).toBe('secret outside workdir');
       expect(await fsReadFile(target, 'utf8')).toBe('edited');
       expect((await lstat(target)).isSymbolicLink()).toBe(false);
-      // 只剩预置的链接,本次写入没有残留自己的临时文件。
       expect((await fsReaddir(fixture.workdir)).filter((name) => name.endsWith('.xdt-tmp')))
         .toEqual(['notes.txt.xdt-tmp']);
     } finally {
@@ -184,22 +182,11 @@ describe('file-browser scanner path boundaries', () => {
   it('rejects absolute paths instead of silently resolving them workdir-relative', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
     try {
-      // assertInsideWorkdir's docstring promises a throw on absolute paths. A
-      // leading slash must not be silently stripped and reinterpreted as
-      // `${workdir}/etc/passwd` — that turns a caller bug into a wrong-file read.
       await expect(readFile(root, '/etc/passwd')).rejects.toThrow(/absolute path not allowed/);
       await expect(statEntry(root, '/etc/passwd')).rejects.toThrow(/absolute path not allowed/);
-      // Backslashes are normalized to '/' first, so a Windows-style absolute
-      // path hits the same guard rather than slipping through.
       await expect(statEntry(root, '\\Windows\\system32')).rejects.toThrow(
         /absolute path not allowed/,
       );
-      // Windows drive paths are rejected via a host-independent check
-      // (path.win32.isAbsolute + a drive-letter regex), so they never reach
-      // path.resolve where a Windows host would mis-interpret them. This covers
-      // both drive-*absolute* ('C:\\x' / 'C:/x') and drive-*relative* ('C:foo' /
-      // 'C:') — the latter is Windows drive-relative syntax (resolved against
-      // drive C:'s CWD), not a literal workdir entry, so it must not slip through.
       await expect(statEntry(root, 'C:\\Windows\\system32')).rejects.toThrow(
         /absolute path not allowed/,
       );
@@ -246,8 +233,6 @@ describe('file-browser scanner case-only renames', () => {
       await fsWriteFile(source, 'source', 'utf8');
       await fsWriteFile(destination, 'destination', 'utf8');
       const [sourceStat, destinationStat] = await Promise.all([fsStat(source), fsStat(destination)]);
-      // Case-insensitive hosts cannot hold the two-file fixture. Keep this regression
-      // active on case-sensitive CI hosts instead of turning an overwrite into a pass.
       if (sourceStat.dev === destinationStat.dev && sourceStat.ino === destinationStat.ino) return;
 
       await expect(renameEntry(root, 'Foo.md', 'foo.md')).rejects.toThrow('目标已存在: foo.md');
@@ -290,8 +275,6 @@ describe('readFileChunk', () => {
   it('reassembles a file losslessly across chunk boundaries (binary, no zero-padding)', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
     try {
-      // 刻意非整分片大小 + 含 0x00 的伪随机二进制:拼接结果必须逐字节相等,
-      // 锁定"短读补零 / offset 推进过头"这类静默损坏(PR #503 review P1)。
       const size = 3 * 1024 + 137;
       const src = Buffer.alloc(size);
       for (let i = 0; i < size; i++) src[i] = (i * 31 + 7) % 256;
@@ -330,7 +313,6 @@ describe('readFileChunk', () => {
   });
 });
 
-/** 最小合法 PDF:一页、无压缩对象流、整份文件不含 NUL 字节。 */
 const MINIMAL_NUL_FREE_PDF = [
   '%PDF-1.4',
   '1 0 obj',
@@ -386,6 +368,60 @@ describe('readFile binary detection', () => {
     }
   });
 
+  it('returns only the available bytes when the file shrinks after stat', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    const file = path.join(root, 'notes.md');
+    const realOpen = fsPromises.open.bind(fsPromises);
+    const bytesRead: number[] = [];
+    const open = vi.spyOn(fsPromises, 'open').mockImplementation(async (...args) => {
+      await fsTruncate(file, 3);
+      const handle = await realOpen(...args);
+      const read = handle.read.bind(handle);
+      handle.read = (async (buffer, offset, length, position) => {
+        const result = await read(buffer, offset, length, position);
+        bytesRead.push(result.bytesRead);
+        return result;
+      }) as typeof handle.read;
+      return handle;
+    });
+    try {
+      await fsWriteFile(file, 'abcdef', 'utf8');
+      const result = await readFile(root, 'notes.md');
+      expect(bytesRead).toEqual([3, 0]);
+      expect(result.content).toBe('abc');
+      expect(result.size).toBe(6);
+      expect(result.truncated).toBe(false);
+    } finally {
+      open.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps reading a text file when the first read returns only part of it', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    const realOpen = fsPromises.open.bind(fsPromises);
+    const open = vi.spyOn(fsPromises, 'open').mockImplementation(async (...args) => {
+      const handle = await realOpen(...args);
+      const read = handle.read.bind(handle);
+      handle.read = (async (buffer: Buffer, offset: number, length: number, position: number | null) => {
+        const capped = Math.min(length, 3);
+        return read(buffer, offset, capped, position);
+      }) as typeof handle.read;
+      return handle;
+    });
+    try {
+      const notes = 'abcdef';
+      await fsWriteFile(path.join(root, 'notes.md'), notes, 'utf8');
+      const result = await readFile(root, 'notes.md');
+      expect(result.content).toBe(notes);
+      expect(result.truncated).toBe(false);
+      expect(open).toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('keeps a non-.pdf text file that quotes %PDF- in its first line as text', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
     try {
@@ -436,12 +472,146 @@ describe('readFile binary detection', () => {
   });
 });
 
+describe.skipIf(process.platform === 'win32')('file-browser scanner saved file permissions', () => {
+  const permissions = async (file: string) => (await fsStat(file)).mode & 0o777;
+
+  async function withStagedModes(run: (root: string, createdModes: number[]) => Promise<void>, extraUmask = 0) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    const createdModes: number[] = [];
+    const openFile = fsPromises.open.bind(fsPromises);
+    const open = vi.spyOn(fsPromises, 'open').mockImplementation(async (file, flags, mode) => {
+      const staged = String(file).endsWith('.xdt-tmp');
+      const handle = await openFile(file, flags, staged ? Number(mode ?? 0o666) & ~extraUmask : mode);
+      if (staged) createdModes.push((await handle.stat()).mode & 0o777);
+      return handle;
+    });
+    try {
+      await run(root, createdModes);
+    } finally {
+      open.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  it.each([
+    ['the current umask', 0], ['a simulated 077 umask', 0o077],
+  ])('keeps the original permissions and stages no wider than safe ones (%s)', async (_name, extraUmask) => {
+    const umask = process.umask() | extraUmask;
+    await withStagedModes(async (root, createdModes) => {
+      const originals: [string, number, number][] = [
+        ['run.sh', 0o755, 0o755], ['.env', 0o600, 0o600], ['team.env', 0o640, 0o600],
+        ['shared.txt', 0o664, 0o644], ['locked.txt', 0o444, 0o444], ['no-group.txt', 0o604, 0o600],
+      ];
+      for (const [name, mode, stagedMode] of originals) {
+        const file = path.join(root, name);
+        await fsWriteFile(file, 'old');
+        await chmod(file, mode);
+        await writeFile(root, name, 'edited');
+        expect(await permissions(file), name).toBe(mode);
+        await writeFileBytes(root, name, Buffer.from('bytes'), async () => {});
+        expect(await permissions(file), name).toBe(mode);
+        expect(await fsReadFile(file, 'utf8')).toBe('bytes');
+        expect(createdModes.splice(0), name).toEqual([stagedMode & ~umask, stagedMode & ~umask]);
+      }
+      await writeFileBytes(root, 'new.txt', Buffer.from('new'), async () => {});
+      expect(await permissions(path.join(root, 'new.txt'))).toBe(0o666 & ~umask);
+    }, extraUmask);
+  });
+
+  describe.each([
+    { permitted: 'owner and group', uid: true, gid: true },
+    { permitted: 'group only', uid: false, gid: true },
+    { permitted: 'neither', uid: false, gid: false },
+  ])('replacing a file owned by someone else when $permitted can be changed', ({ uid, gid }) => {
+    it.each([
+      ['600', '600'], ['640', '600'], ['664', '644'], ['755', '755'],
+    ])('sets %s, or %s without the group, before writing content', async (originalMode, groupLostMode) => {
+      const [mode, fallbackMode] = [parseInt(originalMode, 8), parseInt(groupLostMode, 8)];
+      const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-')));
+      const file = path.join(root, 'config');
+      await fsWriteFile(file, 'old');
+      const theirs = { uid: 7001, gid: 7002 };
+      const mine = { uid: 8001, gid: 8002 };
+      const steps: unknown[] = [];
+      const stub = (target: 'stat' | 'lstat') => {
+        const real = fsPromises[target].bind(fsPromises) as (...args: unknown[]) => Promise<object>;
+        return vi.spyOn(fsPromises, target).mockImplementation((async (...args: unknown[]) =>
+          Object.assign(await real(...args), args[0] === file ? theirs : {})) as never);
+      };
+      const openFile = fsPromises.open.bind(fsPromises);
+      const spies = [stub('stat'), stub('lstat'), vi.spyOn(fsPromises, 'open').mockImplementation(async (...args) => {
+        const handle = await openFile(...args);
+        if (!String(args[0]).endsWith('.xdt-tmp')) return handle;
+        let current = mine;
+        const [stat, setMode, write] = [handle.stat.bind(handle), handle.chmod.bind(handle), handle.writeFile.bind(handle)];
+        handle.stat = (async (options: never) => Object.assign(await stat(options), current)) as never;
+        handle.chown = async (nextUid, nextGid) => {
+          steps.push(['chown', nextUid, nextGid]);
+          if ((nextUid !== current.uid && !uid) || (nextGid !== current.gid && !gid)) throw new Error('EPERM');
+          current = { uid: nextUid, gid: nextGid };
+        };
+        handle.chmod = async (next) => { steps.push(['chmod', next]); await setMode(next); };
+        handle.writeFile = async (...content) => { steps.push('write'); await write(...content); };
+        return handle;
+      })];
+      const expectedSteps = [
+        ['chown', theirs.uid, theirs.gid],
+        ...(uid ? [] : [['chown', mine.uid, theirs.gid]]),
+        ['chmod', gid ? mode : fallbackMode],
+        'write',
+      ];
+      try {
+        for (const save of [
+          () => writeFile(root, 'config', 'edited'),
+          () => writeFileBytes(root, 'config', Buffer.from('edited'), async () => {}),
+        ]) {
+          await chmod(file, mode);
+          await save();
+          expect(steps.splice(0)).toEqual(expectedSteps);
+          expect(await permissions(file)).toBe(gid ? mode : fallbackMode);
+          expect(await fsReadFile(file, 'utf8')).toBe('edited');
+        }
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+  });
+
+  const otherGroup = process.getgroups?.().find((gid) => gid !== process.getgid?.());
+  it.skipIf(otherGroup === undefined)('keeps a supplementary group and its write access', async () => {
+    await withStagedModes(async (root) => {
+      const file = path.join(root, 'shared.txt');
+      await fsWriteFile(file, 'old');
+      await chown(file, process.getuid!(), otherGroup!);
+      await chmod(file, 0o664);
+      await writeFile(root, 'shared.txt', 'edited');
+      expect((await fsStat(file)).gid).toBe(otherGroup);
+      expect(await permissions(file)).toBe(0o664);
+    });
+  });
+
+  it('still saves without widening a private file when permissions cannot be set', async () => {
+    await withStagedModes(async (root) => {
+      const file = path.join(root, '.env');
+      await fsWriteFile(file, 'old', { mode: 0o600 });
+      const probe = await fsPromises.open(file, 'r');
+      const setMode = vi.spyOn(Object.getPrototypeOf(probe), 'chmod')
+        .mockRejectedValue(Object.assign(new Error('not supported'), { code: 'ENOTSUP' }));
+      await probe.close();
+      try {
+        await writeFile(root, '.env', 'edited');
+        expect(await permissions(file)).toBe(0o600);
+        expect(setMode).toHaveBeenCalledOnce();
+      } finally {
+        setMode.mockRestore();
+      }
+      expect(await fsReadFile(file, 'utf8')).toBe('edited');
+    });
+  });
+});
+
 describe('file-browser scanner builtin ignore tiers', () => {
-  /**
-   * 回归:用户在文件树里右键新建 `build` 这类目录后看不到它、且刷新无效
-   * (2026-09 用户报告)。根因是 BUILTIN_IGNORE 无差别隐藏构建产物目录。
-   * 现在内置清单分两层,`showIgnoredDirs` 放行可放开的那一层。
-   */
   it('hides a freshly created build/ dir by default, shows it with showIgnoredDirs', async () => {
     const { loadIgnoreMatcher, listDir, __clearCacheForTesting } = await import('../index');
     __clearCacheForTesting();

@@ -23,7 +23,6 @@ it('offers the switch only after a message has waited for the main computer the 
   expect(seen.at(-1)).toBe(false);
   act(() => { vi.advanceTimersByTime(1); });
   expect(seen.at(-1)).toBe(true);
-  // Delivered: the prompt goes away at once, and a new wait starts the clock again.
   render(false);
   expect(seen.at(-1)).toBe(false);
   render(true);
@@ -42,24 +41,17 @@ const record = (patch: Partial<Parameters<typeof isMessageWaitingForCloudHome>[0
 it('counts only a message the main computer has not taken, held because that computer is unreachable', () => {
   expect(isMessageWaitingForCloudHome([record()], target, offline)).toBe(true);
   expect(isMessageWaitingForCloudHome([record()], target, { ...offline, targetAvailable: null, deviceUnresponsive: true })).toBe(true);
-  // The computer is online: holds for the phone's own sync / reconnect recovery do not count.
   expect(isMessageWaitingForCloudHome([record()], target, { ...offline, targetAvailable: true })).toBe(false);
   expect(isMessageWaitingForCloudHome([record()], target, { ...offline, targetAvailable: null })).toBe(false);
-  // The phone itself is offline: switching computers would not help.
   expect(isMessageWaitingForCloudHome([record()], target, { ...offline, relayOnline: false })).toBe(false);
-  // Already handed to the computer, only awaiting history confirmation or cleanup.
   expect(isMessageWaitingForCloudHome([record({ state: 'host-owned', historyConfirmed: true })], target, offline)).toBe(false);
   expect(isMessageWaitingForCloudHome([record({ state: 'host-owned', retrySafe: true })], target, offline)).toBe(false);
   expect(isMessageWaitingForCloudHome([record({ cleanupOutcome: 'accepted' })], target, offline)).toBe(false);
-  // Stopped on its own failure: not held by the computer, offering a switch would not help.
   expect(isMessageWaitingForCloudHome([record({ state: 'failed' })], target, offline)).toBe(false);
-  // Only the FIFO head counts: a message queued behind a stopped head is blocked by that head.
   expect(isMessageWaitingForCloudHome([record({ state: 'failed' }), record()], target, offline)).toBe(false);
   expect(isMessageWaitingForCloudHome([record({ suspended: true }), record()], target, offline)).toBe(false);
   expect(isMessageWaitingForCloudHome([record({ state: 'confirming' }), record()], target, offline)).toBe(false);
-  // A head already taken by the computer does not hide the next message waiting behind it.
   expect(isMessageWaitingForCloudHome([record({ state: 'host-owned', historyConfirmed: true }), record()], target, offline)).toBe(true);
-  // Drafts, cancellations and other chats.
   expect(isMessageWaitingForCloudHome([record({ suspended: true }), record({ cancelRequested: true })], target, offline)).toBe(false);
   expect(isMessageWaitingForCloudHome([record({ item: { sessionId: 's2' } as never })], target, offline)).toBe(false);
 });

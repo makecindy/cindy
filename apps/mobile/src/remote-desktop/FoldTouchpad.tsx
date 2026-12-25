@@ -5,7 +5,6 @@ import { Text } from "@/components/AppText";
 import { BlurBackdrop } from "@/session/BlurBackdrop";
 import { radius, spacing, useTheme } from "@/theme";
 
-/** Relative movement shares the viewer's cursor transform; lower-pane coordinates are never remote coordinates. */
 export function FoldTouchpad({
   send,
   enabled,

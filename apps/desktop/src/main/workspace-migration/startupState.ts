@@ -1,3 +1,4 @@
+import { workspaceOwnerRoot } from './ownerRoot.js';
 import type {
   WorkspaceMigrationStartupPhase,
   WorkspaceMigrationStartupProgress,
@@ -18,6 +19,7 @@ export interface WorkspaceMigrationStartupProgressJob {
 }
 
 let activeState: WorkspaceMigrationStartupProgress | null = null;
+let activeOwnerRoot: string | undefined;
 const listeners = new Set<ProgressListener>();
 
 function clamp(value: number, min: number, max: number): number {
@@ -29,7 +31,6 @@ function emit(progress: WorkspaceMigrationStartupProgress | null): void {
     try {
       listener(progress ? { ...progress } : null);
     } catch {
-      // Presentation listeners must never interfere with workspace migration.
     }
   }
 }
@@ -38,6 +39,7 @@ export function beginWorkspaceMigrationStartupProgress(
   requestId: string,
   totalCount: number,
   now: () => number = Date.now,
+  ownerRoot?: string,
 ): WorkspaceMigrationStartupProgressJob {
   const startedAt = now();
   const jobState: WorkspaceMigrationStartupProgress = {
@@ -51,6 +53,7 @@ export function beginWorkspaceMigrationStartupProgress(
     startedAt,
     updatedAt: startedAt,
   };
+  activeOwnerRoot = ownerRoot;
   activeState = jobState;
   emit(jobState);
 
@@ -87,8 +90,13 @@ export function beginWorkspaceMigrationStartupProgress(
   };
 }
 
-export function getWorkspaceMigrationStartupProgress(): WorkspaceMigrationStartupProgress | null {
-  return activeState ? { ...activeState } : null;
+export function getWorkspaceMigrationStartupProgress(ownerRoot?: string): WorkspaceMigrationStartupProgress | null {
+  return activeState && (ownerRoot === undefined || workspaceOwnerRoot(ownerRoot) === activeOwnerRoot) ? { ...activeState } : null;
+}
+
+export function captureWorkspaceMigrationStartupReader(ownerRoot?: string): () => WorkspaceMigrationStartupProgress | null {
+  const captured = activeState;
+  return () => (captured && captured === activeState ? getWorkspaceMigrationStartupProgress(ownerRoot) : null);
 }
 
 export function subscribeWorkspaceMigrationStartupProgress(

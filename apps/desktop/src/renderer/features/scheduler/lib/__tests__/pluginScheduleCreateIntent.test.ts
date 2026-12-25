@@ -77,7 +77,6 @@ describe('buildPluginScheduleFormOverrides', () => {
   it('落成普通 agent 自动化 —— 不带任何插件专属执行配置', () => {
     const overrides = buildPluginScheduleFormOverrides(intent);
     expect(overrides.executionMode).toBe('agent');
-    // 插件不是执行者,所以不该出现 script/plugin 那类执行配置字段。
     expect(overrides).not.toHaveProperty('scriptCommand');
     expect(overrides).not.toHaveProperty('pluginConfig');
   });
@@ -113,7 +112,6 @@ describe('buildPluginScheduleFormOverrides', () => {
   });
 
   it('不落库发起插件 id(避免为一个展示字段欠下不可回退的 schema 债)', () => {
-    // ghostId 只用于面板上的来源标注,不进表单提交内容。
     expect(buildPluginScheduleFormOverrides(intent)).not.toHaveProperty('originGhostId');
   });
 });

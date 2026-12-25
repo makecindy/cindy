@@ -1,44 +1,128 @@
-/**
- * 浏览页与预览页共用文件读取接口，转换为分享/下载地址。
- * 完整文件由共用读取层优先返回本地缓存、后台复验；流式地址保留独立有效期。
- */
+import type { FilePeerVideoCompat } from "@cindy/device-link";
 import { i18n } from "@/i18n";
 import type { MobileMakerTransport } from "@/device-link/mobileMakerTransport";
+import { isLocalAgentNetMediaReceipt } from "@/device-link/agentNetLocalMediaReceipt";
 import {
-  getCachedExportUrl,
+  clearCachedExportUpload,
+  clearCachedExportUrl,
+  getCachedExportEntry,
+  getCachedExportUpload,
+  storeCachedExportUpload,
   storeCachedExportUrl,
 } from "@/session/fileBrowserCache";
 import type { MobileRemoteMediaPresignResult } from "@/session/remoteMedia";
-import { peerMediaUri, releasePeerMedia } from "@/device-link/peerFileRegistry";
+import {
+  peerMediaExpiry,
+  peerMediaPlayback,
+  peerMediaUri,
+  releasePeerMedia,
+} from "@/device-link/peerFileRegistry";
 import { errorText } from "@/debug/fileDiagnostics";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
 
 export interface ExportRemoteFileDeps {
-  /** Retained preview URLs must not reuse short-lived full-file peer results. */
   stream?: boolean;
+  latest?: boolean;
+  playback?: boolean;
+  videoCompat?: FilePeerVideoCompat;
+  skipCache?: boolean;
   maker: Pick<MobileMakerTransport, "fileBrowser">;
   deviceId: string;
   openLink: (deviceId: string) => Promise<unknown>;
   presignGet: (ossKey: string) => Promise<MobileRemoteMediaPresignResult>;
   deleteOssObject?: (key: string) => void;
-  /** 取消信号(如页面卸载)，转成文件读取接口的 AbortSignal。 */
   isCancelled?: () => boolean;
-  /** 电脑上传到云存储期间的真实字节进度(缓存命中与直连不回调)。 */
   onProgress?: (uploaded: number, total: number) => void;
 }
 
-export async function exportRemoteFileToUrl(
+export interface ExportedRemoteFile {
+  url: string;
+  mimeType?: string;
+  size?: number;
+  expiresAt?: string;
+  isAvailable?: () => boolean;
+  protectLocalFile?: () => () => void;
+}
+
+export function isPermanentPresignKeyError(error: unknown): boolean {
+  const status =
+    error && typeof error === "object" && "status" in error && typeof error.status === "number"
+      ? error.status
+      : undefined;
+  if (status === 400 || status === 403 || status === 404 || status === 410) return true;
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /\b(?:404|410|NO_SUCH_KEY|NOT_FOUND|MEDIA_SOURCE_MISSING|INVALID_KEY|KEY_EXPIRED)\b/i.test(message);
+}
+
+export async function exportRemoteFile(
   deps: ExportRemoteFileDeps,
   workdir: string,
   relPath: string,
   mtimeMs: number,
-): Promise<string> {
+): Promise<ExportedRemoteFile> {
+  const compat = deps.videoCompat ?? "";
   const ownerScope = deps.maker.fileBrowser.cacheScope ?? deps.deviceId;
   const scope = JSON.stringify([ownerScope, deps.stream === true ? "stream" : "file"]);
-  const cached = deps.stream === true ? getCachedExportUrl(scope, workdir, relPath, mtimeMs) : null;
-  if (cached) {
-    mobileDebugLog("debug", "files", "file export cache hit", { stream: deps.stream === true });
-    return cached;
+  let forceSkipCache = deps.skipCache === true;
+  if (deps.stream === true && forceSkipCache) {
+    clearCachedExportUrl(scope, workdir, relPath, mtimeMs, compat);
+    clearCachedExportUpload(scope, workdir, relPath, mtimeMs, compat);
+  }
+  if (deps.stream === true && !forceSkipCache) {
+    const cached = getCachedExportEntry(scope, workdir, relPath, mtimeMs, compat);
+    if (cached) {
+      mobileDebugLog("debug", "files", "file export cache hit", { stream: true });
+      return cached;
+    }
+    const cachedUpload = getCachedExportUpload(scope, workdir, relPath, mtimeMs, compat);
+    if (cachedUpload) {
+      if (deps.isCancelled?.()) throw new Error(i18n.t("files.export.leftPage"));
+      const presignStartedAt = Date.now();
+      try {
+        const signed = await deps.presignGet(cachedUpload.ossKey);
+        if (deps.isCancelled?.()) {
+          if (isLocalAgentNetMediaReceipt(signed)) signed.protectLocalFile?.()?.();
+          throw new Error(i18n.t("files.export.leftPage"));
+        }
+        const localReceipt = isLocalAgentNetMediaReceipt(signed);
+        if (!localReceipt) {
+          storeCachedExportUrl(
+            scope,
+            workdir,
+            relPath,
+            mtimeMs,
+            signed.getUrl,
+            signed.expiresAt,
+            compat,
+            cachedUpload.mimeType,
+          );
+        }
+        mobileDebugLog("debug", "files", "file export upload cache presigned", {
+          ms: Date.now() - presignStartedAt,
+          size: cachedUpload.size,
+        });
+        return {
+          url: signed.getUrl,
+          mimeType: cachedUpload.mimeType,
+          size: cachedUpload.size,
+          expiresAt: signed.expiresAt,
+          ...(localReceipt
+            ? { protectLocalFile: signed.protectLocalFile }
+            : {}),
+        };
+      } catch (error) {
+        if (deps.isCancelled?.()) throw new Error(i18n.t("files.export.leftPage"));
+        if (!isPermanentPresignKeyError(error)) {
+          mobileDebugLog("warn", "files", "file export cached upload presign failed", {
+            ms: Date.now() - presignStartedAt,
+            error: errorText(error),
+          });
+          throw error;
+        }
+        clearCachedExportUpload(scope, workdir, relPath, mtimeMs, compat);
+        forceSkipCache = true;
+      }
+    }
   }
   const abort = new AbortController();
   const check = () => {
@@ -53,7 +137,13 @@ export async function exportRemoteFileToUrl(
       relPath,
       abort.signal,
       () => deps.openLink(deps.deviceId),
-      { stream: deps.stream === true, onProgress: deps.onProgress,
+      {
+        stream: deps.stream === true,
+        ...(deps.latest ? { latest: true } : {}),
+        ...(deps.playback ? { playback: true } : {}),
+        ...(deps.videoCompat ? { videoCompat: deps.videoCompat } : {}),
+        ...(forceSkipCache ? { skipCache: true } : {}),
+        onProgress: deps.onProgress,
         retainBackground: async (fresh, isCurrent) => {
           if (!fresh.ossKey || isCurrent?.() === false) return;
           try {
@@ -61,18 +151,70 @@ export async function exportRemoteFileToUrl(
             const local = await fresh.cacheDownload?.(signed.getUrl);
             const uri = local && peerMediaUri(local);
             if (uri) releasePeerMedia(uri);
-          } finally { if (isCurrent?.() !== false) deps.deleteOssObject?.(fresh.ossKey); }
+          } finally {
+            if (isCurrent?.() !== false) deps.deleteOssObject?.(fresh.ossKey);
+          }
         },
       },
     );
     check();
+    const playback = peerMediaPlayback(result);
+    if (playback) {
+      if (abort.signal.aborted) {
+        void playback.close();
+        throw new Error(i18n.t("files.export.leftPage"));
+      }
+      let consumers = 0;
+      return {
+        url: playback.url,
+        mimeType: result.mimeType,
+        size: result.size,
+        isAvailable: () => playback.isOpen(),
+        protectLocalFile: () => {
+          const releaseIdleProtection = playback.retain?.();
+          consumers += 1;
+          let released = false;
+          return () => {
+            if (released) return;
+            released = true;
+            releaseIdleProtection?.();
+            if (--consumers === 0) void playback.close();
+          };
+        },
+      };
+    }
     if (abort.signal.aborted) throw new Error(i18n.t("files.export.leftPage"));
     const local = peerMediaUri(result);
-    if (local) return local;
-    if (result.inlineBase64 !== undefined)
-      return `data:${result.mimeType};base64,${result.inlineBase64}`;
+    if (local) {
+      return {
+        url: local,
+        mimeType: result.mimeType,
+        size: result.size,
+        expiresAt: peerMediaExpiry(result),
+      };
+    }
+    if (result.inlineBase64 !== undefined) {
+      return {
+        url: `data:${result.mimeType};base64,${result.inlineBase64}`,
+        mimeType: result.mimeType,
+        size: result.size,
+      };
+    }
+    if (deps.stream === true && result.ossKey) {
+      storeCachedExportUpload(
+        scope,
+        workdir,
+        relPath,
+        mtimeMs,
+        { ossKey: result.ossKey, mimeType: result.mimeType, size: result.size },
+        compat,
+      );
+    }
     const presignStartedAt = Date.now();
     const signed = await deps.presignGet(result.ossKey).catch((error: unknown) => {
+      if (deps.stream === true && isPermanentPresignKeyError(error)) {
+        clearCachedExportUpload(scope, workdir, relPath, mtimeMs, compat);
+      }
       mobileDebugLog("warn", "files", "file export presign failed", {
         ms: Date.now() - presignStartedAt,
         error: errorText(error),
@@ -82,25 +224,58 @@ export async function exportRemoteFileToUrl(
     const downloaded = await result.cacheDownload?.(signed.getUrl);
     const downloadedUri = downloaded && peerMediaUri(downloaded);
     if (downloadedUri) {
+      if (deps.stream === true) {
+        clearCachedExportUpload(scope, workdir, relPath, mtimeMs, compat);
+      }
       deps.deleteOssObject?.(result.ossKey);
-      return downloadedUri;
+      return {
+        url: downloadedUri,
+        mimeType: result.mimeType,
+        size: result.size,
+      };
     }
     mobileDebugLog("debug", "files", "file export presigned", {
       ms: Date.now() - presignStartedAt,
       size: result.size,
     });
+    const localReceipt = isLocalAgentNetMediaReceipt(signed);
     check();
-    if (abort.signal.aborted) throw new Error(i18n.t("files.export.leftPage"));
-    if (deps.stream === true) storeCachedExportUrl(
-      scope,
-      workdir,
-      relPath,
-      mtimeMs,
-      signed.getUrl,
-      signed.expiresAt,
-    );
-    return signed.getUrl;
+    if (abort.signal.aborted) {
+      if (localReceipt) signed.protectLocalFile?.()?.();
+      throw new Error(i18n.t("files.export.leftPage"));
+    }
+    if (deps.stream === true && !localReceipt) {
+      storeCachedExportUrl(
+        scope,
+        workdir,
+        relPath,
+        mtimeMs,
+        signed.getUrl,
+        signed.expiresAt,
+        compat,
+        result.mimeType,
+      );
+    }
+    return {
+      url: signed.getUrl,
+      mimeType: result.mimeType,
+      size: result.size,
+      expiresAt: signed.expiresAt,
+      ...(localReceipt
+        ? { protectLocalFile: signed.protectLocalFile }
+        : {}),
+    };
   } finally {
     clearInterval(timer);
   }
+}
+
+export async function exportRemoteFileToUrl(
+  deps: ExportRemoteFileDeps,
+  workdir: string,
+  relPath: string,
+  mtimeMs: number,
+): Promise<string> {
+  const exported = await exportRemoteFile(deps, workdir, relPath, mtimeMs);
+  return exported.url;
 }

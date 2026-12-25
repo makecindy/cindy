@@ -2,11 +2,14 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useComposerPillOpen } from '@/session/useComposerPillOpen';
 import { useComposerResize, type UseComposerResizeInput } from '@/session/useComposerResize';
 import { useContextSheetDrag, type UseContextSheetDragInput } from '@/session/useContextSheetDrag';
+import { collectGarbage, treesThatReplaceAClosedPage } from './fixtures/collectGarbage';
 
 const runtime = vi.hoisted(() => ({
   js: [] as Array<() => void>,
+  keptByNative: [] as unknown[],
   ui: [] as Array<() => void>,
   deferUI: false,
   reduceMotion: false,
@@ -39,7 +42,6 @@ vi.mock('@/platform/gestureHandler', () => {
       onFinalize(fn: Callback) { callbacks.finalize = fn; return this; },
     });
   };
-  // Manual: touches drive the gesture; the manager records who ends up owning it.
   const manual = () => {
     const callbacks = {} as Record<string, (...args: unknown[]) => void>;
     const on = (name: string) => function (this: unknown, fn: (...args: unknown[]) => void) { callbacks[name] = fn; return this; };
@@ -50,8 +52,6 @@ vi.mock('@/platform/gestureHandler', () => {
   };
   return { Gesture: { Pan: make, Native: make, Manual: manual } };
 });
-// Run real hooks/React and geometry models. Model UI worklets as synchronous
-// callbacks, but hold runOnJS deliveries to exercise a busy JS thread explicitly.
 vi.mock('react-native-reanimated', async () => {
   const { useRef } = await import('react');
   return {
@@ -60,7 +60,6 @@ vi.mock('react-native-reanimated', async () => {
     measure: () => runtime.textFrame,
     useDerivedValue: (calculate: () => unknown) => ({ get value() { return calculate(); } }),
     useAnimatedStyle: (calculate: () => unknown) => ({ get current() { return calculate(); } }),
-    // UI-thread reactions run when the test flushes a frame, after shared values change.
     useAnimatedReaction: (prepare: () => unknown, react: (value: unknown, previous: unknown) => void) => {
       const latest = useRef({ prepare, react, previous: undefined as unknown, job: null as (() => void) | null });
       latest.current.prepare = prepare;
@@ -78,6 +77,7 @@ vi.mock('react-native-reanimated', async () => {
       }
     },
     runOnJS: (fn: (...args: unknown[]) => void) => (...args: unknown[]) => {
+      runtime.keptByNative.push(fn);
       runtime.js.push(() => fn(...args));
     },
     runOnUI: (fn: (...args: unknown[]) => void) => (...args: unknown[]) => {
@@ -101,10 +101,6 @@ const flushJS = () => act(() => { for (const job of runtime.js.splice(0)) job();
 const gestureOf = (value: unknown) => value as TestGesture;
 const styleOf = (value: unknown) => (value as { current: { height: number | 'auto'; maxHeight?: number } }).current;
 
-// Reanimated's native registry merges incremental props. JSI dynamicFromValue
-// omits undefined object fields; returning undefined does not remove an earlier
-// height/maxHeight. Keep the receiver's state to test transitions, not just the
-// worklet's latest return value. This models that boundary, not device rendering.
 function nativeFrameReceiver() {
   let props: { height?: number | 'auto'; maxHeight?: number } = {};
   return {
@@ -134,6 +130,22 @@ beforeEach(() => {
 });
 afterEach(() => act(() => root.unmount()));
 
+it('keeps the iOS composer frame mounted when motion preferences change during a hold', () => {
+  let pill!: ReturnType<typeof useComposerPillOpen>;
+  function Harness() {
+    pill = useComposerPillOpen(true, vi.fn());
+    return null;
+  }
+  act(() => root.render(createElement(Harness)));
+  const token = pill.expandToken;
+  expect(token).toBeDefined();
+  expect(pill.onCollapsedPress).toBeDefined();
+  runtime.reduceMotion = true;
+  act(() => root.render(createElement(Harness)));
+  expect(pill.expandToken).toBe(token);
+  expect(pill.onCollapsedPress).toBeUndefined();
+});
+
 const composerInput = (): UseComposerResizeInput => ({
   contentHeight: 60, autoMaxContentHeight: 120, windowHeight: 900,
   keyboardHeight: 250, singleLineContentHeight: 20, composerChromeHeight: 80,
@@ -149,6 +161,27 @@ function mountComposer(input: UseComposerResizeInput) {
 }
 
 describe('composer resize interaction boundary', () => {
+  it('leaves nothing of a closed task page behind in the drag callbacks native code still keeps', async () => {
+    const usePage = () => {
+      const page = { events: [] as boolean[] };
+      const harness = mountComposer({ ...composerInput(), onGrabberTouchActiveChange: (active) => { page.events.push(active); } });
+      const gesture = gestureOf(harness.result.gesture);
+      gesture.begin({ translationY: 0 });
+      gesture.update({ translationY: -100 });
+      gesture.finalize({ translationY: -100 }, true);
+      flushJS();
+      expect(page.events).toEqual([true, false]);
+      return new WeakRef(page);
+    };
+    runtime.keptByNative = [];
+    const page = usePage();
+    for (const tree of treesThatReplaceAClosedPage) act(() => root.render(tree));
+    runtime.reactions.clear();
+    await collectGarbage();
+    expect(runtime.keptByNative.length).toBeGreaterThan(0);
+    expect(page.deref()).toBeUndefined();
+  });
+
   it('clears a collapsed native height when reopening and lets content grow and shrink', () => {
     const input = { ...composerInput(), collapsed: true };
     const harness = mountComposer(input);
@@ -159,7 +192,6 @@ describe('composer resize interaction boundary', () => {
     harness.rerender();
     frame.apply(harness.result.frameStyle);
     expect(frame.heightForContent(60)).toBe(60);
-    // Native TextInput can grow before its onContentSizeChange arrives.
     expect(frame.heightForContent(104)).toBe(104);
     expect(frame.heightForContent(20)).toBe(20);
     input.autoMaxContentHeight = 80;
@@ -201,7 +233,6 @@ describe('composer resize interaction boundary', () => {
     expect(innerLimit).toBeGreaterThan(input.autoMaxContentHeight);
     expect(styleOf(harness.result.frameStyle).maxHeight).toBe(input.autoMaxContentHeight);
     gesture.begin({ translationY: 0 });
-    // Even touch-down can wait for JS while the native frame follows the finger.
     const before = harness.renders;
     for (let index = 1; index <= 100; index++) gesture.update({ translationY: -index });
     expect(harness.result.contentHeight.value).toBe(160);
@@ -210,7 +241,7 @@ describe('composer resize interaction boundary', () => {
     expect(styleOf(harness.result.frameStyle).height).toBeLessThanOrEqual(innerLimit);
     expect(harness.result.inputMaxHeight).toBe(innerLimit);
     expect(harness.renders).toBe(before);
-    expect(runtime.js).toHaveLength(1); // only begin, never pointer moves
+    expect(runtime.js).toHaveLength(1);
     gesture.finalize({ translationY: -100 }, true);
     flushJS();
     expect(harness.result.visibleContentHeight).toBe(160);
@@ -227,7 +258,6 @@ describe('composer resize interaction boundary', () => {
     const harness = mountComposer(input);
     flushFrame();
     expect(harness.result.contentHeight.value).toBe(60);
-    // Hand-off and the first move can land in one frame; the reaction still begins first.
     event.value = { id: 1, active: true, startY: 500, y: 520, successful: false };
     flushFrame();
     expect(harness.result.active.value).toBe(true);
@@ -244,7 +274,6 @@ describe('composer resize interaction boundary', () => {
     expect(harness.result.mode).toBe('manual');
     expect(harness.result.visibleContentHeight).toBe(50);
     expect(input.onSnapToAuto).not.toHaveBeenCalled();
-    // A repeated end for the same hand-off is ignored.
     event.value = { ...event.value };
     flushFrame();
     expect(runtime.js).toHaveLength(0);
@@ -270,8 +299,6 @@ describe('composer resize interaction boundary', () => {
     const gesture = gestureOf(harness.result.gesture);
     gesture.begin({ translationY: 0 });
     flushJS();
-    // 60 → one line (20) takes 40pt, the toolbar folds over the next 24pt,
-    // and the keyboard only goes after a further 40pt past the folded pill.
     gesture.update({ translationY: 64 });
     flushJS();
     expect(harness.result.collapseProgress.value).toBe(1);
@@ -283,7 +310,6 @@ describe('composer resize interaction boundary', () => {
     flushJS();
     expect(input.onSnapToAuto).toHaveBeenCalledOnce();
     expect(input.onGrabberTouchActiveChange).toHaveBeenLastCalledWith(false);
-    // The finger keeps moving and lifts later: nothing settles a second time.
     gesture.update({ translationY: 10 });
     expect(harness.result.collapseProgress.value).toBe(1);
     gesture.finalize({ translationY: 10 }, true);
@@ -390,7 +416,7 @@ describe('composer resize interaction boundary', () => {
     const gesture = gestureOf(harness.result.gesture);
     gesture.begin({ translationY: 0 });
     gesture.update({ translationY: 100 });
-    gesture.finalize({ translationY: 100 }, true); // would dismiss if delivered
+    gesture.finalize({ translationY: 100 }, true);
     gesture.begin({ translationY: 0 });
     gesture.update({ translationY: -300 });
     flushJS();
@@ -433,7 +459,6 @@ describe('composer resize interaction boundary', () => {
   });
 });
 
-// Text area spans y 400–460 on screen; the toolbar sits below it.
 const TEXT_FRAME = { pageX: 0, pageY: 400, width: 390, height: 60 };
 type BodyGesture = Record<'down' | 'move' | 'up' | 'cancelled' | 'finalizeManual', (...args: unknown[]) => void>;
 function bodyDrag(gesture: unknown, x = 100) {
@@ -457,7 +482,6 @@ describe('composer body drag (press anywhere on the card)', () => {
     const drag = bodyDrag(harness.result.bodyGesture);
     drag.down(440);
     drag.move(436);
-    // Still inside the tap slop: the editor keeps the touch for caret placement.
     expect(drag.manager.activate).not.toHaveBeenCalled();
     drag.move(430);
     expect(drag.manager.activate).toHaveBeenCalledOnce();
@@ -472,7 +496,6 @@ describe('composer body drag (press anywhere on the card)', () => {
   });
 
   it.each([
-    // Long draft (500 > auto cap 120) with no edge report: text drags keep scrolling.
     { name: 'unknown edge, drag up on text', edge: null, startY: 440, endY: 400, claims: false },
     { name: 'scrolled mid-way, drag down on text', edge: { atTop: false, atBottom: false }, startY: 420, endY: 460, claims: false },
     { name: 'at bottom, drag down on text scrolls back', edge: { atTop: false, atBottom: true }, startY: 420, endY: 460, claims: false },
@@ -496,7 +519,6 @@ describe('composer body drag (press anywhere on the card)', () => {
     const grabber = gestureOf(harness.result.gesture);
     const body = harness.result.bodyGesture as unknown as BodyGesture;
     const drag = bodyDrag(harness.result.bodyGesture);
-    // The grabber sits above the text frame; both gestures see this touch.
     drag.down(390);
     grabber.begin({ translationY: 0 });
     drag.move(380);
@@ -512,13 +534,6 @@ describe('composer body drag (press anywhere on the card)', () => {
     expect(harness.result.visibleContentHeight).toBe(110);
   });
 
-  // #9452: Android ReactEditText takes the native touch lock on DOWN. RNGH
-  // emits onTouchesCancelled from inside cancel(), before its CANCELLED state
-  // is committed. Re-entering the manager there can fail/reset the handler,
-  // leaving the outer cancellation without an orchestrator (native fatal).
-  // Existing gesture mocks never invalidated this native registration. Exercise
-  // the real hook's pending/active callbacks with that synchronous boundary;
-  // unit tier, smallest input is DOWN -> native cancel (or a drag -> cancel).
   it.each([false, true])('lets native cancellation finish without resetting its handler (dragging=%s)', (dragging) => {
     const input = { ...composerInput(), bodyDragEnabled: true };
     const harness = mountComposer(input);
@@ -531,8 +546,6 @@ describe('composer body drag (press anywhere on the card)', () => {
       expect(harness.result.contentHeight.value).toBe(90);
     }
     let registered = true;
-    // A synchronous fail inside native cancellation cleans up its registration
-    // before the outer cancel() has committed CANCELLED.
     drag.manager.fail.mockImplementation(() => { registered = false; });
     const nativeCancel = () => {
       body.cancelled({}, drag.manager);
@@ -555,7 +568,6 @@ describe('composer body drag (press anywhere on the card)', () => {
     const drag = bodyDrag(harness.result.bodyGesture);
     drag.down(800);
     drag.move(810);
-    // Downward drags on the pill are not ours.
     expect(drag.manager.fail).toHaveBeenCalledOnce();
     const open = bodyDrag(harness.result.bodyGesture);
     open.down(800);
@@ -564,7 +576,6 @@ describe('composer body drag (press anywhere on the card)', () => {
     flushJS();
     expect(input.onDragOpenChange).toHaveBeenLastCalledWith(true);
     open.move(778);
-    // 12pt up: half of the toolbar unfold, height still one line.
     expect(harness.result.collapseProgress.value).toBeCloseTo(0.5);
     expect(harness.result.contentHeight.value).toBe(20);
     open.move(706);
@@ -578,7 +589,6 @@ describe('composer body drag (press anywhere on the card)', () => {
     expect(harness.result.mode).toBe('manual');
     expect(harness.result.visibleContentHeight).toBe(80);
 
-    // Pulling only a little past the unfolded toolbar keeps that height even for a long draft.
     const longInput = { ...composerInput(), contentHeight: 500, collapsed: true, bodyDragEnabled: true, onDragOpenChange: vi.fn(), onDragOpenCommit: vi.fn() };
     const long = mountComposer(longInput);
     const lp = bodyDrag(long.result.bodyGesture);
@@ -608,7 +618,6 @@ describe('composer body drag (press anywhere on the card)', () => {
   it('a grabber drag that ended without a release no longer blocks body drags', () => {
     const harness = mountComposer({ ...composerInput(), bodyDragEnabled: true });
     const grabber = gestureOf(harness.result.gesture);
-    // The grabber unmounts with the card when it collapses: no finalize arrives.
     grabber.begin({ translationY: 0 });
     harness.result.active.value = false;
     const drag = bodyDrag(harness.result.bodyGesture);

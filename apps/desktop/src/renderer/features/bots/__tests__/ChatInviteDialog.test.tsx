@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { ChatInviteDialog } from '../ChatInviteDialog';
-const mocks = vi.hoisted(() => ({ createInvite: vi.fn(), previewInvite: vi.fn(), acceptInvite: vi.fn(), status: vi.fn(), revokeInvite: vi.fn(), copy: vi.fn(), success: vi.fn() }));
+const mocks = vi.hoisted(() => ({ createInvite: vi.fn(), previewInvite: vi.fn(), acceptInvite: vi.fn(), manage: vi.fn(), status: vi.fn(), revokeInvite: vi.fn(), copy: vi.fn(), success: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { date?: string }) => values?.date ? `${key}: ${values.date}` : key, i18n: { language: 'en' } }) }));
 vi.mock('../botGroupStore', () => ({ refreshBotGroups: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { success: mocks.success } }));
@@ -24,6 +24,30 @@ async function create() {
   await act(async () => { render(<ChatInviteDialog groupId="room" onClose={vi.fn()} />); });
 }
 describe('invitation validity', () => {
+  it('rejects malformed pasted text locally and previews a corrected share without joining', async () => {
+    render(<ChatInviteDialog onClose={vi.fn()} />);
+    const input = screen.getByRole('textbox', { name: k('inviteLink') });
+    const preview = screen.getByRole('button', { name: k('previewInvite') });
+    fireEvent.change(input, { target: { value: 'not-a-valid-invite' } });
+    fireEvent.click(preview);
+    expect(screen.getByRole('alert').textContent).toBe(k('invalidInvite'));
+    expect(mocks.previewInvite).not.toHaveBeenCalled();
+    const share = `Join https://share.example.test/chat-invite/${'a'.repeat(32)}`;
+    fireEvent.change(input, { target: { value: share } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(preview);
+    await screen.findByText('Room');
+    expect(mocks.previewInvite).toHaveBeenCalledExactlyOnceWith({ link: share });
+    expect(mocks.acceptInvite).not.toHaveBeenCalled();
+  });
+
+  it('keeps authorization failures distinct from invalid invitations', async () => {
+    mocks.previewInvite.mockRejectedValueOnce(new Error('[PERMISSION_DENIED]'));
+    render(<ChatInviteDialog initialLink={link} onClose={vi.fn()} />);
+    expect((await screen.findByRole('alert')).textContent).toBe(k('requestFailed'));
+    expect(screen.getByRole('button', { name: k('retryInvite') })).toBeTruthy();
+  });
+
   it('automatically generates a link after creation with just close and copy actions', async () => {
     render(<ChatInviteDialog groupId="new-room" created onClose={vi.fn()} />);
     expect(screen.getByRole('heading').textContent).toBe(k('groupCreated'));
@@ -39,8 +63,6 @@ describe('invitation validity', () => {
     expect(mocks.success).not.toHaveBeenCalled();
   });
 
-  // Server contract docs/chat-server-public-addresses.md: a group's public address is the same link for every member
-  // and is managed by Cindy, so the dialog explains it and offers no revoke. Minimal input: createInvite with publicAddress.
   it('shows a group public address without a revoke action', async () => {
     const address = 'https://share.example.test/g/cindy';
     mocks.createInvite.mockResolvedValue({ ok: true, link: address, expiresAt: null, reusable: true, publicAddress: true });
@@ -69,7 +91,6 @@ describe('invitation validity', () => {
     expect(mocks.createInvite.mock.calls[0][0]).toEqual(mocks.createInvite.mock.calls[1][0]);
   });
 
-  // Automatic generation must remain dismissible; earlier unit cases only settled requests before closing.
   it('allows closing during automatic generation and ignores its late result', async () => {
     let finish!: (value: unknown) => void;
     mocks.createInvite.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
@@ -251,5 +272,54 @@ describe('invitation validity', () => {
     expect(screen.getByRole('button', { name: k('copyLink') })).toBeTruthy();
     expect(screen.queryByRole('button', { name: k('copied') })).toBeNull();
     expect(mocks.success).not.toHaveBeenCalled();
+  });
+
+  it('submits an approval join request with note and supports withdrawing a pending request', async () => {
+    mocks.previewInvite.mockResolvedValue({
+      ok: true,
+      groupId: 'room',
+      name: 'Org Room',
+      inviterName: 'Host',
+      expiresAt: null,
+      reusable: true,
+      joined: false,
+      joinScope: 'any',
+      joinVerification: 'external_approval',
+      requiresApproval: true,
+      orgName: 'Acme Corp',
+      pendingRequest: null,
+    });
+    mocks.acceptInvite.mockResolvedValue({ ok: true, groupId: 'room', status: 'pending', requestId: 'req-1', expiresAt: null });
+    mocks.manage.mockResolvedValue({ ok: true });
+    render(<ChatInviteDialog initialLink={link} onClose={vi.fn()} />);
+    const requestBtn = await screen.findByRole('button', { name: k('requestJoin') });
+    fireEvent.change(screen.getByTestId('chat-invite-request-note'), { target: { value: 'Partner design sync' } });
+    await act(async () => fireEvent.click(requestBtn));
+    expect(mocks.acceptInvite).toHaveBeenCalledWith(expect.objectContaining({
+      link,
+      mode: 'request',
+      note: 'Partner design sync',
+    }));
+    expect(screen.getByTestId('chat-invite-pending-card')).toBeTruthy();
+    const withdrawBtn = screen.getByRole('button', { name: k('withdrawJoinRequest') });
+    await act(async () => fireEvent.click(withdrawBtn));
+    expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'withdrawJoinRequest' } });
+    expect(screen.queryByTestId('chat-invite-pending-card')).toBeNull();
+    expect(screen.getByRole('button', { name: k('requestJoin') })).toBeTruthy();
+  });
+
+  it('fails closed on ORG_MEMBERSHIP_REQUIRED without offering retry or leaking group details', async () => {
+    mocks.previewInvite.mockResolvedValue({ ok: false, errorCode: 'ORG_MEMBERSHIP_REQUIRED' });
+    render(<ChatInviteDialog initialLink={link} onClose={vi.fn()} />);
+    expect((await screen.findByRole('alert')).textContent).toBe(k('orgMembershipRequired'));
+    expect(screen.queryByRole('button', { name: k('retryInvite') })).toBeNull();
+    expect(screen.queryByText('Room')).toBeNull();
+  });
+
+  it('shows join policy summary when generating an invite link', async () => {
+    await act(async () => {
+      render(<ChatInviteDialog groupId="room" joinScope="org_only" joinVerification="approval_required" onClose={vi.fn()} />);
+    });
+    expect(screen.getByText(`${k('policyOrgOnlySummary')} · ${k('policyApprovalSummary')}`)).toBeTruthy();
   });
 });

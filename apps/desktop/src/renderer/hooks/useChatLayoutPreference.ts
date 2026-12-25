@@ -1,15 +1,18 @@
 import { useSyncExternalStore } from 'react';
 
 export type ChatLayoutMode = 'standard' | 'wide';
+export type SelectionMenuPlacement = 'auto' | 'below';
 
 export const CHAT_WIDTH_PERCENT = { min: 50, max: 100, step: 5, defaultValue: 75 } as const;
 
 const MODE_KEY = 'chat.layoutMode';
 const WIDTH_KEY = 'chat.layoutWidthPercent';
+const SELECTION_MENU_KEY = 'chat.selectionMenuPlacement';
 const CHANGE_EVENT = 'cindy-chat-layout-changed';
 
 let fallbackMode: string | null | undefined;
 let fallbackWidth: string | null | undefined;
+let fallbackPlacement: string | null | undefined;
 let previewWidth: number | null = null;
 
 function read(key: string, fallback: string | null | undefined): string | null {
@@ -30,7 +33,6 @@ function write(key: string, value: string | null): string | null | undefined {
     }
     return undefined;
   } catch {
-    // The selection still applies to the current renderer if storage is unavailable.
     return value;
   }
 }
@@ -39,7 +41,8 @@ function subscribe(notify: () => void): () => void {
   const onStorage = (event: StorageEvent) => {
     if (event.key === null || event.key === MODE_KEY) fallbackMode = undefined;
     if (event.key === null || event.key === WIDTH_KEY) fallbackWidth = undefined;
-    if (event.key === null || event.key === MODE_KEY || event.key === WIDTH_KEY) notify();
+    if (event.key === null || event.key === SELECTION_MENU_KEY) fallbackPlacement = undefined;
+    if (event.key === null || event.key === MODE_KEY || event.key === WIDTH_KEY || event.key === SELECTION_MENU_KEY) notify();
   };
   window.addEventListener('storage', onStorage);
   window.addEventListener(CHANGE_EVENT, notify);
@@ -57,6 +60,19 @@ function getMode(): ChatLayoutMode {
   return read(MODE_KEY, fallbackMode) === 'wide' ? 'wide' : 'standard';
 }
 
+function getSelectionMenuPlacement(): SelectionMenuPlacement {
+  return read(SELECTION_MENU_KEY, fallbackPlacement) === 'below' ? 'below' : 'auto';
+}
+
+export function useSelectionMenuPlacement(): SelectionMenuPlacement {
+  return useSyncExternalStore(subscribe, getSelectionMenuPlacement);
+}
+
+function setSelectionMenuPlacement(value: SelectionMenuPlacement): void {
+  fallbackPlacement = write(SELECTION_MENU_KEY, value === 'below' ? value : null);
+  notifyChange();
+}
+
 function isWidthPercent(value: number): boolean {
   const { min, max, step } = CHAT_WIDTH_PERCENT;
   return value >= min && value <= max && (value - min) % step === 0;
@@ -64,7 +80,6 @@ function isWidthPercent(value: number): boolean {
 
 function getSavedWidth(): number {
   const value = Number(read(WIDTH_KEY, fallbackWidth));
-  // Keep the intent of a low setting saved during the earlier 25%–100% preview.
   if (value >= 25 && value < CHAT_WIDTH_PERCENT.min && value % CHAT_WIDTH_PERCENT.step === 0) {
     return CHAT_WIDTH_PERCENT.min;
   }
@@ -107,5 +122,6 @@ export function useChatLayoutPreference() {
   const mode = useSyncExternalStore(subscribe, getMode);
   const width = useSyncExternalStore(subscribe, getWidth);
   const savedWidth = useSyncExternalStore(subscribe, getSavedWidth);
-  return { mode, width, savedWidth, setMode, setWidth, preview };
+  const selectionMenuPlacement = useSelectionMenuPlacement();
+  return { mode, width, savedWidth, setMode, setWidth, preview, selectionMenuPlacement, setSelectionMenuPlacement };
 }

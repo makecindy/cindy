@@ -31,8 +31,6 @@ describe('Linux display binding', () => {
     expect(linuxDisplaySocket(environment)).toBe(expected);
   });
 
-  // Production entry: openLinuxX11Socket pins an X11 socket without requiring xdotool
-  // (ordinary Ubuntu/XFCE desktops and cloud desktops omit xdotool).
   it('pins a local X11 socket without requiring xdotool and rejects Wayland/socket swaps', async () => {
     fixture.access.mockRejectedValue(new Error('ENOENT'));
     const environment: NodeJS.ProcessEnv = { DISPLAY: ':99', XDG_SESSION_TYPE: 'x11', TOKEN: 'secret' };

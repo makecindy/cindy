@@ -1,14 +1,3 @@
-/**
- * The SSH access CONTROLLER's per-owner record, `owners/<owner>/ssh-device-access.json`: for each of the person's
- * devices that offered SSH access, the alias and host Cindy keeps for it, whether the person deleted that host,
- * the device's last state and endpoint, and which device this computer's dedicated key was made for. It holds
- * device ids, aliases, addresses, user names and public host keys only; the dedicated private key lives in its own
- * file (dedicatedKey.ts).
- *
- * Mutations run under the ordinary cross-process lock and replace the file atomically (0600 temporary file, rename).
- * An unreadable file is never overwritten: reads report it and the controller does nothing for that owner until it
- * is fixed. Values are validated on read because they flow into the SSH config and the known-hosts file.
- */
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -17,7 +6,7 @@ import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { isSshAccessDeviceId } from './sshAccessRecord.js';
 
 export const SSH_DEVICE_ACCESS_MAX_TARGETS = 64;
-const MAX_RECORD_BYTES = 512 * 1024;
+export const SSH_DEVICE_ACCESS_MAX_BYTES = 512 * 1024;
 const ALIAS = /^cindy-[a-z0-9][a-z0-9-]{0,79}$/;
 const USER = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
 const HOST_KEY = /^(?:ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) [A-Za-z0-9+/]{16,1400}={0,2}$/;
@@ -26,51 +15,34 @@ const BLOCKS: ReadonlySet<string> = new Set([
   'SSHD_UNREACHABLE', 'REMOTE_LOGIN_OFF', 'AUTHORIZED_KEYS_UNSUPPORTED', 'PLATFORM_UNSUPPORTED', 'UNKNOWN',
 ]);
 
-/**
- * What this computer last knew about a device's SSH access:
- * - `pending`: waiting for the device (its next announce, a write it retries, or a call that failed for now);
- * - `ready`: this computer's key is authorized and the host is up to date;
- * - `off`: the device turned SSH access (or its remote control) off;
- * - `blocked`: access is on but the device cannot accept SSH right now (see `blocked`);
- * - `revoked`: the device revoked this computer's remote access;
- * - `removed`: the device is no longer in the account's device list;
- * - `error`: the device refused this computer's key or answered something unusable; waits for its next announce.
- */
 export type SshDeviceTargetStatus = 'pending' | 'ready' | 'off' | 'blocked' | 'revoked' | 'removed' | 'error';
+export type SshDeviceTransport = 'direct' | 'tunnel';
+export const SSH_DEVICE_TUNNEL_HOSTNAME = '127.0.0.1';
 
 export interface SshDeviceEndpointRecord {
   user: string;
   port: number;
-  /** The address in the SSH config: the first the device listed. */
   hostname: string;
-  /** All the device's host keys (`<type> <base64>`), as written to cindy_known_hosts. */
   hostKeys: string[];
+  transport: SshDeviceTransport;
 }
 
 export interface SshDeviceTargetRecord {
-  /** Terminal alias and SSH host id; follows the device's name (sshAccessController.ts writeHost). */
   alias: string | null;
-  /** Cindy added the host and it should still be listed: if it is gone, the person deleted it. */
   hostAdded: boolean;
-  /** The person deleted the host: it is never added again automatically. */
   userDeleted: boolean;
-  /** The display name Cindy last gave the host; the host's name follows a rename only while it still equals this. */
   displayName: string | null;
   status: SshDeviceTargetStatus;
   blocked: SshAccessParsedBlock | null;
-  /** The device's opaque revision the host was last brought up to date with (equality only). */
   revision: number | null;
-  /** This computer's key fingerprint that the device last confirmed as authorized. */
   enrolledFingerprint: string | null;
   endpoint: SshDeviceEndpointRecord | null;
-  /** The device answered "channel not allowed" while running this app version: not asked again until it changes. */
   needsUpdateVersion: string | null;
   updatedAt: number;
 }
 
 export interface SshDeviceAccessRecord {
   version: 1;
-  /** The device this computer's dedicated key was made for; a profile copied to another computer makes a new key. */
   keyDeviceId: string | null;
   targets: Record<string, SshDeviceTargetRecord>;
 }
@@ -119,7 +91,9 @@ function normalizeEndpoint(raw: unknown): SshDeviceEndpointRecord | null {
     .filter((key): key is string => typeof key === 'string' && HOST_KEY.test(key))
     .filter((key, index, all) => all.indexOf(key) === index)
     .slice(0, 6);
-  return hostKeys.length ? { user: root.user, port, hostname: root.hostname, hostKeys } : null;
+  const transport: SshDeviceTransport = root.transport === 'tunnel' ? 'tunnel' : 'direct';
+  if (transport === 'tunnel' && root.hostname !== SSH_DEVICE_TUNNEL_HOSTNAME) return null;
+  return hostKeys.length ? { user: root.user, port, hostname: root.hostname, hostKeys, transport } : null;
 }
 
 function normalizeTarget(raw: unknown): SshDeviceTargetRecord | null {
@@ -143,7 +117,6 @@ function normalizeTarget(raw: unknown): SshDeviceTargetRecord | null {
   };
 }
 
-/** Drops malformed entries; an alias stays on one device only (the first in file order). */
 export function normalizeSshDeviceAccessRecord(raw: unknown): SshDeviceAccessRecord {
   const record = emptySshDeviceAccessRecord();
   const root = object(raw);
@@ -166,7 +139,7 @@ export async function readSshDeviceAccessRecord(file: string): Promise<SshDevice
   let bytes: Buffer;
   try {
     const stat = await fs.stat(file);
-    if (!stat.isFile() || stat.size > MAX_RECORD_BYTES) return { status: 'unreadable', record: null };
+    if (!stat.isFile() || stat.size > SSH_DEVICE_ACCESS_MAX_BYTES) return { status: 'unreadable', record: null };
     bytes = await fs.readFile(file);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { status: 'ready', record: emptySshDeviceAccessRecord() };
@@ -179,27 +152,27 @@ export async function readSshDeviceAccessRecord(file: string): Promise<SshDevice
   }
 }
 
-/**
- * Reads the record under the cross-process lock, applies `mutate` and writes the result when it returns a record
- * (null = no change). `assertCurrent` runs once the lock is held so an owner switch while waiting refuses the write.
- */
 export async function updateSshDeviceAccessRecord(
   file: string,
   mutate: (record: SshDeviceAccessRecord) => SshDeviceAccessRecord | null,
   assertCurrent: () => void = () => undefined,
 ): Promise<SshDeviceAccessRecord> {
+  assertCurrent();
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  return withCrossProcessLock(`${file}.lock`, { label: 'ssh-device-access-record', waitMs: 12_000 }, async (lock) => {
+  return withCrossProcessLock(`${file}.lock`, { label: 'ssh-device-access-record', waitMs: 12_000, beforeAttempt: assertCurrent }, async (lock) => {
     if (!lock.held) throw new SshDeviceAccessRecordError('BUSY', 'SSH device access record is busy in another process');
     assertCurrent();
     const current = await readSshDeviceAccessRecord(file);
+    assertCurrent();
     if (current.status !== 'ready') throw new SshDeviceAccessRecordError('UNREADABLE', 'SSH device access record is unreadable');
     const next = mutate(current.record);
     if (!next) return current.record;
     const normalized = normalizeSshDeviceAccessRecord(next);
     const temp = `${file}.${process.pid}-${randomBytes(6).toString('hex')}.tmp`;
     try {
+      assertCurrent();
       await fs.writeFile(temp, JSON.stringify(normalized, null, 2), { flag: 'wx', mode: 0o600 });
+      assertCurrent();
       await fs.rename(temp, file);
     } catch (error) {
       await fs.unlink(temp).catch(() => undefined);

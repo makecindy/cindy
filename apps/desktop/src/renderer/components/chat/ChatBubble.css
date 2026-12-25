@@ -1,21 +1,35 @@
-/* Respond to pane width, not window width, when a topic is open. */
 .chat-bubble-layout {
   container: chat-bubble-layout / inline-size;
 }
 
-/* Preserve message geometry and both popover anchors while the palette takes over. */
-[data-bot-group-message-id]:has(.chat-bubble-toolbar[data-open], [data-message-reactions] > [aria-expanded="true"])
-  :is(.chat-bubble-toolbar, [data-message-reactions]) {
+:root[data-own-bubble-color] .chat-own-bubble {
+  --msg-user-bg: var(--own-bubble-light-background);
+  --msg-user-border: var(--own-bubble-light-border);
+  --msg-user-text: var(--own-bubble-light-foreground);
+  --text-primary: var(--own-bubble-light-foreground);
+  --text-secondary: var(--own-bubble-light-secondary);
+  --text-secondary-mid: var(--own-bubble-light-secondary);
+}
+
+:root.dark[data-own-bubble-color] .chat-own-bubble {
+  --msg-user-bg: var(--own-bubble-dark-background);
+  --msg-user-border: var(--own-bubble-dark-border);
+  --msg-user-text: var(--own-bubble-dark-foreground);
+  --text-primary: var(--own-bubble-dark-foreground);
+  --text-secondary: var(--own-bubble-dark-secondary);
+  --text-secondary-mid: var(--own-bubble-dark-secondary);
+}
+
+[data-bot-group-message-id]:has(.chat-bubble-toolbar[data-open], [data-message-reactions]:not([data-inline]) > [aria-expanded="true"])
+  :is(.chat-bubble-toolbar, [data-message-reactions]:not([data-inline])) {
   visibility: hidden;
 }
 
 @container chat-bubble-layout (max-width: 480px) {
-  /* Group topics retain their explicitly selected outer toolbar layout. */
   .chat-bubble-column:not(:where(.thread-panel:not(.thread-panel-inline-actions) *)) {
     --chat-bubble-gutter: 0px;
   }
 
-  /* Avoid reserving a side gutter for actions in narrow panes. */
   .chat-bubble-toolbar:not(:where(.thread-panel:not(.thread-panel-inline-actions) *)) {
     position: relative;
     inset: auto;
@@ -24,4 +38,29 @@
     opacity: 1;
     pointer-events: auto;
   }
+}
+
+[data-testid="bot-group-self-bubble"] {
+  --chat-bubble-px: 16px;
+  --chat-bubble-py: 12px;
+}
+
+[data-testid="bot-group-bubble"] {
+  --chat-bubble-px: 14px;
+  --chat-bubble-py: 10px;
+}
+
+.bot-group-bubble-body {
+  margin: calc(-1 * var(--chat-bubble-py, 10px)) calc(-1 * var(--chat-bubble-px, 14px)) 0;
+  padding: var(--chat-bubble-py, 10px) var(--chat-bubble-px, 14px);
+}
+
+.bot-group-thread-in-bubble {
+  margin-left: -8px;
+  margin-top: -2px;
+  padding: 3px 8px;
+}
+
+[data-testid="bot-group-self-bubble"] > .bot-group-thread-in-bubble {
+  margin-top: -6px;
 }

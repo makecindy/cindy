@@ -1,17 +1,9 @@
-/**
- * Host vs desktop: the Auto-review authorization context (release table row 4).
- *
- *   Both launchers run createPluginTaskReviewResolver. The desktop loads plugin snapshots with
- *   createPluginTargetReviewLoader over the activeInput written here exactly as register.ts
- *   passes it; the Host uses apps/host/src/agent/review-context.ts. For every input that is not
- *   a plugin target, both resolve the same request (the desktop loader returns no snapshot
- *   before reading anything else, so its other dependencies throw if touched). A plugin target
- *   input fails closed on the Host, which has no plugin delivery yet.
- */
 import fs from 'node:fs';
 import path from 'node:path';
-import { beforeAll, describe, expect, it } from 'vitest';
-import type { AutoReviewRequest } from '@cindy/maker-core';
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_USER_INTENT, type AutoReviewDelegate, type AutoReviewRequest } from '@cindy/maker-core';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createOrcaMcpServer, type OrcaMcpDeps } from '@cindy/mcps';
@@ -20,14 +12,264 @@ import type { PeerLinks } from '@cindy/agent-net';
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
 import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetReview.js';
 import { buildAutoPermissionReviewPrompt, createAutoPermissionReviewer } from '../../maker-host/auto-permission-reviewer.js';
-import { resolveAutoReviewDecision, toolAutoReviewAction, withAutoReviewContext } from '../../../../../../packages/maker-core/src/agents/shared/auto-review-decision.js';
+import { appendAutoReviewUserIntent, normalizeAutoReviewUserIntent, resolveAutoReviewDecision, toolAutoReviewAction, withAutoReviewContext } from '../../../../../../packages/maker-core/src/agents/shared/auto-review-decision.js';
 import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput, type OrcaWorkerApprovalContext } from '../orcaWorkerApprovalContext.js';
+import { createOrcaLeadReviewContext } from '../orcaLeadReviewContext.js';
+import { restoreDelegatedAutoReviewIntent, restoreInterruptedContinuationScope } from '../autoReviewUserIntent.js';
 import { createOrcaCatalogAuthority } from '../../device-link/orcaCatalogAuthority.js';
+import type { CurrentDbClientSnapshot } from '../../localDb/client/current.js';
+import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
+import { readWorkerAutoReviewHistoryPage } from '../../localDb/agentHandoffHistory.js';
 
 type Provenance = { clientId: string; autoResume?: boolean; retrySourceClientId?: string; authoredText?: string; delegatedRequest?: unknown };
 type Resolve = (request: AutoReviewRequest) => Promise<AutoReviewRequest>;
 
-// The coordinator and Maker the desktop activeInput reads, as plain fixtures.
+function leadReviewFixture(launcher: 'desktop' | 'host' = 'desktop') {
+  const db = new Database(':memory:');
+  onTestFinished(() => { db.close(); });
+  db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, source TEXT, created_at INTEGER NOT NULL);
+    CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL,
+      content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, created_at INTEGER NOT NULL, rewind_at INTEGER);
+    CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT NOT NULL, status TEXT NOT NULL);
+    CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, session_id TEXT NOT NULL,
+      execution_device_id TEXT, remote_session_id TEXT);
+    INSERT INTO sessions VALUES ('lead', NULL, 'desktop', 1), ('worker', NULL, 'desktop', 1);
+    INSERT INTO orca_teams VALUES ('team', 'lead', 'active');
+    INSERT INTO orca_workers VALUES ('member', 'team', 'worker', NULL, NULL);`);
+  const owner: CurrentDbClientSnapshot = {
+    client: createDbClientForHandle({ db, drizzle: drizzle(db) }), userId: 'fixture-owner', clientEpoch: 1,
+  };
+  const runtime = { owner, turn: 1, permission: 1, plan: 1, planEnabled: false, mode: 'auto' as 'auto' | 'default' };
+  const session = {
+    instanceId: 'fixture-worker', remoteHostId: null, agentDeviceId: null,
+    isTurnRunning: () => true, getTurnGeneration: () => runtime.turn,
+    get stablePermissionModeState() { return { mode: runtime.mode, generation: runtime.permission }; },
+    get stablePlanModeState() { return { enabled: runtime.planEnabled, generation: runtime.plan }; },
+  };
+  const drain = vi.fn(async (_leadId: string) => {});
+  const reviewOrcaLead = createOrcaLeadReviewContext({
+    getOwner: () => runtime.owner,
+    getSession: id => id === 'worker' || id === 'lead' ? session : undefined,
+    drainLeadHistory: drain,
+  });
+  const prepare = launcher === 'desktop'
+    ? reviewOrcaLead(async request => request)
+    : createHostReviewContextResolver({ acceptedInput: () => null, reviewOrcaLead });
+  const reviewer = vi.fn(async (_request: AutoReviewRequest) => ({ verdict: 'allow' as const }));
+  const delegate: AutoReviewDelegate = Object.assign(reviewer, { prepareRequest: prepare });
+  const cache = new Map<string, ReturnType<typeof resolveAutoReviewDecision>>();
+  const review = (request: AutoReviewRequest) => withAutoReviewContext(request, delegate, prepared => {
+    const key = JSON.stringify(prepared);
+    const cached = cache.get(key);
+    if (cached) return cached;
+    const decision = resolveAutoReviewDecision(prepared, delegate);
+    cache.set(key, decision);
+    return decision;
+  });
+  const addLeadInput = (id: string, time: number, text: string, guest = false) => {
+    db.prepare(`INSERT INTO messages VALUES (?, ?, 'lead', 'user', ?, NULL, ?, ?, NULL)`).run(
+      id, id, text, JSON.stringify({ delivery: 'turn', autoReviewUserText: text,
+        ...(guest ? { sharedTaskAuthor: { memberId: 'fixture-guest' } } : {}) }), time,
+    );
+  };
+  const intent = { earlierUserMessages: ['Review the draft.'], currentUserMessage: 'Keep the assigned scope.' };
+  addLeadInput('initial', 2, 'Review the draft.');
+  const addGuest = () => addLeadInput('guest', 3, 'Read the summary.', true);
+  const appendOwnerHistory = () => {
+    for (let at = 4; at < 405; at++) addLeadInput(`input-${at}`, at, 'Read another summary.');
+  };
+  const request: AutoReviewRequest = {
+    sessionId: 'worker', agentKind: 'pi', model: 'fixture', userIntent: intent,
+    action: { kind: 'exec', command: 'npm test' }, workspaceRoots: ['/work'], platform: 'linux',
+  };
+  return { db, runtime, drain, prepare, reviewer, review, addLeadInput, addGuest, appendOwnerHistory, request, intent };
+}
+
+describe('local Orca Lead authorization', () => {
+  it.each(['pi', 'claude-code', 'codex'] as const)('rechecks cached %s decisions in Desktop and Host', async agentKind => {
+    for (const launcher of ['desktop', 'host'] as const) {
+      const fixture = leadReviewFixture(launcher);
+      const request = { ...fixture.request, agentKind };
+      expect((await fixture.review(request)).verdict).toBe('allow');
+      expect((await fixture.review(request)).verdict).toBe('allow');
+      expect(fixture.reviewer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userIntent: fixture.intent }));
+
+      fixture.drain.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => { fixture.addGuest(); });
+      expect((await fixture.review(request)).verdict).toBe('block');
+      expect(fixture.reviewer).toHaveBeenCalledTimes(1);
+      expect((await fixture.review(request)).verdict).toBe('ask');
+      expect((await fixture.review({ ...request, action: { kind: 'file-write', path: '/work/report.txt' } })).verdict).toBe('ask');
+      expect((await fixture.review({ ...request, action: { kind: 'read', path: '/work/report.txt' } })).verdict).toBe('allow');
+      expect((await fixture.review({ ...request, action: { kind: 'file-write', path: undefined } })).verdict).toBe('block');
+
+      fixture.runtime.turn++;
+      fixture.addLeadInput('later', 4, 'Prepare another draft.');
+      const continued = appendAutoReviewUserIntent(request.userIntent, 'Continue the task.', {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_USER_INTENT]: 'Prepare another draft.',
+      });
+      const continuation = { ...request, userIntent: continued };
+      expect(await fixture.prepare(continuation)).toMatchObject({ userIntent: '', orcaLeadAuthorization: { revoked: true } });
+      expect((await fixture.review(continuation)).verdict).toBe('ask');
+      expect(fixture.reviewer).toHaveBeenCalledTimes(1);
+      expect(fixture.drain).toHaveBeenLastCalledWith('lead');
+    }
+  });
+
+  it.each(['desktop', 'host'] as const)('keeps delegated auto-review active for a plan-mode %s Worker and rechecks plan changes', async launcher => {
+    const fixture = leadReviewFixture(launcher);
+    fixture.runtime.planEnabled = true;
+    expect((await fixture.review(fixture.request)).verdict).toBe('allow');
+    expect(fixture.reviewer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userIntent: fixture.intent }));
+    const initial = await fixture.prepare(fixture.request);
+    expect(initial.orcaLeadAuthorization).toBeDefined();
+    fixture.runtime.plan = 2;
+    const nextGeneration = await fixture.prepare(fixture.request);
+    expect(nextGeneration.orcaLeadAuthorization?.revision).not.toBe(initial.orcaLeadAuthorization?.revision);
+    fixture.runtime.planEnabled = false;
+    const planOff = await fixture.prepare(fixture.request);
+    expect(planOff.orcaLeadAuthorization?.revision).not.toBe(nextGeneration.orcaLeadAuthorization?.revision);
+  });
+
+  it('drains the Lead before the first verdict and does not revive a running Worker grant after rewind', async () => {
+    const fixture = leadReviewFixture();
+    fixture.drain.mockImplementationOnce(async () => { fixture.addGuest(); });
+    expect((await fixture.review(fixture.request)).verdict).toBe('ask');
+    fixture.db.prepare("UPDATE messages SET rewind_at=4 WHERE id='guest'").run();
+    expect((await fixture.review(fixture.request)).verdict).toBe('ask');
+    expect(fixture.reviewer).not.toHaveBeenCalled();
+  });
+
+  it('does not carry a previous grant into a long-history continuation that crossed a guest boundary', async () => {
+    const fixture = leadReviewFixture();
+    fixture.addGuest();
+    fixture.appendOwnerHistory();
+    const restored = restoreDelegatedAutoReviewIntent(await readWorkerAutoReviewHistoryPage('worker', fixture.runtime.owner));
+    fixture.db.prepare("UPDATE messages SET rewind_at=4 WHERE id='guest'").run();
+    const userIntent = appendAutoReviewUserIntent(fixture.request.userIntent, 'Continue the task.', {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true, [AUTO_REVIEW_USER_INTENT]: restored,
+    });
+    expect(userIntent).toBe(restored);
+    const request = { ...fixture.request, userIntent };
+    expect((await fixture.review(request)).verdict).toBe('ask');
+    expect(fixture.reviewer).not.toHaveBeenCalled();
+    fixture.runtime.owner = { ...fixture.runtime.owner, clientEpoch: 2 };
+    expect((await fixture.review(request)).verdict).toBe('block');
+  });
+
+  it('preserves Worker revocation when an interrupted continuation replaces the current approval scope', async () => {
+    const fixture = leadReviewFixture();
+    fixture.addGuest();
+    fixture.appendOwnerHistory();
+    const addWorkerInput = fixture.db.prepare("INSERT INTO messages VALUES (?, ?, 'worker', 'user', ?, NULL, ?, ?, NULL)");
+    addWorkerInput.run('worker-start', 'worker-start', 'Review the draft.', JSON.stringify({
+      delivery: 'turn', autoReviewUserText: 'Review the draft.',
+    }), 405);
+    addWorkerInput.run('worker-resume', 'worker-resume', 'Continue the task.', JSON.stringify({
+      delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation', interrupted: true },
+    }), 406);
+
+    const history = await readWorkerAutoReviewHistoryPage('worker', fixture.runtime.owner);
+    expect(history).toMatchObject({
+      complete: false,
+      latestTurnStart: { clientId: 'worker-start' },
+      activeTurnInterrupted: true,
+      orcaLeadRevocation: { workerSessionId: 'worker' },
+    });
+    expect(history.messages.some(row => row.inheritedFromLead)).toBe(true);
+    const restored = restoreInterruptedContinuationScope(history);
+    expect(restored.scoped).toBe(true);
+    fixture.db.exec("UPDATE messages SET rewind_at=407 WHERE id='guest'");
+    const userIntent = normalizeAutoReviewUserIntent(appendAutoReviewUserIntent(fixture.request.userIntent, 'Continue the task.', {
+      [AUTO_REVIEW_USER_INTENT]: restored.intent,
+    }));
+    expect((await fixture.review({ ...fixture.request, userIntent, action: { kind: 'file-write', path: '/work/report.txt' } })).verdict).toBe('ask');
+  });
+
+  it.each(['live', 'cold'] as const)('keeps a Lead\'s later owner authorization in a %s delegated continuation', async runtime => {
+    const fixture = leadReviewFixture();
+    fixture.addGuest();
+    const ownerInput = 'Review the updated draft.';
+    fixture.addLeadInput('owner-follow-up', 4, ownerInput);
+    const history = await readWorkerAutoReviewHistoryPage('lead', fixture.runtime.owner);
+    const restored = restoreDelegatedAutoReviewIntent(history);
+    const userIntent = appendAutoReviewUserIntent(runtime === 'live' ? ownerInput : undefined, 'Continue the task.', {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true, [AUTO_REVIEW_USER_INTENT]: restored,
+    });
+    expect((await fixture.review({ ...fixture.request, sessionId: 'lead', userIntent })).verdict).toBe('allow');
+    expect(fixture.reviewer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userIntent: ownerInput }));
+    expect(fixture.drain).not.toHaveBeenCalled();
+  });
+
+  it.each(['remote member', 'Worker guest input'] as const)('does not mark local Lead revocation for %s', async source => {
+    const fixture = leadReviewFixture();
+    fixture.addGuest();
+    if (source === 'remote member') {
+      fixture.db.prepare("UPDATE orca_workers SET execution_device_id='remote', remote_session_id='remote-worker'").run();
+    } else {
+      fixture.db.prepare("UPDATE messages SET session_id='worker' WHERE id='guest'").run();
+    }
+    const history = await readWorkerAutoReviewHistoryPage('worker', fixture.runtime.owner);
+    expect(history.messages.some(row => row.clientId === 'guest')).toBe(true);
+    expect(history.orcaLeadRevocation).toBeUndefined();
+    expect(restoreDelegatedAutoReviewIntent(history)).toBe('');
+  });
+
+  it.each(['owner', 'team', 'turn', 'permission', 'plan'] as const)('discards a pending approval when %s changes', async change => {
+    const fixture = leadReviewFixture();
+    fixture.reviewer.mockImplementationOnce(async () => {
+      if (change === 'owner') fixture.runtime.owner = { ...fixture.runtime.owner, clientEpoch: 2 };
+      else if (change === 'team') fixture.db.prepare("UPDATE orca_teams SET status='completed'").run();
+      else fixture.runtime[change]++;
+      return { verdict: 'allow' };
+    });
+    expect((await fixture.review(fixture.request)).verdict).toBe('block');
+    expect(fixture.reviewer).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['owner inputs only', 'an older guest'] as const)('reviews long Lead history with %s', async kind => {
+    const fixture = leadReviewFixture();
+    if (kind === 'an older guest') fixture.addGuest();
+    fixture.appendOwnerHistory();
+    const read = await fixture.review({ ...fixture.request, action: { kind: 'read', path: '/work/report.txt' } });
+    const write = await fixture.review({ ...fixture.request, action: { kind: 'file-write', path: '/work/report.txt' } });
+    expect([read.verdict, write.verdict]).toEqual(['allow', kind === 'an older guest' ? 'ask' : 'allow']);
+  });
+
+  it('uses the Lead history visibility boundaries when searching for a guest', async () => {
+    const fixture = leadReviewFixture();
+    fixture.db.exec("UPDATE sessions SET cleared_at=3, source='side-chat', created_at=5 WHERE id='lead'");
+    fixture.addLeadInput('cleared', 3, 'Read the summary.', true);
+    fixture.addLeadInput('before-side-chat', 4, 'Read the summary.', true);
+    fixture.addLeadInput('rewound', 5, 'Read the summary.', true);
+    fixture.db.exec("UPDATE messages SET rewind_at=6 WHERE id='rewound'");
+    for (const key of ['voiceCall', 'contextRebuild', 'sessionImport', 'taskMove']) {
+      fixture.addLeadInput(key, 7, 'Read the summary.', true);
+      fixture.db.prepare("UPDATE messages SET agent_meta=json_set(agent_meta, ?, json('{}')) WHERE id=?")
+        .run(`$.${key}`, key);
+    }
+    expect((await fixture.review(fixture.request)).verdict).toBe('allow');
+    fixture.addLeadInput('visible', 8, 'Read the summary.', true);
+    fixture.db.exec("UPDATE messages SET agent_meta=json_set(agent_meta, '$.sharedTaskAuthor', NULL) WHERE id='visible'");
+    expect((await fixture.review(fixture.request)).verdict).toBe('ask');
+  });
+
+  it('rejects a genuine Lead history query failure even when a decision was previously cached', async () => {
+    const fixture = leadReviewFixture();
+    expect((await fixture.review(fixture.request)).verdict).toBe('allow');
+    fixture.db.exec('DROP TABLE messages');
+    expect((await fixture.review(fixture.request)).verdict).toBe('block');
+    expect(fixture.reviewer).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps approvals outside automatic permission mode on their existing path', async () => {
+    const fixture = leadReviewFixture();
+    fixture.runtime.mode = 'default';
+    await expect(fixture.prepare(fixture.request)).resolves.toBe(fixture.request);
+    expect(fixture.drain).not.toHaveBeenCalled();
+  });
+});
+
 const state: { input: Provenance | null; ids: string[]; activeId: string | null; running: boolean } = { input: null, ids: [], activeId: null, running: true };
 type BySession<T> = (sessionId: string) => T;
 const inputCoordinator: {
@@ -49,6 +291,7 @@ let host: Resolve;
 let createHostReviewContextResolver: (options: {
   acceptedInput(sessionId: string): Provenance | null;
   orcaWorkerApproval?: OrcaWorkerApprovalContext;
+  reviewOrcaLead?: ReturnType<typeof createOrcaLeadReviewContext>;
 }) => Resolve;
 
 beforeAll(async () => {
@@ -58,7 +301,6 @@ beforeAll(async () => {
     assertDelivery: untouched('assertDelivery') as () => Promise<void>,
     approvalRevision: untouched('approvalRevision'),
     permissionCeiling: untouched('permissionCeiling'),
-    // maker-ipc/register.ts createPluginTargetReviewLoader activeInput, verbatim.
     activeInput: sessionId => {
       const input = inputCoordinator.getAcceptedInputProvenance(sessionId);
       const session = maker.getSession(sessionId);
@@ -71,7 +313,6 @@ beforeAll(async () => {
         instanceId: session.instanceId, turnGeneration: session.getTurnGeneration() };
     },
   }));
-  // A non-literal specifier keeps the Host sources out of the desktop typecheck.
   const hostModule = '../../../../../host/src/agent/review-context.ts';
   ({ createHostReviewContextResolver } = await import(/* @vite-ignore */ hostModule) as {
     createHostReviewContextResolver: typeof createHostReviewContextResolver;
@@ -191,8 +432,6 @@ function catalogFixture(launcher: 'desktop' | 'host' = 'desktop') {
   };
 }
 
-// Unit through the first-party MCP and the model delegate. The previously
-// missing route must be visible in both evidence bodies, with no extra lookup.
 it('gives both Auto reviewers the verified catalog for the exact remote Worker route', async () => {
   const submitted: unknown[] = [];
   const ordinaryInstructions = buildAutoPermissionReviewPrompt(workerReview).split('\n<review_input>\n')[0]!;
@@ -201,7 +440,7 @@ it('gives both Auto reviewers the verified catalog for the exact remote Worker r
     const f = catalogFixture(launcher);
     await f.queryThroughMcp();
     const review = createAutoPermissionReviewer({
-      logger: { debug() {}, warn() {} },
+      logger: { debug() {}, info() {}, warn() {} },
       async requestText(_request, prompt) {
         const [instructions, evidence] = prompt.split('\n<review_input>\n');
         instructionsWithEvidence.push(instructions!);
@@ -261,6 +500,79 @@ it.each([
   expect(f.catalogReads()).toBe(2);
 });
 
+it('recognizes strict cindy_orca call_tool envelopes across Claude, Pi, and Codex and rejects malformed envelopes', async () => {
+  const f = catalogFixture();
+  await f.queryCatalogs();
+
+  const validRequests: AutoReviewRequest[] = [
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: workerArgs }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp:cindy_orca:call_tool', { name: 'create_worker', args: workerArgs }) },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'cindy_orca',
+        toolName: 'call_tool',
+        toolParams: { name: 'create_worker', args: workerArgs },
+        message: 'Allow create_worker',
+      }),
+    },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'cindy_orca',
+        toolParams: { name: 'create_worker', args: workerArgs },
+        message: 'Allow create_worker',
+      }),
+    },
+  ];
+
+  for (const request of validRequests) {
+    const prepared = await f.prepareRequest(request);
+    expect(prepared.verifiedOrcaWorkerRoute).toEqual({
+      executionDeviceConfirmed: true,
+      modelSourceConfirmed: true,
+      revision: expect.any(String),
+    });
+  }
+
+  const invalidRequests: AutoReviewRequest[] = [
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: ' create_worker', args: workerArgs }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: workerArgs, extra: true }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_workers', args: workerArgs }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: [] }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker' }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__different_server__call_tool', { name: 'create_worker', args: workerArgs }) },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'cindy_orca',
+        toolName: 'list_workers',
+        toolParams: { name: 'create_worker', args: workerArgs },
+      }),
+    },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'other_server',
+        toolName: 'call_tool',
+        toolParams: { name: 'create_worker', args: workerArgs },
+      }),
+    },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'cindy_orca',
+        toolName: 'call_tool',
+        toolParams: { name: 'create_worker', args: workerArgs, extra: 1 },
+      }),
+    },
+  ];
+
+  for (const request of invalidRequests) {
+    expect((await f.prepareRequest(request)).verifiedOrcaWorkerRoute).toBeUndefined();
+  }
+});
+
 type CatalogFixture = ReturnType<typeof catalogFixture>;
 
 it.each<[string, (fixture: CatalogFixture) => void]>([
@@ -309,8 +621,6 @@ it('discards an in-flight models reply after the target catalog changed', async 
   const lookup = f.approval.catalogLookups({ ...f.deps, listAvailableModels: () => models.promise });
   const inFlight = lookup.listAvailableModels(modelQuery);
   f.frame('push', { channel: 'provider-group:changed' });
-  // Refresh the directory independently so the stale models reply alone must
-  // prevent proof. The old catalog still returns its choices to the caller.
   await f.catalog.getWorkspaceInfo({ leadSessionId: 'task' });
   models.resolve(f.modelResult);
   await expect(inFlight).resolves.toMatchObject({ ok: true, codex: f.modelResult.codex });
@@ -388,12 +698,10 @@ describe('the Host resolves the Auto-review context the desktop resolves', () =>
   it('a running plugin target input fails closed on the Host', async () => {
     Object.assign(state, { input: { clientId: 'plugin-target:x' }, ids: ['plugin-target:x'], activeId: 'plugin-target:x', running: true });
     await expect(host(base)).rejects.toThrow(/not delivered on the Host/);
-    // Even where the desktop's narrower conditions would not treat it as one.
     Object.assign(state, { input: { clientId: 'plugin-target:x', autoResume: true } });
     await expect(host(base)).rejects.toThrow(/not delivered on the Host/);
   });
 
-  // The copy above is only evidence while it matches what the desktop passes.
   it('copies the desktop activeInput exactly as register.ts passes it', () => {
     const read = (file: string) => fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n');
     const between = (text: string, start: string, end: string) => {
@@ -405,7 +713,7 @@ describe('the Host resolves the Auto-review context the desktop resolves', () =>
     };
     const register = read(path.resolve(__dirname, '..', 'register.ts'));
     const desktopBlock = between(register, '    activeInput: sessionId => {', '\n  });\n  setAutoReviewContextResolver(');
-    const copied = between(read(__filename), '    activeInput: sessionId => {', '\n  }));\n  // A non-literal specifier');
+    const copied = between(read(__filename), '    activeInput: sessionId => {', '\n  }));\n  const hostModule =');
     expect(desktopBlock.length).toBeGreaterThan(0);
     expect(copied).toBe(desktopBlock);
   });

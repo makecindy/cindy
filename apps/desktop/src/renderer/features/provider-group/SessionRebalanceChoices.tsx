@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 
 export type RebalanceChoice = 'once' | 'auto' | 'off';
 
-/** Mutually exclusive task choices stay aligned, including when translated labels wrap. */
 export function SessionRebalanceChoices({ onChange }: { onChange: (choice: RebalanceChoice) => void }) {
   const name = useId();
   const { t } = useTranslation();

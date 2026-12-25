@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 
 import {
@@ -6,23 +7,29 @@ import {
   type BrowserExtensionStoreOpenResult,
 } from '../../../shared/browserBackend.js';
 import type { ChromiumKind, InstalledChromium } from '../browser-real-profile/types.js';
+import { resolveSourceBrowserFromOs, userDataDirFor } from '../browser-real-profile/source.js';
+import type { BrowserExtensionBridge } from '../../browser-extension/bridge.js';
+
+export interface MacBrowserWindowCandidate {
+  onScreen: boolean;
+  name: string | null;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface MacBrowserWindowSummary {
+  hasWindow: boolean;
+  hasVisibleWindow: boolean;
+}
 
 export interface UserBrowserProcessState {
-  /** Whether a main browser process using the normal/default user profile is running. */
   normalRunning: boolean;
-  /** Whether a main browser process of the same browser is running with a different --user-data-dir (e.g. Cindy dedicated browser). */
   customProfileRunning: boolean;
-  /** macOS-only: PIDs of running normal-profile main browser processes. */
   normalPids?: number[];
-  /**
-   * Whether the running normal-profile browser currently has at least one real browser window.
-   * - `true`: at least one window exists (visible or minimized).
-   * - `false`: macOS 0-window Dock shell whose Profile was unloaded by Chromium's
-   *   DestroyProfileOnBrowserClose; reopening via `open -g -a` without `-n` wakes the Profile safely.
-   * - `undefined`: not determined (non-macOS, browser stopped, or window probe unavailable);
-   *   callers treat `undefined` conservatively as having windows.
-   */
   hasWindow?: boolean;
+  hasVisibleWindow?: boolean;
 }
 
 export interface ProcessCommandEntry {
@@ -32,30 +39,30 @@ export interface ProcessCommandEntry {
 
 export interface OpenExtensionStoreDeps {
   platform?: NodeJS.Platform;
-  /** The user's default Chromium browser, else the first installed one; throws when none. */
   resolveBrowser: () => InstalledChromium;
   launch?: (file: string, args: string[]) => Promise<void>;
-  /** Override process-table inspection for tests. */
   inspectProcesses?: (
     browser: InstalledChromium,
     platform: NodeJS.Platform,
   ) => Promise<UserBrowserProcessState>;
-  /** Override raw command-line listing for tests. */
   listProcessCommandLines?: (
     browser: InstalledChromium,
     platform: NodeJS.Platform,
   ) => Promise<string[] | null>;
-  /** Override PID + command-line listing for tests. */
   listProcesses?: (
     browser: InstalledChromium,
     platform: NodeJS.Platform,
   ) => Promise<ProcessCommandEntry[] | null>;
-  /** Override macOS CoreGraphics window-existence probe for tests. */
   hasBrowserWindow?: (
     pids: readonly number[],
     browser: InstalledChromium,
     platform: NodeJS.Platform,
   ) => Promise<boolean | undefined>;
+  inspectBrowserWindows?: (
+    pids: readonly number[],
+    browser: InstalledChromium,
+    platform: NodeJS.Platform,
+  ) => Promise<MacBrowserWindowSummary | undefined>;
 }
 
 const LINUX_BINARY_NAMES: Record<ChromiumKind, readonly string[]> = {
@@ -85,8 +92,6 @@ function extractUserDataDir(commandLine: string): string | null {
     const end = rest.indexOf(first, 1);
     return end > 1 ? rest.slice(1, end) : rest.slice(1);
   }
-  // On POSIX `ps -axo args=`, spaces inside paths (e.g. "Application Support") are unquoted;
-  // consume until the next `--flag` token or end of line.
   const nextFlag = rest.search(/\s+--/);
   return (nextFlag === -1 ? rest : rest.slice(0, nextFlag)).trim() || null;
 }
@@ -116,8 +121,6 @@ function matchesBrowserMainExecutable(
   const execPath = browser.executablePath;
 
   if (platform === 'darwin') {
-    // macOS `ps -axo args=` prints unquoted executable paths with spaces
-    // (e.g. `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --flag`).
     const unquoted =
       trimmed.startsWith(`"${execPath}"`)
         ? { matched: true, rest: trimmed.slice(execPath.length + 2) }
@@ -136,7 +139,6 @@ function matchesBrowserMainExecutable(
     const normalizedExec = execPath.toLowerCase();
     const expectedBase = path.win32.basename(execPath).toLowerCase();
     const tokenBase = path.win32.basename(token).toLowerCase();
-    // Unquoted paths with spaces (e.g. C:\Program Files\Google\Chrome\Application\chrome.exe --flag)
     if (
       trimmed.toLowerCase() === normalizedExec ||
       trimmed.toLowerCase().startsWith(`${normalizedExec} `)
@@ -149,8 +151,6 @@ function matchesBrowserMainExecutable(
     return { matched: false, rest: '' };
   }
 
-  // Linux: match either exact executablePath or the known unwrapped binary basename
-  // (e.g. `/usr/bin/google-chrome-stable` execs `/opt/google/chrome/chrome`).
   if (trimmed === execPath || trimmed.startsWith(`${execPath} `)) {
     return { matched: true, rest: trimmed.slice(execPath.length) };
   }
@@ -163,12 +163,6 @@ function matchesBrowserMainExecutable(
   return { matched: false, rest: '' };
 }
 
-/**
- * Pure classifier over OS process entries: distinguishes a running normal-profile
- * user browser from a dedicated-profile instance (e.g. Cindy's `external` Chrome launched
- * with `--user-data-dir=<cindy-runtime>`). Helper/renderer/GPU/crashpad child processes
- * (`--type=...`) are ignored.
- */
 export function classifyChromiumProcessEntries(
   entries: readonly ProcessCommandEntry[],
   browser: InstalledChromium,
@@ -267,17 +261,56 @@ function defaultListProcesses(
   });
 }
 
-/**
- * macOS zero-TCC window-existence probe via CoreGraphics (`CGWindowListCopyWindowInfo`).
- * Distinguishes a real browser window (visible or minimized: layer 0, alpha > 0, >= 100x100)
- * from Chromium's 1x1 sentinel and menu-bar overlay strips, without invoking AppleScript/TCC
- * Automation prompts. Returns `undefined` when indeterminate so callers fail conservatively.
- */
-function defaultHasBrowserWindow(
+const APPKIT_HIDDEN_WINDOW_SIZE = 500;
+const APPKIT_HIDDEN_WINDOW_Y_TOLERANCE = 2;
+
+function isPhantomOffscreenMacWindow(
+  win: MacBrowserWindowCandidate,
+  mainDisplayHeight?: number,
+): boolean {
+  if (win.onScreen) return false;
+  if (typeof win.name === 'string' && win.name.trim().length === 0) return true;
+  if (
+    win.x !== 0 ||
+    win.width !== APPKIT_HIDDEN_WINDOW_SIZE ||
+    win.height !== APPKIT_HIDDEN_WINDOW_SIZE
+  ) {
+    return false;
+  }
+  if (typeof mainDisplayHeight === 'number' && mainDisplayHeight > 0) {
+    return (
+      Math.abs(win.y - (mainDisplayHeight - APPKIT_HIDDEN_WINDOW_SIZE)) <=
+      APPKIT_HIDDEN_WINDOW_Y_TOLERANCE
+    );
+  }
+  return win.y >= 0;
+}
+
+export function classifyMacBrowserWindows(
+  windows: readonly MacBrowserWindowCandidate[],
+  mainDisplayHeight?: number,
+): MacBrowserWindowSummary {
+  let hasWindow = false;
+  let hasVisibleWindow = false;
+  for (const win of windows) {
+    if (win.width < 100 || win.height < 100) continue;
+    if (win.onScreen) {
+      hasWindow = true;
+      hasVisibleWindow = true;
+      continue;
+    }
+    if (!isPhantomOffscreenMacWindow(win, mainDisplayHeight)) {
+      hasWindow = true;
+    }
+  }
+  return { hasWindow, hasVisibleWindow };
+}
+
+function defaultInspectBrowserWindows(
   pids: readonly number[],
   _browser: InstalledChromium,
   platform: NodeJS.Platform,
-): Promise<boolean | undefined> {
+): Promise<MacBrowserWindowSummary | undefined> {
   if (platform !== 'darwin') return Promise.resolve(undefined);
   const validPids = pids.filter((p) => Number.isSafeInteger(p) && p > 0);
   if (validPids.length === 0) return Promise.resolve(undefined);
@@ -285,30 +318,67 @@ function defaultHasBrowserWindow(
     'ObjC.import("CoreGraphics"); ObjC.import("Foundation");' +
     `const pids = new Set([${validPids.join(',')}]);` +
     'const ref = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, $.kCGNullWindowID);' +
+    'const mainDisplayHeight = Number($.CGDisplayBounds($.CGMainDisplayID()).size.height) || 0;' +
     'if (!ref) { "unknown"; } else {' +
     '  const arr = ObjC.deepUnwrap(ObjC.castRefToObject(ref));' +
     '  if (!Array.isArray(arr)) { "unknown"; } else {' +
-    '    const found = arr.some(w => {' +
-    '      if (!w || !pids.has(Number(w.kCGWindowOwnerPID))) return false;' +
-    '      if (Number(w.kCGWindowLayer) !== 0) return false;' +
-    '      if (!(Number(w.kCGWindowAlpha) > 0)) return false;' +
+    '    const windows = [];' +
+    '    for (const w of arr) {' +
+    '      if (!w || !pids.has(Number(w.kCGWindowOwnerPID))) continue;' +
+    '      if (Number(w.kCGWindowLayer) !== 0) continue;' +
+    '      if (!(Number(w.kCGWindowAlpha) > 0)) continue;' +
     '      const b = w.kCGWindowBounds;' +
-    '      return Number(b && b.Width || 0) >= 100 && Number(b && b.Height || 0) >= 100;' +
-    '    });' +
-    '    found ? "yes" : "no";' +
+    '      const width = Number(b && b.Width || 0);' +
+    '      const height = Number(b && b.Height || 0);' +
+    '      if (width < 100 || height < 100) continue;' +
+    '      windows.push({' +
+    '        onScreen: Boolean(w.kCGWindowIsOnscreen),' +
+    '        name: typeof w.kCGWindowName === "string" ? w.kCGWindowName : null,' +
+    '        x: Number(b && b.X || 0),' +
+    '        y: Number(b && b.Y || 0),' +
+    '        width,' +
+    '        height,' +
+    '      });' +
+    '    }' +
+    '    JSON.stringify({ mainDisplayHeight, windows });' +
     '  }' +
     '}';
   return new Promise((resolve) => {
     execFile(
       '/usr/bin/osascript',
       ['-l', 'JavaScript', '-e', script],
-      { timeout: 3_000, maxBuffer: 64 * 1024 },
+      { timeout: 5_000, maxBuffer: 256 * 1024 },
       (error, stdout) => {
         if (error) return resolve(undefined);
         const out = stdout.trim();
-        if (out === 'yes') return resolve(true);
-        if (out === 'no') return resolve(false);
-        return resolve(undefined);
+        if (!out || out === 'unknown') return resolve(undefined);
+        try {
+          const parsed = JSON.parse(out) as {
+            mainDisplayHeight?: unknown;
+            windows?: unknown;
+          };
+          if (!Array.isArray(parsed?.windows)) return resolve(undefined);
+          const candidates: MacBrowserWindowCandidate[] = [];
+          for (const raw of parsed.windows) {
+            if (!raw || typeof raw !== 'object') continue;
+            const item = raw as Record<string, unknown>;
+            candidates.push({
+              onScreen: item.onScreen === true,
+              name: typeof item.name === 'string' ? item.name : null,
+              x: Number(item.x) || 0,
+              y: Number(item.y) || 0,
+              width: Number(item.width) || 0,
+              height: Number(item.height) || 0,
+            });
+          }
+          const displayHeight =
+            typeof parsed.mainDisplayHeight === 'number' && parsed.mainDisplayHeight > 0
+              ? parsed.mainDisplayHeight
+              : undefined;
+          return resolve(classifyMacBrowserWindows(candidates, displayHeight));
+        } catch {
+          return resolve(undefined);
+        }
       },
     );
   });
@@ -317,7 +387,12 @@ function defaultHasBrowserWindow(
 export async function inspectUserBrowserProcesses(
   deps: Pick<
     OpenExtensionStoreDeps,
-    'platform' | 'resolveBrowser' | 'listProcessCommandLines' | 'listProcesses' | 'hasBrowserWindow'
+    | 'platform'
+    | 'resolveBrowser'
+    | 'listProcessCommandLines'
+    | 'listProcesses'
+    | 'hasBrowserWindow'
+    | 'inspectBrowserWindows'
   >,
 ): Promise<UserBrowserProcessState> {
   let browser: InstalledChromium;
@@ -339,26 +414,103 @@ export async function inspectUserBrowserProcesses(
   const state = classifyChromiumProcessEntries(entries, browser, platform);
   if (state.normalRunning && platform === 'darwin') {
     const pids = state.normalPids ?? [];
-    const probe = deps.hasBrowserWindow ?? (pids.length > 0 ? defaultHasBrowserWindow : undefined);
-    if (probe) {
-      const hasWindow = await probe(pids, browser, platform).catch(() => undefined);
+    if (deps.inspectBrowserWindows) {
+      const summary = await deps.inspectBrowserWindows(pids, browser, platform).catch(() => undefined);
+      if (summary) {
+        return {
+          ...state,
+          hasWindow: summary.hasWindow,
+          hasVisibleWindow: summary.hasVisibleWindow,
+        };
+      }
+    } else if (deps.hasBrowserWindow) {
+      const hasWindow = await deps.hasBrowserWindow(pids, browser, platform).catch(() => undefined);
       if (typeof hasWindow === 'boolean') {
         return { ...state, hasWindow };
+      }
+    } else if (pids.length > 0) {
+      const summary = await defaultInspectBrowserWindows(pids, browser, platform).catch(() => undefined);
+      if (summary) {
+        return {
+          ...state,
+          hasWindow: summary.hasWindow,
+          hasVisibleWindow: summary.hasVisibleWindow,
+        };
       }
     }
   }
   return state;
 }
 
-/** Whether the user's normal-profile Chromium browser is currently running. */
 export async function isUserBrowserRunning(
   deps: Pick<
     OpenExtensionStoreDeps,
-    'platform' | 'resolveBrowser' | 'listProcessCommandLines' | 'listProcesses' | 'hasBrowserWindow'
+    | 'platform'
+    | 'resolveBrowser'
+    | 'listProcessCommandLines'
+    | 'listProcesses'
+    | 'hasBrowserWindow'
+    | 'inspectBrowserWindows'
   >,
 ): Promise<boolean> {
   const state = await inspectUserBrowserProcesses(deps);
   return state.normalRunning;
+}
+
+const MAC_APP_BUNDLE_KIND: Readonly<Record<string, ChromiumKind>> = {
+  'google chrome.app': 'chrome',
+  'microsoft edge.app': 'edge',
+  'brave browser.app': 'brave',
+  'chromium.app': 'chromium',
+};
+
+export function hasDefaultProfileMacBrowserProcess(
+  commandLines: readonly string[],
+  executablePath: string,
+  home = os.homedir(),
+): boolean {
+  const appPath = /^(\/.+?\.app)\/Contents\/MacOS\//.exec(executablePath)?.[1];
+  const bundleName = appPath ? path.posix.basename(appPath).toLowerCase() : '';
+  const kind = MAC_APP_BUNDLE_KIND[bundleName];
+  const expectedDefaultDir = kind
+    ? normalizeProfileDir(userDataDirFor(kind, 'darwin', home), 'darwin')
+    : undefined;
+  const stubBrowser: InstalledChromium = {
+    kind: kind ?? 'chrome',
+    executablePath,
+    userDataDir: expectedDefaultDir ?? '',
+  };
+  for (const commandLine of commandLines) {
+    const { matched, rest } = matchesBrowserMainExecutable(commandLine, stubBrowser, 'darwin');
+    if (!matched || CHILD_PROCESS_FLAG_RE.test(rest)) continue;
+    const customDir = extractUserDataDir(rest);
+    if (!customDir) return true;
+    if (expectedDefaultDir && normalizeProfileDir(customDir, 'darwin') === expectedDefaultDir) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function isDefaultProfileMacBrowserRunning(
+  executablePath: string,
+  deps?: {
+    listProcesses?: () => Promise<ProcessCommandEntry[] | null>;
+    home?: string;
+  },
+): Promise<boolean | undefined> {
+  const entries = deps?.listProcesses
+    ? await deps.listProcesses().catch(() => null)
+    : await defaultListProcesses(
+        { kind: 'chrome', executablePath, userDataDir: '' },
+        'darwin',
+      ).catch(() => null);
+  if (!entries) return undefined;
+  return hasDefaultProfileMacBrowserProcess(
+    entries.map((entry) => entry.commandLine),
+    executablePath,
+    deps?.home,
+  );
 }
 
 function defaultLaunch(file: string, args: string[]): Promise<void> {
@@ -377,11 +529,6 @@ function defaultLaunch(file: string, args: string[]): Promise<void> {
   });
 }
 
-/**
- * Open the official Cindy extension's store page in the browser the user actually uses, so
- * "My browser" can be finished from Settings. The store still asks the user to confirm Add;
- * Settings notices the connection on its own once the extension is in.
- */
 export async function openExtensionStoreInUserBrowser(
   deps: OpenExtensionStoreDeps,
 ): Promise<BrowserExtensionStoreOpenResult> {
@@ -394,7 +541,6 @@ export async function openExtensionStoreInUserBrowser(
   const platform = deps.platform ?? process.platform;
   const launch = deps.launch ?? defaultLaunch;
   const url = RECOMMENDED_PAGE_CONTROL_EXTENSION_STORE_URL;
-  // On macOS hand the URL to the app bundle so an already running browser opens it as a tab.
   const appBundle = platform === 'darwin' ? /^(.*?\.app)\//.exec(browser.executablePath)?.[1] : undefined;
   try {
     if (appBundle) await launch('/usr/bin/open', ['-a', appBundle, url]);
@@ -405,21 +551,6 @@ export async function openExtensionStoreInUserBrowser(
   }
 }
 
-/** Start the normal browser without navigating or changing its profile.
- * Use normal profile startup so extensions initialize too. Never use --user-data-dir or a debugging port here.
- *
- * macOS nuances:
- * - If the normal-profile browser is already running with an open window (or window state is unknown),
- *   do NOT spawn a duplicate instance (using `-n` causes ProcessSingleton conflicts, Dock flashing, and crashes).
- * - If the normal-profile browser is running with 0 windows (`hasWindow === false`), macOS kept the
- *   process in the Dock while Chromium's DestroyProfileOnBrowserClose unloaded the Profile and all
- *   extensions. Sending `open -g -a <appBundle>` WITHOUT `-n` safely reopens the existing instance in
- *   the background so it creates a window and reloads the Profile + extensions without a duplicate process.
- * - Only pass `-n` on macOS when a dedicated-profile instance of the same `.app` bundle (e.g. Cindy's
- *   external browser) is running while the normal-profile browser is NOT running, so LaunchServices
- *   cannot swallow the launch into the dedicated profile.
- * - Never pass `--start-minimized` on macOS (it is a Windows Chromium flag).
- */
 export async function startUserBrowser(deps: OpenExtensionStoreDeps): Promise<void> {
   let browser: InstalledChromium;
   try { browser = deps.resolveBrowser(); }
@@ -438,16 +569,19 @@ export async function startUserBrowser(deps: OpenExtensionStoreDeps): Promise<vo
         listProcessCommandLines: deps.listProcessCommandLines,
         listProcesses: deps.listProcesses,
         hasBrowserWindow: deps.hasBrowserWindow,
+        inspectBrowserWindows: deps.inspectBrowserWindows,
       });
-  const wakeZeroWindowMac =
-    platform === 'darwin' && processState.normalRunning && processState.hasWindow === false;
-  if (processState.normalRunning && !wakeZeroWindowMac) return;
+  const wakeBackgroundMac =
+    platform === 'darwin' &&
+    processState.normalRunning &&
+    (processState.hasWindow === false || processState.hasVisibleWindow === false);
+  if (processState.normalRunning && !wakeBackgroundMac) return;
   const appBundle = platform === 'darwin' ? /^(.*?\.app)\//.exec(browser.executablePath)?.[1] : undefined;
   const launch = deps.launch ?? defaultLaunch;
   try {
     if (appBundle) {
       const openArgs =
-        !wakeZeroWindowMac && processState.customProfileRunning
+        !wakeBackgroundMac && processState.customProfileRunning
           ? ['-g', '-n', '-a', appBundle]
           : ['-g', '-a', appBundle];
       await launch('/usr/bin/open', openArgs);
@@ -455,4 +589,28 @@ export async function startUserBrowser(deps: OpenExtensionStoreDeps): Promise<vo
       await launch(browser.executablePath, ['--start-minimized']);
     }
   } catch { throw new Error('未能启动浏览器，请检查 Chrome / Edge 是否可以正常打开。'); }
+}
+
+export function createUserBrowserLauncher(
+  bridge: Pick<BrowserExtensionBridge, 'preferredLaunchBrowser'>,
+  options?: Parameters<typeof resolveSourceBrowserFromOs>[0],
+  processDeps?: Omit<OpenExtensionStoreDeps, 'resolveBrowser' | 'platform'>,
+) {
+  const preferredKind = bridge.preferredLaunchBrowser();
+  let target: InstalledChromium | undefined;
+  const deps = {
+    ...processDeps, platform: options?.platform,
+    resolveBrowser: () => target ??= resolveSourceBrowserFromOs({ ...options, preferredKind }),
+  };
+  return {
+    startBrowser: () => startUserBrowser(deps),
+    inspectBrowserState: async () => {
+      const state = await inspectUserBrowserProcesses(deps);
+      return {
+        running: state.normalRunning,
+        hasWindow: state.hasWindow,
+        hasVisibleWindow: state.hasVisibleWindow,
+      };
+    },
+  };
 }

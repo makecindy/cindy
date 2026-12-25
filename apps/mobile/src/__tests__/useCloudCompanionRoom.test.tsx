@@ -3,7 +3,7 @@ import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ owner: 'owner:1:global', current: true, companionRoom: vi.fn(), history: vi.fn(), media: vi.fn(), disk: new Map<string, string>(), appStateListeners: new Set<(state: string) => void>() }));
+const h = vi.hoisted(() => ({ owner: 'owner:1:global', current: true, companionRoom: vi.fn(), companionClearBoundary: vi.fn(), history: vi.fn(), media: vi.fn(), disk: new Map<string, string>(), appStateListeners: new Set<(state: string) => void>() }));
 vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
   read: async (key: string) => h.disk.get(key) ?? null,
   write: async (key: string, value: string) => { h.disk.set(key, value); },
@@ -22,11 +22,12 @@ vi.mock('expo-router', async () => {
 vi.mock('@/chat/useChatServer', async () => {
   const { useMemo } = await import('react');
   return { useChatClient: () => useMemo(() => ({ owner: h.owner, enabled: true, current: () => h.current,
-    client: { companionRoom: h.companionRoom, history: h.history, media: h.media } }), [h.owner]) };
+    client: { companionRoom: h.companionRoom, companionClearBoundary: h.companionClearBoundary, history: h.history, media: h.media } }), [h.owner]) };
 });
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
-import { peekCloudConversation } from '@/chat/cloudConversationCache';
+import { cacheCloudConversation, peekCloudConversation, readCloudConversation } from '@/chat/cloudConversationCache';
+import { runMemoryPressureReleasers } from '@/session/memoryPressureRegistry';
 import { useCloudCompanionRoom } from '@/chat/useCloudCompanionRoom';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -40,13 +41,11 @@ const render = () => act(async () => root.render(createElement(Probe)));
 beforeEach(async () => {
   setMobileAuthOwner(null); peekCloudConversation('actor'); await clearHistoryDisk(); setMobileAuthOwner('owner');
   vi.resetAllMocks(); h.owner = 'owner:1:global'; h.current = true; h.appStateListeners.clear();
-  h.companionRoom.mockResolvedValue(ROOM); h.history.mockResolvedValue({ messages: [], before: null });
+  h.companionRoom.mockResolvedValue(ROOM); h.companionClearBoundary.mockResolvedValue(null); h.history.mockResolvedValue({ messages: [], before: null });
   root = createRoot(document.createElement('div'));
 });
 afterEach(() => act(() => root.unmount()));
 
-// Unit: unchanged HTTP refreshes used to replace message arrays after every reopen.
-// Existing paging/reset cases asserted content, but did not protect stable layout inputs.
 it('reuses unchanged cloud messages and still applies edited content and history resets', async () => {
   let text = 'original';
   let revision = 'A';
@@ -70,8 +69,6 @@ it('reuses unchanged cloud messages and still applies edited content and history
   expect(result.messages).toEqual([]);
 });
 
-// Tier: behavior. An attachment address is signed per room, so it must be asked of the room this
-// hook resolved, and an answer that arrives after the account changed must not be shown.
 it('fetches an attachment address from the 1:1 room and drops it when the account changed meanwhile', async () => {
   const file = { id: MEDIA, name: 'report.docx', mimeType: 'application/msword', size: 3, category: 'file', url: 'https://files.example/r', path: null };
   h.media.mockResolvedValue(file);
@@ -93,7 +90,6 @@ it('has no address to fetch before the room is known', async () => {
   expect(h.media).not.toHaveBeenCalled();
 });
 
-// Unit tier: older 1:1 pages must consume server corrections and disappear after a history reset.
 it('updates old messages outside the latest private-chat page and drops them on a history reset', async () => {
   const message = (id: string, deleted = false) => ({ id, seq: id, deleted, content: [{ type: 'text', text: id }] });
   h.history.mockResolvedValueOnce({ messages: [message('2')], before: '2', historyRevision: 'A' });
@@ -111,8 +107,6 @@ it('updates old messages outside the latest private-chat page and drops them on 
   expect(result.messages.map(value => value.id)).toEqual(['3']);
 });
 
-// PR #7242, unit: the existing refresh test had already loaded an older page.
-// A full first page shifts without changing length when one new message arrives.
 it('keeps the displaced oldest message when a full private-chat page refreshes', async () => {
   const message = (seq: number) => ({ id: String(seq), seq: String(seq), content: [{ type: 'text', text: String(seq) }] });
   h.history.mockResolvedValueOnce({ messages: Array.from({ length: 100 }, (_, i) => message(100 - i)), before: '1', historyRevision: 'A' });
@@ -140,8 +134,6 @@ it('ignores a delayed older private-chat page after the displayed history was re
   expect(result.messages.map(value => value.id)).toEqual(['allowed']);
 });
 
-// Unit tier: a foreground refresh invalidates pagination responses, but a failed refresh must
-// still let the user retry pagination when that stale request settles (success or failure).
 it.each(['success', 'failure'] as const)('releases stale pagination after a failed foreground refresh and older-page %s', async outcome => {
   h.history.mockResolvedValueOnce({ messages: [{ id: 'new' }], before: '2', historyRevision: 'A' });
   await render();
@@ -168,8 +160,6 @@ it.each(['success', 'failure'] as const)('releases stale pagination after a fail
   expect(result.before).toBeNull();
 });
 
-// Integration: the cloud-only route must hydrate before resolving the companion room.
-// Existing coverage tested signed attachment access but never reopened this route offline.
 it('restores a saved cloud transcript across remount and process-cache loss, then purges revoked access', async () => {
   const message = { id: 'message', seq: '1', authorId: 'actor', author: { name: 'Writer', kind: 'bot' }, content: [{ type: 'text', text: 'Saved reply' }] };
   h.history.mockResolvedValue({ messages: [message], before: null });
@@ -182,4 +172,93 @@ it('restores a saved cloud transcript across remount and process-cache loss, the
   h.history.mockRejectedValue({ status: 403 });
   await act(async () => result.reload());
   expect(result.messages).toEqual([]); expect(peekCloudConversation('actor')).toBeNull();
+});
+
+it('filters pre-clear cloud messages on reload and loadOlder, clamps before, and persists clearedAtMs', async () => {
+  const clearAt = Date.parse('2026-08-10T00:10:00Z');
+  const msg = (id: string, seq: string, createdAt: string) => ({
+    id,
+    seq,
+    createdAt,
+    authorId: 'actor',
+    content: [{ type: 'text', text: id }],
+  });
+  h.companionClearBoundary.mockResolvedValueOnce(clearAt);
+  h.history.mockResolvedValueOnce({
+    messages: [
+      msg('m3', '3', '2026-08-10T00:20:00Z'),
+      msg('m2', '2', '2026-08-10T00:15:00Z'),
+    ],
+    before: '2',
+    historyRevision: 'A',
+  });
+  await render();
+  expect(result.messages.map(m => m.id)).toEqual(['m3', 'm2']);
+  expect(result.before).toBe('2');
+  expect(peekCloudConversation('actor')?.clearedAtMs).toBe(clearAt);
+
+  h.history.mockResolvedValueOnce({
+    messages: [
+      msg('m1', '1', '2026-08-10T00:12:00Z'),
+      msg('m0', '0', '2026-08-10T00:10:00Z'),
+    ],
+    before: '0',
+    historyRevision: 'A',
+  });
+  await act(async () => { await result.loadOlder(); });
+  expect(result.messages.map(m => m.id)).toEqual(['m3', 'm2', 'm1']);
+  expect(result.before).toBeNull();
+
+  const laterClear = Date.parse('2026-08-10T00:16:00Z');
+  h.companionClearBoundary.mockResolvedValueOnce(laterClear);
+  h.history.mockResolvedValueOnce({
+    messages: [msg('m4', '4', '2026-08-10T00:25:00Z')],
+    before: '4',
+    historyRevision: 'A',
+  });
+  await act(async () => { await result.reload(); });
+  expect(result.messages.map(m => m.id)).toEqual(['m4', 'm3']);
+  expect(result.before).toBeNull();
+  expect(peekCloudConversation('actor')?.clearedAtMs).toBe(laterClear);
+});
+
+it('retains the mounted cloud companion cache under memory pressure while evicting idle companions and reloading from disk', async () => {
+  await cacheCloudConversation('idle-actor', {
+    roomId: '00000000-0000-4000-8000-0000000000cc',
+    before: null,
+    messages: [{
+      id: 'idle-1',
+      seq: '1',
+      authorId: 'u1',
+      author: { kind: 'human', name: 'User' } as never,
+      content: [{ type: 'text', text: 'idle message' } as never],
+      createdAt: '2026-08-10T00:00:00Z',
+    } as never],
+  });
+  h.history.mockResolvedValue({
+    messages: [{
+      id: 'active-1',
+      seq: '1',
+      authorId: 'u1',
+      author: { kind: 'human', name: 'User' },
+      content: [{ type: 'text', text: 'active message' }],
+      createdAt: '2026-08-10T00:01:00Z',
+    }],
+    before: null,
+  });
+
+  await render();
+  expect(result.status).toBe('ready');
+  expect(peekCloudConversation('actor')?.roomId).toBe(ROOM);
+  expect(peekCloudConversation('idle-actor')?.roomId).toBe('00000000-0000-4000-8000-0000000000cc');
+
+  runMemoryPressureReleasers();
+
+  expect(peekCloudConversation('actor')?.roomId).toBe(ROOM);
+  expect(peekCloudConversation('idle-actor')).toBeNull();
+  expect(result.messages.map(m => m.id)).toEqual(['active-1']);
+
+  const reloaded = await readCloudConversation('idle-actor');
+  expect(reloaded?.roomId).toBe('00000000-0000-4000-8000-0000000000cc');
+  expect(reloaded?.messages.map(m => m.id)).toEqual(['idle-1']);
 });

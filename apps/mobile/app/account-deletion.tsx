@@ -42,8 +42,6 @@ import {
 } from '@/theme/tokens';
 
 export default function AccountDeletionScreen() {
-  // Subscribe to language changes: this screen renders via the non-reactive
-  // loginText(), so useTranslation() is what re-renders it on locale switch.
   useTranslation();
   const auth = useAuth();
   const router = useRouter();

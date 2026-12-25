@@ -11,10 +11,6 @@ export default {
     remote: { about: 'The same collapsed statuses in the same-account read-only list' },
     'add-computer': { about: 'Scroll a long candidate list and add the last computer' },
     narrow: { about: 'Long translated quota status wraps alongside the existing controls', viewport: { width: 540, height: 900 } },
-    // 2026-11-28 user decision: the order of the computers is set on the provider page (it used to be set only in
-    // Smart routing, with up and down arrows). Rule: docs/product-rules/provider-groups.md "电脑的先后".
-    // Minimal failing input: five computers; the other computers have no handle, dragging one or pressing the arrow
-    // keys on it does not save the new order, or this computer can be moved out of its place.
     reorder: { about: 'The other computers are dragged by their handle or moved with the arrow keys; this computer keeps its place' },
   },
   async ready(page) {
@@ -32,7 +28,6 @@ export default {
         await ui.capture('after-wheel');
         return;
       }
-      // Checking via click alone would let Playwright scroll even an overflow-hidden list.
       await page.waitForFunction(() => {
         const row = document.querySelectorAll('[data-testid="provider-group-candidate"]').item(29);
         if (!row) return false;
@@ -58,7 +53,6 @@ export default {
     assert.equal(await rows.nth(4).getByText(exhausted, { exact: false }).count(), 0);
     assert.equal(await page.locator('button[aria-expanded="true"]').count(), 0);
     if (ui.case === 'remote') return;
-    // Every other computer has a handle on its left; this computer (first row) has none and keeps its place.
     const handles = page.locator('[data-testid="provider-group-member"] [data-row-drag-handle]');
     assert.equal(await handles.count(), 4);
     assert.equal(await rows.nth(0).locator('[data-row-drag-handle]').count(), 0);
@@ -66,9 +60,7 @@ export default {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const names = () => rows.evaluateAll((items) => items.map((item) => item.querySelector('.font-medium')?.textContent));
     const saved = () => page.evaluate(() => window.groupStatusFixture.saved);
-    // The first row is this computer, named in the interface language.
     assert.deepEqual((await names()).slice(1), ['Work PC', 'XD-1254678', 'Windows Laptop', 'Mac mini']);
-    // Dragging the last computer above the one before it saves the group with its members in the new order.
     const from = await rows.nth(4).locator('[data-row-drag-handle]').boundingBox();
     const to = await rows.nth(3).boundingBox();
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
@@ -81,8 +73,6 @@ export default {
     const order = (...computers) => ['local', ...computers.map((index) => `device:computer-${index}:openai`)];
     assert.deepEqual((await saved())[0], order(1, 2, 4, 3));
     await page.waitForFunction(() => document.querySelectorAll('[data-testid="provider-group-member"]')[3]?.textContent?.includes('Mac mini'));
-    // The keyboard moves the same row one place at a time from its handle, and focus stays on it so the next key keeps
-    // moving it. Once it is right below this computer it cannot go further up: this computer keeps its place.
     await rows.nth(3).locator('[data-row-drag-handle]').focus();
     for (const count of [2, 3]) {
       await page.keyboard.press('ArrowUp');

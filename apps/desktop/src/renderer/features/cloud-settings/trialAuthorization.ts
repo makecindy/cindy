@@ -12,7 +12,6 @@ import {
   WECOM_GROUP_WEBHOOK_FIELD,
 } from '../../../shared/cloudBotNotifications';
 
-/** DEV-only in-memory authorization. No external URLs or provider IPC are invoked. */
 export function createTrialAuthorization() {
   const definitions = [
     { section: 'providers', id: 'openai', label: 'OpenAI', kind: 'device' as const },
@@ -64,7 +63,6 @@ export function createTrialAuthorization() {
   };
   const connected = new Set<string>();
   const tickets = new Map<string, { id: string; disconnect: boolean }>();
-  // Notification items: in-memory only; a trial test never sends a WeCom message.
   const notify = { webhook: false, feishu: true, discord: true };
   const notifyTickets = new Map<string, (values: Record<string, string>) => void>();
   const field = (name: string, kind: ManagementField['kind'], value?: string) =>

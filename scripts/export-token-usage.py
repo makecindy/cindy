@@ -218,10 +218,6 @@ def export(database, key=None):
     groups = collections.defaultdict(lambda: [0, 0, 0, 0])
     with sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True) as db:
         db.execute("BEGIN")
-        # A missing table means this version never recorded execution-day sources.
-        # Do not fill it by guessing from the model name or the current account.
-        # Auxiliary request IDs are already unique. Their counters are independent
-        # of conversation turns and their original billing method may be absent.
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         has_column = lambda table, col: any(
             row[1] == col for row in db.execute(f"PRAGMA table_info({table})")

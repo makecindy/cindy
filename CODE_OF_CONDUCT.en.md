@@ -70,8 +70,8 @@ All complaints will be reviewed and investigated promptly and fairly.
 All community leaders are obligated to respect the privacy and security of the
 reporter of any incident.
 
-Security vulnerabilities are not code-of-conduct matters — report them
-privately per [`SECURITY.en.md`](SECURITY.en.md) instead.
+Security vulnerabilities are not code-of-conduct matters — handle them per
+[`SECURITY.en.md`](SECURITY.en.md) instead.
 
 ## Enforcement Guidelines
 

@@ -1,18 +1,3 @@
-/**
- * sentAttachmentThumbStore — 已发送本机图片附件的本地缩略图兜底映射。
- * ---------------------------------------------------------------------------
- * 上传成功后保留实际发送的图片字节，同时接受 OSS 与直传引用。
- * 原引用继续持久化；从其中的完整性指纹重建查询索引，让消息换成 cindy-media
- * 内容地址后仍能使用同一副本。缩略图与原图查看共用这份已上传的完整图片。
- *
- * 设计要点:
- *   - 映射存**相对文件名**:iOS app 容器绝对路径会随更新变化,不能持久化绝对路径;
- *   - 渲染消费是同步内存查询(`getSentAttachmentThumbUri`),UI 经
- *     `useSentAttachmentThumbsVersion` 订阅版本号,hydrate / 新注册后自动刷新;
- *   - 兜底是纯增强:注册/清理全程静默失败,绝不影响上传与发送主流程;
- *   - fs 操作经 deps 注入(默认动态 import expo-file-system/legacy),node 可单测,
- *     模式与 mobileImagePreprocess / mobileAttachmentUpload 一致。
- */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSyncExternalStore } from 'react';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -21,20 +6,17 @@ import { isPayloadDesktopLocalMediaUrl } from '@cindy/maker-shared/payload-summa
 import { extOfMime, imageMimeFromUrl, type RemoteMediaDiskCacheHit } from '@/session/remoteMediaDiskCache';
 
 const STORAGE_KEY = 'xdt.sentAttachmentThumbs.v1';
-/** documentDirectory 下的自有子目录(不放 cache:系统清缓存会把兜底图清裂)。 */
+const OVERFLOW_KEY_PREFIX = 'xdt.sentAttachmentThumbs.overflow.v1:';
 const THUMB_DIR_NAME = 'sent-attachment-thumbs';
-/** 拷贝产物扩展名白名单(其余回落 .jpg;只影响文件名,不影响渲染)。 */
 const KNOWN_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp']);
+const MAX_THUMB_ENTRIES = 256;
 
 interface ThumbEntry {
   accountKey: string;
-  /** THUMB_DIR_NAME 下的相对文件名。 */
   file: string;
-  /** 注册时间戳。 */
   at: number;
 }
 
-/** fs 操作注入点(单测传假实现;默认走 expo-file-system/legacy)。 */
 export interface SentAttachmentThumbFsDeps {
   documentDirectory(): Promise<string | null>;
   copy(from: string, to: string): Promise<void>;
@@ -63,7 +45,6 @@ const defaultFsDeps: SentAttachmentThumbFsDeps = {
   },
   async makeDirectory(dir) {
     const FileSystem = await import('expo-file-system/legacy');
-    // intermediates 幂等;已存在时个别平台仍可能 throw,catch 后交给 copy 失败兜底。
     await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => undefined);
   },
   async statSize(uri) {
@@ -73,15 +54,21 @@ const defaultFsDeps: SentAttachmentThumbFsDeps = {
 };
 
 const entries = new Map<string, ThumbEntry>();
-/** Derived from the existing persisted refs; no second copy or persistence format. */
 const entriesByHash = new Map<string, ThumbEntry>();
+const pendingOverflowFiles = new Set<string>();
 const listeners = new Set<() => void>();
 let version = 0;
-/** hydrate 后缓存的 documentDirectory(以 / 结尾),同步查询拼路径用。 */
 let cachedDocDir: string | null = null;
 let hydratePromise: Promise<void> | null = null;
+let indexUnread = false;
+let indexRetry: Promise<void> | null = null;
+let storeGen = 0;
 let fileSeq = 0;
 let persistQueue: Promise<void> = Promise.resolve();
+
+const isOverflowFile = (name: string) => /^thumb-.+-o\.[a-z0-9]+$/.test(name);
+const overflowKey = (file: string) => `${OVERFLOW_KEY_PREFIX}${file}`;
+const parseJson = (raw: string): unknown => { try { return JSON.parse(raw); } catch { return null; } };
 
 function bump(): void {
   version += 1;
@@ -107,16 +94,41 @@ function imageMimeForRef(ref: string): string | undefined {
     ?? imageMimeFromUrl(ref) ?? undefined;
 }
 
-function rememberEntry(ref: string, entry: ThumbEntry): void {
-  entries.set(scopedKey(entry.accountKey, ref), entry);
+function rememberEntry(ref: string, entry: ThumbEntry): ThumbEntry[] {
+  const key = scopedKey(entry.accountKey, ref);
+  entries.delete(key);
+  entries.set(key, entry);
   const hash = contentHash(ref);
-  if (hash) entriesByHash.set(scopedKey(entry.accountKey, hash), entry);
+  if (hash) {
+    const hashKey = scopedKey(entry.accountKey, hash);
+    entriesByHash.delete(hashKey);
+    entriesByHash.set(hashKey, entry);
+  }
+  const evicted: ThumbEntry[] = [];
+  while (entries.size > MAX_THUMB_ENTRIES) {
+    const oldest = entries.entries().next().value as [string, ThumbEntry] | undefined;
+    if (!oldest) break;
+    const [oldKey, oldEntry] = oldest;
+    entries.delete(oldKey);
+    evicted.push(oldEntry);
+    try {
+      const oldRef = (JSON.parse(oldKey) as [string, string])[1];
+      const oldHash = contentHash(oldRef);
+      if (oldHash) {
+        const oldHashKey = scopedKey(oldEntry.accountKey, oldHash);
+        if (entriesByHash.get(oldHashKey) === oldEntry) entriesByHash.delete(oldHashKey);
+      }
+    } catch {
+    }
+  }
+  while (entriesByHash.size > MAX_THUMB_ENTRIES) {
+    const oldestHashKey = entriesByHash.keys().next().value;
+    if (oldestHashKey === undefined) break;
+    entriesByHash.delete(oldestHashKey);
+  }
+  return evicted;
 }
 
-/**
- * 冷启动回填:读持久化映射进内存,顺带清目录孤儿文件。幂等,
- * 首次查询 / 注册时惰性触发。
- */
 export function ensureSentAttachmentThumbsHydrated(
   deps: SentAttachmentThumbFsDeps = defaultFsDeps,
 ): Promise<void> {
@@ -126,44 +138,85 @@ export function ensureSentAttachmentThumbsHydrated(
   return hydratePromise;
 }
 
+function applyMergedEntries(
+  primary: Array<[string, ThumbEntry]>,
+  overflow: Array<[string, ThumbEntry]>,
+  recent: Array<[string, ThumbEntry]>,
+): void {
+  entries.clear();
+  entriesByHash.clear();
+  if (overflow.length === 0 && recent.length === 0) {
+    for (const [ref, entry] of primary) rememberEntry(ref, entry);
+    return;
+  }
+  const merged = new Map<string, [string, ThumbEntry]>();
+  const put = (list: Array<[string, ThumbEntry]>, winTie: boolean) => {
+    for (const [ref, entry] of list) {
+      const key = scopedKey(entry.accountKey, ref);
+      const prev = merged.get(key);
+      if (!prev || (winTie ? entry.at >= prev[1].at : entry.at > prev[1].at)) merged.set(key, [ref, entry]);
+    }
+  };
+  put(primary, true);
+  put(overflow, false);
+  put(recent, true);
+  for (const [ref, entry] of [...merged.values()].sort((a, b) => a[1].at - b[1].at)) rememberEntry(ref, entry);
+}
+
 async function hydrateInternal(deps: SentAttachmentThumbFsDeps): Promise<void> {
   cachedDocDir = await deps.documentDirectory().catch(() => null);
-  const raw = await AsyncStorage.getItem(STORAGE_KEY).catch(() => null);
-  const keep = parseStoredEntries(raw);
-  // 内存以磁盘为底、保留 hydrate 期间已注册的新条目(register 先 await hydrate,
-  // 实际不会先写;防御性合并保证后写胜)。
-  for (const [ossRef, entry] of keep) {
-    if (!entries.has(scopedKey(entry.accountKey, ossRef))) rememberEntry(ossRef, entry);
-  }
-  // 目录孤儿清理:磁盘上存在但映射不再引用的文件。
+  const raw = await AsyncStorage.getItem(STORAGE_KEY).catch(() => undefined);
+  const retrying = indexUnread;
+  indexUnread = raw === undefined || (retrying && raw === null);
+  const recent: Array<[string, ThumbEntry]> = [...entries].map(([k, e]) => [(JSON.parse(k) as [string, string])[1], e]);
   const dir = thumbDir();
-  if (dir) {
-    const kept = new Set([...entries.values()].map((entry) => entry.file));
-    const names = await deps.readDirectory(dir).catch(() => [] as string[]);
-    for (const name of names) {
-      if (!kept.has(name)) void deps.remove(`${dir}/${name}`).catch(() => undefined);
+  if (indexUnread && (retrying || !dir)) return;
+
+  const primary = indexUnread ? [] : parseStoredEntries(raw ?? null);
+  const keptPrimary = new Set(primary.map(([, entry]) => entry.file));
+  const names = dir && !retrying ? await deps.readDirectory(dir).catch(() => null) : null;
+  if (indexUnread && !names) return;
+  if (names) queueResidualOverflowSweep(names, keptPrimary);
+
+  const overflowRecords: Array<[string, ThumbEntry]> = [];
+  const unreadableOverflow = new Set<string>();
+  const staleOverflow: string[] = [];
+  if (names) {
+    await Promise.all(names
+      .filter((name) => isOverflowFile(name) && !keptPrimary.has(name))
+      .map(async (file) => {
+        const itemRaw = await AsyncStorage.getItem(overflowKey(file)).catch(() => undefined);
+        if (itemRaw === undefined) { unreadableOverflow.add(file); return; }
+        const parsed = itemRaw ? parseEntryRecord(parseJson(itemRaw), file) : null;
+        if (parsed) overflowRecords.push(parsed);
+        else if (itemRaw !== null) staleOverflow.push(file);
+      }));
+  }
+  if (indexUnread && overflowRecords.length === 0) { queueOverflowRemove(staleOverflow); return; }
+
+  applyMergedEntries(primary, overflowRecords, recent);
+  const kept = new Set([...entries.values()].map((entry) => entry.file));
+  for (const [, entry] of overflowRecords) {
+    if (kept.has(entry.file)) pendingOverflowFiles.add(entry.file);
+    else {
+      staleOverflow.push(entry.file);
+      if (indexUnread && dir) void deps.remove(`${dir}/${entry.file}`).catch(() => undefined);
     }
   }
+  if (!indexUnread && dir && names) {
+    for (const name of names) {
+      if (!kept.has(name) && !unreadableOverflow.has(name)) void deps.remove(`${dir}/${name}`).catch(() => undefined);
+    }
+  }
+  if (!indexUnread && pendingOverflowFiles.size > 0) schedulePersist();
+  queueOverflowRemove(staleOverflow);
   bump();
 }
 
-/**
- * 哪些引用值得留本地底片。
- *
- * 除了手机自己上传产生的 `xdt-oss-attach://`,还包括桌面本地媒体引用
- * (`cindy-media://blobs/<指纹>` 等):粘贴图片时字节会先进媒体总仓,附件 url 就是这种
- * 引用,手机本地没有对应文件。原先这里只认 OSS 引用,这类图一律不留底,于是发出后
- * 气泡只能画空占位格、必须等远端取件才有图。粘贴那一刻前端手里同时握着本地文件与远端
- * 引用,应当当场记下对应关系 —— 留底之后气泡第一帧就有图,远端取件退化为后备。
- */
 function isThumbBackedRef(value: unknown): value is string {
   return isAttachmentOssRef(value) || isPeerAttachmentRef(value) || isPayloadDesktopLocalMediaUrl(value);
 }
 
-/**
- * 注册一条兜底映射:把 sourceUri(实际上传的文件,降采样产物或原图)拷贝进
- * 自有目录并持久化 ossRef → 文件名。全程静默失败——兜底是增强,不挡主流程。
- */
 export async function registerSentAttachmentThumb(
   ossRef: string | undefined,
   sourceUri: string,
@@ -176,15 +229,17 @@ export async function registerSentAttachmentThumb(
   if (!current()) return;
   try {
     await ensureSentAttachmentThumbsHydrated(deps);
+    if (indexUnread) await (indexRetry ??= hydrateInternal(deps).finally(() => { indexRetry = null; }));
     if (!current() || entries.has(scopedKey(owner.accountKey, ossRef))) return;
     const dir = thumbDir();
     if (!dir) return;
     const at = Date.now();
     fileSeq += 1;
-    // Upload snapshots intentionally have no extension. Keep the image's actual
-    // format so sharing a retained PNG/GIF does not label its bytes as JPEG.
     const mime = imageMimeForRef(ossRef);
-    const file = `thumb-${at}-${fileSeq}.${mime?.startsWith('image/') ? extOfMime(mime) : extForUri(sourceUri)}`;
+    const ext = mime?.startsWith('image/') ? extOfMime(mime) : extForUri(sourceUri);
+    const file = indexUnread
+      ? `thumb-${at}-${fileSeq}-${Math.random().toString(36).slice(2, 8)}-o.${ext}`
+      : `thumb-${at}-${fileSeq}.${ext}`;
     await deps.makeDirectory(dir);
     if (!current()) return;
     await deps.copy(sourceUri, `${dir}/${file}`);
@@ -192,18 +247,23 @@ export async function registerSentAttachmentThumb(
       await deps.remove(`${dir}/${file}`);
       return;
     }
-    rememberEntry(ossRef, { file, at, accountKey: owner.accountKey });
-    schedulePersist();
+    const entry: ThumbEntry = { file, at, accountKey: owner.accountKey };
+    const evicted = rememberEntry(ossRef, entry);
+    if (indexUnread) {
+      pendingOverflowFiles.add(file);
+      const payload = JSON.stringify({ ossRef, accountKey: owner.accountKey, file, at });
+      enqueuePersist(() => AsyncStorage.setItem(overflowKey(file), payload));
+      const evictedOverflow = evicted.filter((item) => isOverflowFile(item.file)).map((item) => item.file);
+      for (const oldFile of evictedOverflow) void deps.remove(`${dir}/${oldFile}`).catch(() => undefined);
+      queueOverflowRemove(evictedOverflow);
+    } else {
+      schedulePersist();
+    }
     bump();
   } catch {
-    // 拷贝 / 持久化失败:放弃这条兜底,气泡回落占位卡(现状),不影响发送。
   }
 }
 
-/**
- * 同步查询:ossRef 命中且 hydrate 已就位 → 本地 file:// 绝对路径;否则 null。
- * 未 hydrate 时顺带惰性触发,完成后经版本订阅驱动重渲染。
- */
 export function getSentAttachmentThumbUri(ossRef: string): string | null {
   const { accountKey } = getMobileAuthOwner();
   if (!accountKey) return null;
@@ -216,7 +276,6 @@ export function getSentAttachmentThumbUri(ossRef: string): string | null {
   return entry ? `${dir}/${entry.file}` : null;
 }
 
-/** Original-image reads must wait for hydration and verify the retained file still exists. */
 export async function resolveSentAttachmentThumb(
   ref: string,
   deps: SentAttachmentThumbFsDeps = defaultFsDeps,
@@ -233,11 +292,6 @@ export async function resolveSentAttachmentThumb(
   return mimeType?.startsWith('image/') ? { uri, size, mimeType } : null;
 }
 
-/**
- * 渲染层 overlay:用户消息图片附件 url 仍是 `cindy-oss-attach://`(previewable=false)
- * 且本地兜底命中时,替换成本地 file:// 并标记可直接预览;其余原样返回。
- * 泛型约束按 NormalizedAttachment 的最小形状,不反向依赖 messageNormalize。
- */
 export function applySentAttachmentThumbOverlay<
   T extends { kind: string; uri?: string; previewable: boolean },
 >(item: T): T {
@@ -260,16 +314,17 @@ export function getSentAttachmentThumbsVersion(): number {
   return version;
 }
 
-/**
- * React hook:订阅映射版本号。mount 即触发惰性 hydrate,数据变化(hydrate 完成 /
- * 新注册)时驱动消费组件重渲染;返回值本身通常无需使用。
- */
-export function useSentAttachmentThumbsVersion(): number {
-  return useSyncExternalStore(
-    subscribeSentAttachmentThumbs,
-    getSentAttachmentThumbsVersion,
-    getSentAttachmentThumbsVersion,
-  );
+const ignoreChanges = () => () => {};
+const inactiveVersion = () => 0;
+
+export function useSentAttachmentThumbsVersion(enabled = true): number {
+  const snapshot = enabled ? getSentAttachmentThumbsVersion : inactiveVersion;
+  return useSyncExternalStore(enabled ? subscribeSentAttachmentThumbs : ignoreChanges, snapshot, snapshot);
+}
+
+export function useSentAttachmentThumbUri(ref?: string | null): string | null {
+  const snapshot = () => ref ? getSentAttachmentThumbUri(ref) : null;
+  return useSyncExternalStore(ref ? subscribeSentAttachmentThumbs : ignoreChanges, snapshot, snapshot);
 }
 
 function extForUri(uri: string): string {
@@ -279,61 +334,90 @@ function extForUri(uri: string): string {
   return KNOWN_EXTS.has(ext) ? ext : 'jpg';
 }
 
+function parseEntryRecord(item: unknown, expectedFile?: string): [string, ThumbEntry] | null {
+  if (!item || typeof item !== 'object') return null;
+  const record = item as Record<string, unknown>;
+  if (
+    typeof record.ossRef === 'string' && record.ossRef.length > 0
+    && typeof record.file === 'string' && record.file.length > 0
+    && (!expectedFile || record.file === expectedFile)
+    && typeof record.at === 'number' && Number.isFinite(record.at)
+    && typeof record.accountKey === 'string' && record.accountKey.length > 0
+  ) {
+    return [record.ossRef, { file: record.file, at: record.at, accountKey: record.accountKey }];
+  }
+  return null;
+}
+
 function parseStoredEntries(raw: string | null): Array<[string, ThumbEntry]> {
-  if (!raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const out: Array<[string, ThumbEntry]> = [];
-    for (const item of parsed) {
-      if (!item || typeof item !== 'object') continue;
-      const record = item as Record<string, unknown>;
-      if (
-        typeof record.ossRef === 'string'
-        && record.ossRef.length > 0
-        && typeof record.file === 'string'
-        && record.file.length > 0
-        && typeof record.at === 'number'
-        && Number.isFinite(record.at)
-        && typeof record.accountKey === 'string'
-        && record.accountKey.length > 0
-      ) {
-        out.push([record.ossRef, { file: record.file, at: record.at, accountKey: record.accountKey }]);
-      }
+  const parsed = raw ? parseJson(raw) : null;
+  if (!Array.isArray(parsed)) return [];
+  return parsed.map((item) => parseEntryRecord(item)).filter((entry): entry is [string, ThumbEntry] => entry !== null);
+}
+
+function enqueuePersist(task: () => Promise<void>): void {
+  persistQueue = persistQueue.catch(() => undefined).then(task).catch(() => undefined);
+}
+
+async function deleteOverflowKeys(files: string[], gen: number): Promise<void> {
+  for (const file of files) {
+    if (await AsyncStorage.removeItem(overflowKey(file)).then(() => true, () => false) && gen === storeGen) {
+      pendingOverflowFiles.delete(file);
     }
-    return out;
-  } catch {
-    return [];
   }
 }
 
+function queueOverflowRemove(files: string[]): void {
+  if (files.length === 0) return;
+  const gen = storeGen;
+  enqueuePersist(() => deleteOverflowKeys(files, gen));
+}
+
+function queueResidualOverflowSweep(names: string[], keptPrimary: Set<string>): void {
+  const unmerged = new Set(names.filter((name) => !keptPrimary.has(name)));
+  const gen = storeGen;
+  enqueuePersist(async () => {
+    const files = (await AsyncStorage.getAllKeys())
+      .filter((key) => key.startsWith(OVERFLOW_KEY_PREFIX))
+      .map((key) => key.slice(OVERFLOW_KEY_PREFIX.length));
+    await deleteOverflowKeys(files.filter((file) => !unmerged.has(file)), gen);
+  });
+}
+
 function schedulePersist(): void {
+  if (indexUnread) return;
   const snapshot = [...entries.entries()].map(([key, entry]) => ({
     ossRef: (JSON.parse(key) as [string, string])[1],
     accountKey: entry.accountKey,
     file: entry.file,
     at: entry.at,
   }));
-  persistQueue = persistQueue
-    .catch(() => undefined)
-    .then(() => AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot)))
-    .catch(() => undefined);
+  const gen = storeGen;
+  const overflowToClear = [...pendingOverflowFiles];
+  enqueuePersist(async () => {
+    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+    await deleteOverflowKeys(overflowToClear, gen);
+  });
 }
 
 export const __testing = {
   storageKey: STORAGE_KEY,
+  overflowKeyPrefix: OVERFLOW_KEY_PREFIX,
   thumbDirName: THUMB_DIR_NAME,
-  /** 等持久化队列排空(测试断言 AsyncStorage 内容前调用)。 */
   flushPersist(): Promise<void> {
     return persistQueue;
   },
   reset(): void {
     entries.clear();
     entriesByHash.clear();
+    pendingOverflowFiles.clear();
     listeners.clear();
     version = 0;
     cachedDocDir = null;
     hydratePromise = null;
+    indexUnread = false;
+    indexRetry = null;
+    storeGen += 1;
     fileSeq = 0;
     persistQueue = Promise.resolve();
   },

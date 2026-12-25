@@ -18,8 +18,6 @@ interface PinnedSearchParams {
   pinnedSessions: readonly Session[];
 }
 
-/** Read the durable project pins only while this search surface uses them. Individual
- * pins come from the sidebar's live task list, which also includes pins outside its recent page. */
 export function usePinnedSearchOrigins({
   enabled, origins, pinnedSessions,
 }: PinnedSearchParams): ConversationSearchOrigin[] {
@@ -61,8 +59,6 @@ export function usePinnedSearchOrigins({
         scoped.push({ ...machine, pinnedProjectKeys: localProjectKeys(pinnedProjects) });
         continue;
       }
-      // Older hosts already support directories and task IDs. Send disjoint queries
-      // when this device has both project pins and individual pins elsewhere.
       const prefix = `device:${encodeURIComponent(machine.deviceId)}:`;
       const dirs = [...pinnedProjects].filter(key => key.startsWith(prefix))
         .map(key => key.slice(prefix.length)).sort();

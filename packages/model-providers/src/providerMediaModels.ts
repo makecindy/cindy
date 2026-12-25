@@ -9,7 +9,6 @@ import {
 } from "./modelMetadataLayers.js";
 import type { Provider, ProviderMediaModel } from "./types.js";
 
-/** Existing provider lists are projections of V4, not separate model metadata stores. */
 export const PROVIDER_MEDIA_FIELDS = [
   "imageModels",
   "videoModels",
@@ -38,7 +37,6 @@ export function providerMediaField(
   }
 }
 
-/** Registry may declare built-in media routes; account discovery and user providers own membership. */
 export function projectProviderMediaModels(
   provider: Provider,
   registry: ModelRegistry | undefined,
@@ -110,14 +108,11 @@ export function projectProviderMediaModels(
         const declaredMatch = declared.find(
           ({ route }) => route.modelId === catalogModelId(model.id),
         );
-        // Custom runtime media already has declaration/discovery precedence resolved
-        // by buildUserProvider. Reapplying discovery here would undo that decision.
         const customNativeApi = provider.source === "user" && model.sourceAgent
           ? userMetadata?.nativeApi !== undefined ? userMetadata.nativeApi : model.nativeApi
           : undefined;
         const nativeApi = customNativeApi !== undefined ? customNativeApi : declaredMatch?.entry.nativeApi;
         const defaultEnabled = declaredMatch?.entry.defaultEnabled;
-        // Preserve the source's real ID, payment state and disable flag.
         return {
           ...model,
           ...metadata,
@@ -134,7 +129,6 @@ export function projectProviderMediaModels(
       if (!bucket.some((existing) => existing.id === model.id)) bucket.push(model);
     }
   }
-  // Resolve membership first, then defaults: a later source can move into an earlier bucket.
   for (const field of PROVIDER_MEDIA_FIELDS) {
     if (buckets[field] !== undefined) next[field] = buckets[field];
     const defaultsField =

@@ -6,8 +6,6 @@ import path from 'node:path';
 import test from 'node:test';
 import { createHostChromiumProbe } from './chromium-readiness.js';
 
-// Host unit regression: the launch boundary reports only bounded diagnostics
-// and cannot authorize a configured executable from a different release.
 test('checks the release digest before launch and caches one sandbox probe', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'host-chromium-probe-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -19,8 +17,6 @@ test('checks the release digest before launch and caches one sandbox probe', asy
   }));
   let launches = 0;
   let closes = 0;
-  // A Windows release embeds backslashes in its layout, while its manifest
-  // always records portable paths.
   const inputs = { executablePath, release: { inventory, entry: String.raw`resources\chromium\chrome` } };
   const deps = {
     launch: async options => {

@@ -5,9 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, consumePersonalMonitorEnvironment } from '../personalBuildMonitor.js';
 
-// Unit tier through the actual monitor tick and real temporary files. No existing test exercises
-// developer supervisor quit requests. A stale pid/generation or activity beginning during await
-// must not authorize quitting. No real user profile, Electron process, timers or credentials.
 describe.runIf(process.platform === 'darwin')('personal build host handoff', () => {
   it('checks the local main document and mounted content, including after navigation', async () => {
     let href = 'file:///candidate/main/index.html';

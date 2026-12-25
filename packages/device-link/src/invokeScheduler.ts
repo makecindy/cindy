@@ -1,3 +1,4 @@
+import { FILE_PEER_CHANNEL } from './filePeer.js';
 import type { InvokePriority } from "./invokePolicy.js";
 import { DeviceLinkError } from "./protocol.js";
 import { parseSharedTaskPeer } from "./sharedTaskPeer.js";
@@ -7,25 +8,23 @@ import { diagnosticChannel, diagnosticRef } from './stallDiagnostics.js';
 export interface InvokeDiagnostic {
   channel: string;
   request: string;
+  latestHistory?: boolean;
+  playbackRead?: boolean;
+  remoteAgentBulk?: boolean;
   source?: 'renderer' | 'main' | 'mobile' | 'client';
 }
 
 const MAX_ACTIVE = 12;
 const MAX_BACKGROUND_ACTIVE = 4;
-/**
- * Interactive writes (send / steer / stop / answer) may run beyond MAX_ACTIVE by this
- * many. The ordinary limit stays exactly where it was for reads, so a task view that
- * keeps twelve history and list reads in flight can never make a send wait for one of
- * them to settle. The allowance is small on purpose: it only has to cover what a person
- * can trigger by hand, and it is local admission only, not transport capacity.
- */
+const MAX_BACKGROUND_BULK_ACTIVE = Math.max(1, MAX_BACKGROUND_ACTIVE - 2);
+const TASK_READ_RESERVE = 2;
+const MAX_FILE_ACTIVE = MAX_ACTIVE - MAX_BACKGROUND_ACTIVE - TASK_READ_RESERVE;
 const INTERACTIVE_EXTRA_ACTIVE = 2;
+const DETAIL_RESERVE_DELAY_MS = 250;
 const MAX_QUEUED = 128;
-// Background refreshes cannot consume the last waiting positions for user actions.
 const MAX_BACKGROUND_QUEUED = 96;
+const MAX_BACKGROUND_BULK_QUEUED = 64;
 
-// Capacity belongs to the physical host, while each job keeps its complete
-// authorization scope. This never coalesces results or cancels a sibling share.
 function capacityKey(peerId: string): string {
   return parseSharedTaskPeer(peerId)?.deviceId ?? parseProviderSharePeer(peerId)?.deviceId ?? peerId;
 }
@@ -34,6 +33,13 @@ interface Job {
   peerId: string;
   priority: InvokePriority;
   diagnostic?: InvokeDiagnostic;
+  file: boolean;
+  backgroundBulk: boolean;
+  sessionList: boolean;
+  latestPage: boolean;
+  latestTask?: string;
+  taskDetails: boolean;
+  detailWaitElapsed?: boolean;
   queuedAt: number;
   startedAt?: number;
   start(): void;
@@ -42,16 +48,24 @@ interface Job {
 interface PeerQueue {
   active: number;
   background: number;
+  backgroundBulk: number;
+  files: number;
   jobs: Job[];
   running: Set<Job>;
+  detailPromoted?: boolean;
+  sessionListPromoted?: boolean;
 }
 
-/** Local admission only: never retries or cancels an operation already sent. */
+type AdmissionReason = 'full' | 'expired' | 'slow';
+type AdmissionObserver =
+  | ((peer: string, reason: AdmissionReason, snapshot: Record<string, unknown>) => void)
+  | { report(peer: string, reason: AdmissionReason, snapshot: () => Record<string, unknown>): void };
+
 export class InvokeScheduler {
   private readonly peers = new Map<string, PeerQueue>();
 
   constructor(private readonly isPressured: (peerId: string) => boolean = () => false,
-    private readonly observe?: (peer: string, reason: 'full' | 'expired' | 'slow', snapshot: Record<string, unknown>) => void,
+    private readonly observe?: AdmissionObserver,
     private readonly now: () => number = () => performance.now()) {}
 
   snapshot(peerId: string): Record<string, unknown> {
@@ -75,37 +89,51 @@ export class InvokeScheduler {
       running: summarize(peer?.running ?? []), waiting: summarize(peer?.jobs ?? []) };
   }
 
-  private report(peer: string, reason: 'full' | 'expired' | 'slow', diagnostic?: InvokeDiagnostic, waitMs?: number): void {
+  private report(peer: string, reason: AdmissionReason, diagnostic?: InvokeDiagnostic, waitMs?: number): void {
     if (!this.observe) return;
-    try { this.observe(peer, reason, { ...this.snapshot(peer), channel: diagnosticChannel(diagnostic?.channel ?? 'unknown'),
-      request: diagnosticRef(diagnostic?.request), source: diagnostic?.source ?? 'client', waitMs }); } catch { /* Diagnostics cannot reject work. */ }
+    const snapshot = () => ({ ...this.snapshot(peer), channel: diagnosticChannel(diagnostic?.channel ?? 'unknown'),
+      request: diagnosticRef(diagnostic?.request), source: diagnostic?.source ?? 'client', waitMs });
+    try {
+      if (typeof this.observe === 'function') this.observe(peer, reason, snapshot());
+      else this.observe.report(peer, reason, snapshot);
+    } catch { }
   }
 
   run<T>(
     peerId: string,
     priority: InvokePriority | boolean,
-    waitMs: number,
+    waitMs: number | (() => number),
     run: () => Promise<T>,
     diagnostic?: InvokeDiagnostic,
+    cancelWhileQueued?: AbortSignal,
+    latestTask?: string,
   ): Promise<T> {
-    // Older callers pass the background flag; keep that contract.
+    if (cancelWhileQueued?.aborted) return Promise.reject(cancelWhileQueued.reason);
     const resolved: InvokePriority = typeof priority === "boolean"
       ? (priority ? "background" : "foreground")
       : priority;
     const background = resolved === "background";
-    // Shared-task and provider-share handles share physical host capacity, but keep their
-    // scoped peer identity for cancellation and all transport bookkeeping.
+    const backgroundBulk = background && diagnostic?.remoteAgentBulk === true;
+    const file = resolved === 'foreground' && (
+      diagnostic?.channel === 'file-browser:remote-op'
+      || diagnostic?.channel === FILE_PEER_CHANNEL
+      || diagnostic?.playbackRead === true
+      || diagnostic?.remoteAgentBulk === true
+    );
+    const foregroundView = resolved === 'foreground' && (diagnostic?.source === 'mobile' || diagnostic?.source === 'renderer');
+    const sessionList = background && diagnostic?.channel === 'local-db:sessions:list';
     const deviceId = capacityKey(peerId);
     let peer = this.peers.get(deviceId);
     if (!peer) {
-      peer = { active: 0, background: 0, jobs: [], running: new Set() };
+      peer = { active: 0, background: 0, backgroundBulk: 0, files: 0, jobs: [], running: new Set() };
       this.peers.set(deviceId, peer);
     }
     const state = peer;
+    const queueLimit = backgroundBulk
+      ? MAX_BACKGROUND_BULK_QUEUED
+      : (background && !sessionList) || file ? MAX_BACKGROUND_QUEUED : MAX_QUEUED;
     if (
-      state.jobs.length >= (background ? MAX_BACKGROUND_QUEUED : MAX_QUEUED)
-      // A full ordinary queue must not hide an idle interactive slot. drain()
-      // starts this job synchronously, so no additional waiting position is held.
+      state.jobs.length >= queueLimit
       && !(resolved === 'interactive' && state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE)
     ) {
       this.report(peerId, 'full', diagnostic);
@@ -118,20 +146,25 @@ export class InvokeScheduler {
     }
     return new Promise<T>((resolve, reject) => {
       const queuedAt = Date.now();
+      const remaining = () => (typeof waitMs === 'number' ? waitMs : waitMs()) - (Date.now() - queuedAt);
       const job: Job = {
+        file,
+        backgroundBulk,
+        sessionList,
+        latestPage: foregroundView && diagnostic?.latestHistory === true,
+        latestTask: foregroundView && diagnostic?.latestHistory ? latestTask : undefined,
+        taskDetails: foregroundView && diagnostic?.channel === 'local-db:sessions:get',
         peerId,
         priority: resolved,
         diagnostic,
         queuedAt: this.now(),
         cancel: (error) => {
-          clearTimeout(timer);
-          // The transport may mark its error inFlight later; queued calls were never sent.
+          cleanup();
           reject(new DeviceLinkError(error.code, error.message));
         },
         start: () => {
-          clearTimeout(timer);
-          // A suspended app may resume before its expired timers run. Never send stale work.
-          if (Date.now() - queuedAt >= waitMs) {
+          cleanup();
+          if (remaining() <= 0) {
             this.report(peerId, 'expired', diagnostic, Math.round(this.now() - job.queuedAt));
             reject(
               new DeviceLinkError(
@@ -145,6 +178,8 @@ export class InvokeScheduler {
           job.startedAt = this.now();
           state.running.add(job);
           if (background) state.background++;
+          if (backgroundBulk) state.backgroundBulk++;
+          if (file) state.files++;
           if (job.startedAt - job.queuedAt >= 1_000) this.report(peerId, 'slow', diagnostic, Math.round(job.startedAt - job.queuedAt));
           let result: Promise<T>;
           try {
@@ -156,11 +191,20 @@ export class InvokeScheduler {
             state.active--;
             state.running.delete(job);
             if (background) state.background--;
+            if (backgroundBulk) state.backgroundBulk--;
+            if (file) state.files--;
             this.drain(deviceId, state);
           });
         },
       };
-      const timer = setTimeout(() => {
+      const expire = () => {
+        if (typeof waitMs !== 'number') {
+          const left = remaining();
+          if (left > 0) {
+            timer = setTimeout(expire, Math.ceil(left));
+            return;
+          }
+        }
         const index = state.jobs.indexOf(job);
         if (index < 0) return;
         this.report(peerId, 'expired', diagnostic, Math.round(this.now() - job.queuedAt));
@@ -172,10 +216,39 @@ export class InvokeScheduler {
           ),
         );
         this.drain(deviceId, state);
-      }, waitMs);
+      };
+      let timer = setTimeout(expire, typeof waitMs === 'number' ? waitMs : waitMs());
+      let detailTimer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => {
+        clearTimeout(timer);
+        clearTimeout(detailTimer);
+        cancelWhileQueued?.removeEventListener('abort', abort);
+      };
+      const abort = () => {
+        const index = state.jobs.indexOf(job);
+        if (index < 0) return;
+        state.jobs.splice(index, 1);
+        cleanup();
+        reject(cancelWhileQueued?.reason);
+        this.drain(deviceId, state);
+      };
       state.jobs.push(job);
-      this.drain(deviceId, state);
+      cancelWhileQueued?.addEventListener('abort', abort, { once: true });
+      if (cancelWhileQueued?.aborted) abort();
+      else this.drain(deviceId, state);
+      if (job.taskDetails && state.jobs.includes(job) && remaining() > DETAIL_RESERVE_DELAY_MS) {
+        detailTimer = setTimeout(() => {
+          job.detailWaitElapsed = true;
+          this.drain(deviceId, state);
+        }, DETAIL_RESERVE_DELAY_MS);
+      }
     });
+  }
+
+  hasForegroundBacklog(peerId: string): boolean {
+    const state = this.peers.get(capacityKey(peerId));
+    return !!state && (state.jobs.some(job => job.priority !== 'background')
+      || [...state.running].some(job => job.priority === 'interactive'));
   }
 
   hasQueued(peerId: string): boolean {
@@ -183,7 +256,6 @@ export class InvokeScheduler {
     return !!state && state.jobs.some((job) => job.peerId === peerId);
   }
 
-  /** Keep active slots until their promises settle, including across reconnects. */
   cancel(peerId: string, error: DeviceLinkError): void {
     const deviceId = capacityKey(peerId);
     const state = this.peers.get(deviceId);
@@ -204,25 +276,52 @@ export class InvokeScheduler {
     }
   }
 
-  /**
-   * Admission order: interactive (own allowance, always first), then foreground, then
-   * background under its own cap. A queue is drained front to back within one priority,
-   * so two sends still go out in the order they were made.
-   */
   private drain(deviceId: string, state: PeerQueue): void {
     while (state.jobs.length) {
       let index = -1;
       if (state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE) {
         index = state.jobs.findIndex((job) => job.priority === "interactive");
       }
+      if (index < 0 && state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE - 1) {
+        const running = [...state.running];
+        const pages = running.filter(job => job.latestPage);
+        if (!pages.length) index = state.jobs.findIndex(job => job.latestPage);
+        else if (pages.length === 1 && pages[0].latestTask && state.active === MAX_ACTIVE) {
+          const current = pages[0];
+          index = state.jobs.findIndex(job => job.latestPage && !!job.latestTask
+            && (job.peerId !== current.peerId || job.latestTask !== current.latestTask));
+        }
+        if (index < 0 && state.active === MAX_ACTIVE && !running.some(job => job.taskDetails)) {
+          index = state.jobs.findIndex(job => job.detailWaitElapsed);
+        }
+      }
       if (index < 0 && state.active < MAX_ACTIVE) {
-        index = state.jobs.findIndex((job) => job.priority === "foreground");
+        index = state.jobs.findIndex(job => job.priority === 'foreground' && (!job.file || state.files < MAX_FILE_ACTIVE));
+        if (index >= 0) {
+          const details = !state.detailPromoted && !state.jobs[index].taskDetails
+            ? state.jobs.findIndex(job => job.taskDetails) : -1;
+          state.detailPromoted = details >= 0 && ![...state.running].some(job => job.taskDetails);
+          if (state.detailPromoted) index = details;
+        }
         if (index < 0) {
-          index = state.jobs.findIndex((job) => job.priority === "background");
-          // Keep one background read progressing, but do not refill a slow
-          // transport with four new reads every time old requests time out.
-          const limit = index >= 0 && this.isPressured(state.jobs[index].peerId) ? 1 : MAX_BACKGROUND_ACTIVE;
-          if (index >= 0 && state.background >= limit) index = -1;
+          const canRunBackground = (job: Job) =>
+            job.priority === 'background'
+            && (!job.backgroundBulk || state.backgroundBulk < MAX_BACKGROUND_BULK_ACTIVE)
+            && state.background < (this.isPressured(job.peerId) ? 1 : MAX_BACKGROUND_ACTIVE);
+          index = state.jobs.findIndex(job => !job.backgroundBulk && canRunBackground(job));
+          if (index < 0) index = state.jobs.findIndex(canRunBackground);
+          if (index >= 0) {
+            if (this.isPressured(state.jobs[index].peerId)) {
+              const sessionIndex = !state.sessionListPromoted && !state.jobs[index].sessionList
+                ? state.jobs.findIndex(job => job.sessionList) : -1;
+              state.sessionListPromoted = sessionIndex >= 0 && ![...state.running].some(job => job.sessionList);
+              if (state.sessionListPromoted) index = sessionIndex;
+            } else {
+              state.sessionListPromoted = false;
+            }
+          } else if (state.background === MAX_BACKGROUND_ACTIVE && ![...state.running].some(job => job.sessionList)) {
+            index = state.jobs.findIndex(job => job.sessionList && !this.isPressured(job.peerId));
+          }
         }
       }
       if (index < 0) break;

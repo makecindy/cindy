@@ -3,6 +3,7 @@ import { fireEvent, render, screen, cleanup } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PluginSharedUsage } from '../PluginSharedUsage';
 import type { PluginMarketItem } from '../../../../shared/pluginMarket';
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => 0 }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: { value?: string }) =>
@@ -21,6 +22,16 @@ const shared = {
   downloadStatistics: { requestCount: '12' },
   usageStatistics: { usageCount: '10', usageCountLast7Days: '5', asOf: '2026-10-13T00:00:00Z' },
 } as PluginMarketItem;
+
+it('shows a score and real count from one rating, but hides zero or missing statistics', () => {
+  const view = render(<PluginSharedUsage detail={{ ...shared, ratingStatistics: { average: 4, count: 1 } }} variant="list" />);
+  expect(screen.getByText('4.0')).toBeTruthy();
+  expect(screen.getByText('(1)')).toBeTruthy();
+  view.rerender(<PluginSharedUsage detail={{ ...shared, ratingStatistics: { average: null, count: 0 } }} variant="list" />);
+  expect(screen.queryByText('4.0')).toBeNull();
+  view.rerender(<PluginSharedUsage detail={shared} variant="list" />);
+  expect(screen.queryByText('(0)')).toBeNull();
+});
 
 it('hides absent metrics independently without inventing zero', () => {
   const view = render(

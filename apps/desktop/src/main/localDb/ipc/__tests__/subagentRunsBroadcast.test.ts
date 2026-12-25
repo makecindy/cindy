@@ -104,8 +104,6 @@ describe('Subagent runs broadcast boundary', () => {
     __resetSubagentReconcileFingerprintsForTests();
   });
 
-  // A native status read can settle after switching accounts. It must never
-  // reconcile the old account's files into the next account's database (unit).
   it('rejects a reconciliation whose owner changed during native IO', async () => {
     registerSubagentRunsIpc();
     h.listPiSubagentRuns.mockImplementationOnce(async () => {
@@ -119,17 +117,10 @@ describe('Subagent runs broadcast boundary', () => {
   });
 
   it('serialises reconciliation writes onto the injected durable FIFO', async () => {
-    // The agent event path writes this projection through the main durable FIFO.
-    // Reconciliation used to call persistSubagentTaskUpdate directly, so the
-    // first sighting of a run could be projected twice — both writers saw no
-    // matching row, both inserted, and nothing in the schema stops a duplicate
-    // at that visible generation.
     const order: string[] = [];
     let inFlight = 0;
     let maxConcurrent = 0;
     let chain: Promise<unknown> = Promise.resolve();
-    // A plain generic function, not vi.fn: the mock wrapper erases the generic
-    // and no longer matches the injected queue's type.
     const enqueueDurableWrite = <T,>(label: string, fn: () => Promise<T> | T): Promise<T> => {
       order.push(label);
       const run = chain.then(async () => {
@@ -144,7 +135,6 @@ describe('Subagent runs broadcast boundary', () => {
       chain = run.catch(() => undefined);
       return run as Promise<T>;
     };
-    // Yield inside the write so an unserialised caller would interleave.
     h.persistSubagentTaskUpdate.mockImplementation(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       return null;
@@ -161,13 +151,11 @@ describe('Subagent runs broadcast boundary', () => {
       }],
     }]);
 
-    // A list and a detail reconciling the same first-seen run concurrently.
     await Promise.all([
       list({}, { sessionId: 'session-1' }),
       detail({}, { sessionId: 'session-1', provider: 'pi', runIdOrAlias: 'parent-tool' }),
     ]);
 
-    // Every projection write went through the queue, and none overlapped.
     expect(order.length).toBeGreaterThan(0);
     expect(order.every((label) => label.startsWith('subagent_reconcile:session-1:'))).toBe(true);
     expect(maxConcurrent).toBe(1);
@@ -175,13 +163,6 @@ describe('Subagent runs broadcast boundary', () => {
   });
 
   it('groups a resumed child with its earlier generations by PI session', async () => {
-    // A resume mints `<newRunId>-<n>` for every task it carries over, so one
-    // logical child is labelled with a different id per generation and the
-    // panel filtered its own history back out of the aggregated transcript.
-    // The PI session is the one thing resume deliberately keeps — `sessionDir`
-    // and `sessionId` still point at the previous generation — so that is what
-    // the chain is recovered from. Order position cannot be used: resuming a
-    // single child of a parallel run re-indexes it to 1.
     registerSubagentRunsIpc();
     const detail = h.ipcHandlers.get('local-db:subagent-runs:detail')!;
     h.getSubagentRunDetail.mockResolvedValue({
@@ -204,7 +185,6 @@ describe('Subagent runs broadcast boundary', () => {
         { childId: `${runId}-2`, sessionId: 'pi-session-reviewer', agent: 'reviewer', status: 'completed' },
       ],
     });
-    // Newest first, the order the detail projection already picks from.
     h.listPiSubagentRuns.mockResolvedValue([
       generation('123e4567-e89b-42d3-a456-426614174081', 'b'),
       generation('123e4567-e89b-42d3-a456-426614174080', 'a'),
@@ -248,8 +228,6 @@ describe('Subagent runs broadcast boundary', () => {
     const response = await handler({}, {
       sessionId: 'session-1', provider: 'pi', runIdOrAlias: 'parent-tool',
     }) as SubagentRunDetailResponse;
-    // Exercise the wire representation too: false must survive serialization,
-    // and a legacy record must not gain a fabricated readiness value.
     const children = JSON.parse(JSON.stringify(response)).run.children;
     expect(children).toHaveLength(3);
     expect(children[0]).toMatchObject({ output: 'Some output', resultReady: false });
@@ -283,14 +261,6 @@ describe('Subagent runs broadcast boundary', () => {
     expect(response.run.children[0]!.identityAliases).toBeUndefined();
   });
 
-  /**
-   * Reconciliation picks the newest generation across the healthy and the
-   * unreadable sets, so a resume whose durable state went stale/corrupt makes
-   * the row fail. The detail projection re-read `listPiSubagentRuns` — which
-   * only ever returns readable generations — and its `find` landed on the
-   * previous one, painting last run's completed children and output back over
-   * the failed row.
-   */
   describe('detail projection generation recency', () => {
     const olderHealthyGeneration = {
       version: 1,
@@ -322,7 +292,6 @@ describe('Subagent runs broadcast boundary', () => {
       updatedAt: 4_000,
       message: 'runner stopped unexpectedly',
     };
-    /** The row exactly as reconciliation leaves it for each case. */
     const detailRow = (overrides: Record<string, unknown>) => ({
       id: 'run-1',
       logicalAgentId: 'parent-tool',
@@ -335,9 +304,6 @@ describe('Subagent runs broadcast boundary', () => {
     it('does not present a superseded generation as the crashed run result', async () => {
       registerSubagentRunsIpc();
       const detail = h.ipcHandlers.get('local-db:subagent-runs:detail')!;
-      // Written by the diagnostic path: failed, carrying the diagnostic
-      // message — and still holding the result an earlier generation returned,
-      // which the row keeps on purpose.
       h.getSubagentRunDetail.mockResolvedValue(detailRow({
         status: 'failed',
         summary: 'runner stopped unexpectedly',
@@ -351,13 +317,10 @@ describe('Subagent runs broadcast boundary', () => {
         sessionId: 'session-1', provider: 'pi', runIdOrAlias: 'parent-tool',
       }) as { run: Record<string, unknown> };
 
-      // Nothing from the superseded generation reaches the view: no completed
-      // children, no result body, and no stale truncation flag implying one.
       expect(response.run.children).toBeUndefined();
       expect('returnedResult' in response.run).toBe(false);
       expect('returnedResultTruncated' in response.run).toBe(false);
       expect(JSON.stringify(response.run)).not.toContain('previous generation answer');
-      // What is left is the diagnostic the row already records.
       expect(response.run.status).toBe('failed');
       expect(response.run.summary).toBe('runner stopped unexpectedly');
     });
@@ -398,7 +361,6 @@ describe('Subagent runs broadcast boundary', () => {
         endedAt: 6_000,
         tasks: [{ ...olderHealthyGeneration.tasks[0]!, output: 'resumed answer' }],
       }]);
-      // The crash is the *older* generation now: it must not blank the resume.
       h.listPiSubagentRunDiagnostics.mockResolvedValue([{
         ...crashedNewerGeneration,
         startedAt: 1_000,
@@ -414,13 +376,6 @@ describe('Subagent runs broadcast boundary', () => {
     });
   });
 
-  /**
-   * `resume` only works while the parent task is a loaded PI session — the
-   * control handler resolves `maker.getSession(sessionId)` and refuses
-   * otherwise. Browsing a finished run after a restart never loads it, so the
-   * stored `resume: true` was offering a follow-up composer whose every send
-   * was guaranteed to fail.
-   */
   describe('resume capability masking', () => {
     const finished = {
       id: 'run-1',
@@ -444,7 +399,6 @@ describe('Subagent runs broadcast boundary', () => {
         sessionId: 'session-1', provider: 'pi', runIdOrAlias: 'parent-tool',
       }) as { run: { capabilities: { resume: boolean; viewFullTranscript: boolean } } };
       expect(detailResponse.run.capabilities.resume).toBe(false);
-      // Only that one capability is masked; the rest of the row is untouched.
       expect(detailResponse.run.capabilities.viewFullTranscript).toBe(true);
 
       const listResponse = await list({}, { sessionId: 'session-1' }) as {
@@ -454,8 +408,6 @@ describe('Subagent runs broadcast boundary', () => {
     });
 
     it('offers resume again once the task is loaded', async () => {
-      // The detail poll re-reads capabilities, so opening the task restores it
-      // without anything being rewritten in the database.
       registerSubagentRunsIpc({ isParentPiSessionLive: () => true });
       const detail = h.ipcHandlers.get('local-db:subagent-runs:detail')!;
       h.listPiSubagentRuns.mockResolvedValue([]);
@@ -469,8 +421,6 @@ describe('Subagent runs broadcast boundary', () => {
     });
 
     it('applies the same judgement to a device-link read', async () => {
-      // Remote detail goes through this very handler, so there is no second
-      // assembly path that could still advertise it.
       h.deviceLinkInvoke = true;
       registerSubagentRunsIpc({ isParentPiSessionLive: () => false });
       const detail = h.ipcHandlers.get('local-db:subagent-runs:detail')!;
@@ -486,13 +436,6 @@ describe('Subagent runs broadcast boundary', () => {
   });
 
   it('retries a projection the parent had not become visible for yet', async () => {
-    // A fast run reaches a terminal state before its parent tool_use has left
-    // the durable-write FIFO, so `persistSubagentTaskUpdate` refuses with null —
-    // no row written. Memoising that refusal was permanent for exactly the
-    // records it hurt most: a terminal status never changes again, so its
-    // fingerprint never changes either and every later reconciliation skipped
-    // the write. The Subagent stayed out of the sidebar until the process-level
-    // cache was evicted.
     registerSubagentRunsIpc();
     const list = h.ipcHandlers.get('local-db:subagent-runs:list')!;
     const finished = {
@@ -508,13 +451,10 @@ describe('Subagent runs broadcast boundary', () => {
     h.listPiSubagentRuns.mockResolvedValue([finished]);
     h.listPiSubagentRunDiagnostics.mockResolvedValue([]);
 
-    // 1. Parent not visible yet: refused, nothing written.
     h.persistSubagentTaskUpdate.mockResolvedValue(null);
     await list({}, { sessionId: 'session-1' });
     expect(h.persistSubagentTaskUpdate).toHaveBeenCalled();
 
-    // 2. Parent is visible now, and the run's state is byte-identical — which
-    // is the whole problem: only a memo of the refusal could suppress this.
     h.persistSubagentTaskUpdate.mockClear();
     h.persistSubagentTaskUpdate.mockResolvedValue({
       runId: 'row-1', created: true, firstForSession: true,
@@ -524,17 +464,12 @@ describe('Subagent runs broadcast boundary', () => {
       'session-1', expect.objectContaining({ status: 'completed', taskId: 'fast-tool' }), 'pi', 2_000,
     );
 
-    // 3. And the memo still does its job once a row exists: no repeat write for
-    // an unchanged record.
     h.persistSubagentTaskUpdate.mockClear();
     await list({}, { sessionId: 'session-1' });
     expect(h.persistSubagentTaskUpdate).not.toHaveBeenCalled();
   });
 
   it('does not close a row when status.json is only unreadable', async () => {
-    // Unreadable is not death. Writing `failed` stripped the active-run
-    // visibility exemption so a /clear or rewind boundary then hid the row
-    // permanently while the runner kept spending credentials.
     registerSubagentRunsIpc();
     const list = h.ipcHandlers.get('local-db:subagent-runs:list')!;
     const healthy = {
@@ -569,9 +504,6 @@ describe('Subagent runs broadcast boundary', () => {
   });
 
   it('recovers the row after one transient unreadable status', async () => {
-    // A terminal record is reconciled, then the same generation becomes briefly
-    // unreadable. Corrupt diagnostics must not write `failed`; the completed
-    // projection stays put and is still there when the file reads again.
     registerSubagentRunsIpc();
     const list = h.ipcHandlers.get('local-db:subagent-runs:list')!;
     const healthy = {
@@ -613,9 +545,6 @@ describe('Subagent runs broadcast boundary', () => {
   });
 
   it('prefers the newest generation when health and diagnostics disagree', async () => {
-    // The healthy and unreadable sets are walked separately. Walking health
-    // first and dropping any diagnostic for a task already seen showed last
-    // run's completed result while this run's crash stayed hidden.
     registerSubagentRunsIpc();
     const list = h.ipcHandlers.get('local-db:subagent-runs:list')!;
     const healthy = {
@@ -629,7 +558,6 @@ describe('Subagent runs broadcast boundary', () => {
       }],
     };
     h.listPiSubagentRuns.mockResolvedValue([healthy]);
-    // A *newer* generation is unreadable: this run crashed.
     h.listPiSubagentRunDiagnostics.mockResolvedValue([{
       kind: 'stale', runId: '123e4567-e89b-42d3-a456-426614174001', taskId: 'parent-tool',
       parentSessionId: 'session-1', title: 'Crashed resume',
@@ -649,8 +577,6 @@ describe('Subagent runs broadcast boundary', () => {
       4_000,
     );
 
-    // The mirror case: an older diagnostic must not shout down a newer healthy
-    // generation.
     __resetSubagentReconcileFingerprintsForTests();
     h.persistSubagentTaskUpdate.mockClear();
     h.listPiSubagentRuns.mockResolvedValue([{
@@ -669,10 +595,6 @@ describe('Subagent runs broadcast boundary', () => {
   });
 
   it('skips reconciliation writes while durable state is unchanged', async () => {
-    // The remote detail view polls list + detail once a second and both
-    // reconcile, so every readable run used to re-write its alias rows and main
-    // row ~2N times a second for nothing — and several controllers multiplied
-    // that into write-lock contention.
     registerSubagentRunsIpc();
     const list = h.ipcHandlers.get('local-db:subagent-runs:list')!;
     const status = {
@@ -686,8 +608,6 @@ describe('Subagent runs broadcast boundary', () => {
       }],
     };
     h.listPiSubagentRuns.mockResolvedValue([status]);
-    // A memo is only earned by a projection that actually wrote a row; the
-    // suite's default mock refuses (null), which is now correctly retried.
     h.persistSubagentTaskUpdate.mockResolvedValue({
       runId: 'row-1', created: true, firstForSession: true,
     });
@@ -695,15 +615,11 @@ describe('Subagent runs broadcast boundary', () => {
     await list({}, { sessionId: 'session-1' });
     expect(h.persistSubagentTaskUpdate).toHaveBeenCalledOnce();
 
-    // Same durable state, three more polls: nothing to write.
     await list({}, { sessionId: 'session-1' });
     await list({}, { sessionId: 'session-1' });
     await list({}, { sessionId: 'session-1' });
     expect(h.persistSubagentTaskUpdate).toHaveBeenCalledOnce();
 
-    // A late backfill of truncated output is a real change and must still land,
-    // which is why the fingerprint covers the rendered payload rather than just
-    // `updatedAt`.
     h.listPiSubagentRuns.mockResolvedValue([{
       ...status,
       tasks: [{ ...status.tasks[0], output: 'first result, now complete' }],
@@ -717,8 +633,6 @@ describe('Subagent runs broadcast boundary', () => {
       2_000,
     );
 
-    // An account boundary invalidates the cache: the first write into the
-    // replaced database must never be suppressed.
     h.ownerScopeKey = 'owner-b:1';
     await list({}, { sessionId: 'session-1' });
     expect(h.persistSubagentTaskUpdate).toHaveBeenCalledTimes(3);
@@ -956,9 +870,6 @@ describe('Subagent runs broadcast boundary', () => {
   });
 
   it('reads a PI transcript across every durable generation, oldest first', async () => {
-    // `providerRunIds` is the run's generations in the order they happened, with
-    // child ids mixed in. Passing only the newest — the previous behaviour —
-    // dropped the original task and everything before the last follow-up.
     registerSubagentRunsIpc();
     const transcript = h.ipcHandlers.get('local-db:subagent-runs:transcript');
     if (!transcript) throw new Error('Subagent transcript handler not registered');

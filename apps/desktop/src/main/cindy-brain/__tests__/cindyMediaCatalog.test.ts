@@ -1,11 +1,3 @@
-/**
- * cindyMediaCatalog.test.ts — cindy 槽媒体能力配置派生的纯函数单测。
- *
- * 重点锁住「空清单 = 能力暂不可用」这条新口径:目录没给该类目模型时返回
- * { models: [], defaults: null },不再落回打包常量(旧行为)、也不能因取
- * models[0] 抛错。附带锁住去重、默认在册校验与多供应商 first-wins。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -40,9 +32,6 @@ const XD: CindyMediaProviderSlice = {
 };
 
 describe('selectExecutableCoreMediaModels', () => {
-  // #10147, standard: the plugin catalog combined image/video lists before
-  // provider/id deduplication. A shared ID plus the repeated local video source
-  // must retain one video per provider, with the first source's metadata.
   it('deduplicates within the requested media type and preserves other providers', () => {
     const image = { id: 'shared', providerId: 'relay', mode: 'image_generation', name: 'Image' };
     const video = { ...image, mode: 'video_generation', name: 'Video' };
@@ -75,7 +64,6 @@ describe('deriveCindyMediaConfig — 正常目录', () => {
       { id: 'gemini-3-pro-image', label: 'Gemini 3 Pro Image', providerId: 'xd', supportsEdit: true },
       { id: 'gemini-3.1-flash-image', label: 'Gemini 3.1 Flash Image', providerId: 'xd', supportsEdit: true },
     ]);
-    // best 没声明 → 回落 standard。
     expect(image.defaults).toEqual({
       standard: 'gpt-image-2',
       draft: 'gemini-3.1-flash-image',
@@ -182,7 +170,6 @@ describe('deriveCindyMediaConfig — 空清单即不可用', () => {
     const video = deriveCindyMediaConfig([imageOnly], 'video');
     expect(video.models).toEqual([]);
     expect(video.defaults).toBeNull();
-    // 同一份目录里另一类目仍然可用。
     expect(deriveCindyMediaConfig([imageOnly], 'image').defaults?.standard).toBe('gpt-image-2');
   });
 
@@ -217,7 +204,6 @@ describe('deriveCindyMediaConfig — 停用过滤(model-disable override)', () =
       (providerId, modelId) => providerId === 'xd' && modelId === 'gpt-image-2',
     );
     expect(cfg.models.map((m) => m.id)).toEqual(['gemini-3-pro-image', 'gemini-3.1-flash-image']);
-    // imageDefaults.standard 指向被停用的 gpt-image-2 → 回落清单首项。
     expect(cfg.defaults).toEqual({
       standard: 'gemini-3-pro-image',
       draft: 'gemini-3.1-flash-image',
@@ -263,7 +249,6 @@ describe('deriveCindyMediaConfig — 就绪过滤(isProviderReady,2026-07 图像
       'gemini-3-pro-image',
       'gemini-3.1-flash-image',
     ]);
-    // 未就绪供应商若声明了 defaults,同样不参与选型。
     const withDefaults = deriveCindyMediaConfig(
       [{ ...GEMINI, imageDefaults: { standard: 'gemini/gemini-3-pro-image' } }, XD],
       'image',
@@ -362,13 +347,6 @@ describe('deriveCindyMediaConfig — 向量类目(embed)', () => {
 });
 
 describe('deriveCindyMediaConfig — 向量只认 XD(派单还不是 provider-aware)', () => {
-  /**
-   * 图像已经是多来源(imageChannelRegistry 按 providerId 取执行通道),向量还没有
-   * 对应的分流层:执行端是单例 EmbeddingService,只握着 XD Gateway 一个 baseUrl +
-   * 一把 key。远端目录能给**任何** provider 加 embeddingModels,一旦放进白名单,
-   * 用户会看到"可选"的型号、以为用的是自己填的 key,实际拿 XD 的凭证去计费
-   * (PR #1707 review)。
-   */
   const GEMINI: CindyMediaProviderSlice = {
     id: 'gemini',
     embeddingModels: [{ id: 'gemini-embedding-2-preview', name: 'Gemini Embedding 2' }],
@@ -401,14 +379,6 @@ describe('deriveCindyMediaConfig — 向量只认 XD(派单还不是 provider-aw
 });
 
 describe('deriveCindyMediaConfig — 客户端不认识的向量型号不进清单', () => {
-  /**
-   * 目录是热更的,可能给出比 EmbeddingModelId 这个静态联合更新的型号 id。不滤掉的话
-   * 它会照常展示、可被钉选、甚至成为目录默认,而执行侧的纵深防御会把每一次请求变成
-   * INTERNAL —— UI 先宣称可用、下单才失败(PR #1707 review)。
-   *
-   * 过滤复用的是 isModelDisabled 那个"别进清单"钩子,所以既有的降级语义照旧:
-   * 被滤条目不占 first-wins,目录默认指向它时回落清单首项。
-   */
   const KNOWN = new Set(['voyage/voyage-4', 'voyage/voyage-4-large', 'text-embedding-3-small']);
   const notKnown = (_p: string, modelId: string): boolean => !KNOWN.has(modelId);
 

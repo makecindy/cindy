@@ -6,7 +6,6 @@ import { Spinner } from '@/components/ui/spinner';
 import type { GithubAppConnectionState, GithubConnectionState } from '../../../shared/githubSetup';
 import { GithubInstallationSummary } from './GithubInstallationSummary';
 
-/** Trusted account controls alongside the plugin's existing GitHub login card. */
 export function GithubAppCard({ account, accountBusy = false, children, alternative, pluginSettings = false, automation = false, repositories, timedPrCheck }: {
   pluginSettings?: boolean;
   timedPrCheck?: boolean;
@@ -29,7 +28,6 @@ export function GithubAppCard({ account, accountBusy = false, children, alternat
   const acting = useRef<'browser' | 'local' | null>(null);
   const key = 'ccAgent.gitContext.pr.setup.app.';
   const refresh = useCallback(() => {
-    // Focus events may arrive while the initial request is still in flight.
     if (pending.current) return pending.current;
     const current = ++generation.current;
     setChecking(true);
@@ -46,8 +44,6 @@ export function GithubAppCard({ account, accountBusy = false, children, alternat
     return request;
   }, []);
   const onAuthorizationChanged = useEffectEvent(() => {
-    // The OAuth callback redirects to repository installation. Read status and
-    // access when the user returns, just as for a direct repository selection.
     if (awaitingBrowser || acting.current === 'browser') return;
     setAuthorizationVersion(version => version + 1);
     generation.current++;
@@ -73,7 +69,6 @@ export function GithubAppCard({ account, accountBusy = false, children, alternat
     try {
       await action();
       if (current === generation.current) {
-        // openExternal resolves when the browser opens, not when setup finishes.
         if (opensBrowser) { setAwaitingBrowser(true); setFailed(false); }
         else await refresh();
       }

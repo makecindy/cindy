@@ -2,12 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Reporter, TestModule, Vitest } from 'vitest/node';
 
-/**
- * CI-only reporter: records how long every test file took so unit shards can
- * later be balanced by measured cost instead of Vitest's path hash. It is wired
- * only when XDT_VITEST_FILE_TIMINGS names the output file (see vitest.config.ts);
- * a write failure is reported as a warning and never changes the test result.
- */
 export const FILE_TIMINGS_ENV = 'XDT_VITEST_FILE_TIMINGS';
 
 interface FileTiming {
@@ -43,7 +37,6 @@ export default class FileTimingReporter implements Reporter {
     if (!target) return;
     const outputFile = path.resolve(target);
     try {
-      // Merge so a second Vitest invocation in the same job cannot drop files.
       const files = readExisting(outputFile);
       for (const testModule of testModules) {
         const diagnostic = testModule.diagnostic();

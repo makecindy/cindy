@@ -7,7 +7,7 @@ import {
   type MobileScheduleDraft,
   type ScheduleDraftValidation,
 } from '@cindy/maker-shared/schedule-form';
-import { toMillis } from '@cindy/maker-shared/schedule-model';
+import { SCHEDULE_STATUS_RANK, toMillis } from '@cindy/maker-shared/schedule-model';
 import type {
   RemoteSchedule,
   RemoteScheduleStatus,
@@ -38,10 +38,6 @@ export interface AutomationCadenceState {
   clock: string;
   intervalMinutes: string;
   cronExpr: string;
-  /**
-   * True when editing an existing one-shot schedule (`recurring === false && !manual`) so
-   * saving unrelated fields preserves one-shot semantics instead of converting to recurring.
-   */
   preserveOneShot?: boolean;
 }
 
@@ -77,11 +73,6 @@ export function automationItemKey(deviceId: string, scheduleId: string): string 
   return `${deviceId}:${scheduleId}`;
 }
 
-/**
- * Applies live in-place timing patches from `remoteScheduleEventStore` so list
- * and detail screens reflect fresh `lastFiredAt` / `nextFireAt` timestamps
- * immediately without forcing a full schedule list reload.
- */
 export function applyTimingPatchToSchedule(
   schedule: RemoteSchedule,
   patch: RemoteScheduleTimingPatch | undefined,
@@ -107,17 +98,6 @@ export function applyTimingPatchToSchedule(
 export const LIST_INITIAL_VISIBLE_COUNT = 50;
 export const LIST_VISIBLE_PAGE_STEP = 50;
 
-const SCHEDULE_STATUS_RANK: Record<RemoteScheduleStatus, number> = {
-  active: 0,
-  expired: 0,
-  paused: 1,
-};
-
-/**
- * Single freshness predicate shared by detail hydration and merge paths:
- * a cached full schedule from `maker:schedule:get` is authoritative only when its
- * `updatedAt` version is at least as fresh as the list item's `updatedAt`.
- */
 export function isHydratedScheduleFresh(
   summary: RemoteSchedule,
   hydrated: RemoteSchedule | null | undefined,
@@ -132,13 +112,6 @@ export function isHydratedScheduleFresh(
   return summary.updatedAt === hydrated.updatedAt;
 }
 
-/**
- * Overlays live list status and timing patches onto a hydrated full schedule from
- * `maker:schedule:get` so Detail & Edit screens keep full configuration (`prompt`,
- * `preRunHook`, `notify`, model routing) while reflecting real-time status/timing updates.
- * When the cached detail lags behind the list item's `updatedAt`, returns `item` unchanged
- * so `summaryOnly` stays set and stale config can never overwrite newer computer-side edits.
- */
 export function mergeHydratedSchedule(
   item: HostedAutomationItem,
   hydrated: RemoteSchedule | null | undefined,
@@ -158,12 +131,6 @@ export function mergeHydratedSchedule(
   };
 }
 
-/**
- * Filters and sorts hosted automations across multiple computers in a single
- * keyed pass (zero schedule cloning, zero secondary sort) so thousands of items
- * stay sub-millisecond on mobile. Matches Desktop ranking (`active`/`expired`
- * above `paused`, then `lastFiredAt` desc, `updatedAt` desc, `deviceName` asc).
- */
 export function selectHostedAutomations(input: {
   items: readonly HostedAutomationItem[];
   deviceId: string;
@@ -184,8 +151,7 @@ export function selectHostedAutomations(input: {
     const item = items[i]!;
     if (deviceId && item.deviceId !== deviceId) continue;
     const status = item.schedule.status;
-    if (statusFilter === 'active' && status === 'paused') continue;
-    if (statusFilter === 'paused' && status !== 'paused') continue;
+    if (statusFilter !== 'all' && status !== statusFilter) continue;
     if (normalizedQuery) {
       const matched =
         item.schedule.name.toLowerCase().includes(normalizedQuery) ||
@@ -225,15 +191,11 @@ export function countHostedAutomationsByStatus(
     if (deviceId && item.deviceId !== deviceId) continue;
     all += 1;
     if (item.schedule.status === 'paused') paused += 1;
-    else active += 1;
+    else if (item.schedule.status === 'active') active += 1;
   }
   return { all, active, paused };
 }
 
-/**
- * Infers the most ergonomic cadence preset for an existing schedule while
- * preserving exotic cron expressions and non-preset intervals intact.
- */
 export function deriveAutomationCadenceState(schedule?: RemoteSchedule | null): AutomationCadenceState {
   if (!schedule) {
     return {
@@ -306,11 +268,6 @@ export function isValidClockText(clock: string): boolean {
   return /^([01]\d|2[0-3]):[0-5]\d$/.test(clock.trim());
 }
 
-/**
- * Projects cadence preset UI fields onto a `MobileScheduleDraft`.
- * Preserves `sourceIntervalMs` when the user stayed on `custom` without editing
- * cadence so editing only prompt/name never silently drops an exotic interval.
- */
 export function applyCadenceToScheduleDraft(
   base: MobileScheduleDraft,
   cadence: AutomationCadenceState,
@@ -364,13 +321,26 @@ export function applyCadenceToScheduleDraft(
     };
   }
 
-  // Custom cron mode
   return {
     ...base,
     runMode: 'recurring',
     cronExpr: cadence.cronExpr.trim(),
     intervalMinutes: '',
     intervalMinutesTouched: cadenceTouched,
+  };
+}
+
+export function applyScheduleDesktopNotificationCapability(
+  payload: RemoteScheduleWriteInput,
+  supportsScheduleDesktopNotification?: boolean,
+): RemoteScheduleWriteInput {
+  if (supportsScheduleDesktopNotification !== false || !payload.notify?.desktop) return payload;
+  return {
+    ...payload,
+    notify: {
+      ...payload.notify,
+      desktop: false,
+    },
   };
 }
 
@@ -414,13 +384,52 @@ export function createInitialAutomationFormState(schedule?: RemoteSchedule | nul
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
       if (tz) draft.timezone = tz;
     } catch {
-      // Fallback to default timezone from createMobileScheduleDraft.
     }
   }
   return {
     draft,
     cadence: deriveAutomationCadenceState(schedule),
   };
+}
+
+export interface AutomationFormSnapshot {
+  draft: MobileScheduleDraft;
+  cadence: AutomationCadenceState;
+}
+
+export function isAutomationFormDirty(
+  initial: AutomationFormSnapshot | null,
+  draft: MobileScheduleDraft,
+  cadence: AutomationCadenceState,
+  cadenceTouched: boolean,
+): boolean {
+  if (!initial) {
+    return Boolean(
+      draft.name.trim()
+      || draft.prompt.trim()
+      || draft.workingDir.trim()
+      || draft.model
+      || draft.modelGroup
+      || cadenceTouched,
+    );
+  }
+  if (cadenceTouched) return true;
+  return !isSameAutomationFormSnapshot(initial, { draft, cadence });
+}
+
+function isSameAutomationFormSnapshot(
+  a: AutomationFormSnapshot,
+  b: AutomationFormSnapshot,
+): boolean {
+  return isSameValueRecord(a.draft, b.draft) && isSameValueRecord(a.cadence, b.cadence);
+}
+
+function isSameValueRecord<T extends object>(a: T, b: T): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const key of keys) {
+    if (!Object.is(a[key as keyof T], b[key as keyof T])) return false;
+  }
+  return true;
 }
 
 export function automationStatusTone(

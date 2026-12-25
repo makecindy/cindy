@@ -4,25 +4,18 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({
+    t: (key: string, values?: { files: number; max: number }) =>
+      key === 'ccAgent.workdirBrowse.searchPanel.truncated' ? `${values?.files} files, ${values?.max}+` : key,
+    i18n: { language: 'en' },
+  }),
 }));
 
 import { SearchPanel } from '../SearchPanel';
+import { registerProjectSearchEscape } from '../projectSearchEscape';
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：文件侧栏内容搜索 SearchPanel 并入共享 SearchInput（panel 档）后，
- *   读屏能找到的输入框与按钮、Esc / 清空按钮后的输入值、「Aa」开关的 aria-pressed，
- *   以及 doc 模式 Ctrl+Shift+F 依赖的 data-workdir-search-input 钩子。
- * - 规则依据：主人裁决 2026-11-27（所有搜索框都要有清空）；DESIGN.md §4 Search fields
- *   （文件内容搜索不再是保留模式，Aa 放 trailing，保留原有 Esc 清空）。
- * - 现有覆盖缺口：这个面板之前没有任何单测。
- * - 最小失败输入：输入 "foo" 后按 Esc 输入框仍是 "foo"；或找不到「commonUi.clearSearch」按钮；
- *   或点「Aa」后 aria-pressed 不变；或 input 上没有 data-workdir-search-input。
- * - tier：unit（jsdom 渲染真实组件）。
- */
-function Harness() {
-  const [query, setQuery] = useState('');
+function Harness({ truncatedCount = 0 }: { truncatedCount?: number }) {
+  const [query, setQuery] = useState(truncatedCount ? 'needle' : '');
   const [caseSensitive, setCaseSensitive] = useState(false);
   return (
     <SearchPanel
@@ -31,11 +24,10 @@ function Harness() {
       caseSensitive={caseSensitive}
       onCaseSensitiveChange={setCaseSensitive}
       results={[]}
-      totalMatches={0}
-      totalFiles={0}
-      status="idle"
+      totalMatches={truncatedCount}
+      totalFiles={truncatedCount ? 4 : 0}
+      status={truncatedCount ? 'truncated' : 'idle'}
       errorMessage={null}
-      maxMatches={1000}
       onOpenMatch={() => {}}
     />
   );
@@ -43,6 +35,35 @@ function Harness() {
 
 describe('SearchPanel content search box', () => {
   afterEach(cleanup);
+
+  it.each([500, 1000])('shows the returned count when search stops at %i matches', (count) => {
+    render(<Harness truncatedCount={count} />);
+    expect(screen.getByText(`4 files, ${count}+`)).toBeTruthy();
+  });
+
+  it('lets the input clear before exiting search and leaves composition to the input method', () => {
+    render(<Harness />);
+    const box = screen.getByRole('textbox') as HTMLInputElement;
+    const exit = vi.fn();
+    const unsubscribe = registerProjectSearchEscape(exit);
+    try {
+      box.focus();
+      fireEvent.change(box, { target: { value: '项目' } });
+      expect(fireEvent.keyDown(box, { key: 'Escape', isComposing: true })).toBe(true);
+      expect(fireEvent.keyDown(box, { key: 'Escape', keyCode: 229 })).toBe(true);
+      expect(box.value).toBe('项目');
+      fireEvent.keyDown(box, { key: 'Escape' });
+      expect(box.value).toBe('');
+      expect(document.activeElement).toBe(box);
+      expect(exit).not.toHaveBeenCalled();
+      fireEvent.keyDown(box, { key: 'Escape' });
+      expect(exit).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
+    fireEvent.keyDown(box, { key: 'Escape' });
+    expect(exit).toHaveBeenCalledTimes(1);
+  });
 
   it('keeps Escape-to-clear, gains the clear button and keeps the match-case toggle and focus hook', () => {
     render(<Harness />);

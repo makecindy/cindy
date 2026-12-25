@@ -1,11 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * Issue #1806 回归:Android 自动化插件禁用时,打开「电脑使用」面板不得触发
- * 任何 adb 探测(status() 会跑 `adb devices -l`,5037 无 server 时会顺手 fork
- * 一个 daemon)。禁用态只展示提示文案;启用态保持原有 prepareAdb → status 链路。
- */
-
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -109,7 +103,6 @@ describe('ComputerUseSection android disabled gate (#1806)', () => {
 
     render(<ComputerUseSection workingDir="/repo" />);
 
-    // 等 mount 数据链路完全落地(插件状态 + 配置都已返回)再断言。
     await waitFor(() => {
       expect(api.pluginsGetState).toHaveBeenCalledWith('android');
     });
@@ -119,10 +112,8 @@ describe('ComputerUseSection android disabled gate (#1806)', () => {
       ).toBeTruthy();
     });
 
-    // 核心断言:禁用态 mount 绝不触碰 adb(status 会拉起 adb server)。
     expect(api.androidStatus).not.toHaveBeenCalled();
     expect(api.androidPrepareAdb).not.toHaveBeenCalled();
-    // 纯设置读取不受影响。
     expect(api.androidGetConfig).toHaveBeenCalled();
   });
 
@@ -135,11 +126,9 @@ describe('ComputerUseSection android disabled gate (#1806)', () => {
       expect(api.androidStatus).toHaveBeenCalledOnce();
     });
     expect(api.androidPrepareAdb).toHaveBeenCalledOnce();
-    // prepareAdb 先于 status:status 必须消费准备完成后的 adb 解析结果。
     const prepareOrder = api.androidPrepareAdb.mock.invocationCallOrder[0]!;
     const statusOrder = api.androidStatus.mock.invocationCallOrder[0]!;
     expect(prepareOrder).toBeLessThan(statusOrder);
-    // 启用态不显示禁用提示。
     expect(
       screen.queryByText('settings.computerUse.android.status.disabled'),
     ).toBeNull();
@@ -158,13 +147,11 @@ describe('ComputerUseSection android disabled gate (#1806)', () => {
       screen.getByRole('switch', { name: 'settings.computerUse.android.toggleAria' }),
     );
 
-    // 关闭后状态区回到禁用提示,不残留旧的就绪/设备状态。
     await waitFor(() => {
       expect(
         screen.getByText('settings.computerUse.android.status.disabled'),
       ).toBeTruthy();
     });
-    // 关闭动作本身不得触发新的 adb 探测。
     expect(api.androidStatus).toHaveBeenCalledOnce();
     expect(api.androidPrepareAdb).toHaveBeenCalledOnce();
   });

@@ -1,8 +1,3 @@
-/**
- * GhostGrantConfirmBridge 单测 —— broadcast payload 形状、resolve 命中/未命中、
- * 非法 decision 兜底、超时、按会话清理(镜像 issueConfirmBridge.test 的口径)。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GhostGrantConfirmBridge, type GhostGrantConfirmPayload } from '../ghostGrantConfirmBridge';
@@ -63,6 +58,22 @@ describe('GhostGrantConfirmBridge', () => {
     expect(bridge.pendingSnapshots('sess-1')).toEqual([
       { sessionId: 'sess-1', request: (payload as { request: unknown }).request },
     ]);
+  });
+
+  it('invalidates only one instance and rejects late approval without reporting deny', async () => {
+    const broadcast = vi.fn();
+    const bridge = new GhostGrantConfirmBridge({ broadcast });
+    const a = bridge.request('session', { ...PAYLOAD, ghostId: 'A', lane: 'fs_write' });
+    const oldId = lastRequestId(broadcast);
+    const b = bridge.request('session', { ...PAYLOAD, ghostId: 'B', lane: 'fs_write' });
+    const otherId = lastRequestId(broadcast);
+    bridge.invalidate('A');
+    expect(await a).toEqual({ confirmed: false, reason: 'lifecycle_invalidated' });
+    expect(broadcast.mock.calls.at(-1)?.[1]).toEqual({ sessionId: 'session', requestId: oldId, reason: 'lifecycle_invalidated' });
+    expect(bridge.resolve(oldId, { confirmed: true })).toBe(false);
+    expect(bridge.pendingSnapshots()).toHaveLength(1);
+    bridge.resolve(otherId, { confirmed: true });
+    expect(await b).toMatchObject({ confirmed: true });
   });
 
   it('resolve 允许 → promise settle 为 confirmed:true,并广播 DISMISSED(allow)', async () => {
@@ -131,7 +142,6 @@ describe('GhostGrantConfirmBridge', () => {
     await expect(p1).resolves.toEqual({ confirmed: false, reason: 'session_closed' });
     expect(bridge.pendingSnapshots('sess-1')).toEqual([]);
     expect(bridge.pendingSnapshots('sess-2')).toHaveLength(1);
-    // sess-2 仍挂起:resolve 它以免测试悬挂。
     const requestId2 = lastRequestId(broadcast);
     expect(bridge.resolve(requestId2, { confirmed: true })).toBe(true);
     await expect(p2).resolves.toEqual({ confirmed: true, allowDirs: false });

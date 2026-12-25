@@ -2,21 +2,14 @@ import { KEY_CAPS, KEY_FN } from "./remoteKeyInput";
 
 export type KeyCell = {
   id: string;
-  /** Host key code; absent on function-row actions. */
   code?: string;
   weight: number;
-  /** Second legend on keys that type a symbol with Shift. */
   shifted?: string;
   legend?: string;
-  /** Arrow up and down share one cell, each half its height. */
   half?: "top" | "bottom";
-  /** Function-row controls sit directly on the deck, without a keycap. */
   bare?: boolean;
-  /** Empty width before this key, in key units, separating groups. */
   groupGap?: number;
-  /** Empty width after this key, in key units. */
   trailingGap?: number;
-  /** Non-typing keys use the quieter key treatment. */
   control?: boolean;
 };
 export type KeyRect = KeyCell & {
@@ -25,7 +18,6 @@ export type KeyRect = KeyCell & {
   width: number;
   height: number;
 };
-/** The top row's fixed height and the width its bar neighbours reserve. */
 export type KeyStrip = { height?: number; left?: number; right?: number };
 export type HostPlatform = string | undefined;
 
@@ -47,12 +39,18 @@ const symbol = (code: string, legend: string, shifted: string) => ({
   shifted,
 });
 
-function bottomModifiers(platform: HostPlatform) {
+function bottomModifiers(platform: HostPlatform, extendedKeys = false) {
   const mac = platform === "darwin";
   const left = mac
     ? ["ControlLeft", "AltLeft", "MetaLeft"]
     : ["ControlLeft", "MetaLeft", "AltLeft"];
-  const right = mac ? ["MetaLeft", "AltLeft"] : ["AltLeft", "ControlLeft"];
+  const right = extendedKeys
+    ? mac
+      ? ["MetaRight", "AltRight"]
+      : ["AltRight", "ControlRight"]
+    : mac
+      ? ["MetaLeft", "AltLeft"]
+      : ["AltLeft", "ControlLeft"];
   return { left, right };
 }
 
@@ -68,10 +66,6 @@ const control = (code: string, weight: number): KeyCell => ({
   control: true,
 });
 
-/**
- * Vintage machines had only the typing keys, with printed words instead of icons.
- * Everything else stays one tap away through the toolbar's keyboard.
- */
 export function classicKeyboardRows(platform: HostPlatform): KeyCell[][] {
   const mac = platform === "darwin";
   const key = (code: string, legend: string, weight = 1): KeyCell => ({
@@ -113,7 +107,6 @@ export function classicKeyboardRows(platform: HostPlatform): KeyCell[][] {
   ];
 }
 
-/** Phone width cannot fit a laptop's 15 columns, so symbols move to a second page. */
 export const KEY_PAGE = "page";
 function compactRows(
   platform: HostPlatform,
@@ -186,9 +179,10 @@ export function keyboardRows(
   functionRow: KeyCell[],
   compact = false,
   symbols = false,
+  extendedKeys = false,
 ): KeyCell[][] {
   if (compact) return compactRows(platform, functionRow, symbols);
-  const { left, right } = bottomModifiers(platform);
+  const { left, right } = bottomModifiers(platform, extendedKeys);
   return [
     functionRow,
     [
@@ -218,7 +212,11 @@ export function keyboardRows(
       symbol("Comma", ",", "<"),
       symbol("Period", ".", ">"),
       symbol("Slash", "/", "?"),
-      { id: "ShiftRight", code: "ShiftLeft", weight: 2.75 },
+      {
+        id: "ShiftRight",
+        code: extendedKeys ? "ShiftRight" : "ShiftLeft",
+        weight: 2.75,
+      },
     ],
     [
       { id: `${left[0]}.left`, code: left[0], weight: 1.25 },
@@ -249,10 +247,6 @@ export const FN_CELL: KeyCell = {
   groupGap: 0.6,
 };
 
-/**
- * One geometry for drawing and hit-testing: Android reports a later finger
- * against the view under the first one, so a key cannot find its own touches.
- */
 export function keyRects(
   rows: KeyCell[][],
   width: number,
@@ -282,7 +276,6 @@ export function keyRects(
         sum + cell.weight + (cell.groupGap ?? 0) + (cell.trailingGap ?? 0),
       0,
     );
-    // A wide key spans the gaps it covers, keeping columns aligned across rows.
     const unit = Math.max(0, width - left - right - gap * (total - 1)) / total;
     const span = (weight: number) => weight * unit + (weight - 1) * gap;
     const skip = (weight: number) => weight * (unit + gap);
@@ -311,7 +304,6 @@ export function keyRects(
   return rects;
 }
 
-/** The nearest key wins, so the gaps between keys never swallow a press. */
 export function keyAt(rects: KeyRect[], x: number, y: number) {
   let best: KeyRect | null = null;
   let bestDistance = Infinity;

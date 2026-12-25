@@ -6,12 +6,9 @@ import { createCardBuilders } from '../../shared/cardBuilders';
 import { projectToken } from '../../shared/projectToken';
 import { ui } from '../uiText';
 
-// 控制文案跟随界面语言; 本文件断言的是中文原文。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
-// cardBuilders 工厂只依赖 ui 文案包 + effort 查询函数 — 用 feishu 真实文案包
-// 构造, effort 固定 'high'。
 const cards = createCardBuilders(ui, () => 'high');
 
 const PROJECTS: ControlProject[] = [
@@ -23,7 +20,6 @@ describe('buildControlPickerCard — 接管态换乘提示', () => {
   it('未接管时 body 不带"当前接管中"提示', () => {
     const spec = cards.buildControlPickerCard({ botAppId: 'bot1', projects: PROJECTS });
     expect(spec.body).not.toContain('当前接管中');
-    // 项目按钮 + 退出按钮
     expect(spec.buttons).toHaveLength(PROJECTS.length + 1);
   });
 
@@ -35,7 +31,6 @@ describe('buildControlPickerCard — 接管态换乘提示', () => {
     });
     expect(spec.body).toContain('当前接管中');
     expect(spec.body).toContain('修复登录 bug');
-    // 提示在 body 最前面 (picker hint 之前)
     expect(spec.body!.indexOf('当前接管中')).toBeLessThan(
       spec.body!.indexOf('点项目往下走'),
     );
@@ -50,7 +45,7 @@ describe('buildControlPickerCard — 接管态换乘提示', () => {
     });
     expect(spec.body).toContain('当前接管中');
     expect(spec.body).toContain('还没有可接管的项目');
-    expect(spec.buttons).toHaveLength(1); // 只剩退出按钮
+    expect(spec.buttons).toHaveLength(1);
   });
 
   it('currentAttachedTitle 为 null/缺省时行为一致', () => {
@@ -64,8 +59,6 @@ describe('buildControlPickerCard — 接管态换乘提示', () => {
   });
 });
 
-// PR #10291 review: 飞书把按钮数据原样存到平台上, /project 卡片不能把本机绝对路径放进去
-// (会带出用户名、仓库名)。生产入口 buildProjectPickerCard; 可观察结果是发给飞书的按钮数据。
 describe('buildProjectPickerCard — 按钮数据不带本机路径', () => {
   it('项目按钮只带不透明标记与显示名', () => {
     const spec = cards.buildProjectPickerCard({
@@ -126,7 +119,6 @@ describe('选项列表卡按列表排布(飞书一行一个满宽按钮, 文字�
 });
 
 describe('buildModelPickerCard — 同名模型按供应商区分', () => {
-  // 两家供应商都有一个叫 GPT-5.5 的模型: 只写模型名时,「当前」一行和选中后的回执都看不出是哪一家。
   const section = (id: string, name: string) => ({
     provider: { id, name },
     models: [{ id: 'gpt-5.5', displayName: 'GPT-5.5', efforts: [], defaultEffort: null, contextWindow: 200_000 }],
@@ -151,7 +143,6 @@ describe('buildModelPickerCard — 同名模型按供应商区分', () => {
     ]);
     expect(spec.buttons!.map((button) => button.type)).toEqual(['default', 'primary']);
     expect(spec.body).toContain(ui.cards.model.currentLine('My Relay / GPT-5.5', 'high', ''));
-    // 回执文案原样取 payload.modelLabel(见 cardActionHandler 的 model:pick)。
     expect(spec.buttons!.map((button) => button.payload?.modelLabel)).toEqual([
       'OpenAI / GPT-5.5',
       'My Relay / GPT-5.5',

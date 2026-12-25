@@ -3,16 +3,10 @@ import path from 'node:path';
 
 import { isReviewSensitiveCredentialPath } from '@cindy/maker-core';
 
-import { readReviewBranchDiff } from '../git-review/ipc.js';
 import { runGit } from '../git-review/gitRunner.js';
-import { withSessionReviewWorkspace } from '../git-review/scopeResolver.js';
+import { withSessionReviewWorkspace } from '../git-review/scopeResolverCore.js';
 import type { TouchedDir } from '../git-context/sessionDirResolver.js';
-import {
-  loadReviewBranchEvidence,
-  readReviewWorkspaceSnapshot,
-  reviewBranchBaselineIsCurrent,
-  reviewWorkspaceFingerprintIsCurrent,
-} from './reviewEvidence.js';
+import type { ReviewEvidence } from './reviewEvidence.js';
 import { repositoryHasChanges, type ReviewRepositoryEvidence } from './reviewPrompt.js';
 
 const MAX_ADDITIONAL_REPOSITORIES = 4;
@@ -21,7 +15,6 @@ export interface LoadedReviewRepository extends ReviewRepositoryEvidence {
   fingerprint: string | null;
 }
 
-/** The repository root containing an existing local directory, or null. */
 export async function resolveReviewRepoRoot(dir: string): Promise<string | null> {
   try {
     const stat = await fs.stat(dir);
@@ -36,15 +29,12 @@ export async function resolveReviewRepoRoot(dir: string): Promise<string | null>
 
 export interface SkippedReviewRepository {
   root: string;
-  /** limit: over the repository cap; unreadable: its Git evidence could not be read. */
   reason: 'limit' | 'unreadable';
 }
 
 export interface AdditionalReviewRepositories {
   repos: LoadedReviewRepository[];
-  /** Coverage gaps the Reviewer and the user must be told about. */
   skipped: SkippedReviewRepository[];
-  /** Task directories beyond the scan budget that were never resolved. */
   uncheckedDirs: number;
 }
 
@@ -56,7 +46,6 @@ interface CandidateRoot {
 
 const MAX_RESOLVED_TASK_DIRS = 40;
 const MAX_MTIME_PROBES = 200;
-/** File and commit clocks may lag the recorded tool-use time slightly. */
 const CLOCK_SKEW_MS = 2_000;
 
 function workspaceEvidencePaths(repo: ReviewRepositoryEvidence): string[] {
@@ -70,11 +59,6 @@ function workspaceEvidencePaths(repo: ReviewRepositoryEvidence): string[] {
   ].map((file) => file.path);
 }
 
-/**
- * Whether a repository the task only ran commands in changed while the task was
- * working there: an uncommitted file modified, or a commit made, after the task
- * first touched it. Unrelated edits that predate the task do not qualify.
- */
 export async function reviewRepositoryChangedSince(
   repo: ReviewRepositoryEvidence,
   since: number | null,
@@ -97,16 +81,8 @@ export async function reviewRepositoryChangedSince(
   return false;
 }
 
-/**
- * Other repositories or worktrees the task changed besides the primary one,
- * newest first. A repository qualifies only with uncommitted work or branch
- * commits that the task can be credited with: it edited files there, or the
- * changes appeared after the task first worked there. A checkout the task merely
- * read must not pull someone else's edits into the review and its follow-up fix.
- * Each one is read through the same pinned-workspace path as the primary, so
- * redaction, caps and fingerprints are identical.
- */
 export async function loadAdditionalReviewRepositories(input: {
+  evidence: Pick<ReviewEvidence, 'readReviewWorkspaceSnapshot' | 'loadReviewBranchEvidence'>;
   sourceSessionId: string;
   primaryRoot: string | null;
   touchedDirs: readonly TouchedDir[];
@@ -145,13 +121,10 @@ export async function loadAdditionalReviewRepositories(input: {
     }
     try {
       const repo = await withSessionReviewWorkspace(input.sourceSessionId, candidate.root, async () => {
-        const snapshot = await readReviewWorkspaceSnapshot(input.sourceSessionId);
+        const snapshot = await input.evidence.readReviewWorkspaceSnapshot(input.sourceSessionId);
         const workspace = snapshot?.workspace ?? null;
         if (!snapshot || !workspace || workspace.disabledReason) return null;
-        const branchEvidence = await loadReviewBranchEvidence(
-          input.sourceSessionId,
-          readReviewBranchDiff,
-        );
+        const branchEvidence = await input.evidence.loadReviewBranchEvidence(input.sourceSessionId);
         const loaded: LoadedReviewRepository = {
           root: candidate.root,
           workspace,
@@ -167,8 +140,6 @@ export async function loadAdditionalReviewRepositories(input: {
       if (!candidate.edited && !(await changedSince(repo, candidate.firstSeenAt))) continue;
       repos.push(repo);
     } catch (error) {
-      // Additional repositories widen coverage; one unreadable checkout must not
-      // abort the review of the primary deliverable, but it is a stated gap.
       skipped.push({ root: candidate.root, reason: 'unreadable' });
       input.warn?.('review additional repository skipped', {
         root: candidate.root,
@@ -183,15 +154,15 @@ export async function loadAdditionalReviewRepositories(input: {
   };
 }
 
-/** Freshness for additional repositories, with the same rules as the primary. */
 export async function additionalReviewRepositoriesAreCurrent(
   sourceSessionId: string,
   repos: readonly LoadedReviewRepository[],
+  evidence: Pick<ReviewEvidence, 'reviewWorkspaceFingerprintIsCurrent' | 'reviewBranchBaselineIsCurrent'>,
 ): Promise<boolean> {
   for (const repo of repos) {
     const current = await withSessionReviewWorkspace(sourceSessionId, repo.root, async () =>
-      (await reviewWorkspaceFingerprintIsCurrent(sourceSessionId, repo.fingerprint)) &&
-      (await reviewBranchBaselineIsCurrent(sourceSessionId, repo.branch)),
+      (await evidence.reviewWorkspaceFingerprintIsCurrent(sourceSessionId, repo.fingerprint)) &&
+      (await evidence.reviewBranchBaselineIsCurrent(sourceSessionId, repo.branch)),
     ).catch(() => false);
     if (!current) return false;
   }

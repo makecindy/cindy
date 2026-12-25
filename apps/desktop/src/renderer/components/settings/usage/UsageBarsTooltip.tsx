@@ -1,21 +1,3 @@
-/**
- * UsageBarsTooltip — 每日 token 柱图的悬停浮层 (设置 → 用量历史)。
- *
- * 取代原生 title: 原生提示由系统绘制, 无法对齐、无法配色, 模型一多就是一堵字墙。
- * 整张图只挂**一个**浮层实例, 跟随当前悬停 / 聚焦的柱子移动 (而不是每根柱子一个
- * Radix Tooltip —— 那是原来选原生 title 的理由)。
- *
- * 版式 (所有者 2026-09-26 要求「更好看、有设计感」):
- *   - 头部: 日期 (次要色) + 当日总量 (大号数字, 单位弱化)
- *   - 占比条: 与柱子同色、同顺序的横向分段, 一眼看出当天构成
- *   - 明细: 色块 · 模型名 · token · 占比, 按 token 降序, 数字等宽右对齐
- *   - 模型多于 MAX_ROWS 时折叠成「另有 N 个模型」一行, 浮层高度有上限
- *
- * 浮层走 portal + fixed 定位: 设置页滚动容器与卡片都不会裁掉它。优先放在柱图上方,
- * 上方空间不够时翻到下方; 水平方向以柱子为中心并夹在视口内。只做信息展示,
- * aria-hidden —— 柱子按钮自带完整的 aria-label。
- */
-
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -37,15 +19,11 @@ export interface UsageBarsTooltipData {
   day: string;
   tokens: number;
   segments: UsageBarsTooltipSegment[];
-  /** 当前柱子点击区域的实时测量(视口坐标),决定水平位置。 */
   measureAnchor: () => DOMRect | null;
-  /** 整个绘图区的实时测量(视口坐标),决定上下位置 —— 浮层不遮挡其它柱子。 */
   measurePlot: () => DOMRect | null;
-  /** 滚动 / 尺寸变化计数:变化时重新测量。 */
   layoutTick: number;
 }
 
-/** 行按 token 降序; 超出 MAX_ROWS 的尾部合并计数。 */
 export function tooltipRows(segments: readonly UsageBarsTooltipSegment[]): {
   rows: UsageBarsTooltipSegment[];
   hiddenCount: number;
@@ -78,7 +56,6 @@ export function UsageBarsTooltip({
   const [position, setPosition] = useState<{
     left: number;
     top: number;
-    /** 首次定位不做过渡 (否则会从视口左上角滑入), 之后在柱子间平滑跟随。 */
     glide: boolean;
   } | null>(null);
 
@@ -97,14 +74,10 @@ export function UsageBarsTooltip({
     const { width, height } = el.getBoundingClientRect();
     const viewportWidth = document.documentElement.clientWidth;
     const centerX = anchor.left + anchor.width / 2;
-    // 两个方向同一不变量:浮层整体留在视口内。宽度已由 CSS 限制在视口宽度内,
-    // 左侧边距优先(视口比浮层还窄时贴左边距,不被挤出左缘)。
     const left = Math.max(
       VIEWPORT_MARGIN_PX,
       Math.min(centerX - width / 2, viewportWidth - width - VIEWPORT_MARGIN_PX),
     );
-    // 优先放在绘图区上方,放不下翻到下方;两边都放不下(如 3× 缩放的矮窗口)就夹在视口内,
-    // 超出视口高度的部分由 max-height 截掉,头部的日期与总量始终可见。
     const bottomLimit = document.documentElement.clientHeight - VIEWPORT_MARGIN_PX;
     const above = plot.top - GAP_PX - height;
     const below = plot.bottom + GAP_PX;
@@ -152,7 +125,6 @@ export function UsageBarsTooltip({
 
       {data.tokens > 0 ? (
         <>
-          {/* 与明细同口径:前 MAX_ROWS 个模型各占一段,其余合成一段中性色,段数有上限不会被裁掉。 */}
           <div className="mt-2.5 flex h-1 gap-px overflow-hidden rounded-[2px]">
             {rows.map((s) => (
               <span

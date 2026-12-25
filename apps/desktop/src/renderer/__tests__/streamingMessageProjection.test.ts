@@ -7,6 +7,7 @@ import {
 import { HistoryViewController, HistoryViewHandoff } from '@cindy/maker-shared/message-window';
 import {
   createMessageMetadataProjection,
+  createRenderItemMetadataProjection,
   createStreamingMessageProjection,
   createWorkGroupProjection,
   createStreamingWorkGroupProjection,
@@ -37,11 +38,6 @@ function replaceTail(messages: ChatMessage[], change: Partial<ChatMessage>): Cha
 }
 
 describe('streaming history projection', () => {
-  // Unit regression for the 2026-10-21 input stalls: the ready-history path
-  // rebuilt all work groups on every text delta, bypassing the local cache.
-  // Existing cases only project raw rows. Use the production history boundary
-  // with one completed tool group and a live answer, including copied rows and
-  // authoritative timestamps, to protect both reuse and the displayed content.
   it('reuses ready history across live text updates without losing history order or corrections', async () => {
     let messages: HistoryChatMessage[] = fixture().map((message, index) => ({
       ...message,
@@ -69,7 +65,6 @@ describe('streaming history projection', () => {
     >();
     const render = (reuse = true) => {
       const snapshot = view.getSnapshot();
-      // MessageStream normalizes live rows into new objects on every batch.
       const live = messages.map((message) => ({ ...message }));
       return buildMessageStreamRenderProjection({
         historyView: view,
@@ -340,6 +335,47 @@ describe('incremental work-run grouping', () => {
     },
   );
 
+  it.each(['after user', 'after tools'] as const)(
+    'streams a thinking tail %s through the fast paths and matches full grouping',
+    (scenario) => {
+      const project = createStreamingMessageProjection();
+      const fullGroup = vi.fn(groupWorkRuns);
+      const group = createStreamingWorkGroupProjection(fullGroup);
+      const metadata = createRenderItemMetadataProjection();
+      let messages: ChatMessage[] = fixture().slice(0, -1);
+      if (scenario === 'after tools') {
+        messages.push(
+          { clientId: 'k0', role: 'thinking', content: 'Look first', thinkingDurationMs: 500 },
+          { clientId: 't2', role: 'tool_use', content: '', toolName: 'Read', toolUseId: 'tool-2' },
+          { clientId: 'r2', role: 'tool_result', content: 'read result', toolUseId: 'tool-2' },
+        );
+      }
+      messages.push({ clientId: 'k1', role: 'thinking', content: 'Plan', isStreaming: true });
+      messages = messages.map((row, index) => ({
+        ...row,
+        createdAt: new Date(1_700_000_000_000 + index * 1000).toISOString(),
+      }));
+      const build = vi.fn(() => buildRenderItems(messages));
+      const first = group(project(messages, [], build).items, true);
+      const firstMetadata = metadata(first);
+      if (scenario === 'after tools') expect(first.at(-1)?.type).toBe('work_group');
+      for (const content of ['Plan more', `Plan more\n\n# Heading\n\n${'Reason. '.repeat(600)}`]) {
+        messages = replaceTail(messages, { content });
+        const actual = group(project(messages, [], build).items, true);
+        expect(actual).toEqual(groupWorkRuns(buildRenderItems(messages).items, true));
+        expect(actual.slice(0, -1).every((item, index) => item === first[index])).toBe(true);
+        expect(metadata(actual)).toBe(firstMetadata);
+      }
+      expect(build).toHaveBeenCalledTimes(1);
+      expect(fullGroup).toHaveBeenCalledTimes(1);
+      messages = replaceTail(messages, { isStreaming: false, thinkingDurationMs: 1200 });
+      expect(group(project(messages, [], build).items, true)).toEqual(
+        groupWorkRuns(buildRenderItems(messages).items, true),
+      );
+      expect(build).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it.each([
     ['empty text', { content: ' ' }],
     ['completion seal', { turnCompleted: true }],
@@ -384,7 +420,6 @@ describe('incremental work-run grouping', () => {
     const settled = group(items, false);
     expect(settled).toEqual(groupWorkRuns(items, false));
     expect(group(items, true)).toEqual(groupWorkRuns(items, true));
-    // Remote snapshots already contain authoritative groups; do not regroup them.
     const remote = groupWorkRuns(items, false);
     expect(group(remote, true, true)).toEqual(remote);
     expect(fullGroup).toHaveBeenCalledTimes(7);

@@ -4,19 +4,52 @@ import { resolveSessionCardBody } from '../sessionCardPreview';
 import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
 import { projectSidebarSessionActivity, resolveSidebarRightStatus } from '../sidebarRightStatus';
 
-// The row takes phase/progress from a Session patch, and attention from the
-// existing ledger. In particular a new running state cannot erase an old error.
-it('feeds plugin activity into the desktop row status without changing ordinary rows', () => {
-  const page = { id: 'page', source: 'plugin-page', pluginPageActivityPhase: 'running', preview: 'Working' } as const;
-  const running = resolvePluginPageListActivity(page, null);
-  expect(running).toMatchObject({ phase: 'running', compactDetail: 'Working', attention: false });
-  const errorUnread = { sessionId: page.id, phase: 'error', attention: true, compactDetail: '' } as const;
-  const status = projectSidebarSessionActivity({
-    sessionId: page.id, liveActivity: resolvePluginPageListActivity(page, errorUnread),
-    hasAttentionNotification: false, isRunning: false, isUrgentFromContext: false, attentionKind: undefined,
+it('prioritizes the current plugin page phase over a stale unread error', () => {
+  const page = (pluginPageActivityPhase: 'running' | 'needs-interaction' | 'error', preview: string) => ({
+    id: 'page',
+    source: 'plugin-page' as const,
+    pluginPageActivityPhase,
+    preview,
   });
-  expect(resolveSidebarRightStatus(status)).toBe('error');
-  expect(resolvePluginPageListActivity({ ...page, source: 'desktop' }, null)).toBeNull();
+  const staleError = { sessionId: 'page', phase: 'error' as const, attention: true, compactDetail: '' };
+  const resolveStatus = (
+    currentPage: ReturnType<typeof page>,
+    liveActivity: typeof staleError,
+    options: { hasAttentionNotification?: boolean; attentionKind?: 'error' | 'awaiting' } = {},
+  ) => resolveSidebarRightStatus(projectSidebarSessionActivity({
+    sessionId: currentPage.id,
+    liveActivity: resolvePluginPageListActivity(currentPage, liveActivity),
+    hasAttentionNotification: options.hasAttentionNotification ?? false,
+    isRunning: false,
+    isUrgentFromContext: false,
+    attentionKind: options.attentionKind,
+  }));
+
+  expect(resolveStatus(page('error', 'Step failed'), staleError)).toBe('error');
+  expect(resolveStatus(page('running', 'Running: retry'), staleError)).toBe('running');
+  expect(resolveStatus(page('running', 'Running: retry'), staleError, {
+    hasAttentionNotification: true,
+    attentionKind: 'error',
+  })).toBe('running');
+  expect(resolveStatus(page('needs-interaction', 'Approve next step'), staleError, {
+    hasAttentionNotification: true,
+    attentionKind: 'error',
+  })).toBe('awaiting');
+  expect(resolveStatus(page('error', 'Step failed again'), staleError, {
+    hasAttentionNotification: true,
+    attentionKind: 'error',
+  })).toBe('error');
+
+  const ordinaryStatus = projectSidebarSessionActivity({
+    sessionId: 'ordinary',
+    liveActivity: { phase: 'running', attention: false, compactDetail: '' },
+    hasAttentionNotification: true,
+    isRunning: false,
+    isUrgentFromContext: false,
+    attentionKind: 'error',
+  });
+  expect(resolveSidebarRightStatus(ordinaryStatus)).toBe('error');
+  expect(resolvePluginPageListActivity({ ...page('running', 'Working'), source: 'desktop' }, null)).toBeNull();
 });
 
 describe('resolveSessionCardBody', () => {

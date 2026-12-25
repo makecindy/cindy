@@ -4,8 +4,11 @@ import { CryptoDigestAlgorithm, digestStringAsync, getRandomBytes } from 'expo-c
 import { confirmsMcpAppViewGone, McpAppController, McpAppHeightGuard, McpAppViewSlots, mcpAppFailureKey, type AppRpc } from '@cindy/maker-shared/mcp-app-controller';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { McpAppSdkCache, MCP_APPS_INVOKE, MCP_APP_CINDY_LINKS, type McpAppDocument } from '@cindy/maker-shared/mcp-apps';
-import { prepareMcpAppNativeDocument, type McpAppNativeDocument } from './mcpAppNativeDocument';
-import { isSharedTaskPeer } from '@cindy/device-link';
+import { prepareMcpAppNativeDocument, supportsNativeViewPackages, type McpAppNativeDocument } from './mcpAppNativeDocument';
+import { assertViewPackageActive, isSharedTaskPeer } from '@cindy/device-link';
+import type { DeviceLinkContextValue, MobileViewPackageLink } from '@/device-link/DeviceLinkContext';
+import { assertMobileViewPackage, mobileViewPackages, type MobileViewPackage } from './mobileViewPackage';
+import { McpAppRemoteFiles } from './mcpAppRemoteFiles';
 
 export interface McpAppViewState {
   loading: boolean;
@@ -13,7 +16,7 @@ export interface McpAppViewState {
   height: number;
   focus?: { top: number; bottom: number };
   filesUnavailable?: boolean;
-  error?: ReturnType<typeof mcpAppFailureKey> | 'mcpApps.mobileUpdateRequired' | 'mcpApps.pluginRevoked';
+  error?: ReturnType<typeof mcpAppFailureKey> | 'mcpApps.mobileUpdateRequired' | 'mcpApps.webViewUpdateRequired' | 'mcpApps.pluginRevoked';
 }
 type Invoke = (device: string, channel: string, args: unknown[], options?: { noResultCache?: boolean; preSend?: () => void }) => Promise<unknown>;
 
@@ -21,7 +24,6 @@ const viewSlots = new McpAppViewSlots();
 const sdkCache = new McpAppSdkCache(text => digestStringAsync(CryptoDigestAlgorithm.SHA256, text));
 
 export const MCP_APP_DEFAULT_HEIGHT = 320;
-/** Owned by the persistent native host, not by a virtualized message/route. */
 export class McpAppView {
   readonly id = Array.from(getRandomBytes(24), (byte) => byte.toString(16).padStart(2, '0')).join('');
   readonly bridgeKey = Array.from(getRandomBytes(24), (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -37,7 +39,6 @@ export class McpAppView {
   private readonly heightCacheKey: string;
   private readonly heights = getMobileHeights();
   private hasSize = false;
-  // The execution Host sends the tool result only once during a View's lifetime.
   private resultDelivered = false;
   private pagePhase: 'static' | 'initializing' | 'ready' = 'static';
   private fallbackTimer?: ReturnType<typeof setTimeout>;
@@ -46,9 +47,14 @@ export class McpAppView {
   private measuringWithKeyboard = false;
   private readonly heightGuard = new McpAppHeightGuard(() => console.warn('[mcp-apps] App height feedback loop bounded'));
   private closePromise?: Promise<void>;
+  private readonly packageAbort = new AbortController();
+  private packageLink?: MobileViewPackageLink;
+  private readonly owner = getMobileAuthOwner();
+  private files?: McpAppRemoteFiles;
+  private delivery = Promise.resolve();
 
   constructor(
-    invoke: Invoke, deviceId: string, sessionId: string, clientId: string,
+    private readonly invoke: Invoke, private readonly deviceId: string, sessionId: string, clientId: string,
     private readonly changed: () => void,
     private readonly removed: () => void,
     openLink: (url: string, isCurrent?: () => boolean) => Promise<void>, _ownerGeneration: number, placeholder = MCP_APP_DEFAULT_HEIGHT,
@@ -56,11 +62,12 @@ export class McpAppView {
     getUserCloseEpoch?: (device: string) => number,
     onUserClose?: (device: string, listener: () => void) => () => void,
     readonly isPageSession = false,
+    preparePackageLink?: DeviceLinkContextValue['prepareViewPackageLink'],
   ) {
     this.heightCacheKey = JSON.stringify([deviceId, sessionId, clientId]);
     this.placeholder = placeholder;
     this.state = { loading: true, height: placeholder };
-    const sdkOwner = getMobileAuthOwner();
+    const sdkOwner = this.owner;
     let linkEpoch: number | undefined;
     const currentLinkEpoch = () => getUserCloseEpoch?.(deviceId);
     const released = () => viewSlots.released(sdkOwner, deviceId, deviceId);
@@ -78,13 +85,30 @@ export class McpAppView {
           if (request.op === 'open' || request.op === 'open-session') {
             const context = { ...request.context as Record<string, unknown>,
               ...(isSharedTaskPeer(deviceId) ? {} : { [MCP_APP_CINDY_LINKS]: true }) };
-            return invoke(deviceId, MCP_APPS_INVOKE, [id, { ...request, context }], { noResultCache: true, preSend });
+            const open = async () => {
+              if (isPlugin && preparePackageLink && supportsNativeViewPackages() && !isSharedTaskPeer(deviceId)) {
+                this.packageLink?.dispose();
+                this.packageLink = await preparePackageLink(deviceId, preSend, () => { void this.close(); });
+                try {
+                  preSend();
+                  this.packageLink?.assertCurrent();
+                } catch (error) {
+                  this.packageLink?.dispose();
+                  this.packageLink = undefined;
+                  throw error;
+                }
+              }
+              const files = isPlugin && request.op === 'open' && !isSharedTaskPeer(deviceId) ? { files: 1 } : {};
+              return invoke(deviceId, MCP_APPS_INVOKE,
+                [id, { ...request, context, ...(this.packageLink ? { viewPackage: 1 } : {}), ...files }],
+                { noResultCache: true, preSend: this.packageLink?.assertCurrent ?? preSend });
+            };
+            return open();
           }
           if (request.op === 'poll') return invoke(deviceId, MCP_APPS_INVOKE, [id, request], { noResultCache: true });
           const result = invoke(deviceId, MCP_APPS_INVOKE, [id, request]);
           if (request.op !== 'teardown') return result;
           return result.catch(error => {
-            // Also applies to a temporary View retired during an SDK source fallback.
             if (confirmsMcpAppViewGone(error)) released();
             throw error;
           });
@@ -109,16 +133,19 @@ export class McpAppView {
       }, sessionId, clientId,
       (message) => {
         if (this.disposed) return;
+        const files = this.files;
+        if (files) {
+          this.delivery = this.delivery.then(async () => {
+            const resolved = await files.resolve(message);
+            if (!this.disposed && !this.closing) this.deliver(resolved);
+          }).catch(() => {});
+          return;
+        }
         if (!this.closing && hasExecutionComputerFile(message)) {
           this.localFilesUnavailable();
           return;
         }
-        if (message.method === 'ui/notifications/tool-result' || message.method === 'ui/notifications/tool-cancelled') {
-          this.resultDelivered = true;
-          this.scheduleMeasurementFallback();
-        }
-        const serialized = JSON.stringify(JSON.stringify(message)).replace(/</g, '\\u003c');
-        this.inject?.(`window.dispatchEvent(new MessageEvent('message',{data:JSON.parse(${serialized}),source:window}));true;`);
+        this.deliver(message);
       },
       (message) => {
         if (this.closing) return;
@@ -136,17 +163,12 @@ export class McpAppView {
         }
         if (!this.isPageSession && message.method === 'ui/notifications/size-changed' &&
             typeof message.params?.height === 'number' && Number.isFinite(message.params.height) && message.params.height > 0) {
-          // After result delivery, retain the previous height throughout a new handshake.
           if (!this.width || (this.pagePhase === 'initializing' && this.resultDelivered)) return;
           const keyboardVisible = Keyboard.isVisible?.() === true;
           if (this.measuringWithKeyboard !== keyboardVisible) {
             this.heightGuard.reset();
             this.measuringWithKeyboard = keyboardVisible;
           }
-          // WebKit rounds the layout width to whole CSS pixels. A 369⅓ pt slot
-          // showing 369 CSS px needs slightly more than one point per CSS px.
-          // Only compensate a short viewport at the current width; an App may
-          // omit width or report a preferred width unrelated to its viewport.
           const cssWidth = message.params.width;
           const needsScale = Platform.OS === 'ios' && typeof cssWidth === 'number' &&
             cssWidth > 0 && cssWidth === Math.round(this.width) && cssWidth < this.width;
@@ -174,6 +196,14 @@ export class McpAppView {
     );
   }
 
+  private deliver(message: AppRpc): void {
+    if (message.method === 'ui/notifications/tool-result' || message.method === 'ui/notifications/tool-cancelled') {
+      this.resultDelivered = true;
+      this.scheduleMeasurementFallback();
+    }
+    const serialized = JSON.stringify(JSON.stringify(message)).replace(/</g, '\\u003c');
+    this.inject?.(`window.dispatchEvent(new MessageEvent('message',{data:JSON.parse(${serialized}),source:window}));true;`);
+  }
   subscribe(listener: (state: McpAppViewState) => void): () => void {
     this.listeners.add(listener);
     listener(this.state);
@@ -222,8 +252,48 @@ export class McpAppView {
       });
       if (!document || this.closing) return;
       if (document.transport === 'sandbox') throw new Error('MCP_APP_INVALID_DOCUMENT');
-      const nativeDocument = await prepareMcpAppNativeDocument(document, this.bridgeKey, this.isPageSession);
+      if (document.files === 1 && this.isPlugin && !this.isPageSession && !isSharedTaskPeer(this.deviceId)) {
+        const sessionId = this.controller.sessionId;
+        this.files = new McpAppRemoteFiles(document.viewId, (token, offset) =>
+          this.invoke(this.deviceId, MCP_APPS_INVOKE, [sessionId, { op: 'file-read', viewId: document.viewId, token, offset }], {
+            noResultCache: true,
+            preSend: () => {
+              if (this.closing || !isMobileAuthOwnerCurrent(this.owner)) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+            },
+          }));
+      }
+      const descriptor = document.viewPackage;
+      const link = this.packageLink;
+      const signal = this.packageAbort.signal;
+      let content: MobileViewPackage | undefined;
+      if (descriptor) {
+        if (!link || !supportsNativeViewPackages()) throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+        if (document.html) throw new Error('MCP_APP_INVALID_VIEW_PACKAGE');
+        assertMobileViewPackage(descriptor);
+        const fields = { viewId: document.viewId, ticket: descriptor.ticket };
+        link.assertCurrent();
+        content = await mobileViewPackages.get(this.owner, this.deviceId, descriptor, signal,
+          (offset, timeoutMs, blockSignal) => link.invoke(this.controller.sessionId, { op: 'package-read', ...fields, offset },
+            timeoutMs, blockSignal));
+        assertViewPackageActive(signal);
+        const ready = await link.invoke(this.controller.sessionId, { op: 'package-ready', ...fields }, 2_600, signal);
+        if ((ready as { ok?: unknown } | null)?.ok !== true) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+        assertViewPackageActive(signal);
+        link.assertCurrent();
+      } else {
+        link?.dispose();
+        this.packageLink = undefined;
+      }
+      const prepare = content
+        ? prepareMcpAppNativeDocument(document, this.bridgeKey, this.isPageSession, content)
+        : prepareMcpAppNativeDocument(document, this.bridgeKey, this.isPageSession);
+      const nativeDocument = await prepare.catch(error => {
+        if (descriptor && /HTML_PREVIEW_START_FAILED|MCP_APP_NATIVE_UPDATE_REQUIRED/.test(String(error)))
+          throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+        throw error;
+      });
       if (this.closing) { await nativeDocument.close(); return; }
+      try { this.packageLink?.assertCurrent(); } catch (error) { await nativeDocument.close(); throw error; }
       this.document = document;
       this.nativeDocument = nativeDocument;
       this.changed();
@@ -234,6 +304,10 @@ export class McpAppView {
     try {
       const envelope = JSON.parse(data) as { key?: string; message: AppRpc };
       if (envelope.key !== this.bridgeKey) return;
+      if (envelope.message.method === 'ui/notifications/sandbox-webview-update-required') {
+        this.fail(new Error('MCP_APP_WEBVIEW_UPDATE_REQUIRED'));
+        return;
+      }
       if (envelope.message.method === 'ui/notifications/cindy-mobile-focus') {
         if (this.closing) return;
         const rect = envelope.message.params;
@@ -256,6 +330,11 @@ export class McpAppView {
   fail(error: unknown): void {
     if (this.closing) return;
     if (/MCP_APP_FILES_LOCAL_ONLY/.test(String(error))) { this.localFilesUnavailable(); return; }
+    if (/MCP_APP_WEBVIEW_UPDATE_REQUIRED/.test(String(error))) {
+      this.update({ loading: false, ready: undefined, error: 'mcpApps.webViewUpdateRequired' });
+      void this.close();
+      return;
+    }
     this.update({ loading: false, ready: undefined, error: /MCP_APP_NATIVE_UPDATE_REQUIRED/.test(String(error))
       ? 'mcpApps.mobileUpdateRequired' : this.isPlugin && /MCP_PLUGIN_UNAVAILABLE|MCP_APP_SERVER_CHANGED|MCP_APP_VIEW_UNAVAILABLE/.test(String(error))
         ? 'mcpApps.pluginRevoked' : mcpAppFailureKey(error) });
@@ -266,12 +345,13 @@ export class McpAppView {
   }
   private async closeView(): Promise<void> {
     this.closing = true;
+    this.packageAbort.abort();
+    this.packageLink?.dispose();
     clearTimeout(this.fallbackTimer);
-    // Keep the same root-owned WebView and its callback alive. No RPC/HTTP
-    // teardown completion can extend the native disposal deadline indefinitely.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<void>((resolve) => { timer = setTimeout(resolve, 1_000); });
     this.controller.prepareNativeClose();
+    if (this.document?.viewPackage) void this.nativeDocument?.close().catch(() => {});
     this.changed();
     try {
       await Promise.race([this.controller.close().catch(() => {}), deadline]);
@@ -286,7 +366,6 @@ export class McpAppView {
   }
 }
 
-/** Never deliver execution-computer-only file links to a native View that cannot serve them. */
 function hasExecutionComputerFile(message: AppRpc): boolean {
   let budget = 50_000;
   const visit = (value: unknown, depth: number): boolean => {

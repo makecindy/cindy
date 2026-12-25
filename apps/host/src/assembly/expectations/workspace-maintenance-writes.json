@@ -1,0 +1,7 @@
+{
+  "replyChannels": [
+    "local-db:bots:workspace-migration:restart",
+    "local-db:bots:workspace-migration:restart-outcome",
+    "local-db:bots:workspace-migration:schedule"
+  ]
+}

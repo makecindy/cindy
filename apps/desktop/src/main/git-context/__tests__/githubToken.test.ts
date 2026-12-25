@@ -1,11 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：调用 readGithubTokenDetailed，验证 PR 状态与 GitHub 读取链路与插件网络/连接检测一致，统一按 本地 gh CLI → Cindy GitHub App → 备用插件 PAT 顺序解析并标记非敏感 source，且切账号时拒绝跨账号凭证泄漏。
- * - Bug／规则依据：本机残留过期备用 github_pat 时，旧插件优先顺序导致 PR 状态全量 403 而插件和连接检测仍走 gh CLI 正常；统一后普通用户仅登录 GitHub App 同样自动回落可用。
- * - 现有覆盖缺口：此前单测锁定的是与 networkSlot 相反的 PAT 优先顺序，且未覆盖 GitHub App 优先于备用 PAT 与非敏感 source 标注。
- * - 最小失败输入：同时存在本地 gh token 与旧备用 github_pat 时，必须返回 gh token；无 gh 且同时存在 GitHub App 与旧备用 PAT 时，必须返回 GitHub App token。
- * - tier：unit（纯内存 mock，无外部进程）。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({

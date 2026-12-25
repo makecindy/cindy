@@ -98,7 +98,7 @@ describe('signed OAuth transport with explicit peer trust', () => {
       expect(JSON.stringify(await context.host.request('desktop', frame))).not.toContain(
         'synthetic-private-result',
       );
-      expect(context.request).toHaveBeenCalledTimes(1); // identical retry returns the cached ciphertext, without replaying work
+      expect(context.request).toHaveBeenCalledTimes(1);
     },
   );
   it('rejects the former raw v1 transport', async () => {
@@ -326,8 +326,6 @@ describe('signed OAuth transport with explicit peer trust', () => {
     await expect(
       authenticateOauthController({
         ...f.options,
-        // Compare against the fixture clock. Using the wall clock here can
-        // advance past the fixture's frozen value between setup and assertion.
         target: { ...f.target, expiresAtMs: f.options.now() - 1 },
       }),
     ).rejects.toThrow();

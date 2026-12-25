@@ -69,8 +69,6 @@ describe('useProportionalWidth resize hot path', () => {
     expect(latestBand).toBe(3);
     expect(latestCompact).toBe(false);
 
-    // Feedback #12, unit tier. A fresh profile retains the standard column at
-    // any pane size. Resizing stays in CSS without rerendering the session.
     for (const pane of [1200, 1400, 1600, 2400]) {
       measuredWidth = pane;
       act(() => {
@@ -121,6 +119,28 @@ describe('useProportionalWidth resize hot path', () => {
     expect(renders).toBe(renderCountAfterBreakpoint);
   });
 
+  it('saves and resets selection menu placement independently of the layout width', () => {
+    localStorage.setItem('chat.selectionMenuPlacement', 'unknown');
+    localStorage.setItem('chat.layoutWidthPercent', '80');
+    let controls: ReturnType<typeof useChatLayoutPreference>;
+    function Harness() {
+      controls = useChatLayoutPreference();
+      return <span>{controls.selectionMenuPlacement}</span>;
+    }
+    const { container, unmount } = render(<Harness />);
+    expect(container.textContent).toBe('auto');
+    act(() => controls.setSelectionMenuPlacement('below'));
+    expect(container.textContent).toBe('below');
+    expect(localStorage.getItem('chat.selectionMenuPlacement')).toBe('below');
+    unmount();
+    const next = render(<Harness />);
+    expect(next.container.textContent).toBe('below');
+    act(() => controls.setSelectionMenuPlacement('auto'));
+    expect(next.container.textContent).toBe('auto');
+    expect(localStorage.getItem('chat.selectionMenuPlacement')).toBeNull();
+    expect(localStorage.getItem('chat.layoutWidthPercent')).toBe('80');
+  });
+
   it('applies the live wide preference, bounds narrow panes and falls back from invalid saved ratios', () => {
     measuredWidth = 1600;
     localStorage.setItem('chat.layoutMode', 'wide');
@@ -155,15 +175,11 @@ describe('useProportionalWidth resize hot path', () => {
     expect(message()).toBe('750px');
     expect(localStorage.getItem('chat.layoutWidthPercent')).toBe('25');
 
-    // Other windows write the same native storage keys. An older queued event
-    // cannot override the current value. No app restart/migration is needed.
     act(() => {
       localStorage.setItem('chat.layoutWidthPercent', '100');
       window.dispatchEvent(new StorageEvent('storage', { key: 'chat.layoutWidthPercent', newValue: '50' }));
     });
     expect(message()).toBe('1500px');
-    // Feedback #12, unit tier. The 700px compact breakpoint used to drop 60px
-    // of content between adjacent sizes. Verify both ends of the padding ramp.
     for (const [pane, expected] of [[699, 659], [700, 660], [701, 660.5], [819, 719.5], [820, 720], [821, 721]]) {
       measuredWidth = pane;
       act(() => notifyResize?.(

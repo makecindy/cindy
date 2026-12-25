@@ -5,10 +5,6 @@ import { useState } from 'react';
 
 import { handOffTabFromCard } from '../focusTraversal';
 
-/**
- * 模拟底栏形态：触发器、紧随其后的浮层宿主（卡内若干可聚焦元素）、
- * 宿主之后的下一枚 chip —— 与底栏修复后的 DOM 顺序一致。
- */
 function CardHarness({ extraInsideMiddle }: { extraInsideMiddle?: boolean }) {
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   return (
@@ -61,14 +57,10 @@ describe('handOffTabFromCard', () => {
     const cardRoot = document.getElementById('card-root')!;
     document.getElementById('card-region')!.focus();
     expect(handOffTabFromCard(cardRoot, { shiftKey: false })).toBe(false);
-    // 调用方不 preventDefault，浏览器按自然 Tab 顺序移动焦点（jsdom 不执行 Tab 默认
-    // 行为，无法在单测里模拟自然移动；出卡方向的移动由上面两条边缘用例直接断言）。
     expect(document.activeElement).toBe(document.getElementById('card-region'));
   });
 
   it('display:none 容器里的按钮不会被当成焦点目标（缓存不吞 Tab）', () => {
-    // 回归（Greptile P1）：隐藏判定记忆化曾把「尚未发现外层隐藏」的中间包装层缓存为
-    // 可见；同一容器里的第二个按钮命中过期缓存后，隐藏按钮被当成出卡目标 → Tab 被吞。
     render(
       <>
         <button type="button" id="usage-chip">用量明细</button>
@@ -89,7 +81,6 @@ describe('handOffTabFromCard', () => {
     const cardRoot = document.getElementById('card-root')!;
     document.getElementById('card-last')!.focus();
     expect(handOffTabFromCard(cardRoot, { shiftKey: false })).toBe(true);
-    // 焦点必须越过 display:none 的两个按钮，落到可见的下一枚 chip。
     expect(document.activeElement).toBe(document.getElementById('ctx-chip'));
   });
 
@@ -99,7 +90,6 @@ describe('handOffTabFromCard', () => {
     document.getElementById('card-region')!.focus();
     const walkerSpy = vi.spyOn(document, 'createTreeWalker');
     expect(handOffTabFromCard(cardRoot, { shiftKey: false })).toBe(false);
-    // 全文档扫描的标志是被 walk 到 documentElement；卡中间只应 walk 卡根。
     for (const call of walkerSpy.mock.calls) {
       expect(call[0]).toBe(cardRoot);
     }

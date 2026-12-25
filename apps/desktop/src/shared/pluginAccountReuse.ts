@@ -1,5 +1,3 @@
-/** Host-owned references to the current owner's connected accounts and saved credentials.
- * These types contain no token, client secret or authorization response. */
 export interface GhostOauthAccountReference {
   instanceKey: string;
   secretKey: string;
@@ -22,7 +20,6 @@ export interface GhostReusableSavedCredential extends GhostSavedCredentialRefere
   scopes: string[];
 }
 
-/** A marker alone grants nothing: only the Host can write the companion reference. */
 export const GHOST_SAVED_CREDENTIAL_MARKER = 'cindy:host-injected-saved-credential:v1';
 
 export const ghostSavedCredentialReferenceKey = (key: string) => `${key}-reused-credential`;

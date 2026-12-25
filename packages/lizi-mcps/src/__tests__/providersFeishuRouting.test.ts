@@ -22,8 +22,6 @@ function setup(getOwnerOpenId: FeishuBotMcpHostDeps['getOwnerOpenId'] = async ()
 }
 
 describe('Feishu notification session attribution', () => {
-  // #6439: worker DB owner lookup is asynchronous. The real MCP handler must
-  // pass a resolved recipient to both send paths, never a Promise (unit tier).
   it('awaits the owner before sending a file', async () => {
     const { sendFile, callFile } = setup();
     await callFile();
@@ -34,7 +32,6 @@ describe('Feishu notification session attribution', () => {
     await Promise.all(['session-a', 'session-b'].map((sessionId) => runWithLiziMcpSessionContext(
       { agentKind: 'codex', workingDir: '/tmp/task', sessionId }, call,
     )));
-    // 第 4 个参数是当前 tool-call 的 session ctx(宿主据此选出站 bot)。
     expect(sendMessage).toHaveBeenCalledWith('ou_owner', 'hello', 'session-a', expect.objectContaining({ sessionId: 'session-a' }));
     expect(sendMessage).toHaveBeenCalledWith('ou_owner', 'hello', 'session-b', expect.objectContaining({ sessionId: 'session-b' }));
   });

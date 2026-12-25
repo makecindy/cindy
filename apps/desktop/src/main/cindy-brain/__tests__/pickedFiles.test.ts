@@ -6,8 +6,6 @@ import { importPickedFiles, type PickedFilesDeps } from '../pickedFiles.js';
 import { LibraryVault } from '../libraryVault.js';
 import { GHOST_CINDY_DEPOSIT_MAX_BYTES } from '../../../shared/ghost.js';
 
-// B2 production importer, tier: unit. Existing pick tests only cover dialog consent.
-// Minimum failures: a normal file, an oversize sparse file, and cancellation during streaming.
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true }))); });
 async function fixture() {
@@ -28,9 +26,6 @@ async function fixture() {
   };
   return { root, deps, deposit, progress };
 }
-// PR #7924: 42-character generated prefix left only 22 characters for a source name.
-// Unit through importPickedFiles + real LibraryVault; old short-name fixture missed rejection.
-// PR #7924 round 2: a valid 212-character directory leaves only 43 characters for the generated filename.
 it.each([
   { name: 'note.txt', directory: 'imports' },
   { name: 'quarterly-financial-report-2026-final.txt', directory: 'imports' },
@@ -59,7 +54,6 @@ it('stages media from a held handle, sniffs bytes and cleans the private staging
   expect(deposit).toHaveBeenCalledTimes(1);
 });
 
-// Same deposit_media byte rules: an ID3 tag beyond the initial probe must not hide a valid MPEG frame.
 it('uses the shared bounded MP3 probe for a picked audio file with embedded artwork', async () => {
   const { root, deps } = await fixture();
   const tagSize = 65536;
@@ -71,9 +65,6 @@ it('uses the shared bounded MP3 probe for a picked audio file with embedded artw
   expect(await importPickedFiles(deps, 'plugin', [file], { into: 'media', assertCurrent() {} })).toMatchObject({ ok: true, files: [{ mimeType: 'audio/mpeg' }] });
 });
 
-// #7924 / 4420767928: importer must return committed refs when a later selection
-// fails. Single-file cases missed this. Unit: a valid first file then unsupported
-// media / failed Library write / missing source; no automatic deletion of user data.
 it.each(['media', 'library', 'missing'] as const)('returns partial refs on %s failure', async (kind) => {
   const { root, deps } = await fixture();
   const first = path.join(root, 'first.png');
@@ -96,8 +87,6 @@ it.each(['media', 'library', 'missing'] as const)('returns partial refs on %s fa
     .toEqual(await fs.readFile(first));
 });
 
-// Partial-error refs must never escape an invalidated owner/install, even after a
-// successful deposit. Unit through the same importer with a revoking host assertion.
 it('does not return partial refs after the owner or selection becomes invalid', async () => {
   const { root, deps } = await fixture();
   const file = path.join(root, 'first.png');

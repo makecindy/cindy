@@ -1,10 +1,3 @@
-/**
- * blobStore.test.ts — cindy-media 字节仓单测。
- * 覆盖:内容寻址写入(指纹/分桶/幂等去重)、URL 形状校验(指纹正则 + 扩展名
- * 白名单,爬目录类输入一律拒)、resolveSafe 仓内双保险、读回一致性。
- * 文件落 os.tmpdir() 临时目录并收尾清理(规则 23:凭证不入仓同族约束)。
- */
-
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -46,8 +39,6 @@ const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
 const PNG_HASH = createHash('sha256').update(PNG_BYTES).digest('hex');
 
 beforeAll(async () => {
-  // Match the store's native realpath, including Windows 8.3 and macOS /var aliases,
-  // so the replacement-race fixtures still intercept the actual file access.
   tmpUserData = await fsp.realpath(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-media-test-')));
   scratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-media-scratch-'));
 });
@@ -248,7 +239,6 @@ describe('writeBlob(已存在副本核验与自愈)', () => {
     }
   });
 
-  // Always exercise the rejection guards, including hosts without file-link privileges.
   it.each(['link', 'rename'] as const)('%s 分支:注入 symlink 元数据仍拒绝,不读取或改写目标', async (mode) => {
     const sample = hashedPng(`injected-symlink-${mode}`);
     seedDest(sample.dest, sample.buffer);
@@ -514,13 +504,13 @@ describe('parseBlobUrl / resolveSafe(取件形状校验)', () => {
 
   it('指纹形状不合 / 扩展名不在白名单 / 其它 host 一律拒', () => {
     for (const bad of [
-      'cindy-media://blobs/short.png', // 非 64 位指纹
-      `cindy-media://blobs/${PNG_HASH.toUpperCase()}.png`, // 大写不收
-      `cindy-media://blobs/${PNG_HASH}.exe`, // 扩展名白名单外
-      `cindy-media://blobs/${PNG_HASH}`, // 无扩展名
-      `cindy-media://other/${PNG_HASH}.png`, // 未知 host
-      'cindy-media://blobs/../../secrets.png', // 爬目录企图(形状即拒)
-      `xdt-image://blobs/${PNG_HASH}.png`, // 别家协议
+      'cindy-media://blobs/short.png',
+      `cindy-media://blobs/${PNG_HASH.toUpperCase()}.png`,
+      `cindy-media://blobs/${PNG_HASH}.exe`,
+      `cindy-media://blobs/${PNG_HASH}`,
+      `cindy-media://other/${PNG_HASH}.png`,
+      'cindy-media://blobs/../../secrets.png',
+      `xdt-image://blobs/${PNG_HASH}.png`,
       'not-a-url',
     ]) {
       expect(blobStore.parseBlobUrl(bad)).toBeNull();
@@ -556,8 +546,6 @@ describe('parseBlobUrl / resolveSafe(取件形状校验)', () => {
 });
 
 describe('readFile(读回一致性)', () => {
-  // #8673 / unit: write/read the real byte store with a valid RGBA PNG containing
-  // transparent and semitransparent pixels. Existing fixtures are only headers.
   it('保留原生输出 PNG 的透明与半透明像素字节', async () => {
     const transparentPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4zwAC/xsACn8Cf0Yvh0oAAAAASUVORK5CYII=', 'base64');
     const result = await blobStore.writeBlob({ buffer: transparentPng, mimeType: 'image/png' });

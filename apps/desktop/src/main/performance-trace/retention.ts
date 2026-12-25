@@ -4,7 +4,6 @@ import { isFormattedUploadCode } from '../../shared/logUpload';
 
 export const TRACE_RETENTION_MS = 7 * 86400_000;
 
-/** Only generated report directories under the captured owner root are eligible. */
 export async function cleanupTraceReports(
   root: string,
   canRemove: (id: string) => boolean,
@@ -21,15 +20,12 @@ export async function cleanupTraceReports(
         if (now - info.mtimeMs < TRACE_RETENTION_MS || !canRemove(entry.name)) continue;
         await rm(dir, { recursive: true, force: true });
       } catch {
-        // A busy/missing directory must not prevent other expired reports from being removed.
       }
     }
   } catch {
-    // No recordings yet, or temporarily inaccessible; retry on the next maintenance tick.
   }
 }
 
-/** Independent of recording: sweep on service startup and hourly while the app runs. */
 export function startTraceRetention(sweep: () => Promise<void>): () => void {
   let pending = false;
   const run = async () => {

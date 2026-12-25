@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import * as React from 'react';
 import { useTranslation } from 'react-i18next';
 import ts from 'typescript';
+import { isFirstHistoryDetailLoad } from '@cindy/maker-shared/message-window';
 import { i18n } from '@/i18n';
 import { logUnhandledRenderItem } from '@/session/assertNever';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
@@ -10,9 +11,6 @@ import { buildMessageHierarchyLayout } from '@/session/messageHierarchyLayout';
 import { formatLocalizedDuration } from '@/session/sessionDurationFormat';
 import { iconSize, iconStroke, lightColors } from '@/theme/tokens';
 
-// Run the actual internal components without loading the native message-list
-// host or unrelated viewers. Only native view surfaces and unrelated children
-// are adapted; routing, folding, account/device keys, and React hooks stay real.
 export const rendererSource = ts.createSourceFile('MessageRenderer.tsx', readFileSync(resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 export function rendererFunction(name: string): ts.FunctionDeclaration | ts.FunctionExpression {
   let found: ts.FunctionDeclaration | ts.FunctionExpression | undefined;
@@ -46,15 +44,16 @@ export function collaborationRenderer() {
   const state = { accountGeneration: 1 };
   const declarations = ['RenderItemView', 'SubagentCard', 'CollabCardShell', 'FoldablePanel', 'Rail', 'OrcaCollabCard', 'agentTaskStatusLabel']
     .map(name => rendererFunction(name).getText(rendererSource)).join(String.fromCharCode(10));
-  const bindings = { useMemo: React.useMemo, useState: React.useState, useEffect: React.useEffect, useCallback: React.useCallback, useTranslation, i18n, View, Text, useTheme: () => ({ colors: lightColors }),
+  const bindings = { useId: React.useId, useMemo: React.useMemo, useState: React.useState, useEffect: React.useEffect, useCallback: React.useCallback, useContext: React.useContext, TurnTopAnchorReleaseContext: React.createContext(null), useTranslation, i18n, View, Text, useTheme: () => ({ colors: lightColors }),
     useThemedStyles: () => ({}), makeStyles: () => ({}),
     useAuth: () => ({ accountGeneration: state.accountGeneration }),
     useRecyclingState: React.useState, useFoldableExpandedState,
     buildMessageHierarchyLayout, formatLocalizedDuration, iconSize, iconStroke,
     Bot: () => null, ChevronDown: () => null, ChevronRight: () => null,
-    FoldableHeaderButton: Header, logUnhandledRenderItem,
-    // 这些协作卡片都不是本机刚发出的消息。
-    localSendStartedAt: () => null,
+    FoldableHeaderButton: Header, FoldBodyReveal: View, playHaptic: () => {}, logUnhandledRenderItem,
+    CompanionEntering: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
+    localSendStartedAt: () => null, isFirstHistoryDetailLoad,
+    CompactActivityIndicator: () => React.createElement('progress'),
     MessageBubble: ({ item }: { item: { message: { body: string } } }) => React.createElement('span', null, item.message.body),
   };
   return { state, ...executeRenderer<Record<'RenderItemView' | 'SubagentCard' | 'OrcaCollabCard', React.ComponentType<any>>>(declarations

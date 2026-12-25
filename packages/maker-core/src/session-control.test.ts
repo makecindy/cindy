@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { Session } from './session.js';
+import { toSessionDispatchOutcome } from './session-send-outcome.js';
 import { TurnDispatchRejectedError, type AgentSessionHandle } from './agents/base-agent.js';
 import type {
   AgentEvent,
@@ -111,8 +112,6 @@ function waitForSessionEvent(session: Session, type: AgentEvent['type']): Promis
 }
 
 describe('Session graceful-stop control state', () => {
-  // #7259: pre-dispatch snapshots need the reservation's cancellation signal.
-  // Unit tier; a suspended acceptance hook exposes the missing cancellation.
   it('aborts acceptance preparation and never dispatches after Stop', async () => {
     const stub = createHandle();
     const sendSpy = vi.spyOn(stub.handle, 'send');
@@ -508,7 +507,6 @@ describe('Session graceful-stop control state', () => {
       input: {},
     }));
     await vi.waitFor(() => {
-      // Both permissions block, but neither identifies the running tool.
       expect(session.getTurnControlSnapshot().pendingInteractionCount).toBe(2);
     });
 
@@ -518,7 +516,6 @@ describe('Session graceful-stop control state', () => {
     });
     expect(stub.requestGracefulStop).not.toHaveBeenCalled();
 
-    // Keep the deliberately hanging interaction promises referenced until the assertion completes.
     expect(pendingInteractions).toHaveLength(2);
   });
 
@@ -693,6 +690,21 @@ describe('Session current-generation terminal observation', () => {
     });
     expect(session.getTurnGeneration()).toBe(1);
     expect(session.getObservedCurrentTurnTerminal()).toEqual({ kind: 'done', generation: 1 });
+  });
+
+  it('preserves context recovery guidance through Session rejection', async () => {
+    const stub = createHandle();
+    const session = createSession(stub);
+    stub.handle.send = vi.fn(async () => {
+      throw new TurnDispatchRejectedError('private recovery details', { diagnostic: 'pi-retry-context-unavailable' });
+    });
+
+    const result = await session.send('Retry');
+    expect(result).toEqual({ accepted: false, reason: 'provider-rejected-before-dispatch', diagnostic: 'pi-retry-context-unavailable' });
+    expect(toSessionDispatchOutcome(result, 'desktop/retry')).toMatchObject({
+      dispatched: false,
+      message: '[PI_RETRY_CONTEXT_UNAVAILABLE] Your message was not sent. Pi could not confirm enough context space to retry the incomplete response. Compact the task or continue in a new task.',
+    });
   });
 
   it('promotes a prior-generation terminal that arrives while a later send is rejected', async () => {
@@ -1134,8 +1146,6 @@ describe('Session current-generation terminal observation', () => {
       },
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    // In-flight error after N already observed error is N+1 start-failure.
-    // Leftover fence only applies to terminals attributed to a prior generation.
     expect(session.getObservedCurrentTurnTerminal()).toMatchObject({
       kind: 'error',
       generation: 2,
@@ -1378,7 +1388,6 @@ describe('Session current-generation terminal observation', () => {
   });
 });
 
-// Session tier: an observer can reject a reservation before the provider sees it.
 it('releases a throwing reservation observer so the next Session send can start', async () => {
   const stub = createHandle();
   const session = createSession(stub);
@@ -1392,14 +1401,6 @@ it('releases a throwing reservation observer so the next Session send can start'
   } finally { await session.close(); }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：Session.send() 统一调用 beforeTurn(session, signal)；验证其在
-//   beforeProviderStart/onAccepted/handle.send 之前执行，非取消错误阻断发送（含 IM 直发路径），
-//   且等待期间被 signal 取消时返回 cancelled-before-dispatch 并释放 reservation。
-// - 规则依据：本机 ACP 延迟 worktree 全量检出必须守住所有 Session.send 公共入口，防止 IM 等直发绕过。
-// - 现有覆盖缺口：此前无用例验证 beforeTurn 接收 reservation abort signal 并在失败/取消时阻断派发。
-// - 最小失败输入：beforeTurn 抛检出失败错误，或在等待期间外部 signal abort。
-// - tier：unit（进程内 Session + fake handle）。
 it('gates Session.send on beforeTurn with abort signal across all callers', async () => {
   const stub = createHandle();
   const handleSend = vi.spyOn(stub.handle, 'send');
@@ -1452,5 +1453,26 @@ it('gates Session.send on beforeTurn with abort signal across all callers', asyn
     expect(handleSend).toHaveBeenCalledTimes(1);
   } finally {
     await session.close();
+  }
+});
+
+it('calls onProviderDispatchRejected only for TurnDispatchRejectedError when cancellation coincides with failure', async () => {
+  for (const kind of ['rejected', 'unknown'] as const) {
+    const ac = new AbortController();
+    const onProviderDispatchRejected = vi.fn();
+    const stub = createHandle();
+    stub.handle.send = vi.fn(async () => {
+      ac.abort(new Error('cancelled mid-send'));
+      if (kind === 'rejected') throw new TurnDispatchRejectedError('provider rejected after cancel');
+      throw new Error('transport error after cancel');
+    });
+    const session = createSession(stub, 'pi');
+    try {
+      const result = await session.send('hello', { signal: ac.signal, onProviderDispatchRejected });
+      expect(result).toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
+      expect(onProviderDispatchRejected).toHaveBeenCalledTimes(kind === 'rejected' ? 1 : 0);
+    } finally {
+      await session.close();
+    }
   }
 });

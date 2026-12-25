@@ -1,13 +1,6 @@
-/**
- * Codex local session bridge.
- *
- * Desktop owns the filesystem / SQLite details for local Codex homes. The
- * renderer only sees normal xdt-maker sessions, while maker-core only gets a
- * "prepare this thread before resume" hook.
- */
-
-import { historyHomeForRollout } from './codex-thread-locations.js';
+import { historyHomeForRollout, type CodexHistoryAncestorIndex, type ThreadLocation } from './codex-thread-locations.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile';
+import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import type Database from 'better-sqlite3';
 import fs from 'node:fs';
 import { promises as fsp } from 'node:fs';
@@ -32,13 +25,12 @@ import {
   measureRolloutLiveTailStats,
 } from '@cindy/maker-core';
 
-import { getDbClient } from '../localDb/client/current.js';
+import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
 import { createBetterSqliteDatabase } from '../localDb/betterSqliteFactory.js';
 import { createLogger } from '../logger.js';
 
 export interface CodexLocalSessionsPorts {
   getUserDataDir(): string;
-  /** Host lifetime check is outside the Desktop-compatible path fallback. */
   assertCurrent?(): void;
 }
 
@@ -55,7 +47,7 @@ export interface CodexThreadSummary {
   cwd: string;
   workspaceKind: 'project' | 'dialogue';
   model: string;
-  effort: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+  effort: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
   permissionMode: 'ask' | 'auto' | 'bypassPermissions';
   tokensUsed: number;
   createdAt: number;
@@ -63,31 +55,24 @@ export interface CodexThreadSummary {
   archived: boolean;
 }
 
-/** 会话分享(.xdtshare)导出侧的 Codex thread 状态快照(JSON 可序列化)。 */
 export interface CodexThreadStateDump {
-  /** state DB 三表中该 thread 的行(列名→值;Buffer 按 base64 包裹,bigint 转 string)。 */
   threads: Array<Record<string, unknown>>;
   threadDynamicTools: Array<Record<string, unknown>>;
   threadSpawnEdges: Array<Record<string, unknown>>;
-  /** 磁盘上真实存在的 rollout 文件路径;null = 找不到(导出降级 db-only)。 */
   rolloutPath: string | null;
 }
 
 export interface ImportSharedCodexThreadParams {
-  /** The incoming handoff owns this independent native ID until activation. */
+  pathFor?(logical: string): string;
+  assertCurrent?(): void;
   migration?: boolean;
   threadId: string;
-  /** dumpCodexThreadStateRows 的序列化形态(Buffer 已包 base64 标记)。 */
   stateRows: {
     threads: Array<Record<string, unknown>>;
     threadDynamicTools: Array<Record<string, unknown>>;
     threadSpawnEdges: Array<Record<string, unknown>>;
   };
   rolloutBuffer: Buffer | null;
-  /**
-   * Migration alternative to `rolloutBuffer` for rollouts too large to hold in memory:
-   * writes the rollout to the given path atomically, replacing an interrupted attempt.
-   */
   writeRollout?: (target: string) => Promise<void>;
   rolloutFilename: string | null;
   newCwd: string;
@@ -96,28 +81,13 @@ export interface ImportSharedCodexThreadParams {
 }
 
 export interface ImportSharedCodexThreadResult {
-  /** 可用的 rollout 绝对路径(null = 包里没带 rollout 或文件名不安全被跳过)。 */
   rolloutPath: string | null;
-  /** rollout 是否为本次真实写入(false = 盘上已有同名文件,复用未覆盖)。回滚只删真写入的。 */
   rolloutWritten: boolean;
-  /**
-   * state 三表是否有本次新插入的行(INSERT OR IGNORE 全部被忽略时为 false)。
-   * 回滚只在 true 时清理,保证「删除后重导」场景不误删既有 state 行。
-   */
   stateWritten: boolean;
-  /**
-   * 复用既有 thread 时，本次刷新前的可变字段快照。后续 Maker DB 事务失败时
-   * 必须恢复，不能让失败的覆盖导入把旧任务的 cwd / rollout_path 改到新目录。
-   */
   previousState: {
     dbPath: string;
     values: Record<string, SqlScalar>;
   } | null;
-  /**
-   * 调用结束后该 thread 的 state 行是否在 desktop state DB 里(本次写入或原本
-   * 就在都算)。false = B 机无 state DB 或写入失败,调用方据此降档提示——
-   * 不能用 stateWritten 判断:复用场景 stateWritten=false 但 state 完好。
-   */
   statePresent: boolean;
 }
 
@@ -125,7 +95,6 @@ export type CodexHistoryOversizedClass = 'oversized' | 'healthy' | 'unknown';
 
 export interface CodexSessionIndexEntry {
   title: string;
-  /** 用户真实自定义标题(thread_name > title,无 fallback);无则 null(#3482)。 */
   customTitle: string | null;
   updatedAt: number | null;
 }
@@ -134,8 +103,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   const log = createLogger('codex-local-sessions');
 
   const SQLITE_BUSY_TIMEOUT_MS = 3000;
-  // Codex can create a rollout before writing session_meta and keep that file at
-  // zero bytes for several minutes. Recovery must not fork a still-live writer.
   const EMPTY_ROLLOUT_RECOVERY_GRACE_MS = 15 * 60_000;
   const MAX_RECOVERY_PATH_ATTEMPTS = 8;
 
@@ -148,8 +115,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   }
 
   interface EmptyRolloutSnapshot {
-    dev: number;
-    ino: number;
+    dev: bigint;
+    ino: bigint;
     mtimeMs: number;
     ctimeMs: number;
     birthtimeMs: number | null;
@@ -159,23 +126,22 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     size: number;
   }
 
-  /** Capture an unchanged zero-byte file so recovery can fail closed around live writers. */
   function readEmptyRolloutSnapshot(filePath: string): EmptyRolloutSnapshot | null {
     try {
-      const before = fs.lstatSync(filePath);
-      if (!before.isFile() || before.size !== 0) return null;
-      const stat = fs.lstatSync(filePath);
+      const before = fs.lstatSync(filePath, { bigint: true });
+      if (!before.isFile() || before.size !== 0n) return null;
+      const stat = fs.lstatSync(filePath, { bigint: true });
       if (
         !stat.isFile()
-        || stat.size !== 0
+        || stat.size !== 0n
         || before.dev !== stat.dev
         || before.ino !== stat.ino
       ) return null;
       return {
         dev: stat.dev,
         ino: stat.ino,
-        mtimeMs: stat.mtimeMs,
-        ctimeMs: stat.ctimeMs,
+        mtimeMs: msFromNs(stat.mtimeNs),
+        ctimeMs: msFromNs(stat.ctimeNs),
         birthtimeMs: usableBirthtimeMs(stat),
       };
     } catch {
@@ -192,8 +158,19 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return Date.now() - latestIdentityTime >= EMPTY_ROLLOUT_RECOVERY_GRACE_MS;
   }
 
-  function usableBirthtimeMs(stat: fs.Stats): number | null {
-    return Number.isFinite(stat.birthtimeMs) && stat.birthtimeMs > 0 ? stat.birthtimeMs : null;
+  function msFromNs(ns: bigint): number {
+    let seconds = ns / 1_000_000_000n;
+    let nanoseconds = ns % 1_000_000_000n;
+    if (nanoseconds < 0n) {
+      seconds -= 1n;
+      nanoseconds += 1_000_000_000n;
+    }
+    return Number(seconds) * 1e3 + Number(nanoseconds) / 1e6;
+  }
+
+  function usableBirthtimeMs(stat: fs.BigIntStats): number | null {
+    const birthtimeMs = msFromNs(stat.birthtimeNs);
+    return Number.isFinite(birthtimeMs) && birthtimeMs > 0 ? birthtimeMs : null;
   }
 
   function emptyRolloutStillMatches(
@@ -209,23 +186,22 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       && current.birthtimeMs === expected.birthtimeMs;
   }
 
-  /** Capture an external empty without following a symlink or accepting a replace race. */
   function readRegularEmptyRolloutSnapshot(filePath: string): EmptyRolloutSnapshot | null {
     try {
-      const before = fs.lstatSync(filePath);
-      if (!before.isFile() || before.size !== 0) return null;
-      const after = fs.lstatSync(filePath);
+      const before = fs.lstatSync(filePath, { bigint: true });
+      if (!before.isFile() || before.size !== 0n) return null;
+      const after = fs.lstatSync(filePath, { bigint: true });
       if (
         !after.isFile()
-        || after.size !== 0
+        || after.size !== 0n
         || before.dev !== after.dev
         || before.ino !== after.ino
       ) return null;
       return {
         dev: after.dev,
         ino: after.ino,
-        mtimeMs: after.mtimeMs,
-        ctimeMs: after.ctimeMs,
+        mtimeMs: msFromNs(after.mtimeNs),
+        ctimeMs: msFromNs(after.ctimeNs),
         birthtimeMs: usableBirthtimeMs(after),
       };
     } catch {
@@ -248,21 +224,21 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
   function readNonEmptyRolloutSnapshot(filePath: string): NonEmptyRolloutSnapshot | null {
     try {
-      const before = fs.lstatSync(filePath);
-      if (!before.isFile() || before.size <= 0) return null;
-      const stat = fs.lstatSync(filePath);
+      const before = fs.lstatSync(filePath, { bigint: true });
+      if (!before.isFile() || before.size <= 0n) return null;
+      const stat = fs.lstatSync(filePath, { bigint: true });
       if (
         !stat.isFile()
-        || stat.size <= 0
+        || stat.size <= 0n
         || before.dev !== stat.dev
         || before.ino !== stat.ino
       ) return null;
       return {
         dev: stat.dev,
         ino: stat.ino,
-        size: stat.size,
-        mtimeMs: stat.mtimeMs,
-        ctimeMs: stat.ctimeMs,
+        size: Number(stat.size),
+        mtimeMs: msFromNs(stat.mtimeNs),
+        ctimeMs: msFromNs(stat.ctimeNs),
         birthtimeMs: usableBirthtimeMs(stat),
       };
     } catch {
@@ -284,7 +260,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       && current.birthtimeMs === expected.birthtimeMs;
   }
 
-  /** Bounded-memory equality check used only for Cindy-owned immutable candidates. */
   function filesHaveSameContents(leftPath: string, rightPath: string, prefixBytes?: number): boolean {
     let leftFd: number | null = null;
     let rightFd: number | null = null;
@@ -313,18 +288,14 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       return false;
     } finally {
       if (leftFd !== null) {
-        try { fs.closeSync(leftFd); } catch { /* best effort */ }
+        try { fs.closeSync(leftFd); } catch { }
       }
       if (rightFd !== null) {
-        try { fs.closeSync(rightFd); } catch { /* best effort */ }
+        try { fs.closeSync(rightFd); } catch { }
       }
     }
   }
 
-  /**
-   * Read an exact Cindy-owned rollout through a no-follow file descriptor and
-   * bind the bytes to one regular-file identity before it is persisted in state.
-   */
   function readPrivateExactRolloutSnapshot(
     targetHome: string,
     filePath: string,
@@ -335,17 +306,18 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
     let fd: number | null = null;
     try {
-      const before = fs.lstatSync(filePath);
-      if (!before.isFile() || before.size !== expected.length) return null;
+      const expectedSize = BigInt(expected.length);
+      const before = fs.lstatSync(filePath, { bigint: true });
+      if (!before.isFile() || before.size !== expectedSize) return null;
 
       const noFollow = typeof fs.constants.O_NOFOLLOW === 'number'
         ? fs.constants.O_NOFOLLOW
         : 0;
       fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollow);
-      const opened = fs.fstatSync(fd);
+      const opened = fs.fstatSync(fd, { bigint: true });
       if (
         !opened.isFile()
-        || opened.size !== expected.length
+        || opened.size !== expectedSize
         || opened.dev !== before.dev
         || opened.ino !== before.ino
       ) return null;
@@ -361,7 +333,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       }
       if (fs.readSync(fd, chunk, 0, 1, null) !== 0) return null;
 
-      const after = fs.lstatSync(filePath);
+      const after = fs.lstatSync(filePath, { bigint: true });
       if (
         !after.isFile()
         || after.dev !== opened.dev
@@ -372,16 +344,16 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       return {
         dev: after.dev,
         ino: after.ino,
-        size: after.size,
-        mtimeMs: after.mtimeMs,
-        ctimeMs: after.ctimeMs,
+        size: Number(after.size),
+        mtimeMs: msFromNs(after.mtimeNs),
+        ctimeMs: msFromNs(after.ctimeNs),
         birthtimeMs: usableBirthtimeMs(after),
       };
     } catch {
       return null;
     } finally {
       if (fd !== null) {
-        try { fs.closeSync(fd); } catch { /* best effort */ }
+        try { fs.closeSync(fd); } catch { }
       }
     }
   }
@@ -392,50 +364,23 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
 
 
-  /** Locate existing history without adopting, copying or reconstructing it. */
   function readCodexThreadStorageForArchive(threadId: string): {
     historyHome: string; sqliteHome: string; rolloutPath: string;
   } | undefined {
     if (!isLikelyThreadId(threadId)) return;
-    // External discovery deliberately excludes our current home. Legacy/local
-    // tasks without a location record must still resolve their original storage.
     const thread = findThreadByIdInHome(getDesktopCodexHome(), threadId)
       ?? findExternalThreadById(threadId);
     return archiveStorageForThread(thread);
   }
 
-  /** Read-only discovery yields between directories and stats only matching IDs. */
   async function readCodexThreadStorageForArchiveAsync(threadId: string): Promise<{
     historyHome: string; sqliteHome: string; rolloutPath: string;
   } | undefined> {
     if (!isLikelyThreadId(threadId)) return;
     const currentHome = getDesktopCodexHome();
     const externalHomes = discoverExternalCodexHomesSync();
-    const find = async (home: string): Promise<CodexThreadSummary | null> => {
-      const indexed = findThreadByIdInDatabase(home, threadId);
-      if (indexed) return indexed;
-      const candidates: Array<{ file: string; mtime: number }> = [];
-      const visit = async (dir: string, depth: number): Promise<void> => {
-        if (depth > 6) return;
-        let entries: fs.Dirent[];
-        try { entries = await fsp.readdir(dir, { withFileTypes: true }); }
-        catch { return; }
-        for (const entry of entries) {
-          if (entry.isDirectory()) await visit(path.join(dir, entry.name), depth + 1);
-          else if (entry.isFile() && entry.name.endsWith('.jsonl') &&
-            entry.name.includes('rollout-') && !isCindyRolloutArtifactFileName(entry.name) &&
-            threadIdFromRolloutPath(entry.name) === threadId) {
-            const file = path.join(dir, entry.name);
-            try { candidates.push({ file, mtime: (await fsp.stat(file)).mtimeMs }); }
-            catch { /* disappeared during discovery */ }
-          }
-        }
-      };
-      await visit(path.join(home, 'sessions'), 0);
-      await visit(path.join(home, 'archived_sessions'), 0);
-      candidates.sort((a, b) => b.mtime - a.mtime);
-      return candidates[0] ? normalizeRolloutFile(home, candidates[0].file, readSessionIndex(home)) : null;
-    };
+    const find = async (home: string) =>
+      findThreadByIdInDatabase(home, threadId) ?? await findRolloutAsync(home, threadId);
     const current = await find(currentHome);
     if (current) return archiveStorageForThread(current);
     let best: CodexThreadSummary | null = null;
@@ -446,8 +391,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return archiveStorageForThread(best);
   }
 
-  /** The root has already resolved its own account storage. Child threads deliberately
-   * stay out of the importable top-level session list. */
   function locateChildRollout(storage: { sqliteHome: string; historyHome: string }, childId: string) {
     if (!isLikelyThreadId(childId)) return;
     const dbPath = findLatestStateDb(storage.sqliteHome);
@@ -455,12 +398,90 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     if (file && readPrivateRolloutPathState(storage.historyHome, file) === 'non-empty-file') return { rolloutPath: file };
   }
 
+  async function locateDamagedCodexIndex(threadId: string, ownerId: string, accountsDir: string) {
+    if (!isLikelyThreadId(threadId)) return;
+    const ownerDb = getCurrentDbClientSnapshot();
+    if (!ownerDb || ownerDb.userId !== ownerId) return;
+    const anchors = await ownerDb.client.query<{ turnId: string | null }>(
+      `SELECT (SELECT CASE WHEN json_valid(m.agent_meta) AND json_extract(m.agent_meta, '$.turnCompleted') = 1
+        AND json_extract(m.agent_meta, '$.nativeForkAnchor.sdkSessionId') = s.sdk_session_id
+        AND json_extract(m.agent_meta, '$.nativeForkAnchor.kind') = 'turn'
+        AND json_extract(m.agent_meta, '$.nativeForkAnchor.agentKind') = 'codex'
+        THEN json_extract(m.agent_meta, '$.nativeForkAnchor.id') END FROM messages m
+        WHERE m.session_id = s.id AND m.role = 'assistant'
+        ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS turnId
+       FROM sessions s WHERE s.agent_kind = 'codex' AND s.sdk_session_id = ? AND s.remote_host_id IS NULL
+        AND (s.agent_device_id IS NULL OR TRIM(s.agent_device_id) = '') LIMIT 2`,
+      [threadId],
+    );
+    const turnId = anchors.length === 1 && anchors[0]?.turnId;
+    if (!turnId) return;
+    const sharedHome = getDesktopCodexHome();
+    const accountEntries = await fsp.readdir(accountsDir, { withFileTypes: true });
+    if (accountEntries.some(entry => entry.isSymbolicLink())) return;
+    const homes = accountEntries.filter(entry => entry.isDirectory() && entry.name !== 'thread-index')
+      .map(entry => path.join(accountsDir, entry.name));
+    homes.push(sharedHome);
+    let candidate: { threadId: string; path: string; sqliteHome: string } | undefined;
+    for (const home of homes) {
+      let entries: fs.Dirent[];
+      try { entries = await fsp.readdir(home, { withFileTypes: true }); }
+      catch (error) {
+        if (home === sharedHome && (error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+      const states = entries.filter(entry => /^state_\d+\.sqlite$/.test(entry.name))
+        .sort((a, b) => b.name.localeCompare(a.name, 'en', { numeric: true }));
+      if (!states.length) continue;
+      if (!states[0]!.isFile() || (await fsp.realpath(home)) !== home) return;
+      const db = openReadonlyDb(path.join(home, states[0]!.name));
+      let rolloutPath;
+      try {
+        rolloutPath = queryThreadRolloutPath(db, threadId);
+      } finally { db.close(); }
+      if (rolloutPath === undefined) continue;
+      const file = normalizeCodexWindowsPath(rolloutPath);
+      if (candidate || !path.isAbsolute(file) || !isCanonicalCodexRolloutPath(file, threadId)) return;
+      const historyHome = historyHomeForRollout(file);
+      if (!homes.includes(historyHome) || readPrivateRolloutPathState(historyHome, file) !== 'non-empty-file'
+        || await fsp.realpath(file) !== file) return;
+      const meta: unknown = JSON.parse(readFirstLineSync(file) ?? 'null');
+      if (!isRecord(meta) || meta.type !== 'session_meta' || !isRecord(meta.payload) || meta.payload.id !== threadId) return;
+      if (!await matchesCompletedCodexTurn(file, turnId)) return;
+      candidate = { threadId, path: file, sqliteHome: home };
+    }
+    if (ownerDb === getCurrentDbClientSnapshot()) return candidate;
+  }
+
+  async function matchesCompletedCodexTurn(file: string, turnId: string): Promise<boolean> {
+    const handle = await fsp.open(file, 'r');
+    try {
+      const stats = await handle.stat({ bigint: true });
+      if (stats.size > BigInt(Number.MAX_SAFE_INTEGER)) return false;
+      const size = Number(stats.size);
+      const length = Math.min(size, 2 * 1024 * 1024);
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, size - length);
+      if (bytesRead !== length) return false;
+      const lines = buffer.toString('utf8').trimEnd().split('\n');
+      if (length < size) lines.shift();
+      for (const line of lines.reverse()) {
+        const entry: unknown = JSON.parse(line);
+        if (!isRecord(entry) || !isRecord(entry.payload)) continue;
+        if (entry.type === 'turn_context') return false;
+        if (entry.type === 'event_msg') {
+          if (entry.payload.type === 'task_complete') return entry.payload.turn_id === turnId;
+          if (entry.payload.type === 'task_started' || entry.payload.type === 'turn_aborted') return false;
+        }
+      }
+      return false;
+    } finally { await handle.close(); }
+  }
+
   function archiveStorageForThread(thread: CodexThreadSummary | null): {
     historyHome: string; sqliteHome: string; rolloutPath: string;
   } | undefined {
     if (!thread) return;
-    // An actual thread row establishes storage ownership even if config changed
-    // afterward. Consult current config only for the pure rollout fallback.
     let sqliteHome = thread.sourceDbPath ? path.dirname(thread.sourceDbPath) : thread.sourceHome;
     if (!thread.sourceDbPath) {
       let config: Record<string, unknown>;
@@ -479,20 +500,36 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       rolloutPath: thread.rolloutPath };
   }
 
-  /** Ensure a Codex thread from another local CODEX_HOME is visible to xdt-maker's app-server. */
-  async function prepareExternalCodexSessionForResume(threadId: string): Promise<string | undefined> {
-    const prepared = await prepareExternalCodexSessionStorage(threadId);
-    // Keep the existing snapshot/namespace handoff intact. Its Cindy-owned stage
-    // must be promoted before native resume (and repaired after an interrupted
-    // promotion), since paginated Codex derives rollout identity from the basename.
-    return prepared ? prepareCodexRolloutForResume(threadId, prepared, getDesktopCodexHome(), true) : prepared;
+  async function prepareExternalCodexSessionForResume(
+    threadId: string,
+    subscription?: { codexHome?: string; sourceCodexHome?: string; skipExternalDiscovery?: boolean },
+  ): Promise<string | undefined> {
+    const targetHome = subscription?.codexHome ?? getDesktopCodexHome();
+    const sourceHome = subscription?.sourceCodexHome;
+    const prepared = await prepareExternalCodexSessionStorage(
+      threadId,
+      targetHome,
+      sourceHome,
+      subscription?.skipExternalDiscovery ? { skipExternalDiscovery: true } : undefined,
+    );
+    return prepared ? prepareCodexRolloutForResume(threadId, prepared, targetHome, true, sourceHome) : prepared;
   }
 
-  async function prepareExternalCodexSessionStorage(threadId: string): Promise<string | undefined> {
+  async function prepareExternalCodexSessionStorage(
+    threadId: string,
+    targetHome: string,
+    sourceHome?: string,
+    options?: { skipExternalDiscovery?: boolean },
+  ): Promise<string | undefined> {
     if (!isLikelyThreadId(threadId)) return;
-    const targetHome = getDesktopCodexHome();
     const targetDbPath = findLatestStateDb(targetHome);
     if (!targetDbPath) {
+      if (options?.skipExternalDiscovery) {
+        const localThread = findExternalThreadByIdFromRollouts(targetHome, threadId);
+        if (localThread?.rolloutPath && isNonEmptyRolloutFile(localThread.rolloutPath, threadId)) {
+          return localThread.rolloutPath;
+        }
+      }
       log.debug('prepare resume skipped: target Codex state DB missing', { threadId });
       return;
     }
@@ -502,9 +539,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       const recordedTargetRollout = targetRollout;
       const targetIsPrivate = isPathInside(targetHome, targetRollout);
 
-      // A state-pointed private rollout is an irreversible handoff boundary. It may
-      // already have native Codex records or a live writer, so later preflights must
-      // never replace it from timestamps or the lossy Cindy chat projection.
       if (
         targetIsPrivate
         && readPrivateRolloutPathState(targetHome, targetRollout) === 'non-empty-file'
@@ -512,9 +546,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         return targetRollout;
       }
 
-      // Until state points at a private non-empty file, no recovery boundary has
-      // committed. Reconcile any native canonical/preserved inode first so a
-      // crash after preservation cannot hide that writer on the next retry.
       const nativeWinner = restoreInterruptedNativeCanonicalWithoutState(
         targetHome,
         threadId,
@@ -586,9 +617,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       }
 
       const localCanonicalSet = observeCurrentHomeCanonicalRollouts(targetHome, threadId);
-      // A full canonical found here appeared after the initial native preflight.
-      // Keep state unchanged so the next attempt can reconcile it through the
-      // native-winner CAS instead of letting an external/synthetic handoff hide it.
       if (localCanonicalSet.nonEmpty.length > 0) {
         throw resumePreparationBlocked(
           threadId,
@@ -626,9 +654,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         assertCanonicalNamespaceUnchanged,
       );
 
-      // #1554: existence is not readability. Codex can create a zero-byte rollout
-      // several minutes before writing session_meta, so recent empties must fail
-      // closed and stable empties recover without modifying the original file.
       if (readEmptyRolloutSnapshot(targetRollout)) {
         try {
           return await recoverStableEmptyRollout(
@@ -644,9 +669,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         }
       }
 
-      // A non-empty external pointer is never a valid hot path: Codex resumes by
-      // appending directly to state.rollout_path. Publish a stable private copy,
-      // then move the existing row with CAS while preserving all current metadata.
       if (!targetIsPrivate && isNonEmptyRolloutFile(targetRollout, threadId)) {
         try {
           const row = readRawThreadRow(targetDbPath, threadId);
@@ -656,17 +678,14 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
             preferred,
             threadId,
             {
+              targetHome,
               allowSibling: true,
-              // Keep every new filename Cindy-owned until the guarded state
-              // transaction verifies the complete canonical namespace.
               skipPreferred: true,
             },
           );
           if (!adopted) {
             throw resumePreparationBlocked(threadId, 'external rollout changed during private adoption');
           }
-          // Save the exact source before SQLite stops pointing at it. A custom
-          // history root need not be discoverable, including after a failed retry.
           if (await readPaginatedBase(threadId, adopted.path)) {
             await rememberCodexHistorySource(threadId, targetHome, adopted.path, targetRollout);
           }
@@ -702,9 +721,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         }
       }
 
-      // The recorded file is missing. If the pointer is external, first publish a
-      // private synthetic fallback and only then move state; never recreate data in
-      // another runtime's CODEX_HOME. A private orphan keeps the established path.
       if (!targetIsPrivate) {
         try {
           return await recoverMissingExternalRollout(
@@ -721,7 +737,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       }
 
       const expectedMissingPrivateRollout = targetRollout;
-      const external = findExternalThreadById(threadId);
+      const external = options?.skipExternalDiscovery ? null : await findExternalThreadAsync(threadId, sourceHome);
       if (external && isNonEmptyRolloutFile(external.rolloutPath, threadId)) {
         try {
           const adopted = await copyExternalRolloutAtomically(
@@ -729,9 +745,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
             expectedMissingPrivateRollout,
             threadId,
             {
+              targetHome,
               allowSibling: true,
-              // Linking directly at the state-pointed path is itself a commit.
-              // Always keep the copy hidden until the namespace-aware CAS.
               skipPreferred: true,
             },
           );
@@ -807,11 +822,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       }
     }
 
-    // The state row may be gone while a valid private rollout remains. Codex can
-    // scan its own standard directories and hydrate current-schema state, but a
-    // Cindy recovery sibling is not discoverable when an empty canonical rollout
-    // for the same thread still shadows it. In that shape, continue into the
-    // state-backed import paths below or fail closed.
     const interruptedNativeCanonical = restoreInterruptedNativeCanonicalWithoutState(
       targetHome,
       threadId,
@@ -859,7 +869,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     );
     const currentHomeCanonicalEmpty = currentHomeCanonicalEmptyObservation?.path ?? null;
     const currentHomeCanonicalEmptySnapshot = currentHomeCanonicalEmptyObservation?.snapshot ?? null;
-    const currentHomeThread = findExternalThreadByIdFromRollouts(targetHome, threadId);
+    const currentHomeThread = await findRolloutAsync(targetHome, threadId);
     if (
       currentHomeThread?.rolloutPath
       && isNonEmptyRolloutFile(currentHomeThread.rolloutPath, threadId)
@@ -878,10 +888,18 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       );
     }
 
-    // With no target row, a discovered external thread can still be adopted. A
-    // sibling is usable only when source state can be copied to point at it;
-    // rollout-only sources must publish at the standard preferred path.
-    const found = findExternalThreadById(threadId);
+    if (options?.skipExternalDiscovery) {
+      if (
+        currentHomeThread?.rolloutPath
+        && isNonEmptyRolloutFile(currentHomeThread.rolloutPath, threadId)
+        && !currentHomeCanonicalEmpty
+      ) {
+        return currentHomeThread.rolloutPath;
+      }
+      return;
+    }
+
+    const found = await findExternalThreadAsync(threadId, sourceHome);
     let stateBackedLocalHandoffGuard = assertLocalCanonicalPrecursorsUnchanged;
     let stateBackedCanonicalNamespaceGuard: (() => void) | undefined;
     if (
@@ -889,11 +907,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       && currentHomeCanonicalEmpty
       && currentHomeCanonicalEmptySnapshot
     ) {
-      // A state-backed sibling is not discoverable until its row commits. Move
-      // the primary empty inode aside first, then keep it in the same safety set
-      // as the publication for both transaction validations. A writer waking
-      // after commit remains preserved; one waking before commit wins on the
-      // next retry through interrupted-preservation restoration.
       const preservation = preserveStableEmptyCanonical(
         threadId,
         targetHome,
@@ -996,6 +1009,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
           preferred,
           threadId,
           {
+            targetHome,
             allowSibling: !!found.sourceDbPath,
             skipPreferred: !!found.sourceDbPath && !!stateHandoffGuard,
           },
@@ -1088,6 +1102,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
           const preferred = targetRolloutPathForExternalThread(found, targetHome);
           const published = await publishFreshSyntheticBeforeHandoff(
             preferred,
+            targetHome,
             threadId,
             sourceRow,
             { skipPreferred: true },
@@ -1132,10 +1147,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       }
     }
 
-    // An unindexed external empty is outside the current Cindy HOME and therefore
-    // cannot shadow the app-server's scanner. A recent one may still have a live
-    // writer, but a stable one must not permanently poison recovery from Cindy's
-    // own persisted history.
     const unindexedExternalEmpties = observeUnindexedExternalEmptyRolloutsById(threadId);
     const recentUnindexedExternalEmpty = unindexedExternalEmpties.find(
       (candidate) => !isStableEmptyRollout(candidate.snapshot),
@@ -1157,8 +1168,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       });
     }
 
-    // Prefer a full-fidelity external source above. Only when no state-backed
-    // source can win do we replace a stable local empty from Cindy's projection.
     if (currentHomeCanonicalEmpty && currentHomeCanonicalEmptySnapshot) {
       try {
         const recovered = await recoverStableCanonicalEmptyWithoutTargetState(
@@ -1182,9 +1191,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       throw resumePreparationBlocked(threadId, 'private rollout is not discoverable without state');
     }
 
-    // An empty standard rollout is invisible to the parser but may still have a
-    // live writer. Do not synthesize a second same-thread file beside it.
-    const currentHomeEmpty = collectRolloutFiles(targetHome).find(
+    const currentHomeEmpty = (await rolloutPaths(targetHome, threadId)).find(
       (candidate) => threadIdFromRolloutPath(candidate) === threadId
         && !!readEmptyRolloutSnapshot(candidate),
     );
@@ -1192,15 +1199,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       throw resumePreparationBlocked(threadId, 'private rollout may still be materializing');
     }
 
-    // 孤儿兜底: state DB 有 threads 行、但 rollout 文件已缺失(典型成因: 旧版 codex logout
-    // 把整个 sessions/ 目录删光), 且没有外部源可恢复 → 用存活的 threads 行元数据 +
-    // xdt-maker localDb 的可读消息历史, 合成一份最小 rollout, 让 thread/resume 能继续。
-    // 合成版只含 user/assistant 文本(丢 codex 内部 reasoning/tool 细节, 跨供应商时这些本就
-    // 失效), 是 best-effort 恢复, 失败不抛(让 maker-core 走清晰报错路径)。
     if (!targetRollout) {
-      // 更深一层的孤儿: Cindy localDb 仍保留 sdk_session_id 与可读聊天历史,但 Codex
-      // state 行和 rollout 同时丢失。不要伪造版本敏感的 threads 行;先在当前 HOME 的
-      // 标准目录重建 rollout,随后的 thread/resume 会让 app-server 按当前 schema hydrate。
       try {
         const synthesizedPath = await synthesizeRolloutForMissingThreadState(
           threadId,
@@ -1250,7 +1249,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     );
   }
 
-  /** 为外部 thread 派生当前 Codex HOME 内的稳定 rollout 路径。 */
   function targetRolloutPathForExternalThread(thread: CodexThreadSummary, targetHome: string): string {
     const relative = path.relative(
       normalizeCodexWindowsPath(thread.sourceHome),
@@ -1269,7 +1267,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return path.join(targetHome, directory, filename);
   }
 
-  /** Normalize only Win32 filesystem aliases, including extended UNC paths. */
   function normalizeCodexWindowsPath(value: string): string {
     if (/^\\\\\?\\UNC\\/i.test(value)) return `\\\\${value.slice(8)}`;
     return /^\\\\\?\\[a-z]:\\/i.test(value) ? value.slice(4) : value;
@@ -1277,6 +1274,16 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
   function originalCodexRolloutName(file: string): string {
     return path.basename(file).replace(/^(?:rollout-cindy-(?:adopted|empty-recovery|synthetic)(?:-\d+)?-)+/, '');
+  }
+
+  function canonicalPaginatedRolloutName(threadId: string, rolloutPath: string): string | undefined {
+    const filename = originalCodexRolloutName(rolloutPath);
+    const match = filename.match(/^rollout-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?\.jsonl$/i);
+    const timestamp = match?.[1]?.replace(/T(\d{2})-(\d{2})-(\d{2})$/, 'T$1:$2:$3');
+    if (!match || match[2]!.toLowerCase() !== threadId.toLowerCase() || !timestamp
+      || !Number.isFinite(Date.parse(`${timestamp}Z`))
+      || new Date(`${timestamp}Z`).toISOString().slice(0, 19) !== timestamp) return;
+    return filename;
   }
 
   function uncompressedCodexRolloutName(file: string): string {
@@ -1394,17 +1401,44 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return base as unknown as CodexHistoryBase;
   }
 
-  /** Finish a native history handoff before resume, including old indexed imports. */
+  class IndexedAncestorPublicationRequired extends Error {}
+
   async function prepareCodexRolloutForResume(
-    threadId: string, rolloutPath: string, sqliteHome: string, verifyExternalSource = false,
+    threadId: string, rolloutPath: string, sqliteHome: string, verifyExternalSource = false, sourceHome?: string,
+    ancestorIndex?: CodexHistoryAncestorIndex,
   ): Promise<string> {
-    const dbPath = findLatestStateDb(sqliteHome);
-    const expected = dbPath ? readThreadRolloutPath(dbPath, threadId) : null;
-    await ensureCodexHistoryAncestors(threadId, rolloutPath, verifyExternalSource);
-    if (dbPath && readThreadRolloutPath(dbPath, threadId) !== expected) {
-      throw resumePreparationBlocked(threadId, 'the selected Codex state changed during ancestor import');
+    const prepare = async (allowIndexedPublication: boolean) => {
+      const dbPath = findLatestStateDb(sqliteHome);
+      const expected = dbPath ? readThreadRolloutPath(dbPath, threadId) : null;
+      const indexed = await ensureCodexHistoryAncestors(
+        threadId, rolloutPath, verifyExternalSource, sourceHome, ancestorIndex, allowIndexedPublication,
+      );
+      if (dbPath && readThreadRolloutPath(dbPath, threadId) !== expected) {
+        throw resumePreparationBlocked(threadId, 'the selected Codex state changed during ancestor import');
+      }
+      indexed?.verify(rolloutPath);
+      const repaired = repairCodexRolloutPath(threadId, rolloutPath, sqliteHome);
+      if (indexed) await indexed.complete(repaired);
+      return repaired;
+    };
+    try {
+      return await prepare(false);
+    } catch (error) {
+      if (!(error instanceof IndexedAncestorPublicationRequired) || !ancestorIndex) throw error;
     }
-    return repairCodexRolloutPath(threadId, rolloutPath, sqliteHome);
+    const targetHome = historyHomeForRollout(rolloutPath);
+    try {
+      ancestorIndex.checkHome(targetHome);
+      return await withCrossProcessLock(path.join(targetHome, '.cindy-indexed-ancestor.lock'), {
+        label: 'codex-indexed-ancestor',
+        beforeAttempt: () => ancestorIndex.checkHome(targetHome),
+      }, async lock => {
+        if (!lock.held) throw resumePreparationBlocked(threadId, 'indexed paginated history import is busy');
+        return prepare(true);
+      });
+    } catch (error) {
+      failClosedResumePreparation(threadId, 'indexed paginated history publication', error);
+    }
   }
 
   async function rememberCodexHistorySource(
@@ -1426,11 +1460,13 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     } finally { fs.rmSync(temporary, { force: true }); }
   }
 
-  async function ensureCodexHistoryAncestors(threadId: string, rolloutPath: string, verifyExternalSource: boolean): Promise<void> {
+  async function ensureCodexHistoryAncestors(
+    threadId: string, rolloutPath: string, verifyExternalSource: boolean, selectedSourceHome?: string,
+    ancestorIndex?: CodexHistoryAncestorIndex, allowIndexedPublication = false,
+  ): Promise<{ verify(rootPath: string): void; complete(rootPath: string): Promise<void> } | undefined> {
     const targetHome = historyHomeForRollout(rolloutPath);
     const rootSnapshot = readPrivateNonEmptyRolloutSnapshot(targetHome, rolloutPath);
-    if (!rootSnapshot) return; // Preserve existing missing/empty/unsafe recovery behavior.
-    // Most histories are self-contained. Do not scan external homes on this path.
+    if (!rootSnapshot) return;
     let base = await readPaginatedBase(threadId, rolloutPath);
     if (!base) return;
     const rootLine = await readFirstLineAsync(rolloutPath);
@@ -1439,9 +1475,9 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       throw resumePreparationBlocked(threadId, 'the selected paginated history has an invalid identity');
     }
     const filesByHome = new Map<string, string[]>();
-    const files = (home: string) => {
+    const files = async (home: string) => {
       let value = filesByHome.get(home);
-      if (!value) { value = collectRolloutFiles(home, samePath(home, targetHome), true); filesByHome.set(home, value); }
+      if (!value) { value = await rolloutPaths(home, undefined, samePath(home, targetHome)); filesByHome.set(home, value); }
       return value;
     };
     let sourceHome: string | undefined;
@@ -1449,8 +1485,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     const source = async () => {
       if (!searchedSource) {
         searchedSource = true;
-        // Anchor recovery to the exact imported child's immutable metadata and
-        // rollout identity. Never pick a similarly named thread or reimport its tail.
         const sourceFile = `${rolloutPath}.source.json`;
         let candidates: string[];
         if (fs.existsSync(sourceFile)) {
@@ -1464,10 +1498,10 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
           }
           candidates = [saved.sourceHome];
         } else {
-          candidates = discoverExternalCodexHomesSync();
+          candidates = selectedSourceHome ? [selectedSourceHome] : discoverExternalCodexHomesSync();
         }
         const homes = (await Promise.all(candidates.filter(home => !samePath(home, targetHome)).map(async home => {
-          for (const file of files(home)) {
+          for (const file of await files(home)) {
             if (uncompressedCodexRolloutName(file) !== uncompressedCodexRolloutName(rolloutPath)
               || !readPrivateNonEmptyRolloutSnapshot(home, file)) continue;
             if (await readFirstLineAsync(file) === rootLine) return home;
@@ -1480,29 +1514,196 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       return sourceHome;
     };
     if (verifyExternalSource) await source();
-    const find = (home: string, id: string) => {
-      const matches = files(home).filter(file => nativeRolloutIdentity(file)?.rolloutId === id.toLowerCase());
+    const duplicateSnapshots: Array<{ home: string; file: string; snapshot: NonEmptyRolloutSnapshot; identity: string | undefined }> = [];
+    const readAncestorIdentity = (file: string): string | undefined => {
+      try {
+        const stat = fs.lstatSync(file, { bigint: true });
+        if (stat.isFile() && stat.ino !== 0n) return `${stat.dev}:${stat.ino}`;
+      } catch { return undefined; }
+    };
+    const find = async (home: string, id: string, byteCount: number, indexedPath?: string) => {
+      const candidates = indexedPath ? await rolloutPaths(home, undefined, true, true) : await files(home);
+      const matches = candidates.filter(file => nativeRolloutIdentity(file)?.rolloutId === id).sort();
       const plain = matches.filter(file => !isZstdRollout(file));
       const preferred = plain.length > 0 ? plain : matches;
-      if (preferred.some(file => !sameRegularFileIdentity(file, preferred[0]!))) {
-        throw resumePreparationBlocked(threadId, 'ambiguous paginated history ancestor');
+      const file = indexedPath ? matches.find(candidate => samePath(candidate, indexedPath))
+        : preferred.find(candidate => path.basename(candidate) === originalCodexRolloutName(candidate)) ?? preferred[0];
+      if (!file) return;
+      const snapshot = readPrivateNonEmptyRolloutSnapshot(home, file);
+      if (!snapshot) {
+        throw resumePreparationBlocked(threadId, 'paginated history ancestor is unsafe or shorter than its referenced range');
       }
-      return preferred[0];
+      const identity = matches.length > 1 ? readAncestorIdentity(file) : undefined;
+      for (const duplicate of matches) {
+        if (duplicate === file) continue;
+        const candidate = readPrivateNonEmptyRolloutSnapshot(home, duplicate);
+        if (!candidate) throw resumePreparationBlocked(threadId, 'ambiguous paginated history ancestor');
+        const candidateIdentity = readAncestorIdentity(duplicate);
+        const sameFile = identity !== undefined && candidateIdentity === identity && isZstdRollout(file) === isZstdRollout(duplicate);
+        if (!sameFile && (!await filesHaveSamePlaintextPrefix(file, duplicate, byteCount)
+          || !nonEmptyRolloutStillMatches(file, snapshot) || !isPathInside(home, file)
+          || !nonEmptyRolloutStillMatches(duplicate, candidate) || !isPathInside(home, duplicate))) {
+          throw resumePreparationBlocked(threadId, 'ambiguous paginated history ancestor');
+        }
+        duplicateSnapshots.push({ home, file: duplicate, snapshot: candidate, identity: candidateIdentity });
+      }
+      return { file, snapshot };
+    };
+    const indexed = new Map<ThreadLocation, { home: string; db: string; snapshot: NonEmptyRolloutSnapshot; byteCount: number }>();
+    const pendingMarkers = new Map<string, { path: string; dev: bigint; ino: bigint }>();
+    const pendingPath = (id: string) => path.join(targetHome, `.cindy-indexed-ancestor-${id}.pending`);
+    const readPendingMarker = (id: string) => {
+      const marker = pendingPath(id);
+      let stat;
+      try { stat = fs.lstatSync(marker, { bigint: true }); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+        throw error;
+      }
+      if (!stat.isDirectory() || !isPathInside(targetHome, marker)) {
+        throw resumePreparationBlocked(threadId, 'unsafe pending indexed paginated history ancestor');
+      }
+      return { path: marker, dev: stat.dev, ino: stat.ino };
+    };
+    const verifyPendingMarkers = () => {
+      for (const [id, marker] of pendingMarkers) {
+        const current = readPendingMarker(id);
+        if (!current || current.dev !== marker.dev || current.ino !== marker.ino) {
+          throw resumePreparationBlocked(threadId, 'pending indexed paginated history ancestor changed');
+        }
+      }
+    };
+    const statePathMatches = (location: ThreadLocation, home: string, pointer: string, expectedPath: string, expectedSnapshot?: NonEmptyRolloutSnapshot) => {
+      const canonicalName = originalCodexRolloutName(location.path);
+      if (canonicalName === path.basename(location.path)) return samePath(pointer, expectedPath);
+      const canonical = path.join(path.dirname(location.path), canonicalName);
+      const normalized = (value: string) => path.resolve(normalizeCodexWindowsPath(value));
+      if (normalized(pointer) !== normalized(canonical)) {
+        return expectedPath === location.path && samePath(pointer, location.path);
+      }
+      const snapshot = expectedSnapshot ?? readPrivateNonEmptyRolloutSnapshot(home, location.path);
+      const identity = readAncestorIdentity(location.path);
+      return !!snapshot && identity !== undefined && identity === readAncestorIdentity(canonical)
+        && canonicalPaginatedRolloutName(location.threadId, location.path) === canonicalName
+        && privateRolloutPublicationStillMatches(home, { path: canonical, created: false, snapshot });
+    };
+    const validateState = (location: ThreadLocation, expectedPath: string, expectedSnapshot?: NonEmptyRolloutSnapshot, expectedDb?: string) => {
+      const home = historyHomeForRollout(location.path);
+      const sqliteHome = location.sqliteHome ?? home;
+      ancestorIndex!.checkHome(home);
+      ancestorIndex!.checkHome(sqliteHome);
+      const db = findLatestStateDb(sqliteHome);
+      const pointer = db && isPathInside(sqliteHome, db) && readThreadRolloutPath(db, location.threadId);
+      if (!db || (expectedDb !== undefined && !samePath(db, expectedDb)) ||
+          !pointer || !statePathMatches(location, home, pointer, expectedPath, expectedSnapshot)) {
+        throw resumePreparationBlocked(threadId, 'indexed paginated history state is unavailable or changed');
+      }
+      return { home, db };
+    };
+    let rootDb: string | undefined;
+    const verifyIndexed = (rootPath = rolloutPath) => {
+      if (!ancestorIndex || indexed.size === 0) return;
+      try {
+        ancestorIndex.verify(ancestorIndex.root);
+        validateState(ancestorIndex.root, rootPath, rootSnapshot, rootDb);
+        if (!privateRolloutPublicationStillMatches(targetHome, { path: rolloutPath, created: false, snapshot: rootSnapshot })) {
+          throw resumePreparationBlocked(threadId, 'selected paginated history changed');
+        }
+        for (const [location, evidence] of indexed) {
+          ancestorIndex.verify(location);
+          validateState(location, location.path, evidence.snapshot, evidence.db);
+          if (!readPrivateNonEmptyRolloutSnapshot(evidence.home, location.path) ||
+              !nonEmptyRolloutStillMatches(location.path, evidence.snapshot)) {
+            throw resumePreparationBlocked(threadId, 'indexed paginated history ancestor changed');
+          }
+        }
+        ancestorIndex.checkHome(targetHome);
+        verifyPendingMarkers();
+      } catch (error) {
+        failClosedResumePreparation(threadId, 'indexed paginated history validation', error);
+      }
+    };
+    const verifyIndexedCopies = async (rootPath = rolloutPath) => {
+      if (indexed.size === 0) return;
+      verifyIndexed(rootPath);
+      try {
+        const candidates: Array<{ home: string; file: string; snapshot: NonEmptyRolloutSnapshot }> = [];
+        for (const [location, evidence] of indexed) {
+          for (const home of [targetHome, sourceHome, evidence.home].filter((home): home is string => !!home)) {
+            for (const file of await rolloutPaths(home, undefined, samePath(home, targetHome) || samePath(home, evidence.home), true)) {
+              if (nativeRolloutIdentity(file)?.rolloutId !== location.threadId || samePath(file, location.path)) continue;
+              const snapshot = readPrivateNonEmptyRolloutSnapshot(home, file);
+              if (!snapshot || !await filesHaveSamePlaintextPrefix(file, location.path, evidence.byteCount)) {
+                throw resumePreparationBlocked(threadId, 'ambiguous paginated history ancestor');
+              }
+              candidates.push({ home, file, snapshot });
+            }
+          }
+        }
+        if (candidates.some(({ home, file, snapshot }) =>
+          !nonEmptyRolloutStillMatches(file, snapshot) || !isPathInside(home, file))) {
+          throw resumePreparationBlocked(threadId, 'paginated history ancestor changed during lookup');
+        }
+        verifyIndexed(rootPath);
+      } catch (error) {
+        failClosedResumePreparation(threadId, 'indexed paginated history validation', error);
+      }
+    };
+    const findIndexed = async (id: string, byteCount: number, pending: boolean) => {
+      if (!ancestorIndex) return;
+      try {
+        const location = ancestorIndex.read(id);
+        if (!location) return;
+        if (!allowIndexedPublication) throw new IndexedAncestorPublicationRequired();
+        ancestorIndex.verify(ancestorIndex.root);
+        rootDb ??= validateState(ancestorIndex.root, rolloutPath, rootSnapshot).db;
+        for (const home of [targetHome, sourceHome].filter((home): home is string => !!home)) {
+          const candidates = await rolloutPaths(home, undefined, samePath(home, targetHome), true);
+          const known = pending ? await files(home) : [];
+          if (candidates.some(file => nativeRolloutIdentity(file)?.rolloutId === id && !known.includes(file))) {
+            throw resumePreparationBlocked(threadId, 'paginated history ancestor changed during lookup');
+          }
+        }
+        const { home, db } = validateState(location, location.path);
+        const identity = nativeRolloutIdentity(location.path);
+        if (!readPrivateNonEmptyRolloutSnapshot(home, location.path) ||
+            samePath(home, targetHome) || (sourceHome && samePath(home, sourceHome)) ||
+            identity?.rolloutId !== id || identity.threadId !== id) {
+          throw resumePreparationBlocked(threadId, 'invalid indexed paginated history ancestor');
+        }
+        const ancestor = await find(home, id, byteCount, location.path);
+        if (!ancestor) throw resumePreparationBlocked(threadId, 'indexed paginated history ancestor is unavailable');
+        indexed.set(location, { home, db, snapshot: ancestor.snapshot, byteCount });
+        verifyIndexed();
+        return { ...ancestor, home };
+      } catch (error) {
+        if (error instanceof IndexedAncestorPublicationRequired) throw error;
+        failClosedResumePreparation(threadId, 'indexed paginated history validation', error);
+      }
     };
     const seen = new Set([rootIdentity.rolloutId]);
-    const plan: Array<{ sourcePath?: string; localAlias?: string; destination: string; snapshot: NonEmptyRolloutSnapshot }> = [];
+    const plan: Array<{ sourcePath?: string; localAlias?: string; destination: string; snapshot: NonEmptyRolloutSnapshot; indexedId?: string }> = [];
     while (base) {
       const id = base.thread_id.toLowerCase();
       if (seen.has(id)) throw resumePreparationBlocked(threadId, 'cyclic paginated history ancestry');
       seen.add(id);
-      const local = find(targetHome, id);
-      if (!local) await source();
-      const external = sourceHome ? find(sourceHome, id) : undefined;
-      const selected = external ?? local;
-      const home = external ? sourceHome! : targetHome;
-      if (!selected) throw resumePreparationBlocked(threadId, 'missing paginated history ancestor');
-      const snapshot = readPrivateNonEmptyRolloutSnapshot(home, selected);
-      if (!snapshot || !(await rolloutHasAtLeastBytes(selected, base.end_byte_offset))) {
+      const local = await find(targetHome, id, base.end_byte_offset);
+      const pending = readPendingMarker(id);
+      if (pending) {
+        if (!ancestorIndex) throw resumePreparationBlocked(threadId, 'pending indexed paginated history ancestor requires verification');
+        if (!allowIndexedPublication) throw new IndexedAncestorPublicationRequired();
+        pendingMarkers.set(id, pending);
+      }
+      if (!local || pending) await source();
+      const external = sourceHome ? await find(sourceHome, id, base.end_byte_offset) : undefined;
+      const indexedAncestor = pending || (!local && !external)
+        ? await findIndexed(id, base.end_byte_offset, !!pending) : undefined;
+      if (pending && !indexedAncestor) throw resumePreparationBlocked(threadId, 'missing pending indexed paginated history ancestor');
+      const ancestor = indexedAncestor ?? external ?? local;
+      const home = indexedAncestor?.home ?? (external ? sourceHome! : targetHome);
+      if (!ancestor) throw resumePreparationBlocked(threadId, 'missing paginated history ancestor');
+      const { file: selected, snapshot } = ancestor;
+      if (!(await rolloutHasAtLeastBytes(selected, base.end_byte_offset))) {
         throw resumePreparationBlocked(threadId, 'paginated history ancestor is unsafe or shorter than its referenced range');
       }
       const metaLine = await readFirstLineAsync(selected);
@@ -1514,38 +1715,54 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         || meta.payload.id.toLowerCase() !== nativeRolloutIdentity(selected)?.threadId) {
         throw resumePreparationBlocked(threadId, 'invalid paginated history ancestor metadata');
       }
+      if (pending && indexedAncestor) {
+        if (local && (!await rolloutHasAtLeastBytes(local.file, base.end_byte_offset) ||
+            !filesHaveSameContents(local.file, indexedAncestor.file, local.snapshot.size) ||
+            !nonEmptyRolloutStillMatches(local.file, local.snapshot))) {
+          throw resumePreparationBlocked(threadId, 'pending indexed paginated history conflicts with local history');
+        }
+        if (external && (!await filesHaveSamePlaintextPrefix(external.file, indexedAncestor.file, base.end_byte_offset) ||
+            !nonEmptyRolloutStillMatches(external.file, external.snapshot))) {
+          throw resumePreparationBlocked(threadId, 'pending indexed paginated history conflicts with source history');
+        }
+        verifyIndexed();
+      }
       if (local && external) {
-        const localSnapshot = readPrivateNonEmptyRolloutSnapshot(targetHome, local);
-        if (!localSnapshot || !await filesHaveSamePlaintextPrefix(local, external, base.end_byte_offset)
-          || !nonEmptyRolloutStillMatches(local, localSnapshot) || !nonEmptyRolloutStillMatches(external, snapshot)) {
+        if (!await filesHaveSamePlaintextPrefix(local.file, external.file, base.end_byte_offset)
+          || !nonEmptyRolloutStillMatches(local.file, local.snapshot) || !nonEmptyRolloutStillMatches(external.file, external.snapshot)) {
           throw resumePreparationBlocked(threadId, 'paginated history ancestor conflicts with local history');
         }
-        plan.push({ localAlias: local, destination: path.join(path.dirname(local), originalCodexRolloutName(local)), snapshot: localSnapshot });
-      } else if (local) {
-        plan.push({ localAlias: local, destination: path.join(path.dirname(local), originalCodexRolloutName(local)), snapshot });
+      }
+      if (local) {
+        plan.push({ localAlias: local.file, destination: path.join(path.dirname(local.file), originalCodexRolloutName(local.file)), snapshot: local.snapshot });
       } else {
         const relative = path.relative(normalizeCodexWindowsPath(home), normalizeCodexWindowsPath(selected));
-        const destination = path.join(targetHome, relative);
+        const destination = path.join(targetHome, indexedAncestor
+          ? path.join(path.dirname(relative), originalCodexRolloutName(selected)) : relative);
         if (!isPathInside(targetHome, destination)) throw resumePreparationBlocked(threadId, 'invalid paginated ancestor destination');
-        plan.push({ sourcePath: selected, destination, snapshot });
+        plan.push({ sourcePath: selected, destination, snapshot, indexedId: indexedAncestor ? id : undefined });
       }
       base = await readPaginatedBase(threadId, selected);
     }
-    // Validate the entire chain before publishing anything. Ancestors are published
-    // oldest-first without replacement; interrupted attempts can reuse exact copies.
+    verifyIndexed();
     const publications: PrivateRolloutPublication[] = [];
+    const linkedAncestorIdentities = new Set<string>();
     for (const entry of plan.reverse()) {
+      verifyIndexed();
       if (!entry.sourcePath) {
         if (entry.localAlias && !samePath(entry.localAlias, entry.destination)) {
-          // A parent may itself be an old imported task with a live writer/index.
-          // Give that same inode a native name; copying would strand its own resume.
+          if (indexed.size) await verifyIndexedCopies();
+          verifyIndexed();
           const original = { path: entry.localAlias, created: false, snapshot: entry.snapshot };
           if (!privateRolloutPublicationStillMatches(targetHome, original)
             || !isPathInside(targetHome, entry.destination)) {
             throw resumePreparationBlocked(threadId, 'paginated history ancestor changed before publication');
           }
-          try { await fsp.link(entry.localAlias, entry.destination); }
-          catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+          const identity = readAncestorIdentity(entry.localAlias);
+          try {
+            await fsp.link(entry.localAlias, entry.destination);
+            if (identity) linkedAncestorIdentities.add(identity);
+          } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
           if (!privateRolloutPublicationOwnsPath(targetHome, original, entry.destination)) {
             throw resumePreparationBlocked(threadId, 'paginated history ancestor conflicts with local history');
           }
@@ -1557,31 +1774,49 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       if (!nonEmptyRolloutStillMatches(entry.sourcePath, entry.snapshot)) {
         throw resumePreparationBlocked(threadId, 'paginated history ancestor changed during import');
       }
+      if (entry.indexedId && !pendingMarkers.has(entry.indexedId)) {
+        fs.mkdirSync(pendingPath(entry.indexedId), { mode: 0o700 });
+        const marker = readPendingMarker(entry.indexedId);
+        if (!marker) throw resumePreparationBlocked(threadId, 'pending indexed paginated history ancestor is unavailable');
+        pendingMarkers.set(entry.indexedId, marker);
+      }
       const publication = await copyExternalRolloutAtomically(entry.sourcePath, entry.destination, threadId,
-        { allowSibling: false, targetHome, sourceSnapshot: entry.snapshot });
+        { allowSibling: false, targetHome, sourceSnapshot: entry.snapshot,
+          ...(indexed.size ? { beforePublish: verifyIndexed, beforeLink: verifyIndexedCopies } : {}) });
       if (!publication) throw resumePreparationBlocked(threadId, 'paginated history ancestor changed or conflicts during import');
       publications.push(publication);
     }
     if (!privateRolloutPublicationOwnsPath(targetHome, { path: rolloutPath, created: false, snapshot: rootSnapshot })
       || await readFirstLineAsync(rolloutPath) !== rootLine
+      || duplicateSnapshots.some(({ home, file, snapshot, identity }) => {
+        if (identity && readAncestorIdentity(file) !== identity) return true;
+        if (identity && linkedAncestorIdentities.has(identity)) {
+          return !privateRolloutPublicationStillMatches(home, { path: file, created: false, snapshot });
+        }
+        return !nonEmptyRolloutStillMatches(file, snapshot) || !isPathInside(home, file);
+      })
       || publications.some(publication => !privateRolloutPublicationStillMatches(targetHome, publication))) {
       throw resumePreparationBlocked(threadId, 'paginated history changed before resume');
     }
+    verifyIndexed();
+    return indexed.size ? {
+      verify: verifyIndexed,
+      complete: async rootPath => {
+        await verifyIndexedCopies(rootPath);
+        verifyIndexed(rootPath);
+        if (publications.some(publication => !privateRolloutPublicationStillMatches(targetHome, publication))) {
+          throw resumePreparationBlocked(threadId, 'paginated history changed before resume');
+        }
+        for (const marker of pendingMarkers.values()) fs.rmdirSync(marker.path);
+      },
+    } : undefined;
   }
 
-  /**
-   * Repair #7436 at the native-resume boundary, using only the selected history.
-   * A hard link keeps both names on the same inode: interrupted index publication
-   * and an already-open writer cannot strand newer bytes on an obsolete copy.
-   * Never overwrite a conflicting canonical file or rediscover an external HOME.
-   */
   function repairCodexRolloutPath(threadId: string, rolloutPath: string, sqliteHome: string): string {
     const originalName = path.basename(rolloutPath);
     if (!originalName.startsWith('rollout-cindy-')) return rolloutPath;
     const historyHome = historyHomeForRollout(rolloutPath);
     const snapshot = readPrivateNonEmptyRolloutSnapshot(historyHome, rolloutPath);
-    // Missing/empty paths retain the existing native recovery behavior. Never
-    // read metadata through a final symlink or an escaped sessions ancestor.
     if (!snapshot) {
       if (readPrivateRolloutPathState(historyHome, rolloutPath) === 'unsafe') {
         throw resumePreparationBlocked(threadId, 'the selected rollout is not a private regular file');
@@ -1598,14 +1833,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       throw resumePreparationBlocked(threadId, 'the selected paginated rollout belongs to another thread');
     }
 
-    const filename = originalCodexRolloutName(rolloutPath);
-    // Native revert uses <threadId>_<rolloutId>. Preserve both IDs, not a newly
-    // generated UUID or the last UUID extracted by the legacy scanner.
-    const match = filename.match(/^rollout-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?\.jsonl$/i);
-    const timestamp = match?.[1]?.replace(/T(\d{2})-(\d{2})-(\d{2})$/, 'T$1:$2:$3');
-    if (!match || match[2]!.toLowerCase() !== threadId.toLowerCase() || !timestamp
-      || !Number.isFinite(Date.parse(`${timestamp}Z`))
-      || new Date(`${timestamp}Z`).toISOString().slice(0, 19) !== timestamp) {
+    const filename = canonicalPaginatedRolloutName(threadId, rolloutPath);
+    if (!filename) {
       throw resumePreparationBlocked(threadId, 'the original paginated rollout filename cannot be recovered');
     }
 
@@ -1641,7 +1870,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return canonical;
   }
 
-  /** Resolve a missing path through its nearest existing ancestor, including symlinks. */
   function resolvePathForBoundary(candidate: string): string {
     let current = path.resolve(candidate);
     const missingSegments: string[] = [];
@@ -1655,7 +1883,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
   }
 
-  /** 消除 macOS `/var` 别名与已存在的 symlink ancestor,再做目录边界判断。 */
   function isPathInside(parentDir: string, candidate: string): boolean {
     const parent = resolvePathForBoundary(parentDir);
     const child = resolvePathForBoundary(candidate);
@@ -1666,21 +1893,20 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
   type PrivateRolloutPathState = 'missing' | 'empty-file' | 'non-empty-file' | 'unsafe';
 
-  /** Classify one rollout path without following its final symbolic link. */
   function readRegularRolloutPathState(candidate: string): PrivateRolloutPathState {
-    let before: fs.Stats;
+    let before: fs.BigIntStats;
     try {
-      before = fs.lstatSync(candidate);
+      before = fs.lstatSync(candidate, { bigint: true });
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unsafe';
     }
     if (!before.isFile()) return 'unsafe';
     try {
-      const after = fs.lstatSync(candidate);
+      const after = fs.lstatSync(candidate, { bigint: true });
       if (!after.isFile() || before.dev !== after.dev || before.ino !== after.ino) {
         return 'unsafe';
       }
-      return after.size > 0 ? 'non-empty-file' : 'empty-file';
+      return after.size > 0n ? 'non-empty-file' : 'empty-file';
     } catch {
       return 'unsafe';
     }
@@ -1695,19 +1921,13 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
   }
 
-  /**
-   * Revalidate a path that was classified as private while it was absent or
-   * empty. lstat deliberately rejects symbolic links, and the second identity
-   * check closes ordinary replace-between-checks races before a state pointer is
-   * restored to the path.
-   */
   function readPrivateRolloutPathState(targetHome: string, candidate: string): PrivateRolloutPathState {
     try {
-      const before = fs.lstatSync(candidate);
+      const before = fs.lstatSync(candidate, { bigint: true });
       if (!before.isFile() || !isPathInside(targetHome, candidate)) return 'unsafe';
-      const after = fs.lstatSync(candidate);
+      const after = fs.lstatSync(candidate, { bigint: true });
       if (!after.isFile() || before.dev !== after.dev || before.ino !== after.ino) return 'unsafe';
-      return after.size > 0 ? 'non-empty-file' : 'empty-file';
+      return after.size > 0n ? 'non-empty-file' : 'empty-file';
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unsafe';
     }
@@ -1715,8 +1935,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
   function sameRegularFileIdentity(leftPath: string, rightPath: string): boolean {
     try {
-      const left = fs.lstatSync(leftPath);
-      const right = fs.lstatSync(rightPath);
+      const left = fs.lstatSync(leftPath, { bigint: true });
+      const right = fs.lstatSync(rightPath, { bigint: true });
       return left.isFile()
         && right.isFile()
         && left.dev === right.dev
@@ -1731,7 +1951,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     expected: EmptyRolloutSnapshot,
   ): boolean {
     try {
-      const current = fs.lstatSync(filePath);
+      const current = fs.lstatSync(filePath, { bigint: true });
       return current.isFile()
         && current.dev === expected.dev
         && current.ino === expected.ino;
@@ -1785,7 +2005,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       : null;
   }
 
-  /** Revalidate a winner selected during recovery before the caller resumes it. */
   function acceptStateBackedWinnerAfterRecovery(
     targetDbPath: string,
     threadId: string,
@@ -1828,7 +2047,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return winner;
   }
 
-  /** 当前区域的全部历史品牌 Codex HOME;不包含当前区域正在使用的 HOME。 */
   function legacyBrandedCodexHomes(targetHome: string): string[] {
     const userDataParent = path.dirname(path.dirname(targetHome));
     return allUserDataDirNames(CURRENT_CINDY_REGION)
@@ -1836,12 +2054,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       .map((dirName) => path.join(userDataParent, dirName, 'codex-home'));
   }
 
-  /**
-   * Snapshot an external rollout into Cindy storage and atomically publish it.
-   * The source must remain byte/stat stable for the whole copy. Existing private
-   * candidates are reused only when byte-identical; different or empty files are
-   * preserved and, when state can point at one, bypassed with a deterministic sibling.
-   */
   interface PrivateRolloutPublication {
     path: string;
     created: boolean;
@@ -1881,8 +2093,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       && current.dev === publication.snapshot.dev
       && current.ino === publication.snapshot.ino
       && current.size === publication.snapshot.size
-      // Removing the temporary hard-link after publication legitimately changes
-      // ctime/link-count on the same immutable inode; mtime still binds content.
       && current.mtimeMs === publication.snapshot.mtimeMs;
   }
 
@@ -1890,20 +2100,24 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     sourcePath: string,
     preferredPath: string,
     threadId: string,
-    opts: { allowSibling: boolean; skipPreferred?: boolean; targetHome?: string; sourceSnapshot?: NonEmptyRolloutSnapshot },
+    opts: { allowSibling: boolean; skipPreferred?: boolean; targetHome: string; sourceSnapshot?: NonEmptyRolloutSnapshot;
+      beforePublish?: () => void; beforeLink?: () => Promise<void> },
   ): Promise<PrivateRolloutPublication | null> {
     if (samePath(sourcePath, preferredPath)) return null;
-    const targetHome = opts.targetHome ?? getDesktopCodexHome();
+    const { targetHome } = opts;
     if (!isPathInside(targetHome, preferredPath)) return null;
     const sourceSnapshot = opts.sourceSnapshot ?? readNonEmptyRolloutSnapshot(sourcePath);
     if (!sourceSnapshot) return null;
 
+    opts.beforePublish?.();
     await fsp.mkdir(path.dirname(preferredPath), { recursive: true });
     const tempPath = path.join(
       path.dirname(preferredPath),
       `.${path.basename(preferredPath)}.${randomUUID()}.migration-tmp`,
     );
     try {
+      opts.beforePublish?.();
+      if (opts.beforePublish && !isPathInside(targetHome, tempPath)) return null;
       await fsp.copyFile(sourcePath, tempPath, fs.constants.COPYFILE_EXCL);
       const tempSnapshot = readNonEmptyRolloutSnapshot(tempPath);
       if (
@@ -1914,6 +2128,9 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
       const attempts = opts.allowSibling ? MAX_RECOVERY_PATH_ATTEMPTS : 1;
       for (let attempt = 0; attempt < attempts; attempt += 1) {
+        if (opts.beforeLink) await opts.beforeLink();
+        opts.beforePublish?.();
+        if (opts.beforePublish && !isPathInside(targetHome, preferredPath)) return null;
         if (!nonEmptyRolloutStillMatches(sourcePath, sourceSnapshot)) return null;
         let candidate = preferredPath;
         if (opts.skipPreferred) {
@@ -1933,10 +2150,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
           continue;
         }
 
-        // This is the snapshot boundary: the source was stable for the complete
-        // copy and immediately before atomic publication. Bytes appended after
-        // this check belong to the still-preserved external runtime, while Cindy
-        // intentionally continues from its isolated point-in-time copy (#789).
         if (!nonEmptyRolloutStillMatches(sourcePath, sourceSnapshot)) return null;
         try {
           await fsp.link(tempPath, candidate);
@@ -1966,12 +2179,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
   }
 
-  /**
-   * 会话分享导出:dump 一个 codex thread 的 state 三表行 + rollout 文件位置。
-   * 调用方给出 storage(多账号线程的 thread-index 位置)时只读那一处,不回退别的
-   * HOME,与 resume 同口径;未给出时 desktop codex home 的 state DB 优先,
-   * 缺行/缺文件再回退外部 CODEX_HOME(~/.codex、Codex.app)。全程只读。
-   */
   async function dumpCodexThreadStateRows(
     threadId: string,
     storage?: { sqliteHome: string; rolloutPath?: string },
@@ -1985,9 +2192,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     if (!isLikelyThreadId(threadId)) return empty;
 
     if (storage) {
-      // 记录位置的状态库读不出(目录不可访问、库损坏)不等于「本就没有 state」:
-      // 不返回 rollout,让导出按缺转录降档,而不是带着空 state 判成完整。
-      // 没有状态库(纯 rollout 的外部线程)仍是合法的空 state。
       try {
         fs.accessSync(storage.sqliteHome, fs.constants.R_OK | fs.constants.X_OK);
       } catch {
@@ -2005,7 +2209,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     const dbCandidates: string[] = [];
     const desktopDb = findLatestStateDb(getDesktopCodexHome());
     if (desktopDb) dbCandidates.push(desktopDb);
-    const external = findExternalThreadById(threadId);
+    const external = await findExternalThreadAsync(threadId);
     if (external?.sourceDbPath) dbCandidates.push(external.sourceDbPath);
 
     let dump = empty;
@@ -2026,7 +2230,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return dump;
   }
 
-  /** Capture only a newly forked thread's exact private DB row and rollout identity. */
   function reserveCodexForkCleanup(
     threadId: string,
     sourceThreadId: string,
@@ -2043,14 +2246,14 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       threadIdFromRolloutPath(rolloutPath) !== threadId
     ) return null;
     try {
-      const stateDb = fs.lstatSync(stateDbPath);
-      const rollout = fs.lstatSync(rolloutPath);
+      const stateDb = fs.lstatSync(stateDbPath, { bigint: true });
+      const rollout = fs.lstatSync(rolloutPath, { bigint: true });
       if (!stateDb.isFile() || !rollout.isFile()) return null;
       return async () => {
         let db: Database.Database | null = null;
         try {
-          const currentDb = fs.lstatSync(stateDbPath);
-          const currentRollout = fs.lstatSync(rolloutPath);
+          const currentDb = fs.lstatSync(stateDbPath, { bigint: true });
+          const currentRollout = fs.lstatSync(rolloutPath, { bigint: true });
           if (
             !currentDb.isFile() || currentDb.dev !== stateDb.dev || currentDb.ino !== stateDb.ino ||
             !currentRollout.isFile() || currentRollout.dev !== rollout.dev || currentRollout.ino !== rollout.ino
@@ -2088,7 +2291,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
   }
 
-  /** 只读取一个 state DB 里该 thread 的三表行并转成 JSON 可序列化形态。 */
   function readThreadStateRows(
     dbPath: string,
     threadId: string,
@@ -2109,8 +2311,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         threadSpawnEdges: readTable('thread_spawn_edges', 'parent_thread_id'),
       };
     } catch (err) {
-      // DB 锁 / 权限 / schema 漂移都会走到这:返回 null 交调用方决定降档,但必须留痕,
-      // 否则"为什么 codex state 没进包"无从排查(review bot 指出)。
       log.warn('readThreadStateRows failed, exporting without codex state', {
         dbPath,
         threadId,
@@ -2122,7 +2322,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
   }
 
-  /** SqlRow → JSON 可序列化:Buffer 包 base64 标记(导入侧还原),bigint 转 string。 */
   function serializeSqlRow(row: SqlRow): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(row)) {
@@ -2134,34 +2333,24 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return out;
   }
 
-  /**
-   * 会话分享导入:把包里的 codex thread 落到 desktop codex home。
-   * 写三样:rollout jsonl(sessions/ 下,cwd 语义在 state 行里)、state 三表行
-   * (threads.cwd / rollout_path 改写为本机新值,列交集 INSERT 容忍 schema 漂移)、
-   * session_index.jsonl 追加。B 机无 state DB(从未跑过 codex)时跳过 state 写入,
-   * 由调用方降档提示;rollout 仍落盘,用户跑过一次 codex 后 resume 链可自愈。
-   * 失败回滚用 removeSharedCodexThread。
-   */
   async function importSharedCodexThread(
     params: ImportSharedCodexThreadParams,
   ): Promise<ImportSharedCodexThreadResult> {
+    params.assertCurrent?.();
     const home = getDesktopCodexHome();
+    const bind = params.pathFor ?? ((file: string) => file);
     let rolloutPath: string | null = null;
     let rolloutWritten = false;
     if (params.rolloutBuffer || params.writeRollout) {
       const candidate = params.rolloutFilename && /^[\w.-]+\.jsonl$/.test(params.rolloutFilename)
         ? params.rolloutFilename
         : `rollout-imported-${params.threadId}.jsonl`;
-      // 落位层第二道闸(审查 P0):threadId / rolloutFilename 均源自不可信 .xdtshare,
-      // 兜底分支拼出的 filename 必须整体再过单段白名单——只信参数 regex 会让
-      // threadId 里的路径分隔符经兜底逃出 sessions 目录(编排层已校验,双闸防漂移)。
       if (/^[\w.-]+\.jsonl$/.test(candidate) && !candidate.includes('..')) {
         rolloutPath = path.join(home, 'sessions', candidate);
-        await fsp.mkdir(path.dirname(rolloutPath), { recursive: true });
-        // wx 独占写:同名 rollout 已在盘上(典型是删除 Maker 会话后重导同一分享包)
-        // 时不覆盖、直接复用——盘上副本可能包含删除前 resume 产生的更新内容。
+        await fsp.mkdir(bind(path.dirname(rolloutPath)), { recursive: true });
         try {
-          if (params.writeRollout) await params.writeRollout(rolloutPath);
+          params.assertCurrent?.();
+          if (params.writeRollout) await params.writeRollout(bind(rolloutPath));
           else if (params.migration) atomicWriteFileSync(rolloutPath, params.rolloutBuffer!.toString('utf8'));
           else await fsp.writeFile(rolloutPath, params.rolloutBuffer!, { flag: 'wx' });
           rolloutWritten = true;
@@ -2179,17 +2368,12 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       }
     }
 
+    params.assertCurrent?.();
     let stateWritten = false;
     let previousState: ImportSharedCodexThreadResult['previousState'] = null;
-    const dbPath = findLatestStateDb(home);
+    const foundDb = findLatestStateDb(home);
+    const dbPath = foundDb && bind(foundDb);
     if (dbPath && params.stateRows.threads.length > 0) {
-      // thread 行已存在(典型是删除 Maker 会话后重导同一分享包——软删不清 state)时
-      // 不重插三表:threads 有 PK 会被 IGNORE,但 thread_dynamic_tools /
-      // thread_spawn_edges 无唯一约束,重复 INSERT 会翻倍;stateWritten 保持 false,
-      // 让回滚不去误删既有行。但既有 threads 行的可变字段(cwd / rollout_path)必须
-      // 刷新为本次导入值——codex resume 从 state DB 读这两列,不刷新会让重导会话
-      // 跑回旧目录 / 指向失效 rollout(review bot P2)。UPDATE 前保留原值，若后续
-      // Maker DB 事务失败则由 removeSharedCodexThread 恢复，避免失败导入污染旧任务。
       const preExisting = readRawThreadRow(dbPath, params.threadId) !== null;
       let db: Database.Database | null = null;
       try {
@@ -2263,17 +2447,17 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       }
     }
 
+    params.assertCurrent?.();
     await appendSessionIndexEntry(home, {
       threadId: params.threadId,
       title: params.title,
       updatedAt: params.updatedAt,
-    } as CodexThreadSummary);
+    } as CodexThreadSummary, params.assertCurrent, bind);
 
     const statePresent = dbPath ? readRawThreadRow(dbPath, params.threadId) !== null : false;
     return { rolloutPath, rolloutWritten, stateWritten, previousState, statePresent };
   }
 
-  /** 会话分享导入失败的回滚:删本次真实写入的 rollout/state 行，或恢复复用 thread 的可变字段。 */
   async function removeSharedCodexThread(
     threadId: string,
     written: ImportSharedCodexThreadResult,
@@ -2332,7 +2516,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
   }
 
-  /** serializeSqlRow 的逆向:还原 base64 Buffer 标记;其余值原样。 */
   function deserializeSqlRow(raw: Record<string, unknown>): Record<string, SqlScalar> {
     const out: Record<string, SqlScalar> = {};
     for (const [key, value] of Object.entries(raw)) {
@@ -2351,7 +2534,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       ) {
         out[key] = value;
       }
-      // 其它类型(嵌套对象等)丢弃:state 表列都是标量,非标量说明包数据异常
     }
     return out;
   }
@@ -2362,7 +2544,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return out;
   }
 
-  /** Recover a missing private pointer without writing into the recorded path. */
   async function recoverMissingPrivateRollout(
     threadId: string,
     targetDbPath: string,
@@ -2376,6 +2557,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
     const published = await publishFreshSyntheticBeforeHandoff(
       recordedPath,
+      targetHome,
       threadId,
       row,
       { skipPreferred: true },
@@ -2388,8 +2570,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       throw resumePreparationBlocked(threadId, 'a private recovery file could not be published safely');
     }
 
-    // The absent path can still belong to a live Codex writer. It remains
-    // authoritative until the state pointer is handed to the synthetic sibling.
     const materializedBeforeCas = readPrivateRolloutPathState(targetHome, recordedPath);
     if (materializedBeforeCas === 'non-empty-file') {
       return acceptStateBackedWinnerAfterRecovery(
@@ -2422,9 +2602,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       },
     );
 
-    // Missing-path validation ran inside the write transaction. Once that
-    // transaction commits, the synthetic path is irreversible; a writer that
-    // wakes afterward is preserved but cannot pull state away from a live winner.
     const stateWinnerPath = readThreadRolloutPath(targetDbPath, threadId);
     const materializedAfterCas = readPrivateRolloutPathState(targetHome, recordedPath);
     if (stateWinnerPath === recordedPath) {
@@ -2474,7 +2651,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     );
   }
 
-  /** Recover a missing external pointer without ever recreating data outside Cindy storage. */
   async function recoverMissingExternalRollout(
     threadId: string,
     targetDbPath: string,
@@ -2489,6 +2665,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     const preferred = privateRolloutPathForStateRow(targetHome, recordedPath, row);
     const published = await publishFreshSyntheticBeforeHandoff(
       preferred,
+      targetHome,
       threadId,
       row,
       { skipPreferred: true },
@@ -2523,12 +2700,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     );
   }
 
-  /**
-   * No target row exists, but an external current-schema row still identifies a
-   * stably empty rollout. Publish a private synthetic history first, then copy the
-   * source row with its rollout pointer overridden. The external empty is never
-   * modified and an unindexed empty is intentionally not recoverable here.
-   */
   async function recoverStableExternalEmptyWithoutTargetState(
     threadId: string,
     targetDbPath: string,
@@ -2553,11 +2724,9 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     const preferred = targetRolloutPathForExternalThread(external, targetHome);
     const published = await publishFreshSyntheticBeforeHandoff(
       preferred,
+      targetHome,
       threadId,
       sourceRow,
-      // Keep an unpublished partial result visibly Cindy-owned. If the external
-      // writer wakes before state handoff, the next attempt must adopt that source
-      // instead of mistaking this orphan for a canonical Codex rollout.
       { skipPreferred: true },
     );
     if (!published) {
@@ -2624,13 +2793,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     );
   }
 
-  /**
-   * Repair the #1554 shape: an existing state row points at a stably empty
-   * rollout. The original is preserved, a private recovery is published first,
-   * and the state pointer moves transactionally. Private writers detected before
-   * commit remain authoritative; writers waking after commit are preserved but
-   * never pull state away from the recovered append target.
-   */
   async function recoverStableEmptyRollout(
     threadId: string,
     targetDbPath: string,
@@ -2657,6 +2819,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       : privateRolloutPathForStateRow(targetHome, rolloutPath, row);
     const published = await publishFreshSyntheticBeforeHandoff(
       preferredPrivatePath,
+      targetHome,
       threadId,
       row,
       { skipPreferred: true },
@@ -2740,8 +2903,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       throw resumePreparationBlocked(threadId, 'the rollout pointer changed during recovery');
     }
 
-    // A concurrent recovery may win CAS with a different path. Accept it only
-    // when it is byte-identical to the snapshot verified immediately pre-handoff.
     if (!isAcceptableSyntheticWinner(targetHome, recoveredWinner, published)) {
       throw resumePreparationBlocked(threadId, 'a concurrent state handoff selected a different recovery');
     }
@@ -2780,7 +2941,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       && current.birthtimeMs === publication.snapshot.birthtimeMs;
   }
 
-  /** Same published inode is still private and regular; native appends are valid. */
   function syntheticPublicationOwnsPath(
     targetHome: string,
     publication: FreshSyntheticPublication,
@@ -2788,16 +2948,16 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   ): boolean {
     if (!isPathInside(targetHome, candidatePath)) return false;
     try {
-      const before = fs.lstatSync(candidatePath);
+      const before = fs.lstatSync(candidatePath, { bigint: true });
       if (
         !before.isFile()
-        || before.size <= 0
+        || before.size <= 0n
         || before.dev !== publication.snapshot.dev
         || before.ino !== publication.snapshot.ino
       ) return false;
-      const after = fs.lstatSync(candidatePath);
+      const after = fs.lstatSync(candidatePath, { bigint: true });
       return after.isFile()
-        && after.size > 0
+        && after.size > 0n
         && after.dev === before.dev
         && after.ino === before.ino
         && isPathInside(targetHome, candidatePath);
@@ -2813,18 +2973,11 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   ): boolean {
     if (!winner) return false;
     if (samePath(winner, publication.path)) {
-      // Once a transaction commits this private regular path, native Codex may
-      // immediately append or another validated recovery may reuse the same name.
       return readPrivateRolloutPathState(targetHome, winner) === 'non-empty-file';
     }
     return !!readPrivateExactRolloutSnapshot(targetHome, winner, publication.contents);
   }
 
-  /**
-   * Reconcile an invalid external state pointer to an already-native private
-   * rollout. Identity, rather than size, is the boundary because Codex may keep
-   * appending to this inode while the IMMEDIATE transaction commits.
-   */
   function handoffThreadToNativeRollout(
     targetDbPath: string,
     threadId: string,
@@ -2921,11 +3074,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
   }
 
-  /**
-   * Persist an existing-row handoff only while the exact staged snapshot is
-   * current. If the path is swapped during CAS, roll back only our pointer. A
-   * same-inode append after CAS is authoritative native progress and is retained.
-   */
   function handoffThreadToSyntheticRollout(
     targetDbPath: string,
     threadId: string,
@@ -2956,8 +3104,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
           'UPDATE threads SET rollout_path = ? WHERE id = ? AND rollout_path = ?',
         ).run(publication.path, threadId, expectedRolloutPath);
         if (updated.changes === 0) return false;
-        // Throwing here rolls back the still-uncommitted pointer. No other
-        // recovery can commit a same-path handoff while this write tx is open.
         if (
           !syntheticPublicationOwnsPath(targetHome, publication)
           || (expectedPathStillOwns && !expectedPathStillOwns())
@@ -2979,7 +3125,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
   }
 
-  /** Cindy 会话仍在、Codex state 与 rollout 都丢失时用于重建 session_meta 的最小元数据。 */
   interface LocalCodexRecoverySession {
     id: string;
     workingDir: string;
@@ -2988,7 +3133,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     updatedAt: number;
   }
 
-  /** 一条可用于合成 rollout 的 Cindy 会话及其已过滤历史。 */
   interface LocalCodexRecoverySource {
     session: LocalCodexRecoverySession;
     messages: SyntheticRolloutMessage[];
@@ -2999,13 +3143,9 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     source: LocalCodexRecoverySource;
   }
 
-  /**
-   * Stage a state-less recovery under a Cindy-only filename. Codex's UUID lookup
-   * returns the first canonical filename yielded by read_dir, not the newest one,
-   * so H1/H2 convergence must finish before any canonical candidate is visible.
-   */
   async function publishFreshLocalSyntheticBeforeHandoff(
     preferredPath: string,
+    targetHome: string,
     threadId: string,
   ): Promise<FreshLocalSyntheticPublication | null> {
     for (let attempt = 0; attempt < MAX_RECOVERY_PATH_ATTEMPTS; attempt += 1) {
@@ -3018,6 +3158,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       );
       const published = await publishSyntheticRollout(
         preferredPath,
+        targetHome,
         threadId,
         contents,
         { skipPreferred: true, siblingKind: 'state-less-stage' },
@@ -3034,7 +3175,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         latestSource.messages,
       );
       const latestSnapshot = readPrivateExactRolloutSnapshot(
-        getDesktopCodexHome(),
+        targetHome,
         published.path,
         latestContents,
       );
@@ -3057,7 +3198,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     synthetic: boolean;
   }
 
-  /** Atomically expose one exact synthetic candidate under Codex's canonical filename. */
   function publishStagedSyntheticAtCanonical(
     threadId: string,
     targetHome: string,
@@ -3111,9 +3251,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       return { path: canonicalPath, created: true, synthetic: true };
     }
 
-    // We created this name from a Cindy-only staging path. If that staging name
-    // was replaced with another inode during link(), remove only the hard-link
-    // we just created; a same-inode native append is accepted above and retained.
     if (
       readPrivateRolloutPathState(targetHome, staged.path) === 'non-empty-file'
       && readPrivateRolloutPathState(targetHome, canonicalPath) === 'non-empty-file'
@@ -3128,11 +3265,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     | { kind: 'native-winner' }
     | { kind: 'preserved'; path: string };
 
-  /**
-   * Move a stable empty canonical name aside without overwriting anything. A
-   * hard-link followed by unlink preserves the original inode even when a late
-   * Codex writer still has it open.
-   */
   function preserveStableEmptyCanonical(
     threadId: string,
     targetHome: string,
@@ -3164,9 +3296,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         fs.linkSync(canonicalPath, preservedPath);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        // A prior publication failure or process exit can leave both names linked
-        // to the same empty inode. Reuse that recoverable checkpoint instead of
-        // turning it into a permanent blocker.
         if (!sameRegularFileIdentity(canonicalPath, preservedPath)) continue;
       }
 
@@ -3181,7 +3310,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         try {
           if (sameRegularFileIdentity(canonicalPath, preservedPath)) fs.unlinkSync(preservedPath);
         } catch {
-          // The duplicate Cindy-only name is harmless; the canonical remains authoritative.
         }
         return { kind: 'native-winner' };
       }
@@ -3195,7 +3323,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
           try {
             if (sameRegularFileIdentity(canonicalPath, preservedPath)) fs.unlinkSync(preservedPath);
           } catch {
-            // Best effort rollback of the duplicate link; never remove the canonical.
           }
         }
         throw resumePreparationBlocked(
@@ -3233,7 +3360,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return canonicalPath;
   }
 
-  /** Accept one native canonical only after every pre-handoff source still matches. */
   function acceptSoleCanonicalNativeWinner(
     threadId: string,
     targetHome: string,
@@ -3268,7 +3394,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
   }
 
-  /** Restore a preserved native inode only while its canonical name is still unopposed. */
   function restoreSoleCanonicalNativeWinner(
     threadId: string,
     targetHome: string,
@@ -3284,8 +3409,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       preservedPath,
       canonicalPath,
     );
-    // The canonical link is an irreversible handoff: Codex may already have
-    // opened it or hydrated state even when this post-link check fails.
     return acceptSoleCanonicalNativeWinner(
       threadId,
       targetHome,
@@ -3294,7 +3417,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     );
   }
 
-  /** Restore an empty/native precursor after a failed publication only if it remains the sole history. */
   function restorePreservedCanonicalAfterFailedHandoff(
     threadId: string,
     targetHome: string,
@@ -3313,11 +3435,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
   }
 
-  /**
-   * Recover a stable canonical empty when the Codex state row is gone. The empty
-   * inode is retained under a Cindy-only name and exactly one canonical filename
-   * is exposed, so Codex's unordered first-match UUID scan cannot pick the empty.
-   */
   async function recoverStableCanonicalEmptyWithoutTargetState(
     threadId: string,
     targetHome: string,
@@ -3335,7 +3452,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       throw resumePreparationBlocked(threadId, 'the empty rollout is not a regular private canonical file');
     }
 
-    const staged = await publishFreshLocalSyntheticBeforeHandoff(canonicalPath, threadId);
+    const staged = await publishFreshLocalSyntheticBeforeHandoff(canonicalPath, targetHome, threadId);
     if (!staged) return null;
     const preservation = preserveStableEmptyCanonical(
       threadId,
@@ -3390,16 +3507,12 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
             beforeHandoff,
           );
         } catch {
-          // Preserve the original exception; both files remain inside Cindy storage.
         }
       }
       throw error;
     }
     if (!published.synthetic) return published.path;
 
-    // link(canonical) is the no-state commit point: Codex's scanner may open it
-    // immediately. A retained writer waking afterward stays preserved under the
-    // Cindy-only name and must never pull canonical away from that live inode.
     if (readPrivateRolloutPathState(targetHome, preservation.path) === 'non-empty-file') {
       log.warn('late native rollout was preserved after canonical recovery handoff', {
         threadId,
@@ -3470,9 +3583,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       return { path: canonicalPath, created: true, staged: true };
     }
 
-    // We created this canonical name, but link() may have opened a swapped
-    // staging inode after the captured publication was validated. Remove only
-    // that just-linked current staging inode; never unlink an unrelated winner.
     if (
       readPrivateRolloutPathState(targetHome, staged.path) === 'non-empty-file'
       && readPrivateRolloutPathState(targetHome, canonicalPath) === 'non-empty-file'
@@ -3483,12 +3593,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     throw resumePreparationBlocked(threadId, 'the external rollout publication changed before handoff');
   }
 
-  /**
-   * A rollout-only external source has no state row that can point at a sibling.
-   * Preserve a stable private empty, then atomically expose the verified external
-   * snapshot under its sole canonical name. A local native writer still wins up
-   * to that handoff; later external writes remain isolated in the source HOME.
-   */
   async function adoptExternalRolloutOverStableCanonicalWithoutState(
     threadId: string,
     targetHome: string,
@@ -3504,7 +3608,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       sourcePath,
       canonicalPath,
       threadId,
-      { allowSibling: true, skipPreferred: true },
+      { targetHome, allowSibling: true, skipPreferred: true },
     );
     if (!staged) {
       throw resumePreparationBlocked(threadId, 'external rollout changed during private adoption');
@@ -3561,7 +3665,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
             beforeHandoff,
           );
         } catch {
-          // Preserve the original error and every recoverable private artifact.
         }
       }
       throw error;
@@ -3597,7 +3700,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       sourcePath,
       canonicalPath,
       threadId,
-      { allowSibling: true, skipPreferred: true },
+      { targetHome, allowSibling: true, skipPreferred: true },
     );
     if (!staged) {
       throw resumePreparationBlocked(threadId, 'external rollout changed during guarded adoption');
@@ -3622,11 +3725,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return published.path;
   }
 
-  /**
-   * 双缺失恢复:在标准目录发布 rollout,让 app-server thread/resume 重新生成当前版本的
-   * state 行。H1/H2 只发布到 Cindy staging sibling；历史稳定后才原子暴露唯一的
-   * canonical 文件。返回是无 state 场景的不可逆 handoff，此后不再跨调用替换它。
-   */
   async function synthesizeRolloutForMissingThreadState(
     threadId: string,
     targetHome: string,
@@ -3635,7 +3733,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     const source = await readBestLocalCodexRecoverySource(threadId);
     if (!source) return null;
     const rolloutPath = recoveredRolloutPath(targetHome, threadId, source.recoveryCreatedAt);
-    const staged = await publishFreshLocalSyntheticBeforeHandoff(rolloutPath, threadId);
+    const staged = await publishFreshLocalSyntheticBeforeHandoff(rolloutPath, targetHome, threadId);
     if (!staged) return null;
     const published = publishStagedSyntheticAtCanonical(
       threadId,
@@ -3667,10 +3765,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     };
   }
 
-  /**
-   * 同一 Codex thread 可能被复制或 rewind 成多条 Cindy 会话。恢复时逐条读取可见历史，
-   * 优先选择消息最完整的一条；其余字段只负责确定性打破平局，不合并可能分叉的历史。
-   */
   async function readBestLocalCodexRecoverySource(threadId: string): Promise<LocalCodexRecoverySource | null> {
     const sessions = await getDbClient().query<LocalCodexRecoverySession>(`
       SELECT
@@ -3681,6 +3775,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         updated_at AS updatedAt
       FROM sessions
       WHERE agent_kind = 'codex' AND sdk_session_id = ? AND status <> 'deleted'
+        AND remote_host_id IS NULL AND (agent_device_id IS NULL OR TRIM(agent_device_id) = '')
     `, [threadId]);
 
     let best: LocalCodexRecoverySource | null = null;
@@ -3732,7 +3827,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     );
   }
 
-  /** Stable siblings used when an unreadable private rollout must be preserved. */
   function recoveredSiblingRolloutPath(
     unreadablePath: string,
     threadId: string,
@@ -3760,13 +3854,9 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     messageCount: number;
   }
 
-  /**
-   * Publish a synthetic candidate while the old state pointer still owns the
-   * session, then verify it against one final localDb snapshot before handoff.
-   * If H1 advances to H2 during publication, preserve H1 and retry with H2.
-   */
   async function publishFreshSyntheticBeforeHandoff(
     preferredPath: string,
+    targetHome: string,
     threadId: string,
     row: SqlRow,
     opts: { skipPreferred: boolean },
@@ -3777,6 +3867,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       const contents = buildSyntheticRollout(threadId, row, messages);
       const published = await publishSyntheticRollout(
         preferredPath,
+        targetHome,
         threadId,
         contents,
         opts,
@@ -3787,7 +3878,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       if (latestMessages.length === 0) return null;
       const latestContents = buildSyntheticRollout(threadId, row, latestMessages);
       const latestSnapshot = readPrivateExactRolloutSnapshot(
-        getDesktopCodexHome(),
+        targetHome,
         published.path,
         latestContents,
       );
@@ -3803,14 +3894,13 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return null;
   }
 
-  /** Atomically publish into the first usable deterministic private candidate. */
   async function publishSyntheticRollout(
     preferredPath: string,
+    targetHome: string,
     threadId: string,
     contents: string,
     opts: { skipPreferred: boolean; siblingKind?: 'empty-recovery' | 'state-less-stage' },
   ): Promise<PublishedSyntheticRollout | null> {
-    const targetHome = getDesktopCodexHome();
     if (!isPathInside(targetHome, preferredPath)) return null;
 
     for (let attempt = 0; attempt < MAX_RECOVERY_PATH_ATTEMPTS; attempt += 1) {
@@ -3822,14 +3912,10 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
           opts.skipPreferred ? attempt : attempt - 1,
           opts.skipPreferred ? (opts.siblingKind ?? 'empty-recovery') : 'synthetic',
         );
-      // Resolve the boundary before every read or write. In particular, a
-      // symlinked sessions ancestor must not redirect recovery into another HOME.
       if (!isPathInside(targetHome, candidate)) return null;
       const candidateState = readPrivateRolloutPathState(targetHome, candidate);
       if (candidateState === 'unsafe') return null;
       if (candidateState === 'non-empty-file') {
-        // A prior crash may have published H1 before localDb advanced to H2. Reuse
-        // only the exact current synthetic history; otherwise preserve H1 and move on.
         const snapshot = readPrivateExactRolloutSnapshot(targetHome, candidate, contents);
         if (snapshot) {
           return { path: candidate, created: false, snapshot };
@@ -3853,7 +3939,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return null;
   }
 
-  /** 同目录临时文件 + hard-link 发布:不覆盖既有 rollout,并避免并发 resume 读到半截文件。 */
   async function writeFileAtomicallyIfAbsent(
     targetHome: string,
     targetPath: string,
@@ -3891,7 +3976,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
   }
 
-  /** 读 state DB threads 表的原始整行(用于重建 session_meta)。 */
   function readRawThreadRow(dbPath: string, threadId: string): SqlRow | null {
     let db: Database.Database | null = null;
     try {
@@ -3906,17 +3990,12 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
   }
 
-  /** 合成 rollout 用的可读消息条目。 */
   interface SyntheticRolloutMessage {
     role: 'user' | 'assistant';
     text: string;
     createdAt: number;
   }
 
-  /**
-   * 从 xdt-maker localDb 读某 codex thread 对应会话的可读历史(仅 user/assistant 文本,
-   * 跳过 thinking/tool —— 合成 rollout 不重建 codex 内部 reasoning/tool 项)。
-   */
   async function readXdtMessagesByThreadId(threadId: string): Promise<SyntheticRolloutMessage[]> {
     return (await readBestLocalCodexRecoverySource(threadId))?.messages ?? [];
   }
@@ -3937,10 +4016,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return out;
   }
 
-  /**
-   * 从 localDb message.content 抽纯文本。user 是 `{"text","images","files"}`,
-   * assistant 多为纯文本串(也兼容被 JSON 包裹的情况)。
-   */
   function extractXdtMessageText(content: string | null): string {
     if (!content) return '';
     try {
@@ -3948,16 +4023,10 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       if (typeof o === 'string') return o;
       if (isRecord(o) && typeof o.text === 'string') return o.text;
     } catch {
-      /* 非 JSON → 当纯文本 */
     }
     return content;
   }
 
-  /**
-   * 合成最小 rollout .jsonl 文本: 第一行 session_meta(从存活的 threads 行重建元数据),
-   * 后续每条消息一行 response_item/message。格式对齐 codex 真实 rollout 的可解析子集
-   * (见 readRolloutThreadRow / parseCodexRolloutMessageLine)。
-   */
   function buildSyntheticRollout(threadId: string, row: SqlRow, messages: SyntheticRolloutMessage[]): string {
     const createdMs = timestampMs(row.created_at_ms, row.created_at) ?? messages[0]?.createdAt ?? 0;
     const metaIso = isoFromMs(createdMs);
@@ -3970,13 +4039,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         id: threadId,
         timestamp: metaIso,
         cwd: stringValue(row.cwd) || os.homedir(),
-        // Normalize missing/legacy-Cindy identity to `cindy`, but keep a genuine
-        // external Codex originator: recovery must not silently change the
-        // outbound identity of an imported thread.
         originator: recordedOriginator && recordedOriginator.toLowerCase() !== 'xdt-maker'
           ? recordedOriginator : 'cindy',
-        // 当前 Codex SessionMeta 反序列化要求这三项存在;未知版本用 0.0.0 明确标记
-        // 为恢复生成,provider / base instructions 则用合法的空 Option。
         cli_version: stringValue(row.cli_version) || '0.0.0',
         source: stringValue(row.source) || 'cli',
         model_provider: stringValue(row.model_provider) || null,
@@ -4013,10 +4077,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return out;
   }
 
-  /**
-   * 只读测量本地 Codex rollout 活尾巴。找不到文件或读失败归 unknown，不得当成健康。
-   * 调用方给出 storage(多账号线程的 thread-index 位置)时只认那一处 rollout。
-   */
   async function classifyCodexHistoryOversized(
     threadId: string,
     storage?: { rolloutPath?: string },
@@ -4068,10 +4128,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       const userData = ports.getUserDataDir();
       if (userData) return path.join(userData, 'codex-home');
     } catch {
-      /* fallback for non-Electron test runners */
     }
 
-    // 兜底路径按现有区域目录映射取值(global=CindyGlobal,cn=Cindy，同机双装分库)。
     const dirName = brandUserDataDirName(CURRENT_CINDY_REGION);
     if (process.platform === 'darwin') {
       return path.join(os.homedir(), 'Library', 'Application Support', dirName, 'codex-home');
@@ -4085,14 +4143,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
 
 
-  /**
-   * session_index.jsonl 解析缓存(review #3673 P2):按 ID 导入路径对每个所选
-   * 会话 × 每个候选 home 都要读一次索引,批量导入时主进程同步 IO 随会话数 ×
-   * home 数 × 索引大小线性增长。以 (mtimeMs, size) 做新鲜度判据 —— 索引是
-   * append-only jsonl,追加必然改变 size,同秒内 mtime 粒度不足由 size 兜住;
-   * appendSessionIndexEntry 写入后下一次读取自然失效重解析。命中时直接复用
-   * 解析结果,跨扫描/导入批次同样生效。返回的 Map 视为只读,调用方只做 .get()。
-   */
   const sessionIndexCache = new Map<
     string,
     { mtimeMs: number; size: number; entries: Map<string, CodexSessionIndexEntry> }
@@ -4104,8 +4154,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     try {
       stat = fs.statSync(indexPath);
     } catch {
-      // 索引缺席(或不可 stat):行为与旧实现的 existsSync 早退一致。不缓存
-      // 空结果 —— 文件随时可能出现,缺席路径本身已是零解析成本。
       sessionIndexCache.delete(home);
       return new Map();
     }
@@ -4153,9 +4201,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   }
 
   function readProjectlessThreadIds(home: string): Set<string> {
-    // Codex Desktop does not model projectless threads as `cwd = null`.
-    // Every thread still has an execution cwd, while the product-level
-    // "not a project" decision lives in this global state list.
     const statePath = path.join(home, '.codex-global-state.json');
     try {
       if (!fs.existsSync(statePath)) return new Set();
@@ -4173,10 +4218,11 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
   }
 
-  async function appendSessionIndexEntry(home: string, thread: CodexThreadSummary): Promise<void> {
-    const indexPath = path.join(home, 'session_index.jsonl');
+  async function appendSessionIndexEntry(home: string, thread: CodexThreadSummary, assertCurrent?: () => void, bind = (file: string) => file): Promise<void> {
+    const indexPath = bind(path.join(home, 'session_index.jsonl'));
     try {
       await fsp.mkdir(path.dirname(indexPath), { recursive: true });
+      assertCurrent?.();
       await fsp.appendFile(
         indexPath,
         `${JSON.stringify({
@@ -4187,6 +4233,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         'utf-8',
       );
     } catch (err) {
+      assertCurrent?.();
       log.debug('failed to append Codex session_index.jsonl', {
         home,
         threadId: thread.threadId,
@@ -4198,6 +4245,61 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   function isCindyRolloutArtifactFileName(name: string): boolean {
     return name.startsWith('rollout-cindy-')
       || name.startsWith('.cindy-state-less-recovery');
+  }
+
+  async function rolloutPaths(home: string, threadId?: string, includeArtifacts = false, requirePrivateDirectories = false): Promise<string[]> {
+    const files: string[] = [];
+    const visit = async (dir: string, depth: number): Promise<void> => {
+      if (depth > 6) return;
+      let entries: fs.Dirent[];
+      try {
+        if (requirePrivateDirectories && (!(await fsp.lstat(dir, { bigint: true })).isDirectory() || !isPathInside(home, dir))) {
+          throw new Error('Unsafe indexed Codex history directory');
+        }
+        entries = await fsp.readdir(dir, { withFileTypes: true });
+      } catch (error) {
+        if (requirePrivateDirectories && (depth !== 0 || (error as NodeJS.ErrnoException).code !== 'ENOENT')) throw error;
+        return;
+      }
+      for (const entry of entries) {
+        if (requirePrivateDirectories && entry.isSymbolicLink()) {
+          throw new Error('Unsafe indexed Codex history entry');
+        }
+        if (entry.isDirectory()) await visit(path.join(dir, entry.name), depth + 1);
+        else if (entry.isFile() && entry.name.includes('rollout-')
+          && (entry.name.endsWith('.jsonl') || (!threadId && entry.name.endsWith('.jsonl.zst')))
+          && (includeArtifacts || !isCindyRolloutArtifactFileName(entry.name))
+          && (!threadId || threadIdFromRolloutPath(entry.name) === threadId)) {
+          files.push(path.join(dir, entry.name));
+        }
+      }
+    };
+    await visit(path.join(home, 'sessions'), 0);
+    await visit(path.join(home, 'archived_sessions'), 0);
+    return files;
+  }
+
+  async function findRolloutAsync(home: string, threadId: string): Promise<CodexThreadSummary | null> {
+    let newest: { file: string; mtime: number } | undefined;
+    for (const file of await rolloutPaths(home, threadId)) {
+      try {
+        const mtime = (await fsp.stat(file)).mtimeMs;
+        if (!newest || mtime > newest.mtime) newest = { file, mtime };
+      } catch {}
+    }
+    return newest ? normalizeRolloutFile(home, newest.file, readSessionIndex(home)) : null;
+  }
+
+  async function findExternalThreadAsync(threadId: string, sourceHome?: string): Promise<CodexThreadSummary | null> {
+    if (sourceHome) {
+      return findThreadByIdInDatabase(sourceHome, threadId) ?? await findRolloutAsync(sourceHome, threadId);
+    }
+    let best: CodexThreadSummary | null = null;
+    for (const home of discoverExternalCodexHomesSync()) {
+      const found = findThreadByIdInDatabase(home, threadId) ?? await findRolloutAsync(home, threadId);
+      if (found && (!best || best.updatedAt < found.updatedAt)) best = found;
+    }
+    return best;
   }
 
   function collectRolloutFiles(
@@ -4230,7 +4332,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
           try {
             files.push({ file: full, mtime: fs.statSync(full).mtimeMs });
           } catch {
-            /* ignore unreadable rollout */
           }
         }
       }
@@ -4318,13 +4419,11 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         try {
           fs.closeSync(fd);
         } catch {
-          /* no-op */
         }
       }
     }
   }
 
-  // readFirstLineSync 的异步版(扫描路径用):同样最多读 2MB 找首行。
   async function readFirstLineAsync(file: string): Promise<string | null> {
     if (isZstdRollout(file)) {
       const stream = createRolloutReadStream(file);
@@ -4381,7 +4480,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return m?.[1] ?? '';
   }
 
-  /** Match the filename contract used by Codex's state-less rollout scanner. */
   function isCanonicalCodexRolloutPath(file: string, threadId: string): boolean {
     return threadIdFromRolloutPath(file) === threadId
       && /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[0-9a-fA-F-]{36}\.jsonl$/
@@ -4545,11 +4643,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return converged;
   }
 
-  /**
-   * A process exit can happen after the empty canonical name is moved aside but
-   * before a synthetic handoff. If the retained native writer then appends to
-   * that preserved inode, restore it as the authoritative canonical history.
-   */
   function restoreInterruptedNativeCanonicalWithoutState(
     targetHome: string,
     threadId: string,
@@ -4706,7 +4799,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     };
   }
 
-  /** Fail closed if a same-thread canonical name appeared after recovery planning. */
   function assertNoUnexpectedCanonicalRollouts(
     threadId: string,
     targetHome: string,
@@ -4752,10 +4844,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     targetHome: string,
     empties: readonly CanonicalEmptyObservation[],
   ): (() => void) | undefined {
-    // This batch can come from a second scan after the initial recovery preflight.
-    // Validate every candidate before moving any canonical name so a newly opened
-    // Codex writer keeps its discoverable path and a later recent candidate cannot
-    // leave earlier stable candidates partially preserved.
     if (empties.some((candidate) => !isStableEmptyRollout(candidate.snapshot))) {
       throw resumePreparationBlocked(threadId, 'private rollout may still be materializing');
     }
@@ -4817,7 +4905,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
   }
 
-  function findExternalThreadById(threadId: string): CodexThreadSummary | null {
+  function findExternalThreadById(threadId: string, sourceHome?: string): CodexThreadSummary | null {
+    if (sourceHome) return findThreadByIdInHome(sourceHome, threadId);
     const homes = discoverExternalCodexHomesSync();
     let best: CodexThreadSummary | null = null;
     for (const home of homes) {
@@ -4832,11 +4921,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     snapshot: EmptyRolloutSnapshot;
   }
 
-  /**
-   * Enumerate same-thread rollout names without following file symlinks. This is
-   * intentionally separate from the normal parser scan: a zero-byte rollout has
-   * no session_meta yet, while a replaced symlink/non-file must fail closed.
-   */
   function collectNamedRolloutPaths(home: string, threadId: string): string[] {
     const roots = [path.join(home, 'sessions'), path.join(home, 'archived_sessions')];
     const found: string[] = [];
@@ -4866,7 +4950,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return found;
   }
 
-  /** Capture raw external empties that cannot be normalized without session_meta/state. */
   function observeUnindexedExternalEmptyRolloutsById(
     threadId: string,
   ): ExternalEmptyObservation[] {
@@ -4946,7 +5029,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return out;
   }
 
-  /** 统一生成异步扫描与 resume 热路径共享的外部 Codex HOME 候选。 */
   function externalCodexHomeCandidates(targetHome: string): Set<string> {
     const candidates = new Set<string>();
     const add = (p: string | undefined) => {
@@ -4956,8 +5038,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     add(process.env.CODEX_HOME);
     add(path.join(os.homedir(), '.codex'));
 
-    // 身份翻转只迁了主库,历史 sessions.sdk_session_id 仍可能指向旧品牌 HOME。
-    // 从统一品牌身份表取 legacy 名称,未来再次改名只需扩表,此处无需再追补字面量。
     for (const legacyHome of legacyBrandedCodexHomes(targetHome)) add(legacyHome);
 
     if (process.platform === 'darwin') {
@@ -5035,10 +5115,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   ): CodexThreadSummary | null {
     const threadId = stringValue(row.id);
     if (!isLikelyThreadId(threadId)) return null;
-    // #3482:session_index.jsonl 的 thread_name 是用户在 Codex 侧的重命名,
-    // state DB 行里的 title 可能仍是旧的自动标题;索引记录存在时按
-    // thread_name > title(index) > state DB/rollout 标题 兜底链取值,并把索引
-    // updated_at 合入有效更新时间(重命名要能通过导入 upsert 的时间门)。
     const indexEntry = index?.get(threadId);
     const archived = numberValue(row.archived) === 1;
     const baseUpdatedAt = timestampMs(row.updated_at_ms, row.updated_at) ?? Date.now();
@@ -5204,14 +5280,18 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     for (const row of rows) insert.run(row);
   }
 
+  function queryThreadRolloutPath(db: Database.Database, threadId: string): string | undefined {
+    const row = db.prepare('SELECT rollout_path AS rolloutPath FROM threads WHERE id = ? LIMIT 1')
+      .get(threadId) as { rolloutPath: string } | undefined;
+    return row?.rolloutPath;
+  }
+
   function readThreadRolloutPath(dbPath: string, threadId: string): string | null {
     let db: Database.Database | null = null;
     try {
       db = openReadonlyDb(dbPath);
       if (!tableExists(db, 'threads')) return null;
-      const row = db.prepare('SELECT rollout_path AS rolloutPath FROM threads WHERE id = ? LIMIT 1')
-        .get(threadId) as { rolloutPath?: string } | undefined;
-      return row?.rolloutPath ?? null;
+      return queryThreadRolloutPath(db, threadId) ?? null;
     } catch {
       return null;
     } finally {
@@ -5245,7 +5325,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     try {
       db.close();
     } catch {
-      /* no-op */
     }
   }
 
@@ -5280,7 +5359,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   }
 
   function normalizeEffort(raw: string): CodexThreadSummary['effort'] {
-    if (raw === 'minimal' || raw === 'low' || raw === 'medium' || raw === 'high' || raw === 'xhigh' || raw === 'max' || raw === 'ultra') {
+    if (raw === 'minimal' || raw === 'low' || raw === 'medium' || raw === 'high' || raw === 'xhigh' || raw === 'max' || raw === 'ultra' || raw === 'persistent') {
       return raw;
     }
     return 'high';
@@ -5352,6 +5431,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
   return {
     readCodexThreadStorageForArchive,
+    locateDamagedCodexIndex,
     readCodexThreadStorageForArchiveAsync,
     locateChildRollout,
     prepareExternalCodexSessionForResume,

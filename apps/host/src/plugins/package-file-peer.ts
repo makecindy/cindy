@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { chromium, type Browser, type JSHandle } from 'playwright-core';
+import { hostChromium } from './chromium-loader.js';
+import type { Browser, JSHandle } from 'playwright-core';
 import {
   FILE_PEER_CHANNEL, FILE_PEER_MAX_CONNECTIONS, FILE_PEER_RUNTIME_SOURCE, FILE_PEER_VERSION,
   parseFilePeerRequest, type createFilePeerRuntime, type DesktopIceServer, type PeerAttachment,
@@ -20,8 +21,6 @@ type Lease = {
 };
 const denied = (): never => { throw new Error('FILE_PEER_DENIED'); };
 
-/** One trusted blank browser context per Host, created only for a package upload.
- * Only the attachment RPC is bridged to Node. No package code enters this page. */
 export function createHostPackageFilePeer(options: {
   executablePath?: string;
   iceServers: () => Promise<DesktopIceServer[]>;
@@ -79,7 +78,6 @@ export function createHostPackageFilePeer(options: {
     }
     const assertAccess = () => touch(id, lease);
     assertAccess();
-    // Completed tickets survive link loss, but an owner change or revocation ends their grant.
     const result = await inbox.handlePeerAttachment(lease.peer, block, assertAccess);
     if ('ticket' in result) lease.ticket = result.ticket;
     if (block.op === 'finish' && lease.ticket) {
@@ -95,7 +93,7 @@ export function createHostPackageFilePeer(options: {
   function browser() {
     if (launch) return launch;
     const pending = (async () => {
-      const instance = await chromium.launch({
+      const instance = await hostChromium().launch({
         headless: true, chromiumSandbox: true, executablePath: options.executablePath, timeout: 10_000,
       });
       try {
@@ -152,7 +150,6 @@ export function createHostPackageFilePeer(options: {
         maxBytes: PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES, idleMs: transferIdleMs,
       };
       if (request.action === 'offer' && request.purpose === 'plugin-package') {
-        // No signalling or Chromium cost for ordinary file reads or unrelated calls.
         if (active.size >= FILE_PEER_MAX_CONNECTIONS ||
             [...active.values()].some(lease => lease.peer === peer)) return denied();
         const connection = randomUUID();
@@ -188,6 +185,7 @@ export function createHostPackageFilePeer(options: {
       uploads.delete(ref.ticket);
     },
     stop,
+    activeCount: () => active.size + pending.size,
     async drain() { await Promise.allSettled(pending); },
   };
 }

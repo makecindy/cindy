@@ -1,29 +1,10 @@
-/**
- * PrSummaryPopoverContent — 会话顶栏 PR 徽标（GitContextBadge）与聊天消息
- * PR/MR 链接悬停浮窗（PrLinkHoverPopover）共用的 PR/MR 详情浮窗主体与配套弹窗。
- *
- * 视觉与交互保持单一事实源：
- *   - 头部：状态图标 + owner/repo #N(或 !N) + 状态文案 + 标题（可点外开）+ 复制链接 + 可选设置/管理入口
- *   - 未获取到状态 / 失败：错误原因 + 本机非只读任务下的 GitHub 安装/登录引导
- *   - 详情区：合并冲突、未解决 review 讨论数、Checks 总览与分项
- *   - 插件卡片跟进区：会话内若存在该 PR/MR 的活跃跟进卡片，直接投影其快捷控制条与设置弹窗
- */
-
-import {
-  Check,
-  CircleMinus,
-  CircleX,
-  Clock,
-  Copy,
-  GitPullRequest,
-  Settings,
-  X,
-} from 'lucide-react';
+import { Copy, GitPullRequest, Settings, X } from 'lucide-react';
 import { lazy, Suspense, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   parseSessionPrUrl,
+  prChecksInFlight,
   prNumberLabel,
   sessionPrUrl,
   type PrIdentity,
@@ -41,6 +22,8 @@ import {
 import type { PrStatusKind, PrStatusResult } from '@/lib/gitContext.types';
 import type { useSessionPrCard } from '@/cindy-brain/useSessionPrCard';
 import { GithubSetupDialog } from './GithubSetupDialog';
+import { PrDetailsSections } from './PrDetailsSections';
+import { usePrDetails } from './usePrDetails';
 
 export type SessionPrCard = NonNullable<ReturnType<typeof useSessionPrCard>>;
 import {
@@ -61,10 +44,6 @@ export const PR_SUMMARY_CLOSE_DELAY_MS = 300;
 export const PR_SUMMARY_POPOVER_CLASS =
   'max-w-[calc(100vw-16px)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-4 w-[360px]';
 
-/**
- * 识别聊天链接中的 GitHub PR 与 GitLab MR 地址，归一化 `www.github.com` 后复用到
- * `parseSessionPrUrl`（与右键“添加到任务”和卡片键保持同一口径）。
- */
 export function parsePrLinkUrl(href: string): (PrIdentity & { url: string }) | null {
   if (!href) return null;
   return parseSessionPrUrl(href.replace(/^https:\/\/www\.github\.com\//i, 'https://github.com/'));
@@ -79,7 +58,6 @@ export interface PrSummaryPopoverContentProps {
   readOnly?: boolean;
   canManage?: boolean;
   prCard?: SessionPrCard | null;
-  /** 仅会话顶栏传入：进入 PR 关联管理。聊天正文链接不传。 */
   onManage?: () => void;
   onClose: () => void;
   onReturnFocus?: () => void;
@@ -109,7 +87,7 @@ export function PrSummaryPopoverContent({
 
   const kind: PrStatusKind | null = status?.ok ? status.status : null;
   const conflicts =
-    status?.ok && status.conflicts === true && (kind === 'open' || kind === 'draft');
+    status?.ok === true && status.conflicts === true && (kind === 'open' || kind === 'draft');
   const Icon = kind ? PR_STATUS_ICON[kind] : GitPullRequest;
   const color = prStatusColor(kind, status?.ok ? status.conflicts : null);
   const guidance = prGuidanceFor(status, { remoteHostId, deviceLinkDeviceId, readOnly });
@@ -123,16 +101,10 @@ export function PrSummaryPopoverContent({
         : t(failureCopyKey)
       : t('ccAgent.gitContext.pr.statusNotFetched');
 
-  const unresolved = status?.ok ? status.unresolvedCount : null;
-  const checks = status?.ok ? (status.checks ?? null) : null;
-  const checkDetails = checks
-    ? [
-        { icon: CircleX, count: checks.failed, label: 'failed' },
-        { icon: Clock, count: checks.pending, label: 'pending' },
-        { icon: Check, count: checks.passed, label: 'passed' },
-        { icon: CircleMinus, count: checks.skipped, label: 'skippedLabel' },
-      ].filter(({ count }) => count > 0)
-    : [];
+  const { details } = usePrDetails({ prRef, status, deviceLinkDeviceId });
+  const breathing = prChecksInFlight(status);
+  const headBranch = status?.ok ? status.branch.trim() : '';
+  const baseBranch = status?.ok ? (status.baseBranch?.trim() ?? '') : '';
 
   const hasCardSettings = Boolean(
     canManage && prCard?.settingsLabel && kind !== 'merged' && kind !== 'closed',
@@ -152,11 +124,13 @@ export function PrSummaryPopoverContent({
             event.preventDefault();
             void window.electronAPI.openExternal(sessionPrUrl(prRef));
           }}
-          // 无框文字按钮：圆角只塑形键盘焦点环（DESIGN.md §5 登记，使用 8px 内层控件圆角）
           className="group block min-w-0 flex-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         >
           <span className="flex items-center gap-1 text-12 text-[var(--text-secondary)]">
-            <Icon size={12} strokeWidth={1.5} className="shrink-0" style={{ color }} />
+            <span className="relative inline-flex shrink-0" data-pr-glyph-breathing={breathing ? '' : undefined}>
+              {breathing && <span aria-hidden="true" className="pr-glyph-breath" style={{ color }} />}
+              <Icon size={12} strokeWidth={1.5} className="shrink-0" style={{ color }} />
+            </span>
             <span className="min-w-0 break-words group-hover:underline">
               {prRef.owner}/{prRef.repo} {prNumberLabel(prRef)}
               {status?.ok && <> · {statusLine}</>}
@@ -167,14 +141,24 @@ export function PrSummaryPopoverContent({
               {status.title}
             </span>
           )}
+          {headBranch && (
+            <span
+              className="mt-1 flex min-w-0 items-center gap-1 font-mono text-11 text-[var(--text-secondary)]"
+              title={baseBranch ? `${headBranch} → ${baseBranch}` : headBranch}
+              data-pr-branch=""
+            >
+              <span className="min-w-0 truncate">{headBranch}</span>
+              {baseBranch && (
+                <span className="min-w-0 shrink-[2] truncate text-[var(--text-tertiary)]">→ {baseBranch}</span>
+              )}
+            </span>
+          )}
         </a>
         <ChromeIconButton
           aria-label={t('sharing.copyLink')}
           className={cn('-mt-1.5 shrink-0', !onManage && !hasCardSettings && '-mr-2')}
           onClick={async () => {
             try {
-              // PR/MR URLs are rendered locally, like the task/link copy actions;
-              // the native IPC only accepts text previously issued by Main.
               await navigator.clipboard.writeText(sessionPrUrl(prRef));
               toast.success(t('ccAgent.sidebar.deepLink.copied'));
             } catch {
@@ -251,64 +235,8 @@ export function PrSummaryPopoverContent({
           )}
         </div>
       )}
-      {(conflicts || (unresolved !== null && unresolved > 0) || checks !== null) && (
-        <div className="mt-3 space-y-3 border-t border-[var(--border-default)] pt-3 text-13">
-          {conflicts && (
-            <div className="flex items-center justify-between gap-3 whitespace-nowrap">
-              <span className="text-[var(--text-primary)]">
-                {t('ccAgent.gitContext.pr.merge')}
-              </span>
-              <span className="shrink-0 font-medium text-[var(--warning-fg)]">
-                {t('ccAgent.gitContext.pr.conflicts')}
-              </span>
-            </div>
-          )}
-          {unresolved !== null && unresolved > 0 && (
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-[var(--text-primary)]">
-                {t('ccAgent.gitContext.pr.unresolvedLabel')}
-              </span>
-              <span className="font-medium tabular-nums text-[var(--status-bar-accent)]">
-                {unresolved}
-              </span>
-            </div>
-          )}
-          {checks !== null && (
-            <div>
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-[var(--text-primary)]">
-                  {t('ccAgent.gitContext.pr.checks')}
-                </span>
-                <span className="tabular-nums text-[var(--text-secondary)]">
-                  {t('ccAgent.gitContext.pr.checksTotal', { count: checks.total })}
-                </span>
-              </div>
-              {checkDetails.length > 0 && (
-                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-12 text-[var(--text-secondary)]">
-                  {checkDetails.map(({ icon: DetailIcon, count, label }) => (
-                    <span
-                      key={label}
-                      className={cn(
-                        'inline-flex items-center gap-1 whitespace-nowrap',
-                        label === 'failed' && 'text-[var(--error-fg)]',
-                      )}
-                    >
-                      <DetailIcon
-                        size={12}
-                        aria-hidden="true"
-                        className={
-                          label === 'passed' ? 'text-[var(--status-success)]' : undefined
-                        }
-                      />
-                      <span className="font-medium tabular-nums">{count}</span>
-                      <span>{t(`ccAgent.gitContext.pr.${label}`)}</span>
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+      {status?.ok && (
+        <PrDetailsSections status={status} details={details} conflicts={conflicts} github={prRef.provider !== 'gitlab'} />
       )}
       {sessionId && prCard?.summaryHtml && kind !== 'merged' && kind !== 'closed' && (
         <div
@@ -340,10 +268,6 @@ export function PrSummaryPopoverContent({
   );
 }
 
-/**
- * 浮窗外挂的配套弹窗（GitHub 安装/登录引导 + PR 跟进卡片设置），
- * 与 Popover 并列渲染，确保关闭浮窗时不会把已打开的弹窗一起卸载。
- */
 export function PrSummaryDialogs({
   prRef,
   sessionId,
@@ -367,7 +291,13 @@ export function PrSummaryDialogs({
 
   return (
     <>
-      {setupAction && <GithubSetupDialog initialAction={setupAction} onClose={onCloseSetup} />}
+      {setupAction && (
+        <GithubSetupDialog
+          initialAction={setupAction}
+          organization={setupAction === 'refresh' ? prRef.owner : undefined}
+          onClose={onCloseSetup}
+        />
+      )}
       {settingsOpen && prCard && sessionId && (
         <Dialog.Root open onOpenChange={onSettingsOpenChange}>
           <Dialog.Portal>

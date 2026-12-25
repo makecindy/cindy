@@ -68,7 +68,6 @@ describe('parseIssueEnvRegion', () => {
   });
 
   it('未知 / 缺失 / 非字符串一律 undefined,不猜区域', () => {
-    // 猜错的代价是把中国版用户的反馈标成国际版,宁可不展示。
     expect(parseIssueEnvRegion('CN')).toBeUndefined();
     expect(parseIssueEnvRegion('china')).toBeUndefined();
     expect(parseIssueEnvRegion(undefined)).toBeUndefined();

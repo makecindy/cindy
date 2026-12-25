@@ -1,12 +1,3 @@
-// RsbWindowController 状态机单测(纯 DI,不 mock electron):
-//  - prewarm / open / close / setDetached 的落盘 + 广播行为
-//  - 双阶段就绪握手(renderer-ready → presentation-ready)
-//  - 隐藏复用(close = hide, 不销毁; setDetached(false) = 真正 destroy)
-//  - 崩溃恢复有界
-//  - getHostWebContents 三态(detached+open → 子窗;否则主窗)
-//  - setContext 缓存 + 仅窗口活跃时转发;routeCommand 原子裁决宿主
-//  - 跨 session 呼起 adopt/pin,不被主窗焦点抢回
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow, WebContents } from 'electron';
 
@@ -32,6 +23,7 @@ interface FakeWindow {
     id: number;
     on: ReturnType<typeof vi.fn>;
     setBackgroundThrottling: ReturnType<typeof vi.fn>;
+    send: ReturnType<typeof vi.fn>;
     isDestroyed: () => boolean;
   };
   emitClosed: () => void;
@@ -82,6 +74,7 @@ function fakeWindow(id = 1): FakeWindow {
       id,
       on: webContentsOn,
       setBackgroundThrottling: vi.fn(),
+      send: vi.fn(),
       isDestroyed: () => destroyed,
     },
     emitClosed: () => {
@@ -173,8 +166,6 @@ function markReady(controller: RsbWindowController, win: FakeWindow): void {
 
 const ctx = { sessionId: 's1', workdir: '/w', remoteHostId: null, available: true };
 
-// A global view must reach the ready detached renderer without adopting a task.
-// Real controller and delivery target, native window boundary only. tier: unit.
 it('routes a global plugin view to the detached host without changing its task', async () => {
   const h = makeHarness({ detached: true }); h.controller.setContext(ctx);
   h.controller.open(); markReady(h.controller, h.windows[0]);
@@ -189,8 +180,6 @@ it('routes a global plugin view to the detached host without changing its task',
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
-// PR #6939 discussion_r4357929340：点击来源必须跨即刻投递/切任务排队保持一致。
-// unit：真实 routeCommand，旧上下文 → 排队 → 目标上下文；原覆盖没有插件来源字段。
 describe('plugin task focus intent', () => {
   it.each([true, false, undefined])('preserves explicit intent through queued adoption: %s', async (userInitiated) => {
     const h = makeHarness({ detached: true }, { resolveHostContext: () => null });
@@ -198,7 +187,6 @@ describe('plugin task focus intent', () => {
     h.controller.open();
     markReady(h.controller, h.windows[0]);
     h.sends.length = 0;
-    // 即使 command 自报 true，也只能沿用信封里显式给出的来源。
     const command = { type: 'open-plugin-task' as const, sessionId: 's1', instanceId: 'sim', userInitiated: true };
     await expect(h.controller.routeCommand({ command, allowOpen: true, userInitiated })).resolves.toBe('queued');
     expect(h.sends.filter((entry) => entry.channel === 'cmd-channel')).toEqual([]);
@@ -207,16 +195,12 @@ describe('plugin task focus intent', () => {
       { channel: 'cmd-channel', payload: { ...command, userInitiated: userInitiated === true } },
     ];
     expect(h.sends.filter((entry) => entry.channel === 'cmd-channel')).toEqual(expected);
-    // 同一来源在宿主已就绪的直接投递路径不能得到另一套语义。
     h.sends.length = 0;
     await expect(h.controller.routeCommand({ command, allowOpen: true, userInitiated })).resolves.toBe('routed');
     expect(h.sends.filter((entry) => entry.channel === 'cmd-channel')).toEqual(expected);
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════
-// prewarm: 后台预热
-// ═══════════════════════════════════════════════════════════════════════
 describe('prewarm', () => {
   it('prewarm creates window without showing or focusing it', () => {
     const h = makeHarness();
@@ -274,24 +258,18 @@ describe('prewarm', () => {
     const h = makeHarness();
     h.controller.prewarm();
     const win = h.windows[0];
-    // Only renderer-ready, not presentation-ready
     expect(h.controller.markRendererReady(win.webContents as unknown as WebContents)).toBe(true);
 
     h.controller.open({ userInitiated: true });
-    // Not shown yet — waiting for presentation
     expect(win.show).not.toHaveBeenCalled();
     expect(win.focus).not.toHaveBeenCalled();
 
-    // presentation-ready → now shown
     expect(h.controller.markPresentationReady(win.webContents as unknown as WebContents)).toBe(true);
     expect(win.show).toHaveBeenCalled();
     expect(win.focus).toHaveBeenCalled();
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════
-// open / close: 隐藏复用
-// ═══════════════════════════════════════════════════════════════════════
 describe('open / close (hide-reuse)', () => {
   it('open creates window + sets lastOpen=true + broadcasts open:true', () => {
     const h = makeHarness();
@@ -312,7 +290,6 @@ describe('open / close (hide-reuse)', () => {
     win.show.mockClear();
     win.focus.mockClear();
     h.controller.open();
-    // Only focus (show would be redundant since already visible)
     expect(h.windows).toHaveLength(1);
   });
 
@@ -336,12 +313,14 @@ describe('open / close (hide-reuse)', () => {
     const win = h.windows[0];
     markReady(h.controller, win);
     h.controller.open();
+    expect(win.webContents.send).toHaveBeenLastCalledWith('window-hidden-change', false);
     h.controller.close();
+    expect(win.webContents.send).toHaveBeenLastCalledWith('window-hidden-change', true);
 
     win.show.mockClear();
     win.focus.mockClear();
     h.controller.open();
-    // Same window, no recreate
+    expect(win.webContents.send).toHaveBeenLastCalledWith('window-hidden-change', false);
     expect(h.windows).toHaveLength(1);
     expect(h.windows[0]).toBe(win);
     expect(win.show).toHaveBeenCalled();
@@ -452,7 +431,6 @@ describe('open / close (hide-reuse)', () => {
     markReady(h.controller, win);
     h.controller.open();
 
-    // Simulate an external native hide that happened before the controller learned about it.
     win.hide();
     win.show.mockClear();
     win.focus.mockClear();
@@ -532,9 +510,6 @@ describe('renderer navigation lifecycle', () => {
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════
-// setDetached
-// ═══════════════════════════════════════════════════════════════════════
 describe('setDetached', () => {
   it('true: sets preference + opens window', () => {
     const h = makeHarness();
@@ -568,6 +543,39 @@ describe('setDetached', () => {
     const handoffIndex = h.sends.findIndex((entry) => entry.channel === 'handoff-channel');
     expect(h.sends[handoffIndex]).toEqual({ channel: 'handoff-channel', payload: handoff });
     expect(h.sendTargets[handoffIndex]).toBe(win.webContents.id);
+  });
+
+  it('hands a mixed plugin’s two entries across detach and merge once each without moving the task', () => {
+    const h = makeHarness();
+    h.controller.setContext(ctx);
+    const instanceId = 'acme-ui-showcase';
+    const handoff = {
+      snapshots: [{
+        sessionId: ctx.sessionId,
+        tabs: [
+          { id: 'legacy', kind: 'plugin-view', state: { instanceId, view: 'panel' } },
+          { id: 'resource', kind: 'plugin-task', state: { instanceId, resourceViewId: 'board', resourceInput: { draft: 's1' } } },
+        ],
+        activeTabId: 'resource',
+        persistable: false,
+      }],
+    };
+    h.controller.setDetached(true, handoff);
+    const win = h.windows[0];
+    markReady(h.controller, win);
+    win.emitWindowEvent('minimize');
+    h.controller.open();
+    const handoffs = () => h.sends.flatMap((entry, index) => entry.channel === 'handoff-channel'
+      ? [{ recipient: h.sendTargets[index], payload: entry.payload }]
+      : []);
+    expect(handoffs()).toEqual([{ recipient: win.webContents.id, payload: handoff }]);
+
+    h.controller.setDetached(false, handoff);
+    expect(handoffs()).toEqual([
+      { recipient: win.webContents.id, payload: handoff },
+      { recipient: h.mainWin.webContents.id, payload: handoff },
+    ]);
+    expect(win.destroy).toHaveBeenCalledOnce();
   });
 
   it('true: drops a queued snapshot if the main context changes before renderer ready', () => {
@@ -679,9 +687,6 @@ describe('setDetached', () => {
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════
-// closed 事件(用户用 OS 关闭按钮 vs app 退出)
-// ═══════════════════════════════════════════════════════════════════════
 describe('closed event', () => {
   it('non-quitting: lastOpen=false + broadcast open:false', () => {
     const h = makeHarness();
@@ -703,9 +708,6 @@ describe('closed event', () => {
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════
-// userInitiated:false 不抢用户前台
-// ═══════════════════════════════════════════════════════════════════════
 describe('userInitiated:false', () => {
   it('window already visible: automated open is no-op', () => {
     const h = makeHarness();
@@ -758,13 +760,11 @@ describe('userInitiated:false', () => {
 
     vi.advanceTimersByTime(5000);
 
-    // 窗口规则 §3.1:shell 未就绪不得展示空白窗口;作废缓存并重建重开(有界恢复)。
     expect(win1.isDestroyed()).toBe(true);
     expect(h.windows).toHaveLength(2);
     expect(h.windows[1].show).not.toHaveBeenCalled();
     expect(h.windows[1].showInactive).not.toHaveBeenCalled();
 
-    // 恢复额度耗尽:重建窗口再次超时后不再重建,也不展示。
     vi.advanceTimersByTime(5000);
     expect(h.windows).toHaveLength(2);
     expect(h.windows[1].show).not.toHaveBeenCalled();
@@ -779,7 +779,6 @@ describe('userInitiated:false', () => {
 
     vi.advanceTimersByTime(5000);
 
-    // 仅 shell 就绪、内容未到:展示已挂载的 Loading 壳(基线允许)。
     expect(win.showInactive).toHaveBeenCalledTimes(1);
     expect(win.show).not.toHaveBeenCalled();
     expect(win.focus).not.toHaveBeenCalled();
@@ -790,18 +789,18 @@ describe('userInitiated:false', () => {
     const first = h.controller.ensureOpenForAutomation();
     const firstSettled = first.catch(() => 'rejected');
 
-    vi.advanceTimersByTime(5000); // 首次超时:waiter1 在场 → 顺延
+    vi.advanceTimersByTime(5000);
     expect(h.windows[0].isDestroyed()).toBe(false);
 
-    const second = h.controller.ensureOpenForAutomation(); // 6s:新 waiter(期限 14s),重排 fallback 到 11s
+    const second = h.controller.ensureOpenForAutomation();
     const secondSettled = second.catch(() => 'rejected');
-    vi.advanceTimersByTime(5000); // 11s fallback:新 waiter 在场 → 再次顺延
+    vi.advanceTimersByTime(5000);
     expect(h.windows[0].isDestroyed()).toBe(false);
 
-    vi.advanceTimersByTime(3000); // 14s:waiter 按自身期限拒绝,窗口未被提前拆掉
+    vi.advanceTimersByTime(3000);
     await expect(secondSettled).resolves.toBe('rejected');
 
-    vi.advanceTimersByTime(2000); // 16s:waiters 已空 → 作废回收,不无限顺延
+    vi.advanceTimersByTime(2000);
     expect(h.windows[0].isDestroyed()).toBe(true);
   });
 
@@ -826,9 +825,6 @@ describe('userInitiated:false', () => {
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════
-// ensureOpenForAutomation
-// ═══════════════════════════════════════════════════════════════════════
 describe('ensureOpenForAutomation', () => {
   it('non-detached: no-op resolve', async () => {
     const h = makeHarness();
@@ -863,8 +859,6 @@ describe('ensureOpenForAutomation', () => {
   it('ready timeout rejects', async () => {
     const h = makeHarness({ detached: true });
     const pending = h.controller.ensureOpenForAutomation();
-    // ensureOpenForAutomation 内部 readyWaiter 超时为 READY_TIMEOUT_MS(8s)。
-    // 5s openFallback 会 showInactive 但不影响 readyWaiter。
     const assertion = expect(pending).rejects.toThrow(/ready timeout/);
     vi.advanceTimersByTime(8000);
     await assertion;
@@ -1003,9 +997,6 @@ describe('ensureOpenForAutomation', () => {
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════
-// getHostWebContents
-// ═══════════════════════════════════════════════════════════════════════
 describe('getHostWebContents', () => {
   it('non-detached → main window webContents', () => {
     const h = makeHarness();
@@ -1059,6 +1050,31 @@ describe('getHostWebContents', () => {
   });
 });
 
+describe('getReadOnlyHostWebContents', () => {
+  it('detached + hidden ready window → keeps routing read-only list queries to the warm sidebar renderer without showing it', () => {
+    const h = makeHarness({ detached: true });
+    h.controller.prewarm();
+    const win = h.windows[0];
+    expect(h.controller.getReadOnlyHostWebContents()).toBe(h.mainWin.webContents);
+
+    markReady(h.controller, win);
+    h.controller.open();
+    h.controller.close();
+
+    expect(h.controller.getHostWebContents()).toBe(h.mainWin.webContents);
+    expect(h.controller.getReadOnlyHostWebContents()).toBe(win.webContents);
+    expect(win.isVisible()).toBe(false);
+  });
+
+  it('non-detached or destroyed detached window → falls back to main window', () => {
+    const h = makeHarness({ detached: false });
+    expect(h.controller.getReadOnlyHostWebContents()).toBe(h.mainWin.webContents);
+
+    const detached = makeHarness({ detached: true });
+    expect(detached.controller.getReadOnlyHostWebContents()).toBe(detached.mainWin.webContents);
+  });
+});
+
 describe('getVisibleSidebarWebContents', () => {
   it('returns null for a cached hidden window while keeping the IPC sender available', () => {
     const h = makeHarness({ detached: true });
@@ -1094,13 +1110,35 @@ describe('getVisibleSidebarWebContents', () => {
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════
-// setContext / routeCommand
-// ═══════════════════════════════════════════════════════════════════════
 describe('setContext / routeCommand', () => {
   function terminalRequest(sessionId = 's1', allowOpen = true) {
     return { command: { type: 'open-terminal' as const, sessionId }, allowOpen };
   }
+
+  it.each([true, false])('routes a remote preview only while its task is current (task stays: %s)', async (taskStays) => {
+    const h = makeHarness({ detached: true });
+    h.controller.setContext(ctx);
+    const command = {
+      type: 'open-web-browser' as const, sessionId: 's1', url: 'http://127.0.0.1:5555/relay/',
+      pluginPreview: {
+        instanceId: 'preview', remoteCard: 'relay' as const, ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      },
+    };
+    const pending = h.controller.routeCommand({ command, allowOpen: true, userInitiated: false });
+    if (!taskStays) h.controller.setContext({ ...ctx, sessionId: 's2' });
+    markReady(h.controller, h.windows[0]);
+    await expect(pending).resolves.toBe(taskStays ? 'routed' : 'stale-context');
+
+    if (!taskStays) h.controller.setContext(ctx);
+    const payloads = h.sends.filter((entry) => entry.channel === 'cmd-channel').map((entry) => entry.payload);
+    expect(payloads).toEqual(taskStays ? [command] : []);
+    if (taskStays) {
+      expect(h.sends.slice(-2)).toEqual([
+        { channel: 'ctx-channel', payload: ctx },
+        { channel: 'cmd-channel', payload: command },
+      ]);
+    }
+  });
 
   it('keeps live context out of a hidden prewarm and exposes it after opening', () => {
     const h = makeHarness();
@@ -1399,6 +1437,54 @@ describe('setContext / routeCommand', () => {
     expect(h.sends.filter((entry) => entry.channel === 'cmd-channel')).toEqual([
       { channel: 'cmd-channel', payload: { type: 'open-terminal', sessionId: 's1' } },
     ]);
+  });
+
+  it.each([false, true])('routes previews to the surviving host after a prepared return, canceled=%s', async (cancel) => {
+    const h = makeHarness({ detached: true });
+    h.controller.setContext(ctx);
+    h.controller.open();
+    markReady(h.controller, h.windows[0]);
+    h.sends.length = 0;
+    const preview = {
+      type: 'open-web-browser' as const, sessionId: 's1', url: 'http://localhost/latest',
+      pluginPreview: { instanceId: 'play', slot: 'studio', ownerStamp: { dataOwnerId: 'user', ownerGeneration: 1 } },
+    };
+    h.controller.setReturning(true);
+    await expect(h.controller.routeCommand({ command: preview, allowOpen: true })).resolves.toBe('queued');
+    expect(h.sends.filter(({ channel }) => channel === 'cmd-channel')).toEqual([]);
+    if (cancel) h.controller.setReturning(false);
+    else h.controller.setDetached(false);
+    expect(h.sends.filter(({ channel }) => channel === 'cmd-channel')).toEqual([
+      { channel: 'cmd-channel', payload: preview },
+    ]);
+    expect(h.controller.getState().detached).toBe(cancel);
+  });
+
+  it('delivers all deferred local previews on return without replaying them on later focus changes', async () => {
+    const h = makeHarness({ detached: true });
+    h.controller.setContext(ctx);
+    h.controller.setContext({ ...ctx, sessionId: 's2' });
+    h.controller.open({ sessionId: 's1' });
+    markReady(h.controller, h.windows[0]);
+    h.controller.setReturning(true);
+    const preview = {
+      type: 'open-web-browser' as const, sessionId: 's1', url: 'http://localhost/first',
+      pluginPreview: { instanceId: 'play', slot: 'studio', ownerStamp: { dataOwnerId: 'user', ownerGeneration: 1 } },
+    };
+    const later = { ...preview, url: 'http://localhost/later' };
+    const otherPreview = { ...preview, sessionId: 's3' };
+    const otherCommand = { type: 'open-terminal' as const, sessionId: 's3' };
+    for (const command of [preview, later, otherCommand, otherPreview]) {
+      await expect(h.controller.routeCommand({ command, allowOpen: false })).resolves.toBe('queued');
+    }
+    const delivered = () => h.sends.filter(({ channel }) => channel === 'cmd-channel').map(({ payload }) => payload);
+    expect(delivered()).toEqual([]);
+
+    h.controller.setDetached(false);
+    expect(delivered()).toEqual([preview, later, otherPreview]);
+    h.controller.setContext(ctx);
+    h.controller.setContext({ ...ctx, sessionId: 's3' });
+    expect(delivered()).toEqual([preview, later, otherPreview, otherCommand]);
   });
 
   it('reuses a previously reported host context instead of forging a local one', async () => {
@@ -1767,7 +1853,6 @@ describe('setContext / routeCommand', () => {
     expect(h.windows).toHaveLength(1);
 
     h.controller.setDetached(false);
-    // setDetached(false) now destroys the window
     await expect(pending).resolves.toBe('attached');
     expect(h.sends.filter(e => e.channel === 'cmd-channel')).toEqual([]);
   });
@@ -1806,9 +1891,6 @@ describe('setContext / routeCommand', () => {
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════
-// 崩溃恢复
-// ═══════════════════════════════════════════════════════════════════════
 describe('crash recovery', () => {
   it('did-fail-load invalidates window and rebuilds if pendingOpen', () => {
     const h = makeHarness();
@@ -1816,11 +1898,9 @@ describe('crash recovery', () => {
     const win = h.windows[0];
     expect(h.controller.markRendererReady(win.webContents as unknown as WebContents)).toBe(true);
 
-    // Simulate load failure
     win.emitWebContentsEvent('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'url', true);
     vi.advanceTimersByTime(10);
 
-    // Window should have been destroyed and a new one created (auto-recovery)
     expect(win.isDestroyed()).toBe(true);
     expect(h.windows).toHaveLength(2);
   });
@@ -1832,18 +1912,16 @@ describe('crash recovery', () => {
     markReady(h.controller, win1);
     h.controller.open();
 
-    // First crash: auto-recover
     win1.emitWebContentsEvent('render-process-gone', {}, { reason: 'crashed' });
     vi.advanceTimersByTime(10);
     expect(win1.isDestroyed()).toBe(true);
-    expect(h.windows).toHaveLength(2); // new window created
+    expect(h.windows).toHaveLength(2);
 
-    // Second crash: recovery exhausted
     const win2 = h.windows[1];
     markReady(h.controller, win2);
     win2.emitWebContentsEvent('render-process-gone', {}, { reason: 'killed' });
     vi.advanceTimersByTime(10);
-    expect(h.windows).toHaveLength(2); // no third window
+    expect(h.windows).toHaveLength(2);
   });
 
   it('recovery quota resets after stability period', () => {
@@ -1856,25 +1934,17 @@ describe('crash recovery', () => {
     vi.advanceTimersByTime(10);
     expect(h.windows).toHaveLength(2);
 
-    // 恢复出的 win2 先正常就绪(基线:shell 超时未就绪的窗口会被作废回收,
-    // 活下来的窗口都走健康路径);open() 会清零恢复额度并取消稳定期计时器,
-    // 必须等稳定期自然过期后再崩溃,才能真实验证额度重置(greptile P2)。
     const win2 = h.windows[1];
     markReady(h.controller, win2);
     vi.advanceTimersByTime(30_000);
 
     win2.emitWebContentsEvent('render-process-gone', {}, { reason: 'crashed' });
     vi.advanceTimersByTime(10);
-    expect(h.windows).toHaveLength(3); // recovery quota reset allows third window
+    expect(h.windows).toHaveLength(3);
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════
-// dispose
-// ═══════════════════════════════════════════════════════════════════════
 describe('dispose', () => {
-  // #14026 / unit: prior dispose tests replaced the entire broadcast. A crashed
-  // main renderer can still own a window while a healthy sibling awaits the closing state.
   it('finishes disposal and sends closing state only to live frames', () => {
     const target = (crashed: boolean) => {
       const send = vi.fn();
@@ -1901,9 +1971,8 @@ describe('dispose', () => {
     h.controller.dispose();
     expect(win.isDestroyed()).toBe(true);
 
-    // prewarm should be no-op after dispose
     h.controller.prewarm();
-    expect(h.windows).toHaveLength(1); // no new window
+    expect(h.windows).toHaveLength(1);
   });
 
   it('dispose is idempotent', () => {
@@ -1911,13 +1980,9 @@ describe('dispose', () => {
     h.controller.prewarm();
     h.controller.dispose();
     h.controller.dispose();
-    // Does not throw
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════
-// sender guard: markRendererReady/markPresentationReady reject wrong sender
-// ═══════════════════════════════════════════════════════════════════════
 describe('sender guard', () => {
   it('markRendererReady rejects non-sidebar sender', () => {
     const h = makeHarness();
@@ -1939,11 +2004,9 @@ describe('sender guard', () => {
     const win = h.windows[0];
     markReady(h.controller, win);
     h.controller.setContext({ sessionId: 's1', workdir: '/w', remoteHostId: null, available: true });
-    // setContext sends to the window when alive, so there is already traffic.
     const sendCountBefore = h.sends.length;
     const wrongSender = { id: 999 } as unknown as WebContents;
     h.controller.refreshContext(wrongSender);
-    // No additional send from refreshContext with wrong sender
     expect(h.sends.length).toBe(sendCountBefore);
   });
 
@@ -2098,14 +2161,6 @@ describe('sender guard', () => {
     expect(delivered).toEqual([other, fresh]);
   });
 
-  // 测试价值:
-  // - 生产入口与可观察结果: RightSidebarWindowController.closeIfOpenForSession；验证任务在新窗口中打开时，
-  //   仅当 detached 独立侧栏正打开且承载同一 sessionId 才静默隐藏并广播 userClose:false（不覆写任务展开偏好），
-  //   其它 sessionId 或已关闭态不受影响。
-  // - Bug／规则依据: 打开了侧边栏的任务在新窗口打开后，旧窗口侧边栏应关闭、新窗口呈现侧边栏。
-  // - 现有覆盖缺口: 此前仅测试无参 close()（默认 userClose:true），未覆盖按 sessionId 条件关闭与 userClose:false 透传。
-  // - 最小失败输入: detached 独立侧栏打开在 session 's1'，先后以 's2' 与 's1' 调用 closeIfOpenForSession。
-  // - tier: unit。
   it('closeIfOpenForSession hides detached window with userClose:false only for the matching session', () => {
     const h = makeHarness({ detached: true });
     h.controller.setContext(ctx);
@@ -2113,11 +2168,9 @@ describe('sender guard', () => {
     markReady(h.controller, h.windows[0]);
     expect(h.controller.isOpen()).toBe(true);
 
-    // 不匹配的 session 不关闭
     expect(h.controller.closeIfOpenForSession('other-session')).toBe(false);
     expect(h.controller.isOpen()).toBe(true);
 
-    // 匹配当前承载 session 时隐藏并广播 userClose: false，防止主窗误写 collapsed=true
     const beforeBroadcasts = h.broadcasts.length;
     expect(h.controller.closeIfOpenForSession('s1')).toBe(true);
     expect(h.controller.isOpen()).toBe(false);
@@ -2125,7 +2178,6 @@ describe('sender guard', () => {
     expect(h.broadcasts.length).toBeGreaterThan(beforeBroadcasts);
     expect(closeState).toMatchObject({ detached: true, open: false, userClose: false });
 
-    // 已关闭后再次调用返回 false
     expect(h.controller.closeIfOpenForSession('s1')).toBe(false);
   });
 

@@ -1,3 +1,4 @@
+import { MemoryRouter } from 'react-router-dom';
 import { AwayFromComputerSection } from '../../../src/renderer/components/settings/AwayFromComputerSection';
 import type { AwayGuardState } from '../../../src/shared/awayGuard';
 import { mountPage, subscription } from '../../ui-page/harness';
@@ -6,28 +7,51 @@ const state: AwayGuardState = {
   available: true,
   enabled: false,
   delaySeconds: null,
+  appearance: 'default',
   permission: 'missing',
   permissionAppPath: '/Applications/Cindy Personal.app',
 };
 
-// Simulate the owner's separate decision in System Settings. Opening the pane
-// alone must leave the preview failure visible, even with the preference off.
 subscription('systemGrant')(() => { state.permission = 'granted'; });
 
 void mountPage({
-  host: {
-    platform: 'darwin',
-    osRelease: '27.3.0',
-    deviceLink: { getState: async () => ({ keepAwake: false }) },
-    windowBehavior: {
-      getAwayGuardState: async () => ({ ...state }),
-      previewAwayGuard: async () => ({ ok: false, reason: 'permission' }),
-    },
-    remoteDesktop: {
-      openPermission: async (permission: string) => {
-        document.documentElement.dataset.openedPermission = permission;
+  cases: ['off', 'default', 'shortcut', 'battery'],
+  host: (ctx) => {
+    if (ctx.case === 'shortcut') Object.assign(state, { enabled: true, permission: 'granted' });
+    return {
+      platform: 'darwin',
+      osRelease: '27.3.0',
+      deviceLink: {
+        getState: async () => ({ keepAwake: ctx.case === 'battery', keepAwakeOnBattery: false, hasBattery: ctx.case === 'battery' }),
+        setKeepAwake: async () => {},
+        onKeepAwakeChanged: () => () => {},
       },
-    },
+      windowBehavior: {
+        getAwayGuardState: async () => ({ ...state }),
+        setAwayGuardEnabled: async (enabled: boolean) => {
+          state.enabled = enabled;
+          return { ...state };
+        },
+        setAwayGuardDelay: async (delaySeconds: AwayGuardState['delaySeconds']) => {
+          state.delaySeconds = delaySeconds;
+          return { ...state };
+        },
+        setAwayGuardAppearance: async (appearance: AwayGuardState['appearance']) => {
+          state.appearance = appearance;
+          return { ...state };
+        },
+        previewAwayGuard: async () => ({ ok: false, reason: 'permission' }),
+      },
+      openExternal: async (url: string) => {
+        if (url.endsWith('Privacy_Accessibility')) document.documentElement.dataset.openedPermission = 'accessibility';
+        return { success: true };
+      },
+      showItemInFolder: async () => ({ success: true }),
+    };
   },
-  render: () => <main className="p-6"><AwayFromComputerSection /></main>,
+  render: () => (
+    <MemoryRouter>
+      <main className="p-6"><AwayFromComputerSection /></main>
+    </MemoryRouter>
+  ),
 });

@@ -1,10 +1,3 @@
-/**
- * ssh/host_status.ts — ssh_host_status tool
- *
- * 单主机连接状态快照。ssh_exec 失败后用它诊断（认证失败的 lastError 内含
- * 可操作提示，转告用户即可，不要盲目重试）。
- */
-
 import { z } from 'zod';
 
 import type { SshMcpDeps } from '../types.js';

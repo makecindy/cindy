@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// 校验公开 PR 模板的顶层结构。内部 review-pr Skill 有自己的私有配置，
-// 本脚本不读取维护者名单、通知设置或其他内部自动化数据。
 
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -15,10 +13,6 @@ const template = read(join(ROOT, '.github', 'PULL_REQUEST_TEMPLATE.md'));
 const requiredSections = ['这次改了什么', '怎么验证的', '风险'];
 const errors = [];
 
-/**
- * 公开贡献契约固定为三个二级标题。内部 Skill 会按目标仓库模板和自己的配置做
- * 更细的格式判定，但公开 CI 不依赖私有 Skill。
- */
 const actualSections = [...template.matchAll(/^##\s+(.+)$/gm)].map((match) => match[1].trim());
 for (const section of requiredSections) {
   if (!actualSections.includes(section)) {

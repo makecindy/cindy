@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator, Pressable, StyleSheet } from 'react-native';
 import { Check, CircleAlert, Copy } from 'lucide-react-native';
+import { playHaptic } from '@/platform/haptics';
 import { writeClipboardText, type CopyMessageStatus } from '@/session/messageActions';
 import {
   iconSize,
@@ -14,21 +15,21 @@ import {
 } from '@/theme';
 
 const COPY_FEEDBACK_MS = 1500;
-// The visible button stays compact; hitSlop expands it to the 44pt touch target.
 const COPY_BUTTON_HIT_SLOP = 6;
 
 type CopyState = CopyMessageStatus | 'idle' | 'copying';
 
-/** Whole-block copy complements native selection, which cannot cross table cells. */
 export function MarkdownBlockCopyButton({ text, kind = 'code' }: { text: string; kind?: 'code' | 'table' }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [state, setState] = useState<CopyState>('idle');
   const operationRef = useRef(0);
+  const copyInFlightRef = useRef(false);
 
   useEffect(() => {
     operationRef.current += 1;
+    copyInFlightRef.current = false;
     setState('idle');
   }, [text]);
 
@@ -43,14 +44,17 @@ export function MarkdownBlockCopyButton({ text, kind = 'code' }: { text: string;
   }, [state]);
 
   const copyBlock = useCallback(() => {
-    if (!text.trim() || state === 'copying') return;
+    if (!text.trim() || state === 'copying' || copyInFlightRef.current) return;
+    copyInFlightRef.current = true;
+    playHaptic('selection');
     const operation = ++operationRef.current;
     setState('copying');
-    void writeClipboardText(text).then(() => {
-      if (operationRef.current === operation) setState('copied');
-    }).catch(() => {
-      if (operationRef.current === operation) setState('failed');
-    });
+    const finish = (result: 'copied' | 'failed') => {
+      if (operationRef.current !== operation) return;
+      copyInFlightRef.current = false;
+      setState(result);
+    };
+    void writeClipboardText(text).then(() => finish('copied'), () => finish('failed'));
   }, [state, text]);
 
   if (!text.trim()) return null;
@@ -106,7 +110,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     justifyContent: 'center',
     width: spacing.xxl,
   },
-  // Keep the action outside the scrollable grid and clear of header/cell text.
   tableButton: {
     alignSelf: 'flex-end',
     position: 'relative',

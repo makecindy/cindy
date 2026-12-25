@@ -1,7 +1,8 @@
-/** Programmatic entry for the per-task durable Subagent workspace. */
-
 import type { SubagentProvider } from '@cindy/maker-shared/subagent-workspace';
 
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
+import { ensureSidebarTabWindowsStateReady, getSidebarTabWindowsState } from '@/lib/sidebarTabWindowState';
 import { requestRevealSessionTab } from '../globalTabs';
 import { ensureSingletonTab, getBucket, patchTabState, setActiveTab } from '../store';
 import { routeSidebarCommand } from './detachedSidebarRouting';
@@ -9,7 +10,6 @@ import { requestRightSidebarVisibility } from './sidebarCommands';
 
 export async function openSubagentsTab(
   sessionId: string,
-  /** focusRunId accepts a Cindy run id or any stable harness/tool-call alias. */
   opts?: {
     focusRunId?: string;
     focusProvider?: SubagentProvider;
@@ -58,10 +58,10 @@ export async function openSubagentsTab(
     selectedProvider: null,
   });
 
-  // Host ownership may change while hydrate/SQLite work is in flight. Ask
-  // main again before mutating this renderer's active tab or selection; if a
-  // detached host won, the same command is delivered there against the one
-  // canonical DB row.
+  const focusPopup = opts?.focusRunId && focusTab && revealSidebar && !isSidebarWindow() && !isSecondaryWindow()
+    ? window.electronAPI?.sidebarTabWindow?.focus
+    : undefined;
+  if (focusPopup) await ensureSidebarTabWindowsStateReady();
   if (await rerouteIfOwnershipMoved()) return;
 
   let bucket = getBucket(sessionId);
@@ -73,10 +73,17 @@ export async function openSubagentsTab(
     bucket = getBucket(sessionId);
   }
   if (opts?.focusRunId) {
+    const selection = { selectedRunId: opts.focusRunId, selectedProvider: opts.focusProvider };
+    if (focusPopup && getSidebarTabWindowsState()[tab.id]?.sessionId === sessionId) {
+      await focusPopup(tab.id, {
+        userInitiated: routeOptions.userInitiated,
+        statePatch: selection,
+      });
+      return;
+    }
     await patchTabState(sessionId, tab.id, (current) => ({
       ...(current && typeof current === 'object' ? (current as Record<string, unknown>) : {}),
-      selectedRunId: opts.focusRunId,
-      selectedProvider: opts.focusProvider,
+      ...selection,
     }));
     if (await rerouteIfOwnershipMoved()) return;
   }

@@ -28,7 +28,6 @@ try:
             handle = library.cindy_agent_net_create(payload, len(payload))
             response = {"ok": bool(handle), "value": None}
         elif request["op"] == "io":
-            # Bytes travel base64 over this test pipe only; the C ABI gets and returns raw frames.
             frame = base64.b64decode(request["value"])
             length = ctypes.c_size_t(0)
             pointer = library.cindy_agent_net_io(handle, frame, len(frame), ctypes.byref(length))

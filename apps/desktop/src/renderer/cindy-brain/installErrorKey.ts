@@ -1,4 +1,3 @@
-/** Local and remote deliveries use the same copy for a failed uninstall replay. */
 export function ghostReinstallCleanupErrorKey(code: string | undefined): string | undefined {
   switch (code) {
     case 'GHOST_REINSTALL_CLEANUP_PENDING':
@@ -8,13 +7,14 @@ export function ghostReinstallCleanupErrorKey(code: string | undefined): string 
   }
 }
 
-/**
- * 意识装入的 IPC 错误码 → i18n 文案 key。
- * 插件页装入与窗口拖入(GlobalDropImportListener)共用,
- * 两个入口报错口径一致。
- */
+export function ghostRecoveryErrorKey(code: string | undefined): string | undefined {
+  return code === 'GHOST_RESTART_REQUIRED'
+    ? 'settings.ghosts.errors.restartRequired'
+    : ghostReinstallCleanupErrorKey(code);
+}
+
 export function ghostInstallErrorKey(code: string | undefined): string {
-  const recovery = ghostReinstallCleanupErrorKey(code);
+  const recovery = ghostRecoveryErrorKey(code);
   if (recovery) return recovery;
   switch (code) {
     case 'GHOST_FILE_INVALID':

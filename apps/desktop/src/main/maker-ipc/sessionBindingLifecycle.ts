@@ -1,8 +1,20 @@
 import type { Session, SessionStatus } from '@cindy/maker-core';
 
+export function persistedLocalAcpSessionId(
+  session: Pick<Session, 'id' | 'agentKind' | 'agentDeviceId' | 'remoteHostId' | 'sdkSessionId'>,
+) {
+  if (session.agentKind !== 'acp' || session.agentDeviceId || session.remoteHostId) return null;
+  const id = session.sdkSessionId;
+  if (!id || id === '<pending>' || id === '<failed>' || id.length > 4096 || /[\r\n\0]/.test(id)) return null;
+  return {
+    sessionId: session.id,
+    event: { type: 'session_id', data: id },
+    sdkSessionIdPersisted: true,
+  };
+}
+
 type BindingSession = Pick<Session, 'id' | 'onStatusChange' | 'setInteractionListener'>;
 
-/** Resources belong to a Session instance, even when its business id is reused. */
 export interface SessionBindingRegistration<S extends BindingSession> {
   readonly session: S;
   readonly disposers: Array<() => void>;
@@ -16,16 +28,10 @@ export interface SessionBindingLifecycleDeps<S extends BindingSession, CloseCont
   broadcastStatus(session: S, status: SessionStatus): void;
   captureCloseContext(session: S): CloseContext;
   cleanupClosedSession(session: S, context: CloseContext): void;
-  beforeCloseTeardown(session: S): void;
+  beforeCloseTeardown(session: S, context: CloseContext): void;
   finalizeClosedSession(session: S, context: CloseContext): void;
 }
 
-/**
- * Owns Desktop's exact-instance registration and synchronous close boundary.
- * Event/turn observers are installed between beginBinding and attachStatusListener,
- * preserving their existing registration order. Their accepted asynchronous work
- * (message persistence, usage accounting) is not cancelled by this registry.
- */
 export function createSessionBindingLifecycle<S extends BindingSession, CloseContext>(
   deps: SessionBindingLifecycleDeps<S, CloseContext>,
 ) {
@@ -39,8 +45,6 @@ export function createSessionBindingLifecycle<S extends BindingSession, CloseCon
     }
     if (existing) {
       deps.beforeReplace(existing.session);
-      // Replacement remains fail-fast: do not install a new instance when an
-      // old resource failed to detach. Close below has a different contract.
       for (const dispose of existing.disposers) dispose();
       existing.session.setInteractionListener(null);
     }
@@ -53,7 +57,6 @@ export function createSessionBindingLifecycle<S extends BindingSession, CloseCon
   function releaseRegistration(registration: SessionBindingRegistration<S>): void {
     const { session } = registration;
     if (bindings.get(session.id) !== registration) return;
-    // Capture abort/recovery ownership before any cleanup removes it.
     const context = deps.captureCloseContext(session);
     try {
       deps.cleanupClosedSession(session, context);
@@ -63,9 +66,7 @@ export function createSessionBindingLifecycle<S extends BindingSession, CloseCon
         error: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      // Product cleanup is best-effort. Unregister before calling disposers
-      // so a late status callback cannot enter the close boundary again.
-      deps.beforeCloseTeardown(session);
+      deps.beforeCloseTeardown(session, context);
       bindings.delete(session.id);
       for (const dispose of registration.disposers) {
         try {
@@ -113,9 +114,6 @@ export function createSessionBindingLifecycle<S extends BindingSession, CloseCon
   return {
     beginBinding,
     attachStatusListener,
-    // Discard only Desktop observers/bookkeeping. This is not confirmation that
-    // the underlying process exited: Maker retains failed handles until its
-    // account-boundary policy explicitly permits replacing that Maker.
     releaseForOwnerBoundary(): void {
       for (const registration of [...bindings.values()]) releaseRegistration(registration);
     },
@@ -135,7 +133,6 @@ export interface SessionCloseCleanupActions {
   cleanupRuntimeState(): void;
 }
 
-/** Shared close adapter; dependencies stay live until the actual close boundary. */
 export function createSessionCloseTeardown<S extends Pick<Session, 'id'>>(deps: {
   clearCompactRuntimeRefresh(session: S): void;
   cancelDirectAbortReconciliation(sessionId: string): void;
@@ -148,23 +145,20 @@ export function createSessionCloseTeardown<S extends Pick<Session, 'id'>>(deps: 
     session: S,
     options: { preserveRecovery: boolean },
   ): void;
-}): (session: S) => void {
-  return session => {
+}): (session: S, context?: { preserveAutoResumeIntent: boolean } | null) => void {
+  return (session, context) => {
     deps.clearCompactRuntimeRefresh(session);
     deps.cancelDirectAbortReconciliation(session.id);
     deps.clearPendingFailedTurnPersist(session.id);
-    // A group recovery owns the logical failure until fallback or real dispatch.
-    // Keep it through the exact close/bootstrap transaction, including a failed
-    // bootstrap. User stop and a new dispatch still clear all deferred receipts.
     deps.clearDeferredProductTurnFailure(session.id, session, {
-      preserveRecovery: (deps.isRehydrateCloseSuppressed(session.id) &&
+      preserveRecovery: context?.preserveAutoResumeIntent === true ||
+        (deps.isRehydrateCloseSuppressed(session.id) &&
         deps.getProviderGroupSwitchHoldId(session.id) != null) ||
         deps.hasPendingProviderGroupContinuation(session.id),
     });
   };
 }
 
-/** A runtime rebuild may preserve input/recovery, but never skips runtime cleanup. */
 export function runSessionCloseCleanup(
   preserveAutoResumeIntent: boolean,
   actions: SessionCloseCleanupActions,
@@ -179,7 +173,6 @@ export function runSessionCloseCleanup(
   actions.cleanupRuntimeState();
 }
 
-/** Only the captured direct-abort owner can wake a Goal after close proves idle. */
 export function finalizeSessionClose(
   settlesDirectAbort: boolean,
   actions: {

@@ -36,7 +36,6 @@ function remoteTip(output: string): string | undefined {
   return tip && HASH.test(tip) ? tip : undefined;
 }
 
-/** Durable record of one submitted change; owner-private like the Make history. */
 export interface ContributionRecord {
   runId: string;
   number: number;
@@ -83,7 +82,6 @@ export class ContributionError extends Error {
 }
 const fail = (code: CindyMakeContributionError) => new ContributionError(code);
 
-/** The change as this computer recorded it: the task's creation baseline and final content. */
 export interface ContributionChange {
   title: string;
   request: string;
@@ -102,22 +100,17 @@ interface ContributionSnapshot {
 
 export interface ContributionDeps {
   source: string;
-  /** Stable key of the signed-in Cindy account that started the operation. */
   ownerScope(): string;
   binding(): PersonalRemoteRecord;
   identity(): Promise<GithubIdentityResult>;
-  /** The bound repository as GitHub sees it now (see `inspectPersonalFork`). */
   inspectFork(identity: GithubIdentity, repository: string): Promise<PersonalForkHealth>;
   git(args: string[], cwd: string, options?: PersonalRemoteGitOptions): Promise<string>;
   change(runId: string): ContributionChange | undefined;
-  /** Ledger file of the account that started the operation (pinned at entry). */
   ledgerPath(): string;
   readStore(file: string): Record<string, ContributionRecord>;
   writeStore(file: string, store: Record<string, ContributionRecord>): void;
-  /** Invalidate read-only Cindy Make resources after the ledger changes. */
   onChanged?(runId: string): void;
   fetch: typeof fetch;
-  /** The author's own Git identity, if configured on this computer. */
   gitIdentity(): Promise<{ name?: string; email?: string }>;
   withSourceUse<T>(run: () => Promise<T>): Promise<T>;
   now(): number;
@@ -129,7 +122,6 @@ const githubHeaders = (token: string): Record<string, string> => ({
   'X-GitHub-Api-Version': '2022-11-28',
 });
 
-/** Prefilled body following `.github/PULL_REQUEST_TEMPLATE.md`; the author edits it before submitting. */
 export function contributionBody(input: {
   title: string;
   request: string;
@@ -211,15 +203,8 @@ export function contributionBody(input: {
   ].join('\n');
 }
 
-/**
- * Turns one recorded change into an official pull request through the repository's
- * normal flow: a single DCO-signed commit by the author on top of the latest
- * official `main`, pushed to the author's fork, opened against `makecindy/cindy`.
- * Only this change is included; the author's other personal changes stay out.
- */
 export class PersonalContribution {
   private statusCache: { at: number; states: Map<number, CindyMakeContributionState> } | undefined;
-  /** Only Main can issue a confirmation for the exact source shown in a draft. */
   private readonly snapshots = new Map<string, ContributionSnapshot>();
 
   constructor(private readonly deps: ContributionDeps) {}
@@ -231,8 +216,6 @@ export class PersonalContribution {
     const identity = await this.deps.identity();
     if (identity.status !== 'connected') throw fail('github');
     if (!sameGithubLogin(record.login, identity.identity.login)) throw fail('account');
-    // The saved name must still be this account's official fork: after a deletion,
-    // an unrelated repository can answer under it, and nothing is ever pushed there.
     try {
       await this.deps.inspectFork(identity.identity, record.repository);
     } catch (error) {
@@ -250,11 +233,6 @@ export class PersonalContribution {
     return { repository: record.repository, identity: identity.identity };
   }
 
-  /**
-   * Every owner-scoped read or write of a submission belongs to the account that
-   * started it: a Cindy account switch in the middle of the awaits must not read
-   * another account's history, push with its identity or write its ledger.
-   */
   private assertScope(scope: string): void {
     if (this.deps.ownerScope() !== scope) throw fail('account');
   }
@@ -294,9 +272,6 @@ export class PersonalContribution {
   private async changedFiles(change: ContributionChange): Promise<string[]> {
     let temporary: string | undefined;
     try {
-      // The confirmation must describe the whole patch, including UI paths past
-      // runSourceGit's stdout capture limit. Keep the NUL-delimited list on disk
-      // so neither truncation nor stdout trimming can hide submitted paths.
       temporary = await mkdtemp(path.join(os.tmpdir(), 'cindy-make-contribution-files-'));
       const file = path.join(temporary, 'paths');
       await this.git([
@@ -321,7 +296,6 @@ export class PersonalContribution {
     }
   }
 
-  /** The author's real identity: their Git configuration, then their public GitHub profile. */
   private async author(identity: GithubIdentity): Promise<{ name: string; email: string }> {
     const local = await this.deps
       .gitIdentity()
@@ -341,7 +315,6 @@ export class PersonalContribution {
           if (!email && typeof profile.email === 'string') email = profile.email.trim();
         } else await response.body?.cancel();
       } catch {
-        // The author fills in what is missing in the confirmation dialog.
       }
     }
     return { name: name || identity.login, email: isContributionEmail(email) ? email : '' };
@@ -379,8 +352,6 @@ export class PersonalContribution {
     this.assertSnapshot(snapshot);
     const snapshotId = randomUUID();
     this.snapshots.set(snapshotId, snapshot);
-    // A closed dialog need not retain its confirmation forever. Evicted drafts
-    // fail closed and can be reopened; no source or author data is persisted here.
     if (this.snapshots.size > 64) this.snapshots.delete(this.snapshots.keys().next().value!);
     return {
       runId,
@@ -411,12 +382,10 @@ export class PersonalContribution {
       const pull = (await response.json()) as { state?: unknown; merged_at?: unknown };
       return pull.merged_at ? 'merged' : pull.state === 'closed' ? 'closed' : 'open';
     } catch {
-      // Unknown state is shown as "submitted"; nothing is guessed.
       return undefined;
     }
   }
 
-  /** PR states for submitted changes; cached briefly so the history list stays cheap. */
   async statuses(): Promise<CindyMakeContributionView[]> {
     const records = Object.values(this.deps.readStore(this.deps.ledgerPath()));
     if (!records.length) return [];
@@ -474,21 +443,14 @@ export class PersonalContribution {
     const change = snapshot.change;
     const auth = { repository, token: identity.token };
     return this.deps.withSourceUse(async () => {
-      // 1. What an earlier submission's branch may receive is decided *before* any
-      //    Git work: a pull request the maintainers closed keeps its branch and its
-      //    commits exactly as they are, and the resubmission starts a new branch.
       this.assertSnapshot(snapshot);
       const store = this.deps.readStore(ledger);
       const existing = store[input.runId];
       const prior = existing
         ? await this.pullState(existing, githubHeaders(identity.token))
         : undefined;
-      // An unknown state never guesses: only a confirmed closed or merged pull
-      // request may be left behind for a new one — the dialog promised "update",
-      // and a transient lookup failure must not publish a second PR.
       if (existing && prior === undefined) throw fail('network');
       const updating = prior === 'open' ? existing : undefined;
-      // 2. The latest official main, independent of the personal version and its baseline.
       try {
         await this.git([
           'fetch',
@@ -506,7 +468,6 @@ export class PersonalContribution {
       ).trim();
       if (!HASH.test(main)) throw fail('failed');
 
-      // 3. Only this change, applied to main in a private index; the checkout is untouched.
       const temporary = await mkdtemp(path.join(os.tmpdir(), 'cindy-make-contribution-'));
       try {
         const index = path.join(temporary, 'index');
@@ -537,7 +498,6 @@ export class PersonalContribution {
         const tree = (await this.git(['write-tree'], { indexFile: index })).trim();
         if (tree === (await this.git(['rev-parse', `${main}^{tree}`])).trim()) throw fail('empty');
 
-        // 4. One commit by the author, signed off with the same identity (DCO).
         await writeFile(message, `${title}\n\nSigned-off-by: ${name} <${email}>\n`, 'utf8');
         let commit = (
           await this.git(
@@ -547,13 +507,9 @@ export class PersonalContribution {
         ).trim();
         if (!HASH.test(commit)) throw fail('failed');
 
-        // 5. Push the branch to the author's fork, never rewriting an earlier one.
         this.assertScope(scope);
         const base = `cindy-make-pr/${input.runId.slice(0, 36)}`;
         const push = (branch: string, lease: string) => {
-          // A task can finish another round while this operation awaits Git or
-          // GitHub, including while it waits for the source lock or retries a
-          // taken branch name. Never publish beyond the confirmed snapshot.
           this.assertSnapshot(snapshot);
           return this.git(
             [
@@ -585,7 +541,6 @@ export class PersonalContribution {
           } catch (error) {
             if (error instanceof ContributionError) throw error;
             if (classifyRemoteGitError(error) !== 'failed') throw pushFailed(error);
-            // The lease only fails when the branch moved; retry once if it no longer exists.
             const current = await this.git(
               ['ls-remote', '--refs', PERSONAL_REMOTE_NAME, `refs/heads/${branch}`],
               { auth },
@@ -593,10 +548,6 @@ export class PersonalContribution {
               throw pushFailed(lookup);
             });
             if (current.trim()) {
-              // The push may already have succeeded before a local ledger write
-              // failed. Reusing a remote tip is safe only when it is exactly the
-              // commit this submission intended (same tree, parent and author);
-              // an unrelated collaborator update keeps the lease failure fatal.
               this.assertScope(scope);
               const recovered = await this.reconcilePushedCommit(
                 branch,
@@ -615,19 +566,12 @@ export class PersonalContribution {
               });
             }
           }
-          // The moved branch is recorded before the PR API call and before any
-          // scope assertion — in the ledger pinned to the account that started the
-          // submission. If that call or an account switch interrupts, a retry
-          // leases against this commit instead of failing forever against a branch
-          // this client itself moved.
           this.deps.writeStore(ledger, {
             ...this.deps.readStore(ledger),
             [input.runId]: { ...updating, commit },
           });
           this.assertScope(scope);
         } else {
-          // The lease requires the branch not to exist yet, so an earlier submission's
-          // branch (whatever its pull request's state) is never rewritten.
           for (let attempt = 0; ; attempt += 1) {
             this.assertScope(scope);
             const candidate = attempt ? `${base}-${attempt + 1}` : base;
@@ -637,16 +581,7 @@ export class PersonalContribution {
               break;
             } catch (error) {
               if (error instanceof ContributionError) throw error;
-              // The name is taken — for example by the earlier submission's own
-              // branch, which is never rewritten — or the push failed; a taken
-              // name is retried under a new one.
               if (classifyRemoteGitError(error) !== 'failed') throw pushFailed(error);
-              // Any occupied candidate can be this client's own earlier push whose
-              // pull request response was lost — the canonical name may belong to
-              // an earlier closed pull request, sending this change to `-2` before
-              // its own response is lost in turn. Reconcile the pull request of
-              // this exact candidate instead of publishing a second one, and only
-              // leave the name behind when it has no open pull request.
               const found = await this.openPullFor(candidate, identity);
               const tip = (
                 await this.git(
@@ -658,8 +593,6 @@ export class PersonalContribution {
               )
                 .split(/\s/)[0]
                 ?.trim();
-              // Only a confirmed occupied name advances the suffix. An unrelated
-              // push failure must stop instead of retrying names indefinitely.
               if (!tip || !HASH.test(tip)) throw pushFailed(error);
               if (found) {
                 this.assertScope(scope);
@@ -674,7 +607,6 @@ export class PersonalContribution {
           }
         }
 
-        // 6. Open the pull request, or update the one this change already has.
         this.assertScope(scope);
         const pull = await this.openPull({
           identity,
@@ -697,7 +629,6 @@ export class PersonalContribution {
         try {
           this.deps.onChanged?.(input.runId);
         } catch {
-          // Resource invalidation is advisory; never turn a committed submission into a failure.
         }
         return this.view(record, 'open');
       } finally {
@@ -706,11 +637,6 @@ export class PersonalContribution {
     });
   }
 
-  /**
-   * A successful remote push can race the local contribution ledger write. On
-   * retry, adopt that remote commit only after fetching and checking its complete
-   * identity; never turn an arbitrary branch movement into this user's lease.
-   */
   private async reconcilePushedCommit(
     branch: string,
     observed: string | undefined,
@@ -754,7 +680,6 @@ export class PersonalContribution {
     }
   }
 
-  /** The open pull request an earlier attempt already opened for this branch. */
   private async openPullFor(
     branch: string,
     identity: GithubIdentity,
@@ -777,8 +702,6 @@ export class PersonalContribution {
     }
     if (!response.ok) {
       await response.body?.cancel();
-      // Unknown is not "no pull request": only a confirmed empty list lets the
-      // caller open a new branch, so a lookup failure aborts for a retry.
       throw fail('network');
     }
     const body = (await response.json().catch(() => undefined)) as unknown;
@@ -838,17 +761,12 @@ export class PersonalContribution {
     };
     const pulls = `${API}/repos/${OFFICIAL_GITHUB_REPOSITORY}/pulls`;
     const update = async (number: number): Promise<{ number: number; url: string; closed: boolean }> => {
-      // The dialog promised "update": this pull request is edited in place. A state
-      // that changed under way (a maintainer closed it mid-flight) aborts instead of
-      // publishing a second PR the user never confirmed.
       const current = await request(`${pulls}/${number}`, { method: 'GET' });
       const open = current.ok ? !(await parse(current)).closed : false;
       if (!current.ok) await current.body?.cancel();
       if (!open) throw fail('failed');
       const response = await request(`${pulls}/${number}`, {
         method: 'PATCH',
-        // This commit contains only the confirmed change on official main. A
-        // maintainer may have retargeted the PR since the last submission.
         body: JSON.stringify({ title: input.title, body: input.body, base: 'main' }),
       });
       if (response.ok) return parse(response);
@@ -870,7 +788,6 @@ export class PersonalContribution {
     const status = created.status;
     await created.body?.cancel();
     if (status === 422) {
-      // GitHub refuses a duplicate; reuse the open pull request for this branch.
       const listed = await request(
         `${pulls}?state=open&head=${encodeURIComponent(`${input.identity.login}:${input.branch}`)}`,
         { method: 'GET' },

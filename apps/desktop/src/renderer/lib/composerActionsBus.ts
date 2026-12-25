@@ -1,14 +1,7 @@
-/**
- * Process-local composer actions shared by distant message and input views.
- * The target session id keeps concurrent chat panes from consuming each
- * other's insert requests.
- */
-
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 const INSERT_SESSION_LINK_EVENT = 'cindy-composer-insert-session-link';
 
-/** A request to insert one conversation/message deep link into a composer. */
 export interface InsertSessionLinkDetail {
   targetSessionId: string;
   href: string;
@@ -30,10 +23,6 @@ export function subscribeSessionLinkInsert(
   return () => window.removeEventListener(INSERT_SESSION_LINK_EVENT, wrapped);
 }
 
-/**
- * A request to prefill plain prompt text into a composer. The composer only
- * inserts and focuses; the user still decides whether to send.
- */
 export type InsertPromptDetail =
   | { targetSessionId: string; text: string }
   | { targetSessionId: string; pluginInstanceId: string };
@@ -42,11 +31,6 @@ type PromptInsertHandler = (detail: InsertPromptDetail) => boolean;
 
 const promptInsertHandlersBySession = new Map<string, Set<PromptInsertHandler>>();
 
-/**
- * 预填提示词。返回 true = 有订阅方实际写入了输入框。
- * Chip 点击:写入成功则结束;有订阅但拒绝(发送中/语音占用)则不改动作;
- * 完全没人接住才退回打开 PR。
- */
 export function insertPromptIntoComposer(detail: InsertPromptDetail): boolean {
   const handlers = promptInsertHandlersBySession.get(detail.targetSessionId);
   if (!handlers) return false;
@@ -77,7 +61,6 @@ export function subscribePromptInsert(
   };
 }
 
-/** TipTap chain 里预填提示词需要的最小表面,避免 composerActionsBus 依赖 Editor 类型。 */
 export interface PromptInsertChain {
   focus: (pos: 'end') => PromptInsertChain;
   splitBlock: () => PromptInsertChain;
@@ -85,9 +68,6 @@ export interface PromptInsertChain {
   run: () => void;
 }
 
-/**
- * 把引导提示词写成独立一段。输入框已有草稿时先 splitBlock,绝不拼到最后一个字符后面。
- */
 export function insertPromptIntoEditor(
   chain: PromptInsertChain,
   opts: { isEmpty: boolean; text: string },
@@ -97,17 +77,8 @@ export function insertPromptIntoEditor(
   chain.insertContent(opts.text).run();
 }
 
-/**
- * 一次性「发送这份草稿」请求。用户在别处点了一个明确的一键动作 (如截图工具条的
- * 「翻译」), 入口先把草稿写进 composerDraftStore, 再请求该草稿所在的输入框按
- * 普通发送键同一条路径发出 —— 不绕过模型、权限、建任务等任何发送逻辑。
- *
- * 请求带上期望出现的附件, 输入框等草稿与附件都同步到位才发, 每条请求只发一次;
- * 暂时没有输入框接住 (还在路由切换) 时保留到过期, 之后挂载的输入框再取。
- */
 export interface ComposerSubmitRequest {
   storageKey: string;
-  /** 草稿里必须已有这张附件 (按 url 比对) 才发送。 */
   attachmentUrl: string;
   expiresAt: number;
 }
@@ -124,7 +95,6 @@ export function requestComposerSubmit(
   for (const handler of submitRequestHandlers.get(request.storageKey) ?? []) handler();
 }
 
-/** 当前仍有效的请求 (不取走)。 */
 export function peekComposerSubmitRequest(storageKey: string): ComposerSubmitRequest | null {
   const request = pendingSubmitRequests.get(storageKey);
   if (!request) return null;
@@ -135,14 +105,12 @@ export function peekComposerSubmitRequest(storageKey: string): ComposerSubmitReq
   return request;
 }
 
-/** 取走请求; 之后同一请求不会再触发发送。 */
 export function takeComposerSubmitRequest(storageKey: string): ComposerSubmitRequest | null {
   const request = peekComposerSubmitRequest(storageKey);
   pendingSubmitRequests.delete(storageKey);
   return request;
 }
 
-/** 订阅某个草稿的发送请求; 订阅时已有待处理请求会立即通知一次。 */
 export function subscribeComposerSubmitRequest(
   storageKey: string,
   handler: () => void,

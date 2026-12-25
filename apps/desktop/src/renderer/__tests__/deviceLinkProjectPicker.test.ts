@@ -1,13 +1,3 @@
-/**
- * device-link 项目 picker —— 单设备语境下的选项组装(#807 方案 B)。
- *
- * 方案 B 把「设备」提成 pill 上的一级维度,项目 picker 只在当前设备的语境里列项目,
- * 所以这里不再有跨设备分组。仍然要锁住的行为契约:
- *   1. key 带 deviceId —— 同一个 native 路径在两台机器上并存时不能撞 key(否则 React
- *      复用错行,用户看到的项目名跟实际选中的设备不一致)。
- *   2. exists === false → missing 透传 —— 目录被删/移走时行要能置灰提示,而不是等发送才失败。
- *   3. remoteDevice 归属正确 —— 下游 getProjectPickerDisplayName 靠它按设备消歧同名项目。
- */
 import { describe, expect, it } from 'vitest';
 
 import { toDeviceProjectOptions } from '@/hooks/useDeviceLinkProjects';
@@ -64,8 +54,6 @@ describe('device-link project picker options', () => {
     expect(getProjectPickerDisplayName('/work/app', options, 'dev-a')).toBe('studio/app');
   });
 
-  // #807:设备失效(被撤销权限/解除配对)时,pill 绝不能显示成「本机」—— 草稿里还留着那个
-  // deviceId 并会据此走远程创建,显示本机等于谎报目标,用户以为在本机建、实际发去旧设备。
   describe('resolveDeviceLabel', () => {
     const devices = [
       { deviceId: 'dev-a', name: 'Studio Mac', platform: 'darwin', online: true },
@@ -101,25 +89,22 @@ describe('device-link project picker options', () => {
       const snapshot = input.map((d) => ({ ...d }));
 
       const sorted = sortDevicesByOnlineAndRecency(input, {
-        // 离线设备即使使用时间更新,也仍排在在线设备后面,但在离线组内排第一。
         'dev-3': 5000,
         'dev-5': 3000,
         'dev-4': 1000,
-        // 非法时间戳视为未使用。
         'dev-2': Number.NaN,
         'dev-1': -10,
       });
 
       expect(sorted.map((d) => d.deviceId)).toEqual([
-        'dev-5', // online, 3000
-        'dev-4', // online, 1000
-        'dev-6', // online, unused, Alpha (dev-6 < dev-7)
-        'dev-7', // online, unused, Alpha
-        'dev-3', // offline, 5000
-        'dev-1', // offline, unused, cindy-dash-us-desktop-99be44
-        'dev-2', // offline, unused, dashflow
+        'dev-5',
+        'dev-4',
+        'dev-6',
+        'dev-7',
+        'dev-3',
+        'dev-1',
+        'dev-2',
       ]);
-      // 不修改原数组。
       expect(input).toEqual(snapshot);
     });
 

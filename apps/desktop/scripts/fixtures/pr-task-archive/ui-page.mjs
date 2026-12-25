@@ -30,8 +30,6 @@ export default {
       const buttons = [...document.querySelectorAll('iframe')].flatMap(f => [...f.contentDocument.querySelectorAll('[data-ghost-task-archive]')]);
       return buttons.length === 2 && buttons.every(b => (b.style.display !== 'none') === expected);
     }, allMerged);
-    // The second plugin snapshot was saved open. Once its live PR merges, both the
-    // existing header and footer must match the title bar in either theme.
     if (allMerged) {
       const frame = page.frames().filter(f => f !== page.mainFrame())[1];
       const tile = frame.locator('[data-ghost-width="full"] > div:first-child > div:first-child');

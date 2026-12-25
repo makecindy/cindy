@@ -1,9 +1,3 @@
-/**
- * topics 单测:push channel + payload → topic 路由(client-agnostic 契约)。
- * 守住「列表级归 sessions、单会话流归 session:<id>、取不到标识返 null」三条规则,
- * 以及 orca 用 leadSessionId(不同 key)的特例。被控端 fan-out 与 mobile/web 订阅
- * 都依赖这份映射,回归必须显式。
- */
 import { describe, it, expect } from 'vitest';
 import {
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
@@ -47,8 +41,6 @@ describe('topicForPush', () => {
         compactDetail: 'Editing README',
       }),
     ).toBe('sessions');
-    // error-persisted 归 sessions topic:控制端未打开该会话时已取消 session:<id> 订阅,
-    // 只有 sessions topic 能保证控制端侧边栏在线时必达。
     expect(topicForPush('local-db:session:error-persisted', { sessionId: 's2' })).toBe('sessions');
   });
 
@@ -61,7 +53,6 @@ describe('topicForPush', () => {
     expect(topicForPush('local-db:project-aliases:changed', undefined)).toBe('sessions');
     expect(topicForPush('maker:schedule:event', { kind: 'x' })).toBe('sessions');
     expect(topicForPush('maker:project-automation:event', {})).toBe('sessions');
-    // 被控端当前草稿全量变更(无 sessionId)→ 并入 sessions topic。
     expect(topicForPush('maker:new-maker-draft:changed', { claudeCode: {}, codex: {} })).toBe(
       'sessions',
     );
@@ -74,13 +65,11 @@ describe('topicForPush', () => {
       projectOrder: 'custom',
       manualProjectOrder: ['local:/a'],
     })).toBe('sessions');
-    // Claude 订阅余量快照(账号级,无 sessionId;null = 登出清除)→ 并入 sessions topic。
     expect(topicForPush('usage:claude-subscription-changed', {
       fiveHour: { utilization: 4, resetsAt: 1788345000 },
     })).toBe('sessions');
     expect(topicForPush('usage:claude-subscription-changed', null)).toBe('sessions');
     expect(topicForPush('subscription-accounts:changed', { providerId: 'anthropic' })).toBe('sessions');
-    // 其余账号级用量快照同口径。
     expect(topicForPush('usage:codex-account-changed', {
       primary: { usedPercent: 3 }, webSnapshot: null,
     })).toBe('sessions');
@@ -123,7 +112,6 @@ describe('topicForPush', () => {
   });
 
   it('maker:auth:state-changed 不路由(已从转发面移除:发射点不 tap、控制端不消费)', () => {
-    // 与 allowlist.ts 的 PUSH_FORWARD_ALLOWLIST 删除该死条目保持一致。
     expect(topicForPush('maker:auth:state-changed', { state: {} })).toBeNull();
   });
 
@@ -147,7 +135,6 @@ describe('topicForPush', () => {
   });
 
   it('session 累计 cost / token 镜像 → sessions(列表订阅常开,会话未打开也不丢更新)', () => {
-    // 若走 session:<id>,未打开的会话无人订阅 → 镜像停在旧值,下次打开 chip 先显示过期累计。
     expect(topicForPush('usage:session-spend-changed', { sessionId: 's8', totalCostUsd: 1.23 })).toBe(
       'sessions',
     );
@@ -160,7 +147,6 @@ describe('topicForPush', () => {
     expect(topicForPush('maker:orca:worker-changed', { leadSessionId: 'lead-1' })).toBe(
       'session:lead-1',
     );
-    // 缺 leadSessionId → null(不能错当 sessionId)
     expect(topicForPush('maker:orca:worker-changed', { sessionId: 'x' })).toBeNull();
   });
 
@@ -168,7 +154,6 @@ describe('topicForPush', () => {
     expect(
       topicForPush('maker:file-browser:event', { workdir: '/home/u/proj', type: 'add', relPath: 'a.ts' }),
     ).toBe('fs-watch:/home/u/proj');
-    // 缺 workdir → null(丢弃,不误入 session 档)
     expect(topicForPush('maker:file-browser:event', { type: 'add' })).toBeNull();
   });
 
@@ -188,15 +173,12 @@ describe('topicForPush', () => {
 });
 
 describe('expandMakerEventBatchPayload', () => {
-  // 两个控制端(mobile store / desktop main)共用这一份拆包与 fail-closed 判据,
-  // 所以它的契约在这里定,不在任何一端的实现里。
   it('原样返回批内事件,顺序即批内顺序', () => {
     const events = [{ sessionId: 's1', event: { i: 0 } }, { sessionId: 's1', event: { i: 1 } }];
     expect(expandMakerEventBatchPayload({ sessionId: 's1', events })).toEqual(events);
   });
 
   it('sessionId 与顶层不一致的条目跳过(topic 隔离不被绕过),其余照常消费', () => {
-    // 坏帧 / 恶意帧:批内混入未订阅会话的事件,会绕过按顶层 sessionId 的 topic 路由。
     const ok = { sessionId: 's1', event: { keep: true } };
     expect(expandMakerEventBatchPayload({
       sessionId: 's1',

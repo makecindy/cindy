@@ -1,9 +1,3 @@
-/**
- * 其他账号控制端(供应商分享的受邀者)的载荷复核：
- *  - 白名单外的项目文件丢弃，Claude Code 项目设置只留权限规则；
- *  - frontmatter 声明 hooks 的 Markdown 丢弃，`!` 预执行语法被断开；
- *  - 说明文件里指向会话目录之外的 `@` 引用不再是导入。
- */
 import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -125,7 +119,6 @@ describe('sanitizeGuestOpenPayload', () => {
     expect(out.personal.files.map((file) => file.path)).toEqual(['.claude/commands/ok.md']);
   });
 
-  // 带来的托管 Skill 不能成为绕过上面检查的入口：同一份内容放在 files 或 managedFiles，结果相同。
   it('applies the same markdown rules to managed skill files as to personal files', () => {
     const files = [
       { path: '.claude/skills/cindy-pr/SKILL.md', data: b64('---\nname: pr\n---\nRun !`whoami`') },

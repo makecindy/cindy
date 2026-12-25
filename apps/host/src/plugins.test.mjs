@@ -1,3 +1,4 @@
+import { createNodeMcpAppInvoker } from '../../desktop/src/main/mcp-apps/operations.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,12 +12,21 @@ import { serialize } from 'node:v8';
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { createPluginControlPipe } from '../../desktop/src/main/cindy-brain/nodeRuntimePipe.ts';
+import { createGhostExecutionPipe } from '../../desktop/src/main/cindy-brain/executionPipe.ts';
+import { createCardDelivery } from './agent/wave4/plugin43/cardDelivery.ts';
+import { createPluginTaskOrigins } from './plugins/pluginTaskOriginCore.ts';
+import { createContributionSessionGatewayPorts } from './agent/wave4/plugin43/contributionSessionGatewayCore.ts';
+import { liveSessionContribution } from './assembly/wave4-contribution-live.ts';
+import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './plugins/pluginPipeCore.ts';
 import { GhostNetworkSlot } from '../../desktop/src/main/cindy-brain/networkSlot.ts';
+import { ConnectionTokenProvider, connectionTokenRequestFor } from '../../desktop/src/main/cindy-brain/connectionTokenProvider.ts';
 import { GhostOauthAccountManager } from '../../desktop/src/main/cindy-brain/ghostOauthAccounts.ts';
 import { GhostSavedCredentialManager } from '../../desktop/src/main/cindy-brain/ghostSavedCredentials.ts';
 import { GhostConnectionManager } from '../../desktop/src/main/cindy-brain/ghostConnections.ts';
 import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../desktop/src/shared/pluginAccountReuse.ts';
 import { installedGhostMutationTargetToken, installedGhostStoragePart } from '../../desktop/src/shared/pluginIdentity.ts';
+import { createMaintenanceDrain } from './maintenance-drain.ts';
+import { idleMaintenanceSources } from './test-support/maintenance-activity.ts';
 import { createHostNodeRuntimeBroker, createNodePluginProcessFactory } from './plugins/node-process.ts';
 import { HostTerminalService } from '../../desktop/src/main/terminal/hostTerminalService.ts';
 import { GhostFsSlot } from '../../desktop/src/main/cindy-brain/fsSlot.ts';
@@ -29,15 +39,16 @@ import { createHostToolService } from './agent/host-tools.ts';
 import { createHostConfirmations } from './host-confirmations.ts';
 import { heldCredentialError, holdCredentialFetch } from './agent/held-credentials.ts';
 import { createLiziMcpProviders } from '@cindy/mcps';
+import { buildGhostHostCapabilities } from '@cindy/plugin-protocol';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
+import { extractIpcError } from '../../desktop/src/shared/ipcError.ts';
+import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
 import { listInstalledPlugins } from './plugins.mjs';
 import { Session } from '../../../packages/maker-core/src/session.ts';
 import { createTerminalToolExecutor } from '../../desktop/src/main/terminal/terminalToolAccess.ts';
 
-// #9825 C, integration: use a real Session.close and real child PTY through the
-// shared task tool adapter. Prior plugin-stop cases did not close a task runtime.
 test('closing the actual task Session ends its managed child process', async t => {
   const workDir = tempProfile(t);
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
@@ -71,17 +82,54 @@ test('closing the actual task Session ends its managed child process', async t =
   } finally { terminal.disposeScoped(); await exited; }
 });
 
-// Load each production assembly once. Unrelated UI/database/process services
-// are boundaries; credential selection, its source guard and network are real.
+const routineEventsStub = () => ({
+  start() {}, close() {}, stateChanged() {}, isSubscribed: () => false,
+  handle: async () => ({ ok: false, message: 'Routine events are not part of this fixture' }),
+});
+
 const credentialAssembly = await Promise.all(['authorization', 'runtime'].map(async name => {
   const output = await build({ entryPoints: [fileURLToPath(new URL(`./plugins/${name}.ts`, import.meta.url))],
     bundle: false, write: false, platform: 'node', format: 'cjs', target: 'node22', logLevel: 'silent' });
   return new Function('require', 'module', 'exports', output.outputFiles[0].text);
 }));
 
-// Unit, #9825 / 4546519908: manager-only tests missed the standalone Host's
-// absent resolver wiring. Start the real Host factory on existing reference
-// records; assert the outgoing header, then revoke the source through its vault.
+const agentRequestsStub = () => ({ invalidatePlugin() {}, userActionIssued() {}, busy: () => false, close() {} });
+
+test('headless plugin capabilities distinguish scheduler support from PR trigger support', async () => {
+  const ghost = { enabled: true, manifest: { id: 'test-scheduler', agent: { hostTools: ['scheduler'] } } };
+  let send;
+  const noop = () => {};
+  const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
+    buildGhostHostCapabilities, createCardDelivery, createGhostExecutionPipe, installedGhostStoragePart,
+    createHostPluginAuthorization: () => ({ i18n: { t: key => key } }),
+    createHostPluginPipeCore, createHostPluginSessionStateReader,
+    createHostPluginPipeQueries: () => undefined,
+    PluginRetirement: class { admit() { return null; } },
+    createPluginTaskOrigins,
+    activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
+    createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
+    createHostPluginRoutineEvents: routineEventsStub,
+    createHeadlessPluginSandbox: options => {
+      send = options.send;
+      return { adapter: {}, deliver: noop };
+    },
+  }, { get: (target, name) => name in target ? target[name] : /^[A-Z]/.test(String(name)) ? class {} : () => ({}) });
+  const module = { exports: {} };
+  credentialAssembly[1](name => name === 'node:module' ? { createRequire: () => ({ resolve: () => '/fixture/sqlite' }) }
+    : name.startsWith('node:') ? createRequire(import.meta.url)(name) : imports, module, module.exports);
+  await module.exports.createHostPluginRuntime({
+    profileDir: '/fixture/host', ownerId: 'owner', credentials: {}, getLoginEmail: () => null,
+    manager: { list: () => [ghost], findInstalledInstance: () => ghost },
+    publish: noop, assets: { nodeWorker: '/fixture/worker', close: noop }, hasScheduler: true,
+  });
+  const capabilities = await send(ghost, { type: 'host-request', kind: 'capabilities' });
+  assert.equal(capabilities.ok, true);
+  assert.equal(capabilities.features['scheduler.dedicatedSession'], true);
+  assert.equal(capabilities.features['scheduler.modelGroup'], true);
+  assert.equal(capabilities.features['scheduler.prTrigger'], false);
+});
+
 test('Host assembly injects an existing saved credential and rejects its revoked source', async () => {
   const records = new Map([
     ['source:token', 'synthetic-source-only-pat'], ['target:token', GHOST_SAVED_CREDENTIAL_MARKER],
@@ -102,12 +150,15 @@ test('Host assembly injects an existing saved credential and rejects its revoked
   const requests = [];
   const noop = () => {};
   const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
     GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
+    createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHostPluginSecrets: () => secret, createHostPluginIdentity: () => ({}),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: () => ({ adapter: {}, deliver: noop }),
     hostBlobStore: {}, hostOutbound: { outboundFetch: async (_url, init) => {
       requests.push(init); return Response.json({ accepted: true });
@@ -144,11 +195,43 @@ test('Host assembly injects an existing saved credential and rejects its revoked
   } finally { await api.network.disposeAll(); }
 });
 
-// Coexistence plan A (reviewer, 2026-11-17): while a Cindy desktop app running on its own uses the
-// profile, plugin OAuth renews and writes nothing (plugins/authorization.ts, held-credentials.ts).
-// Unit, through the same production assembly as above: an expired access token is not renewed (no
-// token request leaves), the account vault is unchanged, and the tool fails with a refused renewal
-// carrying the reason, not "reconnect"; released, the same request renews and goes out.
+test('Host assembly exchanges public and debug identity tokens through the plugin identity endpoint and keeps the organization endpoint', async () => {
+  const noop = () => {};
+  const posts = [];
+  const imports = new Proxy({
+    ConnectionTokenProvider, connectionTokenRequestFor,
+    createLogger: () => ({ warn: noop, info: noop }),
+  }, { get: (target, name) => name in target ? target[name] : /^[A-Z]/.test(String(name)) ? class {} : () => ({}) });
+  const module = { exports: {} };
+  credentialAssembly[0](name => name === 'node:module' ? { createRequire: () => ({ resolve: () => '/fixture/sqlite' }) }
+    : name.startsWith('node:') ? createRequire(import.meta.url)(name) : imports, module, module.exports);
+  const secret = { readGhostSecret: () => null, readGhostSecretStrict: () => null, storeGhostSecret: () => true,
+    removeGhostSecret: noop, readGhostSecretTail: () => null, revision: () => 'r', listGhostAccountReferenceKeys: () => [] };
+  const authorization = module.exports.createHostPluginAuthorization({ owner: 'owner', root: (...parts) => parts.join('/'),
+    current: () => true, assertCurrent: noop, getGhost: () => null, list: () => [], secret, kv: {}, identity: {},
+    account: { hasLogin: () => true, endpoint: () => 'https://auth.invalid', openExternal: noop,
+      post: async (service, route, body, allowedErrorCodes) => {
+        posts.push({ service, route, body, allowedErrorCodes });
+        return { token: 'synthetic-token', expiresIn: route.includes('plugin-identity') ? 600 : 1800, audience: body.audience };
+      } },
+    publish: noop, signal: new AbortController().signal });
+  const tokens = authorization.connectionTokens;
+  await tokens.getToken({ membershipId: 'member', audience: 'org:plugin-a' });
+  await tokens.getToken({ membershipId: 'member', audience: 'cindy:public:plugin-a', kind: 'public',
+    hostname: 'api.example.com', releaseId: 'release-1' });
+  await tokens.getToken({ membershipId: 'member', audience: 'cindy:dev:plugin-a', kind: 'debug', hostname: 'api.example.com' });
+  assert.deepEqual(posts.map(({ route, body }) => ({ route, body })), [
+    { route: '/api/auth/connections/token', body: { audience: 'org:plugin-a' } },
+    { route: '/api/auth/plugin-identity/token', body: { audience: 'cindy:public:plugin-a', host: 'api.example.com', releaseId: 'release-1' } },
+    { route: '/api/auth/plugin-identity/token', body: { audience: 'cindy:dev:plugin-a', host: 'api.example.com' } },
+  ]);
+  assert.deepEqual(posts[0].allowedErrorCodes, []);
+  assert.ok(posts[1].allowedErrorCodes.includes('ORG_NOT_ADOPTED'));
+  await tokens.getToken({ membershipId: 'member', audience: 'cindy:public:plugin-a', kind: 'public',
+    hostname: 'other.example.com', releaseId: 'release-1' });
+  assert.equal(posts.length, 4, 'a different host must not reuse the cached token');
+});
+
 test('while a desktop uses the profile, plugin OAuth renews and writes nothing', async () => {
   const records = new Map([
     ['target:account-accounts', JSON.stringify({ accounts: [{ id: 'acc1', status: 'connected' }], defaultAccountId: 'acc1' })],
@@ -170,12 +253,15 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
   const requests = [];
   const noop = () => {};
   const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
     GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager, heldCredentialError, holdCredentialFetch,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
+    createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHostPluginSecrets: () => secret, createHostPluginIdentity: () => ({}),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: () => ({ adapter: {}, deliver: noop }),
     hostBlobStore: {}, hostOutbound: { outboundFetch: async (url, init) => {
       requests.push(String(url));
@@ -206,13 +292,11 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
     assert.doesNotMatch(text, /重新连接/, 'a refused renewal does not ask to reconnect');
     assert.deepEqual(requests, [], 'no token request and no API request left');
     assert.equal(JSON.stringify([...records]), before, 'the account vault is unchanged');
-    // Held, no refresh token stored: the account is not marked expired either (that is a vault write).
     records.delete('target:account-rt-acc1');
     const withoutToken = JSON.stringify([...records]);
     assert.equal((await api.network.handleFetchRequest('target', { url: 'https://api.example.test/account' })).ok, false);
     assert.equal(JSON.stringify([...records]), withoutToken, 'no expired mark while held');
     records.set('target:account-rt-acc1', 'synthetic-refresh-token');
-    // Released: the same request renews the token and goes out.
     held = false;
     const renewed = await api.network.handleFetchRequest('target', { url: 'https://api.example.test/account' });
     assert.equal(renewed.ok, true, JSON.stringify(renewed));
@@ -220,39 +304,59 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
   } finally { await api.network.disposeAll(); }
 });
 
-// Rebase #9496 onto #9621: execute the real gateway's registered page-tool
-// callback with process/database boundaries injected. A null task must not be
-// restored, while task-bound calls must retain their original source context.
 test('page tools accept a null task without changing task-bound context', async t => {
   let runPageTool;
   let held = false;
+  let answerStep;
   let completeTool = async () => ({ ok: true, result: { content: [{ type: 'text', text: 'delivered' }] } });
-  const contexts = [], restored = [];
+  const contexts = [], restored = [], grantDeps = [];
+  const pages = { input: null, bound: [], opened: [] };
   const session = { id: 'task', instanceId: 'instance', agentKind: 'codex', workDir: '/workspace' };
   const boundaries = {
     createMcpAppsRuntime: () => ({ setMcpAppsHost() {} }),
+    createNodeMcpAppInvoker,
+    readDeviceLinkModelSelectionOrigin: () => 'owner',
+    createHostPluginPageViews: input => {
+      pages.input = input;
+      return {
+        resolve() { throw new Error('MCP_APP_SOURCE_UNAVAILABLE'); },
+        bind: async id => { pages.opened.push(id); throw new Error('PAGE_BINDER_REACHED'); },
+      };
+    },
     getCurrentDbClientSnapshot: () => undefined,
     createCustomMcpStore: () => ({}), createCustomMcpRegistry: () => ({}),
     createAppServerProxyFactory: () => () => undefined,
     createPluginAppRegistry: () => ({ setPluginPageToolRunner(runner) { runPageTool = runner; } }),
     dataOwnerStorageKey: value => value,
     createMcpAppRevisionKeyStore: () => ({ get: () => 'revision' }),
-    createMcpAppsService: () => ({ host: {} }),
+    createMcpAppsService: () => ({ host: {}, assertSession: async () => {}, authorizeCall: async () => ({}) }),
+    createAnswerPluginCall: ports => ({ call: () => answerStep(ports) }),
+    extractIpcError, throwIpcError,
+    createLogger: () => ({ debug() {}, info() {}, warn() {}, error() {} }),
     createPluginAppPublisher: () => () => undefined,
     createGhostAttachmentResolver: () => () => undefined,
     createImageCacheStore: () => ({}), hostChatAttachments: {},
-    createGhostGateway: () => ({ setPageControlGhostProvider() {}, getCindyGhostsMcpDeps(context) {
+    createGhostGateway: () => ({ setPageControlGhostProvider() {}, getCindyGhostsMcpDeps(context, hostDeps) {
+      grantDeps.push(hostDeps);
       contexts.push(context);
       return { callGhostTool: (...args) => completeTool(...args) };
     } }),
     pluginAppResult: value => value,
+    createContributionSessionGatewayPorts, liveSessionContribution,
+    createHostEnterpriseMediaGate: () => async () => ({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' }),
+    createCindyGhostsMcpServer: () => ({}),
+    permissionModeOrAsk: mode => mode,
+    resolveGhostFsSessionSnapshot: (getSession, id, instance) => {
+      const live = getSession(id);
+      return live && live.instanceId === instance ? { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true } : null;
+    },
   };
   const built = await build({ entryPoints: [fileURLToPath(new URL('./plugins/gateway.ts', import.meta.url))],
     bundle: false, write: false, platform: 'node', format: 'cjs', target: 'node22' });
   const localRequire = createRequire(import.meta.url), gatewayModule = { exports: {} };
   new Function('require', 'module', 'exports', built.outputFiles[0].text)(
     name => name.startsWith('node:') ? localRequire(name) : boundaries, gatewayModule, gatewayModule.exports);
-  gatewayModule.exports.createHostPluginGateway({
+  const gateway = gatewayModule.exports.createHostPluginGateway({
     runtime: {
       current: () => true,
       assertCurrent() {},
@@ -260,10 +364,16 @@ test('page tools accept a null task without changing task-bound context', async 
         if (held) throw Object.assign(new Error('profile held'), { code: 'PRECONDITION_FAILED' });
       },
       authorization: { i18n: {} },
+      root: (...parts) => ['/profile', ...parts].join('/'), getGhost: () => null,
+      bindPluginPageViews: resolve => { pages.bound.push(resolve); return () => {}; },
     },
     profileDir: '/unused', ownerId: 'owner', version: 'test', credentials: {}, cards: {},
     restoreSession: async id => { assert.equal(id, session.id); restored.push(id); return session; },
   });
+  assert.equal(pages.input.ledgerPath, '/profile/plugin-market/ledger.v1.json');
+  assert.equal(pages.bound.length, 1);
+  await assert.rejects(gateway.invoke('local', session.id, { op: 'open-session' }), { message: 'PAGE_BINDER_REACHED' });
+  assert.deepEqual(pages.opened, [session.id]);
   for (const sessionId of [null, session.id]) {
     const result = await runPageTool({ sessionId, instance: 'plugin', tool: 'read', assertCurrent: async () => {} },
       {}, new AbortController().signal);
@@ -277,12 +387,20 @@ test('page tools accept a null task without changing task-bound context', async 
     {}, new AbortController().signal), { code: 'PRECONDITION_FAILED' });
   assert.deepEqual(restored, [session.id], 'held page tools must stop before task restore');
   assert.equal(contexts.length, 2);
+  held = false;
+  const pageResult = await runPageTool({ sessionId: 'page-task', pluginSession: true, instance: 'plugin', tool: 'read',
+    assertCurrent: async () => {} }, {}, new AbortController().signal);
+  assert.deepEqual(pageResult, { content: [{ type: 'text', text: 'delivered' }] });
+  assert.deepEqual(restored, [session.id], 'plugin pages call tools without restoring an agent task');
+  assert.deepEqual(contexts.at(-1), { sessionId: 'page-task', agentKind: '', workingDir: '' });
+  contexts.pop();
+  held = true;
 
   await t.test('page tools preserve an uncertain outcome when a hold interrupts dispatch', async () => {
     held = false;
     const interrupted = { ok: false, errorCode: 'PLUGIN_DELIVERY_UNKNOWN', message: 'synthetic pause interruption' };
     completeTool = async () => {
-      held = true; // admitted above, as in a desktop hold during dispatch
+      held = true;
       return interrupted;
     };
     const result = await runPageTool({ sessionId: null, instance: 'plugin', tool: 'read', assertCurrent: async () => {} },
@@ -290,6 +408,73 @@ test('page tools accept a null task without changing task-bound context', async 
     assert.equal(result.isError, true);
     assert.deepEqual(JSON.parse(result.content[0].text), interrupted);
   });
+
+  await t.test('answer tool failures preserve a retired profile lease without forwarding plugin errors', async () => {
+    let generation = 0;
+    const guard = () => {
+      if (generation !== 0) throwIpcError('PRECONDITION_FAILED', 'Plugin profile changed');
+    };
+    answerStep = async () => { throw new Error('fixture private plugin error'); };
+    await assert.rejects(gateway.answerPluginCall('device:test', session.id, {}, guard), {
+      code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] ANSWER_CALL_FAILED',
+    });
+    answerStep = async ports => {
+      await Promise.resolve();
+      generation += 2;
+      await ports.assertSession(session.id);
+      assert.fail('the stale guard must abort the call');
+    };
+    await assert.rejects(gateway.answerPluginCall('device:test', session.id, {}, guard), {
+      code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] Plugin profile changed',
+    });
+  });
+
+  await t.test('the Host gateway grants a task its contribution account check only through the live executor', async () => {
+    const checks = [];
+    let executor = null;
+    const options = {
+      runtime: { current: () => true, assertCurrent() {}, assertPluginAvailable() {}, authorization: { i18n: {} },
+        root: () => '/unused', getGhost: () => null, bindPluginPageViews: () => () => {} },
+      profileDir: '/unused', ownerId: 'owner', version: 'test', credentials: {}, cards: {},
+      restoreSession: async () => session,
+      getSession: id => (id === session.id ? session : undefined),
+      contribution: () => executor,
+    };
+    const contributing = gatewayModule.exports.createHostPluginGateway(options);
+    contributing.provider.toClaudeSdkConfig({ sessionId: session.id, sessionInstanceId: session.instanceId });
+    const hostDeps = grantDeps.at(-1);
+    assert.equal(hostDeps.getLiveSessionGrantState(session.id, session.instanceId).contributionAccountAllowed, undefined,
+      'without a live executor the task has no contribution account check and stays refused');
+    executor = {
+      accountAllowed(id, instance) {
+        checks.push([id, instance]);
+        return async accepted => accepted === true;
+      },
+    };
+    const granted = hostDeps.getLiveSessionGrantState(session.id, session.instanceId);
+    assert.equal(await granted.contributionAccountAllowed(true), true);
+    assert.equal(await granted.contributionAccountAllowed(false), false);
+    assert.deepEqual(checks, [[session.id, session.instanceId]]);
+    assert.equal(hostDeps.getLiveSessionGrantState(session.id, 'other-instance'), null);
+  });
+});
+
+test('maintenance rejects plugin workers and direct plugin child processes while draining', async t => {
+  const dir = tempProfile(t);
+  const entry = path.join(dir, 'fixture.cjs');
+  fs.writeFileSync(entry, '');
+  const controller = new AbortController();
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const start = createNodePluginProcessFactory(entry, gate.assertAccepting);
+  const attempt = gate.prepare(controller.signal);
+  try {
+    for (const args of [undefined, []]) {
+      assert.throws(() => start(entry, dir, 'fixture', args), /MAINTENANCE_RETRY/);
+    }
+  } finally {
+    controller.abort();
+    await attempt.result;
+  }
 });
 
 function tempProfile(t) {
@@ -340,11 +525,6 @@ test('a missing profile yields an empty list rather than an error', (t) => {
   });
 });
 
-// Integration: the Node launcher must preserve the production broker's stdio,
-// private child-spawn bridge, environment filtering and complete stop. Existing
-// broker tests use fake OS processes and cannot cover this platform adapter.
-// Integration: exercise the production Host bootstrap and native spawn with a
-// synthetic environment value. Existing workers covered only the filtered mode.
 test('plugin environment inheritance reaches real workers and their children only when enabled', async t => {
   const dir = tempProfile(t);
   const key = 'CINDY_PLUGIN_ENV_PROBE';
@@ -355,16 +535,18 @@ test('plugin environment inheritance reaches real workers and their children onl
   await build({ entryPoints: [fileURLToPath(new URL('./plugins/node-worker.ts', import.meta.url))],
     outfile: workerEntry, bundle: true, platform: 'node', format: 'cjs', target: 'node22' });
   const rawEntry = path.join(dir, 'raw.cjs');
-  fs.writeFileSync(rawEntry, 'process.stdout.write(JSON.stringify({ value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, id: process.env.CINDY_GHOST_ID }));');
+  fs.writeFileSync(rawEntry, 'process.stdout.write(JSON.stringify({ value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, id: process.env.CINDY_GHOST_ID, cwd: process.cwd() }));');
   fs.writeFileSync(path.join(dir, 'worker.cjs'), String.raw`
     require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
       const request = JSON.parse(line);
       const child = require('node:child_process').spawnSync(process.execPath, [require('node:path').join(__dirname, 'raw.cjs')], { encoding: 'utf8' });
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: {
-        value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, child: JSON.parse(child.stdout)
+        value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, cwd: process.cwd(), child: JSON.parse(child.stdout)
       } }) + '\n');
     });
   `);
+  const realTmp = fs.realpathSync(os.tmpdir());
+  const realPluginDir = fs.realpathSync(dir);
   for (const inheritEnv of [false, true]) {
     const ghost = { dir, enabled: true, approval: { state: 'approved', revision: 'env-probe' },
       manifest: { id: 'env-probe', node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio', inheritEnv } } };
@@ -373,7 +555,12 @@ test('plugin environment inheritance reaches real workers and their children onl
       const expected = inheritEnv ? 'synthetic-inherited-value' : null;
       const result = await broker.handleRequest('env-probe', { type: 'node-request', method: 'probe' });
       assert.equal(result.ok, true, JSON.stringify(result));
-      assert.deepEqual(result.result, { value: expected, child: { value: expected, id: 'env-probe' } });
+      const workerCwd = fs.realpathSync(result.result.cwd);
+      assert.notEqual(workerCwd, realTmp, 'plugin worker must not inherit shared os.tmpdir()');
+      assert.notEqual(workerCwd, realPluginDir, 'plugin worker must not lock plugin install dir');
+      assert.deepEqual(fs.readdirSync(workerCwd), [], 'plugin worker isolated cwd must stay empty');
+      assert.deepEqual({ value: result.result.value, child: { value: result.result.child.value, id: result.result.child.id } },
+        { value: expected, child: { value: expected, id: 'env-probe' } });
       const child = createNodePluginProcessFactory(workerEntry)(rawEntry, dir, 'env-probe', [], inheritEnv);
       let output = '';
       child.stdout.on('data', data => { output += data; });
@@ -381,9 +568,41 @@ test('plugin environment inheritance reaches real workers and their children onl
         new Promise((resolve, reject) => { child.on('exit', resolve); child.on('error', reject); }),
         new Promise(resolve => child.stdout.once('end', resolve)),
       ]);
-      assert.deepEqual(JSON.parse(output), { value: expected, id: 'env-probe' });
+      const parsedChild = JSON.parse(output);
+      const childCwd = fs.realpathSync(parsedChild.cwd);
+      assert.notEqual(childCwd, realTmp, 'plugin child must not inherit shared os.tmpdir()');
+      assert.notEqual(childCwd, realPluginDir, 'plugin child must not lock plugin install dir');
+      assert.deepEqual({ value: parsedChild.value, id: parsedChild.id }, { value: expected, id: 'env-probe' });
     } finally { await broker.stopAndWait('env-probe'); broker.destroyAll(); }
   }
+});
+
+test('plugin engines resolve pkill to the macOS guard while plugin helpers keep the inherited PATH', { skip: process.platform !== 'darwin' }, async t => {
+  const dir = tempProfile(t);
+  const previous = process.env.PATH;
+  process.env.PATH = '/usr/bin:/bin';
+  t.after(() => { process.env.PATH = previous; });
+  const entry = path.join(dir, 'engine.cjs');
+  fs.writeFileSync(entry, String.raw`
+    const probe = require('node:child_process').spawnSync('/bin/bash',
+      ['-c', 'command -v pkill'], { encoding: 'utf8' });
+    process.stdout.write(JSON.stringify({ path: process.env.PATH, pkill: probe.stdout.trim() }));
+  `);
+  const start = createNodePluginProcessFactory(entry);
+  const run = async overrideEnv => {
+    const child = start(entry, dir, 'engine-probe', [], false, undefined, undefined, overrideEnv);
+    let output = '';
+    child.stdout.on('data', data => { output += data; });
+    await Promise.all([
+      new Promise((resolve, reject) => { child.on('exit', resolve); child.on('error', reject); }),
+      new Promise(resolve => child.stdout.once('end', resolve)),
+    ]);
+    return JSON.parse(output);
+  };
+
+  assert.match((await run({})).pkill, /\/cindy-pkill-guard-[^/]+\/bin\/pkill$/);
+  assert.equal((await run(undefined)).path, '/usr/bin:/bin');
+  assert.equal(process.env.PATH, '/usr/bin:/bin');
 });
 
 test('runs and reaps real plugin workers through the common broker', async t => {
@@ -489,33 +708,31 @@ test('runs and reaps real plugin workers through the common broker', async t => 
   assert.equal((await oauth.reuseAccount('test-node', 'account', ghost.manifest.network.secrets[0].oauth,
     { instanceKey: 'source-account', secretKey: 'account', accountId: 'original' })).ok, true);
   const network = new GhostNetworkSlot({ getGhost: () => ghost, readSecret: () => null, getLoginEmail: () => null,
-    // Deterministic transport double: synthetic HTTPS origin reaches this real
-    // loopback server. This verifies Host injection, not TLS/DNS behavior.
     fetchImpl: (url, init) => fetch(url === 'https://api.example.test/account' ? 'http://127.0.0.1:' + port + '/account' : url, init),
     fetchPublicImpl: async () => { throw new Error('undeclared request'); },
     oauthTokens: { getFreshAccessToken: (...args) => oauth.getFreshAccessToken(...args), invalidateAccessToken: (...args) => oauth.invalidateAccessToken(...args) },
     readGhostMedia: async () => null, takeDirDeposit: () => null, writeSaveDeposit: async () => null,
     saveGhostMedia: async () => { throw new Error('media not used'); }, isSupportedMediaMime: () => false });
-  // Real PTY through the same Host service, gateway and registry. Overall install
-  // authority covers the declarations; no supplementary prompt may be requested.
   let readyResolve, echoResolve;
   const ready = new Promise(resolve => { readyResolve = resolve; });
   const echo = new Promise(resolve => { echoResolve = resolve; });
   const terminalExits = new Map();
+  const waitForTerminalExit = pid => {
+    const pty = [...terminalExits.keys()].find(item => item.pid === pid);
+    assert.ok(pty);
+    return terminalExits.get(pty);
+  };
   const terminals = new HostTerminalService({ spawn: (...args) => {
     const pty = defaultPtySpawn(...args);
     let text = '';
     pty.onData(chunk => { text += chunk; if (text.includes('managed-ready')) readyResolve(); if (text.includes('"filtered":true')) echoResolve(); });
-    terminalExits.set(pty.pid, new Promise(resolve => pty.onExit(resolve)));
+    terminalExits.set(pty, new Promise(resolve => pty.onExit(resolve)));
     return pty;
   } });
   const owner = () => ({ dataOwnerId: 'fixture-owner', ownerGeneration: 1 });
   const directoryStat = fs.statSync(dir, { bigint: true });
-  // Match the native pick issuer's realpath semantics, including Windows casing.
   const selectedDirectory = { ref: 'fixture-files', path: await fs.promises.realpath(dir), dev: directoryStat.dev.toString(), ino: directoryStat.ino.toString() };
   const fileService = new GhostFsSlot({ getGhost: () => ghost, ownerKey: () => 'fixture-owner:1', dataRootDir: () => dir,
-    // Only the native-selection receipt is supplied by this fixture. Worker,
-    // private control pipe, public gateway, shared registry and filesystem are real.
     resolvePickedDirectory: (id, ref) => id === 'test-node' && ref === selectedDirectory.ref ? selectedDirectory : null,
     callInfo: () => null, inFlightCallInfo: () => null, getSessionSnapshot: async () => null,
     requestWriteConfirm: async () => ({ confirmed: false, reason: 'cancelled' }), writeSaveDeposit: async () => null,
@@ -536,8 +753,6 @@ test('runs and reaps real plugin workers through the common broker', async t => 
     profileDir: dir, ownerId: 'fixture-owner', owner,
     getGhost, getSession: () => undefined, current: () => true, confirmations, t: key => key,
   });
-  // This fixture supplies a browser driver, as Desktop does. Node Host's default
-  // assembly remains unsupported; Worker/FD/gateway/registry are the real path.
   const browserProviders = createLiziMcpProviders({ browser: { getRuntime: () => ({ call: async request =>
     ({ ok: true, action: request.action, data: { source: 'shared-browser-handler' } }) }) } });
   hostTools.providers.push(...browserProviders);
@@ -595,8 +810,6 @@ test('runs and reaps real plugin workers through the common broker', async t => 
     assert.equal(Object.hasOwn(capabilities.services.find(service => service.group === 'discovery'), 'approved'), false);
     assert.equal(capabilities.services.find(service => service.group === 'scheduler').available, false);
     assert.equal(capabilities.services.find(service => service.group === 'computer').available, false);
-    // §21 integration: execute a real plugin's host.call across the private FD,
-    // approval gateway and common service; the plugin never receives a path.
     const fileCall = (op, args = {}) => terminalCall('file_request', { op, directoryRef: selectedDirectory.ref, ...args });
     await fileCall('write', { path: 'exports/worker.txt', content: 'worker-selected-directory' });
     assert.equal((await fileCall('read', { path: 'exports/worker.txt' })).content, 'worker-selected-directory');
@@ -606,8 +819,6 @@ test('runs and reaps real plugin workers through the common broker', async t => 
     assert.equal(escaped.result.ok, false);
     await fileCall('delete', { path: 'exports/worker.txt' });
     assert.equal(fs.existsSync(path.join(dir, 'exports/worker.txt')), false);
-    // §27 integration: two actual workers use the same provider interface and
-    // real KV/handoff persistence without supplementary confirmation.
     assert.deepEqual((await terminalCall('storage_request', { op: 'targets' })).targets,
       [{ id: 'test-receiver', name: 'Receiver fixture' }]);
     const share = await terminalCall('storage_request', { op: 'share', targetPluginId: 'test-receiver', source: { provider: 'kv', key: 'record' } });
@@ -625,7 +836,6 @@ test('runs and reaps real plugin workers through the common broker', async t => 
     await ready;
     const output = await terminalCall('terminal_read', { id: terminal.job.id });
     assert.match(output.chunks.map(chunk => chunk.data).join(''), /managed-ready/);
-    // xterm sends CR for Enter; Windows cooked input does not submit on LF.
     await terminalCall('terminal_write', { id: terminal.job.id, data: 'managed-input\r' });
     await echo;
     const resumed = await terminalCall('terminal_read', { id: terminal.job.id, cursor: output.cursor, generation: output.generation });
@@ -633,13 +843,13 @@ test('runs and reaps real plugin workers through the common broker', async t => 
     assert.match(resumed.chunks.map(chunk => chunk.data).join(''), /"filtered":true/);
     assert.equal((await terminalCall('terminal_list')).jobs[0].id, terminal.job.id);
     await terminalCall('terminal_stop', { id: terminal.job.id });
-    await terminalExits.get(terminal.job.pid);
+    await waitForTerminalExit(terminal.job.pid);
     assert.equal((await terminalCall('terminal_list')).jobs[0].status, 'exited');
     await terminalCall('terminal_forget', { id: terminal.job.id });
     assert.deepEqual((await terminalCall('terminal_list')).jobs, []);
     const background = await terminalCall('terminal_start', { program: { command: process.execPath, args: [path.join(dir, 'terminal.cjs')] } });
     await broker.stopAndWait('test-node');
-    await terminalExits.get(background.job.pid);
+    await waitForTerminalExit(background.job.pid);
     assert.equal(terminals.manager.has(background.job.id), false);
     assert.throws(() => process.kill(first.result.pid, 0), { code: 'ESRCH' });
     ghost.enabled = false;
@@ -654,9 +864,6 @@ test('runs and reaps real plugin workers through the common broker', async t => 
   }
 });
 
-// Unit: private IPC must decode arbitrary OS fragmentation and settle pending
-// broker calls on abrupt descriptor loss. Real-worker happy paths above cannot
-// deterministically produce truncated/invalid frames or a close without end.
 test('plugin control pipe preserves fragmented binary frames and reports abrupt close once', async () => {
   const stream = new PassThrough();
   const messages = [];

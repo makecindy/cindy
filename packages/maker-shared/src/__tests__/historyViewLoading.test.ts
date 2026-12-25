@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import fc from 'fast-check';
 import { HistoryViewController } from '../historyViewController.js';
 import type { HistoryMessageSource, HistoryViewPage } from '../historyView.js';
 
@@ -13,9 +14,6 @@ function fixture() {
 }
 
 describe('history read coverage', () => {
-  // A latest page can advance beyond the cached tail while the phone is away.
-  // The old overlap-only tests never exercised this gap (2026-10-25 shrink).
-  // Equal timestamps still have distinct rowid order; time equality is not a boundary.
   it.each(['join', 'same-time', 'failure', 'blur', 'repeated-cursor'] as const)('keeps the cached reading window until a disconnected refresh settles (%s)', async (outcome) => {
     const makePage = (ids: number[], hasMore = true): HistoryViewPage<HistoryMessageSource> => ({
       version: 1, items: ids.map(id => ({ type: 'messages', key: String(id), messages: [{
@@ -45,8 +43,6 @@ describe('history read coverage', () => {
     expect(view.getSnapshot().hasMore).toBe(false);
     if (outcome === 'failure' || outcome === 'repeated-cursor') expect(view.getSnapshot().error).toBeTruthy();
   });
-  // Desktop's push-driven repair asks these two questions to avoid a second page read
-  // per notice; an older-page read must not count as covering a latest-page notice.
   it('reports when the latest page was last read and whether a latest read is in flight', async () => {
     const { view, transport } = fixture();
     expect(view.latestReadStartedAt()).toBe(0);
@@ -122,9 +118,6 @@ describe('history pagination feedback', () => {
     expect(view.isLoadingOlder()).toBe(false);
   });
 
-  // 2026-11-17: a remote task stayed on its cached copy and the logs could not tell
-  // whether the latest read was never sent or failed, because only successes were reported.
-  // Desktop and Mobile log this event as-is, so it must carry the code, never the message.
   it('reports a failed read with its error code and without the error text', async () => {
     const diagnostic = vi.fn();
     const transport = {
@@ -135,7 +128,6 @@ describe('history pagination feedback', () => {
     };
     const view = new HistoryViewController(transport);
     await view.refresh();
-    // Desktop reads go through ipcRenderer.invoke, which wraps the main-side error.
     transport.page.mockRejectedValueOnce(new Error(
       "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_NOT_CONNECTED] secret detail"));
     await view.refresh();
@@ -150,5 +142,78 @@ describe('history pagination feedback', () => {
     ]);
     expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('secret');
     expect(view.getSnapshot().error).toBeTruthy();
+  });
+});
+
+describe('history reading window properties from fix history', () => {
+  type HostItem = { source: string; key: string; at: number; work: boolean };
+  type Op = { kind: 'append'; count: number; sameTime: boolean } | { kind: 'latest' } | { kind: 'older' }
+    | { kind: 'complete'; index: number };
+
+  const toViewItem = (item: HostItem): HistoryViewPage<HistoryMessageSource>['items'][number] => item.work
+    ? { type: 'work', key: item.key, summary: { key: item.key, firstMessageId: item.source, lastMessageId: item.source,
+      startedAtMs: item.at, endedAtMs: item.at, isStreaming: item.key.startsWith('run:'), messageCount: 1, toolCount: 1,
+      revision: item.key } }
+    : { type: 'messages', key: item.key, messages: [{ id: item.source, clientId: `c-${item.source}`, role: 'assistant',
+      content: item.source, createdAt: new Date(item.at).toISOString() }] };
+  const sourceOf = (item: HistoryViewPage<HistoryMessageSource>['items'][number]) => item.type === 'work'
+    ? item.summary.firstMessageId : item.messages[0].id;
+
+  const opArb: fc.Arbitrary<Op> = fc.oneof(
+    { weight: 3, arbitrary: fc.record({ kind: fc.constant('append' as const), count: fc.integer({ min: 1, max: 6 }), sameTime: fc.boolean() }) },
+    { weight: 3, arbitrary: fc.constant({ kind: 'latest' as const }) },
+    { weight: 2, arbitrary: fc.constant({ kind: 'older' as const }) },
+    { weight: 1, arbitrary: fc.record({ kind: fc.constant('complete' as const), index: fc.nat() }) },
+  );
+
+  it('keeps a contiguous, gap-free window of the append-only host history across refreshes', async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.integer({ min: 1, max: 6 }),
+      fc.array(fc.integer({ min: 1, max: 4 }), { minLength: 1, maxLength: 8 }),
+      fc.array(opArb, { minLength: 1, maxLength: 12 }),
+      fc.boolean(),
+      async (initial, pageSizes, ops, sameTimeStart) => {
+        const host: HostItem[] = [];
+        let clock = 1_700_000_000_000;
+        const append = (count: number, sameTime: boolean) => {
+          for (let index = 0; index < count; index += 1) {
+            if (!sameTime) clock += 1000;
+            const n = host.length;
+            const work = n % 3 === 1;
+            host.push({ source: `m${n}`, key: work ? `run:m${n}` : `msg:m${n}`, at: clock, work });
+          }
+        };
+        append(initial, sameTimeStart);
+        let reads = 0;
+        const page = vi.fn(async (before?: string): Promise<HistoryViewPage<HistoryMessageSource>> => {
+          const size = pageSizes[reads++ % pageSizes.length];
+          const end = before === undefined ? host.length : Number(before);
+          const start = Math.max(0, end - size);
+          return { version: 1, items: host.slice(start, end).map(toViewItem), hasMore: start > 0,
+            nextCursor: start > 0 ? String(start) : null };
+        });
+        const view = new HistoryViewController<HistoryMessageSource>({ page, details: vi.fn(), expanded: vi.fn(async () => undefined) });
+        let windowStart = Number.POSITIVE_INFINITY;
+        for (const op of [{ kind: 'latest' } as Op, ...ops]) {
+          if (op.kind === 'append') { append(op.count, op.sameTime); continue; }
+          if (op.kind === 'complete') {
+            const item = host[op.index % host.length];
+            if (item.work) item.key = item.key.replace(/^run:/, 'done:');
+            continue;
+          }
+          await view.refresh(op.kind === 'older');
+          const snapshot = view.getSnapshot();
+          expect(snapshot.error).toBeNull();
+          const sources = snapshot.items.map(sourceOf);
+          const start = host.findIndex((item) => item.source === sources[0]);
+          expect(sources).toEqual(host.slice(start, start + sources.length).map((item) => item.source));
+          if (op.kind === 'latest') expect(start + sources.length).toBe(host.length);
+          expect(snapshot.hasMore).toBe(start > 0);
+          expect(snapshot.nextCursor).toBe(start > 0 ? String(start) : null);
+          expect(start).toBeLessThanOrEqual(windowStart);
+          windowStart = start;
+        }
+      },
+    ), { seed: 0x6a01, numRuns: 300 });
   });
 });

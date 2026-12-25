@@ -5,21 +5,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DiagramDocumentPreview } from "@/session/DiagramDocumentPreview";
 
-// 测试价值：真实组件的格式切换、source/主题更新及失败重试。
-// Bug：Mermaid 也同步扫描约 3.8 MB draw.io 脚本并构造无用 HTML。
-// 现有 mermaidWebView.test.ts 仅测生成器，其他预览测试 mock 掉本组件；
-// 本文件需要 jsdom 挂载并保留 Hooks 生命周期，因此单独使用 unit 组件测试。
-// 最小失败输入：一个 .mmd 文件；仅改名为 .drawio 还可捕获遗漏 memo 依赖。
-// 实测耗时：单文件 vitest run 墙钟 0.99 秒（2026-11-04）。
 const state = vi.hoisted(() => ({
   mode: "light",
   surface: "white",
+  drawioCached: true,
   readDrawio: vi.fn(),
   zoomable: undefined as boolean | undefined,
   webview: vi.fn(),
 }));
 
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => createElement("span", { "data-testid": "loading" }),
   View: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
   Pressable: ({ children, onPress }: { children?: ReactNode; onPress: () => void }) =>
     createElement("button", { onClick: onPress }, children),
@@ -46,11 +42,15 @@ vi.mock("react-native-webview", () => ({
     return createElement("div", { "data-testid": "drawio" });
   },
 }));
-vi.mock("@/session/documentPreviewAssets.generated", () => ({
-  get MOBILE_DRAWIO_JS() {
+vi.mock("@/session/webviewRuntimeAssets", () => ({
+  getCachedDrawioRuntime: () => {
     state.readDrawio();
-    // Substitute only the renderer distribution; run the production HTML's
-    // inline setup scripts below and inspect the actual renderer input.
+    return state.drawioCached
+      ? "var GraphViewer = { createViewerForElement: function(el) { el.textContent = JSON.parse(el.getAttribute('data-mxgraph')).xml; } };"
+      : null;
+  },
+  loadDrawioRuntime: async () => {
+    state.readDrawio();
     return "var GraphViewer = { createViewerForElement: function(el) { el.textContent = JSON.parse(el.getAttribute('data-mxgraph')).xml; } };";
   },
 }));
@@ -62,6 +62,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   state.mode = "light";
   state.surface = "white";
+  state.drawioCached = true;
   host = document.createElement("div");
   root = createRoot(host);
 });
@@ -98,7 +99,6 @@ describe("DiagramDocumentPreview", () => {
     expect(host.querySelector("pre")?.textContent).toBe("graph TD\nB --> C");
     expect(state.readDrawio).not.toHaveBeenCalled();
     expect(state.webview).not.toHaveBeenCalled();
-    // 手机缩放靠捏合:图本身可缩放,不再摆放大 / 缩小 / 适应按钮。
     expect(state.zoomable).toBe(true);
     expect(host.querySelectorAll("button")).toHaveLength(0);
   });
@@ -130,6 +130,28 @@ describe("DiagramDocumentPreview", () => {
     expect(state.readDrawio).not.toHaveBeenCalled();
   });
 
+  it("escapes every script-breaking character when embedding draw.io options", () => {
+    const source = '<mxGraphModel a="x>y" b="//c" c="line\u2028sep\u2029end" d="</script><img src=x>" />';
+    render("flow.drawio", source);
+    const { source: loaded } = state.webview.mock.lastCall![0];
+    const script = loaded.html.slice(loaded.html.lastIndexOf("<script>"));
+    expect(script).not.toMatch(/[\u2028\u2029]/);
+    expect(script).not.toContain("</script><img");
+    expect(previewDocument().diagram.textContent).toBe(source);
+  });
+
+  it.each([true, false])("disposes draw.io until retry and ignores stale errors (didCrash=%s)", didCrash => {
+    render("flow.drawio", "<mxGraphModel />");
+    const first = state.webview.mock.lastCall![0];
+    const node = host.querySelector('[data-testid="drawio"]');
+    act(() => first.onRenderProcessGone({ nativeEvent: { didCrash } }));
+    expect(host.querySelector('[data-testid="drawio"]')).toBeNull();
+    act(() => host.querySelector("button")!.click());
+    act(() => { first.onError(); first.onRenderProcessGone(); });
+    expect(host.querySelector('[data-testid="drawio"]')).not.toBe(node);
+    expect(host.querySelector('[data-testid="drawio"]')).not.toBeNull();
+  });
+
   it("retains draw.io failure/retry and rejects external navigation", () => {
     render("flow.drawio", "<mxGraphModel />");
     const props = state.webview.mock.lastCall![0];
@@ -141,5 +163,19 @@ describe("DiagramDocumentPreview", () => {
     act(() => host.querySelector("button")!.click());
     expect(host.querySelector('[data-testid="drawio"]')).not.toBeNull();
     expect(previewDocument().diagram.textContent).toBe("<mxGraphModel />");
+  });
+
+  it("keeps a mounted draw.io preview intact after the shared runtime cache is cleared", () => {
+    render("flow.drawio", "<mxGraphModel />");
+    expect(host.querySelector('[data-testid="drawio"]')).not.toBeNull();
+    state.readDrawio.mockClear();
+
+    state.drawioCached = false;
+    state.mode = "dark";
+    render("flow.drawio", "<mxGraphModel />");
+
+    expect(host.querySelector('[data-testid="drawio"]')).not.toBeNull();
+    expect(previewDocument().options["dark-mode"]).toBe("1");
+    expect(state.readDrawio).not.toHaveBeenCalled();
   });
 });

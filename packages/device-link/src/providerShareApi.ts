@@ -1,8 +1,3 @@
-/**
- * 供应商分享的 REST 客户端(`/api/device-link/provider-shares`)。契约见
- * docs/provider-sharing-contract.md §3。只做请求与严格解析，鉴权、重试由调用方的
- * serverApiFetch / apiFetch 负责；响应在账号或区域切换后作废。
- */
 import { scrubProviderShareLabel } from './providerShareCatalog.js';
 import { providerShareIdentifier, sharedTaskDeviceId } from './protocol.js';
 
@@ -22,9 +17,14 @@ export interface ProviderShareMember extends ProviderSharePerson {
 
 export interface ProviderShareRequestItem extends ProviderSharePerson {
   requestId: string;
-  /** SHA-256 of this request's invitation; absent on older servers. Not an invitation or credential. */
   linkId?: string;
   pairingCode: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface ProviderShareUnusedLink {
+  linkId: string;
   createdAt: string;
   expiresAt: string;
 }
@@ -37,6 +37,7 @@ export interface ProviderShareOwned {
   createdAt: string;
   members: ProviderShareMember[];
   requests: ProviderShareRequestItem[];
+  links?: ProviderShareUnusedLink[];
 }
 
 export interface ProviderShareLinkPreview {
@@ -70,23 +71,18 @@ export interface ProviderShareReceived {
   owner: ProviderSharePerson;
   status: 'active' | 'paused';
   hostOnline: boolean;
-  /** Original device presence, separate from an authorized standby. */
   hostDeviceOnline?: boolean;
   standbyOnline?: boolean;
   hostCapable: boolean;
 }
-/** Main's local aggregation metadata; failures never renew a confirmed source. */
 export const PROVIDER_SHARE_AUTHORITY_GRACE_MS = 120_000;
 export type ProviderShareListing<T> = T[] & {
   unavailableShareIds?: readonly string[];
   authorityIncomplete?: true;
   retainedShareIds?: readonly string[];
-  /** Budget at this list request's start; consumers deduct request elapsed. */
   shareBudgets?: readonly { shareId: string; remainingMs: number }[];
   retryAfterMs?: number;
-  /** Local authority receipt; never serialized onto a transport. */
-  authorityCurrent?(): boolean;
-  /** Stable local source identity, retained by Host across directory rebuilds. */
+  authorityCurrent?(sourceKey?: string): boolean;
   authoritySource?(shareId: string): string | undefined;
   authorityConfirmed?(sourceKey: string): boolean;
 };
@@ -120,9 +116,7 @@ function listing<T>(value: Record<string, unknown>, parse: (value: unknown) => T
 }
 
 export interface ProviderShareApiOptions {
-  /** Desktop serverApiFetch / Mobile apiFetch; no independent auth or retry stack. */
   request(path: string, options: { method: 'GET' | 'POST'; body?: unknown; isCurrent(): boolean }): Promise<unknown>;
-  /** Captures account AND region generation; false rejects late success after logout/switch. */
   captureScope(): { isCurrent(): boolean };
 }
 
@@ -187,12 +181,16 @@ export function isProviderShareInvitation(value: unknown): value is string {
   return typeof value === 'string' && INVITATION.test(value);
 }
 
-function linkId(value: unknown): { linkId?: string } {
-  if (value === undefined) return {};
+function requiredLinkId(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) {
     throw new Error('Invalid provider share link id');
   }
-  return { linkId: value };
+  return value;
+}
+
+function linkId(value: unknown): { linkId?: string } {
+  if (value === undefined) return {};
+  return { linkId: requiredLinkId(value) };
 }
 
 function parseOwned(value: unknown): ProviderShareOwned {
@@ -223,6 +221,16 @@ function parseOwned(value: unknown): ProviderShareOwned {
         expiresAt: timestamp(request.expiresAt),
       };
     }),
+    ...(item.links !== undefined ? {
+      links: list(item.links).map((raw) => {
+        const entry = row(raw);
+        return {
+          linkId: requiredLinkId(entry.linkId),
+          createdAt: timestamp(entry.createdAt),
+          expiresAt: timestamp(entry.expiresAt),
+        };
+      }),
+    } : {}),
   };
 }
 
@@ -296,6 +304,11 @@ export function createProviderShareApi(options: ProviderShareApiOptions) {
       if (!isProviderShareInvitation(value.invitation)) throw new Error('Invalid provider share invitation');
       return { shareId: providerShareIdentifier(value.shareId), invitation: value.invitation, expiresAt: timestamp(value.expiresAt), ...linkId(value.linkId) };
     },
+    async revokeLink(id: string) {
+      const target = requiredLinkId(id);
+      const value = await request(`/links${segment(target)}/revoke`, 'POST', {});
+      return { linkId: requiredLinkId(value.linkId), status: oneOf(value.status, ['withdrawn'] as const) };
+    },
     async approve(requestId: string) {
       const value = await request(`/requests${segment(requestId)}/approve`, 'POST', {});
       return { shareId: providerShareIdentifier(value.shareId), memberId: providerShareIdentifier(value.memberId) };
@@ -334,10 +347,6 @@ export function createProviderShareApi(options: ProviderShareApiOptions) {
 
 export type ProviderShareApi = ReturnType<typeof createProviderShareApi>;
 
-/**
- * 严格解析器，供跨区域(P3)接口复用：响应形状与同区域一致(契约 §6.2)。
- * 解析失败抛错，不返回部分结果。
- */
 export const providerShareParsers = {
   preview: parsePreview,
   requestState: parseRequestState,
@@ -345,7 +354,6 @@ export const providerShareParsers = {
   receivedList(value: unknown): ProviderShareReceived[] {
     return list(row(value).shares).map(parseReceived);
   },
-  /** 一次性令牌与凭证同口令格式：43 位 base64url。 */
   secret(value: unknown): string {
     if (typeof value !== 'string' || !INVITATION.test(value)) throw new Error('Invalid provider share secret');
     return value;
@@ -354,7 +362,6 @@ export const providerShareParsers = {
   deviceId: sharedTaskDeviceId,
 };
 
-/** Server error codes the client distinguishes; anything else is shown as a generic failure. */
 export const PROVIDER_SHARE_ERROR_CODES = [
   'NOT_FOUND',
   'PROVIDER_SHARE_LINK_USED',

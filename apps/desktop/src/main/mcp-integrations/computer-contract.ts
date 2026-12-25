@@ -1,4 +1,3 @@
-/** A session's actual tools/list contract, independent of release version strings. */
 export interface ComputerDriverToolSchema {
   properties?: Record<string, unknown>;
   required?: string[];
@@ -7,13 +6,50 @@ export interface ComputerDriverToolSchema {
 
 export class ComputerContractError extends Error {
   readonly code = 'COMPUTER_DRIVER_INCOMPATIBLE';
+  readonly missingTool?: string;
+
+  constructor(message: string, missingTool?: string) {
+    super(message);
+    this.missingTool = missingTool;
+  }
 }
 
-/**
- * Negotiate arguments for an optional driver decoration. Missing tools or a
- * closed schema with no compatible Cindy fields mean the decoration is not
- * available; they must not become rejected driver calls.
- */
+const WINDOW_NOT_FOUND = 'COMPUTER_WINDOW_ID_NOT_FOUND';
+const HOST_WINDOW_REFUSAL = 'COMPUTER_HOST_WINDOW_INPUT_REFUSED';
+
+export class HostWindowInputRefusal extends Error {
+  readonly code = 'background_unavailable';
+  readonly outcomeUnknown = false;
+
+  constructor() {
+    super('This background gesture on the app’s own window can terminate the app via SIGUSR1. No input was sent. Ask the user to perform this gesture manually.');
+  }
+}
+
+export function encodeComputerRpcError(error: unknown): never {
+  if (error instanceof Error && 'code' in error && error.code === 'window_id_not_found') {
+    throw Object.assign(new Error(WINDOW_NOT_FOUND), { code: WINDOW_NOT_FOUND });
+  }
+  if (error instanceof HostWindowInputRefusal) {
+    throw Object.assign(new Error(HOST_WINDOW_REFUSAL), { code: HOST_WINDOW_REFUSAL });
+  }
+  throw error;
+}
+
+export function decodeComputerRpcError(error: unknown): never {
+  if (error instanceof Error && 'code' in error && error.code === WINDOW_NOT_FOUND) {
+    throw Object.assign(new Error('Window no longer exists.'), { code: 'window_id_not_found' });
+  }
+  if (error instanceof Error && 'code' in error && error.code === HOST_WINDOW_REFUSAL) {
+    throw new HostWindowInputRefusal();
+  }
+  throw error;
+}
+
+export class ComputerSnapshotRequiredError extends Error {
+  readonly code = 'STALE_SNAPSHOT';
+}
+
 export function selectAdvertisedComputerDriverArgs(
   name: string,
   input: Record<string, unknown>,
@@ -29,7 +65,6 @@ export function selectAdvertisedComputerDriverArgs(
   return Object.keys(args).length > 0 ? args : null;
 }
 
-/** Fields Cindy may advertise after an older installed driver froze its schema. */
 const DRIVER_COMPAT_OPTIONAL_FIELDS = new Set(['delivery_mode']);
 
 export function adaptComputerDriverArgs(
@@ -41,7 +76,10 @@ export function adaptComputerDriverArgs(
   const schema = schemas.get(name);
   if (!schema)
     throw new ComputerContractError(
-      `Installed driver does not advertise ${name}. Check the driver installation/version.`,
+      name === 'list_windows'
+        ? 'Installed driver does not advertise list_windows. Request the window list again to re-probe the driver; if it is still missing, check for an update or reinstall a compatible driver.'
+        : `Installed driver does not advertise ${name}. Check the driver installation/version.`,
+      name,
     );
   const props = schema.properties ?? {};
   const args = { ...input };
@@ -49,9 +87,6 @@ export function adaptComputerDriverArgs(
     if (!('target' in props))
       throw new ComputerContractError('Installed driver does not advertise capture-bound desktop input; no action was dispatched.');
     if (!('capture_id' in props)) {
-      // 0.47 drag uses the session's latest desktop capture but has no capture_id
-      // field. Only the serialized host path that checked our latest, unused
-      // credential may adapt it; never weaken target scope or window guards.
       if (name !== 'drag' || !options.desktopCaptureValidated || !('session' in props)
         || !schemas.has('get_desktop_state'))
         throw new ComputerContractError('Installed driver does not advertise capture-bound desktop input; no action was dispatched.');
@@ -59,13 +94,14 @@ export function adaptComputerDriverArgs(
     }
   }
   if (name === 'get_window_state') {
+    if (!('include_accessibility_tree' in props)) delete args.include_accessibility_tree;
     const screenshot =
       typeof args.include_screenshot === 'boolean'
         ? args.include_screenshot
         : args.capture_mode !== 'ax';
     if ('include_screenshot' in props) {
       args.include_screenshot = screenshot;
-      delete args.capture_mode; // New drivers ignore this legacy option.
+      delete args.capture_mode;
     } else {
       delete args.include_screenshot;
       args.capture_mode =
@@ -75,34 +111,26 @@ export function adaptComputerDriverArgs(
             : 'ax'
           : (input.capture_mode ?? 'vision');
     }
-    // Bound the actual AX walk, not a lossy re-indexing of its response.
     if ('max_elements' in props) args.max_elements ??= 200;
     if ('max_depth' in props) args.max_depth ??= 15;
-    // Drivers since 0.35 default to Markdown only; Cindy needs the structured
-    // elements to register tokens and frames, and trims them from the model view.
     if ('tree_format' in props) args.tree_format ??= 'both';
     else delete args.tree_format;
-    // Evidence reads may use compact diffs; older drivers simply return full state.
     if (!('since' in props)) delete args.since;
   }
   if (args.element_index !== undefined && !('element_index' in props) && 'element_token' in props) {
-    // Newer drivers address an observed row only as `<snapshot_id>:<row>`.
     if (args.element_token === undefined) {
       if (typeof args.snapshot_id !== 'string')
-        throw new ComputerContractError(
+        throw new ComputerSnapshotRequiredError(
           'Element actions require a fresh snapshot_id or element_token. Call get_window_state first.',
         );
       args.element_token = `${args.snapshot_id}:${args.element_index}`;
     }
     delete args.element_index;
   }
-  // Cindy has already checked freshness; drivers without the field never see it.
   if (!('snapshot_id' in props)) delete args.snapshot_id;
   for (const key of Object.keys(args)) {
     if (args[key] === undefined) delete args[key];
     else if (schema.additionalProperties === false && !(key in props)) {
-      // Only strip fields Cindy added after older drivers froze their schema.
-      // Unknown keys still fail closed so a misspelled target cannot dispatch.
       if (DRIVER_COMPAT_OPTIONAL_FIELDS.has(key)) {
         delete args[key];
         continue;
@@ -124,7 +152,7 @@ export function adaptComputerDriverArgs(
     !args.snapshot_id &&
     !args.element_token
   ) {
-    throw new ComputerContractError(
+    throw new ComputerSnapshotRequiredError(
       'Element actions require a fresh driver snapshot_id or element_token. Call get_window_state first.',
     );
   }

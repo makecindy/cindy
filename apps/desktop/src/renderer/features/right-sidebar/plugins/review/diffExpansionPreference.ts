@@ -1,4 +1,3 @@
-/** Codex-style route memory: closing a Review tab must not reset its task-level default. */
 const MAX_RETAINED_REVIEW_TASKS = 20;
 
 const diffsExpandedBySession = new Map<string, boolean>();

@@ -17,8 +17,6 @@ export function FeishuBotNotificationSection() {
 
   const feishuReady = Boolean(ownerOpenId);
 
-  // 兜底复位:覆盖"localStorage 残留 true 但 owner 未绑"的边缘态(旧版升级 /
-  // 异常退出 / 其他 window 改的)。
   useEffect(() => {
     if (!feishuReady && sessionNotifyEnabled) {
       setSessionNotifyEnabled(false);
@@ -38,7 +36,6 @@ export function FeishuBotNotificationSection() {
   );
 }
 
-/** Shared toggles; the cloud surface supplies the target's values and writes. */
 export function FeishuBotNotificationSectionView({
   ownerBound,
   lifecycleAnnouncement,
@@ -54,7 +51,6 @@ export function FeishuBotNotificationSectionView({
   sessionNotifyEnabled: boolean;
   setSessionNotifyEnabled(enabled: boolean): void;
   disabled?: boolean;
-  /** The session toggle alone is unavailable, e.g. its preference is not readable. */
   sessionDisabled?: boolean;
 }) {
   const { t } = useTranslation();

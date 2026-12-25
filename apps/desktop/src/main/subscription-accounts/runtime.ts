@@ -1,17 +1,24 @@
+import { requireProviderIdle, runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
 import path from 'node:path';
+import { revokeOpenAiAccounts } from './openAiPause.js';
+import { parse as parseToml } from 'smol-toml';
+import { hasSamePoolReplacement } from './sessionAccountReplacement.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { clearCodexModelSnapshot, readSavedCodexModelAccount, restoreCodexModelSnapshot, saveCodexModelSnapshot } from './codexModelSnapshot.js';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import { isDeepStrictEqual } from 'node:util';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
+import { getActiveAppSession } from '../appSessionState.js';
+import { legacyCodexAccountHome } from '../maker-host/codex-account-path.js';
 import { getCodexHome } from '../maker-host/codex-home-path.js';
+import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { hardenLocalCredentialDirectory } from '../security/localCredentialDirProtection.js';
 import { type AuthState, type NativeSubscriptionAccount } from '@cindy/maker-core';
 import type { AgentKind } from '@cindy/model-providers';
 import { readAccountBeforeSend } from './remotePreflight.js';
-import { matchScopedWindowForModel } from '@cindy/maker-shared/subscription-usage';
+import { matchScopedWindowForModel, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import {
   bindNativeProviderAuth,
@@ -19,10 +26,15 @@ import {
   isNativeProviderAuthRevoked,
   isNativeProviderAuthSharedSystemCredential,
 } from '../maker-host/nativeProviderAuthBinding.js';
-import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFull, routeSchedulingCandidates, type RouteWeightStep, type SchedulableMember } from '../provider-group/scheduler.js';
+import { applyRouteWeightStep, pickRouteMember, routeMembersFull, routeSchedulingCandidates, type RouteWeightStep, type SchedulableMember } from '../provider-group/scheduler.js';
 import { concurrencyLimitPatch, effectiveConcurrencyLimit } from '../../shared/providerGroup.js';
 import { DEFAULT_ROUTE_STRATEGY } from '../../shared/routeStrategy.js';
-import { providerGroupMemberUsageState } from '../provider-group/usage.js';
+import {
+  FIVE_HOURS_MS,
+  providerGroupMemberUsageState,
+  providerGroupUsageSnapshot,
+  PROVIDER_GROUP_USAGE_MAX_AGE_MS,
+} from '../provider-group/usage.js';
 import {
   coolingScope,
   currentCooling,
@@ -32,15 +44,18 @@ import {
 import { clearSubscriptionAccountCooling, readSubscriptionAccountCooling, writeSubscriptionAccountCooling } from '../provider-group/coolingStore.js';
 import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, PROVIDER_GROUP_LOCAL_PROVISIONAL_MS } from '../provider-group/router.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../provider-group/failurePolicy.js';
+import { readProviderInsufficientQuotaResetAt } from '../../shared/usageLimitRecovery.js';
 import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { providerGroupCodexUsageFromReads } from '../provider-group/usage.js';
 import { providerGroupCodexUsageSnapshot } from '../provider-group/usage.js';
-import { codexLimitBucketKey } from '@cindy/maker-shared/codex-usage-buckets';
+import { codexLimitBucketKey, GENERIC_BUCKET_KEYS, matchCodexBucketEntryForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import {
+  hasLiveClaudeQuotaWindow,
   mergeClaudeSubscriptionUsageSnapshot,
   mergeClaudeSubscriptionUsageDuringRead,
   parseClaudeSdkRateLimitInfo,
 } from '../../shared/claudeSubscriptionUsage.js';
+import { subscriptionBrandName } from '../../shared/subscriptionProviderName.js';
 import type {
   SubscriptionAccountCommand,
   SubscriptionAccountConfig,
@@ -57,12 +72,14 @@ import {
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
   CODEX_POOL_RESET_PREFIX,
   codexResetScope,
+  codexAccountErrorKeys,
 } from '../../shared/subscriptionAccounts.js';
 import type { CodexRateLimitResetServiceDeps } from '../usage/codexRateLimitReset.js';
 import {
   accountDirectory,
   accountOwnerPrefix,
   defaultPool,
+  deleteAccountBindings,
   readPool,
   readLegacyCodexAccountId,
   readLegacyCodexProviderId,
@@ -71,6 +88,7 @@ import {
   readBoundSubscriptionAccountIds,
   updatePool as updateStoredPool,
   writeAccountBindings,
+  replaceTaskAccountBinding,
 } from './store.js';
 import { legacyCodexAccountCanRun, subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
 import { apiKeyEngineModel } from './apiKeyModel.js';
@@ -109,12 +127,24 @@ import {
   type NativeAccountState,
 } from './nativeCli.js';
 import { claudeQuotaWindowResets, compareClaudeQuotaWindows, type ClaudeQuotaWindowResets } from './claudeTokenAccountCheck.js';
-import { CodexAccountReadDeferred, AccountServiceUnreachableError, isAccountServiceUnreachable } from './accountServiceError.js';
+import {
+  CodexAccountReadDeferred, AccountServiceUnreachableError, CodexAccountReadClosedError, isAccountServiceUnreachable,
+  codexAccountReadRetryAttempt, codexAccountReadRetryIdentityChanged, type CodexAccountReadRetryIdentity,
+} from './accountServiceError.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { mapCodexAppServerModelsToCatalog, mapCodexModelsToCatalog } from '../maker-host/codexModelMapping.js';
 import type { CatalogModel } from '@cindy/model-providers';
 import type { CodexModelListItem } from '@cindy/maker-core';
 import { readStoredAccountUsage, writeStoredAccountUsage } from '../usage/accountUsageStorage.js';
+import {
+  clearClaudeAccountCapacity,
+  clearCodexAccountCapacity,
+  flushSubscriptionCapacityStore,
+  observeClaudeCapacityQuota,
+  observeCodexCapacityQuota,
+  readClaudeCapacityEstimates,
+  readCodexCapacityEstimates,
+} from '../usage/subscriptionCapacityQuota.js';
 import {
   ADAPTIVE_QUOTA_TIERS,
   epochSecondsToMs,
@@ -122,55 +152,31 @@ import {
   shouldRefreshAdaptiveQuota,
 } from '../usage/adaptiveQuotaRefresh.js';
 import { subscriptionUsageView, SUBSCRIPTION_USAGE_TTL_MS } from './usageView.js';
-import { apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers } from './apiKeyMembers.js';
+import {
+  apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
+  clearLegacyApiKeyPoolBinding, legacyApiKeyPoolBinding, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
+} from './apiKeyMembers.js';
+import { poolAccountModelAvailable, poolBoundBelowReserve, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderRouteCredentialRevision, hasCustomProviderKey } from '../maker-host/provider-route.js';
 
 const log = desktopMakerLogger.child('subscription-accounts');
 
-/** `claude setup-token` issues tokens for one year; shown as an estimate. */
 const LONG_LIVED_TOKEN_LIFETIME_MS = 365 * 86_400_000;
-/** 成功快照的复用窗口。 */
 const ACCOUNT_SNAPSHOT_TTL_MS = 30_000;
-/**
- * 读取失败只复用这么短：一次读不到**不是**「已登出」或「不可用」的证据。官方 CLI 冷启动、
- * app-server 抢占、owner 边界都可能让重启后的第一次读失败，按成功快照一样缓存 30 秒会把
- * 启动瞬间的一次抖动变成半分钟发不出去(2026-11-12 实测：OpenAI 池里第一个账号额度用尽时，
- * 第二个有额度的账号也被判不可用，整池无账号可选)。并发读取仍由 `state.flights` 合并，
- * 缩短失败窗口不会反复 spawn CLI。
- */
 const ACCOUNT_SNAPSHOT_FAILURE_TTL_MS = 3_000;
-/**
- * 选号时是否等 Codex 额度读完(2026-11-19 用户裁决)。ChatGPT 的请求准入属于上游，额度只用来给
- * 新分配排序(subscription-account-pools.md「ChatGPT credits 准入修复」)，所以启动任务只等登录读完，
- * 额度照常在同一次读取里接着读、读完写回缓存：
- * - `read`：照旧等完整读取(设置页、用量卡、分享与组查询、额度摘要等所有非选号调用)；
- * - `recent`：多账号新分配。同一登录的额度在 `CODEX_SELECTION_RECENT_QUOTA_MS` 内读到过，就先按它排序；
- * - `known`：额度改变不了结果(已绑定账号、只剩一个可选账号、启动认证)，登录读完即可。
- * 先放行的快照带 `quotaPending`；`read` 调用方不采用它，继续等这次读取的最终结果，所以它们看到的额度与
- * 改动前一致。只影响 OpenAI：Anthropic 的窗口仍决定能否启动。登录与模型检查不受影响。
- */
+const CODEX_RETRY_CREDENTIAL_LOG_INTERVAL_MS = 60_000;
 type CodexSelectionQuota = 'read' | 'recent' | 'known';
-/**
- * 多账号新分配可先用来排序的额度的最长年龄。排序本身只信 10 分钟内的额度
- * (PROVIDER_GROUP_USAGE_MAX_AGE_MS)，这里留出余量；更旧时照旧在 2 秒窗口内等新读取。
- */
 const CODEX_SELECTION_RECENT_QUOTA_MS = 5 * 60_000;
-/** 选号本身超过这个耗时才记一条诊断日志(每次运行时启动最多一条，不记身份与目录)。 */
 const SLOW_ACCOUNT_SELECTION_LOG_MS = 500;
-// A broken CLI must not keep a provider read spawning fresh RPC processes.
 const CODEX_MODEL_MAX_PAGES = 10;
 const CODEX_MODEL_MAX_ITEMS = 1_000;
-/**
- * Proactive `plan-exhausted` migration holdoff after upstream overload: keeps warm credit-backed
- * tasks from bouncing back onto a capacity-flapping plan-quota sibling every 2 minutes, while
- * still allowing new tasks and unusable-account failovers to probe after the 2-minute hard
- * cooldown. Escalates across repeated overloads and clears immediately on a successful turn.
- */
 const OVERLOAD_PROACTIVE_HOLD_BASE_MS = 15 * 60_000;
 const OVERLOAD_PROACTIVE_HOLD_MAX_MS = 60 * 60_000;
 const OVERLOAD_PROACTIVE_DECAY_MS = 2 * 60 * 60_000;
+const USAGE_RECOVERY_CLEAR_COOLING_MIN_PERCENT = 5;
+const COOLING_WINDOW_RESET_MATCH_TOLERANCE_MS = 5 * 60_000;
 
 interface OverloadProbationEntry {
   until: number;
@@ -178,52 +184,61 @@ interface OverloadProbationEntry {
   lastAt: number;
 }
 
+interface CoolingScopeMeta {
+  recordedAt?: number;
+  explicitReset?: boolean;
+  dedicatedBucket?: string;
+  requiresScopedWindow?: boolean;
+}
+
+interface CoolingScopeProvenance {
+  dedicatedBucket?: string;
+  requiresScopedWindow?: boolean;
+}
+
+interface ReconcileUsageWindow {
+  usedPercent: number;
+  resetAtMs: number | null;
+  longWindow: boolean;
+}
+
 type Usage = {
   claudeUsage?: ReturnType<typeof parseClaudeSdkRateLimitInfo>;
   codexUsage?: ReturnType<typeof providerGroupCodexUsageFromReads>;
   codexCredits?: NonNullable<SubscriptionAccountUsage['codex']>['credits'];
+  codexResetCreditExpiries?: readonly number[];
   codexPlan?: string;
 };
+function codexAccountErrorReason(error: unknown): string | undefined {
+  if (isAccountServiceUnreachable(error) && !(error instanceof CodexAccountReadClosedError)) return 'codex_unreachable';
+  if (!(error instanceof Error)) return undefined;
+  if (error.message === 'Codex CLI unavailable') return 'codex_binary_missing';
+  return codexAccountErrorKeys.has(error.message) ? error.message : undefined;
+}
+
 interface AccountSnapshot {
-  /** Non-secret equality key; never a credential or execution authorization. */
   accountKey?: string;
-  /** This login also supplied the host-only OAuth material needed by the Images adapter. */
   codexImageAuth?: true;
+  codexErrorReason?: string;
   auth: NativeAccountState;
   usage?: Usage;
-  /**
-   * Claude: quota window resets last read through the account's ordinary login. A long-lived
-   * token's own task events are compared against them (claudeTokenAccountCheck.ts).
-   */
   storedLoginResets?: ClaudeQuotaWindowResets;
-  /** Monotonic sequence incremented each time ordinary-login Claude quota is freshly read. */
   storedLoginResetsSeq?: number;
   retryDelayMs?: number;
   unavailable?: boolean;
-  /** The failed read could not reach the account service (not a CLI or file problem). */
   unreachable?: boolean;
-  /**
-   * While reads fail: the sign-in this slot last confirmed (in memory, or the saved model list
-   * after a restart). It keeps the provider connected and its last model list on screen; it is
-   * never execution authorization, so selection and dispatch still refuse the account
-   * (2026-11-20: a short outage emptied the local model picker and showed "未登录").
-   */
   lastConfirmed?: Pick<AccountSnapshot, 'auth' | 'accountKey'>;
   at: number;
   usageAt?: number;
-  /**
-   * Published once the login was read while this read still fetches Codex quota.
-   * Selection and runtime authentication can use it before the final snapshot replaces it.
-   */
   quotaPending?: true;
 }
 interface CodexModelSnapshot {
   auth: AccountSnapshot['auth'];
   accountKey?: string;
   models: CatalogModel[];
+  retainedDisplay?: { models: CatalogModel[]; confirmedAt: number };
   confirmedAt?: number;
   failedAt?: number;
-  /** The failed read could not reach the account service; the picker says so instead of "not updated". */
   unreachable?: true;
   needsSave?: true;
 }
@@ -241,10 +256,6 @@ interface SubscriptionCatalogAccountOptions {
   includeLastConfirmed?: boolean;
 }
 
-/**
- * The sign-in a provider's connection state and model list may show: the current one, or the
- * last confirmed one while the account cannot be read. Display only; never routes a task.
- */
 function subscriptionCatalogSignIn(
   info: AccountSnapshot | undefined, options: SubscriptionCatalogAccountOptions,
 ): Pick<AccountSnapshot, 'auth' | 'accountKey'> | undefined {
@@ -265,24 +276,17 @@ interface PublishedSubscriptionCatalog {
 interface OwnerRuntime {
   owner: string;
   cache: Map<string, AccountSnapshot>;
-  /** `early` resolves with the selection snapshot once published, or null if the read has none. */
   flights: Map<string, { promise: Promise<AccountSnapshot>; forceUsage: boolean; early?: Promise<AccountSnapshot | null> }>;
   running: Map<string, Set<string>>;
-  /** Pending reassignments still require admission after an abandoned reservation expires. */
   pendingStarts: Map<string, { accountId: string; token: string; until: number }>;
-  /** Keyed by the provider that owns the picked accounts (subscription-account placement). */
   lastPicked: Map<string, string>;
-  /** 「按权重」的计数，键与 lastPicked 相同。只在内存里，重启后重新开始。 */
   weightCounters: Map<string, Map<string, number>>;
   logins: Map<string, { abort: AbortController; accountId: string }>;
   invalidated: Map<string, { token: string; reason: string }>;
-  /** Claude accounts whose long-lived token is being checked against their ordinary login right now. */
   tokenChecks: Map<string, symbol>;
-  /** Incremented whenever a Claude account's long-lived token is created, replaced or removed. */
   tokenMutationEpoch: Map<string, number>;
-  /** Monotonic sequence for fresh ordinary-login Claude quota reads. */
   storedLoginReadSeq: number;
-  /** Per-account adaptive quota throttling & failure backoff for pooled Claude CLI `get_usage`. */
+  codexRetryCredentialLogAt: Map<string, number>;
   claudeUsageThrottle: Map<string, {
     identity: string | undefined;
     backoffMs: number;
@@ -291,14 +295,10 @@ interface OwnerRuntime {
     activitySeq: number;
     refreshedActivitySeq: number;
   }>;
-  /** Actual account failures outrank optimistic cached quota for new assignments. */
   quotaCooling: Map<string, Record<string, number>>;
-  /** Account-wide cooldowns caused by auth errors (distinguished from transient overload cooling). */
+  quotaCoolingLoadedAt: number;
+  quotaCoolingMeta: Map<string, Record<string, CoolingScopeMeta>>;
   authCoolingUntil: Map<string, number>;
-  /**
-   * Recent overload holdoff for proactive `plan-exhausted` failovers, keyed by `provider:accountId`
-   * and normalized model scope. Separate from the 2-minute hard cooldown (`quotaCooling`).
-   */
   overloadProbation: Map<string, Record<string, OverloadProbationEntry>>;
   codexModels: Map<string, CodexModelSnapshot>;
   codexModelFlights: Map<string, CodexModelFlight>;
@@ -312,6 +312,14 @@ interface OwnerRuntime {
   defaultClaudeAuthEpoch: number;
 }
 let runtime: OwnerRuntime | undefined;
+
+requireProviderIdle('subscription', () => {
+  if (runtime && (runtime.logins.size || runtime.tokenChecks.size || runtime.flights.size ||
+    runtime.pendingStarts.size || runtime.claudeModelFlights.size || runtime.codexModelFlights.size ||
+    [...runtime.running.values()].some(tokens => tokens.size))) {
+    throw new Error('[PRECONDITION_FAILED] Subscription activity not drained');
+  }
+});
 const listeners = new Set<(providerId: SubscriptionProvider, resetAccountId?: string, change?: 'usage' | 'load') => void>();
 const codexModelListeners = new Set<() => void>();
 const claudeModelListeners = new Set<() => void>();
@@ -319,7 +327,6 @@ const signInEvidenceListeners = new Set<(provider: SubscriptionProvider) => void
 type ClaudeModelProbe = (account: NativeSubscriptionAccount, previous: readonly CatalogModel[]) => Promise<CatalogModel[] | null>;
 let claudeModelProbe: ClaudeModelProbe | null = null;
 
-/** Only the executing Maker can supply a native CLI probe; names never select accounts. */
 export function setSubscriptionPoolClaudeModelProbe(probe: ClaudeModelProbe | null): void {
   claudeModelProbe = probe;
   runtime?.claudeModelFlights.clear();
@@ -334,15 +341,15 @@ function subscriptionCatalogForPublication(
 ): PublishedSubscriptionCatalog {
   const models = readModels(providerId);
   const unavailable = hasUnavailableSubscriptionPoolAccount(providerId);
-  if (!unavailable) return { models, unavailable };
-  // Either half can change independently when only some accounts are readable.
+  const confirmedAt = lastConfirmedSubscriptionModelsAt(providerId);
+  if (!unavailable && confirmedAt === undefined) return { models, unavailable };
   return {
     models,
     unavailable,
     unreachable: isSubscriptionPoolReadUnreachable(providerId),
     connected: hasConnectedSubscriptionPool(providerId),
     displayModels: readModels(providerId, { includeLastConfirmed: true }),
-    confirmedAt: lastConfirmedSubscriptionModelsAt(providerId),
+    confirmedAt,
   };
 }
 function publishClaudeCatalogChange(state: OwnerRuntime): void {
@@ -354,10 +361,9 @@ function publishClaudeCatalogChange(state: OwnerRuntime): void {
   if (isDeepStrictEqual(state.publishedClaudeCatalog ?? null, models)) return;
   state.publishedClaudeCatalog = models;
   for (const listener of claudeModelListeners) {
-    try { listener(); } catch { /* Publishing cannot invalidate a completed account read. */ }
+    try { listener(); } catch { }
   }
 }
-/** Synchronous capability invalidation; listeners read the newly committed union. */
 export function onSubscriptionPoolCodexModelsChanged(listener: () => void): () => void {
   codexModelListeners.add(listener);
   return () => { codexModelListeners.delete(listener); };
@@ -377,13 +383,13 @@ function publishCodexCatalogChange(state: OwnerRuntime, refreshId?: string): voi
       const previous = state.publishedCodexCatalog?.[providerId];
       if (!isDeepStrictEqual(previous, next)) log.debug('subscription provider model list published', {
         refreshId, providerId, previousCount: previous?.models?.length, modelCount: next.models?.length,
-        status: next.unreachable ? 'unreachable' : next.unavailable ? 'unconfirmed' : 'ready',
+        status: next.unreachable ? 'unreachable' : next.unavailable || next.confirmedAt !== undefined ? 'unconfirmed' : 'ready',
       });
     }
   }
   state.publishedCodexCatalog = models;
   for (const listener of codexModelListeners) {
-    try { listener(); } catch { /* A view cannot invalidate a completed model read. */ }
+    try { listener(); } catch { }
   }
 }
 export function onSubscriptionAccountsChanged(
@@ -401,7 +407,6 @@ function changed(provider: SubscriptionProvider, resetAccountId?: string, change
     try {
       listener(provider, resetAccountId, change);
     } catch {
-      /* Views cannot invalidate a completed account operation. */
     }
   }
 }
@@ -422,8 +427,11 @@ function currentRuntime(): OwnerRuntime {
       tokenChecks: new Map(),
       tokenMutationEpoch: new Map(),
       storedLoginReadSeq: 0,
+      codexRetryCredentialLogAt: new Map(),
       claudeUsageThrottle: new Map(),
       quotaCooling: loadCooling(),
+      quotaCoolingLoadedAt: Date.now(),
+      quotaCoolingMeta: new Map(),
       authCoolingUntil: new Map(),
       overloadProbation: new Map(),
       codexModels: new Map(),
@@ -447,6 +455,13 @@ function isCurrentRuntime(state: OwnerRuntime): boolean {
   return state === runtime && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
 }
 
+function clearSlotCapacity(provider: SubscriptionProvider, id: string, reason: string): void {
+  const cleared = provider === 'anthropic'
+    ? clearClaudeAccountCapacity(id, undefined, reason)
+    : clearCodexAccountCapacity(id, undefined, reason);
+  if (cleared) flushSubscriptionCapacityStore();
+}
+
 function accountStillPresent(state: OwnerRuntime, provider: SubscriptionProvider, id: string): boolean {
   if (!isCurrentRuntime(state)) return false;
   const pool = readPool(provider);
@@ -466,17 +481,26 @@ async function persistUsage(state: OwnerRuntime, provider: SubscriptionProvider,
     credits: info.usage.codexCredits, updatedAt: info.usageAt,
   };
   if (!payload) return;
-  await writeStoredAccountUsage(provider, id, payload, () => accountStillPresent(state, provider, id)
-    && state.cache.get(keyOf(provider, id)) === info).catch(() => log.warn('Account quota persistence unavailable'));
+  const observedAt = Date.now();
+  if (provider === 'anthropic' && info.usage.claudeUsage) {
+    observeClaudeCapacityQuota(id, info.usage.claudeUsage, observedAt);
+  } else if (provider === 'openai' && info.usage.codexUsage) {
+    observeCodexCapacityQuota(id, info.usage.codexUsage, observedAt);
+  }
+  await runDesktopProviderWork(() => writeStoredAccountUsage(provider, id, payload, () => accountStillPresent(state, provider, id)
+    && state.cache.get(keyOf(provider, id)) === info)).catch(() => log.warn('Account quota persistence unavailable'));
 }
 
-async function restoreUsage(provider: SubscriptionProvider, id: string, info: AccountSnapshot): Promise<AccountSnapshot> {
-  const fingerprint = usageFingerprint(provider, info);
-  if (!fingerprint || !info.auth.authenticated) return info;
+function readSavedUsage(provider: SubscriptionProvider, id: string) {
   const legacy = id === 'default' ? [provider === 'anthropic' ? 'claude-code' : 'codex']
     : provider === 'openai' && readLegacyCodexProviderId(id) ? [`codex:${readLegacyCodexProviderId(id)}`] : [];
-  const raw = await readStoredAccountUsage(provider, id, legacy).catch(() => null);
-  if (!raw || raw.accountFingerprint !== fingerprint) return info;
+  return readStoredAccountUsage(provider, id, legacy).catch(() => null);
+}
+
+function restoreUsage(
+  provider: SubscriptionProvider, info: AccountSnapshot, raw: Record<string, unknown> | null, fingerprint: string,
+): AccountSnapshot {
+  if (raw?.accountFingerprint !== fingerprint) return info;
   const usage: Usage = provider === 'anthropic'
     ? { claudeUsage: raw as unknown as NonNullable<Usage['claudeUsage']> }
     : { codexUsage: providerGroupCodexUsageSnapshot(raw),
@@ -485,24 +509,14 @@ async function restoreUsage(provider: SubscriptionProvider, id: string, info: Ac
   return { ...info, usage, usageAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : undefined };
 }
 
-/** One account can have several native homes. Only verified identities within the same provider
- * share presentation/admission; homes and historical bindings remain independent. Unknown or
- * signed-out identities stay separate. Equality never grants a profile access to a model/share. */
 function accountProfileGroups<T extends { id: string }>(
   state: OwnerRuntime, kind: SubscriptionProvider, accounts: readonly T[],
   identityOf?: (account: T) => string | undefined,
 ): T[][] {
-  const groups = new Map<string, T[]>();
-  for (const account of accounts) {
+  return poolProfileGroups(accounts, account => accountProviderId(kind, account.id), identityOf ?? (account => {
     const info = state.cache.get(keyOf(kind, account.id));
-    const identity = identityOf ? identityOf(account)
-      : info?.auth.authenticated && !info.unavailable ? info.accountKey : undefined;
-    const key = JSON.stringify([accountProviderId(kind, account.id), identity ? 'identity' : 'profile', identity ?? account.id]);
-    const group = groups.get(key) ?? [];
-    group.push(account);
-    groups.set(key, group);
-  }
-  return [...groups.values()];
+    return info?.auth.authenticated && !info.unavailable ? info.accountKey : undefined;
+  }));
 }
 
 function accountProfilePeers(state: OwnerRuntime, kind: SubscriptionProvider, id: string): string[] {
@@ -517,7 +531,6 @@ function accountCandidates<T extends SchedulableMember & { id: string; accountKe
   let lastPicked = options.lastPicked;
   const exclude = new Set(options.exclude);
   const candidates = accountProfileGroups(state, kind, members, member => member.accountKey).map(group => {
-    // Check auth, model membership and grants on EACH native profile before choosing a home.
     const member = group.find(a => a.usable && !a.paused) ?? group[0];
     if (group.some(a => options.exclude?.has(a.id))) exclude.add(member.id);
     if (group.some(a => a.id === options.lastPicked)) lastPicked = member.id;
@@ -527,15 +540,11 @@ function accountCandidates<T extends SchedulableMember & { id: string; accountKe
       weight: group[0].weight,
     };
   });
-  // The pool follows the chosen strategy exactly, as a smart route does; only "expiring" ranks by quota.
   return { candidates, exclude, lastPicked };
 }
 
-/** Management acts on the account shown by readSubscriptionPool, including its retained homes.
- * Reuse the normal coalesced snapshot cache; no new polling loop or forced quota reads. */
 async function managedAccountProfiles(state: OwnerRuntime, kind: SubscriptionProvider, providerId: string, id: string): Promise<Set<string>> {
   const pool = readPool(kind);
-  // Legacy native tasks can pause their default login before the pool file first exists.
   const accounts = providerAccounts(kind, pool?.accounts ?? (providerId === kind ? defaultPool().accounts : []), providerId);
   if (!accounts.some(account => account.id === id)) throw new Error('Account not found');
   await Promise.all(accounts.map(account => snapshot(state, kind, account.id)));
@@ -551,11 +560,8 @@ function expirePendingStarts(state: OwnerRuntime): void {
     if (pending.until > Date.now()) continue;
     const provider = key.slice(0, key.indexOf(':')) as SubscriptionProvider;
     if (state.running.get(keyOf(provider, pending.accountId))?.delete(pending.token)) changed(provider, undefined, 'load');
-    // Keep the task's admission marker until takeover: an expired reassignment
-    // must not use the ordinary existing-task exemption to exceed the limit.
   }
 }
-/** Persisted like provider group cooling, so a restart does not first retry a failed account. */
 function loadCooling(): Map<string, Record<string, number>> {
   const loaded = new Map<string, Record<string, number>>();
   try {
@@ -568,7 +574,6 @@ function loadCooling(): Map<string, Record<string, number>> {
       }
     }
   } catch {
-    /* Cooling is an optimization; an unreadable file must not block assignment. */
   }
   return loaded;
 }
@@ -581,19 +586,205 @@ function persistCooling(state: OwnerRuntime): void {
   }
   void writeSubscriptionAccountCooling(cooling);
 }
-function accountCooling(state: OwnerRuntime, provider: SubscriptionProvider, id: string, model?: string) {
-  const scope = coolingScope(provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model);
-  let until = 0;
-  let modelLimited = false;
+function accountCoolingScopes(
+  state: OwnerRuntime,
+  provider: SubscriptionProvider,
+  id: string,
+  now = Date.now(),
+): Record<string, number> | undefined {
+  const merged: Record<string, number> = {};
   for (const accountId of accountProfilePeers(state, provider, id)) {
     const key = keyOf(provider, accountId);
-    const scopes = currentCooling(state.quotaCooling.get(key), Date.now());
+    const scopes = currentCooling(state.quotaCooling.get(key), now);
     if (Object.keys(scopes).length) state.quotaCooling.set(key, scopes);
-    else state.quotaCooling.delete(key);
-    until = Math.max(until, scopes[''] ?? 0, scopes[scope] ?? 0);
-    if (scope && scopes[scope]) modelLimited = true;
+    else {
+      state.quotaCooling.delete(key);
+      state.quotaCoolingMeta.delete(key);
+    }
+    for (const [scope, until] of Object.entries(scopes)) {
+      merged[scope] = Math.max(merged[scope] ?? 0, until);
+    }
   }
-  return until ? { until, modelLimited } : undefined;
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+function accountCooling(state: OwnerRuntime, provider: SubscriptionProvider, id: string, model?: string) {
+  return poolCoolingFor(provider, model, accountCoolingScopes(state, provider, id));
+}
+function isFreshUsageTimestamp(updatedAt: unknown, now: number): updatedAt is number {
+  return typeof updatedAt === 'number'
+    && Number.isFinite(updatedAt)
+    && updatedAt > 0
+    && now - updatedAt <= PROVIDER_GROUP_USAGE_MAX_AGE_MS
+    && updatedAt - now <= 60_000;
+}
+function reconcileClaudeWindow(
+  window: { utilization: number; resetsAt?: number | null } | null | undefined,
+  longWindow: boolean,
+  now: number,
+): ReconcileUsageWindow | null {
+  if (!window || typeof window.utilization !== 'number' || !Number.isFinite(window.utilization)) return null;
+  const resetAtMs = window.resetsAt != null && Number.isFinite(window.resetsAt) && window.resetsAt > 0
+    ? window.resetsAt * 1000
+    : null;
+  if (resetAtMs !== null && resetAtMs <= now) return null;
+  return { usedPercent: Math.min(100, Math.max(0, window.utilization)), resetAtMs, longWindow };
+}
+function claudeScopedWindowsForScope(
+  usage: Usage | undefined,
+  scope: string,
+): NonNullable<NonNullable<Usage['claudeUsage']>['scoped']> {
+  const scoped = usage?.claudeUsage?.scoped;
+  if (!scoped?.length) return [];
+  if (scope.startsWith('claude:')) {
+    const family = scope.slice('claude:'.length);
+    return scoped.filter(window => scopedWindowBelongsToFamily(window, family));
+  }
+  if (scope.startsWith('model:')) {
+    const matched = matchScopedWindowForModel(scoped, scope.slice('model:'.length));
+    return matched ? [matched] : [];
+  }
+  return [];
+}
+function coolingScopeProvenanceForUsages(
+  provider: SubscriptionProvider,
+  scope: string,
+  usages: readonly (Usage | undefined)[],
+  now: number,
+): CoolingScopeProvenance {
+  if (!scope) return {};
+  if (provider === 'anthropic') {
+    const requiresScopedWindow = usages.some(usage =>
+      claudeScopedWindowsForScope(usage, scope).some(window => reconcileClaudeWindow(window, true, now) !== null),
+    );
+    return requiresScopedWindow ? { requiresScopedWindow: true } : {};
+  }
+  if (!scope.startsWith('model:')) return {};
+  const modelId = scope.slice('model:'.length);
+  for (const usage of usages) {
+    const entry = matchCodexBucketEntryForModel(usage?.codexUsage?.appServerBuckets, modelId, now);
+    if (entry && !GENERIC_BUCKET_KEYS.has(entry[0])) return { dedicatedBucket: entry[0] };
+  }
+  return {};
+}
+function liveCoolingUsageForScope(
+  provider: SubscriptionProvider,
+  usage: Usage | undefined,
+  scope: string,
+  now: number,
+  provenance?: CoolingScopeProvenance,
+): { updatedAt: number; liveWindows: ReconcileUsageWindow[] } | null {
+  if (provider === 'anthropic') {
+    const claudeUsage = usage?.claudeUsage;
+    if (!claudeUsage || !isFreshUsageTimestamp(claudeUsage.updatedAt, now)) return null;
+    if (claudeUsage.usingOverage === true || claudeUsage.rateLimitStatus?.trim().toLowerCase() === 'rejected') {
+      return null;
+    }
+    if (!scope.startsWith('claude:') && !scope.startsWith('model:')) return null;
+    const liveScopedWindows = claudeScopedWindowsForScope(usage, scope)
+      .map(window => reconcileClaudeWindow(window, true, now))
+      .filter((window): window is ReconcileUsageWindow => window !== null);
+    if (provenance?.requiresScopedWindow && liveScopedWindows.length === 0) return null;
+    const liveWindows: ReconcileUsageWindow[] = [
+      ...[
+        reconcileClaudeWindow(claudeUsage.fiveHour, false, now),
+        reconcileClaudeWindow(claudeUsage.sevenDay, true, now),
+      ].filter((window): window is ReconcileUsageWindow => window !== null),
+      ...liveScopedWindows,
+    ];
+    return { updatedAt: claudeUsage.updatedAt, liveWindows };
+  }
+  if (!scope.startsWith('model:')) return null;
+  const modelId = scope.slice('model:'.length);
+  const entry = matchCodexBucketEntryForModel(usage?.codexUsage?.appServerBuckets, modelId, now);
+  if (!entry) return null;
+  const [bucketKey, bucket] = entry;
+  if (!isFreshUsageTimestamp(bucket.updatedAt, now)) return null;
+  if (provenance?.dedicatedBucket && bucketKey !== provenance.dedicatedBucket) return null;
+  const liveWindows: ReconcileUsageWindow[] = [];
+  for (const window of [bucket.primary, bucket.secondary]) {
+    if (!window || typeof window.usedPercent !== 'number' || !Number.isFinite(window.usedPercent)) continue;
+    const resetAtMs = window.resetsAt !== null && Number.isFinite(window.resetsAt) && window.resetsAt > 0
+      ? window.resetsAt * 1000
+      : null;
+    if (resetAtMs !== null && resetAtMs <= now) continue;
+    const longWindow = window.windowMinutes !== null && window.windowMinutes * 60_000 > FIVE_HOURS_MS;
+    liveWindows.push({ usedPercent: Math.min(100, Math.max(0, window.usedPercent)), resetAtMs, longWindow });
+  }
+  return { updatedAt: bucket.updatedAt, liveWindows };
+}
+function reconcileCoolingWithUsage(
+  state: OwnerRuntime,
+  provider: SubscriptionProvider,
+  id: string,
+  usage: Usage | undefined,
+  priorUsages: readonly (Usage | undefined)[],
+  usageReadStartedAt: number,
+  now: number,
+): boolean {
+  let clearedAny = false;
+  for (const peerId of accountProfilePeers(state, provider, id)) {
+    const key = keyOf(provider, peerId);
+    const scopes = currentCooling(state.quotaCooling.get(key), now);
+    const entries = Object.entries(scopes);
+    if (!entries.length) continue;
+    let metaByScope = state.quotaCoolingMeta.get(key);
+    const peerUsage = peerId !== id ? state.cache.get(key)?.usage : undefined;
+    const cleared: string[] = [];
+    for (const [scope, until] of entries) {
+      if (!scope) continue;
+      let meta = metaByScope?.[scope];
+      const observed = coolingScopeProvenanceForUsages(provider, scope, [usage, ...priorUsages, peerUsage], now);
+      const nextDedicatedBucket = observed.dedicatedBucket ?? meta?.dedicatedBucket;
+      const nextRequiresScopedWindow = observed.requiresScopedWindow || meta?.requiresScopedWindow;
+      if (nextDedicatedBucket !== meta?.dedicatedBucket || nextRequiresScopedWindow !== meta?.requiresScopedWindow) {
+        const nextMetaByScope = metaByScope ?? {};
+        meta = {
+          ...meta,
+          ...(nextDedicatedBucket ? { dedicatedBucket: nextDedicatedBucket } : {}),
+          ...(nextRequiresScopedWindow ? { requiresScopedWindow: true } : {}),
+        };
+        nextMetaByScope[scope] = meta;
+        metaByScope = nextMetaByScope;
+        state.quotaCoolingMeta.set(key, nextMetaByScope);
+      }
+      const inSession = meta?.recordedAt !== undefined;
+      if (inSession && !meta?.explicitReset) continue;
+      const resolved = liveCoolingUsageForScope(provider, usage, scope, now, meta);
+      if (!resolved || resolved.liveWindows.length === 0) continue;
+      const fresher = inSession
+        ? usageReadStartedAt > meta!.recordedAt! && resolved.updatedAt > meta!.recordedAt!
+        : usageReadStartedAt >= state.quotaCoolingLoadedAt && resolved.updatedAt >= state.quotaCoolingLoadedAt;
+      if (!fresher) continue;
+      if (!resolved.liveWindows.every(window => 100 - window.usedPercent >= USAGE_RECOVERY_CLEAR_COOLING_MIN_PERCENT)) {
+        continue;
+      }
+      const baseAt = meta?.recordedAt ?? state.quotaCoolingLoadedAt;
+      const longCooldown = until > baseAt + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS;
+      const matchedWindow = resolved.liveWindows.some(window =>
+        window.resetAtMs !== null && Math.abs(until - window.resetAtMs) <= COOLING_WINDOW_RESET_MATCH_TOLERANCE_MS,
+      );
+      const windowAnchored = inSession ? (longCooldown || matchedWindow) : longCooldown;
+      if (!windowAnchored) continue;
+      const hasShortWindow = resolved.liveWindows.some(window => !window.longWindow);
+      const hasLongWindow = resolved.liveWindows.some(window => window.longWindow);
+      const hasCoveringWindows = until - baseAt > FIVE_HOURS_MS + COOLING_WINDOW_RESET_MATCH_TOLERANCE_MS
+        ? hasLongWindow
+        : hasShortWindow && hasLongWindow;
+      if (!matchedWindow && !hasCoveringWindows) continue;
+      cleared.push(scope);
+    }
+    if (!cleared.length) continue;
+    clearedAny = true;
+    for (const scope of cleared) {
+      delete scopes[scope];
+      if (metaByScope) delete metaByScope[scope];
+    }
+    if (Object.keys(scopes).length > 0) state.quotaCooling.set(key, scopes);
+    else state.quotaCooling.delete(key);
+    if (metaByScope && Object.keys(metaByScope).length === 0) state.quotaCoolingMeta.delete(key);
+    void clearSubscriptionAccountCooling(provider, peerId, cleared);
+  }
+  return clearedAny;
 }
 function overloadProbationScope(provider: SubscriptionProvider, model?: string): string {
   return coolingScope(provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model);
@@ -637,8 +828,6 @@ function recordOverloadProbation(
   const scopes = pruneOverloadProbation(state.overloadProbation.get(key), now);
   const previous = scopes[scope];
   const repeated = previous && (previous.until > now || now - previous.lastAt < OVERLOAD_PROACTIVE_DECAY_MS);
-  // Concurrent failures within the same 2-minute overload burst do not escalate backoff;
-  // a fresh failure after that window doubles the proactive-migration holdoff up to 60 minutes.
   const count = !repeated
     ? 1
     : now >= previous.lastAt + PROVIDER_GROUP_FAILURE_COOLDOWN_MS
@@ -686,6 +875,103 @@ function directoryFor(provider: SubscriptionProvider, id: string): string {
     ? getCodexHome()
     : accountDirectory(provider, id);
 }
+function resolveCanonicalPath(target: string, depth = 0): string {
+  const resolved = path.resolve(target);
+  const tail: string[] = [];
+  let cursor = resolved;
+  while (true) {
+    try {
+      const real = realpathSync.native(cursor);
+      const full = tail.length ? path.join(real, ...tail.reverse()) : real;
+      return process.platform === 'win32' ? full.toLowerCase() : full;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' && depth < 16) {
+        try {
+          if (lstatSync(cursor, { bigint: true }).isSymbolicLink()) {
+            const linkTarget = path.resolve(path.dirname(cursor), readlinkSync(cursor));
+            const next = tail.length ? path.join(linkTarget, ...tail.reverse()) : linkTarget;
+            return resolveCanonicalPath(next, depth + 1);
+          }
+        } catch {
+        }
+      }
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      }
+      tail.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+function samePhysicalPath(a: string, b: string): boolean {
+  if (resolveCanonicalPath(a) === resolveCanonicalPath(b)) return true;
+  try {
+    const statA = statSync(a, { bigint: true });
+    const statB = statSync(b, { bigint: true });
+    return statA.ino !== 0n && statA.dev === statB.dev && statA.ino === statB.ino;
+  } catch {
+    return false;
+  }
+}
+
+function isFileBackedCodexCredentialStore(directory: string): boolean {
+  const readStore = (filePath: string): { store?: unknown; profile?: string; missing?: boolean } => {
+    let text: string;
+    try {
+      text = readFileSync(filePath, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { missing: true };
+      throw error;
+    }
+    const parsed = parseToml(text) as Record<string, unknown>;
+    const profileName = typeof parsed.profile === 'string' && parsed.profile.trim().length > 0
+      ? parsed.profile.trim()
+      : undefined;
+    const profiles = parsed.profiles && typeof parsed.profiles === 'object'
+      ? (parsed.profiles as Record<string, unknown>)
+      : undefined;
+    const profileTable = profileName && profiles?.[profileName] && typeof profiles[profileName] === 'object'
+      ? (profiles[profileName] as Record<string, unknown>)
+      : undefined;
+    return {
+      store: profileTable?.cli_auth_credentials_store ?? parsed.cli_auth_credentials_store,
+      profile: profileName,
+    };
+  };
+  try {
+    const root = readStore(path.join(directory, 'config.toml'));
+    let effectiveStore = root.store;
+    if (root.profile && !root.profile.includes('/') && !root.profile.includes('\\') && !root.profile.includes('..')) {
+      const layered = readStore(path.join(directory, `${root.profile}.config.toml`));
+      if (!layered.missing && layered.store !== undefined) effectiveStore = layered.store;
+    }
+    return effectiveStore === undefined || effectiveStore === 'file';
+  } catch {
+    return false;
+  }
+}
+
+function isolatedCodexHistoryDir(provider: SubscriptionProvider, id: string, authDir: string): string | undefined {
+  if (provider !== 'openai') return undefined;
+  const appHome = getCodexHome();
+  if (id === 'default') {
+    if (legacyCodexDefault(provider)) return undefined;
+    const candidate = samePhysicalPath(appHome, authDir)
+      ? legacyCodexAccountHome(path.dirname(appHome), getActiveAppSession().dataOwnerId, 'default-history')
+      : appHome;
+    return samePhysicalPath(candidate, authDir) ? undefined : candidate;
+  }
+  if (!readPool(provider)?.accounts.find(account => account.id === id)?.linkedLogin) return undefined;
+  const key = createHash('sha256').update(JSON.stringify([id, authDir])).digest('hex').slice(0, 32);
+  const candidate = legacyCodexAccountHome(path.dirname(appHome), getActiveAppSession().dataOwnerId, `linked-${key}`);
+  return samePhysicalPath(candidate, authDir) ? undefined : candidate;
+}
 
 export async function refreshCodexSubscriptionAccountAfterReset(scope = 'openai'): Promise<void> {
   const target = pooledCodexResetTarget(scope);
@@ -705,7 +991,6 @@ export async function refreshCodexSubscriptionAccountAfterReset(scope = 'openai'
   });
 }
 
-/** Reset/auto-use provider key for a saved OpenAI pool account id (preserves legacy connection ids). */
 export function codexResetProviderIdForAccount(accountId: string): string {
   return readLegacyCodexProviderId(accountId) ?? codexResetScope(accountId);
 }
@@ -717,7 +1002,6 @@ async function refreshCodexPoolQuotaAfterReset(
   options?: { announceReset?: boolean },
 ): Promise<void> {
   assertCurrent();
-  // A forced read already in progress may still have observed the pre-reset quota.
   await state.flights.get(keyOf('openai', id))?.promise.catch(() => {});
   assertCurrent();
   await snapshot(state, 'openai', id, true, true);
@@ -726,20 +1010,17 @@ async function refreshCodexPoolQuotaAfterReset(
   else changed('openai', id);
 }
 
-/** Resolve only a saved account of this owner. Default/legacy connections retain their adapters. */
 export function pooledCodexResetTarget(
   scope: string,
 ): (CodexRateLimitResetServiceDeps & { refresh(options?: { announceReset?: boolean }): Promise<void> }) | null {
   if (!scope.startsWith(CODEX_POOL_RESET_PREFIX)) return null;
   const id = scope.slice(CODEX_POOL_RESET_PREFIX.length);
-  // The old target must remain the sole lock/settings owner of an imported connection.
   if (readLegacyCodexProviderId(id)) throw new Error('PRECONDITION_FAILED: Use the original account connection');
   const state = currentRuntime();
   const directory = directoryFor('openai', id);
   const assertCurrent = () => {
     assertOwner(state);
     const pool = readPool('openai');
-    // Turning off the built-in provider affects only its own accounts (2026-11-13).
     if (!pool || disconnectedFor(pool, 'openai', id) || id === 'default' || !pool.accounts.some(a => a.id === id)
       || directoryFor('openai', id) !== directory
       || state.invalidated.has(keyOf('openai', id))
@@ -768,7 +1049,6 @@ export function pooledCodexResetTarget(
       return result as Awaited<ReturnType<CodexRateLimitResetServiceDeps['readRateLimits']>>;
     },
     consumeResetCredit: async params => {
-      // Re-check membership after the reset service has revalidated its account-bound offer.
       assertCurrent();
       const credential = credentialCurrent;
       const canDispatch = () => {
@@ -781,21 +1061,11 @@ export function pooledCodexResetTarget(
     },
     recordRateLimitSnapshot: async () => {
       assertCurrent();
-      // The reset service projects only the default bucket. The pool retains its
-      // full model table, refreshed once after redemption rather than on every read.
     },
     refresh: (options) => refreshCodexPoolQuotaAfterReset(state, id, assertCurrent, options),
   };
 }
 
-/**
- * True when a pool-prefixed reset scope points at a saved pool account that no longer exists
- * (deleted from the pool). Such scopes make every automatic-reset probe fail permanently
- * (#12390: one failed probe plus a warn log per backoff window, capped at 15 minutes — it
- * never self-heals because the account is gone). Imported legacy connections keep their
- * original provider id as the sole settings owner, so they are never "gone"; an unreadable
- * pool file likewise must not be treated as "no accounts" — fail closed and keep the rule.
- */
 export function codexPoolResetAccountGone(scope: string): boolean {
   if (!scope.startsWith(CODEX_POOL_RESET_PREFIX)) return false;
   const id = scope.slice(CODEX_POOL_RESET_PREFIX.length);
@@ -805,7 +1075,6 @@ export function codexPoolResetAccountGone(scope: string): boolean {
   return !pool.accounts.some(a => a.id === id);
 }
 
-/** Exact task affinity and known fresh quota are both required to wake an existing wait. */
 export async function hasRestoredPooledCodexQuota(scope: string, taskId: string, nativeId: string | null | undefined, model?: string | null): Promise<boolean | null> {
   if (!scope.startsWith(CODEX_POOL_RESET_PREFIX)) return null;
   const id = scope.slice(CODEX_POOL_RESET_PREFIX.length);
@@ -823,16 +1092,29 @@ export async function hasRestoredPooledCodexQuota(scope: string, taskId: string,
   const usage = providerGroupMemberUsageState(info.usage ?? {}, model?.replace(/^chatgpt\//, ''), Date.now(), 'codex');
   return usage.quota !== null && !usage.limited;
 }
-/** Recover affinity from host-owned history metadata, never from pool order or quota.
- * Retain removed aliases so an old task fails closed instead of switching accounts.
- */
-export function codexSubscriptionAccountForHistoryHome(historyHome: string): string | undefined {
+function canInferCodexAccount(taskId: string, id: string): boolean {
+  return !apiKeyPoolMembers('openai').length && !legacyApiKeyPoolBinding(taskId, 'openai')
+    && accountProviderId('openai', id) === 'openai';
+}
+
+export function isOrphanedCodexAccount(taskId: string, id: string): boolean {
+  const pool = readPool('openai');
+  if (!pool || pool.disconnected || !canInferCodexAccount(taskId, id)) return false;
+  const original = pool.accounts.find(account => account.id === id);
+  return original ? original.paused : id === 'default' || id.startsWith(`cindy-${accountOwnerPrefix()}-`);
+}
+
+export function codexSubscriptionAccountForHistoryHome(historyHome: string, localTaskId?: string): string | undefined {
   const pool = readPool('openai');
   if (!pool) return;
   const ids = new Set([...pool.accounts.map(a => a.id), ...Object.values(pool.legacyCodexAccounts ?? {})]);
   const matches = [...ids].filter(id => path.resolve(directoryFor('openai', id)) === path.resolve(historyHome));
   if (matches.length > 1) throw new Error('Codex history account is ambiguous');
-  return matches[0];
+  if (matches.length || !localTaskId || pool.disconnected) return matches[0];
+  if (!samePhysicalPath(historyHome, getCodexHome()) || !canInferCodexAccount(localTaskId, 'default')) return;
+  const system = pool.accounts.find(account => account.id === 'default');
+  if (!system || system.paused) return 'default';
+  if (ids.size === 1 && !system.linkedLogin && !legacyCodexDefault('openai') && defaultAccountBound('openai')) return 'default';
 }
 function updatePool(
   provider: SubscriptionProvider,
@@ -847,8 +1129,6 @@ function updatePool(
   );
 }
 function defaultAccountBound(provider: SubscriptionProvider): boolean {
-  // Placement is never authorization. A moved CLI profile still needs its owner's existing
-  // native binding, and explicit revocation must also stop the profile at its new provider.
   return (
     isNativeProviderAuthBound(provider) &&
     (provider !== 'openai' ||
@@ -856,18 +1136,13 @@ function defaultAccountBound(provider: SubscriptionProvider): boolean {
       isNativeProviderAuthSharedSystemCredential(provider))
   );
 }
-/**
- * Disconnecting the built-in provider stops only the accounts that belong to it. An account that
- * belongs to its own connection again (placement.ts) keeps running under that connection's switch.
- */
-function disconnectedFor(
+export function disconnectedFor(
   pool: { disconnected?: boolean } | null | undefined,
   provider: SubscriptionProvider,
   accountId: string,
 ): boolean {
   return pool?.disconnected === true && accountProviderId(provider, accountId) === provider;
 }
-/** Explicit reconnect of the existing default CLI route; private legacy Codex logins do not call this. */
 export async function attachDefaultSubscriptionPool(provider: SubscriptionProvider): Promise<void> {
   const state = currentRuntime();
   assertOwner(state);
@@ -896,7 +1171,7 @@ export function observeSubscriptionAccountUsage(
     account.assertCurrent();
   } catch {
     return;
-  } // Ignore late events after an owner/account disconnect.
+  }
   const state = currentRuntime();
   const key = account.id.slice(account.id.indexOf(':') + 1);
   const cached = state.cache.get(key);
@@ -911,8 +1186,6 @@ export function observeSubscriptionAccountUsage(
   const bucketKey = codexLimitBucketKey({
     limitId: typeof codexEvent?.limitId === 'string' ? codexEvent.limitId : null,
   });
-  // Notifications contain one bucket directly. Merge it before sanitizing, retaining
-  // omitted fields and unrelated model buckets instead of treating it as an RPC reply.
   let codexUsage =
     codexEvent && ('primary' in codexEvent || 'secondary' in codexEvent)
       ? providerGroupCodexUsageSnapshot({
@@ -930,8 +1203,6 @@ export function observeSubscriptionAccountUsage(
   if (codexUsage !== previousCodex && codexUsage?.appServerBuckets?.[bucketKey] && codexEvent) {
     const bucket = codexUsage.appServerBuckets[bucketKey];
     const previous = previousCodex?.appServerBuckets?.[bucketKey];
-    // Preserve references for fields the event did not observe. This makes the
-    // concurrent delta distinguish a repeated 100% event from an omitted window.
     codexUsage = { ...codexUsage, appServerBuckets: {
       ...previousCodex?.appServerBuckets,
       [bucketKey]: { ...bucket,
@@ -940,8 +1211,6 @@ export function observeSubscriptionAccountUsage(
       },
     } };
   }
-  // Once the ordinary login beside a long-lived token has ended, nothing refreshes the endpoint
-  // figures any more: the token's own task events own the percentages from then on.
   const previousClaude = provider === 'anthropic' && cached.auth.longLivedToken?.storedLogin === false
     ? eventOwnedClaudeUsage(cached.usage?.claudeUsage) : cached.usage?.claudeUsage;
   const usage: Usage =
@@ -954,15 +1223,9 @@ export function observeSubscriptionAccountUsage(
       : { ...cached.usage, codexUsage,
         ...(typeof codexEvent?.planType === 'string' ? { codexPlan: codexEvent.planType } : {}),
       };
-  // The event updates usage, not the last account/endpoint read. Renewing `at`
-  // here lets a stream of SDK events postpone authoritative polling indefinitely.
-  // Model discovery uses the auth object to fence outstanding reads. A usage
-  // update on the same plan is not a new login or a change of entitlement.
   const plan = usage.codexPlan;
   const planChanged = plan && (plan !== cached.auth.plan || plan !== cached.auth.planType);
   const next = { ...cached, usage,
-    // A pending read owns the auth object used by model discovery and applies the final
-    // plan. The event's quota is still merged into the pending read.
     ...(planChanged && !cached.quotaPending
       ? { auth: { ...cached.auth, plan, planType: plan } } : {}),
   };
@@ -997,12 +1260,6 @@ function eventOwnedClaudeUsage(usage: NonNullable<Usage['claudeUsage']> | null |
     window ? { ...window, utilizationSource: 'unified-headers' as const } : window;
   return { ...usage, fiveHour: owned(usage.fiveHour), sevenDay: owned(usage.sevenDay), source: 'unified-headers' as const };
 }
-/**
- * The first task a long-lived token runs says which account it spends: its quota windows either
- * match the ordinary login kept beside it or they do not. The verdict is kept with the account
- * until the token is replaced. A mismatch is confirmed against a fresh read before it is recorded,
- * so one stale reading never takes an account out of use.
- */
 function checkLongLivedTokenAccount(
   state: OwnerRuntime,
   id: string,
@@ -1031,12 +1288,10 @@ function checkLongLivedTokenAccount(
   void (async () => {
     let verdict: ReturnType<typeof compareClaudeQuotaWindows> = first;
     if (verdict === 'different') {
-      // Finish any earlier read before starting a fresh forced read of both account and ordinary-login quota.
       await state.flights.get(keyOf('anthropic', id))?.promise.catch(() => {});
       if (!stillSameToken()) return;
       const fresh = await snapshot(state, 'anthropic', id, true, true).catch(() => null);
       if (!fresh || !stillSameToken(fresh)) return;
-      // Do not mark mismatch if the re-read fell back to cached quota rather than fetching fresh windows.
       if ((fresh.storedLoginResetsSeq ?? 0) <= beforeSeq) return;
       verdict = compareClaudeQuotaWindows(token, fresh.storedLoginResets, Date.now());
     }
@@ -1059,7 +1314,6 @@ function checkLongLivedTokenAccount(
     assertOwner(state);
     if (verdict === 'different') {
       log.warn('long-lived token does not match the account', { accountId: id });
-      // The next read reports the mismatch and stops assigning the account.
       await state.flights.get(keyOf('anthropic', id))?.promise.catch(() => {});
       if ((state.tokenMutationEpoch.get(id) ?? 0) === mutationEpoch) {
         state.cache.delete(keyOf('anthropic', id));
@@ -1070,11 +1324,6 @@ function checkLongLivedTokenAccount(
     if (state.tokenChecks.get(id) === runToken) state.tokenChecks.delete(id);
   });
 }
-/**
- * Keep the owner-local notes of a long-lived token in step with what the official CLI reports,
- * and apply a recorded account mismatch: such a token spends some other account's quota, so the
- * account is not assigned until the token is replaced or removed.
- */
 async function settleLongLivedTokenRecord(
   state: OwnerRuntime,
   id: string,
@@ -1083,7 +1332,6 @@ async function settleLongLivedTokenRecord(
   const record = readPool('anthropic')?.accounts.find((account) => account.id === id)?.longLivedToken;
   const token = auth.authenticated ? auth.longLivedToken : undefined;
   if (!token) {
-    // The token is gone (removed here, or by hand): its notes go with it.
     if (record && !auth.errorReason) {
       await updatePool('anthropic', (pool) => {
         assertOwner(state);
@@ -1117,7 +1365,6 @@ async function settleLongLivedTokenRecord(
 function settingsTokenWithoutLogin(auth: AccountSnapshot['auth']): boolean {
   return auth.longLivedToken?.source === 'settings' && auth.longLivedToken.storedLogin !== true;
 }
-/** Whether account selection may start on a snapshot whose Codex quota is still being read. */
 function selectionMayUseSnapshot(entry: AccountSnapshot, quota: CodexSelectionQuota, now: number): boolean {
   return quota === 'known' || (quota === 'recent' && !!entry.usage?.codexUsage
     && entry.usageAt !== undefined && now - entry.usageAt < CODEX_SELECTION_RECENT_QUOTA_MS);
@@ -1134,16 +1381,6 @@ function claudeUsageResetTimesMs(snapshot: Usage['claudeUsage'] | null | undefin
     if (resetAt !== null) out.push(resetAt);
   }
   return out;
-}
-
-function hasLiveClaudeQuotaWindow(snapshot: Usage['claudeUsage'] | null | undefined, nowMs: number): boolean {
-  if (!snapshot) return false;
-  const live = (w: { utilization?: unknown; resetsAt?: number | null } | null | undefined) =>
-    typeof w?.utilization === 'number'
-    && Number.isFinite(w.utilization)
-    && (w.resetsAt == null || !Number.isFinite(w.resetsAt) || w.resetsAt <= 0 || w.resetsAt * 1000 > nowMs);
-  return live(snapshot.fiveHour) || live(snapshot.sevenDay)
-    || (snapshot.scoped ?? []).some((w) => live(w));
 }
 
 function claudeUsageThrottleFor(state: OwnerRuntime, key: string, identity: string | undefined) {
@@ -1165,25 +1402,22 @@ async function snapshot(
   id: string,
   force = false,
   forceUsage = false,
-  /** Only account selection and runtime authentication can proceed with pending quota. */
   quota: CodexSelectionQuota = 'read',
-  /** Passive display callers (shared quota polling) use adaptive idle throttling & backoff. */
   passiveUsage = false,
 ): Promise<AccountSnapshot> {
   assertOwner(state);
   const key = keyOf(provider, id);
   const cached = state.cache.get(key);
-  const ttl = cached?.unavailable ? cached.retryDelayMs ?? ACCOUNT_SNAPSHOT_FAILURE_TTL_MS : ACCOUNT_SNAPSHOT_TTL_MS;
-  // Quota consumers join the read for its full result.
+  const passiveOpenAiUsageFresh = passiveUsage && provider === 'openai' && cached?.auth.authenticated === true
+    && !cached.unavailable && !cached.quotaPending && cached.usageAt !== undefined
+    && Date.now() - cached.usageAt < SUBSCRIPTION_USAGE_TTL_MS;
+  const ttl = cached?.unavailable ? cached.retryDelayMs ?? ACCOUNT_SNAPSHOT_FAILURE_TTL_MS
+    : passiveOpenAiUsageFresh ? SUBSCRIPTION_USAGE_TTL_MS : ACCOUNT_SNAPSHOT_TTL_MS;
   if (!force && cached && Date.now() - cached.at < ttl
     && (!cached.quotaPending || selectionMayUseSnapshot(cached, quota, Date.now()))
     && (id !== 'default' || defaultAccountBound(provider))) return cached;
   const readCurrent = async (reading: Promise<AccountSnapshot>): Promise<AccountSnapshot> => {
     const result = await reading;
-    // The first native status read can publish a login notification before it
-    // returns. That invalidates this old read without installing a signed-out
-    // snapshot. Re-read the new generation for every joined caller; a logout
-    // installs an explicit false snapshot and must never take this branch.
     if (provider === 'anthropic' && id === 'default')
       return state.cache.get(key) ?? snapshot(state, provider, id, false, forceUsage);
     return result;
@@ -1201,16 +1435,12 @@ async function snapshot(
       if (usableEarly(early)) return early;
     }
     if (!forceUsage || pending.forceUsage) return readCurrent(pending.promise);
-    // A normal read may reuse its cached quota. A manual refresh waits for it,
-    // then starts one fresh read shared by any other concurrent refreshes.
     await pending.promise;
     return snapshot(state, provider, id, force, forceUsage, quota);
   }
   const directory = directoryFor(provider, id);
   const defaultCodexAuthEpoch = state.defaultCodexAuthEpoch;
   const defaultClaudeAuthEpoch = state.defaultClaudeAuthEpoch;
-  // Ordinary Codex reads may publish the login before their quota read (CodexSelectionQuota).
-  // Forced reads (login confirmation, manual refresh) keep publishing only their final result.
   const early = provider === 'openai' && !force && !forceUsage ? deferredSnapshot() : undefined;
   let earlySnapshot: AccountSnapshot | undefined;
   let beforeEarly: AccountSnapshot | undefined;
@@ -1218,6 +1448,9 @@ async function snapshot(
     const startedAt = Date.now();
     let result: AccountSnapshot;
     let observedUsage = false;
+    let readSucceeded = false;
+    let usageReadStartedAt = 0;
+    let restoredUsage: Usage | undefined;
     if (id === 'default' && !defaultAccountBound(provider)) {
       result = { auth: { authenticated: false }, at: Date.now() };
     } else {
@@ -1235,8 +1468,6 @@ async function snapshot(
               ? await readNativeAccount(provider, directory, { force: true })
               : await readNativeAccount(provider, directory);
         if (provider === 'anthropic' && auth.authenticated && auth.longLivedToken && !auth.identity) {
-          // A long-lived token cannot say whose it is. Once the ordinary login beside it has ended,
-          // the account keeps the identity and plan that login last confirmed.
           const saved = readPool(provider)?.accounts.find((account) => account.id === id);
           const identity = saved?.reloginIdentity ?? saved?.lastConfirmedIdentity;
           auth = { ...auth, ...(identity ? { identity } : {}),
@@ -1246,12 +1477,11 @@ async function snapshot(
         }
         if (expectedIdentity && (!auth.authenticated
           || auth.identity?.trim().toLowerCase() !== expectedIdentity.toLowerCase())) {
-          // A cancelled/wrong browser login may already have changed the native profile.
-          // Keep the original identity until that same account has been confirmed again.
           auth = {
             authenticated: false,
             identity: expectedIdentity,
-            ...(auth.authenticated ? { errorReason: 'account_mismatch' } : {}),
+            ...(auth.authenticated ? { errorReason: 'account_mismatch' }
+              : auth.errorReason === 'codex_auth_mode_apikey' ? { errorReason: auth.errorReason } : {}),
           };
         }
         if (provider === 'anthropic') {
@@ -1272,8 +1502,6 @@ async function snapshot(
           }
           auth = await settleLongLivedTokenRecord(state, id, auth);
         }
-        // Email alone cannot distinguish ChatGPT workspaces. Reuse the host-only native
-        // auth reader and publish only a digest, never the account id or credential.
         let accountKey: string | undefined;
         let codexImageAuth: true | undefined;
         if (provider === 'openai' && auth.authenticated) {
@@ -1283,7 +1511,7 @@ async function snapshot(
               if (auth.identity) accountKey = codexAccountDisplayKey(auth.identity, native.chatgptAccountId);
               if (native.accessToken?.trim() && native.chatgptAccountId?.trim()) codexImageAuth = true;
             }
-          } catch { /* Chat can use native login even when the media bridge has no credentials. */ }
+          } catch { }
         }
         if (linked?.accountKey && auth.authenticated && accountKey !== linked.accountKey) {
           auth = { authenticated: false, identity: linked.identity, errorReason: 'account_mismatch' };
@@ -1297,16 +1525,23 @@ async function snapshot(
             auth = { ...auth, authenticated: false, errorReason: invalidated.reason };
           else if (state.invalidated.get(key) === invalidated) state.invalidated.delete(key);
         }
-        // Auth reads yield: quota events may have replaced the captured cache.
         let current = state.cache.get(key);
-        if (!current?.usage && auth.authenticated) {
+        const confirmed = { auth, accountKey, at: Date.now() };
+        const fingerprint = auth.authenticated ? usageFingerprint(provider, confirmed) : undefined;
+        let previousFingerprint = current?.auth.authenticated ? usageFingerprint(provider, current) : undefined;
+        if (!current?.usage && fingerprint) {
           const beforeRestore = current;
-          const restored = await restoreUsage(provider, id, { auth, accountKey, at: Date.now() });
+          const savedUsage = await readSavedUsage(provider, id);
           assertOwner(state);
-          // A task event may have arrived while SQLite was answering.
           const afterRestore = state.cache.get(key);
+          if (afterRestore?.auth.authenticated) previousFingerprint = usageFingerprint(provider, afterRestore);
+          previousFingerprint ??= typeof savedUsage?.accountFingerprint === 'string' ? savedUsage.accountFingerprint : undefined;
+          const restored = restoreUsage(provider, confirmed, savedUsage, fingerprint);
+          if (restored.usage) restoredUsage = restored.usage;
           current = afterRestore !== beforeRestore ? afterRestore ?? restored : restored;
         }
+        if (fingerprint && previousFingerprint !== fingerprint
+          && accountStillPresent(state, provider, id)) clearSlotCapacity(provider, id, 'account-identity-changed');
         const sameAccount = (previous: AccountSnapshot | undefined) => previous?.auth.identity === auth.identity
           && (provider !== 'openai' || (!!accountKey && previous?.accountKey === accountKey));
         const claudeThrottle = provider === 'anthropic' && auth.authenticated
@@ -1330,9 +1565,6 @@ async function snapshot(
                 || (current?.usageAt !== undefined && Date.now() - current.usageAt < SUBSCRIPTION_USAGE_TTL_MS))
             : current?.usageAt !== undefined &&
               Date.now() - current.usageAt < SUBSCRIPTION_USAGE_TTL_MS);
-        // The login is settled; only the Codex quota read remains. Let account selection start on
-        // the login now while this read continues. A legacy login has no plan metadata until
-        // quota arrives. Keep its auth object stable for the model read started with this login.
         if (early && auth.authenticated && !reuseUsage
           && !(id === 'default' && state.defaultCodexAuthEpoch !== defaultCodexAuthEpoch)) {
           assertOwner(state);
@@ -1350,13 +1582,20 @@ async function snapshot(
           state.cache.set(key, earlySnapshot);
           early.resolve(earlySnapshot);
         }
-        let readSucceeded = false;
         let storedLoginResets = sameAccount(current) ? current?.storedLoginResets : undefined;
         let storedLoginResetsSeq = sameAccount(current) ? current?.storedLoginResetsSeq : undefined;
-        let usage = auth.authenticated
-          ? reuseUsage
-            ? current?.usage
-            : await readNativeAccountUsage(provider, directory).catch(() => undefined).then(value => {
+        let usage: Usage | undefined;
+        let codexErrorReason: string | undefined;
+        if (auth.authenticated) {
+          if (reuseUsage) {
+            usage = current?.usage;
+            codexErrorReason = current?.codexErrorReason;
+          } else {
+            usageReadStartedAt = Date.now();
+            usage = await readNativeAccountUsage(provider, directory).catch((error: unknown) => {
+              if (provider === 'openai') codexErrorReason = codexAccountErrorReason(error);
+              return undefined;
+            }).then(value => {
                 if (!value || (provider === 'anthropic' && value.claudeUsage === null)) {
                   if (claudeThrottle) {
                     const failedNow = Date.now();
@@ -1371,7 +1610,6 @@ async function snapshot(
                   const prior = sameAccount(latest) && latest?.usage ? latest
                     : sameAccount(current) ? current : undefined;
                   if (!value) return prior?.usage;
-                  // An empty reply also needs a retry, even when no live window can be shown.
                   if (prior?.usage?.claudeUsage && auth.plan === prior.auth.plan
                     && hasLiveClaudeQuotaWindow(prior.usage.claudeUsage, Date.now())) {
                     return prior.usage;
@@ -1381,6 +1619,10 @@ async function snapshot(
                 }
                 readSucceeded = true;
                 observedUsage = true;
+                const probeStartedAt = 'probeStartedAt' in value ? value.probeStartedAt : undefined;
+                if (typeof probeStartedAt === 'number' && Number.isFinite(probeStartedAt) && probeStartedAt > 0) {
+                  usageReadStartedAt = probeStartedAt;
+                }
                 if (provider === 'anthropic') {
                   if (claudeThrottle) {
                     claudeThrottle.backoffMs = 0;
@@ -1394,20 +1636,21 @@ async function snapshot(
                   storedLoginResets = claudeQuotaWindowResets(value.claudeUsage);
                   storedLoginResetsSeq = ++state.storedLoginReadSeq;
                 }
+                if ('probeStartedAt' in value) {
+                  const { probeStartedAt: _probeStartedAt, ...usageValue } = value;
+                  return usageValue;
+                }
                 return value;
-              })
-          : undefined;
+              });
+          }
+        }
         const latest = state.cache.get(key);
-        // Startup can invalidate this login while quota is in flight. A late quota reply
-        // cannot restore that login, and must not leave quota readers on an unfinished entry.
         if (earlySnapshot && latest?.auth !== earlySnapshot.auth) {
           assertOwner(state);
           return latest ?? { auth: { authenticated: false }, at: 0 };
         }
         const eventDuringRead = auth.authenticated && sameAccount(latest)
           && latest?.usage !== current?.usage;
-        // A successful read owns the full snapshot; overlay only concurrent
-        // events, not the old endpoint fields carried along in the event cache.
         if (eventDuringRead && usage !== latest?.usage) {
           if (provider === 'anthropic' && latest?.usage?.claudeUsage) {
             usage = { ...usage, claudeUsage: usage?.claudeUsage ? mergeClaudeSubscriptionUsageDuringRead(
@@ -1418,7 +1661,6 @@ async function snapshot(
             for (const [id, bucket] of Object.entries(latest.usage.codexUsage.appServerBuckets ?? {})) {
               const previous = current?.usage?.codexUsage?.appServerBuckets?.[id];
               if (bucket === previous) continue;
-              // Omitted event fields still belong to the fresh RPC result.
               const delta = Object.fromEntries(Object.entries(bucket).filter(([field, value]) => {
                 if (value === previous?.[field as keyof typeof previous]) return false;
                 if (field === 'primary' || field === 'secondary') {
@@ -1446,6 +1688,7 @@ async function snapshot(
         result = {
           ...(accountKey ? { accountKey } : {}),
           ...(codexImageAuth ? { codexImageAuth } : {}),
+          ...(codexErrorReason ? { codexErrorReason } : {}),
           auth: earlySnapshot?.auth ?? { ...auth, plan, ...(provider === 'openai' ? { planType } : {}) },
           usage: provider === 'openai' && usage ? { ...usage, codexPlan: planType } : usage,
           ...(storedLoginResets ? { storedLoginResets } : {}),
@@ -1462,15 +1705,9 @@ async function snapshot(
         assertOwner(state);
         const account = provider === 'anthropic'
           ? readPool(provider)?.accounts.find((account) => account.id === id) : undefined;
-        // A failed read says nothing about who is signed in: keep the identity this owner last
-        // saw for the same slot, so the row does not turn into a nameless, signed-out-looking one.
         const lastRead = state.cache.get(key);
         const identity = account?.reloginIdentity ?? account?.lastConfirmedIdentity
           ?? (lastRead?.auth.authenticated || lastRead?.unavailable ? lastRead.auth.identity : undefined);
-        // 这条日志是「重启后发不出去」唯一可查的线索。**不记 error.message**：读取链里有
-        // auth.json 的 JSON.parse，解析失败的 message 会带上文件片段(可能含 token)。
-        // 耗时与错误类型已足够分辨：近 0ms 多为 CLI 未就绪 / spawn 失败，15s 是读超时，
-        // SyntaxError 指向 auth.json 损坏。
         log.warn('subscription account read failed', {
           provider,
           accountId: id,
@@ -1478,15 +1715,14 @@ async function snapshot(
           error: error instanceof Error ? error.name : typeof error,
           unreachable: isAccountServiceUnreachable(error),
         });
-        // Keep showing the sign-in this slot last confirmed. After a restart there is none in
-        // memory; a Codex model list saved for this slot is that evidence (cleared on sign-out).
-        // A pending re-login has not confirmed anyone yet, so it keeps nothing.
         const lastConfirmed = account?.reloginIdentity ? undefined
           : lastRead ? (lastRead.unavailable ? lastRead.lastConfirmed
             : lastRead.auth.authenticated ? { auth: lastRead.auth, accountKey: lastRead.accountKey } : undefined)
           : provider === 'openai' ? await savedCodexSignIn(id, identity) : undefined;
+        const errorReason = provider === 'openai' ? codexAccountErrorReason(error) : undefined;
         result = {
           auth: { authenticated: false, ...(identity ? { identity } : {}) },
+          ...(errorReason ? { codexErrorReason: errorReason } : {}),
           unavailable: true,
           ...(isAccountServiceUnreachable(error) ? {
             unreachable: true,
@@ -1508,29 +1744,40 @@ async function snapshot(
       planTier: result.auth.planTier, planDisplayName: result.auth.planDisplayName,
       accountFingerprint: usageFingerprint(provider, result),
     } } };
-    // The early snapshot (or a quota event applied to it) is this read's own intermediate state:
-    // announcements compare against what was cached before the read, exactly as without it.
     const latestEntry = state.cache.get(key);
     const previous = earlySnapshot && latestEntry?.quotaPending && latestEntry.auth === earlySnapshot.auth
       ? beforeEarly : latestEntry;
     state.cache.set(key, result);
+    const previousUsage = previous
+      && previous.auth.identity === result.auth.identity
+      && (provider !== 'openai' || (!!result.accountKey && previous.accountKey === result.accountKey))
+      ? previous.usage
+      : undefined;
+    const coolingCleared = readSucceeded && result.auth.authenticated && !result.unavailable
+      ? reconcileCoolingWithUsage(
+        state,
+        provider,
+        id,
+        result.usage,
+        [previousUsage, restoredUsage],
+        usageReadStartedAt,
+        Date.now(),
+      )
+      : false;
     if (!result.auth.authenticated && !result.unavailable && (!previous || previous.auth.authenticated)) {
       await writeStoredAccountUsage(provider, id, null, () => accountStillPresent(state, provider, id)
         && state.cache.get(key) === result).catch(() => log.warn('Account quota persistence unavailable'));
     } else if (observedUsage) await persistUsage(state, provider, id, result);
-    // A confirmed sign-out ends the saved list's role as offline sign-in evidence, also after an
-    // outage (previous unreadable) or at the first read after a restart.
     if (provider === 'openai' && !result.auth.authenticated && !result.unavailable
       && (!previous || previous.auth.authenticated || previous.unavailable)) {
       await clearSignedOutCodexModels(state, id, () => state.cache.get(key) === result);
     }
     assertOwner(state);
-    // Only a change between readable and unreadable is announced, so every open view follows a
-    // recovered (or lost) connection; repeated failures within the failure TTL stay quiet.
     const availabilityChanged = !!cached && (previous?.unavailable === true) !== (result.unavailable === true);
     if (provider === 'anthropic') publishClaudeCatalogChange(state);
     else if (!availabilityChanged) publishCodexCatalogChange(state);
     if (availabilityChanged) changed(provider);
+    else if (coolingCleared) changed(provider, undefined, 'usage');
     noteSignInEvidence(state, provider, previous, result);
     return result;
   })();
@@ -1548,23 +1795,12 @@ async function snapshot(
   return readCurrent(flight);
 }
 
-/**
- * The pool behind a provider id (placement.ts): built-in providers, providers Cindy created for
- * subscription accounts and registered legacy Codex connections. `off` is the built-in provider's
- * own disconnect switch, which never stops the accounts of other providers.
- */
 function poolFor(providerId: string) {
   const ref = resolveSubscriptionPoolProvider(providerId);
   if (!ref) return null;
   const pool = readPool(ref.kind);
   return pool ? { ref, kind: ref.kind, pool, off: pool.disconnected === true && ref.providerId === ref.kind } : null;
 }
-/**
- * The accounts a provider serves its tasks with: its own, or — once merged into another provider
- * with none left — the account it pins for its old tasks (placement.ts pinnedOwnAccount). Without
- * this a merged created provider read as disconnected and its old tasks could not send
- * (found in an isolated sandbox with two real Codex accounts, 2026-11-13).
- */
 function servingAccounts(found: NonNullable<ReturnType<typeof poolFor>>) {
   const { kind, pool, ref } = found;
   const pinned = ref.providerId === kind ? undefined : pinnedOwnAccount(ref);
@@ -1572,7 +1808,6 @@ function servingAccounts(found: NonNullable<ReturnType<typeof poolFor>>) {
     ? pool.accounts.filter((account) => account.id === pinned && !disconnectedFor(pool, kind, account.id))
     : providerAccounts(kind, pool.accounts, ref.providerId);
 }
-/** Read-only cached aggregate for provider catalog/auth gates; no account identity leaves it. */
 export function hasConnectedSubscriptionPool(
   providerId: string,
   options: { includeBoundAccounts?: boolean } = {},
@@ -1587,7 +1822,6 @@ export function hasConnectedSubscriptionPool(
     .some(account => state.cache.get(keyOf(found.kind, account.id))?.auth.authenticated === true);
 }
 
-/** Settings readiness: direct, usable members with image OAuth, not chat or historical aliases. */
 export function hasCreatedOpenAiImageAuth(providerId: string): boolean {
   const state = runtime;
   if (!state || !isCurrentRuntime(state)) return false;
@@ -1603,10 +1837,23 @@ export function hasCreatedOpenAiImageAuth(providerId: string): boolean {
   });
 }
 
-/**
- * What the last completed read of an account showed, without reading again. A failed read is
- * cached as signed out with `unavailable`; that is not evidence of a sign-out, so it is unknown.
- */
+function codexCreditsAvailable(credits: Usage['codexCredits']): boolean {
+  if (!credits) return false;
+  if (credits.unlimited) return true;
+  if (!credits.hasCredits) return false;
+  const balance = credits.balance === null ? Number.NaN : Number(credits.balance);
+  return !Number.isFinite(balance) || balance > 0;
+}
+
+export function readSubscriptionAccountCreditsAvailable(providerId: string, accountId: string): boolean {
+  const state = runtime;
+  if (!state || !isCurrentRuntime(state)) return false;
+  const found = poolFor(providerId);
+  if (found?.kind !== 'openai' || found.off || apiKeyPoolMember(accountId)) return false;
+  return accountProfilePeers(state, 'openai', accountId)
+    .some((id) => codexCreditsAvailable(state.cache.get(keyOf('openai', id))?.usage?.codexCredits));
+}
+
 export function subscriptionAccountSignInEvidence(kind: SubscriptionProvider, accountId: string): 'signed-in' | 'signed-out' | 'unknown' {
   return signInEvidenceOf(currentRuntime().cache.get(keyOf(kind, accountId)));
 }
@@ -1615,7 +1862,6 @@ function signInEvidenceOf(cached: CachedAccount): 'signed-in' | 'signed-out' | '
   if (!cached || cached.unavailable) return 'unknown';
   return cached.auth.authenticated ? 'signed-in' : 'signed-out';
 }
-/** Notified when a read changes what {@link subscriptionAccountSignInEvidence} reports for an account. */
 export function onSubscriptionAccountSignInEvidenceChanged(listener: (provider: SubscriptionProvider) => void): () => void {
   signInEvidenceListeners.add(listener);
   return () => { signInEvidenceListeners.delete(listener); };
@@ -1623,7 +1869,7 @@ export function onSubscriptionAccountSignInEvidenceChanged(listener: (provider: 
 function noteSignInEvidence(state: OwnerRuntime, provider: SubscriptionProvider, previous: CachedAccount, next: CachedAccount): void {
   if (state !== runtime || state.owner !== activeOwnerScopeKey() || signInEvidenceOf(previous) === signInEvidenceOf(next)) return;
   for (const listener of signInEvidenceListeners) {
-    try { listener(provider); } catch { /* Observers cannot invalidate a completed account read. */ }
+    try { listener(provider); } catch { }
   }
 }
 
@@ -1638,10 +1884,6 @@ export interface LocalSubscriptionAccountSource {
   apiConnectionId?: string;
 }
 
-/**
- * Synchronous, side-effect-free projection of a local subscription pool's individual accounts
- * (plus any OpenAI API key members merged into it) for Smart Routing flat source expansion.
- */
 export function listSubscriptionPoolSources(providerId: string): LocalSubscriptionAccountSource[] | null {
   const found = poolFor(providerId);
   if (!found || found.off) return null;
@@ -1663,7 +1905,10 @@ export function listSubscriptionPoolSources(providerId: string): LocalSubscripti
       const cached = state.cache.get(keyOf(found.kind, account.id));
       const disconnected = disconnectedFor(found.pool, found.kind, account.id);
       const accountKey = cached?.auth.authenticated && !cached.unavailable && cached.accountKey ? cached.accountKey : undefined;
-      const label = cached?.auth.identity?.trim() || account.lastConfirmedIdentity?.trim() || '';
+      const label = readSubscriptionAccountName(found.kind, account.id)?.trim()
+        || cached?.auth.identity?.trim()
+        || account.lastConfirmedIdentity?.trim()
+        || '';
       const codexCatalog = found.kind === 'openai' && !readLegacyCodexProviderId(account.id)
         ? state.codexModels.get(account.id)
         : undefined;
@@ -1706,13 +1951,9 @@ export function listSubscriptionPoolSources(providerId: string): LocalSubscripti
         };
       })
     : [];
-  const all = apiItems.length > 0
-    ? poolDispatchOrder(found.ref.providerId, [...groupedNative, ...apiItems])
-    : groupedNative;
-  return all;
+  return poolDispatchOrder(found.ref.providerId, [...groupedNative, ...apiItems]);
 }
 
-/** Synchronous check of whether a pooled subscription account is currently in failure/limit cooling for a model. */
 export function isSubscriptionPoolAccountCooling(providerId: string, accountId: string, model?: string): boolean {
   const found = poolFor(providerId);
   if (!found || found.off) return false;
@@ -1720,43 +1961,87 @@ export function isSubscriptionPoolAccountCooling(providerId: string, accountId: 
   return accountCooling(currentRuntime(), found.kind, accountId, model) !== undefined;
 }
 
-/** The account this task is bound to in a provider's pool (its saved `task:` binding), if any. */
-export function readSessionBoundSubscriptionAccount(sessionId: string, providerId: string): string | undefined {
-  const ref = resolveSubscriptionPoolProvider(providerId);
-  return ref ? readAccountBinding(`task:${sessionId}`, ref.kind)?.accountId : undefined;
-}
-
-/**
- * Pins a task to a specific account chosen by Smart Routing before dispatch so the local
- * subscription pool executes directly on that account without running a second auto-picker.
- * A task already bound to another account keeps it: its native history lives in that account's
- * home. Only an agent switch that has just retired the native session passes `replace`.
- */
-export async function bindSessionSubscriptionAccount(
-  sessionId: string,
+export function readSubscriptionPoolAccountCoolingScopes(
   providerId: string,
   accountId: string,
-  options: { replace?: boolean } = {},
+  now = Date.now(),
+): Record<string, number> | undefined {
+  const found = poolFor(providerId);
+  if (!found || found.off) return undefined;
+  if (found.kind === 'openai' && apiKeyPoolMember(accountId)) return undefined;
+  return accountCoolingScopes(currentRuntime(), found.kind, accountId, now);
+}
+
+export function readCachedSubscriptionPoolUsage(
+  providerId: string,
+  accountId: string,
+): SubscriptionAccountUsage | null {
+  const found = poolFor(providerId);
+  if (!found || found.off) return null;
+  if (found.kind === 'openai' && apiKeyPoolMember(accountId)) return null;
+  if (disconnectedFor(found.pool, found.kind, accountId)) return null;
+  const cached = currentRuntime().cache.get(keyOf(found.kind, accountId));
+  if (!cached || !cached.auth.authenticated || cached.unavailable) return null;
+  return accountUsage(cached.usage).usage ?? null;
+}
+
+export { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from './taskAccount.js';
+
+export function validateRoutedSubscriptionAccount(providerId: string, accountId: string): boolean {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  const api = apiKeyPoolMember(accountId);
+  const pool = ref && readPool(ref.kind);
+  if (!pool && ref && ref.providerId === ref.kind && accountId === 'default' && defaultAccountBound(ref.kind)) {
+    return true;
+  }
+  const native = ref && pool && providerAccounts(ref.kind, pool.accounts, providerId).find(account => account.id === accountId);
+  const cached = native && currentRuntime().cache.get(keyOf(ref.kind, accountId));
+  const status = api?.providerId === providerId ? (api.paused ? 'unavailable' : null)
+    : !native ? 'not-in-target-pool'
+      : cached?.unavailable ? 'account-read-failed'
+        : native.paused || disconnectedFor(pool, ref.kind, accountId) || cached?.auth.authenticated === false
+          ? 'unavailable' : null;
+  if (status) log.warn('subscription route account could not be selected', { reason: status });
+  return status === null;
+}
+
+export async function resetRoutedTaskSubscriptionAccount(
+  sessionId: string, providerId: string, accountId?: string,
+): Promise<() => Promise<void>> {
+  const state = currentRuntime();
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  const target = accountId ?? (ref?.apiKey && isStandaloneApiKeyPoolConnection(providerId) ? ref.ownAccount : undefined);
+  if (target && !validateRoutedSubscriptionAccount(providerId, target)) {
+    throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+  }
+  const assertCurrent = () => assertOwner(state);
+  const restoreTask = await replaceTaskAccountBinding(sessionId, target && ref && readPool(ref.kind) ? {
+    providerId: ref.kind, accountId: target, ...(ref.providerId !== ref.kind ? { via: ref.providerId } : {}),
+  } : undefined, assertCurrent);
+  try {
+    const restoreLegacy = await clearLegacyApiKeyPoolBinding(sessionId, assertCurrent);
+    if (!restoreLegacy) return restoreTask;
+    return async () => {
+      await restoreTask();
+      await restoreLegacy();
+    };
+  } catch (error) {
+    await restoreTask().catch(() => log.warn('subscription task binding rollback failed', { sessionId }));
+    throw error;
+  }
+}
+
+export async function clearSessionSubscriptionAccount(
+  sessionId: string,
+  providerId: string,
 ): Promise<boolean> {
   const ref = resolveSubscriptionPoolProvider(providerId);
   if (!ref) return false;
-  const bound = readAccountBinding(`task:${sessionId}`, ref.kind);
-  if (bound && bound.accountId !== accountId && !options.replace) return false;
-  if (bound?.accountId === accountId && (bound.via ?? ref.kind) === ref.providerId) return true;
-  const pool = readPool(ref.kind);
-  const nativeMatch = pool
-    ? providerAccounts(ref.kind, pool.accounts, ref.providerId).some((account) => account.id === accountId)
-    : false;
-  const apiMatch = ref.kind === 'openai'
-    && apiKeyPoolMembers(ref.providerId).some((member) => member.id === accountId);
-  if (!nativeMatch && !apiMatch) return false;
-  await writeAccountBindings([`task:${sessionId}`], ref.kind, accountId, ref.providerId);
+  if (!readAccountBinding(`task:${sessionId}`, ref.kind)) return false;
+  await deleteAccountBindings([`task:${sessionId}`], ref.kind);
   return true;
 }
 
-/** Complete cached identity set of this provider, for presentation on the owner's devices.
- * Unknown, paused, signed-out and historical-only accounts never imply equivalence.
- */
 export function subscriptionProviderAccountKeys(providerId: string): string[] | undefined {
   const found = poolFor(providerId);
   if (!found || found.off) return undefined;
@@ -1772,7 +2057,6 @@ export function subscriptionProviderAccountKeys(providerId: string): string[] | 
   return [...new Set(keys)].sort();
 }
 
-/** The legacy default adapter's auth boundary invalidates only its own pool slot. */
 export function resetDefaultSubscriptionCodexDiscovery(authenticated: boolean): void {
   if (!readPool('openai')) return;
   const state = currentRuntime();
@@ -1789,7 +2073,6 @@ export function resetDefaultSubscriptionCodexDiscovery(authenticated: boolean): 
   noteSignInEvidence(state, 'openai', previous, state.cache.get(keyOf('openai', 'default')));
 }
 
-/** The native CLI login listener owns only the default profile, even when it was moved. */
 export function resetDefaultSubscriptionClaudeDiscovery(authenticated: boolean): void {
   if (!readPool('anthropic')) return;
   const state = currentRuntime();
@@ -1802,8 +2085,6 @@ export function resetDefaultSubscriptionClaudeDiscovery(authenticated: boolean):
   noteSignInEvidence(state, 'anthropic', previous, state.cache.get(keyOf('anthropic', 'default')));
 }
 
-/** Read SDK membership on every saved Claude profile, without borrowing the default login or
- * reserving task concurrency. Only the same owner/login may retain its last successful result. */
 export async function refreshSubscriptionPoolClaudeModels(force = false, providerId?: string): Promise<boolean> {
   const state = currentRuntime();
   const probe = claudeModelProbe;
@@ -1881,8 +2162,6 @@ export async function refreshSubscriptionPoolClaudeModels(force = false, provide
   });
 }
 
-/** null preserves existing native metadata before a usable account discovery;
- * [] means there is no authenticated account eligible to publish membership. */
 export function readSubscriptionPoolClaudeModels(
   providerId = 'anthropic', options: SubscriptionCatalogAccountOptions = {},
 ): readonly CatalogModel[] | null {
@@ -1908,9 +2187,6 @@ export function readSubscriptionPoolClaudeModels(
     }
     for (const model of snapshot.models) if (!models.has(model.id)) models.set(model.id, model);
   }
-  // An upgrade has no per-account memory cache yet. Retain the provider's existing
-  // metadata until discovery succeeds, rather than turning a pending/failed SDK read
-  // into an empty allowlist for remote task recovery. This does not bypass auth/grants.
   if (models.size === 0 && discoveryUnavailable) return null;
   const next = [...models.values()];
   const catalogs = state.claudeCatalogs ??= new Map();
@@ -1921,9 +2197,118 @@ export function readSubscriptionPoolClaudeModels(
   return next;
 }
 
-/** Owner-local model/list discovery; shares the account snapshot lifetime and in-flight work.
- * No inference or credential copying. Never publish a partial pagination result or a late login.
- */
+interface CodexSourceModelRefreshOptions {
+  providerId: string;
+  credentialMode: 'oauth-bearer';
+  assertCurrent?: () => void;
+}
+
+export async function refreshCodexSourceModels(
+  options: CodexSourceModelRefreshOptions,
+  refresh: (options: CodexSourceModelRefreshOptions) => Promise<boolean>,
+): Promise<boolean> {
+  const { providerId } = options;
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  const pool = readPool('openai');
+  if (!pool || ref?.kind !== 'openai' || ref.apiKey || providerId === 'openai') return refresh(options);
+  const members = providerAccounts('openai', pool.accounts, providerId);
+  const usesExistingPath = ref.created
+    ? !members.some(account => readLegacyCodexProviderId(account.id))
+    : members.every(account => readLegacyCodexProviderId(account.id) === providerId);
+  if (usesExistingPath) return refresh(options);
+
+  const state = currentRuntime();
+  await refreshSubscriptionPool(providerId);
+  assertOwner(state);
+  options.assertCurrent?.();
+  const bound = readBoundSubscriptionAccountIds('openai');
+  const canQueryPaused = (id: string) => {
+    const legacyId = readLegacyCodexProviderId(id);
+    return legacyId ? legacyId === providerId : ref.created === true && bound.has(id);
+  };
+  const availableAccount = (id: string) => {
+    const latest = readPool('openai');
+    const info = state.cache.get(keyOf('openai', id));
+    const loggingIn = [...state.logins].some(([key, login]) => key.startsWith('openai:') && login.accountId === id);
+    return latest?.accounts.some(account => account.id === id && (!account.paused || canQueryPaused(id)))
+      && !disconnectedFor(latest, 'openai', id) && accountProviderId('openai', id) === providerId
+      && info?.auth.authenticated && !info.unavailable && !loggingIn ? info : undefined;
+  };
+  const targets = providerAccounts('openai', readPool('openai')?.accounts ?? [], providerId).flatMap(({ id }) => {
+    const info = availableAccount(id);
+    if (!info) return [];
+    const legacyId = readLegacyCodexProviderId(id);
+    const assertCurrent = () => {
+      assertOwner(state);
+      options.assertCurrent?.();
+      const latest = availableAccount(id);
+      if (!isCurrentRuntime(state) || !latest || latest.auth.identity !== info.auth.identity
+        || latest.accountKey !== info.accountKey || readLegacyCodexProviderId(id) !== legacyId)
+        throw new Error('Subscription account changed during model discovery');
+    };
+    return [{ id, legacyId, assertCurrent }];
+  });
+  const nativeIds = ref.created ? undefined
+    : new Set(targets.filter(target => !target.legacyId).map(target => target.id));
+  const results = await Promise.allSettled([
+    ...(!nativeIds || nativeIds.size ? [refreshSubscriptionPoolCodexModels(true, providerId, nativeIds).then(() => true)] : []),
+    ...targets.flatMap(({ legacyId, assertCurrent }) => legacyId
+      ? [refresh({ ...options, providerId: legacyId, assertCurrent })] : []),
+  ]);
+  for (const target of targets) target.assertCurrent();
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed) throw failed.reason;
+  return targets.length > 0 && results.every(result => result.status === 'fulfilled' && result.value)
+    && !hasUnavailableSubscriptionPoolAccount(providerId);
+}
+
+export async function rediscoverSubscriptionPoolCodexModels(
+  providerId: string,
+  refreshLegacy: (providerId: string, assertCurrent: () => void) => Promise<boolean>,
+): Promise<boolean> {
+  const state = currentRuntime();
+  await refreshSubscriptionPool(providerId);
+  assertOwner(state);
+  const found = poolFor(providerId);
+  if (!found || found.kind !== 'openai' || found.off) return false;
+  const available = (id: string) => {
+    const info = state.cache.get(keyOf('openai', id));
+    return info?.auth.authenticated && !info.unavailable &&
+      ![...state.logins].some(([key, login]) => key.startsWith('openai:') && login.accountId === id);
+  };
+  const historical = readBoundSubscriptionAccountIds('openai');
+  const active = servingAccounts(found).filter(account => {
+    const legacyId = readLegacyCodexProviderId(account.id);
+    return (!account.paused || (!legacyId && historical.has(account.id)))
+      && !disconnectedFor(found.pool, 'openai', account.id)
+      && accountProviderId('openai', account.id) === providerId && available(account.id);
+  });
+  const legacy = active.flatMap(({ id }) => {
+    const original = readLegacyCodexProviderId(id);
+    if (!original) return [];
+    const auth = state.cache.get(keyOf('openai', id))?.auth;
+    const directory = directoryFor('openai', id);
+    const assertCurrent = () => {
+      assertOwner(state);
+      const pool = readPool('openai');
+      if (!isCurrentRuntime(state) || !pool?.accounts.some(account => account.id === id && !account.paused)
+        || disconnectedFor(pool, 'openai', id) || accountProviderId('openai', id) !== providerId
+        || readLegacyCodexProviderId(id) !== original || directoryFor('openai', id) !== directory
+        || !available(id) || state.cache.get(keyOf('openai', id))?.auth !== auth)
+        throw new Error('Subscription account changed during model discovery');
+    };
+    return [{ original, assertCurrent }];
+  });
+  const [, ...applied] = await Promise.all([
+    refreshSubscriptionPoolCodexModels(true, providerId),
+    ...legacy.map(({ original, assertCurrent }) => refreshLegacy(original, assertCurrent)),
+  ]);
+  assertOwner(state);
+  for (const account of legacy) account.assertCurrent();
+  return active.length > 0 && applied.every(Boolean)
+    && hasConnectedSubscriptionPool(providerId) && !hasUnavailableSubscriptionPoolAccount(providerId);
+}
+
 export async function refreshSubscriptionPoolCodexModels(
   force = false,
   providerId?: string,
@@ -1942,7 +2327,6 @@ export async function refreshSubscriptionPoolCodexModels(
     const loggingIn = () => [...state.logins].some(([key, login]) => key.startsWith('openai:') && login.accountId === id);
     const info = state.cache.get(keyOf('openai', id));
     if (info?.unavailable && info.lastConfirmed && !loggingIn()) {
-      // model/list would fail the same way: keep the confirmed list, or restore the saved one.
       await restoreConfirmedCodexModels(state, id, info);
       return;
     }
@@ -1971,7 +2355,7 @@ export async function refreshSubscriptionPoolCodexModels(
     refreshId ??= randomUUID();
     const startedAt = Date.now();
     const sameAccount = sameCodexModelAccount(previous, info);
-    const lastVerified = async () => {
+    const lastSnapshot = async () => {
       if (sameAccount && previous?.confirmedAt !== undefined) return previous;
       if (info.accountKey) {
         try { return await restoreCodexModelSnapshot(id, info.accountKey); }
@@ -1981,13 +2365,10 @@ export async function refreshSubscriptionPoolCodexModels(
     };
     const readModels = async () => {
       try {
-        // Publish only an owner/workspace-bound successful snapshot while the native
-        // probe is pending. A CLI cache alone cannot establish this account's membership.
-        const restored = await lastVerified();
+        const restored = await lastSnapshot();
         if (!isCurrent()) return;
         if (restored && (!sameAccount || previous?.confirmedAt === undefined)) {
-          state.codexModels.set(id, { auth, accountKey: info.accountKey, models: restored.models,
-            confirmedAt: restored.confirmedAt, failedAt: startedAt });
+          state.codexModels.set(id, { ...restored, auth, accountKey: info.accountKey, failedAt: startedAt });
           publishCodexCatalogChange(state, refreshId);
         }
         const models: CodexModelListItem[] = [];
@@ -2009,8 +2390,6 @@ export async function refreshSubscriptionPoolCodexModels(
           if (next) cursors.add(next);
           cursor = next;
         } while (cursor !== null);
-        // model/list owns membership/tiers; only this same profile's cache can
-        // supply windows and image inputs that the live protocol does not report.
         const nativeCache = await readFile(path.join(directory, 'models_cache.json'), 'utf8')
           .then(raw => JSON.parse(raw)).catch(() => null);
         const cached = new Map(mapCodexModelsToCatalog(nativeCache).map(model => [model.id, model]));
@@ -2030,36 +2409,47 @@ export async function refreshSubscriptionPoolCodexModels(
           };
         });
         const confirmedAt = Date.now();
-        // Repeated fallback RPC replies are not independent proof of removal.
-        // Keep the last account-bound success while the native cache contradicts
-        // a nonempty response; a later consistent response can confirm contraction.
-        // An explicit empty RPC list retains its authoritative empty semantics.
         const reported = new Set(mapped.map(model => model.id));
+        let displayBaseline = restored;
+        if (restored?.retainedDisplay) {
+          const currentIds = new Set(restored.models.map(model => model.id));
+          const historical = restored.retainedDisplay.models.filter(model => !currentIds.has(model.id));
+          displayBaseline = {
+            models: [...restored.models, ...historical].slice(0, CODEX_MODEL_MAX_ITEMS),
+            confirmedAt: restored.retainedDisplay.confirmedAt,
+          };
+        }
+        const priorIds = new Set(displayBaseline?.models.map(model => model.id));
+        const cachelessContraction = nativeCache === null && reported.size > 0
+          && reported.size < priorIds.size && [...reported].every(id => priorIds.has(id));
         const differsFromDisk = mapped.length > 0 && [...cached.keys()].some(model => !reported.has(model));
         const needsConfirmation = differsFromDisk && (restored
           ? restored.models.some(model => cached.has(model.id) && !reported.has(model.id))
           : Number.isFinite(Date.parse(nativeCache?.fetched_at)));
+        const displayContradicted = differsFromDisk && restored?.retainedDisplay?.models
+          .some(model => cached.has(model.id) && !reported.has(model.id));
+        const retainedDisplay = displayBaseline?.confirmedAt !== undefined && (cachelessContraction || displayContradicted)
+          ? { models: displayBaseline.models, confirmedAt: displayBaseline.confirmedAt } : undefined;
         if (needsConfirmation) {
-          // An uncertain removal does not invalidate additions present in both
-          // the live reply and this profile's cache. Keep the durable baseline
-          // until we can confirm the whole list.
-          const priorIds = new Set(restored?.models.map(model => model.id));
+          const restoredIds = new Set(restored?.models.map(model => model.id));
           const visible = restored
-            ? [...restored.models, ...mapped.filter(model => cached.has(model.id) && !priorIds.has(model.id))]
+            ? [...restored.models, ...mapped.filter(model => cached.has(model.id) && !restoredIds.has(model.id))]
             : mapped;
-          state.codexModels.set(id, { auth, accountKey: info.accountKey, models: visible,
+          state.codexModels.set(id, { auth, accountKey: info.accountKey, models: visible, retainedDisplay,
             confirmedAt: restored?.confirmedAt, failedAt: confirmedAt });
           log.info('Codex model list differs from cached membership; awaiting confirmation', { refreshId,
             reportedCount: mapped.length, publishedCount: visible.length, confirmedAt: restored?.confirmedAt });
           return;
         }
-        const snapshot: CodexModelSnapshot = { auth, accountKey: info.accountKey, models: mapped, confirmedAt };
+        const snapshot: CodexModelSnapshot & { confirmedAt: number } = {
+          auth, accountKey: info.accountKey, models: mapped, confirmedAt, retainedDisplay,
+        };
         state.codexModels.set(id, snapshot);
         if (info.accountKey && (!sameAccount || !isDeepStrictEqual(previous?.models, mapped)
-          || previous?.confirmedAt === undefined || previous.failedAt !== undefined || previous.needsSave)) {
-          // A live success and a durable save have separate outcomes. Retry only on an existing refresh.
+          || previous?.confirmedAt === undefined || previous.failedAt !== undefined || previous.needsSave
+          || !isDeepStrictEqual(previous.retainedDisplay, retainedDisplay))) {
           snapshot.needsSave = true;
-          flight.saving = saveCodexModelSnapshot(id, info.accountKey, mapped, confirmedAt, isCurrent)
+          flight.saving = saveCodexModelSnapshot(id, info.accountKey, snapshot, isCurrent)
             .then(saved => { if (saved) delete snapshot.needsSave; })
             .catch(() => { log.warn('could not save Codex model snapshot', { refreshId }); });
           await flight.saving;
@@ -2068,14 +2458,13 @@ export async function refreshSubscriptionPoolCodexModels(
           previousCount: sameAccount ? previous?.models.length : undefined, publishedCount: mapped.length,
           cachedCount: cached.size, elapsedMs: confirmedAt - startedAt });
       } catch (error) {
-        // Failure is retryable evidence, not an authoritative empty list. Only
-        // this same login may retain its verified list or its last live report.
         if (!isCurrent()) return;
-        const retained = await lastVerified() ?? (sameAccount ? previous : undefined);
+        const retained = await lastSnapshot() ?? (sameAccount ? previous : undefined);
         if (!isCurrent()) return;
         const source = !retained ? 'unconfirmed' : retained === previous ? 'memory' : 'disk';
         const unreachable = isAccountServiceUnreachable(error);
         state.codexModels.set(id, { auth, accountKey: info.accountKey, models: retained?.models ?? [],
+          retainedDisplay: retained?.retainedDisplay,
           confirmedAt: retained?.confirmedAt, failedAt: Date.now(), ...(unreachable ? { unreachable: true as const } : {}) });
         log.warn('subscription account model read failed', {
           refreshId, source, publishedCount: retained?.models.length ?? 0, confirmedAt: retained?.confirmedAt,
@@ -2095,9 +2484,6 @@ export async function refreshSubscriptionPoolCodexModels(
   publishCodexCatalogChange(state, refreshId);
 }
 
-/** null preserves pre-pool discovery; [] is authoritative empty membership.
- * Imported connections are projected separately with their original route authorization.
- */
 export function readSubscriptionPoolCodexModels(
   providerId = 'openai', options: SubscriptionCatalogAccountOptions = {},
 ): readonly CatalogModel[] | null {
@@ -2105,6 +2491,7 @@ export function readSubscriptionPoolCodexModels(
   if (!found || found.kind !== 'openai') return null;
   const state = currentRuntime();
   const models = new Map<string, CatalogModel>();
+  const retainedDisplayModels = new Map<string, CatalogModel>();
   const historical = options.includeBoundAccounts ? readProviderBoundAccountIds('openai', providerId) : new Set<string>();
   const serving = new Set(servingAccounts(found).map(account => account.id));
   const accounts = found.pool.accounts.filter(account => serving.has(account.id) || historical.has(account.id));
@@ -2115,8 +2502,14 @@ export function readSubscriptionPoolCodexModels(
     const shown = subscriptionCatalogSignIn(state.cache.get(keyOf('openai', account.id)), options);
     const snapshot = state.codexModels.get(account.id);
     if (!shown?.auth.authenticated || !snapshot || !sameCodexModelAccount(snapshot, shown)) continue;
+    const display = options.includeLastConfirmed && !options.includeBoundAccounts
+      ? snapshot.retainedDisplay : undefined;
     for (const model of snapshot.models) if (!models.has(model.id)) models.set(model.id, model);
+    for (const model of display?.models ?? []) {
+      if (!retainedDisplayModels.has(model.id)) retainedDisplayModels.set(model.id, model);
+    }
   }
+  for (const [id, model] of retainedDisplayModels) if (!models.has(id)) models.set(id, model);
   const next = [...models.values()];
   const catalogs = state.codexCatalogs ??= new Map();
   const cacheKey = `${providerId}:${options.includeBoundAccounts ? 'bound' : options.includeLastConfirmed ? 'display' : 'current'}`;
@@ -2125,8 +2518,6 @@ export function readSubscriptionPoolCodexModels(
   catalogs.set(cacheKey, next);
   return next;
 }
-/** Oldest confirmed list still contributing to a partial provider snapshot, including a list kept
- * while its account cannot be read. */
 export function lastConfirmedSubscriptionModelsAt(providerId: string): number | undefined {
   const found = poolFor(providerId);
   if (!found || found.off) return;
@@ -2139,6 +2530,11 @@ export function lastConfirmedSubscriptionModelsAt(providerId: string): number | 
     if (!shown?.auth.authenticated) continue;
     if (found.kind === 'openai') {
       const models = state.codexModels.get(account.id);
+      const retained = models?.retainedDisplay;
+      if (retained && sameCodexModelAccount(models, shown)) {
+        times.push(retained.confirmedAt);
+        continue;
+      }
       if ((models?.failedAt !== undefined || info?.unavailable) && models?.confirmedAt !== undefined
         && sameCodexModelAccount(models, shown)) times.push(models.confirmedAt);
     } else {
@@ -2151,18 +2547,15 @@ export function lastConfirmedSubscriptionModelsAt(providerId: string): number | 
   return times.length ? Math.min(...times) : undefined;
 }
 
-/** Cached read evidence only; disconnected/unconfigured/paused pools never request UI recovery. */
 export function hasUnavailableSubscriptionPoolAccount(providerId: string): boolean {
   return subscriptionPoolReadIssues(providerId).length > 0;
 }
 
-/** Every account whose models could not be read failed to reach its service (network, DNS, proxy). */
 export function isSubscriptionPoolReadUnreachable(providerId: string): boolean {
   const issues = subscriptionPoolReadIssues(providerId);
   return issues.length > 0 && issues.every(issue => issue === 'unreachable');
 }
 
-/** One entry per serving account whose model list is not current: why it is not. */
 function subscriptionPoolReadIssues(providerId: string): Array<'unreachable' | 'unconfirmed'> {
   const found = poolFor(providerId);
   if (!found || found.off) return [];
@@ -2185,18 +2578,18 @@ function subscriptionPoolReadIssues(providerId: string): Array<'unreachable' | '
   return issues;
 }
 
-/** Native account membership is independent of the supplier's union. Imported
- * connections retain their original route/permission gate instead of this list.
- */
-function codexAccountSupportsModel(state: OwnerRuntime, id: string, model: string | undefined): boolean {
-  if (!model || readLegacyCodexProviderId(id)) return true;
+function codexAccountModel(state: OwnerRuntime, id: string, model: string): CatalogModel | undefined {
   const info = state.cache.get(keyOf('openai', id));
   const catalog = state.codexModels.get(id);
-  return !!info?.auth.authenticated && !!catalog
-    && sameCodexModelAccount(catalog, info)
-    && catalog.models.some(entry => entry.id === model.replace(/^chatgpt\//, ''));
+  if (!info?.auth.authenticated || !catalog || !sameCodexModelAccount(catalog, info)) return undefined;
+  const modelId = model.replace(/^chatgpt\//, '');
+  return catalog.models.find(entry => entry.id === modelId);
 }
-/** Keep the list confirmed for an unreadable account; after a restart, load the one saved for it. */
+
+function codexAccountSupportsModel(state: OwnerRuntime, id: string, model: string | undefined): boolean {
+  if (!model || readLegacyCodexProviderId(id)) return true;
+  return !!codexAccountModel(state, id, model);
+}
 async function restoreConfirmedCodexModels(state: OwnerRuntime, id: string, info: AccountSnapshot): Promise<void> {
   const confirmed = info.lastConfirmed!;
   if (sameCodexModelAccount(state.codexModels.get(id), confirmed) || !confirmed.accountKey) return;
@@ -2205,19 +2598,16 @@ async function restoreConfirmedCodexModels(state: OwnerRuntime, id: string, info
   catch { log.warn('could not restore Codex model snapshot'); return; }
   if (!saved || !isCurrentRuntime(state) || state.cache.get(keyOf('openai', id)) !== info) return;
   state.codexModels.set(id, { auth: confirmed.auth, accountKey: confirmed.accountKey, models: saved.models,
-    confirmedAt: saved.confirmedAt, failedAt: Date.now() });
+    confirmedAt: saved.confirmedAt, retainedDisplay: saved.retainedDisplay, failedAt: Date.now() });
 }
 
-/** The saved list of a slot that is now signed out must not reappear as an offline sign-in. */
 async function clearSignedOutCodexModels(state: OwnerRuntime, id: string, stillSignedOut: () => boolean): Promise<void> {
-  // Wait for an already-started rename before removing its destination.
   await state.codexModelFlights.get(id)?.saving;
   if (!isCurrentRuntime(state) || !stillSignedOut()) return;
   try { await clearCodexModelSnapshot(id); }
   catch { log.warn('could not clear signed-out Codex account model snapshot'); }
 }
 
-/** After a restart, a list saved for this slot stands in for the sign-in it was read with. */
 async function savedCodexSignIn(id: string, identity: string | undefined): Promise<AccountSnapshot['lastConfirmed']> {
   try {
     const accountKey = await readSavedCodexModelAccount(id);
@@ -2231,7 +2621,6 @@ async function savedCodexSignIn(id: string, identity: string | undefined): Promi
 async function discardRemovedAccountModels(state: OwnerRuntime, provider: SubscriptionProvider, id: string): Promise<void> {
   if (provider !== 'openai') return;
   state.codexModels.delete(id);
-  // Wait for an already-started rename before removing its destination.
   await state.codexModelFlights.get(id)?.saving;
   assertOwner(state);
   if (readPool('openai')?.accounts.some(account => account.id === id)) return;
@@ -2246,6 +2635,10 @@ export async function disconnectSubscriptionPool(provider: SubscriptionProvider)
   for (const [key, login] of state.logins) if (key.startsWith(provider + ':')) login.abort.abort();
   await updatePool(provider, (pool) => ({ ...pool, disconnected: true }));
   assertOwner(state);
+  if (provider === 'openai') {
+    const members = providerAccounts(provider, readPool(provider)?.accounts ?? [], provider);
+    revokeOpenAiAccounts(state.owner, new Set(members.map(account => account.id)));
+  }
   changed(provider);
 }
 export function refreshSubscriptionPool(
@@ -2254,9 +2647,6 @@ export function refreshSubscriptionPool(
 ): Promise<SubscriptionPoolView> {
   return readSubscriptionPoolView(providerId, false, undefined, forceUsage);
 }
-/** Outer groups see the next usable account's quota, not an exhausted default.
- * No identity, directory, credentials, or account identifiers cross this boundary.
- */
 export function readLegacySubscriptionPoolUsage(
   provider: SubscriptionProvider,
   providerId?: string,
@@ -2271,10 +2661,6 @@ export function readLegacySubscriptionPoolUsage(
   return readSubscriptionPoolUsage(target);
 }
 
-/** Quota errors belong to a task's pinned account, including paused accounts.
- * Unbound pre-pool sessions retain their original default reader; removed or
- * disconnected bound accounts must never borrow another account's reset time.
- */
 export async function readSubscriptionSessionUsage(provider: SubscriptionProvider, nativeSessionId: string): Promise<Usage | null | undefined> {
   const state = currentRuntime();
   assertOwner(state);
@@ -2293,16 +2679,10 @@ export async function readSubscriptionSessionUsage(provider: SubscriptionProvide
   return info.usage ?? null;
 }
 
-/**
- * Local task-scoped usage snapshot for usage-limit reset lookup.
- * Follows the same binding order as resume (task id -> native session id ->
- * pinned merged account), and falls back to the provider's own pool only when
- * the task has no recorded account binding yet.
- */
 export async function readSubscriptionTaskUsage(
   provider: SubscriptionProvider,
   keys: { sessionId?: string | null; nativeSessionId?: string | null; providerId?: string | null },
-  options: { fresh?: boolean } = {},
+  options: { fresh?: boolean; boundOnly?: boolean } = {},
 ): Promise<Usage | null | undefined> {
   const state = currentRuntime();
   assertOwner(state);
@@ -2313,6 +2693,10 @@ export async function readSubscriptionTaskUsage(
   const binding = bindingKey ? readAccountBinding(bindingKey, provider) : undefined;
   const fresh = options.fresh === true;
   if (binding && bindingKey) {
+    const route = options.boundOnly ? resolveSubscriptionPoolProvider(keys.providerId) : null;
+    if (options.boundOnly && (!route || route.kind !== provider
+      || (route.providerId !== (binding.via ?? provider)
+        && route.providerId !== accountProviderId(provider, binding.accountId)))) return undefined;
     const current = () => {
       const pool = readPool(provider);
       return !!pool && !disconnectedFor(pool, provider, binding.accountId)
@@ -2326,6 +2710,7 @@ export async function readSubscriptionTaskUsage(
     if (!current() || !info.auth.authenticated) return null;
     return info.usage ?? null;
   }
+  if (options.boundOnly) return undefined;
   const routeId = keys.providerId || provider;
   const found = poolFor(routeId);
   if (!found || found.kind !== provider || found.ref.apiKey) return undefined;
@@ -2346,24 +2731,41 @@ export async function readSubscriptionTaskUsage(
     if (!current() || !info.auth.authenticated) return null;
     return info.usage ?? null;
   }
-  // Pre-pool sessions on a built-in provider carry a native session id without a pool
-  // binding and keep resuming on the CLI default account. Return undefined so callers
-  // use the default account reader instead of picking another pool member.
   if (routeId === provider && keys.nativeSessionId) return undefined;
   return readSubscriptionPoolUsage(routeId, options);
 }
 
-/**
- * Why a bound account should give up this model before the next send:
- * - `unusable`: it remembers a real failure (cooling), is signed out, lacks the model, or its
- *   Claude quota snapshot is exhausted;
- * - `plan-exhausted`: a ChatGPT account whose trusted plan window for the model is used up. Upstream
- *   may still run it on credits, so it only moves to an account with plan quota left and otherwise
- *   keeps the task (subscription-account-pools.md「ChatGPT 套餐用完先换号」, 2026-11-24).
- * Unknown quota is not exhaustion. Paused or removed accounts are not judged here.
- * Runs before every send, so it only reads what this owner already knows (failures, the cached
- * snapshot kept fresh by quota events and list reads) and never waits for the native CLI.
- */
+export async function readBoundSubscriptionBelowReserve(
+  providerId: string, sessionId: string, model: string, reservePercent: number, nativeSessionId?: string | null,
+): Promise<boolean | undefined> {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref) return undefined;
+  if (ref.apiKey) return false;
+  if (ref.kind === 'openai') {
+    const binding = readAccountBinding(`task:${sessionId}`, ref.kind)
+      ?? (nativeSessionId ? readAccountBinding(`native:${nativeSessionId}`, ref.kind) : undefined);
+    const api = binding ? apiKeyPoolMember(binding.accountId) : undefined;
+    if (api?.providerId === ref.providerId) return false;
+  }
+  const usage = await readSubscriptionTaskUsage(ref.kind, {
+    sessionId, nativeSessionId, providerId,
+  }, { boundOnly: true });
+  if (!usage) return undefined;
+  return poolBoundBelowReserve(ref.kind, usage, model, reservePercent, Date.now());
+}
+
+function runtimeWithSwitchableSibling(provider: SubscriptionProvider, accountId: string): OwnerRuntime | null {
+  const pool = readPool(provider);
+  if (!pool || disconnectedFor(pool, provider, accountId)) return null;
+  if (!pool.accounts.some((account) => account.id === accountId && !account.paused)) return null;
+  const state = currentRuntime();
+  const siblings = accountSiblings(provider, pool.accounts, accountId).filter((account) => !account.paused);
+  const keys = provider === 'openai'
+    ? apiKeyPoolMembers(accountProviderId(provider, accountId)).filter((member) => !member.paused)
+    : [];
+  return accountProfileGroups(state, provider, [...siblings, ...keys]).length < 2 ? null : state;
+}
+
 export function readSubscriptionAccountBlockReason(
   provider: SubscriptionProvider,
   accountId: string,
@@ -2372,16 +2774,8 @@ export function readSubscriptionAccountBlockReason(
 ): 'unusable' | 'plan-exhausted' | null {
   const api = provider === 'openai' ? apiKeyPoolMember(accountId) : undefined;
   if (api) return isOpenAiGroupAccountUnavailable(api.connectionId, agent ?? (model?.startsWith('chatgpt/') ? 'pi' : 'codex')) ? 'unusable' : null;
-  const pool = readPool(provider);
-  // Only accounts sharing the task account's provider can take over; a provider with a single
-  // account (an independent connection) never moves its tasks (subscription-account-pools.md).
-  if (!pool || disconnectedFor(pool, provider, accountId)) return null;
-  if (!pool.accounts.some((account) => account.id === accountId && !account.paused)) return null;
-  const state = currentRuntime();
-  const siblings = accountSiblings(provider, pool.accounts, accountId);
-  const keys = provider === 'openai' ? apiKeyPoolMembers(accountProviderId(provider, accountId)) : [];
-  // The allocator separately confirms the replacement's grants and admission.
-  if (accountProfileGroups(state, provider, [...siblings, ...keys]).length < 2) return null;
+  const state = runtimeWithSwitchableSibling(provider, accountId);
+  if (!state) return null;
   if (accountCooling(state, provider, accountId, model)) return 'unusable';
   const info = state.cache.get(keyOf(provider, accountId));
   if (!info || info.unavailable) return null;
@@ -2396,7 +2790,14 @@ export function readSubscriptionAccountBlockReason(
   return provider === 'openai' ? 'plan-exhausted' : 'unusable';
 }
 
-/** Whether the bound account should hand this task to another account before sending. */
+export function prepareClaudeUsageRefreshForFailover(accountId: string): (() => Promise<void>) | undefined {
+  const state = runtimeWithSwitchableSibling('anthropic', accountId);
+  if (!state) return undefined;
+  const usage = state.cache.get(keyOf('anthropic', accountId))?.usage?.claudeUsage;
+  if (providerGroupUsageSnapshot(usage, Date.now())) return undefined;
+  return async () => { await snapshot(state, 'anthropic', accountId); };
+}
+
 export function readSubscriptionAccountBlocked(
   provider: SubscriptionProvider,
   accountId: string,
@@ -2406,25 +2807,19 @@ export function readSubscriptionAccountBlocked(
   return readSubscriptionAccountBlockReason(provider, accountId, model, agent) !== null;
 }
 
-/** A positive result can retire a member/model cooldown, so unknown quota is
- * not enough. This never selects/binds an account or changes an existing task. */
 export async function readSubscriptionPoolModelAvailability(
   providerId: string,
   model: string,
-  /** ownComputer：远程读取来自自己的其他电脑(不是受邀者)。 */
   options: { remote?: boolean; ownComputer?: boolean } = {},
 ): Promise<boolean | null> {
   const found = poolFor(providerId);
   if (!found) return null;
   const { kind: provider, pool, ref } = found;
-  // The provider's own accounts only, as new assignments use them.
   const members = providerAccounts(provider, pool.accounts, ref.providerId);
   if (members.length < 2) return null;
   if (found.off) return false;
   const state = currentRuntime();
   const infos = await Promise.all(members.map((a) => snapshot(state, provider, a.id)));
-  // Match new-account allocation without loading remote-access dependencies for
-  // unrelated providers. Check current grants after the asynchronous quota read.
   const legacyAccess = provider === 'openai' ? await import('./legacyAccountAccess.js') : null;
   if (provider === 'openai') await refreshSubscriptionPoolCodexModels(false, undefined, new Set(members.map(account => account.id)));
   assertOwner(state);
@@ -2437,37 +2832,30 @@ export async function readSubscriptionPoolModelAvailability(
     const index = members.findIndex((a) => a.id === account.id);
     if (index < 0) return false;
     const info = infos[index];
-    if (account.paused || !info?.auth.authenticated || info.unavailable
-      || accountCooling(state, provider, account.id, model)
-      || [...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === account.id)
-      || (account.id === 'default' && !defaultAccountBound(provider))) return false;
-    const imported = provider === 'openai' ? readLegacyCodexProviderId(account.id) : undefined;
-    if (provider === 'openai' && !codexAccountSupportsModel(state, account.id, model)) return false;
-    if (imported && !legacyAccess?.legacyCodexAccountCanRun(imported, model, {
-      remote: options.remote === true, ownComputer: options.ownComputer === true, newRoute: true,
-    })) return false;
-    const usage = providerGroupMemberUsageState(info.usage ?? {},
-      provider === 'openai' ? model.replace(/^chatgpt\//, '') : model,
-      Date.now(), provider === 'openai' ? 'codex' : 'claude-code');
-    return (provider === 'openai' || !usage.limited) && usage.quota !== null;
+    return poolAccountModelAvailable({
+      provider, model, now: Date.now(), paused: account.paused,
+      facts: info ? { authenticated: info.auth.authenticated, unavailable: info.unavailable, usage: info.usage } : null,
+      cooled: () => !!accountCooling(state, provider, account.id, model),
+      signingIn: () => [...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === account.id),
+      defaultUnbound: () => account.id === 'default' && !defaultAccountBound(provider),
+      supportsModel: () => codexAccountSupportsModel(state, account.id, model),
+      legacyAllowed: () => {
+        const imported = provider === 'openai' ? readLegacyCodexProviderId(account.id) : undefined;
+        return !imported || !!legacyAccess?.legacyCodexAccountCanRun(imported, model, {
+          remote: options.remote === true, ownComputer: options.ownComputer === true, newRoute: true,
+        });
+      },
+    });
   });
 }
 
 const ACCOUNT_SWITCH_PROBE_BUDGET_MS = 2_000;
 
-/**
- * The account an existing task is pinned to, for the task's usage display (model list and
- * the usage under the composer). Bindings are looked up in the same order a resume uses, so the
- * display never names the default or the next pool pick instead of the task's own account.
- */
 export async function readSubscriptionSessionAccount(
   provider: SubscriptionProvider,
   keys: { sessionId?: string; nativeSessionId?: string; model?: string; legacyProviderId?: string; routeProviderId?: string },
-  /** ownComputer：远程读取来自自己的其他电脑(不是受邀者)。 */
   options: { remote?: boolean; ownComputer?: boolean } = {},
 ): Promise<SubscriptionSessionAccountView> {
-  // Replacement admission is optional. Share a short budget with the original bound-account
-  // read so a slow original read never starts another long CLI wait before returning its view.
   const switchDeadline = performance.now() + ACCOUNT_SWITCH_PROBE_BUDGET_MS;
   const state = currentRuntime();
   assertOwner(state);
@@ -2480,12 +2868,8 @@ export async function readSubscriptionSessionAccount(
   const legacyAccountId = provider === 'openai' && keys.legacyProviderId
     ? readLegacyCodexAccountId(keys.legacyProviderId) : undefined;
   const apiAlias = provider === 'openai' && keys.legacyProviderId ? apiKeyMemberForConnection(requestedRoute) : undefined;
-  // Only a connection still merged into OpenAI may be offered the merged route; a connection whose
-  // account belongs to it again is an independent provider and keeps its tasks (2026-11-13).
   const pinnedLegacyAccountId = legacyAccountId && !providerAccounts(provider, pool.accounts, requestedRoute).length
     ? legacyAccountId : undefined;
-  // Only the executing computer can resolve its aliases. Both the original route and the
-  // merged destination must still admit this own-computer task; old or unrelated ids do not.
   const legacyRouteAdmits = () => !!keys.legacyProviderId && !!keys.model
     && options.remote === true && options.ownComputer === true && (apiAlias
       ? apiKeyMemberForConnection(requestedRoute)?.id === apiAlias.id
@@ -2541,11 +2925,9 @@ export async function readSubscriptionSessionAccount(
     && accountProviderId(provider, binding.accountId) !== requestedRoute)
     return { providerId: provider, state: 'unavailable', ...routeEcho,
       ...(await canReplace(binding.accountId, requestedRoute) ? { replacementProviderId: requestedRoute } : {}) };
-  // With only the ordinary CLI default, the original readers are the task's account.
   const members = providerAccounts(provider, pool.accounts, requestedRoute);
   const onlyDefault =
     !pool.disconnected && members.length === 1 && members[0].id === 'default' && !members[0].paused;
-  // A pre-pool task resumes on the default account; a task that never ran is assigned next turn.
   if (!binding)
     return {
       providerId: provider,
@@ -2567,22 +2949,23 @@ export async function readSubscriptionSessionAccount(
       return { providerId: provider, state: 'unavailable' };
     return { providerId: provider, state: 'bound', ...routeEcho,
       ...(switchAvailable && sameAccountAlias && api.providerId !== requestedRoute ? { replacementProviderId: api.providerId } : {}),
-      account: { kind: 'apiKey', isDefault: false, number: members.length + apiKeyPoolMembers(api.providerId).findIndex(member => member.id === api.id) + 1,
+      account: { kind: 'apiKey', isDefault: false, number: poolSessionAccountNumber(api.providerId, api.id, members, apiKeyPoolMembers(api.providerId)),
         paused: api.paused, status: blocked ? 'unavailable' : 'ready',
         ...(blocked ? { blocked: true, switchAvailable } : api.paused ? { switchAvailable } : {}) } };
   }
-  // The task keeps its account wherever that account belongs now; number it among its own provider.
   const config = pool.accounts.find((a) => a.id === binding.accountId);
-  // This fallback number identifies the retained native history slot; computing a logical
-  // account ordinal would depend on unrelated cached identities (or require quota fan-out).
-  const index = config ? accountSiblings(provider, pool.accounts, config.id).findIndex(a => a.id === config.id) : -1;
   if (disconnectedFor(pool, provider, binding.accountId)) return { providerId: provider, state: 'unavailable' };
   if (
-    !config || index < 0 ||
+    !config ||
     (binding.accountId === 'default' && !defaultAccountBound(provider))
-  )
+  ) {
+    const destination = pinnedLegacyAccountId ? accountProviderId(provider, binding.accountId)
+      : options.remote && keys.routeProviderId && keys.model ? requestedRoute : undefined;
+    const replacement = destination && await canReplace(binding.accountId, pinnedLegacyAccountId ? undefined : destination)
+      && resolveBinding()?.accountId === binding.accountId;
     return { providerId: provider, state: 'unavailable', ...routeEcho,
-      ...(pinnedLegacyAccountId && await canReplace(binding.accountId) ? { replacementProviderId: accountProviderId(provider, binding.accountId) } : {}) };
+      ...(replacement ? { replacementProviderId: destination } : {}) };
+  }
   const info = await snapshot(state, provider, config.id);
   assertOwner(state);
   const usage = providerGroupMemberUsageState(
@@ -2591,14 +2974,9 @@ export async function readSubscriptionSessionAccount(
     Date.now(),
     provider === 'openai' ? 'codex' : 'claude-code',
   );
-  // The controller hands the task off only when a fresh start here would take another account
-  // (same judgment as the local pre-send failover). Accounts merged from a legacy connection move
-  // too (2026-11-13): a task on the `openai` route bound to one is an ordinary pool task.
   const blockReason = keys.model !== undefined && !config.paused
     ? readSubscriptionAccountBlockReason(provider, config.id, keys.model) : null;
   const blocked = blockReason !== null;
-  // Quota alone cannot authorize retiring native history. Probe actual replacement admission
-  // without reserving or rebinding, within the original query's shared budget.
   const switchAvailable = (blocked || config.paused)
     && await canReplace(config.id, undefined, blockReason === 'plan-exhausted');
   const latestPool = readPool(provider);
@@ -2608,6 +2986,9 @@ export async function readSubscriptionSessionAccount(
     || (config.id === 'default' && !defaultAccountBound(provider)))
     return { providerId: provider, state: 'unavailable' };
   const destination = accountProviderId(provider, config.id);
+  const number = poolSessionAccountNumber(destination, config.id, providerAccounts(provider, latestPool.accounts, destination),
+    provider === 'openai' ? apiKeyPoolMembers(destination) : []);
+  if (!number) return { providerId: provider, state: 'unavailable' };
   return {
     providerId: provider,
     state: 'bound',
@@ -2616,7 +2997,7 @@ export async function readSubscriptionSessionAccount(
     account: {
       ...(provider === 'openai' ? { kind: 'subscription' as const } : {}),
       isDefault: config.id === 'default',
-      number: index + 1,
+      number,
       ...(info.auth.identity ? { identity: info.auth.identity } : {}),
       ...(info.auth.plan ? { plan: info.auth.plan } : {}),
       ...(info.auth.planTier ? { planTier: info.auth.planTier } : {}),
@@ -2634,15 +3015,11 @@ export async function readSubscriptionSessionAccount(
       ...(info.auth.authenticated && info.usageAt !== undefined ? { usageUpdatedAt: info.usageAt } : {}),
       ...(blocked ? { blocked: true as const, switchAvailable } : {}),
       ...((keys.routeProviderId || keys.legacyProviderId) && config.paused ? { switchAvailable } : {}),
-      // The task follows its account (subscription-account-pools.md 任务跟着账号走). Tell the local
-      // composer where the account lives now so an emptied source is not shown as disconnected for
-      // this task; remote replies keep their existing shape.
       ...(!options.remote && destination !== requestedRoute ? { ownerProviderId: destination } : {}),
     },
   };
 }
 
-/** A share stays on its published provider, even when its original account was merged elsewhere. */
 export async function canSwitchHostedSubscriptionAccount(
   providerId: string, sessionId: string, model: string,
 ): Promise<boolean> {
@@ -2651,8 +3028,7 @@ export async function canSwitchHostedSubscriptionAccount(
   const view = await readSubscriptionSessionAccount(ref.kind, {
     sessionId, model, routeProviderId: providerId,
   }, { remote: true });
-  return view.state === 'bound' && view.account.blocked === true && view.account.switchAvailable === true
-    && (!view.replacementProviderId || view.replacementProviderId === providerId);
+  return hasSamePoolReplacement(view, providerId);
 }
 
 export async function readSubscriptionPoolUsage(
@@ -2664,8 +3040,8 @@ export async function readSubscriptionPoolUsage(
   if (found.off) return null;
   const { kind: provider, pool, ref } = found;
   const state = currentRuntime();
-  // A provider's quota comes from its own accounts only.
-  const members = providerAccounts(provider, pool.accounts, ref.providerId);
+  const members = poolDispatchOrder(ref.providerId, providerAccounts(provider, pool.accounts, ref.providerId))
+    .filter(account => provider !== 'openai' || !account.paused);
   const fresh = options.fresh === true;
   const infos = await Promise.all(members.map((a) => snapshot(state, provider, a.id, fresh, fresh)));
   assertOwner(state);
@@ -2676,22 +3052,22 @@ export async function readSubscriptionPoolUsage(
   const now = Date.now();
   const choose = (
     usageOf: (info: AccountSnapshot) => ReturnType<typeof providerGroupMemberUsageState>,
-  ) => {
+  ): { index: number; allLimited: boolean; earliestResetMs: number | null } => {
+    const usages = accounts.map((a, i) => (a ? usageOf(infos[i]) : null));
     const candidates = accounts.flatMap((a, i) => {
-      if (!a) return [];
-      const usage = usageOf(infos[i]);
+      const usage = usages[i];
+      if (!a || !usage) return [];
       return [{
         ...a,
         key: a.id,
         accountKey: infos[i].auth.authenticated && !infos[i].unavailable ? infos[i].accountKey : undefined,
         usable: infos[i].auth.authenticated && !usage.limited,
         running: state.running.get(keyOf(provider, a.id))?.size ?? 0,
-        // Quota reads reserve nothing: busy accounts still have quota. Only
-        // acquireSubscriptionAccount applies the hard concurrency admission.
         limit: Number.POSITIVE_INFINITY,
         urgency: usage.urgency,
         fiveHourTight: usage.fiveHourTight,
         fiveHourLeft: usage.fiveHourLeft,
+        ...(usage.minWindowLeft !== undefined ? { minWindowLeft: usage.minWindowLeft } : {}),
         headroom: usage.headroom,
       }];
     });
@@ -2700,9 +3076,26 @@ export async function readSubscriptionPoolUsage(
     });
     const id = pickRouteMember(grouped.candidates, providerStrategy(ref.providerId, provider, latest),
       { ...grouped, weightCounters: state.weightCounters.get(ref.providerId) }).key;
-    return id
-      ? members.findIndex((a) => a.id === id)
+    if (id) return { index: members.findIndex((a) => a.id === id), allLimited: false, earliestResetMs: null };
+    let earliestIndex = -1;
+    let earliestReset = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < accounts.length; i++) {
+      const a = accounts[i];
+      const usage = usages[i];
+      if (!a || a.paused || !infos[i].auth.authenticated || !usage) continue;
+      if (usage.resetAtMs !== null && usage.resetAtMs < earliestReset) {
+        earliestReset = usage.resetAtMs;
+        earliestIndex = i;
+      }
+    }
+    const fallbackIndex = earliestIndex >= 0
+      ? earliestIndex
       : accounts.findIndex((a, i) => a && !a.paused && infos[i].auth.authenticated);
+    return {
+      index: fallbackIndex,
+      allLimited: true,
+      earliestResetMs: Number.isFinite(earliestReset) ? earliestReset : null,
+    };
   };
   const base = choose((info) =>
     providerGroupMemberUsageState(
@@ -2712,9 +3105,9 @@ export async function readSubscriptionPoolUsage(
       provider === 'openai' ? 'codex' : 'claude-code',
     ),
   );
-  if (base < 0) return null;
+  if (base.index < 0) return null;
   if (provider === 'anthropic') {
-    const usage = infos[base].usage?.claudeUsage;
+    const usage = infos[base.index].usage?.claudeUsage;
     if (!usage) return null;
     const models = new Set(
       infos.flatMap(
@@ -2726,13 +3119,21 @@ export async function readSubscriptionPoolUsage(
       const selected = choose((info) =>
         providerGroupMemberUsageState(info.usage ?? {}, model, now, 'claude-code'),
       );
-      const window = matchScopedWindowForModel(infos[selected]?.usage?.claudeUsage?.scoped, model);
+      const window = matchScopedWindowForModel(infos[selected.index]?.usage?.claudeUsage?.scoped, model);
+      if (selected.allLimited) {
+        const template = window
+          ?? infos.map((info) => matchScopedWindowForModel(info.usage?.claudeUsage?.scoped, model)).find(Boolean);
+        if (!template) return [];
+        const resetSec = selected.earliestResetMs !== null ? Math.round(selected.earliestResetMs / 1000) : null;
+        if (template.utilization < 100 || (resetSec !== null && template.resetsAt !== resetSec)) {
+          return [{ ...template, utilization: 100, resetsAt: resetSec }];
+        }
+        return [template];
+      }
       return window ? [window] : [];
     });
     return { claudeUsage: { ...usage, scoped } };
   }
-  // Each bucket keeps both windows from one eligible account. Do not publish a
-  // single account's exhausted model bucket as the whole provider's quota.
   const keys = new Set(
     infos.flatMap((info) => Object.keys(info.usage?.codexUsage?.appServerBuckets ?? {})),
   );
@@ -2751,7 +3152,7 @@ export async function readSubscriptionPoolUsage(
           'pi',
         ),
       );
-      const bucket = infos[selected]?.usage?.codexUsage?.appServerBuckets?.[key];
+      const bucket = infos[selected.index]?.usage?.codexUsage?.appServerBuckets?.[key];
       return bucket ? [[key, bucket]] : [];
     }),
   );
@@ -2763,13 +3164,61 @@ export async function readSubscriptionPoolUsage(
     },
   };
 }
-/** Assignable signed-in accounts in pool order, for owner-enabled quota sharing.
- * Includes the pinned serving account of a merged subscription provider, and returns the
- * authoritative pool kind alongside each snapshot so callers never re-guess the provider family.
- */
+
+export async function readSubscriptionPoolResetAt(
+  provider: SubscriptionProvider,
+  keys: { providerId?: string | null; agentKind: string; modelId?: string | null },
+  options: { fresh?: boolean } = {},
+): Promise<number | null> {
+  const routeId = keys.providerId || provider;
+  const found = poolFor(routeId);
+  if (!found || found.kind !== provider || found.off || found.ref.apiKey) return null;
+  const state = currentRuntime();
+  assertOwner(state);
+  const members = servingAccounts(found).filter((account) => !account.paused);
+  if (members.length < 2) return null;
+  const fresh = options.fresh === true;
+  const infos = await Promise.all(members.map((a) => snapshot(state, provider, a.id, fresh, fresh)));
+  if (provider === 'openai' && keys.modelId) {
+    await refreshSubscriptionPoolCodexModels(false, undefined, new Set(members.map((account) => account.id)));
+  }
+  assertOwner(state);
+  const latest = poolFor(routeId);
+  if (!latest || latest.kind !== provider || latest.off || latest.ref.apiKey) return null;
+  const current = new Set(servingAccounts(latest).filter((account) => !account.paused).map((account) => account.id));
+  const modelForSupport = provider === 'openai' ? keys.modelId ?? undefined : undefined;
+  const active = members.flatMap((account, index) =>
+    current.has(account.id) && infos[index].auth.authenticated && !infos[index].unavailable
+      && !(modelForSupport && state.codexModels.has(account.id)
+        && state.codexModels.get(account.id)?.failedAt === undefined
+        && !codexAccountSupportsModel(state, account.id, modelForSupport))
+      ? [{ id: account.id, info: infos[index], accountKey: infos[index].accountKey }]
+      : [],
+  );
+  if (accountProfileGroups(state, provider, active, (entry) => entry.accountKey).length < 2) return null;
+  const now = Date.now();
+  const normalizedModel = provider === 'openai' ? keys.modelId?.replace(/^chatgpt\//, '') : keys.modelId ?? undefined;
+  const agent = provider === 'openai' ? 'codex' : 'claude-code';
+  let earliest: number | null = null;
+  for (const entry of active) {
+    const usage = providerGroupMemberUsageState(entry.info.usage ?? {}, normalizedModel, now, agent);
+    const cooling = accountCooling(state, provider, entry.id, keys.modelId ?? undefined);
+    if (!usage.limited && !cooling) return null;
+    const resetAt = usage.limited
+      ? (usage.resetAtMs !== null ? Math.max(usage.resetAtMs, cooling?.until ?? 0) : null)
+      : cooling!.until;
+    if (resetAt !== null && Number.isFinite(resetAt) && resetAt > now) {
+      earliest = earliest === null ? resetAt : Math.min(earliest, resetAt);
+    }
+  }
+  return earliest;
+}
 export async function readSubscriptionPoolAccountUsages(
   providerId: string,
-): Promise<Array<{ kind: SubscriptionProvider; usage: Usage | undefined }> | undefined> {
+): Promise<Array<{
+  kind: SubscriptionProvider; usage: Usage | undefined;
+  account?: Pick<AccountSnapshot['auth'], 'plan' | 'planTier' | 'planDisplayName' | 'planType'>;
+}> | undefined> {
   const found = poolFor(providerId);
   if (!found || found.off || found.ref.apiKey) return undefined;
   const { kind: provider } = found;
@@ -2786,13 +3235,14 @@ export async function readSubscriptionPoolAccountUsages(
   );
   const available = accounts.flatMap((account, index) =>
     latestServing.has(account.id) && infos[index].auth.authenticated
-      ? [{ id: account.id, usage: infos[index].usage,
+      ? [{ id: account.id, usage: infos[index].usage, auth: infos[index].auth,
         accountKey: !infos[index].unavailable ? infos[index].accountKey : undefined }]
       : [],
   );
-  return accountProfileGroups(state, provider, available, account => account.accountKey).map(group => ({
+  return accountProfileGroups(state, provider, available, account => account.accountKey).map(([{ usage, auth }]) => ({
     kind: provider,
-    usage: group[0].usage,
+    usage,
+    account: { plan: auth.plan, planTier: auth.planTier, planDisplayName: auth.planDisplayName, planType: auth.planType },
   }));
 }
 function accountUsage(usage: Usage | undefined): { usage?: SubscriptionAccountUsage } {
@@ -2802,7 +3252,6 @@ function accountUsage(usage: Usage | undefined): { usage?: SubscriptionAccountUs
     ? { usage: { codex: { buckets, planType: usage?.codexPlan, credits: usage?.codexCredits ?? null } } }
     : {};
 }
-/** Owner-local read for plugins and Agent tools. Uses the UI's per-account reader/cache, not SQL. */
 export async function readSubscriptionUsage(providerId?: string) {
   const state = currentRuntime();
   assertOwner(state);
@@ -2814,8 +3263,6 @@ export async function readSubscriptionUsage(providerId?: string) {
       .map(account => ({ provider, id: account.id, providerId: accountProviderId(provider, account.id) })));
   await Promise.all(targets.map(account => snapshot(state, account.provider, account.id)));
   assertOwner(state);
-  // Reads yield to removal, movement, native revocation and login. Recheck membership and use
-  // the latest owned cache, never an earlier result retained across another account's await.
   const current = targets.filter(target => {
     if (!accountStillPresent(state, target.provider, target.id)
       || (target.id === 'default' && !defaultAccountBound(target.provider))
@@ -2837,7 +3284,6 @@ export function readSubscriptionPool(
   providerId: string,
   previewDefault = false,
   taskId?: string,
-  /** Owner service only: native binding resolved from an older task's saved metadata. */
   nativeSessionId?: string,
 ): Promise<SubscriptionPoolView> {
   return readSubscriptionPoolView(providerId, previewDefault, taskId, false, nativeSessionId);
@@ -2854,18 +3300,11 @@ async function readSubscriptionPoolView(
   const ref = resolveSubscriptionPoolProvider(providerId);
   if (!ref) throw new Error('Unknown subscription provider');
   const provider = ref.kind;
-  // Only built-in providers have the CLI default slot before any account exists.
   const pool = readPool(provider) ?? (ref.providerId === provider ? defaultPool() : { ...defaultPool(), accounts: [] });
-  // The task's account shows under this provider only where the task would run on it: the provider
-  // it was bound through, or the one that account belongs to now (same rule as acquiring). Under
-  // another provider of the kind the task would hand over to that provider's own accounts, so the
-  // picker must not show this account's quota there (2026-11-13).
   const binding = (taskId ? readAccountBinding(`task:${taskId}`, provider) : undefined)
     ?? (nativeSessionId ? readAccountBinding(`native:${nativeSessionId}`, provider) : undefined);
   const bound = binding && (ref.providerId === (binding.via ?? provider)
     || accountProviderId(provider, binding.accountId) === ref.providerId) ? binding.accountId : undefined;
-  // A provider lists its own accounts. A task's read also keeps the task's own account when it now
-  // belongs to another provider, so the task never shows someone else's account.
   const previewAccounts = previewDefault && !pool.accounts.some(account => account.id === 'default')
     ? [{ ...DEFAULT_SUBSCRIPTION_ACCOUNT }, ...pool.accounts] : pool.accounts;
   const listed = previewAccounts.filter(
@@ -2874,8 +3313,6 @@ async function readSubscriptionPoolView(
   );
   const accounts = await Promise.all(
     listed.map(async (account) => {
-      // The add-provider wizard may present an unbound CLI login, but detection
-      // must never populate the authorized dispatch cache or fetch its quota.
       const preview = previewDefault && account.id === 'default';
       const info: AccountSnapshot = preview
         ? await (
@@ -2884,7 +3321,10 @@ async function readSubscriptionPoolView(
               : readNativeAccount(provider, directoryFor(provider, 'default'))
           )
             .then((auth) => ({ auth, at: Date.now() }))
-            .catch(() => ({ auth: { authenticated: false }, unavailable: true, at: Date.now() }))
+            .catch((error: unknown) => {
+              const errorReason = provider === 'openai' ? codexAccountErrorReason(error) : undefined;
+              return { auth: { authenticated: false }, codexErrorReason: errorReason, unavailable: true, at: Date.now() };
+            })
         : await snapshot(state, provider, account.id, forceUsage, forceUsage);
       const usage = providerGroupMemberUsageState(
         info.usage ?? {},
@@ -2894,6 +3334,7 @@ async function readSubscriptionPoolView(
       );
       const { lastConfirmedIdentity: _lastIdentity, reloginIdentity: _renewalIdentity, linkedLogin: _linkedLogin, longLivedToken: tokenRecord, ...visibleAccount } = account;
       const customLabel = !preview ? readSubscriptionAccountName(provider, account.id) : undefined;
+      const codexErrorReason = info.codexErrorReason ?? info.auth.errorReason;
       return {
         ...visibleAccount,
         directory: directoryFor(provider, account.id),
@@ -2923,6 +3364,9 @@ async function readSubscriptionPoolView(
             : info.auth.errorReason === 'token_account_mismatch'
               ? { authIssue: 'claude-token-account-mismatch' as const }
               : {}),
+        ...(provider === 'openai' && (preview || !disconnectedFor(pool, provider, account.id))
+          && codexErrorReason && codexAccountErrorKeys.has(codexErrorReason)
+          ? { codexErrorReason } : {}),
         status:
           disconnectedFor(pool, provider, account.id) && !preview
             ? ('signed-out' as const)
@@ -2935,13 +3379,25 @@ async function readSubscriptionPoolView(
                   : ('ready' as const),
         running: state.running.get(keyOf(provider, account.id))?.size ?? 0,
         ...(!disconnectedFor(pool, provider, account.id) && info.auth.authenticated ? accountUsage(info.usage) : {}),
+        ...(!preview && !disconnectedFor(pool, provider, account.id) && info.auth.authenticated && info.usage
+          ? (() => {
+              const capacity = provider === 'anthropic'
+                ? readClaudeCapacityEstimates(account.id, info.usage.claudeUsage, undefined, undefined, { includeShort: true })
+                : readCodexCapacityEstimates(account.id, info.usage.codexUsage, undefined, undefined, { includeShort: true });
+              return capacity.length > 0 ? { capacity } : {};
+            })()
+          : {}),
+        ...(!preview && !disconnectedFor(pool, provider, account.id) && info.auth.authenticated
+          ? (() => {
+              const coolingScopes = accountCoolingScopes(state, provider, account.id);
+              return coolingScopes ? { coolingScopes } : {};
+            })()
+          : {}),
       };
     }),
   );
   assertOwner(state);
   const visibleAccounts = accountProfileGroups(state, provider, accounts, account => account.accountKey).map(group => {
-    // A task-scoped picker must still find its exact bound profile, even when another home is
-    // preferred for new tasks. Otherwise retain the provider's stable account order.
     const representative = group.find(account => account.id === bound) ?? group[0];
     if (group.length === 1) return representative;
     const limit = Math.min(...group.map(effectiveConcurrencyLimit));
@@ -2965,26 +3421,19 @@ async function readSubscriptionPoolView(
     configured: readPool(provider) !== null,
     strategy: providerStrategy(ref.providerId, provider, pool),
     ...(taskId ? { boundAccountId: bound ?? null } : {}),
-    accounts: apiAccounts.length ? poolDispatchOrder(providerId, [...visibleAccounts, ...apiAccounts]) : visibleAccounts,
+    accounts: previewDefault ? visibleAccounts : poolDispatchOrder(ref.providerId, [...visibleAccounts, ...apiAccounts]),
     ...(previewDefault
       ? { defaultAdded: defaultLoginAdded(state, provider, accounts.find((account) => account.id === 'default')) }
       : {}),
   };
 }
 
-/**
- * Add-provider preview (2026-11-14 user decision): the CLI's own login is already in Cindy when the
- * built-in provider uses it, or when the same identity is already signed in as another account of
- * this kind. The wizard then offers no shortcut for it. Saved records and cached identities only:
- * no extra CLI or quota reads.
- */
 function defaultLoginAdded(
   state: OwnerRuntime,
   provider: SubscriptionProvider,
   cli: SubscriptionPoolView['accounts'][number] | undefined,
 ): boolean {
   const saved = readPool(provider);
-  // Older connected providers use an implicit default slot before any pool is saved.
   if ((!saved || saved.accounts.some((account) => account.id === 'default'))
     && !disconnectedFor(saved, provider, 'default') && defaultAccountBound(provider)) return true;
   const identity = cli && (cli.status === 'ready' || cli.status === 'limited')
@@ -2996,7 +3445,6 @@ function defaultLoginAdded(
       .some((value) => value?.trim().toLowerCase() === identity));
 }
 
-/** Each provider assigns among its own accounts with its own policy; built-ins keep the pool's. */
 function providerStrategy(
   providerId: string,
   kind: SubscriptionProvider,
@@ -3005,7 +3453,6 @@ function providerStrategy(
   return providerId === kind ? pool.strategy : readProviderStrategy(providerId) ?? DEFAULT_ROUTE_STRATEGY;
 }
 
-/** Every assignable account is at its concurrency limit (2026-11-11: full accounts take no new task). */
 export const SUBSCRIPTION_ACCOUNTS_FULL_ERROR =
   '[SUBSCRIPTION_ACCOUNTS_FULL] every available subscription account has reached its concurrency limit';
 
@@ -3028,13 +3475,6 @@ function taskSubscriptionProvider(row: RemoteTaskAccountRow): SubscriptionProvid
       && ['codex', 'cc', 'claude-code', 'pi'].includes(row.agentKind) ? 'openai' : null;
 }
 
-/**
- * Same-account remote Agent: the executing computer owns the task's account binding, quota and new
- * route grants, so ask it through the existing owner-only reads. One `session` read per send (as
- * before); a blocked account includes the executor's actual replacement admission in that reply.
- * The separate quota read remains only for the pre-existing paused-account recovery. Older hosts
- * never report replacement admission, and a missing/old reply never authorizes retiring context.
- */
 async function readRemoteTaskAccount(
   provider: SubscriptionProvider,
   row: RemoteTaskAccountRow & { agentDeviceId: string },
@@ -3055,20 +3495,15 @@ async function readRemoteTaskAccount(
   }], { preSend });
   assertOwner(state);
   const view = reply.ok ? parseSubscriptionSessionAccountView(reply.result, provider) : null;
-  // Old hosts may ignore the alias field and report a blocked binding. Only the new explicit
-  // destination admission permits changing a legacy task's saved source after its handoff.
   if (legacyProviderId && !view?.routeProviderId) return view?.replacementProviderId === 'openai'
     ? { number: view.state === 'bound' ? view.account.number : 0, paused: false, blocked: true, available: true,
       replacementProviderId: view.replacementProviderId }
     : null;
-  // Older hosts ignore routeProviderId. Their kind-only reply cannot authorize changing a
-  // created provider's native context; built-in routes retain their original compatibility path.
   const requestedRoute = routeProviderId ?? legacyProviderId;
   if (requestedRoute !== provider && view?.routeProviderId !== requestedRoute) return null;
   if (view?.routeProviderId !== undefined && view.routeProviderId !== requestedRoute) return null;
   if (view?.state === 'unavailable' && view.replacementProviderId)
     return { number: 0, paused: false, blocked: true, available: true, replacementProviderId: view.replacementProviderId };
-  // Older hosts lack the query. Do not guess another computer's account from local state.
   if (view?.state !== 'bound') return null;
   const { number, paused } = view.account;
   const blocked = view.account.blocked === true;
@@ -3087,11 +3522,6 @@ async function readRemoteTaskAccount(
   };
 }
 
-/**
- * Account failover for a same-account remote Agent task (subscription-account-pools.md 账号间自动换号):
- * a token for the executing computer's bound account when it cannot take the task model now and
- * that computer's pool can serve the model with another account; otherwise null. Read-only.
- */
 export async function readRemoteSubscriptionAccountSwitch(
   row: RemoteTaskAccountRow,
   invokeRemote: RemoteSubscriptionInvoke,
@@ -3100,7 +3530,6 @@ export async function readRemoteSubscriptionAccountSwitch(
   return remote?.available && (remote.blocked || remote.paused) ? `${row.agentDeviceId}#${remote.number}` : null;
 }
 
-/** Executor-confirmed destination for a saved source that was merged into another provider. */
 export async function readRemoteSubscriptionAccountHandoff(
   row: RemoteTaskAccountRow,
   invokeRemote: RemoteSubscriptionInvoke,
@@ -3117,16 +3546,12 @@ export async function readRemoteSubscriptionAccountHandoff(
   return remote;
 }
 
-/** Pre-send probe only: preserve native history bindings until the host has durably
- * handed off the transcript and starts a fresh context. Never reserve a task here. */
 export async function needsSubscriptionAccountHandoff(
   sessionId: string,
   row: RemoteTaskAccountRow,
   invokeRemote?: RemoteSubscriptionInvoke,
 ): Promise<boolean> {
   if (row.remoteHostId || (row.agentDeviceId && isProviderShareAgentDeviceId(row.agentDeviceId))) return false;
-  // Other computers resolve their own providers. Registered legacy targets can own several
-  // accounts too; their source-switch admission is confirmed by the executing computer.
   const resolved = !row.agentDeviceId ? resolveSubscriptionPoolProvider(row.providerId) : null;
   const local = resolved;
   const provider = row.agentDeviceId
@@ -3138,13 +3563,10 @@ export async function needsSubscriptionAccountHandoff(
     const remote = await readRemoteTaskAccount(provider,
       { ...row, agentDeviceId: row.agentDeviceId, sdkSessionId: row.sdkSessionId }, invokeRemote);
     if (!remote) return false;
-    // A paused account must not take the next turn: no replacement fails the send.
     if (remote.paused) {
       if (!remote.available) throw new Error('No subscription account is available');
       return true;
     }
-    // A blocked account (usage limit, sign-in, overload) gives way only when that computer can
-    // continue with another account; otherwise the message goes to the original account as before.
     return remote.blocked && remote.available;
   }
   const pool = readPool(provider);
@@ -3152,23 +3574,16 @@ export async function needsSubscriptionAccountHandoff(
   const binding = readAccountBinding(`task:${sessionId}`, provider)
     ?? readAccountBinding(`native:${row.sdkSessionId}`, provider);
   if (!binding && provider === 'openai' && !legacyCodexDefault(provider)) return false;
-  // The user switched this task to another provider of this kind than its account was bound
-  // through (2026-11-13; switching closes the runtime, see setModel). The next turn continues on
-  // that provider's accounts with the handed-off context, unless its account already belongs there.
   if (binding && local && local.providerId !== (binding.via ?? provider)
     && accountProviderId(provider, binding.accountId) !== local.providerId) {
-    // Fail before closing the old runtime if the new provider cannot serve the model.
     const candidate = await acquireSubscriptionAccount(local.providerId, row.model ?? undefined, [], false, { resuming: false });
     candidate?.release();
     return true;
   }
   const id = binding?.accountId ?? 'default';
   if (!id || !pool.accounts.some(a => a.id === id && a.paused)) return false;
-  // Pausing hands a task to another account of the provider that account belongs to now; a
-  // provider with a single account (an independent one) has nowhere to hand it.
   const owner = accountProviderId(provider, id);
   if ((pool.disconnected && owner === provider) || providerAccounts(provider, pool.accounts, owner).length < 2) return false;
-  // Fail before closing the old runtime if the remaining pool cannot serve the model.
   const candidate = await acquireSubscriptionAccount(owner, row.model ?? undefined, [], false, { resuming: false });
   candidate?.release();
   return true;
@@ -3176,37 +3591,26 @@ export async function needsSubscriptionAccountHandoff(
 
 export interface SubscriptionAccountLease {
   account?: NativeSubscriptionAccount;
-  /** Private execution route selected by the owner; never accepted from the controller. */
   apiConnectionId?: string;
-  /** New turns must not reuse a disabled, renewing or unverified account. */
   assertDispatchable(model?: string): void;
+  assertCodexAccountReadRetryStartup?(): void;
+  revalidateCodexAccountReadRetry?(identity: CodexAccountReadRetryIdentity): Promise<() => void>;
   verifyLinkedLogin?(): Promise<void>;
-  /** Resolve an authenticated private Pi wire request to the live task model. */
   logicalModel?(wireModel: string): string;
-  /** Pool account id (not the owner-scoped capability id). */
   accountId: string;
-  /** Selected from an existing task binding or an explicit legacy route rather than by the pool policy. */
   pinned: boolean;
-  /**
-   * Records the failure like a provider group member (usage limit until reset, auth/overload
-   * briefly) and returns whether the group policy would move this work to another member.
-   */
   observeFailure(error: unknown, model: string | undefined, phase: 'start' | 'run'): boolean;
-  /** Clears recent overload probation for this account/model once a real turn succeeds. */
   observeSuccess?(model?: string): void;
   changeModel(model: string, apply: () => Promise<void>): Promise<void>;
-  bind(keys: string[]): Promise<void>;
-  /** Transfer this reservation to a task until its next runtime takes over. */
+  bind(keys: string[], beforeWrite?: () => void): Promise<void>;
   reserveForTask(taskId: string): void;
   running(active: boolean): void;
   release(): void;
 }
 
-/** Read exactly the admission/selection used by a new task, without reserving,
- * binding or advancing either cursor. Quota previews deliberately remain separate. */
 export async function readSubscriptionPoolScheduling(
   providerId: string, model: string,
-  options: { remote?: boolean; ownComputer?: boolean; capability?: 'image.generate'; agent?: AgentKind; excludeCreditsFallback?: boolean } = {},
+  options: { remote?: boolean; ownComputer?: boolean; capability?: 'image.generate'; agent?: AgentKind; excludeCreditsFallback?: boolean; reservePercent?: number } = {},
 ): Promise<SubscriptionPoolScheduling | null> {
   let summary: SubscriptionPoolScheduling | null = null;
   await acquireSubscriptionAccount(providerId, model, [], false, {
@@ -3218,35 +3622,20 @@ export async function readSubscriptionPoolScheduling(
 interface AccountAcquireOptions {
     remote?: boolean;
     agent?: AgentKind;
-    /** Images use the media catalog, but still require an exact model ID for remote grants. */
     capability?: 'image.generate';
-    /** 远程调用来自自己的其他电脑(不是受邀者)。 */
     ownComputer?: boolean;
     accountId?: string;
     resuming?: boolean;
-    /** A local history operation, never send admission or an unpinned pool pick. */
     forkHistoryGuard?: () => void;
-    /** Accounts already tried for this start (provider group: each member at most once per round). */
     exclude?: ReadonlySet<string>;
-    /**
-     * Moving a task off a ChatGPT account whose plan window is used up: only an account with plan
-     * quota left may take it. Without this, credits-only accounts are a last resort for new picks.
-     */
     planQuotaOnly?: boolean;
     excludeCreditsFallback?: boolean;
-    /** Only check that the policy can select an account (throws otherwise); reserve nothing, return null. */
+    reservePercent?: number;
     dryRun?: boolean;
-    /** Internal read-only projection, delivered only with dryRun before admission errors. */
     reportScheduling?(value: SubscriptionPoolScheduling): void;
-    /**
-     * False for sessions the CLI starts without the user's settings (device-hosted tasks, isolated
-     * teammates, reviews). A long-lived token kept in user settings is invisible to them, so such an
-     * account can only serve them while its ordinary login is still signed in.
-     */
     userSettingsLoaded?: boolean;
 }
 
-/** A single restored Key is a direct provider, not a pool to dispatch explicitly through. */
 export function isStandaloneApiKeyPoolConnection(connectionId: string): boolean {
   const members = apiKeyPoolMembers(connectionId);
   const pool = readPool('openai');
@@ -3258,7 +3647,6 @@ export function acquireSubscriptionAccount(providerId: string, model: string | u
   control: boolean, options: AccountAcquireOptions & { includeApiKeys: true }): Promise<SubscriptionAccountLease | null>;
 export function acquireSubscriptionAccount(providerId: string, model: string | undefined, keys: string[],
   control?: boolean, options?: AccountAcquireOptions): Promise<(SubscriptionAccountLease & { account: NativeSubscriptionAccount }) | null>;
-/** Await status first; selection and reservation then happen in one synchronous segment. */
 export async function acquireSubscriptionAccount(
   providerId: string,
   model: string | undefined,
@@ -3276,8 +3664,6 @@ export async function acquireSubscriptionAccount(
   if (!pool) return null;
   const state = currentRuntime();
   const agent = options.agent ?? (model?.startsWith('chatgpt/') ? 'pi' : 'codex');
-  // The selected member inherits the group's model range. Both the named
-  // source and the selected route must admit the original logical ID.
   const apiRouteAdmits = (id: string, requestedModel: string) =>
     (!options.remote || id === ref.providerId || subscriptionRouteAllowsModel(ref.providerId, requestedModel, options))
     && subscriptionRouteAllowsModel(id, requestedModel, options);
@@ -3288,38 +3674,32 @@ export async function acquireSubscriptionAccount(
     && apiRouteAdmits(id, model);
   const accountsFor = (accounts: SubscriptionAccountConfig[], owner: string): SubscriptionAccountConfig[] => {
     const native = providerAccounts(provider, accounts, owner);
-    return provider === 'openai' && options.includeApiKeys ? poolDispatchOrder(owner, [...native, ...apiKeyPoolMembers(owner)]) : native;
+    const members = provider === 'openai' && options.includeApiKeys ? [...native, ...apiKeyPoolMembers(owner)] : native;
+    return poolDispatchOrder(owner, members);
   };
   const bindings = keys.map((key) => readAccountBinding(key, provider)).filter(Boolean);
   let binding = bindings[0];
-  // A stale caller may still carry the pre-switch native id. Never resume it in
-  // the newly bound task account's home or overwrite its historical ownership.
   if (bindings.some(entry => entry?.accountId !== binding?.accountId))
     throw new Error('The task subscription account changed');
-  // A task naming another provider of this kind than the one its account was bound through was
-  // switched there by the user (2026-11-13). A task whose account was moved still names the provider
-  // it was bound through and keeps following its account; so does one whose account already belongs
-  // to the named provider. Otherwise a fresh native session picks within the named provider, and a
-  // resume (its history lives in the old account's directory) stops instead of using the wrong one.
   if (binding && !options.accountId && ref.providerId !== (binding.via ?? provider)
     && accountProviderId(provider, binding.accountId) !== ref.providerId) {
     if (options.resuming !== false) throw new Error('The task subscription account changed');
     binding = undefined;
   }
-  // A provider merged away with no accounts left keeps pinning its own account for old tasks.
   if (!createdImage && !binding && !options.accountId) {
     const own = pinnedOwnAccount(ref);
     if (own && (ref.providerId !== provider || options.resuming === true))
       options = { ...options, accountId: own };
   }
-  // Accounts are chosen within one provider (placement.ts): the provider the task's account belongs
-  // to now, or the provider this request names. A task follows its account; an account that belongs
-  // to an independent connection again therefore never hands its task to another account.
   const pinnedTarget = options.accountId ?? binding?.accountId;
+  const retryIdentity = !control && !options.dryRun ? codexAccountReadRetryAttempt.getStore()?.identity : undefined;
+  if (retryIdentity && (provider !== 'openai' || agent !== 'codex' || options.remote || !options.resuming
+    || retryIdentity.owner !== state.owner || retryIdentity.providerId !== ref.providerId
+    || retryIdentity.accountId !== pinnedTarget || !keys.includes(retryIdentity.nativeKey))) {
+    throw codexAccountReadRetryIdentityChanged();
+  }
   const selectionProvider = pinnedTarget && !createdImage ? accountProviderId(provider, pinnedTarget) : ref.providerId;
   const pinnedKey = provider === 'openai' && pinnedTarget ? apiKeyPoolMember(pinnedTarget) : undefined;
-  // An old group grant cannot follow a Key that has been restored to an
-  // independent connection, even if that connection has its own valid grant.
   const boundFork = control && options.forkHistoryGuard && pinnedKey && pinnedKey.id === binding?.accountId;
   if (options.forkHistoryGuard && !boundFork)
     throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account is unavailable');
@@ -3332,8 +3712,6 @@ export async function acquireSubscriptionAccount(
   const scoped = accountsFor(pool.accounts, selectionProvider);
   const needsModelMembership = provider === 'openai' && !control && !!model
     && options.resuming !== true && options.capability !== 'image.generate';
-  // A task resumes only its own home. For fresh assignment each profile completes its own
-  // auth + model discovery; one slow sibling must not put a barrier in front of healthy peers.
   const snapshots = new Map<string, AccountSnapshot>();
   const pendingReads = new Set<Promise<unknown>>();
   const trackRead = (read: Promise<unknown>) => {
@@ -3341,17 +3719,37 @@ export async function acquireSubscriptionAccount(
     pendingReads.add(read);
     void read.finally(() => pendingReads.delete(read)).catch(() => {});
   };
-  // Diagnostics only: the slowest account (login) read and model read of this selection.
   const selectionStartedAt = performance.now();
   let accountReadMs = 0;
   let modelReadMs = 0;
+  const readRetryCredentialGuard = async (id: string, accountKey: string) => {
+    const tokens = await readNativeCodexTokens(directoryFor(provider, id)).catch((error: unknown) => {
+      const errno = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+      if (errno === 'ENOENT' || !isCurrentRuntime(state)) return null;
+      const code = errno === 'EACCES' || errno === 'EPERM' ? 'CODEX_RETRY_CREDENTIAL_PERMISSION_DENIED'
+        : error instanceof SyntaxError ? 'CODEX_RETRY_CREDENTIAL_JSON_INVALID' : 'CODEX_RETRY_CREDENTIAL_READ_FAILED';
+      const now = performance.now();
+      const previous = state.codexRetryCredentialLogAt.get(code);
+      if (previous === undefined || now - previous >= CODEX_RETRY_CREDENTIAL_LOG_INTERVAL_MS) {
+        state.codexRetryCredentialLogAt.set(code, now);
+        log.warn('Codex retry credential check failed', { code });
+      }
+      return null;
+    });
+    if (tokens?.identity && codexAccountDisplayKey(tokens.identity, tokens.chatgptAccountId) === accountKey) {
+      return tokens.canDispatch;
+    }
+  };
+  let retryCredentialCurrent: (() => boolean) | undefined;
   const prepareAccount = async (id: string, quota: CodexSelectionQuota) => {
     if (apiKeyPoolMember(id)) return;
     const readStartedAt = performance.now();
-    // Read-only previews (anonymous group summaries, switch probes) keep waiting for quota: an
-    // outer group ranks computers by the urgency they report.
     const verifyLinked = !options.dryRun && scoped.some(account => account.id === id && account.linkedLogin);
-    const info = await snapshot(state, provider, id, verifyLinked, false, options.dryRun ? 'read' : quota);
+    const info = await snapshot(state, provider, id, verifyLinked, false, options.dryRun || options.planQuotaOnly ? 'read' : quota);
+    if (retryIdentity && id === retryIdentity.accountId && info.auth.authenticated
+      && !info.unavailable && info.accountKey === retryIdentity.accountKey) {
+      retryCredentialCurrent = await readRetryCredentialGuard(id, retryIdentity.accountKey);
+    }
     const modelsStartedAt = performance.now();
     accountReadMs = Math.max(accountReadMs, modelsStartedAt - readStartedAt);
     if (needsModelMembership) {
@@ -3364,26 +3762,36 @@ export async function acquireSubscriptionAccount(
   const boundConfig = binding && scoped.find(account => account.id === binding.accountId);
   const pausedBinding = options.resuming === false && !options.accountId && !!binding
     && (!boundConfig || boundConfig.paused);
-  // The task's own account is chosen without comparing quota (a blocked binding falls back to it
-  // only when no other account can take the task), so a known quota is never re-read for its start.
   if (pinnedTarget && !pausedBinding) await prepareAccount(pinnedTarget, 'known');
+  const boundFreshUnusable = (account: { id: string } | undefined): boolean => {
+    if (!account || control || options.resuming !== false || options.accountId) return false;
+    if (options.exclude?.has(account.id)) return true;
+    if (provider === 'openai' && apiKeyPoolMember(account.id)) return false;
+    if ([...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === account.id)) return true;
+    const info = snapshots.has(account.id) ? state.cache.get(keyOf(provider, account.id)) : undefined;
+    if (!info || info.unavailable || !info.auth.authenticated) return true;
+    if (options.userSettingsLoaded === false && settingsTokenWithoutLogin(info.auth)) return true;
+    if (createdImage && !info.codexImageAuth) return true;
+    if (needsModelMembership && !codexAccountSupportsModel(state, account.id, model)) return true;
+    const imported = provider === 'openai' ? readLegacyCodexProviderId(account.id) : undefined;
+    if (imported && legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : model, {
+      remote: options.remote === true, ownComputer: options.ownComputer === true, newRoute: true,
+    }) !== true) return true;
+    return false;
+  };
   const currentBoundConfig = binding && accountsFor(readPool(provider)?.accounts ?? [], selectionProvider)
     .find(account => account.id === binding.accountId);
   const rebind = options.resuming === false && !options.accountId && !!binding
     && (!currentBoundConfig || currentBoundConfig.paused
-      || (!control && readSubscriptionAccountBlocked(provider, binding.accountId, model, agent)));
+      || (!control && (readSubscriptionAccountBlocked(provider, binding.accountId, model, agent)
+        || boundFreshUnusable(currentBoundConfig))));
   if (!pinnedTarget || rebind) {
     const reads = scoped.filter(account => !snapshots.has(account.id) && (control || !account.paused)
       && ![...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === account.id));
-    // Quota only orders a choice between at least two accounts that may still take this task;
-    // accounts already tried this round are read for identity, never ranked.
     const ranked = reads.filter(account => !options.exclude?.has(account.id)).length > 1;
     for (const account of reads) {
       trackRead(prepareAccount(account.id, ranked && !options.exclude?.has(account.id) ? 'recent' : 'known'));
     }
-    // Fairness uses all ready profiles after the same window, never whichever CLI replies first.
-    // Leave native timeouts and coalesced flights intact. With no admissible candidate we keep
-    // waiting for the original reads, so a cold single account does not fail at this deadline.
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -3394,32 +3802,26 @@ export async function acquireSubscriptionAccount(
       if (timer !== undefined) clearTimeout(timer);
     }
   }
-  /** The weighted step of the latest pick; recorded only when that pick is actually used. */
   let weightStep: RouteWeightStep | undefined;
   const selectAccount = () => {
     assertOwner(state);
-    // Settings may change while the official CLI is answering.
     const latest = readPool(provider);
     if (!latest || (latest.disconnected && selectionProvider === provider)) throw new Error('Subscription accounts changed');
     const group = accountsFor(latest.accounts, selectionProvider);
-    const distinctAccounts = accountProfileGroups(state, provider, group).length;
+    const distinctAccounts = accountProfileGroups(state, provider, group.filter((a) => !a.paused)).length;
     expirePendingStarts(state);
     const pendingKey = !control ? keys.map(key => keyOf(provider, key)).find(key => state.pendingStarts.has(key)) : undefined;
     const pending = pendingKey ? state.pendingStarts.get(pendingKey) : undefined;
     const boundAccount = binding && group.find(a => a.id === binding.accountId);
     const freshPausedBinding = options.resuming === false && !!binding
       && (!boundAccount || boundAccount.paused === true);
-    // A fresh native session (handoff after a computer or account switch, a cleared task) carries no
-    // history on the bound account. When that account cannot take this model now (remembered
-    // failure, exhausted trusted quota or signed out), the pool policy picks another one, like a
-    // paused binding; with nowhere else to go the task keeps its account and admission. Resumes and
-    // explicit account routes (a legacy connection id pins its own account) never move here; an
-    // `openai` task bound to an account merged from a legacy connection does (2026-11-13).
     const freshBlockReason = options.resuming === false && !control && !freshPausedBinding
       && !!boundAccount && !options.accountId
       ? readSubscriptionAccountBlockReason(provider, boundAccount.id, model, agent) : null;
-    const freshBlockedBinding = freshBlockReason !== null;
-    // Leaving an account that could still spend credits only pays off for an account with plan quota.
+    const freshExcludedBinding = options.resuming === false && !control && !freshPausedBinding
+      && !!boundAccount && !options.accountId && options.exclude?.has(boundAccount.id) === true;
+    const freshBlockedBinding = !freshPausedBinding
+      && (freshBlockReason !== null || freshExcludedBinding || boundFreshUnusable(boundAccount));
     const planQuotaOnly = options.planQuotaOnly === true || freshBlockReason === 'plan-exhausted';
     const buildMembers = (rebind: boolean, credits: boolean) => {
       const now = Date.now();
@@ -3434,7 +3836,6 @@ export async function acquireSubscriptionAccount(
       }
       const imported = provider === 'openai' ? readLegacyCodexProviderId(a.id) : undefined;
       const info = snapshots.has(a.id) ? state.cache.get(keyOf(provider, a.id)) : undefined;
-      // Cached equality is only for duplicate-home capacity/cooling, never for admission.
       const known = info ?? state.cache.get(keyOf(provider, a.id));
       const usage = providerGroupMemberUsageState(
         info?.usage ?? {},
@@ -3457,17 +3858,18 @@ export async function acquireSubscriptionAccount(
         }) === true);
       const authCooled = cooling !== undefined
         && accountProfilePeers(state, provider, a.id).some(peer => (state.authCoolingUntil.get(keyOf(provider, peer)) ?? 0) > now);
-      // An authenticated ChatGPT account with plan quota remaining that is only in brief
-      // non-limit (overload) cooling must not trigger a fallback to spend credits on an
-      // exhausted sibling account and pin tasks onto it.
       const planQuotaCooling = provider === 'openai' && !control && !a.paused && baseAdmissible
         && !usage.limited && cooling !== undefined && !cooling.modelLimited && !authCooled;
       const overloadHold = !control && planQuotaOnly && baseAdmissible && (!binding || rebind) && distinctAccounts >= 2
         && accountOverloadProbation(state, provider, a.id, model);
+      const reservePercent = options.reservePercent ?? 0;
+      const belowReserve = reservePercent > 0 && (usage.limited
+        || (usage.minWindowLeft != null && usage.minWindowLeft <= reservePercent));
       return {
         ...a,
         cooling,
         planQuotaCooling,
+        belowReserve,
         isApiKey: false,
         paused: control ? false : a.paused,
         key: a.id,
@@ -3476,21 +3878,18 @@ export async function acquireSubscriptionAccount(
         auth: info?.auth,
         unavailable: info?.unavailable,
         usage,
-        // A used-up ChatGPT plan window does not prove upstream rejects the request (it may spend
-        // credits), so with `credits` such an account stays admissible; real failures still cool it.
-        usable: baseAdmissible && (control || ((!usage.limited
+        usable: baseAdmissible && (control || (!belowReserve && (!usage.limited
           || (provider === 'openai' && credits)) && !cooling && !overloadHold)),
         running: state.running.get(keyOf(provider, a.id))?.size ?? 0,
-        // Control leases reserve no slot. Pinned tasks never re-pick, so the limit only gates new assignments.
         limit: control ? Number.POSITIVE_INFINITY : effectiveConcurrencyLimit(a),
         urgency: usage.urgency,
         fiveHourTight: usage.fiveHourTight,
         fiveHourLeft: usage.fiveHourLeft,
+        ...(usage.minWindowLeft !== undefined ? { minWindowLeft: usage.minWindowLeft } : {}),
         headroom: usage.headroom,
       };
     });
     };
-    // Reopening an old task without a recorded binding must keep its original default home.
     if (binding && options.accountId && binding.accountId !== options.accountId)
       throw new Error('The task subscription account changed');
     const rebinding = freshPausedBinding || freshBlockedBinding;
@@ -3498,8 +3897,6 @@ export async function acquireSubscriptionAccount(
     const exclude = freshBlockedBinding
       ? new Set([...(options.exclude ?? []), boundAccount!.id])
       : options.exclude;
-    // A pinned account keeps running on credits. A new pick prefers ChatGPT accounts with plan quota
-    // left and falls back to credits-only accounts only when none can take the task (2026-11-24).
     const candidateOptions = { lastPicked: state.lastPicked.get(selectionProvider), exclude };
     const strategy = providerStrategy(selectionProvider, provider, latest);
     const weightCounters = state.weightCounters.get(selectionProvider);
@@ -3507,8 +3904,6 @@ export async function acquireSubscriptionAccount(
     const groupCandidates = (entries: typeof members) => ({ ...accountCandidates(state, provider, entries, candidateOptions),
       keepUnknownQuota: options.includeApiKeys === true && provider === 'openai' && apiKeyPoolMembers(selectionProvider).length > 0 });
     let grouped = groupCandidates(members);
-    // Do not fall back to spending credits on an exhausted account when another account still
-    // has plan quota left and is merely at its concurrency limit or in transient overload cooling.
     const planQuotaProtected = routeMembersFull(grouped.candidates.filter(m => !m.isApiKey), grouped)
       || members.some(m => m.planQuotaCooling);
     if (provider === 'openai' && !control && pinned === undefined
@@ -3516,9 +3911,6 @@ export async function acquireSubscriptionAccount(
       && routeSchedulingCandidates(grouped.candidates, strategy, grouped).length === 0) {
       const creditMembers = buildMembers(rebinding, true);
       const creditGroup = groupCandidates(creditMembers);
-      // Account preparation can finish before its quota flight when it used a recent snapshot.
-      // Join those flights before falling back to credits or giving up on a quota-only handoff.
-      // A completed refresh that opens a plan slot can win immediately on the next selection.
       for (const candidate of creditGroup.candidates) {
         if (!candidate.usable || candidate.paused || creditGroup.exclude.has(candidate.key)
           || candidate.running >= candidate.limit) continue;
@@ -3535,34 +3927,18 @@ export async function acquireSubscriptionAccount(
       }
     }
     if (options.dryRun && options.reportScheduling) {
-      // A weighted pool's next account depends on picks that are not committed yet.
-      // Keep the physical-member fallback rather than overriding weights.
-      if (strategy === 'weighted') return { scheduling: true as const };
-      // A legacy alias with no own accounts is pinned for history, not new capacity.
-      // The summary also cannot count the ungranted CLI default as an extra account.
-      const eligible = grouped.candidates.map(m => ({ ...m,
-        usable: m.usable && !m.unavailable && (m.id !== 'default' || defaultAccountBound(provider)),
-      }));
-      const open = routeSchedulingCandidates(eligible, strategy, grouped);
-      const selected = pickRouteMember(eligible, strategy, { ...grouped, weightCounters }).key;
-      const next = open.find(m => m.key === selected);
-      if (!next && pendingReads.size) return null;
-      options.reportScheduling({ version: 1, accounts: next && !pinned ? open.length : 0,
-        running: next?.running ?? 0,
-        totalRunning: grouped.candidates.reduce((sum, m) => sum + m.running, 0),
-        full: !pinned && routeMembersFull(eligible, grouped),
-        // 快满按这个账号自己正在跑的任务平摊后算好再报，组所在电脑不用知道剩余百分比(协议不变)。
-        urgency: next?.urgency ?? null, fiveHourTight: next ? fiveHourTightFor(next) : false,
-        headroom: next?.headroom ?? null,
-      });
+      const result = summarizePoolScheduling({ candidates: grouped.candidates, strategy, grouped, weightCounters,
+        pinned: !!pinned, reservePercent: options.reservePercent, pending: pendingReads.size > 0,
+        defaultAccountBound: () => defaultAccountBound(provider) });
+      if (result.wait) return null;
+      if (result.summary) options.reportScheduling(result.summary);
       return { scheduling: true as const };
     }
     const picked = pinned === undefined ? pickRouteMember(grouped.candidates, strategy, { ...grouped, weightCounters }) : null;
     weightStep = picked?.weightStep;
     let choice = pinned ?? picked?.key ?? null;
     if (!choice && pendingReads.size) return null;
-    if (freshBlockedBinding && !choice) {
-      // Every other account is blocked, full or already tried: stay on the bound account.
+    if (freshBlockedBinding && !freshExcludedBinding && !choice) {
       members = buildMembers(false, true);
       pinned = boundAccount!.id;
       choice = pinned;
@@ -3575,7 +3951,15 @@ export async function acquireSubscriptionAccount(
       throw new Error(SUBSCRIPTION_ACCOUNTS_FULL_ERROR);
     if (!selected && !pinned && routeMembersFull(grouped.candidates, grouped))
       throw new Error(SUBSCRIPTION_ACCOUNTS_FULL_ERROR);
+    if (retryIdentity && member?.auth?.authenticated && !member.unavailable
+      && (state.cache.get(keyOf(provider, member.id))?.accountKey !== retryIdentity.accountKey || !retryCredentialCurrent?.())) {
+      throw codexAccountReadRetryIdentityChanged();
+    }
     if (!selected || !member || !member.usable || (!control && member.paused)) {
+      const reserveCandidates = member ? [member] : members.filter(a => !a.paused && !grouped.exclude.has(a.id));
+      if (!control && reserveCandidates.some(a => 'belowReserve' in a && a.belowReserve)) {
+        throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
+      }
       if (provider === 'openai' && agent === 'codex' && !control && !options.remote && !options.dryRun && !options.capability) {
         const candidates = pinned ? members.filter(a => a.id === pinned)
           : members.filter(a => !a.paused && !grouped.exclude.has(a.id));
@@ -3584,12 +3968,18 @@ export async function acquireSubscriptionAccount(
           return !a.paused && !a.loggingIn && a.unavailable && cached?.retryDelayMs
             ? cached.at + cached.retryDelayMs : undefined;
         });
-        if (deadlines.length && deadlines.every((at): at is number => at !== undefined))
-          throw new CodexAccountReadDeferred(Math.min(...deadlines));
+        if (deadlines.length && deadlines.every((at): at is number => at !== undefined)) {
+          const retryAt = Math.min(...deadlines);
+          if (!options.resuming) throw new CodexAccountReadDeferred(retryAt);
+          const nativeKey = keys.find(key => key.startsWith('native:'));
+          const accountKey = pinned ? state.cache.get(keyOf(provider, pinned))?.lastConfirmed?.accountKey : undefined;
+          const identity = retryIdentity ?? (pinned && nativeKey && accountKey
+            ? { owner: state.owner, providerId: ref.providerId, accountId: pinned, nativeKey, accountKey }
+            : undefined);
+          throw new CodexAccountReadDeferred(identity ? retryAt : undefined, identity);
+        }
       }
       if (!pinned) {
-        // Only describe reasons proven for this request. Shared/remote callers retain
-        // their opaque failure and must not learn about the owner's other accounts.
         if (provider === 'anthropic' && !control && !options.remote) {
           const active = grouped.candidates.filter(a => !a.paused && !grouped.exclude.has(a.id));
           const signedOut = active.filter(a => !a.loggingIn && !a.unavailable && a.auth?.authenticated === false && !a.auth.errorReason);
@@ -3606,10 +3996,12 @@ export async function acquireSubscriptionAccount(
         }
         throw new Error('No subscription account is available');
       }
-      // Keep account affinity and admission unchanged; report the actual reason.
-      // Do not include identity or configDir: errors also reach shared viewers.
-      if (!member || member.unavailable || !member.auth || member.auth.errorReason === 'codex_provider_managed_auth')
+      if (!member || member.unavailable || !member.auth || member.auth.errorReason === 'codex_provider_managed_auth') {
+        if (!member || (member.unavailable && !member.isApiKey)) {
+          log.warn('subscription account admission failed', { reason: !member ? 'not-in-target-pool' : 'account-read-failed' });
+        }
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+      }
       if (member.loggingIn)
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
       if (!member.auth.authenticated
@@ -3630,7 +4022,6 @@ export async function acquireSubscriptionAccount(
     selection = selectAccount();
   }
   const selectionMs = performance.now() - selectionStartedAt;
-  // One line per slow runtime start, so a reported pause can be attributed to login or model reads.
   if (!control && !options.dryRun && selectionMs >= SLOW_ACCOUNT_SELECTION_LOG_MS) {
     log.info('subscription account selection was slow', {
       provider,
@@ -3661,9 +4052,17 @@ export async function acquireSubscriptionAccount(
       state.weightCounters.set(selectionProvider, applyRouteWeightStep(state.weightCounters.get(selectionProvider), weightStep));
     changed(provider, undefined, 'load');
   }
+  const liveCodexAccountKey = provider === 'openai' && !api && agent === 'codex' && !control
+    && !options.remote && options.resuming && pinnedTarget === selected
+    ? snapshots.get(selected)?.accountKey : undefined;
   let released = false;
   let handedOff = false;
   let currentModel = model;
+  const assertRetryCredential = (accountKey: string, credentialCurrent: (() => boolean) | undefined) => {
+    const cached = state.cache.get(key);
+    if (released || !cached?.auth.authenticated || cached.unavailable || cached.accountKey !== accountKey
+      || !credentialCurrent?.()) throw codexAccountReadRetryIdentityChanged();
+  };
   const assertCurrent = (targetModel = currentModel, modelSwitch = false) => {
     assertOwner(state);
     const current = readPool(provider);
@@ -3678,8 +4077,6 @@ export async function acquireSubscriptionAccount(
             return current?.accountId === selected && current.via === binding!.via;
           })) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account is unavailable');
       }
-      // The owner can continue the exact native history on its bound Key
-      // after removal. Never apply this exception to group grants or new picks.
       const detachedLocalBinding = !options.remote && member?.providerId === api.connectionId
         && keys.some(key => readAccountBinding(key, provider)?.accountId === selected);
       if ((member?.providerId !== selectionProvider && !detachedLocalBinding) || !targetModel
@@ -3691,12 +4088,12 @@ export async function acquireSubscriptionAccount(
       return;
     }
     if (!current || disconnectedFor(current, provider, selected) || !current.accounts.some((a) => a.id === selected))
-      throw new Error('Subscription account was disconnected');
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
     if (createdImage && (accountProviderId('openai', selected) !== providerId
       || !resolveSubscriptionPoolProvider(providerId)?.created))
       throw new Error('Subscription image account was moved or disconnected');
     if (selected === 'default' && !defaultAccountBound(provider))
-      throw new Error('Subscription account was disconnected');
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
     const imported = provider === 'openai' ? readLegacyCodexProviderId(selected) : undefined;
     if (imported && (options.remote || modelSwitch || createdImage)
       && !legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : targetModel, {
@@ -3710,13 +4107,87 @@ export async function acquireSubscriptionAccount(
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account does not offer this model');
     return currentModel;
   } : undefined;
+  const accountConfigDir = api ? undefined : directoryFor(provider, selected);
+  let accountHistoryDir = accountConfigDir
+    ? isolatedCodexHistoryDir(provider, selected, accountConfigDir)
+    : undefined;
+  if (accountHistoryDir && accountConfigDir) {
+    const fileBackedStore = isFileBackedCodexCredentialStore(accountConfigDir);
+    const bridged = fileBackedStore
+      ? await readNativeCodexTokens(accountConfigDir)
+          .then((tokens) => {
+            if (!tokens.canDispatch()) return false;
+            const accountEntry = readPool(provider)?.accounts.find((a) => a.id === selected);
+            const linked = accountEntry?.linkedLogin;
+            if (linked?.accountKey
+              && codexAccountDisplayKey(linked.identity, tokens.chatgptAccountId) !== linked.accountKey) {
+              return false;
+            }
+            const probedIdentity = (
+              state.cache.get(key)?.auth.identity
+              ?? linked?.identity
+              ?? accountEntry?.lastConfirmedIdentity
+            )?.trim().toLowerCase();
+            if (probedIdentity && tokens.identity && tokens.identity.trim().toLowerCase() !== probedIdentity) {
+              return false;
+            }
+            return true;
+          })
+          .catch(() => false)
+      : false;
+    try {
+      assertCurrent();
+    } catch (error) {
+      if (!control) {
+        active.delete(token);
+        changed(provider, undefined, 'load');
+      }
+      throw error;
+    }
+    if (!bridged) accountHistoryDir = undefined;
+  }
+  const assertDispatchable = (dispatchModel?: string) => {
+    const requestedModel = dispatchModel !== undefined && logicalModel ? logicalModel(dispatchModel) : dispatchModel;
+    assertCurrent(requestedModel, requestedModel !== undefined && requestedModel !== currentModel);
+    const account = api ? apiKeyPoolMember(selected) : readPool(provider)?.accounts.find(a => a.id === selected);
+    if (account?.paused)
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
+    if (api && isOpenAiGroupAccountUnavailable(api.connectionId, agent))
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account is unavailable');
+    if ([...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === selected))
+      throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
+    const pinnedIdentity = account && 'linkedLogin' in account ? account.linkedLogin?.identity : undefined;
+    const expected = pinnedIdentity ?? (provider === 'anthropic' ? account?.reloginIdentity : undefined);
+    if (expected) {
+      const confirmed = state.cache.get(keyOf(provider, selected));
+      if (!confirmed?.auth.authenticated
+        || confirmed.auth.identity?.trim().toLowerCase() !== expected.toLowerCase())
+        throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+    }
+    if (!control && !api && provider === 'anthropic') {
+      const cached = state.cache.get(keyOf(provider, selected));
+      if (cached && !cached.unavailable) {
+        const usage = providerGroupMemberUsageState(
+          cached.usage ?? {},
+          requestedModel ?? currentModel,
+          Date.now(),
+          'claude-code',
+        );
+        if (usage.limited) {
+          const reset = usage.resetAtMs;
+          throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset'
+            + (reset && Number.isFinite(reset) && reset > Date.now() ? `\nresetAtMs=${reset}` : ''));
+        }
+      }
+    }
+  };
   return {
     logicalModel,
     ...(scoped.find(account => account.id === selected)?.linkedLogin ? {
       verifyLinkedLogin: async () => {
         assertCurrent();
         const linked = readPool(provider)?.accounts.find(account => account.id === selected)?.linkedLogin;
-        if (!linked) throw new Error('Subscription account was disconnected');
+        if (!linked) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
         const current = await readExistingLogin(provider, linked.directory);
         assertCurrent();
         if (!current || current.login.identity.toLowerCase() !== linked.identity.toLowerCase()
@@ -3727,51 +4198,92 @@ export async function acquireSubscriptionAccount(
         }
       },
     } : {}),
-    assertDispatchable: (dispatchModel) => {
-      const requestedModel = dispatchModel !== undefined && logicalModel ? logicalModel(dispatchModel) : dispatchModel;
-      assertCurrent(requestedModel, requestedModel !== undefined && requestedModel !== currentModel);
-      const account = api ? apiKeyPoolMember(selected) : readPool(provider)?.accounts.find(a => a.id === selected);
-      if (account?.paused)
-        throw new Error('The task subscription account is disabled; retry to switch accounts');
-      if (api && isOpenAiGroupAccountUnavailable(api.connectionId, agent))
-        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account is unavailable');
-      if ([...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === selected))
-        throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
-      const pinnedIdentity = account && 'linkedLogin' in account ? account.linkedLogin?.identity : undefined;
-      const expected = pinnedIdentity ?? (provider === 'anthropic' ? account?.reloginIdentity : undefined);
-      if (expected) {
-        const confirmed = state.cache.get(keyOf(provider, selected));
-        if (!confirmed?.auth.authenticated
-          || confirmed.auth.identity?.trim().toLowerCase() !== expected.toLowerCase())
-          throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
-      }
-    },
+    assertDispatchable,
+    ...(retryIdentity ? {
+      assertCodexAccountReadRetryStartup: () => {
+        const credentialCurrent = retryCredentialCurrent;
+        retryCredentialCurrent = undefined;
+        assertDispatchable();
+        assertRetryCredential(retryIdentity.accountKey, credentialCurrent);
+      },
+    } : {}),
+    ...(liveCodexAccountKey ? {
+      revalidateCodexAccountReadRetry: async (identity: CodexAccountReadRetryIdentity) => {
+        if (identity.owner !== state.owner || identity.providerId !== ref.providerId || identity.accountId !== selected
+          || identity.accountKey !== liveCodexAccountKey || !keys.includes(identity.nativeKey)) {
+          throw codexAccountReadRetryIdentityChanged();
+        }
+        const assertBindingCurrent = () => {
+          assertDispatchable();
+          if (released || directoryFor(provider, selected) !== accountConfigDir || keys.some(key => {
+            const binding = readAccountBinding(key, provider);
+            return binding?.accountId !== selected || (binding.via ?? provider) !== identity.providerId;
+          })) throw codexAccountReadRetryIdentityChanged();
+        };
+        assertBindingCurrent();
+        const credentialCurrent = await readRetryCredentialGuard(selected, identity.accountKey);
+        const assertDispatchableRetry = () => {
+          assertBindingCurrent();
+          assertRetryCredential(identity.accountKey, credentialCurrent);
+        };
+        assertDispatchableRetry();
+        return assertDispatchableRetry;
+      },
+    } : {}),
     accountId: selected,
     pinned: pinned !== undefined,
     observeFailure(error, failedModel, phase) {
-      try { assertCurrent(); } catch { return false; } // Ignore late failures after owner/account removal.
+      try { assertCurrent(); } catch { return false; }
       const signals = providerGroupFailureSignals(error);
       const decision = decideProviderGroupFailure(signals, phase);
       if (decision.action !== 'switch') return false;
       if (api) return decision.cause === 'auth' || decision.cause === 'usage-limit' || decision.cause === 'overload';
-      // Same causes and durations as a group member (provider-groups.md §5 冷却): the task model
-      // until its quota resets; login or overload failures cool the whole account briefly.
       if (!decision.cool) return true;
       const now = Date.now();
       const usageLimit = decision.cause === 'usage-limit';
-      const resetAt = usageLimit ? readTurnUsageResetAt(signals, now) : null;
+      const resetAt = usageLimit
+        ? readTurnUsageResetAt(signals, now) ?? readProviderInsufficientQuotaResetAt(signals.message, signals.errorStatus, now)
+        : null;
       const scope = usageLimit
         ? coolingScope(provider === 'openai' ? failedModel?.replace(/^chatgpt\//, '') : failedModel)
         : '';
       const scopes = currentCooling(state.quotaCooling.get(key), now);
+      const hasExplicitReset = usageLimit && resetAt !== null && resetAt > now;
       const until = !usageLimit
         ? now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS
-        : resetAt !== null && resetAt > now ? resetAt : now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS;
-      // Refresh the scope's insertion order and bound remembered model failures.
+        : hasExplicitReset ? resetAt : now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS;
       const previous = scopes[scope] ?? 0;
       delete scopes[scope];
       scopes[scope] = Math.max(previous, until);
-      state.quotaCooling.set(key, Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP)));
+      const trimmed = Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP));
+      state.quotaCooling.set(key, trimmed);
+      const prevMeta = state.quotaCoolingMeta.get(key) ?? {};
+      const nextMeta: Record<string, CoolingScopeMeta> = {};
+      const peerUsages = accountProfilePeers(state, provider, selected)
+        .map(peerId => state.cache.get(keyOf(provider, peerId))?.usage);
+      const cachedProvenance = coolingScopeProvenanceForUsages(provider, scope, peerUsages, now);
+      for (const keptScope of Object.keys(trimmed)) {
+        if (keptScope === scope) {
+          const previousExplicit = prevMeta[keptScope]?.explicitReset
+            ?? previous > state.quotaCoolingLoadedAt + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS;
+          const dedicatedBucket = cachedProvenance.dedicatedBucket ?? prevMeta[keptScope]?.dedicatedBucket;
+          const requiresScopedWindow = cachedProvenance.requiresScopedWindow || prevMeta[keptScope]?.requiresScopedWindow;
+          nextMeta[keptScope] = {
+            recordedAt: now,
+            explicitReset: until > previous
+              ? hasExplicitReset
+              : until === previous
+                ? hasExplicitReset || previousExplicit
+                : previousExplicit,
+            ...(dedicatedBucket ? { dedicatedBucket } : {}),
+            ...(requiresScopedWindow ? { requiresScopedWindow: true } : {}),
+          };
+        } else if (prevMeta[keptScope] !== undefined) {
+          nextMeta[keptScope] = prevMeta[keptScope];
+        }
+      }
+      if (Object.keys(nextMeta).length > 0) state.quotaCoolingMeta.set(key, nextMeta);
+      else state.quotaCoolingMeta.delete(key);
       if (decision.cause === 'auth') {
         state.authCoolingUntil.set(key, Math.max(state.authCoolingUntil.get(key) ?? 0, until));
       }
@@ -3788,17 +4300,15 @@ export async function acquireSubscriptionAccount(
     },
     ...(api ? { apiConnectionId: api.connectionId } : { account: {
       id: `${accountOwnerPrefix()}:${provider}:${selected}`,
-      configDir: directoryFor(provider, selected),
+      ...(provider === 'anthropic' ? { contextProviderId: ref.providerId } : {}),
+      configDir: accountConfigDir!,
+      ...(accountHistoryDir ? { historyDir: accountHistoryDir } : {}),
       defaultProfile: selected === 'default',
       assertCurrent,
       readState: async () => {
         assertCurrent();
-        // The native host checks the login after acquiring this lease. Quota is only
-        // needed by account ranking and quota views, not by Codex authentication.
         const result = await snapshot(state, provider, selected, false, false, 'known');
         assertCurrent();
-        // Preserve read failure evidence for request-time auth checks. A failed
-        // CLI read is not proof of logout and must not cool this account as auth.
         if (result.unavailable)
           throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
         return result.auth;
@@ -3818,6 +4328,10 @@ export async function acquireSubscriptionAccount(
       },
       ...(provider === 'openai'
         ? {
+            readCodexModelEfforts: (modelId: string) => {
+              if (!isCurrentRuntime(state)) return undefined;
+              return codexAccountModel(state, selected, modelId)?.discoveredMetadata?.efforts;
+            },
             readCodexTokens: async (refresh?: boolean) => {
               assertCurrent();
               const tokens = await readNativeCodexTokens(directoryFor(provider, selected), refresh);
@@ -3830,6 +4344,7 @@ export async function acquireSubscriptionAccount(
                 canDispatch: () => {
                   try {
                     assertCurrent();
+                    if (readPool(provider)?.accounts.find(a => a.id === selected)?.paused) return false;
                     return (
                       (!state.invalidated.has(key) ||
                         state.invalidated.get(key)?.token !== tokens.accessToken) &&
@@ -3860,13 +4375,14 @@ export async function acquireSubscriptionAccount(
         currentModel = previous;
         throw error;
       }
-      // A successful switch must keep the new model even if its grant was
-      // revoked during the operation; all later sends must fail against it.
       assertCurrent();
     },
-    bind: async (ids) => {
+    bind: async (ids, beforeWrite) => {
       assertCurrent();
-      await writeAccountBindings(ids, provider, selected, ref.providerId, boundFork ? () => assertCurrent() : undefined);
+      await writeAccountBindings(ids, provider, selected, ref.providerId, boundFork || beforeWrite ? () => {
+        assertCurrent();
+        beforeWrite?.();
+      } : undefined);
       assertCurrent();
     },
     reserveForTask: (taskId) => {
@@ -3916,8 +4432,6 @@ export function alreadyUsesLogin(provider: SubscriptionProvider, login: import('
   });
 }
 
-/** Attach only the login verified by the execution host. Reuse native default authorization
- * separately; a custom directory never grants access to the system login. */
 export async function attachExternalLogin(provider: SubscriptionProvider,
   login: import('../../shared/subscriptionAccounts.js').LinkedLogin, assertCurrent: () => void) {
   const state = currentRuntime();
@@ -3943,12 +4457,11 @@ export async function runSubscriptionAccountCommand(
   assertCanMerge?: () => void,
   reviewedDefault?: import('../../shared/subscriptionAccounts.js').LinkedLogin,
 ): Promise<SubscriptionPoolView> {
+  if (command.action === 'accept-sign-in') throw new Error('Account not found');
   const state = currentRuntime();
   assertOwner(state);
   const ref = resolveSubscriptionPoolProvider(command.providerId);
   if (!ref) throw new Error('Unknown subscription provider');
-  // `provider` is the pool kind (CLI, directories, bindings); `owned` is the provider whose own
-  // accounts this command manages (placement.ts, 2026-11-13).
   const provider = ref.kind;
   const owned = ref.providerId;
   if (command.action === 'read') return readSubscriptionPool(owned, false, command.taskId);
@@ -3975,8 +4488,6 @@ export async function runSubscriptionAccountCommand(
     state.logins.get(`${provider}:${command.loginKey}`)?.abort.abort();
     return readSubscriptionPool(owned);
   }
-  // A provider manages only its own accounts. An account that belongs to another provider is
-  // paused, signed in, moved or removed through that provider.
   const target = command.action === 'configure' || command.action === 'remove' || command.action === 'login'
     || command.action === 'place' || command.action === 'token-login' || command.action === 'token-remove'
     ? command.accountId : undefined;
@@ -3990,6 +4501,9 @@ export async function runSubscriptionAccountCommand(
         ...(command.paused === undefined ? {} : { paused: command.paused }) }], () => assertOwner(state));
     } else if (command.action === 'remove') {
       await restoreStandaloneApiKeyMember(api, () => assertOwner(state));
+      assertOwner(state);
+      await syncCreatedSubscriptionProviderDefaultName(state, provider, owned);
+      assertOwner(state);
     } else throw new Error('Unsupported API key account action');
     changed(provider);
     return readSubscriptionPool(owned);
@@ -4007,7 +4521,6 @@ export async function runSubscriptionAccountCommand(
     await changeAccountPlacement(state, ref, command, managed, assertCanMerge);
     assertOwner(state);
     changed(provider);
-    // A deleted provider no longer resolves; answer with the built-in one of its kind.
     return readSubscriptionPool(command.action === 'merge' ? command.target
       : command.action === 'place' && command.target ? command.target
         : command.action === 'remove-provider' ? provider : owned);
@@ -4032,9 +4545,8 @@ export async function runSubscriptionAccountCommand(
       ),
     }));
     assertOwner(state);
-    // A legacy connection that now hosts other accounts has a provider-wide switch of its own.
-    // Pausing its original account must not disable those other accounts as well.
     if (provider === 'openai' && command.paused !== undefined) {
+      if (command.paused) revokeOpenAiAccounts(state.owner, managed);
       const imported = new Set([...managed].flatMap(id => {
         const connection = readLegacyCodexProviderId(id);
         return connection ? [connection] : [];
@@ -4057,7 +4569,9 @@ export async function runSubscriptionAccountCommand(
       ...pool,
       accounts: pool.accounts.filter((a) => !managed.has(a.id)),
     }));
-    // The removal is already committed; a broken placement file must not skip the cleanup below.
+    assertOwner(state);
+    if (provider === 'openai') revokeOpenAiAccounts(state.owner, managed);
+    for (const removedId of managed) clearSlotCapacity(provider, removedId, 'account-removed');
     await writeSubscriptionAccountName(provider, [...managed], null).catch((error: unknown) => {
       log.warn('failed to clear removed subscription account names', {
         provider,
@@ -4072,15 +4586,16 @@ export async function runSubscriptionAccountCommand(
       await writeStoredAccountUsage(provider, id, null);
       assertOwner(state);
       state.quotaCooling.delete(keyOf(provider, id));
+      state.quotaCoolingMeta.delete(keyOf(provider, id));
       state.authCoolingUntil.delete(keyOf(provider, id));
       state.overloadProbation.delete(keyOf(provider, id));
       await clearSubscriptionAccountCooling(provider, id);
     }
+    await syncCreatedSubscriptionProviderDefaultName(state, provider, owned);
+    assertOwner(state);
   } else {
     const initial = readPool(provider);
     const adding = command.action === 'add' || command.action === 'connect' || command.action === 'create';
-    // The CLI default login always belongs to the built-in provider: only an Add to the built-in
-    // provider may attach it; a separate provider and other providers always use a new directory.
     const builtinAdd = command.action === 'add' && owned === provider;
     const useDefault =
       command.action === 'connect'
@@ -4092,7 +4607,6 @@ export async function runSubscriptionAccountCommand(
         ? 'default'
         : `cindy-${accountOwnerPrefix()}-${randomUUID()}`
       : command.accountId;
-    // Native browser logins may share a callback port. Reserve before the first await.
     if ([...state.logins.keys()].some((key) => key.startsWith(provider + ':')))
       throw new Error('login_in_progress');
     if (state.running.get(keyOf(provider, accountId))?.size) throw new Error('Account is in use');
@@ -4105,9 +4619,6 @@ export async function runSubscriptionAccountCommand(
     if (provider === 'openai') publishCodexCatalogChange(state);
     try {
       if (builtinAdd && useDefault) {
-        // Explicit Add may inspect an unbound default, while ordinary snapshots
-        // intentionally hide its native auth until the user connects it.
-        // Inspect before starting the CLI, which may create its own state files.
         const empty = await readdir(directoryFor(provider, 'default')).then(entries => entries.length === 0)
           .catch(error => (error as NodeJS.ErrnoException).code === 'ENOENT');
         assertOwner(state);
@@ -4118,9 +4629,6 @@ export async function runSubscriptionAccountCommand(
         assertOwner(state);
         if (abort.signal.aborted) throw new Error('login_cancelled');
         if (!firstAuth?.authenticated) {
-          // Legacy first-use Add may initialize a genuinely empty CLI home. Saved accounts,
-          // authorization and task history never lend their home to a different account;
-          // unreadable auth or directory state is not evidence that the home is empty.
           if (!empty || !firstAuth || firstAuth.errorReason || firstAuth.identity)
             accountId = `cindy-${accountOwnerPrefix()}-${randomUUID()}`;
         } else attachDetectedDefault = true;
@@ -4128,8 +4636,6 @@ export async function runSubscriptionAccountCommand(
         if (state.running.get(keyOf(provider, accountId))?.size)
           throw new Error('Account is in use');
       }
-      // Record where a new account belongs before it joins the pool, so it never shows up in (or is
-      // assigned by) the built-in provider in between (subscription-account-pools.md 合并与拿出).
       if (command.action === 'create') {
         createdProviderId = await createSubscriptionProvider(
           provider, accountId, providerBrandName(provider), () => randomUUID().replaceAll('-', '').slice(0, 8),
@@ -4138,8 +4644,6 @@ export async function runSubscriptionAccountCommand(
       } else if (adding) {
         if (accountId === 'default' && initial?.accounts.some(account => account.id === 'default')
           && accountProviderId(provider, accountId) !== owned) throw new Error('Account already belongs to another provider');
-        // Adding inside a provider is an explicit merge, including into the built-in provider.
-        // Without this record an upgrade would mistake it for an old automatically pooled account.
         await placeSubscriptionAccount(provider, accountId, owned);
         assertOwner(state);
       }
@@ -4171,8 +4675,6 @@ export async function runSubscriptionAccountCommand(
       const currentAccount = readPool(provider)?.accounts.find((account) => account.id === accountId);
       if (provider === 'openai') state.codexModels.delete(accountId);
       else state.claudeModels.delete(accountId);
-      // Only harden directories Cindy itself owns; never rewrite permissions, backup flags, or
-      // ACLs on the user's default CLI home or an externally linked CLI directory.
       if (isCindyCreatedDir && currentAccount && !currentAccount.linkedLogin) {
         await hardenLocalCredentialDirectory(directory, { writeMarkers: false });
       } else {
@@ -4180,8 +4682,6 @@ export async function runSubscriptionAccountCommand(
       }
       assertOwner(state);
       if (abort.signal.aborted) throw new Error('login_cancelled');
-      // Only an explicit default-account choice (or legacy Add) may attach the
-      // detected login. "New" always uses a fresh, host-generated directory.
       const legacy = accountId === 'default' && legacyCodexDefault(provider);
       const renewClaude = provider === 'anthropic' && command.action === 'login';
       const currentAuth =
@@ -4190,10 +4690,6 @@ export async function runSubscriptionAccountCommand(
               ? readLegacyCodexAccount()
               : readNativeAccount(provider, directory)
           ).catch((error: unknown) => {
-            // Signing in a known account again, or a fresh directory, does not depend on this
-            // pre-read: the browser login decides the account and is verified afterwards. A
-            // network failure must not block the very sign-in meant to fix the account
-            // (2026-11-18). Attaching the default login and Claude renewal still need the answer.
             if (isAccountServiceUnreachable(error) && !(adding && accountId === 'default') && !renewClaude)
               return undefined;
             throw error;
@@ -4203,8 +4699,6 @@ export async function runSubscriptionAccountCommand(
       if (abort.signal.aborted) throw new Error('login_cancelled');
       if (currentAuth?.errorReason === 'codex_provider_managed_auth')
         throw new Error('codex_provider_managed_auth');
-      // Legacy Add may attach a detected login, but a later failed read must not turn that
-      // read-only compatibility path into a browser login over an existing native history.
       if (reviewedDefault) {
         if (legacy || !currentAuth?.authenticated || currentAuth.identity?.trim().toLowerCase() !== reviewedDefault.identity.toLowerCase())
           throw new Error('account_mismatch');
@@ -4216,7 +4710,6 @@ export async function runSubscriptionAccountCommand(
         }
       }
       if (attachDetectedDefault && !currentAuth?.authenticated) throw new Error('login_failed');
-      // Derive identity on the execution computer; the caller only supplies the account ID.
       const savedAccount = readPool(provider)?.accounts.find((account) => account.id === accountId);
       const expectedEmail = renewClaude
         ? savedAccount?.reloginIdentity
@@ -4248,22 +4741,20 @@ export async function runSubscriptionAccountCommand(
       if (abort.signal.aborted) throw new Error('login_cancelled');
       if (accountId === 'default' && !legacyCodexDefault(provider))
         bindNativeProviderAuth(provider, { sharedSystem: true });
-      // Do not let a pre-login read land after the post-login identity check.
       await state.flights.get(keyOf(provider, accountId))?.promise.catch(() => {});
       assertOwner(state);
       state.cache.delete(keyOf(provider, accountId));
-      // Codex's previous rejected credential must not invalidate the newly logged-in account.
       previousInvalidation = state.invalidated.get(keyOf(provider, accountId));
       state.invalidated.delete(keyOf(provider, accountId));
       const verified = await snapshot(state, provider, accountId, true);
       assertOwner(state);
       if (abort.signal.aborted) throw new Error('login_cancelled');
       if (verified.unavailable)
-        // Still not a completed sign-in; only the reported cause differs when the CLI was offline.
-        throw verified.unreachable
+        throw verified.unreachable && (!verified.codexErrorReason || verified.codexErrorReason === 'codex_unreachable')
           ? new AccountServiceUnreachableError('Sign-in could not be confirmed')
-          : new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
-      if (verified.auth.errorReason === 'account_mismatch') throw new Error('account_mismatch');
+          : new Error(verified.codexErrorReason ?? '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+      if (verified.auth.errorReason === 'account_mismatch' || verified.auth.errorReason === 'codex_auth_mode_apikey')
+        throw new Error(verified.auth.errorReason);
       if (!verified.auth.authenticated) throw new Error('login_failed');
       previousInvalidation = undefined;
       if (expectedEmail) {
@@ -4277,33 +4768,29 @@ export async function runSubscriptionAccountCommand(
         }));
         assertOwner(state);
       }
-      // Signing in reconnects only the built-in provider's own switch.
       if (accountProviderId(provider, accountId) === provider)
         await updatePool(provider, (pool) => ({ ...pool, disconnected: false }));
       assertOwner(state);
       await clearSubscriptionAccountCooling(provider, accountId);
       assertOwner(state);
       state.quotaCooling.delete(keyOf(provider, accountId));
+      state.quotaCoolingMeta.delete(keyOf(provider, accountId));
       state.authCoolingUntil.delete(keyOf(provider, accountId));
       state.overloadProbation.delete(keyOf(provider, accountId));
-      // A separate provider is named after its account once the official CLI confirms who it is.
       if (createdProviderId && verified.auth.identity?.trim()) {
         await renameCreatedSubscriptionProvider(createdProviderId,
           `${providerBrandName(provider)} · ${verified.auth.identity.trim()}`);
         assertOwner(state);
+      } else if (!createdProviderId) {
+        await syncCreatedSubscriptionProviderDefaultName(state, provider, owned);
+        assertOwner(state);
       }
     } catch (error) {
-      // The CLI owns its credentials even on failure/cancel. Re-read only this slot;
-      // its persisted identity guard prevents a wrong account becoming usable later.
       await state.flights.get(keyOf(provider, accountId))?.promise.catch(() => {});
       state.cache.delete(keyOf(provider, accountId));
-      // Unconfirmed login must not rehabilitate a previously rejected credential. Keep newer
-      // invalidations, and never copy this evidence into another owner's runtime.
       if (previousInvalidation && state.owner === activeOwnerScopeKey()
         && !state.invalidated.has(keyOf(provider, accountId)))
         state.invalidated.set(keyOf(provider, accountId), previousInvalidation);
-      // A separate provider whose first sign-in did not finish is not created: its account leaves
-      // the pool (the CLI directory and any login stay), so no empty provider remains.
       if (adding && accountId !== 'default' && !initial?.accounts.some(account => account.id === accountId)
         && state.owner === activeOwnerScopeKey()) {
         await updatePool(provider, (pool) => ({
@@ -4325,13 +4812,6 @@ export async function runSubscriptionAccountCommand(
   return view;
 }
 
-/**
- * Move a signed-in Claude account onto a long-lived token, or take the token away again.
- *
- * Only an account whose ordinary login is signed in can get one: the token cannot say whose it is,
- * so the identity the row shows comes from that login. The browser authorization is the official
- * CLI's; the user has to choose the same account there, which the first task then checks.
- */
 async function changeLongLivedToken(
   state: OwnerRuntime,
   provider: SubscriptionProvider,
@@ -4361,10 +4841,7 @@ async function changeLongLivedToken(
     await snapshot(state, provider, accountId, true);
     return;
   }
-  // On Windows the token lives in user settings. The CLI's default directory is shared with the
-  // terminal, where the token would silently replace the user's own login.
   if (process.platform === 'win32' && accountId === 'default') throw new Error('token_unsupported');
-  // Browser authorizations share the CLI's callback handling; one at a time, like sign-ins.
   if ([...state.logins.keys()].some((login) => login.startsWith(provider + ':'))) throw new Error('login_in_progress');
   const abort = new AbortController();
   const loginKey = `${provider}:${command.loginKey}`;
@@ -4377,10 +4854,7 @@ async function changeLongLivedToken(
       throw before.unreachable
         ? new AccountServiceUnreachableError('The account could not be read')
         : new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
-    // A token recorded as another account's takes the row out of use, and a new authorization is
-    // what repairs it: that state counts as signed in here.
     const signedIn = before.auth.authenticated || before.auth.errorReason === 'token_account_mismatch';
-    // A row that already runs on a token needs its ordinary login back first, to be identified by.
     if (!signedIn || !before.auth.identity?.trim()
       || (before.auth.longLivedToken && before.auth.longLivedToken.storedLogin !== true))
       throw new Error('not_signed_in');
@@ -4390,7 +4864,6 @@ async function changeLongLivedToken(
     await updatePool(provider, (pool) => {
       assertOwner(state);
       return { ...pool, accounts: pool.accounts.map((account) => account.id === accountId
-        // A new token starts unchecked: the previous verdict belonged to the token it replaces.
         ? { ...account, longLivedToken: { mintedAt: Date.now(), plan: before.auth.plan,
           planTier: before.auth.planTier, planDisplayName: before.auth.planDisplayName } }
         : account) };
@@ -4411,16 +4884,34 @@ async function changeLongLivedToken(
   }
 }
 
-/** Display name of a provider's brand; a created provider is renamed after its account. */
 function providerBrandName(kind: SubscriptionProvider): string {
-  return kind === 'anthropic' ? 'Claude' : 'OpenAI';
+  return subscriptionBrandName(kind);
 }
 
-/**
- * Move accounts between providers of one kind (subscription-account-pools.md 合并与拿出由用户决定).
- * Only the record of where an account belongs changes: directories, logins, task bindings and
- * native histories stay, so running tasks are untouched and tasks follow their account.
- */
+async function syncCreatedSubscriptionProviderDefaultName(
+  state: OwnerRuntime,
+  kind: SubscriptionProvider,
+  providerId: string,
+): Promise<void> {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref?.created) return;
+  const pool = readPool(kind);
+  const native = pool ? providerAccounts(kind, pool.accounts, providerId) : [];
+  const apiMembers = kind === 'openai' ? apiKeyPoolMembers(providerId) : [];
+  const total = native.length + apiMembers.length;
+  if (total === 0) return;
+  const identities = native
+    .map((account) => state.cache.get(keyOf(kind, account.id))?.auth.identity?.trim() || account.lastConfirmedIdentity?.trim())
+    .filter((value): value is string => Boolean(value));
+  const brand = providerBrandName(kind);
+  const desired = total >= 2
+    ? brand
+    : native.length === 1 && identities[0]
+      ? `${brand} · ${identities[0]}`
+      : brand;
+  await renameCreatedSubscriptionProvider(providerId, desired, { onlyIfGenerated: true, identities });
+}
+
 async function changeAccountPlacement(
   state: OwnerRuntime,
   ref: SubscriptionPoolProviderRef,
@@ -4429,23 +4920,39 @@ async function changeAccountPlacement(
   assertCanMerge?: () => void,
 ): Promise<void> {
   const kind = ref.kind;
-  const pool = readPool(kind);
-  if (!pool) throw new Error('Account not found');
   const destination = (providerId: string) => {
     const target = resolveSubscriptionPoolProvider(providerId);
     if (!target || target.kind !== kind) throw new Error('Unknown subscription provider');
     return target.providerId;
   };
+  let pool = readPool(kind);
+  if (!pool && command.action === 'place' && ref.providerId === kind
+    && command.accountId === 'default' && defaultAccountBound(kind)) {
+    if (command.target !== null) destination(command.target);
+    await updatePool(kind, current => {
+      assertOwner(state);
+      return current;
+    });
+    assertOwner(state);
+    pool = readPool(kind);
+  }
+  if (!pool) throw new Error('Account not found');
   if (command.action === 'place') {
     const move = async (target: string) => {
       assertOwner(state);
       await placeSubscriptionAccount(kind, [...managed], target);
+      assertOwner(state);
+      await syncCreatedSubscriptionProviderDefaultName(state, kind, ref.providerId);
+      assertOwner(state);
+      if (target !== ref.providerId) {
+        await syncCreatedSubscriptionProviderDefaultName(state, kind, target);
+        assertOwner(state);
+      }
     };
     if (command.target !== null) {
       await move(destination(command.target));
       return;
     }
-    // Taking an account out returns it to the provider it was made with, or gives it its own.
     const own = accountOwnProvider(kind, command.accountId);
     const { copyProviderDisableOverrides } = await import('../maker-host/model-disable-store.js');
     assertOwner(state);
@@ -4470,21 +4977,24 @@ async function changeAccountPlacement(
       () => randomUUID().replaceAll('-', '').slice(0, 8),
       copyOverrides,
       [...managed].filter(id => id !== command.accountId));
+    assertOwner(state);
+    await syncCreatedSubscriptionProviderDefaultName(state, kind, ref.providerId);
+    assertOwner(state);
     return;
   }
   const accounts = providerAccounts(kind, pool.accounts, ref.providerId);
   if (command.action === 'merge') {
     const target = destination(command.target);
     if (target === ref.providerId) throw new Error('Unknown subscription provider');
-    // The built-in provider holds the CLI default login and is never merged away as a whole, even
-    // when its pool has no default account (a pool migrated without one); move accounts instead.
     if (ref.providerId === kind) throw new Error('The built-in provider cannot be merged into another provider');
     if (assertCanMerge && (accounts.length !== 1 || accounts[0]?.id !== ref.ownAccount))
       throw new Error('Subscription upgrade repair no longer applies');
     await placeSubscriptionAccount(kind, accounts.map(account => account.id), target, assertCanMerge);
+    assertOwner(state);
+    await syncCreatedSubscriptionProviderDefaultName(state, kind, target);
+    assertOwner(state);
     return;
   }
-  // Deleting a created provider stops using its accounts; their CLI logins and histories stay.
   if (!ref.created) throw new Error('Only providers created for subscription accounts can be deleted here');
   if (accounts.some((account) => state.running.get(keyOf(kind, account.id))?.size)) throw new Error('Account is in use');
   const removed = new Set(accounts.map((account) => account.id));
@@ -4500,11 +5010,11 @@ async function changeAccountPlacement(
     await writeStoredAccountUsage(kind, id, null);
     assertOwner(state);
     state.quotaCooling.delete(keyOf(kind, id));
+    state.quotaCoolingMeta.delete(keyOf(kind, id));
     state.authCoolingUntil.delete(keyOf(kind, id));
     state.overloadProbation.delete(keyOf(kind, id));
     await clearSubscriptionAccountCooling(kind, id);
   }
-  // The provider leaves the catalog; tasks that named it show the source as unavailable.
   assertOwner(state);
   await deleteCreatedSubscriptionProvider(ref.providerId);
 }

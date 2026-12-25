@@ -7,7 +7,6 @@ const run = promisify(execFile);
 let identity: string | undefined;
 let pending: Promise<string | null> | undefined;
 
-/** A kernel boot generation, never Date.now() - uptime (wall clocks can jump). */
 export async function readSchemaMigrationBootIdentity(): Promise<string | null> {
   if (identity) return identity;
   if (pending) return pending;
@@ -35,8 +34,6 @@ async function probe(): Promise<string | null> {
         })
       ).stdout;
     } else if (process.platform === 'win32') {
-      // SystemBootEnvironmentInformation (90) starts with the kernel's boot GUID.
-      // Unlike a timestamp, this does not mistake a clock correction for a reboot.
       const script = `Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;

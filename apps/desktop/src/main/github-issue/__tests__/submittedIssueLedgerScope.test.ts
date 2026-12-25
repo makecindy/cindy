@@ -1,14 +1,3 @@
-/**
- * 账本写入的账号归属回归。
- *
- * 提交要等用户确认 + 一次网络往返,期间可能切号;而 getStore() 走
- * ownerScopedUserDataPath() 读的是**落地时**的账号路径。不带发起时的作用域校验,
- * 账号 A 的提交就会写进账号 B 的账本并出现在 B 的「我的 Issue」里。
- *
- * 这里只测「作用域不匹配就放弃写入」这一条判据 —— electron-store 与 electron 都被
- * mock 掉,不碰真实文件系统。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SubmittedIssueRecord } from '../../../shared/myIssues';
@@ -34,7 +23,6 @@ vi.mock('electron-store', () => ({
 
 const { listSubmittedIssues, recordSubmittedIssue } = await import('../submittedIssueLedger');
 
-/** url 跟着 number 走 —— 清洗要求两者指向同一条 issue(见 isMyIssueUrl)。 */
 function record(over: Partial<SubmittedIssueRecord> = {}): SubmittedIssueRecord {
   const number = over.number ?? 1061;
   return {
@@ -62,7 +50,7 @@ describe('recordSubmittedIssue 的账号归属校验', () => {
   });
 
   it('提交期间切了账号 → 放弃写入,不把 A 的提交记进 B 的账本', () => {
-    scopeRef.value = 'owner-b:2'; // 落地时已经是另一个账号
+    scopeRef.value = 'owner-b:2';
     const next = recordSubmittedIssue(record(), 'owner-a:1');
     expect(next).toEqual([]);
     expect(listSubmittedIssues()).toEqual([]);
@@ -78,7 +66,6 @@ describe('recordSubmittedIssue 的账号归属校验', () => {
     recordSubmittedIssue(record({ number: 1 }), 'owner-a:1');
     scopeRef.value = 'owner-b:2';
     const next = recordSubmittedIssue(record({ number: 2 }), 'owner-a:1');
-    // 返回的是当前账号视角下的既有列表,且没有把 #2 混进去。
     expect(next.map((r) => r.number)).toEqual([1]);
     expect(listSubmittedIssues().map((r) => r.number)).toEqual([1]);
   });

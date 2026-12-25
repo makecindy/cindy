@@ -36,8 +36,6 @@ describe('Claude startup exit evidence', () => {
     };
   }
 
-  // Unit: offline construction must expose local capabilities, while missing
-  // runtime failure on actual dispatch still proves no process owns the workdir.
   it('defers the live runtime getter until use and observes a later installation', async () => {
     let installed = false;
     const readPath = vi.fn(() => {
@@ -68,8 +66,6 @@ describe('Claude startup exit evidence', () => {
     expect(failure).toMatchObject({ cause: error });
     expect(sdk.query).not.toHaveBeenCalled();
 
-    // A later attempt reaches the SDK; its unknown exit is kept distinct from
-    // the proven pre-spawn failure so Maker cannot release a live writer.
     const dispatchedError = new Error('SDK exit unconfirmed');
     sdk.query.mockImplementationOnce(() => { throw dispatchedError; });
     await expect(agent.startSession({ sessionId: 'fresh', workingDir, model: 'claude-sonnet-4-6' })).rejects.toBe(dispatchedError);
@@ -84,8 +80,6 @@ describe('Claude startup exit evidence', () => {
     expect(sdk.query).not.toHaveBeenCalled();
   });
 
-  // #10523, unit: reject before SDK dispatch and preserve the no-process exit
-  // evidence so a failed proxy does not leave a workdir lease stuck.
   it.each([undefined, 'fixture-provider'])('reports proxy failure before spawning and retries (%s)', async providerId => {
     const dependencies = deps();
     const error = new Error('proxy unavailable');
@@ -108,7 +102,6 @@ describe('Claude startup exit evidence', () => {
   it('retains protection when the remote factory rejects without proving exit', async () => {
     const dependencies = deps();
     dependencies.runtimeConfig.resolveLocalEndpoint = vi.fn(async () => { throw new Error('local proxy unavailable'); });
-    // Remote execution must not read an unavailable local runtime getter.
     Object.defineProperty(dependencies, 'binaryPath', { get: () => { throw new Error('local runtime missing'); } });
     const error = new Error('remote startup reply lost');
     dependencies.remoteCcQueryFactory = vi.fn().mockRejectedValueOnce(error);

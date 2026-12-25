@@ -17,13 +17,14 @@ matrix (comma lists; every combination gets an isolated browser context):
   --theme light,dark|all   default: light
   --locale <list>|all      ${LOCALES.join(', ')} (default: zh-CN)
   --viewport 1280x800,…    default: the page/case viewport
-  --platform darwin|win32|linux   value of electronAPI.platform (default: this machine)
+  --platform <list>|all    darwin, win32, linux (electronAPI.platform, default: this machine)
 runtime:
   --compare [<ref>]        also render the source at <ref> (default: upstream merge-base); overview pairs before/after
   --focus <css selector>   2x crop + measured box/padding/font of one element at every capture
   --engine chromium|electron  --browser <path>  --timeout <ms per variant>  --output <dir>
   --json                   print summary.json instead of the text report
 pnpm ui:preview <page and single variant>   keep one window open; rebuilds on source edits
+  Keeps the last 5 successful reload screenshots per preview, including with --output.
   --motion                 preview only: play the page's real motion instead of reduced motion`;
 
 function report(summary) {
@@ -90,7 +91,6 @@ function report(summary) {
         `     focus ${item.capture}: ${item.box.width}×${item.box.height} · padding ${item.padding} · gap ${item.gap} · ${item.font}` +
           (item.clippedChildren ? ` · ${item.clippedChildren} clipped` : ''),
       );
-    // The pre-change side never fails the run; show what differed there so it can be compared.
     const before = summary.variants.find(
       (other) => other.role === 'before' && other.id === variant.id,
     );
@@ -142,7 +142,6 @@ async function main() {
     const coverage = await coverageFor(pages, files);
     plan.coverage = { base, changedCount: files.length, ...coverage };
     plan.label = 'changed';
-    // Changed pages run every case unless a case list was given explicitly.
     if (!process.argv.includes('--case') && !process.argv.some((arg) => arg.startsWith('--case=')))
       options.cases = 'all';
     for (const name of coverage.selected) plan.pages.push({ definition: pages[name] });
@@ -168,7 +167,6 @@ async function main() {
     plan.pages.push({ definition: pages[options.page] });
   }
   if (options.changed && options.cases !== 'all') {
-    // A case list with --changed applies to the pages that declare those cases.
     const wanted = options.cases.split(',').map((name) => name.trim());
     const matching = plan.pages.filter((item) =>
       wanted.some((name) => item.definition.cases[name]),
@@ -197,7 +195,6 @@ async function main() {
     }
     console.log(options.json ? JSON.stringify(summary, null, 2) : report(summary));
     if (!['passed', 'preview-closed'].includes(summary.status)) process.exitCode = 1;
-    // A scenario still running after its timeout keeps this process alive; end once output is out.
     if (summary.strandedScenarios?.length) process.stdout.write('', () => process.exit());
   } finally {
     process.removeListener('SIGINT', interrupt);

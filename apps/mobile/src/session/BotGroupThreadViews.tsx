@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import type { ResolveChatServerMedia } from '@/chat/chatServerClient';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { ChevronRight, CornerDownRight } from 'lucide-react-native';
@@ -17,7 +17,7 @@ import { BotGroupMarkdownText } from './BotGroupMessageText';
 import type { BotGroupMentionContext } from './botGroupMentions';
 import type { ResolveRemoteMediaFn } from './remoteMedia';
 
-type BotGroupThreadSummary = Pick<BotGroupMessageView, 'replyCount' | 'threadPreview' | 'threadUnread'>;
+type BotGroupThreadSummary = Pick<BotGroupMessageView, 'replyCount' | 'threadPreview'>;
 
 export function BotGroupThreadEntry({ message, summary, topicExcerpt, identityFor, onPress }: {
   message: BotGroupMessageView; summary?: BotGroupThreadSummary; topicExcerpt?: string; identityFor: BotGroupIdentityLookup; onPress(): void;
@@ -27,7 +27,6 @@ export function BotGroupThreadEntry({ message, summary, topicExcerpt, identityFo
   const triggerMessageLongPress = useTriggerMessageLongPress();
   const replyCount = summary?.replyCount ?? message.replyCount ?? (message.threadShare ? 1 : 0);
   const threadPreview = summary?.threadPreview ?? message.threadPreview ?? message.threadShare?.threadPreview;
-  const threadUnread = summary?.threadUnread ?? message.threadUnread ?? message.threadShare?.threadUnread;
   const responders = threadPreview?.responders ?? threadPreview?.replies ?? [];
   const fromTopic = !!message.threadShare;
   return <ChatThreadSummary compact pill={fromTopic}
@@ -35,17 +34,13 @@ export function BotGroupThreadEntry({ message, summary, topicExcerpt, identityFo
     leadingLabel={fromTopic ? t('groupChat.thread.repliedToTopic') : undefined}
     leadingTestID={fromTopic ? 'botGroup.thread.shareOrigin' : undefined}
     topicExcerpt={fromTopic ? topicExcerpt : undefined}
-    replyCount={replyCount} unreadDot={!!threadUnread?.count}
+    replyCount={replyCount}
     trailing={<ChevronRight size={iconSize.xs} strokeWidth={iconStroke.regular} color={colors.textTertiary} />}
     avatars={fromTopic ? [] : responders.slice(0, 3).map(reply => <BotGroupAvatar key={reply.id} deviceId="" online identity={identityFor(reply.authorBotId ?? '', reply.authorName)} size={iconSize.md} />)}
     onPress={onPress} onLongPress={fromTopic ? (triggerMessageLongPress ?? undefined) : undefined} testID={`botGroup.thread.${message.id}`}
     accessibilityHint={threadPreview?.replies.map(reply => `${reply.authorName}: ${reply.text}`).join(' · ')} />;
 }
 
-/**
- * Follow / unfollow a Thread. The button flips at once and saves behind it; taps while a save runs
- * are sent after it, so the last tap is what the server keeps. A failure returns to the saved state.
- */
 export function BotGroupThreadFollow({ nativeHeader = false, following: saved, online, onChange, onError }: {
   nativeHeader?: boolean; following?: boolean; online: boolean; onChange(value: boolean): Promise<boolean>; onError(error: unknown): void;
 }) {
@@ -72,7 +67,6 @@ export function BotGroupThreadFollow({ nativeHeader = false, following: saved, o
       }
     })();
   };
-  // Toolbar.View can collapse a custom button into UIKit's overflow.
   if (nativeHeader) return <Stack.Toolbar placement="right">
     {following === undefined ? null : <Stack.Toolbar.Button icon={following ? 'bell.fill' : 'bell'}
       accessibilityLabel={label} selected={following} disabled={disabled} onPress={toggle}>{label}</Stack.Toolbar.Button>}
@@ -92,6 +86,14 @@ export function BotGroupThreadShare({ groupId, historyRevision, share, mentionCo
   resolveServerMedia?: ResolveChatServerMedia; onRetry?(): void;
 }) {
   const { t } = useTranslation(); const styles = useThemedStyles(makeStyles); const { colors } = useTheme();
+  const [attachmentOpenRequest, setAttachmentOpenRequest] = useState<{ id: string; nonce: number } | null>(null);
+  const inlineAttachmentIds = useMemo(
+    () => (share.status === 'available' && share.attachments.length ? new Set(share.attachments.map(item => item.id)) : undefined),
+    [share],
+  );
+  const openInlineAttachment = useCallback((id: string) => {
+    setAttachmentOpenRequest(prev => ({ id, nonce: (prev?.nonce ?? 0) + 1 }));
+  }, []);
   return (
     <View style={styles.share} testID="botGroup.thread.share">
       {share.status === 'loading' ? <View style={styles.entry}><ActivityIndicator color={colors.textSecondary} /><Text style={styles.note}>{t('groupChat.thread.sourceLoading')}</Text>{onRetry ? <MainWindowActionButton density="compact" action={{ label: t('groupChat.settings.retry'), onPress: onRetry }} /> : null}</View>
@@ -100,8 +102,8 @@ export function BotGroupThreadShare({ groupId, historyRevision, share, mentionCo
           <Text numberOfLines={1} style={styles.shareAuthor}>
             {share.authorName}{share.edited ? ` · ${t('groupChat.thread.edited')}` : ''}
           </Text>
-          {share.attachments.length ? <BotGroupMessageAttachments messageId={share.messageId} roomId={groupId} historyRevision={historyRevision} attachments={share.attachments} align="left" onResolveRemoteMedia={resolveMedia} resolveServerMedia={resolveServerMedia} /> : null}
-          <BotGroupMarkdownText readOnly selectable={selectable} messageKey={messageKey} messageId={messageId} richContent active={active} interactive={interactive} onOpenDiagram={onOpenDiagram} content={share.content} authorKind={share.authorKind} mentionContext={mentionContext} />
+          {share.attachments.length ? <BotGroupMessageAttachments messageId={share.messageId} roomId={groupId} historyRevision={historyRevision} attachments={share.attachments} align="left" onResolveRemoteMedia={resolveMedia} resolveServerMedia={resolveServerMedia} openRequest={attachmentOpenRequest} /> : null}
+          <BotGroupMarkdownText readOnly selectable={selectable} messageKey={messageKey} messageId={messageId} richContent active={active} interactive={interactive} inlineAttachmentIds={inlineAttachmentIds} onOpenInlineAttachment={inlineAttachmentIds ? openInlineAttachment : undefined} onOpenDiagram={onOpenDiagram} content={share.content} authorKind={share.authorKind} mentionContext={mentionContext} />
         </>}
     </View>
   );

@@ -15,15 +15,12 @@ const h = vi.hoisted(() => ({
 vi.mock('electron', () => ({ app: { getPath: () => h.dir }, protocol: { handle: h.handle } }));
 vi.mock('../ledger', () => ({ touchBlob: h.touch, recordBlob: h.record, addRef: h.ref }));
 import * as store from '../blobStore.desktop';
-import { ingestClientWallpaper } from '../ingest';
-import { recycleClientWallpapers } from '../recycler';
+import { ingestClientWallpaper, ingestOrgSplash } from '../ingest';
+import { recycleClientWallpapers, recycleOrgSplashFiles } from '../recycler';
 import { registerCindyMediaProtocolHandler } from '../cindyMediaProtocol';
 
 const directoryLinkType = process.platform === 'win32' ? 'junction' : 'dir';
 
-// #8109: production ingest/read/protocol/delete must work through a redirected
-// userData root, while links below that root remain forbidden. Existing tests
-// only used a regular root; this unit matrix uses real temporary directories.
 describe.each(['regular', 'redirected'] as const)('client wallpaper media scope (%s userData)', (kind) => {
   let scratch: string;
   beforeEach(() => {
@@ -103,6 +100,33 @@ describe.each(['regular', 'redirected'] as const)('client wallpaper media scope 
     expect(picture.headers.get('content-type')).toContain('image/webp');
   });
 
+  it('serves and recycles org-splash scope via cindy-media protocol without touching account blobs', async () => {
+    const png = Buffer.from('org-splash-png');
+    const account = await store.writeBlob({ buffer: png, mimeType: 'image/png' });
+    const splash = await ingestOrgSplash({ buffer: png, mimeType: 'image/png' });
+    expect(splash.url).toBe(`cindy-media://org-splash/${account.hash}.png`);
+    expect(store.parseBlobUrl(splash.url)).toBeNull();
+    expect(store.hasContainedBlobSync(splash.hash, splash.ext, 'org-splash')).toBe(true);
+    expect(h.record).not.toHaveBeenCalled();
+
+    registerCindyMediaProtocolHandler();
+    const handler = h.handle.mock.calls[0][1];
+    const ok: Response = await handler(new Request(splash.url));
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('content-type')).toContain('image/png');
+    expect(Buffer.from(await ok.arrayBuffer())).toEqual(png);
+    expect(h.touch).not.toHaveBeenCalled();
+
+    const invalid: Response = await handler(new Request(`${splash.url}?v=1`));
+    expect(invalid.status).toBe(403);
+
+    await recycleOrgSplashFiles([]);
+    expect(store.hasContainedBlobSync(splash.hash, splash.ext, 'org-splash')).toBe(false);
+    const missing: Response = await handler(new Request(splash.url));
+    expect(missing.status).toBe(404);
+    expect((await store.readFile(account.url)).buffer).toEqual(png);
+  });
+
   it('keeps account URL parsers strict and rejects noncanonical client paths and other media types', async () => {
     const url = `cindy-media://client-wallpaper/${'a'.repeat(64)}.webp`;
     expect(store.parseBlobUrl(url)).toBeNull();
@@ -134,8 +158,6 @@ describe.each(['regular', 'redirected'] as const)('client wallpaper media scope 
       const target = level === 'file' ? path.join(external, 'private.webp') : path.join(external, ...parts.slice(depth + 1));
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, bytes);
-      // Use the physical root so the Windows file-link fallback observes the
-      // same filesystem identity as production after resolving userData.
       const link = path.join(await fs.promises.realpath(h.dir), ...parts.slice(0, depth + 1));
       fs.mkdirSync(path.dirname(link), { recursive: true });
       const fixture = level === 'file' ? fileSymlinkFixture(target, link) : undefined;

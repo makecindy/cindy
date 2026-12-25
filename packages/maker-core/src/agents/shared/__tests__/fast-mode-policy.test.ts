@@ -2,8 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionHandle } from '../../base-agent.js';
 import { withFastModePolicy } from '../fast-mode-policy.js';
 
-// Protects live subscription speed enforcement through the production handle:
-// stale enables must not reach the engine, and failed native updates cannot admit a new message.
 function fixture() {
   let allowed = true;
   let listener: (() => Promise<void>) | undefined;

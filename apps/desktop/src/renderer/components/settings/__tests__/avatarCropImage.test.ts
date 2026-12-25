@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import sharp from 'sharp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { avatarCropDrawRect, avatarOutputSize, type AvatarCrop } from '../avatarCropGeometry';
@@ -21,10 +22,6 @@ function makeSource(width: number, height: number): AvatarSource {
 
 const DATA_URL = 'data:image/jpeg;base64,AAAA';
 
-/**
- * 替身:`<img>` 只报告(已转正的)尺寸、不解码像素;createImageBitmap 按传入的
- * resize 选项产出对应尺寸的位图并记录调用,用来断言解码次数与目标尺寸。
- */
 function stubDecoder(natural: { width: number; height: number } | 'error') {
   URL.createObjectURL = vi.fn(() => 'blob:avatar-probe');
   URL.revokeObjectURL = vi.fn();
@@ -53,7 +50,6 @@ function stubDecoder(natural: { width: number; height: number } | 'error') {
   return { createImageBitmapMock, created };
 }
 
-/** 记录 drawImage 调用的最小 2D context 替身,getImageData 返回指定 alpha。 */
 function stubCanvas(alpha: number) {
   const drawImage = vi.fn();
   const getImageData = vi.fn((_x: number, _y: number, w: number, h: number) => {
@@ -123,6 +119,84 @@ describe('avatarCropImage', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:avatar-probe');
   });
 
+  it.each([1, 70])('checks the native WebP frame count before offering animation (%i frames)', async (frameCount) => {
+    stubDecoder({ width: 256, height: 256 });
+    const close = vi.fn();
+    const decoder = vi.fn();
+    vi.stubGlobal('ImageDecoder', class {
+      tracks = { ready: Promise.resolve(), selectedTrack: { frameCount, animated: frameCount > 1 } };
+      close = close;
+      constructor(options: ImageDecoderInit) {
+        decoder(options.type);
+      }
+    });
+    const payload = btoa('RIFF....WEBPVP8X');
+    const dataUrl = 'data:image/webp;base64,' + payload;
+    const source = await loadAvatarSource(dataUrl, { detectAnimation: true });
+    expect(source.animatedWebp).toEqual(frameCount > 1 ? { dataUrl, byteLength: 16 } : undefined);
+    expect(decoder).toHaveBeenCalledExactlyOnceWith('image/webp');
+    expect(close).toHaveBeenCalledOnce();
+    expect((await loadAvatarSource(dataUrl)).animatedWebp).toBeUndefined();
+    expect((await loadAvatarSource(DATA_URL, { detectAnimation: true })).animatedWebp).toBeUndefined();
+    expect(decoder).toHaveBeenCalledOnce();
+  });
+
+  it.each([1, 70])('checks the native GIF frame count before offering animation (%i frames)', async (frameCount) => {
+    stubDecoder({ width: 256, height: 256 });
+    const close = vi.fn();
+    const decoder = vi.fn();
+    vi.stubGlobal('ImageDecoder', class {
+      tracks = { ready: Promise.resolve(), selectedTrack: { frameCount, animated: frameCount > 1 } };
+      close = close;
+      constructor(options: ImageDecoderInit) {
+        decoder(options.type);
+      }
+    });
+    const bytes = await sharp({ create: { width: 8, height: 8, channels: 4, background: '#123456' } }).gif().toBuffer();
+    const dataUrl = 'data:image/gif;base64,' + bytes.toString('base64');
+    const source = await loadAvatarSource(dataUrl, { detectAnimation: true });
+    expect(source.animatedGif).toEqual(frameCount > 1 ? { dataUrl, byteLength: bytes.length } : undefined);
+    expect(source.animatedWebp).toBeUndefined();
+    expect(decoder).toHaveBeenCalledExactlyOnceWith('image/gif');
+    expect(close).toHaveBeenCalledOnce();
+    const mislabeled = await loadAvatarSource('data:image/png;base64,' + bytes.toString('base64'), { detectAnimation: true });
+    expect(mislabeled.animatedGif).toEqual(frameCount > 1 ? { dataUrl, byteLength: bytes.length } : undefined);
+    expect((await loadAvatarSource(dataUrl)).animatedGif).toBeUndefined();
+    expect((await loadAvatarSource(DATA_URL, { detectAnimation: true })).animatedGif).toBeUndefined();
+  });
+
+  it('classifies mislabeled images by content before probing WebP tracks', async () => {
+    stubDecoder({ width: 256, height: 256 });
+    const close = vi.fn();
+    vi.stubGlobal('ImageDecoder', class {
+      tracks = { ready: Promise.resolve(), selectedTrack: { frameCount: 70 } };
+      close = close;
+    });
+    const webp = btoa('RIFF....WEBPVP8X');
+    const png = btoa('\x89PNG\r\n\x1a\n');
+    const still = await loadAvatarSource('data:image/webp;base64,' + png, { detectAnimation: true });
+    expect(still.animatedWebp).toBeUndefined();
+    const moving = await loadAvatarSource('data:image/png;base64,' + webp, { detectAnimation: true });
+    expect(moving.animatedWebp).toEqual({ dataUrl: 'data:image/webp;base64,' + webp, byteLength: 16 });
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it.each(['constructor', 'tracks'])('falls back to a still crop when the WebP animation probe fails (%s)', async (stage) => {
+    stubDecoder({ width: 256, height: 256 });
+    vi.stubGlobal('ImageDecoder', class {
+      tracks = { ready: Promise.reject(new DOMException('decode failed', 'EncodingError')), selectedTrack: null };
+      close = vi.fn();
+      constructor() {
+        if (stage !== 'constructor') return;
+        this.tracks.ready.catch(() => {});
+        throw new TypeError('unsupported');
+      }
+    });
+    const source = await loadAvatarSource('data:image/webp;base64,' + btoa('RIFF....WEBPVP8X'), { detectAnimation: true });
+    expect(source.size).toEqual({ width: 256, height: 256 });
+    expect(source.animatedWebp).toBeUndefined();
+  });
+
   it('普通尺寸按原尺寸解码并转正;无法解码或零尺寸时不创建位图', async () => {
     const small = stubDecoder({ width: 1200, height: 2000 });
     const source = await loadAvatarSource(DATA_URL);
@@ -151,7 +225,6 @@ describe('avatarCropImage', () => {
     const { sx, sy, sw, sh } = avatarCropDrawRect(crop);
     expect(drawImage).toHaveBeenCalledTimes(1);
     expect(drawImage).toHaveBeenCalledWith(source.bitmap, sx, sy, sw, sh, 0, 0, out, out);
-    // 透明判定读的是导出画布本身。
     expect(getImageData).toHaveBeenCalledWith(0, 0, out, out);
     expect(toBlob).toHaveBeenCalledWith(expect.any(Function), 'image/jpeg', 0.92);
     expect(result.mimeType).toBe('image/jpeg');

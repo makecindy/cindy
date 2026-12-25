@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto';
 import { extractArchive, validateCodexPackageDirectory } from '/workspace/source/tools/codex-package/update.mjs';
 import { writeDirDistManifest, verifyDirDistManifest } from '/workspace/source/tools/shared/dir-dist-manifest.mjs';
 const archive='/workspace/codex-package-linux-x64.tar.gz';
-// The application's own pin, the same one download-build-assets.mjs fetched.
 const pin=JSON.parse(fs.readFileSync('/workspace/source/tools/codex-package/latest.json','utf8'));
 const asset=pin.runtimeAssets['linux-x64'],digest=asset.sha256,version=pin.version;
 if(!/^[0-9a-f]{64}$/.test(digest)||!/^\d+\.\d+\.\d+$/.test(version)||asset.target!=='x86_64-unknown-linux-musl')throw Error('invalid Codex pin');

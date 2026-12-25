@@ -1,9 +1,8 @@
 import { AuxiliaryErrorDetail, auxiliaryErrorSummary } from './AuxiliaryErrorDetail';
 import { personalizationDetailsSettings } from './PersonalizationDetails.settings-search';
 import { useAppSettingsRevision } from '@/hooks/useAppSettingsRevision';
-/** Settings → Personalization: one ordered chain for short auxiliary text. */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Select } from '@/components/ui/select';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -31,17 +30,18 @@ import type {
   AuxiliaryModelSettingsTestResult,
 } from '../../../shared/auxiliaryModelSettings';
 import { useAuxiliaryRouteHealth } from '@/hooks/useAuxiliaryRouteHealth';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { AuxiliaryModelHealthNotice } from './AuxiliaryModelHealthNotice';
 import { useAuxiliaryModelHealth } from '@/hooks/useAuxiliaryModelHealth';
 
 const log = createLogger('AuxiliaryModelSection');
+const SETTINGS_READ_RETRIES = 2;
+const SETTINGS_READ_RETRY_MS = 500;
 
 const SLOT_I18N = ['preferred', 'fallback1', 'fallback2'] as const;
 type AuxiliaryModelMode = 'automatic' | 'custom';
 type AuxiliaryTestFailure = Extract<AuxiliaryModelSettingsTestResult, { ok: false }>;
-/** Saved, failed, failed its test, or dropped because the account changed meanwhile. */
 type AuxiliarySaveOutcome = boolean | AuxiliaryTestFailure | 'stale';
 
 export function AuxiliaryModelSection() {
@@ -59,22 +59,31 @@ export function AuxiliaryModelSection() {
   const modelVisibilityVersion = useModelVisibilityVersion();
   const health = useAuxiliaryModelHealth();
 
+  const dataOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   useEffect(() => {
     let disposed = false;
-    void window.electronAPI.maker
-      .auxiliaryModelSettingsGet()
-      .then((next) => {
-        if (!disposed) {
-          setSettings(next);
-        }
-      })
-      .catch((error) => {
-        log.warn('auxiliaryModelSettingsGet failed', error);
-      });
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const load = (attempt: number) => {
+      void window.electronAPI.maker
+        .auxiliaryModelSettingsGet()
+        .then((next) => {
+          if (!disposed) {
+            setSettings(next);
+          }
+        })
+        .catch((error) => {
+          log.warn('auxiliaryModelSettingsGet failed', error);
+          if (!disposed && attempt < SETTINGS_READ_RETRIES) {
+            retry = setTimeout(() => load(attempt + 1), SETTINGS_READ_RETRY_MS * (attempt + 1));
+          }
+        });
+    };
+    load(0);
     return () => {
       disposed = true;
+      if (retry) clearTimeout(retry);
     };
-  }, [settingsRevision]);
+  }, [settingsRevision, dataOwner]);
 
   const persistModels = useCallback(
     async (models: string[]): Promise<AuxiliarySaveOutcome> => {
@@ -107,8 +116,6 @@ export function AuxiliaryModelSection() {
       return {
         ...option,
         ...(customIcon ? { customIcon } : {}),
-        // Names follow the existing live catalog, independently of saved choices
-        // or an in-flight save whose options may still carry the old locale.
         ...(option.providerId === 'xd' && cindyAiName ? {
           group: cindyAiName,
           logoKind: cindyAiProvider?.logoKind,
@@ -142,25 +149,18 @@ export function AuxiliaryModelSection() {
 }
 
 export interface AuxiliaryModelSectionViewProps {
-  /** Persisted custom chain; empty = follow the automatic chain. */
   models: readonly string[];
-  /** Slot catalog with availability already resolved by the owner (local: model visibility prefs). */
   options: readonly AuxiliaryModelOption[];
   pending: boolean;
-  /** No Cindy AI routes (local / signed-out): show the sign-in hint and do not seed them into a draft. */
   signInHint: boolean;
-  /** First-time Custom is a draft only, cleared by a successful save. */
   drafting: boolean;
   setDrafting: (drafting: boolean) => void;
   persistModels: (models: string[]) => Promise<AuxiliarySaveOutcome>;
-  /** Cloud settings: a group that could not be read says so here, in place of the heading's action. */
   headingStatus?: React.ReactNode;
-  /** Recent auxiliary failures of this computer; absent for another computer's settings. */
   health?: ReturnType<typeof useAuxiliaryModelHealth>;
   routeHealth?: ReturnType<typeof useAuxiliaryRouteHealth>;
 }
 
-/** Shared native view. Local and cloud controllers provide the same state/actions. */
 export function AuxiliaryModelSectionView({
   models: savedModels,
   options,
@@ -199,7 +199,6 @@ export function AuxiliaryModelSectionView({
       savingRef.current = false;
     }
   };
-  // 智能路由的几项：合并整个供应商的写成「Anthropic · 路由（2 个来源）」，与选模型面板同一写法；自己排的归在「智能路由」下。
   const pickerOptions = useMemo(() => options.map((option) => (option.route
     ? { ...option, group: option.route.kind === 'merged'
       ? t('modelGroups.picker.mergedLabel', { name: option.route.name, count: option.route.members })
@@ -209,9 +208,6 @@ export function AuxiliaryModelSectionView({
   const models = Array.isArray(savedModels) ? savedModels : [];
   const customized = models.length > 0;
   const showCustom = customized || drafting;
-  // Keep the default/override split intact: first-time Custom is only a draft.
-  // Local and signed-out sessions cannot use Cindy AI routes, so do not seed
-  // those unavailable catalog pins into a draft that the user cannot select.
   const automaticDraftModels =
     !signInHint
       ? AUTO_AUXILIARY_MODEL_CHAIN.filter((ref) =>
@@ -324,7 +320,8 @@ export function AuxiliaryModelSectionView({
                 >
                   {pending
                     ? t(`settings.auxiliaryModels.${statusKey}`)
-                    : t(saveState === 'failed' ? 'settings.auxiliaryModels.retryAction' : 'settings.auxiliaryModels.save')}
+                    : t(saveState === 'failed' ? 'settings.auxiliaryModels.retryAction'
+                      : needsRetest && !hasDraftChanges ? 'settings.auxiliaryModels.retestAndSave' : 'settings.auxiliaryModels.save')}
                 </Button>
               ) : null}
               <Select data-setting-id={personalizationDetailsSettings.auxiliaryModelsTitle.id}
@@ -398,13 +395,9 @@ export function AuxiliaryModelSectionView({
                   key={slotKey}
                   title={t(definition.titleKey)}
                   hint={t(`settings.auxiliaryModels.${slotKey}.description`)}
-                  // 选择框最窄 200px，和说明挤不下时换到说明下面(MODEL_FIELD_MIN_WIDTH_CLASS)。
                   wrap
                   trailing={
                     <div className={cn('w-[min(55%,320px)]', MODEL_FIELD_MIN_WIDTH_CLASS)}>
-                      {/* One-shot pins already carry the exact provider + agent route. The
-                          provider-first picker exposes every routable supplier without
-                          surfacing Harness or a thinking-depth control. */}
                       <OneshotModelPinPicker
                         data-setting-id={definition.id}
                         value={pin ?? undefined}
@@ -433,6 +426,18 @@ export function AuxiliaryModelSectionView({
                   {t('settings.auxiliaryModels.signInHint')}
                 </span>
               ) : null}
+              <span className="mb-1 block">
+                {t('settings.auxiliaryModels.claudeSubscriptionHint')}
+              </span>
+              <span className="mb-1 block">
+                {t('settings.auxiliaryModels.compatibilityHint')}
+              </span>
+              <span className="mb-1 block">
+                {t('settings.auxiliaryModels.autoReviewBillingHint')}
+              </span>
+              <span className="mb-1 block">
+                {t('settings.auxiliaryModels.autoReviewDisableCindyHint')}
+              </span>
               {t('settings.auxiliaryModels.customHint')}
             </p>
           </>
@@ -446,6 +451,12 @@ export function AuxiliaryModelSectionView({
                 {t('settings.auxiliaryModels.signInHint')}
               </p>
             ) : null}
+            <p className="mt-1 text-12 leading-[1.5] text-[var(--text-tertiary)]">
+              {t('settings.auxiliaryModels.autoReviewBillingHint')}
+            </p>
+            <p className="mt-1 text-12 leading-[1.5] text-[var(--text-tertiary)]">
+              {t('settings.auxiliaryModels.autoReviewDisableCindyHint')}
+            </p>
           </SettingsBlock>
         )}
         {healthSnapshots.length > 0 && (
@@ -457,6 +468,7 @@ export function AuxiliaryModelSectionView({
                   rate: health.attemptCount ? Math.round((1 - health.failureRate) * 100) : '—',
                   status: health.status === 'isolated' ? t('settings.auxiliaryModels.healthPaused') : health.status === 'recovered' ? t('settings.auxiliaryModels.healthRecovered', { model: health.model }) : t('settings.auxiliaryModels.healthMonitoring'),
                 })}
+                {health.status === 'isolated' && <span className="block">{t('settings.auxiliaryModels.healthPausedRetry')}</span>}
                 <span className="block">{t('settings.auxiliaryModels.lastError')}</span>
                 <span className="block">{auxiliaryErrorSummary(health, t)}</span>
                 <AuxiliaryErrorDetail message={health.upstreamMessage} />

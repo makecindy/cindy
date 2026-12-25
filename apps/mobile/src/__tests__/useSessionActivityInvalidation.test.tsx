@@ -7,10 +7,6 @@ import { useSessionMessageHistoryRead } from '@/session/useSessionMessageHistory
 import { resolveSessionMessageEmptyState, type MessageHistoryRead } from '@/session/sessionEmptyState';
 import zhMessages from '@/i18n/locales/zh-CN/message.json';
 
-// #6527: exercise the production hook through React mount and dependency updates.
-// AST callback tests bypassed effects and stale closures; a signature change with
-// attention already true is the smallest missed input. Unit/jsdom is separate
-// from the Node sync tests because only these cases need React DOM and effects.
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const cleanups: Array<() => void> = [];
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()); });
@@ -24,6 +20,7 @@ function mountActivity(ready = true, notificationResponse: string | null = null)
   const gate = { current: 1 };
   const loadGenerations: number[] = [];
   const load = vi.fn(async () => { loadGenerations.push(gate.current); });
+  const noteRemoteHistoryChange = vi.fn();
   let props: ActivityProps = {
     deviceId: 'd1', sessionId: 's1', notificationResponse,
     liveActivitySig: 'completed|1|old result', liveAttention: true,
@@ -36,12 +33,12 @@ function mountActivity(ready = true, notificationResponse: string | null = null)
     setHistoryRead: (read: MessageHistoryRead | null) => void;
     emptyState: ReturnType<typeof resolveSessionMessageEmptyState>;
   };
-  function presentation(historyRead: MessageHistoryRead | null, status: 'online' | 'stopped' = 'online') {
+  function presentation(historyRead: MessageHistoryRead | null, targetAvailable: boolean | null = true) {
     return resolveSessionMessageEmptyState({
       loading: false, showSyncingShell: false, messageCount: 0,
       subscriptionIdentity: props.sessionSubscriptionIdentity,
       historyRead, historySnapshot: { ready, items: [] },
-      status, targetAvailable: true, remoteUnavailableReason: null,
+      status: 'online', targetAvailable, remoteUnavailableReason: null,
       historyNotCachedMessage: zhMessages.renderer.historyNotCached,
     });
   }
@@ -54,6 +51,7 @@ function mountActivity(ready = true, notificationResponse: string | null = null)
     useSessionActivityInvalidation({
       ...value, readAckGateGenRef: gate, setReadAckSyncedKey: setReadAck,
       setSessionMetadataSyncedKey: setMetadata, setMessageHistoryRead: setHistoryRead,
+      noteRemoteHistoryChange,
     });
     state = { historyRead, readAck, metadata, setHistoryRead, emptyState: presentation(historyRead) };
     return null;
@@ -65,15 +63,12 @@ function mountActivity(ready = true, notificationResponse: string | null = null)
   };
   cleanups.push(() => act(() => root.unmount()));
   rerender();
-  return { gate, load, loadGenerations, rerender, get state() { return state; },
-    offline: () => presentation(state.historyRead, 'stopped'),
+  return { gate, load, loadGenerations, noteRemoteHistoryChange, rerender, get state() { return state; },
+    offline: () => presentation(state.historyRead, false),
   };
 }
 
 describe('useSessionActivityInvalidation', () => {
-  // #6527 notification review, unit/jsdom: activity-only cases never changed the
-  // visit. A new notification plus a ready empty cache must stay unknown before
-  // a successful read, including on the first mount and after reconnect.
   it.each(['cold-open', 'new-visit'])('invalidates cached empty history for a notification %s', (entry) => {
     const h = mountActivity(true, entry === 'cold-open' ? 'notification-1' : null);
     if (entry === 'new-visit') {
@@ -100,6 +95,7 @@ describe('useSessionActivityInvalidation', () => {
     expect(h.state.readAck).toBe('read');
     expect(h.state.metadata).toBe('metadata');
     expect(h.gate.current).toBe(1);
+    expect(h.noteRemoteHistoryChange).not.toHaveBeenCalled();
     expect(h.load).not.toHaveBeenCalled();
   });
 
@@ -111,6 +107,8 @@ describe('useSessionActivityInvalidation', () => {
     expect(h.state.readAck).toBeNull();
     expect(h.state.metadata).toBeNull();
     expect(h.loadGenerations).toEqual([2]);
+    expect(h.noteRemoteHistoryChange).toHaveBeenCalledTimes(1);
+    expect(h.noteRemoteHistoryChange.mock.invocationCallOrder[0]).toBeLessThan(h.load.mock.invocationCallOrder[0]);
     act(() => h.state.setHistoryRead({ key: initialIdentity, synced: true }));
     expect(h.state.emptyState).toEqual({ syncingWhileEmpty: false, emptyMessage: undefined });
   });
@@ -120,6 +118,7 @@ describe('useSessionActivityInvalidation', () => {
     h.rerender({ liveActivitySig: 'completed|0|acknowledged', liveAttention: false });
     expect(h.state.emptyState).toEqual({ syncingWhileEmpty: false, emptyMessage: undefined });
     expect(h.gate.current).toBe(1);
+    expect(h.noteRemoteHistoryChange).not.toHaveBeenCalled();
     expect(h.load).not.toHaveBeenCalled();
   });
 
@@ -141,9 +140,6 @@ describe('useSessionActivityInvalidation', () => {
   });
 });
 
-// Android stall regression (Lycidas 2026-11): the open task's page re-rendered on every running
-// step because its signature carried compactDetail. Steps without attention must not change it;
-// with attention the detail still distinguishes a new completed turn. Tier: unit.
 it('ignores running step text but keeps it while the task needs attention', () => {
   const running = (compactDetail: string) => ({ sessionId: 's1', phase: 'running' as const, compactDetail, attention: false });
   expect(sessionActivitySignature(running('Reading a'))).toBe(sessionActivitySignature(running('Editing b')));

@@ -1,5 +1,3 @@
-/** Bundled with the selected release's production migration runner and schema leases.
- * No Electron app, auth, models or network is initialized. Only explicit plan paths are opened. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -35,6 +33,81 @@ function compatible(db, dir, file) {
 function quickCheck(db) { check(db.pragma('quick_check', { simple: true }) === 'ok', 'SQLite quick_check failed'); }
 function flush(file) { const fd = fs.openSync(file, 'r'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
 function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+function statFile(file) {
+  try {
+    const st = fs.statSync(file);
+    return { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, dev: st.dev, ino: st.ino };
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+function statSnapshotPair(source) {
+  return { db: statFile(source), wal: statFile(`${source}-wal`) };
+}
+function removeSnapshotFiles(copy) {
+  for (const candidate of [copy, `${copy}-wal`, `${copy}-shm`]) {
+    try { fs.rmSync(candidate, { force: true }); } catch { }
+  }
+}
+export function cloneDatabaseSnapshot(source, copy, {
+  Database,
+  platform = process.platform,
+  run = spawnSync,
+} = {}) {
+  if (platform !== 'darwin') return false;
+  try {
+    const before = statSnapshotPair(source);
+    if (!before.db) return false;
+    const dbClone = run('/bin/cp', ['-c', '--', source, copy], { encoding: 'utf8' });
+    if (dbClone.error || dbClone.status !== 0) {
+      removeSnapshotFiles(copy);
+      return false;
+    }
+    const copyWal = `${copy}-wal`;
+    if (before.wal !== null) {
+      const walClone = run('/bin/cp', ['-c', '--', `${source}-wal`, copyWal], { encoding: 'utf8' });
+      if (walClone.error || walClone.status !== 0) {
+        removeSnapshotFiles(copy);
+        return false;
+      }
+    }
+    const after = statSnapshotPair(source);
+    if (!same(before, after)) {
+      removeSnapshotFiles(copy);
+      return false;
+    }
+    fs.chmodSync(copy, 0o600);
+    const hasWal = fs.existsSync(copyWal);
+    if (hasWal) fs.chmodSync(copyWal, 0o600);
+    const consolidated = new Database(copy, { fileMustExist: true });
+    try {
+      const mode = String(consolidated.pragma('journal_mode', { simple: true }) ?? '').toLowerCase();
+      if (hasWal || mode === 'wal') {
+        const rows = consolidated.pragma('wal_checkpoint(TRUNCATE)');
+        const row = Array.isArray(rows) ? rows[0] : rows;
+        check(row && row.busy === 0 && (row.log === -1 || row.checkpointed === row.log), 'Cloned WAL checkpoint incomplete');
+        check(String(consolidated.pragma('journal_mode = DELETE', { simple: true }) ?? '').toLowerCase() === 'delete',
+          'Failed to switch cloned snapshot out of WAL mode');
+      }
+    } finally {
+      consolidated.close();
+    }
+    if (fs.existsSync(copyWal)) {
+      check(fs.statSync(copyWal).size === 0, 'Cloned WAL file remained non-empty after checkpoint');
+      fs.rmSync(copyWal, { force: true });
+    }
+    fs.rmSync(`${copy}-shm`, { force: true });
+    fs.chmodSync(copy, 0o600);
+    flush(copy);
+    const verified = new Database(copy, { readonly: true, fileMustExist: true });
+    try { quickCheck(verified); } finally { verified.close(); }
+    return true;
+  } catch {
+    removeSnapshotFiles(copy);
+    return false;
+  }
+}
 
 export async function executeDatabasePlan(plan, action) {
   check(['rehearse', 'preflight', 'apply', 'verify-applied'].includes(action), 'Invalid database action');
@@ -84,7 +157,6 @@ export async function executeDatabasePlan(plan, action) {
   const target = action === 'rehearse' ? plan.rehearsalDir : plan.backupDir;
   try {
     if (action === 'apply') {
-      // Cooperate with all Desktop/Host readers before any database is opened writable.
       for (const entry of inventory) {
         const file = path.join(plan.dataDir, entry.name);
         const lease = await acquireSchemaMigrationWriterLease(file);
@@ -105,11 +177,12 @@ export async function executeDatabasePlan(plan, action) {
     check(path.dirname(target) === path.join(plan.dataDir, 'personal-upgrade-backups'), 'Backup must remain in the profile backup directory');
     check(!fs.existsSync(target), 'Backup destination already exists; inspect the previous attempt');
     fs.mkdirSync(target, { recursive: true, mode: 0o700 }); fs.chmodSync(target, 0o700);
-    // Back up EVERY database before migrating any of them. Never restore over live data.
     const backups = [];
     for (const { db, file, entry } of databases) {
       const copy = path.join(target, entry.name);
-      await db.backup(copy); fs.chmodSync(copy, 0o600); flush(copy);
+      if (!cloneDatabaseSnapshot(file, copy, { Database })) {
+        await db.backup(copy); fs.chmodSync(copy, 0o600); flush(copy);
+      }
       fs.copyFileSync(migrationRuntimeManifestPath(file), migrationRuntimeManifestPath(copy), fs.constants.COPYFILE_EXCL);
       fs.chmodSync(migrationRuntimeManifestPath(copy), 0o600); flush(migrationRuntimeManifestPath(copy));
       const inspect = new Database(copy, { readonly: true, fileMustExist: true });

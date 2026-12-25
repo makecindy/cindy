@@ -64,12 +64,33 @@ describe('task host sharedTask authority', () => {
     expect(() => access.applyVerifiedSnapshot(snapshot(1, [b]))).toThrow('Conflicting');
     expect(access.applyVerifiedSnapshot(snapshot(1, [b, a]))).toBe(false);
   });
-  it('invalidates old delivery when a device grant changes', () => {
+  it('allows same-version strictly additive device grants while keeping existing captures current', () => {
     const access = loaded();
     const ticket = access.capture(caller, 'task-1', 'history.read');
-    expect(() => access.applyVerifiedSnapshot(snapshot(2, [{ ...a, deviceIds: ['device-a', 'device-c'] }, b]))).toThrow('revision');
-    access.applyVerifiedSnapshot(snapshot(2, [{ ...a, version: 2 }, b]));
-    expect(ticket.isCurrent()).toBe(false);
+    expect(() => access.applyVerifiedSnapshot(snapshot(1, [{ ...a, deviceIds: ['device-a', 'device-c'] }, b]))).toThrow('Conflicting');
+    expect(access.applyVerifiedSnapshot(snapshot(2, [{ ...a, deviceIds: ['device-a', 'device-c'] }, b]))).toBe(true);
+    expect(ticket.isCurrent()).toBe(true);
+    const secondDevice = access.capture({ accountId: a.accountId, deviceId: 'device-c' }, 'task-1', 'history.read');
+    expect(secondDevice.decision.allowed).toBe(true);
+    expect(secondDevice.isCurrent()).toBe(true);
+    expect(() => access.applyVerifiedSnapshot(snapshot(3, [{ ...a, deviceIds: ['device-c'] }, b]))).toThrow('Invalid sharedTask member revision');
+    expect(() => access.applyVerifiedSnapshot(snapshot(3, [{ ...a, deviceIds: [] }, b]))).toThrow('Invalid sharedTask member revision');
+    expect(() => access.applyVerifiedSnapshot(snapshot(3, [{ ...a, deviceIds: ['device-a', 'device-d'] }, b]))).toThrow('Invalid sharedTask member revision');
+    expect(() => access.applyVerifiedSnapshot(snapshot(3, [{ ...a, accountId: 'account-z', deviceIds: ['device-a', 'device-c'] }, b]))).toThrow('Invalid sharedTask member revision');
+    expect(ticket.isCurrent()).toBe(true);
+    expect(secondDevice.isCurrent()).toBe(true);
+  });
+  it('invalidates old delivery when a member version increments for device removal or change', () => {
+    const access = loaded();
+    access.applyVerifiedSnapshot(snapshot(2, [{ ...a, deviceIds: ['device-a', 'device-c'] }, b]));
+    const first = access.capture(caller, 'task-1', 'history.read');
+    const second = access.capture({ accountId: a.accountId, deviceId: 'device-c' }, 'task-1', 'history.read');
+    expect(access.applyVerifiedSnapshot(snapshot(3, [{ ...a, version: 2, deviceIds: ['device-c'] }, b]))).toBe(true);
+    expect(first.isCurrent()).toBe(false);
+    expect(second.isCurrent()).toBe(false);
+    expect(() => access.applyVerifiedSnapshot(snapshot(4, [{ ...a, version: 1, deviceIds: ['device-c'] }, b]))).toThrow('Invalid sharedTask member revision');
+    expect(access.capture(caller, 'task-1', 'history.read').decision).toEqual({ allowed: false, reason: 'not-a-member' });
+    expect(access.capture({ accountId: a.accountId, deviceId: 'device-c' }, 'task-1', 'history.read').isCurrent()).toBe(true);
   });
   it('rereads pending status and snapshots caller identity across an await', () => {
     const access = loaded();

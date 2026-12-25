@@ -287,14 +287,11 @@ describe("mobile account deletion", () => {
       login.indexOf("function socialLabel"),
     );
 
-    // 浮层定位:frame 由 resolveDeletionBubbleFrame(stage, insets.top) 解析
-    // (safe-area 走 insets,不硬编码状态栏高),面板以 absolute 落在 viewport 坐标。
     expect(login).toContain("resolveDeletionBubbleFrame(stage, insets.top)");
     expect(panel).toContain("left: frame.left");
     expect(panel).toContain("top: frame.top");
     expect(panel).toContain("width: frame.width");
     expect(panel).toContain("styles.deletionBubble");
-    // 内部几何按 frame.scale 折算(设计单位 → 物理 pt),不再写死物理值
     expect(panel).toContain(
       "const scaled = (designUnits: number) => designUnits * frame.scale",
     );
@@ -305,14 +302,11 @@ describe("mobile account deletion", () => {
     expect(panel).toContain("marginTop: scaled(B.titleBodyGap)");
     expect(panel).toContain("marginTop: scaled(B.bodyLinkGap)");
 
-    // 气泡不再渲染在 680 设计 px 缩放容器内(修「被登录面板覆盖」的结构根因):
-    // 缩放容器开标签到 {stateContent} 之间不得再出现面板引用。
     const scaledGroupSlice = login.slice(
       login.indexOf("transform: [{ scale: groupScale }]"),
       login.indexOf("{stateContent}"),
     );
     expect(scaledGroupSlice).not.toContain("AccountDeletionStatusPanel");
-    // 渲染序:登录组之后、协议弹窗之前——盖住立绘/字标/面板/社交行,modal 拦截仍最上层。
     expect(login.indexOf("frame={deletionBubbleFrame}")).toBeGreaterThan(
       login.indexOf("transform: [{ scale: groupScale }]"),
     );
@@ -320,8 +314,6 @@ describe("mobile account deletion", () => {
       login.indexOf("{consentDialogOpen ? ("),
     );
 
-    // 三状态:pending/processing 无按钮(调用点 onDismiss 仅 completed 才给),
-    // completed 渲染「我知道了」下划线文字链,保留原 onPress/testID/accessibilityRole。
     expect(login).toContain("accountDeletionStatus.status === 'completed'");
     expect(login).toContain("() => void auth.clearAccountDeletionReceipt()");
     expect(panel).toContain("{onDismiss ? (");
@@ -335,14 +327,11 @@ describe("mobile account deletion", () => {
     expect(panel).toContain("styles.deletionBubbleLinkText");
     expect(login).toContain("textDecorationLine: 'underline'");
 
-    // 气泡样式契约:不透明底 + 1px 描边(走 login 色板新条目)、圆角/padding/排版
-    // 全部消费 LOGIN_DELETION_BUBBLE 常量,无固定高、无阴影/elevation、无动画。
     expect(login).toContain("backgroundColor: colors.login.deletionBubbleBg");
     expect(login).toContain("borderColor: colors.login.deletionBubbleBorder");
     expect(login).toContain("borderWidth: LOGIN_DELETION_BUBBLE.borderWidth");
     expect(login).toContain("color: colors.login.controlText");
     expect(login).toContain("color: colors.login.secondaryText");
-    // 缩放相关几何不许留在 StyleSheet 里(会变成未折算的物理值)
     const styleSlice = login.slice(
       login.indexOf("deletionBubble: {"),
       login.indexOf("stepHeader:"),
@@ -360,13 +349,10 @@ describe("mobile account deletion", () => {
     expect(bubbleStyleSlice).not.toContain("elevation");
     expect(panel).not.toContain("Animated");
 
-    // 旧实现的文档流内静态块与全宽按钮已退役。
     expect(login).not.toContain("MainWindowActionButton");
     expect(login).not.toContain("styles.deletionStatus");
     expect(login).not.toContain("styles.fullButton");
 
-    // 色板契约:底/描边双态值(figma 678:1075,桌面 chat-input 实值);
-    // 标题/链接复用 controlText、正文复用 secondaryText,不新增文字色条目。
     const lightPalette = tokens.slice(
       tokens.indexOf("light: {"),
       tokens.indexOf("dark: {"),
@@ -382,9 +368,6 @@ describe("mobile account deletion", () => {
 
   it("gates the bubble behind panel entrance (PR #464 review: hidden & non-interactive until done)", () => {
     const login = source("app/(auth)/login.tsx");
-    // 结构性跟随:气泡包在 Animated.View 里,opacity = panelEntrance.opacity(与登录组
-    // 同一个 usePanelEntrance Animated 值,不新造状态机);pointerEvents 仅
-    // handoffPhase === 'done' 放行——splash/handoff 期间气泡不可见也不可点。
     const gate = login.slice(
       login.indexOf("{accountDeletionStatus && deletionBubbleFrame ? ("),
       login.indexOf("{/* 服务条款和隐私协议确认弹窗"),
@@ -393,14 +376,10 @@ describe("mobile account deletion", () => {
     expect(gate).toContain(
       "pointerEvents={handoffPhase === 'done' ? 'box-none' : 'none'}",
     );
-    // 全屏包装层禁止 'auto':RN 下 absoluteFill 的 View 即使透明也会吃掉命中区,
-    // 挡住下方登录组的输入框/按钮/社交入口(Greptile 审查 P1)。
     expect(gate).not.toContain("? 'auto' : 'none'}");
     expect(gate).toContain("{ opacity: panelEntrance.opacity }");
     expect(gate).toContain("StyleSheet.absoluteFill");
-    // 入场完成后(done)才允许交互;disabled/条件渲染等替代形态未引入。
     expect(gate).not.toContain("disabled=");
-    // 气泡本体仍不引入 Animated(动画只在包装层,组件保持纯静态)。
     const panel = login.slice(
       login.indexOf("function AccountDeletionStatusPanel"),
       login.indexOf("function socialLabel"),
@@ -414,9 +393,6 @@ describe("mobile account deletion", () => {
       login.indexOf("{accountDeletionStatus && deletionBubbleFrame ? ("),
       login.indexOf("{/* 服务条款和隐私协议确认弹窗"),
     );
-    // 两种时刻都不该被念出:① 协议弹窗打开(气泡是弹窗兄弟浮层,accessibilityViewIsModal
-    // 仅 iOS 生效);② 入场未完成(opacity/pointerEvents 只管渲染与命中,读屏照念)。
-    // iOS 与 Android 属性都要给,条件收敛到一个常量避免两处漂移。
     expect(login).toContain(
       "const realmConsentOpen = realmConfirmation !== null;",
     );
@@ -429,7 +405,6 @@ describe("mobile account deletion", () => {
     expect(gate).toContain(
       "deletionBubbleA11yHidden ? 'no-hide-descendants' : 'auto'",
     );
-    // 登录组那层仍按弹窗条件隐藏(它本身在入场动画容器内,不需要入场条件)。
     expect(login).toContain(
       "consentDialogOpen || realmConsentOpen || captchaChallengeOpen\n            ? 'no-hide-descendants'\n            : 'auto'",
     );

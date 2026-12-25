@@ -10,7 +10,6 @@ function socket(): MockSocket {
 }
 const receive = async (ws: ChatSocket, data: unknown) => {
   ws.onmessage?.({ data: JSON.stringify(data) } as MessageEvent);
-  // Frames now await persistence and run in order before acknowledgement.
   for (let tick = 0; tick < 8; tick++) await Promise.resolve();
 };
 let stop = () => {};
@@ -89,8 +88,6 @@ it('subscribes focused history and the human account scope together, forwarding 
   expect(changed).toHaveBeenCalledWith(changes);
 });
 
-// Chat Server work.available (cindy-server#1151) only wakes computer companions. Each
-// changed() reloads the list and re-downloads every visible room snapshot on the phone.
 it('acknowledges owner work hints without reloading, but still reloads mixed batches', async () => {
   const changed = vi.fn();
   stop = subscribeChatServer({ baseUrl: 'https://chat.example.invalid', token: async () => 'fixture', current: () => true,
@@ -146,4 +143,48 @@ it.each([
   expect(sockets).toHaveLength(1);
   await vi.advanceTimersByTimeAsync(1);
   expect(sockets).toHaveLength(2);
+});
+
+it.each(['NOT_MEMBER', 'RESET_REQUIRED'])('ignores late %s after background disposal', async code => {
+  let finish!: () => void;
+  const changed = () => new Promise<void>(resolve => { finish = resolve; });
+  const unavailable = vi.fn();
+  const reset = vi.fn(async () => {});
+  const scope = `actor:${actorId}`;
+  stop = subscribeChatServer({ baseUrl: 'https://chat.example.invalid', token: async () => 'fixture', current: () => true,
+    socket, ready: async () => ({ scope, cursor: '0' }), changed, unavailable, reset });
+  await Promise.resolve();
+  const ws = sockets[0];
+  await receive(ws, { type: 'ready', actorId });
+  await receive(ws, { type: 'scope_error', scope, error: { code, details: { head: '50' } } });
+  stop();
+  finish();
+  await Promise.resolve();
+  expect(unavailable).not.toHaveBeenCalled();
+  expect(reset).not.toHaveBeenCalled();
+});
+
+it('keeps the replacement socket subscribed when an old scope error finishes after reconnect', async () => {
+  vi.useFakeTimers();
+  let finish!: () => void;
+  const changed = vi.fn().mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  const unavailable = vi.fn();
+  const scope = 'conversation:room';
+  stop = subscribeChatServer({ baseUrl: 'https://chat.example.invalid', token: async () => 'fixture', current: () => true,
+    socket, ready: async () => ({ scope, cursor: '0' }), changed, unavailable });
+  await Promise.resolve();
+  await receive(sockets[0], { type: 'ready', actorId });
+  await receive(sockets[0], { type: 'scope_error', scope, error: { code: 'NOT_MEMBER' } });
+  sockets[0].close();
+  await vi.advanceTimersByTimeAsync(1000);
+  await receive(sockets[1], { type: 'ready', actorId });
+  finish();
+  await Promise.resolve();
+  await receive(sockets[1], { type: 'changes', scope, cursor: '1', changes: [] });
+  expect(unavailable).toHaveBeenCalledOnce();
+  expect(changed).toHaveBeenCalledTimes(2);
+  expect(sockets[1].send.mock.calls).toEqual([
+    [JSON.stringify({ type: 'subscribe', scope, after: '0' })],
+    [JSON.stringify({ type: 'ack', scope, cursor: '1' })],
+  ]);
 });

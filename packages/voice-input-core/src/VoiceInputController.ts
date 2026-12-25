@@ -1,3 +1,4 @@
+import { AsrRecoveryWindow } from './asrRecoveryWindow';
 import type {
   AsrEvent,
   AsrProvider,
@@ -18,6 +19,7 @@ import type { AudioGate } from './SpeakerGate';
 import { AdaptiveVoicedDetector } from './pcmActivity';
 import {
   DEFAULT_MAX_REFINE_CHUNK_CHARS,
+  endsWithSentenceBoundary,
   extractRecentRefinedContext,
   hasAdditionalSentence,
   joinRefinedSegments,
@@ -37,13 +39,9 @@ type DictationRefiner = {
 };
 
 export type SessionRotationOptions = {
-  /** Prefer rotating during a natural speech pause once session age passes this threshold (ms). */
   softRotateAfterMs?: number;
-  /** Force rotate before upstream maxSessionMs once session age passes this threshold (ms). */
   hardRotateAfterMs?: number;
-  /** Quiet pause duration required before taking a soft rotation (default: 800 ms). */
   pauseQuietMs?: number;
-  /** Optional dynamic provider of upstream session duration limit (e.g. 180_000 ms). */
   getMaxSessionMs?: () => number | undefined;
 };
 
@@ -55,11 +53,8 @@ type FrozenRefinedSegment = {
 };
 
 type PendingRefinement = {
-  /** Full cumulative raw transcript covered by this refinement. */
   text: string;
-  /** Incremental raw delta sent to the refiner (equals `text` when no prefix was frozen). */
   deltaText: string;
-  /** Already-refined prefix before `deltaText` (empty when refining from scratch). */
   frozenPrefixRefined: string;
   segmentIds: string[];
   startedAt: number;
@@ -71,39 +66,24 @@ type PendingRefinement = {
   result?: RefinementResult;
 };
 
+export type VoiceInputStopOptions = {
+  refinementDeadlineMs?: number;
+  stableWaitMs?: number;
+};
+
 type VoiceInputControllerOptions = {
   asr: AsrProvider;
   refiner?: DictationRefiner;
   logger: VoiceTimelineLogger;
   callbacks: VoiceInputCallbacks;
   stableWaitMs?: number;
-  /** Host opt-in: refine during a speech pause and publish a live draft. */
   pauseRefinementEnabled?: boolean;
-  /**
-   * Refinement requests the current managed voice session accepts. Speculative
-   * requests (pause-time, and stop-time before ASR finalizes) only go out while
-   * one request stays free for the final text. Undefined means no limit.
-   */
+  prefetchShortSentence?: boolean;
   refineRequestBudget?: () => RefineRequestBudget | undefined;
-  /**
-   * Maximum raw characters per single refiner request before splitting long
-   * unrefined tails along sentence boundaries (default: 600).
-   */
   maxRefineChunkChars?: number;
-  /**
-   * Optional proactive session rotation before an upstream duration ceiling
-   * (e.g. voice-server 180s session limit).
-   */
   sessionRotation?: SessionRotationOptions;
-  /** Replay retained audio once after an audible recording ends without text. */
   retryEmptyTranscript?: boolean;
-  /** Host opt-in for known recovery failures; undefined keeps the generic error. */
   recoveryErrorMessage?: (error: unknown) => string | undefined;
-  /**
-   * Optional filter in front of the ASR (e.g. the speaker gate). Activity and
-   * stall accounting see the filtered audio, so a run where only bystanders
-   * spoke ends as "no speech" instead of an empty-transcript failure.
-   */
   audioGate?: AudioGate;
 };
 
@@ -111,42 +91,17 @@ type CryptoWithUuid = {
   randomUUID?: () => string;
 };
 
-// ASR stall watchdog thresholds. This is diagnostic only: OpenAI realtime can
-// legitimately pause partial deltas for 10+ seconds after a long pause, then
-// still return a complete transcript on stop. Treating that partial gap as a
-// recover trigger caused us to close a healthy session mid-dictation and lose
-// words around the reconnect boundary.
-//
-// The audio-side gate counts ONLY voiced chunks (above adaptive ambient floor),
-// not raw audio duration. Counting raw duration meant a silent thinking pause
-// looked identical to a real stall: any 6+ seconds of mic-open silence
-// triggered false alarms. Voiced gating makes the warning meaningful while
-// keeping it non-destructive; network recovery is only driven by explicit
-// transport error/disconnected events.
 const ASR_STALL_WARN_AFTER_WALL_MS = 4_000;
 const ASR_STALL_WARN_AFTER_VOICED_MS = 2_000;
 const ASR_STALL_CHECK_INTERVAL_MS = 1_000;
-// Retry a few explicit transport failures (not partial gaps) so transient
-// gateway/WebSocket interruptions do not abort an otherwise healthy dictation.
-// Providers still own replay/merge safety; after the cap, surface the failure.
-const ASR_NETWORK_RECOVERY_MAX_ATTEMPTS = 3;
+export const ASR_NETWORK_RECOVERY_MAX_ATTEMPTS = 3;
 const DEFAULT_SOFT_ROTATE_AFTER_MS = 150_000;
 const DEFAULT_HARD_ROTATE_AFTER_MS = 165_000;
 const DEFAULT_ROTATE_PAUSE_QUIET_MS = 800;
 const ROTATION_RETRY_BACKOFF_MS = 5_000;
 const EMPTY_TRANSCRIPT_ERROR = 'Voice input detected speech but returned no transcript. Please try again.';
-// Refinement is optional. A transport or fallback chain may stay alive without
-// producing words; stop must still release the user's already-submitted text.
 const REFINEMENT_IDLE_TIMEOUT_MS = 8_000;
 
-/**
- * VoiceInputController owns click-to-dictate state.
- *
- * It deliberately treats ASR partials as the fast draft lane, Stop as the
- * commit boundary, and refinement as an optional downstream lane. Audio capture
- * stays outside this class so Electron renderer can own getUserMedia while
- * Electron main owns provider sessions and keys.
- */
 export class VoiceInputController {
   private readonly asr: AsrProvider;
   private readonly refiner?: DictationRefiner;
@@ -154,10 +109,10 @@ export class VoiceInputController {
   private readonly callbacks: VoiceInputCallbacks;
   private readonly stableWaitMs: number;
   private readonly pauseRefinementEnabled: boolean;
+  private readonly prefetchShortSentence: boolean;
   private readonly refineRequestBudget?: () => RefineRequestBudget | undefined;
   private readonly maxRefineChunkChars: number;
   private readonly sessionRotation?: SessionRotationOptions;
-  // Requests sent to the session identified by refineBudgetSessionKey.
   private refineBudgetSessionKey: string | undefined;
   private refineRequestsStarted = 0;
   private speculativeRefineSkipLogged = false;
@@ -168,6 +123,8 @@ export class VoiceInputController {
   private lastSoundAt = 0;
   private lastTranscriptChangeAt = 0;
   private pauseRefinement?: PendingRefinement;
+  private pauseTimer?: ReturnType<typeof setTimeout>;
+  private preparedStopRefinement?: PendingRefinement;
   private lastPauseAttemptRaw = '';
   private frozenSegments: FrozenRefinedSegment[] = [];
   private liveRefinementPreview?: { basedOnText: string; text: string };
@@ -181,53 +138,24 @@ export class VoiceInputController {
   private nextRotationRetryAt = 0;
   private latestPartial = '';
   private latestStable = '';
-  // The most recent transcript regardless of lane, plus which lane produced it.
-  // Salvage cannot prefer `latestStable`: every provider emits both lanes as the
-  // full aggregate transcript, so a partial arriving after a stable (the next
-  // utterance already in progress) is strictly more complete. Preferring the
-  // stable lane would drop that tail — exactly the loss this salvage exists to
-  // prevent. Stop waits for a new stable after a newer partial; an older stable
-  // must never replace the tail while reusing a pause-time refinement.
   private latestTranscript = '';
   private latestTranscriptSource: 'partial' | 'stable' = 'partial';
   private firstPartialSeen = false;
   private firstAudioChunkSeen = false;
-  // Run-level speech activity separates an intentional silent stop from an
-  // ASR/provider failure that returned no transcript. This is deliberately
-  // independent from the stall watchdog's rolling window counters.
   private speechActivitySeen = false;
   private pendingStableResolvers: Array<(text: string | undefined) => void> = [];
-  // Set by cancel(); read by the in-flight refine() to short-circuit before
-  // emitting more timeline events, calling applyRefinement, or clobbering the
-  // 'done' state that cancel() already set. Cleared on each new start().
   private currentRunCancelled = false;
-  // Stall watchdog state. lastAsrSignalAt is performance.now() of the most
-  // recent partial/stable; voicedAudioMsSinceLastSignal accumulates only
-  // trace.durationMs of chunks whose RMS clears the voiced threshold (so
-  // silent thinking pauses don't tick toward the warning). audioMsSinceLastSignal
-  // is kept as a diagnostic — useful in stall_warning logs to compare voiced
-  // vs total audio when judging whether thresholds are tuned right.
-  // stallWarned guards against repeated warn-level timeline events for the
-  // same stall window — reset on every fresh ASR signal.
+  private interrupting = false;
+  private asrStarted = false;
   private lastAsrSignalAt = 0;
   private audioMsSinceLastSignal = 0;
   private voicedAudioMsSinceLastSignal = 0;
   private stallWarned = false;
   private stallCheckTimer?: ReturnType<typeof setInterval>;
   private networkRecoveryInFlight = false;
-  private networkRecoveryAttempts = 0;
-  // Whether this run ever received a partial/stable. Used in the stall warning
-  // event so the next reproduction immediately tells us "session never produced
-  // anything" vs "stopped after producing some text".
+  private readonly networkRecoveryWindow = new AsrRecoveryWindow(ASR_NETWORK_RECOVERY_MAX_ATTEMPTS);
   private everSawAsrSignal = false;
-  // Whether this run already handed text to the host via onSubmitted. Guards the
-  // failure-path salvage against double insertion: a recovery that rejects after
-  // stop() already submitted would otherwise insert the same transcript twice.
   private transcriptEmitted = false;
-  // Set when onSubmitted threw. A callback that throws part-way has already run
-  // an unknown share of its side effects (mobile publishes the draft, then calls
-  // an injected history recorder that can throw), so retrying it through salvage
-  // would run those effects a second time. One attempt per run is the contract.
   private submitCallbackThrew = false;
   private cancelRefinementWait?: () => void;
 
@@ -238,6 +166,7 @@ export class VoiceInputController {
     this.callbacks = options.callbacks;
     this.stableWaitMs = options.stableWaitMs ?? 500;
     this.pauseRefinementEnabled = options.pauseRefinementEnabled ?? false;
+    this.prefetchShortSentence = options.prefetchShortSentence ?? false;
     this.refineRequestBudget = options.refineRequestBudget;
     this.maxRefineChunkChars = options.maxRefineChunkChars ?? DEFAULT_MAX_REFINE_CHUNK_CHARS;
     this.sessionRotation = options.sessionRotation;
@@ -275,11 +204,13 @@ export class VoiceInputController {
     this.firstAudioChunkSeen = false;
     this.speechActivitySeen = false;
     this.currentRunCancelled = false;
+    this.interrupting = false;
+    this.asrStarted = false;
     this.lastAsrSignalAt = performance.now();
     this.audioMsSinceLastSignal = 0;
     this.voicedAudioMsSinceLastSignal = 0;
     this.stallWarned = false;
-    this.networkRecoveryAttempts = 0;
+    this.networkRecoveryWindow.reset();
     this.networkRecoveryInFlight = false;
     this.everSawAsrSignal = false;
     this.transcriptEmitted = false;
@@ -301,8 +232,15 @@ export class VoiceInputController {
 
     try {
       await this.asr.start();
+      if (gateRunId === this.runId && !this.currentRunCancelled) {
+        this.asrStarted = true;
+        if (!this.everSawAsrSignal) {
+          this.lastAsrSignalAt = performance.now();
+        }
+      }
       return this.runId;
     } catch (error) {
+      if (gateRunId !== this.runId || this.currentRunCancelled || this.interrupting) return gateRunId;
       this.fail(error instanceof Error ? error.message : String(error));
       throw error;
     }
@@ -317,10 +255,6 @@ export class VoiceInputController {
     this.forwardAudio(this.runId, chunk, trace);
   }
 
-  /**
-   * Hands audio that passed the optional gate to the ASR. The gate releases
-   * held audio while stop() flushes it, so 'submitting' is still accepted.
-   */
   private forwardAudio(runId: string, chunk: ArrayBuffer, trace?: AudioTrace): void {
     if (runId !== this.runId) return;
     if (this.state !== 'listening' && this.state !== 'submitting') return;
@@ -351,19 +285,65 @@ export class VoiceInputController {
     this.asr.appendAudio(chunk, trace);
   }
 
-  async stop(): Promise<void> {
+  prepareStopRefinement(): void {
+    if (this.state !== 'listening' || !this.asrStarted || this.latestTranscriptSource !== 'stable') return;
+    if (this.sessionRotationInFlight || this.networkRecoveryInFlight || this.preparedStopRefinement) return;
+    this.preparedStopRefinement = this.startOptimisticRefinement(this.runId);
+  }
+
+  async interrupt(drain: () => Promise<void>, budgetMs: number, stableWaitMs: number): Promise<void> {
+    if (this.state !== 'listening' || this.interrupting) return;
+    const runId = this.runId;
+    this.interrupting = true;
+    this.stopStallWatchdog();
+    this.asr.interrupt?.();
+    const current = () => runId === this.runId && !this.currentRunCancelled && this.interrupting;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, budgetMs); });
+    const finish = async () => {
+      await drain();
+      if (!current()) return;
+      this.setState('submitting');
+      await this.audioGate?.finish();
+      if (!current()) return;
+      await this.asr.flushAudio();
+      if (current()) await this.waitForStable(stableWaitMs);
+    };
+    try {
+      await Promise.race([finish(), deadline]);
+    } catch (error) {
+      if (current()) this.logger.record({
+        type: 'asr_stop_error_ignored', runId, at: Date.now(),
+        message: error instanceof Error ? error.message : String(error), textChars: this.latestTranscript.length,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!current()) return;
+    this.asr.finalizeInterruption?.();
+    this.salvageTranscript();
+    void this.cancel().catch((error: unknown) => {
+      this.logger.record({
+        type: 'asr_stop_error_ignored', runId, at: Date.now(),
+        message: error instanceof Error ? error.message : String(error), textChars: 0,
+      });
+    });
+  }
+
+  async stop(options?: VoiceInputStopOptions): Promise<void> {
     if (this.state !== 'listening') return;
     const runId = this.runId;
+    const stableWaitMs = options?.stableWaitMs ?? this.stableWaitMs;
+    const refinementDeadlineMs = options?.refinementDeadlineMs;
+    const skipRefinement = refinementDeadlineMs === 0;
     this.stopStallWatchdog();
     this.setState('submitting');
     this.logger.record({ type: 'stop_clicked', runId, at: Date.now() });
-    // Release audio still held by the gate before the provider flushes. The
-    // gate fails open and bounds its own time, so this never rejects or hangs.
-    // Without a gate, stop() must not gain an extra await: the optimistic
-    // refinement below relies on starting in the same tick.
     if (this.audioGate) await this.audioGate.finish().catch(() => undefined);
     if (runId !== this.runId || this.leftSubmittingState()) return;
-    const optimisticRefinement = this.startOptimisticRefinement(runId);
+    let optimisticRefinement = skipRefinement ? undefined
+      : this.preparedStopRefinement ?? this.startOptimisticRefinement(runId);
+    this.preparedStopRefinement = undefined;
     const interrupted = (): boolean => {
       if (runId !== this.runId) return true;
       if (!this.currentRunCancelled) return false;
@@ -375,7 +355,7 @@ export class VoiceInputController {
     try {
       await this.asr.flushAudio();
       if (interrupted()) return;
-      if (!this.leftSubmittingState()) stable = await this.waitForStable(this.stableWaitMs);
+      if (!this.leftSubmittingState()) stable = await this.waitForStable(stableWaitMs);
       if (interrupted()) return;
       if (!this.leftSubmittingState() && !normalizeSubmittedText(stable || this.latestTranscript)
         && this.speechActivitySeen && this.retryEmptyTranscript && this.asr.recover
@@ -392,23 +372,14 @@ export class VoiceInputController {
     if (interrupted()) return;
     const text = normalizeSubmittedText(stable || this.latestTranscript);
     const source = stable ? 'stable' : this.latestTranscriptSource;
+    if (!skipRefinement && text && optimisticRefinement?.text !== text && this.pauseRefinement?.text === text) {
+      optimisticRefinement = this.pauseRefinement;
+    }
 
     await this.asr.stop();
 
-    // Deliberately placed after the LAST provider await in this method, so it
-    // covers a failure landing during any of them. Providers hide such failures
-    // from this path: both flushAudio() and stop() await an in-flight recover()
-    // but swallow its rejection, so those awaits resolve normally on a run that
-    // fail() has already finished (salvaging the transcript and setting the
-    // terminal state). Continuing would submit the same transcript twice and
-    // overwrite 'error' with 'refining'/'done', hiding the failure entirely.
-    // transcriptEmitted is checked too: it is the direct invariant ("this run has
-    // already given the host its text"), so it holds even if a future failure
-    // path leaves the state alone.
     if (runId !== this.runId) return;
     if (this.leftSubmittingState() || this.transcriptEmitted) {
-      // cancel() also lands here (it moves the run to 'done'); logging that as
-      // a failure would misread the timeline for an intentional abort.
       this.discardRefinement(runId, optimisticRefinement, this.currentRunCancelled ? 'cancelled' : 'run_failed');
       return;
     }
@@ -448,25 +419,15 @@ export class VoiceInputController {
     try {
       range = this.callbacks.onSubmitted(initialDisplayText, segment);
     } catch (error) {
-      // salvageTranscript() already treats a throwing host as a real scenario
-      // (destroyed window, torn-down editor); this path has to survive it too.
-      // Letting the exception escape would reject stop() before any terminal
-      // state is set, stranding the run in 'submitting' — after which start()
-      // refuses to begin a new one and dictation is dead until reload.
       this.submitCallbackThrew = true;
       this.discardRefinement(runId, optimisticRefinement, 'run_failed');
       this.fail(error instanceof Error ? error.message : String(error));
       return;
     }
-    // Same acceptance convention as salvageTranscript(): the returned range is
-    // the host's "I took the text" signal, and a host may refuse (mobile stops
-    // writing into the voice insertion once the user has edited it). Marking it
-    // emitted regardless would let a later failure claim transcriptKept for
-    // text that never landed.
     this.transcriptEmitted = Boolean(range);
     this.logger.record({ type: 'submitted', runId, at: Date.now(), text, source });
 
-    if (this.refiner && range) {
+    if (this.refiner && range && !skipRefinement) {
       let refinement: PendingRefinement;
       if (optimisticRefinement?.text === text) {
         refinement = optimisticRefinement;
@@ -503,7 +464,7 @@ export class VoiceInputController {
         });
       }
       this.setState('refining');
-      void this.finishRefinement(runId, segment, range, refinement);
+      void this.finishRefinement(runId, segment, range, refinement, refinementDeadlineMs);
     } else {
       this.discardRefinement(runId, optimisticRefinement, 'no_editable_range');
       this.setState('done');
@@ -513,15 +474,13 @@ export class VoiceInputController {
   private async retryEmptyRecording(runId: string): Promise<string | undefined> {
     const startedAt = performance.now();
     this.logger.record({
-      type: 'asr_recovery_attempted', runId, at: Date.now(), trigger: 'empty_transcript', attempt: 1,
+      type: 'asr_recovery_attempted', runId, at: Date.now(), trigger: 'empty_transcript', attempt: (this.asr.retryCount ?? 0) + 1,
       audioMsSinceLastSignal: this.audioMsSinceLastSignal,
       voicedAudioMsSinceLastSignal: this.voicedAudioMsSinceLastSignal,
       wallMsSinceLastSignal: startedAt - this.lastAsrSignalAt,
       everSawSignal: this.everSawAsrSignal,
     });
     try {
-      // recover() owns replay of unconfirmed in-memory audio. stop() would
-      // clear that audio, so only tear the provider down after this one attempt.
       await this.asr.recover!();
       if (runId !== this.runId || this.leftSubmittingState()) return;
       await this.asr.flushAudio();
@@ -545,34 +504,25 @@ export class VoiceInputController {
     }
   }
 
-  /**
-   * True when something moved this run out of the state stop() set on entry —
-   * fail() from a rejected recovery, or cancel(). Deliberately a method: inside
-   * stop(), the `state !== 'listening'` guard narrows this.state for the whole
-   * body, so an inline comparison against 'submitting' is a type error.
-   */
   private leftSubmittingState(): boolean {
     return this.state !== 'submitting';
   }
 
   async cancel(): Promise<void> {
-    if (!this.runId) return;
+    if (!this.runId || this.currentRunCancelled) return;
     const runId = this.runId;
     this.currentRunCancelled = true;
     this.audioGate?.abort();
     this.stopStallWatchdog();
     this.pendingStableResolvers.splice(0).forEach((resolve) => resolve(undefined));
     this.logger.record({ type: 'cancelled', runId, at: Date.now() });
-    // Enter the terminal state before closing the provider. Several realtime
-    // transports emit a final `disconnected` while their socket is intentionally
-    // closed; if we remain in `listening`, that normal teardown is indistinguishable
-    // from a network drop and surfaces a false "connection interrupted" error.
     this.setState('done', 'cancelled');
     await this.asr.stop();
   }
 
   private handleAsrEvent(event: AsrEvent): void {
-    if (!this.runId) return;
+    if (!this.runId || this.currentRunCancelled) return;
+    if (this.interrupting && (event.type === 'error' || event.type === 'disconnected')) return;
 
     switch (event.type) {
       case 'connected':
@@ -591,11 +541,12 @@ export class VoiceInputController {
           elapsedMs: performance.now() - this.startedAt,
         });
         break;
-      case 'partial':
+      case 'partial': {
         if (this.state !== 'listening' && this.state !== 'submitting') return;
-        if (event.text !== this.latestTranscript) this.lastTranscriptChangeAt = performance.now();
+        const submissionText = event.submissionText ?? event.text;
+        if (submissionText !== this.latestTranscript) this.lastTranscriptChangeAt = performance.now();
         this.latestPartial = event.text;
-        this.latestTranscript = event.text;
+        this.latestTranscript = submissionText;
         this.latestTranscriptSource = 'partial';
         this.resetStallCounters();
         if (this.state !== 'listening') return;
@@ -609,8 +560,9 @@ export class VoiceInputController {
             text: event.text,
           });
         }
-        this.publishDraft(event.text, 'partial');
+        this.publishDraft('partial');
         break;
+      }
       case 'stable':
         if (this.state !== 'listening' && this.state !== 'submitting') return;
         if (event.text !== this.latestTranscript) this.lastTranscriptChangeAt = performance.now();
@@ -625,7 +577,7 @@ export class VoiceInputController {
           text: event.text,
         });
         if (this.state === 'listening') {
-          this.publishDraft(event.text, 'stable');
+          this.publishDraft('stable');
         }
         this.pendingStableResolvers.splice(0).forEach((resolve) => resolve(event.text));
         break;
@@ -644,18 +596,11 @@ export class VoiceInputController {
             break;
           }
         }
-        // Try recover before failing: keepalive timeouts and transient
-        // network errors arrive here as `error`. Partial stalls are only
-        // diagnostic; this self-heal path is reserved for transport failures.
         if (this.state === 'listening' && this.tryRecover('error')) break;
         this.fail(event.message);
         break;
       case 'disconnected':
         if (this.currentRunCancelled) break;
-        // Same as 'error' above. Without this hook, a keepalive-driven
-        // socket terminate would emit `disconnected` and bypass recover
-        // entirely, producing the exact failure mode the resilience pass
-        // was supposed to prevent.
         if (this.state === 'listening' && this.tryRecover('disconnected')) break;
         if (this.state === 'listening') {
           this.fail(
@@ -667,10 +612,6 @@ export class VoiceInputController {
     }
   }
 
-  // Returns true if recover was kicked off (caller should NOT call fail()).
-  // Returns false if recover is unavailable or already in flight from a
-  // concurrent trigger; in the in-flight case the existing recovery will
-  // either succeed and continue, or fail in its own catch handler.
   private tryRecover(trigger: 'error' | 'disconnected'): boolean {
     if (typeof this.asr.recover !== 'function') return false;
     if (this.sessionRotationInFlight) {
@@ -678,7 +619,7 @@ export class VoiceInputController {
       return true;
     }
     if (this.networkRecoveryInFlight) return true;
-    if (this.networkRecoveryAttempts >= ASR_NETWORK_RECOVERY_MAX_ATTEMPTS) return false;
+    if (!this.networkRecoveryWindow.available) return false;
     this.attemptNetworkRecovery(
       trigger,
       this.audioMsSinceLastSignal,
@@ -718,13 +659,15 @@ export class VoiceInputController {
     return joinRefinedSegments(frozen.cumulativeRefined, cleanTail, rawTail);
   }
 
-  private publishDraft(text: string, source: VoiceInputDraftSource): void {
+  private publishDraft(source: VoiceInputDraftSource): void {
+    const text = this.latestTranscriptSource === 'partial' ? this.latestPartial : this.latestStable;
     let normalized = text.trim();
     if (!normalized) return;
     const rawText = normalizeSubmittedText(text);
     this.unwindFrozenSegments(rawText);
     const preview = this.liveRefinementPreview;
-    if (preview && rawText.startsWith(preview.basedOnText)) {
+    const usedRefinementPreview = Boolean(preview && rawText.startsWith(preview.basedOnText));
+    if (preview && usedRefinementPreview) {
       const rawTail = rawText.slice(preview.basedOnText.length).trim();
       normalized = rawTail
         ? joinRefinedSegments(
@@ -733,7 +676,6 @@ export class VoiceInputController {
           rawTail,
         )
         : preview.text;
-      source = 'refinement';
     }
     const reason: VoiceInputDraftReason = source === 'refinement'
       ? 'refinement_preview'
@@ -743,7 +685,7 @@ export class VoiceInputController {
       source: 'mic',
       status: 'draft',
       text: normalized,
-      ...(source === 'refinement' ? { basedOnText: rawText } : {}),
+      ...(usedRefinementPreview || source === 'refinement' ? { basedOnText: rawText } : {}),
       updatedAt: Date.now(),
     };
     this.callbacks.onDraftChanged(normalized, segment, source);
@@ -780,16 +722,8 @@ export class VoiceInputController {
     const text = normalizeSubmittedText(this.latestTranscript);
     if (!text) return undefined;
     if (this.pauseRefinement?.text === text) return this.pauseRefinement;
-    // A pause request already became stale, or the visible tail is still
-    // provisional. Wait for final ASR text instead of speculating again.
     if (this.pauseRefinementEnabled && (this.pauseRefinement || this.latestTranscriptSource !== 'stable')) return undefined;
-    // Stop-time ASR finalization can take close to a second. Start refinement
-    // against the visible draft immediately, but only apply it if the final
-    // ASR text matches. If the provider corrects or extends the text, we
-    // discard this request and refine the final transcript instead.
     if (!this.speculativeRefineLeavesFinalRequest('stop')) return undefined;
-    // Ultra-long unrefined text must be chunked by startFinalRefinementRequest
-    // rather than sent as one oversized speculative request.
     if (text.length > this.maxRefineChunkChars) return undefined;
     return this.startDeltaRefinementRequest(runId, {
       fullRawText: text,
@@ -802,7 +736,22 @@ export class VoiceInputController {
   private maybeRefineDuringPause(): void {
     if (!this.pauseRefinementEnabled || !this.refiner || this.state !== 'listening') return;
     const now = performance.now();
-    if (now - this.lastSoundAt < 2_000 || now - this.lastTranscriptChangeAt < 2_000) return;
+    if (this.preparedStopRefinement || !this.latestTranscript) return;
+    const quietMs = now - Math.max(this.lastSoundAt, this.lastTranscriptChangeAt);
+    const prefetch = this.prefetchShortSentence && !this.lastPauseAttemptRaw && !this.pauseRefinement
+      && this.latestTranscriptSource === 'stable' && this.latestTranscript.length < 40
+      && endsWithSentenceBoundary(this.latestTranscript) && quietMs < 2_000;
+    const remaining = (prefetch ? 1_000 : 2_000) - quietMs;
+    if (remaining > 0) {
+      if (this.pauseTimer === undefined && remaining <= ASR_STALL_CHECK_INTERVAL_MS) {
+        this.pauseTimer = setTimeout(() => {
+          this.pauseTimer = undefined;
+          if (this.networkRecoveryInFlight || this.sessionRotationInFlight || !this.asrStarted) return;
+          this.maybeRefineDuringPause();
+        }, Math.ceil(remaining));
+      }
+      return;
+    }
     if (this.pauseRefinement && !this.pauseRefinement.settled) return;
     const fullRaw = normalizeSubmittedText(this.latestTranscript);
     if (!fullRaw || fullRaw === this.lastPauseAttemptRaw) return;
@@ -819,8 +768,6 @@ export class VoiceInputController {
       : rawDelta;
     if (!cleanDelta) return;
 
-    // Keep pause refinement requests bounded under maxRefineChunkChars so a
-    // long pause-less stretch never hits maxRefineOutputTokens.
     let targetRawEnd = fullRaw;
     let targetDelta = cleanDelta;
     if (cleanDelta.length > this.maxRefineChunkChars) {
@@ -850,12 +797,17 @@ export class VoiceInputController {
       segmentIds: [createVoiceInputId()],
     });
     this.pauseRefinement = request;
+    if (prefetch) {
+      void request.promise.then(({ error }) => {
+        if (error && this.pauseRefinement === request) this.pauseRefinement = undefined;
+      });
+      return;
+    }
     void request.promise.then(({ result }) => {
       if (runId !== this.runId || this.currentRunCancelled) return;
       if (this.pauseRefinement !== request) return;
       if (!result) return;
       if (normalizeSubmittedText(result.basedOnText) !== targetRawEnd) return;
-      // Freeze the completed prefix whenever ASR has not backtracked past it.
       const currentRaw = normalizeSubmittedText(this.latestTranscript);
       if (!currentRaw.startsWith(targetRawEnd)) return;
       if ((this.frozenSegments.at(-1)?.rawEndPrefix ?? '') !== frozenPrefixRaw) return;
@@ -872,11 +824,9 @@ export class VoiceInputController {
         });
         if (this.state === 'listening') {
           this.liveRefinementPreview = { basedOnText: targetRawEnd, text: result.refinedText };
-          this.publishDraft(this.latestTranscript, this.latestTranscriptSource);
+          this.publishDraft('refinement');
         }
       } else if (result.rejectionReason === 'no_change' && frozenPrefixRefined) {
-        // The newly added sentence needed no edits; freeze it alongside the
-        // existing refined prefix so subsequent pauses only send newer text.
         const cumulative = joinRefinedSegments(frozenPrefixRefined, targetDelta, targetDelta);
         this.frozenSegments.push({
           rawEndPrefix: targetRawEnd,
@@ -886,16 +836,12 @@ export class VoiceInputController {
         });
         if (this.state === 'listening') {
           this.liveRefinementPreview = { basedOnText: targetRawEnd, text: cumulative };
-          this.publishDraft(this.latestTranscript, this.latestTranscriptSource);
+          this.publishDraft('refinement');
         }
       }
     });
   }
 
-  /**
-   * Requests already sent to the current session, restarting the count when a
-   * reconnect switched to a new session. Undefined when there is no limit.
-   */
   private currentRefineBudget(): { limit: number; started: number } | undefined {
     const budget = this.refineRequestBudget?.();
     if (!budget) return undefined;
@@ -907,12 +853,6 @@ export class VoiceInputController {
     return { limit: budget.limit, started: this.refineRequestsStarted };
   }
 
-  /**
-   * Speculative requests (during a pause, or at stop before ASR finalizes) may
-   * be superseded by the final text, so one may only go out while another
-   * request stays free for the final refinement. With the legacy server limit
-   * of 2 this allows one speculative request per session.
-   */
   private speculativeRefineLeavesFinalRequest(stage: 'pause' | 'stop'): boolean {
     const budget = this.currentRefineBudget();
     if (!budget || budget.started + 2 <= budget.limit) return true;
@@ -1070,7 +1010,6 @@ export class VoiceInputController {
           request.onProgress?.();
         } catch (error) {
           firstError ??= error;
-          // Preserve unrefined tail words rather than discarding earlier refined chunks.
           accumulated = accumulated ? joinRefinedSegments(accumulated, chunk, chunk) : chunk;
         }
       }
@@ -1110,11 +1049,10 @@ export class VoiceInputController {
     segment: SpeechSegment,
     range: EditableRange,
     request: PendingRefinement,
+    deadlineMs?: number,
   ): Promise<void> {
-    // A completed result may already have been submitted atomically. Replaying
-    // its earlier streaming preview would briefly replace it with older text.
-    const pending = request.settled ? request.promise : this.waitForRefinement(request);
-    if (!request.settled) this.attachRefinementPreview(runId, segment, range, request);
+    const pending = request.settled ? request.promise : this.waitForRefinement(request, deadlineMs);
+    if (!request.settled && this.callbacks.onRefinementPreview) this.attachRefinementPreview(runId, segment, range, request);
     const { result, error } = await pending;
     if (runId !== this.runId) {
       this.discardRefinement(runId, request, 'stale_run');
@@ -1124,11 +1062,6 @@ export class VoiceInputController {
       this.discardRefinement(runId, request, 'cancelled');
       return;
     }
-    // A failure can land while refinement is in flight (a recovery rejecting
-    // after stop() already submitted). Every exit below writes a terminal state,
-    // so continuing would overwrite 'error' with 'done' and erase the failure
-    // the user was just told about — along with applying refined text to a run
-    // whose host already reported it as failed.
     if (this.state === 'error') {
       this.discardRefinement(runId, request, 'run_failed');
       return;
@@ -1142,6 +1075,7 @@ export class VoiceInputController {
         reason: error instanceof Error ? error.message : String(error),
         elapsedMs: performance.now() - request.startedAt,
       });
+      if (!request.settled) this.callbacks.onRefinementOverdue?.(this.overdueRefinement(runId, request));
       this.setState('done');
       return;
     }
@@ -1188,8 +1122,26 @@ export class VoiceInputController {
     this.setState('done');
   }
 
-  private async waitForRefinement(request: PendingRefinement): Promise<{ result?: RefinementResult; error?: unknown }> {
+  private async overdueRefinement(runId: string, request: PendingRefinement): Promise<string | undefined> {
+    const { result } = await request.promise;
+    if (runId !== this.runId || this.currentRunCancelled || !result?.accepted || !result.refinedText) return undefined;
+    this.logger.record({
+      type: 'refine_accepted',
+      runId,
+      at: Date.now(),
+      basedOnText: result.basedOnText,
+      refinedText: result.refinedText,
+      elapsedMs: result.elapsedMs,
+    });
+    return result.refinedText;
+  }
+
+  private async waitForRefinement(
+    request: PendingRefinement,
+    deadlineMs?: number,
+  ): Promise<{ result?: RefinementResult; error?: unknown }> {
     let timeout: ReturnType<typeof setTimeout> | undefined;
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     let cancel!: () => void;
     const interrupted = new Promise<{ error?: unknown }>((resolve) => {
       cancel = () => resolve({});
@@ -1198,12 +1150,16 @@ export class VoiceInputController {
         timeout = setTimeout(() => resolve({ error: new Error('Refinement stopped producing text') }), REFINEMENT_IDLE_TIMEOUT_MS);
       };
       request.onProgress();
+      if (deadlineMs !== undefined && Number.isFinite(deadlineMs) && deadlineMs > 0) {
+        deadlineTimer = setTimeout(() => resolve({ error: new Error('Refinement deadline exceeded') }), deadlineMs);
+      }
     });
     this.cancelRefinementWait = cancel;
     try {
       return await Promise.race([request.promise, interrupted]);
     } finally {
       if (timeout !== undefined) clearTimeout(timeout);
+      if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
       request.onProgress = undefined;
       request.onPreview = undefined;
       if (this.cancelRefinementWait === cancel) this.cancelRefinementWait = undefined;
@@ -1219,9 +1175,6 @@ export class VoiceInputController {
     const emitPreview = (text: string): void => {
       const normalized = text.replace(/\r\n?/g, '\n').trim();
       if (!normalized || normalized === request.text) return;
-      // Same reason as finishRefinement's check: once the run has failed, its
-      // host is showing an error — streaming refinement previews into it would
-      // rewrite text the user was just told the session stopped producing.
       if (runId !== this.runId || this.currentRunCancelled || this.state === 'error') return;
       if (this.callbacks.isRangeUserTouched?.(range) ?? range.userTouched) return;
       this.callbacks.onRefinementPreview?.(normalized, {
@@ -1253,17 +1206,17 @@ export class VoiceInputController {
 
   private setState(state: VoiceInputState, outcome?: VoiceInputTerminalOutcome): void {
     this.state = state;
-    if (state === 'done' || state === 'error') this.cancelRefinementWait?.();
+    if (state === 'done' || state === 'error') {
+      this.discardRefinement(this.runId, this.preparedStopRefinement, this.currentRunCancelled ? 'cancelled' : 'run_failed');
+      this.preparedStopRefinement = undefined;
+      this.cancelRefinementWait?.();
+    }
     const terminalOutcome = outcome
       ?? (state === 'error' ? 'failed' : state === 'done' ? 'success' : undefined);
     this.callbacks.onStateChanged?.(state, terminalOutcome);
   }
 
   private fail(message: string, code?: VoiceInputErrorCode): void {
-    // Idempotent: a recover() race can plausibly produce two fail() calls in
-    // the same tick (one from a stale 'disconnected' event, one from
-    // recovery_failed). Without this guard the renderer toasts both, which
-    // shows the user a confusing second error after they already saw the first.
     if (this.state === 'error' || this.state === 'done') return;
     this.audioGate?.abort();
     if (this.runId) {
@@ -1271,31 +1224,11 @@ export class VoiceInputController {
     }
     this.stopStallWatchdog();
     this.pendingStableResolvers.splice(0).forEach((resolve) => resolve(undefined));
-    // Salvage before the terminal state: hosts tear the draft down when they see
-    // 'error', so the submitted text has to reach them first.
     this.salvageTranscript();
     this.setState('error', 'failed');
-    // Retention travels as a detail, never as the code: `message` may be the
-    // only thing telling the user their credential expired or their quota ran
-    // out. transcriptEmitted covers both salvage and a stop() that submitted
-    // before the failure landed (a recovery rejecting during refinement).
     this.callbacks.onError?.(message, code, { transcriptKept: this.transcriptEmitted });
   }
 
-  /**
-   * Hand already-recognized text to the host before entering the error state.
-   *
-   * A socket that dies mid-dictation used to discard everything the user had
-   * said so far: partials only ever existed as a host-side draft, and fail()
-   * never offered them to onSubmitted. The transcript is worth more than the
-   * dead session, so commit it raw — refinement needs the same network that
-   * just failed — and let the host report the failure with transcriptKept set.
-   *
-   * The host's returned range is the acceptance signal. A host can legitimately
-   * refuse: mobile stops writing into the voice insertion once the user has
-   * edited it, so the text never lands. Claiming retention there would tell the
-   * user their words were kept when the tail was actually dropped.
-   */
   private salvageTranscript(): boolean {
     if (this.transcriptEmitted || this.submitCallbackThrew) return false;
     const text = normalizeSubmittedText(this.latestTranscript);
@@ -1311,8 +1244,6 @@ export class VoiceInputController {
     try {
       accepted = Boolean(this.callbacks.onSubmitted(text, segment));
     } catch {
-      // A host that cannot take the text (destroyed window, torn-down editor)
-      // must not also swallow the error report the user is waiting for.
       accepted = false;
     }
     this.logger.record({
@@ -1342,6 +1273,8 @@ export class VoiceInputController {
   }
 
   private stopStallWatchdog(): void {
+    if (this.pauseTimer !== undefined) clearTimeout(this.pauseTimer);
+    this.pauseTimer = undefined;
     if (this.stallCheckTimer === undefined) return;
     clearInterval(this.stallCheckTimer);
     this.stallCheckTimer = undefined;
@@ -1352,6 +1285,7 @@ export class VoiceInputController {
       this.stopStallWatchdog();
       return;
     }
+    if (!this.asrStarted) return;
     if (this.networkRecoveryInFlight || this.sessionRotationInFlight) return;
     this.maybeRotateSession();
     if (this.sessionRotationInFlight) return;
@@ -1428,7 +1362,7 @@ export class VoiceInputController {
     });
     void rotateSession.call(this.asr)
       .then(() => {
-        if (runId !== this.runId) return;
+        if (runId !== this.runId || this.currentRunCancelled || this.interrupting) return;
         this.rotationTransportLost = false;
         this.sessionRotationCount = rotationCount;
         this.sessionStartedAt = performance.now();
@@ -1446,7 +1380,7 @@ export class VoiceInputController {
         });
       })
       .catch((error: unknown) => {
-        if (runId !== this.runId) return;
+        if (runId !== this.runId || this.currentRunCancelled || this.interrupting) return;
         const message = error instanceof Error ? error.message : String(error);
         this.nextRotationRetryAt = performance.now() + ROTATION_RETRY_BACKOFF_MS;
         this.logger.record({
@@ -1459,7 +1393,7 @@ export class VoiceInputController {
         });
       })
       .finally(() => {
-        if (runId !== this.runId) return;
+        if (runId !== this.runId || this.currentRunCancelled || this.interrupting) return;
         this.sessionRotationInFlight = false;
         if (this.rotationTransportLost && this.state === 'listening') {
           this.rotationTransportLost = false;
@@ -1479,14 +1413,14 @@ export class VoiceInputController {
     if (!this.asr.recover) return;
     const runId = this.runId;
     this.networkRecoveryInFlight = true;
-    this.networkRecoveryAttempts += 1;
     const startedAt = performance.now();
+    const attempt = this.networkRecoveryWindow.recordAttempt(startedAt);
     this.logger.record({
       type: 'asr_recovery_attempted',
       runId,
       at: Date.now(),
       trigger,
-      attempt: this.networkRecoveryAttempts,
+      attempt: this.asr.retryCount === undefined ? attempt : this.asr.retryCount + 1,
       audioMsSinceLastSignal: Math.round(audioMs),
       voicedAudioMsSinceLastSignal: Math.round(voicedMs),
       wallMsSinceLastSignal: Math.round(wallMs),
@@ -1495,8 +1429,7 @@ export class VoiceInputController {
     void this.asr
       .recover()
       .then(() => {
-        if (runId !== this.runId) return;
-        // Reset session age & stall counters so the next watchdog window starts fresh.
+        if (runId !== this.runId || this.currentRunCancelled || this.interrupting) return;
         this.sessionStartedAt = performance.now();
         this.lastAsrSignalAt = this.sessionStartedAt;
         this.audioMsSinceLastSignal = 0;
@@ -1510,7 +1443,7 @@ export class VoiceInputController {
         });
       })
       .catch((error: unknown) => {
-        if (runId !== this.runId) return;
+        if (runId !== this.runId || this.currentRunCancelled || this.interrupting) return;
         const reason = error instanceof Error ? error.message : String(error);
         this.logger.record({
           type: 'asr_recovery_failed',
@@ -1527,7 +1460,7 @@ export class VoiceInputController {
         );
       })
       .finally(() => {
-        if (runId !== this.runId) return;
+        if (runId !== this.runId || this.currentRunCancelled || this.interrupting) return;
         this.networkRecoveryInFlight = false;
       });
   }

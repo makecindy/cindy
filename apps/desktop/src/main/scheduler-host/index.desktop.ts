@@ -1,6 +1,12 @@
 import { projectForNewTask } from '../mcp-integrations/projectManagementCore.js';
-import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
+import {
+  commitDesktopBoundScheduleModelGroupDecision,
+  modelGroupSessionStart,
+  resolveDesktopBoundScheduleModelGroup,
+} from '../model-groups/sessionStart.desktop.js';
+import { hasModelGroup } from '../model-groups/store.js';
 import { app } from 'electron';
+import { warnMissingHookNode } from './missing-hook-node.desktop.js';
 import './pre-run-hook.desktop.js';
 import type { BrowserWindow } from 'electron';
 import { eq } from 'drizzle-orm';
@@ -11,7 +17,7 @@ import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace';
 import { sessions } from '../localDb/schema.js';
 import { getDbClient } from '../localDb/client/current';
 import { startRewoundSchedulerPromptCleanup, stopRewoundSchedulerPromptCleanup } from './rewoundSchedulerPromptCleanup.js';
-import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.js';
+import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import {
   resolveDefaultScheduleRoute,
   resolveRouteCopyCapabilities,
@@ -22,13 +28,18 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import {
   applyPiImModelSelectionUnderLock,
+  applyScheduledModelSelectionUnderLock,
   acquirePendingAgentSwitchForDirectSend,
+  readSessionPermanentModelGroupSelection,
+  recoverScheduledBoundModelGroup,
   prepareScheduledModelPreferencesUnderLock,
   resolveScheduledBillingFallback,
   recordDispatchedModel,
   broadcastSessionCreated,
   bootstrapScheduledSession,
+  dispatchInterAgentMessage,
   cancelSchedulerAutoResume,
+  checkHostOutboundConnectivity,
   enqueueSchedulerPrompt,
   ensureSchedulerQueueRestored,
   findSchedulerUsageLimitWait,
@@ -44,8 +55,13 @@ import {
   removeQueuedSchedulerPrompt,
 } from '../maker-ipc/register.js';
 import { DrizzleScheduleStorage } from './storage.desktop';
-import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
+import { withoutScheduleReplyOrigin } from './replyOrigin';
+import { scheduledReplyRequest, shouldSendScheduleOwnerNotification } from './replyOrigin.desktop';
+import { runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import { runOutsideTaskActionContext } from '../maker-ipc/taskActionAuthorization.js';
+import { listPluginEngineViewsForAdmission, pluginEngineSettingsOf } from '../maker-ipc/pluginEnginesIpc.js';
 import { admitPluginEngineSwitchTarget } from '../maker-ipc/pluginEngineSessionAdmission.js';
+import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { MakerScheduleRunner } from './runner.desktop';
 import { captureScheduledOwnerGuard } from '../maker-ipc/scheduledSessionBootstrap.js';
 import { readAutoReviewHistoryPage } from '../localDb/ipc/messages.js';
@@ -55,20 +71,27 @@ import { ScriptScheduleRunner } from './script-runner.desktop';
 import { SchedulerScriptCapabilityBroker } from './script-capability-broker.desktop';
 import { DesktopNotifier } from './notifier.desktop';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
-import { wecomGroupNotificationService } from '../wecomGroupNotification';
+import { wecomNotificationPublisher } from '../wecomGroupNotification';
 import { withTeammateHomeGuard } from './teammateHomeGuard.js';
 import { ownTeammateProjectPrimaryModel, ownTeammateProjectState } from './ownTeammateProject.js';
 import { readEffectiveBotModelChain } from '../maker-host/bot-model-chain-settings-store.js';
 import { resolveTeammateScheduleModel } from './teammateScheduleModel.js';
 import { withQuietRunArchive } from './quietRunArchive.js';
-import { archiveQuietScheduledTarget, readScheduledTargetArchivedAt, readScheduledTargetStatus } from './quietRunArchive.desktop.js';
+import {
+  archiveQuietScheduledTarget,
+  deleteUnusedScheduledTask,
+  setInflightScheduledRunProbe,
+} from './quietRunArchive.desktop.js';
 import { createLogger } from '../logger';
-import type { ScheduleRunner } from '@cindy/maker-scheduler';
+import { isGithubPrTriggerUrl, schedulePrTriggers, type Schedule, type ScheduleRunner } from '@cindy/maker-scheduler';
 import { pluginAutomationAccount } from '../device-link/pluginAutomationHost.desktop.js';
 import { companionHomes } from '../companion-cloud/homes.js';
-import { startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
+import { getScheduleWebhookHost, startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
+import { createSleepSchedulerGate, didSystemSuspendSince } from '../sleepAware.js';
+import { forwardOrcaFollowUpEvent } from './orcaFollowUpEvent.desktop.js';
+import type { OnPreRunHookReport } from './pre-run-hook-report.js';
 
 export interface StartSchedulerDeps extends SchedulerHostStartDeps {
   getMainWindow: () => BrowserWindow | null;
@@ -76,11 +99,47 @@ export interface StartSchedulerDeps extends SchedulerHostStartDeps {
 }
 
 const quietRunLog = createLogger('scheduler-host');
+const sleepAwareLog = createLogger('sleep-aware');
+
+function runDesktopSchedulerInBackground<T>(work: () => T): T {
+  return withoutScheduleReplyOrigin(() =>
+    runOutsideTaskActionContext(() =>
+      runOutsideDeviceLinkInvokeContext(work)));
+}
+
+function isSchedulePrWebhookHealthy(schedule: Schedule): boolean {
+  const triggers = schedulePrTriggers(schedule).filter((rule) => isGithubPrTriggerUrl(rule.url));
+  if (triggers.length === 0) return false;
+  const webhookHost = getScheduleWebhookHost();
+  if (!webhookHost) return false;
+  return triggers.every((rule) => webhookHost.githubEventsHealthy(rule.url));
+}
 
 const desktop = createSchedulerHost<StartSchedulerDeps>({
+  modelGroupExists: groupId => hasModelGroup(groupId),
   createStorage: getDb => new DrizzleScheduleStorage(getDb),
   createRunners(deps, storage) {
+    const onPreRunHookReport: OnPreRunHookReport = async (schedule, ctx, report) => {
+      const targetSessionId = schedule.targetSessionId;
+      if (!targetSessionId) return;
+      const readBoundSession = async () => {
+        const current = await storage.get(schedule.id);
+        return current?.targetSessionId === targetSessionId &&
+          current?.preRunHook?.command === schedule.preRunHook?.command
+          ? targetSessionId : undefined;
+      };
+      const fireIsCurrent = () => {
+        try {
+          ctx.assertFireContext?.();
+          return !ctx.signal.aborted && ctx.canDispatch?.() !== false;
+        } catch {
+          return false;
+        }
+      };
+      await forwardOrcaFollowUpEvent(schedule.id, report, readBoundSession, fireIsCurrent, dispatchInterAgentMessage);
+    };
     const notifier = new DesktopNotifier({
+      shouldSendFeishuOwnerNotification: shouldSendScheduleOwnerNotification,
       hasUnrecoveredMatchingFailure: (run) => storage.hasUnrecoveredMatchingFailure(run),
       sendFeishuSessionNotification: async (sessionId, text) => {
         await sendFeishuSessionNotification(deps.feishuIm, sessionId, text);
@@ -91,12 +150,17 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       shouldNotifyDesktop: getDesktopNotificationsEnabled,
       isRunAlertShownElsewhere: (run) =>
         getAgentIslandService()?.ownsTaskAlert(run.status === 'failed' ? 'error' : 'done') === true,
-      wecomGroupPublisher: wecomGroupNotificationService,
+      wecomGroupPublisher: { publishMarkdown: text => wecomNotificationPublisher.publishMarkdown(text) },
     });
     const promptRunner = new MakerScheduleRunner({
+      replyRequest: scheduledReplyRequest,
       projectForNewTask,
-      // 设了模式的定时任务新建任务时按模式选来源(model-groups.md §6.3)，选路记账由任务层做。
       modelGroupStart: modelGroupSessionStart,
+      resolveBoundModelGroup: (request) =>
+        resolveDesktopBoundScheduleModelGroup(request, (sessionId, permanentTarget) =>
+          readSessionPermanentModelGroupSelection(sessionId, permanentTarget)),
+      commitBoundModelGroupDecision: (decisionId) => commitDesktopBoundScheduleModelGroupDecision(decisionId),
+      recoverBoundModelGroup: (...args) => recoverScheduledBoundModelGroup(...args),
       maker: deps.maker,
       bootstrapSession: bootstrapScheduledSession,
       getDb: deps.getDb,
@@ -104,6 +168,8 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       logger: deps.logger,
       diagnosePreRunHookFailure: deps.diagnosePreRunHookFailure,
       resolvePluginSkillProjection: deps.resolvePluginSkillProjection,
+      isPrWebhookHealthy: isSchedulePrWebhookHealthy,
+      onPreRunHookReport,
       beforeDispatchUserTurn: deps.beforeDispatchUserTurn,
       readAutoReviewHistory: async (sessionId) => {
         await drainPersistQueue();
@@ -117,7 +183,12 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       }),
       resolveBillingFallback: resolveScheduledBillingFallback,
       findUsageLimitWait: findSchedulerUsageLimitWait,
-      acquirePendingAgentSwitch: acquirePendingAgentSwitchForDirectSend,
+      acquirePendingAgentSwitch: (sessionId, signal, selection, scheduledModelOverride, assertModelCurrent) =>
+        acquirePendingAgentSwitchForDirectSend(
+          sessionId, signal, selection, scheduledModelOverride, { scheduled: true, assertModelCurrent },
+        ),
+      applyQueuedModelSelection: (sessionId, selection, signal, assertModelCurrent) =>
+        applyScheduledModelSelectionUnderLock(sessionId, selection, signal, assertModelCurrent),
       prepareModelPreferences: prepareScheduledModelPreferencesUnderLock,
       onModelDispatched: recordDispatchedModel,
       applyPiModelSelectionUnderLock: applyPiImModelSelectionUnderLock,
@@ -131,9 +202,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         ]);
       },
       onSessionCreated: broadcastSessionCreated,
-      // 停用轴裁决:每次 fire 前判保存路由是否已被用户停用(见 runner deps 注释)。
       checkModelRoute: verdictForModelRoute,
-      // Agent 在另一台电脑运行的任务按那台的目录裁决，本机停用轴不适用(读失败按本机任务处理)。
       isAgentOnOtherDevice: async (sessionId) => {
         const [row] = await getDbClient()
           .drizzle.select({ agentDeviceId: sessions.agentDeviceId, remoteHostId: sessions.remoteHostId })
@@ -142,20 +211,17 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
           .limit(1);
         return !!row?.agentDeviceId && !row.remoteHostId;
       },
-      // 隐式改道后按落地拷贝 reconcile effort/Fast(见 runner deps 注释,R27)。
       resolveRouteCopyCapabilities,
       resolveDefaultModelRoute: resolveDefaultScheduleRoute,
-      // 插件引擎(docs/plans/acp-plugin-bridge.md)：按本机或目标电脑此刻提供的引擎准入，规则与新建/切换任务相同。
       admitPluginEngine: async (route) => {
-        const target = { providerId: route.providerId, model: route.model, effort: route.effort };
+        const target = { providerId: route.providerId, model: route.model, effort: route.effort, permissionMode: route.permissionMode };
         const deviceId = route.agentDeviceId?.trim() || null;
         if (deviceId) {
-          return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId));
+          return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId, { forAdmission: true }));
         }
-        return admitPluginEngineSwitchTarget(target, listPluginEngineViews());
+        return admitPluginEngineSwitchTarget(target, await listPluginEngineViewsForAdmission(target.providerId), readModelDisableOverrides(),
+          route.boundSession ? pluginEngineSettingsOf : undefined);
       },
-      // 心跳撞忙排队桥:实现挂在 maker-ipc/register.ts 的 coordinator 装配处
-      // 先恢复快照再判忙闲；holder 未就绪时恢复返回 false，由 runner 顺延。
       schedulerQueue: {
         getLastUserActionAt: getSessionLastUserActionAt,
         ensureQueueRestored: ensureSchedulerQueueRestored,
@@ -182,31 +248,37 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       getDb: deps.getDb,
       diagnosePreRunHookFailure: deps.diagnosePreRunHookFailure,
       resolvePluginSkillProjection: deps.resolvePluginSkillProjection,
+      isPrWebhookHealthy: isSchedulePrWebhookHealthy,
+      onPreRunHookReport,
     });
     return { notifier, promptRunner, scriptRunner };
   },
-  // A teammate's project automations run only on its main computer (handed away: skipped here).
   captureFireContext: captureScheduledOwnerGuard,
+  runInBackground: (work) => runDesktopSchedulerInBackground(work),
   automationAccount: pluginAutomationAccount,
-  // Quiet rounds return an archived target to archived (archive-pauses-automations.md).
   wrapRunner: (runner): ScheduleRunner => withQuietRunArchive(
     withTeammateHomeGuard(runner, () => companionHomes.snapshot().demotedBotIds, ownTeammateProjectState),
     {
-      targetStatus: readScheduledTargetStatus,
-      targetArchivedAt: readScheduledTargetArchivedAt,
       isRunSilenced: (runId): boolean => getSchedulerIfInitialized()?.isRunSilenced(runId) ?? false,
       isRunQuietFailure: (runId): boolean => getSchedulerIfInitialized()?.isRunQuietFailure(runId) ?? false,
       archiveIfUntouched: archiveQuietScheduledTarget,
+      deleteUnusedIfUntouched: deleteUnusedScheduledTask,
       warn: (message, meta) => quietRunLog.warn(message, meta),
     },
   ),
   getTeammateProjectState: ownTeammateProjectState,
   touchUserSendInDb: (...args) => touchUserSendInDb(...args),
+  canTick: createSleepSchedulerGate({
+    probeConnectivity: () => checkHostOutboundConnectivity(),
+    log: (message, fields) => sleepAwareLog.info(message, fields),
+  }),
+  didSystemSuspendSince: (sinceMs) => didSystemSuspendSince(sinceMs),
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
+  beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),
   onStarted(scheduler, deps, passive) {
     startRewoundSchedulerPromptCleanup({ logger: deps.logger });
-    if (!passive) void startScheduleWebhooks(scheduler, deps.logger).catch(error =>
+    if (!passive) void runDesktopSchedulerInBackground(() => startScheduleWebhooks(scheduler, deps.logger)).catch(error =>
       deps.logger.warn?.(`[scheduler-host] schedule webhooks failed to start (non-fatal): ${String(error)}`));
   },
   async beforeReset() {
@@ -218,8 +290,13 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
 export const startScheduler = desktop.startScheduler;
 export const resumeInterruptedScheduleRun = desktop.resumeInterruptedScheduleRun;
 export const getSchedulerIfInitialized = desktop.getSchedulerIfInitialized;
+export const canPrecheckBusyPrWatch = desktop.canPrecheckBusyPrWatch;
 export const getScheduler = desktop.getScheduler;
 export const getScheduleStorage = desktop.getScheduleStorage;
 export const getScheduleStorageIfInitialized = desktop.getScheduleStorageIfInitialized;
 export const getProjectAutomationLoader = desktop.getProjectAutomationLoader;
 export const resetScheduler = desktop.resetScheduler;
+
+setInflightScheduledRunProbe(
+  (sessionId, excludeRunId) => getSchedulerIfInitialized()?.hasInflightRunForSession(sessionId, excludeRunId) ?? false,
+);

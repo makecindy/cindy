@@ -1,5 +1,3 @@
-// Unit: the real bridge waits for the existing form, returns metadata only,
-// and releases waiters on Stop/account changes without a continuation channel.
 import { afterEach, expect, it, vi } from 'vitest';
 import { McpSetupBridge } from '../mcpSetupBridge';
 import { MAKER_PUSH } from '../channels';

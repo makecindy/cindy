@@ -1,8 +1,5 @@
-/**
- * 群消息入站门禁: @ 检测、owner 门、非 owner 礼貌回应(冷却)、lane senderId、
- * mention 占位符剥离、thread_id → 话题 lane、群主流 @ 留在群主流。
- */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadFeishuSdk } from '../sdk.js';
 
 import { feishuEvents } from '../events.js';
 import { createFeishuScope, runInScope } from '../moduleScope.js';
@@ -44,6 +41,7 @@ const mocks = {
     } | null>
   >(async () => null),
   pushReplyAnchor: vi.fn(),
+  readGroupTopicThreadId: vi.fn<() => Promise<string | undefined>>(),
   pushPatchableOpener: vi.fn(),
   evictOpenThreadOutcome: vi.fn(),
   recallOwnMessage: vi.fn(async () => true),
@@ -95,6 +93,7 @@ vi.doMock('../outbound.js', () => ({
   openThread: mocks.openThread,
   resolveReplyMessage: mocks.resolveReplyMessage,
   pushReplyAnchor: mocks.pushReplyAnchor,
+  readGroupTopicThreadId: mocks.readGroupTopicThreadId,
   pushPatchableOpener: mocks.pushPatchableOpener,
   evictOpenThreadOutcome: mocks.evictOpenThreadOutcome,
   recallOwnMessage: mocks.recallOwnMessage,
@@ -171,17 +170,14 @@ function collectEvents(): IMMessageEvent[] {
 
 beforeEach(async () => {
   await wsClient.stop({ announceOffline: false, reason: 'test-reset' });
-  // 入站去重账本按设计跨 stop/start 保留(重推高发在重连前后), 所以用例之间
-  // 想复用同一个 message_id 必须显式清账。
   wsClient.resetInboundDedupeForTest();
   mocks.options.length = 0;
   mocks.eventHandlers = {};
   vi.clearAllMocks();
+  mocks.readGroupTopicThreadId.mockReset().mockResolvedValue(undefined);
   feishuEvents.removeAllListeners('message');
   mocks.firstAllowed.mockReturnValue(OWNER);
   mocks.checkOwner.mockImplementation((id: string) => id === OWNER);
-  // 恢复 openThread / replyText 默认实现 — 个别用例会覆盖它们
-  // (含持续的 mockRejectedValue), 不能泄漏到后续用例。
   mocks.openThread.mockImplementation(async () => ({
     kind: 'opened',
     messageId: 'om_opener',
@@ -197,6 +193,7 @@ afterEach(async () => {
 });
 
 beforeAll(async () => {
+  await loadFeishuSdk();
   wsClient = await import('../wsClient.js');
 });
 
@@ -226,9 +223,6 @@ describe('feishu group inbound gate', () => {
     expect(events).toHaveLength(0);
   });
 
-  // Production entry: wsClient's bot/v3/info lookup before group mention
-  // admission. Minimal failure input: one transient request error followed by
-  // a valid open_id. Tier: unit with the real ConnectionRetry scheduler.
   it('retries bot open_id lookup after a transient failure and then admits a group mention', async () => {
     vi.useFakeTimers();
     const request = vi.fn()
@@ -251,8 +245,6 @@ describe('feishu group inbound gate', () => {
     }
   });
 
-  // Regression: a stale bot/v3/info response must not schedule work for the
-  // replacement connection. Tier: unit with two real wsClient generations.
   it('does not reschedule an open_id lookup after its connection generation is stopped', async () => {
     vi.useFakeTimers();
     let rejectOld!: (reason?: unknown) => void;
@@ -316,7 +308,6 @@ describe('feishu group inbound gate', () => {
     expect(event.speaker).toEqual({ id: OWNER, name: '', isOwner: true });
     expect(event.replyContext).toBeUndefined();
     expect(mocks.resolveReplyMessage).not.toHaveBeenCalled();
-    // Quote the actual trigger without creating a topic.
     expect(mocks.pushReplyAnchor).toHaveBeenCalledWith('g/oc_chat1', 'om_msg1');
 
     expect(mocks.pushPatchableOpener).not.toHaveBeenCalled();
@@ -343,12 +334,42 @@ describe('feishu group inbound gate', () => {
       author: '张乾',
       text: 'Omarchy Quattro 发布了！https://omarchy.org',
     });
-    // Quoting supplies context without changing the reply location.
     expect(events[0]!.senderId).toBe('g/oc_chat1');
     expect(mocks.openThread).not.toHaveBeenCalled();
   });
 
-  // A private quote used to bypass parent resolution altogether.
+  it('logs only group replies missing thread_id and routes ordinary quotes to the main stream without a topic lookup', async () => {
+    await connect();
+    const events = collectEvents();
+    const receive = mocks.eventHandlers['im.message.receive_v1']!;
+    const quote = groupMessage({ parentId: 'om_root', rootId: 'om_root', messageId: 'om_quote' });
+    const unmentioned = groupMessage({ rootId: 'om_root', mentions: [], messageId: 'om_unmentioned' });
+    unmentioned.message.message_type = 'ou_private_value';
+    const direct = groupMessage({ parentId: 'om_dm_parent', messageId: 'om_direct' });
+    direct.message.chat_type = 'p2p';
+    await receive(quote);
+    await receive(quote);
+    await receive(unmentioned);
+    await receive(groupMessage({ messageId: 'om_flat' }));
+    await receive(groupMessage({ threadId: 'omt_native', messageId: 'om_native', rootId: 'om_native_root' }));
+    await receive(direct);
+
+    expect(mocks.readGroupTopicThreadId).not.toHaveBeenCalled();
+    expect(mocks.resolveReplyMessage.mock.calls).toEqual([
+      ['om_root', 'oc_chat1'], ['om_dm_parent', 'oc_chat1'],
+    ]);
+    expect(events.map(event => event.senderId)).toEqual(['g/oc_chat1', 'g/oc_chat1', 'g/oc_chat1/omt_native', OWNER]);
+    expect(mocks.pushReplyAnchor).toHaveBeenLastCalledWith('g/oc_chat1/omt_native', 'om_native', 'om_native_root');
+    expect(mocks.log.info.mock.calls.filter(([name]) => name === 'feishu_topic_evidence_missing_thread_id')).toEqual([
+      ['feishu_topic_evidence_missing_thread_id', {
+        has_root: true, has_parent: true, root_eq_parent: true, message_type: 'text', mentioned_bot: true, dispatched: true,
+      }],
+      ['feishu_topic_evidence_missing_thread_id', {
+        has_root: true, has_parent: false, root_eq_parent: false, message_type: 'other', mentioned_bot: false, dispatched: false,
+      }],
+    ]);
+  });
+
   it('delivers private reply context without changing the direct lane', async () => {
     mocks.resolveReplyMessage.mockResolvedValueOnce({ replyContext: { author: 'Alice', text: 'quoted text' } });
     await connect();
@@ -360,10 +381,6 @@ describe('feishu group inbound gate', () => {
     expect(mocks.resolveReplyMessage).toHaveBeenCalledWith('om_parent', 'oc_chat1');
   });
 
-  // 测试价值(#9245): 生产入口是 wsClient 的 im.message.receive_v1。直接转发的模板/
-  // 第三方卡片抽不出正文, 修复前空门禁把事件丢掉, 用户看不到任何回复。引用解析
-  // 仍须留空(incomingContent 的 template 用例), 所以这条只覆盖入站可见性。
-  // 最小失败输入: p2p interactive 模板卡。tier: unit。
   it('emits an unsupported entry for a private card with no readable text instead of dropping it (#9245)', async () => {
     await connect();
     const events = collectEvents();
@@ -432,13 +449,22 @@ describe('feishu group inbound gate', () => {
     await connect();
     const events = collectEvents();
     await mocks.eventHandlers['im.message.receive_v1']!(groupMessage({}));
-    // 飞书重投同一条 @ 事件: 入站去重直接丢弃, 第二次 turn 不会启动
-    // (重复锚点 + 两份回答)。
     await mocks.eventHandlers['im.message.receive_v1']!(groupMessage({}));
 
     expect(events).toHaveLength(1);
     expect(mocks.openThread).not.toHaveBeenCalled();
     expect(mocks.pushReplyAnchor).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['media', 'file'])('standalone %s video does not invoke a group task or fetch resources', async (messageType) => {
+    await connect();
+    const events = collectEvents();
+    const raw = groupMessage({ mentions: [] });
+    raw.message.message_type = messageType;
+    raw.message.content = JSON.stringify({ file_key: 'file_clip', file_name: 'clip.mp4' });
+    await mocks.eventHandlers['im.message.receive_v1']!(raw);
+    expect(events).toHaveLength(0);
+    expect(mocks.resolveReplyMessage).not.toHaveBeenCalled();
   });
 
   it('routes topic mentions unchanged even when Feishu also supplies parent_id', async () => {
@@ -448,9 +474,10 @@ describe('feishu group inbound gate', () => {
       groupMessage({ threadId: 'omt_topic7', parentId: 'om_topic_parent' }),
     );
     expect(events[0]!.senderId).toBe('g/oc_chat1/omt_topic7');
+    expect(events[0]!.feishuTopicParentId).toBe('om_topic_parent');
     expect(events[0]!.groupContextLane).toBeUndefined();
     expect(events[0]!.replyContext).toBeUndefined();
-    expect(mocks.pushReplyAnchor).toHaveBeenCalledWith('g/oc_chat1/omt_topic7', 'om_msg1');
+    expect(mocks.pushReplyAnchor).toHaveBeenCalledWith('g/oc_chat1/omt_topic7', 'om_msg1', undefined);
     expect(mocks.openThread).not.toHaveBeenCalled();
     expect(mocks.resolveReplyMessage).not.toHaveBeenCalled();
   });
@@ -486,12 +513,10 @@ describe('feishu group inbound gate', () => {
     expect(events).toHaveLength(1);
     expect(events[0]!.senderId).toBe(OWNER);
     expect(events[0]!.speaker).toBeUndefined();
+    expect(events[0]!.verifiedOwnerRespondentId).toBe(OWNER);
     expect(mocks.pushReplyAnchor).not.toHaveBeenCalled();
   });
 
-  // 测试价值：SDK 入站 handler 的实际事件；复现伙伴 guests=true 同时开放陌生私聊。
-  // 原有默认 scope 测试不含开放群成员的伙伴配置；最小输入为已绑定后的非主人 p2p。
-  // unit tier，SDK/出站均为内存 fake；群 @ 和主人私聊必须保持可用。
   it('guest group access never grants private-message access', async () => {
     await runInScope(createFeishuScope({ host: null, guests: true }), async () => {
       try {
@@ -508,6 +533,7 @@ describe('feishu group inbound gate', () => {
         await mocks.eventHandlers['im.message.receive_v1']!(groupMessage({ sender: STRANGER, messageId: 'om_guest_group' }));
         expect(events.map((event) => event.senderId)).toEqual([OWNER, 'g/oc_chat1']);
         expect(events[1].speaker?.isOwner).toBe(false);
+        expect(events[1].verifiedOwnerRespondentId).toBeUndefined();
       } finally {
         await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
         feishuEvents.removeAllListeners('message');
@@ -515,8 +541,6 @@ describe('feishu group inbound gate', () => {
     });
   });
 
-  // 2026-11-24「群成员也能提问」: 个人 bot 按群问宿主(函数形式的 guests)。允许的群放行成员并标成非主人,
-  // 不允许的群照旧礼貌回应、不起任务。最小失败输入: 两个群各一条非主人 @。
   it('per-group guest access admits members only in the allowed group', async () => {
     await runInScope(createFeishuScope({ host: null, guests: (chatId) => chatId === 'oc_open' }), async () => {
       try {
@@ -546,7 +570,7 @@ describe('private topic notification ancestry', () => {
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       senderId: OWNER, chatId: 'oc_chat1',
-      replyThread: { rootMessageId: 'om_notification', threadId: 'omt_topic' },
+      replyThread: { rootMessageId: 'om_notification', threadId: 'omt_topic', parentMessageId: 'om_previous_reply' },
     });
     expect(events[0].speaker).toBeUndefined();
   });

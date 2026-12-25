@@ -12,9 +12,6 @@ import { botReadStateFixture } from './botReadStateFixture';
 import type { BotReadStateRequest, BotReadStateResult } from '../../../../shared/botReadStateStorage';
 import { createIpcError } from '../../../../shared/ipc-errors';
 
-// R1–R6: public unread facade and independent renderer mirrors against the real Main writer.
-// Existing single-window localStorage tests could not catch lost concurrent acks, seed promotion,
-// import gating or Main instance revision changes. All files are isolated temp unit fixtures.
 let fixture: ReturnType<typeof botReadStateFixture>;
 let stop: () => void;
 const ready = async () => { await vi.waitFor(() => expect(getBotReadStateSyncStatus().phase).toBe('ready')); };
@@ -30,7 +27,6 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   stop(); resetBotReadStateForTests();
-  // Let already-accepted Main operations settle before removing their private temp directory.
   await fixture.bridge.botReadState({ owner: { dataOwnerId: getDataOwnerGeneration().dataOwnerId ?? 'owner-1', generation: getDataOwnerGeneration().generation }, action: 'snapshot' });
   fixture.dispose(); vi.restoreAllMocks();
 });
@@ -109,7 +105,6 @@ describe('Bot read positions', () => {
       second.ack({ kind: 'bot', id: 'b' }, 300); markBotRead('b', 200); markBotRead('other', 400);
       await vi.waitFor(() => expect(getBotLastReadAt('b')).toBe(300));
       await vi.waitFor(() => expect(second.read({ kind: 'bot', id: 'other' })).toBe(400));
-      // Simulate discoveries made independently before either window receives the other's snapshot.
       seedMissingBotReadState(['group:g'], 200);
       second.seed({ kind: 'group', id: 'g' }, 100);
       await vi.waitFor(() => expect(getBotLastReadAt('group:g')).toBe(100));
@@ -173,7 +168,7 @@ describe('Bot read positions', () => {
     ] });
     let first = true;
     let changed = false;
-    const bridge = { ...fixture.bridge, onBotReadStateChanged: () => () => {}, // lost notification
+    const bridge = { ...fixture.bridge, onBotReadStateChanged: () => () => {},
       botReadState: vi.fn(async (request: BotReadStateRequest) => {
       if (request.action === 'snapshot' && request.cursor) {
         if (!changed) {
@@ -238,7 +233,6 @@ describe('Bot read positions', () => {
     release(); expect(fixture.listenerCount()).toBe(1); stop(); expect(fixture.listenerCount()).toBe(0);
   });
 
-  // The computer's main keeps the one position every device advances (phone, other Macs).
   it('hands local positions to the host as seeds, reports reads, and folds host positions in forward', async () => {
     let push: ((payload: unknown, stamp?: unknown) => void) | undefined;
     const host = { 'bot-1': 9_000, 'bot-2': 1_000 };
@@ -250,13 +244,11 @@ describe('Bot read positions', () => {
       window.localStorage.setItem('cindy.bots.readState.v1.owner-1', JSON.stringify({ 'bot-1': 5_000, 'bot-2': 3_000 }));
       stop(); resetBotReadStateForTests(); stop = startBotReadStateSync(); await ready();
       setBotReadStateOwner('owner-1');
-      // Upgrade migration: the host only takes what it has no position for.
       await vi.waitFor(() => expect(update).toHaveBeenCalledWith({ ownerId: 'owner-1', seed: expect.objectContaining({ 'bot-2': 3_000 }) }));
       await vi.waitFor(() => expect(getBotLastReadAt('bot-1')).toBe(9_000));
       expect(getBotLastReadAt('bot-2')).toBe(3_000);
       markBotRead('bot-2', 4_000);
       expect(update).toHaveBeenLastCalledWith({ ownerId: 'owner-1', mark: { 'bot-2': 4_000 } });
-      // Read on the phone: the host pushes; another account's push is ignored.
       push?.({ ownerId: 'owner-2', positions: { 'bot-2': 99_000 } });
       push?.({ ownerId: 'owner-1', positions: { 'bot-2': 8_000 } });
       expect(getBotLastReadAt('bot-2')).toBe(8_000);
@@ -264,8 +256,6 @@ describe('Bot read positions', () => {
       window.electronAPI = { maker: fixture.bridge } as unknown as Window['electronAPI'];
     }
   });
-  // Merge compatibility: upstream host initialization must not promote an automatic
-  // seed into a user's read acknowledgement in the multi-window projection.
   it('keeps host seeds distinct from actual reads and rejects late old-generation host replies', async () => {
     let push: ((payload: unknown, stamp?: unknown) => void) | undefined;
     let finish!: (state: { ownerId: string; positions: Record<string, number> }) => void;
@@ -289,9 +279,6 @@ describe('Bot read positions', () => {
     expect(getBotLastReadAt('group:g')).toBe(150);
   });
 
-  // 2026-12-02 regression, unit/jsdom: unauthorized/unassigned windows rejected by Main's
-  // botWindowAccess must stop blind focus/write IPC retries, and recover once Main admits
-  // the window (via an authorized push) or when the owner generation changes.
   it('stops focus and write retries on PERMISSION_DENIED and recovers on an authorized push or owner change', async () => {
     stop(); resetBotReadStateForTests();
     let denied = true;
@@ -312,7 +299,6 @@ describe('Bot read positions', () => {
     const callsAfterInitialDenial = calls.length;
     expect(callsAfterInitialDenial).toBe(1);
 
-    // Focus events and local writes must not re-invoke Main while access is denied.
     window.dispatchEvent(new Event('focus'));
     expect(markBotRead('bot-1', 500)).toBe(true);
     seedMissingBotReadState(['bot-2'], 400);
@@ -321,7 +307,6 @@ describe('Bot read positions', () => {
     expect(calls).toHaveLength(callsAfterInitialDenial);
     expect(getBotLastReadAt('bot-1')).toBe(500);
 
-    // Once Main admits this window and publishes a valid push, sync resumes and flushes pending writes.
     denied = false;
     await fixture.bridge.botReadState({
       owner: { dataOwnerId: 'owner-1', generation: 1 },
@@ -335,12 +320,10 @@ describe('Bot read positions', () => {
       expect(snap.positions.find(row => row.identity.kind === 'bot' && row.identity.id === 'bot-2')?.initialAt).toBe(400);
     });
 
-    // Focus listener is re-attached after recovery.
     const callsBeforeFocus = calls.length;
     window.dispatchEvent(new Event('focus'));
     await vi.waitFor(() => expect(calls.length).toBeGreaterThan(callsBeforeFocus));
 
-    // A later PERMISSION_DENIED pauses again until an owner generation transition re-establishes sync.
     denied = true;
     markBotRead('bot-1', 600);
     await vi.waitFor(() => expect(getBotReadStateSyncStatus().phase).toBe('error'));
@@ -361,9 +344,6 @@ describe('Bot read positions', () => {
     });
   });
 
-  // 2026-12-02 regression, unit/jsdom: hidden spare or sidebar windows receive AuthContext's
-  // setBotReadStateOwner before AppWindowSync starts sync; host subscription must stay dormant
-  // until startBotReadStateSync() mounts and detach cleanly on stop.
   it('keeps host read-state IPC dormant during setBotReadStateOwner until startBotReadStateSync mounts', async () => {
     stop(); resetBotReadStateForTests();
     const get = vi.fn(async () => ({ ownerId: 'owner-2', positions: {}, acknowledgedPositions: {} }));

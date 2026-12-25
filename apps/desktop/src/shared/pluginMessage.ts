@@ -3,14 +3,8 @@ import {
   PLUGIN_CONTEXT_OPEN,
 } from '@cindy/maker-shared/message-source';
 
-/**
- * Inverse of {@link buildPluginMessage}: the plugin's visible text and its reference material.
- * Pass the stored pasted-text ranges; the split never searches the body for the markers.
- * Shared with Mobile through `@cindy/maker-shared/message-source`.
- */
 export { splitPluginMessage } from '@cindy/maker-shared/message-source';
 
-/** Plugin context accompanies a plugin-dispatched message; host permission gates govern execution. */
 export const PLUGIN_MESSAGE_CONTEXT_MAX_CHARS = 32768;
 
 export function validPluginMessageContext(text: string, context: unknown): context is string | undefined {
@@ -24,7 +18,6 @@ export function pluginMessageText(text: string, context?: string): string {
   return `${text}\n\n${PLUGIN_CONTEXT_OPEN}\n${context}\n${PLUGIN_CONTEXT_CLOSE}`;
 }
 
-/** Reuse long-text atoms: one canonical body, plus display-only range metadata. */
 export function buildPluginMessage(text: string, context: string | undefined, label: string): {
   text: string;
   pastedTextRanges?: Array<{ start: number; end: number; display: string }>;

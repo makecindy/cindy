@@ -1,16 +1,5 @@
-/**
- * Settings of the accounts Cindy manages for plugin engines (subscription-account-pools.md
- * 插件引擎的账号), per Cindy account in `owners/<account>/plugin-engine-accounts.json`:
- *
- * - `engines[<plugin instance>:<engine id>]`: the engine's accounts with the same settings as a
- *   built-in pool (pause, concurrency limit, weight), its assignment strategy, the separate
- *   providers accounts were taken out into (`providers[suffix]`) and which account sits where
- *   (`placement[accountId] = suffix`; absent = the engine's own provider).
- * - `bindings[<engine key>|task:<id>|native:<id>]`: which account a task and its native session use.
- *
- * An engine without a record has only the agent's original login (`default`), like the built-in
- * pool before its first setting. No credentials, identities or messages are stored here.
- */
+import { runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
+import { taskAccountRestore, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -21,33 +10,23 @@ import { isPluginEngineAccountId, removePluginEngineAccountsOfPlugin } from './p
 export interface PluginEngineAccountConfig {
   id: string;
   paused: boolean;
-  /** Stored value; effectiveConcurrencyLimit applies `limitSet` (unset = unlimited), as built-in. */
   limit: number;
   limitSet?: true;
   weight: number;
-  /** Optional owner-chosen display label for this account. */
   label?: string;
-  /** Display identity the plugin last confirmed; kept across sign-out so the row stays recognisable. */
   lastConfirmedIdentity?: string;
-  /**
-   * Set while an explicit re-login of this account is in progress or ended signed in as someone
-   * else: the account takes no task until the plugin confirms this identity again (as built-in).
-   */
   reloginIdentity?: string;
 }
 
 export interface PluginEnginePoolConfig {
   strategy: RouteStrategy;
   accounts: PluginEngineAccountConfig[];
-  /** Separate providers the user took accounts out into, by provider id suffix. */
   providers?: Record<string, { strategy: RouteStrategy }>;
-  /** Account → separate provider suffix; absent = the engine's own provider. */
   placement?: Record<string, string>;
 }
 
 export interface PluginEngineBinding {
   accountId: string;
-  /** The provider the task named when it was bound (its own id or a taken-out provider). */
   via?: string;
 }
 
@@ -56,8 +35,8 @@ interface PoolFile {
   bindings: Record<string, PluginEngineBinding>;
 }
 
-export const ENGINE_KEY_RE = /^[A-Za-z0-9._-]{1,200}:[a-z][a-z0-9-]{0,31}$/;
-export const PROVIDER_SUFFIX_RE = /^[a-z0-9]{8}$/;
+import { ENGINE_KEY_RE, PROVIDER_SUFFIX_RE } from '../../shared/pluginEngineProviderId.js';
+export { ENGINE_KEY_RE, PROVIDER_SUFFIX_RE };
 const MAX_ENGINES = 256;
 const MAX_BINDINGS = 20_000;
 const IDENTITY_MAX = 320;
@@ -139,13 +118,15 @@ const store = createOverrideSettingsFile<PoolFile>({
   logLoadedValue: false,
 });
 
-/** The engine's recorded pool, or null when nothing was ever set (only the original login). */
+function updateAtomically(...args: Parameters<typeof store.updateAtomic>) {
+  return runDesktopProviderWork(() => store.updateAtomic(...args));
+}
+
 export function readPluginEnginePool(engineKey: string): PluginEnginePoolConfig | null {
   store.invalidateIfChanged();
   return store.read().engines[engineKey] ?? null;
 }
 
-/** The pool to use: recorded, or only the agent's original login. */
 export function effectivePluginEnginePool(engineKey: string): PluginEnginePoolConfig {
   return readPluginEnginePool(engineKey) ?? defaultPluginEnginePool();
 }
@@ -156,7 +137,7 @@ export async function updatePluginEnginePool(
 ): Promise<PluginEnginePoolConfig> {
   if (!ENGINE_KEY_RE.test(engineKey)) throw new Error('Invalid plugin engine');
   let result: PluginEnginePoolConfig | undefined;
-  await store.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     result = edit(value.engines[engineKey] ?? defaultPluginEnginePool());
     return { engines: { ...value.engines, [engineKey]: result } };
   });
@@ -165,7 +146,6 @@ export async function updatePluginEnginePool(
 
 const bindingKey = (engineKey: string, key: string) => `${engineKey}|${key}`;
 
-/** `key` is `task:<id>` or `native:<id>`. */
 export function readPluginEngineBinding(engineKey: string, key: string): PluginEngineBinding | undefined {
   store.invalidateIfChanged();
   return store.read().bindings[bindingKey(engineKey, key)];
@@ -176,31 +156,56 @@ export async function writePluginEngineBindings(
   keys: readonly string[],
   accountId: string,
   via?: string,
+  { onReplaced, assertCurrent }: TaskAccountBindingOptions = {},
 ): Promise<void> {
   const through = via ? { via } : {};
-  await store.updateAtomic(({ value }) => {
+  let restore: (() => Promise<void>) | undefined;
+  await updateAtomically(({ value }) => {
+    if (onReplaced && keys.length === 1) {
+      restore = taskAccountRestore(store, value.bindings, bindingKey(engineKey, keys[0]!), accountId, via, assertCurrent);
+    }
     const bindings = { ...value.bindings };
     for (const key of keys.filter(Boolean)) {
-      // Re-insert so the newest bindings survive the size bound.
       delete bindings[bindingKey(engineKey, key)];
       bindings[bindingKey(engineKey, key)] = { accountId, ...through };
     }
     return { bindings };
+  }, { assertWritable: assertCurrent });
+  if (restore) onReplaced?.(restore);
+}
+
+export async function deletePluginEngineBindings(
+  engineKey: string,
+  keys: readonly string[],
+): Promise<void> {
+  await updateAtomically(({ value }) => {
+    const bindings = { ...value.bindings };
+    let changed = false;
+    for (const key of keys.filter(Boolean)) {
+      const fullKey = bindingKey(engineKey, key);
+      if (Object.hasOwn(bindings, fullKey)) {
+        delete bindings[fullKey];
+        changed = true;
+      }
+    }
+    return changed ? { bindings } : null;
   });
 }
 
-/** Account ids any task of this engine has used; their history stays even after removal. */
-export function readBoundPluginEngineAccountIds(engineKey: string): ReadonlySet<string> {
+export function hasPluginEngineAccountBinding(engineKey: string, accountId: string): boolean {
+  store.invalidateIfChanged();
   const prefix = `${engineKey}|`;
-  return new Set(Object.entries(store.read().bindings)
-    .filter(([key]) => key.startsWith(prefix)).map(([, binding]) => binding.accountId));
+  const { bindings } = store.read();
+  for (const key in bindings) {
+    if (key.startsWith(prefix) && bindings[key]?.accountId === accountId) return true;
+  }
+  return false;
 }
 
-/** Uninstall: the plugin's engines lose the accounts Cindy added, their settings and directories. */
 export async function forgetPluginEngineAccountsOfPlugin(ghostId: string, assertCurrent?: () => void): Promise<void> {
   assertCurrent?.();
   const prefix = `${ghostId}:`;
-  await store.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     assertCurrent?.();
     const engines = Object.fromEntries(Object.entries(value.engines).filter(([key]) => !key.startsWith(prefix)));
     const bindings = Object.fromEntries(Object.entries(value.bindings).filter(([key]) => !key.startsWith(prefix)));

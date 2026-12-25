@@ -9,7 +9,7 @@ import {
 } from "../xdt-helper/_history_devices.js";
 import type { XdtHelperHistoryDeps } from "../xdt-helper/_history_types.js";
 
-function setup() {
+function setup(opts: { remote?: boolean } = {}) {
   const registry = new XdtHelperToolRegistry();
   const remoteQuery = vi.fn(async () => ({
     ok: true,
@@ -82,7 +82,7 @@ function setup() {
         poolCapped: false,
       },
     })),
-    remote: { listDevices, query: remoteQuery, captureAccess: () => () => {} },
+    ...(opts.remote === false ? {} : { remote: { listDevices, query: remoteQuery, captureAccess: () => () => {} } }),
   };
   registerListSessionsTool(registry, { history });
   registerSearchChatHistoryTool(registry, { history });
@@ -99,8 +99,6 @@ function setup() {
 }
 
 describe("history device discovery and queries", () => {
-  // Regression: callers could find a task but had no clickable link to return,
-  // especially when the same id appeared on different computers or an older host.
   it("returns host-built links for local and older remote results without changing tool ids", async () => {
     const s = setup();
     const localUrl = "cindy://session/same?device=host";
@@ -137,8 +135,6 @@ describe("history device discovery and queries", () => {
     }
   });
 
-  // The execution-device Worker has no local orcaRole. Keep its persisted origin
-  // visible through the real list_sessions projection so it can identify its Lead.
   it("projects remote Worker origin while leaving local role and Fork fields absent", async () => {
     const s = setup();
     const base = await s.history.listSessions({ sessionIds: null, workdir: null, fromMs: null, toMs: null,
@@ -189,7 +185,6 @@ describe("history device discovery and queries", () => {
       expect.objectContaining({ device: "local", cursor: "remote-cursor" }),
     );
   });
-  // Optional filters survive forwarding; an old schema failure must never retry unscoped.
   it("forwards teammate filters and reports an old schema rejection without dropping them", async () => {
     const s = setup();
     s.remoteQuery.mockResolvedValueOnce({ ok: false, errorCode: "INVALID_ARGS", message: "Unrecognized key: teammate_id" } as any);
@@ -302,6 +297,55 @@ describe("history device discovery and queries", () => {
       ).toMatchObject({ ok: false, errorCode: "INVALID_ARGS" });
     }
     expect(s.remoteQuery).not.toHaveBeenCalled();
+  });
+  it("explains missing initiator support for discovery and queries while keeping authorization and local paths", async () => {
+    const s = setup({ remote: false });
+    for (const [name, args] of [
+      ["list_history_devices", {}],
+      ["list_sessions", { device: "all" }],
+      ["list_sessions", { device: "mac" }],
+      ["search_chat_history", { device: "mac", query: "topic" }],
+    ] as const) {
+      const result = await s.call(name, args);
+      expect(result).toMatchObject({ ok: false, errorCode: "REMOTE_UNSUPPORTED" });
+      expect(result.data.hint).toContain("当前宿主尚不支持");
+      expect(result.data.hint).toContain("重连");
+      expect(result.data.hint).toContain("无效");
+    }
+    const devicesTool = s.registry.list("history").find((tool) => tool.name === "list_history_devices")!;
+    expect(devicesTool.description).toContain("does not support cross-device history discovery");
+    expect(await s.call("list_sessions")).toMatchObject({
+      ok: true,
+      sessions: [{ id: "same" }],
+    });
+    s.history.resolveSessionScope = async () => ({ ok: true, sessionIds: [] });
+    expect(await s.call("list_history_devices")).toMatchObject({ ok: false, errorCode: "HISTORY_SCOPE_DENIED" });
+    expect(await s.call("list_sessions", { device: "all" })).toMatchObject({ ok: false, errorCode: "HISTORY_SCOPE_DENIED" });
+  });
+  it("preserves a peer REMOTE_UNSUPPORTED rejection when remote is wired", async () => {
+    const s = setup();
+    s.listDevices.mockResolvedValueOnce([
+      { deviceId: "local", deviceName: "This computer", local: true, available: true },
+      { deviceId: "old", deviceName: "Old computer", local: false, available: false, unavailableReason: "REMOTE_UNSUPPORTED" },
+    ]);
+    expect(await s.call("list_history_devices")).toMatchObject({
+      ok: true,
+      devices: expect.arrayContaining([
+        expect.objectContaining({ deviceId: "old", available: false, unavailableReason: "REMOTE_UNSUPPORTED" }),
+      ]),
+    });
+    s.listDevices.mockResolvedValueOnce([
+      { deviceId: "old", deviceName: "Old computer", local: false, available: true },
+    ]);
+    s.remoteQuery.mockResolvedValueOnce({ ok: false, errorCode: "REMOTE_UNSUPPORTED", message: "目标电脑的版本较旧" } as any);
+    expect(await s.call("list_sessions", { device: "old" })).toMatchObject({
+      ok: true,
+      partial: true,
+      groups: [
+        expect.objectContaining({ deviceId: "old", ok: false, errorCode: "REMOTE_UNSUPPORTED", message: "目标电脑的版本较旧" }),
+      ],
+    });
+    expect(s.remoteQuery).toHaveBeenCalledWith("old", "list_sessions", expect.objectContaining({ device: "local" }));
   });
   it("discards all results if the owner changes during a query", async () => {
     const s = setup();

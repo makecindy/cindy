@@ -237,8 +237,6 @@ describe('usePlanChange', () => {
       stale: true,
     });
 
-    // Connectivity returns: the next read swaps in the server truth and clears
-    // the stale flag, so the change becomes actionable again.
     api.refreshPlanChange.mockResolvedValue(change({ status: 'AWAITING_PAYMENT' }));
     await act(() => result.current.refresh());
     expect(result.current.state).toMatchObject({
@@ -287,7 +285,6 @@ describe('usePlanChange', () => {
   });
 
   it('generates a fresh idempotency key for every new quote attempt', async () => {
-    // 服务端在新报价时自动撤销旧未完成变更；客户端不再复用失败请求的键。
     api.quotePlanChange.mockRejectedValueOnce(new Error('network'));
     api.quotePlanChange.mockResolvedValueOnce(change());
     const { result } = renderHook(() => usePlanChange(ACCOUNT_ID, vi.fn()));

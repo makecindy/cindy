@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Real full-window startup must hand imported positions to the remote host before
-// list hydration can seed it with a newer timestamp.
 import { useEffect } from 'react';
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -57,7 +55,6 @@ it('waits for Main import before seeding the host, preserves historical unread a
     release();
     await vi.waitFor(() => expect(getBotReadStateSyncStatus().phase).toBe('ready'));
     await vi.waitFor(() => expect(positions).toEqual({ existing: 100, 'group:existing': 100, new: 200 }));
-    // A reply at 150 is still newer than the host position sent to remote consumers.
     expect(positions.existing).toBeLessThan(150);
     seedMissingBotReadState(['existing', 'new'], 500);
     seedBotGroupReadState([{ id: 'existing', lastReplyAt: 500 }]);

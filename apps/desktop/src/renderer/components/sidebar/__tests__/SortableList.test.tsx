@@ -34,7 +34,7 @@ const sortableMock = vi.hoisted(() => {
 
 vi.mock('sortablejs', () => ({ default: sortableMock.MockSortable }));
 
-import { SortableList } from '../SortableList';
+import { cancelActiveSortable, SortableList } from '../SortableList';
 
 type SortableEvent = {
   item: HTMLElement;
@@ -55,6 +55,37 @@ afterEach(() => {
   cleanup();
   sortableMock.MockSortable.instances.length = 0;
   sortableMock.MockSortable.active = null;
+});
+
+describe('SortableList spill cancellation', () => {
+  it.each(['blur', 'external'])('supplies a drop point when cancelled by %s', (cause) => {
+    const onReorder = vi.fn();
+    const { container } = render(
+      <SortableList
+        items={['a', 'b']}
+        getId={(id) => id}
+        onReorder={onReorder}
+        renderItem={(id) => <span>{id}</span>}
+        revertOnSpill
+      />,
+    );
+    const list = container.firstElementChild as HTMLElement;
+    const instance = sortableMock.MockSortable.instances[0];
+    sortableMock.MockSortable.active = instance;
+    const moved = list.children[0] as HTMLElement;
+    list.append(moved);
+    const onEnd = callback<(event: SortableEvent) => void>(instance.options, 'onEnd');
+    const onCancel = vi.fn(() => onEnd({ item: moved, from: list, oldIndex: 0, newIndex: 1 }));
+    document.addEventListener('pointercancel', onCancel, { once: true });
+    if (cause === 'blur') window.dispatchEvent(new Event('blur'));
+    else cancelActiveSortable();
+
+    expect(onCancel).toHaveBeenCalledWith(
+      expect.objectContaining({ clientX: expect.any(Number), clientY: expect.any(Number) }),
+    );
+    expect(rowIds(list)).toEqual(['a', 'b']);
+    expect(onReorder).not.toHaveBeenCalled();
+  });
 });
 
 describe('SortableList native drop disposition', () => {
@@ -150,7 +181,6 @@ describe('SortableList native drop disposition', () => {
     expect(onReorder).toHaveBeenCalledWith(['b', 'a']);
   });
 
-  // 折叠项目列表需要起止索引区分上拖/下拖方向；传入 onReorderMove 时只触发它而不重复调用 onReorder。
   it('reports movedId and indices through onReorderMove without double-calling onReorder', () => {
     const onReorder = vi.fn();
     const onReorderMove = vi.fn();

@@ -47,7 +47,8 @@ export async function runDiscordCommand(profile, args, input = process.stdin, no
   }
   const body = action === 'connect' ? { ownerUserId: userId, token: await readToken(input) } : {};
   const result = await requestHostDiscord(profile, action, body);
-  if (action === 'connect' && result?.status?.kind === 'connected' && !result.saveErrorStatus) {
+  if (action === 'connect' && result?.configured && !result.saveErrorStatus &&
+      (result.status?.kind === 'connected' || result.status?.kind === 'connecting')) {
     notice.write(`${SINGLE_RECEIVER}\n`);
   }
   return result;

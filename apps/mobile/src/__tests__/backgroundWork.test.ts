@@ -1,8 +1,6 @@
-// Unit: verify Android native background-work registration, bounded lease lifecycle,
-// iOS safety-margin preservation, and graceful fallback on old builds without the module.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
-import { beginOutboxBackgroundSend, endOutboxBackgroundSend } from '@/session/outboxBackgroundSend';
+import { beginOutboxBackgroundSend, endOutboxBackgroundSend, hasOutboxBackgroundSend } from '@/session/outboxBackgroundSend';
 
 type HeadlessTaskFactory = () => (data: { id: number }) => Promise<void>;
 
@@ -33,12 +31,14 @@ import {
   beginBackgroundWork,
   createBackgroundWorkAdapter,
   type NativeBackgroundWork,
+  type NativeForegroundState,
 } from '@/notifications/backgroundWork';
 
 interface MockNativeModule extends NativeBackgroundWork {
   begin: ReturnType<typeof vi.fn<() => Promise<{ id: number; remainingMs: number }>>>;
   end: ReturnType<typeof vi.fn<(id: number) => Promise<void>>>;
   waitUntilEnded?: ReturnType<typeof vi.fn<(id: number) => Promise<void>>>;
+  getForegroundState?: ReturnType<typeof vi.fn<() => Promise<NativeForegroundState>>>;
 }
 
 function createTestAdapter(options: {
@@ -58,6 +58,7 @@ function createTestAdapter(options: {
   });
   return {
     beginBackgroundWork: adapter.beginBackgroundWork,
+    getNativeForegroundState: adapter.getNativeForegroundState,
     registerHeadlessTask,
     getRegisteredHeadlessTask: () => ({ key: registeredKey, task: registeredTask }),
   };
@@ -164,6 +165,29 @@ describe('backgroundWork native adapter', () => {
     expect(native.end.mock.calls).toEqual([[9], [10]]);
   });
 
+  it('releases an outbox background send immediately when the iOS grant has no remaining budget', async () => {
+    vi.useFakeTimers();
+    const native: MockNativeModule = {
+      begin: vi.fn(async () => ({ id: 12, remainingMs: 1_500 })),
+      end: vi.fn(async () => undefined),
+    };
+    const adapter = createTestAdapter({ platform: 'ios', native });
+    const release = vi.fn();
+    const record = {
+      accountId: 'alice:cn',
+      deviceId: 'desktop',
+      state: 'queued',
+      uploads: [],
+      item: { sessionId: 'session-1', clientId: 'client-1', attachmentSlots: [] },
+    } as unknown as DurableOutboxRecord;
+
+    beginOutboxBackgroundSend(record, () => release, adapter.beginBackgroundWork);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hasOutboxBackgroundSend(record)).toBe(false);
+    expect(release).toHaveBeenCalledOnce();
+    expect(native.end).toHaveBeenCalledExactlyOnceWith(12);
+  });
+
   it('releases a late Android native grant when outbox background send already finished', async () => {
     vi.useFakeTimers();
     let grant!: (value: { id: number; remainingMs: number }) => void;
@@ -190,5 +214,52 @@ describe('backgroundWork native adapter', () => {
     grant({ id: 11, remainingMs: 20_000 });
     await vi.advanceTimersByTimeAsync(0);
     expect(native.end).toHaveBeenCalledExactlyOnceWith(11);
+  });
+
+  it('reads UIKit foreground state on iOS and gracefully degrades on Android and old iOS binaries', async () => {
+    const snapshot: NativeForegroundState = {
+      appState: 'background',
+      windowSceneState: 'foregroundActive',
+      hasVisibleWindow: true,
+      hasKeyWindow: true,
+    };
+    const iosWithProbe = createTestAdapter({
+      platform: 'ios',
+      native: {
+        begin: vi.fn(async () => ({ id: 1, remainingMs: -1 })),
+        end: vi.fn(async () => undefined),
+        getForegroundState: vi.fn(async () => snapshot),
+      },
+    });
+    expect(await iosWithProbe.getNativeForegroundState()).toEqual(snapshot);
+
+    const oldIosBinary = createTestAdapter({
+      platform: 'ios',
+      native: {
+        begin: vi.fn(async () => ({ id: 1, remainingMs: -1 })),
+        end: vi.fn(async () => undefined),
+      },
+    });
+    expect(await oldIosBinary.getNativeForegroundState()).toBeNull();
+
+    const rejectedProbe = createTestAdapter({
+      platform: 'ios',
+      native: {
+        begin: vi.fn(async () => ({ id: 1, remainingMs: -1 })),
+        end: vi.fn(async () => undefined),
+        getForegroundState: vi.fn(async () => { throw new Error('bridge unavailable'); }),
+      },
+    });
+    expect(await rejectedProbe.getNativeForegroundState()).toBeNull();
+
+    const androidAdapter = createTestAdapter({
+      platform: 'android',
+      native: {
+        begin: vi.fn(async () => ({ id: 1, remainingMs: 20_000 })),
+        end: vi.fn(async () => undefined),
+        getForegroundState: vi.fn(async () => snapshot),
+      },
+    });
+    expect(await androidAdapter.getNativeForegroundState()).toBeNull();
   });
 });

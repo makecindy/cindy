@@ -27,25 +27,17 @@ class DuplexClient:
     def __init__(self, reader: IO[str] | None = None, writer: IO[str] | None = None):
         self._reader = reader if reader is not None else sys.stdin
         if reader is None and hasattr(self._reader, "reconfigure"):
-            # 宿主两个方向都写 UTF-8,但中文 Windows 上 pipe stdin 默认按 locale
-            # (cp936)解码:GBK 双字节解码会把中文字节后面的 JSON 转义符 0x5C 吞进
-            # 乱码字符,帧随之解析失败(BAD_FRAME)。必须显式改回 UTF-8。
             self._reader.reconfigure(encoding="utf-8")
         self._ids = itertools.count(1)
         self.context: dict[str, Any] = {}
         self._started = False
         self._write_protocol = PROTOCOL
         if writer is not None:
-            # 测试 / 显式注入模式:不碰全局 fd。
             self._writer = writer
             self._owns_stdout = False
         else:
             self._writer = sys.stdout
             self._owns_stdout = True
-            # Cindy script runner spawn 时带此标记 -> import 即接管,越早越好
-            # (后续 import 的三方库在 import 期的 print 也一并改道)。无标记时
-            # (老宿主 / 手工调试)推迟到首次协议交互前接管,避免"仅 import 本模块"
-            # 就产生全局 fd 副作用。
             if (
                 os.environ.get("CINDY_SCRIPT_PROTOCOL") == "1"
                 or os.environ.get("XDT_MAKER_SCRIPT_PROTOCOL") == "1"
@@ -78,8 +70,6 @@ class DuplexClient:
                 frame = json.loads(line)
             except json.JSONDecodeError:
                 raise RpcError("BAD_FRAME", "host sent a non-JSON protocol frame") from None
-            # 新 host 的首帧仍使用旧名称，以便已部署的旧客户端可以启动；新客户端
-            # 接受两者，但自己的出站帧一律使用 Cindy 名称完成迁移。
             if frame.get("protocol") not in SUPPORTED_PROTOCOLS:
                 raise RpcError("BAD_PROTOCOL", "unsupported script protocol version")
             return frame
@@ -91,8 +81,6 @@ class DuplexClient:
         frame = self._read_frame()
         if frame.get("type") != "start" or not isinstance(frame.get("context"), dict):
             raise RpcError("BAD_FRAME", "expected the host start frame")
-        # 当前 host 用 CINDY_SCRIPT_PROTOCOL 明示支持新名称；只有旧标记或手工
-        # 接入时跟随 start 帧，保证新版客户端复制到旧版 host 也仍可工作。
         self._write_protocol = (
             PROTOCOL
             if os.environ.get("CINDY_SCRIPT_PROTOCOL") == "1"
@@ -102,7 +90,7 @@ class DuplexClient:
         self._started = True
 
     def call(self, method: str, params: dict, timeout: int = 30) -> Any:
-        del timeout  # Whole-run and host-call timeouts are enforced by Cindy.
+        del timeout
         self._ensure_started()
         request_id = f"py-{next(self._ids)}"
         self._write_frame({

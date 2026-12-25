@@ -1,23 +1,27 @@
 import { inspectSettingsJson, isSettingsRecord } from '../maker-host/inspect-settings-json.js';
 import { validateOptionalSettingsFields } from '../maker-host/settings-inspection.js';
 import path from 'node:path';
-/**
- * Per-(provider instance, runtime, model id) local reference-price patches.
- *
- * The JSON file is an internal persistence detail. Users edit it only through Settings.
- * Records are sparse and keep the remote reference used when they were saved; if that
- * reference later changes, the local patch wins and the UI exposes a conflict/reset state.
- */
 
 import type { AgentKind, ModelRegistry, Provider } from '@cindy/model-providers';
 
 import { modelCostQuote, modelPricingKey } from '../../shared/modelPriceQuote.js';
-import { accountReferencePriceQuote as providerReferencePriceQuote, providerRegistryTariffEndedAt, providerSnapshotReferencePriceQuote } from './accountReferencePrice.js';
+import {
+  DEEPSEEK_TIME_OF_USE_SCHEDULE,
+  isTimeOfUseSchedule,
+} from '../../shared/deepseekTimeOfUse.js';
+import {
+  accountReferencePriceQuote as providerReferencePriceQuote,
+  blocksStaticModelCostFallback,
+  isOfficialDeepSeekDirectTarget,
+  providerRegistryTariffEndedAt,
+  providerSnapshotReferencePriceQuote,
+} from './accountReferencePrice.js';
 import type {
   ModelPriceOverrideDesiredQuote,
   ModelPriceOverrideTarget,
   ModelPriceOverrideValues,
   ModelPriceOverrideView,
+  ModelPriceTimeOfUseOverride,
 } from '../../shared/modelPriceOverride.js';
 import type {
   ModelPriceQuote,
@@ -76,6 +80,57 @@ function normalizeNullablePrice(value: unknown): number | null | undefined {
   return value === null || finiteNonNegative(value) ? value : undefined;
 }
 
+function normalizeTimeOfUse(value: unknown): ModelPriceTimeOfUseOverride | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (!isTimeOfUseSchedule(raw.schedule)) return undefined;
+  if (!raw.offPeak || typeof raw.offPeak !== 'object' || Array.isArray(raw.offPeak)) return undefined;
+  const rawOffPeak = raw.offPeak as Record<string, unknown>;
+  if (!finiteNonNegative(rawOffPeak.inputPerMtok) || !finiteNonNegative(rawOffPeak.outputPerMtok)) {
+    return undefined;
+  }
+  const cacheRead = normalizeNullablePrice(rawOffPeak.cacheReadPerMtok);
+  const cacheCreate = normalizeNullablePrice(rawOffPeak.cacheCreatePerMtok);
+  return {
+    schedule: raw.schedule,
+    offPeak: {
+      inputPerMtok: rawOffPeak.inputPerMtok,
+      outputPerMtok: rawOffPeak.outputPerMtok,
+      ...(cacheRead !== undefined ? { cacheReadPerMtok: cacheRead } : {}),
+      ...(cacheCreate !== undefined ? { cacheCreatePerMtok: cacheCreate } : {}),
+    },
+  };
+}
+
+function isValidTimeOfUseRecord(value: unknown): boolean {
+  if (!isSettingsRecord(value)) return false;
+  if (!isTimeOfUseSchedule(value.schedule) || !isSettingsRecord(value.offPeak)) return false;
+  const offPeak = value.offPeak;
+  if (!finiteNonNegative(offPeak.inputPerMtok) || !finiteNonNegative(offPeak.outputPerMtok)) {
+    return false;
+  }
+  for (const field of ['cacheReadPerMtok', 'cacheCreatePerMtok'] as const) {
+    const candidate = offPeak[field];
+    if (candidate !== undefined && candidate !== null && !finiteNonNegative(candidate)) {
+      return false;
+    }
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== 'schedule' && key !== 'offPeak') return false;
+  }
+  for (const key of Object.keys(offPeak)) {
+    if (
+      key !== 'inputPerMtok' &&
+      key !== 'outputPerMtok' &&
+      key !== 'cacheReadPerMtok' &&
+      key !== 'cacheCreatePerMtok'
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function normalizeValues(value: unknown): ModelPriceOverrideValues | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
@@ -87,6 +142,8 @@ function normalizeValues(value: unknown): ModelPriceOverrideValues | null {
   const cacheCreate = normalizeNullablePrice(raw.cacheCreatePerMtok);
   if (cacheRead !== undefined) values.cacheReadPerMtok = cacheRead;
   if (cacheCreate !== undefined) values.cacheCreatePerMtok = cacheCreate;
+  const timeOfUse = normalizeTimeOfUse(raw.timeOfUse);
+  if (timeOfUse) values.timeOfUse = timeOfUse;
   return Object.keys(values).length > 0 ? values : null;
 }
 
@@ -203,8 +260,6 @@ function comparable(quote: ModelPriceQuote | undefined): ComparablePrice | null 
     outputPerMtok: quote.outputPerMtok,
     cacheReadPerMtok: quote.cacheReadPerMtok ?? null,
     cacheCreatePerMtok: quote.cacheCreatePerMtok ?? null,
-    // 1h 缓存写入价不进入比较：它不是设置里可编辑的字段，参考价新增这一项不能让
-    // 已保存的自定义价变成「参考价已变化」冲突。
     ...(quote.inputTokenPriceBands
       ? {
           inputTokenPriceBands: quote.inputTokenPriceBands.map((band) => {
@@ -225,18 +280,26 @@ function sparseValues(
   desired: ModelPriceOverrideDesiredQuote,
   reference: ComparablePrice | null,
 ): ModelPriceOverrideValues {
-  if (!reference) return { ...desired };
+  const timeOfUse = desired.timeOfUse ? normalizeTimeOfUse(desired.timeOfUse) : undefined;
+  if (!reference) {
+    return {
+      currency: desired.currency,
+      inputPerMtok: desired.inputPerMtok,
+      outputPerMtok: desired.outputPerMtok,
+      ...(desired.cacheReadPerMtok !== undefined ? { cacheReadPerMtok: desired.cacheReadPerMtok } : {}),
+      ...(desired.cacheCreatePerMtok !== undefined ? { cacheCreatePerMtok: desired.cacheCreatePerMtok } : {}),
+      ...(timeOfUse ? { timeOfUse } : {}),
+    };
+  }
   const values: ModelPriceOverrideValues = {};
   const currencyChanged = desired.currency !== reference.currency;
   if (currencyChanged) values.currency = desired.currency;
-  // Currency changes cannot reuse any numeric value from the reference quote: doing so would
-  // relabel (for example) USD long-context bands as CNY without an exchange conversion. Persist
-  // the complete user-entered quote so mergedQuote rewrites every inherited band in the new unit.
-  if (currencyChanged) {
+  if (currencyChanged || timeOfUse) {
     values.inputPerMtok = desired.inputPerMtok;
     values.outputPerMtok = desired.outputPerMtok;
     values.cacheReadPerMtok = desired.cacheReadPerMtok ?? null;
     values.cacheCreatePerMtok = desired.cacheCreatePerMtok ?? null;
+    if (timeOfUse) values.timeOfUse = timeOfUse;
     return values;
   }
   if (desired.inputPerMtok !== reference.inputPerMtok) {
@@ -259,6 +322,7 @@ function mergedQuote(
   reference: ModelPriceQuote | undefined,
   values: ModelPriceOverrideValues | undefined,
   baseReference?: ComparablePrice | null,
+  allowTimeOfUse = false,
 ): ModelPriceQuote | undefined {
   if (!values) return reference;
   const savedBaseQuote: ModelPriceQuote | undefined = baseReference
@@ -281,13 +345,6 @@ function mergedQuote(
           : {}),
       }
     : undefined;
-  // A same-currency update can drop the long-context bands the patch was saved
-  // against (typical of a fidelity downgrade to a band-less fallback catalog).
-  // Discarding the bands would flatten long-context estimates, but freezing the
-  // whole saved snapshot would also stop un-overridden base prices from following
-  // the remote. Split the difference: base prices keep following the new
-  // reference, while each saved band keeps its relative multiplier and is
-  // re-anchored onto the new baselines.
   const reAnchorBandValue = (
     bandValue: number | undefined,
     savedBaseValue: number | undefined,
@@ -331,10 +388,6 @@ function mergedQuote(
           })),
         }
       : undefined;
-  // A sparse numeric patch was entered in the saved base currency. If the remote
-  // route later changes currency or loses its reference price, merging it into the
-  // new/empty quote would silently relabel or discard the user's number. Keep using
-  // the saved reference as the merge base until the user accepts/reset the conflict.
   const mergeReference =
     bandPreservingReference ??
     (savedBaseQuote &&
@@ -360,16 +413,10 @@ function mergedQuote(
     overrideValue: number,
   ): number | undefined => {
     if (bandValue === undefined) return undefined;
-    // A base-price edit does not erase the provider's long-context pricing curve. Preserve each
-    // inherited tier's relative multiplier for both same-currency edits and currency switches;
-    // otherwise editing the baseline would flatten every tier to the same price.
     return referenceValue !== undefined && referenceValue > 0
       ? (bandValue / referenceValue) * overrideValue
       : overrideValue;
   };
-  // 设置里只有一个「缓存写入」价。改它时 1h 写入价按「该档 1h 价 ÷ 基础 5m 价」跟着
-  // 投影（与分档 5m 价同一个分母，长上下文倍率才不丢）；不改时沿用参考价；清空缓存
-  // 写入价则 1h 一并清空。
   const projectCacheCreate1h = (
     reference1h: number | undefined,
     reference5m: number | undefined,
@@ -422,6 +469,24 @@ function mergedQuote(
     else merged.cacheCreate1hPerMtok = band1h;
     return merged;
   });
+  const timeOfUse =
+    allowTimeOfUse && values.timeOfUse
+      ? {
+          schedule: values.timeOfUse.schedule,
+          offPeak: {
+            inputPerMtok: values.timeOfUse.offPeak.inputPerMtok,
+            outputPerMtok: values.timeOfUse.offPeak.outputPerMtok,
+            ...(values.timeOfUse.offPeak.cacheReadPerMtok !== undefined &&
+            values.timeOfUse.offPeak.cacheReadPerMtok !== null
+              ? { cacheReadPerMtok: values.timeOfUse.offPeak.cacheReadPerMtok }
+              : {}),
+            ...(values.timeOfUse.offPeak.cacheCreatePerMtok !== undefined &&
+            values.timeOfUse.offPeak.cacheCreatePerMtok !== null
+              ? { cacheCreatePerMtok: values.timeOfUse.offPeak.cacheCreatePerMtok }
+              : {}),
+          },
+        }
+      : undefined;
   return {
     providerId: target.providerId,
     modelId: target.modelId,
@@ -436,14 +501,13 @@ function mergedQuote(
     ...(cacheCreatePerMtok !== undefined && cacheCreate1hPerMtok !== undefined
       ? { cacheCreate1hPerMtok }
       : {}),
-    // Standard-price edits do not change the independent Fast tariff or its currency.
     ...(mergeReference?.priority && mergeReference.currency === currency
       ? { priority: mergeReference.priority }
       : {}),
+    ...(timeOfUse ? { timeOfUse } : {}),
   };
 }
 
-/** Saved sparse patches, not a fresh provider quote or a billing request. */
 export function inspectModelPriceOverrides(root: string) {
   return inspectSettingsJson(path.join(root, 'model-price-overrides.json'), raw => {
     validateOptionalSettingsFields(raw, { version: value => value === STORE_VERSION, entries: isSettingsRecord });
@@ -451,7 +515,8 @@ export function inspectModelPriceOverrides(root: string) {
       if (!isSettingsRecord(record) || !isSettingsRecord(record.values)) throw new Error('invalid price record');
       validateOptionalSettingsFields(record.values, { currency: isCurrency, inputPerMtok: finiteNonNegative,
         outputPerMtok: finiteNonNegative, cacheReadPerMtok: value => value === null || finiteNonNegative(value),
-        cacheCreatePerMtok: value => value === null || finiteNonNegative(value) });
+        cacheCreatePerMtok: value => value === null || finiteNonNegative(value),
+        timeOfUse: isValidTimeOfUseRecord });
     }
     return normalize(raw);
   });
@@ -462,25 +527,61 @@ function readEntries(): Record<string, StoredModelPriceOverride> {
   return store.read().entries;
 }
 
-function currentConnectionReference(
+export function modelPriceOverrideReference(
   target: ModelPriceOverrideTarget,
   registry: ModelRegistry | null | undefined,
   displayedProvider?: Provider,
+  at?: string,
 ): ModelPriceQuote | undefined {
   const { providerId, modelId, agent } = target;
   const provider = displayedProvider ?? getActiveCatalog().providers.find(candidate => candidate.id === providerId);
   const remote = provider
     ? providerSnapshotReferencePriceQuote(provider, modelId, registry, {
-      agent, ...(provider.auth.method === 'oauth' && provider.auth.native ? { officialOnly: true } : {}),
+      agent, at, ...(provider.auth.method === 'oauth' && provider.auth.native ? { officialOnly: true } : {}),
     })
-    : providerReferencePriceQuote(providerId, modelId, registry, { agent });
+    : providerReferencePriceQuote(providerId, modelId, registry, { agent, at });
   if (remote) return remote;
   if (providerId === 'xd' || provider?.source !== 'user') return undefined;
   const model = provider.models[agent]?.find(candidate => candidate.id === modelId);
-  if (!model?.cost || providerRegistryTariffEndedAt(provider, providerId, modelId, registry, undefined, agent)) {
+  if (
+    !model?.cost ||
+    blocksStaticModelCostFallback(provider, model, registry, agent, at) ||
+    providerRegistryTariffEndedAt(provider, providerId, modelId, registry, at, agent)
+  ) {
     return undefined;
   }
   return modelCostQuote(providerId, model);
+}
+
+function resolveOverrideProvider(
+  providerId: string,
+  displayedProvider?: Provider,
+  providers?: readonly Provider[],
+): Provider | undefined {
+  return displayedProvider ?? (providers ?? getActiveCatalog().providers).find(candidate => candidate.id === providerId);
+}
+
+function sameTimeOfUse(
+  quote: ModelPriceQuote['timeOfUse'],
+  desired: ModelPriceOverrideDesiredQuote['timeOfUse'],
+): boolean {
+  const normalizedDesired = desired ? normalizeTimeOfUse(desired) : undefined;
+  if (!quote && !normalizedDesired) return true;
+  if (!quote || !normalizedDesired) return false;
+  return (
+    quote.schedule === normalizedDesired.schedule &&
+    quote.offPeak.inputPerMtok === normalizedDesired.offPeak.inputPerMtok &&
+    quote.offPeak.outputPerMtok === normalizedDesired.offPeak.outputPerMtok &&
+    (quote.offPeak.cacheReadPerMtok ?? null) === (normalizedDesired.offPeak.cacheReadPerMtok ?? null) &&
+    (quote.offPeak.cacheCreatePerMtok ?? null) === (normalizedDesired.offPeak.cacheCreatePerMtok ?? null)
+  );
+}
+
+export class ModelPriceTimeOfUseUnsupportedError extends Error {
+  constructor() {
+    super('Time-of-use pricing is only available for direct DeepSeek API connections');
+    this.name = 'ModelPriceTimeOfUseUnsupportedError';
+  }
 }
 
 export function readModelPriceOverrideView(
@@ -488,9 +589,11 @@ export function readModelPriceOverrideView(
   registry: ModelRegistry | null | undefined,
   displayedProvider?: Provider,
 ): ModelPriceOverrideView {
-  const reference = currentConnectionReference(target, registry, displayedProvider);
+  const provider = resolveOverrideProvider(target.providerId, displayedProvider);
+  const supportsTimeOfUse = isOfficialDeepSeekDirectTarget(provider, target.agent, target.modelId);
+  const reference = modelPriceOverrideReference(target, registry, provider);
   const record = readEntries()[overrideKey(target)];
-  const merged = mergedQuote(target, reference, record?.values, record?.baseReference);
+  const merged = mergedQuote(target, reference, record?.values, record?.baseReference, supportsTimeOfUse);
   return {
     target,
     editable: target.providerId !== 'xd',
@@ -499,8 +602,8 @@ export function readModelPriceOverrideView(
     override: record?.values ?? null,
     conflict: Boolean(record && !sameComparable(record.baseReference, comparable(reference))),
     registryUpdatedAt: registry?.updatedAt ?? null,
-    // Report the currencies accepted by the price override save handler.
     allowedCurrencies: getHostModelPriceCurrencies(),
+    ...(supportsTimeOfUse ? { timeOfUseSchedule: DEEPSEEK_TIME_OF_USE_SCHEDULE } : {}),
   };
 }
 
@@ -513,7 +616,11 @@ export function setModelPriceOverride(
   if (target.providerId === 'xd') {
     throw new Error('Cindy AI Gateway pricing cannot be overridden');
   }
-  const reference = currentConnectionReference(target, registry, displayedProvider);
+  const provider = resolveOverrideProvider(target.providerId, displayedProvider);
+  if (desired.timeOfUse && !isOfficialDeepSeekDirectTarget(provider, target.agent, target.modelId)) {
+    throw new ModelPriceTimeOfUseUnsupportedError();
+  }
+  const reference = modelPriceOverrideReference(target, registry, provider);
   const baseReference = comparable(reference);
   const values = sparseValues(desired, baseReference);
   const entries = { ...readEntries() };
@@ -548,7 +655,6 @@ export function clearModelPriceOverride(target: ModelPriceOverrideTarget): void 
 export const getHostModelPriceStore = () => store;
 export const getHostModelPriceCurrencies = (): MoneyCurrency[] =>
   currentLedgerCurrency() === 'USD' ? ['USD'] : ['USD', 'CNY'];
-/** Explicit typed form choices, serialized by the native file lock. */
 export async function commitHostModelPrices(
   entries: Array<ModelPriceOverrideTarget & ModelPriceOverrideDesiredQuote>,
   registry: ModelRegistry | null | undefined,
@@ -560,26 +666,32 @@ export async function commitHostModelPrices(
     for (const { providerId, agent, modelId, ...values } of entries) {
       if (providerId === 'xd' || !getHostModelPriceCurrencies().includes(values.currency)) throw new Error('Price override unavailable');
       const target = { providerId, agent, modelId };
+      const provider = resolveOverrideProvider(providerId);
+      const supportsTimeOfUse = isOfficialDeepSeekDirectTarget(provider, agent, modelId);
+      if (values.timeOfUse && !supportsTimeOfUse) throw new ModelPriceTimeOfUseUnsupportedError();
       const key = overrideKey(target);
       const previous = current.value.entries[key];
-      const reference = currentConnectionReference(target, registry);
-      const effective = previous && mergedQuote(previous, reference, previous.values, previous.baseReference);
-      // An unchanged row retains its sparse patch and original conflict baseline.
-      // Editing another row must not freeze current upstream prices into this one.
-      const unchanged = effective && (['currency', 'inputPerMtok', 'outputPerMtok', 'cacheReadPerMtok', 'cacheCreatePerMtok'] as const)
-        .every(field => (effective[field] ?? null) === values[field]);
+      const reference = modelPriceOverrideReference(target, registry, provider);
+      const effective = previous && mergedQuote(previous, reference, previous.values, previous.baseReference, supportsTimeOfUse);
+      const unchanged = effective
+        && (['currency', 'inputPerMtok', 'outputPerMtok', 'cacheReadPerMtok', 'cacheCreatePerMtok'] as const)
+          .every(field => (effective[field] ?? null) === (values[field] ?? null))
+        && sameTimeOfUse(effective.timeOfUse, values.timeOfUse);
+      const storedValues: ModelPriceOverrideValues = {
+        currency: values.currency,
+        inputPerMtok: values.inputPerMtok,
+        outputPerMtok: values.outputPerMtok,
+        ...(values.cacheReadPerMtok !== undefined ? { cacheReadPerMtok: values.cacheReadPerMtok } : {}),
+        ...(values.cacheCreatePerMtok !== undefined ? { cacheCreatePerMtok: values.cacheCreatePerMtok } : {}),
+        ...(values.timeOfUse ? { timeOfUse: normalizeTimeOfUse(values.timeOfUse) } : {}),
+      };
       next[key] = unchanged ? (rawOverrides.entries?.[key] ?? previous) : { ...target,
-        values, baseReference: comparable(reference), updatedAt: new Date().toISOString() };
+        values: storedValues, baseReference: comparable(reference), updatedAt: new Date().toISOString() };
     }
     return entries.length ? { set: { version: STORE_VERSION, entries: next } } : { clear: ['entries', 'version'] };
   }, options);
 }
 
-/**
- * Custom-provider deletion cleanup. The caller serializes this with provider config mutations;
- * the returned closure restores only this provider's removed records while preserving unrelated
- * override writes.
- */
 export function stageProviderModelPriceOverridesClear(providerId: string): () => boolean {
   const entries = readEntries();
   const removed = Object.fromEntries(
@@ -601,23 +713,12 @@ export function stageProviderModelPriceOverridesClear(providerId: string): () =>
   };
 }
 
-/**
- * 覆盖记录的一次性快照。历史用量聚合按 model-day 逐行取价,每行都走
- * `readEntries()` 会重复 stat 覆盖文件(Windows/慢盘上数百上千次同步磁盘访问);
- * 聚合开始时读一次快照、贯穿整轮复用。
- */
 export type ModelPriceOverridesSnapshot = Readonly<Record<string, StoredModelPriceOverride>>;
 
 export function readModelPriceOverridesSnapshot(): ModelPriceOverridesSnapshot {
   return readEntries();
 }
 
-/**
- * 把持久化的稀疏覆盖合并到调用方给定的参考价上（典型:按历史日期 `at` 解析出的
- * 参考价）。目录里烘焙的 user-override 报价是按当前日期合并的,历史估值不能直接
- * 回用——未覆盖字段必须跟随查询时点的参考价。无该目标的覆盖记录时返回 undefined。
- * 批量取价的调用方应传入同一份 `entries` 快照,避免逐行重读覆盖文件。
- */
 export function mergeStoredModelPriceOverride(
   target: ModelPriceOverrideTarget,
   reference: ModelPriceQuote | undefined,
@@ -628,13 +729,10 @@ export function mergeStoredModelPriceOverride(
   return mergedQuote(record, reference, record.values, record.baseReference);
 }
 
-/**
- * `at` 让覆盖的未覆盖字段跟随那一天的参考价(历史用量估价)；批量调用方传同一份 `entries` 快照。
- */
 export function applyModelPriceOverrides(
   pricing: ModelPricingCatalog,
   registry: ModelRegistry | null | undefined,
-  options: { at?: string | Date; entries?: ModelPriceOverridesSnapshot } = {},
+  options: { at?: string | Date; entries?: ModelPriceOverridesSnapshot; providers?: readonly Provider[] } = {},
 ): ModelPricingCatalog {
   const next: ModelPricingCatalog = Object.fromEntries(
     Object.entries(pricing).map(([providerId, quotes]) => [
@@ -645,11 +743,12 @@ export function applyModelPriceOverrides(
   for (const record of Object.values(options.entries ?? readEntries())) {
     if (record.providerId === 'xd') continue;
     const key = modelPricingKey(record.modelId, record.agent);
-    // The projection already checked this engine's endpoint and historical tariff date.
     const reference = pricing[record.providerId]?.[key] ?? providerReferencePriceQuote(
       record.providerId, record.modelId, registry, { agent: record.agent, at: options.at },
     );
-    const quote = mergedQuote(record, reference, record.values, record.baseReference);
+    const provider = resolveOverrideProvider(record.providerId, undefined, options.providers);
+    const supportsTimeOfUse = isOfficialDeepSeekDirectTarget(provider, record.agent, record.modelId);
+    const quote = mergedQuote(record, reference, record.values, record.baseReference, supportsTimeOfUse);
     if (!quote) continue;
     (next[record.providerId] ??= {})[key] = quote;
   }
@@ -665,5 +764,4 @@ export const __testing = {
   mergedQuote,
 };
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const modelPriceOverridePortableSettings = portableOverrideSettings(store);

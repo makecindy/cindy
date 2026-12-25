@@ -8,7 +8,6 @@ const node = (ref: string, role: string, extra: Partial<NativeAxNode> = {}): Nat
   ref, role, depth: 1, fp: `${role}|${extra.title ?? extra.value ?? ''}`, enabled: true, frame: [10, 10, 100, 20], ...extra,
 });
 
-/** A CLI-style app the agent already moved to "sign in with a code": it shows the code and waits. */
 function codeApp() {
   const app = { pid: 10, app: 'Example', bundleId: 'com.example.app' };
   const driver: HandoffDriver = {
@@ -55,7 +54,6 @@ describe('device-code sign-in in a 代输入 session', () => {
     const latest = () => published[published.length - 1];
     await session.start();
 
-    // Nothing to type, yet the code still has to be used elsewhere: the card shows it and waits.
     const code = latest();
     expect(code.phase).toBe('ready');
     expect(code.deviceCode).toEqual({ code: 'WDJB-MJHT', url: 'https://github.com/login/device', origin: 'https://github.com' });

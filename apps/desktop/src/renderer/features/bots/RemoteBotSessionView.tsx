@@ -12,47 +12,67 @@ import { Spinner } from '@/components/ui/spinner';
 import { useBotPluginFocusedSession } from './useBotPluginFocusedSession';
 import { BotAvatar } from './BotAvatar';
 import { parseRemoteBots, type RemoteBot } from './remoteBotRoster';
-import { markRemoteBotRead, retryRemoteBotRoster, useRemoteBots } from './useRemoteBots';
-import { useCompanionCloud } from './companionCloudStore';
+import { markRemoteBotRead, readRemoteBots, retryRemoteBotRoster, useRemoteBots } from './useRemoteBots';
+import { CANONICAL_COMPANION_ROUTE_PARAM } from './botSessionOwners';
+import { companionCloudApi, useCompanionCloud } from './companionCloudStore';
 import { cloudCompanionAt, homeControlOff, localCompanionNeedsRecovery } from './companionCloudPresentation';
 import { retryDeviceLinkDeviceList, useDeviceLinkDeviceList, useDeviceLinkDeviceListRequestState } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useDeviceLinkFirstConnectionPending } from '@/features/device-link/deviceLinkFirstConnection';
 import { useDelayedFlag } from '@/features/cc-agent/workdir-browse/hooks/useDelayedFlag';
-import { useBotProfilesLoadState } from './botStore';
-// Loaded only when a main computer is offline; keeps the live remote path light.
+import { ensureBotProfilesLoaded, useBotProfilesLoadState } from './botStore';
+import { PartnerTaskDoneVisitScope } from './partnerTaskDoneAckStore';
+import { RemoteBotDmThreadHost } from './RemoteBotDmThreadHost';
 const CloudCompanionOfflineView = lazy(() => import('./CloudCompanionOfflineView')
   .then((module) => ({ default: module.CloudCompanionOfflineView })));
 
-/** How long an open chat stays in place while its main computer cannot be reached. */
 export const CLOUD_HOME_GRACE_MS = 15_000;
 const ROSTER_WAIT_MS = 30_000;
 
-// A moved companion can redirect before its session gate ever mounts.
 function RemoteHomeRedirect(props: NavigateProps) {
   useBotPluginFocusedSession(null);
   return <Navigate {...props} />;
 }
 
-/** Verify companion identity with its host; pinned task links never adopt a replacement chat. */
 export function RemoteBotSessionView() {
   const { deviceId, botId, sessionId: requestedSessionId } = useParams();
   const owner = getDataOwnerGeneration();
   const cloud = useCompanionCloud();
+  const bots = useRemoteBots();
+  const profileLoadState = useBotProfilesLoadState();
   const location = useLocation();
   const home = cloud.enabled ? cloud.actors.find(actor => actor.externalId === botId)?.homeDeviceId : null;
-  // An ordinary companion URL follows its confirmed remote home. Do this outside
-  // the session gate so a former host cannot start (or finish) a stale chat lookup.
-  // Local arrival still uses the gate's profile-failure / completed-restore path;
-  // a cloud home on this computer alone does not prove its local copy is ready.
-  if (!requestedSessionId && deviceId && botId && home && home !== deviceId && home !== cloud.selfDeviceId) {
-    return <RemoteHomeRedirect to={`/bots/remote/${encodeURIComponent(home)}/${encodeURIComponent(botId)}${location.search}`} state={location.state} replace />;
+  if (!requestedSessionId && deviceId && botId) {
+    if (home && home !== deviceId && home !== cloud.selfDeviceId) {
+      return <RemoteHomeRedirect to={`/bots/remote/${encodeURIComponent(home)}/${encodeURIComponent(botId)}${location.search}`} state={location.state} replace />;
+    }
+    if (
+      home && home === cloud.selfDeviceId && deviceId !== cloud.selfDeviceId
+      && !localCompanionNeedsRecovery(cloud, botId)
+      && !cloud.demotedBotIds.includes(botId)
+      && profileLoadState === 'ready'
+    ) {
+      return <RemoteHomeRedirect to={`/bots/${encodeURIComponent(botId)}`} replace />;
+    }
+    if (!home) {
+      const current = bots.find(row => row.id === botId && row.deviceId === deviceId);
+      if (current && !current.online && current.sessionId) {
+        const migrated = bots.filter(row =>
+          row.id === botId && row.deviceId !== deviceId && row.online && row.sessionId === current.sessionId);
+        if (migrated.length === 1) {
+          return <RemoteHomeRedirect to={`/bots/remote/${encodeURIComponent(migrated[0]!.deviceId)}/${encodeURIComponent(botId)}${location.search}`} state={location.state} replace />;
+        }
+      }
+    }
   }
-  return <RemoteBotSessionGate key={JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, botId, requestedSessionId])} />;
+  return <PartnerTaskDoneVisitScope key={JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, botId, requestedSessionId])}>
+    <RemoteBotSessionGate />
+  </PartnerTaskDoneVisitScope>;
 }
 
 function RemoteBotSessionGate() {
   const { deviceId, botId, sessionId: requestedSessionId } = useParams();
   const location = useLocation();
+  const canonicalEntry = new URLSearchParams(location.search).get(CANONICAL_COMPANION_ROUTE_PARAM) === '1';
   const [originalTask, setOriginalTask] = useState(false);
   const { t } = useTranslation();
   const bots = useRemoteBots();
@@ -64,9 +84,6 @@ function RemoteBotSessionGate() {
   const homeActor = cloud.enabled ? cloud.actors.find(actor => actor.externalId === botId) : undefined;
   const recoveryHere = localCompanionNeedsRecovery(cloud, botId);
   const deviceListState = useDeviceLinkDeviceListRequestState();
-  // Right after launch or waking, "not connected yet" is not "offline" (cloud-companions.md §3.1).
-  // Only a chat opened inside the window waits for it; an open chat keeps its 15 s grace below,
-  // and a later drop does not re-protect a chat that was already open (#6257).
   const firstConnectionPending = useDeviceLinkFirstConnectionPending();
   const openedConnecting = useRef(firstConnectionPending);
   if (!firstConnectionPending) openedConnecting.current = false;
@@ -76,6 +93,14 @@ function RemoteBotSessionGate() {
   const recoveryHydrationPending = !requestedSessionId && recoveringHere.current
     && homeActor?.homeDeviceId === cloud.selfDeviceId
     && profileLoadState !== 'ready' && !cloud.demotedBotIds.includes(botId!);
+  const localHomePending = !requestedSessionId && !!homeActor?.homeDeviceId
+    && homeActor.homeDeviceId === cloud.selfDeviceId && deviceId !== cloud.selfDeviceId
+    && !recoveryHere && !recoveryHydrationPending && profileLoadState !== 'ready';
+  const localLoadFailed = useRef(false);
+  if (!localHomePending) localLoadFailed.current = false;
+  else if (profileLoadState === 'error') localLoadFailed.current = true;
+  const recoveringLocalLoad = localLoadFailed.current;
+  const localReloadInFlight = useRef(false);
   const [ready, setReady] = useState<(RemoteBot & { sessionId: string; canonicalChat: true }) | null>(() => {
     if (!bot?.sessionId || !deviceId || (requestedSessionId && requestedSessionId !== bot.sessionId)
       || remoteProjectsStore.getSessionDeviceId(bot.sessionId) !== deviceId) return null;
@@ -92,7 +117,7 @@ function RemoteBotSessionGate() {
     const owner = getDataOwnerGeneration();
     setFailed(false);
     setOriginalTask(false);
-    if (!deviceId || !bot?.online || (!requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId)) return;
+    if (recoveringLocalLoad || !deviceId || !bot?.online || (!requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId)) return;
     setValidatedSessionId(null);
     const request: RemoteResourceGetRequest = {
       client: { protocolVersion: 1, primitives: ['status', 'session-link'] },
@@ -118,17 +143,37 @@ function RemoteBotSessionGate() {
         return;
       }
       const existingOrigin = remoteProjectsStore.getSessionDeviceId(canonicalId);
-      if (existingOrigin && existingOrigin !== deviceId)
+      const localOrigin = remoteProjectsStore.hasLocalCompanionSessionOrigin(canonicalId);
+      const needsRebind = localOrigin || Boolean(existingOrigin && existingOrigin !== deviceId);
+      if (needsRebind && !remoteProjectsStore.canRebindCompanionSessionOrigin(canonicalId, deviceId))
         throw new Error('Conflicting remote session owner');
-      // Origin must precede every read/write in the shared conversation view.
-      remoteProjectsStore.pinSessionOrigin(deviceId, canonicalId);
+      const confirmHome = async () => {
+        if (requestedSessionId && !canonicalEntry) throw new Error('Conflicting remote session owner');
+        if (!cloud.enabled && !localOrigin) {
+          const copies = readRemoteBots().filter(row => row.id === resolved.id && row.sessionId === canonicalId);
+          const online = copies.filter(row => row.online);
+          if (online.length === 1 && online[0]?.deviceId === deviceId
+            && copies.some(row => row.deviceId === existingOrigin && !row.online && row.connectionKnown !== false)) return;
+        }
+        if (!cloud.enabled || !cloud.humanActorId || !homeActor?.id
+          || homeActor.homeDeviceId !== deviceId) throw new Error('Conflicting remote session owner');
+        const current = await companionCloudApi()?.getCompanionCloudState();
+        if (!current?.enabled || current.humanActorId !== cloud.humanActorId
+          || current.selfDeviceId !== cloud.selfDeviceId
+          || !current.actors.some(actor => actor.id === homeActor.id
+            && actor.externalId === resolved.id && actor.homeDeviceId === deviceId))
+          throw new Error('Conflicting remote session owner');
+      };
+      if (needsRebind) {
+        await confirmHome();
+        if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
+      } else remoteProjectsStore.pinSessionOrigin(deviceId, canonicalId);
       const isSessionReadCurrent = remoteProjectsStore.captureSessionRead(deviceId, canonicalId);
       const value = await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:get', [
         canonicalId,
       ]);
       if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
-      // A settings change or reconnect may finish while this GET is in flight.
-      // Use the newer mirror when available; never publish the late response.
+      if (!localOrigin && remoteProjectsStore.hasLocalCompanionSessionOrigin(canonicalId)) return;
       const readIsCurrent = isSessionReadCurrent();
       const currentMirror = remoteProjectsStore.getDeviceSessions(deviceId).find((row) => row.id === canonicalId);
       const session = readIsCurrent ? value as Session | null : currentMirror;
@@ -136,9 +181,29 @@ function RemoteBotSessionGate() {
         session.status !== 'active' ||
         (!readIsCurrent && session.deviceLinkConnectionStatus !== 'connected'))
         { setReady(null); throw new Error('Invalid remote companion session'); }
-      if (readIsCurrent) remoteProjectsStore.mergeDeviceSessions(deviceId, currentMirror?.deviceLinkDeviceName ?? bot.deviceName, [
-        isSessionReadCurrent.mergeActivity(session),
-      ]);
+      if (needsRebind) {
+        await confirmHome();
+        if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
+        const origin = remoteProjectsStore.getSessionDeviceId(canonicalId);
+        if (!readIsCurrent || !isSessionReadCurrent()
+          || (origin && origin !== existingOrigin && origin !== deviceId)
+          || (!localOrigin && remoteProjectsStore.hasLocalCompanionSessionOrigin(canonicalId)))
+          throw new Error('Conflicting remote session owner');
+        const rebound = remoteProjectsStore.rebindCompanionSessionOrigin?.(
+          deviceId,
+          currentMirror?.deviceLinkDeviceName ?? bot.deviceName,
+          readIsCurrent ? isSessionReadCurrent.mergeActivity(session) : session,
+          { merge: readIsCurrent, companionId: resolved.id },
+        );
+        if (rebound !== true) { setReady(null); throw new Error('Conflicting remote session owner'); }
+      } else {
+        remoteProjectsStore.markCompanionSessionOrigin(deviceId, canonicalId, resolved.id);
+        if (readIsCurrent) {
+          remoteProjectsStore.mergeDeviceSessions(deviceId, currentMirror?.deviceLinkDeviceName ?? bot.deviceName, [
+            isSessionReadCurrent.mergeActivity(session),
+          ]);
+        }
+      }
       readOwner.current = owner;
       setReady({ ...resolved, sessionId: canonicalId, canonicalChat: true });
       setValidatedSessionId(sessionId);
@@ -162,15 +227,26 @@ function RemoteBotSessionGate() {
     return () => {
       disposed = true;
     };
-  }, [deviceId, botId, sessionId, bot?.online, bot?.deviceName, retry, requestedSessionId, recoveryHere, homeActor?.homeDeviceId, cloud.selfDeviceId]);
+  }, [deviceId, botId, sessionId, bot?.online, bot?.deviceName, retry, requestedSessionId, canonicalEntry, recoveryHere, recoveringLocalLoad, homeActor?.id, homeActor?.homeDeviceId, cloud.enabled, cloud.humanActorId, cloud.selfDeviceId]);
 
   useEffect(() => {
     if (!failed || !bot?.online || !ready) return;
     const timer = setTimeout(() => setRetry(value => value + 1), 5_000);
     return () => clearTimeout(timer);
   }, [failed, bot?.online, ready]);
-  const identity = useMemo(() => ready ? { ...ready, canonicalChat: !failed && validatedSessionId === bot?.sessionId } : null,
-    [ready, failed, validatedSessionId, bot?.sessionId]);
+  const identity = useMemo(
+    () =>
+      ready
+        ? {
+            ...ready,
+            name: bot?.name || ready.name,
+            avatar: bot?.avatar ?? ready.avatar,
+            avatarColor: bot?.avatarColor ?? ready.avatarColor,
+            canonicalChat: !failed && validatedSessionId === bot?.sessionId,
+          }
+        : null,
+    [ready, failed, validatedSessionId, bot?.sessionId, bot?.name, bot?.avatar, bot?.avatarColor],
+  );
 
   const acknowledge = useCallback((at: number) => {
     if ((!requestedSessionId || ready?.sessionId === requestedSessionId) && !originalTask && isDataOwnerGenerationCurrent(readOwner.current) && bot?.online && !failed && ready?.id === bot.id && ready.deviceId === bot.deviceId
@@ -179,28 +255,23 @@ function RemoteBotSessionGate() {
     }
   }, [bot, failed, ready, validatedSessionId, requestedSessionId, originalTask]);
 
-  const liveChat = !originalTask && (!requestedSessionId || requestedSessionId === ready?.sessionId)
+  const liveChat = !recoveringLocalLoad && !originalTask && (!requestedSessionId || requestedSessionId === ready?.sessionId)
     && !!bot && !!ready?.sessionId && ready.id === botId && ready.deviceId === deviceId;
   const homeAway = !!cloudActor && !!deviceId && !!botId && cloudActor.homeDeviceId !== cloud.selfDeviceId
     && (!bot || (!bot.online && bot.connectionKnown !== false));
   const homeDevice = cloudActor?.homeDeviceId
     ? deviceList?.find((device) => device.deviceId === cloudActor.homeDeviceId)
     : undefined;
-  // The device directory can confirm the home is reachable before its retained roster row updates.
   const homeConfirmedOnline = deviceListState.status === 'ready' && homeDevice?.online === true
     && homeDevice.remoteControlEnabled && homeDevice.controlEnabled;
-  // A missing teammate row is not evidence that its home computer is offline. Only
-  // classify it as offline when the live device directory says so, or when a settled
-  // directory has no row and the cloud snapshot itself carries an explicit offline state.
   const homeOffline = !!cloudActor && !homeConfirmedOnline && (
     bot ? (!bot.online && bot.connectionKnown !== false)
       : homeDevice ? !homeDevice.online
         : deviceListState.status === 'ready' && cloudActor.homeDevice?.online === false
   );
   const controlOff = !bot && homeControlOff(cloudActor ?? undefined, deviceList);
-  // Like IM, a brief drop keeps the open chat in place (cloud-companions.md §3.1).
   const homeAwayLong = useDelayedFlag(homeAway && liveChat, CLOUD_HOME_GRACE_MS);
-  const waitingForRoster = !requestedSessionId && !liveChat && !bot?.online
+  const waitingForRoster = !recoveringLocalLoad && !requestedSessionId && !liveChat && !bot?.online
     && !recoveryHere && !recoveryHydrationPending && !controlOff && !homeOffline
     && (homeConfirmedOnline || (!connecting && (!bot || bot.connectionKnown === false)));
   const [rosterTimedOut, setRosterTimedOut] = useState(false);
@@ -210,7 +281,12 @@ function RemoteBotSessionGate() {
     const timer = window.setTimeout(() => setRosterTimedOut(true), ROSTER_WAIT_MS);
     return () => window.clearTimeout(timer);
   }, [waitingForRoster, retry]);
-  const showFailure = failed || (waitingForRoster && rosterTimedOut);
+  const showFailure = recoveringLocalLoad ? profileLoadState === 'error' : failed || (waitingForRoster && rosterTimedOut);
+  const reloadLocalProfiles = () => {
+    if (localReloadInFlight.current || !isDataOwnerGenerationCurrent(readOwner.current)) return;
+    localReloadInFlight.current = true;
+    void ensureBotProfilesLoaded(true).catch(() => undefined).finally(() => { localReloadInFlight.current = false; });
+  };
   const redirectToTask = requestedSessionId && deviceId
     && (originalTask || failed || !bot?.online || bot.sessionId !== requestedSessionId);
   const redirectToLocal = !requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId
@@ -230,8 +306,6 @@ function RemoteBotSessionGate() {
   if (redirectToLocal) {
     return <Navigate to={`/bots/${encodeURIComponent(botId!)}`} replace />;
   }
-  // Its main computer is offline (or never reachable here): read the cloud conversation
-  // and offer to continue on this computer instead of a stale read-only mirror.
   if (showOffline) {
     return (
       <Suspense fallback={<main className="flex h-full items-center justify-center bg-[var(--surface)]"><Spinner size={18} /></main>}>
@@ -251,14 +325,23 @@ function RemoteBotSessionGate() {
   }
   if (liveChat && bot && ready) {
     return (
-      <CCAgentSessionView
-        key={`${deviceId}:${ready.sessionId}`}
-        sessionIdProp={ready.sessionId}
-        routeOwner
-        botIdentity={identity!}
-        onBotReadThrough={acknowledge}
-        readOnly={readOnly}
-      />
+      <RemoteBotDmThreadHost
+        key={`${deviceId}:${botId}:${ready.sessionId}`}
+        enabled={!readOnly && bot.online}
+        deviceId={deviceId!}
+        deviceName={bot.deviceName}
+        bot={identity!}
+        rootSessionId={ready.sessionId}
+      >
+        <CCAgentSessionView
+          key={`${deviceId}:${ready.sessionId}`}
+          sessionIdProp={ready.sessionId}
+          routeOwner
+          botIdentity={identity!}
+          onBotReadThrough={acknowledge}
+          readOnly={readOnly}
+        />
+      </RemoteBotDmThreadHost>
     );
   }
   return (
@@ -267,8 +350,8 @@ function RemoteBotSessionGate() {
       <p className="text-14 text-[var(--text-secondary)]">
         {showFailure
           ? t('bots.sessionLoadFailedDescription')
-          // Undetermined right after launch or waking reads "connecting"; a directory that
-          // already confirms the home online keeps main's preparation copy (#10758).
+          : recoveringLocalLoad
+            ? t('ccAgent.common.loading')
           : connecting && !bot?.online && !homeConfirmedOnline
             ? t('ccAgent.sidebar.machineSwitcher.connecting')
             : bot && !bot.online && bot.connectionKnown !== false && !homeConfirmedOnline
@@ -277,7 +360,7 @@ function RemoteBotSessionGate() {
                 ? t('bots.remote.preparing')
                 : t('ccAgent.common.loading')}
       </p>
-      {!showFailure && (bot?.online ? sessionId : connecting && !homeConfirmedOnline) ? <Spinner size={18} /> : null}
+      {!showFailure && (recoveringLocalLoad || (bot?.online ? sessionId : connecting && !homeConfirmedOnline)) ? <Spinner size={18} /> : null}
       {showFailure ? (
         <Button
           variant="secondary"
@@ -285,6 +368,10 @@ function RemoteBotSessionGate() {
           compact
           type="button"
           onClick={() => {
+            if (recoveringLocalLoad) {
+              reloadLocalProfiles();
+              return;
+            }
             if (waitingForRoster && deviceId) {
               if (deviceList?.some(device => device.deviceId === deviceId && device.online && device.remoteControlEnabled && device.controlEnabled)) {
                 retryRemoteBotRoster(deviceId);

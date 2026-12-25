@@ -12,12 +12,10 @@ function apiFromWireProtocol(protocol: ProviderWireProtocol | undefined): PiMode
   return protocol === 'openai-chat' ? 'openai-completions' : (protocol ?? null);
 }
 
-/** Protocol comparison for one provider's logical row. Never borrow another provider's model. */
 export function modelProtocolComparison(
   provider: Pick<Provider, 'id' | 'routing'> & Partial<Pick<Provider, 'source'>>,
   models: Partial<Record<AgentKind, CatalogModel>>,
 ) {
-  // Canonical protocol is model metadata, never reverse-engineered from a harness configuration.
   const declared = Object.values(models)
     .map((m) => m.nativeApi)
     .filter((api): api is PiModelApi | null => api === null || PI_MODEL_APIS.some(value => value === api));
@@ -36,14 +34,10 @@ export function modelProtocolComparison(
   const protocolOf = (api: string | null | undefined) => compatibilityProtocol(api) ?? api ?? null;
   const harnessApi = (agent: AgentKind, api: PiModelApi | null): PiModelApi | null =>
     agent === 'pi' ? api : agent === 'codex' ? 'openai-responses' : 'anthropic-messages';
-  /** Compatibility mode means Cindy's local conversion only; any API the upstream offers is used as is. */
   const pathFor = (agent: AgentKind, api: PiModelApi | null | undefined): 'direct' | 'local' | 'unknown' => {
     if (!api) return 'unknown';
     return protocolOf(api) === protocolOf(harnessApi(agent, api)) ? 'direct' : 'local';
   };
-  // Built-in subscriptions (ChatGPT, SuperGrok, Claude) speak their vendor's own API. A
-  // cross-vendor engine there reaches it through Cindy's local bridge without declaring a
-  // per-model API, so the vendor API is the real upstream. Cindy AI is a gateway, not a bridge.
   const subscriptionBridge = provider.source === 'builtin' && provider.id !== 'xd';
   const forAgent = (agent: AgentKind) => {
     const model = models[agent];
@@ -56,7 +50,6 @@ export function modelProtocolComparison(
         : apiFromWireProtocol(
             model.route?.wireProtocol ??
               routing?.wireProtocol ??
-              // A missing descriptor (e.g. a redacted remote view) is not evidence of a route.
               (routing?.authStrategy
                 ? agent === 'codex'
                   ? 'openai-responses'
@@ -78,9 +71,6 @@ export function modelProtocolComparison(
           : ('unknown' as const),
     };
   };
-  /** APIs this source offers for the model: bound interfaces plus every engine's declared outbound
-   * API (local conversion changes the engine side, not what the upstream serves). The
-   * manufacturer's own API is not evidence that a channel offers it. */
   const offered = new Set<string>([
     ...Object.values(models).flatMap(model => (model.availableInterfaces ?? []).map(item => item.api)),
     ...(Object.keys(models) as AgentKind[]).flatMap(agent => {
@@ -95,7 +85,6 @@ export function modelProtocolComparison(
   return { reference, nativeApis, upstreamApis, pathFor, forAgent };
 }
 
-/** Default-on engines use an API the upstream offers, without Cindy's local conversion. */
 export function nativeModelAgents(
   provider: Pick<Provider, 'id' | 'routing'> & Partial<Pick<Provider, 'source'>>,
   models: Partial<Record<AgentKind, CatalogModel>>,

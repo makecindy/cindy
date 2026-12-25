@@ -5,9 +5,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
-import type { AgentIslandDisplayState, AgentIslandSoundChoice } from '../../shared/agentIsland.js';
+import {
+  DEFAULT_AGENT_ISLAND_SOUND_VOLUME,
+  normalizeAgentIslandSoundVolume,
+  type AgentIslandDisplayState,
+  type AgentIslandSoundChoice,
+} from '../../shared/agentIsland.js';
 import type { AgentIslandLayoutPreference } from './geometry.js';
 import { createLogger } from '../logger.js';
+import { encodeNativeJsonLine, stringifyWellFormedJson } from '../utils/nativeJson.js';
 
 const log = createLogger('agent-island:native');
 
@@ -44,6 +50,7 @@ const HELPER_RESTART_MAX_ATTEMPTS = 3;
 const HELPER_RESTART_BASE_DELAY_MS = 1_000;
 const HELPER_RESTART_MAX_DELAY_MS = 5_000;
 const HELPER_RESTART_HEALTHY_RESET_MS = 30_000;
+const UPDATE_COALESCE_INTERVAL_MS = 60;
 
 type NativeProcess = ChildProcessByStdio<Writable, Readable, Readable>;
 
@@ -57,7 +64,6 @@ export interface AgentIslandNativeScreenMetrics {
   displayId: number;
   frame: Rectangle;
   hasNotch: boolean;
-  /** Older helpers omit it; parsed as false. */
   hasSystemIsland: boolean;
   notchWidth: number;
   topBarHeight: number;
@@ -139,6 +145,7 @@ type NativePayload = {
   displayId?: unknown;
   soundId?: unknown;
   soundPath?: unknown;
+  volume?: unknown;
   screens?: unknown;
   preferredDisplayId?: unknown;
 };
@@ -151,18 +158,17 @@ type NativeUpdate = {
   statesByDisplayId?: Record<string, AgentIslandDisplayState>;
 };
 
-/**
- * Spawns the macOS Swift/AppKit island renderer and speaks a newline-delimited
- * JSON protocol over stdio. Product state stays in TypeScript; the helper owns
- * the NSPanel, SwiftUI path, shadow and native hover tracking.
- */
 export class MacAgentIslandNativeHost {
   private child: NativeProcess | null = null;
   private starting: Promise<boolean> | null = null;
   private ready = false;
   private stdoutBuffer = '';
   private pendingUpdate: NativeUpdate | null = null;
-  private pendingSounds: AgentIslandSoundChoice[] = [];
+  private updateFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastSentUpdateKey: string | null = null;
+  private lastSentUrgentSignature: string | null = null;
+  private lastSentUpdateAt = -Infinity;
+  private pendingSounds: Array<{ sound: AgentIslandSoundChoice; volume: number }> = [];
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private restartHealthyTimer: ReturnType<typeof setTimeout> | null = null;
   private restartAttempts = 0;
@@ -178,7 +184,6 @@ export class MacAgentIslandNativeHost {
     return this.permanentlyFailed;
   }
 
-  /** A buffered publish during startup is not delivery to a native window. */
   get available(): boolean {
     return this.ready && this.child !== null && !this.permanentlyFailed;
   }
@@ -198,7 +203,7 @@ export class MacAgentIslandNativeHost {
       statesByDisplayId,
     };
     if (this.ready && this.child) {
-      this.flushPendingUpdate();
+      this.scheduleUpdateFlush();
       return true;
     }
     if (this.restartTimer) return true;
@@ -206,13 +211,14 @@ export class MacAgentIslandNativeHost {
     return true;
   }
 
-  playSound(sound: AgentIslandSoundChoice): boolean {
+  playSound(sound: AgentIslandSoundChoice, volume: number = DEFAULT_AGENT_ISLAND_SOUND_VOLUME): boolean {
     if (this.permanentlyFailed || (sound.type === 'builtin' && sound.id === 'none')) return false;
+    const normalizedVolume = normalizeAgentIslandSoundVolume(volume);
     if (this.ready && this.child) {
-      this.sendSound(sound);
+      this.sendSound(sound, normalizedVolume);
       return true;
     }
-    this.pendingSounds.push(sound);
+    this.pendingSounds.push({ sound, volume: normalizedVolume });
     if (this.restartTimer) return true;
     void this.ensureStarted();
     return true;
@@ -232,14 +238,11 @@ export class MacAgentIslandNativeHost {
     this.suspend();
   }
 
-  /**
-   * Temporarily tears down the helper when Agent Island is disabled.
-   * Unlike stop(), this keeps the host reusable so a later publish can respawn.
-   */
   suspend(): void {
     this.lifecycleToken += 1;
     this.clearRestartTimer();
     this.clearRestartHealthyTimer();
+    this.resetUpdateDeliveryState();
     this.restartAttempts = 0;
     this.pendingUpdate = null;
     this.pendingSounds.splice(0, this.pendingSounds.length);
@@ -251,9 +254,8 @@ export class MacAgentIslandNativeHost {
     this.starting = null;
     if (!child || child.killed) return;
     try {
-      child.stdin.write(`${JSON.stringify({ type: 'shutdown' })}\n`);
+      child.stdin.write(encodeNativeJsonLine({ type: 'shutdown' }));
     } catch {
-      // ignore, the process may already be gone
     }
     child.kill();
   }
@@ -300,6 +302,7 @@ export class MacAgentIslandNativeHost {
       this.child = child;
       this.ready = false;
       this.stdoutBuffer = '';
+      this.resetUpdateDeliveryState();
       this.clearPointerZones();
 
       let startTimer: ReturnType<typeof setTimeout> | null = null;
@@ -351,6 +354,7 @@ export class MacAgentIslandNativeHost {
           this.child = null;
           this.ready = false;
           this.clearRestartHealthyTimer();
+          this.resetUpdateDeliveryState();
           this.clearPointerZones();
           if (!child.killed) child.kill();
         }
@@ -369,6 +373,7 @@ export class MacAgentIslandNativeHost {
           this.child = null;
           this.ready = false;
           this.clearRestartHealthyTimer();
+          this.resetUpdateDeliveryState();
           this.clearPointerZones();
         }
         log.warn('native helper process error', { error: error.message });
@@ -386,6 +391,7 @@ export class MacAgentIslandNativeHost {
           this.child = null;
           this.ready = false;
           this.clearRestartHealthyTimer();
+          this.resetUpdateDeliveryState();
           this.clearPointerZones();
         }
         if (!settled) {
@@ -529,7 +535,7 @@ export class MacAgentIslandNativeHost {
       const reply = (success: boolean): void => {
         if (this.child !== child || typeof requestId !== 'string') return;
         try {
-          child.stdin.write(`${JSON.stringify({ type: 'completion-action-result', requestId, success })}\n`);
+          child.stdin.write(encodeNativeJsonLine({ type: 'completion-action-result', requestId, success }));
         } catch (error) {
           log.warn('failed to send completion action result', { error });
         }
@@ -615,10 +621,48 @@ export class MacAgentIslandNativeHost {
     }
   }
 
+  private scheduleUpdateFlush(): void {
+    if (!this.ready || !this.child || !this.pendingUpdate) return;
+    const urgentSignature = buildUrgentTransitionSignature(this.pendingUpdate);
+    const isUrgentTransition = this.lastSentUrgentSignature !== null
+      && urgentSignature !== this.lastSentUrgentSignature;
+    const elapsedMs = Date.now() - this.lastSentUpdateAt;
+    if (isUrgentTransition || elapsedMs >= UPDATE_COALESCE_INTERVAL_MS) {
+      this.clearUpdateFlushTimer();
+      this.flushPendingUpdate();
+      return;
+    }
+    if (this.updateFlushTimer) return;
+    const delayMs = Math.max(0, UPDATE_COALESCE_INTERVAL_MS - elapsedMs);
+    this.updateFlushTimer = setTimeout(() => {
+      this.updateFlushTimer = null;
+      this.flushPendingUpdate();
+    }, delayMs);
+  }
+
+  private clearUpdateFlushTimer(): void {
+    if (!this.updateFlushTimer) return;
+    clearTimeout(this.updateFlushTimer);
+    this.updateFlushTimer = null;
+  }
+
+  private resetUpdateDeliveryState(): void {
+    this.clearUpdateFlushTimer();
+    this.lastSentUpdateKey = null;
+    this.lastSentUrgentSignature = null;
+    this.lastSentUpdateAt = -Infinity;
+  }
+
   private flushPendingUpdate(): void {
     if (!this.ready || !this.child || !this.pendingUpdate) return;
+    const update = this.pendingUpdate;
+    const dedupKey = buildNativeUpdateDedupKey(update);
+    if (dedupKey === this.lastSentUpdateKey) return;
     try {
-      this.child.stdin.write(`${JSON.stringify(this.pendingUpdate)}\n`);
+      this.child.stdin.write(encodeNativeJsonLine(update));
+      this.lastSentUpdateKey = dedupKey;
+      this.lastSentUrgentSignature = buildUrgentTransitionSignature(update);
+      this.lastSentUpdateAt = Date.now();
     } catch (error) {
       log.warn('failed to send native helper update', {
         error: error instanceof Error ? error.message : String(error),
@@ -629,18 +673,18 @@ export class MacAgentIslandNativeHost {
   private flushPendingSounds(): void {
     if (!this.ready || !this.child || this.pendingSounds.length === 0) return;
     const sounds = this.pendingSounds.splice(0, this.pendingSounds.length);
-    for (const sound of sounds) {
-      this.sendSound(sound);
+    for (const { sound, volume } of sounds) {
+      this.sendSound(sound, volume);
     }
   }
 
-  private sendSound(sound: AgentIslandSoundChoice): void {
+  private sendSound(sound: AgentIslandSoundChoice, volume: number): void {
     if (!this.ready || !this.child) return;
     const payload = sound.type === 'custom'
-      ? { type: 'play-sound', soundPath: sound.path }
-      : { type: 'play-sound', soundId: sound.id };
+      ? { type: 'play-sound', soundPath: sound.path, volume }
+      : { type: 'play-sound', soundId: sound.id, volume };
     try {
-      this.child.stdin.write(`${JSON.stringify(payload)}\n`);
+      this.child.stdin.write(encodeNativeJsonLine(payload));
     } catch (error) {
       log.warn('failed to send native helper sound command', {
         sound: sound.type === 'custom' ? sound.path : sound.id,
@@ -721,6 +765,41 @@ export class MacAgentIslandNativeHost {
     }
     return { menuBar, panel, displayId };
   }
+}
+
+function normalizeDisplayStateForDedup(state: AgentIslandDisplayState): AgentIslandDisplayState {
+  const normalizedUpdatedAt = state.mode === 'expanded'
+    ? Math.floor(state.updatedAt / 1_000)
+    : 0;
+  if (normalizedUpdatedAt === state.updatedAt) return state;
+  return { ...state, updatedAt: normalizedUpdatedAt };
+}
+
+function buildNativeUpdateDedupKey(update: NativeUpdate): string {
+  const normalizedStatesByDisplayId = update.statesByDisplayId
+    ? Object.fromEntries(
+        Object.entries(update.statesByDisplayId).map(([displayId, state]) => [
+          displayId,
+          normalizeDisplayStateForDedup(state),
+        ]),
+      )
+    : undefined;
+  return stringifyWellFormedJson({
+    type: update.type,
+    state: normalizeDisplayStateForDedup(update.state),
+    frame: update.frame,
+    frames: update.frames,
+    statesByDisplayId: normalizedStatesByDisplayId,
+  });
+}
+
+function buildUrgentTransitionSignature(update: NativeUpdate): string {
+  const perDisplay = update.statesByDisplayId
+    ? Object.entries(update.statesByDisplayId)
+        .map(([id, state]) => `${id}:${state.visible}:${state.mode}:${state.notchStatus}`)
+        .join(',')
+    : '';
+  return `${update.state.visible}:${update.state.mode}:${update.state.notchStatus}|${perDisplay}`;
 }
 
 function parseNativeScreenMetrics(input: unknown): AgentIslandNativeScreenMetrics[] {
@@ -816,8 +895,6 @@ async function buildDevMacAgentIslandHelper(): Promise<void> {
     return;
   }
   fs.mkdirSync(path.dirname(binary), { recursive: true });
-  // Cold -O compile of the single-file helper is ~20s+ on this machine;
-  // a 20s cap kills the first build and permanently hides the island.
   await execFilePromise('swiftc', [source, '-O', '-o', binary], 120_000);
   fs.chmodSync(binary, 0o755);
   fs.writeFileSync(hashFile, `${sourceHash}\n`, 'utf8');

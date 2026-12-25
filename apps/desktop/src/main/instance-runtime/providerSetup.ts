@@ -36,7 +36,6 @@ const strings = (value: unknown): value is Record<string, string> =>
 const secretFree = (request: Request) =>
   !request.apiKey && !(object(request.headers) && Object.keys(request.headers).length);
 
-/** Configurations reach the instance without request headers; those travel as secrets. */
 export function hasRuntimeHeaders(config: unknown): boolean {
   const runtimes = object(config) && object(config.runtimes) ? config.runtimes : {};
   return Object.values(runtimes).some(
@@ -75,12 +74,6 @@ function parseSecrets(raw: string | undefined): CloudProviderSetupSecrets {
   return out;
 }
 
-/**
- * Two-step provider setup of the cloud providers page. The private channel stages the
- * secret-free request; the CIS ticket applies it with the secrets (API keys, request
- * headers) or runs the interactive login, so neither crosses DeviceLink. The instance
- * owner stamp binds every stage; a stage runs once and its result is read once.
- */
 export function createProviderSetup(call: Call, now = Date.now) {
   const stages = new Map<string, Stage>();
   const prune = () => {
@@ -163,9 +156,7 @@ export function createProviderSetup(call: Call, now = Date.now) {
           execution,
         );
       case 'native-login':
-        // The instance's own Claude Code / Codex / Grok login, shown on the controlling computer.
         if (request.agent === 'claude') return call('maker:claude-oauth:login', [], execution);
-        // No owner token: a cloud login has no window to hold it; cancelling the ticket ends it.
         if (request.agent === 'codex')
           return call('maker:auth:trigger-login', ['codex', { mode: 'device-code' }], execution);
         if (request.agent === 'xai')
@@ -179,7 +170,6 @@ export function createProviderSetup(call: Call, now = Date.now) {
   }
 
   return {
-    /** Probes without secrets go straight to the native handler. */
     secretFree,
     stage(owner: string, kind: CloudProviderSetupKind, request: Request): string {
       prune();
@@ -232,7 +222,6 @@ export function createProviderSetup(call: Call, now = Date.now) {
 export type ProviderSetup = ReturnType<typeof createProviderSetup>;
 
 let active: { setup: ProviderSetup; owner: () => string | null } | null = null;
-/** Registered by the managed instance only; ordinary desktops never list the setup ticket. */
 export function setProviderSetup(value: typeof active): void {
   active = value;
 }

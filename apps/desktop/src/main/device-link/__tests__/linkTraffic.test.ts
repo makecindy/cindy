@@ -1,9 +1,3 @@
-/**
- * 依据：远程连接面板按本机实际走的协议，显示最近 5 分钟、1 小时、24 小时的收发字节。
- * 覆盖缺口：拓扑测试只验证路径与活跃状态，无法发现重连重复累计、跨午夜清零或落盘失败漏计。
- * 最小失败输入：切换协议后旧连接才关闭；跨小时保存时一份成功、另一份失败，再重试并重启。
- * tier：unit；真实计量器、内存历史和可控时钟，无网络和计时等待。
- */
 import { afterEach, expect, it, vi } from 'vitest';
 import { LinkTrafficMeter, TICKS_PER_HOUR, mergeTrafficBuckets, type TrafficBucket } from '../linkTraffic';
 
@@ -21,7 +15,6 @@ it('keeps actual routes separate through reconnects and expires each rolling win
   counters.sent = 30;
   close();
   close();
-  // A different actual socket starts from zero, even if the preference is still Agent-Net.
   meter.track('device-link', () => ({ sent: 2, received: 3 }))();
   vi.setSystemTime(start + 6 * 60_000);
   meter.record('agent-net', 7, 9);

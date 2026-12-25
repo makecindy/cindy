@@ -6,18 +6,12 @@ export function verifyMobileAgentNetSignature(key: string, payload: string, sign
   catch { return false; }
 }
 
-/** Shares the exact shape/lifetime policy and canonical payload with the server. */
 export function verifyMobileAgentNetCertificate(root: string, value: unknown, now = Date.now()): value is DeviceCertificate {
   if (!certificatePolicyValid(value, now)) return false;
   try {
     return mobileRelayAuthCrypto.ed25519Verify(fromBase64Url(root), utf8(certificatePayload(value)), fromBase64Url(value.signature));
   } catch { return false; }
 }
-/**
- * A certificate from this device's own roster cache, whose record just proved intact (agentNetDirectoryCache.ts): the same
- * shape and lifetime policy as above, and its signature, verified before the record was written, is recorded as verified
- * instead of being verified again. See `rememberVerifiedSignature` for when that is allowed.
- */
 export function restoreVerifiedMobileAgentNetCertificate(root: string, value: unknown, now = Date.now()): value is DeviceCertificate {
   if (!certificatePolicyValid(value, now)) return false;
   try { return rememberVerifiedSignature(fromBase64Url(root), utf8(certificatePayload(value)), fromBase64Url(value.signature)); }

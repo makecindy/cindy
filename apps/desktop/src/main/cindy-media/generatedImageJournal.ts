@@ -5,7 +5,6 @@ import type { GeneratedImageEventData } from '@cindy/maker-core';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile';
 
-/** Only recovery metadata lives here. Image bytes always live in cindy-media. */
 export interface GeneratedImageUpstream {
   agentDeviceId: string;
   sessionId: string;
@@ -31,7 +30,6 @@ export interface GeneratedImageRecord {
   blobUrl?: string;
   state: 'pending' | 'stored' | 'failed' | 'released';
   errorCode?: string;
-  /** Task clear boundary captured before the asynchronous delivery starts. */
   clearedAt?: number | null;
   agentDeviceId?: string;
   remoteHostId?: string | null;
@@ -92,7 +90,7 @@ export function createGeneratedImageJournal(root: string, assertCurrent: () => v
       previous: GeneratedImageRecord | null,
     ) => Promise<GeneratedImageRecord> | GeneratedImageRecord,
   ): Promise<GeneratedImageRecord> {
-    fileFor(scope, id); // Validate before deriving a lock or temporary path.
+    fileFor(scope, id);
     return updateFile(scope, `${id}.json`, () => read(scope, id), change);
   }
 
@@ -256,7 +254,6 @@ export function initialGeneratedImageRecord(
   scope: string,
   image: GeneratedImageEventData,
 ): GeneratedImageRecord {
-  // Explicit allowlist: no Base64, arbitrary event fields, or in-memory callbacks in the journal.
   return {
     version: 1,
     id: generatedImageId(image),

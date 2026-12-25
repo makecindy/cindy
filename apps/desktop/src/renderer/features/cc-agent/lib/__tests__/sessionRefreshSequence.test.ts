@@ -59,11 +59,9 @@ describe('createSessionRefreshSequence', () => {
       { request: sequence.begin('session-a')!, effort: 'high' },
     ] as const;
 
-    // 最后一次 xhigh 已持久化并由 callback merge 回 UI。
     sequence.invalidate('session-a');
     renderedEffort = 'xhigh';
 
-    // 模拟三个旧 GET 乱序完成；它们都不得再整行覆盖 UI。
     for (const response of [pendingGets[1], pendingGets[0], pendingGets[2]]) {
       if (sequence.isLatest('session-a', response.request)) renderedEffort = response.effort;
     }
@@ -92,6 +90,26 @@ interface TestSessionSnapshot {
 }
 
 describe('createSessionSnapshotPatchBuffer', () => {
+  it('同一底稿和暂存版本复用合并结果，换底稿、补丁或会话后重新合并', () => {
+    const patches = createSessionSnapshotPatchBuffer<TestSessionSnapshot>();
+    const base = { id: 'a', title: 'List', effort: 'low', status: 'active' };
+    patches.setSession('a');
+    patches.stage('a', { effort: 'high' });
+    const first = patches.merge('a', base);
+    const detail = patches.merge('a', { ...base, title: 'Detail' });
+    expect(detail.title).toBe('Detail');
+    patches.acknowledgeCommitted('a', base);
+    expect(patches.merge('a', base)).toBe(first);
+    expect(patches.merge('a', first)).toBe(first);
+    patches.stage('a', { status: 'archived' });
+    patches.acknowledgeCommitted('a', first);
+    expect(patches.merge('a', base)).toEqual({ ...base, effort: 'high', status: 'archived' });
+    patches.setSession('b');
+    patches.setSession('a');
+    patches.stage('a', { title: 'New visit' });
+    expect(patches.merge('a', base)).toEqual({ ...base, title: 'New visit' });
+  });
+
   it('基础 snapshot 为空时保留初始 GET，并把抢先到达的 patch 覆盖合并到完整 row', () => {
     const sequence = createSessionRefreshSequence();
     const patches = createSessionSnapshotPatchBuffer<TestSessionSnapshot>();
@@ -99,7 +117,6 @@ describe('createSessionSnapshotPatchBuffer', () => {
     patches.setSession('session-a');
     const initialGet = sequence.begin('session-a')!;
 
-    // sessions:patched 先到：没有 base 时不 invalidate 唯一完整 GET，只暂存新字段。
     patches.stage('session-a', { effort: 'xhigh', status: 'active' });
     expect(sequence.isLatest('session-a', initialGet)).toBe(true);
 
@@ -199,7 +216,6 @@ describe('createSessionSnapshotPatchBuffer', () => {
       status: 'draft',
     };
 
-    // 第一次 merge 模拟中断 render：没有 layout commit，不能确认这份 snapshot。
     expect(patches.merge('session-a', base).effort).toBe('xhigh');
     const committed = patches.merge('session-a', base);
     expect(committed.effort).toBe('xhigh');

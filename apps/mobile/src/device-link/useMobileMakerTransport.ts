@@ -1,6 +1,6 @@
 import { useMemo, useRef } from "react";
 import { useAuth } from "@/auth/AuthContext";
-import { useDeviceLink } from "./DeviceLinkContext";
+import { useDeviceLinkActions } from "./useDeviceLinkActions";
 import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
 import { readRemoteTextFilePreview } from '@/session/remoteAbsFileFetch';
 import type { MobileRemoteMediaPresignResult } from '@/session/remoteMedia';
@@ -12,7 +12,7 @@ import {
 export function useMobileMakerTransport(
   deviceId: string,
 ): MobileMakerTransport {
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const { accountGeneration, apiFetch } = useAuth();
   const generation = useRef(accountGeneration);
   generation.current = accountGeneration;
@@ -39,7 +39,7 @@ export function useMobileMakerTransport(
             baseUrl: deviceLinkMediaApiBaseUrl(key), method: 'DELETE', body: { key }, assertCurrent,
           }).catch(() => undefined);
         },
-      }, path, options?.signal);
+      }, path, options?.signal, options?.ssh);
       return maker;
     },
     [deviceId, invoke, openLink, accountGeneration, apiFetch],

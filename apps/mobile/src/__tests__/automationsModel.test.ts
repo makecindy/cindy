@@ -2,25 +2,19 @@ import { describe, expect, it } from 'vitest';
 import type { RemoteSchedule } from '@cindy/maker-shared/schedule-types';
 import {
   applyCadenceToScheduleDraft,
+  applyScheduleDesktopNotificationCapability,
   applyTimingPatchToSchedule,
   automationItemKey,
   buildValidatedAutomationWriteInput,
   countHostedAutomationsByStatus,
   createInitialAutomationFormState,
   deriveAutomationCadenceState,
+  isAutomationFormDirty,
   isHydratedScheduleFresh,
   mergeHydratedSchedule,
   selectHostedAutomations,
   type HostedAutomationItem,
 } from '@/scheduler/automationsModel';
-
-/**
- * Behavioral tests for the multi-computer automations model:
- * - Protects cross-computer filtering, search, status counting, and active-before-paused sorting.
- * - Protects in-place timing patch projection from live schedule events.
- * - Protects cadence preset round-tripping, invalid clock rejection, and preservation of
- *   non-preset `sourceIntervalMs` when editing unrelated fields (such as prompt/name).
- */
 
 function makeSchedule(overrides: Partial<RemoteSchedule> & { id: string }): RemoteSchedule {
   return {
@@ -54,7 +48,7 @@ function makeHostedItem(
 }
 
 describe('automationsModel', () => {
-  it('filters by computer, status, and query while sorting active/expired above paused by lastFiredAt desc', () => {
+  it('filters by computer, status, and query with expired history last and excluded from active counts', () => {
     const items: HostedAutomationItem[] = [
       makeHostedItem('mac', 'MacBook', makeSchedule({ id: 'paused-recent', name: 'Nightly', status: 'paused', lastFiredAt: 9_000 })),
       makeHostedItem('mac', 'MacBook', makeSchedule({ id: 'active-old', name: 'Morning PR', status: 'active', lastFiredAt: 2_000 })),
@@ -65,12 +59,14 @@ describe('automationsModel', () => {
     const allSorted = selectHostedAutomations({ items, deviceId: '', statusFilter: 'all', query: '' });
     expect(allSorted.map((item) => item.schedule.id)).toEqual([
       'active-new',
-      'expired-mid',
       'active-old',
       'paused-recent',
+      'expired-mid',
     ]);
 
-    expect(countHostedAutomationsByStatus(items, '')).toEqual({ all: 4, active: 3, paused: 1 });
+    expect(countHostedAutomationsByStatus(items, '')).toEqual({ all: 4, active: 2, paused: 1 });
+    const active = selectHostedAutomations({ items, deviceId: '', statusFilter: 'active', query: '' });
+    expect(active.map(item => item.schedule.id)).toEqual(['active-new', 'active-old']);
     expect(countHostedAutomationsByStatus(items, 'mac')).toEqual({ all: 2, active: 1, paused: 1 });
 
     const pausedOnly = selectHostedAutomations({ items, deviceId: '', statusFilter: 'paused', query: '' });
@@ -117,8 +113,6 @@ describe('automationsModel', () => {
       intervalMinutes: '15',
     });
 
-    // 90-minute interval cannot be expressed by minute-slot picker -> falls back to custom
-    // and must survive editing only the prompt when cadence wasn't touched.
     const exotic = makeSchedule({ id: 'exotic', intervalMs: 90 * 60_000, cronExpr: '0 */2 * * *' });
     const initial = createInitialAutomationFormState(exotic);
     expect(initial.cadence.preset).toBe('custom');
@@ -166,10 +160,39 @@ describe('automationsModel', () => {
     expect(manualDraft.runMode).toBe('manual');
   });
 
-  // Basis: scale target is 1,000+ automations across computers with summaryOnly hydration.
-  // Gap: prior tests only checked 4 items and did not exercise mergeHydratedSchedule.
-  // Minimal failing input: 2,000 mixed-status items + summaryOnly item merged with hydrated prompt.
-  // Tier: unit.
+  it('treats only real user input as dirt in the automation form', () => {
+    const pristineCreate = createInitialAutomationFormState(null);
+    expect(isAutomationFormDirty(null, pristineCreate.draft, pristineCreate.cadence, false)).toBe(false);
+    expect(
+      isAutomationFormDirty(null, { ...pristineCreate.draft, name: '   ' }, pristineCreate.cadence, false),
+    ).toBe(false);
+    expect(
+      isAutomationFormDirty(null, { ...pristineCreate.draft, prompt: 'Check CI' }, pristineCreate.cadence, false),
+    ).toBe(true);
+    expect(
+      isAutomationFormDirty(null, { ...pristineCreate.draft, workingDir: '/repo' }, pristineCreate.cadence, false),
+    ).toBe(true);
+    expect(
+      isAutomationFormDirty(null, { ...pristineCreate.draft, model: 'gpt-5.5' }, pristineCreate.cadence, false),
+    ).toBe(true);
+    expect(isAutomationFormDirty(null, pristineCreate.draft, pristineCreate.cadence, true)).toBe(true);
+
+    const editInitial = createInitialAutomationFormState(makeSchedule({ id: 'edit-1' }));
+    expect(isAutomationFormDirty(editInitial, editInitial.draft, editInitial.cadence, false)).toBe(false);
+    expect(
+      isAutomationFormDirty(editInitial, { ...editInitial.draft, name: 'Renamed' }, editInitial.cadence, false),
+    ).toBe(true);
+    expect(
+      isAutomationFormDirty(
+        editInitial,
+        editInitial.draft,
+        { ...editInitial.cadence, clock: '07:45' },
+        false,
+      ),
+    ).toBe(true);
+    expect(isAutomationFormDirty(editInitial, editInitial.draft, editInitial.cadence, true)).toBe(true);
+  });
+
   it('ranks 2,000 cross-computer automations accurately and merges hydrated detail with live status/timings', () => {
     const bulk: HostedAutomationItem[] = Array.from({ length: 2_000 }, (_, i) => {
       const deviceId = i % 2 === 0 ? 'pc-1' : 'mac-2';
@@ -191,7 +214,6 @@ describe('automationsModel', () => {
 
     const sorted = selectHostedAutomations({ items: bulk, deviceId: '', statusFilter: 'all', query: '' });
     expect(sorted).toHaveLength(2_000);
-    // Highest-recency active item comes first; lowest-recency paused item comes last.
     expect(sorted[0]!.schedule.id).toBe('sched-1999');
     expect(sorted[1_499]!.schedule.status).toBe('active');
     expect(sorted[1_500]!.schedule.status).toBe('paused');
@@ -228,12 +250,6 @@ describe('automationsModel', () => {
     expect(merged.schedule.nextFireAt).toBe(120_000);
   });
 
-  // Basis: editing non-trigger fields of a one-shot automation (`recurring: false && !manual`)
-  // must keep `recurring: false, manual: false` so active one-shots stay one-shot and expired
-  // one-shots are not reactivated by the scheduler engine.
-  // Gap: prior tests only exercised recurring and manual schedules.
-  // Minimal failing input: one-shot schedule with daily-shaped cronExpr (`0 9 * * *`), edited name only.
-  // Tier: unit.
   it('preserves one-shot recurring:false semantics until cadence is explicitly edited', () => {
     const oneShot = makeSchedule({
       id: 'once-1',
@@ -248,7 +264,6 @@ describe('automationsModel', () => {
     expect(initial.cadence.preset).toBe('custom');
     expect(initial.cadence.preserveOneShot).toBe(true);
 
-    // Renaming only (cadenceTouched = false) must keep recurring: false, manual: false.
     const untouched = buildValidatedAutomationWriteInput({
       draft: { ...initial.draft, name: 'Renamed Reminder' },
       cadence: initial.cadence,
@@ -263,7 +278,6 @@ describe('automationsModel', () => {
       expect(untouched.payload.name).toBe('Renamed Reminder');
     }
 
-    // Explicitly switching trigger preset to daily converts it to recurring: true.
     const convertedRecurring = buildValidatedAutomationWriteInput({
       draft: initial.draft,
       cadence: { ...initial.cadence, preset: 'daily', clock: '10:30' },
@@ -277,7 +291,6 @@ describe('automationsModel', () => {
       expect(convertedRecurring.payload.cronExpr).toBe('30 10 * * *');
     }
 
-    // Explicitly switching to manual preserves manual: true, recurring: false.
     const convertedManual = buildValidatedAutomationWriteInput({
       draft: initial.draft,
       cadence: { ...initial.cadence, preset: 'manual' },
@@ -291,11 +304,6 @@ describe('automationsModel', () => {
     }
   });
 
-  // Basis: cached detail from `maker:schedule:get` must never overwrite a newer summary item
-  // or clear `summaryOnly` when its `updatedAt` lags behind the refreshed list.
-  // Gap: prior merge test used matching `updatedAt: 1_000` on both sides.
-  // Minimal failing input: summary item at `updatedAt: 2_000` merged with cached detail at `updatedAt: 1_000`.
-  // Tier: unit.
   it('keeps summaryOnly when cached detail updatedAt lags behind list summary and merges once fresh', () => {
     const newerSummary = makeHostedItem(
       'pc-1',
@@ -335,5 +343,41 @@ describe('automationsModel', () => {
     const mergedFresh = mergeHydratedSchedule(newerSummary, freshDetail);
     expect(mergedFresh.schedule.summaryOnly).toBeUndefined();
     expect(mergedFresh.schedule.prompt).toBe('Fresh desktop prompt');
+  });
+
+  it('sets notify.desktop to false only when supportsScheduleDesktopNotification is explicitly false', () => {
+    const initial = createInitialAutomationFormState(null);
+    const baseDraft = { ...initial.draft, name: 'Standalone Job', prompt: 'Run check' };
+    const validated = buildValidatedAutomationWriteInput({
+      draft: baseDraft,
+      cadence: initial.cadence,
+      cadenceTouched: false,
+      invalidClockMessage: 'Bad HH:MM',
+    });
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+
+    const standalone = applyScheduleDesktopNotificationCapability(validated.payload, false);
+    expect(standalone.notify?.desktop).toBe(false);
+
+    const desktop = applyScheduleDesktopNotificationCapability(validated.payload, true);
+    expect(desktop.notify?.desktop).toBe(true);
+
+    const unknown = applyScheduleDesktopNotificationCapability(validated.payload, undefined);
+    expect(unknown.notify?.desktop).toBe(true);
+
+    const editMissingNotify = createInitialAutomationFormState(
+      makeSchedule({ id: 'legacy-host', notify: undefined }),
+    );
+    const edited = buildValidatedAutomationWriteInput({
+      draft: { ...editMissingNotify.draft, prompt: 'Updated on host' },
+      cadence: editMissingNotify.cadence,
+      cadenceTouched: false,
+      invalidClockMessage: 'Bad HH:MM',
+    });
+    expect(edited.ok).toBe(true);
+    if (!edited.ok) return;
+    expect(applyScheduleDesktopNotificationCapability(edited.payload, false).notify?.desktop).toBe(false);
+    expect(applyScheduleDesktopNotificationCapability(edited.payload, true).notify?.desktop).toBe(true);
   });
 });

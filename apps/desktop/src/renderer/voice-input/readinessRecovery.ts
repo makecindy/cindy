@@ -8,6 +8,7 @@ export type VoiceInputReadinessRecovery = {
     | 'settings.voiceInput.serviceSource.credentialError.gatewayMissing'
     | 'settings.voiceInput.serviceSource.credentialError.customAsrConfigMissing'
     | 'settings.voiceInput.serviceSource.credentialError.customAsrKeyMissing'
+    | 'settings.voiceInput.serviceSource.credentialError.customAsrProviderUnavailable'
     | 'settings.voiceInput.serviceSource.credentialError.codexRealtimeUnsupported';
   settingsTab: VoiceInputRecoverySettingsTab;
 };
@@ -15,14 +16,13 @@ export type VoiceInputReadinessRecovery = {
 type VoiceInputReadinessLike = {
   auth: 'api-key' | 'codex' | 'local';
   provider: string;
-  failureReason?: 'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
+  failureReason?:
+    | 'custom-asr-config-missing'
+    | 'custom-asr-key-missing'
+    | 'custom-asr-provider-unavailable'
+    | 'codex-realtime-unsupported';
 };
 
-/**
- * Turns the main-process readiness result into a deterministic recovery path.
- * Managed-service failures return to Voice Input settings so users can retry
- * or opt into BYOK; BYOK credential failures go to the provider catalog.
- */
 export function resolveVoiceInputReadinessRecovery(
   readiness: VoiceInputReadinessLike,
   serviceMode: 'cindy' | 'byok',
@@ -45,6 +45,12 @@ export function resolveVoiceInputReadinessRecovery(
       settingsTab: 'voice-input',
     };
   }
+  if (readiness.failureReason === 'custom-asr-provider-unavailable') {
+    return {
+      messageKey: 'settings.voiceInput.serviceSource.credentialError.customAsrProviderUnavailable',
+      settingsTab: 'voice-input',
+    };
+  }
   if (readiness.failureReason === 'codex-realtime-unsupported') {
     return {
       messageKey: 'settings.voiceInput.serviceSource.credentialError.codexRealtimeUnsupported',
@@ -60,9 +66,6 @@ export function resolveVoiceInputReadinessRecovery(
   if (readiness.provider.startsWith('elevenlabs')) {
     return {
       messageKey: 'settings.voiceInput.serviceSource.credentialError.elevenlabsMissing',
-      // Direct ElevenLabs reads an environment variable rather than a model
-      // provider credential. Voice Input settings explains that requirement
-      // and lets the user switch to another ASR/service source.
       settingsTab: 'voice-input',
     };
   }

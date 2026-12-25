@@ -4,7 +4,6 @@ import { useTranslation } from "react-i18next";
 import type { MobileModelPickerListProps } from "./MobileModelPickerList";
 import { ComposerNativeRow } from "./ComposerNativeRow";
 import { useDraftModelMemoryVersion } from "./draftModelMemory";
-import { useSessionModelMirrorVersion } from "./sessionModelMirror";
 import {
   budgetDisabledHint,
   budgetRowDisabled,
@@ -18,7 +17,6 @@ import type { ProviderModelRow } from "./providerModelSections";
 export function MobileModelPickerList(p: MobileModelPickerListProps) {
   const { t } = useTranslation();
   useDraftModelMemoryVersion();
-  useSessionModelMirrorVersion();
   const groups = new Map<string, ProviderModelRow[]>();
   for (const row of p.providerRows) {
     const rows = groups.get(row.provider.id) ?? [];
@@ -88,7 +86,13 @@ export function MobileModelPickerList(p: MobileModelPickerListProps) {
                   effort
                     ? effortLabelFor(row.model, effort, p.capabilities ?? null)
                     : null,
-                  fast ? t("models.options.fastMode") : null,
+                  fast
+                    ? t(
+                        fast === "ultrafast"
+                          ? "models.options.speed.ultrafast"
+                          : "models.options.fastMode",
+                      )
+                    : null,
                   blocked ? budgetDisabledHint() : null,
                 ]
                   .filter(Boolean)
@@ -154,7 +158,11 @@ export function MobileModelPickerList(p: MobileModelPickerListProps) {
                   ? effortLabelFor(model, effort, p.capabilities ?? null)
                   : null,
                 fastEditable && selected && p.selectedFastMode
-                  ? t("models.options.fastMode")
+                  ? t(
+                      p.selectedFastMode === "ultrafast"
+                        ? "models.options.speed.ultrafast"
+                        : "models.options.fastMode",
+                    )
                   : null,
               ]
                 .filter(Boolean)

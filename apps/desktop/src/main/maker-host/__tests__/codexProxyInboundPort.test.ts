@@ -1,21 +1,16 @@
-/**
- * 测试价值（放行表第 24 行，Codex 回环代理的入站凭据）
- * - 可观察结果：共用的 Codex 代理核心交给代理包的选项。createCodexProxyHandle 建出的每一种代理
- *   （主代理、三种模式的控制面代理、自定义上下文代理、受邀者代理）：不传入站检查端口
- *   时，选项里没有 authorizeInbound；传了（Node Host）时只多这一项，且就是传入的那个
- *   函数，其余选项的键逐项相同。
- * - 规则依据：Host 的 Codex 回环代理要求入站凭据；这个端口是可选的，不传时行为不变。
- * - 最小失败输入：不传时也带上一个检查；只给主代理传、漏了控制面或自定义上下文代理；顺带改动了
- *   其它选项。
- * - tier：unit（代理包的创建函数换成记录选项的桩，不起端口）。
- */
 import sharp from 'sharp';
+import type { ResponseObserver } from '@cindy/anthropic-compat-proxy';
+import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '@cindy/maker-core/tool-lifecycle';
+import { createRuntimePluginControl } from '../../cindy-brain/runtimeControl.js';
+import { GhostTurnTranslator } from '../../cindy-brain/subscriptionGateway.js';
+import { createRuntimeModelRequestProxyPolicy } from '../../maker-ipc/runtimeModelRequestCore.js';
 import { once } from 'node:events';
 import type { Transform } from 'node:stream';
 import { createWebSocketMessageTransform } from '@cindy/anthropic-compat-proxy';
-import type { RequestSizeController } from '@cindy/anthropic-compat-proxy';
+import type { RequestSizeController, RoutingTransform } from '@cindy/anthropic-compat-proxy';
 import { createAttachmentRecoveryService } from '../oversizedAttachmentRecoveryCore.js';
 import { createAnthropicCompatProxyHost, type AnthropicCompatProxyHostPorts } from '../anthropicCompatProxyHostCore.js';
+import { clearUsagePricing, registerUsagePricing } from '../model-usage-pricing.js';
 import { setSessionProvider, clearSessionProvider } from '../session-provider-store.js';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -54,12 +49,11 @@ const ports = (): CodexProxyHostPorts => ({
   codexCustomProviderRoutesSignature: () => '',
   findCodexAppliedCustomProviderRoute: () => null,
   isCodexCustomProviderNamespacePath: () => false,
-  parseCodexCustomProviderPath: () => ({ kind: 'none' }),
+  parseCodexCustomProviderPath: () => ({ kind: 'not-custom-provider-route' }),
   relativeProviderRequestPath: (url: string) => url,
   setAppliedCustomProviderRoutes: () => {},
 } as unknown as CodexProxyHostPorts);
 
-/** Every kind of proxy createCodexProxyHandle builds, in a fixed order. */
 async function startEveryKind(host: ReturnType<typeof createCodexProxyHost>, tag: string) {
   const start = async (kind: string, run: () => Promise<void>) => { current.kind = `${tag}:${kind}`; await run(); };
   await start('main', () => host.ensureCodexProxyReady());
@@ -83,7 +77,6 @@ describe('the optional inbound check port of the Codex proxy core', () => {
       expect(without[index], kind).toHaveLength(1);
       expect(withGate[index], kind).toHaveLength(1);
       const a = without[index]![0]!.options;
-      // PR 2: every proxy kind forwards a real prepare/tighten adapter.
       expect(a.requestSizeController).toMatchObject({ preprocessor: { prepare: expect.any(Function), tighten: expect.any(Function) } });
       const b = withGate[index]![0]!.options;
       expect('authorizeInbound' in a, kind).toBe(false);
@@ -93,14 +86,108 @@ describe('the optional inbound check port of the Codex proxy core', () => {
   });
 });
 
+it('proves the registered Codex root thread before allowing companion payload scope', async () => {
+  const eligible: Array<() => boolean> = [];
+  const policy: NonNullable<CodexProxyHostPorts['withRuntimeModelRequestPolicy']> = (decision, identity) => {
+    expect(identity).toMatchObject({ agentKind: 'codex', sessionId: 'buddy-main' });
+    eligible.push(identity.companionEligible!);
+    return Promise.resolve(decision);
+  };
+  const host = createCodexProxyHost({ ...ports(), withRuntimeModelRequestPolicy: policy });
+  current.kind = 'companion-payload-scope';
+  host.registerComposed('buddy-main', 'root-thread', '');
+  expect(host.registerChildThread('root-thread', 'child-thread')).toBe(true);
+  try {
+    await host.ensureCodexProxyReady();
+    const route = captured.find(entry => entry.kind === current.kind)!.options.routingTransform as RoutingTransform;
+    const send = (threadId: string) => route({ model: 'gpt-5', input: 'body' }, {
+      reqId: 1, method: 'POST', url: '/v1/responses', headers: { 'thread-id': threadId },
+    });
+    await send('unregistered-thread');
+    expect(eligible).toHaveLength(0);
+    await send('root-thread');
+    await send('child-thread');
+    expect(eligible.map(check => check())).toEqual([true]);
+    host.unregister('buddy-main');
+    expect(eligible[0]!()).toBe(false);
+  } finally {
+    host.unregister('buddy-main');
+    await host.disposeCodexProxy();
+  }
+});
 
-// Unit, PR 2 provider handoff: real shared host factory -> real controller.route
-// -> real image encoder. Proxy socket creation and storage are stubbed; this
-// does not claim account authentication or outbound routing/HTTP coverage.
+
+it('keeps unverified children out of the request policy even when collab headers bind a route', async () => {
+  const policy = vi.fn<NonNullable<CodexProxyHostPorts['withRuntimeModelRequestPolicy']>>(decision => decision);
+  const host = createCodexProxyHost({ ...ports(), withRuntimeModelRequestPolicy: policy });
+  current.kind = 'collab-payload-policy';
+  host.registerComposed('collab-session', 'collab-root', '');
+  try {
+    await host.ensureCodexProxyReady();
+    const route = captured.find(entry => entry.kind === current.kind)!.options.routingTransform as RoutingTransform;
+    const send = (threadId: string, kind: string, parent: string) => route({ model: 'gpt-5', input: 'body' }, {
+      reqId: 1, method: 'POST', url: '/v1/responses', headers: {
+        'thread-id': threadId, 'x-openai-subagent': kind, 'x-codex-parent-thread-id': parent,
+      },
+    });
+    await send('collab-child', 'collab_spawn', 'collab-root');
+    await send('unknown-child', 'collab_spawn', 'unknown-root');
+    await send('review-child', 'review', 'collab-root');
+    await send('guardian-child', 'guardian', 'collab-root');
+    expect(policy).not.toHaveBeenCalled();
+  } finally {
+    host.unregister('collab-session');
+    await host.disposeCodexProxy();
+  }
+});
+
+it.each(['collab_spawn', 'future-kind', 'guardian', ''])('checks MCP context and readback for a registered child with kind "%s"', async kind => {
+  const identities: Array<Parameters<NonNullable<CodexProxyHostPorts['withRuntimeModelRequestPolicy']>>[1]> = [];
+  let allowed = true;
+  const host = createCodexProxyHost({ ...ports(),
+    hasAttestedCodexDescendantMcpContext: (thread, root, session) => allowed && thread === 'verified-child' && root === 'verified-root' && session === 'verified-session',
+    canCodexDescendantCallGhost: async () => allowed,
+    canCodexDescendantReadback: async (_thread, _root, _session, instance, tool) => allowed && instance === 'folder' && tool === 'read_original',
+    isCodexDescendantReadbackCurrent: (_thread, _root, _session, instance, tool) => allowed && instance === 'folder' && tool === 'read_original',
+    withRuntimeModelRequestPolicy: (decision, identity) => { identities.push(identity); return decision; },
+  });
+  current.kind = `verified-child-policy-${kind}`;
+  host.registerComposed('verified-session', 'verified-root', '');
+  host.registerChildThread('verified-root', 'verified-child');
+  try {
+    await host.ensureCodexProxyReady();
+    const route = captured.find(entry => entry.kind === current.kind)!.options.routingTransform as RoutingTransform;
+    const send = (thread: string, tools: unknown[]) => route({ model: 'gpt-5', input: [], tools }, {
+      reqId: 1, method: 'POST', url: '/v1/responses', headers: {
+        'thread-id': thread, ...(kind ? { 'x-openai-subagent': kind } : {}), 'x-codex-parent-thread-id': 'verified-root',
+      },
+    });
+    const tools = [{ type: 'function', name: 'mcp__cindy__ghost_call' }];
+    await send('verified-child', tools);
+    await send('verified-child', []);
+    expect(identities).toHaveLength(2);
+    for (const child of identities) {
+      expect(child).toMatchObject({ sessionId: 'verified-session', independentTurnBudget: true });
+      expect(child.companionEligible!()).toBe(false);
+      expect(await child.isReadbackAvailable!('other-folder', 'read_original')).toBe(false);
+      expect(await child.isReadbackAvailable!('folder', 'read_original')).toBe(true);
+      expect(child.requestEligible!()).toBe(true);
+    }
+    await send('other-child', tools);
+    allowed = false;
+    expect(identities[0]!.requestEligible!()).toBe(false);
+    await send('verified-child', tools);
+    expect(identities).toHaveLength(2);
+  } finally {
+    host.unregister('verified-session');
+    await host.disposeCodexProxy();
+  }
+});
+
 it.each(['codex', 'claude-code'] as const)('passes the selected provider to image compression for %s without Pi headers', async engine => {
   const recovery = createAttachmentRecoveryService({
     getUserDataDir: () => { throw new Error('Provider-only test must not touch storage'); },
-    media: {} as never, // route() uses no media ports; any accidental storage call fails.
+    media: {} as never,
   });
   const factoryPorts = { ...ports(), createRequestSizeController: recovery.createRequestSizeController };
   const codex = engine === 'codex' ? createCodexProxyHost(factoryPorts) : undefined;
@@ -145,8 +232,243 @@ it.each(['codex', 'claude-code'] as const)('passes the selected provider to imag
   }
 });
 
-// Unit: exercise the real host WebSocket frame transform and real encoder, not
-// just prepare(). Fifty-two images would cross the count limit in a full replay.
+it('applies the child readback gate to full and incremental collaboration WebSocket frames', async () => {
+  let attested = true;
+  let readable = true;
+  const probe = vi.fn(async () => readable);
+  const transform = vi.fn<NonNullable<CodexProxyHostPorts['transformWebSocketModelRequest']>>(async (request, parsed, identity) => {
+    expect(identity).toMatchObject({ sessionId: 'collab-ws-session', independentTurnBudget: true });
+    expect(identity.companionEligible!()).toBe(false);
+    if (!await identity.isReadbackAvailable!('folder', 'read_original')) return request;
+    const body = parsed as { input: Array<{ output: string }> };
+    return Buffer.from(JSON.stringify({ ...body, input: [{ ...body.input[0], output: 'folded' }] }));
+  });
+  const host = createCodexProxyHost({ ...ports(),
+    hasAttestedCodexDescendantMcpContext: (thread, root, session) =>
+      attested && thread === 'collab-ws-child' && root === 'collab-ws-root' && session === 'collab-ws-session',
+    canCodexDescendantCallGhost: async () => true,
+    canCodexDescendantReadback: probe,
+    isCodexDescendantReadbackCurrent: () => readable,
+    transformWebSocketModelRequest: transform,
+  });
+  current.kind = 'collab-websocket-readback';
+  host.registerComposed('collab-ws-session', 'collab-ws-root', '');
+  expect(host.registerChildThread('collab-ws-root', 'collab-ws-child')).toBe(true);
+  setSessionProvider('collab-ws-session', 'openai');
+  try {
+    await host.ensureCodexProxyReady();
+    const options = captured.find(entry => entry.kind === current.kind)!.options as unknown as {
+      webSocketTransforms: (context: { url: string; headers: Record<string, string> }) => { outbound: Transform };
+    };
+    const send = async (incremental: boolean) => {
+      const original = 'original-'.repeat(20);
+      const body = {
+        type: 'response.create', model: 'gpt-5.5',
+        ...(incremental ? { previous_response_id: 'previous-response' } : {}),
+        input: [{ type: 'function_call_output', call_id: 'call-1', output: original }],
+      };
+      const payload = Buffer.from(JSON.stringify(body));
+      const header = Buffer.alloc(8);
+      header[0] = 129; header[1] = 128 | 126; header.writeUInt16BE(payload.length, 2);
+      const { outbound } = options.webSocketTransforms({ url: '/v1/responses', headers: {
+        'thread-id': 'collab-ws-child', 'x-openai-subagent': 'collab_spawn', 'x-codex-parent-thread-id': 'collab-ws-root',
+      } });
+      const forwarded: Buffer[] = [];
+      outbound.on('data', chunk => forwarded.push(Buffer.from(chunk)));
+      const ended = once(outbound, 'end');
+      outbound.end(Buffer.concat([header, payload]));
+      await ended;
+      let message: Buffer = Buffer.alloc(0);
+      const reader = createWebSocketMessageTransform(true, decoded => { message = decoded; return decoded; });
+      reader.resume();
+      const read = once(reader, 'end');
+      reader.end(Buffer.concat(forwarded));
+      await read;
+      return { original, body: JSON.parse(message.toString()) };
+    };
+    for (const incremental of [false, true]) {
+      const result = await send(incremental);
+      expect(result.body.input[0].output).toBe('folded');
+      expect(result.body.previous_response_id).toBe(incremental ? 'previous-response' : undefined);
+    }
+    expect(transform).toHaveBeenCalledTimes(2);
+    expect(probe).toHaveBeenCalledWith('collab-ws-child', 'collab-ws-root', 'collab-ws-session', 'folder', 'read_original');
+    readable = false;
+    const denied = await send(true);
+    expect(denied.body.input[0].output).toBe(denied.original);
+    attested = false;
+    const unattested = await send(false);
+    expect(unattested.body.input[0].output).toBe(unattested.original);
+    expect(transform).toHaveBeenCalledTimes(3);
+  } finally {
+    clearSessionProvider('collab-ws-session');
+    host.unregister('collab-ws-session');
+    await host.disposeCodexProxy();
+  }
+});
+it.each(['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'].flatMap(route =>
+  [false, true].map(child => ({ route, child }))))(
+  'links $route payload to one normalized usage row through the proxy (registered child $child)',
+  async ({ route, child }) => {
+    const claude = route.startsWith('Claude');
+    const agent = claude ? 'claude-code' : 'codex';
+    const sessionId = 'usage-' + route + (child ? '-child' : '');
+    const threadId = child ? 'registered-thread' : 'root';
+    const turnId = 'turn';
+    const requestId = 'upstream';
+    const readSettings = () => ({ 'will-model-request': [{ pluginId: 'usage', onFailure: 'allow' as const }] });
+    const seen: Array<{ requestId: string; requestStartedAt: number }> = [];
+    const childCurrent = (thread: string, root: string, session: string) =>
+      child && thread === threadId && root === 'root' && session === sessionId;
+    const readbackCurrent = (thread: string, root: string, session: string, instance: string, tool: string) =>
+      childCurrent(thread, root, session) && instance === 'usage' && tool === 'read_original';
+    const readbackProbe = vi.fn(async (thread: string, root: string, session: string, instance: string, tool: string) =>
+      readbackCurrent(thread, root, session, instance, tool));
+    const control = createRuntimePluginControl({
+      readSettings, captureOwner: () => () => true,
+      screen: async (_, data) => {
+        if ('requestId' in data && data.requestId && data.requestStartedAt) {
+          seen.push({ requestId: data.requestId, requestStartedAt: data.requestStartedAt });
+        }
+        if (!claude && child && 'request' in data && data.request) {
+          return {
+            action: 'transform', ghostId: 'usage', ghostName: 'Usage', readbackTool: 'read_original',
+            request: { ...data.request, input: [{ type: 'function_call_output', call_id: 'usage-call', output: 'folded' }] },
+          };
+        }
+        return { action: 'allow' };
+      },
+    });
+    const policy = createRuntimeModelRequestProxyPolicy({ readSettings, control: () => control });
+    const common = { ...ports(), withRuntimeModelRequestPolicy: policy.withScopedRuntimeModelRequestPolicy };
+    const codex = claude ? undefined : createCodexProxyHost({
+      ...common,
+      hasAttestedCodexDescendantMcpContext: childCurrent,
+      canCodexDescendantCallGhost: async (thread, root, session) => childCurrent(thread, root, session),
+      canCodexDescendantReadback: readbackProbe,
+      isCodexDescendantReadbackCurrent: readbackCurrent,
+      transformWebSocketModelRequest: policy.transformWebSocketModelRequest,
+    });
+    const cc = claude ? createAnthropicCompatProxyHost({
+      ...common, createPiWebSocketRequestPreparer: () => undefined, resolvePiWebSocketUpstream: () => undefined,
+      piWebSocketTransforms: () => [], getPiNativeSubscriptionHandler: () => undefined,
+      getResponsesBridgeHandler: () => undefined, subscriptionRequestAllowsFast: () => true,
+    } as unknown as AnthropicCompatProxyHostPorts) : undefined;
+    current.kind = sessionId;
+    codex?.registerComposed(sessionId, 'root', '');
+    if (child && codex) expect(codex.registerChildThread('root', threadId)).toBe(true);
+    codex?.setCodexProxyAuthInjection('oauth-bearer');
+    cc?.setClaudeProxySessionIdResolver(id => id === 'sdk' ? sessionId : null);
+    setSessionProvider(sessionId, claude ? 'anthropic' : 'openai');
+    const end = vi.fn();
+    const separate = vi.fn();
+    const translator = new GhostTurnTranslator({
+      sessionId, agent, now: Date.now, sink: { turnStart: vi.fn(), turnEnd: end, subagentUsage: separate },
+    });
+    translator.handleEvent({ type: 'status', source: agent, data: { isRunning: true } });
+    try {
+      if (codex) await codex.ensureCodexProxyReady();
+      else await cc!.ensureAnthropicCompatProxyReady();
+      const options = captured.find(entry => entry.kind === sessionId)!.options;
+      const headers: Record<string, string> = claude ? { 'x-claude-code-session-id': 'sdk' } : {
+        'thread-id': threadId,
+        ...(child && (route !== 'Codex WebSocket' || process.env.CINDY_EXPECT_COLLAB_WEBSOCKET === '1')
+          ? { 'x-openai-subagent': 'collab_spawn' } : {}),
+        'x-codex-turn-metadata': JSON.stringify({ thread_id: threadId, turn_id: route === 'Codex WebSocket' ? 'earlier' : turnId, request_kind: 'turn' }),
+      };
+      const ctx = { reqId: 1, headers, method: 'POST', url: claude ? '/v1/messages' : '/v1/responses' };
+      const request = claude ? { model: 'claude-sonnet', messages: [{ role: 'user', content: 'text' }] }
+        : { ...(route === 'Codex WebSocket' && {
+          type: 'response.create',
+          client_metadata: { 'x-codex-turn-metadata': JSON.stringify({ thread_id: threadId, turn_id: turnId, request_kind: 'turn' }) },
+        }), model: 'gpt-5', input: child ? [{ type: 'function_call_output', call_id: 'usage-call', output: 'original' }] : [], previous_response_id: 'prior' };
+      const expectedRequest = !claude && child
+        ? { ...request, input: [{ type: 'function_call_output', call_id: 'usage-call', output: 'folded' }] }
+        : request;
+      const message = { type: 'message', id: requestId, usage: { input_tokens: 20, output_tokens: 5, cache_read_input_tokens: 10 } };
+      const completed = { type: 'response.completed', response: {
+        id: requestId, usage: { input_tokens: 30, input_tokens_details: { cached_tokens: 10 }, output_tokens: 5 },
+      } };
+      if (route === 'Codex WebSocket') {
+        const upgrade = options.resolveWebSocketUpstream as (ctx: unknown) => string | null;
+        expect(upgrade(ctx)).toBe(ports().CODEX_OAUTH_UPSTREAM);
+        const open = options.webSocketTransforms as (ctx: unknown) => { outbound: Transform; inbound: Transform };
+        const { outbound, inbound } = open(ctx);
+        const read = new Promise<string>(resolve => {
+          const reader = createWebSocketMessageTransform(true, frame => { resolve(frame.toString()); return frame; });
+          reader.resume();
+          outbound.pipe(reader);
+        });
+        const send = async (stream: Transform, value: unknown, masked: boolean) => {
+          const body = Buffer.from(JSON.stringify(value));
+          const prefix = Buffer.alloc(masked ? 8 : 4);
+          prefix[0] = 129;
+          prefix[1] = masked ? 254 : 126;
+          prefix.writeUInt16BE(body.length, 2);
+          const sent = once(stream, 'data');
+          stream.write(Buffer.concat([prefix, body]));
+          await sent;
+        };
+        await send(outbound, request, true);
+        expect(JSON.parse(await read)).toEqual(expectedRequest);
+        await send(inbound, { type: 'response.created', response: { id: requestId } }, false);
+        await send(inbound, completed, false);
+        outbound.end();
+        inbound.end();
+      } else {
+        const decision = await (options.routingTransform as RoutingTransform)(request, ctx);
+        const body = Buffer.from(JSON.stringify(request));
+        expect(decision).toHaveProperty('transformRequestBody');
+        const forwarded = await decision?.transformRequestBody?.(body, ctx);
+        expect(JSON.parse(forwarded!.body.toString())).toEqual(expectedRequest);
+        const json = route === 'Claude JSON';
+        const sink = (options.responseObserver as ResponseObserver)({
+          ...ctx, status: 200, requestHeaders: headers, requestBody: forwarded!.body, upstreamBase: 'https://example.invalid',
+          responseHeaders: { 'content-type': json ? 'application/json' : 'text/event-stream' },
+        });
+        const bytes = json ? JSON.stringify(message)
+          : 'data: ' + JSON.stringify(claude ? { type: 'message_start', message } : completed) + '\n\n';
+        sink?.onData?.(Buffer.from(bytes.slice(0, 13)));
+        sink?.onData?.(Buffer.from(bytes.slice(13)));
+        sink?.onEnd?.();
+      }
+      expect(seen).toHaveLength(1);
+      if (!claude && child) expect(readbackProbe).toHaveBeenCalledWith(threadId, 'root', sessionId, 'usage', 'read_original');
+      const source = claude ? { agent, messageId: requestId } : { agent, threadId, turnId };
+      const counts = { inputTokens: 20, outputTokens: 5, cacheReadTokens: 10 };
+      const rows = [{
+        ...counts, [MODEL_REQUEST_SOURCE]: source,
+        ...(child ? { id: 'usage-private', [MODEL_SUBAGENT_USAGE]: { childId: threadId, includedInTurnTotal: claude } } : {}),
+      }];
+      const independent = child && !claude;
+      if (independent) {
+        translator.handleEvent({ type: 'account_usage', source: agent, data: {
+          type: 'codex/usage_receipt', isSubagent: true, usage: { segments: rows },
+        } });
+        expect(separate).not.toHaveBeenCalled();
+      }
+      translator.handleEvent({ type: 'done', source: agent, data: claude
+        ? { usage: message.usage, usageSegments: rows } : { usage: independent ? { inputTokens: 1 } : { ...counts, segments: rows } } });
+      expect(end).toHaveBeenCalledTimes(1);
+      expect(separate).toHaveBeenCalledTimes(independent ? 1 : 0);
+      const usage = independent ? separate.mock.calls[0]![0] : end.mock.calls[0]![0].usage;
+      if (independent) expect(end.mock.calls[0]![0].usage).toEqual({ inputTokens: 1 });
+      else expect(usage).toMatchObject(counts);
+      expect(usage.requests).toEqual([{
+        ...counts, ...seen[0], agentRole: child ? 'subagent' : 'main', includedInTurnTotal: !independent,
+        ...(child ? { usageId: expect.any(String), subagentId: expect.any(String) } : {}),
+      }]);
+      expect(JSON.stringify(usage)).not.toMatch(/upstream|usage-private|registered-thread/);
+    } finally {
+      translator.dispose();
+      clearSessionProvider(sessionId);
+      codex?.unregister(sessionId);
+      await codex?.disposeCodexProxy();
+      await cc?.disposeAnthropicCompatProxy();
+    }
+  },
+);
+
 it('compresses PNGs in an incremental Codex WebSocket frame without removing images', async () => {
   const recovery = createAttachmentRecoveryService({
     getUserDataDir: () => { throw new Error('Incremental frames must not use storage'); },
@@ -197,5 +519,63 @@ it('compresses PNGs in an incremental Codex WebSocket frame without removing ima
     clearSessionProvider('image-ws-session');
     host.unregister('image-ws-session');
     await host.disposeCodexProxy();
+  }
+});
+
+it('refreshes Codex proxy dispatch timestamp on revalidateBeforeDispatch recovery retries', async () => {
+  vi.useFakeTimers();
+  const firstAttemptMs = Date.parse('2026-12-21T11:59:58+08:00');
+  const retryAttemptMs = Date.parse('2026-12-21T12:00:05+08:00');
+  vi.setSystemTime(firstAttemptMs);
+  const host = createCodexProxyHost(ports());
+  const sessionId = 'codex-retry-ts-session';
+  const threadId = 'codex-retry-ts-thread';
+  const resolvePricing = registerUsagePricing(sessionId, true);
+  host.registerComposed(sessionId, threadId, '');
+  current.kind = 'codex-retry-ts';
+  try {
+    await host.ensureCodexProxyReady();
+    const options = captured.findLast(entry => entry.kind === current.kind)!.options as unknown as {
+      routingTransform: RoutingTransform;
+      revalidateBeforeDispatch: (decision: unknown, ctx: { reqId: number; method: string; url: string; headers: Record<string, string> }) => unknown;
+      responseObserver: ResponseObserver;
+    };
+    const headers = { 'thread-id': threadId };
+    const reqCtx = { reqId: 71, method: 'POST', url: '/v1/chat/completions', headers };
+    const body = { model: 'deepseek-chat', messages: [{ role: 'user', content: 'hi' }] };
+    const decision = await options.routingTransform(body, reqCtx);
+    expect(options.revalidateBeforeDispatch(decision, reqCtx)).toBeNull();
+    vi.setSystemTime(retryAttemptMs);
+    expect(options.revalidateBeforeDispatch(decision, reqCtx)).toBeNull();
+    const sink = options.responseObserver({
+      reqId: 71,
+      method: 'POST',
+      url: '/v1/chat/completions',
+      upstreamBase: 'https://api.deepseek.com',
+      status: 200,
+      requestHeaders: headers,
+      responseHeaders: { 'content-type': 'application/json' },
+      requestBody: Buffer.from(JSON.stringify(body)),
+    });
+    sink?.onData?.(Buffer.from(JSON.stringify({
+      id: 'chatcmpl-retry-ok',
+      model: 'deepseek-chat',
+      usage: { prompt_tokens: 100, completion_tokens: 20 },
+    })));
+    sink?.onEnd?.();
+    expect(resolvePricing({
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadTokens: 0,
+      threadId,
+    })).toMatchObject({
+      model: 'deepseek-chat',
+      requestedAt: retryAttemptMs,
+    });
+  } finally {
+    clearUsagePricing(sessionId);
+    host.unregister(sessionId);
+    await host.disposeCodexProxy();
+    vi.useRealTimers();
   }
 });

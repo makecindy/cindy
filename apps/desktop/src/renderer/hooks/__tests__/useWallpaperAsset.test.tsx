@@ -43,8 +43,6 @@ afterEach(() => {
 });
 
 describe('on-demand wallpaper assets', () => {
-  // Regression: A -> B -> A used to discard A's ready original and briefly
-  // expose its thumbnail and loading feedback again, even with a warm cache.
   it('returns an already decoded original immediately when switching back', async () => {
     image.mockImplementation(async (id: string) => `cindy-media://client-wallpaper/${id}.webp`);
     const { result, rerender } = renderHook(
@@ -109,9 +107,6 @@ describe('on-demand wallpaper assets', () => {
     unmount();
     expect(progressListeners.size).toBe(0);
   });
-  // User request 2026-10-17: selecting a still now downloads its image, while
-  // inactive images and still-only videos stay idle. Existing scene-only tests
-  // missed that distinction. Minimal input: one selected static ID; unit tier.
   it('downloads only selected and visible media and never requests a still-only video', async () => {
     const { rerender } = renderHook(
       ({ id, enabled }: { id: WallpaperId; enabled: boolean }) => {

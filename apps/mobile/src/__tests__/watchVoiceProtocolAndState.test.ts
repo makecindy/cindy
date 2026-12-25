@@ -1,21 +1,9 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：直接调用 Apple Watch 语音协议编解码（`encodeWatchAudioFrame`/`decodeWatchAudioFrame`、
- *   `parseWatchToPhoneCommand`/`parsePhoneToWatchEvent`）、IMA-ADPCM 编解码与重采样、连续 VAD/分片/打断器
- *   （`WatchAudioChunker`）、抖动缓冲（`WatchPlaybackJitterBuffer`）、完整状态机（`WatchVoiceSessionMachine`）
- *   以及 `with-watch-voice.js` 的 `watchAppInfo`，验证双端字节互通、低带宽分片、打断代次隔离、抬腕/落腕、
- *   iPhone 靠近/离开（不伪造独立蜂窝通话）与 watchOS 音频中断恢复。
- * - Bug／规则依据：docs/research/apple-watch-voice-first-version.md 与
- *   docs/dev-rules/protocol-compatibility/mobile-companion-voice-call.md（复用 `device-link:voice:call` 通道，
- *   Watch 侧协议与状态机需具备明确降级边界）。
- * - 现有覆盖缺口：仓库此前无 Apple Watch 实时语音协议、IMA-ADPCM 音频帧、Watch VAD/打断或抬腕/离机状态机覆盖。
- * - 最小失败输入：损坏魔数/越界帧、奇偶样本数 ADPCM 编解码、低能量扬声器回声误打断、落腕后误挂断、
- *   iPhone 离开后伪造开播或超时后未保留字幕、以及旧代次下行音频穿透打断边界。
- * - tier：unit（纯 node 环境逻辑测试，无真机或外部网络依赖）。
- */
+import { Buffer } from 'node:buffer';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WatchAudioChunker } from '@/watch-voice/audioChunker';
 import {
   decodeImaAdpcmPacket,
@@ -25,7 +13,9 @@ import {
   samplesToPcm16Bytes,
 } from '@/watch-voice/codec';
 import {
+  decodeBase64ToBytes,
   decodeWatchAudioFrame,
+  encodeBytesToBase64,
   encodeWatchAudioFrame,
   parsePhoneToWatchEvent,
   parseWatchToPhoneCommand,
@@ -95,7 +85,6 @@ describe('Watch voice binary protocol & IMA-ADPCM codec', () => {
     expect(decodeWatchAudioFrame(badMagic)).toBeNull();
     expect(decodeWatchAudioFrame(wire.subarray(0, 12))).toBeNull();
 
-    // Empty DTX silence frame is valid with 0 payload bytes.
     const dtxWire = encodeWatchAudioFrame({
       direction: 'uplink',
       codec: 'ima_adpcm',
@@ -121,17 +110,12 @@ describe('Watch voice binary protocol & IMA-ADPCM codec', () => {
         return;
       }
       if (count === 1_280) {
-        // 80ms @ 16 kHz: 2,560 B PCM16 compresses to 644 B (~4:1) for WatchConnectivity BT.
         expect(packet.byteLength).toBe(644);
       }
       const decoded = decodeImaAdpcmPacket(packet);
       expect(decoded?.byteLength).toBe(count * 2);
 
       if (count >= 160) {
-        // Verify decoded waveform preserves positive correlation & bounded distortion.
-        // Self-contained packets start at stepIndex=0 (step=7), so a 10ms (160-sample)
-        // cold-start transient has slightly higher slew error (~16 dB), whereas an actual
-        // 80ms Watch frame (1,280 samples) comfortably exceeds 20 dB SNR.
         const orig = pcm16BytesToSamples(pcm);
         const rec = pcm16BytesToSamples(decoded!);
         let errSq = 0;
@@ -155,14 +139,13 @@ describe('Watch voice binary protocol & IMA-ADPCM codec', () => {
     expect(decodeImaAdpcmPacket(goldenPacket)).toEqual(
       samplesToPcm16Bytes(new Int16Array([0, 11, 41, -22, 114])),
     );
-    // Reject invalid stepIndex > 88.
     const bad = packet.slice();
     bad[2] = 99;
     expect(decodeImaAdpcmPacket(bad)).toBeNull();
 
-    const pcm24k = makeSinePcm16(2_400, 3_000, 440, 24_000); // 100ms @ 24 kHz
+    const pcm24k = makeSinePcm16(2_400, 3_000, 440, 24_000);
     const pcm16k = resamplePcm16Linear(pcm24k, 24_000, 16_000);
-    expect(pcm16k.byteLength).toBe(1_600 * 2); // 100ms @ 16 kHz
+    expect(pcm16k.byteLength).toBe(1_600 * 2);
   });
 
   it('validates Watch <-> iPhone control messages strictly', () => {
@@ -223,7 +206,6 @@ describe('WatchAudioChunker continuous VAD, DTX, and route-aware barge-in', () =
     const quiet80ms = makeSilencePcm16(1_280);
     const speech80ms = makeSinePcm16(1_280, 3_000);
 
-    // 4 quiet frames (320ms) emit 1 lightweight DTX marker, not raw silence floods.
     let dtxCount = 0;
     for (let i = 0; i < 4; i += 1) {
       const r = chunker.pushPcm16(quiet80ms);
@@ -231,15 +213,13 @@ describe('WatchAudioChunker continuous VAD, DTX, and route-aware barge-in', () =
     }
     expect(dtxCount).toBe(1);
 
-    // Speech onset after 2 frames (160ms >= 120ms attack) flushes pre-roll ring (3 frames) + active frame.
     const r1 = chunker.pushPcm16(speech80ms);
     expect(r1.speechStarted).toBe(false);
     const r2 = chunker.pushPcm16(speech80ms);
     expect(r2.speechStarted).toBe(true);
     expect(r2.speechActive).toBe(true);
-    expect(r2.chunks).toHaveLength(4); // 3 pre-roll + current frame
+    expect(r2.chunks).toHaveLength(4);
 
-    // Trailing silence stays in hangover until >= 1400ms so OpenAI server_vad (850ms) commits cleanly.
     let hangoverFrames = 0;
     let ended = false;
     for (let i = 0; i < 20; i += 1) {
@@ -260,7 +240,6 @@ describe('WatchAudioChunker continuous VAD, DTX, and route-aware barge-in', () =
     speakerChunker.setAssistantSpeaking(true);
     headphoneChunker.setAssistantSpeaking(true);
 
-    // Moderate ~500 RMS audio (typical speaker echo or soft voice): speaker ignores, headphones trigger.
     const medium = makeSinePcm16(1_280, 750);
     let speakerTriggered = false;
     let headphoneTriggered = false;
@@ -271,7 +250,6 @@ describe('WatchAudioChunker continuous VAD, DTX, and route-aware barge-in', () =
     expect(speakerTriggered).toBe(false);
     expect(headphoneTriggered).toBe(true);
 
-    // Strong direct speech triggers barge-in on watch speaker too.
     const loud = makeSinePcm16(1_280, 3_500);
     let loudTriggered = false;
     for (let i = 0; i < 4; i += 1) {
@@ -308,7 +286,6 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
     });
     expect(machine.shouldStreamUplink()).toBe(true);
 
-    // Lowering wrist keeps call active & uplink streaming while disabling high-frequency level updates.
     const lower = machine.dispatch({ type: 'wrist_changed', state: 'lowered' });
     expect(lower.state.phase).toBe('listening');
     expect(lower.state.lowPowerUi).toBe(true);
@@ -319,7 +296,6 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
       command: { type: 'wrist_state', state: 'lowered', callId: 'call-1' },
     });
 
-    // Muting while wrist is lowered arms the 60s safety pause timer.
     const mute = machine.dispatch({ type: 'user_toggle_mute' });
     expect(mute.effects).toContainEqual({
       type: 'schedule_timer',
@@ -327,13 +303,11 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
       delayMs: 60_000,
     });
 
-    // Raising wrist cancels the muted-idle timer and restores live level metering.
     const raise = machine.dispatch({ type: 'wrist_changed', state: 'raised' });
     expect(raise.state.lowPowerUi).toBe(false);
     expect(raise.state.emitLiveLevels).toBe(true);
     expect(raise.effects).toContainEqual({ type: 'cancel_timer', id: 'wrist_muted_idle' });
 
-    // Lowering again while muted and letting timer expire pauses cleanly and notifies iPhone.
     machine.dispatch({ type: 'wrist_changed', state: 'always_on_dimmed' });
     const expired = machine.dispatch({ type: 'timer_fired', id: 'wrist_muted_idle' });
     expect(expired.state.phase).toBe('paused');
@@ -381,7 +355,6 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
       },
     });
 
-    // iPhone goes out of range mid-call: enters reconnecting grace window, stops capture/playback.
     const away = machine.dispatch({ type: 'proximity_changed', proximity: 'away_standalone' });
     expect(away.state.phase).toBe('reconnecting');
     expect(away.state.reconnecting?.source).toBe('phone_link');
@@ -392,19 +365,16 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
     });
     expect(machine.shouldAcceptDownlinkFrame(1)).toBe(false);
 
-    // Grace window expires while still away: pauses cleanly with phone_away & preserves transcript.
     const expired = machine.dispatch({ type: 'timer_fired', id: 'phone_reconnect_grace' });
     expect(expired.state.phase).toBe('paused');
     expect(expired.state.error).toBe('phone_away');
     expect(expired.state.canResumeWhenPhoneReturns).toBe(true);
     expect(expired.state.transcript).toHaveLength(1);
 
-    // Explicitly starting a call while iPhone is away fails honestly with phone_away.
     const blocked = machine.dispatch({ type: 'user_start_call', audioMode: 'watch_audio' });
     expect(blocked.state.phase).toBe('error');
     expect(blocked.state.error).toBe('phone_away');
 
-    // Walking back near iPhone clears the error and requests fresh roster sync.
     const returned = machine.dispatch({ type: 'proximity_changed', proximity: 'nearby_reachable' });
     expect(returned.state.phase).toBe('idle');
     expect(returned.state.error).toBeNull();
@@ -458,7 +428,6 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
     expect(machine.shouldStreamUplink()).toBe(true);
     expect(machine.shouldAcceptDownlinkFrame(1)).toBe(true);
 
-    // Jitter buffer reorders out-of-order downlink packets and drops older generations.
     const jitter = new WatchPlaybackJitterBuffer({ prebufferMs: 80, maxQueuedMs: 400 });
     const adpcm = encodeImaAdpcmPacket(makeSinePcm16(1_280, 2_500));
     expect(
@@ -489,7 +458,6 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
         payload: adpcm,
       }),
     ).toBe(true);
-    // Stale generation 1 is rejected.
     expect(
       jitter.enqueue({
         version: 1,
@@ -513,17 +481,539 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
     expect(second?.finished).toBe(true);
   });
 
-  it('builds valid watchOS Companion App Info.plist via with-watch-voice plugin contract', () => {
+  it('builds valid watchOS App, WidgetKit Complication, Entitlements, and EAS appExtensions via with-watch-voice', () => {
     const withWatch = require(resolve(process.cwd(), 'plugins/with-watch-voice.js')) as {
       watchBundleIdOf(config: { ios: { bundleIdentifier: string } }): string;
+      watchWidgetsBundleIdOf(config: { ios: { bundleIdentifier: string } }): string;
       watchAppInfo(config: { ios: { bundleIdentifier: string } }): Record<string, unknown>;
+      watchWidgetsInfo(config: { ios: { bundleIdentifier: string } }): Record<string, unknown>;
+      watchEntitlements(config: { ios: { bundleIdentifier: string } }): Record<string, unknown>;
+      registerEasWatchExtensions(config: Record<string, unknown>): Record<string, any>;
     };
     const cfg = { ios: { bundleIdentifier: 'com.xd.cindy' } };
     expect(withWatch.watchBundleIdOf(cfg)).toBe('com.xd.cindy.watchkitapp');
+    expect(withWatch.watchWidgetsBundleIdOf(cfg)).toBe('com.xd.cindy.watchkitapp.widgets');
     expect(withWatch.watchAppInfo(cfg)).toMatchObject({
       WKApplication: true,
+      WKRunsIndependentlyOfCompanionApp: true,
       WKCompanionAppBundleIdentifier: 'com.xd.cindy',
       WKBackgroundModes: ['audio'],
+      CindyAppGroupId: 'group.com.xd.cindy',
+      CFBundleURLTypes: [
+        { CFBundleURLName: 'com.xd.cindy.watchkitapp', CFBundleURLSchemes: ['cindywatch'] },
+      ],
     });
+    expect(withWatch.watchWidgetsInfo(cfg)).toMatchObject({
+      CindyAppGroupId: 'group.com.xd.cindy',
+      NSExtension: { NSExtensionPointIdentifier: 'com.apple.widgetkit-extension' },
+    });
+    expect(withWatch.watchEntitlements(cfg)).toEqual({
+      'com.apple.security.application-groups': ['group.com.xd.cindy'],
+    });
+    const registered = withWatch.registerEasWatchExtensions(cfg);
+    expect(registered.extra.eas.build.experimental.ios.appExtensions).toEqual([
+      {
+        targetName: 'CindyWatch',
+        bundleIdentifier: 'com.xd.cindy.watchkitapp',
+        entitlements: {
+          'com.apple.security.application-groups': ['group.com.xd.cindy'],
+          'com.apple.developer.healthkit': true,
+        },
+      },
+      {
+        targetName: 'CindyWatchWidgets',
+        bundleIdentifier: 'com.xd.cindy.watchkitapp.widgets',
+        entitlements: { 'com.apple.security.application-groups': ['group.com.xd.cindy'] },
+      },
+    ]);
+  });
+
+  it('embeds the complication extension in the watch app instead of the iPhone app', () => {
+    const xcode = require('xcode');
+    const withWatch = require(resolve(process.cwd(), 'plugins/with-watch-voice.js'));
+    const project = xcode.project('unused.pbxproj');
+    project.hash = { project: { rootObject: 'ROOT', objects: {
+      PBXProject: { ROOT: { isa: 'PBXProject', targets: [{ value: 'APP', comment: 'App' }], mainGroup: 'GROUP', attributes: {} } },
+      PBXNativeTarget: { APP: { isa: 'PBXNativeTarget', name: 'App', buildPhases: [], dependencies: [], buildConfigurationList: 'CONFIG' } },
+      PBXGroup: { GROUP: { isa: 'PBXGroup', children: [], sourceTree: '"<group>"' } },
+      PBXFileReference: {}, PBXBuildFile: {},
+      XCConfigurationList: { CONFIG: { buildConfigurations: [{ value: 'DEBUG', comment: 'Debug' }] } },
+      XCBuildConfiguration: { DEBUG: { isa: 'XCBuildConfiguration', name: 'Debug', buildSettings: {} } },
+    } } };
+    const root = mkdtempSync(join(tmpdir(), 'cindy-watch-plugin-'));
+    try {
+      const config = { version: '1.0.0', ios: { bundleIdentifier: 'com.xd.cindy', buildNumber: '1' } };
+      withWatch.configureWatchProject(project, config, root, process.cwd());
+      withWatch.configureWatchProject(project, config, root, process.cwd());
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    const { objects } = project.hash.project;
+    const targetId = (name: string) => Object.keys(objects.PBXNativeTarget)
+      .find((key) => !key.endsWith('_comment') && objects.PBXNativeTarget[key].name.replaceAll('"', '') === name)!;
+    const dependencies = (id: string) => objects.PBXNativeTarget[id].dependencies
+      .map((entry: { value: string }) => objects.PBXTargetDependency[entry.value].target);
+    const embedded = (id: string) => objects.PBXNativeTarget[id].buildPhases
+      .flatMap((entry: { value: string }) => objects.PBXCopyFilesBuildPhase?.[entry.value]?.files ?? [])
+      .map((file: { comment: string }) => file.comment);
+    const watch = targetId('CindyWatch');
+    const widgets = targetId('CindyWatchWidgets');
+
+    expect(objects.PBXNativeTarget[watch].productType).toBe('"com.apple.product-type.application"');
+    expect(objects.PBXNativeTarget[widgets].productType).toBe('"com.apple.product-type.app-extension"');
+    expect(dependencies('APP')).toEqual([watch]);
+    expect(dependencies(watch)).toEqual([widgets]);
+    expect(embedded(watch).join()).toContain('CindyWatchWidgets.appex');
+    expect(embedded('APP').join()).not.toContain('CindyWatchWidgets');
+  });
+
+  it('validates V2 commands/events, pauses with one-tap Resume on non-resumable audio interruption, clamps Digital Crown volume, and guards approvals', () => {
+    const parsedApproval = parsePhoneToWatchEvent({
+      type: 'approval_update',
+      approvals: [
+        {
+          requestId: 'req-danger',
+          sessionId: 'sess-1',
+          deviceId: 'mac-1',
+          sessionTitle: 'Deploy',
+          toolName: 'Bash',
+          title: 'Run shell',
+          detail: 'rm -rf /tmp/x',
+          riskSummary: 'Destructive command',
+          canAlwaysAllow: true,
+          createdAtMs: 1_700_000_000_000,
+        },
+      ],
+    });
+    expect(parsedApproval?.type).toBe('approval_update');
+    if (parsedApproval?.type === 'approval_update') {
+      expect(parsedApproval.approvals[0]?.canAlwaysAllow).toBe(false);
+    }
+
+    expect(
+      parseWatchToPhoneCommand({
+        type: 'set_voice_settings',
+        selection: {
+          providerId: 'xd',
+          modelId: 'cindy/realtime',
+          voice: 'marin',
+          protocol: 'openai-realtime',
+          speed: 3.0,
+        },
+      }),
+    ).toBeNull();
+
+    const parsedSettings = parsePhoneToWatchEvent({
+      type: 'voice_settings',
+      settings: {
+        companionId: 'cindy',
+        deviceId: 'mac-1',
+        models: [
+          {
+            id: 'gemini/live',
+            name: 'Gemini Live',
+            providerId: 'xd',
+            providerName: 'Cindy AI',
+            protocol: 'gemini-live',
+            voices: [{ id: 'puck', name: 'Puck' }],
+          },
+        ],
+        selection: {
+          providerId: 'xd',
+          modelId: 'gemini/live',
+          voice: 'puck',
+          protocol: 'gemini-live',
+        },
+        resolvedDefault: null,
+      },
+    });
+    expect(parsedSettings?.type).toBe('voice_settings');
+    if (parsedSettings?.type === 'voice_settings') {
+      expect(parsedSettings.settings.models.map((model) => model.protocol)).toEqual(['gemini-live']);
+      expect(parsedSettings.settings.selection?.protocol).toBe('gemini-live');
+    }
+
+    const machine = new WatchVoiceSessionMachine({
+      phoneProximity: 'nearby_reachable',
+      phoneAccountReady: true,
+    });
+    machine.dispatch({ type: 'user_start_call', audioMode: 'watch_audio' });
+    machine.dispatch({
+      type: 'phone_event',
+      event: {
+        type: 'call_state',
+        call: {
+          callId: 'call-v2-1',
+          phase: 'listening',
+          audioMode: 'watch_audio',
+          companionId: 'cindy',
+          companionName: 'Cindy',
+          muted: false,
+          level: 0,
+          playbackGeneration: 1,
+          inputGeneration: 0,
+          reconnecting: null,
+          exitCountdownSeconds: null,
+          speakerFiltered: false,
+          error: null,
+        },
+      },
+    });
+
+    const vol = machine.dispatch({ type: 'user_set_volume', volume: 0.45 });
+    expect(vol.state.outputVolume).toBe(0.45);
+    expect(vol.effects).toContainEqual({ type: 'set_output_volume', volume: 0.45 });
+
+    machine.dispatch({ type: 'audio_interrupted_began' });
+    const paused = machine.dispatch({ type: 'audio_interrupted_ended', shouldResume: false });
+    expect(paused.state.phase).toBe('paused');
+    expect(paused.state.canResumeAfterInterruption).toBe(true);
+    expect(paused.effects).toContainEqual({
+      type: 'send_command',
+      command: { type: 'end_call', callId: 'call-v2-1', reason: 'audio_interrupted' },
+    });
+
+    const resumed = machine.dispatch({ type: 'user_resume_call' });
+    expect(resumed.state.phase).toBe('connecting');
+    expect(resumed.effects).toContainEqual(
+      expect.objectContaining({
+        type: 'send_command',
+        command: expect.objectContaining({ type: 'resume_call', audioMode: 'watch_audio' }),
+      }),
+    );
+
+    if (parsedApproval) {
+      machine.dispatch({ type: 'phone_event', event: parsedApproval });
+    }
+    const refusedAllow = machine.dispatch({
+      type: 'user_resolve_approval',
+      deviceId: 'mac-1',
+      sessionId: 'sess-1',
+      requestId: 'req-danger',
+      decision: 'always_allow',
+    });
+    expect(refusedAllow.effects).toEqual([]);
+    const firstResolve = machine.dispatch({
+      type: 'user_resolve_approval',
+      deviceId: 'mac-1',
+      sessionId: 'sess-1',
+      requestId: 'req-danger',
+      decision: 'deny',
+    });
+    expect(firstResolve.effects).toContainEqual({
+      type: 'send_command',
+      command: {
+        type: 'resolve_approval',
+        deviceId: 'mac-1',
+        sessionId: 'sess-1',
+        requestId: 'req-danger',
+        decision: 'deny',
+      },
+    });
+    const dupResolve = machine.dispatch({
+      type: 'user_resolve_approval',
+      deviceId: 'mac-1',
+      sessionId: 'sess-1',
+      requestId: 'req-danger',
+      decision: 'deny',
+    });
+    expect(dupResolve.effects).toEqual([]);
+  });
+
+  it('connects standalone Watch directly over Device-Link v1 WebSocket for sessions, approvals, and voice settings', async () => {
+    const {
+      WatchStandaloneAuthManager,
+      WatchStandaloneRelayClient,
+    } = await import('@/watch-voice/standaloneRelay');
+
+    const now = 1_700_000_000_000;
+    const auth = new WatchStandaloneAuthManager(undefined, () => now);
+    auth.store({
+      version: 1,
+      accountId: 'user-1',
+      realm: 'global',
+      relayWsUrl: 'wss://relay.example.com/api/device-link/ws',
+      authScheme: 'Bearer',
+      accessToken: 'watch-short-token',
+      issuedAtMs: now,
+      expiresAtMs: now + 30 * 60_000,
+      primaryDeviceId: 'mac-1',
+      knownHosts: [{ deviceId: 'mac-1', name: 'Studio Mac', online: true }],
+      companions: [],
+    });
+
+    const receivedInvokes: Array<{ channel: string; args: unknown[] }> = [];
+    let authHeaderSeen = '';
+    const client = new WatchStandaloneRelayClient(auth, (_url, headers) => {
+      authHeaderSeen = headers.Authorization ?? '';
+      let onOpenCb: (() => void) | null = null;
+      let onMsgCb: ((data: string) => void) | null = null;
+      let onCloseCb: ((code: number, reason: string) => void) | null = null;
+      const emit = (obj: unknown) => {
+        queueMicrotask(() => onMsgCb?.(JSON.stringify(obj)));
+      };
+      return {
+        onOpen(fn) {
+          onOpenCb = fn;
+          queueMicrotask(() => onOpenCb?.());
+        },
+        onMessage(fn) {
+          onMsgCb = fn;
+        },
+        onClose(fn) {
+          onCloseCb = fn;
+        },
+        onError() {},
+        close(code = 1000, reason = '') {
+          onCloseCb?.(code, reason);
+        },
+        send(raw) {
+          const env = JSON.parse(raw) as { kind: string; id?: string; dst?: string; payload?: any };
+          if (env.kind === 'hello') {
+            emit({
+              v: 1,
+              kind: 'hello-ack',
+              payload: { serverProtocolVersion: 1, deviceId: 'watch-1', userId: 'user-1' },
+            });
+          } else if (env.kind === 'link-open') {
+            emit({
+              v: 1,
+              kind: 'link-accept',
+              id: env.id,
+              src: env.dst,
+              payload: { appVersion: '1.0.0', allowlistHash: 'h' },
+            });
+          } else if (env.kind === 'invoke') {
+            receivedInvokes.push({ channel: env.payload.channel, args: env.payload.args });
+            if (env.payload.channel === 'local-db:sessions:list') {
+              emit({
+                v: 1,
+                kind: 'invoke-result',
+                id: env.id,
+                src: env.dst,
+                payload: {
+                  ok: true,
+                  result: [{ id: 'sess-standalone-1', title: 'CI Fix', preview: 'Running tests', status: 'active' }],
+                },
+              });
+            } else if (env.payload.channel === 'maker:list-active') {
+              emit({
+                v: 1, kind: 'invoke-result', id: env.id, src: env.dst,
+                payload: { ok: true, result: { format: 'active-sessions-v2', sessions: [] } },
+              });
+            } else if (env.payload.channel === 'maker:get-pending-interactions') {
+              emit({
+                v: 1,
+                kind: 'invoke-result',
+                id: env.id,
+                src: env.dst,
+                payload: {
+                  ok: true,
+                  result: [
+                    {
+                      request: {
+                        kind: 'permission',
+                        requestId: 'req-standalone-1',
+                        toolName: 'Read',
+                        input: { file_path: '/work/report.md' },
+                      },
+                    },
+                  ],
+                },
+              });
+            } else if (env.payload.channel === 'maker:resolve-interaction') {
+              emit({ v: 1, kind: 'invoke-result', id: env.id, src: env.dst, payload: { ok: true, result: { accepted: true } } });
+            } else if (env.payload.channel === 'device-link:voice:call') {
+              emit({
+                v: 1,
+                kind: 'invoke-result',
+                id: env.id,
+                src: env.dst,
+                payload: {
+                  ok: true,
+                  result: {
+                    models: [
+                      {
+                        id: 'cindy/realtime',
+                        name: 'Cindy Realtime',
+                        providerId: 'xd',
+                        providerName: 'Cindy AI',
+                        protocol: 'openai-realtime',
+                        systemVoices: [{ id: 'marin', name: 'Marin' }],
+                      },
+                    ],
+                    selection: null,
+                    resolvedDefault: {
+                      providerId: 'xd',
+                      modelId: 'cindy/realtime',
+                      voice: 'marin',
+                      protocol: 'openai-realtime',
+                    },
+                  },
+                },
+              });
+            }
+          }
+        },
+      };
+    });
+
+    expect(await client.connect()).toBe(true);
+    expect(authHeaderSeen).toBe('Bearer watch-short-token');
+    const sessions = await client.listSessions('mac-1');
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.id).toBe('sess-standalone-1');
+
+    expect(await client.resolveApproval('mac-1', 'sess-standalone-1', 'req-standalone-1', 'always_allow')).toBe('failed');
+    const { projectWatchApprovalItem } = await import('@/watch-voice/projections');
+    const item = projectWatchApprovalItem({
+      request: { kind: 'permission', requestId: 'req-standalone-1', toolName: 'Read', input: { file_path: '/work/report.md' } },
+    }, { deviceId: 'mac-1', sessionId: 'sess-standalone-1', sessionTitle: 'CI Fix' })!;
+    const outcome = await client.resolveApproval('mac-1', 'sess-standalone-1', 'req-standalone-1', 'allow_once', item);
+    expect(outcome).toBe('resolved');
+    const resolveCall = receivedInvokes.find((c) => c.channel === 'maker:resolve-interaction');
+    expect(resolveCall?.args[1]).toEqual({
+      kind: 'permission',
+      behavior: 'allow',
+    });
+
+    const settings = await client.getVoiceSettings('mac-1', 'cindy', 'cindy-default');
+    expect(settings.models[0]?.id).toBe('cindy/realtime');
+
+    client.disconnect();
+    auth.revoke('user-1');
+    expect(await client.connect()).toBe(false);
+  });
+});
+
+const LEGACY_BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function legacyEncodeBytesToBase64(bytes: Uint8Array): string {
+  const table = LEGACY_BASE64_ALPHABET;
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i]!;
+    const b = i + 1 < bytes.length ? bytes[i + 1]! : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2]! : 0;
+    const triple = (a << 16) | (b << 8) | c;
+    out += table[(triple >> 18) & 63];
+    out += table[(triple >> 12) & 63];
+    out += i + 1 < bytes.length ? table[(triple >> 6) & 63] : '=';
+    out += i + 2 < bytes.length ? table[triple & 63] : '=';
+  }
+  return out;
+}
+
+function legacyDecodeBase64ToBytes(base64: string): Uint8Array {
+  const alphabet = LEGACY_BASE64_ALPHABET;
+  const clean = base64.replace(/[\r\n\s]+/g, '').replace(/=+$/, '');
+  const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
+  let buffer = 0;
+  let bits = 0;
+  let offset = 0;
+  for (let i = 0; i < clean.length; i += 1) {
+    const value = alphabet.indexOf(clean[i]!);
+    if (value < 0) continue;
+    buffer = (buffer << 6) | value;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[offset++] = (buffer >> bits) & 0xff;
+    }
+  }
+  return offset === out.length ? out : out.subarray(0, offset);
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && Buffer.from(a).equals(Buffer.from(b));
+}
+
+function makePseudoRandomBytes(length: number, seed: number): Uint8Array {
+  const bytes = new Uint8Array(length);
+  let state = seed >>> 0;
+  for (let i = 0; i < length; i += 1) {
+    state = (state * 1_664_525 + 1_013_904_223) >>> 0;
+    bytes[i] = (state >>> 16) & 0xff;
+  }
+  return bytes;
+}
+
+function wrapBase64WithLineBreaks(base64: string, every: number): string {
+  let out = '';
+  for (let i = 0; i < base64.length; i += every) {
+    out += base64.slice(i, i + every) + '\n';
+  }
+  return out;
+}
+
+describe('Watch voice base64 codec fast path and legacy equivalence', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('matches the verbatim legacy oracle on RFC 4648 vectors, padding, unpadded, whitespace, and invalid-character inputs', () => {
+    const vectors: Array<[string, string]> = [
+      ['', ''],
+      ['f', 'Zg=='],
+      ['fo', 'Zm8='],
+      ['foo', 'Zm9v'],
+      ['foob', 'Zm9vYg=='],
+      ['fooba', 'Zm9vYmE='],
+      ['foobar', 'Zm9vYmFy'],
+    ];
+    for (const [text, expected] of vectors) {
+      const bytes = new TextEncoder().encode(text);
+      expect(encodeBytesToBase64(bytes)).toBe(expected);
+      expect(encodeBytesToBase64(bytes)).toBe(legacyEncodeBytesToBase64(bytes));
+      expect(bytesEqual(decodeBase64ToBytes(expected), bytes)).toBe(true);
+      expect(bytesEqual(decodeBase64ToBytes(expected), legacyDecodeBase64ToBytes(expected))).toBe(true);
+    }
+    expect(bytesEqual(decodeBase64ToBytes('Zm9vYg'), legacyDecodeBase64ToBytes('Zm9vYg'))).toBe(true);
+    expect(bytesEqual(decodeBase64ToBytes('Zm9vYg'), new TextEncoder().encode('foob'))).toBe(true);
+    const wrapped = wrapBase64WithLineBreaks('Zm9vYmFy', 4);
+    expect(bytesEqual(decodeBase64ToBytes(wrapped), legacyDecodeBase64ToBytes(wrapped))).toBe(true);
+    expect(bytesEqual(decodeBase64ToBytes(wrapped), new TextEncoder().encode('foobar'))).toBe(true);
+    expect(bytesEqual(decodeBase64ToBytes('Zm!9v'), legacyDecodeBase64ToBytes('Zm!9v'))).toBe(true);
+    expect(bytesEqual(decodeBase64ToBytes('AB==CD'), legacyDecodeBase64ToBytes('AB==CD'))).toBe(true);
+  });
+
+  it('round-trips every byte value 0-255 through encode then decode identical to the legacy oracle', () => {
+    for (let value = 0; value <= 255; value += 1) {
+      const bytes = new Uint8Array([value]);
+      const encoded = encodeBytesToBase64(bytes);
+      expect(encoded).toBe(legacyEncodeBytesToBase64(bytes));
+      const decoded = decodeBase64ToBytes(encoded);
+      expect(decoded.length).toBe(1);
+      expect(decoded[0]).toBe(value);
+    }
+    const all = new Uint8Array(256);
+    for (let i = 0; i < 256; i += 1) all[i] = i;
+    expect(encodeBytesToBase64(all)).toBe(legacyEncodeBytesToBase64(all));
+    expect(bytesEqual(decodeBase64ToBytes(encodeBytesToBase64(all)), all)).toBe(true);
+  });
+
+  it('decodes and encodes canonical payloads through the atob and btoa fast path', () => {
+    const atobSpy = vi.spyOn(globalThis, 'atob');
+    const btoaSpy = vi.spyOn(globalThis, 'btoa');
+    const bytes = makePseudoRandomBytes(4_096, 7);
+    const encoded = encodeBytesToBase64(bytes);
+    expect(btoaSpy).toHaveBeenCalled();
+    expect(encoded).toBe(legacyEncodeBytesToBase64(bytes));
+    const decoded = decodeBase64ToBytes(encoded);
+    expect(atobSpy).toHaveBeenCalled();
+    expect(bytesEqual(decoded, bytes)).toBe(true);
+  });
+
+  it('round-trips buffers above the 64 KB chunk boundary and whitespace-wrapped chunks identical to the legacy oracle', () => {
+    for (const length of [65_536, 65_537, 70_003]) {
+      const bytes = makePseudoRandomBytes(length, length);
+      const encoded = encodeBytesToBase64(bytes);
+      expect(encoded).toBe(legacyEncodeBytesToBase64(bytes));
+      expect(bytesEqual(decodeBase64ToBytes(encoded), bytes)).toBe(true);
+    }
+    const chunk = makePseudoRandomBytes(32_768, 99);
+    const wrapped = wrapBase64WithLineBreaks(legacyEncodeBytesToBase64(chunk), 76);
+    expect(bytesEqual(decodeBase64ToBytes(wrapped), chunk)).toBe(true);
+    expect(bytesEqual(decodeBase64ToBytes(wrapped), legacyDecodeBase64ToBytes(wrapped))).toBe(true);
   });
 });

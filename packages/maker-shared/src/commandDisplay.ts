@@ -1,14 +1,10 @@
-/** Minimal token shape shared by the platform wrapper readers. */
 interface ShellToken {
   text: string;
   end: number;
 }
 
-/** POSIX token metadata used to distinguish safe quoting from mixed shell text. */
 interface PosixShellToken extends ShellToken {
-  /** True when at least one part of the shell word was quoted. */
   quoted: boolean;
-  /** Literal characters outside quotes make a quoted wrapper script ambiguous. */
   hasUnquotedLiteral: boolean;
 }
 
@@ -62,11 +58,6 @@ function readCommandRemainder(input: string, start: number): ShellToken | null {
   return readShellToken(input, index);
 }
 
-/**
- * Read one POSIX shell word and apply the quoting rules needed by Codex's
- * `/bin/zsh -lc '<script>'` wrapper. Shell words may concatenate quoted and
- * unquoted fragments, so this also handles the common `'can'\''t'` form.
- */
 function readPosixShellToken(input: string, start: number): PosixShellToken | null {
   let index = start;
   while (index < input.length && /\s/.test(input[index])) index += 1;
@@ -127,8 +118,6 @@ function readPosixShellToken(input: string, start: number): PosixShellToken | nu
 }
 
 function isWindowsPowerShellWrapperExecutable(binary: string): boolean {
-  // Codex's Windows launcher is an absolute .exe path. A bare `pwsh` can be
-  // an explicit user command, so preserve it verbatim instead of guessing.
   if (!/(?:^|[\\/])(?:pwsh|powershell)\.exe$/i.test(binary)) return false;
   return /^[A-Za-z]:[\\/]/.test(binary) || /^[\\/]{2}/.test(binary);
 }
@@ -147,7 +136,6 @@ function isPosixEnvExecutable(binary: string): boolean {
   return /^(?:(?:\/bin|\/usr\/bin)\/)?env$/.test(binary);
 }
 
-/** A bare script is accepted only when the complete argument is one ordinary shell word. */
 function isUnambiguousBareScript(script: PosixShellToken): boolean {
   return !script.quoted && /^[A-Za-z0-9_./:@%+=,-]+$/.test(script.text);
 }
@@ -201,11 +189,6 @@ function displayCommandFromCmdWrapper(command: string): string | null {
   return displayCommand.text || null;
 }
 
-/**
- * Return the command inside a known shell launcher, or null when the input is
- * not a recognized, unambiguous wrapper. This is presentation-only: callers
- * still retain the raw command for execution and audit purposes.
- */
 export function normalizeDisplayCommand(command: string): string | null {
   if (typeof command !== 'string' || !command.trim()) return null;
   return displayCommandFromPosixShellWrapper(command)
@@ -219,7 +202,6 @@ function shellQuote(arg: string): string {
 
 export function formatCommandArguments(command: unknown): string | null {
   if (typeof command === 'string' && command.trim()) return command;
-  // argv arrays: quote each element so "one value with a space" and "two values" stay distinguishable.
   if (Array.isArray(command) && command.length > 0 && command.every((part) => typeof part === 'string')) {
     return command.map(shellQuote).join(' ');
   }

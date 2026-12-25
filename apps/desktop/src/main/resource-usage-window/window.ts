@@ -1,18 +1,3 @@
-/**
- * createResourceUsageWindow —— 资源监视器辅助窗口的 BrowserWindow 工厂。
- *
- * 窗口规格：
- * - macOS 使用与分离右侧栏相同的独立顶层窗口，避免 parent 子窗进入原生全屏时异常
- * - controller 不按 owner 驱动全屏；macOS 打开时沿用系统原生 Space / 全屏呈现
- * - 关闭全屏窗口时先退出原生全屏，等待 leave-full-screen 后再隐藏复用
- * - 用户可通过原生绿灯正常进入或退出全屏
- * - Windows / Linux 继续挂在 owner 窗口下面
- * - owner 最小化或关到托盘时，监视器一起消失
- * - 可独立拖拽、调整大小
- * - 单实例（重复 open = show + focus）
- * - 通过 `resourceUsageWindow=1` 进入独立轻量 renderer 模块图
- */
-
 import { BrowserWindow, app, nativeTheme, screen } from 'electron';
 import path from 'node:path';
 
@@ -30,13 +15,11 @@ import { LOGIN_CAPTCHA_PARTITION } from '../../shared/webviewPartition';
 
 const log = createLogger('resource-usage-window');
 
-/** The same safe window factory also serves lightweight remote desktop viewers. */
 export function createResourceUsageWindow(parent?: BrowserWindow, surface?: {
   title: string; preload: string; query: string; hash: string;
   width: number; height: number; register(id: number): void;
   minWidth?: number; minHeight?: number;
   transparent?: boolean;
-  /** Only the shared login captcha guest is allowed; global hardening still applies. */
   loginCaptcha?: boolean;
 }): BrowserWindow {
   const platformOptions =
@@ -83,8 +66,6 @@ export function createResourceUsageWindow(parent?: BrowserWindow, surface?: {
       if (params.partition !== LOGIN_CAPTCHA_PARTITION) event.preventDefault();
     });
   }
-  // 辅助窗口拥有自己的原生全屏生命周期；退出动画开始时交通灯已经恢复，需通过
-  // resize 边界兜底提前撤掉 renderer 的全屏标题留白，不能只等待 leave-full-screen。
   installWindowFullscreenStateBroadcast(win, {
     getDisplayBounds: (bounds) => screen.getDisplayMatching(bounds).bounds,
   });

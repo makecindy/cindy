@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PROVIDER_METADATA_TRUST_MS } from '@cindy/device-link';
 import * as mod from '@/session/agentCapabilitiesCache';
+import { loadMobileAgentCapabilities } from '@/session/loadMobileAgentCapabilities';
+import * as providerCache from '@/device-link/deviceProvidersCache';
+import type { ProviderView } from '@cindy/model-providers/registry';
 
 import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
 
@@ -88,8 +91,6 @@ describe('agentCapabilitiesCache', () => {
     )?.availableModels[0].id).toBe('fresh');
   });
 
-  // Regression #14296: a mounted page and a newly opened page used to keep old
-  // capabilities forever after the disconnect. Exercise real cache reads with fake time.
   it.each([
     { name: 'host deadline', stamp: { stale: true, remainingMs: 1_000 }, lifetime: 1_000 },
     { name: 'legacy deadline', stamp: undefined, lifetime: PROVIDER_METADATA_TRUST_MS },
@@ -130,5 +131,110 @@ describe('agentCapabilitiesCache', () => {
     expect(mod.getCachedAgentCapabilities(
       mod.buildAgentCapabilitiesCacheKey('dev-1', 'codex'),
     )).toBeNull();
+  });
+
+  it('distinguishes live fresh capabilities from retained stale snapshots after markAgentCapabilitiesStaleForDevice', () => {
+    const key = mod.buildAgentCapabilitiesCacheKey('dev-1', 'claude-code');
+    expect(mod.isAgentCapabilitiesFresh(key)).toBe(false);
+
+    const generation = mod.getAgentCapabilitiesGeneration('dev-1');
+    mod.commitAgentCapabilities('dev-1', 'claude-code', generation, capabilities('live'));
+    expect(mod.isAgentCapabilitiesFresh(key)).toBe(true);
+
+    mod.markAgentCapabilitiesStaleForDevice('dev-1');
+    expect(mod.getCachedAgentCapabilities(key)?.availableModels[0].id).toBe('live');
+    expect(mod.isAgentCapabilitiesFresh(key)).toBe(false);
+
+    const nextGeneration = mod.getAgentCapabilitiesGeneration('dev-1');
+    mod.commitAgentCapabilities('dev-1', 'claude-code', nextGeneration, capabilities('refreshed'));
+    expect(mod.isAgentCapabilitiesFresh(key)).toBe(true);
+  });
+
+  it('isolates a foreground capability caller when a coalesced background read is superseded', async () => {
+    let rejectBg!: (error: Error) => void;
+    const bgPromise = new Promise<unknown>((_resolve, reject) => {
+      rejectBg = reject;
+    });
+    const bgRead = mod.fetchAgentCapabilities('dev-1', 'codex', () => bgPromise);
+    const fgFetcher = vi.fn(async () => ({ hasFastMode: true }));
+    const fgRead = mod.fetchAgentCapabilities('dev-1', 'codex', fgFetcher);
+
+    rejectBg(new Error('Catalog refresh superseded'));
+
+    await expect(bgRead).rejects.toThrow('Catalog refresh superseded');
+    await expect(fgRead).resolves.toEqual({ hasFastMode: true });
+    expect(fgFetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates a foreground provider caller when a coalesced background read is superseded', async () => {
+    providerCache.clearAllDeviceProviders();
+    let rejectBg!: (error: Error) => void;
+    const bgPromise = new Promise<providerCache.DeviceProvidersPayload>((_resolve, reject) => {
+      rejectBg = reject;
+    });
+    const bgRead = providerCache.fetchDeviceProviders('dev-p1', () => bgPromise);
+    const fgFetcher = vi.fn(async () => ({ providers: [{ id: 'openai' } as ProviderView] }));
+    const fgRead = providerCache.fetchDeviceProviders('dev-p1', fgFetcher);
+
+    rejectBg(providerCache.createSupersededProviderReadError('Catalog refresh superseded'));
+
+    await expect(bgRead).rejects.toThrow('Catalog refresh superseded');
+    await expect(fgRead).resolves.toEqual({ providers: [{ id: 'openai' }] });
+    expect(fgFetcher).toHaveBeenCalledTimes(1);
+    providerCache.clearAllDeviceProviders();
+  });
+
+  it('loadMobileAgentCapabilities retries transient/superseded errors and falls back to retained stale cache', async () => {
+    vi.useFakeTimers();
+    const openLink = vi.fn(async () => {});
+    const getCapabilities = vi.fn()
+      .mockRejectedValueOnce(new Error('Catalog refresh superseded'))
+      .mockRejectedValueOnce(new Error('[DEVICE_OFFLINE] offline'))
+      .mockResolvedValueOnce({ availableModels: [{ id: 'gpt-6', label: 'GPT-6' }], hasFastMode: true });
+
+    const firstPromise = loadMobileAgentCapabilities({
+      deviceId: 'dev-load',
+      agentKind: 'codex',
+      openLink,
+      getCapabilities,
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const first = await firstPromise;
+    expect(first.hasFastMode).toBe(true);
+    expect(openLink).toHaveBeenCalledTimes(3);
+    expect(getCapabilities).toHaveBeenCalledTimes(3);
+
+    const freshHit = await loadMobileAgentCapabilities({
+      deviceId: 'dev-load',
+      agentKind: 'codex',
+      openLink,
+      getCapabilities,
+    });
+    expect(freshHit.hasFastMode).toBe(true);
+    expect(getCapabilities).toHaveBeenCalledTimes(3);
+
+    mod.markAgentCapabilitiesStaleForDevice('dev-load');
+    const failingTransient = vi.fn(async () => {
+      throw new Error('[DEVICE_OFFLINE] offline');
+    });
+    const fallbackPromise = loadMobileAgentCapabilities({
+      deviceId: 'dev-load',
+      agentKind: 'codex',
+      openLink,
+      getCapabilities: failingTransient,
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    const fallback = await fallbackPromise;
+    expect(fallback.hasFastMode).toBe(true);
+
+    const permanentFailure = vi.fn(async () => {
+      throw new Error('Pi not installed');
+    });
+    await expect(loadMobileAgentCapabilities({
+      deviceId: 'dev-load',
+      agentKind: 'codex',
+      openLink,
+      getCapabilities: permanentFailure,
+    })).rejects.toThrow('Pi not installed');
   });
 });

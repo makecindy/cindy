@@ -1,19 +1,13 @@
 // @vitest-environment jsdom
 
-/**
- * AuxiliaryModelSectionView 渲染测试(云实例设置复用的展示部分)。
- *
- * 回归目标:
- *   1. 三个槽位只用注入的 options,且已被其它槽位选中的不重复出现;
- *   2. 进入「自定义」只调 setDrafting,不落库;草稿槽位按注入 options 种 Cindy AI 默认链;
- *   3. 改槽位 / 恢复默认走注入的 persistModels;
- *   4. signInHint 为 true 时显示提示且不种 Cindy AI 默认链。
- */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AUTO_AUXILIARY_MODEL_CHAIN } from '../../../../shared/auxiliaryModelChain';
 import type { AuxiliaryModelOption } from '../../../../shared/auxiliaryModelSettings';
+import type { AuxiliaryModelHealthSnapshot } from '../../../../shared/auxiliaryModelHealth';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 
 const PICKED_PIN = 'cat:remote-or:codex:openai/gpt-5-mini';
 
@@ -27,7 +21,6 @@ vi.mock('@/components/ui/tooltip', () => ({
 
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 
-// View 必须不读本机鉴权与模型可见性;调用即失败。
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => {
     throw new Error('AuxiliaryModelSectionView must not read local auth');
@@ -189,6 +182,42 @@ describe('AuxiliaryModelSectionView', () => {
     expect(props.setDrafting).not.toHaveBeenCalled();
   });
 
+  it('explains Auto-review billing priority and disabling Cindy AI in both modes', () => {
+    renderView({ models: [PICKED_PIN] });
+
+    expect(screen.getByText('settings.auxiliaryModels.autoReviewBillingHint')).toBeTruthy();
+    expect(screen.getByText('settings.auxiliaryModels.autoReviewDisableCindyHint')).toBeTruthy();
+    cleanup();
+
+    renderView();
+
+    expect(screen.getByText('settings.auxiliaryModels.autoReviewBillingHint')).toBeTruthy();
+    expect(screen.getByText('settings.auxiliaryModels.autoReviewDisableCindyHint')).toBeTruthy();
+  });
+
+  it('localizes the Auto-review billing and disabling-provider explanations for every desktop language', () => {
+    const root = join(__dirname, '../../../i18n/locales');
+    const languages = readdirSync(root);
+    expect(languages.length).toBeGreaterThan(10);
+    const english = JSON.parse(readFileSync(join(root, 'en', 'common.json'), 'utf8')).settings.auxiliaryModels;
+    expect(english.autoReviewBillingHint).toMatch(/balance/);
+    expect(english.autoReviewBillingHint).toMatch(/OpenAI subscription/);
+    expect(english.autoReviewDisableCindyHint).toMatch(/global/);
+    const zhCN = JSON.parse(readFileSync(join(root, 'zh-CN', 'common.json'), 'utf8')).settings.auxiliaryModels;
+    expect(zhCN.autoReviewBillingHint).toMatch(/余额/);
+    expect(zhCN.autoReviewBillingHint).toMatch(/OpenAI 订阅/);
+    expect(zhCN.autoReviewDisableCindyHint).toMatch(/全局/);
+    for (const language of languages) {
+      const copy = JSON.parse(readFileSync(join(root, language, 'common.json'), 'utf8')).settings.auxiliaryModels;
+      expect(copy.autoReviewBillingHint, language).toBeTruthy();
+      expect(copy.autoReviewDisableCindyHint, language).toBeTruthy();
+      expect(copy.autoReviewBillingHint, language).not.toMatch(/{{/);
+      expect(copy.autoReviewDisableCindyHint, language).not.toMatch(/{{/);
+      if (language !== 'en') expect([copy.autoReviewBillingHint, copy.autoReviewDisableCindyHint], language)
+        .not.toEqual([english.autoReviewBillingHint, english.autoReviewDisableCindyHint]);
+    }
+  });
+
   it('shows the sign-in hint and does not seed Cindy AI defaults when signInHint is set', () => {
     renderView({ drafting: true, signInHint: true });
 
@@ -196,5 +225,75 @@ describe('AuxiliaryModelSectionView', () => {
     expect(screen.getByTestId('settings.auxiliaryModels.preferred.ariaLabel:value').textContent).toBe(
       'empty',
     );
+  });
+
+  describe('paused custom chain', () => {
+    const saved = [PICKED_PIN];
+    function snapshot(status: AuxiliaryModelHealthSnapshot['status'], auxiliaryRef = PICKED_PIN): AuxiliaryModelHealthSnapshot {
+      return { ownerStamp: { dataOwnerId: null, ownerGeneration: 0 }, providerId: 'remote-or', auxiliaryRef, model: 'synthetic-model',
+        reason: 'http_error', httpStatus: 503, status, lastErrorAt: 1_700_000_000_000, failureCount: 5, attemptCount: 5,
+        failureRate: 1, switchedToBackup: true };
+    }
+
+    it('names the unchanged paused chain action as retest and save and reuses the same save', async () => {
+      let settle!: (outcome: boolean) => void;
+      const persistModels = vi.fn(() => new Promise<boolean>((resolve) => { settle = resolve; }));
+      renderView({ models: saved, routeHealth: [snapshot('isolated')], persistModels });
+      const action = screen.getByRole('button', { name: 'settings.auxiliaryModels.retestAndSave' });
+      expect(action.hasAttribute('disabled')).toBe(false);
+      expect(screen.queryByRole('button', { name: 'settings.auxiliaryModels.save' })).toBeNull();
+      await act(async () => { fireEvent.click(action); });
+      await act(async () => { fireEvent.click(action); });
+      expect(persistModels).toHaveBeenCalledExactlyOnceWith(saved);
+      await act(async () => { settle(false); });
+      expect(screen.getByRole('alert').textContent).toContain('settings.auxiliaryModels.saveFailed');
+      expect(screen.queryByText('settings.auxiliaryModels.saveSuccess')).toBeNull();
+      expect(screen.getByRole('button', { name: 'settings.auxiliaryModels.retryAction' })).toBeTruthy();
+    });
+
+    it('keeps the plain save label for edited drafts and other health states', async () => {
+      renderView({ models: saved, routeHealth: [snapshot('monitoring')] });
+      expect(screen.getByRole('button', { name: 'settings.auxiliaryModels.save' }).hasAttribute('disabled')).toBe(true);
+      cleanup();
+      renderView({ models: saved, routeHealth: [snapshot('isolated', AUTO_AUXILIARY_MODEL_CHAIN[0])] });
+      expect(screen.getByRole('button', { name: 'settings.auxiliaryModels.save' }).hasAttribute('disabled')).toBe(true);
+      cleanup();
+      renderView({ models: [AUTO_AUXILIARY_MODEL_CHAIN[0]!], routeHealth: [snapshot('isolated', AUTO_AUXILIARY_MODEL_CHAIN[0])] });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'settings.auxiliaryModels.fallback1.ariaLabel:pick' })); });
+      expect(screen.getByRole('button', { name: 'settings.auxiliaryModels.save' }).hasAttribute('disabled')).toBe(false);
+      expect(screen.queryByRole('button', { name: 'settings.auxiliaryModels.retestAndSave' })).toBeNull();
+    });
+
+    it('explains the paused retry rule only on paused rows without a countdown or timer', () => {
+      vi.useFakeTimers();
+      try {
+        renderView({ models: saved, routeHealth: [snapshot('monitoring', AUTO_AUXILIARY_MODEL_CHAIN[0])] });
+        const baseline = vi.getTimerCount();
+        expect(screen.queryByText('settings.auxiliaryModels.healthPausedRetry')).toBeNull();
+        cleanup();
+        renderView({ models: saved, routeHealth: [snapshot('isolated'), snapshot('recovered', AUTO_AUXILIARY_MODEL_CHAIN[0])] });
+        const notes = screen.getAllByText('settings.auxiliaryModels.healthPausedRetry');
+        expect(notes).toHaveLength(1);
+        expect(notes[0]!.closest('[role="status"]')?.textContent).toContain('settings.auxiliaryModels.healthPaused');
+        expect(vi.getTimerCount()).toBe(baseline);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('localizes both strings for every desktop language without inventing a recovery time', () => {
+      const root = join(__dirname, '../../../i18n/locales');
+      const languages = readdirSync(root);
+      expect(languages.length).toBeGreaterThan(10);
+      const english = JSON.parse(readFileSync(join(root, 'en', 'common.json'), 'utf8')).settings.auxiliaryModels;
+      for (const language of languages) {
+        const copy = JSON.parse(readFileSync(join(root, language, 'common.json'), 'utf8')).settings.auxiliaryModels;
+        expect(copy.retestAndSave, language).toBeTruthy();
+        expect(copy.healthPausedRetry, language).toBeTruthy();
+        expect(copy.healthPausedRetry.match(/\d+/g), language).toEqual(['1']);
+        expect(copy.healthPausedRetry, language).not.toMatch(/{{/);
+        if (language !== 'en') expect([copy.retestAndSave, copy.healthPausedRetry], language).not.toEqual([english.retestAndSave, english.healthPausedRetry]);
+      }
+    });
   });
 });

@@ -1,4 +1,3 @@
-/** Registry V4 local-model curation. Data only; execution stays in the client. */
 import descriptionTranslations from './localModelDescriptions.json';
 
 export type LocalModelDescriptionLocale = 'en' | 'zh-CN' | 'zh-TW' | 'ja' | 'ko' | 'es' | 'fr' | 'de' | 'pt-PT' | 'pt-BR' | 'id';
@@ -8,7 +7,6 @@ export interface LocalModelVariant {
   minUnifiedMemoryGb: number;
   appleSiliconOnly?: boolean;
 }
-/** Download metadata only. Availability does not establish runtime performance. */
 export interface LocalGgufVariant {
   repo: string;
   file: string;
@@ -26,7 +24,6 @@ export interface LocalCatalogModel {
   descriptions?: Partial<
     Record<LocalModelDescriptionLocale, string>
   >;
-  /** Existing client implementation, never executable server instructions. */
   runtimeProfile?: "plain" | "qwen-xhigh";
   evidence?: {
     url: string;
@@ -37,11 +34,9 @@ export interface LocalCatalogModel {
 export interface LocalModelCatalog {
   version: 1;
   models: LocalCatalogModel[];
-  /** Ordered capability/speed picks; empty explicitly withdraws recommendations. */
   featuredIds: string[];
 }
 
-/** Translate only reviewed, exact source text. Never reuse a translation after a server copy change. */
 export function localModelDescription(
   descriptions: LocalCatalogModel['descriptions'],
   locale: string,
@@ -78,7 +73,6 @@ export function isLocalModelLibraryName(v: unknown): v is string {
     )
   );
 }
-/** Reject the entire invalid snapshot so it can never replace a good cached catalog. */
 export function parseLocalModelCatalog(v: unknown): LocalModelCatalog | null {
   if (
     !object(v) ||

@@ -11,8 +11,6 @@ function record(value: unknown): RecordValue | undefined {
     ? value as RecordValue : undefined;
 }
 
-// Display-only heuristic, deliberately separate from native usage/billing/window
-// accounting. ASCII averages four characters per token; non-ASCII counts as one.
 function estimate(text: string): number {
   let units = 0;
   for (const char of text) units += char.codePointAt(0)! < 128 ? 0.25 : 1;
@@ -27,12 +25,10 @@ function contentText(value: unknown): string {
     if (block?.type === 'text' && typeof block.text === 'string') return block.text;
     if (block?.type === 'thinking' && typeof block.thinking === 'string') return block.thinking;
     if (block?.type === 'toolCall') return JSON.stringify({ name: block.name, arguments: block.arguments });
-    // Image bytes, signatures and provider metadata are not text tokens.
     return '';
   }).filter(Boolean).join('\n');
 }
 
-/** Read Pi's active get_messages projection, never the unpruned session tree. */
 export function estimatePiContext(messages: unknown, sources: PiPromptSource[]): ContextTextEstimate | undefined {
   if (!Array.isArray(messages)) return undefined;
   const sections = new Map<string, string>();
@@ -48,7 +44,6 @@ export function estimatePiContext(messages: unknown, sources: PiPromptSource[]):
     if (!message) continue;
     if (message.role !== 'system') {
       add('messages', contentText(message.content));
-      // Pi's native compaction / branch summary messages carry summary separately.
       if (typeof message.summary === 'string') add('messages', message.summary);
       continue;
     }
@@ -67,7 +62,6 @@ export function estimatePiContext(messages: unknown, sources: PiPromptSource[]):
       if (tool && typeof tool.name === 'string') tools.set(toolKey(tool), tool);
     }
   }
-  // Older Pi versions may not expose system snapshots; avoid a misleading partial bill.
   if (!hasSystem) return undefined;
   for (const [key, text] of sections) {
     if (key === 'addendum') {

@@ -3,15 +3,11 @@ import { WebMicAudioEngine } from './WebMicAudioEngine';
 import { getVoiceInputWorkletUrl } from './workletUrl';
 
 export type SpeakerEnrollmentClipOptions = {
-  /** Same microphone the user dictates with, so the voiceprint matches it. */
   deviceId?: string;
   durationMs: number;
-  /** Peak level of the latest chunk in [0, 1], for the recording meter. */
   onLevel?: (level: number) => void;
-  /** Elapsed fraction in [0, 1]. */
   onProgress?: (fraction: number) => void;
   signal?: AbortSignal;
-  /** Finish and keep captured audio; `signal` instead cancels and discards it. */
   stopSignal?: AbortSignal;
 };
 
@@ -22,7 +18,6 @@ export class SpeakerEnrollmentNoAudioError extends Error {
   }
 }
 
-/** A stalled microphone fails the clip instead of hanging the dialog. */
 const NO_AUDIO_GRACE_MS = 5_000;
 
 export class SpeakerEnrollmentAbortedError extends Error {
@@ -32,13 +27,6 @@ export class SpeakerEnrollmentAbortedError extends Error {
   }
 }
 
-/**
- * Records one read-aloud clip for voiceprint enrollment as PCM16 mono 16 kHz.
- *
- * Uses the dictation capture profile (same processing, no keep-alive) so the
- * enrolled voice sounds like the audio the gate later judges. Stops by
- * itself at `durationMs` or on `stopSignal`; aborting `signal` discards the clip.
- */
 export async function recordSpeakerEnrollmentClip(options: SpeakerEnrollmentClipOptions): Promise<ArrayBuffer> {
   if (options.signal?.aborted) throw new SpeakerEnrollmentAbortedError();
   if (options.stopSignal?.aborted) throw new SpeakerEnrollmentNoAudioError();

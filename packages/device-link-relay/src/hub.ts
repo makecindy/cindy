@@ -1,15 +1,3 @@
-/**
- * WebSocket 中转:与官方 relay 相同的线协议(`@cindy/device-link-protocol` v1)。
- *
- * 只理解连接层帧与路由头;隧道层 payload(invoke 的 channel/args、push 内容)原样转发,不解析。
- * 与官方行为对齐的要点:
- * - `hello` 必须是第一帧;回 `hello-ack`,deviceId 来自凭证绑定的设备,不信任客户端自报。
- * - 转发时覆写 `src`;目标不在线回 `DEVICE_OFFLINE`,发起控制但目标关闭了「允许被控」回 `REMOTE_DISABLED`。
- * - 单帧超过 2 MiB 回 `PAYLOAD_TOO_LARGE`,不断开;协议版本不符用 4400 关闭(reason 含 version)。
- * - 同一设备新连接顶替旧连接(4409);设备被移除用 4410(客户端停止重连);接收方积压过多用 1013。
- * - hello-ack 不声明任何能力:不收 notify,不转发跨账号(sharedTask / providerShare)帧。
- * - 设备签名 `auth` 原样转发;中转无法伪造它(收件设备用主人签发的证书核对)。
- */
 import {
   CONTROL_KINDS,
   MAX_FRAME_BYTES,
@@ -31,7 +19,6 @@ export const CLOSE_REPLACED = 4409;
 export const CLOSE_DEVICE_REMOVED = 4410;
 export const CLOSE_TOO_MANY_CONNECTIONS = 4429;
 export const CLOSE_CONGESTED = 1013;
-/** 设备签名字段的长度上限(正常约 160 字符)。 */
 const MAX_AUTH_CHARS = 512;
 
 export interface HubLimits {
@@ -117,7 +104,6 @@ export class Hub {
     return count;
   }
 
-  /** 接管一条已通过凭证认证的 WebSocket。 */
   attach(ws: WebSocket, device: StoredDevice): void {
     if (
       this.connections.size >= this.limits.maxConnections ||
@@ -198,7 +184,6 @@ export class Hub {
         this.handlePresenceSet(conn, env.payload);
         return;
       case 'notify':
-        // 未声明 notify 能力:与旧版官方 relay 一致,静默丢弃。
         return;
       default:
         if (ROUTED_KINDS.has(env.kind)) this.route(conn, env, id);
@@ -222,7 +207,6 @@ export class Hub {
     conn.helloTimer = null;
     const previous = this.active.get(conn.deviceId);
     if (previous && previous !== conn) {
-      // 先摘掉旧连接,它的 close 回调不能把新连接的在线状态改成离线。
       this.active.delete(conn.deviceId);
       previous.ws.close(CLOSE_REPLACED, 'replaced by a newer connection');
     }
@@ -280,7 +264,6 @@ export class Hub {
     const forwarded: Envelope & { auth?: unknown } = { v: PROTOCOL_VERSION, kind: env.kind, src: conn.deviceId, dst };
     if (id !== undefined) forwarded.id = id;
     if (env.payload !== undefined) forwarded.payload = env.payload;
-    // 设备签名(docs/self-hosted-relay-plan.md §16)原样转给收件设备,由它核对;中转不解析。
     const auth = (env as Envelope & { auth?: unknown }).auth;
     if (auth !== undefined) {
       if (!auth || typeof auth !== 'object' || Array.isArray(auth) || JSON.stringify(auth).length > MAX_AUTH_CHARS) {
@@ -313,7 +296,6 @@ export class Hub {
     };
   }
 
-  /** REST `/devices` 的设备视图(与官方 `DeviceView` 同形)。 */
   deviceView(device: StoredDevice, selfId: string) {
     const conn = this.active.get(device.deviceId);
     const lastSeenAt = conn ? this.now() : device.lastSeenAt;
@@ -335,12 +317,10 @@ export class Hub {
     };
   }
 
-  /** 设备档案变化(改名)后通知所有在线设备。 */
   announce(device: StoredDevice): void {
     this.broadcast(this.presenceOf(device));
   }
 
-  /** 移除设备:断开它的所有连接,并广播离线。 */
   disconnectDevice(device: StoredDevice, code: number, reason: string): void {
     for (const conn of [...this.connections]) {
       if (conn.deviceId !== device.deviceId) continue;
@@ -374,7 +354,6 @@ export class Hub {
     this.send(conn, frame);
   }
 
-  /** 发送失败或接收方积压过多时返回 false;积压的连接用 1013 关闭,由客户端退避重连。 */
   private send(conn: Connection, frame: Envelope): boolean {
     if (conn.ws.readyState !== WebSocket.OPEN) return false;
     if (conn.ws.bufferedAmount > this.limits.maxBufferedBytes) {

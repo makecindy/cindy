@@ -1,13 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { Plug, Search, Timer, type LucideIcon } from 'lucide-react';
 
-import { readSidebarOwnerStorage, writeSidebarOwnerStorage } from '@/lib/sidebarOwnerStorage';
+import { readSidebarOwnerStorage, sidebarOwnerStorageKey, writeSidebarOwnerStorage } from '@/lib/sidebarOwnerStorage';
 
-/**
- * Stable built-in entries only; installed app entries keep their own visibility settings.
- * Teammates left this list on 2026-10-13: they live in the sidebar's own section above
- * Pinned. Saved orders and visibility that still name `bots` are dropped on read.
- */
 export type SidebarNavigationItemId = 'automations' | 'plugins' | 'search';
 
 export const SIDEBAR_NAVIGATION_ITEMS: readonly SidebarNavigationItemId[] = [
@@ -16,7 +11,6 @@ export const SIDEBAR_NAVIGATION_ITEMS: readonly SidebarNavigationItemId[] = [
   'search',
 ];
 
-/** One icon per built-in entry, shared by the sidebar rows, the rail, More and Customize. */
 export const SIDEBAR_NAVIGATION_ITEM_ICONS: Record<SidebarNavigationItemId, LucideIcon> = {
   automations: Timer,
   plugins: Plug,
@@ -29,14 +23,6 @@ export const DEFAULT_SIDEBAR_NAVIGATION_VISIBLE: readonly SidebarNavigationItemI
   'search',
 ];
 
-/**
- * Plugins with a main view join the same order as `app:<ghostId>`. Two settings
- * apply to them: the plugin's own "show in sidebar" switch (per-account main-view
- * store) decides whether it appears anywhere in the sidebar, More included; this
- * module only decides where. Plugins default to More; `appsAtTop` lists the ones
- * placed at the top level (checked in Customize, or already in the sidebar when this
- * first ran for the owner). Entries never placed in the order follow the built-ins.
- */
 export type SidebarNavigationAppEntryId = `app:${string}`;
 export type SidebarNavigationEntryId = SidebarNavigationItemId | SidebarNavigationAppEntryId;
 
@@ -55,11 +41,6 @@ export function isBuiltInEntry(id: SidebarNavigationEntryId): id is SidebarNavig
   return SIDEBAR_NAVIGATION_ITEMS.includes(id as SidebarNavigationItemId);
 }
 
-/**
- * Keep entries missing from an edited order (plugins whose own sidebar switch is
- * off right now) at their previous place: each one goes back right after the entry
- * that preceded it before, or first when nothing did.
- */
 export function mergeAbsentOrderEntries(
   edited: readonly SidebarNavigationEntryId[],
   previous: readonly SidebarNavigationEntryId[],
@@ -76,7 +57,6 @@ export function mergeAbsentOrderEntries(
   return merged;
 }
 
-/** Saved order restricted to entries that exist now; unplaced plugins follow in their given order. */
 export function resolveSidebarNavigationOrder(
   order: readonly SidebarNavigationEntryId[],
   ghostIds: readonly string[],
@@ -89,14 +69,11 @@ export function resolveSidebarNavigationOrder(
   return [...placed, ...ghostIds.map(appEntryId).filter((id) => !placed.includes(id))];
 }
 
-/** Per-account key; see sidebarOwnerStorage for the owner suffix and switch guard. */
 const STORAGE_KEY = 'sidebar-navigation:v2';
 
 export interface SidebarNavigationPrefs {
   order: SidebarNavigationEntryId[];
-  /** Built-in entries shown at the top level; the rest live in More. */
   visible: SidebarNavigationItemId[];
-  /** Plugin main views placed at the top level; every other sidebar plugin sits in More. */
   appsAtTop: SidebarNavigationAppEntryId[];
 }
 
@@ -104,10 +81,8 @@ export type SidebarNavigationPrefsInput = Omit<SidebarNavigationPrefs, 'appsAtTo
   appsAtTop?: SidebarNavigationAppEntryId[];
 };
 
-/** Only explicit differences from the current product defaults are persisted. */
 interface SidebarNavigationOverride {
   order?: SidebarNavigationEntryId[];
-  /** Built-ins in either direction; plugin entries only ever as `true` (at the top level). */
   visibility?: Partial<Record<SidebarNavigationEntryId, boolean>>;
 }
 
@@ -163,8 +138,9 @@ function normalize(value: unknown): SidebarNavigationPrefs {
   };
 }
 
-function applyOverride(value: unknown): SidebarNavigationPrefs {
+function applyOverride(value: unknown, defaultTopAppIds: readonly SidebarNavigationAppEntryId[] = []): SidebarNavigationPrefs {
   const fallback = defaultPrefs();
+  fallback.appsAtTop = [...defaultTopAppIds];
   if (!value || typeof value !== 'object') return fallback;
   const override = value as SidebarNavigationOverride;
   const order = validOrder(override.order);
@@ -177,11 +153,16 @@ function applyOverride(value: unknown): SidebarNavigationPrefs {
         ? selected
         : DEFAULT_SIDEBAR_NAVIGATION_VISIBLE.includes(id);
     }),
-    appsAtTop: validAppEntries(Object.keys(visibility)).filter((id) => visibility[id] === true),
+    appsAtTop: [...new Set([...defaultTopAppIds, ...validAppEntries(Object.keys(visibility))])]
+      .filter((id) => typeof visibility[id] === 'boolean' ? visibility[id] : defaultTopAppIds.includes(id)),
   };
 }
 
-function toOverride(prefs: SidebarNavigationPrefs): SidebarNavigationOverride {
+function toOverride(
+  prefs: SidebarNavigationPrefs,
+  defaultTopAppIds: readonly SidebarNavigationAppEntryId[],
+  editedAppIds?: readonly SidebarNavigationAppEntryId[],
+): SidebarNavigationOverride {
   const defaults = defaultPrefs();
   const override: SidebarNavigationOverride = {};
   if (
@@ -195,45 +176,72 @@ function toOverride(prefs: SidebarNavigationPrefs): SidebarNavigationOverride {
     const selected = prefs.visible.includes(id);
     if (selected !== defaults.visible.includes(id)) visibility[id] = selected;
   }
-  for (const id of prefs.appsAtTop) visibility[id] = true;
+  const appIds = editedAppIds ? new Set(editedAppIds) : new Set([...prefs.appsAtTop, ...defaultTopAppIds]);
+  for (const id of appIds) {
+    const selected = prefs.appsAtTop.includes(id);
+    if (selected !== defaultTopAppIds.includes(id)) visibility[id] = selected;
+  }
   if (Object.keys(visibility).length) override.visibility = visibility;
   return override;
 }
 
-/**
- * Preferences belong to the account, like the other sidebar layout settings:
- * each data owner keeps its own order, top-level entries and plugins in More.
- * Reads go through the owner guard (a synchronous Main check), so parsed values
- * are cached per owner and refreshed only on writes here or storage events from
- * other windows. Without an owner the product defaults apply and nothing is saved.
- */
-const cache = new Map<string, SidebarNavigationPrefs>();
+const OWNER_CACHE_LIMIT = 8;
+const DEFAULTS_CACHE_LIMIT = 2;
+type OwnerPrefs = {
+  override: SidebarNavigationOverride;
+  snapshots: Map<string, SidebarNavigationPrefs>;
+};
+const ownerCache = new Map<string, OwnerPrefs>();
 const listeners = new Set<() => void>();
 
-function readPrefs(owner: string): SidebarNavigationPrefs {
+function readOverride(owner: string): SidebarNavigationOverride {
   const raw = readSidebarOwnerStorage(STORAGE_KEY, owner);
-  if (raw === null) return DEFAULT_SERVER_SNAPSHOT;
-  try {
-    return applyOverride(JSON.parse(raw));
-  } catch {
-    return DEFAULT_SERVER_SNAPSHOT;
+  if (raw !== null) {
+    try {
+      const value: unknown = JSON.parse(raw);
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        return value as SidebarNavigationOverride;
+      }
+    } catch { }
   }
+  return {};
+}
+
+function rememberOwner(owner: string, state: OwnerPrefs): OwnerPrefs {
+  ownerCache.delete(owner);
+  ownerCache.set(owner, state);
+  if (ownerCache.size > OWNER_CACHE_LIMIT) ownerCache.delete(ownerCache.keys().next().value!);
+  return state;
+}
+
+function cachedOwner(owner: string): OwnerPrefs {
+  return rememberOwner(owner, ownerCache.get(owner) ?? { override: readOverride(owner), snapshots: new Map() });
 }
 
 if (typeof window !== 'undefined') {
+  const ownerKeyPrefix = sidebarOwnerStorageKey(STORAGE_KEY, '');
   window.addEventListener('storage', (event) => {
-    if (event.key !== null && !event.key.startsWith(`${STORAGE_KEY}.owner.`)) return;
-    cache.clear();
+    if (event.key === null) {
+      ownerCache.clear();
+    } else {
+      if (!event.key.startsWith(ownerKeyPrefix)) return;
+      try {
+        ownerCache.delete(decodeURIComponent(event.key.slice(ownerKeyPrefix.length)));
+      } catch { return; }
+    }
     listeners.forEach((listener) => listener());
   });
 }
 
-export function getSidebarNavigationPrefs(owner: string | null): SidebarNavigationPrefs {
+export function getSidebarNavigationPrefs(owner: string | null, defaultTopAppIds: readonly SidebarNavigationAppEntryId[] = []): SidebarNavigationPrefs {
   if (!owner) return DEFAULT_SERVER_SNAPSHOT;
-  const cached = cache.get(owner);
-  if (cached) return cached;
-  const prefs = readPrefs(owner);
-  cache.set(owner, prefs);
+  const { override, snapshots } = cachedOwner(owner);
+  const key = JSON.stringify(defaultTopAppIds);
+  const cached = snapshots.get(key);
+  const prefs = cached ?? applyOverride(override, defaultTopAppIds);
+  snapshots.delete(key);
+  snapshots.set(key, prefs);
+  if (snapshots.size > DEFAULTS_CACHE_LIMIT) snapshots.delete(snapshots.keys().next().value!);
   return prefs;
 }
 
@@ -242,37 +250,37 @@ export function subscribeSidebarNavigationPrefs(listener: () => void): () => voi
   return () => listeners.delete(listener);
 }
 
-/** Returns whether the preferences reached storage, not just this window's cache. */
 export function setSidebarNavigationPrefs(
   owner: string | null,
   prefs: SidebarNavigationPrefsInput,
+  defaultTopAppIds: readonly SidebarNavigationAppEntryId[] = [],
+  options?: { editedAppIds: readonly SidebarNavigationAppEntryId[]; reset?: boolean },
 ): boolean {
   if (!owner) return false;
   const next = normalize(prefs);
-  // Keep this window consistent even if the owner guard or storage refuses the write.
-  cache.set(owner, next);
-  const persisted = writeSidebarOwnerStorage(STORAGE_KEY, owner, JSON.stringify(toOverride(next)));
+  const override = toOverride(next, defaultTopAppIds, options?.editedAppIds);
+  if (options && !options.reset) {
+    const previousVisibility = cachedOwner(owner).override.visibility ?? {};
+    for (const id of validAppEntries(Object.keys(previousVisibility))) {
+      if (!options.editedAppIds.includes(id) && typeof previousVisibility[id] === 'boolean') {
+        (override.visibility ??= {})[id] = previousVisibility[id];
+      }
+    }
+  }
+  rememberOwner(owner, { override, snapshots: new Map() });
+  const persisted = writeSidebarOwnerStorage(STORAGE_KEY, owner, JSON.stringify(override));
   listeners.forEach((listener) => listener());
   return persisted;
 }
 
-export function useSidebarNavigationPrefs(owner: string | null): SidebarNavigationPrefs {
+export function useSidebarNavigationPrefs(owner: string | null, defaultTopAppIds: readonly SidebarNavigationAppEntryId[] = []): SidebarNavigationPrefs {
   return useSyncExternalStore(
     subscribeSidebarNavigationPrefs,
-    () => getSidebarNavigationPrefs(owner),
+    () => getSidebarNavigationPrefs(owner, defaultTopAppIds),
     () => DEFAULT_SERVER_SNAPSHOT,
   );
 }
 
-/* ------------------------------------------------------------------------- */
-/* Plugin entries joining the sidebar                                        */
-/* ------------------------------------------------------------------------- */
-
-/**
- * Plugins are installed per account, so arrivals are tracked per data owner:
- * `known` lists plugins that have been in the sidebar before, `unseen` the ones
- * placed into More on arrival that the user has not looked at yet ("New").
- */
 interface SidebarAppArrivals {
   known: string[];
   unseen: string[];
@@ -308,7 +316,6 @@ function writeArrivals(next: Record<string, SidebarAppArrivals>): void {
   try {
     localStorage.setItem(ARRIVALS_STORAGE_KEY, JSON.stringify(next));
   } catch {
-    // Keep this window consistent even if persistence is unavailable.
   }
   arrivalListeners.forEach((listener) => listener());
 }
@@ -321,57 +328,56 @@ if (typeof window !== 'undefined') {
   });
 }
 
-/**
- * Track plugins entering the sidebar so new ones carry a New tag. They need no
- * placement write: plugins default to More. The first run for an owner keeps the
- * plugins already in the sidebar at the top level, so nothing moves on upgrade.
- * Idempotent.
- */
 export function reconcileSidebarAppArrivals(
   owner: string,
   ghostIds: readonly string[],
   rosterReady: boolean,
+  defaultTopAppIds: readonly SidebarNavigationAppEntryId[] = [],
 ): void {
-  // Main reports no plugins at all while an account switch settles, and every real
-  // session carries at least the bundled ones. Until the installed roster is known,
-  // record nothing: neither a baseline nor arrivals. Once it is, an empty sidebar is
-  // a real baseline, so the owner's first sidebar plugin still starts in More.
   if (!rosterReady) return;
   const record = arrivals[owner];
   if (!record) {
     if (ghostIds.length > 0) {
-      const prefs = getSidebarNavigationPrefs(owner);
+      const prefs = getSidebarNavigationPrefs(owner, defaultTopAppIds);
       const kept = setSidebarNavigationPrefs(owner, {
         ...prefs,
-        appsAtTop: [...new Set([...prefs.appsAtTop, ...ghostIds.map(appEntryId)])],
-      });
-      // Without the stored top-level placement a restart would move these plugins
-      // into More; leave the first run to be retried instead of recording it.
+        appsAtTop: [...new Set([...prefs.appsAtTop, ...ghostIds.map(appEntryId).filter(id => !defaultTopAppIds.includes(id))])],
+      }, defaultTopAppIds, { editedAppIds: ghostIds.map(appEntryId) });
       if (!kept) return;
     }
     writeArrivals({ ...arrivals, [owner]: { known: [...ghostIds], unseen: [] } });
     return;
   }
+  const atTop = new Set(getSidebarNavigationPrefs(owner, defaultTopAppIds).appsAtTop);
   const arrived = ghostIds.filter((id) => !record.known.includes(id));
-  // A new plugin removed or switched off before it was seen is no longer news.
-  const unseen = record.unseen.filter((id) => ghostIds.includes(id));
+  const unseen = record.unseen.filter((id) => ghostIds.includes(id) && !atTop.has(appEntryId(id)));
   if (arrived.length === 0 && unseen.length === record.unseen.length) return;
   writeArrivals({
     ...arrivals,
-    [owner]: { known: [...record.known, ...arrived], unseen: [...unseen, ...arrived] },
+    [owner]: { known: [...record.known, ...arrived], unseen: [...unseen, ...arrived.filter(id => !atTop.has(appEntryId(id)))] },
   });
 }
 
-/** Plugins this owner has had in the sidebar, including ones whose switch is off now. */
 export function getSidebarKnownApps(owner: string | null): readonly string[] {
   return owner ? (arrivals[owner]?.known ?? EMPTY_UNSEEN) : EMPTY_UNSEEN;
 }
 
-/** Opening More shows every new entry, so they stop being flagged. */
 export function markSidebarAppArrivalsSeen(owner: string): void {
   const record = arrivals[owner];
   if (!record || record.unseen.length === 0) return;
   writeArrivals({ ...arrivals, [owner]: { ...record, unseen: [] } });
+}
+
+export function clearTopLevelSidebarAppUnseen(
+  owner: string,
+  appsAtTop: readonly SidebarNavigationAppEntryId[],
+): void {
+  const record = arrivals[owner];
+  if (!record || record.unseen.length === 0) return;
+  const atTop = new Set(appsAtTop);
+  const unseen = record.unseen.filter((id) => !atTop.has(appEntryId(id)));
+  if (unseen.length === record.unseen.length) return;
+  writeArrivals({ ...arrivals, [owner]: { ...record, unseen } });
 }
 
 export function useSidebarUnseenApps(owner: string | null): readonly string[] {
@@ -386,13 +392,11 @@ export function useSidebarUnseenApps(owner: string | null): readonly string[] {
 }
 
 export const __testing = {
-  /** Re-read arrivals from storage, as a fresh window would. */
   resetArrivals(): void {
     arrivals = readArrivals();
     arrivalListeners.clear();
   },
-  /** Forget cached preferences, as a fresh window would. */
   resetPrefsCache(): void {
-    cache.clear();
+    ownerCache.clear();
   },
 };

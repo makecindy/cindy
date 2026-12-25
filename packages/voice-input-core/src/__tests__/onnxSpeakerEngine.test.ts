@@ -15,13 +15,6 @@ import {
   type SpeakerOnnxRunner,
 } from '../speaker-onnx/onnxSpeakerEngine.js';
 
-/*
- * The real models are not available in CI. Equivalence with sherpa-onnx
- * (embeddings, per-frame VAD flags, extracted speech) was measured against
- * the desktop engine on the real models; these tests pin the logic around
- * the models with a scripted runner.
- */
-
 function scriptedRunner(probabilities: number[]): SpeakerOnnxRunner & { calls: Record<string, OnnxTensor>[] } {
   let index = 0;
   const calls: Record<string, OnnxTensor>[] = [];
@@ -62,7 +55,6 @@ describe('kaldi fbank', () => {
     const middle = Math.floor(numFrames / 2) * KALDI_FBANK_DIM;
     let peak = 0;
     for (let b = 1; b < KALDI_FBANK_DIM; b += 1) if (data[middle + b] > data[middle + peak]) peak = b;
-    // 1 kHz is mel 1000; with 80 bins from 20 Hz to 7600 Hz that is bin 28.
     expect(peak).toBeGreaterThanOrEqual(27);
     expect(peak).toBeLessThanOrEqual(29);
   });
@@ -86,16 +78,12 @@ describe('kaldi fbank', () => {
 
 describe('SileroVadDetector', () => {
   it('needs 0.25 s of speech before it reports speech, then holds through short pauses', async () => {
-    // The first loud frame starts the clock; speech counts once 4000 samples
-    // passed since then, i.e. on the 9th loud frame.
     const probs = [...Array(10).fill(0.9), ...Array(5).fill(0.1), ...Array(5).fill(0.9), ...Array(12).fill(0.1)];
     const vad = new SileroVadDetector(scriptedRunner(probs));
     const flags: boolean[] = [];
     for (let i = 0; i < probs.length; i += 1) flags.push(await vad.push(new Float32Array(FRAME)));
     expect(flags.slice(0, 8)).toEqual(Array(8).fill(false));
-    // A 5-frame dip (2560 samples) is shorter than the 4000-sample silence.
     expect(flags.slice(8, 20)).toEqual(Array(12).fill(true));
-    // Speech ends once silence lasted 4000 samples: 8 frames still count.
     expect(flags.slice(20, 28)).toEqual(Array(8).fill(true));
     expect(flags[28]).toBe(false);
   });
@@ -123,8 +111,6 @@ describe('ONNX speaker engines', () => {
     const probs = [...Array(20).fill(0.1), ...Array(20).fill(0.9), ...Array(20).fill(0.1)];
     const samples = frames(60);
     const speech = await extractSpeech(scriptedRunner(probs), samples);
-    // Start: detected at frame 28 (tail 14848) minus 2 frames and 4000 samples;
-    // end: 4000 samples after the first frame silence was confirmed.
     const start = 29 * FRAME - 2 * FRAME - 4000;
     const end = 48 * FRAME - 4000 + FRAME;
     expect(speech.length).toBe(end - start);

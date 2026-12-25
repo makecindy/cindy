@@ -1,14 +1,7 @@
-/**
- * gitExec 超时收口单测 —— child_process 与 proc-util 全 mock(不 spawn 真进程)。
- * 覆盖:Windows 超时走 killProcessTree(taskkill /T /F)且树杀收尾后 Promise 稳定
- * 收口(即使 git 回调因后代进程占住 stdio 永不到来)、POSIX 整组 SIGTERM 后按
- * **进程组清空**判定收口(直接 git 进程 exit ≠ 组清空,幸存后代在场时不得提前
- * 收口)+ 宽限期整组 SIGKILL 兜底、正常完成清理定时器、超时后迟到回调不覆盖结果。
- */
-
 import { EventEmitter } from 'node:events';
+import path from 'node:path';
 import os from 'node:os';
-import { OperationBudget } from '../../utils/operationBudget';
+import { OperationBudget, SnapshotOperationDeadlineError } from '../../utils/operationBudget';
 import { enqueueGitRepoWrite } from '../../git-snapshot/gitRepoWriteQueue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
   killProcessTree: vi.fn(),
   withCrossProcessLock: vi.fn(),
+  listWin32ProcessesNative: vi.fn(() => null as unknown),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
@@ -27,10 +21,20 @@ vi.mock('../../scheduler-host/proc-util', () => ({ killProcessTree: mocks.killPr
 vi.mock('../../device-link/crossProcessLock', () => ({
   withCrossProcessLock: mocks.withCrossProcessLock,
 }));
+vi.mock('../../utils/win32NativeProbe', () => ({
+  listWin32ProcessesNative: mocks.listWin32ProcessesNative,
+}));
 vi.mock('../../logger', () => ({
   createLogger: () => mocks.logger,
 }));
+vi.mock('../../workdir-probe-host/index.js', () => ({
+  realpathWorkingDirectory: async (cwd: string) => path.posix.join('/', path.basename(cwd)),
+  statWorkingDirectory: async () => ({ isDirectory: () => true }),
+  runBoundedWorkdirOperation: async () => null,
+}));
 
+import { detectCwd, resetDetectCwdGitAvailabilityCacheForTests } from '../detectCwd';
+import { resetMacGitProbeDiagnosticsForTests } from '../macGitProbe';
 import {
   getGitAvailableEpoch,
   gitExec,
@@ -40,6 +44,7 @@ import {
   safeDirectorySpellings,
 } from '../gitExec';
 import { GIT_LISTING_MAX_BUFFER } from '../gitOutputLimits';
+import { WorktreeProbeQueue } from '../worktreeProbeQueue';
 import { runWithLowPriorityGit } from '../gitPriority';
 
 const realPlatform = process.platform;
@@ -61,19 +66,14 @@ interface FakeGit {
   child: FakeChild;
   gitOpts: { detached?: boolean } | undefined;
   gitCb: ExecCb | undefined;
-  /** powershell 进程表应答:null = 查询失败(降级路径),数组 = Win32_Process 行。 */
   psTable: Array<{ ProcessId: number; ParentProcessId: number; CreationDate: string }> | null;
-  /** ≥1 时:从第 N 次 powershell 调用起,应答延迟该毫秒数(模拟 WMI 卡顿)。 */
   psDelayFromCall: number;
   psDelayMs: number;
   psCalls: number;
-  /** 每次 powershell 调用收到的 execFile timeout 值。 */
   psTimeouts: number[];
-  /** true = 查询永不应答,只在自身 execFile timeout 到点报错(模拟 WMI 挂死)。 */
   psHangUntilTimeout: boolean;
 }
 
-/** git 调用返回假 child 并捕获回调与 spawn 选项;powershell 调用按 psTable 应答。 */
 function installExecFileMock(): FakeGit {
   const child = new EventEmitter() as FakeChild;
   child.pid = 4242;
@@ -99,7 +99,6 @@ function installExecFileMock(): FakeGit {
         state.psCalls += 1;
         state.psTimeouts.push(opts?.timeout ?? -1);
         if (state.psHangUntilTimeout) {
-          // 模拟 WMI 挂死:只有 execFile 自身的 timeout 到点才以错误收口
           setTimeout(() => cb!(new Error('powershell query timed out'), '', ''), opts?.timeout ?? 3_000);
           return new EventEmitter();
         }
@@ -123,10 +122,6 @@ function installExecFileMock(): FakeGit {
   return state;
 }
 
-/**
- * 模拟 POSIX 进程组:kill(-pid, 0) 探测按 group.alive 应答(空组抛 ESRCH),
- * 其余信号记录后吞掉。返回可变的 group 状态与信号记录。
- */
 function installProcessKillMock() {
   const group = { alive: true, signals: [] as (string | number)[] };
   const spy = vi.spyOn(process, 'kill').mockImplementation(((
@@ -148,7 +143,6 @@ function installProcessKillMock() {
   return { group, spy };
 }
 
-/** 探针:promise 是否已 settle(拒绝被吞掉,只记录状态)。 */
 function probe(p: Promise<unknown>) {
   const s = { settled: false };
   p.then(
@@ -169,8 +163,8 @@ async function flushMicrotasks() {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  resetMacGitProbeDiagnosticsForTests();
   mocks.execFile.mockReset();
-  // Drive the same lifecycle fixtures through spawn's actual stream/close API.
   mocks.spawn.mockReset().mockImplementation((file, args, opts) => {
     const child = mocks.execFile(file, args, opts, (error: NodeJS.ErrnoException | null, stdout: string, stderr: string) => {
       if (stdout) child.stdout.emit('data', Buffer.from(stdout));
@@ -188,8 +182,6 @@ beforeEach(() => {
   mocks.logger.info.mockReset();
   mocks.logger.warn.mockReset();
   mocks.logger.error.mockReset();
-  // 默认按「持锁成功」直通, 让 dubious-ownership 的 read+add 序列可逐步驱动;
-  // 需要验证锁被使用时单独断言 mock 调用即可。
   mocks.withCrossProcessLock.mockImplementation(
     (_lockPath: string, _opts: unknown, task: (status: unknown) => Promise<unknown>) =>
       task({ held: true }),
@@ -197,14 +189,732 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetMacGitProbeDiagnosticsForTests();
   setPlatform(realPlatform);
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
+describe('macOS Git discovery', () => {
+  it.each([true, false])('skips a missing shim interpreter and checks Apple Git before continuing (repair=%s)', async repairSafeDirectory => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/shim:/usr/bin:/healthy');
+    vi.stubEnv('DEVELOPER_DIR', '/fixture/no-tools-' + repairSafeDirectory);
+    mocks.execFile.mockImplementation((file, argv, _opts, callback: ExecCb) => {
+      if (file === '/bin/sh') callback(null, argv[3] === '/usr/bin/git' ? '0 apple\n' : '0 independent\n', '');
+      else if (file === '/usr/bin/xcode-select') {
+        callback(Object.assign(new Error('no tools'), { code: 2 }), '', 'unable to get active developer directory');
+      } else throw new Error('Unexpected helper');
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation((file) => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      queueMicrotask(() => {
+        if (file === '/shim/git') {
+          child.emit('error', Object.assign(new Error('missing interpreter'), { code: 'ENOENT', syscall: 'spawn ' + file }));
+          return;
+        }
+        child.stdout.emit('data', Buffer.from('/project\nmain\n.git\n.git\n'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    });
+    try {
+      for (const dir of ['/project', '/next']) {
+        const probe = () => detectCwd(dir, { repairSafeDirectory });
+        await expect(dir === '/next' ? new WorktreeProbeQueue(() => false).enqueue(probe) : probe()).resolves.toMatchObject({
+          gitInstalled: true, isGitRepo: true, currentBranch: 'main',
+        });
+      }
+      expect(mocks.spawn.mock.calls.map(([file]) => file)).toEqual(['/shim/git', '/healthy/git', '/shim/git', '/healthy/git']);
+      expect(mocks.execFile.mock.calls.filter(([file]) => file === '/usr/bin/xcode-select')).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+      resetDetectCwdGitAvailabilityCacheForTests();
+    }
+  });
+
+  it('repairs dubious ownership without launching Apple Git when developer tools are missing', async () => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/usr/bin:/healthy');
+    vi.stubEnv('DEVELOPER_DIR', '/fixture/no-tools-ownership');
+    mocks.execFile.mockImplementation((file, argv, _opts, callback: ExecCb) => {
+      if (file === '/bin/sh') callback(null, argv[3] === '/usr/bin/git' ? '0 apple\n' : '0 independent\n', '');
+      else if (file === '/usr/bin/xcode-select') {
+        callback(Object.assign(new Error('no tools'), { code: 2 }), '', 'unable to get active developer directory');
+      } else throw new Error(`Unexpected helper: ${file}`);
+      return new EventEmitter();
+    });
+    const safeDirectories: string[] = [];
+    const configCalls: string[][] = [];
+    mocks.spawn.mockImplementation((file: string, args: string[]) => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      const finish = (code: number, stdout: string, stderr = '') => queueMicrotask(() => {
+        if (stdout) child.stdout.emit('data', Buffer.from(stdout));
+        if (stderr) child.stderr.emit('data', Buffer.from(stderr));
+        child.emit('close', code, null);
+      });
+      if (file !== '/healthy/git') {
+        finish(1, '', 'xcode-select: note: no developer tools were found, requesting install');
+      } else if (args[0] === 'config') {
+        configCalls.push(args);
+        if (args.includes('--add')) {
+          safeDirectories.push(args.at(-1)!);
+          finish(0, '');
+        } else finish(safeDirectories.length ? 0 : 1, safeDirectories.join('\n'));
+      } else if (safeDirectories.includes('/owned')) finish(0, '/owned\nmain\n.git\n.git\n');
+      else finish(128, '', "fatal: detected dubious ownership in repository at '/owned'");
+      return child;
+    });
+    try {
+      await expect(detectCwd('/owned')).resolves.toMatchObject({
+        gitInstalled: true, isGitRepo: true, currentBranch: 'main',
+      });
+      expect(new Set(mocks.spawn.mock.calls.map(([file]) => file))).toEqual(new Set(['/healthy/git']));
+      expect(configCalls).toEqual([
+        ['config', '--global', '--get-all', 'safe.directory'],
+        ['config', '--global', '--add', 'safe.directory', '/owned'],
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+      resetDetectCwdGitAvailabilityCacheForTests();
+    }
+  });
+
+  describe('ownership repair failures seen by detectCwd', () => {
+    type RepairStage = 'read' | 'add' | 'retry';
+
+    function installOwnershipRepair(uncertainAt?: { stage: RepairStage; code: string }) {
+      setPlatform('darwin');
+      resetDetectCwdGitAvailabilityCacheForTests();
+      vi.stubEnv('PATH', '/healthy');
+      let trusted = false;
+      let failNextSelection = false;
+      mocks.execFile.mockImplementation((_file, _args, _opts, callback: ExecCb) => {
+        if (failNextSelection) {
+          failNextSelection = false;
+          const fault = Object.assign(new Error('selector unavailable'), { code: uncertainAt?.code });
+          if (uncertainAt?.code === 'EPERM') throw fault;
+          callback(fault, '', '');
+        } else callback(null, '0 independent\n', '');
+        return new EventEmitter();
+      });
+      mocks.spawn.mockImplementation((_file: string, args: string[]) => {
+        const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+        const finish = (code: number, stdout: string, stderr = '') => queueMicrotask(() => {
+          if (stdout) child.stdout.emit('data', Buffer.from(stdout));
+          if (stderr) child.stderr.emit('data', Buffer.from(stderr));
+          child.emit('close', code, null);
+        });
+        let finished: RepairStage | undefined;
+        if (args.includes('--get-all')) {
+          finished = 'add';
+          finish(1, '');
+        } else if (args.includes('--add')) {
+          finished = 'retry';
+          if (uncertainAt) {
+            trusted = true;
+            finish(0, '');
+          } else finish(255, '', 'error: could not lock config file');
+        } else if (trusted) finish(0, '/owned\nmain\n.git\n.git\n');
+        else {
+          finished = 'read';
+          finish(128, '', "fatal: detected dubious ownership in repository at '/owned'");
+        }
+        failNextSelection = uncertainAt !== undefined && uncertainAt.stage === finished;
+        return child;
+      });
+    }
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      resetDetectCwdGitAvailabilityCacheForTests();
+    });
+
+    it.each([
+      { stage: 'read', code: 'EAGAIN' },
+      { stage: 'add', code: 'EPERM' },
+      { stage: 'retry', code: 'EAGAIN' },
+    ] as const)('stays unknown when the $stage selection fails with $code', async (uncertainAt) => {
+      installOwnershipRepair(uncertainAt);
+      await expect(detectCwd('/owned')).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+    });
+
+    it('keeps the ownership result when the repair itself fails', async () => {
+      installOwnershipRepair();
+      await expect(detectCwd('/owned')).resolves.toMatchObject({ gitInstalled: true, isGitRepo: false });
+      await expect(gitExec(['status'], '/owned', { avoidMacGitInstallPrompt: true })).rejects.toMatchObject({
+        exitCode: 128, stderr: expect.stringContaining('dubious ownership'),
+      });
+    });
+  });
+
+  it('keeps a started Git exit even if its diagnostic mentions ENOENT', async () => {
+    setPlatform('darwin');
+    mocks.execFile.mockImplementation((_file, _args, _opts, callback: ExecCb) => {
+      callback(null, '0 independent\n', '');
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      queueMicrotask(() => {
+        child.stderr.emit('data', Buffer.from('ENOENT in helper'));
+        child.emit('close', 127, null);
+      });
+      return child;
+    });
+    await expect(gitExec(['--version'], undefined, {
+      extraEnv: { PATH: '/shim:/healthy' }, avoidMacGitInstallPrompt: true,
+    })).rejects.toMatchObject({ exitCode: 127, stderr: 'ENOENT in helper' });
+    expect(mocks.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['EAGAIN', 'EPERM'])('leaves a %s selector failure unknown at both probe stages', async code => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/healthy');
+    let selections = 0;
+    mocks.execFile.mockImplementation((_file, _args, _opts, callback: ExecCb) => {
+      selections++;
+      if (selections === 2 || selections === 4) callback(null, '0 independent\n', '');
+      else {
+        const fault = Object.assign(new Error('selector unavailable'), { code });
+        if (code === 'EPERM') throw fault;
+        callback(fault, '', '');
+      }
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      queueMicrotask(() => {
+        if (selections === 2) child.emit('error', Object.assign(new Error('busy'), { code: 'EAGAIN' }));
+        else {
+          child.stdout.emit('data', Buffer.from('/healthy\nmain\n.git\n.git\n'));
+          child.emit('close', 0, null);
+        }
+      });
+      return child;
+    });
+    try {
+      await expect(detectCwd('/healthy')).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      expect(selections).toBe(1);
+      expect(mocks.logger.warn).toHaveBeenCalledTimes(1);
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        'execFile call failed',
+        expect.objectContaining({ source: 'worktree.git.mac-probe.select-git', code }),
+      );
+      const firstWarnText = JSON.stringify(mocks.logger.warn.mock.calls);
+      expect(firstWarnText).not.toContain('/healthy');
+      expect(firstWarnText).not.toContain('selector unavailable');
+      await expect(detectCwd('/healthy')).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      expect(selections).toBe(3);
+      const selectorWarns = mocks.logger.warn.mock.calls.filter(
+        ([, meta]) => (meta as { source?: string } | undefined)?.source === 'worktree.git.mac-probe.select-git',
+      );
+      expect(selectorWarns).toHaveLength(1);
+      await expect(detectCwd('/healthy')).resolves.toMatchObject({ isGitRepo: true, gitInstalled: true });
+      expect(selections).toBe(4);
+    } finally {
+      vi.unstubAllEnvs();
+      resetDetectCwdGitAvailabilityCacheForTests();
+    }
+  });
+
+  it('preserves caller cancellation when the selector fails on abort', async () => {
+    setPlatform('darwin');
+    const controller = new AbortController();
+    const reason = new Error('cancelled by caller');
+    mocks.execFile.mockImplementation((_file, _args, options, callback: ExecCb) => {
+      options.signal.addEventListener('abort', () => callback(new Error('interrupted'), '', ''));
+      return new EventEmitter();
+    });
+    const pending = gitExec(['--version'], undefined, { avoidMacGitInstallPrompt: true, signal: controller.signal });
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(mocks.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('logs sanitized diagnostics for developer tools, selected Git, and invalid selector output with throttling', async () => {
+    setPlatform('darwin');
+    vi.stubEnv('PATH', '/usr/bin');
+    vi.stubEnv('DEVELOPER_DIR', '/private/dev-tools-fail');
+    const runProbe = () => gitExec(['--version'], undefined, { avoidMacGitInstallPrompt: true });
+    try {
+      mocks.execFile.mockImplementation((file, _argv, _opts, callback: ExecCb) => {
+        if (file === '/bin/sh') callback(null, '0 apple\n', '');
+        else {
+          callback(
+            Object.assign(new Error('xcode-select timed out in /private/dev-tools-fail'), {
+              code: null,
+              killed: true,
+              signal: 'SIGTERM',
+            }),
+            '',
+            'secret stderr detail',
+          );
+        }
+        return new EventEmitter();
+      });
+
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      const devToolWarns = () => mocks.logger.warn.mock.calls.filter(
+        ([, meta]) => (meta as { source?: string } | undefined)?.source === 'worktree.git.mac-probe.check-developer-tools',
+      );
+      expect(devToolWarns()).toHaveLength(1);
+      expect(devToolWarns()[0]).toEqual([
+        'execFile call failed',
+        expect.objectContaining({
+          source: 'worktree.git.mac-probe.check-developer-tools',
+          killed: true,
+          signal: 'SIGTERM',
+        }),
+      ]);
+      const devToolLogText = JSON.stringify(mocks.logger.warn.mock.calls);
+      expect(devToolLogText).not.toContain('/private/dev-tools-fail');
+      expect(devToolLogText).not.toContain('xcode-select timed out');
+      expect(devToolLogText).not.toContain('secret stderr detail');
+
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      expect(devToolWarns()).toHaveLength(2);
+
+      mocks.logger.warn.mockClear();
+      mocks.execFile.mockImplementation((file, argv, _opts, callback: ExecCb) => {
+        if (file === '/bin/sh' && argv[2] === 'git-path-probe') callback(null, '0 apple\n', '');
+        else if (file === '/usr/bin/xcode-select') callback(null, '/private/SelectedDevDir\n', '');
+        else {
+          callback(
+            Object.assign(new Error('selected git probe failed in /private/SelectedDevDir'), { code: 'EACCES', syscall: 'spawn /bin/sh' }),
+            '',
+            'selected stderr detail',
+          );
+        }
+        return new EventEmitter();
+      });
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      expect(mocks.logger.warn).toHaveBeenCalledTimes(1);
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        'execFile call failed',
+        expect.objectContaining({
+          source: 'worktree.git.mac-probe.check-selected-git',
+          code: 'EACCES',
+          syscall: 'spawn',
+        }),
+      );
+      const selectedLogText = JSON.stringify(mocks.logger.warn.mock.calls);
+      expect(selectedLogText).not.toContain('/private/SelectedDevDir');
+      expect(selectedLogText).not.toContain('selected git probe failed');
+      expect(selectedLogText).not.toContain('selected stderr detail');
+
+      mocks.logger.warn.mockClear();
+      mocks.execFile.mockImplementation((file, argv, _opts, callback: ExecCb) => {
+        if (file === '/bin/sh' && argv[2] === 'git-path-probe') callback(null, '0 apple\n', '');
+        else if (file === '/usr/bin/xcode-select') callback(null, '/private/SelectedDevDir\n', '');
+        else throw Object.assign(new Error('sync spawn failure'), { code: 'EPERM', syscall: 'spawn /bin/sh' });
+        return new EventEmitter();
+      });
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        'execFile call failed',
+        expect.objectContaining({
+          source: 'worktree.git.mac-probe.check-selected-git',
+          code: 'EPERM',
+          syscall: 'spawn',
+        }),
+      );
+
+      mocks.logger.warn.mockClear();
+      mocks.execFile.mockImplementation((file, _argv, _opts, callback: ExecCb) => {
+        if (file === '/bin/sh') callback(null, '0 apple\n', '');
+        else throw Object.assign(new Error('sync xcode-select failure'), { code: 'EAGAIN', syscall: 'spawn /usr/bin/xcode-select' });
+        return new EventEmitter();
+      });
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        'execFile call failed',
+        expect.objectContaining({
+          source: 'worktree.git.mac-probe.check-developer-tools',
+          code: 'EAGAIN',
+          syscall: 'spawn',
+        }),
+      );
+
+      mocks.logger.warn.mockClear();
+      mocks.execFile.mockImplementation((_file, _argv, _opts, callback: ExecCb) => {
+        callback(null, 'garbled-output-secret\n', '');
+        return new EventEmitter();
+      });
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      mocks.execFile.mockImplementation((_file, _argv, _opts, callback: ExecCb) => {
+        callback(null, '99 independent\n', '');
+        return new EventEmitter();
+      });
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      expect(mocks.logger.warn).toHaveBeenCalledTimes(1);
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        'execFile call failed',
+        expect.objectContaining({
+          source: 'worktree.git.mac-probe.select-git',
+          code: 'INVALID_OUTPUT',
+        }),
+      );
+      expect(JSON.stringify(mocks.logger.warn.mock.calls)).not.toContain('garbled-output-secret');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('does not log diagnostics for confirmed missing developer tools', async () => {
+    setPlatform('darwin');
+    vi.stubEnv('PATH', '/usr/bin');
+    vi.stubEnv('DEVELOPER_DIR', '/fixture/confirmed-missing');
+    try {
+      mocks.execFile.mockImplementation((file, _argv, _opts, callback: ExecCb) => {
+        if (file === '/bin/sh') callback(null, '0 apple\n', '');
+        else {
+          callback(
+            Object.assign(new Error('no tools'), { code: 2 }),
+            '',
+            'xcode-select: error: unable to get active developer directory',
+          );
+        }
+        return new EventEmitter();
+      });
+      await expect(gitExec(['--version'], undefined, { avoidMacGitInstallPrompt: true })).rejects.toMatchObject({
+        developerToolsUnavailable: true,
+      });
+      expect(mocks.logger.warn).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('logs one throttled diagnostic when the selector stalls until the deadline', async () => {
+    setPlatform('darwin');
+    mocks.execFile.mockImplementation((_file, _argv, options, callback: ExecCb) => {
+      options.signal.addEventListener('abort', () =>
+        callback(Object.assign(new Error('aborted in /private/repo'), { code: 'ABORT_ERR' }), 'secret stdout', 'secret stderr'));
+      return new EventEmitter();
+    });
+    const stall = async () => {
+      const pending = Promise.allSettled([1, 2].map(() => gitExec(['-C', '/private/repo', 'status'], '/private/repo', {
+        avoidMacGitInstallPrompt: true, timeoutMs: 100, extraEnv: { PATH: '/private/bin' },
+      })));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending).toEqual([1, 2].map(() => ({ status: 'rejected', reason: expect.objectContaining({ timedOut: true }) })));
+    };
+    await stall();
+    await stall();
+    expect(mocks.logger.warn.mock.calls).toEqual([['execFile call failed', {
+      callId: expect.any(Number), source: 'worktree.git.mac-probe.select-git', durationMs: expect.any(Number),
+      code: 'DEADLINE_EXCEEDED', timedOut: true,
+    }]]);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await stall();
+    expect(mocks.logger.warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('names the developer tools phase when the deadline expires there', async () => {
+    setPlatform('darwin');
+    mocks.execFile.mockImplementation((file, argv, _options, callback: ExecCb) => {
+      if (argv[2] === 'git-path-probe') callback(null, '0 apple\n', '');
+      else if (file === '/usr/bin/xcode-select') setTimeout(() => callback(null, '/private/tools\n', ''), 200);
+      else callback(null, '', '');
+      return new EventEmitter();
+    });
+    const pending = gitExec(['--version'], undefined, {
+      avoidMacGitInstallPrompt: true, timeoutMs: 100, extraEnv: { PATH: '/usr/bin', DEVELOPER_DIR: '/private/slow-tools' },
+    });
+    const expectation = expect(pending).rejects.toMatchObject({ timedOut: true });
+    await vi.advanceTimersByTimeAsync(200);
+    await expectation;
+    expect(mocks.logger.warn.mock.calls).toEqual([['execFile call failed', {
+      callId: expect.any(Number), source: 'worktree.git.mac-probe.check-developer-tools', durationMs: expect.any(Number),
+      code: 'DEADLINE_EXCEEDED', timedOut: true,
+    }]]);
+  });
+
+  it.each([
+    ['its own deadline', undefined, 1],
+    ['a stopped or closed task', (budget: OperationBudget) => budget.cancel(), 0],
+    ['an aborted send', (_budget: OperationBudget, send: AbortController) => send.abort(new Error('stopped by user')), 0],
+    ['a stop just after its deadline', (budget: OperationBudget) => setTimeout(() => budget.cancel(), 1), 1],
+  ] as const)('logs a snapshot that ends in Git discovery only when time ran out: %s', async (_name, end, warnings) => {
+    setPlatform('darwin');
+    vi.stubEnv('PATH', '/usr/bin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    mocks.execFile.mockImplementation((_file, _argv, options, callback: ExecCb) => {
+      options.signal.addEventListener('abort', () => setTimeout(() =>
+        callback(Object.assign(new Error('aborted in /private/repo'), { code: 'ABORT_ERR' }), 'secret stdout', 'secret stderr'), 5));
+      return new EventEmitter();
+    });
+    try {
+      const budget = new OperationBudget(8_000);
+      const send = new AbortController();
+      const settled = Promise.allSettled([budget.run(() => detectCwd('/private/repo'), send.signal)]);
+      await vi.advanceTimersByTimeAsync(7_999);
+      expect(mocks.execFile).toHaveBeenCalledTimes(1);
+      expect(mocks.logger.warn).not.toHaveBeenCalled();
+      end?.(budget, send);
+      await vi.advanceTimersByTimeAsync(100);
+      const [result] = await settled;
+      expect(result).toEqual({ status: 'rejected', reason: budget.signal.reason });
+      expect(budget.signal.reason instanceof SnapshotOperationDeadlineError).toBe(warnings === 1);
+      expect(mocks.logger.warn.mock.calls).toEqual(warnings ? [['execFile call failed', {
+        callId: expect.any(Number), source: 'worktree.git.mac-probe.select-git', durationMs: expect.any(Number),
+        code: 'DEADLINE_EXCEEDED', timedOut: true,
+      }]] : []);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(['caller', 'deadline'] as const)('classifies by whichever cancellation comes first: %s', async (first) => {
+    setPlatform('darwin');
+    const controller = new AbortController();
+    const reason = new Error('cancelled by caller');
+    mocks.execFile.mockImplementation((_file, _argv, options, callback: ExecCb) => {
+      options.signal.addEventListener('abort', () => {
+        controller.abort(reason);
+        setTimeout(() => callback(Object.assign(new Error('aborted'), { code: 'ABORT_ERR' }), '', ''), 0);
+      });
+      return new EventEmitter();
+    });
+    if (first === 'caller') setTimeout(() => controller.abort(reason), 100);
+    const pending = gitExec(['--version'], undefined, { avoidMacGitInstallPrompt: true, timeoutMs: 100, signal: controller.signal });
+    const expectation = first === 'caller'
+      ? expect(pending).rejects.toBe(reason) : expect(pending).rejects.toMatchObject({ timedOut: true });
+    await vi.advanceTimersByTimeAsync(101);
+    await expectation;
+    expect(mocks.logger.warn).toHaveBeenCalledTimes(first === 'caller' ? 0 : 1);
+  });
+
+  it.each([
+    { selected: '/usr/bin/git', developerTools: false, blocked: true },
+    { selected: '/usr/bin/git', developerTools: true, blocked: false },
+    { selected: '/opt/homebrew/bin/git', developerTools: false, blocked: false },
+  ])('handles $selected with developer tools available=$developerTools', async ({
+    selected, developerTools, blocked,
+  }) => {
+    setPlatform('darwin');
+    mocks.execFile.mockImplementation((file, _args, _options, callback: ExecCb) => {
+      if (file === '/bin/sh') {
+        callback(null, selected === '/usr/bin/git' ? '0 apple\n' : '0 independent\n', '');
+        return new EventEmitter();
+      }
+      callback(developerTools ? null : Object.assign(new Error('no developer directory'), { code: 2 }),
+        developerTools ? '/Developer\n' : '',
+        developerTools ? '' : 'xcode-select: error: unable to get active developer directory');
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      void Promise.resolve().then(() => {
+        child.stdout.emit('data', Buffer.from('git version fixture\n'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    });
+    const version = () => gitExec(['--version'], undefined, {
+      avoidMacGitInstallPrompt: true,
+      extraEnv: { PATH: '/fixture/bin', DEVELOPER_DIR: `/fixture/${selected}/${developerTools}` },
+    });
+    if (blocked) {
+      const results = await Promise.allSettled([version(), version()]);
+      expect(results.map((result) =>
+        result.status === 'rejected' ? result.reason.cause?.code : result.status,
+      )).toEqual(['ENOENT', 'ENOENT']);
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    } else {
+      await expect(version()).resolves.toMatchObject({ stdout: 'git version fixture\n' });
+    }
+    expect(mocks.execFile.mock.calls.filter(([file]) => file === '/usr/bin/xcode-select'))
+      .toHaveLength(selected === '/usr/bin/git' ? 1 : 0);
+  });
+
+  it('returns unknown for stalled PATH checks and advances the next directory', async () => {
+    setPlatform('darwin');
+    const stalledSignals: AbortSignal[] = [];
+    mocks.execFile.mockImplementation((file, argv, options, callback: ExecCb) => {
+      if (file !== '/bin/sh') throw new Error(`Unexpected probe: ${file}`);
+      if (argv[3] === '/healthy/bin/git') {
+        callback(null, '0 independent\n', '');
+      } else {
+        stalledSignals.push(options.signal);
+      }
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      void Promise.resolve().then(() => {
+        child.stdout.emit('data', Buffer.from('/healthy\nmain\n.git\n.git\n'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    });
+    vi.stubEnv('PATH', 'bin:/usr/bin');
+    try {
+      const slow = Array.from({ length: 4 }, (_, index) => detectCwd(`/slow-${index}`));
+      const results = Promise.allSettled(slow);
+      const healthy = detectCwd('/healthy');
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(stalledSignals).toHaveLength(4);
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await results).map((result) =>
+        result.status === 'rejected' && result.reason.timedOut,
+      )).toEqual([true, true, true, true]);
+      expect(stalledSignals.map((signal) => signal.aborted)).toEqual([true, true, true, true]);
+      await expect(healthy).resolves.toMatchObject({ isGitRepo: true, repoRoot: path.resolve('/healthy') });
+      expect(mocks.spawn).toHaveBeenCalledExactlyOnceWith(
+        '/healthy/bin/git', expect.any(Array), expect.objectContaining({ cwd: '/healthy' }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([true, false])('rechecks Apple Git after tools become available (repairSafeDirectory=%s)', async repairSafeDirectory => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/usr/bin');
+    vi.stubEnv('DEVELOPER_DIR', `/fixture/recovery-${repairSafeDirectory}`);
+    let developerTools = false;
+    mocks.execFile.mockImplementation((file, _args, _options, callback: ExecCb) => {
+      if (file === '/bin/sh') callback(null, '0 apple\n', '');
+      else if (file === '/usr/bin/xcode-select') {
+        callback(developerTools ? null : Object.assign(new Error('no developer directory'), { code: 2 }),
+          developerTools ? '/Developer\n' : '',
+          developerTools ? '' : 'xcode-select: error: unable to get active developer directory');
+      } else throw new Error(`Unexpected probe: ${file}`);
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      void Promise.resolve().then(() => {
+        child.stdout.emit('data', Buffer.from('/recovery\nmain\n.git\n.git\n'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    });
+    try {
+      await expect(detectCwd('/recovery', { repairSafeDirectory })).resolves.toMatchObject({ gitInstalled: false });
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      developerTools = true;
+      await vi.advanceTimersByTimeAsync(5_001);
+      await expect(detectCwd('/recovery', { repairSafeDirectory })).resolves.toMatchObject({ gitInstalled: true, isGitRepo: true });
+      expect(mocks.execFile.mock.calls.filter(([file]) => file === '/usr/bin/xcode-select')).toHaveLength(2);
+    } finally {
+      resetDetectCwdGitAvailabilityCacheForTests();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    {
+      name: 'a timed-out tools check',
+      error: Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' }),
+      stderr: '',
+    },
+    {
+      name: 'a tools check that could not start',
+      error: Object.assign(new Error('temporarily unavailable'), { code: 'EAGAIN' }),
+      stderr: '',
+    },
+    {
+      name: 'an unrecognized tools-check failure',
+      error: Object.assign(new Error('failed'), { code: 2 }),
+      stderr: 'unexpected failure',
+    },
+  ])('keeps $name unknown and retries without launching Apple Git', async ({ name, error, stderr }) => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/usr/bin');
+    vi.stubEnv('DEVELOPER_DIR', `/fixture/unknown/${name}`);
+    let checks = 0;
+    mocks.execFile.mockImplementation((file, _args, _options, callback: ExecCb) => {
+      if (file === '/bin/sh') callback(null, '0 apple\n', '');
+      else if (file === '/usr/bin/xcode-select') {
+        checks += 1;
+        callback(checks === 1 ? error : null, checks === 1 ? '' : '/Developer\n', checks === 1 ? stderr : '');
+      } else throw new Error(`Unexpected probe: ${file}`);
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      void Promise.resolve().then(() => {
+        child.stdout.emit('data', Buffer.from('/unknown\nmain\n.git\n.git\n'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    });
+    try {
+      await expect(detectCwd('/unknown')).rejects.toBeInstanceOf(Error);
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      await expect(detectCwd('/unknown')).resolves.toMatchObject({ gitInstalled: true, isGitRepo: true });
+      expect(checks).toBe(2);
+    } finally {
+      resetDetectCwdGitAvailabilityCacheForTests();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    { name: 'missing', error: Object.assign(new Error('not found'), { code: 1 }) },
+    { name: 'timed out', error: Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' }) },
+  ])('keeps a $name selected developer Git unknown and retries safely', async ({ name, error }) => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/usr/bin');
+    vi.stubEnv('DEVELOPER_DIR', `/__cindy_nonexistent_developer_dir__/${name}`);
+    let executableChecks = 0;
+    mocks.execFile.mockImplementation((file, args: string[], _options, callback: ExecCb) => {
+      if (file === '/bin/sh' && args[2] === 'selected-developer-git-probe') {
+        executableChecks += 1;
+        callback(executableChecks === 1 ? error : null, '', '');
+      } else if (file === '/bin/sh') callback(null, '0 apple\n', '');
+      else if (file === '/usr/bin/xcode-select') callback(null, '/__cindy_nonexistent_developer_dir__\n', '');
+      else throw new Error(`Unexpected probe: ${file}`);
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      void Promise.resolve().then(() => {
+        child.stdout.emit('data', Buffer.from('/unknown\nmain\n.git\n.git\n'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    });
+    try {
+      await expect(detectCwd('/unknown')).rejects.toBeInstanceOf(Error);
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      await expect(detectCwd('/unknown')).resolves.toMatchObject({ gitInstalled: true, isGitRepo: true });
+      expect(executableChecks).toBe(2);
+    } finally {
+      resetDetectCwdGitAvailabilityCacheForTests();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('preserves raw Git failures for explicit worktree commands', async () => {
+    setPlatform('darwin');
+    const fake = installExecFileMock();
+    const pending = gitExec(['worktree', 'add', 'fixture'], '/repo');
+    fake.gitCb!(Object.assign(new Error('git failed'), { code: 128 }), '', 'fatal: branch already checked out\n');
+    await expect(pending).rejects.toMatchObject({
+      exitCode: 128,
+      stderr: 'fatal: branch already checked out\n',
+    });
+    expect(mocks.execFile).toHaveBeenCalledOnce();
+  });
+});
+
 describe('gitExec timeoutMs', () => {
-  // #7351 CI: execFile silently discarded detached. Exercise spawn's actual
-  // boundary and byte streams; the old mock only checked the ignored option.
   it.each([0, 128])('uses a detached POSIX spawn and preserves UTF-8 output for exit %s', async (code) => {
     setPlatform('linux');
     const state = installExecFileMock();
@@ -237,8 +947,6 @@ describe('gitExec timeoutMs', () => {
     });
   });
 
-  // A ~1M-file repository prints 100+ MB from `ls-files --stage`; recycling such worktrees always
-  // failed at the default ceiling. Minimal input: one byte over 16 MiB with the listing ceiling.
   it('accepts index-sized listing output up to the caller-provided ceiling', async () => {
     setPlatform('linux');
     const state = installExecFileMock();
@@ -249,8 +957,6 @@ describe('gitExec timeoutMs', () => {
     expect(stdout.length).toBe(16 * 1024 * 1024 + 1);
   });
 
-  // #7259: unit tier. Explicit abort must kill the tree, not only drop its
-  // promise; a blocked child is the minimal reproduction. No wall-clock waits.
   it.each(['win32', 'linux'] as const)('abort terminates the %s tree before settling', async (platform) => {
     setPlatform(platform);
     const state = installExecFileMock();
@@ -315,8 +1021,6 @@ describe('gitExec timeoutMs', () => {
     await enqueueGitRepoWrite('/independent-snapshot', write);
     expect(write).toHaveBeenCalledOnce();
   });
-  // Regression: manual fetch used to die at 30s even while downloading. Existing
-  // tests only cover absolute deadlines. Unit tier: real gitExec, fake child/time.
   it('keeps advancing Git progress alive beyond the idle budget, but repeated progress still times out', async () => {
     setPlatform('win32');
     const state = installExecFileMock();
@@ -338,6 +1042,29 @@ describe('gitExec timeoutMs', () => {
     state.gitCb!(new Error('terminated'), '', '');
     await rejected;
     expect(mocks.killProcessTree).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps checkout progress alive beyond the idle budget and terminates a silent checkout', async () => {
+    setPlatform('win32');
+    const state = installExecFileMock();
+    state.psTable = [];
+    mocks.killProcessTree.mockImplementation((_pid, _child, done) => done?.());
+    const result = gitExec(
+      ['checkout', '--progress', '--no-recurse-submodules', '--force', 'HEAD'],
+      '/repo',
+      { idleTimeoutMs: 60_000 },
+    );
+    const rejected = expect(result).rejects.toMatchObject({ timedOut: true });
+    for (const percent of [10, 35, 60, 85]) {
+      await vi.advanceTimersByTimeAsync(50_000);
+      state.child.stderr.emit('data', Buffer.from(`Updating files: ${percent}% (${percent * 10}/1000)\r`));
+    }
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(mocks.killProcessTree).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mocks.killProcessTree).toHaveBeenCalledTimes(1);
+    state.gitCb!(new Error('terminated'), '', '');
+    await rejected;
   });
 
   it('cleans up an idle watchdog on success and still honors an explicit absolute deadline', async () => {
@@ -411,7 +1138,6 @@ describe('gitExec timeoutMs', () => {
     await flushMicrotasks();
     expect(mocks.killProcessTree).toHaveBeenCalledWith(4242, state.child, expect.any(Function));
 
-    // execFile 回调只证明继承的 stdio 已放手；树杀尚未确认前不得向调用方返回。
     state.gitCb!(new Error('killed'), '', '');
     await flushMicrotasks();
     expect(status.settled).toBe(false);
@@ -425,10 +1151,9 @@ describe('gitExec timeoutMs', () => {
   it('Windows 超时 → 快照确认 git 树幸存者(含 git.exe 已退但后代仍活)全部消失才收口', async () => {
     setPlatform('win32');
     const state = installExecFileMock();
-    // git.exe(4242)已退出不在表里,但它的后代 credential helper(5001)仍存活
     state.psTable = [
       { ProcessId: 5001, ParentProcessId: 4242, CreationDate: '/Date(1)/' },
-      { ProcessId: 9999, ParentProcessId: 1, CreationDate: '/Date(2)/' }, // 无关进程
+      { ProcessId: 9999, ParentProcessId: 1, CreationDate: '/Date(2)/' },
     ];
     mocks.killProcessTree.mockImplementation(
       (_pid: number, _child: unknown, onSettled?: () => void) => onSettled?.(),
@@ -445,16 +1170,13 @@ describe('gitExec timeoutMs', () => {
     vi.advanceTimersByTime(1000);
     await flushMicrotasks();
     expect(mocks.killProcessTree).toHaveBeenCalledWith(4242, state.child, expect.any(Function));
-    // 后代 5001 仍在进程表 → 不收口;stdio 放手也不当作证明
     state.gitCb!(new Error('killed'), '', '');
     await flushMicrotasks();
     expect(s.settled).toBe(false);
 
-    // 后代退出(从进程表消失)→ 下一轮轮询确认后收口
     state.psTable = [{ ProcessId: 9999, ParentProcessId: 1, CreationDate: '/Date(2)/' }];
     await vi.advanceTimersByTimeAsync(250);
     await expectation;
-    // Windows 不开 detached(语义是脱离控制台,树杀走 taskkill /T)
     expect(state.gitOpts?.detached).toBe(false);
   });
 
@@ -475,12 +1197,10 @@ describe('gitExec timeoutMs', () => {
     await flushMicrotasks();
     expect(s.settled).toBe(false);
 
-    // 5001 在两轮之间 fork 出 5002 后自己退出:初始快照键全部消失,但树未退净
     state.psTable = [{ ProcessId: 5002, ParentProcessId: 5001, CreationDate: '/Date(9)/' }];
     await vi.advanceTimersByTimeAsync(250);
     expect(s.settled).toBe(false);
 
-    // 新后代也退出且 stdio 放手 → 血缘清空 + 句柄释放双信号,下一轮确认后收口
     state.gitCb!(new Error('killed'), '', '');
     state.psTable = [];
     await vi.advanceTimersByTimeAsync(250);
@@ -491,7 +1211,6 @@ describe('gitExec timeoutMs', () => {
     setPlatform('win32');
     const state = installExecFileMock();
     state.psTable = [{ ProcessId: 5001, ParentProcessId: 4242, CreationDate: '/Date(1)/' }];
-    // 从第 2 次查询(首轮轮询)起模拟 WMI 卡顿 600ms(> 250ms 轮询间隔)
     state.psDelayFromCall = 2;
     state.psDelayMs = 600;
     mocks.killProcessTree.mockImplementation(
@@ -502,10 +1221,8 @@ describe('gitExec timeoutMs', () => {
     probe(p);
     vi.advanceTimersByTime(1000);
     await flushMicrotasks();
-    expect(state.psCalls).toBe(2); // 杀前血缘快照 + 树杀收尾后的首轮查询(在途,延迟应答)
+    expect(state.psCalls).toBe(2);
 
-    // 首轮轮询 t≈+600 才完成,+850 启动第二轮(其应答 +1450);若是 setInterval
-    // 会在 250/500/750/1000 不断叠加新查询
     await vi.advanceTimersByTimeAsync(1_000);
     expect(state.psCalls).toBe(3);
   });
@@ -525,7 +1242,6 @@ describe('gitExec timeoutMs', () => {
     });
     vi.advanceTimersByTime(1000);
     await flushMicrotasks();
-    // trackedKeys 为空不等于树已退净:血缘不可见的孤儿可能仍持有继承句柄
     expect(s.settled).toBe(false);
 
     state.gitCb!(new Error('killed'), '', '');
@@ -535,8 +1251,6 @@ describe('gitExec timeoutMs', () => {
   it('Windows 中间父在快照前已亡 → 其孤儿后代血缘不可见,靠 stdio 信号封堵不误判', async () => {
     setPlatform('win32');
     const state = installExecFileMock();
-    // 快照时 git.exe(4242)还在,但 credential helper(5002)的父 4700 已退出:
-    // 5002 的 ppid 链断裂,血缘追踪不到它
     state.psTable = [
       { ProcessId: 4242, ParentProcessId: 100, CreationDate: '/Date(0)/' },
       { ProcessId: 5002, ParentProcessId: 4700, CreationDate: '/Date(3)/' },
@@ -552,13 +1266,10 @@ describe('gitExec timeoutMs', () => {
     });
     vi.advanceTimersByTime(1000);
     await flushMicrotasks();
-    // 树杀后 git.exe 消失,血缘集清空——但 5002(孤儿)仍在且持有继承的 stdio:
-    // 不得判 terminated
     state.psTable = [{ ProcessId: 5002, ParentProcessId: 4700, CreationDate: '/Date(3)/' }];
     await vi.advanceTimersByTimeAsync(250);
     expect(s.settled).toBe(false);
 
-    // 孤儿退出并放开 stdio → 双信号满足,收口
     state.gitCb!(new Error('killed'), '', '');
     await expectation;
   });
@@ -566,7 +1277,7 @@ describe('gitExec timeoutMs', () => {
   it('Windows 进程表不可用 → 降级 stdio 放手信号收口', async () => {
     setPlatform('win32');
     const state = installExecFileMock();
-    state.psTable = null; // PowerShell 查询失败
+    state.psTable = null;
     mocks.killProcessTree.mockImplementation(
       (_pid: number, _child: unknown, onSettled?: () => void) => onSettled?.(),
     );
@@ -606,7 +1317,7 @@ describe('gitExec timeoutMs', () => {
   it('Windows 血缘快照挂死 → 独立短预算(1s)失效后树杀仍在总看门狗到期前启动', async () => {
     setPlatform('win32');
     const state = installExecFileMock();
-    state.psHangUntilTimeout = true; // WMI 挂死:快照只能靠自身 timeout 结束
+    state.psHangUntilTimeout = true;
     mocks.killProcessTree.mockImplementation(
       (_pid: number, _child: unknown, onSettled?: () => void) => onSettled?.(),
     );
@@ -618,15 +1329,12 @@ describe('gitExec timeoutMs', () => {
     });
     vi.advanceTimersByTime(1000);
     await flushMicrotasks();
-    // 快照使用独立短预算,不与总看门狗(3s)同预算
     expect(state.psTimeouts[0]).toBe(1_000);
     expect(mocks.killProcessTree).not.toHaveBeenCalled();
 
-    // 快照 1s 到点失败 → 树杀立刻启动,距总看门狗(+3s)还有 2s 余量
     await vi.advanceTimersByTimeAsync(1_000);
     expect(mocks.killProcessTree).toHaveBeenCalledWith(4242, state.child, expect.any(Function));
 
-    // 进程表不可用 → 降级 stdio 等待;放手后按 cleanup unconfirmed 收口
     state.gitCb!(new Error('killed'), '', '');
     await expectation;
   });
@@ -636,7 +1344,6 @@ describe('gitExec timeoutMs', () => {
     const state = installExecFileMock();
     state.psTable = [{ ProcessId: 5001, ParentProcessId: 4242, CreationDate: '/Date(1)/' }];
     mocks.killProcessTree.mockImplementation(() => {
-      /* 收尾回调永不触发:看门狗必须先于树杀武装,否则 Promise 永悬 */
     });
 
     const p = gitExec(['fetch'], '/repo', { timeoutMs: 1000 });
@@ -660,19 +1367,16 @@ describe('gitExec timeoutMs', () => {
     const s = probe(p);
     const expectation = expect(p).rejects.toBeInstanceOf(GitExecError);
 
-    // 直接 git 进程已退出(exit ≠ 组清空),组里的 git-remote-http 仍存活
     state.child.exitCode = 0;
     vi.advanceTimersByTime(500);
     await flushMicrotasks();
     expect(state.gitOpts?.detached).toBe(true);
     expect(group.signals).toContain('SIGTERM');
-    // 组未清空 → 不许收口,后续 rev-parse/createWorktree 不得与幸存后代并发
     expect(s.settled).toBe(false);
-    vi.advanceTimersByTime(300); // 几个轮询周期后依旧存活 → 仍不收口
+    vi.advanceTimersByTime(300);
     await flushMicrotasks();
     expect(s.settled).toBe(false);
 
-    // 后代终于退出,组清空 → 下一个轮询周期收口
     group.alive = false;
     vi.advanceTimersByTime(100);
     await expectation;
@@ -682,7 +1386,7 @@ describe('gitExec timeoutMs', () => {
   it('POSIX 宽限期到点整组 SIGKILL → 硬杀后组仍在(将死进程)不立即收口,组消失才收口', async () => {
     setPlatform('linux');
     const state = installExecFileMock();
-    const { group } = installProcessKillMock(); // group.alive 始终 true
+    const { group } = installProcessKillMock();
     mocks.killProcessTree.mockImplementation(
       (_pid: number, _child: unknown, onSettled?: () => void) => onSettled?.(),
     );
@@ -695,13 +1399,11 @@ describe('gitExec timeoutMs', () => {
     await flushMicrotasks();
     expect(s.settled).toBe(false);
 
-    // 宽限期到点 → 整组硬杀;SIGKILL 发送成功 ≠ 组已消失,仍不许收口
     vi.advanceTimersByTime(1_500);
     await flushMicrotasks();
     expect(mocks.killProcessTree).toHaveBeenCalledWith(4242, state.child, expect.any(Function));
     expect(s.settled).toBe(false);
 
-    // 将死进程被内核回收、组消失 → 轮询确认后收口
     group.alive = false;
     vi.advanceTimersByTime(100);
     await expectation;
@@ -710,7 +1412,7 @@ describe('gitExec timeoutMs', () => {
   it('POSIX 硬杀后组始终不消失(不可杀进程)→ 入口看门狗按 cleanup unconfirmed 收口,不永悬', async () => {
     setPlatform('linux');
     installExecFileMock();
-    installProcessKillMock(); // group.alive 始终 true
+    installProcessKillMock();
     mocks.killProcessTree.mockImplementation(
       (_pid: number, _child: unknown, onSettled?: () => void) => onSettled?.(),
     );
@@ -770,8 +1472,6 @@ describe('gitExec timeoutMs', () => {
 
     vi.advanceTimersByTime(500);
     await flushMicrotasks();
-    // leader 退出、stdio 关闭 → execFile 回调到了,但 credential helper 还活着:
-    // 回调不得抢先 settle,否则调用方与幸存后代并发争锁
     state.gitCb!(new Error('killed'), '', '');
     await flushMicrotasks();
     expect(s.settled).toBe(false);
@@ -795,7 +1495,6 @@ describe('gitExec timeoutMs', () => {
     vi.advanceTimersByTime(100);
     await expectation;
 
-    // 后代进程终于释放 stdio,回调姗姗来迟——结果必须仍是超时错误,且不抛未处理异常
     expect(() => state.gitCb!(null, 'late-output', '')).not.toThrow();
   });
 
@@ -811,10 +1510,6 @@ describe('gitExec timeoutMs', () => {
 });
 
 describe('gitExec dubious-ownership safe.directory', () => {
-  /**
-   * 只按调用顺序捕获每次 git execFile 的 args 与回调(不 spawn 真进程),
-   * 供 dubious-ownership 的「幂等 add + 重试一次」路径逐步驱动。
-   */
   function installSequenceMock() {
     const calls: string[][] = [];
     const cbs: ExecCb[] = [];
@@ -833,9 +1528,6 @@ describe('gitExec dubious-ownership safe.directory', () => {
     for (let i = 0; i < 20; i += 1) await Promise.resolve();
   }
 
-  // PR #6544: caller deadlines must include ownership repair, not restart for
-  // config/read/add/retry. Existing timeoutMs tests cover only individual steps.
-  // Production entry gitExec, unit tier: virtual 4999ms realpath + slow repair.
   it.each(['read', 'add', 'retry'])('shares the absolute deadline through ownership %s', async (stage) => {
     setPlatform('linux');
     const { calls, cbs } = installSequenceMock();
@@ -971,20 +1663,16 @@ describe('gitExec dubious-ownership safe.directory', () => {
     cbs[0](new Error('boom'), '', "fatal: detected dubious ownership in repository at '/repo'");
     await flushDeep();
 
-    // read+add 必须包在跨进程锁里, 保证并发实例下仍是原子的
     expect(mocks.withCrossProcessLock).toHaveBeenCalledTimes(1);
 
-    // 读取现有 safe.directory → 未配置(exit 1)按空处理
     expect(calls[1]).toEqual(['config', '--global', '--get-all', 'safe.directory']);
     cbs[1](Object.assign(new Error('exit 1'), { code: 1 }), '', '');
     await flushDeep();
 
-    // 尚不存在 → 幂等 add 一次
     expect(calls[2]).toEqual(['config', '--global', '--add', 'safe.directory', '/repo']);
     cbs[2](null, '', '');
     await flushDeep();
 
-    // 重试原命令
     expect(calls[3]).toEqual(['status']);
     cbs[3](null, 'ok', '');
     await expect(p).resolves.toEqual({ stdout: 'ok', stderr: '' });
@@ -1001,7 +1689,6 @@ describe('gitExec dubious-ownership safe.directory', () => {
     cbs[1](null, '/repo\n', '');
     await flushDeep();
 
-    // 已存在 → 跳过 --add, 直接重试
     expect(calls[2]).toEqual(['status']);
     cbs[2](null, 'ok', '');
     await expect(p).resolves.toEqual({ stdout: 'ok', stderr: '' });
@@ -1016,13 +1703,11 @@ describe('gitExec dubious-ownership safe.directory', () => {
     await flushDeep();
 
     expect(calls[1]).toEqual(['config', '--global', '--get-all', 'safe.directory']);
-    // 读取错误(exit 3 = 配置文件损坏/锁冲突)不得被当成「未配置」,后续 --add 不得发生
     const readErr = Object.assign(new Error('bad config'), { code: 3 });
     cbs[1](readErr, '', 'error: could not lock config file');
     await flushDeep();
 
     expect(calls.some((a) => a.includes('--add'))).toBe(false);
-    // 原 dubious-ownership 错误上抛(不再重试)
     await expect(p).rejects.toMatchObject({
       stderr: expect.stringContaining('dubious ownership'),
     });
@@ -1038,7 +1723,6 @@ describe('gitExec dubious-ownership safe.directory', () => {
     cbs[0](new Error('boom'), '', "fatal: detected dubious ownership in repository at '/repo'");
     await flushDeep();
 
-    // 锁未拿到 → 不得执行任何 config 读写, 原 dubious-ownership 错误上抛
     expect(calls).toEqual([['status']]);
     await expect(p).rejects.toMatchObject({
       stderr: expect.stringContaining('dubious ownership'),
@@ -1081,21 +1765,18 @@ describe('lowPriority OS process scheduling', () => {
       setPlatform(platform);
       const prioritySpy = vi.spyOn(os, 'setPriority').mockImplementation(() => {});
       try {
-        // Default call does not touch process priority.
         const normal = installExecFileMock();
         const pNormal = gitExec(['status'], '/repo');
         normal.gitCb!(null, '', '');
         await pNormal;
         expect(prioritySpy).not.toHaveBeenCalled();
 
-        // Explicit lowPriority: true sets PRIORITY_BELOW_NORMAL.
         const explicit = installExecFileMock();
         const pExplicit = gitExec(['status'], '/repo', { lowPriority: true });
         expect(prioritySpy).toHaveBeenCalledWith(4242, os.constants.priority.PRIORITY_BELOW_NORMAL);
         explicit.gitCb!(null, '', '');
         await pExplicit;
 
-        // AsyncLocalStorage scope applies automatically; lowPriority: false opts out.
         prioritySpy.mockClear();
         await runWithLowPriorityGit(async () => {
           const scoped = installExecFileMock();
@@ -1135,9 +1816,6 @@ describe('lowPriority OS process scheduling', () => {
   });
 });
 
-// Unit tier: verify spawnEnoentDiagnosticLevel quiets expected missing-git ENOENT
-// only when requested by read-only probes, never masking write-path ENOENT or
-// non-ENOENT execution anomalies (EACCES, timeout), and verify gitAvailableEpoch.
 describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
   it.each([
     { level: undefined, expectWarn: true, expectInfo: false },
@@ -1166,6 +1844,22 @@ describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
     },
   );
 
+  it('only logs allowlisted Git subcommands after configuration flags', async () => {
+    setPlatform('win32');
+    for (const [name, expected] of [['status', 'status'], ['private-argument', 'other']]) {
+      const state = installExecFileMock();
+      const read = gitExec(['-c', 'key=private-value', name, 'private-path'], '/repo', {
+        disableAutoMaintenance: true, lowPriority: true,
+      });
+      state.gitCb!(Object.assign(new Error('failed'), { code: 'EACCES' }), '', '');
+      await expect(read).rejects.toMatchObject({ exitCode: null });
+      expect(mocks.logger.warn).toHaveBeenLastCalledWith(
+        'execFile call failed', expect.objectContaining({ gitCommand: expected, lowPriority: true }),
+      );
+    }
+    expect(JSON.stringify(mocks.logger.warn.mock.calls)).not.toContain('private-');
+  });
+
   it('keeps non-ENOENT spawn errors and timeouts at warn even when ENOENT is downgraded', async () => {
     setPlatform('win32');
     const state = installExecFileMock();
@@ -1180,7 +1874,7 @@ describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
     await expect(pendingEacces).rejects.toMatchObject({ exitCode: null, cause: { code: 'EACCES' } });
     expect(mocks.logger.warn).toHaveBeenCalledWith(
       'execFile call failed',
-      expect.objectContaining({ source: 'worktree.git', code: 'EACCES', syscall: 'spawn' }),
+      expect.objectContaining({ source: 'worktree.git', gitCommand: 'rev-parse', code: 'EACCES', syscall: 'spawn' }),
     );
     expect(mocks.logger.info).not.toHaveBeenCalled();
 
@@ -1198,7 +1892,7 @@ describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
     await settledTimeout;
     expect(mocks.logger.warn).toHaveBeenCalledWith(
       'execFile call failed',
-      expect.objectContaining({ source: 'worktree.git' }),
+      expect.objectContaining({ source: 'worktree.git', gitCommand: '--version', timedOut: true }),
     );
   });
 
@@ -1217,5 +1911,116 @@ describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
     errState.gitCb!(Object.assign(new Error('exit 128'), { code: 128 }), '', 'fatal: not a git repository');
     await expect(nonZero).rejects.toMatchObject({ exitCode: 128 });
     expect(getGitAvailableEpoch()).toBe(initial + 2);
+  });
+
+  it('streams CR/LF-delimited stderr lines via onStderrLine and flushes trailing tail on close', async () => {
+    setPlatform('linux');
+    const state = installExecFileMock();
+    const lines: string[] = [];
+    const pending = gitExec(['multibox', 'add', '/wt', 'main'], '/repo', {
+      onStderrLine: (line) => {
+        lines.push(line);
+        if (line.includes('throw-test')) throw new Error('listener boom');
+      },
+    });
+    state.child.stderr.emit('data', Buffer.from('multibox: cloning 10 files ...\rmultibox: 50.0%'));
+    state.child.stderr.emit('data', Buffer.from('  5/10 files\nthrow-test\nmultibox: checking out ...'));
+    state.child.stdout.emit('data', Buffer.from('{"ok":true}\n'));
+    state.child.emit('close', 0, null);
+    await expect(pending).resolves.toMatchObject({ stdout: '{"ok":true}\n' });
+    expect(lines).toEqual([
+      'multibox: cloning 10 files ...',
+      'multibox: 50.0%  5/10 files',
+      'throw-test',
+      'multibox: checking out ...',
+    ]);
+  });
+
+  it('enables long paths for the requested Windows checkout only', async () => {
+    setPlatform('win32');
+    const args = ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'];
+    const state = installExecFileMock();
+    const pending = gitExec(args, '/repo', { disableAutoMaintenance: true, enableLongPaths: true });
+    state.gitCb!(null, '', '');
+    await pending;
+    expect(mocks.execFile).toHaveBeenCalledWith(
+      'git',
+      ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.longpaths=true', ...args],
+      expect.objectContaining({ cwd: '/repo', windowsHide: true }),
+      expect.any(Function),
+    );
+
+    const normal = installExecFileMock();
+    const next = gitExec(args, '/repo');
+    normal.gitCb!(null, '', '');
+    await next;
+    expect(mocks.execFile).toHaveBeenLastCalledWith('git', args, expect.any(Object), expect.any(Function));
+  });
+
+  it('leaves checkout arguments unchanged for long paths on POSIX', async () => {
+    setPlatform('linux');
+    const state = installExecFileMock();
+    const args = ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'];
+    const pending = gitExec(args, '/repo', { enableLongPaths: true });
+    state.child.emit('close', 0, null);
+    await pending;
+    expect(mocks.spawn).toHaveBeenCalledWith('git', args, expect.objectContaining({ cwd: '/repo' }));
+  });
+
+  it('prepends core.fsmonitor overrides when disableFsMonitor is set alongside disableAutoMaintenance', async () => {
+    setPlatform('linux');
+    const state = installExecFileMock();
+    const pending = gitExec(['status', '--porcelain=v1', '-z'], '/repo', {
+      disableAutoMaintenance: true,
+      disableFsMonitor: true,
+    });
+    expect(mocks.spawn).toHaveBeenCalledWith(
+      'git',
+      [
+        '-c',
+        'gc.auto=0',
+        '-c',
+        'maintenance.auto=false',
+        '-c',
+        'core.fsmonitor=',
+        '-c',
+        'core.useBuiltinFSMonitor=false',
+        'status',
+        '--porcelain=v1',
+        '-z',
+      ],
+      expect.objectContaining({ cwd: '/repo', detached: true }),
+    );
+    state.child.emit('close', 0, null);
+    await expect(pending).resolves.toEqual({ stdout: '', stderr: '' });
+  });
+
+  it('forces the builtin fsmonitor for reuse so a repo-configured fsmonitor hook never runs', async () => {
+    setPlatform('linux');
+    const state = installExecFileMock();
+    const pending = gitExec(['status', '--porcelain'], '/repo', { reuseBuiltinFsMonitor: true });
+    expect(mocks.spawn).toHaveBeenCalledWith(
+      'git',
+      ['-c', 'core.fsmonitor=true', 'status', '--porcelain'],
+      expect.objectContaining({ cwd: '/repo' }),
+    );
+    state.child.emit('close', 0, null);
+    await expect(pending).resolves.toEqual({ stdout: '', stderr: '' });
+  });
+
+  it('lets disableFsMonitor win over reuse so hardened read-only callers stay fsmonitor-free', async () => {
+    setPlatform('linux');
+    const state = installExecFileMock();
+    const pending = gitExec(['status', '--porcelain'], '/repo', {
+      disableFsMonitor: true,
+      reuseBuiltinFsMonitor: true,
+    });
+    expect(mocks.spawn).toHaveBeenCalledWith(
+      'git',
+      ['-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false', 'status', '--porcelain'],
+      expect.objectContaining({ cwd: '/repo' }),
+    );
+    state.child.emit('close', 0, null);
+    await expect(pending).resolves.toEqual({ stdout: '', stderr: '' });
   });
 });

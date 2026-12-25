@@ -1,4 +1,5 @@
 import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
+import { activeCompanionCloud } from '../../companion-cloud/runtime.js';
 
 import { searchConversations } from '../conversationSearch.js';
 import type {
@@ -16,6 +17,8 @@ const SEMANTIC_MODE_VALUES = ['hybrid', 'keyword'] as const;
 const STATUS_VALUES = ['active', 'archived', 'all'] as const;
 const AGENT_VALUES = ['all', 'cc', 'codex', 'pi', 'acp'] as const;
 const LAST_ACTIVITY_VALUES = ['all', '1d', '3d', '7d', '30d'] as const;
+
+const CLOUD_GLOBAL_SEARCH_TIMEOUT_MS = 2_500;
 
 export async function executeConversationSearch(payload: unknown) {
     const body = requireObject(payload, 'payload');
@@ -44,22 +47,25 @@ export async function executeConversationSearch(payload: unknown) {
       filters,
       unnamedLabel,
     };
-    return isDeviceLinkInvoke()
-      ? searchConversations(request, { remoteVisibleOnly: true })
+    if (isDeviceLinkInvoke()) {
+      return searchConversations(request, { remoteVisibleOnly: true });
+    }
+    const runtime = activeCompanionCloud();
+    return runtime
+      ? searchConversations(request, {
+        searchCloudCompanions: async (botIds, searchQuery) => {
+          if (botIds.length === 0) return [];
+          const result = await runtime.searchLocalRooms(botIds, searchQuery, {
+            timeoutMs: CLOUD_GLOBAL_SEARCH_TIMEOUT_MS,
+          });
+          return result.hits;
+        },
+      })
       : searchConversations(request);
 }
 
-/** i18n 文案不可能有这么长;超限说明调用方拼错了,宁可报错也不静默截断(见下)。 */
 const UNNAMED_LABEL_MAX_LENGTH = 120;
 
-/**
- * 「尚未起名」会话的显示文案(renderer 已解析的 i18n 值)。
- *
- * 必须原样转发,不能截断也不能替换:main 用它算标题匹配与 `titleMatchIndices`、
- * renderer 用同一个串渲染结果行,两端逐字一致才能保证高亮下标对齐。这里一旦悄悄改动
- * 或漏传,表现就是「搜界面上看得见的文案搜不到、搜内部哨兵反而命中」——
- * 本轮 review 抓到的正是漏传(PR #1031)。
- */
 function parseUnnamedLabel(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string') {
@@ -72,8 +78,6 @@ function parseUnnamedLabel(value: unknown): string | undefined {
       `unnamedLabel must be at most ${UNNAMED_LABEL_MAX_LENGTH} characters`,
     );
   }
-  // 刻意**不 trim**:renderer 渲染时用的是 t() 的原串,这里改一个字符就会让两端的
-  // 命中下标错位。只用 trim 判空,转发的仍是原值。
   return value;
 }
 

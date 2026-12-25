@@ -1,12 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * RunList — the Subagent panel's list view.
- *
- * One card per durable run, grouped Running / Finished. A row is a 12px
- * container (DESIGN.md §5) that fills on hover; status is icon-only per the
- * product ruling, so the row's three text lines are title / summary / meta and
- * the corner carries the last-update time.
- */
 
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';

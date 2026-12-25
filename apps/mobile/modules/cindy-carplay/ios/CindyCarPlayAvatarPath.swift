@@ -1,8 +1,5 @@
 import Foundation
 
-/// Validates local `file://` avatar paths before CarPlay decodes them. Only files inside the
-/// app bundle or app caches directory within a strict byte ceiling are accepted; network URLs,
-/// symlinks escaping those roots, and traversal paths are rejected.
 enum CindyCarPlayAvatarPath {
   static let maxFileBytes = 5 * 1024 * 1024
 

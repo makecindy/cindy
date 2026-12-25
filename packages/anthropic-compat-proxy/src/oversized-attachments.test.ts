@@ -39,7 +39,6 @@ describe('overflow-only attachment recovery', () => {
       { role: 'user', content: [{ type: 'input_text', text: 'Compare these' }, image()] },
     ] };
     const f = await fixture(value);
-    // Backslashes need JSON decoding even when this test runs on a POSIX host.
     const savedPath = path.join(f.dir, 'saved\\nested', 'saved.png');
     await mkdir(path.dirname(savedPath), { recursive: true });
     const saved: Buffer[] = [];
@@ -110,7 +109,6 @@ describe('overflow-only attachment recovery', () => {
   });
 
   it('decodes padding split across read chunks', async () => {
-    // Header + base64 has its two padding bytes on either side of the 64 KiB boundary.
     const header = 'data:image/x-webp;base64,';
     const bytes = Buffer.alloc(98_284, 1);
     const padded = `${header}${bytes.toString('base64')}`;
@@ -171,7 +169,6 @@ it('does not commit staged files when the recovered request still cannot fit', a
   expect(commit).not.toHaveBeenCalled();
 });
 
-// #7055: a WebSocket request is a single in-memory message, not a request stream.
 it('recovers an in-memory message within the target, oldest attachment first, and drops its spool', async () => {
   const message = Buffer.from(JSON.stringify({ input: [image(), image(), image()] }));
   const target = message.length - 100_000;

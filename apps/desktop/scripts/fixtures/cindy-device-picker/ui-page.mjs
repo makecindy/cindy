@@ -23,7 +23,6 @@ const roster = {
 };
 const data = 'window.__uiPage.ctx.data';
 
-/** DESIGN.md compact Cindy device navigation (replaces the former verify-device-picker.cjs). */
 export default {
   name: 'device-picker',
   entry: './device-picker-fixture.tsx',
@@ -74,7 +73,6 @@ export default {
     assert.equal(box.height, 24, 'trigger keeps 24px height');
     assert.ok(box.x + box.width <= rowBox.x + rowBox.width - 10, 'picker stays inside the row');
     if (!long) {
-      // Compact = exactly its label, unread dot and chevron, in every locale.
       const { actual, natural } = await trigger.evaluate((el) => {
         const actual = el.getBoundingClientRect().width;
         const previous = el.style.width;
@@ -95,7 +93,6 @@ export default {
       );
       assert.equal(await trigger.getAttribute('title'), longName, 'truncated name keeps its title');
     }
-    // Blank row area opens the chat once and never the menu.
     await page.mouse.click(
       long ? rowBox.x + rowBox.width - 4 : box.x + box.width + 12,
       box.y + box.height / 2,

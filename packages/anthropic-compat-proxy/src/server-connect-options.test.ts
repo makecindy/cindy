@@ -4,8 +4,6 @@ import { closeTestConnections, fetchOverTestConnections as fetch, listenOnAvaila
 import { createEncryptedContentRecoveryRule } from './transform.js';
 import type { ProxyHandle } from './types.js';
 
-// 捕获 proxy → upstream 转发请求的 options(测试客户端用 fetch/undici,不走 node:http,
-// 所以这里只会收到 forward() 的出站请求)。
 const capturedOptions: Array<Record<string, unknown>> = [];
 let testSocketTimeoutMs: number | undefined;
 let socketTimeouts = 0;
@@ -16,8 +14,6 @@ vi.mock('node:http', async (importOriginal) => {
     ...actual,
     request: ((options: Record<string, unknown>, ...rest: unknown[]) => {
       capturedOptions.push(options);
-      // Accelerate only the timeout the proxy actually supplied. Keep real TCP,
-      // Node's inactivity timer and every request/response event intact.
       const effectiveOptions = testSocketTimeoutMs !== undefined && Number(options.timeout) > 0
         ? { ...options, timeout: testSocketTimeoutMs }
         : options;
@@ -67,8 +63,6 @@ describe('anthropic-compat-proxy upstream connect options', () => {
 
     expect(capturedOptions.length).toBeGreaterThan(0);
     const opts = capturedOptions[0];
-    // Node 默认的 autoSelectFamilyAttemptTimeout 只有 250ms,高延迟网络下会把上游连接
-    // 全部砍成 AggregateError;转发请求必须显式带上放宽后的值,丢掉这个选项即回归。
     expect(opts.autoSelectFamilyAttemptTimeout).toBe(2500);
     expect(opts.timeout).toBe(10 * 60 * 1000);
   });
@@ -98,7 +92,6 @@ describe('anthropic-compat-proxy upstream connect options', () => {
           res.writeHead(200, { 'content-type': 'text/event-stream' });
           res.flushHeaders();
           if (phase === 'partial SSE') res.write(event);
-          // Leave TCP open without ending or emitting more bytes.
         });
       });
       const port = await listenOnAvailableLoopbackPort(upstream);
@@ -120,8 +113,6 @@ describe('anthropic-compat-proxy upstream connect options', () => {
       const response = await send();
       if (phase === 'partial SSE') {
         expect(response.status).toBe(200);
-        // Once SSE is committed it must fail as a truncated stream, not end
-        // successfully or append a synthetic successful terminal event.
         await expect(response.text()).rejects.toThrow();
       } else {
         expect(response.status).toBe(502);

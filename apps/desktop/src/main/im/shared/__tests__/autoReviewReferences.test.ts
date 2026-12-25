@@ -57,7 +57,6 @@ describe('hookReplyTarget', () => {
         ],
       }),
     ).toEqual({ author: 'bob', text: 'unrelated newer message' });
-    // Telegram: the server sends exactly the replied-to message, without ids.
     expect(hookReplyTarget({ threadContext: [{ author: '群友', text: '看这个新闻' }] })).toEqual({
       author: '群友',
       text: '看这个新闻',
@@ -100,6 +99,24 @@ describe('read-only managed attachment paths', () => {
     });
     expect(refs).toEqual({
       readOnlyAttachmentPaths: [macBlob],
+    });
+  });
+
+  it('supports sharded two-hex cindy-media blob paths on macOS and Windows while rejecting invalid shards', () => {
+    const shardedMac = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/a1/a1b2c3d4.mp4';
+    const shardedWin = 'C:\\Users\\alice\\AppData\\Roaming\\Cindy\\cindy-media\\blobs\\f0\\f0e1d2c3.jpg';
+    const projected = projectAutoReviewUserReferences({
+      readOnlyAttachmentPaths: [
+        shardedMac,
+        shardedWin,
+        '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/zz/not-hex.mp4',
+        '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/a1/no-ext',
+        '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/a1',
+        '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/a1/../../local.db',
+      ],
+    });
+    expect(projected).toEqual({
+      readOnlyAttachmentPaths: [shardedMac, shardedWin],
     });
   });
 

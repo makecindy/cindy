@@ -29,14 +29,6 @@ export type LiteLlmAudioFileTranscriptionInput = {
   fileName?: string;
 };
 
-/**
- * LiteLLM/XD Gateway transcription provider.
- *
- * The current gateway exposes OpenAI-compatible batch transcription at
- * /v1/audio/transcriptions, not ElevenLabs realtime websocket. This provider
- * keeps credentials and network IO in main and emits the final transcript as a
- * stable ASR event when the user clicks Stop.
- */
 export class LiteLlmTranscriptionProvider implements AsrProvider {
   private readonly proxyApiKey: string;
   private readonly baseUrl: string;
@@ -128,8 +120,6 @@ export async function transcribeLiteLlmAudioFile(input: LiteLlmAudioFileTranscri
     body: form,
   });
 
-  // proxyApiKey is the Cindy AI key sent to the Cindy gateway. Report on the status
-  // before reading the body so an interrupted body read cannot drop the report.
   if (response.status === 401) reportCindyGatewayKeyRejected(input.proxyApiKey);
   const text = await response.text();
   let parsed: unknown;
@@ -152,7 +142,7 @@ function joinProxyPath(baseUrl: string, endpointPath: string): string {
   return `${baseUrl.trim().replace(/\/+$/, '')}/${endpointPath.trim().replace(/^\/+/, '')}`;
 }
 
-function fileNameForMimeType(mimeType: string | undefined): string {
+export function fileNameForMimeType(mimeType: string | undefined): string {
   if (mimeType === 'audio/wav' || mimeType === 'audio/wave' || mimeType === 'audio/x-wav') return 'dictation.wav';
   if (mimeType === 'audio/mp4' || mimeType === 'audio/m4a' || mimeType === 'audio/x-m4a') return 'dictation.m4a';
   if (mimeType === 'audio/mpeg') return 'dictation.mp3';
@@ -161,7 +151,7 @@ function fileNameForMimeType(mimeType: string | undefined): string {
   return 'dictation.bin';
 }
 
-function makePcm16Wav(pcm: Buffer, sampleRate: number): Buffer {
+export function makePcm16Wav(pcm: Buffer, sampleRate: number): Buffer {
   const channels = 1;
   const bitsPerSample = 16;
   const byteRate = sampleRate * channels * (bitsPerSample / 8);
@@ -185,7 +175,7 @@ function makePcm16Wav(pcm: Buffer, sampleRate: number): Buffer {
   return Buffer.concat([header, pcm]);
 }
 
-function transcriptionErrorMessage(parsed: unknown, raw: string, status: number): string {
+export function transcriptionErrorMessage(parsed: unknown, raw: string, status: number): string {
   if (isRecord(parsed)) {
     const detail = parsed.detail;
     if (typeof detail === 'string') return detail;
@@ -196,6 +186,6 @@ function transcriptionErrorMessage(parsed: unknown, raw: string, status: number)
   return raw.trim() || `Transcription failed with HTTP ${status}`;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }

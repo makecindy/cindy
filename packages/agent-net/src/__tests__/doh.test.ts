@@ -1,16 +1,7 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：跨平台无 Node 依赖的 `resolveUdpServerPortable` / `resolveHostViaFetchDoh` / `isFakeIp` / `parseDohIpv4`
- *   （被 Desktop `stun.ts` 与 Mobile `agentNetRuntime.ts` 共用），验证普通/局域网域名直通不走外部 DoH、Fake-IP `198.18.0.0/15` 经直连 IP DoH 避让、
- *   以及 DoH 失败或系统 DNS 超时时的安全回退。
- * - Bug／规则依据：透明代理 Fake-IP 避让规则（Desktop `stun.ts` 2026-11-22），同步覆盖移动端 STUN 与中转 UDP 解析。
- * - 现有覆盖缺口：此前仅测试 Node 侧 `stun.ts`，缺少跨平台 fetch-based DoH 竞速与私有局域网直通测试。
- * - 最小失败输入：正常/局域网解析、`198.18.0.42` 命中 Fake-IP、单 DoH 500 竞速回退与超时回退。
- * - tier：unit（全内存 mock fetch，实测 < 20ms）。
- */
 import { describe, expect, it, vi } from 'vitest';
 import {
-  isFakeIp, isIpv4Literal, parseDohIpv4, resolveHostViaFetchDoh, resolveUdpServerPortable, splitHostPort,
+  isFakeIp, isIpv4Literal, parseDohIpv4, parseDohIpv4All, resolveHostViaFetchDoh, resolveHostsViaFetchDoh,
+  resolveUdpServerCandidatesPortable, resolveUdpServerPortable, selectRelayServerAddress, splitHostPort,
 } from '../doh.js';
 
 describe('portable Fake-IP and DoH UDP server resolution', () => {
@@ -36,8 +27,20 @@ describe('portable Fake-IP and DoH UDP server resolution', () => {
         { type: 5, data: 'alias.example.' },
         { type: 1, data: '198.18.1.2' },
         { type: 1, data: '203.0.113.42' },
+        { type: 1, data: '198.51.100.88' },
+        { type: 1, data: '203.0.113.42' },
       ],
     }))).toBe('203.0.113.42');
+    expect(parseDohIpv4All(JSON.stringify({
+      Status: 0,
+      Answer: [
+        { type: 5, data: 'alias.example.' },
+        { type: 1, data: '198.18.1.2' },
+        { type: 1, data: '203.0.113.42' },
+        { type: 1, data: '198.51.100.88' },
+        { type: 1, data: '203.0.113.42' },
+      ],
+    }))).toEqual(['203.0.113.42', '198.51.100.88']);
     expect(parseDohIpv4(JSON.stringify({ Status: 3, Answer: [{ type: 1, data: '203.0.113.42' }] }))).toBeNull();
     expect(parseDohIpv4('not-json')).toBeNull();
   });
@@ -59,28 +62,41 @@ describe('portable Fake-IP and DoH UDP server resolution', () => {
       if (target.startsWith('https://223.5.5.5/')) {
         return new Response('server error', { status: 500 });
       }
-      return new Response(JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '198.51.100.77' }] }), { status: 200 });
+      return new Response(JSON.stringify({
+        Status: 0,
+        Answer: [
+          { type: 1, data: '198.51.100.77' },
+          { type: 1, data: '203.0.113.88' },
+          { type: 1, data: '198.51.100.77' },
+        ],
+      }), { status: 200 });
     }) as unknown as typeof fetch;
 
     expect(await resolveUdpServerPortable('relay.example.com:3478', {
       systemLookup: async () => '198.18.0.42',
       fetchImpl: fetchMock,
     })).toBe('198.51.100.77:3478');
+    expect(await resolveUdpServerCandidatesPortable('relay.example.com:3478', {
+      systemLookup: async () => '198.18.0.42',
+      fetchImpl: fetchMock,
+    })).toEqual(['198.51.100.77:3478', '203.0.113.88:3478']);
+    expect(await resolveHostsViaFetchDoh('relay.example.com', { fetchImpl: fetchMock })).toEqual(['198.51.100.77', '203.0.113.88']);
     expect(fetchMock).toHaveBeenCalled();
 
-    // When DoH returns no usable real IPv4, keep the system lookup result rather than throwing.
+    expect(selectRelayServerAddress('A', ['A', 'B', 'C'], true)).toBe('B');
+    expect(selectRelayServerAddress('B', ['B', 'A', 'C'], true)).toBe('C');
+    expect(selectRelayServerAddress('C', ['C', 'B', 'A'], true)).toBe('A');
+
     expect(await resolveUdpServerPortable('relay.example.com:3478', {
       systemLookup: async () => '198.19.0.12',
       resolveReal: async () => null,
     })).toBe('198.19.0.12:3478');
 
-    // When system DNS returns null or times out, return the original host:port for engine fallback.
     expect(await resolveUdpServerPortable('slow.example.com:3478', {
       systemLookup: () => new Promise<string | null>(() => undefined),
       timeoutMs: 10,
     })).toBe('slow.example.com:3478');
 
-    // Direct resolveHostViaFetchDoh aborts/returns null if all endpoints fail.
     expect(await resolveHostViaFetchDoh('relay.example.com', {
       fetchImpl: vi.fn(async () => { throw new Error('offline'); }) as unknown as typeof fetch,
       timeoutMs: 50,

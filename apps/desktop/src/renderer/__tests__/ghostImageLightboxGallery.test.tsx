@@ -1,17 +1,4 @@
 // @vitest-environment jsdom
-/**
- * ImageLightbox gallery positioning.
- *
- * Task image gallery (product rule docs/product-rules/attachment-preview.md, user decision
- * 2026-11-24): a task image browses every loaded image across turns and opens at the
- * clicked occurrence. Reply-image collection is covered in chatSessionFileContext.test.ts.
- * - Entry: ImageLightbox under the task gallery context; observable result is the
- *   "n / total" count and the header name.
- * - Gap: earlier tests only covered plugin-card ids within one message's list.
- * - Minimal failing input: before this change an image in an image+PDF message counted
- *   only that message, and the header kept the opener's filename after switching.
- * - tier: unit (jsdom component entry).
- */
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -81,16 +68,12 @@ describe('ImageLightbox gallery positioning', () => {
     expect(screen.getByText('3 / 3')).toBeTruthy();
     step('chat.media.prevImage');
     expect(screen.getByText('2 / 3')).toBeTruthy();
-    // The header names the image now shown, not the one the viewer opened on.
     expect(screen.getByText('other.png')).toBeTruthy();
     expect(screen.queryByText('again.png')).toBeNull();
     step('chat.media.nextImage');
     expect(screen.getByText('again.png')).toBeTruthy();
   });
 
-  // PR #12724 review: a task with a single image still uses the task collection, so the
-  // image does not navigate into its message's PDF. Minimal failing input: one task
-  // image in an image+PDF message showed the message's "1 / 2" navigator.
   it('keeps a task with one image on the task collection, without navigation', () => {
     const only = blob('a');
     render(

@@ -2,9 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { runProviderSharingRequest } from '../providerSharingTools.js';
 import type { ProviderShareManagementCommand } from '../../../shared/providerManagement.js';
 
-// Unit: provider-sharing.md §7/§9, owner-only member management. Existing UI
-// tests do not exercise the shared Agent/plugin projection or remote routing.
-// Minimal input is one owned member; no network, files or real accounts.
 const owned = { ready: true, includeUsage: false, shares: [{ shareId: 'share', providerId: 'anthropic', members: [
   { memberId: 'member', displayName: 'Example', status: 'active', note: 'private', devices: ['private-device'] },
 ] }] };

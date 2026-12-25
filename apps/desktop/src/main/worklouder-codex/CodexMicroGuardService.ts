@@ -22,10 +22,6 @@ interface CodexMicroGuardServiceOptions {
 
 const log = desktopMakerLogger.child('codex-micro-guard');
 
-/**
- * Cleanup-only while Codex protection is suspended (#5985). Legacy preferences
- * stay on disk, but neither startup nor IPC can reactivate global injection.
- */
 export class CodexMicroGuardService {
   private readonly platform: NodeJS.Platform;
   private readonly manager: CodexMicroGuardManager;
@@ -60,8 +56,6 @@ export class CodexMicroGuardService {
     return this.snapshot();
   }
 
-  // Keep the existing IPC contract, including stale renderer requests, without
-  // interpreting any preference as permission to resume the retired injection.
   async setEnabled(enabled: boolean): Promise<CodexMicroGuardState> {
     return enabled ? this.getState() : this.recover();
   }
@@ -88,7 +82,6 @@ export class CodexMicroGuardService {
     await this.mutation;
     if (this.disposed) return;
     this.disposed = true;
-    // Retry incomplete restoration on a normal exit as well as on next startup.
     if (this.platform === 'darwin') {
       await this.cleanup().catch(() => undefined);
     }

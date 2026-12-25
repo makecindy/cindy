@@ -23,7 +23,6 @@ import { setCustomProviders } from '../active-catalog.js';
 import { beginProviderRouteMutation, captureCodexLocalAuthPolicy } from '../provider-route.js';
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyGateway: true }) }));
 
-// Explicit opt-in: never discover a user's installed runtime or credentials.
 const binaryPath = process.env.CINDY_TEST_CODEX_BINARY;
 const logger: Logger = {
   trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {},
@@ -186,8 +185,8 @@ describe.skipIf(!binaryPath)('Desktop route transactions with real Codex app-ser
             rejectResumeRequest = false;
             params = { ...params as object, modelProvider: 'missing-fixture-provider' };
           }
-          return request.call(this, method, params, { ...opts, beforeDispatch: () => {
-            opts?.beforeDispatch?.(); if (method === 'thread/fork') acceptedForks.push(this);
+          return request.call(this, method, params, { ...opts, beforeDispatch: client => {
+            opts?.beforeDispatch?.(client); if (method === 'thread/fork') acceptedForks.push(this);
           } });
         });
         spies.push(requestSpy);
@@ -201,9 +200,6 @@ describe.skipIf(!binaryPath)('Desktop route transactions with real Codex app-ser
           const siblingHost = hostMap.get(sibling.codexHostKey ?? (retirementWindow ? 'local:external-auth' : 'local'))!;
           const connection = siblingHost.getConnectionId();
           if (window.includes('picker')) {
-            // Regression: ordinary activity can land after the route snapshot and
-            // again while the native fork awaits. Exercise the production picker
-            // closures and real Codex writer, then check one accepted send per ID.
             if (window.endsWith('-activity')) {
               const requiresTransfer = maker.requiresCodexThreadHostTransfer.bind(maker);
               spies.push(vi.spyOn(maker, 'requiresCodexThreadHostTransfer').mockImplementation(async (input) => {
@@ -402,7 +398,6 @@ describe.skipIf(!binaryPath)('Desktop route transactions with real Codex app-ser
             }
             expect(await switching).toEqual({ status: 'applied', persistedRoute: true });
             const replacement = (await storage.get('source'))!.sdkSessionId!;
-            // Review's dedicated host may exit at close, so no fork is needed then.
             expect(acceptedForks.length - before).toBe(reviewMode ? 0 : 1);
             if (!reviewMode) expect(replacement).not.toBe(original);
             expect(await readFile(rolloutPath, 'utf8')).toBe(history);
@@ -429,8 +424,6 @@ describe.skipIf(!binaryPath)('Desktop route transactions with real Codex app-ser
         return;
       }
       if (lateWindow) {
-        // Start a shared sibling first; the target will initially select that host
-        // from an unknown route, then the real Desktop transaction installs API auth.
         setCustomProviders([]);
         const sibling = await agent.startSession({ sessionId: 'sibling', model: 'fixture-model', providerId: 'cprov-fixture', workingDir });
         let resumeThreadId: string | undefined;
@@ -440,8 +433,6 @@ describe.skipIf(!binaryPath)('Desktop route transactions with real Codex app-ser
           await source.send({ type: 'user', content: 'persist fixture' }, { throwOnStartFailure: true });
           await done;
           await source.close();
-          // 0.153 retains source's writer after unsubscribe. Resume preparation
-          // starts with a released native child; the unrelated sibling stays live.
           resumeThreadId = (await agent.forkSdkSession({ sourceSdkSessionId: source.id, upToMessageId: undefined, model: 'fixture-model', providerId: 'cprov-fixture', stripEncryptedReasoning: false })).newSdkSessionId;
         }
         const hostMap = (agent as unknown as { hosts: Map<string, AppServerHost> }).hosts;
@@ -450,8 +441,8 @@ describe.skipIf(!binaryPath)('Desktop route transactions with real Codex app-ser
         const accepted: Array<{ host: AppServerHost; method: string }> = [];
         const request = AppServerHost.prototype.request;
         spies.push(vi.spyOn(AppServerHost.prototype, 'request').mockImplementation(function (this: AppServerHost, method, params, opts) {
-          const result = request.call(this, method, params, { ...opts, beforeDispatch: () => {
-            opts?.beforeDispatch?.();
+          const result = request.call(this, method, params, { ...opts, beforeDispatch: client => {
+            opts?.beforeDispatch?.(client);
             if (['thread/start', 'thread/resume'].includes(method)) accepted.push({ host: this, method });
           } });
           const pauseMethod = ['skills', 'restricted'].includes(window) ? 'skills/list'
@@ -505,7 +496,6 @@ describe.skipIf(!binaryPath)('Desktop route transactions with real Codex app-ser
           expect(accepted[0].host).not.toBe(siblingHost);
           if (reviewMode) expect(hostMap.has('local-review:late-target')).toBe(false);
           expect(spawnConfigs.at(-1)).toBe('isolated');
-          // No forced retirement or cleanup of the live sibling on the shared host.
           expect(hostMap.get('local')).toBe(siblingHost);
           expect(siblingHost.getConnectionId()).toBe(siblingConnection);
           await maker.closeSession('late-target');
@@ -556,8 +546,8 @@ describe.skipIf(!binaryPath)('Desktop route transactions with real Codex app-ser
         const acceptedForks: AppServerHost[] = [];
         const forkRequest = AppServerHost.prototype.request;
         spies.push(vi.spyOn(AppServerHost.prototype, 'request').mockImplementation(function (this: AppServerHost, method, params, opts) {
-          return forkRequest.call(this, method, params, { ...opts, beforeDispatch: () => {
-            opts?.beforeDispatch?.();
+          return forkRequest.call(this, method, params, { ...opts, beforeDispatch: client => {
+            opts?.beforeDispatch?.(client);
             if (method === 'thread/fork') acceptedForks.push(this);
           } });
         }));

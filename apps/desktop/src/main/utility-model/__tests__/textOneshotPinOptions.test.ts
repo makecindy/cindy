@@ -1,7 +1,3 @@
-/**
- * textOneshotPinOptions.test.ts — 快问快答目录钉的编码、清单构建与声明解析。
- */
-
 import { describe, expect, it } from 'vitest';
 import type { Catalog, CatalogModel, Provider } from '@cindy/model-providers';
 
@@ -186,11 +182,7 @@ describe('buildTextOneshotPinOptions', () => {
               chat('gpt-plain'),
               chat('img-1', { mode: 'image_generation' }),
               chat('codex/gpt-5.5', { mode: 'responses' }),
-              // mode 缺省 + group 是已知非聊天分类:权威判据(isChatEligible)拒,
-              // 自建宽判据曾会放行进钉档清单(钉死不回落 = 恒失败)。
               chat('seedream-5', { group: 'image' }),
-              // mode/group 都缺、id 也不认识的条目:权威判据按厂商兜底组**放行**
-              // (宁放勿拦,与新建对话清单同口径),这里如实锁定该行为。
               chat('mystery-1'),
             ],
           },
@@ -233,8 +225,6 @@ describe('buildTextOneshotPinOptions', () => {
   });
 
   it('自定义供应商:routing 禁用 / 鉴权策略不支持 / 缺上游 → 排除;结构完整 → 收', () => {
-    // group 镜像 buildUserProvider 的 custom:<id>:未知组 + 用户供应商 = 用户显式
-    // 配置的对话模型,权威判据直接放行(不再吃 id 启发式)。
     const custom = (id: string, routing: Provider['routing']) =>
       provider({
         id,
@@ -268,9 +258,6 @@ describe('buildTextOneshotPinOptions', () => {
   });
 
   it('自定义供应商 wire 与执行侧出线不一致的组合不进清单', () => {
-    // 执行侧:claude-code 恒发 anthropic-messages;pi 的出线跟随声明(声明的
-    // 协议都发得出);codex 发不出 anthropic-messages(会被静默当 responses);
-    // google-generative-ai 执行路直接拒绝。错线/拒线组合钉上恒失败,清单提前过滤。
     const custom = (id: string, agentKind: 'codex' | 'claude-code' | 'pi', wireProtocol?: string) =>
       provider({
         id,
@@ -376,14 +363,12 @@ describe('buildTextOneshotPinOptions', () => {
       provider({ id: 'xd', name: 'GW', models: { codex: [chat('gpt-a')] } }),
       provider({ id: 'xai', name: 'xAI', models: { codex: [chat('grok-4')] } }),
     );
-    // 缺省(未传/空排序):xd 提到最前,其余保持目录序。
     expect(
       buildTextOneshotPinOptions(catalog, undefined).map((o) => o.providerId),
     ).toEqual(['xd', 'openai', 'xai']);
     expect(
       buildTextOneshotPinOptions(catalog, undefined, []).map((o) => o.providerId),
     ).toEqual(['xd', 'openai', 'xai']);
-    // 用户显式排序(设置页拖拽的那份)全听用户的。
     expect(
       buildTextOneshotPinOptions(catalog, undefined, ['xai', 'openai']).map((o) => o.providerId),
     ).toEqual(['xai', 'openai', 'xd']);
@@ -443,7 +428,6 @@ describe('buildTextOneshotPinOptions', () => {
     expect(
       buildTextOneshotPinOptions(catalog, undefined, undefined, onlyXd).map((o) => o.providerId),
     ).toEqual(['xd']);
-    // 同名模型两家都有:xd 未配置 → 落到 openai;openai 也未配置 → xai。
     const noXd = (p: Provider) => p.id !== 'xd';
     expect(resolveOneshotCatalogModel(catalog, undefined, 'gpt-5.5', undefined, noXd)).toEqual({
       providerId: 'openai',
@@ -473,7 +457,6 @@ describe('resolveOneshotCatalogModel', () => {
       agentKind: 'codex',
       model: 'codex/gpt-5.5',
     });
-    // 停用是 (供应商,模型) 粒度:xd 的该模型在两个 agent 下同灭,落到下一供应商。
     expect(
       resolveOneshotCatalogModel(catalog, { disabledModels: { 'xd:codex/gpt-5.5': true } }, 'codex/gpt-5.5'),
     ).toEqual({ providerId: 'openai', agentKind: 'codex', model: 'codex/gpt-5.5' });

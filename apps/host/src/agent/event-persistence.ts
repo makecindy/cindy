@@ -23,22 +23,27 @@ import {
   patchMessageAgentMetaWithResultRow,
   findVisibleToolUseMessageByAliasesRow,
 } from "../../../desktop/src/main/localDb/messageMutations.js";
+import { cancelPendingAsyncAskUserByRequestId } from "../../../desktop/src/main/localDb/staleAsyncAskUserReconcile.js";
 import { createLogger } from "../../../desktop/src/main/logger.js";
 import {
   reconcileCorrectedMessagePrRefs,
   reconcileUpdatedMessagePrRefs,
+  reconcileUpdatedToolResultCards,
 } from "../../../desktop/src/main/localDb/messagePrRefs.js";
 import {
   hostChatAttachments,
   materializeHostToolMedia,
 } from "../media-store.js";
 import type { AgentEvent, Session } from "@cindy/maker-core";
+import type { HostIpcOwnerStamp } from "@cindy/maker-shared/host-ipc-registry";
 import type { AgentMeta } from "../../../desktop/src/renderer/lib/ccAgent.types.js";
 
-/** Node presentation and IO around the SAME message event reducer as Desktop. */
 export function createHostEventPersistence(deps: {
   getOwner?: () => CurrentDbClientSnapshot | null;
+  readOwnerStamp?: () => HostIpcOwnerStamp;
   isCurrent: () => boolean;
+  onTurnErrorQueued?: MessagePersistencePorts["onTurnErrorQueued"];
+  bindErrorReceipt?(id: string, instance: string, persistId: string, ownerStamp?: HostIpcOwnerStamp): boolean;
   getOrcaTeam?: () => import("../../../desktop/src/main/maker-ipc/orcaTeamService.js").OrcaTeamService | undefined;
   persistMessage: MessagePersistencePorts["createDbMessage"];
   publish: (event: unknown) => void;
@@ -49,7 +54,7 @@ export function createHostEventPersistence(deps: {
     return owner ? `${owner.userId}:${owner.clientEpoch}` : undefined;
   };
   const broadcastTap: MessagePersistencePorts["broadcastTap"] = {
-    captureDataOwnerBroadcastScope: () => ({ ownerScopeKey: scopeKey() }),
+    captureDataOwnerBroadcastScope: () => ({ ownerScopeKey: scopeKey(), ownerStamp: deps.readOwnerStamp?.() }),
     isDataOwnerBroadcastScopeCurrent: (scope) =>
       deps.isCurrent() && scope.ownerScopeKey === scopeKey(),
   };
@@ -125,10 +130,6 @@ export function createHostEventPersistence(deps: {
         content,
         answer,
       );
-      // The desktop updateMessageContent (localDb/ipc/messages.ts): a correction of a final answer settles
-      // the original row's derived state (reconcileAssistantDerivedState) even when the row is gone on
-      // readback: the images of the original content no live message uses any more leave the task, then
-      // its PR references are recomputed.
       const settleOriginal = async (original: typeof messages.$inferSelect) => {
         for (const hash of hostChatAttachments.collectCindyMediaHashes(original.content)) {
           try {
@@ -168,7 +169,23 @@ export function createHostEventPersistence(deps: {
       if (originalRow) await settleOriginal(originalRow);
       else if (row.role === "user" || row.role === "assistant")
         await reconcileUpdatedMessagePrRefs(client, sessionId, row.id, isCurrent);
+      else if (row.role === "tool_result" && isCurrent())
+        await reconcileUpdatedToolResultCards(row);
       return message;
+    },
+    async reconcilePendingAsyncQuestionInDb(sessionId, requestId, acceptedAt) {
+      const owner = deps.getOwner?.();
+      const client = owner?.client ?? getDbClient();
+      const isCurrent = () =>
+        deps.isCurrent() && (!deps.getOwner || deps.getOwner() === owner);
+      if (!isCurrent()) return [];
+      const rows = await cancelPendingAsyncAskUserByRequestId(
+        client,
+        sessionId,
+        requestId,
+        acceptedAt,
+      );
+      return rows.map((row) => messageToCamel(row));
     },
     async discardPersistedAssistantMessage(sessionId, clientId, current) {
       const owner = deps.getOwner?.();
@@ -184,8 +201,6 @@ export function createHostEventPersistence(deps: {
         stillCurrent,
       );
       if (!row) return false;
-      // The deletion has committed. Derived cleanup is best-effort, just as on
-      // Desktop: retrying the deletion would now find no row and lose its receipt.
       try {
         for (const hash of hostChatAttachments.collectCindyMediaHashes(
           row.content,
@@ -195,7 +210,6 @@ export function createHostEventPersistence(deps: {
             client.drizzle,
           );
         }
-        // The desktop reconcileAssistantDerivedState: settle this row's PR record, then recompute.
         await reconcileCorrectedMessagePrRefs(row, client, stillCurrent);
         const latest = await latestVisiblePreviewRow(sessionId, client);
         if (deps.isCurrent() && (!deps.getOwner || deps.getOwner() === owner)) {
@@ -218,8 +232,8 @@ export function createHostEventPersistence(deps: {
     },
     findVisibleToolUseMessageByAliases: (id, aliases) =>
       findVisibleToolUseMessageByAliasesRow(getDbClient(), id, aliases),
-    patchMessageAgentMetaWithResult: (id, clientId, patch) =>
-      patchMessageAgentMetaWithResultRow(getDbClient(), id, clientId, patch),
+    patchMessageAgentMetaWithResult: (id, clientId, patch, guard) =>
+      patchMessageAgentMetaWithResultRow(getDbClient(), id, clientId, patch, guard),
     async broadcastMessageAgentMetaUpdate(sessionId, clientId, scope) {
       const [row] = await getDbClient()
         .drizzle.select()
@@ -240,12 +254,48 @@ export function createHostEventPersistence(deps: {
       broadcastMessageRow(sessionId, messageToCamel(row), scope);
       return true;
     },
-    onErrorPersisted: (sessionId, persistId) =>
-      publish({ type: "error_persisted", sessionId, persistId }),
+    onTurnErrorQueued: deps.onTurnErrorQueued,
+    onErrorPersisted: (sessionId, persistId, scope, instance) => {
+      const bound = instance && deps.bindErrorReceipt?.(sessionId, instance, persistId, scope?.ownerStamp);
+      publish({ type: "error_persisted", sessionId, persistId, ...(bound ? { errorInstanceId: instance } : {}) });
+    },
   });
   const media = new Set<Promise<void>>();
   const persistence = {
     ...core,
+    async patchReplyAgentMeta(
+      sessionId: string,
+      replyId: string,
+      patch: Partial<AgentMeta>,
+      scope?: { ownerScopeKey?: string } | null,
+    ) {
+      const patched = await patchMessageAgentMetaWithResultRow(
+        getDbClient(),
+        sessionId,
+        replyId,
+        patch,
+      );
+      if (!patched) return false;
+      const [row] = await getDbClient()
+        .drizzle.select()
+        .from(messages)
+        .where(
+          and(
+            eq(messages.sessionId, sessionId),
+            eq(messages.clientId, replyId),
+            isNull(messages.rewindAt),
+          ),
+        )
+        .limit(1);
+      if (
+        !row ||
+        (scope && !broadcastTap.isDataOwnerBroadcastScopeCurrent(scope))
+      ) {
+        return false;
+      }
+      broadcastMessageRow(sessionId, messageToCamel(row), scope ?? undefined);
+      return true;
+    },
     persistToolProcessMedia(
       ...args: Parameters<typeof core.persistToolProcessMedia>
     ) {

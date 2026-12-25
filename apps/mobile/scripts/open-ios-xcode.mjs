@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// 按所选 region(默认 global)读取 self-host-regions.json,重新生成 iOS 原生工程、安装 Pods，
-// 然后打开 app 的 .xcworkspace。
-// 这是本地开发入口：不 archive、不上传 NPKG/OSS，也不写任何发版记录。
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -52,8 +49,6 @@ async function main() {
   const nextEnv = updateMobileXcodeEnvContent(previousEnv, buildEnv);
   const envChanged = nextEnv !== previousEnv;
 
-  // 已运行的 Metro 会把 EXPO_PUBLIC_* 固化在它生成的 JS bundle 中。切 region 时不能
-  // 静默复用旧进程，否则 native 工程虽已切到 global/cn，JS 仍会走上一个地区。
   if (await portInUse(metroPort)) {
     const pid = listenerPid(metroPort);
     const ownerCwd = pid ? cwdOfPid(pid) : null;

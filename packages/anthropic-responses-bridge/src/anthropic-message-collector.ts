@@ -1,3 +1,5 @@
+import type { AnthropicSseEvent } from './translate-sse.js';
+
 interface ContentBlockState {
   index: number;
   block: Record<string, unknown>;
@@ -16,19 +18,14 @@ function asString(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
-/**
- * 把已翻译的 Anthropic SSE 事件收集成 Messages API 的非流式 Message JSON。
- *
- * 非流式 fallback 必须拿到单个完整 Message,不能直接收到 SSE。收集器复用流式翻译器的
- * 事件输出,保证 text / thinking / tool_use 的排序和 usage 映射只有一套事实源。
- */
 export class AnthropicMessageCollector {
   private message: Record<string, unknown> | null = null;
   private readonly blocks = new Map<number, ContentBlockState>();
   private stopped = false;
+  private explicitEmptyRefusal = false;
   private error: { type: string; message: string } | null = null;
 
-  push(event: { event: string; data: Record<string, unknown> }): void {
+  push(event: AnthropicSseEvent): void {
     if (this.error || this.stopped) return;
 
     switch (event.event) {
@@ -49,6 +46,7 @@ export class AnthropicMessageCollector {
         break;
       case 'message_stop':
         this.stopped = true;
+        this.explicitEmptyRefusal = event.explicitEmptyRefusal === true;
         break;
       case 'error': {
         const error = isRecord(event.data.error) ? event.data.error : {};
@@ -78,9 +76,7 @@ export class AnthropicMessageCollector {
     const content = [...this.blocks.values()]
       .sort((a, b) => a.index - b.index)
       .map((state) => state.block);
-    // 非流式调用方需要一个可用的 Message:零 content block 的「成功」响应正是 Claude Code
-    // 报 "empty or malformed response" 的形态,按上游错误如实上报而不是回一个空 message。
-    if (content.length === 0) {
+    if (content.length === 0 && !(this.explicitEmptyRefusal && this.message.stop_reason === 'refusal')) {
       return {
         ok: false,
         error: { type: 'api_error', message: 'upstream response contained no content blocks' },

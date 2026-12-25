@@ -12,7 +12,6 @@ const initial: BotGroupPlanView = {
   workDir: null, branch: null, createdAt: 1, updatedAt: 1,
   steps: names.map((botName, position) => ({ position, canStop: ctx.case !== 'legacy' && ctx.case !== 'viewer', botId: `bot-${position}`, botName, task: '',
     status: position === 0 ? 'done' : position === 1 ? ctx.case === 'waiting' ? 'done' : 'running' : 'pending',
-    // #9909: a finished turn that published no message answered NO_REPLY and reads as skipped.
     ...(position === 0 && ctx.case === 'no-reply' ? { resultMessageId: null } : {}),
     ...(position === 0 && ctx.case !== 'no-reply' && ctx.case !== 'legacy' ? { resultMessageId: 'answered-0' } : {}),
     ...(position === 1 && ctx.case !== 'legacy' ? { executionId: 'queued-attempt', executionStatus: ctx.case === 'running' ? 'running' : 'queued' } : {}),
@@ -31,7 +30,6 @@ function Fixture() {
     onEditStep={(_planId, step, action) => {
       if (action !== 'skip') throw new Error('Unexpected command');
       setPending('edit');
-      // Fixture-only receipt. Production scheduling and races are covered by server integration tests.
       setTimeout(() => {
         const steps = plan.steps.map(s => s.position === step.position
           ? { ...s, status: 'skipped' as const, executionId: undefined, executionStatus: undefined } : s);

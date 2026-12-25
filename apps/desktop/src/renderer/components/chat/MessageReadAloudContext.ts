@@ -1,6 +1,5 @@
 import { createContext } from 'react';
 
-/** Optional capability supplied only by a local companion view, not ordinary task messages. */
 export type MessageReadAloud = {
   sessionId: string;
   available: boolean;

@@ -1,12 +1,6 @@
 import { readBotCollaborationMeta } from '../../../shared/botCollaboration';
 import { BotTaskCard } from './BotCollaborationCard';
 
-/**
- * Frozen execution receipt rendered as the same background-task card in its
- * terminal state. Under the bot's closing reply (`attached`) the result starts
- * open; a standalone fallback receipt starts collapsed. Legacy receipts may read
- * the existing task title only.
- */
 export function BotSessionTaskResultCard({
   data,
   sessionId,

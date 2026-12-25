@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// The local IM cards' API for a cloud instance: settings over the private channel, binding
-// starts on authorization tickets, provider links open on this computer.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CLOUD_HOOK_PROVIDER_ACTION_URL,
@@ -16,7 +14,6 @@ const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]) 
   return { ownerGeneration: reply?.generation ?? 1, result: reply?.result ?? null };
 });
 const openExternal = vi.fn(async () => ({ success: true }));
-// Status subscriptions follow the document; each test ends its own so none outlives it.
 const subscriptions: Array<() => void> = [];
 
 function target(overrides: Partial<CloudImAuthorization> = {}) {
@@ -129,8 +126,6 @@ describe('cloud IM target', () => {
     expect(openExternal).toHaveBeenCalledWith('https://t.me/cindy');
   });
 
-  // Unit/jsdom: the remote adapter must not swallow a browser rejection or disable native
-  // Feishu actions.
   it('reports a rejected browser opening instead of a successful action', async () => {
     replies.push({ call: CLOUD_HOOK_PROVIDER_ACTION_URL, result: { url: 'https://t.me/cindy' } });
     openExternal.mockResolvedValueOnce({ success: false });
@@ -223,9 +218,6 @@ describe('cloud IM target', () => {
     expect(invoke).toHaveBeenCalledTimes(2);
   });
 
-  // §8.3: a window the host hid or minimised keeps visibilityState visible when background
-  // throttling is off, so the hidden-animation gate's attribute must stop the poll as well.
-  // Before: the interval kept issuing instance calls behind a hidden window.
   it.each([
     [
       'the host hides the window',
@@ -249,8 +241,6 @@ describe('cloud IM target', () => {
     expect(invoke).toHaveBeenCalledTimes(2);
   });
 
-  // Each read is a call in the instance's one-at-a-time queue; a slow reply must not stack
-  // further reads behind it. Before: every tick issued another call while one was out.
   it('skips ticks while a read is still out', async () => {
     vi.useFakeTimers();
     let answer!: () => void;

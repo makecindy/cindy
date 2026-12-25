@@ -1,8 +1,3 @@
-/**
- * Keeps one hidden task window ready for assignment. The shared auxiliary
- * controller owns readiness, presentation deadlines and crash recovery.
- */
-
 import type { BrowserWindow, WebContents } from 'electron';
 
 import { ResourceUsageWindowController } from './resource-usage-window/controller.js';
@@ -70,7 +65,6 @@ export class SecondaryWindowSparePool {
         return slot.win;
       },
       activityChannel: null,
-      // Allow hidden boot and host assignment to commit before Chromium throttles rAF.
       prewarmWork: true,
       onActivityChanged: (win, active) => {
         if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
@@ -104,7 +98,6 @@ export class SecondaryWindowSparePool {
     if (slot.assignment) return false;
     if (this.controller.getPresentationReadyWindow() === slot.win) return true;
     this.controller.markRendererReady(sender);
-    // The boot shell is the entire presentation while the window is unassigned.
     return this.controller.markPresentationReady(sender);
   }
 

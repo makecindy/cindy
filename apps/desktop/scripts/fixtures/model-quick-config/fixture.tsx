@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { ModelSelector } from '../../../src/renderer/components/new-chat/ModelSelector';
-import type { Effort, ProviderView } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider, type Effort, type ProviderView } from '@cindy/model-providers';
 
 type Engine = 'cc' | 'codex' | 'pi';
 const model = (id: string, name: string, efforts: Effort[], defaultEffort: Effort, extra: Record<string, unknown> = {}) => ({
@@ -37,14 +37,27 @@ function providers(long: boolean): ProviderView[] {
 }
 const ready = { status: 'ready' as const, refresh: () => {} };
 
+function glmProviders(engine: unknown, noReasoning: boolean): ProviderView[] {
+  const agent = engine === 'cc' ? 'claude-code' : 'codex';
+  const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'aliyun-bailian-token-plan-cn')!;
+  const models = [
+    { id: 'glm-5.4', name: 'GLM-5.4', discoveredMetadata: noReasoning ? { supportsReasoning: false } : undefined },
+    { id: 'glm-5.3', name: 'GLM-5.3' },
+  ];
+  const provider = buildUserProvider({ id: 'token-plan', name: preset.name, runtimes: {
+    [agent]: { ...preset.runtimes[agent]!, catalogPresetId: preset.id, models },
+  } }, BUNDLED_CATALOG);
+  return [{ ...provider, connected: true }];
+}
+
 function Fixture({ data }: { data: Record<string, unknown> }) {
+  const catalog = useMemo(() => data.providerId === 'token-plan'
+    ? glmProviders(data.engine, data.noReasoning === true) : providers(data.long === true), [data]);
   const [current, setCurrent] = useState({
     providerId: String(data.providerId ?? 'openai'), modelId: String(data.modelId ?? 'gpt-6-astra'),
     effort: (data.effort ?? 'medium') as Effort, fast: false as boolean | 'ultrafast', engine: (data.engine ?? 'codex') as Engine,
   });
   const remote = typeof data.device === 'string';
-  // Per-model effort / speed presets, as the composer keeps them: tuning a row that is not in use
-  // only changes that row's preset, it does not switch the task to it.
   const memory = useRef(new Map<string, { effort?: Effort; fast?: boolean | 'ultrafast' }>());
   const [memoryVersion, setMemoryVersion] = useState(0);
   const modelMemory = useMemo(() => {
@@ -59,7 +72,6 @@ function Fixture({ data }: { data: Record<string, unknown> }) {
       getFast: (agent: string, providerId: string, modelId: string) => memory.current.get(key(agent, providerId, modelId))?.fast,
       setFast: (agent: string, providerId: string, modelId: string, fast: boolean | 'ultrafast') => edit(key(agent, providerId, modelId), { fast }),
     };
-    // A new accessor object per edit re-renders the panel with the new preset.
   }, [memoryVersion]);
   return (
     <main className="flex h-screen items-end justify-end p-6">
@@ -81,7 +93,7 @@ function Fixture({ data }: { data: Record<string, unknown> }) {
           modelMemory={modelMemory}
           {...(remote ? { deviceId: 'studio' } : {})}
           quickConfig={{ device: remote ? { deviceId: 'studio', name: String(data.device) } : null }}
-          providersOverride={providers(data.long === true)} providersOverrideState={ready}
+          providersOverride={catalog} providersOverrideState={ready}
         />
       </div>
     </main>
@@ -97,7 +109,6 @@ void mountPage({
         effortLevels: ['low', 'medium', 'high'].map((id) => ({ id, displayName: id })),
         permissionModes: [{ id: 'default', displayName: 'Default' }] }),
     },
-    // Remote control: the controlled computer's catalog and (empty) favorites come over device-link.
     deviceLink: {
       invoke: async (_deviceId: string, channel: string) => {
         if (channel === 'maker:provider:list') return { providers: providers(false) };

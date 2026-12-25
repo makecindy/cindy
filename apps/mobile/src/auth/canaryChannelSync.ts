@@ -1,5 +1,3 @@
-/** 登录态 feature-flags 请求与本地 canary 快照之间的竞态安全协调器。 */
-
 export interface CanarySyncRequest {
   token: string;
   expectedAuthGeneration: number;
@@ -20,7 +18,6 @@ export type CanarySyncOutcome =
       defaultEnableBeta?: boolean;
     };
 
-/** 请求失败/非法时保留旧值；登出或换账号后的迟到响应不得覆盖新身份。 */
 export async function syncCanaryChannelAfterAuth(
   request: CanarySyncRequest,
   deps: CanarySyncDeps,

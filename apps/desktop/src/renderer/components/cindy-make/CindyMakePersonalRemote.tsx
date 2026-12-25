@@ -16,10 +16,6 @@ import {
 
 const key = 'cindyMake.storage';
 
-/**
- * Main-owned GitHub binding of the personal version. Settings reads it on entry
- * and after GitHub connects; progress of background work arrives by broadcast.
- */
 export function useCindyMakePersonalRemote() {
   const { t } = useTranslation();
   const state = useCindyMakeState().personalRemote;
@@ -46,10 +42,6 @@ export function useCindyMakePersonalRemote() {
   return { state, act, pending };
 }
 
-/**
- * Consent to create or reuse the user's public fork. It stays until a repository
- * is bound or the user explicitly keeps the personal version on this computer.
- */
 export function CindyMakeStorageCard({
   state,
   pending,
@@ -59,7 +51,6 @@ export function CindyMakeStorageCard({
 }: {
   state: CindyMakePersonalRemoteState;
   pending?: CindyMakePersonalRemoteAction;
-  /** The personal source is being prepared before saving. */
   preparing?: boolean;
   onSave(): void;
   onKeepLocal(): void;
@@ -126,7 +117,6 @@ export function CindyMakeStorageCard({
   );
 }
 
-/** "保存位置" row inside the version overview. */
 export function CindyMakeStorageRow({
   state,
   pending,
@@ -136,7 +126,6 @@ export function CindyMakeStorageRow({
   state?: CindyMakePersonalRemoteState;
   pending?: CindyMakePersonalRemoteAction;
   act(action: CindyMakePersonalRemoteAction): Promise<void>;
-  /** Show the consent card again for a user who previously postponed or declined. */
   onOffer(): void;
 }) {
   const { t } = useTranslation();
@@ -210,7 +199,6 @@ export function CindyMakeStorageRow({
         </span>
       );
     }
-    // Both sides changed: Sync combines them; its progress and conflicts show under the summary.
     if (state.sync === 'needsMerge' && !state.error) description = t(`${key}.needsMergeHint`);
     else if (state.sync === 'buildFirst' && !state.error) description = t(`${key}.buildFirstHint`);
     if (!connected && state.error !== 'account')
@@ -232,10 +220,8 @@ export function CindyMakeStorageRow({
         </Button>,
       );
     else if (!connected) actions.push(connectButton('connect'));
-    // A revoked or narrow authorization is fixed by reconnecting; Sync then retries the upload.
     else if (state.error === 'github' || state.error === 'workflowScope' || state.error === 'account')
       actions.push(connectButton('reconnect'));
-    // The repository is gone: stop syncing with it and save to a new one, with consent again.
     else if (state.error === 'forkMissing')
       actions.push(
         <Button
@@ -315,7 +301,6 @@ export function CindyMakeStorageRow({
     else {
       if (state.error === 'github' || state.error === 'workflowScope')
         actions.push(connectButton('reconnect'));
-      // A retry asks again: the connected login may differ from the one the user agreed to.
       if (!state.offerMigration)
         actions.push(
           <Button

@@ -19,9 +19,6 @@ test('an owner without plugins lists nothing instead of failing', async () => {
   }
 });
 
-// #10130 / 4560691468: the read-only Host factory must not finish an uninstall
-// without its credential service. Unit tier; actual package and journal, no
-// handwritten install/approval records or real waits.
 test('Host keeps an interrupted uninstall until the same cleanup port is available', async () => {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-uninstall-')));
   const base = { userDataDir: root, ownerId: 'owner-a' };

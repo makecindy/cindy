@@ -1,18 +1,33 @@
 import CarPlay
 import UIKit
 
+private func carPlayLabel(_ key: String) -> String {
+  let bundle = Bundle(for: CindyCarPlayUnsupportedSceneDelegate.self)
+  let resources = bundle.url(forResource: "CindyCarPlay", withExtension: "bundle")
+    .flatMap(Bundle.init(url:)) ?? bundle
+  return resources.localizedString(forKey: key, value: key, table: nil)
+}
+
 @available(iOS 26.4, *)
 @MainActor
 final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   static let shared = CarPlayVoiceController()
-  var owner: String?
+  var owner: String? {
+    didSet {
+      guard owner != oldValue else { return }
+      clearHistory()
+      companions = []
+      selected = ""
+      reason = "connecting"
+      if let interface, interface.topTemplate !== template {
+        interface.popToRootTemplate(animated: false, completion: nil)
+      }
+      update("unavailable")
+      if interface != nil { render() }
+    }
+  }
   var command: ((String) -> Void)?
   var connectionChanged: (([String: Bool]) -> Void)?
-
-  private struct CaptionsItemSnapshot: Equatable {
-    let title: String
-    let detail: String
-  }
 
   private static let recoverableReasons: Set<String> = [
     "connectionFailed",
@@ -23,11 +38,18 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     "configureVoice",
     "upgradeHost",
     "busy",
+    "phoneOnly",
+    "unavailableTask",
+    "noResult",
   ]
   private static let liveCallStates: Set<String> = ["listening", "processing", "speaking"]
-  private static let captionsStreamThrottleInterval: TimeInterval = 0.14
-  private static let maxCaptionsItems = 10
 
+  private lazy var reader = CindyCarPlayReader()
+  private var recent: [[String: String]] = []
+  private weak var recentList: CPListTemplate?
+  private weak var detail: CPInformationTemplate?
+  private var detailID: String?
+  private var readingID: String?
   private var sceneActive = false
   private var contentStyle: UIUserInterfaceStyle = .unspecified
   private weak var interface: CPInterfaceController?
@@ -35,15 +57,6 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   private var selected = ""
   private var reason = "connecting"
   private var muted = false
-  private var transcriptLiveDraft = ""
-  private var transcriptItems: [[String: String]] = []
-  private weak var captionsTemplate: CPInformationTemplate?
-  private var isPushingCaptions = false
-  private var lastCaptionsTitle = ""
-  private var lastCaptionsMuted: Bool?
-  private var lastCaptionsItems: [CaptionsItemSnapshot] = []
-  private var captionsRefreshTask: Task<Void, Never>?
-  private var lastCaptionsRefreshUptime: TimeInterval = 0
   private var isSettingRootTemplate = false
   private var needsPostSetRootRender = false
   private var template: CPVoiceControlTemplate?
@@ -57,10 +70,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   private var state = "unavailable"
 
   private func label(_ key: String) -> String {
-    let bundle = Bundle(for: CarPlayVoiceController.self)
-    let resources = bundle.url(forResource: "CindyCarPlay", withExtension: "bundle")
-      .flatMap(Bundle.init(url:)) ?? bundle
-    return resources.localizedString(forKey: key, value: key, table: nil)
+    carPlayLabel(key)
   }
 
   private func carScale() -> CGFloat {
@@ -79,31 +89,8 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     return s
   }
 
-  private func normalizedCaptionText(_ value: String?) -> String? {
-    guard let raw = trimmed(value) else { return nil }
-    let collapsed = raw
-      .components(separatedBy: .whitespacesAndNewlines)
-      .filter { !$0.isEmpty }
-      .joined(separator: " ")
-    return collapsed.isEmpty ? nil : collapsed
-  }
-
   private func selectedRow() -> [String: String]? {
     companions.first { $0["id"] == selected }
-  }
-
-  private func cancelPendingCaptionsRefresh() {
-    captionsRefreshTask?.cancel()
-    captionsRefreshTask = nil
-  }
-
-  private func clearCaptionsPresentationState() {
-    cancelPendingCaptionsRefresh()
-    captionsTemplate = nil
-    isPushingCaptions = false
-    lastCaptionsTitle = ""
-    lastCaptionsMuted = nil
-    lastCaptionsItems = []
   }
 
   func connect(_ controller: CPInterfaceController, active: Bool, style: UIUserInterfaceStyle) {
@@ -114,7 +101,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     companionsList = nil
     companionItems.removeAll()
     companionSignatures.removeAll()
-    clearCaptionsPresentationState()
+    clearHistory()
     isPoppingToRoot = false
     pendingRootRender = false
     isSettingRootTemplate = false
@@ -135,45 +122,32 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   }
 
   private func isPushedTemplateVisibleOrPopping() -> Bool {
-    if isPoppingToRoot || isPushingCaptions { return true }
+    if isPoppingToRoot { return true }
     guard let interface else { return false }
-    if let list = companionsList, interface.topTemplate === list { return true }
-    if let info = captionsTemplate, interface.topTemplate === info { return true }
-    return false
+    return interface.topTemplate != nil && interface.topTemplate !== template
   }
 
   private func updateNavigationBars(for template: CPVoiceControlTemplate, activeState: String) {
-    let inLiveCall = Self.liveCallStates.contains(activeState)
-    let scale = carScale()
-    let maxButtons = max(1, CPVoiceControlState.maximumActionButtonCount)
-
-    if inLiveCall {
-      template.leadingNavigationBarButtons = [makeCaptionsBarButton()]
-      var trailing: [CPBarButton] = []
-      if maxButtons < 2 {
-        trailing.append(makeMuteBarButton(scale: scale))
+    let live = Self.liveCallStates.contains(activeState)
+    template.leadingNavigationBarButtons = []
+    template.trailingNavigationBarButtons = []
+    if live {
+      if readingID == nil && CPVoiceControlState.maximumActionButtonCount < 2 {
+        template.trailingNavigationBarButtons = [makeMuteBarButton(scale: carScale())]
       }
-      if !companions.isEmpty {
-        trailing.append(makeBuddiesBarButton())
-      }
-      template.trailingNavigationBarButtons = trailing
       return
     }
-
-    // Idle / unavailable: clean Buddies button on the trailing side only.
-    template.leadingNavigationBarButtons = []
+    if owner != nil && !["signIn", "connecting", "unlock"].contains(reason) {
+      template.leadingNavigationBarButtons = [CPBarButton(title: label("recent")) { [weak self] _ in
+        self?.showRecent()
+      }]
+    }
     template.trailingNavigationBarButtons = companions.isEmpty ? [] : [makeBuddiesBarButton()]
   }
 
   private func makeBuddiesBarButton() -> CPBarButton {
     CPBarButton(title: label("companions")) { [weak self] _ in
       self?.showCompanions()
-    }
-  }
-
-  private func makeCaptionsBarButton() -> CPBarButton {
-    CPBarButton(title: label("captions")) { [weak self] _ in
-      self?.showCaptions()
     }
   }
 
@@ -206,6 +180,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
       }
       return [buddyName ?? label("ready")]
     }
+    if readingID != nil { return [label(id == "speaking" ? "reading" : "loading")] }
     let statusText = liveCallStatusText(for: id)
     if let buddyName {
       return ["\(buddyName) · \(statusText)", statusText]
@@ -220,7 +195,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
       return [actionButton(action: "start", labelKey: "start", kind: .start, scale: scale, requiresReady: true)]
     case "listening", "processing", "speaking":
       let endButton = actionButton(action: "cancel", labelKey: "cancel", kind: .endCall, scale: scale, requiresReady: true)
-      if maxButtons >= 2 {
+      if readingID == nil && maxButtons >= 2 {
         let muteButton = actionButton(
           action: "toggleMute",
           labelKey: muted ? "unmute" : "mute",
@@ -238,214 +213,144 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     }
   }
 
-  // MARK: - Native Multi-Line Live Captions (CPInformationTemplate)
+  private func clearHistory() {
+    if readingID != nil { reader.stop() }
+    readingID = nil
+    recent = []
+    recentList = nil
+    detail = nil
+    detailID = nil
+  }
 
-  private func handoffStatusLabel(_ rawState: String?) -> String? {
-    switch rawState {
-    case "sending": return label("taskSending")
-    case "accepted": return label("taskAccepted")
-    case "completed": return label("taskCompleted")
-    case "failed": return label("taskFailed")
-    default: return nil
+  func setRecent(_ rows: [[String: String]]) {
+    guard rows != recent else { return }
+    recent = rows
+    recentList?.updateSections(recentSections())
+    if let detail, let detailID {
+      let row = recent.first { $0["id"] == detailID }
+      detail.title = row?["title"] ?? label("recent")
+      detail.items = detailItems(row)
+      detail.actions = detailActions(row)
     }
   }
 
-  private func captionsTitle() -> String {
-    let statusText = liveCallStatusText(for: state)
-    if let buddyName = trimmed(selectedRow()?["name"]) {
-      return "\(buddyName) · \(statusText)"
-    }
-    return statusText
-  }
-
-  private func buildCaptionsActions() -> [CPTextButton] {
-    let muteButton = CPTextButton(
-      title: label(muted ? "unmuteButton" : "muteButton"),
-      textStyle: muted ? .confirm : .normal
-    ) { [weak self] _ in
-      guard let self, self.sceneActive, Self.liveCallStates.contains(self.state) else { return }
-      self.command?("toggleMute")
-    }
-    let endButton = CPTextButton(
-      title: label("endCallButton"),
-      textStyle: .cancel
-    ) { [weak self] _ in
-      guard let self, self.sceneActive, Self.liveCallStates.contains(self.state) else { return }
-      self.command?("cancel")
-    }
-    return [muteButton, endButton]
-  }
-
-  private func buildCaptionsItemSnapshots() -> [CaptionsItemSnapshot] {
-    var snapshots: [CaptionsItemSnapshot] = []
-    let buddyName = trimmed(selectedRow()?["name"]) ?? "Cindy"
-    let draft = normalizedCaptionText(transcriptLiveDraft)
-
-    if let draft {
-      snapshots.append(CaptionsItemSnapshot(
-        title: "● \(label("you"))",
-        detail: draft
-      ))
-    }
-
-    var seenAssistant = false
-    for entry in transcriptItems {
-      if snapshots.count >= Self.maxCaptionsItems { break }
-      guard let text = normalizedCaptionText(entry["text"]) else { continue }
-      let kind = entry["kind"] ?? "user"
-      if let draft, kind != "assistant", text == draft {
-        continue
+  private func recentSections() -> [CPListSection] {
+    let limit = min(8, CPListTemplate.maximumItemCount)
+    let items = recent.prefix(limit).compactMap { row -> CPListItem? in
+      guard let id = row["id"], let title = row["title"], let status = row["status"] else { return nil }
+      let symbol: String
+      switch status {
+      case "phoneOnly": symbol = "iphone"
+      case "running": symbol = "waveform"
+      case "offlineShort": symbol = "wifi.slash"
+      case "task": symbol = "checklist"
+      default: symbol = "bubble.left.and.bubble.right"
       }
-      let handoffState = trimmed(entry["handoffState"])
-      let failed = entry["failed"] == "1"
-      let time = trimmed(entry["time"])
-      let timeSuffix = time.map { " · \($0)" } ?? ""
-
-      let title: String
-      if kind == "task" {
-        let stateTag = handoffState ?? "accepted"
-        let isLive = stateTag == "sending" || stateTag == "accepted"
-        let status = handoffStatusLabel(handoffState) ?? label("taskTitle")
-        title = isLive ? "● \(status)" : status
-      } else if let handoffState {
-        let isLive = handoffState == "sending" || handoffState == "accepted"
-        let status = handoffStatusLabel(handoffState) ?? label("taskTitle")
-        title = "\(isLive ? "● " : "")\(label("you")) · \(status)"
-      } else if kind == "assistant" {
-        let isLive = !seenAssistant && state == "speaking"
-        seenAssistant = true
-        title = "\(isLive ? "● " : "")\(buddyName)\(timeSuffix)"
-      } else {
-        let suffix = failed ? " · \(label("sendFailed"))" : timeSuffix
-        title = "\(label("you"))\(suffix)"
+      let image = UIImage(systemName: symbol)?.withRenderingMode(.alwaysTemplate)
+      let item = CPListItem(text: title, detailText: label(status), image: image, accessoryImage: nil, accessoryType: .disclosureIndicator)
+      item.handler = { [weak self] _, completion in
+        self?.showDetail(id)
+        completion()
       }
-
-      snapshots.append(CaptionsItemSnapshot(title: title, detail: text))
+      return item
     }
-
-    if snapshots.isEmpty {
-      snapshots.append(CaptionsItemSnapshot(
-        title: liveCallStatusText(for: state),
-        detail: label("captionsEmptyHint")
-      ))
-    }
-    return snapshots
+    return items.isEmpty ? [] : [CPListSection(items: items)]
   }
 
-  private func showCaptions() {
-    guard let interface, sceneActive, Self.liveCallStates.contains(state) else { return }
-    guard !isSettingRootTemplate, !isPoppingToRoot, !isPushingCaptions,
-          captionsTemplate == nil, companionsList == nil else { return }
-
-    let title = captionsTitle()
-    let snapshots = buildCaptionsItemSnapshots()
-    let items = snapshots.map { CPInformationItem(title: $0.title, detail: $0.detail) }
-    let actions = buildCaptionsActions()
-
-    let info = CPInformationTemplate(title: title, layout: .leading, items: items, actions: actions)
-    info.trailingNavigationBarButtons = []
-    captionsTemplate = info
-    isPushingCaptions = true
-    lastCaptionsTitle = title
-    lastCaptionsMuted = muted
-    lastCaptionsItems = snapshots
-    lastCaptionsRefreshUptime = ProcessInfo.processInfo.systemUptime
-
-    interface.pushTemplate(info, animated: true) { [weak self] success, _ in
-      Task { @MainActor in
-        guard let self else { return }
-        self.isPushingCaptions = false
-        guard success, self.captionsTemplate === info else {
-          if self.captionsTemplate === info {
-            self.clearCaptionsPresentationState()
-          }
-          return
-        }
-        if !Self.liveCallStates.contains(self.state) {
-          self.popCaptionsToRoot()
-          return
-        }
-        self.refreshCaptionsIfVisible(urgent: true)
-      }
-    }
+  private func showRecent() {
+    guard let interface, sceneActive, !isSettingRootTemplate, !isPoppingToRoot,
+          interface.topTemplate === template, !Self.liveCallStates.contains(state) else { return }
+    let list = makeRecentList()
+    recentList = list
+    interface.pushTemplate(list, animated: true, completion: nil)
   }
 
-  private func popCaptionsToRoot() {
-    guard let interface, captionsTemplate != nil, !isPoppingToRoot else { return }
-    cancelPendingCaptionsRefresh()
+  func makeRecentList() -> CPListTemplate {
+    let list = CPListTemplate(title: label("recent"), sections: recentSections())
+    list.emptyViewTitleVariants = [label("noRecent")]
+    list.emptyViewSubtitleVariants = [label("noRecentHint")]
+    return list
+  }
+
+  private func detailItems(_ row: [String: String]?) -> [CPInformationItem] {
+    [CPInformationItem(title: label(row?["status"] ?? "unavailableTask"), detail: nil)]
+  }
+
+  private func canChoose(_ row: [String: String], read: Bool) -> Bool {
+    guard let status = row["status"], ["running", "conversation", "task"].contains(status) else { return false }
+    return read ? status != "running" : row["mode"] != "listenOnly"
+  }
+
+  private func detailActions(_ row: [String: String]?) -> [CPTextButton] {
+    guard let row, let id = row["id"] else { return [] }
+    var actions: [CPTextButton] = []
+    if canChoose(row, read: false) {
+      actions.append(CPTextButton(title: label("resume"), textStyle: .confirm) { [weak self] _ in
+        self?.choose(id, read: false)
+      })
+    }
+    if canChoose(row, read: true) {
+      actions.append(CPTextButton(title: label("listen"), textStyle: .normal) { [weak self] _ in
+        self?.choose(id, read: true)
+      })
+    }
+    return actions
+  }
+
+  func makeDetail(_ row: [String: String]) -> CPInformationTemplate {
+    CPInformationTemplate(title: row["title"] ?? label("recent"), layout: .leading,
+                          items: detailItems(row), actions: detailActions(row))
+  }
+
+  private func showDetail(_ id: String) {
+    guard let interface, sceneActive, interface.topTemplate === recentList,
+          let row = recent.first(where: { $0["id"] == id }) else { return }
+    let info = makeDetail(row)
+    detailID = id
+    detail = info
+    interface.pushTemplate(info, animated: true, completion: nil)
+    if row["status"] == "phoneOnly" { command?("refreshRecent:" + id) }
+  }
+
+  private func choose(_ id: String, read: Bool) {
+    guard let interface, sceneActive, !isPoppingToRoot, let owner, interface.topTemplate === detail,
+          detailID == id, !Self.liveCallStates.contains(state) else { return }
     isPoppingToRoot = true
-    interface.popToRootTemplate(animated: sceneActive) { [weak self] _, _ in
+    interface.popToRootTemplate(animated: true) { [weak self] success, _ in
       Task { @MainActor in
-        self?.finishPopToRoot()
+        guard let self, self.owner == owner else { return }
+        self.finishPopToRoot()
+        guard success, self.sceneActive, !Self.liveCallStates.contains(self.state),
+              let row = self.recent.first(where: { $0["id"] == id }),
+              self.canChoose(row, read: read) else { return }
+        if read {
+          self.readingID = id
+          self.update("processing")
+          self.render()
+        }
+        self.command?((read ? "read:" : "resume:") + id)
       }
     }
   }
 
-  private func refreshCaptionsIfVisible(urgent: Bool) {
-    guard let info = captionsTemplate else { return }
-
-    let nextTitle = captionsTitle()
-    if nextTitle != lastCaptionsTitle {
-      lastCaptionsTitle = nextTitle
-      info.title = nextTitle
-    }
-
-    if lastCaptionsMuted != muted {
-      lastCaptionsMuted = muted
-      info.actions = buildCaptionsActions()
-    }
-
-    let nextItems = buildCaptionsItemSnapshots()
-    if nextItems == lastCaptionsItems {
-      cancelPendingCaptionsRefresh()
-      return
-    }
-
-    let isUrgent = urgent
-      || lastCaptionsItems.isEmpty
-      || nextItems.count != lastCaptionsItems.count
-      || nextItems.first?.title != lastCaptionsItems.first?.title
-    let elapsed = ProcessInfo.processInfo.systemUptime - lastCaptionsRefreshUptime
-    if isUrgent || elapsed >= Self.captionsStreamThrottleInterval {
-      cancelPendingCaptionsRefresh()
-      applyCaptionsItems(nextItems, to: info)
-      return
-    }
-
-    if captionsRefreshTask != nil { return }
-    let remaining = max(0.04, Self.captionsStreamThrottleInterval - elapsed)
-    captionsRefreshTask = Task { @MainActor [weak self] in
-      let nanos = UInt64(remaining * 1_000_000_000)
-      try? await Task.sleep(nanoseconds: nanos)
-      guard !Task.isCancelled, let self else { return }
-      self.captionsRefreshTask = nil
-      guard let activeInfo = self.captionsTemplate else { return }
-      let latest = self.buildCaptionsItemSnapshots()
-      if latest != self.lastCaptionsItems {
-        self.applyCaptionsItems(latest, to: activeInfo)
-      }
-    }
+  func stopReading() {
+    guard readingID != nil else { return }
+    reader.stop()
+    readingID = nil
+    render()
   }
 
-  private func applyCaptionsItems(_ snapshots: [CaptionsItemSnapshot], to info: CPInformationTemplate) {
-    lastCaptionsItems = snapshots
-    lastCaptionsRefreshUptime = ProcessInfo.processInfo.systemUptime
-    info.items = snapshots.map { CPInformationItem(title: $0.title, detail: $0.detail) }
+  func speak(id: String, text: String) -> Bool {
+    guard sceneActive, readingID == id, !text.isEmpty, state == "processing" else { return false }
+    update("speaking")
+    reader.read(text) { [weak self] in
+      guard let self, self.readingID == id else { return }
+      self.command?("readFinished:" + id)
+    }
+    return true
   }
 
-  func setTranscript(liveDraft: String, items: [[String: String]]) {
-    let trimmedDraft = liveDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmedDraft == transcriptLiveDraft && items == transcriptItems {
-      return
-    }
-    transcriptLiveDraft = trimmedDraft
-    transcriptItems = items
-    if captionsTemplate != nil && sceneActive {
-      refreshCaptionsIfVisible(urgent: false)
-    }
-  }
-
-  private func makeVoiceState(
+  func makeVoiceState(
     id: String,
     selectedRow: [String: String]?,
     style: UIUserInterfaceStyle,
@@ -460,30 +365,32 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
       style: style,
       scale: scale
     )
-    let stateObj: CPVoiceControlState
-    if #available(iOS 27.0, *) {
-      let backdrop = CindyCarPlayAvatar.voiceBackgroundImage(
-        for: selectedRow,
-        state: id,
-        muted: muted,
-        reason: reason,
-        style: style
-      )
-      stateObj = CPVoiceControlState(
+    let stateObj: CPVoiceControlState = {
+      #if compiler(>=6.4)
+      if #available(iOS 27.0, *) {
+        let backdrop = CindyCarPlayAvatar.voiceBackgroundImage(
+          for: selectedRow,
+          state: id,
+          muted: muted,
+          reason: reason,
+          style: style
+        )
+        return CPVoiceControlState(
+          identifier: id,
+          titleVariants: titles,
+          image: hero.image,
+          backgroundImage: backdrop,
+          repeats: hero.repeats
+        )
+      }
+      #endif
+      return CPVoiceControlState(
         identifier: id,
         titleVariants: titles,
         image: hero.image,
-        backgroundImage: backdrop,
         repeats: hero.repeats
       )
-    } else {
-      stateObj = CPVoiceControlState(
-        identifier: id,
-        titleVariants: titles,
-        image: hero.image,
-        repeats: hero.repeats
-      )
-    }
+    }()
     stateObj.actionButtons = actionButtons(for: id, scale: scale)
     return stateObj
   }
@@ -502,8 +409,6 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     let style = resolvedStyle()
 
     let allIdentifiers = ["unavailable", "ready", "listening", "processing", "speaking"]
-    // Place the current state first so the freshly created CPVoiceControlTemplate
-    // opens directly on `self.state` without a single-frame flash of "unavailable".
     let orderedIdentifiers = [self.state] + allIdentifiers.filter { $0 != self.state }
     let states = orderedIdentifiers.map { id in
       makeVoiceState(
@@ -547,9 +452,6 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     self.selected = selected
     self.reason = reason
 
-    if captionsTemplate != nil && sceneActive {
-      refreshCaptionsIfVisible(urgent: true)
-    }
     if isPushedTemplateVisibleOrPopping() {
       if let list = companionsList, !isPoppingToRoot {
         refreshVisibleList(list, rows: rows)
@@ -559,8 +461,6 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     }
     if rootChanged { render() }
   }
-
-  // MARK: - Flat Buddies Picker (Online First, Showing Host Computer & Status)
 
   private func orderedCompanions(_ rows: [[String: String]]) -> [[String: String]] {
     let online = rows.filter { $0["hostOnline"] != "0" }
@@ -657,25 +557,11 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
       completion()
       return
     }
-    let inLiveCall = Self.liveCallStates.contains(state)
-    if id == selected && inLiveCall {
-      // Tapped the already-active buddy during a call: return cleanly without interrupting.
+    guard sceneActive, !Self.liveCallStates.contains(state) else {
       completion()
-      isPoppingToRoot = true
-      interface.popToRootTemplate(animated: true) { [weak self] _, _ in
-        Task { @MainActor in
-          self?.finishPopToRoot()
-        }
-      }
       return
     }
-
     isPoppingToRoot = true
-    if inLiveCall {
-      cancelPendingCaptionsRefresh()
-      transcriptLiveDraft = ""
-      transcriptItems = []
-    }
     selected = id
     pendingRootRender = true
     command?("select:" + id)
@@ -689,8 +575,8 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
 
   private func showCompanions() {
     guard let interface, sceneActive else { return }
-    guard !isSettingRootTemplate, !isPoppingToRoot, !isPushingCaptions,
-          companionsList == nil, captionsTemplate == nil else { return }
+    guard !isSettingRootTemplate, !isPoppingToRoot, !Self.liveCallStates.contains(state),
+          interface.topTemplate === template else { return }
     let scale = carScale()
     let maxSize = CPListItem.maximumImageSize
     let ordered = orderedCompanions(companions)
@@ -719,7 +605,9 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     companionsList = nil
     companionItems.removeAll()
     companionSignatures.removeAll()
-    clearCaptionsPresentationState()
+    recentList = nil
+    detail = nil
+    detailID = nil
     if pendingRootRender {
       render()
     }
@@ -752,9 +640,6 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   func setMuted(_ nextMuted: Bool) {
     guard nextMuted != muted else { return }
     muted = nextMuted
-    if captionsTemplate != nil && sceneActive {
-      refreshCaptionsIfVisible(urgent: true)
-    }
     guard template != nil else { return }
     if isPushedTemplateVisibleOrPopping() {
       pendingRootRender = true
@@ -777,28 +662,21 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     state = next
 
     if leavingLiveCall {
-      cancelPendingCaptionsRefresh()
-      transcriptLiveDraft = ""
-      transcriptItems = []
-      if muted {
-        muted = false
-        pendingRootRender = true
-      }
-      if captionsTemplate != nil {
-        popCaptionsToRoot()
-      } else if pendingRootRender && !isPushedTemplateVisibleOrPopping() {
+      let redraw = muted || readingID != nil || pendingRootRender
+      muted = false
+      if readingID != nil { reader.stop() }
+      readingID = nil
+      if redraw && !isPushedTemplateVisibleOrPopping() {
         render()
         return
       }
     }
-
+    if nowInLiveCall && (recentList != nil || companionsList != nil) && !isPoppingToRoot {
+      interface?.popToRootTemplate(animated: false, completion: nil)
+    }
     if let template, changed || template.activeStateIdentifier != next {
       template.activateVoiceControlState(withIdentifier: next)
       updateNavigationBars(for: template, activeState: next)
-    }
-
-    if nowInLiveCall && captionsTemplate != nil && sceneActive {
-      refreshCaptionsIfVisible(urgent: true)
     }
   }
 
@@ -807,28 +685,20 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   }
 
   func setSceneActive(_ active: Bool) {
-    let wasActive = sceneActive
     sceneActive = active
-    // Switching to Apple Maps or the CarPlay Home screen fires sceneWillResignActive while
-    // CarPlay stays connected; keep active voice calls alive and only pause caption timers.
     if !active {
-      cancelPendingCaptionsRefresh()
-    } else if !wasActive {
-      if captionsTemplate != nil {
-        if Self.liveCallStates.contains(state) {
-          refreshCaptionsIfVisible(urgent: true)
-        } else {
-          popCaptionsToRoot()
-        }
-      } else if pendingRootRender && !isPushedTemplateVisibleOrPopping() {
-        render()
-      }
+      if readingID != nil { reader.stop() }
+    } else if pendingRootRender && !isPushedTemplateVisibleOrPopping() {
+      render()
     }
     connectionChanged?(connectionSnapshot())
   }
 
   func disconnect() {
-    clearCaptionsPresentationState()
+    clearHistory()
+    selected = ""
+    companions = []
+    reason = "connecting"
     template = nil
     companionsList = nil
     companionItems.removeAll()
@@ -840,16 +710,29 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     muted = false
     ready = false
     state = "unavailable"
-    transcriptLiveDraft = ""
-    transcriptItems = []
     CindyCarPlayAvatar.clearCache()
     interface?.delegate = nil
     interface = nil
     sceneActive = false
-    // Emit connection=false only; JS ends CarPlay-owned calls and keeps unlocked
-    // phone-origin calls alive, whereas "cancel" is reserved for explicit End Call taps.
     connectionChanged?(connectionSnapshot())
   }
+}
+
+@objc(CindyCarPlayUnsupportedSceneDelegate)
+public final class CindyCarPlayUnsupportedSceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
+  public func templateApplicationScene(_ scene: CPTemplateApplicationScene,
+                                      didConnect interfaceController: CPInterfaceController) {
+    CindyCarPlayBootstrap.markSceneConnected()
+    let item = CPListItem(text: carPlayLabel("requiresNewerIOS"), detailText: nil)
+    item.isEnabled = false
+    let fallback = CPListTemplate(title: "Cindy", sections: [CPListSection(items: [item])])
+    interfaceController.setRootTemplate(fallback, animated: false, completion: nil)
+  }
+}
+
+extension CindyCarPlayUnsupportedSceneDelegate {
+  public func templateApplicationScene(_ scene: CPTemplateApplicationScene,
+                                      didDisconnect interfaceController: CPInterfaceController) {}
 }
 
 @available(iOS 26.4, *)
@@ -857,6 +740,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
 public final class CindyCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
   public func templateApplicationScene(_ scene: CPTemplateApplicationScene,
                                       didConnect interfaceController: CPInterfaceController) {
+    CindyCarPlayBootstrap.markSceneConnected()
     CindyCarPlayBootstrap.ensureStarted()
     CarPlayVoiceController.shared.connect(
       interfaceController,

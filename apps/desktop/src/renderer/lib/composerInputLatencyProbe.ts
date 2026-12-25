@@ -3,7 +3,6 @@ import type { Logger } from '@/lib/logger';
 type FrameHandle = number;
 
 export interface ComposerInputLatencyProbe {
-  /** Mark a committed editor update and measure until the next animation frame. */
   markUpdate(input: { kind: 'document' | 'selection'; composing: boolean; docSize: number }): void;
   dispose(): void;
 }
@@ -22,21 +21,12 @@ const DEFAULT_THRESHOLD_MS = 100;
 const DEFAULT_WINDOW_MS = 10_000;
 const DEFAULT_MAX_LOGS_PER_WINDOW = 20;
 
-/**
- * Low-volume composer transaction probe.
- *
- * It intentionally records only timing and document size. The probe does not
- * retain editor text, paths, session ids, or any other user content. Multiple
- * updates in one frame are coalesced; an IME composition update is ignored.
- */
 export function createComposerInputLatencyProbe(
   options: ComposerInputLatencyProbeOptions = {},
 ): ComposerInputLatencyProbe {
   const log = options.log;
   const maxLogsPerWindow = options.maxLogsPerWindow ?? DEFAULT_MAX_LOGS_PER_WINDOW;
 
-  // Without a log sink or a positive, finite log budget nothing can ever be
-  // recorded, so skip touching the clock and RAF entirely.
   if (!log || !Number.isFinite(maxLogsPerWindow) || maxLogsPerWindow <= 0) {
     return {
       markUpdate(): void {},

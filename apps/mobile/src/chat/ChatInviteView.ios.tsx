@@ -6,6 +6,7 @@ import { accessibilityLabel, background, buttonStyle, containerRelativeFrame, co
   frame, interactiveDismissDisabled, lineSpacing, multilineTextAlignment, onGeometryChange, opacity, padding,
   presentationDetents, presentationDragIndicator, scrollDismissesKeyboard, shapes, useScrollGeometryChange } from '@expo/ui/swift-ui/modifiers';
 import { ActivityIndicator, Keyboard, View, useWindowDimensions } from 'react-native';
+import { BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS } from '@cindy/maker-shared/botGroupChat';
 import { TextInput } from '@/components/AppText';
 import { useNativeGlassButtonStyle } from '@/platform/chrome/nativeGlassButtonStyle.ios';
 import { useTheme } from '@/theme';
@@ -33,8 +34,6 @@ export function ChatInviteView({ visible, title, model, input, validity, message
   const identity = !!model.preview && !input && !loading && (!model.error || model.error === 'uncertain');
   const edit = model.manual && !input && !loading;
   const hasFooter = !loading && !input;
-  // iOS 26 floats the sheet with a presentation transform. Detents need local
-  // layout sizes, not the scaled global CGRect exposed by onGeometryChange.
   const scrollGeometry = useScrollGeometryChange(size => {
     setScrollSize(previous => previous.width === size.containerWidth && previous.height === size.contentHeight
       ? previous : { width: size.containerWidth, height: size.contentHeight });
@@ -49,7 +48,6 @@ export function ChatInviteView({ visible, title, model, input, validity, message
   ];
   const note = copy(typeScale.footnote, lineHeight.caption);
   const action = primary ? (primary.busy ?
-    // Keep joining progress at full contrast.
     <HStack spacing={8} testID="chatInvite.primary" modifiers={[frame({ maxWidth: Infinity, minHeight: 50 }), background(colors.cta, shapes.capsule()), accessibilityLabel(primary.label)]}>
       <RNHostView matchContents><View style={{ width: 20, height: 20 }} accessibilityElementsHidden><ActivityIndicator color={colors.ctaText} /></View></RNHostView>
       <Text modifiers={[font({ size: typeScale.body * fontScale, weight: 'medium' }), foregroundStyle(colors.ctaText)]}>{primary.label}</Text>
@@ -89,8 +87,19 @@ export function ChatInviteView({ visible, title, model, input, validity, message
                   </VStack>
                   <VStack spacing={4} modifiers={[frame({ maxWidth: Infinity }), padding({ top: 20 }), multilineTextAlignment('center')]}>
                     <Text modifiers={note}>{(model.preview.publicAddress ? t('groupChat.invitation.publicGroup') : t('groupChat.invitation.invitedBy', { name: model.preview.inviterName ?? '' }))}</Text>
+                    {model.preview.orgName ? <Text modifiers={note}>{model.preview.orgName}</Text> : null}
                     {validity ? <Text modifiers={note}>{validity}</Text> : null}
                   </VStack>
+                  {!model.preview.joined && model.preview.requiresApproval === true && !model.preview.pendingRequest ? (
+                    <VStack spacing={0} modifiers={[padding({ top: 16 }), frame({ height: 66 })]}><RNHostView>
+                      <View style={{ width: '100%', height: 50, paddingHorizontal: 16, borderRadius: radius.pill, backgroundColor: colors.surfaceElevated, borderWidth: 0.5, borderColor: colors.border }}>
+                        <TextInput value={model.note} onChangeText={model.setNote} placeholder={t('groupChat.invitation.notePlaceholder')}
+                          accessibilityLabel={t('groupChat.invitation.noteLabel')} placeholderTextColor={colors.textPlaceholder}
+                          editable={!joining} maxLength={BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS} returnKeyType="done" testID="chatInvite.requestNote"
+                          style={{ flex: 1, padding: 0, fontSize: typeScale.body, fontWeight: fontWeight.regular, color: colors.textPrimary }} />
+                      </View>
+                    </RNHostView></VStack>
+                  ) : null}
                 </> : <HStack spacing={12} modifiers={[frame({ maxWidth: Infinity, minHeight: 44, alignment: 'leading' })]}>
                   {loading ? <RNHostView matchContents><View style={{ width: 20, height: 20 }}><ActivityIndicator color={colors.textSecondary} /></View></RNHostView> : null}
                   <Text modifiers={copy(input ? typeScale.body : typeScale.title, input ? lineHeight.body : lineHeight.title, 'semibold', false)}>{title}</Text>

@@ -29,9 +29,6 @@ it('refuses unreadable or malformed compositor state', async () => {
   expect(await isLinuxDesktopUnlocked()).toBe(false);
 });
 
-// Production entry: isLogindSessionUnlocked gates X11 and GNOME remote clipboard
-// on local desktop sessions with systemd-logind, failing closed when locked,
-// switched away on a physical seat, owned by another user, or malformed.
 it.each([
   ['unlocked seated session', 'User=1000\nSeat=seat0\nActive=yes\nLockedHint=no\n', true],
   ['unlocked seatless session', 'User=1000\nSeat=\nActive=no\nLockedHint=no\n', true],
@@ -86,9 +83,6 @@ it('refuses an ambiguous display when logind cannot bind it to one session', asy
   expect(await resolveLinuxGraphicalSession({ DISPLAY: ':0' })).toEqual({ kind: 'unavailable' });
 });
 
-// Regression: a headless XFCE/Xvfb desktop started by xvfb-run has no logind
-// session, so `loginctl show-user` fails. Treating that as "unknown" made the
-// X11 clipboard refuse every transfer while still advertising sync.
 it.each([
   ['no logind session for this user', '    7 1001 other seat0 tty3 active no -\n', { kind: 'none' }],
   ['no sessions at all', '', { kind: 'none' }],
@@ -114,8 +108,6 @@ it('treats a system without loginctl as having no login session, but not other f
   expect(await resolveLinuxGraphicalSession({ DISPLAY: ':99' })).toEqual({ kind: 'unavailable' });
 });
 
-// GNOME Wayland sets both WAYLAND_DISPLAY and XWayland DISPLAY; discovery must bind
-// only to the active local Type=wayland logind session verified against systemd user env.
 it.each([
   ['wayland-0', 'yes', 'no', 'wayland', { kind: 'session', id: '2' }],
   ['wayland-1', 'yes', 'no', 'wayland', { kind: 'none' }],

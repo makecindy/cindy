@@ -15,7 +15,7 @@ export type VoiceInputStartGuardsResult =
       accessibility: Extract<VoiceInputPermissionResult, { ok: true }>;
       readiness: VoiceInputReadinessResult;
       permissionSource: 'cache' | 'capture';
-      accessibilitySource: 'cache';
+      accessibilitySource: 'async' | 'not-required';
       readinessSource: 'cache' | 'async';
     }
   | {
@@ -25,7 +25,7 @@ export type VoiceInputStartGuardsResult =
       accessibility: VoiceInputPermissionResult;
       readiness: VoiceInputReadinessResult;
       permissionSource: 'cache' | 'capture';
-      accessibilitySource: 'cache';
+      accessibilitySource: 'async' | 'not-required';
       readinessSource: 'cache' | 'async';
     };
 
@@ -34,12 +34,6 @@ async function refreshMicrophonePermissionSnapshot(): Promise<VoiceInputPermissi
   return permissions.microphone;
 }
 
-/**
- * Request microphone access from the renderer process because Electron captures
- * audio from renderer/helper processes. This makes macOS TCC register the same
- * executable that will later call getUserMedia for real dictation, while main's
- * `askForMediaAccess` remains a fallback/status refresh path.
- */
 export async function requestRendererMicrophonePermission(): Promise<VoiceInputPermissionResult> {
   if (!navigator.mediaDevices?.getUserMedia) {
     return window.electronAPI.voiceInput.requestMicrophonePermission();
@@ -71,43 +65,35 @@ export async function requestRendererMicrophonePermission(): Promise<VoiceInputP
     };
   }
   stream.getTracks().forEach((track) => track.stop());
-  // A successful capture is direct evidence even if the status bridge is
-  // temporarily unavailable. A later explicit OS denial still takes precedence.
   await window.electronAPI.voiceInput.setRendererMicrophonePermissionVerified(true).catch(() => {});
   const refreshed = await refreshMicrophonePermissionSnapshot().catch(() => null);
   if (refreshed?.status === 'denied' || refreshed?.status === 'restricted') return refreshed;
   return refreshed?.ok ? refreshed : { ok: true, status: 'granted' };
 }
 
-/**
- * Check service/accessibility readiness alongside local capture.
- *
- * The capture engine's getUserMedia is the microphone permission request and
- * authoritative check, including first use and revocation. Never open a probe
- * stream here: closing it then reopening capture costs a second device startup
- * and loses anything spoken into the probe. Main still verifies service auth.
- */
 export async function resolveVoiceInputStartGuards(
   options: VoiceInputStartGuardsOptions = {},
 ): Promise<VoiceInputStartGuardsResult> {
-  const cachedPermission = window.electronAPI.voiceInput.getMicrophonePermissionCached();
-  const cachedSystemPermissions = window.electronAPI.voiceInput.getSystemPermissionsCached();
-  const accessibility = options.requireAccessibility
-    ? cachedSystemPermissions.accessibility
-    : ({ ok: true, status: 'not-required' } as const);
-  const cachedReadiness = window.electronAPI.voiceInput.getReadinessCached();
+  const voiceInput = window.electronAPI.voiceInput;
+  const cachedPermission = voiceInput.getMicrophonePermissionCached();
+  const overlayChecks = options.requireAccessibility
+    ? await voiceInput.getOverlayStartChecks?.()
+    : undefined;
+  const cachedReadiness = overlayChecks ? overlayChecks.readiness : voiceInput.getReadinessCached();
   const permissionSource = cachedPermission.ok && cachedPermission.status === 'granted'
     ? 'cache' : 'capture';
+  const accessibilitySource = options.requireAccessibility ? 'async' : 'not-required';
   const readinessSource = cachedReadiness?.ok ? 'cache' : 'async';
 
   const permission: VoiceInputPermissionResult = permissionSource === 'cache'
     ? cachedPermission
     : { ok: true, status: 'checked-by-capture' };
-  const readinessPromise: Promise<VoiceInputReadinessResult> = cachedReadiness?.ok
-    ? Promise.resolve(cachedReadiness)
-    : window.electronAPI.voiceInput.getReadiness();
-
-  const readiness = await readinessPromise;
+  const [readiness, accessibility] = await Promise.all([
+    cachedReadiness?.ok ? cachedReadiness : voiceInput.getReadiness(),
+    options.requireAccessibility
+      ? overlayChecks?.accessibility ?? voiceInput.getSystemPermissions().then((perms) => perms.accessibility)
+      : ({ ok: true, status: 'not-required' } as const),
+  ]);
   if (!permission.ok) {
     return {
       ok: false,
@@ -116,7 +102,7 @@ export async function resolveVoiceInputStartGuards(
       accessibility,
       readiness,
       permissionSource,
-      accessibilitySource: 'cache',
+      accessibilitySource,
       readinessSource,
     };
   }
@@ -128,7 +114,7 @@ export async function resolveVoiceInputStartGuards(
       accessibility,
       readiness,
       permissionSource,
-      accessibilitySource: 'cache',
+      accessibilitySource,
       readinessSource,
     };
   }
@@ -140,7 +126,7 @@ export async function resolveVoiceInputStartGuards(
       accessibility,
       readiness,
       permissionSource,
-      accessibilitySource: 'cache',
+      accessibilitySource,
       readinessSource,
     };
   }
@@ -150,7 +136,7 @@ export async function resolveVoiceInputStartGuards(
     accessibility,
     readiness,
     permissionSource,
-    accessibilitySource: 'cache',
+    accessibilitySource,
     readinessSource,
   };
 }

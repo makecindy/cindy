@@ -1,11 +1,3 @@
-/**
- * 远程 Agent 执行器的工作区(控制端)。
- *
- * Agent 跑在另一台电脑上，它对本机文件和命令的每个请求都在这里落地。路径一律按本机路径
- * 解析：相对路径以任务工作目录为基准。Agent 所在电脑上的影子目录(只放项目说明类小文件，
- * 让 Agent 照常加载项目说明与 Skill)在这里映射回本机真实目录，模型即使用了影子路径也落在
- * 本机项目里。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,22 +6,17 @@ import { isSensitiveCredentialPath } from '@cindy/maker-core';
 import { diffLines, diffWordsWithSpace } from 'diff';
 
 export interface ExecutorPathAlias {
-  /** Agent 所在电脑上的影子目录(绝对路径，按该电脑的路径写法)。 */
   from: string;
-  /** 对应的本机真实目录。 */
   to: string;
+  inbound?: true;
 }
 
 export interface ExecutorWorkspaceRoots {
-  /** 任务工作目录(本机绝对路径)。 */
   workingDir: string;
-  /** 额外允许的目录(任务的附加目录)。 */
   extraDirs?: readonly string[];
-  /** 影子目录映射。 */
   aliases?: readonly ExecutorPathAlias[];
 }
 
-/** 单条返回结果共用的路径视图；不用于文件访问授权。 */
 export interface ExecutorAgentProjection {
   toAgentPath(input: string): string;
   mapTextForAgent(text: string, context?: PathTextContext): string;
@@ -43,7 +30,6 @@ export class ExecutorPathError extends Error {
   }
 }
 
-/** 按指定 realpath 实现取真实路径；不存在时按最近的已存在祖先解析，再拼回剩余部分。 */
 function realPathOrAncestorWith(target: string, resolveRealpath: (path: string) => string): string {
   let current = path.resolve(target);
   const rest: string[] = [];
@@ -60,17 +46,14 @@ function realPathOrAncestorWith(target: string, resolveRealpath: (path: string) 
   }
 }
 
-/** 取一个路径的真实路径；不存在时按最近的已存在祖先解析，再拼回剩余部分。 */
 export function realPathOrAncestor(target: string): string {
   return realPathOrAncestorWith(target, fs.realpathSync.native);
 }
 
-/** Windows 的 native realpath 可能返回长路径，而 Node 的普通实现保留短路径写法；两者都要覆盖。 */
 function realPathOrAncestorPortable(target: string): string {
   return realPathOrAncestorWith(target, fs.realpathSync);
 }
 
-/** realpath 的磁盘访问交给 Node 文件系统线程池，不能在输出热路径阻塞 Electron。 */
 async function realPathOrAncestorAsync(
   target: string, resolveRealpath: (target: string) => Promise<string> = fs.promises.realpath,
 ): Promise<string> {
@@ -105,7 +88,6 @@ function isInside(child: string, parent: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
-/** 影子目录前缀匹配：只认完整路径段(`/a/b` 不匹配 `/a/bc`)，不区分分隔符写法。 */
 function stripAliasPrefix(input: string, from: string): string | null {
   const normalizedInput = input.replace(/\\/g, '/');
   const normalizedFrom = from.replace(/\\/g, '/').replace(/\/+$/, '');
@@ -119,18 +101,43 @@ function stripAliasPrefix(input: string, from: string): string | null {
 }
 
 const WINDOWS_PATH = /^[A-Za-z]:|^[\\/]{2}/;
-/** 结构化路径在 POSIX 上仍未映射时，只有 drive 和反斜杠 UNC 才属于 Windows 主机路径。 */
 const UNMAPPED_WINDOWS_PATH = /^[A-Za-z]:|^\\\\/;
+const UNMAPPED_POSIX_PATH = /^\/(?!\/)/;
 
-/** 正文与脚本里的路径边界（含通配符/变量后缀）；若磁盘上存在同名延续，仍由 continuesName 保留字面目录名。 */
+function isFilesystemRootPath(target: string): boolean {
+  const trimmed = target.replace(/[\\/]+$/, '');
+  if (trimmed.length === 0) return true;
+  if (/^[A-Za-z]:$/.test(trimmed)) return true;
+  return /^\/\/[^/]+\/[^/]+$/.test(trimmed.replace(/\\/g, '/'));
+}
+
+function decodePercentSequences(value: string): string {
+  return value.replace(/(?:%[0-9A-Fa-f]{2})+/g, (seq) => {
+    try {
+      return decodeURIComponent(seq);
+    } catch {
+      return seq;
+    }
+  });
+}
+
+function normalizeAgentInputPath(value: string): string {
+  if (/^[A-Za-z]:/.test(value) || /^\\\\[^\\/]/.test(value)) {
+    return path.win32.normalize(value);
+  }
+  if (/^[\\/]{2}[^\\/]/.test(value)) {
+    return process.platform === 'win32'
+      ? path.win32.normalize(value)
+      : path.posix.normalize(value.replace(/\\/g, '/'));
+  }
+  if (value.startsWith('/') || value.startsWith('\\')) {
+    return path.posix.normalize(value.replace(/\\/g, '/'));
+  }
+  return value;
+}
+
 const NAME_END = /[\s"'\x60<>()[\]{}|&;:,*?$%，。、；：！？（）【】《》「」『』“”‘’]/;
 
-/**
- * 目录前缀后面那个字符是否让这一段结束。串尾和分隔符一定结束；空白、引号、括号和句末标点
- * (`路径。`、`path.`)只在正文里算结束，仍可能是同级目录名的一部分(`xxx copy`)，由调用方按
- * 磁盘核对。其余字符(`xxx.git`、`xxx-v1`)接着的是另一个名字：只按完整目录段匹配，与
- * mapAlias 的判断一致，否则文本和文件操作会把同一个路径换到两个地方。
- */
 function segmentEnd(text: string, index: number): 'separator' | 'punctuation' | null {
   const char = text[index];
   if (char === undefined || char === '/' || char === '\\') return 'separator';
@@ -143,45 +150,276 @@ function segmentEnd(text: string, index: number): 'separator' | 'punctuation' | 
 
 interface AliasPrefixes<T extends ExecutorPathAlias> {
   finder: RegExp;
-  prefixes: Array<{ alias: T; pattern: RegExp }>;
+  prefixes: Array<{ alias: T; matchEnd: (text: string, index: number) => number }>;
 }
 
-/**
- * 别名需已按 from 由长到短排好；Windows 路径不区分大小写，其余按原样比较。
- * 分隔符按路径写法认：Mac / Linux 路径只认 `/`(`C:\Users\x` 里的 `\Users` 不是 `/Users`)；Windows 路径认
- * `\` 与 `/`。escapedSeparators 时 Windows 路径还认转义成两个的 `\\`(Windows 上的 Agent 按 bash / 源码
- * 字符串的写法写 `"C:\\Users\\x"`，它表示的仍是同一个路径)。
- */
+type AgentAliasSnapshot = readonly Readonly<ExecutorPathAlias>[];
+
+function samePathAliases(left: AgentAliasSnapshot, right: AgentAliasSnapshot): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((alias, index) => {
+    const other = right[index];
+    return other?.from === alias.from && other.to === alias.to;
+  });
+}
+
+function canonicalPathUnit(unit: string): string {
+  const upper = unit.toUpperCase();
+  return upper.length !== 1 || (unit.charCodeAt(0) >= 128 && upper.charCodeAt(0) < 128) ? unit : upper;
+}
+
+function windowsPrefixEnd(text: string, index: number, prefix: string, escapedSeparators: boolean): number {
+  let cursor = index;
+  for (let i = 0; i < prefix.length; i++) {
+    if (prefix[i] !== '/') {
+      if (cursor >= text.length || (prefix[i] !== text[cursor] && canonicalPathUnit(prefix[i]) !== canonicalPathUnit(text[cursor]))) return -1;
+      cursor++;
+      continue;
+    }
+    const first = i;
+    while (prefix[i + 1] === '/') i++;
+    const count = i - first + 1;
+    const start = cursor;
+    let pairs = 0;
+    while (text[cursor] === '/' || text[cursor] === '\\') {
+      if (escapedSeparators && text.startsWith('\\\\', cursor)) {
+        pairs++;
+        cursor += 2;
+      } else {
+        cursor++;
+      }
+      if (cursor - start - pairs > count) return -1;
+    }
+    if (cursor - start < count) return -1;
+  }
+  return cursor;
+}
+
 function aliasPrefixes<T extends ExecutorPathAlias>(
   aliases: readonly T[], { escapedSeparators = false }: { escapedSeparators?: boolean } = {},
 ): AliasPrefixes<T> {
   const prefixes = aliases.map((alias) => {
-    const windows = WINDOWS_PATH.test(alias.from);
-    const separator = !windows ? '/' : escapedSeparators ? String.raw`(?:\\\\|[/\\])` : String.raw`[/\\]`;
-    return {
-      alias,
-      pattern: new RegExp(alias.from.replace(/[\\/]+$/, '').split(/[\\/]/)
-        .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join(separator), windows ? 'iy' : 'y'),
-    };
+    const prefix = alias.from.replace(/[\\/]+$/, '').replace(/\\/g, '/');
+    const matchEnd = WINDOWS_PATH.test(alias.from)
+      ? (text: string, index: number) => windowsPrefixEnd(text, index, prefix, escapedSeparators)
+      : (text: string, index: number) => text.startsWith(prefix, index) ? index + prefix.length : -1;
+    return { alias, matchEnd };
   });
-  return { finder: new RegExp(prefixes.map((item) => item.pattern.source).join('|'), 'gi'), prefixes };
+  const rooted = aliases.every(({ from }) => /^[\\/]|^[a-z]:/i.test(from));
+  const finder = new RegExp(rooted ? /[\\/]|[a-z]:/gi : /[\s\S]/g);
+  return { finder, prefixes };
 }
 
-/** Mac / Linux 路径前面紧挨着盘符(`C:/Users`)时，它是 Windows 路径的一部分。 */
 function followsDriveLetter(text: string, index: number): boolean {
   return /(?:^|[^A-Za-z0-9_])[A-Za-z]:$/.test(text.slice(Math.max(0, index - 3), index));
 }
 
-/** 路径里第一个分隔符的写法：`\\`(转义)、`\` 或 `/`。 */
+const QUOTED_WORD_END = /[\s/;|&()<>*?[{]/;
+
+function quotedWordContinues(text: string, index: number, inBacktick = false): boolean {
+  let position = index;
+  while (text[position] === '\\' && /[\r\n]/.test(text[position + 1] ?? '')) position += 2;
+  const char = text[position];
+  if (char === undefined || (inBacktick && char === '\x60')) return false;
+  if (QUOTED_WORD_END.test(char)) return false;
+  return !/['"\\]/.test(char);
+}
+
+type AssignedValue = { value: string; end: number };
+
+function readAssignedValue(command: string, from: number, limit: number): AssignedValue | undefined {
+  let index = from;
+  const quote = command[index] === '"' || command[index] === "'" ? command[index] : null;
+  if (quote) index += 1;
+  let value = '';
+  for (; index < limit; index += 1) {
+    const char = command[index];
+    if (quote) {
+      if (char === quote) return { value, end: index + 1 };
+      value += char;
+      continue;
+    }
+    if (char === '\\' && /[\r\n]/.test(command[index + 1] ?? '')) { index += 1; continue; }
+    if (/[\s;&|()\r\n]/.test(char)) return { value, end: index };
+    value += char;
+  }
+  return undefined;
+}
+
+function literalUnsetNames(command: string): string[] | undefined {
+  if (!/^unset[ \t]/.test(command)) return undefined;
+  const word = /[ \t]+((?:[A-Za-z0-9_-]|'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*"|\\[A-Za-z0-9_-])+)/y;
+  word.lastIndex = 'unset'.length;
+  const names: string[] = [];
+  let options = true;
+  while (word.lastIndex < command.length) {
+    const match = word.exec(command);
+    if (!match) return undefined;
+    const name = match[1].replace(/['"\\]/g, '');
+    if (options && name === '-v') continue;
+    if (options && name === '--') {
+      options = false;
+      continue;
+    }
+    options = false;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return undefined;
+    names.push(name);
+  }
+  return names.length ? names : undefined;
+}
+
+function assignedVariableValue(
+  command: string,
+  start: number,
+  upTo: number,
+  name: string,
+  codeEnd: (index: number) => number | undefined,
+): { value: string | undefined; exported: boolean } {
+  type Scope = {
+    exported: boolean;
+    segmentStart: number;
+    value: string | undefined;
+    status: boolean | undefined;
+    connector: string;
+  };
+  let scope: Scope = { segmentStart: start, exported: false, value: undefined, status: undefined, connector: '' };
+  const parents: Array<{ scope: Scope; close: string }> = [];
+  const assignment = /^\s*(export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/;
+  const continuations = new Set<number>();
+  for (const token of command.slice(start, upTo).matchAll(/&&|\|\||[;&|()\n\x60]/g)) {
+    const index = start + token.index;
+    if (token[0] === '\n' && index > start && command[index - 1] === '\\' && codeEnd(index - 1) !== undefined) {
+      continuations.add(index - 1);
+      continue;
+    }
+    const end = codeEnd(index);
+    if (end === undefined) continue;
+    const operator = token[0];
+    const parent = parents.at(-1);
+    if (operator === '(' || (operator === '\x60' && parent?.close !== operator)) {
+      parents.push({ scope, close: operator === '(' ? ')' : operator });
+      scope = { segmentStart: index + 1, exported: scope.exported, value: scope.value, status: undefined, connector: '' };
+      continue;
+    }
+    if (operator === ')' || operator === '\x60') {
+      if (parent?.close === operator) {
+        scope = parent.scope;
+        parents.pop();
+      }
+      continue;
+    }
+
+    const segment = command.slice(scope.segmentStart, end).replace(/\\\n/g, (pair, offset) =>
+      continuations.has(scope.segmentStart + offset) ? '' : pair);
+    if (operator === '\n' && !segment.trim() && /^(?:&&|\|\|)$/.test(scope.connector)) {
+      scope.segmentStart = index + 1;
+      continue;
+    }
+    let executes = scope.status;
+    if (scope.connector === '||' && executes !== undefined) executes = !executes;
+    if (scope.connector !== '&&' && scope.connector !== '||') executes = true;
+    if (executes !== false) {
+      const prefix = assignment.exec(segment);
+      const assigned = prefix && readAssignedValue(segment + operator, prefix[0].length, segment.length + 1);
+      const standalone = assigned && assigned.end <= segment.length && !segment.slice(assigned.end).trim();
+      const synchronous = operator !== '&' && operator !== '|' && scope.connector !== '|';
+      const simple = segment.trim();
+      const exportName = /^export\s+([A-Za-z_][A-Za-z0-9_]*)$/.exec(simple);
+      const unsetNames = literalUnsetNames(simple);
+      if (executes && synchronous) {
+        if (standalone && prefix?.[2] === name) {
+          scope.value = assigned.value;
+          if (prefix[1]) scope.exported = true;
+        }
+        if (exportName?.[1] === name) scope.exported = true;
+        if (unsetNames?.includes(name)) {
+          scope.value = '';
+          scope.exported = false;
+        }
+      }
+      scope.status = executes && synchronous && (standalone || exportName || unsetNames || /^(?:true|:|false)$/.test(simple))
+        ? simple !== 'false'
+        : undefined;
+    }
+    scope.segmentStart = index + operator.length;
+    scope.connector = operator;
+  }
+  return scope;
+}
+
+function variableSuffixReachesPathBoundary(
+  command: string,
+  expansion: number,
+  variableValue: (name: string) => string | undefined,
+  outerClose: string | undefined,
+  isBoundary: (index: number, quoted: boolean) => boolean,
+): boolean {
+  const variable = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/y;
+  let quoted = false;
+  while (command[expansion] === '$') {
+    variable.lastIndex = expansion;
+    const matched = variable.exec(command);
+    if (!matched) return false;
+    const value = variableValue(matched[1] ?? matched[2]);
+    if (value === undefined) return false;
+    if (value !== '') return value[0] === '/' || value[0] === '\\';
+    expansion = variable.lastIndex;
+    while (command[expansion] !== outerClose) {
+      const char = command[expansion];
+      if (char === '"') {
+        quoted = !quoted;
+        expansion += 1;
+      } else if (char === '\\' && command[expansion + 1] === '\n') {
+        expansion += 2;
+      } else if (!quoted && char === "'" && command[expansion + 1] === "'") {
+        expansion += 2;
+      } else break;
+    }
+  }
+  return isBoundary(expansion, quoted);
+}
+
+function matchingExpansionClose(text: string, open: number): number {
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  for (let position = open + 2; position < text.length; position += 1) {
+    const char = text[position];
+    if (char === '\\' && quote !== "'") { position += 1; continue; }
+    if (quote) { if (char === quote) quote = null; continue; }
+    if (char === '"' || char === "'") { quote = char; continue; }
+    if (char === '$' && text[position + 1] === '{') { depth += 1; position += 1; continue; }
+    if (char === '}') {
+      if (depth === 0) return position;
+      depth -= 1;
+    }
+  }
+  return -1;
+}
+
+function closesParameterExpansion(text: string, index: number): boolean {
+  if (text[index] !== '}') return false;
+  let open = text.lastIndexOf('${', index);
+  while (open >= 0) {
+    if (matchingExpansionClose(text, open) === index) return true;
+    open = text.lastIndexOf('${', open - 1);
+  }
+  return false;
+}
+
+function parameterExpansionEnd(text: string, index: number): number {
+  let position = index;
+  while (closesParameterExpansion(text, position)) position += 1;
+  return position;
+}
+
 function separatorToken(value: string): string | undefined {
   return /\\\\|[\\/]/.exec(value)?.[0];
 }
 
-/** 从 start 起找下一个完整的目录前缀；同一位置先试最长的别名，不成立再试它的上级。 */
 function nextAliasPrefix<T extends ExecutorPathAlias>(
   text: string, start: number, { finder, prefixes }: AliasPrefixes<T>,
   continuesName?: (alias: T, rest: string) => boolean,
-  boundary: (text: string, index: number, start: number) => 'separator' | 'punctuation' | null = segmentEnd,
+  boundary: (text: string, index: number, start: number, alias?: T) => 'separator' | 'punctuation' | null = segmentEnd,
 ): { index: number; end: number; alias: T } | null {
   for (let from = start; from < text.length;) {
     finder.lastIndex = from;
@@ -189,13 +427,11 @@ function nextAliasPrefix<T extends ExecutorPathAlias>(
     if (!found) return null;
     const index = found.index;
     if (index === 0 || !/[A-Za-z0-9_]/.test(text[index - 1])) {
-      for (const { alias, pattern } of prefixes) {
+      for (const { alias, matchEnd } of prefixes) {
         if (!WINDOWS_PATH.test(alias.from) && followsDriveLetter(text, index)) continue;
-        pattern.lastIndex = index;
-        const hit = pattern.exec(text);
-        if (!hit) continue;
-        const end = index + hit[0].length;
-        const kind = boundary(text, end, index);
+        const end = matchEnd(text, index);
+        if (end < 0) continue;
+        const kind = boundary(text, end, index, alias);
         if (!kind || (kind === 'punctuation' && continuesName?.(alias, text.slice(end, end + 1024)))) continue;
         return { index, end, alias };
       }
@@ -205,20 +441,12 @@ function nextAliasPrefix<T extends ExecutorPathAlias>(
   return null;
 }
 
-/** 正文里的路径后缀；在变量和通配符前停下，父目录别名回退也能还原未改路径的原拼写。 */
 const PATH_SUFFIX = /[/\\][^\s\x60'";:|&)<>}\]*?$%]*/y;
 
-/**
- * target：分隔符按目标端统一(Agent 看到的路径、结构化路径字段)。
- * source：本机 Windows 路径沿用 Agent 原文的分隔符。写回文件和正文时用它：Agent 写的
- * `/` 换成 `\` 会让源码字符串里的 `\f`、`\b` 变成转义字符，Markdown 里的 `\.git` 也会被吃掉。
- */
 export type SeparatorStyle = 'target' | 'source';
 
 function joinMapped(to: string, matched: string, suffix: string, style: SeparatorStyle, escapedSeparators = false): string {
   const base = to.replace(/[\\/]+$/, '');
-  // 只在认转义写法的方向(Agent 写回本机)：Agent 写的是转义的 `\\` 时，后缀里的 `\\` 是一个分隔符，
-  // 目标端仍用反斜杠时保持转义写法。网络共享路径开头的 `\\server` 不是转义。
   const escaped = escapedSeparators && separatorToken(matched.replace(/^[\\/]{2}(?=[^\\/])/, '')) === '\\\\';
   const suffixSeparators = escaped ? /\\\\|[\\/]/g : /[\\/]/g;
   if (style === 'source' && WINDOWS_PATH.test(base)) {
@@ -229,7 +457,6 @@ function joinMapped(to: string, matched: string, suffix: string, style: Separato
   return (escaped && separator === '\\\\' ? base.replace(/\\/g, separator) : base) + suffix.replace(suffixSeparators, separator);
 }
 
-/** 记录 / 还原路径的原写法：text 为正文 token，decoded 为 JSON 字符串里的值，json 为 JSON 字符串字面量。 */
 export type SpellingLevel = 'text' | 'decoded' | 'json';
 
 export interface PathSpellingHooks {
@@ -238,18 +465,12 @@ export interface PathSpellingHooks {
 }
 
 export interface ProjectPathTextOptions {
-  /** 正文 token 的分隔符写法，默认 target。 */
   separators?: SeparatorStyle;
-  /** 整值路径(路径字段、已存在的完整路径)的分隔符写法，默认 target。 */
   wholeSeparators?: SeparatorStyle;
-  /** false 时不按 JSON 解析，只逐行逐 token 投影(与 Read 工具带行号的输出一致)。 */
   json?: boolean;
-  /** 目录名后接空白或标点时，核对它是否其实是同级目录名的一部分。 */
   continuesName?: (alias: ExecutorPathAlias, rest: string) => boolean;
-  /** Agent 写回本机的方向：Windows 虚拟路径也认转义的 `\\` 分隔符(见 aliasPrefixes)。 */
   escapedSeparators?: boolean;
   spellings?: PathSpellingHooks;
-  /** 原始正文中的位置，不包含 JSON 解码后的临时字符串。 */
   restoreOriginal?(offset: number, input: string): string | undefined;
   recordReplacement?(offset: number, input: string, output: string): void;
 }
@@ -260,10 +481,18 @@ export function isPathTextField(key: string): boolean {
 
 export type PathTextContext = 'text' | 'path' | 'ambiguous-path' | 'untyped';
 
-/** The existing script fields contain both executable paths and source text. */
 export function pathTextContext(key: string): PathTextContext {
   if (key === 'script') return 'ambiguous-path';
   return isPathTextField(key) ? 'path' : 'text';
+}
+
+function isFollowedByColon(text: string, start: number): boolean {
+  for (let index = start; index < text.length; index += 1) {
+    const ch = text.charCodeAt(index);
+    if (ch === 0x3a) return true;
+    if (ch !== 0x20 && ch !== 0x09 && ch !== 0x0a && ch !== 0x0d) return false;
+  }
+  return false;
 }
 
 export function mapJsonPathText(
@@ -271,7 +500,6 @@ export function mapJsonPathText(
   literals?: { record?(output: string, input: string): void; restore?(input: string, offset: number): string | undefined; replaced?(offset: number, input: string, output: string): void },
 ): string {
   JSON.parse(text);
-  // 顶层字符串/数组也能承载正文，容器本身不提供完整路径的证据。
   const frames: { type: 'object' | 'array'; context: PathTextContext; key?: string }[] = [];
   const valueContext = (): PathTextContext => {
     const frame = frames.at(-1);
@@ -293,7 +521,7 @@ export function mapJsonPathText(
     }
     if (token === ':') return token;
     const decoded = JSON.parse(token) as string;
-    if (/^\s*:/.test(text.slice(offset + token.length))) {
+    if (isFollowedByColon(text, offset + token.length)) {
       const frame = frames.at(-1);
       if (frame?.type === 'object') frame.key = decoded;
       return token;
@@ -313,10 +541,6 @@ export function mapJsonPathText(
 
 interface ProjectionPlan { size: number; entries: ExecutorPathAlias[]; prefixes?: AliasPrefixes<ExecutorPathAlias> }
 
-/**
- * 别名排序和前缀正则只与别名数组有关，按数组引用缓存(#7710)：每段输出、每个流式 delta 都要投影，
- * 别名几百条时逐次重建会占满主线程。数组必须整体替换，不得原地修改；长度变了也视为失效。
- */
 const projectionPlans = new WeakMap<readonly ExecutorPathAlias[], Map<boolean, ProjectionPlan>>();
 
 function projectionPlan(aliases: readonly ExecutorPathAlias[], escapedSeparators: boolean): ProjectionPlan {
@@ -331,7 +555,6 @@ function projectionPlan(aliases: readonly ExecutorPathAlias[], escapedSeparators
   return plan;
 }
 
-/** 对已知目录做单次双向投影，最长前缀先匹配，防止替换结果再次被短祖先别名改写。 */
 export function projectPathText(
   text: string, aliases: readonly ExecutorPathAlias[], context: PathTextContext = 'text',
   isCompletePath?: (mapped: string) => boolean, options: ProjectPathTextOptions = {},
@@ -339,7 +562,6 @@ export function projectPathText(
   const { entries, prefixes } = projectionPlan(aliases, options.escapedSeparators ?? false);
   if (!prefixes) return text;
   const { spellings } = options;
-  // 同一个路径在 JSON 字符串里和正文里的转义不同，原写法按所处层级分别记录与还原。
   let depth = 0;
   const replace = (input: string, mapped: () => string, offset: number | null): string => {
     const level: SpellingLevel = depth ? 'decoded' : 'text';
@@ -352,8 +574,6 @@ export function projectPathText(
     return output;
   };
   const project = (value: string, valueContext: PathTextContext = 'text', offset: number | null = 0): string => {
-    // MCP 的 text 常嵌一层 JSON；Skill/命令输出和文本文件也可能是 JSON。
-    // 先解码字符串再投影，才能识别 Windows 转义路径；只改变化的字符串 token，保留格式与其它字节。
     if (options.json !== false && /^\s*[{["]/.test(value)) {
       depth += 1;
       try {
@@ -362,11 +582,10 @@ export function projectPathText(
           restore: (input, index) => (offset === null ? undefined : options.restoreOriginal?.(offset + index, input)) ?? spellings?.restore?.('json', input),
           replaced: (index, input, output) => { if (offset !== null) options.recordReplacement?.(offset + index, input, output); },
         });
-      } catch { /* 普通文本继续按路径边界投影。 */ } finally {
+      } catch { } finally {
         depth -= 1;
       }
     }
-    // 脚本可能先打印日志再逐行输出 JSON；保留换行格式，逐行应用同一套转义处理。
     if (value.includes('\n')) {
       let lineStart = 0;
       return value.split('\n').map((line) => {
@@ -375,7 +594,6 @@ export function projectPathText(
         return output;
       }).join('\n');
     }
-    // 整个字符串就是路径时(含已解码的 JSON 字符串)，空格也属于路径，不能截断后续分隔符。
     const lineEnd = value.endsWith('\r') ? '\r' : '';
     const pathValue = lineEnd ? value.slice(0, -1) : value;
     if (valueContext !== 'text') {
@@ -383,8 +601,6 @@ export function projectPathText(
         if (stripAliasPrefix(pathValue, alias.from) === null) continue;
         const suffix = pathValue.slice(alias.from.replace(/[\\/]+$/, '').length);
         const mapped = joinMapped(alias.to, pathValue, suffix, options.wholeSeparators ?? 'target', options.escapedSeparators);
-        // 明确的路径字段可整体映射；歧义字段(如 script)只有现存完整路径才整体映射，
-        // 否则按正文逐 token 投影，避免把脚本源码里的 /api/v1 等内容当成路径。
         if (valueContext === 'path' || isCompletePath?.(mapped)) return replace(pathValue, () => mapped, offset) + lineEnd;
         break;
       }
@@ -411,7 +627,6 @@ interface UnchangedRange { before: number; after: number; length: number }
 interface OriginalSpelling { input: string; output: string }
 interface OriginalProjection { text: string; spellings: Map<number, OriginalSpelling> }
 
-/** 按上下文对齐未改内容，不能按同一个虚拟路径在新文件里的出现序号认领原写法。 */
 function unchangedRanges(before: string, after: string): UnchangedRange[] {
   const ranges: UnchangedRange[] = [];
   const deadline = Date.now() + 75;
@@ -421,7 +636,6 @@ function unchangedRanges(before: string, after: string): UnchangedRange[] {
   let removed = '';
   let added = '';
   const refine = () => {
-    // 行内小修改也保留未改的完整路径；限制同步 diff 的工作量，整文件重写不占满 main。
     const remaining = deadline - Date.now();
     const parts = remaining > 0 && removed.length + added.length <= 64 * 1024
       ? diffWordsWithSpace(removed, added, { timeout: Math.min(25, remaining), maxEditLength: 4096 }) : undefined;
@@ -446,7 +660,6 @@ function unchangedRanges(before: string, after: string): UnchangedRange[] {
     }
   }
   refine();
-  // 完整且唯一的一行即便被移动，也仍能确定它对应哪段原文；同时作为 diff 超时的低成本回退。
   const uniqueLines = new Map<string, number | null>();
   let offset = 0;
   for (const line of before.split('\n')) {
@@ -483,11 +696,6 @@ function alignedSpellings(projection: OriginalProjection, ranges: readonly Uncha
   return result;
 }
 
-/**
- * 写回文件时沿用原文件里路径的写法。Agent 读到的是投影后的虚拟路径，而原文件里同一个目录
- * 可能写成 `E:/x`、`E:\x`、`/e/x`、`/tmp` 或不同大小写；按 Agent 看到的写法查回原写法，
- * 没改动的部分写回后逐字节不变。同一个虚拟写法对应多种原写法时按出现顺序对应。
- */
 export class PathSpellings {
   readonly projectedTexts: string[] = [];
   private readonly spellings = new Map<string, string[]>();
@@ -495,15 +703,12 @@ export class PathSpellings {
   private readonly ambiguous = new Map<string, string[]>();
   private forced = new Map<string, string>();
 
-  /** raw：Agent 写的是文件原文(Write / Edit)；decoded：写的是 JSON 里解码后的内容(Notebook 单元格)。 */
   constructor(private readonly view: 'raw' | 'decoded' = 'raw') {}
 
-  /** 正向投影原文件时记录。A 为不解析 JSON 的逐行投影(Read 工具所见)，B 为默认投影(fs.read 所见)。 */
   recorder(pass: 'A' | 'B'): PathSpellingHooks {
     return {
       record: (level, output, input) => {
         this.add(pass + ':' + level, output, input);
-        // JSON 字符串里的值出现在 JSON 源码片段(如 Edit 的 old_string)里时带着转义。
         if (pass === 'B' && level === 'decoded') this.add('B:escaped', escapeJson(output), escapeJson(input));
       },
     };
@@ -513,12 +718,10 @@ export class PathSpellings {
     return { restore: (level, input) => this.restore(level, input, pass) };
   }
 
-  /** 查过的、原文件里有多种原写法的虚拟写法。 */
   alternatives(): Array<[string, string[]]> {
     return [...this.ambiguous];
   }
 
-  /** 指定某些虚拟写法用哪种原写法(Edit 在原文件里定位 old_string 时用)，并从头计数。 */
   force(choices: ReadonlyMap<string, string>): void {
     this.forced = new Map(choices);
     this.used.clear();
@@ -532,7 +735,6 @@ export class PathSpellings {
   }
 
   private order(level: SpellingLevel, pass?: 'A' | 'B' | 'unique'): string[] {
-    // 还原 Read 的逐行视图时，不能借用整体 JSON 视图的队列：其中有些转义路径在 Read 里没有投影。
     if (pass === 'A') return level === 'json' ? [] : ['A:text'];
     if (level === 'json') return ['B:json'];
     if (level === 'decoded' || this.view === 'decoded') return ['B:decoded', 'A:text', 'B:text'];
@@ -569,9 +771,17 @@ export class ExecutorWorkspace {
   private roots: string[];
   private extraDirs: string[];
   private aliases: ExecutorPathAlias[];
-  /** 由 this.aliases 派生的数组，按它的引用缓存；别名整体替换后自然失效(#7710)。 */
-  private derived?: { aliases: ExecutorPathAlias[]; toLocal?: ExecutorPathAlias[]; prefixes?: readonly string[]; toAgent?: ExecutorPathAlias[] };
+  private derived?: {
+    aliases: ExecutorPathAlias[];
+    toLocal?: ExecutorPathAlias[];
+    prefixes?: readonly string[];
+    toAgent?: AgentAliasSnapshot;
+    toAgentCheckedThisBatch?: boolean;
+    preparedProjection?: { canonicalKey: string; projection: ExecutorAgentProjection };
+    preparingProjection?: Promise<ExecutorAgentProjection>;
+  };
   private virtualRoot?: string;
+  private virtualRoots: string[] = [];
 
   constructor(roots: ExecutorWorkspaceRoots) {
     if (!path.isAbsolute(roots.workingDir)) throw new ExecutorPathError('working directory must be absolute');
@@ -583,7 +793,6 @@ export class ExecutorWorkspace {
     this.setExtraDirs(roots.extraDirs ?? []);
   }
 
-  /** Agent 启动后才知道它那边的影子目录，届时设置。 */
   setAliases(aliases: readonly ExecutorPathAlias[]): void {
     const expanded: ExecutorPathAlias[] = [];
     for (const alias of aliases) {
@@ -591,7 +800,7 @@ export class ExecutorWorkspace {
       expanded.push(alias);
       const canonicalPaths = [realPathOrAncestor(alias.to), realPathOrAncestorPortable(alias.to)];
       for (const canonical of canonicalPaths) {
-        if (path.resolve(canonical) !== path.resolve(alias.to)) expanded.push({ from: alias.from, to: canonical });
+        if (path.resolve(canonical) !== path.resolve(alias.to)) expanded.push({ ...alias, to: canonical });
       }
     }
     this.installAliases(expanded);
@@ -609,23 +818,29 @@ export class ExecutorWorkspace {
       .sort((a, b) => b.from.length - a.from.length);
   }
 
-  /**
-   * 连回同一个会话时补进对方新给的映射。已有的保持原来的目标、排在同长度的新映射前面：对话里出现过的
-   * 虚拟路径(含运行中分配的 runtime-*)接回后仍指向同一个本机目录，不会被换成别的目录。
-   */
   addAliases(aliases: readonly ExecutorPathAlias[], replaceFrom?: ReadonlySet<string>): void {
-    // replaceFrom：这些虚拟路径以新给的为准(对方这次重新同步了里面的文件，旧目标可能已不是那份内容)。
-    const kept = replaceFrom?.size ? this.aliases.filter((alias) => !replaceFrom.has(alias.from)) : this.aliases;
+    const slashed = (from: string) => from.replace(/\\/g, '/');
+    const inbound = new Map(aliases.map((alias) => [slashed(alias.from), alias.inbound === true]));
+    const kept = this.aliases.filter((alias) => !replaceFrom?.has(alias.from)
+      && (inbound.get(slashed(alias.from)) ?? alias.inbound === true) === (alias.inbound === true));
     this.setAliases([...kept, ...aliases]);
   }
 
-  /**
-   * 命令沿用 Desktop 的完整环境(与本机 Agent 一致)，虚拟化只作用于 Agent 看到的路径文本。
-   * 用户目录与临时目录已有别名；PATH 里其余目录在这里登记，env / which 之类的输出也只露虚拟路径。
-   */
-  setVirtualRoot(root?: string): void {
+  setVirtualRoot(root?: string, previousRoots?: readonly string[]): void {
     this.virtualRoot = root;
+    const roots = [root, ...(previousRoots ?? [])]
+      .filter((item): item is string => typeof item === 'string' && item.length > 0);
+    this.virtualRoots = [...new Set(roots)];
     if (root) this.virtualizeDirs(this.unaliasedSearchDirs());
+  }
+
+  private isInsideVirtualRoot(input: string): boolean {
+    return this.virtualRoots.some((root) => stripAliasPrefix(input, root) !== null);
+  }
+
+  private isExplicitRoot(target: string): boolean {
+    const resolved = path.resolve(target);
+    return this.allRoots().some((root) => path.resolve(root) === resolved);
   }
 
   private unaliasedSearchDirs(): string[] {
@@ -635,19 +850,17 @@ export class ExecutorWorkspace {
       try {
         if (fs.statSync(entry).isDirectory()) dirs.push(entry);
       } catch {
-        // PATH 里不存在的目录不会出现在输出里，无需登记。
       }
     }
     return dirs;
   }
 
-  /** 运行中新增的目录分配新的 opaque 别名，撤销授权不撤销路径身份。 */
   virtualizeDirs(dirs: readonly string[]): string[] {
     if (!this.virtualRoot) return [...dirs];
     const native = /^[A-Za-z]:|^\\\\/.test(this.virtualRoot) ? path.win32 : path.posix;
     return dirs.map((dir) => {
       const real = this.resolve(dir);
-      const exact = this.aliases.find((alias) => path.resolve(alias.to) === real);
+      const exact = this.aliases.find((alias) => !alias.inbound && path.resolve(alias.to) === real);
       if (exact) return exact.from;
       const virtual = native.join(this.virtualRoot!, 'additional', 'runtime-' + this.aliases.length);
       this.setAliases([...this.aliases, { from: virtual, to: real }]);
@@ -655,39 +868,34 @@ export class ExecutorWorkspace {
     });
   }
 
-  /** exec-server 初始化返回的目录也异步解析；等待期间新增的别名不能被旧快照覆盖。 */
   async virtualizeDirsAsync(dirs: readonly string[]): Promise<void> {
     if (!this.virtualRoot) return;
     const native = /^[A-Za-z]:|^\\\\/.test(this.virtualRoot) ? path.win32 : path.posix;
     for (const dir of dirs) {
       const real = this.resolve(dir);
-      if (this.aliases.some((alias) => path.resolve(alias.to) === real)) continue;
+      if (this.aliases.some((alias) => !alias.inbound && path.resolve(alias.to) === real)) continue;
       const canonical = await Promise.all([
         realPathOrAncestorAsync(real), realPathOrAncestorAsync(real, portableRealpathAsync),
       ]);
-      if (this.aliases.some((alias) => path.resolve(alias.to) === real)) continue;
+      if (this.aliases.some((alias) => !alias.inbound && path.resolve(alias.to) === real)) continue;
       const from = native.join(this.virtualRoot, 'additional', 'runtime-' + this.aliases.length);
       this.installAliases([...this.aliases, ...[real, ...canonical].map((to) => ({ from, to }))]);
     }
   }
 
-  /** 任务运行中附加目录变化时更新。 */
   setExtraDirs(extraDirs: readonly string[]): void {
     this.extraDirs = extraDirs.filter((dir) => path.isAbsolute(dir)).map((dir) => path.resolve(dir));
     this.roots = [this.workingDir, ...this.extraDirs].map((dir) => realPathOrAncestor(dir));
   }
 
-  /** 工作目录与附加目录(本机路径，未解析符号链接)。 */
   allRoots(): string[] {
     return [this.workingDir, ...this.extraDirs];
   }
 
-  /** 影子路径映射回本机路径；不是影子路径时原样返回。 */
   mapAlias(input: string): string {
     return this.localPathFromAgent(input) ?? input;
   }
 
-  /** 影子路径对应的本机路径；不是影子路径(Agent 主机自己的路径)时返回 null。 */
   localPathFromAgent(input: string, aliases: readonly ExecutorPathAlias[] = this.aliases): string | null {
     for (const alias of aliases) {
       const rest = stripAliasPrefix(input, alias.from);
@@ -696,11 +904,6 @@ export class ExecutorWorkspace {
     return null;
   }
 
-  /**
-   * Agent 给的绝对 glob：影子前缀换成本机目录，目录名按字面匹配——通配字符写成字符类(`[` → `[[]`，
-   * 两种路径约定都认)，POSIX 本机目录名里合法的反斜杠写成 `\\`(Codex 在 POSIX 约定下把它当转义符)；
-   * 前缀后面的模式保持 Agent 的写法，POSIX 模式里的反斜杠转义不当成分隔符。
-   */
   localGlobFromAgent(pattern: string): string | null {
     const windows = process.platform === 'win32';
     for (const alias of this.aliases) {
@@ -715,15 +918,15 @@ export class ExecutorWorkspace {
     return null;
   }
 
-  /** 本机真实路径投影到 Agent 主机上的路径；仅匹配完整路径段。 */
   toAgentPath(input: string): string {
     if (!this.virtualRoot) return input;
     return this.pathToAgent(input, this.aliases);
   }
 
   private pathToAgent(input: string, pathAliases: readonly ExecutorPathAlias[]): string {
-    const aliases = [...pathAliases].sort((a, b) => b.to.length - a.to.length);
+    const aliases = pathAliases.filter((alias) => !alias.inbound).sort((a, b) => b.to.length - a.to.length);
     for (const alias of aliases) {
+      if (isFilesystemRootPath(alias.to) && !this.isExplicitRoot(alias.to)) continue;
       const rest = stripAliasPrefix(input, alias.to);
       if (rest === null) continue;
       const native = /^[A-Za-z]:|^\\\\/.test(alias.from) ? path.win32 : path.posix;
@@ -732,7 +935,6 @@ export class ExecutorWorkspace {
     return input;
   }
 
-  /** 工具输出、诊断和可逆的 UTF-8 文本内容使用虚拟路径；二进制字节保持原样。 */
   mapTextForAgent(text: string, context: PathTextContext = 'text'): string {
     return this.projectForAgent(text, context);
   }
@@ -743,39 +945,59 @@ export class ExecutorWorkspace {
       { ...options, continuesName: this.continuesName });
   }
 
-  /** 每条结果刷新一次 canonical 目录；同一结果的所有字段复用，后续结果仍能看到 junction 的变化。 */
   async prepareAgentProjection(): Promise<ExecutorAgentProjection> {
     if (!this.virtualRoot) return { toAgentPath: (text) => text, mapTextForAgent: (text) => text, mapOutputForAgent: (data) => data };
+    const derived = this.derivedAliases();
+    if (derived.preparingProjection) return derived.preparingProjection;
     const aliases = this.aliases;
-    const targets = [...new Set(aliases.map((alias) => alias.to))];
-    const canonical = new Map(await Promise.all(targets.map(async (target) => {
-      const paths = [realPathOrAncestorAsync(target)];
-      // Windows native realpath expands 8.3 names, while process output can retain
-      // them. Refresh both spellings when a junction changes its target.
-      if (process.platform === 'win32') paths.push(realPathOrAncestorAsync(target, portableRealpathAsync));
-      return [target, await Promise.all(paths)] as const;
-    })));
-    const projectedAliases = this.agentAliases(aliases, canonical);
-    const pathAliases = aliases.flatMap((alias) => [alias, ...canonical.get(alias.to)!.map((to) => ({ from: alias.from, to }))]);
-    const project = (text: string, context: PathTextContext = 'text') =>
-      projectPathText(text, projectedAliases, context, (mapped) => fs.existsSync(this.localPathFromAgent(mapped, aliases) ?? mapped),
-        { continuesName: this.continuesName });
-    return {
-      toAgentPath: (input) => this.pathToAgent(input, pathAliases),
-      mapTextForAgent: project,
-      mapOutputForAgent: (data) => projectUtf8Output(data, project),
-    };
+    const preparing = (async (): Promise<ExecutorAgentProjection> => {
+      const targets = [...new Set(aliases.map((alias) => alias.to))];
+      const resolvedEntries = await Promise.all(targets.map(async (target) => {
+        const paths = [realPathOrAncestorAsync(target)];
+        if (process.platform === 'win32') paths.push(realPathOrAncestorAsync(target, portableRealpathAsync));
+        return [target, await Promise.all(paths)] as const;
+      }));
+      const canonicalKey = resolvedEntries
+        .map(([target, paths]) => `${target}\0${paths.join('\u0001')}`)
+        .join('\u0002');
+      if (this.derived === derived && derived.preparedProjection?.canonicalKey === canonicalKey) {
+        return derived.preparedProjection.projection;
+      }
+      const canonical = new Map(resolvedEntries);
+      const projectedAliases = this.agentAliases(aliases, canonical);
+      const pathAliases = aliases.flatMap((alias) => [alias, ...canonical.get(alias.to)!.map((to) => ({ ...alias, to }))]);
+      const project = (text: string, context: PathTextContext = 'text') =>
+        projectPathText(text, projectedAliases, context, (mapped) => fs.existsSync(this.localPathFromAgent(mapped, aliases) ?? mapped),
+          { continuesName: this.continuesName });
+      const projection: ExecutorAgentProjection = {
+        toAgentPath: (input) => this.pathToAgent(input, pathAliases),
+        mapTextForAgent: project,
+        mapOutputForAgent: (data) => projectUtf8Output(data, project),
+      };
+      if (this.derived === derived) {
+        derived.preparedProjection = { canonicalKey, projection };
+      }
+      return projection;
+    })();
+    derived.preparingProjection = preparing;
+    try {
+      return await preparing;
+    } finally {
+      if (derived.preparingProjection === preparing) derived.preparingProjection = undefined;
+    }
   }
 
-  /** 本机真实路径(含 Git Bash 写法)→ Agent 看到的虚拟路径。 */
-  private agentAliases(aliases: readonly ExecutorPathAlias[] = this.aliases, canonical?: ReadonlyMap<string, readonly string[]>): ExecutorPathAlias[] {
+  private agentAliases(aliases: readonly ExecutorPathAlias[] = this.aliases, canonical?: ReadonlyMap<string, readonly string[]>): AgentAliasSnapshot {
     if (canonical || aliases !== this.aliases) return this.buildAgentAliases(aliases, canonical);
-    // 每次都同步 realpath 全部别名会随输出条数相乘；同一个事件循环批次内复用，下一批重新解析(junction 变化仍可见)。
     const derived = this.derivedAliases();
-    if (!derived.toAgent) {
-      derived.toAgent = this.buildAgentAliases(aliases, canonical);
-      setImmediate(() => { derived.toAgent = undefined; });
+    if (derived.toAgentCheckedThisBatch && derived.toAgent) return derived.toAgent;
+    const built = this.buildAgentAliases(aliases, canonical);
+    if (!derived.toAgent || !samePathAliases(derived.toAgent, built)) {
+      for (const alias of built) Object.freeze(alias);
+      derived.toAgent = Object.freeze(built);
     }
+    derived.toAgentCheckedThisBatch = true;
+    setImmediate(() => { derived.toAgentCheckedThisBatch = false; });
     return derived.toAgent;
   }
 
@@ -786,18 +1008,15 @@ export class ExecutorWorkspace {
 
   private buildAgentAliases(aliases: readonly ExecutorPathAlias[], canonical?: ReadonlyMap<string, readonly string[]>): ExecutorPathAlias[] {
     const seen = new Set<string>();
-    return aliases.flatMap((alias) => {
-      // A junction/symlink can be resolved differently by the Windows runner and by
-      // the process that created the alias. Include the current canonical target at
-      // projection time so both spellings still map to the same virtual directory.
+    const isWin32 = process.platform === 'win32';
+    const temporary = isWin32 ? os.tmpdir().replace(/\\/g, '/').replace(/\/+$/, '') : '';
+    return aliases.filter((alias) => !alias.inbound).flatMap((alias) => {
       const targets = [alias.to, ...(canonical ? canonical.get(alias.to)! : [realPathOrAncestor(alias.to)])];
       return targets.flatMap((target) => {
         const real = target.replace(/\\/g, '/');
         const entries: ExecutorPathAlias[] = [{ from: real, to: alias.from }];
-        // Git Bash / MSYS 的 pwd 和诊断使用 /c/...，而 Node 返回 C:\...。
         if (/^[A-Za-z]:\//.test(real)) entries.push({ from: '/' + real[0].toLowerCase() + real.slice(2), to: alias.from });
-        if (process.platform === 'win32') {
-          const temporary = os.tmpdir().replace(/\\/g, '/').replace(/\/+$/, '');
+        if (isWin32) {
           const relative = stripAliasPrefix(real, temporary);
           if (relative !== null) entries.push({ from: '/tmp' + (relative ? '/' + relative : ''), to: alias.from });
         }
@@ -813,10 +1032,6 @@ export class ExecutorWorkspace {
     });
   }
 
-  /**
-   * 正文里目录名后接空白或标点时，按磁盘核对后面是否其实是同级目录名(`xxx copy`、`xxx (1)`)：
-   * 是就交给上级目录别名按完整目录段投影，Agent 用这个路径读写时才会落回同一个目录。
-   */
   private readonly continuesName = (alias: ExecutorPathAlias, rest: string): boolean => {
     const real = alias.from.replace(/\\/g, '/').replace(/\/+$/, '');
     const cut = real.lastIndexOf('/');
@@ -824,9 +1039,7 @@ export class ExecutorWorkspace {
     const name = real.slice(cut + 1);
     let parent = real.slice(0, cut);
     if (/^[A-Za-z]:$/.test(parent)) parent += '/';
-    // Git Bash 写法 /c/x 对应 C:/x。
     else if (process.platform === 'win32' && /^\/[A-Za-z](?:\/|$)/.test(parent)) parent = parent[1] + ':/' + parent.slice(3);
-    // 命令刚建的目录也要认得，不缓存目录列表；只核对到下一个分隔符为止的几处可能的名字结尾。
     let checked = 0;
     for (let length = 1; length <= Math.min(rest.length, 255) && checked < 8; length += 1) {
       if (/[\\/\r\n]/.test(rest[length - 1])) break;
@@ -842,15 +1055,10 @@ export class ExecutorWorkspace {
     return derived.toLocal ??= this.aliases.map((alias) => ({ from: alias.from.replace(/\\/g, '/'), to: alias.to }));
   }
 
-  /**
-   * 把 Agent 虚拟路径还原成本机路径，用于展示的正文、工具参数等。正文 token 沿用 Agent 的分隔符，
-   * 结构化路径字段与已存在的完整路径用本机写法。
-   */
   private readonly localContinuesName = (alias: ExecutorPathAlias, rest: string): boolean => {
     const virtual = alias.from.replace(/[\\/]+$/, '').replace(/\\/g, '/');
     const cut = virtual.lastIndexOf('/');
     if (cut <= 0) return false;
-    // basename 属于虚拟目录名，父目录则在本机侧检查，确保与 mapAlias 落在同一处。
     return this.continuesName({ ...alias, from: path.join(this.mapAlias(virtual.slice(0, cut)), virtual.slice(cut + 1)) }, rest);
   };
 
@@ -861,7 +1069,6 @@ export class ExecutorWorkspace {
     });
   }
 
-  /** 正文里的单个完整路径(代码段、尖括号链接)：还原成本机路径，分隔符沿用 Agent 的写法。 */
   mapAliasInText(input: string): string {
     const local = this.mapAlias(input);
     if (local === input || !WINDOWS_PATH.test(local)) return local;
@@ -869,10 +1076,6 @@ export class ExecutorWorkspace {
     return local.replace(/[\\/]/g, separator);
   }
 
-  /**
-   * Agent 写回的文件内容。original 为写入前的文件内容：Agent 读到的是投影后的路径，按它还原原文件里
-   * 的写法，没改动的部分逐字节不变；新出现的路径沿用 Agent 的分隔符。
-   */
   mapContentFromAgent(text: string, original?: string | null, view: 'raw' | 'decoded' = 'raw'): string {
     if (!this.virtualRoot) return text;
     if (!original || view === 'decoded') return this.contentFromAgent(text, original ? this.contentSpellings(original, view) : undefined);
@@ -886,17 +1089,12 @@ export class ExecutorWorkspace {
       const length = [...candidate.values()].reduce((sum, item) => sum + item.input.length, 0);
       if (length > bestLength) { matched = candidate; bestLength = length; }
     }
-    // 字符串内的正文改变而路径不变时，只有一种原写法的路径仍可直接还原；有歧义的只按上下文恢复。
     return this.contentFromAgent(text, this.contentSpellings(original, view), { restoreOriginal: (offset, input) => {
       const spelling = matched.get(offset);
       return spelling?.input === input ? spelling.output : undefined;
     } }, 'unique');
   }
 
-  /**
-   * Edit 在 Agent 读到的投影视图里匹配，保证同一虚拟路径的多种原写法都参与唯一性和批量替换检查。
-   * 写回时恢复未改内容；没有投影视图能匹配的旧请求继续按本机原文匹配。
-   */
   mapEditFromAgent(oldString: string, newString: string, original: string | null): {
     oldString: string; newString: string; text?: string; restore?: (updated: string) => string;
   } {
@@ -911,7 +1109,6 @@ export class ExecutorWorkspace {
       for (let offset = projection.text.indexOf(normalizedOld); offset >= 0; offset = projection.text.indexOf(normalizedOld, offset + normalizedOld.length)) count++;
       if (count > mostMatches) { selected = projection; mostMatches = count; }
     }
-    // Read 的逐行文本与 Bash/fs.read 的 JSON 视图可能不同；来源未知时保守保留更多匹配，要求补充上下文。
     if (selected) return { oldString, newString, text: selected.text, restore: (updated) => this.mapContentFromAgent(updated, original) };
     const spellings = this.contentSpellings(original, 'raw');
     const haystack = original.replace(/\r\n/g, '\n');
@@ -945,7 +1142,6 @@ export class ExecutorWorkspace {
     });
   }
 
-  /** 按 Agent 读这个文件时看到的两种投影(Read 工具逐行、fs.read 整体)记下路径的原写法。 */
   private contentSpellings(original: string, view: 'raw' | 'decoded'): PathSpellings {
     const spellings = new PathSpellings(view);
     spellings.projectedTexts.push(this.projectForAgent(original, 'text', { json: false, spellings: spellings.recorder('A') }));
@@ -954,20 +1150,17 @@ export class ExecutorWorkspace {
     return spellings;
   }
 
-  /** 在完整旧投影上恢复一次，记录每个路径/JSON字面量的精确位置与原写法。 */
   private originalProjections(original: string): OriginalProjection[] {
     const spellings = this.contentSpellings(original, 'raw');
     return spellings.projectedTexts.map((text, index) => {
       spellings.force(new Map());
       const entries = new Map<number, OriginalSpelling>();
       const restored = this.contentFromAgent(text, spellings, { recordReplacement: (offset, input, output) => { entries.set(offset, { input, output }); } }, index === 0 ? 'A' : 'B');
-      // 逆投影必须确实得到整份原文，才能把其中的位置信息用于局部恢复。
       if (restored !== original) entries.clear();
       return { text, spellings: entries };
     });
   }
 
-  /** 展示层延迟尚未传完整的虚拟路径；别名仍由当前执行器维护。 */
   agentPathPrefixes(): readonly string[] {
     if (!this.virtualRoot) return NO_PREFIXES;
     const derived = this.derivedAliases();
@@ -975,11 +1168,9 @@ export class ExecutorWorkspace {
   }
 
   mapOutputForAgent(data: Buffer): Buffer {
-    // 二进制 stdout 不做 UTF-8 往返，避免 exec.run / process/output 改变原始字节。
     return projectUtf8Output(data, (text) => this.mapTextForAgent(text));
   }
 
-  /** Agent 写入的文件字节；original 为写入前的文本内容(见 mapContentFromAgent)。 */
   mapInputFromAgent(data: Buffer, original?: string | null): Buffer {
     const text = data.toString('utf8');
     if (data.includes(0) || !Buffer.from(text, 'utf8').equals(data)) return data;
@@ -987,36 +1178,265 @@ export class ExecutorWorkspace {
     return projected === text ? data : Buffer.from(projected, 'utf8');
   }
 
-  /** 命令文本里出现的影子目录前缀替换成本机目录(按 shell 语法安全引用)。 */
   mapCommand(command: string, dialect: 'bash' | 'cmd' = 'bash'): string {
+    let upperCommand: string | undefined;
+    const candidate = this.aliases.findLast(({ from }) => {
+      const prefix = from.endsWith('/') || from.endsWith('\\') ? from.replace(/[\\/]+$/, '') : from;
+      if (prefix.length <= 2 || prefix.length > command.length) return false;
+      if (!WINDOWS_PATH.test(from)) return command.includes(prefix.replaceAll('\\', '/'));
+      const tail = prefix.slice(Math.max(prefix.lastIndexOf('/'), prefix.lastIndexOf('\\')) + 1);
+      return !/^[ -~]+$/.test(tail) || (upperCommand ??= command.toUpperCase()).includes(tail.toUpperCase());
+    });
+    if (!candidate) return command;
     const aliases = this.aliases.map((alias) => ({
       from: alias.from,
       to: process.platform === 'win32' ? alias.to.replace(/\\/g, '/') : alias.to,
     })).filter((alias) => alias.from.replace(/[\\/]+$/, '').length > 2)
       .sort((a, b) => b.from.length - a.from.length);
     if (!aliases.length) return command;
-    // 路径尾部遇到引号即止：闭合引号属于外层 shell 语法，吞进路径会被按引号上下文转义
-    // ('…mjs' → '…mjs'\'')，留下未闭合的引号。
     const prefixes = aliasPrefixes(aliases, { escapedSeparators: true });
-    const commandContext = (input: string, end: number): { quote: 'none' | 'single' | 'double'; wordStart: number } => {
-      let quote: 'none' | 'single' | 'double' = 'none';
-      let wordStart = 0;
-      let escaped = false;
-      for (let i = 0; i < end; i += 1) {
-        const char = input[i];
-        if (escaped) { escaped = false; continue; }
-        if (dialect === 'bash' && char === '\\' && (quote === 'none'
-          || (quote === 'double' && /[$\x60"\\\n]/.test(input[i + 1] ?? '')))) { escaped = true; continue; }
-        if (dialect === 'cmd' && char === '^' && quote === 'none') { escaped = true; continue; }
-        if (quote === 'none' && /[\s;|&()<>]/.test(char)) wordStart = i + 1;
-        if (dialect === 'bash' && quote === 'none' && char === "'") quote = 'single';
-        else if (quote === 'none' && char === '"') quote = 'double';
-        else if (quote === 'single' && char === "'") quote = 'none';
-        else if (quote === 'double' && char === '"') quote = 'none';
-      }
-      return { quote, wordStart };
+    type QuoteState = 'none' | 'single' | 'double';
+    type InnerQuoteState = 'none' | 'single' | 'double';
+    type ScannerState = {
+      pos: number;
+      quote: QuoteState;
+      innerQuote: InnerQuoteState;
+      segmentStart: number;
+      wordStart: number;
+      commentStart?: number;
+      atWordStart: boolean;
+      escaped: boolean;
+      inBacktick: boolean;
+      nestedBacktick: boolean;
+      payloadStart: number;
+      payloadScript: boolean;
+      shellPayload: boolean;
+      opaqueNested: boolean;
     };
-    const quote = (value: string, context: 'none' | 'single' | 'double'): string => {
+
+    const parseCommandPrefixes = (text: string, name?: string) => {
+      let value: string | undefined;
+      let rest = text.trimStart();
+      for (;;) {
+        const keyword = /^(?:(?:\{|!|then|do|else|elif|command|exec|nohup|time)(?:\s+|$)|env(?:\s+-[A-Za-z0-9-]+)*\s+|([A-Za-z_][A-Za-z0-9_]*)=(?:[^\s'";|&()<>]*|'[^']*'|"[^"]*")\s+)/.exec(rest);
+        if (!keyword) return { rest, value };
+        if (name && keyword[1] === name) {
+          value = readAssignedValue(rest, name.length + 1, keyword[0].length)?.value;
+        }
+        rest = rest.slice(keyword[0].length).trimStart();
+      }
+    };
+
+    const isSubshellPayloadQuote = (segmentStart: number, quoteStart: number): boolean => {
+      if (quoteStart - segmentStart > 512) return false;
+      let probe = quoteStart - 1;
+      while (probe >= segmentStart && /\s/.test(command[probe])) probe -= 1;
+      if (probe < segmentStart || !/[cCkKrRdDmMnNoOaA:=]/.test(command[probe])) return false;
+      const { rest: before } = parseCommandPrefixes(command.slice(segmentStart, quoteStart));
+      if (!before) return false;
+      const trailingSpace = /\s$/.test(before);
+      const tokens = before.trim().split(/\s+/);
+      if (tokens.length < 2) return false;
+      const exe = tokens[0];
+      if (/['";|&()<>]/.test(exe)) return false;
+      const base = exe.slice(Math.max(exe.lastIndexOf('/'), exe.lastIndexOf('\\')) + 1).toLowerCase();
+      const last = tokens[tokens.length - 1];
+      const middle = tokens.slice(1, -1);
+      if (/^(?:ba|z|da|k|a)?sh(?:\.exe)?$/.test(base)) {
+        if (!trailingSpace || !/^-[a-zA-Z]*c$/.test(last)) return false;
+        for (let i = 0; i < middle.length; i += 1) {
+          const tok = middle[i];
+          if (tok === '-o' || tok === '+o') {
+            if (i + 1 >= middle.length || /['";|&()<>]/.test(middle[i + 1])) return false;
+            i += 1;
+            continue;
+          }
+          if (/^-(?:[a-bd-zA-Z]+|-[a-zA-Z0-9-]+)$/.test(tok)) continue;
+          return false;
+        }
+        return true;
+      }
+      if (/^(?:powershell|pwsh)(?:\.exe)?$/.test(base)) {
+        const isCommandFlag = trailingSpace
+          ? /^-(?:c|co|com|comm|comma|comman|command)$/i.test(last)
+          : /^-(?:c|co|com|comm|comma|comman|command)[:=]$/i.test(last);
+        if (!isCommandFlag) return false;
+        for (let i = 0; i < middle.length; i += 1) {
+          const tok = middle[i];
+          if (!/^-[a-zA-Z]+$/.test(tok)) return false;
+          if (/^-(?:f|fi|fil|file|c|co|com|comm|comma|comman|command)$/i.test(tok)) return false;
+          if (i + 1 < middle.length && !middle[i + 1].startsWith('-')) {
+            if (/['";|&()<>]/.test(middle[i + 1])) return false;
+            i += 1;
+          }
+        }
+        return true;
+      }
+      if (/^cmd(?:\.exe)?$/.test(base)) {
+        if (!/^\/\/?[ckr]$/i.test(last)) return false;
+        for (const tok of middle) {
+          if (!/^\/\/?(?![ckr]\b)[a-zA-Z](?::[^\s;|&()'"]*)?$/i.test(tok)) return false;
+        }
+        return true;
+      }
+      return false;
+    };
+
+    const advanceState = (state: ScannerState, end: number): void => {
+      for (let i = state.pos; i < end; i += 1) {
+        const char = command[i];
+        if (state.escaped) { state.escaped = false; continue; }
+        if (dialect === 'bash') {
+          const outer = state.quote === 'none';
+          const closesPayload = state.payloadScript && char === (state.quote === 'single' ? "'" : '"');
+          if (state.commentStart !== undefined) {
+            if (state.quote === 'double' && char === '\\' && /[$\x60"\\\n]/.test(command[i + 1] ?? '')) {
+              state.escaped = true;
+              continue;
+            }
+            if (char !== '\n' && !closesPayload) continue;
+            state.commentStart = undefined;
+          }
+          if (outer || (state.payloadScript && state.innerQuote === 'none')) {
+            if (char === '#' && state.atWordStart) {
+              state.commentStart = i;
+              continue;
+            }
+            if (!outer && char === '\\' && /[ \t\n;|&()<>]/.test(command[i + 1] ?? '')) {
+              state.escaped = true;
+            }
+            if (char !== '\\' || command[i + 1] !== '\n') {
+              state.atWordStart = /[ \t\n;|&()<>]/.test(char);
+            }
+          }
+          if (closesPayload) state.atWordStart = false;
+        }
+        if (dialect === 'bash' && char === '\\' && (state.quote === 'none'
+          || (state.quote === 'double' && /[$\x60"\\\n]/.test(command[i + 1] ?? '')))) {
+          if (state.quote !== 'none') {
+            state.shellPayload = false;
+            if (command[i + 1] === '\x60' || (command[i + 1] === '$' && /[({'\x27]/.test(command[i + 2] ?? ''))) {
+              state.opaqueNested = true;
+            }
+          }
+          state.escaped = true;
+          continue;
+        }
+        if (dialect === 'cmd' && char === '^' && state.quote === 'none') { state.escaped = true; continue; }
+        if (dialect === 'bash' && state.quote === 'none' && char === '\x60') state.inBacktick = !state.inBacktick;
+        if (state.quote === 'none' && /[\s;|&()<>]/.test(char)) state.wordStart = i + 1;
+        if (state.quote === 'none' && /[;|&(\n]/.test(char)) state.segmentStart = i + 1;
+        if (dialect === 'bash' && state.quote === 'none' && char === "'") {
+          state.quote = 'single';
+          state.innerQuote = 'none';
+          state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
+          state.payloadStart = state.shellPayload ? i + 1 : 0;
+          state.payloadScript = state.shellPayload;
+          state.atWordStart = state.payloadScript;
+          state.nestedBacktick = false;
+          state.opaqueNested = false;
+        } else if (state.quote === 'none' && char === '"') {
+          state.quote = 'double';
+          state.innerQuote = 'none';
+          state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
+          state.payloadStart = state.shellPayload ? i + 1 : 0;
+          state.payloadScript = state.shellPayload;
+          state.atWordStart = state.payloadScript;
+          state.nestedBacktick = false;
+          state.opaqueNested = false;
+        } else if (state.quote === 'single' && char === "'") {
+          state.quote = 'none';
+          state.innerQuote = 'none';
+          state.shellPayload = false;
+          state.payloadScript = false;
+          state.nestedBacktick = false;
+          state.opaqueNested = false;
+        } else if (state.quote === 'double' && char === '"') {
+          state.quote = 'none';
+          state.innerQuote = 'none';
+          state.shellPayload = false;
+          state.payloadScript = false;
+          state.nestedBacktick = false;
+          state.opaqueNested = false;
+        } else if (state.quote === 'single') {
+          if (char === '\\' || char === '\x60') {
+            if (dialect === 'bash' && char === '\x60' && state.payloadScript) state.nestedBacktick = !state.nestedBacktick;
+            state.shellPayload = false;
+            if ((char === '\\' && (command[i + 1] === '\\' || command[i + 1] === '"'))
+              || (char === '\x60' && (command[i + 1] === '\x60' || command[i + 1] === '"'))) {
+              state.escaped = true;
+            } else if (char === '\x60') {
+              state.opaqueNested = true;
+            }
+          } else if (char === '\n' || char === '\r' || (char === '$' && /[({'\x27]/.test(command[i + 1] ?? ''))) {
+            state.shellPayload = false;
+            state.opaqueNested = true;
+          } else if (char === '"') {
+            state.innerQuote = state.innerQuote === 'double' ? 'none' : 'double';
+          }
+        } else if (state.quote === 'double') {
+          if (char === '\\') {
+            state.shellPayload = false;
+          } else if (char === '\x60' || char === '\n' || char === '\r'
+            || (dialect === 'bash' && char === '$')
+            || (dialect === 'cmd' && (char === '%' || char === '!'))) {
+            state.shellPayload = false;
+            state.opaqueNested = true;
+            if (dialect === 'bash' && char === '\x60') state.nestedBacktick = !state.nestedBacktick;
+          } else if (char === "'") {
+            state.innerQuote = state.innerQuote === 'single' ? 'none' : 'single';
+          }
+        }
+      }
+      state.pos = end;
+    };
+
+    const baseState: ScannerState = {
+      pos: 0,
+      quote: 'none',
+      innerQuote: 'none',
+      segmentStart: 0,
+      wordStart: 0,
+      atWordStart: true,
+      escaped: false,
+      inBacktick: false,
+      nestedBacktick: false,
+      payloadStart: 0,
+      payloadScript: false,
+      shellPayload: false,
+      opaqueNested: false,
+    };
+
+    const contextAt = (index: number, anchor?: ScannerState): ScannerState => {
+      if (anchor && index >= anchor.pos) {
+        const copy: ScannerState = { ...anchor };
+        advanceState(copy, index);
+        return copy;
+      }
+      if (index >= baseState.pos) {
+        advanceState(baseState, index);
+        return { ...baseState };
+      }
+      const fresh: ScannerState = {
+        pos: 0,
+        quote: 'none',
+        innerQuote: 'none',
+        segmentStart: 0,
+        wordStart: 0,
+        atWordStart: true,
+        escaped: false,
+        inBacktick: false,
+        nestedBacktick: false,
+        payloadStart: 0,
+        payloadScript: false,
+        shellPayload: false,
+        opaqueNested: false,
+      };
+      advanceState(fresh, index);
+      return fresh;
+    };
+
+    const quote = (value: string, context: QuoteState): string => {
       if (dialect === 'cmd') {
         const safe = value.replace(/%/g, '%%');
         return context === 'double' ? safe : /[\s"&|<>^]/.test(safe) ? '"' + safe.replace(/"/g, '\\"') + '"' : safe;
@@ -1028,28 +1448,159 @@ export class ExecutorWorkspace {
         ? "'" + value.replace(/'/g, "'\\''") + "'"
         : value;
     };
-    const inPathList = (input: string, index: number): boolean => {
-      const { wordStart } = commandContext(input, index);
-      const word = input.slice(wordStart, index);
+    const inPathList = (wordStart: number, index: number): boolean => {
+      const word = command.slice(wordStart, index);
       const assignment = (dialect === 'cmd' ? /^"?([A-Za-z_][A-Za-z0-9_]*)=/ : /^([A-Za-z_][A-Za-z0-9_]*)\+?=/).exec(word);
       if (!assignment) return false;
       const name = dialect === 'cmd' ? assignment[1].toUpperCase() : assignment[1];
-      // 常见环境路径列表也包括 NODE_PATH、CLASSPATH、XDG_DATA_DIRS 等。
-      // 文件名变量（如 FILE）里的冒号/分号仍按字面路径处理。
       return /(?:PATH|_DIRS)$/.test(name) || ['PERL5LIB', 'PERLLIB', 'RUBYLIB', 'TEXINPUTS', 'INCLUDE', 'LIB'].includes(name);
     };
+    const isSafeNestedTarget = (value: string, allowSpaces: boolean): boolean =>
+      (allowSpaces ? /^[\p{L}\p{N}_./: +-]+$/u : /^[\p{L}\p{N}_./:+-]+$/u).test(value);
     const listSeparator = dialect === 'cmd' ? ';' : ':';
-    // Shell 里的边界由引号与展开语法决定。引号内的空格/标点属于目录名；动态后缀保留给 shell。
-    const commandBoundary = (text: string, index: number, start: number): 'separator' | 'punctuation' | null => {
+    const pathListSeparatorAt = (text: string, index: number, start: number, state: ScannerState): boolean => {
+      if (text[index] !== listSeparator) return false;
+      if (inPathList(state.wordStart, start)) return true;
+      if (!(state.shellPayload || state.opaqueNested) || state.wordStart >= start) return false;
+      let wordStart = state.wordStart;
+      while (wordStart < start && /["']/.test(text[wordStart])) wordStart += 1;
+      return inPathList(wordStart, start);
+    };
+    const variableSuffixBoundary = (
+      text: string, expansion: number, upTo: number, start: number, state: ScannerState, nested = false,
+    ): boolean => {
+      const payloadStart = nested && state.payloadScript ? state.payloadStart : 0;
+      const codeEndAt = (from: number) => {
+        const scanner = contextAt(from);
+        return (index: number): number | undefined => {
+          advanceState(scanner, index);
+          const active = from
+            ? scanner.payloadStart === from && scanner.payloadScript && scanner.innerQuote === 'none'
+            : scanner.quote === 'none';
+          if (!active || scanner.escaped) return undefined;
+          if (scanner.commentStart !== undefined && text[index] !== '\n') return undefined;
+          return scanner.commentStart ?? index;
+        };
+      };
+      const variableValue = (name: string): string | undefined => {
+        const local = assignedVariableValue(text, payloadStart, upTo, name, codeEndAt(payloadStart));
+        if (!payloadStart || local.value !== undefined) return local.value;
+        const prefix = parseCommandPrefixes(text.slice(state.segmentStart, payloadStart - 1), name);
+        if (prefix.value !== undefined) return prefix.value;
+        const parent = assignedVariableValue(text, 0, payloadStart, name, codeEndAt(0));
+        return parent.exported || parent.value === undefined ? parent.value : '';
+      };
+      const outerClose = nested ? (state.quote === 'single' ? "'" : '"') : undefined;
+      return variableSuffixReachesPathBoundary(text, expansion, variableValue, outerClose, (index, quoted) => {
+        const char = text[index];
+        if (quoted || (char === "'" && char !== outerClose)) {
+          const first = quoted ? index : index + 1;
+          return text[first] === '/' || pathListSeparatorAt(text, first, start, state);
+        }
+        return char === undefined || /[\s/\\;|&()<>*?[{]/.test(char)
+          || char === outerClose
+          || ((state.inBacktick || state.nestedBacktick) && char === '\x60')
+          || pathListSeparatorAt(text, index, start, state);
+      });
+    };
+    const nestedWordEnd = (text: string, nextIndex: number, start: number, state: ScannerState, upTo = nextIndex): boolean => {
+      if (dialect === 'bash' && text[nextIndex] === '$'
+        && variableSuffixBoundary(text, nextIndex, upTo, start, state, true)) return true;
+      const afterExpansion = parameterExpansionEnd(text, nextIndex);
+      if (afterExpansion > nextIndex) {
+        if (pathListSeparatorAt(text, afterExpansion, start, state)) return true;
+        return !quotedWordContinues(text, afterExpansion);
+      }
+      return pathListSeparatorAt(text, nextIndex, start, state);
+    };
+    const isNestedQuoteBoundary = (
+      text: string,
+      index: number,
+      stateAtStart: ScannerState,
+      aliasTo: string,
+      start: number,
+    ): boolean => {
+      if (stateAtStart.quote === 'none') return false;
+      const char = text[index];
+      const outerClose = stateAtStart.quote === 'single' ? "'" : '"';
+      const isOuterBoundary = (nextIndex: number): boolean => {
+        let pos = nextIndex;
+        let inOuter = true;
+        let inner: InnerQuoteState = 'none';
+        const limit = Math.min(text.length, nextIndex + 64);
+        while (pos < limit) {
+          const ch = text[pos];
+          if (inOuter) {
+            if (inner === 'none') {
+              if (QUOTED_WORD_END.test(ch) || (ch === '\\' && /[$\x60]/.test(text[pos + 1] ?? ''))) return true;
+              if (ch === outerClose) {
+                inOuter = false;
+                pos += 1;
+                continue;
+              }
+              if (stateAtStart.quote === 'single' && ch === '"') { inner = 'double'; pos += 1; continue; }
+              if (stateAtStart.quote === 'double' && ch === "'") { inner = 'single'; pos += 1; continue; }
+              return false;
+            }
+            if (ch === '/') return true;
+            if (inner === 'double' && ch === '"') { inner = 'none'; pos += 1; continue; }
+            if (inner === 'single' && ch === "'") { inner = 'none'; pos += 1; continue; }
+            return false;
+          }
+          if (inner === 'none') {
+            if (/[\s/;|&()<>$\x60*?[{]/.test(ch)) return true;
+            if (ch === "'") { inner = 'single'; pos += 1; continue; }
+            if (ch === '"') { inner = 'double'; pos += 1; continue; }
+            return false;
+          }
+          if (ch === '/') return true;
+          if (inner === 'single' && ch === "'") { inner = 'none'; pos += 1; continue; }
+          if (inner === 'double' && ch === '"') { inner = 'none'; pos += 1; continue; }
+          return false;
+        }
+        return pos >= text.length && inner === 'none';
+      };
+      const closesNestedBacktick = (nextIndex: number): boolean =>
+        stateAtStart.nestedBacktick && text[nextIndex] === '\x60';
+      if ((stateAtStart.innerQuote === 'double' && char === '"') || (stateAtStart.innerQuote === 'single' && char === "'")) {
+        if (nestedWordEnd(text, index + 1, start, stateAtStart, index)) return isSafeNestedTarget(aliasTo, true);
+        if (closesNestedBacktick(index + 1) && isOuterBoundary(index + 2)) return isSafeNestedTarget(aliasTo, true);
+        return !stateAtStart.opaqueNested && isOuterBoundary(index + 1) && isSafeNestedTarget(aliasTo, true);
+      }
+      if (closesNestedBacktick(index) && isOuterBoundary(index + 1)) return isSafeNestedTarget(aliasTo, false);
+      if (stateAtStart.opaqueNested) return false;
+      if (stateAtStart.shellPayload && stateAtStart.innerQuote === 'none' && /[\s;|&()<>]/.test(char)) {
+        return isSafeNestedTarget(aliasTo, false);
+      }
+      return false;
+    };
+    const commandBoundary = (
+      text: string,
+      index: number,
+      start: number,
+      alias?: { from: string; to: string },
+    ): 'separator' | 'punctuation' | null => {
       const char = text[index];
       if (char === undefined || char === '/' || char === '\\') return 'separator';
-      const { quote: context } = commandContext(text, index);
-      if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) return 'separator';
+      const stateAtStart = contextAt(start);
+      const { quote: context, inBacktick } = contextAt(index, stateAtStart);
+      if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) {
+        const afterExpansion = parameterExpansionEnd(text, index + 1);
+        if (pathListSeparatorAt(text, afterExpansion, start, stateAtStart)) return 'separator';
+        if (alias && dialect === 'bash' && text[afterExpansion] === '$'
+          && variableSuffixBoundary(text, afterExpansion, index, start, stateAtStart)) {
+          return 'separator';
+        }
+        return quotedWordContinues(text, afterExpansion, inBacktick) ? null : 'separator';
+      }
       if (dialect === 'cmd' && /[%!^]/.test(char)) return 'separator';
       if (dialect === 'bash' && context !== 'single' && /[$\x60]/.test(char)) return 'separator';
-      // PATH 列表在引号内仍分隔目录；普通文件名里的冒号/分号保持字面语义。
-      if (char === listSeparator && inPathList(text, start)) return 'separator';
-      if (context !== 'none') return null;
+      if (char === listSeparator && inPathList(stateAtStart.wordStart, start)) return 'separator';
+      if (context !== 'none') {
+        return alias && isNestedQuoteBoundary(text, index, stateAtStart, alias.to.replace(/[\\/]+$/, ''), start)
+          ? 'separator'
+          : null;
+      }
       return /[\s'"*?\[{};|&()<>]/.test(char) ? 'separator' : null;
     };
     let result = '';
@@ -1057,19 +1608,16 @@ export class ExecutorWorkspace {
     for (let hit = nextAliasPrefix(command, 0, prefixes, undefined, commandBoundary); hit; hit = nextAliasPrefix(command, end, prefixes, undefined, commandBoundary)) {
       const { alias, index: start } = hit;
       const separator = alias.to.includes('\\') ? '\\' : '/';
-      const { quote: context } = commandContext(command, start);
-      const pathList = inPathList(command, start);
+      const stateAtStart = contextAt(start);
+      const { quote: context } = stateAtStart;
+      const pathList = inPathList(stateAtStart.wordStart, start);
       const windowsPath = WINDOWS_PATH.test(command.slice(start, hit.end));
       let suffixEnd = hit.end;
       const suffixStart = suffixEnd;
       if ((windowsPath || dialect === 'cmd') && /[/\\]/.test(command[suffixEnd] ?? '')) {
-        // 只转换静态路径段。转义、变量与命令替换从原文原样保留，尤其不能把转义
-        // 引号前的反斜杠当成路径分隔符，否则参数中的数据会变成新的 shell 命令。
         for (; suffixEnd < command.length; suffixEnd += 1) {
           const char = command[suffixEnd];
           if (char === '\r' || char === '\n') break;
-          // bash 里 `\\` 表示一个反斜杠：Windows 路径中后面紧跟目录名时，它就是一个分隔符。
-          // 后面是引号、变量、换行等时仍按转义处理，交给下面的判断原样保留。
           const named = command[suffixEnd + 2];
           if (dialect === 'bash' && windowsPath && char === '\\' && command[suffixEnd + 1] === '\\'
             && named !== undefined && !/[\\/"'$\x60\r\n]/.test(named)
@@ -1079,6 +1627,9 @@ export class ExecutorWorkspace {
           }
           if (context === 'single' && char === "'") break;
           if (context === 'double' && char === '"') break;
+          if (stateAtStart.innerQuote === 'double' && char === '"') break;
+          if (stateAtStart.innerQuote === 'single' && char === "'") break;
+          if (stateAtStart.shellPayload && stateAtStart.innerQuote === 'none' && /[\s'"\x60;|&()<>}\]]/.test(char)) break;
           if (pathList && char === listSeparator) break;
           if (context === 'none' && /[\s'"\x60;:|&()<>}\]]/.test(char)) break;
           if (dialect === 'bash' && context !== 'single'
@@ -1087,7 +1638,6 @@ export class ExecutorWorkspace {
           if (dialect === 'cmd' && /[%^!]/.test(char)) break;
         }
       }
-      // 上面只把后接目录名的 `\\` 收进后缀，所以后缀里的 `\\` 都是一个分隔符。
       const suffixSeparators = windowsPath && dialect === 'bash' ? /\\\\|[\\/]/g : /[\\/]/g;
       result += command.slice(end, start) + quote(alias.to.replace(/[\\/]+$/, ''), context)
         + command.slice(suffixStart, suffixEnd).replace(suffixSeparators, separator);
@@ -1096,7 +1646,6 @@ export class ExecutorWorkspace {
     return result + command.slice(end);
   }
 
-  /** 把 Agent 给的路径解析成本机绝对路径(相对路径以 baseDir / 工作目录为基准)。 */
   resolve(input: string, baseDir = this.workingDir): string {
     if (typeof input !== 'string' || input.length === 0 || input.includes('\0')) {
       throw new ExecutorPathError('path is empty or invalid');
@@ -1105,26 +1654,46 @@ export class ExecutorWorkspace {
     const expanded = trimmed === '~' || trimmed.startsWith('~/')
       ? path.join(os.homedir(), trimmed.slice(1))
       : trimmed;
-    const mapped = this.mapAlias(expanded);
-    // On POSIX, Node treats an unmapped Windows absolute path as a relative string
-    // (for example `C:/tmp` becomes `<workingDir>/C:/tmp`). Reject it before
-    // path.resolve can turn an agent-host path into a project-local path.
-    if (process.platform !== 'win32' && UNMAPPED_WINDOWS_PATH.test(mapped)) {
+    const normalized = normalizeAgentInputPath(expanded);
+    const local = this.localPathFromAgent(normalized);
+    if (local !== null) {
+      return path.resolve(this.mapAlias(baseDir), local);
+    }
+    if (/%[0-9A-Fa-f]{2}/.test(expanded)) {
+      const decodedRaw = decodePercentSequences(expanded);
+      const decoded = normalizeAgentInputPath(decodedRaw);
+      if (
+        decodedRaw !== expanded
+        && (
+          this.localPathFromAgent(decoded) !== null
+          || this.isInsideVirtualRoot(decoded)
+          || this.isInsideVirtualRoot(decodedRaw)
+        )
+      ) {
+        throw new ExecutorPathError(
+          `Path appears to URL-encode the remote workspace path (for example %20 instead of a space). Use the literal workspace path: ${this.toAgentPath(this.workingDir)}`,
+        );
+      }
+    }
+    if (this.isInsideVirtualRoot(normalized) || this.isInsideVirtualRoot(expanded)) {
+      throw new ExecutorPathError(
+        `Path is inside the virtual workspace root but does not map to a directory on this computer. Use paths under ${this.toAgentPath(this.workingDir)}.`,
+      );
+    }
+    if (process.platform !== 'win32' && UNMAPPED_WINDOWS_PATH.test(normalized)) {
       throw new ExecutorPathError('Windows absolute paths must be mapped before use');
     }
-    return path.resolve(this.mapAlias(baseDir), mapped);
+    if (process.platform === 'win32' && this.virtualRoot && UNMAPPED_POSIX_PATH.test(normalized)) {
+      throw new ExecutorPathError('POSIX absolute paths must be mapped before use');
+    }
+    return path.resolve(this.mapAlias(baseDir), normalized);
   }
 
-  /** 真实路径是否落在工作目录或附加目录内(防符号链接与 `..` 借道)。 */
   contains(absolutePath: string): boolean {
     const real = realPathOrAncestor(absolutePath);
     return this.roots.some((root) => isInside(real, root));
   }
 
-  /**
-   * 凭证类路径(与本机 harness 权限适配器同一份规则)。本机任务对这类路径是「每次都问」，
-   * 执行器同样要求本机确认过才放行。
-   */
   isSensitive(absolutePath: string): boolean {
     return isSensitiveCredentialPath(absolutePath) || isSensitiveCredentialPath(realPathOrAncestor(absolutePath));
   }

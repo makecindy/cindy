@@ -1,27 +1,8 @@
 import { usePreviewFocusReturn } from './PreviewChrome';
 import { AttachmentCollectionPreview, useOpeningCollection } from './AttachmentCollection';
-/**
- * VideoLightbox
- * ---------------------------------------------------------------------------
- * Full-screen video player rendered via React Portal. Mirrors ImageLightbox
- * but adapted for <video>:
- *
- *   - Overlay: rgba(0,0,0,0.85), 200ms fade, scroll lock on data-scroll-container
- *   - Focus: FocusScope moves focus to <video> on open, traps Tab inside the
- *     overlay, and returns focus to the pre-open element on unmount.
- *   - Esc key closes (same gesture suppression as ImageLightbox for menu close)
- *   - Background click closes; click ON the <video controls> region does NOT
- *     close (users need to drag the seek bar / hit pause without dismissing).
- *   - Right-click (xdt-video:// only): 复制视频 / 打开视频所在目录。复制走
- *     OS 原生文件剪贴板(Win/Mac),粘贴出来是文件本体而不是字节流。
- *   - <video controls autoPlay loop preload="auto"> — autoplay is fine because
- *     the user explicitly clicked the cover to open the lightbox. Audio
- *     previews do not loop, and leaving always pauses and releases the element:
- *     a paused element can keep its decoder and audio pipeline alive, so the
- *     source is detached before the player goes away.
- */
+import { ActivePreviewCollection } from './AttachmentCollectionContext';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FocusScope } from '@radix-ui/react-focus-scope';
 import { Copy, FolderOpen } from 'lucide-react';
@@ -35,22 +16,66 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
+import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
+import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
+import { useChatSessionFile } from './ChatSessionFileContext';
 import { useVideoContextMenu } from './useVideoContextMenu';
+import {
+  canOpenMediaInSidebar,
+  MediaSidebarAction,
+  mediaSidebarFallbackKey,
+  openMediaInSidebar,
+} from './MediaSidebarAction';
+import { useAutoOpenInSidebar, useAutoSidebarPreviewDisabled } from './SidebarPreviewAction';
 import { PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewFooter, PreviewScrim } from './PreviewChrome';
 import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
+import {
+  isRemoteMediaUrl,
+  nextRemoteMediaManualRetryToken,
+  toRemoteMediaManualRetryUrl,
+} from '../../../shared/remoteMediaUrl';
 
 interface VideoLightboxProps {
   trackPresence?: boolean;
   src: string;
   filename?: string;
+  sessionId?: string;
   kind?: 'video' | 'audio';
   initialTime?: number;
+  forceModal?: boolean;
   onClose: (time?: number) => void;
 }
 
 export function VideoLightbox(props: VideoLightboxProps) {
+  const { t } = useTranslation();
+  const collection = useContext(ActivePreviewCollection);
+  const disabled = useAutoSidebarPreviewDisabled();
+  const file = useChatSessionFile();
+  const target = useSidebarTargetSessionId(file.disableFileSidebar ? undefined : props.sessionId ?? file.sessionId);
+  const kind = props.kind ?? 'video';
+  const suppressModal = useAutoOpenInSidebar({
+    enabled:
+      !props.forceModal &&
+      !disabled &&
+      !collection &&
+      getMediaPreviewOpenPreference() === 'sidebar' &&
+      Boolean(target) &&
+      canOpenMediaInSidebar({ kind, src: props.src }),
+    open: (isCurrent) =>
+      openMediaInSidebar({
+        target: target!,
+        kind,
+        src: props.src,
+        filename: props.filename,
+        time: props.initialTime && props.initialTime > 0 ? props.initialTime : undefined,
+        isCurrent,
+        fallbackName: t(mediaSidebarFallbackKey(kind)),
+      }),
+    onOpened: () => props.onClose(props.initialTime),
+  });
   const items = useOpeningCollection(props.src);
+  if (suppressModal) return null;
   return items ? (
     <AttachmentCollectionPreview
       items={items}
@@ -63,22 +88,11 @@ export function VideoLightbox(props: VideoLightboxProps) {
   );
 }
 
-/**
- * Drop the element's source instead of only pausing it.
- *
- * Pausing stops the clock but keeps the media resource attached, so Chromium may
- * keep decoding audio after the element leaves the DOM — the reported symptom on
- * Windows is sound that only the system mixer can stop. Detaching the source and
- * running the load algorithm releases the pipeline (the spec also resets
- * currentTime there, so callers that need the position must read it first).
- */
 function releaseMediaElement(el: HTMLMediaElement | null): void {
-  // The close handler or playback bus may already have released the source.
   if (!el || (!el.hasAttribute('src') && !el.srcObject)) return;
   try {
     el.pause();
   } catch {
-    /* 元素已 detach — 静默 */
   }
   if (el.srcObject) el.srcObject = null;
   el.removeAttribute('src');
@@ -88,6 +102,7 @@ function releaseMediaElement(el: HTMLMediaElement | null): void {
 function VideoLightboxContent({
   src,
   filename,
+  sessionId,
   kind = 'video',
   initialTime = 0, onClose, trackPresence }: VideoLightboxProps) {
   const restorePreviewFocus = usePreviewFocusReturn();
@@ -95,6 +110,11 @@ function VideoLightboxContent({
   const Media = kind === 'audio' ? 'audio' : 'video';
   const [isVisible, setIsVisible] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [manualRetry, setManualRetry] = useState<{ src: string; token: string } | null>(null);
+  const mediaSrc =
+    manualRetry?.src === src && isRemoteMediaUrl(src)
+      ? toRemoteMediaManualRetryUrl(src, manualRetry.token)
+      : src;
   const isClosingRef = useRef(false);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -105,7 +125,6 @@ function VideoLightboxContent({
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
     isClosingRef.current = true;
-    // load() 会把 currentTime 归零,续播位置必须先取。
     const time = videoRef.current?.currentTime;
     releaseMediaElement(videoRef.current);
     setIsVisible(false);
@@ -115,15 +134,13 @@ function VideoLightboxContent({
   useEffect(() => {
     const el = videoRef.current;
     if (!el || isClosingRef.current) return;
-    // Chromium can autoplay a detached element. Attach the source only after
-    // React commits the preview, so a discarded render cannot start playback.
     const unregister = registerMedia(el);
-    el.setAttribute('src', src);
+    el.setAttribute('src', mediaSrc);
     return () => {
       unregister();
       releaseMediaElement(el);
     };
-  }, [kind, src]);
+  }, [kind, mediaSrc]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => setIsVisible(true));
@@ -184,12 +201,6 @@ function VideoLightboxContent({
   }
 
   const overlay = (
-    // FocusScope(trapped+loop):键盘打开后焦点必须进入弹窗并圈禁在内——
-    // 否则焦点留在 z-index 9999 遮罩背后的预览触发器上,Tab 会穿过被遮挡
-    // 的聊天控件,视频 controls 也够不着。挂载时焦点直接给 <video>(Space
-    // 暂停 / 方向键 seek 立即可用);卸载时 FocusScope 默认把焦点还给打开
-    // 前的元素(ChatVideoView 键盘路径 = 预览触发器,与 onClose 里的显式
-    // 恢复指向同一元素)。
     <>
     <PreviewScrim
       onClose={() => {
@@ -241,6 +252,16 @@ function VideoLightboxContent({
       />
         <PreviewHeader
           name={filename ?? previewSourceName(src, t('attachmentPreview.video'))}
+          actions={
+            <MediaSidebarAction
+              kind={kind}
+              src={src}
+              filename={filename}
+              sessionId={sessionId}
+              mediaRef={videoRef}
+              onOpened={handleClose}
+            />
+          }
           onClose={handleClose}
           onMenuClose={() => {
             lastMenuCloseAt.current = performance.now();
@@ -269,7 +290,6 @@ function VideoLightboxContent({
             ) : undefined
           }
         />
-        {/* biome-ignore lint/a11y/useMediaCaption: user-provided local videos do not include caption tracks. */}
       <Media
           ref={videoRef}
         controls
@@ -280,8 +300,6 @@ function VideoLightboxContent({
           onLoadedMetadata={() => {
             if (videoRef.current) videoRef.current.currentTime = initialTime;
           }}
-          // controls 视频在 Chromium 本就在 Tab 序里;显式写出是为了 jsdom 单测
-        // (jsdom 只认带 tabindex 的元素可聚焦,焦点进入 lightbox 的断言依赖它)。
         tabIndex={0}
         style={{
             width: kind === 'audio' ? 'min(640px, calc(var(--preview-width) - 80px))' : 'calc(var(--preview-width) - 80px)',
@@ -292,8 +310,6 @@ function VideoLightboxContent({
           position: 'relative',
           zIndex: 1,
         }}
-        // 关键：视频层位于 backdrop button 之上，controls 的拖拽/点击
-        // 只应该作用在 video 自身，不能触发任何父层关闭逻辑。
         onClick={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
         onContextMenu={(e) => {
@@ -303,8 +319,6 @@ function VideoLightboxContent({
           setMenuPos({ x: e.clientX, y: e.clientY });
         }}
         onError={() => {
-          // Playback errors also include blocked sources, offline devices and
-          // unsupported codecs; they do not prove that a file was deleted.
             setFailed(true);
         }}
       />
@@ -318,7 +332,11 @@ function VideoLightboxContent({
               className="rounded-full border border-[var(--border-default)] px-4 py-2 text-sm"
               onClick={() => {
                 setFailed(false);
-                videoRef.current?.load();
+                if (isRemoteMediaUrl(src)) {
+                  setManualRetry({ src, token: nextRemoteMediaManualRetryToken() });
+                } else {
+                  videoRef.current?.load();
+                }
               }}
             >
               {t('attachmentPreview.retry')}

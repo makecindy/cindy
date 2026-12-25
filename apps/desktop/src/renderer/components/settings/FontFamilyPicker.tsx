@@ -5,6 +5,7 @@ import { Check, ChevronDown } from 'lucide-react';
 import hljs from 'highlight.js/lib/core';
 import typescript from 'highlight.js/lib/languages/typescript';
 
+import type { AppearanceFontResource } from '@/../shared/pluginAppearance';
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
@@ -21,14 +22,11 @@ type FontOption = { id: string; label: string; family: string };
 
 hljs.registerLanguage('typescript', typescript);
 
-/**
- * 字体选择器只画整宽的选择按钮和弹层；名称、说明由外层 SettingsField 负责，
- * 「恢复默认」按钮用 FontFamilyResetButton 放在 SettingsField 的 action 里。
- */
 interface FontFamilyPickerProps {
   'data-setting-id'?: string;
   ariaLabel: string;
   value: string;
+  resource?: AppearanceFontResource;
   presets: FontPreset[];
   previewSample: string;
   previewLanguage?: string;
@@ -36,7 +34,6 @@ interface FontFamilyPickerProps {
   onChange: (family: string) => void;
 }
 
-/** 字体选择的「恢复默认」：只在有自定义字体时出现（单项还原，见 DefaultOverrideControls）。 */
 export function FontFamilyResetButton({ value, onReset }: { value: string; onReset: () => void }) {
   return <DefaultOverrideControls isCustomized={Boolean(value.trim())} onReset={onReset} />;
 }
@@ -45,6 +42,7 @@ export function FontFamilyPicker({
   'data-setting-id': settingId,
   ariaLabel,
   value,
+  resource,
   presets,
   previewSample,
   previewLanguage,
@@ -53,16 +51,22 @@ export function FontFamilyPicker({
 }: FontFamilyPickerProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [customValue, setCustomValue] = useState(value);
+  const assetName = resource && 'themeId' in resource.source && resource.family === unquoteFontFamily(value)
+    ? resource.reference.slice('asset:'.length)
+    : undefined;
+  const [customValue, setCustomValue] = useState(assetName ?? value);
   const [previewFamily, setPreviewFamily] = useState<string | null>(null);
 
   useEffect(() => {
-    setCustomValue(value);
-  }, [value]);
+    setCustomValue(assetName ?? value);
+  }, [assetName, value]);
 
   useEffect(() => {
-    if (!open) setPreviewFamily(null);
-  }, [open]);
+    if (!open) {
+      setPreviewFamily(null);
+      if (assetName) setCustomValue(assetName);
+    }
+  }, [assetName, open]);
 
   const presetOptions = useMemo<FontOption[]>(
     () =>
@@ -79,9 +83,8 @@ export function FontFamilyPicker({
     const preset = presetOptions.find((option) => option.family === normalized);
     if (preset) return preset.label;
     if (!normalized) return t('settings.appearance.font.defaultPreset');
-    // 自定义值可能保留用户手写的 CSS 引号;显示前剥掉,避免触发按钮露出字面引号。
-    return unquoteFontFamily(normalized);
-  }, [presetOptions, t, value]);
+    return assetName ?? unquoteFontFamily(normalized);
+  }, [assetName, presetOptions, t, value]);
 
   const handleSelect = (family: string) => {
     onChange(family);
@@ -94,7 +97,9 @@ export function FontFamilyPicker({
   };
 
   const activePreviewFamily = buildPreviewFamily(previewFamily ?? value);
-  const customPreview = customValue.trim() || value.trim();
+  const customPreview = assetName
+    ? (customValue.trim() === assetName ? '' : customValue.trim())
+    : customValue.trim() || value.trim();
   const highlightedPreviewHtml = useMemo(() => {
     if (!previewLanguage) return null;
     try {
@@ -110,7 +115,6 @@ export function FontFamilyPicker({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        {/* Same frame as the shared Select trigger: 36px secondary pill. */}
         <Button
           variant="secondary"
           size="lg"
@@ -139,6 +143,7 @@ export function FontFamilyPicker({
       >
         <div className="flex flex-col gap-2">
           <div
+            data-wallpaper-opaque={highlightedPreviewHtml ? 'true' : undefined}
             className={cn(
               'rounded-xl border px-3 py-2',
               'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]',

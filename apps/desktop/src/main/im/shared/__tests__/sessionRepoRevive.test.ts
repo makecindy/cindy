@@ -1,13 +1,3 @@
-/**
- * 回归 #748:飞书/Slack 等 IM 渠道用确定性 session id(同一 bot×用户永远同一行),
- * 该行被桌面端归档/删除(软删,行仍在库里)后,用户从 IM 侧继续发消息曾走
- * "findActiveSession 返 null → 同 id INSERT" 撞 UNIQUE(sessions.id),之后每条
- * 消息都稳定报错。修复:
- *   - findActiveSession 命中软删行时原地复活(status 翻回 active),保留
- *     sdkSessionId(上下文)与模型/权限设置,并广播 created 让 sidebar 重现该会话;
- *   - createSession 的 INSERT 带 onConflictDoUpdate 兜并发竞态,冲突时只翻
- *     status 不碰上下文列。
- */
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { SessionRouteLock } from '../../../localDb/sessionRouteLock';
 
@@ -34,12 +24,6 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-// 用轻量 eq 让断言能直接核对 WHERE 的列与值(真 eq 返回不可比对的 SQL 对象)。
-// `sql` 同理拼成可读字符串: 生产代码用 `sql\`case when ...\`` 组装 workspaceKind
-// 的 SET, 这里只看判据的形状 —— 它在真 SQLite 下的语义由
-// sessionRepoWorkspaceKind.test.ts 覆盖。
-// 新任务经公共入口 openSession(模型准入)—— 准入本身由 sessionOpening 的测试覆盖, 这里
-// 只把准入前的路由原样透传给建行回调。
 vi.mock('../../../localDb/sessionOpening', () => ({
   openSession: vi.fn(
     async (
@@ -82,7 +66,6 @@ vi.mock('../../../logger', () => ({
 }));
 const STABLE_ACCOUNT = vi.hoisted(() => ({}));
 vi.mock('../../../localDb/client/current', () => ({
-  // 账号快照: 同一引用 = 账号没变(sessionRepo 建任务前按它复核账号代次)。
   getCurrentDbClientSnapshot: () => STABLE_ACCOUNT,
   getDbClient: () => ({
     tx: mocks.tx,
@@ -197,47 +180,19 @@ describe('sessionRepo.findActiveSession 软删行复活(#748)', () => {
   });
 
   it.each(['archived', 'deleted'] as const)(
-    '%s 残留行复活为 active 并返回,保留 sdkSessionId 上下文',
+    '%s 残留行不复活，返回 null 且不写库',
     async (status) => {
       mocks.selectLimit.mockResolvedValue([dbRow(status)]);
       const row = await makeRepo().findActiveSession('bot', 'user');
 
-      expect(row).not.toBeNull();
-      expect(row!.id).toBe('feishu_bot_user');
-      expect(row!.sdkSessionId).toBe('sdk-ctx-1');
-      expect(mocks.updateSet).toHaveBeenCalledWith(
-        expect.objectContaining({ status: 'active', userSendAt: expect.any(Number) }),
-      );
-      // 复活的 update 不允许触碰上下文/设置列
-      const setArg = mocks.updateSet.mock.calls[0][0] as Record<string, unknown>;
-      expect(setArg).not.toHaveProperty('sdkSessionId');
-      expect(setArg).not.toHaveProperty('model');
-      expect(setArg).not.toHaveProperty('permissionMode');
-      // WHERE 必须精确锁定本会话行,防止误写成全表 update
-      expect(mocks.updateWhere).toHaveBeenCalledTimes(1);
-      expect(mocks.updateWhere).toHaveBeenCalledWith({
-        col: 'sessions.id',
-        val: 'feishu_bot_user',
-      });
-      // 广播 created 让 sidebar 重拉列表、会话重新出现
-      expect(mocks.webContentsSend).toHaveBeenCalledWith('local-db:sessions:created', {
-        sessionId: 'feishu_bot_user',
-      });
-      expect(mocks.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:created', {
-        sessionId: 'feishu_bot_user',
-      });
+      expect(row).toBeNull();
+      expect(mocks.updateSet).not.toHaveBeenCalled();
+      expect(mocks.webContentsSend).not.toHaveBeenCalled();
+      expect(mocks.tapWindowBroadcast).not.toHaveBeenCalled();
       expect(routeLock).toHaveBeenCalledWith('feishu_bot_user', expect.any(Function));
-      if (status === 'deleted') {
-        expect(mocks.retireDeletedPiSubagentState).toHaveBeenCalledWith('feishu_bot_user');
-      } else {
-        expect(mocks.retireDeletedPiSubagentState).not.toHaveBeenCalled();
-      }
     },
   );
 
-  // Review on #12820: after a restart the IM cold path re-reads the task row (peekSessionById /
-  // findActiveSession / peekSession). Mapping 'acp' to a built-in kind there sent a plugin-engine task
-  // through built-in auth checks and restarted it on Claude Code. Minimal input: agent_kind 'acp'.
   it('keeps a plugin-engine task row on its own engine on every read', async () => {
     const acpRow = { ...dbRow('active'), agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro' };
     mocks.selectLimit.mockResolvedValue([acpRow]);
@@ -289,10 +244,18 @@ describe('sessionRepo.createSession upsert 兜竞态(#748)', () => {
     mocks.retireDeletedPiSubagentState.mockClear();
   });
 
-  it('冲突撞到 deleted 残留行时先撤回墓碑再 upsert', async () => {
-    mocks.selectLimit.mockResolvedValue([dbRow('deleted')]);
-    await makeRepo().createSession('bot', 'user', undefined, preparedDefaults);
-    expect(mocks.retireDeletedPiSubagentState).toHaveBeenCalledWith('feishu_bot_user');
+  it.each(['archived', 'deleted'] as const)('撞到 %s 残留行时分配新 UUID 而非覆盖旧行', async (status) => {
+    mocks.selectLimit
+      .mockResolvedValueOnce([dbRow(status)])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
+    const result = await makeRepo().createSession('bot', 'user', undefined, preparedDefaults);
+    expect(result.id).not.toBe('feishu_bot_user');
+    const inserted = mocks.insertValues.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(inserted.id).toBe(result.id);
+    expect(inserted.status).toBe('active');
   });
 
   it('INSERT 带 onConflictDoUpdate:冲突时只翻 status/渠道列,不碰上下文列', async () => {
@@ -340,14 +303,12 @@ describe('sessionRepo.createSession upsert 兜竞态(#748)', () => {
 describe('sessionRepo workspaceKind(渠道声明 dialogue 归组时)', () => {
   const dialogueNs = { ...ns, workspaceKind: 'dialogue' } as unknown as ImSessionNamespace;
 
-  /** 开着 `/project` 的渠道(个人 Telegram): 归属可以按路径推断。 */
   function makeDialogueRepo() {
     return createImSessionRepo({ agentKind: 'claude-code' } as ImOrchestratorConfig, dialogueNs, {
       projectSwitching: true,
     });
   }
 
-  /** 没有 `/project` 的渠道(微信这类): 只有托管目录, 且它用户可改。 */
   function makePlainDialogueRepo() {
     return createImSessionRepo({ agentKind: 'claude-code' } as ImOrchestratorConfig, dialogueNs);
   }
@@ -363,12 +324,9 @@ describe('sessionRepo workspaceKind(渠道声明 dialogue 归组时)', () => {
   it('新行直接落 workspaceKind=dialogue, 冲突分支改成带判据的 CASE', async () => {
     await makeDialogueRepo().createSession('bot', 'user', undefined, preparedDefaults);
 
-    // 新行没有历史可保护, 渠道归属就是它的归属。
     const values = mocks.insertValues.mock.calls[0][0] as Record<string, unknown>;
     expect(values.workspaceKind).toBe('dialogue');
 
-    // 冲突撞的是残留行 —— 无条件写 'dialogue' 会把用户 `/project` 选的项目归属
-    // 刷掉。判据必须落在 SET 表达式里(不是先读再改写: 并发下旧值会盖新值)。
     const conflictArg = mocks.insertConflict.mock.calls[0][0] as {
       set: Record<string, { sqlText: string }>;
     };
@@ -377,14 +335,10 @@ describe('sessionRepo workspaceKind(渠道声明 dialogue 归组时)', () => {
     expect(setSql).toContain('sessions.working_dir');
     expect(setSql).toContain('/tmp/im-working-dir/bot');
     expect(setSql).toContain('dialogue');
-    // else 分支写死 'project': 老版本刷坏的存量行(dialogue + 项目目录)靠"保留现值"
-    // 永远修不好。语义与判据见 sessionRepoWorkspaceKind.test.ts。
     expect(setSql).toContain("else 'project'");
   });
 
   it('没有 /project 的渠道照旧直写渠道归属, 不按路径判', async () => {
-    // 这些渠道的托管目录用户可以在设置页改, 而已有会话保留旧目录 —— 按路径判会把
-    // 一条合法的对话会话判成项目, 还会写进库里。
     await makePlainDialogueRepo().createSession('bot', 'user', undefined, preparedDefaults);
 
     const conflictArg = mocks.insertConflict.mock.calls[0][0] as {
@@ -393,18 +347,12 @@ describe('sessionRepo workspaceKind(渠道声明 dialogue 归组时)', () => {
     expect(conflictArg.set.workspaceKind).toBe('dialogue');
   });
 
-  it('软删行复活时按同一判据校正 workspaceKind', async () => {
+  it('archived 行不被 findActiveSession 复活或写库', async () => {
     mocks.selectLimit.mockResolvedValue([dbRow('archived')]);
-    await makeDialogueRepo().findActiveSession('bot', 'user');
+    const row = await makeDialogueRepo().findActiveSession('bot', 'user');
 
-    expect(mocks.updateSet).toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: 'active',
-        workspaceKind: expect.objectContaining({
-          sqlText: expect.stringContaining('case when'),
-        }),
-      }),
-    );
+    expect(row).toBeNull();
+    expect(mocks.updateSet).not.toHaveBeenCalled();
   });
 
   it('渠道未声明 workspaceKind 时不写该列(保持默认 project 语义)', async () => {
@@ -419,12 +367,6 @@ describe('sessionRepo workspaceKind(渠道声明 dialogue 归组时)', () => {
   });
 });
 
-/**
- * 渠道按 userId 覆写新会话权限档的接线(飞书群 lane → 渠道设置「群聊新建任务
- * 权限档」; telegram guest lane → 只读探索)。钩子返回值必须真的落到新建行上,
- * 否则设置项形同虚设 —— 建会话的两条路径(turnRunner 建行、`/new` 重置)都从
- * prepareNewSession 取这份 row。
- */
 describe('sessionRepo.prepareNewSession 权限档覆写钩子', () => {
   function makeRepoWithPermissionHook(mode: string | null) {
     const hookNs = {
@@ -440,7 +382,6 @@ describe('sessionRepo.prepareNewSession 权限档覆写钩子', () => {
       'g/oc_chat1/omt_t1',
     );
 
-    // 默认档是 auto(见 defaultSessionSettings mock), 群 lane 的显式设置压过它。
     expect(row.permissionMode).toBe('bypassPermissions');
   });
 

@@ -29,8 +29,6 @@ function Titles() {
   return useRemoteSessions().map((session) => session.title).join(',');
 }
 
-// Home keeps its `sessions` subscription while a task page covers it. Pushes that land in that
-// window must be on screen as soon as Home is visible again, without a fresh list pull.
 it('shows list patches received while Home was covered as soon as Home returns', () => {
   remoteSessionStore.setDeviceSessions('mac', 'Mac', [row('a'), row('b')]);
   root = createRoot(container);
@@ -45,7 +43,6 @@ it('shows list patches received while Home was covered as soon as Home returns',
     remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', { sessionId: 'a', patch: { title: 'renamed' } });
     remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', { sessionId: 'b', patch: { status: 'archived' } });
   });
-  // Covered Home does not re-render for each push.
   expect(container.textContent).toBe('a,b');
 
   render(true);

@@ -1,11 +1,3 @@
-/**
- * sessions 读 IPC 回归测试：列表置顶补齐与 scheduler 引用状态解析。
- *
- * device-link 控制端首拉只取最近 200 条 active 会话；被控端 active 会话很多时，
- * 较旧的置顶会话可能落在窗口外。第三参数 `{ includePinned: true }` 必须把
- * active pinned 会话补进结果，并对已经在最近窗口内的 pinned 行去重。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { resetSessionListSingleFlightForTests } from '../localDb/ipc/sessionListSingleFlight.js';
@@ -17,10 +9,6 @@ const h = vi.hoisted(() => {
     remaining: 0,
   };
 
-  // builder 方法一律返回自身，**只有 await（then）才消费一份 queryResults**。
-  // 惰性很关键：list 走两段式后，CTE 内层的 `select(...).limit(cap)` 只是被交给
-  // `$with().as()` 当子查询，从不 await；若 `limit()` 像早先那样直接返回 Promise，
-  // 它会凭空吃掉一份 queryResults，让下面的条数断言全部错位。
   const makeSelectChain = () => {
     const chain: Record<string, unknown> = {};
     const self = () => chain;
@@ -46,8 +34,6 @@ const h = vi.hoisted(() => {
     return chain;
   };
 
-  // 一次「列表查询」= 一次 with(cte).select(...)。数它比数 select 更贴断言意图：
-  // 两段式下每条列表查询会调两次 select（CTE 内层 + 主查询）。
   const withFn = vi.fn(() => ({ select: () => makeSelectChain() }));
 
   return {
@@ -348,6 +334,52 @@ describe('local-db:sessions:list includePinned', () => {
     expect(h.logDebug).toHaveBeenCalledTimes(1);
   });
 
+  it('reports separate queryElapsedMs and mapElapsedMs in localDb.sessions.list.done telemetry', async () => {
+    let clockMs = 1_000;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clockMs);
+    let release!: () => void;
+    h.queryHold.pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.queryHold.remaining = 1;
+    h.queryResults.push([listRow('slow-map-row', { agentKind: 'cc', model: 'sonnet' })]);
+    registerSessionIpc(() => 'session-list-timing-owner', {
+      resolveContextWindow: () => {
+        clockMs += 70;
+        return null;
+      },
+    });
+    const handler = h.ipcHandle.mock.calls.find(([channel]) => channel === 'local-db:sessions:list')![1] as (
+      event: unknown,
+      limit?: unknown,
+      status?: unknown,
+    ) => Promise<unknown[]>;
+
+    try {
+      const pending = handler({}, 20, 'active');
+      await vi.waitFor(() => expect(h.listQuery).toHaveBeenCalledTimes(1));
+      clockMs += 30;
+      release();
+      await pending;
+    } finally {
+      now.mockRestore();
+    }
+
+    const raw = h.logInfo.mock.calls[0]?.[0] as string;
+    const payload = JSON.parse(raw) as {
+      event: string;
+      queryElapsedMs: number;
+      mapElapsedMs: number;
+      elapsedMs: number;
+    };
+    expect(payload).toMatchObject({
+      event: 'localDb.sessions.list.done',
+      queryElapsedMs: 30,
+      mapElapsedMs: 70,
+      elapsedMs: 100,
+    });
+  });
+
   it('does not let a fresh list join an in-flight matching query', async () => {
     const handler = sessionsListHandler();
     let release!: () => void;
@@ -392,7 +424,6 @@ describe('local-db:sessions:resolve-references', () => {
       expect.objectContaining({ sessionId: 'deleted', state: 'deleted', status: 'deleted' }),
       expect.objectContaining({ sessionId: 'archived', state: 'available', status: 'archived' }),
     ]);
-    // resolve-references 不是 list 路径、不走 CTE，这里数的仍是普通 select。
     expect(h.fakeDb.select).toHaveBeenCalledTimes(1);
   });
 

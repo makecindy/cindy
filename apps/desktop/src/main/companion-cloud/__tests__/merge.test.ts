@@ -63,7 +63,6 @@ describe('merging copies of Cindy', () => {
     expect(t.local.memories.get('user_tea-macbook-pro.md')).toBe('likes green tea');
     expect(t.local.memories.get('user_new.md')).toBe('only there');
     expect(summary).toMatchObject({ merged: 1, messages: 2, memories: 2, renamed: ['user_tea-macbook-pro.md'] });
-    // In message-time order, authored by the kept companion, with the original times.
     expect(t.imports[0]!.room).toBe(KEEP_ROOM);
     expect(t.imports[0]!.messages.map(m => [m.authorId, m.createdAt])).toEqual([['human', new Date(1_000).toISOString()], ['actor-keep', new Date(2_000).toISOString()]]);
     expect(t.calls.find(call => call.method === 'PATCH')).toMatchObject({ route: '/actors/actor-from', data: { disabled: true } });
@@ -76,7 +75,6 @@ describe('merging copies of Cindy', () => {
     const second = await t.run();
     expect(second.memories).toBe(0);
     expect(second.renamed).toEqual([]);
-    // The same batch: the server dedupes by operation and source id.
     expect(t.imports[1]!.messages.map(m => m.sourceId)).toEqual(t.imports[0]!.messages.map(m => m.sourceId));
   });
 
@@ -110,8 +108,6 @@ describe('merging copies of Cindy', () => {
       [{ id, input: { triggers: [] }, originDeviceId: 'laptop' }], [], expect.anything());
   });
 
-  // PR #9314 review (reproduced): a V2 copy's automations and rules were not merged, yet the merge
-  // reported success and retired the copy, so its automations ran nowhere.
   it('brings a V2 copy\'s automations and rules into the kept teammate before retiring it', async () => {
     const t = setup();
     t.added.push(
@@ -128,11 +124,9 @@ describe('merging copies of Cindy', () => {
     expect((await run()).merged).toBe(1);
     const id = mergedAutomationId('cindy-default', 'actor-from', 'daily');
     expect(id).toMatch(/^[a-z0-9][a-z0-9-]{0,127}$/);
-    // Its own memory review is not added a second time; a paused automation stays paused.
     expect(applyAutomations).toHaveBeenCalledWith('cindy-default',
       [{ id, value: { config: { id, name: 'Daily', prompt: 'p', cronExpr: '0 9 * * *' }, paused: true } }], expect.anything());
     expect(mergeProjectRules).toHaveBeenCalledWith('cindy-default', expect.any(String), 'Answer in French.', expect.anything());
-    // A host that cannot take them leaves the copy active.
     const patches = t.calls.filter(call => call.method === 'PATCH').length;
     await expect(mergeCompanionsInto({ api: t.api, host: t.local.host, keep, from: [from], humanActorId: 'human',
       roomOf: async (actor) => (actor.id === keep.id ? KEEP_ROOM : FROM_ROOM), importHistory: async () => undefined,
@@ -152,7 +146,6 @@ describe('merging copies of Cindy', () => {
 
   it('notices a copy that changed a preference without raising the newest revision', async () => {
     const t = setup();
-    // Revisions count per key: a new memory at revision 1 leaves the highest revision (7) as it was.
     const run = () => mergeCompanionsInto({ api: t.api, host: t.local.host, keep, from: [from], humanActorId: 'human',
       roomOf: async (actor) => (actor.id === keep.id ? KEEP_ROOM : FROM_ROOM), importHistory: t.importHistory,
       fence: { assertCurrent: () => undefined }, beforeRetire: async () => { t.addPreference(-99); } });

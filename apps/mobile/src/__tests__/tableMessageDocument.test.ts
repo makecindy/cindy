@@ -3,31 +3,42 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { TableMessageDocument as TableView, TableDocumentRowContext, useTableDocumentList } from '@/session/TableMessageDocument';
-import { RichContentContext } from '@/session/richContentContext';
+import { MessageHistoryActive } from '@/session/messageHistoryActivity';
+import { RichContentContext, useMessageRichContentLifecycle } from '@/session/richContentContext';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { SelectionQuoteContext } from '@/session/selectionQuote';
 import { parseMobileMarkdown } from '@/session/messageMarkdown';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
-import { lightColors } from '@/theme/tokens';
+import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
+import { type ReadingScale, lightColors } from '@/theme/tokens';
 import { buildTableMessageContent, parseTableMessageObservation, supportsTableMessageDocument, tableMessageCss,
   TABLE_MESSAGE_SHELL, tableMessageUpdateScript, type TableMessageDocument } from '@/session/tableMessageHtml';
 
-const native = vi.hoisted(() => ({ props: null as any, layout: null as any, height: 0, live: 0,
+const native = vi.hoisted(() => ({ props: null as any, layout: null as any, layouts: [] as ((event: any) => void)[],
+  height: 0, live: 0, mounts: 0, appState: 'active' as 'active' | 'background',
+  onAppStateChange: undefined as ((state: 'active' | 'background' | 'inactive') => void) | undefined,
   fontScale: 1, inject: vi.fn(), open: vi.fn(), pin: vi.fn(), quote: vi.fn(), side: vi.fn() }));
 vi.mock('react-native', () => ({
   View: (props: any) => {
     if (props.testID === 'message.tableTextDocument') {
-      native.layout = props.onLayout; native.height = props.style.height;
+      native.layout = props.onLayout; native.layouts.push(props.onLayout); native.height = props.style.height;
     }
     return props.children;
   }, StyleSheet: { hairlineWidth: 1 },
+  AppState: {
+    get currentState() { return native.appState; },
+    addEventListener: (_event: string, callback: typeof native.onAppStateChange) => {
+      native.onAppStateChange = callback;
+      return { remove: () => { if (native.onAppStateChange === callback) native.onAppStateChange = undefined; } };
+    },
+  },
 }));
 vi.mock('react-native-webview', async () => {
   const { forwardRef, useEffect, useImperativeHandle } = await import('react');
   return { WebView: forwardRef((props: any, ref) => {
   native.props = props;
   useImperativeHandle(ref, () => ({ injectJavaScript: native.inject }));
-  useEffect(() => { native.live++; return () => { native.live--; }; }, []);
+  useEffect(() => { native.live++; native.mounts++; return () => { native.live--; }; }, []);
   return null;
 }) }; });
 vi.mock('@/theme', async () => {
@@ -48,12 +59,6 @@ vi.mock('react-i18next', async original => ({
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-// Test value: production HTML/bridge entry protects full table text and rejects
-// stale document results. Existing file-reader tests have no message revisions,
-// native copy slots or link-id dispatch. Minimal failure: a two-row table with
-// an empty cell followed by an old document height/link event. Tier: unit,
-// Isolated file wall clock: 2.43s (2026-11-18).
-// in-memory DOM only; this never substitutes for real Android handle acceptance.
 const markdown = '表前 中文 空格 🙂\n\n| A | B | C |\n|---|---|---|\n| 甲 | | 右端 |\n| 乙 | 两 个 | 末列 |\n\n表后 终点';
 const layout = buildMessageContentLayout({ screenWidth: 390 });
 const build = (text = markdown, width = 340) => buildTableMessageContent(parseMobileMarkdown(text),
@@ -167,6 +172,12 @@ describe('trusted shell updates', () => {
     expect(paragraph.querySelector('strong')?.textContent).toBe('粗体');
     expect(getComputedStyle(body).whiteSpace).toBe('pre-wrap');
     expect(getComputedStyle(body.querySelector('pre')!).whiteSpace).toBe('pre-wrap');
+    const plainCss = tableMessageCss(lightColors, 1, layout, 1);
+    expect(plainCss).toContain(`.doc-table th{background:${lightColors.surfaceElevated}`);
+    expect(plainCss).not.toContain('.doc-table td{background:');
+    const wallCss = tableMessageCss(lightColors, 1, layout, 1, { bodyFill: '#F9F9F6F4', headerFill: '#FFFFFCF4' });
+    expect(wallCss).toContain('.doc-table th{background:#FFFFFCF4');
+    expect(wallCss).toContain('.doc-table td{background:#F9F9F6F4}');
   });
   it('keeps a table range when a link outside it receives a new title', () => {
     const result = build('[旧任务标题](https://example.test)\n\n' + markdown);
@@ -210,11 +221,6 @@ describe('trusted shell updates', () => {
   });
 });
 
-// React lifecycle coverage: unlike the pure HTML checks above, these exercise
-// first/revised link registration, recycled late height/quote callbacks, and
-// the existing admission/selection pin. Minimal failure: one link + one table,
-// then a body revision or viewport exit. In-memory unit, no device substitution.
-
 describe('actual message carrier lifecycle', () => {
   let root: Root, runtime: RichContentRuntime;
   const ready = vi.fn(), fail = vi.fn();
@@ -222,18 +228,21 @@ describe('actual message carrier lifecycle', () => {
   const context = { commitQuote: native.quote, askInSideChat: native.side };
   beforeEach(() => {
     vi.useFakeTimers(); native.fontScale = 1;
+    native.appState = 'active'; native.onAppStateChange = undefined; native.layouts = [];
+    native.mounts = 0; native.live = 0;
     native.inject.mockClear(); native.open.mockClear(); native.pin.mockClear(); native.quote.mockClear();
     ready.mockClear(); fail.mockClear();
     runtime = new RichContentRuntime(); root = createRoot(document.createElement('div'));
   });
   afterEach(() => { act(() => root.unmount()); runtime.clear(); vi.useRealTimers(); });
-  const draw = (text = source, visible = true, advance = 250) => {
-    act(() => root.render(createElement(RichContentContext.Provider, { value: runtime },
+  const draw = (text = source, visible = true, advance = 250, step: ReadingScale = 'md') => {
+    act(() => root.render(createElement(ReadingScaleContext.Provider, { value: step },
+      createElement(RichContentContext.Provider, { value: runtime },
       createElement(TableDocumentRowContext.Provider, { value: { key: 'row', visible, pin: native.pin } },
         createElement(SelectionQuoteContext.Provider, { value: context },
           createElement(TableView, { text, blocks: parseMobileMarkdown(text), layout,
             documentKey: 'one-message', selectable: true, initialHeight: 120,
-            onReadyChange: ready, onFailure: fail }))))));
+            onReadyChange: ready, onFailure: fail })))))));
     act(() => native.layout({ nativeEvent: { layout: { width: 360 } } }));
     act(() => vi.advanceTimersByTime(advance));
   };
@@ -242,6 +251,28 @@ describe('actual message carrier lifecycle', () => {
     return JSON.parse(script.slice(script.indexOf('?.(') + 3, -7)) as TableMessageDocument;
   };
   const load = () => { act(() => native.props.onLoadEnd()); return payload(); };
+  type CompanionRow = { key: string; visible: boolean };
+  function CompanionTableHistory({ historyActive = true, rows }: { historyActive?: boolean; rows: CompanionRow[] }) {
+    useMessageRichContentLifecycle(runtime, historyActive, true);
+    return createElement(MessageHistoryActive.Provider, { value: historyActive },
+      createElement(ReadingScaleContext.Provider, { value: 'md' as ReadingScale },
+        createElement(RichContentContext.Provider, { value: runtime },
+          createElement(SelectionQuoteContext.Provider, { value: context },
+            ...rows.map(row => createElement(TableDocumentRowContext.Provider, { key: row.key,
+              value: { key: row.key, visible: row.visible, pin: native.pin } },
+              createElement(TableView, { text: source, blocks: parseMobileMarkdown(source), layout,
+                documentKey: row.key, selectable: true, initialHeight: 120, onReadyChange: ready, onFailure: fail })))))));
+  }
+  const renderCompanion = (rows: CompanionRow[], historyActive = true) => {
+    native.layouts = [];
+    act(() => root.render(createElement(CompanionTableHistory, { historyActive, rows })));
+  };
+  const layoutCompanion = () => {
+    act(() => { for (const onLayout of [...native.layouts]) onLayout({ nativeEvent: { layout: { width: 360 } } }); });
+  };
+  const changeNativeAppState = (next: typeof native.appState) => {
+    act(() => { native.appState = next; native.onAppStateChange?.(next); });
+  };
   const send = (value: unknown, props = native.props) => act(() => props.onMessage({ nativeEvent: { data: JSON.stringify(value) } }));
   it('registers first/revised link actions, rejects stale height and quote, and applies the AppText font cap', () => {
     draw(); let current = load();
@@ -267,6 +298,23 @@ describe('actual message carrier lifecycle', () => {
     send({ kind: 'height', revision: oldRevision, height: 800, width: 360, slots: [] });
     expect(native.height).not.toBe(800);
   });
+  it('reflows and remeasures the same message after a reading size change', () => {
+    native.fontScale = 1.6;
+    draw();
+    const old = load();
+    draw(source, true, 250, 'xl');
+    const current = payload();
+    expect(current.revision).not.toBe(old.revision);
+    const css = document.createElement('style');
+    css.textContent = current.css;
+    document.head.append(css);
+    expect(getComputedStyle(document.body).fontSize).toBe('25.5px');
+    expect(getComputedStyle(document.body).lineHeight).toBe('39px');
+    css.remove();
+    send({ kind: 'height', revision: old.revision, height: 900, width: 360, slots: [] });
+    expect(native.height).not.toBe(900);
+  });
+
   it('keeps the new carrier pinned when an old carrier in the same message releases its range', () => {
     let list!: ReturnType<typeof useTableDocumentList>;
     function Probe() { list = useTableDocumentList(runtime); return null; }
@@ -301,5 +349,102 @@ describe('actual message carrier lifecycle', () => {
     expect(ready).toHaveBeenLastCalledWith(false);
     send({ kind: 'height', revision: current.revision, height: 431, width: 360, slots: [] });
     expect(ready).toHaveBeenLastCalledWith(true);
+  });
+  it('unmounts the table WebView and clears selection pin when the history becomes inactive', () => {
+    const drawWithHistoryActive = (historyActive: boolean) => {
+      act(() => root.render(createElement(MessageHistoryActive.Provider, { value: historyActive },
+        createElement(ReadingScaleContext.Provider, { value: 'md' as ReadingScale },
+          createElement(RichContentContext.Provider, { value: runtime },
+            createElement(TableDocumentRowContext.Provider, { value: { key: 'row', visible: true, pin: native.pin } },
+              createElement(SelectionQuoteContext.Provider, { value: context },
+                createElement(TableView, { text: source, blocks: parseMobileMarkdown(source), layout,
+                  documentKey: 'one-message', selectable: true, initialHeight: 120,
+                  onReadyChange: ready, onFailure: fail }))))))));
+      act(() => native.layout({ nativeEvent: { layout: { width: 360 } } }));
+      act(() => vi.advanceTimersByTime(250));
+    };
+    drawWithHistoryActive(true);
+    const first = load();
+    send({ kind: 'selection', revision: first.revision, active: true });
+    expect(native.live).toBe(1);
+    expect(native.pin).toHaveBeenLastCalledWith('row', true, expect.any(String));
+    drawWithHistoryActive(false);
+    expect(native.live).toBe(0);
+    expect(native.pin).toHaveBeenLastCalledWith('row', false, expect.any(String));
+  });
+  it('pauses companion table admission in background and keeps the mounted table across later background transitions', () => {
+    native.appState = 'background';
+    renderCompanion([{ key: 'row-a', visible: true }]);
+    layoutCompanion();
+    act(() => vi.advanceTimersByTime(500));
+    expect(native.mounts).toBe(0);
+    expect(native.live).toBe(0);
+    expect(native.onAppStateChange).toEqual(expect.any(Function));
+    changeNativeAppState('active');
+    act(() => vi.advanceTimersByTime(39));
+    expect(native.mounts).toBe(0);
+    act(() => vi.advanceTimersByTime(1));
+    expect(native.mounts).toBe(1);
+    expect(native.live).toBe(1);
+    const mounted = native.props;
+    changeNativeAppState('background');
+    act(() => vi.advanceTimersByTime(500));
+    expect(native.mounts).toBe(1);
+    expect(native.live).toBe(1);
+    expect(native.props).toBe(mounted);
+    changeNativeAppState('active');
+    act(() => vi.advanceTimersByTime(500));
+    expect(native.mounts).toBe(1);
+    expect(native.live).toBe(1);
+    expect(native.props).toBe(mounted);
+  });
+  it('cancels waiting companion tables and promotes released slots only after returning to foreground', () => {
+    const rows = (visible: string[]) => ['row-a', 'row-b', 'row-c', 'row-d']
+      .map(key => ({ key, visible: visible.includes(key) }));
+    renderCompanion(rows(['row-a', 'row-b', 'row-c', 'row-d']));
+    layoutCompanion();
+    act(() => vi.advanceTimersByTime(40));
+    expect(native.mounts).toBe(1);
+    expect(native.live).toBe(1);
+    act(() => vi.advanceTimersByTime(100));
+    expect(native.mounts).toBe(2);
+    expect(native.live).toBe(2);
+    act(() => vi.advanceTimersByTime(500));
+    expect(native.mounts).toBe(2);
+    expect(native.onAppStateChange).toEqual(expect.any(Function));
+    changeNativeAppState('background');
+    renderCompanion(rows(['row-b', 'row-d']));
+    act(() => vi.advanceTimersByTime(500));
+    expect(native.mounts).toBe(2);
+    expect(native.live).toBe(1);
+    changeNativeAppState('active');
+    act(() => vi.advanceTimersByTime(39));
+    expect(native.mounts).toBe(2);
+    act(() => vi.advanceTimersByTime(1));
+    expect(native.mounts).toBe(3);
+    expect(native.live).toBe(2);
+    act(() => vi.advanceTimersByTime(500));
+    expect(native.mounts).toBe(3);
+    expect(native.live).toBe(2);
+  });
+  it('discards pending companion table work when history becomes inactive', () => {
+    native.appState = 'background';
+    renderCompanion([{ key: 'row-a', visible: true }]);
+    layoutCompanion();
+    act(() => vi.advanceTimersByTime(500));
+    expect(native.mounts).toBe(0);
+    expect(native.onAppStateChange).toEqual(expect.any(Function));
+    renderCompanion([{ key: 'row-a', visible: true }], false);
+    expect(native.onAppStateChange).toBeUndefined();
+    native.appState = 'active';
+    act(() => vi.advanceTimersByTime(500));
+    expect(native.mounts).toBe(0);
+    renderCompanion([{ key: 'row-a', visible: true }]);
+    layoutCompanion();
+    act(() => vi.advanceTimersByTime(39));
+    expect(native.mounts).toBe(0);
+    act(() => vi.advanceTimersByTime(1));
+    expect(native.mounts).toBe(1);
+    expect(native.live).toBe(1);
   });
 });

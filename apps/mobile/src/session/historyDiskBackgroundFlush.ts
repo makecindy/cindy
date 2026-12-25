@@ -1,15 +1,117 @@
 import { AppState } from 'react-native';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { listBackgroundCacheFlushers, registerBackgroundCacheFlusher } from './backgroundCacheFlushRegistry';
 import { flushParkedHistoryDiskWrites } from './remoteHistoryDiskCache';
 
-/**
- * Leaving a task parks its history snapshot instead of serializing it on the navigation path.
- * Write the parked snapshots when the app goes to the background, before the OS may stop it.
- * The open task page parks its own snapshot from its AppState listener, which may run after this
- * root one; flush after every listener of this change event has run.
- */
-export function startHistoryDiskBackgroundFlush(): () => void {
+export { registerBackgroundCacheFlusher };
+
+const BACKGROUND_FLUSH_BUDGET_MS = 10_000;
+const BACKGROUND_FLUSH_SAFETY_MARGIN_MS = 1_500;
+const BACKGROUND_FLUSH_MIN_PASS_BUDGET_MS = 250;
+type BackgroundWorkHandle = { budgetMs: number; end(): void };
+export type BeginBackgroundWorkFn = (maxMs: number) => Promise<BackgroundWorkHandle>;
+export type BackgroundFlushTrigger = 'inactive' | 'background' | 'manual';
+
+let activeFlush: Promise<void> | null = null;
+let flushAgain = false;
+
+async function acquireBackgroundWork(beginWork?: BeginBackgroundWorkFn): Promise<BackgroundWorkHandle | null> {
+  if (!beginWork) return null;
+  try {
+    return await beginWork(BACKGROUND_FLUSH_BUDGET_MS);
+  } catch {
+    return null;
+  }
+}
+
+function resolveFlushDeadlineBudgetMs(grantedBudgetMs: number | null): number {
+  const raw = grantedBudgetMs !== null && Number.isFinite(grantedBudgetMs) && grantedBudgetMs > 0
+    ? grantedBudgetMs
+    : BACKGROUND_FLUSH_BUDGET_MS;
+  if (raw <= BACKGROUND_FLUSH_SAFETY_MARGIN_MS * 2) {
+    return Math.max(BACKGROUND_FLUSH_MIN_PASS_BUDGET_MS, Math.floor(raw * 0.85));
+  }
+  return raw - BACKGROUND_FLUSH_SAFETY_MARGIN_MS;
+}
+
+function waitWithinBudget(work: Promise<unknown>, remainingMs: number): Promise<boolean> {
+  if (remainingMs <= 0) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(true);
+    }, remainingMs);
+    void work.finally(() => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(false);
+    });
+  });
+}
+
+export function flushBackgroundDiskCaches(
+  options?: { beginWork?: BeginBackgroundWorkFn; trigger?: BackgroundFlushTrigger },
+): Promise<void> {
+  if (activeFlush) {
+    flushAgain = true;
+    return activeFlush;
+  }
+  let run: Promise<void> | undefined;
+  run = (async () => {
+    const startedAt = Date.now();
+    const work = await acquireBackgroundWork(options?.beginWork);
+    const deadlineAt = startedAt + resolveFlushDeadlineBudgetMs(work?.budgetMs ?? null);
+    let passes = 0;
+    let flusherCount = 0;
+    let timedOut = false;
+    try {
+      do {
+        const remainingMs = deadlineAt - Date.now();
+        if (passes > 0 && remainingMs < BACKGROUND_FLUSH_MIN_PASS_BUDGET_MS) {
+          timedOut = true;
+          break;
+        }
+        flushAgain = false;
+        passes += 1;
+        const flushers = listBackgroundCacheFlushers();
+        flusherCount = flushers.length;
+        const tasks: Array<Promise<unknown>> = [
+          Promise.resolve().then(() => flushParkedHistoryDiskWrites()),
+        ];
+        for (const flush of flushers) {
+          tasks.push(Promise.resolve().then(() => flush()));
+        }
+        timedOut = await waitWithinBudget(Promise.allSettled(tasks), remainingMs);
+        if (timedOut) break;
+      } while (flushAgain);
+    } finally {
+      work?.end();
+      if (activeFlush === run) activeFlush = null;
+      mobileDebugLog('debug', 'lifecycle', 'background cache flush', {
+        trigger: options?.trigger ?? 'manual',
+        durationMs: Math.max(0, Date.now() - startedAt),
+        grantedBudgetMs: work?.budgetMs ?? null,
+        flusherCount,
+        passes,
+        ...(timedOut ? { timedOut: true } : {}),
+      });
+    }
+  })();
+  activeFlush = run;
+  return run;
+}
+
+export function startHistoryDiskBackgroundFlush(options?: { beginWork?: BeginBackgroundWorkFn }): () => void {
+  let previousState: string | null | undefined = AppState.currentState;
   const subscription = AppState.addEventListener('change', (state) => {
-    if (state === 'background') setTimeout(() => { void flushParkedHistoryDiskWrites(); }, 0);
+    const prev = previousState;
+    previousState = state;
+    if (state === 'background' || (state === 'inactive' && prev !== 'background')) {
+      void Promise.resolve().then(() => flushBackgroundDiskCaches({ ...options, trigger: state }));
+    }
   });
   return () => subscription.remove();
 }

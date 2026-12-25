@@ -1,23 +1,3 @@
-/**
- * markdownFencedCodeInline.test.ts
- * ---------------------------------------------------------------------------
- * 回归:代码块里的文字不得套行内 code 的底色。
- *
- * 起因(2026-07):MarkdownRenderer 的 code 渲染器用 `!className` 近似判断行内
- * code,而 className 只在**带语言标注**时由 rehype-highlight 下发。于是
- * ```(无语言)围栏与 4 空格缩进代码块的 `<code>` 落进行内分支,被套上
- * `bg-[var(--msg-md-inline-code-bg)]` + 内距——inline 元素多行折断时逐行画底,
- * 整块代码变成一行一个灰条;内容还会被送进文件路径检测(可能误变可点 chip)。
- *
- * 修法与 GitHub 一致:按祖先结构判定(`pre code` 一律复位),不看语言标注。
- * rehypeFencedCodeMarker 给 `pre > code` 打 data-fenced-code,渲染器据此分派。
- *
- * 这里跑真实 unified 管线(真 rehype-highlight + 真 marker 插件),用镜像 code
- * 渲染器复刻源码的判定式,并从源码里提取真实的 INLINE_CODE_CLASS 参与断言,
- * 避免底色 token 改名后测试变成空壳。判定式本身的 source-contract 锚在
- * markdownDiffBlock.test.ts 的 F4。
- */
-
 import { describe, it, expect } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -34,7 +14,6 @@ import {
 const rendererPath = resolve(__dirname, '..', 'components', 'chat', 'MarkdownRenderer.tsx');
 const rendererSrc = readFileSync(rendererPath, 'utf8');
 
-/** 从源码提取真实的行内 code class 串,让底色 token 改名时测试跟着走。 */
 function readInlineCodeClass(): string {
   const match = rendererSrc.match(/const INLINE_CODE_CLASS = '([^']+)'/);
   expect(match, 'INLINE_CODE_CLASS 常量未找到').toBeTruthy();
@@ -43,10 +22,6 @@ function readInlineCodeClass(): string {
 
 const INLINE_CODE_CLASS = readInlineCodeClass();
 
-/**
- * 镜像 MarkdownRenderer 的 code 分派:结构标记优先,className 次之。
- * 行内分支套真实 INLINE_CODE_CLASS;代码块分支保持 highlight 的 className。
- */
 function render(markdown: string): string {
   return renderToStaticMarkup(
     createElement(ReactMarkdown, {
@@ -70,10 +45,8 @@ function render(markdown: string): string {
   );
 }
 
-/** 行内底色的判据:整个 class 串里的底色片段。 */
 const INLINE_BG_CLASS = 'bg-[var(--msg-md-inline-code-bg)]';
 
-/** 观测管线实际下发给每个 `<code>` 的两项判据,用于锚定 bug 的前提。 */
 function probeCodeNodes(markdown: string): Array<{ className?: string; fenced: boolean }> {
   const seen: Array<{ className?: string; fenced: boolean }> = [];
   renderToStaticMarkup(
@@ -132,7 +105,6 @@ describe('代码块内不套行内 code 底色', () => {
     const html = render('先看 `a.ts`:\n\n```\nplain block\n```\n');
     expect(html).toContain(INLINE_BG_CLASS);
     expect(html).toContain(FENCED_CODE_ATTR);
-    // 行内那个不带标记,代码块那个不带底色 —— 两者都只出现一次。
     expect(html.match(new RegExp(FENCED_CODE_ATTR, 'g'))?.length).toBe(1);
     expect(html.match(/bg-\[var\(--msg-md-inline-code-bg\)\]/g)?.length).toBe(1);
   });
@@ -142,7 +114,6 @@ describe('bug 前提锚定 —— className 不是可靠判据', () => {
   it('无语言围栏的 code 没有 className,只有结构标记能认出它是代码块', () => {
     const [probe, ...rest] = probeCodeNodes('```\nplain block\n```');
     expect(rest).toHaveLength(0);
-    // 这两条就是旧判定 `!className` 误判的完整原因:className 缺席、结构在场。
     expect(probe.className).toBeUndefined();
     expect(probe.fenced).toBe(true);
   });

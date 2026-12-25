@@ -3,7 +3,7 @@
 按 §0a 核验执行宿主源码包含 `mcpApps.host` 和 `open-resource`。
 原生贡献入口用于 Desktop 本机。插件页面任务可在原提供电脑、同账号的另一台电脑和手机打开，并遵循既有共享任务授权。旧工具卡片和 panel/mainView/taskView 沿用原契约。
 
-复杂页面继续使用官方 MCP Apps `App`、资源、主题、CSP 和销毁协议。
+复杂页面继续使用官方 `@modelcontextprotocol/ext-apps` SDK 的 `App`、资源、主题、CSP 和销毁协议。
 业务仍由原 `main.js` 执行，不另起 MCP 服务，不为打开页面伪造工具调用。
 
 ### 打开任务和设置链接
@@ -55,17 +55,21 @@ Desktop 本机、同账号另一台电脑和手机都在当前查看端导航，
 
 页面也可成为 [插件任务的主页面](plugin-agent-tasks.md#4112a-新建插件页面任务)。
 
-原生按钮可额外声明 `presentation:"popover"`，在入口旁打开同一 MCP App 资源；缺省仍打开侧栏页签。
-仅适用于 `composer.header/composer.toolbar/session.header/statusbar/workdir.menu/message.actions/turn.footer` 的页面按钮；
+原生按钮可额外声明 `presentation:"popover"`，在入口旁打开同一插件交互视图资源；缺省仍打开侧栏页签。
+仅适用于 `composer.header/composer.toolbar/session.header/statusbar/statusbar.trailing/workdir.menu/message.actions/turn.footer` 的页面按钮；
 正文位置与更多菜单保持各自承载方式。页面在弹层打开后才加载，关闭、入口离开视口或区域隐藏即释放。
+弹层也按[首屏超时与重试](plugin-interactive-pages.md#首屏超时与重试)实现，加载和重试留在弹层内，关闭时取消未完成的读取。
 弹层方式在安装/更新时随声明展示，不需要为入口单独授权。例：
 `{"id":"quick","title":"快捷面板","position":"composer.toolbar","view":"board","presentation":"popover"}`。
+这类普通工具栏按钮显示在输入框底部的中部控件区，带 `icon` 也显示文字。
+需要输入框内左侧的纯图标时，核对下文的任务内联动作。需要输入框上方入口时按
+`composer.header` 检查图标或文字外观。
 
 #### 输入框内联动作
 
 `composer.header` 和 `composer.toolbar` 的原生按钮引用 `scope:"task"` 页面时可附加
-`composerAction:"inline"`。按钮只在已有本机 Desktop 任务的输入框可用。工具栏按钮以
-`title` 作可访问名称和提示，`icon:"sparkles"` 可选。上方按钮复用靠右单行和标题截断。
+`composerAction:"inline"`。按钮只在已有本机 Desktop 任务的输入框可用。工具栏入口在左侧显示
+纯图标，以 `title` 作可访问名称和提示，`icon:"sparkles"` 可选。上方按钮复用靠右单行和标题截断。
 新增内联入口没有隐式可见默认值：静态入口必须在 contribution 声明 `visible:true`；
 需要等待配置或按需出现的入口声明 `visible:false`，只在确有内容时发布 `{visible:true,title}`。
 空配置、读取失败或移除条目时发布 `{visible:false}`，隐藏后不留空槽或空行。
@@ -199,7 +203,8 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 | `composer.header` | 任务输入框卡片正上方，与运行状态、耗时和 token 速率同排；按声明顺序从右往左排列，文字按钮按内容取有上限的紧凑宽度，一行放不下的入口收入「更多」横向浮动栏，长标题截断并保留完整提示；无可见贡献时不占空间 |
 | `composer.toolbar` | 输入框内底部工具栏 |
 | `session.header` | 任务标题栏 |
-| `statusbar` | 输入框下方的任务状态栏，位于目录／对话标识与用量信息之间 |
+| `statusbar` | 输入框下方的任务状态栏，位于目录／对话标识与用量信息之间，Popover 采用紧凑触发按钮 |
+| `statusbar.trailing` | 已有任务的状态栏右侧，紧邻额度与上下文区域左边，Popover 贴紧凑按钮右边缘向上展开 |
 | `workdir.menu` | 本机任务输入框下方的工作目录菜单，可声明多个页面或工具动作 |
 | `message.actions` | 消息操作栏 |
 | `message.menu` | 消息「更多」菜单内部 |
@@ -211,11 +216,17 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 | `settings.section` | Cindy 设置页中的插件配置页面 |
 | `composer.completion` | 输入 `/` 或 `@` 后的文本补全提供者 |
 | `composer.attachment` | 用户新添加附件的处理提供者 |
-| `sidebar.section` | 侧栏中的折叠 MCP App 分区 |
+| `sidebar.section` | 侧栏中的折叠插件交互视图分区 |
 | `window.titlebar` | 窗口标题区的原生图标按钮 |
 
 `statusbar` 等原生控件位置支持 `button`、`select` 和 `status`。需要点击打开页面或调用工具时，
 声明 `kind:"button"` 并指定 `view` 或 `tool`；示例的底部「示例已就绪」按钮会打开当前任务页。
+空闲时既无内容也无需保留手动入口的控件可用 `visible: false` 隐藏。用[按需状态更新](plugin-host-ui-sdk.md#原生小控件按需更新)
+在有值时发布 `visible: true`，清空后恢复隐藏，减少空态占位。
+
+本机插件已获 `agent.hostTools: ["history"]` 授权时，可在 `statusbar` 或 `statusbar.trailing` 的
+`kind:"status"` 条目加 `remoteSessions:true`，显示同账号已连接且允许远控的电脑上的任务、伙伴主聊和私聊话题状态。
+默认关闭。共享访客、SSH、按钮和选择框不支持。状态由查看端插件提供，不转发工具或补取远端数据。
 
 状态栏按钮默认使用与工作目录标签一致的 12 号字。`fontSize` 可设为数字 12、13 或 14，其他值沿用默认字号。
 
@@ -245,9 +256,11 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 系统窗口控件、菜单和快捷键保留原行为；没有任务时，引用任务 view 的按钮不可用。
 
 任务列表的每行内容、内置分组和任意布局面板不开放贡献位：前者处于长列表性能路径，后者由宿主布局树管理。
-插件可用全局 MCP App 和侧栏入口呈现自己的任务视图及分组，不向宿主列表逐行挂载组件。
+插件可用全局插件交互视图和侧栏入口呈现自己的任务视图及分组，不向宿主列表逐行挂载组件。
 
 `sidebar.section` 必须引用具名 view，默认收起；用户展开且侧栏可见时才加载页面，收起、隐藏或撤权后释放。
+分区按钮默认显示「标题 · 插件名」。在该入口声明 `"showPluginName": false` 可只显示标题；
+通过 `cindy.ui.updateContribution` 更新的标题也遵循此声明。悬停提示仍显示插件名及适用的安装来源提示。
 任务 view 只绑定实际本机任务，全局 view 不借用当前任务。分区沿原页面的主题、CSP 和小状态显隐，
 不接管内置任务列表与布局树，也不支持 `presentation:"popover"`。
 
@@ -283,7 +296,7 @@ insertText 不超过 32768 字符，description 可选且不超过 2000 字符�
 仅用户本次选取、拖入或粘贴的附件进入此入口，不扫描已有草稿和消息。没有贡献时不订阅或请求。
 多个匹配提供者按声明目录顺序尝试，首个 `handled:true` 结束，`handled:false` 交给下一个。
 
-工具必须 app-visible。插件整体安装/更新批准有效且已启用时，Host 将主人本次主动添加、匹配声明的附件
+工具必须 app-visible。插件整体安装/更新批准有效且已启用时，Host 将用户本次主动添加、匹配声明的附件
 直接交给同一插件实例，不再询问文件权限、不写永久 grant，也不套用 Agent 的权限档位。
 本次输入来自浏览器 File 或粘贴 Blob 已有的字节，Host 校验真实大小；原生附件入口不接受绝对路径或缓存 URL 请求主机读盘。
 Host 填入 `attachment:{name,size,mimeType}` 元数据；媒体复用原媒体寄存并放入 `attachments` 哈希参数；
@@ -321,126 +334,61 @@ Host 填入 `attachment:{name,size,mimeType}` 元数据；媒体复用原媒体�
 
 Cindy 设置页展示原生字段，搜索可按插件名、字段及选项定位。Agent 使用原 app-settings 的
 `plugins.<物理实例>` section 进行 list/get/update/reset。同名 root/local/企业实例分开，不能用裸插件 id 合并。
-MCP App 页面可调用 `cindy.ui.settings({operation:"get"|"update"|"reset",patch?})`，Host 固定到该页面的实例。
+插件交互视图可调用 `cindy.ui.settings({operation:"get"|"update"|"reset",patch?})`，Host 固定到该页面的实例。
 读取返回 `state:{value,defaults,customizedKeys}`；只保存用户覆盖，恢复默认删除已登记键。
 值仍为原插件 `/kv` 的同名键，不做第二份配置；未登记私有键不进入统一设置，也不会被恢复默认删除。
 `/kv` 整体写入仍保留原语义，已登记字段须满足相同约束；插件读取缺失键时也应应用声明 default。
 
-### 标准 SDK 与宿主能力
+[SDK、外观资源与完整示例](plugin-host-ui-sdk.md)
 
-页面在 `connect()` 前注册 `onhostcontextchanged`，通过 `app.getHostContext()` 读取 `cindy`：
+### 桌面聊天输入框上的互动宠物
 
-- `source:{instanceId,viewId,sessionId}`：Host 绑定的来源，全局页面的 sessionId 为 null。
-- `input`：开页输入，不需要 context 权限。
-- `capabilities`：已安装版本声明且宿主支持的能力，用于探测支持情况。
-- `context`、`selection`：仅声明 context 的任务页面提供。正文页面可含 message/tool 投影；task 为开页时的标题、目录、模型快照。
-- `draft:{revision,selection}`：仅获准 draft 后提供；订阅只发版本与选区，不反复复制整份文档。
-  `selection` 为当前草稿选区的 `{from,to,text}`，无选区时为 null。
-
-草稿读取和修改均由原任务编辑器处理，独立窗口中的页面也订阅同一份草稿。
-完整任务副窗使用自身编辑器的草稿，分离侧栏和弹出页签使用主窗编辑器的草稿。
-读取或修改前先保存编辑器待处理的输入；旧 revision 的替换会被拒绝。
-只有打开的获准任务页面订阅草稿，页面关闭即释放，连续变更合并为最新快照。
-需要正文时调用 `cindy.ui.draft({mode:"read",revision?,offset?})`，返回 `{revision,chunk,nextOffset}`。
-`chunk` 是编辑器文档 JSON 的一段（最多 128000 个字符），不是普通草稿字符串；从 offset 0 开始，
-将返回的 nextOffset 和 revision 用于后续读取，直到 nextOffset 为 null，再拼接各 chunk 并 JSON.parse。
-完整文档不截断；读取期间版本变化会拒绝旧 revision，应重新从 0 读取。仅实际读取时序列化，关闭页面释放缓存。
-
-```js
-import { App } from '@modelcontextprotocol/ext-apps';
-const app = new App({ name: '工作台', version: '1.0.0' }, {}, { autoResize: true });
-app.onhostcontextchanged = () => render(app.getHostContext());
-app.onteardown = async () => ({});
-await app.connect();
-render(app.getHostContext());
-if (app.getHostContext()?.cindy?.capabilities?.includes('draft')) {
-  await app.callServerTool({ name: 'cindy.ui.draft', arguments: { mode: 'append', text: '追加内容' } });
-}
-```
-
-| 能力 | 具名页面可用的工具 |
-| --- | --- |
-| 视图声明 | `cindy.ui.open({viewId,input?})`，只打开同插件已安装版本声明的视图 |
-| `settings[]` 声明 | `cindy.ui.settings({operation:"get"|"update"|"reset",patch?})`，只操作当前实例登记字段 |
-| `context` | 向标准 host context 推送获准的任务/正文投影和任务区域选中文字 |
-| `draft` | `cindy.ui.draft({mode:"read",revision?,offset?})` 按需完整读取；`{mode:"append"|"replace"|"replace-selection",text,revision?}` 编辑，替换整份草稿或选区须带最新 revision，冲突拒绝，不发送消息 |
-| `appearance` | `cindy.ui.appearance({patch?,reset?,ifRevision?})`，沿原外观设置读写 |
-| `visibility` | `cindy.ui.visibility({visible?,regions?})`，读取或修改窗口及 workspace/sidebar/header/messages/composer/tools/windowControls 的显隐 |
-
-原工具卡片仍沿原 MCP Apps 契约。任务页面也可使用标准 `ui/message` 与 `ui/update-model-context`；
-全局页面不能自行选任务发送。任务清空/归档、批准或 owner 变化后旧操作失效。
-区域显隐是临时的窗口状态，停用、撤权或卸载后释放；权限提示保持可操作。
-
-### 外观资源与正文样式
-
-在 `mcpApps.host` 额外声明需要的字段和包内资源；安装/更新确认展示完整声明，接受该版本即授予这些能力，不另记资源批准：
+在 v3 清单中用 `mcpApps.host.composerPet` 指向一个全局具名视图。资源运行在原有插件交互视图沙箱，按页面协议初始化。宿主会让宠物页面跟随当前浅色或深色模式，页面仍需保持 html、body 和画布背景透明。角色、美术和动作由页面实现。下面的片段展示清单结构。正式包还应把 `minCindyVersion` 设为已确认支持该能力的发行版本。作者契约 v3.11.0 与客户端版本号各自独立。
 
 ```json
 {
-  "capabilities": ["appearance"],
-  "appearance": {
-    "fields": ["uiFont", "bodyFont", "wallpaper", "theme", "reading", "contentStyle"],
-    "resources": [
-      { "id": "font", "kind": "font", "path": "assets/font.ttf" },
-      { "id": "wallpaper", "kind": "image", "path": "assets/wallpaper.png" }
-    ]
+  "mcpApps": {
+    "ui": {"resources": [{"uri": "ui://pet", "file": "pet.html"}], "tools": {}},
+    "host": {
+      "views": [{"id": "buddy", "title": "Buddy", "resourceUri": "ui://pet", "scope": "global"}],
+      "composerPet": {
+        "view": "buddy", "width": 48, "height": 60, "overhang": 12,
+        "hitArea": [{"x": 8, "y": 4}, {"x": 40, "y": 4}, {"x": 44, "y": 48}, {"x": 4, "y": 48}],
+        "menu": [{"id": "rest", "title": "休息"}]
+      }
+    }
   }
 }
 ```
 
-`appearance` 控制外观字段；同时声明 `fields` 时仅开放列出的字段。
-资源引用支持 `asset:<id>`、本插件已获准 Library 文件 `library:<relative path>`，以及本插件拥有的 `cindy-media://blobs/...`；
-不接受任意磁盘路径或远程 URL。字体支持 TTF/OTF，字体与图片按格式和大小校验，视频壁纸可带静态 fallback。
+宽高各为 24–96 的整数，单位为 CSS 像素。安装确认中单列宠物事件。启用且经批准后，视图自动挂载在本机已有对话或群聊主输入框上沿，不增加外观选项。空白页、群聊线程、远程任务和共享访客不挂载。一个输入区只挂载一个角色，多份声明按实例标识升序选择首个有效来源。停用、撤权、切换任务或区域隐藏会释放页面。该位置的视图不占用普通页面启动入口。
 
-```js
-const reply = await app.callServerTool({ name: 'cindy.ui.appearance', arguments: {} });
-const before = JSON.parse(reply.content.find(block => block.type === 'text').text);
-await app.callServerTool({ name: 'cindy.ui.appearance', arguments: {
-  ifRevision: before.revision,
-  patch: {
-    bodyFont: { resource: 'asset:font', size: 17 },
-    wallpaper: { resource: 'asset:wallpaper', visibility: 0.3, blur: 2 },
-    reading: { bodyLineHeight: 1.8, codeLineHeight: 1.5, maxWidth: 800 },
-    contentStyle: { messageGap: 12, messagePadding: 8, messageRadius: 16 },
-    theme: { light: { userBubble: '#f0f0f0', userText: '#202020' }, dark: { userBubble: '#303030', userText: '#eeeeee' } }
-  }
-} });
-await app.callServerTool({ name: 'cindy.ui.appearance', arguments: { reset: ['bodyFont', 'wallpaper', 'reading', 'contentStyle', 'theme'] } });
-```
+三个可选字段控制绘制和交互范围。
 
-读取返回原设置及 `{revision,values}`；写入另有 `application.status`：`applied` 为实际消费端确认，
-`saved` 为已保存但尚未确认显示，`failed` 为未成功应用。主题分深浅色，正文样式只作用于消息区域；不接受任意 CSS。
-沿原设置通知更新，不随消息重复读取；相同字体资源复用已加载字体。资源来源失效后沿原设置流程清理，避免遗留不可用字体或壁纸。
+- `overhang` 为画布底部伸入输入框的像素数，默认 0，最大 24 且不超过总高度的一半。下垂的尾巴等装饰可画在这里，该部分始终允许点击穿透。
+- `hitArea` 用 3–24 个整数坐标按顺序围成可点击的多边形。原点在画布左上角，x 在 0 到 width 之间，y 在 0 到 height − overhang 之间。请按角色轮廓设置，让透明留白处的聊天操作可用。省略时使用上沿以上的画布矩形。
+- `menu` 可声明 1–8 个右键菜单项。id 在菜单内唯一，沿用视图 id 的命名规则。title 为不超过 48 个字符的单行文字。宿主在画布外展示菜单和插件名，页面根据选中项决定动作。
 
-### 原生小控件按需更新
+本机任务显示授权、提问或计划确认卡时，宠物继续运行并停留在卡片上沿。输入框恢复后会重新计算位置。加载失败时显示提示并提供重试。企业默认安装随安装批准开启宠物权限，普通远程安装需要两端都支持宠物授权，旧批准记录不自动获得新权限。
 
-复杂页面内部状态使用标准 MCP Apps。更新原生按钮、选择框、状态文字时，在 `main.js` 使用：
+在调用 App.connect 前监听 window 的 message 事件，检查来源为 window.parent，data.type 为 `cindy:composer-pet` 且 data.version 为 1。收到首个 layout 后再开始互动。在其他位置打开同一资源时不要假设存在此通道。data.event.kind 决定可用字段。
 
-```js
-function publish() {
-  return cindy.ui?.updateContribution('progress', () => ({ title: '已就绪', disabled: false, visible: true }));
-}
-cindy.onHostMessage(message => {
-  if (message.type === 'ui-consumers') void publish();
-});
-await cindy.ping(); // 复用原握手恢复已存在的需求。
-await publish();
-```
+| kind | 字段及行为 |
+| --- | --- |
+| layout | width、height 为完整画布尺寸，overhang 为下垂高度。left 为距输入框左边的偏移，lift 为距上沿的向上偏移，静止时 left 在 0 到 maxLeft 之间，lift 为 0。拖动和回弹时 left 在 minDragLeft 到 maxDragLeft 之间，lift 在 minLift 到 maxLift 之间，可为负数。输入框宽度为 maxLeft + width，高度为 composerHeight。含 reducedMotion、activity 和 status。 |
+| pointer、enter、down、up、tap、doubletap、contextmenu | x、y 相对角色左上角，向右、向下为正，另含 left、lift。移动每帧最多一次。第一次点按发送 tap，同类指针在 320 毫秒内、8 像素范围内第二次点按发送 doubletap。互斥动作可在页面延迟确认单击。 |
+| menu | 用户点选右键菜单项后发送其 id。关闭菜单不发送。 |
+| exit、leave、cancel | 分别表示离开角色、离开聊天区或窗口失焦、取消拖动。清理临时动作。 |
+| dragstart、drag、drop、land | 前三项含与 pointer 相同的字段。移动超过 5 像素由宿主捕获并移动角色。drop 后可由页面计算下落轨迹，land 返回最终 left。 |
+| typing、typingend | 键入或输入法上屏时给出 caret，表示光标距输入框左边的距离，取不到时为 null。连续 650 毫秒没有新输入、窗口失焦或输入框被确认卡替换时，结束当前打字并发送一次 typingend。 |
+| activity | state 为 idle、running、waiting 或 failed。运行结束回到 idle。群聊提供运行、空闲和输入区错误状态。 |
+| status | status 为状态标签的中心点和类别，形如 `{ x, y, state }`。以输入框或确认卡左上角为原点，向右、向下为正。state 为 waiting（等待远程响应）、working（工作中）或 other，标签不可见时 status 为 null。不传递标签文案。 |
 
-`hasConsumers(id,target?)` 只读本地缓存。`updateContribution(id,build,target?)` 在无人消费时不执行 build、不发通信；
-连续更新合并为最后一份完整小状态，返回 `{ok:true,observed:boolean}`。
-字段为 `title/value/disabled/visible/items`，`items` 仅用于显式声明的动态按钮集合。
-省略字段恢复声明默认值，不能改变工具、静态参数、页面或权限。
-需求消息含本插件的 `{id,sessionId,clientId?}`。传 `target:{sessionId,clientId?}` 精确更新对象，
-省略 target 则更新该入口的实际消费者。需求不携带正文，不唤醒休眠插件，也不新增轮询或心跳。
-消息和回合插槽随原消息区域进入、离开视口登记和释放状态需求，窗口隐藏时也释放；更多菜单中的入口仅在菜单打开时登记。
-每个窗口最多订阅 512 个不同的原生状态目标（插件、入口、任务、消息的组合），按已挂载且活跃入口的登记顺序截取。
-超出上限的入口仍按清单默认值显示、可以点击，但暂不接收实时状态；前面的入口离屏、隐藏或卸载释放需求后，后续入口自动补位。
+页面通过 `window.parent.postMessage(message, origin)` 控制位置和显隐。用收到首个 layout 时的 `event.origin` 作为 origin。
 
-### 完整示例
+- `{type:'cindy:pet-position', left, lift, settled:true}` 中两项坐标必须为有限数字，settled 可省略。拖动时由宿主接管位置，允许在当前聊天面板内移动。drop 后最多 1.8 秒可在面板内逐帧调整轨迹，途经 lift 为 0 的位置仍能继续回弹。仅在最后一帧发送 settled 为 true，宿主随即把落点限制在输入框上沿。超时或开启减弱动态效果也会自动落地。可在 land 后用已有插件存储保存相对落点，避免逐帧写入。
+- `{type:'cindy:pet-visibility', visible:false}` 取消拖动，隐藏画布，释放点击区域并暂停互动事件。用 visible 为 true 恢复，页面会收到最新 layout。隐藏期间无法点角色唤回，请自行设计恢复方式。此开关只作用于当前页面实例。
 
-[host-ui 示例](examples/interactive-pages/host-ui/) 包含真实清单、后台和官方 SDK 页面，演示原生入口、折叠侧栏、附件交接与重命名、输入补全、统一设置、
-全局/任务视图、命令、草稿和宿主操作。使用示例时按 §2 填写 `minCindyVersion`，
-并让用户提供图标或明确同意生成图标，不能生成占位色块。
-用包含本章实现的宿主执行 `ghost_forge_pack`；安装另需用户指示。验收应覆盖安装/更新整版确认、无分项记录的已装插件能力可用、旧插件无感兼容、
-无候选历史消息不通信，以及关闭/撤权后停止投递。
+页面负责遵守 reducedMotion 和窗口可见状态，停用时不要依赖最后一条通知。
+
+本接口不提供会话标识、鼠标屏幕坐标、按键、草稿或消息正文。页面无需声明 draft、context 或 composer-state。高频事件在本机窗口内投递，沿用现有页面隔离和工具授权。

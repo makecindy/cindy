@@ -1,6 +1,6 @@
-// Public items published by both app-server (camelCase) and native rollouts (PascalCase).
-// Reasoning, session metadata and inherited response items are outside the child conversation.
 import type { SubagentTranscriptEntry } from './subagentWorkspace.js';
+import { formatWaitDuration } from './toolUseDescriptor.js';
+import { unwrapCindyCallTool } from './cindyCallTool.js';
 
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): RecordValue {
@@ -50,13 +50,15 @@ export function codexSubagentItem(
       input = item.command;
       output = item.aggregatedOutput ?? item.aggregated_output ?? item.formatted_output;
       break;
-    case 'mcpToolCall':
-      name = 'mcp:' + String(item.server ?? '') + ':' + String(item.tool ?? '');
-      input = item.arguments;
+    case 'mcpToolCall': {
+      const unwrapped = unwrapCindyCallTool(item.server, item.tool, item.arguments);
+      name = unwrapped ? `mcp:cindy:${unwrapped.name}` : 'mcp:' + String(item.server ?? '') + ':' + String(item.tool ?? '');
+      input = unwrapped?.args ?? item.arguments;
       output =
         record(item.error).message ??
         (publicText(record(item.result).content) || record(item.result).structuredContent);
       break;
+    }
     case 'dynamicToolCall':
       name = String(item.tool ?? item.tool_name ?? type);
       input = item.arguments;
@@ -83,12 +85,25 @@ export function codexSubagentItem(
       input = item.prompt;
       output = item.agentsStates ?? item.agents_states;
       break;
+    case 'sleep': {
+      const rawDuration = item.durationMs ?? item.duration_ms;
+      const durationMs = typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration >= 0
+        ? rawDuration
+        : undefined;
+      name = 'sleep';
+      input = durationMs !== undefined ? { durationMs } : {};
+      output = durationMs !== undefined ? formatWaitDuration(durationMs) : 'done';
+      break;
+    }
     default:
       return;
   }
-  // Older servers can report a lifecycle marker with just type and id.
   if (input === undefined && (output === undefined || output === '')) return;
   const exitCode = item.exitCode ?? item.exit_code;
+  const unsuccessfulOutcome = done && (
+    ((type === 'commandExecution' || type === 'fileChange') && item.status === 'declined')
+    || (type === 'dynamicToolCall' && item.success === false)
+  );
   return {
     ...base,
     role: 'tool',
@@ -98,6 +113,6 @@ export function codexSubagentItem(
     ...(input !== undefined ? { toolInputJson: clipped(JSON.stringify(input)) } : {}),
     content: done ? clipped(output) : name,
     isError:
-      Boolean(item.error) || item.status === 'failed' || (typeof exitCode === 'number' && exitCode !== 0),
+      unsuccessfulOutcome || Boolean(item.error) || item.status === 'failed' || (typeof exitCode === 'number' && exitCode !== 0),
   };
 }

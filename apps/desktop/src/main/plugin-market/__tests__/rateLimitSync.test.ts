@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PluginMarketApi } from '../api';
+import { createDesktopPluginMarketApi } from '../api.desktop';
 import {
   PLUGIN_MARKET_PERIODIC_SYNC_JITTER_MS,
   PLUGIN_MARKET_PERIODIC_SYNC_MS,
@@ -29,7 +30,6 @@ afterEach(() => {
   serverApi.serverApiFetch.mockReset();
 });
 
-// Protects against NAT-fleet lockstep bursts on /api/plugins and unbounded retry storms on HTTP 429.
 describe('PluginMarketBackgroundSyncScheduler', () => {
   it('adds independent per-tick random jitter to periodic sync and avoids lockstep hour multiples', () => {
     vi.useFakeTimers();
@@ -73,15 +73,13 @@ describe('PluginMarketBackgroundSyncScheduler', () => {
       retryJitterMinMs: 2_000,
       retryJitterMaxMs: 12_000,
       maxRateLimitRetries: 1,
-      random: () => 0.5, // jitter = 2_000 + floor(0.5 * 10_001) = 7_000ms
+      random: () => 0.5,
       isScopeCurrent: () => true,
       onPeriodicSync: vi.fn(),
       onRetrySync,
     });
 
-    // Initial 429 with 60s Retry-After schedules one timer at +67s.
     expect(scheduler.scheduleRateLimitRetry('cloud:u1:1', 70_000, 'owner-ready')).toBe(true);
-    // Duplicate cooldown hit during the wait does not stack or extend the timer.
     expect(scheduler.scheduleRateLimitRetry('cloud:u1:1', 70_000, 'resume')).toBe(false);
 
     vi.advanceTimersByTime(66_999);
@@ -89,12 +87,10 @@ describe('PluginMarketBackgroundSyncScheduler', () => {
     vi.advanceTimersByTime(1);
     expect(onRetrySync).toHaveBeenCalledExactlyOnceWith('cloud:u1:1', 'owner-ready');
 
-    // Sustained 429 after the one-shot compensation retry must not schedule another automatic retry.
     expect(scheduler.scheduleRateLimitRetry('cloud:u1:1', 140_000, 'owner-ready')).toBe(false);
     vi.advanceTimersByTime(120_000);
     expect(onRetrySync).toHaveBeenCalledTimes(1);
 
-    // Once a later sync completes, the episode budget resets cleanly.
     scheduler.recordSyncCompleted('cloud:u1:1');
     expect(scheduler.scheduleRateLimitRetry('cloud:u1:1', Date.now() + 30_000, 'resume')).toBe(true);
     vi.advanceTimersByTime(37_000);
@@ -116,26 +112,21 @@ describe('PluginMarketBackgroundSyncScheduler', () => {
       onRetrySync,
     });
 
-    // Startup 429 schedules compensation at t=62s.
     expect(scheduler.scheduleRateLimitRetry('cloud:u1:1', 60_000, 'owner-ready')).toBe(true);
     vi.advanceTimersByTime(62_000);
     expect(onRetrySync).toHaveBeenCalledTimes(1);
 
-    // At t=62s the attempt was suppressed locally because interactive browsing extended Retry-After to t=110s.
     expect(
       scheduler.scheduleRateLimitRetry('cloud:u1:1', 110_000, 'owner-ready', {
         suppressedByCooldown: true,
       }),
     ).toBe(true);
 
-    // Fires once more after the extended deadline (110s + 2s jitter = 112s).
     vi.advanceTimersByTime(49_999);
     expect(onRetrySync).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(1);
     expect(onRetrySync).toHaveBeenCalledTimes(2);
 
-    // If that real network attempt still receives a 429, no further retry is scheduled,
-    // and later locally suppressed resume triggers do not refund the spent retry.
     expect(
       scheduler.scheduleRateLimitRetry('cloud:u1:1', 170_000, 'owner-ready', {
         suppressedByCooldown: false,
@@ -168,7 +159,6 @@ describe('PluginMarketBackgroundSyncScheduler', () => {
     vi.advanceTimersByTime(60_000);
     expect(onRetrySync).not.toHaveBeenCalled();
 
-    // New owner gets a clean timer; dispose cancels it before firing.
     expect(scheduler.scheduleRateLimitRetry('cloud:u2:2', Date.now() + 30_000, 'owner-ready')).toBe(true);
     scheduler.dispose();
     vi.advanceTimersByTime(60_000);
@@ -177,8 +167,6 @@ describe('PluginMarketBackgroundSyncScheduler', () => {
   });
 });
 
-// Protects per-(owner, servedBaseUrl) 429 bucketing, header-time onRetryAfter capture,
-// per-hop beforeHop gating after region switch, and /api/plugins log redaction.
 describe('PluginMarketRateLimitTracker & PluginMarketApi hooks', () => {
   it('isolates cooldowns by owner and servedBaseUrl, falls back when Retry-After is absent, and clamps extreme headers', () => {
     let now = 1_000;
@@ -189,7 +177,6 @@ describe('PluginMarketRateLimitTracker & PluginMarketApi hooks', () => {
     expect(tracker.getActiveCooldown('cloud:u2', 'https://region-a.example')).toBeNull();
     expect(tracker.getActiveCooldown('cloud:u1', 'https://region-b.example')).toBeNull();
 
-    // Missing Retry-After falls back to default cooldown; extreme future values are clamped.
     expect(tracker.record('cloud:u1', 'https://region-b.example', undefined)).toBe(
       now + DEFAULT_PLUGIN_MARKET_RATE_LIMIT_COOLDOWN_MS,
     );
@@ -218,7 +205,6 @@ describe('PluginMarketRateLimitTracker & PluginMarketApi hooks', () => {
       expect(options.redactErrorDetails).toBe(true);
       expect(options.logLabel).toBe('/api/plugins');
       options.beforeHop?.('https://region-a.example');
-      // Simulate header-time 429 Retry-After before body read stalls.
       options.onRetryAfter?.(now + 120_000, 'https://region-a.example');
       throw Object.assign(new Error('请求失败 (429)'), {
         statusCode: 429,
@@ -228,13 +214,12 @@ describe('PluginMarketRateLimitTracker & PluginMarketApi hooks', () => {
       });
     });
 
-    const api = new PluginMarketApi();
+    const api = createDesktopPluginMarketApi();
     await expect(runWithPluginMarketRateLimitHooks(hooks, () => api.defaults())).rejects.toMatchObject({
       statusCode: 429,
     });
     expect(tracker.getActiveCooldown('cloud:u1', 'https://region-a.example')).toBe(now + 120_000);
 
-    // A subsequent hop targeting the cooled-down region aborts inside beforeHop without completing the request.
     serverApi.serverApiFetch.mockImplementationOnce(async (_path, options) => {
       options.beforeHop?.('https://region-a.example');
       return { schemaVersion: 2, plugins: [], nextCursor: null, currentOrganization: null };
@@ -243,7 +228,6 @@ describe('PluginMarketRateLimitTracker & PluginMarketApi hooks', () => {
       PluginMarketRateLimitCooldownError,
     );
 
-    // Once cooldown expires, the hop passes through normally.
     now += 120_000;
     serverApi.serverApiFetch.mockImplementationOnce(async (_path, options) => {
       options.beforeHop?.('https://region-a.example');

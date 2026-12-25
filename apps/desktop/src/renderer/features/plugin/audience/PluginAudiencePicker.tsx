@@ -1,11 +1,3 @@
-/**
- * Department / member picker for an organization plugin visibility audience.
- *
- * Same shape as the enterprise console picker (#1504 rule 1): the department tree lists each
- * department's direct active members before its sub-departments; members and sub-departments of a
- * selected department show "included"; search groups departments, members and emails; a complete
- * email can be added on its own. Legacy role conditions are shown and removable, never added.
- */
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronRight, Mail, User, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -17,18 +9,20 @@ import { SearchInput } from '@/components/ui/search-input';
 import { Tip } from '@/components/ui/tooltip';
 import {
   COLLEAGUE_SEARCH_MAX_LENGTH,
-  isAudienceEmail,
   type AuthorDepartment,
   type Colleague,
   type PluginAuthorRendererApi,
 } from '../../../../shared/pluginAuthor';
 import {
+  audienceEmailCandidate,
   childDepartments,
   departmentAncestors,
   departmentParentName,
   departmentPath,
   draftItemCount,
   indexDepartments,
+  isDepartmentCovered,
+  isMemberCovered,
   memberDetail,
   memberLabel,
   removeRole,
@@ -37,7 +31,8 @@ import {
   toggleMember,
   type AudienceDraft,
   type AudienceMember,
-} from './audienceDraft';
+} from '@cindy/plugin-protocol/audience-draft';
+import { AudienceEmailImport } from './ImportAudienceEmails';
 
 const copy = 'settings.ghosts.audience.picker';
 const SEARCH_DEBOUNCE_MS = 200;
@@ -60,7 +55,6 @@ export function PluginAudiencePicker({
 }: {
   open: boolean;
   initial: AudienceDraft;
-  /** null while loading. */
   departments: readonly AuthorDepartment[] | null;
   departmentsFailed: boolean;
   onRetryDepartments: () => void;
@@ -70,6 +64,7 @@ export function PluginAudiencePicker({
 }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState<AudienceDraft>(initial);
+  const [importing, setImporting] = useState(false);
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [found, setFound] = useState<Colleague[] | null>(null);
@@ -79,7 +74,6 @@ export function PluginAudiencePicker({
   const [failedNodes, setFailedNodes] = useState<ReadonlySet<string>>(new Set());
   const mounted = useRef(true);
   useEffect(() => {
-    // StrictMode re-runs effects after a cleanup; mark mounted again each time.
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
@@ -89,8 +83,8 @@ export function PluginAudiencePicker({
   useEffect(() => {
     if (!open) return;
     setDraft({ ...initial, mode: 'matchAny' });
+    setImporting(false);
     setQuery('');
-    // Ancestors of selected departments start expanded so the selection is visible.
     setExpanded(new Set(initial.departmentIds.flatMap((id) => departmentAncestors(id, byId))));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset only when the picker opens
   }, [open]);
@@ -103,7 +97,6 @@ export function PluginAudiencePicker({
       return;
     }
     setSearchFailed(false);
-    // The colleague search rejects longer text, and such text cannot match anyone anyway.
     if (keyword.length > COLLEAGUE_SEARCH_MAX_LENGTH) {
       setFound([]);
       return;
@@ -162,14 +155,10 @@ export function PluginAudiencePicker({
   };
 
   const selected = new Set(draft.departmentIds);
-  const covered = (id: string) => departmentAncestors(id, byId).some((parent) => selected.has(parent));
+  const covered = (id: string) => isDepartmentCovered(id, selected, byId);
   const pickedMember = (id: string) => draft.members.some((member) => member.membershipId === id);
-  // Search results carry each member's primary department (servers since cindy-server #1651; the
-  // search also returns members of departments whose name matches). A member whose department is
-  // selected, directly or through a parent, reads 「已包含」 as in the tree; without a department
-  // nothing can be told and the row stays selectable.
   const memberCovered = (member: AudienceMember) =>
-    Boolean(member.department && (selected.has(member.department.id) || covered(member.department.id)));
+    isMemberCovered(member, selected, byId);
   const count = draftItemCount(draft);
 
   const includedTag = <span className="shrink-0 text-12 text-[var(--text-tertiary)]">{t(`${copy}.included`)}</span>;
@@ -247,7 +236,6 @@ export function PluginAudiencePicker({
 
   const tree = (parent: string | null, depth: number): ReactNode[] =>
     childDepartments(departments ?? [], byId, parent).flatMap((department) => [
-      // Every department may have direct members, so every department can expand.
       departmentRow(department, depth, { expandable: true }),
       ...(expanded.has(department.id) ? [...people(department, depth + 1), ...tree(department.id, depth + 1)] : []),
     ]);
@@ -256,8 +244,6 @@ export function PluginAudiencePicker({
     <p className="px-2 pb-1 pt-3 text-12 font-medium text-[var(--text-tertiary)] first:pt-1">{text}</p>
   );
 
-  // A failed department read only affects department browsing; member search and adding by
-  // email keep working (Greptile review on #12208).
   const departmentsError = (
     <p role="alert" className="flex flex-wrap items-center gap-2 px-2 py-2 text-13 text-[var(--text-secondary)]">
       {t(`${copy}.loadFailed`)}
@@ -277,10 +263,7 @@ export function PluginAudiencePicker({
       );
     }
     const lower = keyword.toLowerCase();
-    // Adding by email depends only on the text: a failed or skipped colleague search does not
-    // hide it (Greptile review on #12469). Once a search finds the member, the member row is used.
-    const emailCandidate = isAudienceEmail(keyword) && (found !== null || searchFailed) &&
-      !found?.some((member) => member.email?.toLowerCase() === lower) ? lower : null;
+    const emailCandidate = audienceEmailCandidate(keyword, found, searchFailed);
     const matchedDepartments = (departments ?? []).filter((department) => department.name.toLowerCase().includes(lower));
     return (
       <>
@@ -384,38 +367,54 @@ export function PluginAudiencePicker({
   );
 
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
+    <Dialog.Root open={open} onOpenChange={(next) => {
+      if (next) return;
+      if (importing) setImporting(false);
+      else onCancel();
+    }}>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal-nested" />
         <Dialog.Content
           aria-describedby={undefined}
           onInteractOutside={(event) => event.preventDefault()}
           className="modal-panel fixed left-1/2 top-1/2 z-modal-nested flex h-[min(560px,85vh)] w-[calc(100vw-32px)] max-w-[720px] -translate-x-1/2 -translate-y-1/2 flex-col p-6">
-          <Dialog.Title className="text-18 font-medium text-[var(--confirm-title)]">{t(`${copy}.title`)}</Dialog.Title>
-          <div className="mt-3 grid min-h-0 flex-1 grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex min-h-0 flex-col rounded-lg border border-[var(--border-default)]">
-              <div className="p-2">
-                <SearchInput value={query} onChange={setQuery} ariaLabel={t(`${copy}.search`)} placeholder={t(`${copy}.search`)} />
+          {importing ? (
+            <AudienceEmailImport draft={draft} onCancel={() => setImporting(false)} onAdd={emails => {
+              setDraft(current => ({ ...current, emails: [...current.emails, ...emails] }));
+              setImporting(false);
+            }} />
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Dialog.Title className="text-18 font-medium text-[var(--confirm-title)]">{t(`${copy}.title`)}</Dialog.Title>
+                <Button variant="secondary" size="sm" onClick={() => setImporting(true)}>{t(`${copy}.importEmails`)}</Button>
               </div>
-              <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">{browse}</div>
-            </div>
-            <div className="flex min-h-0 flex-col rounded-lg border border-[var(--border-default)]">
-              <div className="flex min-h-11 items-center justify-between gap-2 px-3">
-                <span className="text-13 font-medium text-[var(--text-primary)]">{t(`${copy}.selected`, { count })}</span>
-                {count > 0 ? (
-                  <Button size="sm" variant="secondary" tone="quiet" compact
-                    onClick={() => setDraft((current) => ({ ...current, departmentIds: [], members: [], emails: [], roles: [] }))}>
-                    {t(`${copy}.clear`)}
-                  </Button>
-                ) : null}
+              <div className="mt-3 grid min-h-0 flex-1 grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex min-h-0 flex-col rounded-lg border border-[var(--border-default)]">
+                  <div className="p-2">
+                    <SearchInput autoFocus value={query} onChange={setQuery} ariaLabel={t(`${copy}.search`)} placeholder={t(`${copy}.search`)} />
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">{browse}</div>
+                </div>
+                <div className="flex min-h-0 flex-col rounded-lg border border-[var(--border-default)]">
+                  <div className="flex min-h-11 items-center justify-between gap-2 px-3">
+                    <span className="text-13 font-medium text-[var(--text-primary)]">{t(`${copy}.selected`, { count })}</span>
+                    {count > 0 ? (
+                      <Button size="sm" variant="secondary" tone="quiet" compact
+                        onClick={() => setDraft((current) => ({ ...current, departmentIds: [], members: [], emails: [], roles: [] }))}>
+                        {t(`${copy}.clear`)}
+                      </Button>
+                    ) : null}
+                  </div>
+                  {selectedList}
+                </div>
               </div>
-              {selectedList}
-            </div>
-          </div>
-          <div className="mt-4 flex shrink-0 justify-end gap-2">
-            <Button variant="secondary" palette="confirmation" size="lg" onClick={onCancel}>{t(`${copy}.cancel`)}</Button>
-            <Button variant="primary" palette="confirmation" size="lg" disabled={count === 0} onClick={() => onDone({ ...draft, mode: 'matchAny' })}>{t(`${copy}.confirm`)}</Button>
-          </div>
+              <div className="mt-4 flex shrink-0 justify-end gap-2">
+                <Button variant="secondary" palette="confirmation" size="lg" onClick={onCancel}>{t(`${copy}.cancel`)}</Button>
+                <Button variant="primary" palette="confirmation" size="lg" disabled={count === 0} onClick={() => onDone({ ...draft, mode: 'matchAny' })}>{t(`${copy}.confirm`)}</Button>
+              </div>
+            </>
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

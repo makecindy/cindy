@@ -1,14 +1,3 @@
-/**
- * Full access 确认弹窗的多语文案。
- *
- * 正本在 i18n locale JSON(`interaction.permission.fullAccessConfirm.*`),与权限选择器
- * `interaction.permission.mode.bypass` 同名(zh「完全访问」/ ja「フルアクセス」/ ko「전체 접근」),
- * 因此根门禁 check-i18n-glossary.mjs 可直接扫到。本模块只把各语言 JSON 投影成按语言取值的
- * 对象,保留原导出形态:确认弹窗在 Alert 调用时按「手动语言优先、否则系统语言」取值,
- * 不依赖 i18next 当前语言；本模块不加载 react-native，测试可直接读取。
- *
- * 影子 catalog 门禁 src/__tests__/shadowCatalogGlossary.test.ts 仍覆盖这份投影。
- */
 import esInteraction from "@/i18n/locales/es/interaction.json";
 import frInteraction from "@/i18n/locales/fr/interaction.json";
 import deInteraction from "@/i18n/locales/de/interaction.json";
@@ -35,7 +24,6 @@ export type FullAccessConfirmationCopy = Readonly<{
 
 type FullAccessConfirmationSource = { permission: { fullAccessConfirm: FullAccessConfirmationCopy } };
 
-/** locale JSON 里的 {{appName}} 由 i18next defaultVariables 注入;这里不经 i18next,手动替换。 */
 function project(source: FullAccessConfirmationSource): FullAccessConfirmationCopy {
   const copy = source.permission.fullAccessConfirm;
   const fill = (value: string) => value.replace(/\{\{appName\}\}/g, BRAND_NAME);

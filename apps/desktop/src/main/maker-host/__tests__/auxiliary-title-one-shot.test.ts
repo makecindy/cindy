@@ -90,7 +90,6 @@ describe('auxiliary task-title routing', () => {
     h.requestText.mockResolvedValue({ ok: true, text });
     await expect(generateTitleWithAuxiliaryModel(REQUEST, {}, runtimeDeps())).resolves.toBe(expected);
     expect(h.requestText).toHaveBeenLastCalledWith(REQUEST.prompt, expect.objectContaining({ source: 'title', automaticTitle: true }));
-    // AI regenerate consumes the result API; both routes retain historical truncation.
     await expect(generateTitleWithAuxiliaryModelResult(REQUEST, {}, runtimeDeps())).resolves.toEqual({
       status: 'ok', title: expected,
     });
@@ -133,8 +132,6 @@ describe('auxiliary task-title routing', () => {
     );
   });
 
-  // Plugin-engine tasks (agentKind null, 2026-11-25) are named by the auxiliary chain only: when it is
-  // exhausted, their conversation never goes to a built-in engine's one-shot. Minimal input: agentKind null.
   it('never falls back to another engine for a plugin-engine task', async () => {
     h.requestText.mockResolvedValue({ ok: false, reason: 'all_candidates_failed', attempts: [] });
     await expect(generateTitleWithAuxiliaryModel({ ...REQUEST, agentKind: null }, {}, runtimeDeps())).resolves.toBeNull();

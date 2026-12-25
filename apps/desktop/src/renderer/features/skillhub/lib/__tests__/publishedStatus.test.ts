@@ -97,7 +97,6 @@ describe('published status badges', () => {
     expect(rejectedPublishedReviewFromVersions([
       { version: '1.0.0', scanStatus: status },
     ], '1.0.0', status)).toBeNull();
-    // A stale info snapshot must not override the newer version-history status.
     expect(rejectedPublishedReviewFromVersions([
       { version: '1.0.0', scanStatus: status },
     ], '1.0.0', 'rejected')).toBeNull();

@@ -25,18 +25,32 @@ const m = vi.hoisted(() => ({
   openSideChat: vi.fn(async () => true),
   canSideChat: false,
   ghosts: [] as unknown[],
-  profiles: [] as Array<{ id: string; sessions: Array<{ id: string; role: string }> }>,
-  rows: new Map<string, { remoteHostId?: string | null; deviceLinkDeviceId?: string | null; deviceLinkConnectionStatus?: string }>(),
+  profiles: [] as Array<{ id: string; status?: string; sessions: Array<{ id: string; role: string; status?: string }> }>,
+  rows: new Map<string, { source?: string; status?: string; companion?: { id: string; role: string }; remoteHostId?: string | null; deviceLinkDeviceId?: string | null; deviceLinkConnectionStatus?: string }>(),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => m.ghosts }));
-// Radix 浮层在 jsdom 里不需要真的开合:菜单摊平成按钮,只验证有哪些项、点了做什么。
 vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenuContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuLabel: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuSeparator: () => <hr />,
-  DropdownMenuItem: ({ children, onSelect, disabled }: { children: ReactNode; onSelect?: () => void; disabled?: boolean }) => (
-    <button type="button" disabled={disabled} onClick={onSelect}>
+  DropdownMenuShortcut: ({ children }: { children: ReactNode }) => (
+    <span aria-hidden="true" data-menu-shortcut="">
+      {children}
+    </span>
+  ),
+  DropdownMenuItem: ({
+    children,
+    onSelect,
+    disabled,
+    'aria-label': ariaLabel,
+  }: {
+    children: ReactNode;
+    onSelect?: () => void;
+    disabled?: boolean;
+    'aria-label'?: string;
+  }) => (
+    <button type="button" aria-label={ariaLabel} disabled={disabled} onClick={onSelect}>
       {children}
     </button>
   ),
@@ -58,11 +72,13 @@ function registerMenu(kind: TabKindId, labelKey: string, order: number, extra: P
     TabBody: () => null, TabPillTitle: () => null, defaultState: () => null });
 }
 
-function Entries({ sessionId, onSelect, both = false, subagentsAvailable = false, sideChatPlacement, ...selectionOptions }: {
+function Entries({ sessionId, onSelect, both = false, subagentsAvailable = false, sideChatPlacement, showCreationShortcuts, existingTabs, ...selectionOptions }: {
   sessionId: string; onSelect: (kind: TabKindId) => void; both?: boolean; subagentsAvailable?: boolean;
   sideChatPlacement?: SideChatTabPlacement;
+  showCreationShortcuts?: boolean;
+  existingTabs?: ReadonlyArray<{ kind: TabKindId }>;
 } & TabCreationSelectionOptions) {
-  const menu = useTabCreationMenu({ sessionId, subagentsAvailable, onSelect, sideChatPlacement });
+  const menu = useTabCreationMenu({ sessionId, subagentsAvailable, onSelect, sideChatPlacement, showCreationShortcuts, existingTabs });
   return <>
     <div data-testid="menu"><AddTabDropdown open={false} anchorRef={createRef<HTMLElement>()}
       menu={menu} onClose={vi.fn()} {...selectionOptions} /></div>
@@ -86,8 +102,8 @@ beforeEach(() => {
   m.rows = new Map();
   m.canSideChat = false;
   m.ghosts = [];
-  m.profiles = [{ id: 'bot-1', sessions: [
-    { id: 'bot-main', role: 'canonical' }, { id: 'bot-history', role: 'history' },
+  m.profiles = [{ id: 'bot-1', status: 'active', sessions: [
+    { id: 'bot-main', role: 'canonical', status: 'active' }, { id: 'bot-history', role: 'history' },
   ] }];
   window.localStorage.clear();
   __resetGlobalTabsForTest();
@@ -101,9 +117,36 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); _resetTabKindRegistry(); });
 
-// Unit regression: the two entry surfaces drifted in labels, ordering and eligibility.
-// Existing tests covered each separately. The same task with both real surfaces shows
-// the mismatch; changing one registry entry must update both without another list edit.
+it('shows shortcuts only for equivalent tab creation in the host with keyboard handlers', () => {
+  registerMenu('terminal', 'Terminal', 25);
+  const onSelect = vi.fn();
+  const view = render(<Entries sessionId="task-1" onSelect={onSelect} both />);
+  const entry = (surface: string, name: string) => within(screen.getByTestId(surface)).getByRole('button', { name });
+  const review = 'rightSidebar.tabs.kinds.review';
+  const fileBrowser = 'rightSidebar.tabs.kinds.fileBrowser';
+
+  for (const surface of ['menu', 'empty']) {
+    expect(entry(surface, review).textContent).toBe(review);
+    expect(entry(surface, 'Terminal').textContent).toBe('Terminal');
+  }
+
+  view.rerender(<Entries sessionId="task-1" onSelect={onSelect} both showCreationShortcuts />);
+  for (const surface of ['menu', 'empty']) {
+    expect(entry(surface, fileBrowser).textContent).toBe(fileBrowser);
+    expect(entry(surface, review).textContent).toMatch(/(?:⌘|Ctrl[+])D$/);
+    expect(entry(surface, 'Terminal').textContent).not.toBe('Terminal');
+  }
+
+  view.rerender(<Entries sessionId="task-1" onSelect={onSelect} both showCreationShortcuts
+    existingTabs={[{ kind: 'review' }, { kind: 'terminal' }]} />);
+  for (const surface of ['menu', 'empty']) {
+    expect(entry(surface, review).textContent).toBe(review);
+    expect(entry(surface, 'Terminal').textContent).toBe('Terminal');
+    fireEvent.click(entry(surface, fileBrowser));
+  }
+  expect(onSelect.mock.calls).toEqual([['file-browser'], ['file-browser']]);
+});
+
 it('shows identical action names and order in both entry surfaces', () => {
   const onSelect = vi.fn();
   render(<Entries sessionId="task-1" onSelect={onSelect} both />);
@@ -176,17 +219,19 @@ it('does not reuse a detached owner after switching to another session', () => {
   expect(screen.getByText('rightSidebar.tabs.kinds.review')).toBeTruthy();
 });
 
+it('opens a side chat from the companion main chat plus menu', async () => {
+  m.canSideChat = true;
+  renderMenu('bot-main');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'chat.sideChat.new' })); });
+  expect(m.openSideChat).toHaveBeenCalledWith('bot-main', { placement: undefined });
+});
+
 it('keeps the other entries on the generic add path', () => {
   const onSelect = renderMenu('bot-main');
   fireEvent.click(screen.getByText('rightSidebar.tabs.kinds.fileBrowser'));
   expect(onSelect).toHaveBeenCalledWith('file-browser');
 });
 
-// Unit regression: the missing menu entry must create a child task before opening its tab.
-// The generic tab path only produces an empty sessionId, so the existing file/browser tests
-// cannot cover this failure. Minimal input: an eligible parent and the new menu item.
-// Group/popout placement is part of this opening protocol: a menu must keep its
-// new branch in the initiating host after the base branch adds multiple hosts.
 it.each([undefined, { groupId: 'left' as const }, { onOptimisticAdd: vi.fn() }])(
   'opens a bound side chat with its host placement (%j)', async placement => {
   m.canSideChat = true;
@@ -197,7 +242,6 @@ it.each([undefined, { groupId: 'left' as const }, { onOptimisticAdd: vi.fn() }])
   expect(onSelect).not.toHaveBeenCalled();
 });
 
-// Both tab entry surfaces must resolve the same preferred navigation glyph as the sidebar.
 it.each(['menu', 'empty'])('uses the plugin navigation icon in %s', surface => {
   m.ghosts = [{
     enabled: true,
@@ -211,14 +255,6 @@ it.each(['menu', 'empty'])('uses the plugin navigation icon in %s', surface => {
   expect(entry?.querySelector('.lucide-tablet-smartphone')).toBeTruthy();
 });
 
-// 测试价值
-// - 生产入口与可观察结果:「+」菜单插件项;可观察的是选择时把 (tabId, 此前是否已打开) 交给宿主,
-//   独立窗口据此对「已打开」的页签切换 / 聚焦,而不是菜单关掉后毫无反应。
-// - Bug / 规则依据:review「弹出窗口『+』菜单里已在别处打开的插件项点了没反应」。
-// - 现有覆盖缺口:此前已打开的项不通知宿主。
-// - 最小失败输入:同一个插件项连点两次。
-// - 合并回归:主干插件项必须同时出现在两个入口,并保留目标分组及已打开页签的聚焦协议。
-// - tier: unit,通过真实菜单与全局页签 store 验证。
 it.each(['menu', 'empty'])('opens plugins in the selected group and reports existing tabs from %s', surface => {
   m.ghosts = [
     {

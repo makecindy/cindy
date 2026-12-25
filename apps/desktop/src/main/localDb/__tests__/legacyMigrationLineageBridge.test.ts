@@ -150,7 +150,6 @@ describe('0074 legacy migration lineage bridge', () => {
         })),
       );
 
-      // canonicalized 后再次调用应严格 no-op，不能重复改数据或 applied_at。
       const snapshot = historyRows(db);
       migration0074.run(db);
       expect(historyRows(db)).toEqual(snapshot);

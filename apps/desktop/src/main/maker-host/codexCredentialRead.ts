@@ -10,7 +10,6 @@ export function chatgptAccountIdFromIdToken(idToken: string): string | null {
   return typeof sub === 'string' && sub.length > 0 ? sub : null;
 }
 
-/** HTTP header identity only; workspace/recovery checks must keep the strict parser. */
 export function chatgptAccountIdFromTokens(
   tokens: { account_id?: unknown; id_token?: unknown } | undefined,
 ): string | null {
@@ -93,8 +92,6 @@ export function captureCodexOAuthDispatchProof(options: {
       const value = currentCodexCredentialGeneration(authPath);
       return value ? JSON.stringify(value) : null;
     };
-    // Independent accounts authorize against their existing account record;
-    // inherited OpenAI uses the native provider authorization record.
     const credentialGeneration = credential();
     const authorizationGeneration = authorization();
     if (!credentialGeneration || !authorizationGeneration || authorizationGeneration === 'null') return null;

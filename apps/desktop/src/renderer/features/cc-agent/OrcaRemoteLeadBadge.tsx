@@ -5,10 +5,6 @@ import type { Session } from '@/lib/ccAgent.types';
 import { Tip } from '@/components/ui/tooltip';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 
-/**
- * 运行设备上的协同远端 Worker：标明是哪台电脑的 Lead 派来的。
- * 本机直接发的消息按插话处理，不回报给那台的 Lead；派活电脑结束协同后显示「协同已结束」。
- */
 export function OrcaRemoteLeadBadge({ session }: { session: Session }) {
   const { t } = useTranslation();
   const lead = session.orcaRemoteLead;

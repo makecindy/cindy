@@ -2,9 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   acquireSendToSessionLock,
+  handOffSendToSessionLock,
   hasSendToSessionLock,
+  setSendToSessionLockStage,
   trackSendToSessionLockRun,
   withSendToSessionLock,
+  withSendToSessionLockAndWake,
   withSessionRestartLock,
 } from '../sendToSessionLock';
 
@@ -23,9 +26,26 @@ vi.mock('../../logger.js', () => ({
 const warnMock = h.warn;
 
 describe('sendToSessionLock', () => {
-  // Unit: a cancelled sender queued behind a live lease must settle promptly,
-  // never execute later, and must not release that predecessor or its successor.
-  // Existing throw/watchdog tests only cancel work after it has acquired the lock.
+  it('runs the wake callback after releasing the target lock', async () => {
+    let lockHeldDuringWake = false;
+
+    await withSendToSessionLockAndWake('wake-after-release', async () => {}, () => {
+      lockHeldDuringWake = hasSendToSessionLock('wake-after-release');
+    });
+
+    expect(lockHeldDuringWake).toBe(false);
+  });
+
+  it('defers the wake callback for same-session re-entry until the owner releases', async () => {
+    let woke = false;
+
+    await withSendToSessionLock('reentrant-wake', async () => {
+      await withSendToSessionLockAndWake('reentrant-wake', async () => {}, () => { woke = true; });
+      expect(woke).toBe(false);
+    });
+    await vi.waitFor(() => expect(woke).toBe(true));
+  });
+
   it('removes a cancelled waiting send without breaking FIFO', async () => {
     const reason = 'cancelled';
     const id = 'cancel-wait';
@@ -54,6 +74,28 @@ describe('sendToSessionLock', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(hasSendToSessionLock(id)).toBe(false);
     expect(warnMock).not.toHaveBeenCalled();
+  });
+
+  it('releases the rejected call before acquiring its retry slot and preserves the final receipt', async () => {
+    const firstSettled = Promise.withResolvers<void>();
+    const retrySettled = Promise.withResolvers<string>();
+    const priorWaiting = vi.fn(async () => {});
+    const retry = vi.fn(() => retrySettled.promise);
+    const signal = new AbortController().signal;
+    const logicalSend = withSendToSessionLock('retry-handoff', async () => {
+      await firstSettled.promise;
+      return handOffSendToSessionLock('retry-handoff', retry, signal);
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const pending = withSendToSessionLock('retry-handoff', priorWaiting);
+    expect(priorWaiting).not.toHaveBeenCalled();
+    firstSettled.resolve();
+    await pending;
+    expect(priorWaiting).toHaveBeenCalledOnce();
+    retrySettled.resolve('dispatched');
+    await expect(logicalSend).resolves.toBe('dispatched');
+    expect(retry).toHaveBeenCalledOnce();
+    expect(priorWaiting.mock.invocationCallOrder[0]).toBeLessThan(retry.mock.invocationCallOrder[0]);
   });
 
   it('rejects an already cancelled acquisition without installing a queue entry', async () => {
@@ -103,7 +145,6 @@ describe('sendToSessionLock', () => {
     expect(warnMock.mock.calls[0][0]).toBe('sendToSession lock still held after expected budget');
     expect(warnMock.mock.calls[0][1]).toMatchObject({ sessionId: 's1', stage: 'queue-restore' });
 
-    // 泄漏告警后 5min 强制 bail:条目从 map 释放,后续发送不再排队等死。
     stage = 'live-send';
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(warnMock).toHaveBeenCalledTimes(2);
@@ -113,12 +154,10 @@ describe('sendToSessionLock', () => {
     expect(warnMock.mock.calls[1][1]).toMatchObject({ sessionId: 's1', stage: 'live-send' });
     expect(hasSendToSessionLock('s1')).toBe(false);
 
-    // bail 后新链不再被僵尸条目阻塞。
     const nextRun = Promise.resolve('next');
     trackSendToSessionLockRun('s1', nextRun, () => 'done');
     await expect(nextRun).resolves.toBe('next');
 
-    // 僵尸最终结算:不得删掉/覆盖后来者的条目,也不产生额外日志。
     settleRun();
     await expect(observed).resolves.toBeUndefined();
     expect(warnMock).toHaveBeenCalledTimes(2);
@@ -145,7 +184,6 @@ describe('sendToSessionLock', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(hasSendToSessionLock('s3')).toBe(false);
     expect(warnMock).not.toHaveBeenCalled();
-    // 下一个 waiter 无需等待即成为新队头。
     const next = withSendToSessionLock('s3', async () => 'next');
     await expect(next).resolves.toBe('next');
   });
@@ -175,11 +213,9 @@ describe('sendToSessionLock', () => {
       release();
     });
     await vi.advanceTimersByTimeAsync(30_000 + 5 * 60_000);
-    // 第二个持有者越过僵尸条目拿到锁并正常释放。
     await second;
     expect(secondReleased).toBe(true);
     expect(hasSendToSessionLock('s5')).toBe(false);
-    // 僵尸的迟到 release 不得把后继条目复活/误删。
     first();
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => expect(hasSendToSessionLock('s5')).toBe(false));
@@ -288,7 +324,6 @@ describe('sendToSessionLock', () => {
   it('same-chain reentry runs the nested task without deadlocking (reentrancy fix)', async () => {
     let innerRan = false;
     const result = await withSendToSessionLock('s-reentry', async () => {
-      // 同链内再取同一把锁：修复前这里会等到 300s bail，修复后直接放行。
       const nested = await withSendToSessionLock('s-reentry', async () => {
         innerRan = true;
         return 'inner-ok';
@@ -301,13 +336,10 @@ describe('sendToSessionLock', () => {
     expect(innerRan).toBe(true);
     await vi.advanceTimersByTimeAsync(0);
     expect(hasSendToSessionLock('s-reentry')).toBe(false);
-    // 重入走静默放行（同 ghostInstallLock 惯例）：不应产生任何 bail 类警告。
     expect(warnMock.mock.calls.some((call) => String(call[0]).includes('bailed out'))).toBe(false);
   });
 
   it('a detached background send spawned inside the critical section re-queues after the outer release', async () => {
-    // 模拟 enqueueQueuedMessage 的未等待后台任务：继承 ALS 上下文，但在外层
-    // 释放后才取锁；此时另一个请求已持有同一会话锁，它必须排队而非绕过。
     let openGate!: () => void;
     const gate = new Promise<void>((resolve) => {
       openGate = resolve;
@@ -341,9 +373,6 @@ describe('sendToSessionLock', () => {
   });
 
   it('same-chain reentry still passes when another acquisition is queued behind the holder', async () => {
-    // sendToSessionLocks 存的是队尾：持锁期间到达的另一个请求会立即把自己的
-    // 条目装成队尾。归属判定不能读锁表，否则持锁者的嵌套调用会被排到这个
-    // 等待者之后，重新变成自锁（外层等嵌套、等待者等外层 → 300s bail）。
     let innerRan = false;
     let queuedAcquired = false;
     let releaseQueued!: () => void;
@@ -353,7 +382,6 @@ describe('sendToSessionLock', () => {
     let queuedDone!: Promise<void>;
 
     await withSendToSessionLock('s-queue', async () => {
-      // 另一个请求（lease 形态，不参与重入放行）在持锁期间开始排队。
       queuedDone = (async () => {
         const release = await acquireSendToSessionLock('s-queue');
         queuedAcquired = true;
@@ -363,14 +391,12 @@ describe('sendToSessionLock', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(queuedAcquired).toBe(false);
 
-      // 持锁者的同链嵌套必须立即执行，不能排到已排队的请求之后。
       await withSendToSessionLock('s-queue', async () => {
         innerRan = true;
       });
       expect(innerRan).toBe(true);
     });
 
-    // 外层释放后，排队请求才取得锁。
     releaseQueued();
     await queuedDone;
     expect(innerRan).toBe(true);
@@ -378,8 +404,6 @@ describe('sendToSessionLock', () => {
   });
 
   it('same-chain reentry is refused once a session restart is queued', async () => {
-    // withSessionRestartLock 先登记重启标记再排队；“重启已在等待”与持锁无关，
-    // 重入放行必须继续守栅栏，否则嵌套发送会在重启开始后执行。
     let nestedRan = false;
     let releaseRestart!: () => void;
     const restartHolding = new Promise<void>((resolve) => {
@@ -392,7 +416,6 @@ describe('sendToSessionLock', () => {
         const result = await withSessionRestartLock('s-restart', () => restartHolding);
         return result;
       })();
-      // 重启在排队等外层释放，标记已登记。
       await vi.advanceTimersByTimeAsync(0);
 
       await expect(withSendToSessionLock('s-restart', async () => {
@@ -404,5 +427,79 @@ describe('sendToSessionLock', () => {
     releaseRestart();
     await restartDone;
     expect(nestedRan).toBe(false);
+  });
+
+  it('reports stages updated via setSendToSessionLockStage at warn and bail, ignoring updates after release or for other sessions', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const run = withSendToSessionLock('s-dynamic-stage', async () => {
+      setSendToSessionLockStage('s-dynamic-stage', 'read-session-bot-config');
+      setSendToSessionLockStage('other-session', 'should-be-ignored');
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(warnMock).toHaveBeenLastCalledWith(
+        'sendToSession lock still held after expected budget',
+        { sessionId: 's-dynamic-stage', heldMs: 30_000, stage: 'read-session-bot-config' },
+      );
+      setSendToSessionLockStage('s-dynamic-stage', 'lazy-create-bootstrap-session');
+      await vi.advanceTimersByTimeAsync(270_000);
+      expect(warnMock).toHaveBeenLastCalledWith(
+        'sendToSession lock bailed out; later senders proceed while the stuck holder finishes',
+        { sessionId: 's-dynamic-stage', heldMs: 300_000, stage: 'lazy-create-bootstrap-session' },
+      );
+      await gate;
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    setSendToSessionLockStage('s-dynamic-stage', 'outside-lock-ignored');
+    release();
+    await run;
+
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const secondRun = withSendToSessionLock('s-dynamic-stage', () => secondGate);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(warnMock).toHaveBeenLastCalledWith(
+      'sendToSession lock still held after expected budget',
+      { sessionId: 's-dynamic-stage', heldMs: 30_000, stage: 'unknown' },
+    );
+    releaseSecond();
+    await secondRun;
+  });
+
+  it('prefers the owning lock stage updated by a re-entrant call and ignores detached updates after release', async () => {
+    let fireDetached!: () => void;
+    let detachedDone!: Promise<void>;
+    const triggerDetached = new Promise<void>((resolve) => { fireDetached = resolve; });
+    await withSendToSessionLock('s-reentry-stage', async () => {
+      setSendToSessionLockStage('s-reentry-stage', 'reconcile-model-route');
+      detachedDone = triggerDetached.then(() => {
+        setSendToSessionLockStage('s-reentry-stage', 'late-update');
+      });
+      await withSendToSessionLock('s-reentry-stage', async () => {
+        setSendToSessionLockStage('s-reentry-stage', 'bootstrap-create-session');
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(warnMock).toHaveBeenLastCalledWith(
+        'sendToSession lock still held after expected budget',
+        { sessionId: 's-reentry-stage', heldMs: 30_000, stage: 'bootstrap-create-session' },
+      );
+    }, () => 'fallback-stage');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hasSendToSessionLock('s-reentry-stage')).toBe(false);
+
+    let releaseNext!: () => void;
+    const nextGate = new Promise<void>((resolve) => { releaseNext = resolve; });
+    const nextRun = withSendToSessionLock('s-reentry-stage', async () => {
+      fireDetached();
+      await detachedDone;
+      await nextGate;
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(warnMock).toHaveBeenLastCalledWith(
+      'sendToSession lock still held after expected budget',
+      { sessionId: 's-reentry-stage', heldMs: 30_000, stage: 'unknown' },
+    );
+    releaseNext();
+    await nextRun;
   });
 });

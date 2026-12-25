@@ -8,7 +8,6 @@ export type FileTransferProgress = {
   phase?: 'pack' | 'upload' | 'download' | 'extract';
 };
 
-/** One sampler per transfer, shared by toasts and previews. No synthetic progress. */
 export function createFileTransferProgressValues() {
   let sample: { time: number; bytes: number; phase: string; speed: number | null } | undefined;
   let lastReceived = 0;
@@ -24,7 +23,6 @@ export function createFileTransferProgressValues() {
     }
     lastReceived = received;
     return {
-      // Until bytes arrive, an unavailable peer may be preparing an OSS fallback.
       preparing: phase === 'download' && received === 0,
       percent: e.total > 0 ? Math.min(100, Math.floor((received / e.total) * 100)) : undefined,
       received: formatBytes(received),
@@ -47,7 +45,6 @@ export function createFileTransferProgressText(): (e: FileTransferProgress) => s
   };
 }
 
-/** Subscribe before starting IPC. Paths alone cannot distinguish devices or concurrent reads. */
 export function observeFileTransferProgress(onProgress: (event: FileTransferProgress) => void) {
   const requestId = crypto.randomUUID();
   let disposed = false;
@@ -69,11 +66,6 @@ export function observeFileTransferProgressText(onProgress: (text: string) => vo
   return observeFileTransferProgress((e) => onProgress(format(e)));
 }
 
-/**
- * Same delayed, persistent loading toast for open/reveal/copy and explicit downloads.
- * Its Cancel button aborts the chatFetch / chatDownload started with `requestId`;
- * callers check `cancelled` and skip the follow-up action and failure toast.
- */
 export function createFileTransferToast(absPath: string) {
   let cancelled = false;
   let disposed = false;

@@ -1,16 +1,3 @@
-/**
- * Pure, Electron-free helpers for distinguishing safeStorage backend health,
- * filesystem I/O errors, and permanently undecryptable legacy ciphertexts.
- *
- * Separating these failure modes lets explicit sign-in:
- * 1. Fail fast BEFORE sending verification codes or launching browser auth
- *    when the OS keychain / encryption backend cannot encrypt+decrypt in this
- *    process (preventing rate-limit lockouts and enabling process recovery).
- * 2. Replace a permanently undecryptable old account vault on explicit sign-in
- *    ONLY after proving the current encryption backend can round-trip new data
- *    and the failure was not a filesystem I/O error.
- */
-
 const SAFE_STORAGE_PROBE_PLAINTEXT = 'cindy-safe-storage-round-trip-probe-v1';
 
 export interface SafeStorageCryptoLike {
@@ -40,10 +27,39 @@ export type ExplicitLoginVaultRecoveryDecision =
   | { recover: false; stage: 'io' }
   | { recover: false; stage: 'backend'; probeOk: false; error?: unknown };
 
-/**
- * In-memory encrypt -> decrypt self-test. Never touches disk and must only be
- * invoked on explicit user login actions (never during startup).
- */
+export type ColdStartCredentialReadFailureDecision =
+  | {
+      action: 'abandon-recovery';
+      stage: 'decrypt-mismatch';
+      probeOk: true;
+      error: unknown;
+    }
+  | {
+      action: 'backend-unavailable';
+      stage: 'backend';
+      probeOk: false;
+      error?: unknown;
+    }
+  | {
+      action: 'retry';
+      stage: 'io' | 'transient';
+    };
+
+export class UndecryptableCredentialError extends Error {
+  readonly code = 'CREDENTIAL_STORE_UNDECRYPTABLE';
+
+  constructor(
+    message = 'Saved account credentials cannot be decrypted with the active encryption key',
+  ) {
+    super(message);
+    this.name = 'UndecryptableCredentialError';
+  }
+}
+
+export function isUndecryptableCredentialError(error: unknown): boolean {
+  return error instanceof UndecryptableCredentialError;
+}
+
 export function probeSafeStorageRoundTrip(
   crypto: SafeStorageCryptoLike,
 ): SafeStorageProbeResult {
@@ -66,11 +82,6 @@ export function probeSafeStorageRoundTrip(
   }
 }
 
-/**
- * Read and decrypt an atomic `.enc` (with `.enc.bak` fallback) record while
- * keeping backend unavailability, filesystem I/O errors, and decryption errors
- * distinct.
- */
 export function readAtomicSafeRecord(deps: {
   isEncryptionAvailable: () => boolean;
   readFileUtf8: (filepath: string) => string;
@@ -106,12 +117,6 @@ export function readAtomicSafeRecord(deps: {
   return primary;
 }
 
-/**
- * Decide whether an explicit login transaction may replace an unreadable vault
- * file. Replacement is allowed ONLY when reading the file succeeded, decryption
- * threw, AND a live in-memory round-trip proves the OS encryption backend is
- * healthy right now.
- */
 export function evaluateExplicitLoginVaultRecovery(
   readResult: Exclude<AtomicSafeReadResult, { status: 'ok' } | { status: 'absent' }>,
   probeBackend: () => SafeStorageProbeResult,
@@ -136,5 +141,39 @@ export function evaluateExplicitLoginVaultRecovery(
     stage: 'decrypt-mismatch',
     probeOk: true,
     previousCiphertext: readResult.ciphertext,
+  };
+}
+
+export function evaluateColdStartCredentialReadFailure(
+  reads: readonly AtomicSafeReadResult[],
+  probeBackend: () => SafeStorageProbeResult,
+): ColdStartCredentialReadFailureDecision {
+  if (reads.some((read) => read.status === 'backend-unavailable')) {
+    return { action: 'backend-unavailable', stage: 'backend', probeOk: false };
+  }
+  if (reads.some((read) => read.status === 'io-error')) {
+    return { action: 'retry', stage: 'io' };
+  }
+  const decryptFailed = reads.find(
+    (read): read is Extract<AtomicSafeReadResult, { status: 'decrypt-failed' }> =>
+      read.status === 'decrypt-failed',
+  );
+  if (!decryptFailed) {
+    return { action: 'retry', stage: 'transient' };
+  }
+  const probe = probeBackend();
+  if (!probe.ok) {
+    return {
+      action: 'backend-unavailable',
+      stage: 'backend',
+      probeOk: false,
+      ...(probe.error !== undefined ? { error: probe.error } : {}),
+    };
+  }
+  return {
+    action: 'abandon-recovery',
+    stage: 'decrypt-mismatch',
+    probeOk: true,
+    error: decryptFailed.error,
   };
 }

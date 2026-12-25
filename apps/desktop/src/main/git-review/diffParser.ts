@@ -1,11 +1,6 @@
-/**
- * Unified diff parser for git-review.
- *
- * The parser accepts git output produced by `--patch-with-raw -z`, where a
- * NUL-separated raw header may appear before the textual patch.
- */
-
 import type { DiffChangeKind, DiffLine, FileDiff, Hunk } from './types.js';
+
+export const IGNORE_WHITESPACE_PATCH_ARGS = ['-w', '--src-prefix=a/', '--dst-prefix=b/'] as const;
 
 const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
 
@@ -212,12 +207,22 @@ function ensurePreviousNoNewline(hunk: Hunk | null): void {
   if (prev) prev.noTrailingNewLine = true;
 }
 
-/**
- * Stable per-source file identity. Deliberately content-independent so the
- * renderer's expand state survives refreshes while the agent keeps editing.
- */
 function makeFileId(source: FileDiff['source'], path: string, idPrefix?: string): string {
   return idPrefix ? `${source}:${idPrefix}:${path}` : `${source}:${path}`;
+}
+
+export function findGitPatchStart(raw: string): number {
+  const header = 'diff --git ';
+  if (raw.startsWith(header)) return 0;
+  let patchSection = 0;
+  if (raw.includes('\0')) {
+    const boundary = raw.indexOf('\0\0');
+    if (boundary < 0) return -1;
+    patchSection = boundary + 2;
+    if (raw.startsWith(header, patchSection)) return patchSection;
+  }
+  const line = raw.indexOf(`\n${header}`, patchSection);
+  return line < 0 ? -1 : line + 1;
 }
 
 export function parseGitDiff(raw: string, opts: {
@@ -232,7 +237,7 @@ export function parseGitDiff(raw: string, opts: {
   isUntracked?: boolean;
   error?: string | null;
 }): FileDiff {
-  const patchStart = opts.unifiedOnly ? -1 : raw.indexOf('diff --git ');
+  const patchStart = opts.unifiedOnly ? -1 : findGitPatchStart(raw);
   const rawPart = patchStart >= 0 ? raw.slice(0, patchStart) : '';
   const patch = patchStart >= 0 ? raw.slice(patchStart).replace(/\0/g, '') : raw.replace(/\0/g, '');
   const rawMeta = parseRawMeta(rawPart);
@@ -258,9 +263,6 @@ export function parseGitDiff(raw: string, opts: {
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    // Git prefixes hunk body lines, so a deleted "-- note" arrives as "--- note"
-    // and an added "++ x" as "+++ x". Those prefixes only mean a file header once
-    // the current hunk's line counts are used up.
     const inHunkBody = current !== null && (
       oldLine < current.oldStart + current.oldLines
       || newLine < current.newStart + current.newLines
@@ -393,9 +395,6 @@ export function parseGitDiff(raw: string, opts: {
     source: opts.source,
     path: finalPath,
     oldPath,
-    // untracked 文件经 `--no-index /dev/null` 读出的 patch 会带 new file mode,
-    // 按 patch 解析是 'added';这里以 status 层事实为准,保证 renderer 端
-    // untracked 判定(如 discard 确认文案)拿到一致的 'untracked'。
     status: opts.isUntracked ? 'untracked' : status,
     kind: opts.kind ?? 'text',
     size: opts.size ?? null,
@@ -413,6 +412,23 @@ export function parseGitDiff(raw: string, opts: {
   };
 }
 
+function matchPatchMeta(patch: string, byPath: ReadonlyMap<string, RawMeta>): RawMeta | undefined {
+  const destination = /\n(?:rename|copy) to ([^\n]+)/.exec(patch)?.[1];
+  if (destination) return byPath.get(unquoteGitPathToken(destination));
+  const firstLine = patch.split('\n', 1)[0] ?? '';
+  if (!firstLine.startsWith('diff --git ')) return;
+  const paths = firstLine.slice('diff --git '.length);
+  const middle = (paths.length - 1) / 2;
+  if (paths[middle] === ' ') {
+    const from = unquoteGitPathToken(paths.slice(0, middle));
+    const to = unquoteGitPathToken(paths.slice(middle + 1));
+    if (from === to) return byPath.get(to);
+    if (from[1] === '/' && to[1] === '/' && from.slice(2) === to.slice(2)) return byPath.get(to.slice(2));
+  }
+  const { path } = parseDiffGit(firstLine);
+  return path ? byPath.get(path) : undefined;
+}
+
 export function parseGitDiffs(raw: string, opts: {
   source: FileDiff['source'];
   idPrefix?: string;
@@ -422,25 +438,27 @@ export function parseGitDiffs(raw: string, opts: {
   isUntracked?: boolean;
   error?: string | null;
 }): FileDiff[] {
-  const patchStart = raw.indexOf('diff --git ');
+  const patchStart = findGitPatchStart(raw);
   if (patchStart < 0) return [];
   const rawPart = raw.slice(0, patchStart);
   const rawMetas = parseRawMetas(rawPart);
   const rawMetaByPath = new Map<string, RawMeta>();
+  const patchMetas: RawMeta[] = [];
   for (const meta of rawMetas) {
+    if (meta.rawHeader.startsWith('::')) continue;
+    patchMetas.push(meta);
+    if (meta.status === 'typechange') patchMetas.push(meta);
     if (meta.path) rawMetaByPath.set(meta.path, meta);
     if (meta.oldPath && !rawMetaByPath.has(meta.oldPath)) rawMetaByPath.set(meta.oldPath, meta);
   }
   const patches = raw
     .slice(patchStart)
     .replace(/\0/g, '')
-    .split(/(?=^diff --git )/m)
+    .split(/(?<=\n)(?=diff --git )/)
     .filter(Boolean);
-  const rawMetasMatchPatches = rawMetas.length === patches.length;
+  const matchByOrder = patchMetas.length === patches.length;
   return patches.map((patch, index) => {
-    const firstLine = patch.split('\n', 1)[0] ?? '';
-    const patchPath = firstLine.startsWith('diff --git ') ? parseDiffGit(firstLine).path : null;
-    const rawMeta = rawMetasMatchPatches ? rawMetas[index] ?? null : patchPath ? rawMetaByPath.get(patchPath) : null;
+    const rawMeta = matchByOrder ? patchMetas[index] : matchPatchMeta(patch, rawMetaByPath);
     return parseGitDiff(`${rawMeta?.rawHeader ?? ''}${patch}`, opts);
   });
 }

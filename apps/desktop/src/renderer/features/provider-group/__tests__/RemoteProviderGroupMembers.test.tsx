@@ -1,9 +1,5 @@
 // @vitest-environment jsdom
-/**
- * 另一台电脑上的供应商组(只读)：组所在电脑看它能用、这台电脑却连不上的组内电脑，不显示成能用
- * (provider-groups.md §10)。
- */
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProviderGroupConfig, ProviderGroupView } from '../../../../shared/providerGroup';
@@ -23,10 +19,14 @@ vi.mock('../../provider-share/providerShareNames', () => ({
   providerShareComputerName: (_t: unknown, name: string | null) => name ?? 'share',
   useProviderShareOwnerNameOf: () => () => null,
 }));
-vi.mock('../GroupMemberQuota', () => ({
-  GroupMemberQuota: () => null,
-  groupMemberQuotaTarget: () => null,
+vi.mock('../GroupMemberQuota', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../GroupMemberQuota')>()),
+  GroupMemberQuota: () => <div data-testid="member-quota" />,
 }));
+
+let catalogs = new Map<string, { providers: Array<{ id: string; subscriptionAccountKeys?: string[] }> }>();
+vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [] }) }));
+vi.mock('@/hooks/useDevicesProviders', () => ({ useDevicesProviders: () => catalogs }));
 
 vi.mock('@/components/ui/tooltip', () => ({
   Tip: ({ children }: { children?: unknown }) => children,
@@ -43,7 +43,8 @@ vi.mock('@/components/status/usageCardModel', async (importOriginal) => ({
   formatQuotaResetAt: () => 'reset',
 }));
 
-vi.mock('@cindy/device-link', () => ({
+vi.mock('@cindy/device-link', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@cindy/device-link')>()),
   readProviderMetadataContinuity: () => undefined,
 }));
 
@@ -116,7 +117,10 @@ async function flushAsync(): Promise<void> {
   });
 }
 
-beforeEach(() => setDataOwnerGeneration('owner-a', 1));
+beforeEach(() => {
+  catalogs = new Map();
+  setDataOwnerGeneration('owner-a', 1);
+});
 
 afterEach(() => {
   cleanup();
@@ -124,8 +128,57 @@ afterEach(() => {
 });
 
 describe('RemoteProviderGroupMembers', () => {
-  // Unit regression for #12404: a native hide while the document is visible must retire the
-  // pending worker, stop interval reads and coalesce duplicate show signals into one refresh.
+  it.each([
+    { accountKeys: ['a', 'b'], expanded: true },
+    { accountKeys: ['a', 'b', 'c', 'd'], expanded: false },
+  ])('uses the remote catalog total to determine the initial expansion ($expanded)', async ({ accountKeys, expanded }) => {
+    const peer = { ...VM, agentDeviceId: 'peer', key: 'device:peer:anthropic', label: 'Peer' };
+    const config = { ...CONFIG, members: [VM, peer] };
+    catalogs = new Map([
+      ['vm', { providers: [{ id: 'anthropic', subscriptionAccountKeys: accountKeys }] }],
+      ['peer', { providers: [{ id: 'anthropic' }] }],
+    ]);
+    mountWith({}, { config });
+    await flushAsync();
+    expect(screen.getAllByRole('button', { expanded })).toHaveLength(2);
+    expect(screen.queryAllByTestId('member-quota')).toHaveLength(expanded ? 2 : 0);
+  });
+
+  it('keeps the expanded row mounted through a missing catalog and preserves a manual collapse until the group changes', async () => {
+    const peer = { ...VM, agentDeviceId: 'peer', key: 'device:peer:anthropic', label: 'Peer' };
+    const config = { ...CONFIG, members: [VM, peer] };
+    const ready = new Map([
+      ['vm', { providers: [{ id: 'anthropic' }] }],
+      ['peer', { providers: [{ id: 'anthropic' }] }],
+    ]);
+    const { rerender } = mountWith({}, { config });
+    await flushAsync();
+    expect(screen.getAllByRole('button', { expanded: false })).toHaveLength(2);
+
+    const refresh = (deviceId: string) => rerender(
+      <RemoteProviderGroupMembers deviceId={deviceId} providerId="anthropic" config={config} />,
+    );
+    catalogs = ready;
+    refresh('mini');
+    const [first, second] = screen.getAllByTestId('remote-provider-group-member');
+    fireEvent.click(within(first).getByRole('button', { expanded: true }));
+    const quota = within(second).getByTestId('member-quota');
+    catalogs = new Map();
+    refresh('mini');
+    expect(within(first).getByRole('button', { expanded: false })).toBeTruthy();
+    expect(within(second).getByTestId('member-quota')).toBe(quota);
+    catalogs = ready;
+    refresh('mini');
+    expect(within(first).queryByTestId('member-quota')).toBeNull();
+    refresh('other');
+    await flushAsync();
+    expect(screen.getAllByRole('button', { expanded: true })).toHaveLength(2);
+
+    fireEvent.click(screen.getAllByRole('button', { expanded: true })[0]);
+    act(() => setDataOwnerGeneration('owner-b', 2));
+    expect(screen.getAllByRole('button', { expanded: true })).toHaveLength(2);
+  });
+
   it('pauses member dispatch on native hide and refreshes once when shown', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const pending = deferred<ProviderGroupView>();
@@ -146,8 +199,6 @@ describe('RemoteProviderGroupMembers', () => {
     expect(screen.getByTestId('remote-provider-group-member').getAttribute('data-member-state')).toBe('available');
   });
 
-  // Unit regression: the same-account read-only list must retain the owner's
-  // confirmed exhaustion reason without dropping running tasks or requiring expansion.
   it('shows confirmed quota exhaustion in the collapsed remote row and keeps the running count', async () => {
     mountWith({ state: 'cooling', usageLimit: { resetAtMs: null } });
     await screen.findByText('providerGroup.member.status.quotaExhausted');
@@ -167,7 +218,6 @@ describe('RemoteProviderGroupMembers', () => {
       { deviceId: 'mini', appVersion: '0.1.104-beta' },
       { deviceId: 'vm', appVersion: '0.1.103' },
       { deviceId: 'self', appVersion: '0.1.105' },
-      // A share identifier must never be interpreted as a same-account device.
       { deviceId: 'share:guest', appVersion: '9.9.9' },
     ] });
     await screen.findByText('v0.1.104-beta');
@@ -240,7 +290,7 @@ describe('RemoteProviderGroupMembers', () => {
     const pending = deferred<DeviceVersions>();
     mountWith({}, { readDevices: () => pending.promise });
     await screen.findByText('providerGroup.member.runningCount:{"count":2}');
-    setDataOwnerGeneration('owner-b', 2);
+    act(() => setDataOwnerGeneration('owner-b', 2));
     await act(async () => pending.resolve({ devices: [{ deviceId: 'vm', appVersion: '0.1.103' }] }));
     expect(screen.queryByText('v0.1.103')).toBeNull();
   });
@@ -285,17 +335,14 @@ describe('RemoteProviderGroupMembers', () => {
     const header = within(device).getByTestId('remote-provider-group-device-header');
     expect(header.textContent).toContain('grok-bot-vm');
     expect(header.textContent).toContain('providerGroup.member.accountCount:{"count":2}');
-    // 版本属于电脑：写在电脑那一层，账号行不重复。
     await waitFor(() => expect(within(header).getByText('v0.1.103')).toBeTruthy());
     const accounts = within(device).getAllByTestId('remote-provider-group-member');
     expect(accounts).toHaveLength(2);
     expect(accounts[0].textContent).toContain('Claude A');
     expect(accounts[0].textContent).not.toContain('grok-bot-vm');
     expect(within(accounts[0]).queryByText('v0.1.103')).toBeNull();
-    // 旧组没有账号名快照、那台也没报：按第几个账号称呼，不显示内部 id。
     expect(accounts[1].textContent).toContain('providerGroup.member.accountFallback:{"index":2}');
     expect(accounts[1].textContent).not.toContain('anthropic-b');
-    // 只有一个账号的组所在电脑不分两层。
     const host = screen.getAllByTestId('remote-provider-group-member')[0];
     expect(host.closest('[data-testid="remote-provider-group-device"]')).toBeNull();
     expect(host.textContent).toContain('Group host');
@@ -347,7 +394,6 @@ describe('RemoteProviderGroupMembers', () => {
     await waitFor(() => expect(screen.getByText('providerGroup.member.status.unreachableHere')).toBeTruthy());
     const row = screen.getByTestId('remote-provider-group-member');
     expect(row.getAttribute('data-unreachable-here')).toBe('true');
-    // 运行数仍然列出，放在后面。
     expect(row.textContent).toContain('providerGroup.member.runningCount:{"count":2}');
   });
 
@@ -499,7 +545,6 @@ describe('RemoteProviderGroupMembers', () => {
       expect(screen.getByText('old-vm')).toBeTruthy();
       expect(screen.getByTestId('remote-provider-group-member').getAttribute('data-member-state')).toBe('available');
 
-      // Only the process wall clock moves; no fake timer tick and no reload.
       wall.now += 1_001;
       rerender(<RemoteProviderGroupMembers deviceId="mini" providerId="anthropic" config={current} />);
       expect(screen.getByText('current-vm')).toBeTruthy();
@@ -524,5 +569,73 @@ describe('RemoteProviderGroupMembers', () => {
       monoNow.mockRestore();
       vi.useRealTimers();
     }
+  });
+
+  it('stops blocked directory version polling and recovers on connection or account change', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let statusChanged: ((payload: { status: 'stopped' | 'connecting' | 'online' }) => void) | undefined;
+    let rejectStale!: (error: Error) => void;
+    const stale = new Promise<DeviceVersions>((_resolve, reject) => {
+      rejectStale = reject;
+    });
+    const getState = vi.fn().mockResolvedValue({ linkStatus: 'online' });
+    const listDevices = vi
+      .fn()
+      .mockResolvedValueOnce({ devices: [{ deviceId: 'vm', appVersion: '0.1.103' }] })
+      .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'))
+      .mockReturnValueOnce(stale)
+      .mockResolvedValue({ devices: [{ deviceId: 'vm', appVersion: '0.1.105' }] });
+    const command = vi.fn(async () => viewWithBudget(CONFIG));
+    Object.assign(window, {
+      electronAPI: {
+        providerGroup: { command },
+        deviceLink: {
+          getState,
+          listDevices,
+          onStatusChanged: (cb: (payload: { status: 'stopped' | 'connecting' | 'online' }) => void) => {
+            statusChanged = cb;
+            return () => { statusChanged = undefined; };
+          },
+        },
+      },
+    });
+    render(<RemoteProviderGroupMembers deviceId="mini" providerId="anthropic" config={CONFIG} />);
+    await flushAsync();
+    expect(listDevices).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('v0.1.103')).toBeTruthy();
+
+    act(() => statusChanged?.({ status: 'stopped' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45_000);
+    });
+    expect(listDevices).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('v0.1.103')).toBeNull();
+
+    act(() => statusChanged?.({ status: 'online' }));
+    await flushAsync();
+    expect(listDevices).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45_000);
+    });
+    expect(listDevices).toHaveBeenCalledTimes(2);
+
+    act(() => setDataOwnerGeneration('owner-b', 2));
+    await act(async () => vi.advanceTimersByTimeAsync(15_000));
+    expect(listDevices).toHaveBeenCalledTimes(3);
+
+    act(() => statusChanged?.({ status: 'online' }));
+    await flushAsync();
+    expect(listDevices).toHaveBeenCalledTimes(4);
+    expect(screen.getByText('v0.1.105')).toBeTruthy();
+
+    await act(async () => {
+      rejectStale(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(listDevices).toHaveBeenCalledTimes(5);
   });
 });

@@ -1,5 +1,6 @@
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
 import { ctx, mountPage, subscription } from '../../ui-page/harness';
 import { ProjectsSection } from '../../../src/renderer/features/cc-agent/sidebar/sections/ProjectsSection';
@@ -8,6 +9,7 @@ import { ProjectNode } from '../../../src/renderer/features/cc-agent/sidebar/sec
 import { useSidebarFilter } from '../../../src/renderer/features/cc-agent/hooks/useSidebarFilter';
 import { filterSidebarTasks } from '../../../src/renderer/features/cc-agent/lib/sidebarTaskFilters';
 import { groupSessions } from '../../../src/renderer/features/cc-agent/lib/projectGrouping';
+import { pinnedProjectRow } from '../../../src/renderer/features/cc-agent/lib/pinnedSidebarOrder';
 import { TaskInbox } from '../../../src/renderer/features/cc-agent/sidebar/TaskInbox';
 import { useEnvironmentHealthAlerts } from '../../../src/renderer/features/cc-agent/sidebar/useEnvironmentHealthAlerts';
 import { useTaskListMode } from '../../../src/renderer/hooks/useTaskListMode';
@@ -73,11 +75,16 @@ const priorityContext = {
   attentionSessionIds: new Set(['ready', 'waiting']),
 };
 declare global {
-  interface Window { __replyToReady?: () => void }
+  interface Window {
+    __replyToReady?: () => void;
+    __hideEmptyProjects?: (hide: boolean) => void;
+    __addPinnedChild?: () => void;
+  }
 }
-// The reply case has more pending tasks, so Working starts below the fold.
-// The cleared case starts with one pending task, so its Done empties Pending.
-const replySessions = ctx.case === 'reply'
+const replySessions = ctx.case === 'bound-im'
+  ? [{ ...sessions[0], id: 'im-task', title: '飞书 · 本周项目进度', source: 'feishu' as const, imInboxBound: true,
+      lastActivityAt: new Date(now - 5000).toISOString(), inboxHandledAt: null }, ...sessions.slice(1)]
+  : ctx.case === 'reply'
   ? [...sessions, ...[1, 2, 3, 4, 5].map((n) => ({ ...sessions[0], id: `note-${n}`, title: `待看的结果 ${n}` }))]
   : ctx.case === 'cleared'
     ? sessions.filter((s) => s.id === 'ready' || s.id === 'done')
@@ -85,7 +92,6 @@ const replySessions = ctx.case === 'reply'
 function Specimen() {
   const [items, setItems] = useState(replySessions);
   const [selected, setSelected] = useState<string>();
-  // The open task gets a reply: it starts running and its result is read.
   const [replied, setReplied] = useState(false);
   window.__replyToReady = () => setReplied(true);
   const running = replied ? new Set([...runningSessionIds, 'ready']) : runningSessionIds;
@@ -93,7 +99,6 @@ function Specimen() {
     ? { ...priorityContext, runningSessionIds: running, attentionSessionIds: new Set(['waiting']) }
     : priorityContext;
   return (
-    // The reply case scrolls inside a short sidebar, so a scroll after the moved row would show.
     <div
       data-inbox-scroller=""
       className={ctx.case === 'reply' ? 'h-[260px] overflow-y-auto bg-sidebar text-foreground p-2' : 'min-h-screen bg-sidebar text-foreground p-2'}
@@ -111,6 +116,11 @@ function Specimen() {
         onTogglePin={noop}
         onScheduleAction={noop}
         onAction={(id, action) => {
+          if (id === 'im-task' && (action === 'complete' || action === 'unarchive')) {
+            setItems(previous => previous.map(s => s.id === id
+              ? { ...s, inboxHandledAt: action === 'complete' ? new Date().toISOString() : null } : s));
+            return action === 'complete' ? 'marked-read' : 'handled';
+          }
           setItems((previous) =>
             previous.map((s) =>
               s.id === id
@@ -128,7 +138,6 @@ function Specimen() {
     </div>
   );
 }
-/** Offline remote computer tasks support queueing Done, Snooze, and Undo locally. */
 function OfflineSpecimen() {
   useOfflineInboxIntentsRevision();
   const [selected, setSelected] = useState<string>();
@@ -187,7 +196,6 @@ function OfflineSpecimen() {
   );
 }
 
-/** The first switch into the inbox on this computer opens the introduction. */
 function IntroSpecimen() {
   return (
     <div className="min-h-screen w-[280px] bg-sidebar text-foreground">
@@ -222,7 +230,6 @@ function StructureSpecimen() {
   const [projectCollapsed, setProjectCollapsed] = useState(true);
   return (
     <div className="min-h-screen w-[320px] bg-sidebar text-foreground p-2">
-      {/* Same placement as the sidebar's top chrome row (back / forward), right end. */}
       <div data-fixture-top-row="" className="flex h-[46px] items-center justify-end pr-2">
         <TaskListModeToggle hasUnread={hasUnread} />
       </div>
@@ -269,8 +276,11 @@ function StructureSpecimen() {
     </div>
   );
 }
-/** Pinned items in inbox mode follow inbox display rules, without Snooze or Done buttons. */
 function PinnedInboxSpecimen() {
+  const filter = useSidebarFilter(hidden, snapshot);
+  const [hasChild, setHasChild] = useState(ctx.case !== 'pinned-empty');
+  window.__hideEmptyProjects = filter.setHideEmptyProjects;
+  window.__addPinnedChild = () => setHasChild(true);
   const pinnedProjectTask: Session = {
     ...sessions[0],
     id: 'pinned-ready',
@@ -298,13 +308,19 @@ function PinnedInboxSpecimen() {
     workspaceKind: 'project',
     preview: '等待 CI 跑完静态资源检查。',
   };
-  const allProjects = groupSessions([pinnedProjectTask, projectTask]).projects;
+  const archivedTask: Session = { ...projectTask, id: 'previous-child', status: 'archived' };
+  const allProjects = groupSessions([
+    pinnedProjectTask,
+    ...(ctx.case === 'pinned-empty' ? [archivedTask] : []),
+    ...(hasChild ? [projectTask] : []),
+  ]).projects;
   const websiteProject = allProjects.find((p) => p.workingDir === '/workspace/Website')!;
+  const row = pinnedProjectRow(websiteProject, 'inbox', Boolean(filter.hideEmptyProjects));
   const pinnedEntries: PinnedSidebarEntry[] = [
     { kind: 'session', id: pinnedProjectTask.id, session: pinnedProjectTask },
     { kind: 'session', id: pinnedDialogueTask.id, session: pinnedDialogueTask },
-    { kind: 'project', id: `project:${websiteProject.projectKey}`, project: websiteProject, displaySessions: [projectTask] },
   ];
+  if (row) pinnedEntries.push({ kind: 'project', id: `project:${websiteProject.projectKey}`, ...row });
   return (
     <div className="min-h-screen bg-sidebar text-foreground p-2 flex flex-col gap-3">
       <PinnedSection
@@ -368,9 +384,47 @@ function PinnedInboxSpecimen() {
     </div>
   );
 }
-/** Environment health strip at top of Inbox: single-alert card and multi-alert collapsible aggregation. */
-function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' }) {
-  const initialAlerts: EnvironmentHealthAlert[] = mode === 'worktree'
+function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'worktree-missing' | 'worktree-locked' | 'automation-quota' }) {
+  const { i18n } = useTranslation();
+  const fixtureNow = 1_796_165_000_000;
+  const initialAlerts: EnvironmentHealthAlert[] = mode === 'automation-quota'
+    ? buildEnvironmentHealthAlerts({
+        now: fixtureNow,
+        locale: i18n.resolvedLanguage ?? i18n.language,
+        scheduleRuns: [
+          {
+            runId: 'run-drift',
+            scheduleId: '7fcbb72f',
+            scheduleName: '测试服代码漂移检查（账号服务、大厅）',
+            scheduleStatus: 'active',
+            status: 'failed',
+            failureKind: 'execution',
+            errorMsg: '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=1796320800000',
+            firedAt: fixtureNow - 10_000,
+          },
+          {
+            runId: 'run-pr',
+            scheduleId: '854a6ea6',
+            scheduleName: 'PR #9838',
+            scheduleStatus: 'active',
+            status: 'failed',
+            failureKind: 'execution',
+            errorMsg: '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=1796490000000',
+            firedAt: fixtureNow - 5_000,
+          },
+          {
+            runId: 'run-catalog',
+            scheduleId: 'd618d09d',
+            scheduleName: '模型目录补登记',
+            scheduleStatus: 'active',
+            status: 'failed',
+            failureKind: 'execution',
+            errorMsg: '[SUBSCRIPTION_POOL_MODEL_LIMITED] limit\nresetAtMs=1796320800000',
+            firedAt: fixtureNow - 2_000,
+          },
+        ],
+      })
+    : mode === 'worktree' || mode === 'worktree-missing' || mode === 'worktree-locked'
     ? buildEnvironmentHealthAlerts({
         worktreeRecycles: [
           {
@@ -379,8 +433,8 @@ function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' }) {
             name: 'clever-turing',
             path: '/workspace/Cindy/.cindy-worktrees/clever-turing',
             state: 'paused',
-            failures: 1,
-            reason: 'conflict',
+            failures: mode === 'worktree-missing' || mode === 'worktree-locked' ? 3 : 1,
+            reason: mode === 'worktree-missing' ? 'missing' : mode === 'worktree-locked' ? 'locked' : 'conflict',
           },
         ],
       })
@@ -417,8 +471,21 @@ function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' }) {
           titleParams: { name: 'PR 每日巡检' },
           descriptionKey: 'ccAgent.sidebar.inbox.health.automationMissingPluginDesc',
           descriptionParams: { plugin: 'GitHub' },
-          actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.inspectAutomation',
-          action: { type: 'navigate', path: '/cc-agent/scheduled?focus=pr-patrol' },
+          actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi',
+          action: {
+            type: 'resolve-automations-with-ai',
+            failures: [
+              {
+                scheduleId: 'pr-patrol',
+                scheduleName: 'PR 每日巡检',
+                runId: 'run-9',
+                reasonCategory: 'missing-plugin',
+                missingPlugin: { ghostId: 'cindy-github', name: 'GitHub', installed: false },
+              },
+            ],
+          },
+          secondaryActionLabelKey: 'ccAgent.sidebar.inbox.health.actions.inspectAutomation',
+          secondaryAction: { type: 'navigate', path: '/cc-agent/scheduled?focus=pr-patrol' },
         },
       ]
     : [
@@ -456,7 +523,13 @@ function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' }) {
           if (shouldDismissEnvironmentHealthAlertOnAction(alert)) {
             setDismissed((prev) => new Set(prev).add(alert.fingerprint));
           }
-          setLastAction(action.type === 'navigate' ? action.path : 'github:connect');
+          setLastAction(
+            action.type === 'navigate'
+              ? action.path
+              : action.type === 'resolve-automations-with-ai'
+                ? `ai-resolve:${action.failures.length}`
+                : 'github:connect',
+          );
         }}
         onDismissHealthAlert={(fp) => setDismissed((prev) => new Set(prev).add(fp))}
       />
@@ -487,7 +560,6 @@ void mountPage({
         list: async () => [
           { id: 'follow-pr', name: 'PR 跟进', status: 'active', targetSessionId: 'following', cronExpr: '*/5 * * * *', manual: false,
             preRunHook: { command: 'node pr-heartbeat-gate.mjs https://github.com/example/app/pull/42' } },
-          // A routine automation bound to a task does not make it working.
           { id: 'routine', name: '例行巡检', status: 'active', targetSessionId: 'ready', cronExpr: '0 * * * *', manual: false },
         ],
         onEvent: subscription('schedules'),
@@ -562,7 +634,7 @@ void mountPage({
           ? <StructureSpecimen />
           : ctx.case === 'offline'
             ? <OfflineSpecimen />
-            : ctx.case === 'pinned'
+            : ctx.case === 'pinned' || ctx.case === 'pinned-icons' || ctx.case === 'pinned-empty'
               ? <PinnedInboxSpecimen />
               : ctx.case === 'health-single'
                 ? <HealthSpecimen mode="single" />
@@ -570,7 +642,13 @@ void mountPage({
                   ? <HealthSpecimen mode="multi" />
                   : ctx.case === 'health-worktree'
                     ? <HealthSpecimen mode="worktree" />
-                    : <Specimen />}
+                    : ctx.case === 'health-worktree-missing'
+                      ? <HealthSpecimen mode="worktree-missing" />
+                      : ctx.case === 'health-worktree-locked'
+                        ? <HealthSpecimen mode="worktree-locked" />
+                        : ctx.case === 'health-automation-quota'
+                          ? <HealthSpecimen mode="automation-quota" />
+                          : <Specimen />}
     </WorktreeProvider>
   ),
 });

@@ -1,70 +1,145 @@
 import { Laptop, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { Tip } from '@/components/ui/tooltip';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { cn } from '@/lib/utils';
 
-/** 底栏左侧:本机目录 =「配置模型」入口;远程控制另一台电脑 = 那台电脑的名字(只读)。 */
 export type UnifiedQuickConfigLeading =
-  | { kind: 'connect'; disabled?: boolean; onClick: () => void }
-  | { kind: 'device'; deviceId: string; name: string | null };
+  | {
+      kind: 'connect';
+      disabled?: boolean;
+      onClick: () => void;
+      browsing?: { deviceId: string; name: string | null };
+    }
+  | {
+      kind: 'device';
+      deviceId: string;
+      name: string | null;
+      manage?: { disabled?: boolean; onClick: () => void };
+    };
 
-/**
- * UnifiedQuickConfigFooter —— 对话入口的统一模型面板底栏。
- *
- * 只放一个入口:本机目录的「配置模型」,或远程控制时那台电脑的名字。推理强度与速度不在这里调
- * (2026-11-30 用户裁决):它们在每一行行尾的强度标、行的配置浮层与输入框胶囊右侧的强度按钮里,
- * 三处是同一份控件(EffortQuickMenu)。
- *
- * 宽度:底栏本身不参与撑宽面板(`w-0 min-w-full`);电脑名放不下时截断。
- */
 export function UnifiedQuickConfigFooter({ leading }: { leading: UnifiedQuickConfigLeading | null }) {
-  const { t } = useTranslation();
   const connect = leading?.kind === 'connect' ? leading : null;
   return (
     <div
       data-model-quick-config
       className={cn(
         'relative flex h-10 shrink-0 items-center gap-2 border-t border-[var(--model-dropdown-border)] px-3.5',
-        // 不参与面板撑宽(同列表顶部警示行的写法):宽度基数 0,终局吃满已定的面板宽。
         'w-0 min-w-full',
       )}
     >
       {connect && (
-        <button
-          type="button"
+        <ConfigureModelsButton
           disabled={connect.disabled}
           onClick={connect.onClick}
-          className={cn(
-            '-ml-1.5 flex h-7 min-w-0 items-center gap-2 whitespace-nowrap rounded-full pl-1.5 pr-2 text-13 font-medium text-[var(--text-secondary)]',
-            'transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
-            'hover:bg-[var(--model-item-hover)] hover:text-[var(--text-primary)]',
-            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-            'disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent',
-          )}
-        >
-          <Plus size={14} className="shrink-0" />
-          <span className="truncate">{t('newChat.modelSelector.source.connect')}</span>
-        </button>
+          className={cn('-ml-1.5', connect.browsing ? 'shrink-0' : 'min-w-0')}
+        />
       )}
-      {leading?.kind === 'device' && <DeviceLabel deviceId={leading.deviceId} name={leading.name} />}
+      {connect?.browsing && (
+        <BrowsedDeviceNote deviceId={connect.browsing.deviceId} name={connect.browsing.name} />
+      )}
+      {leading?.kind === 'device' && (
+        <DeviceLabel deviceId={leading.deviceId} name={leading.name} manage={leading.manage} />
+      )}
     </div>
   );
 }
 
-/**
- * 远程控制另一台电脑时,列表里是**那台电脑**的模型:底栏左侧写明是哪台,用户才不会把
- * 「那台没有这个供应商」误会成「我的供应商没了」。只读、不可点(那台的设置要到那台上改)。
- * 在线状态读共享的设备目录单例(机器切换器同一份,不额外发请求)。
- */
-function DeviceLabel({ deviceId, name: knownName }: { deviceId: string; name: string | null }) {
+function ConfigureModelsButton({
+  disabled,
+  onClick,
+  label,
+  className,
+  ...rest
+}: {
+  disabled?: boolean;
+  onClick: () => void;
+  label?: string;
+  className?: string;
+  'data-quick-config-manage-providers'?: boolean;
+}) {
   const { t } = useTranslation();
+  const button = (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      aria-label={label}
+      className={cn(
+        'flex h-7 items-center gap-2 whitespace-nowrap rounded-full pl-1.5 pr-2 text-13 font-medium text-[var(--text-secondary)]',
+        'transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
+        'hover:bg-[var(--model-item-hover)] hover:text-[var(--text-primary)]',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+        'disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent',
+        className,
+      )}
+      {...rest}
+    >
+      <Plus size={14} aria-hidden className="shrink-0" />
+      <span className="truncate">{t('newChat.modelSelector.source.connect')}</span>
+    </button>
+  );
+  return label ? <Tip text={label} side="top">{button}</Tip> : button;
+}
+
+function DeviceLabel({
+  deviceId,
+  name: knownName,
+  manage,
+}: {
+  deviceId: string;
+  name: string | null;
+  manage?: { disabled?: boolean; onClick: () => void };
+}) {
+  const { t } = useTranslation();
+  const { name, offline } = useFooterDevice(deviceId, knownName);
+  return (
+    <div data-quick-config-device-group className="flex min-w-0 items-center gap-2">
+      <DeviceName name={name} offline={offline} />
+      {manage && (
+        <>
+          <span aria-hidden className="h-3.5 w-px shrink-0 bg-[var(--model-dropdown-border)]" />
+          <ConfigureModelsButton
+            data-quick-config-manage-providers
+            disabled={manage.disabled || offline}
+            onClick={manage.onClick}
+            label={t('newChat.modelSelector.unified.manageDeviceProvidersAria', { device: name })}
+            className="-ml-1 shrink-0"
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
+function BrowsedDeviceNote({ deviceId, name: knownName }: { deviceId: string; name: string | null }) {
+  const { name, offline } = useFooterDevice(deviceId, knownName);
+  return <DeviceName name={name} offline={offline} className="ml-auto" data-quick-config-browsing-device />;
+}
+
+function useFooterDevice(deviceId: string, knownName: string | null) {
   const devices = useDeviceLinkDeviceList();
   const device = devices?.find((candidate) => candidate.deviceId === deviceId);
-  const name = deviceDisplayName(deviceId, knownName ?? device?.name, devices ?? []);
-  // 目录还没到 = 不知道,不谎报离线。
-  const offline = device ? !device.online : false;
+  return {
+    name: deviceDisplayName(deviceId, knownName ?? device?.name, devices ?? []),
+    offline: device ? !device.online : false,
+  };
+}
+
+function DeviceName({
+  name,
+  offline,
+  className,
+  ...rest
+}: {
+  name: string;
+  offline: boolean;
+  className?: string;
+  'data-quick-config-browsing-device'?: boolean;
+}) {
+  const { t } = useTranslation();
   const hint = t('newChat.modelSelector.unified.deviceCatalog', { device: name });
   const offlineLabel = t('taskMove.offline');
   return (
@@ -73,7 +148,11 @@ function DeviceLabel({ deviceId, name: knownName }: { deviceId: string; name: st
       title={hint}
       aria-label={offline ? `${hint} · ${offlineLabel}` : hint}
       role="note"
-      className="flex h-7 min-w-[14px] shrink items-center gap-1.5 whitespace-nowrap text-13 font-medium text-[var(--text-secondary)]"
+      className={cn(
+        'flex h-7 min-w-[14px] shrink items-center gap-1.5 whitespace-nowrap text-13 font-medium text-[var(--text-secondary)]',
+        className,
+      )}
+      {...rest}
     >
       <Laptop size={14} aria-hidden className={cn('shrink-0', offline && 'text-[var(--text-tertiary)]')} />
       <span className={cn('min-w-0 truncate', offline && 'text-[var(--text-tertiary)]')}>{name}</span>

@@ -1,12 +1,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-/** Prepare node-pty in the disposable package copy, never in the source checkout. */
 export function preparePackagedNodePty(buildPath: string, platform: string, arch: string) {
   const packageDir = path.join(buildPath, 'node_modules', 'node-pty');
-  // The pinned npm package ships macOS/Windows prebuilds; Linux still builds from source.
   if (platform !== 'win32' && platform !== 'darwin') {
     pruneOtherPrebuilds(packageDir);
+    pruneBundledConptyCopies(packageDir);
     return {
       rebuild: true,
       nativePath: path.join(packageDir, 'build', 'Release', 'pty.node'),
@@ -17,11 +16,8 @@ export function preparePackagedNodePty(buildPath: string, platform: string, arch
   const required =
     platform === 'win32'
       ? [
-          'pty.node',
           'conpty.node',
           'conpty_console_list.node',
-          'winpty-agent.exe',
-          'winpty.dll',
           path.join('conpty', 'conpty.dll'),
           path.join('conpty', 'OpenConsole.exe'),
         ]
@@ -42,26 +38,55 @@ export function preparePackagedNodePty(buildPath: string, platform: string, arch
   }
 
   pruneOtherPrebuilds(packageDir, `${platform}-${arch}`);
+  pruneDebugSymbols(prebuildDir);
+  pruneBundledConptyCopies(packageDir);
 
-  // node-pty loads build/Release and build/Debug before prebuilds. Remove copied
-  // local bindings so a stale Node ABI or another architecture cannot shadow the target.
   for (const variant of ['Release', 'Debug']) {
     for (const file of ['pty.node', 'conpty.node', 'conpty_console_list.node']) {
       fs.rmSync(path.join(packageDir, 'build', variant, file), { force: true });
     }
   }
   if (platform === 'darwin') {
-    // pnpm can lose the executable bit while importing spawn-helper from its store.
     fs.chmodSync(path.join(prebuildDir, 'spawn-helper'), 0o755);
   }
-  return { rebuild: false, nativePath: path.join(prebuildDir, 'pty.node') };
+  return {
+    rebuild: false,
+    nativePath: path.join(prebuildDir, platform === 'win32' ? 'conpty.node' : 'pty.node'),
+  };
+}
+
+function pruneBundledConptyCopies(packageDir: string): void {
+  const thirdPartyDir = path.join(packageDir, 'third_party');
+  if (fs.existsSync(thirdPartyDir) && fs.statSync(thirdPartyDir).isDirectory()) {
+    fs.rmSync(path.join(thirdPartyDir, 'conpty'), { recursive: true, force: true });
+    if (fs.readdirSync(thirdPartyDir).length === 0) {
+      fs.rmdirSync(thirdPartyDir);
+    }
+  }
+  for (const variant of ['Release', 'Debug']) {
+    fs.rmSync(path.join(packageDir, 'build', variant, 'conpty'), {
+      recursive: true,
+      force: true,
+    });
+  }
+}
+
+function pruneDebugSymbols(dir: string): void {
+  if (!fs.existsSync(dir)) return;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      pruneDebugSymbols(fullPath);
+    } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.pdb')) {
+      fs.rmSync(fullPath, { force: true });
+    }
+  }
 }
 
 function pruneOtherPrebuilds(packageDir: string, keep?: string): void {
   const prebuilds = path.join(packageDir, 'prebuilds');
   if (!fs.existsSync(prebuilds)) return;
   for (const entry of fs.readdirSync(prebuilds, { withFileTypes: true })) {
-    // Preserve loose metadata/licenses. Only platform-specific directories are redundant.
     if (entry.isDirectory() && entry.name !== keep) {
       fs.rmSync(path.join(prebuilds, entry.name), { recursive: true, force: true });
     }

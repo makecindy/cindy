@@ -1,8 +1,3 @@
-/**
- * AutoRouteInfoButton —— 「线路选择」旁边的轻量 (i) 按钮，点开展示自动选路规则。
- * 设备连接拓扑（DeviceNodePopover）与远程供应商拓扑（RemoteProviderTopology）共用一份。
- */
-
 import { Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -30,7 +25,9 @@ export function AutoRouteInfoButton() {
         <ul className="flex list-disc flex-col gap-1 pl-4 text-12 text-[var(--text-secondary)]">
           <li>{t('settings.remoteControl.v2.popover.autoRule.faster')}</li>
           <li>{t('settings.remoteControl.v2.popover.autoRule.thresholds')}</li>
+          <li>{t('settings.remoteControl.v2.popover.autoRule.idle')}</li>
           <li>{t('settings.remoteControl.v2.popover.autoRule.cooldown')}</li>
+          <li>{t('settings.remoteControl.v2.popover.autoRule.returnToRelay')}</li>
           <li>{t('settings.remoteControl.v2.popover.autoRule.peerOverride')}</li>
         </ul>
       </PopoverContent>

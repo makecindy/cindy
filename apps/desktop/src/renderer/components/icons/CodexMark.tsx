@@ -1,20 +1,3 @@
-/**
- * CodexMark —— OpenAI Codex 官方 CLI mark(多瓣圆花 + `>_` 终端提示符),双轨:
- *  - variant="mono"(默认):描边花形轮廓(stroke)+ 增重的 `>_`(fill+stroke),
- *    currentColor 单色,跟随主题/状态染色;小尺寸用更粗描边并整体光学放大,
- *    与实心 Claude 像素脸保持视觉重量一致;
- *  - variant="brand":官方彩色版——实心花形剪影填蓝紫渐变
- *    (#b1a7ff → #7a9dff → #3941ff),`>_` 为镂空透底(官方资产的白色圆角
- *    方底已去掉,内联场景透明底)。固定品牌色跨主题一致(语义豁免——同
- *    docs/design-rules/cindy-design-system.md Toast 三色逻辑);渐变 id 用 useId 派生防同屏多实例冲突。
- *
- * 2026-07-20(产品):形状统一用 Codex CLI glyph(比旧 OpenAI 六瓣花结辨识度
- * 高);单色为默认,彩色按场景显式启用。两个 variant 来自同一官方 path 的拆分:
- * mono 把轮廓子路径改 fill=none + stroke,`>_` 子路径保持 fill——原资产里
- * dash 子路径是相对坐标(接在轮廓闭环终点 = 起点 9.064,3.344 之后),拆分时已
- * 换算为绝对坐标 M12.546 13.909(逐段增量累加验证)。
- */
-
 import { useId } from 'react';
 
 import { CODEX_FLOWER_OUTLINE, CODEX_PROMPT_GLYPHS } from '../../../shared/brandMarkPaths';
@@ -39,7 +22,6 @@ export function CodexMark({ size = 14, className, variant = 'mono' }: CodexMarkP
     >
       {variant === 'brand' ? (
         <>
-          {/* 官方原始形态:花形剪影 + `>_` 镂空,同一 path 填渐变(nonzero 反向子路径成孔)。 */}
           <path fill={`url(#${gradientId})`} d={`${CODEX_FLOWER_OUTLINE}m3.482 10.565a.637.637 0 0 0 0 1.272h3.636a.637.637 0 1 0 0-1.272zM8.462 9.23a.637.637 0 0 0-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 1 0 1.095.649l1.454-2.455a.64.64 0 0 0 .005-.64z`} />
           <defs>
             <linearGradient

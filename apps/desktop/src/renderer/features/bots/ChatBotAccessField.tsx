@@ -16,10 +16,6 @@ const OPTIONS: ReadonlyArray<{ value: Access; title: string; hint: string }> = [
   { value: 'tools', title: 'accessToolsTitle', hint: 'accessToolsHint' },
 ];
 
-/**
- * How other members may use your teammate here: three choices, each saying what it allows.
- * Only the teammate's owner changes it; opening tools and private info asks first.
- */
 export function ChatBotAccessField({ groupId, member, disabled = false }: {
   groupId: string;
   member: BotGroupSummary['members'][number];
@@ -32,7 +28,6 @@ export function ChatBotAccessField({ groupId, member, disabled = false }: {
   const saving = useRef(false);
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  // The choice shows at once; the refreshed server value, or a failure, ends it.
   const [chosen, setChosen] = useState<Access | null>(null);
   useEffect(() => { setChosen(null); }, [member.guestAccess, member.accessRevision]);
   const current = chosen ?? member.guestAccess ?? 'chat';
@@ -55,7 +50,6 @@ export function ChatBotAccessField({ groupId, member, disabled = false }: {
       const result = await window.electronAPI.maker.chatServer.manage({ groupId, action });
       if (!live()) return;
       if (!result.ok) { setChosen(null); setError(t(chatErrorKey(result.errorCode))); }
-      // A revision conflict also needs the current server value before another edit.
       refreshBotGroups();
     } catch {
       if (live()) { setChosen(null); setError(t(chatErrorKey('REQUEST_FAILED'))); }
@@ -69,7 +63,6 @@ export function ChatBotAccessField({ groupId, member, disabled = false }: {
     <SettingsCard role="radiogroup" aria-label={question}>
       {OPTIONS.map(option => {
         const selected = current === option.value;
-        // Radio rows top-align with a long hint; a locked choice still reads as the current one.
         return <SettingsRow key={option.value} role="radio" aria-checked={selected} disabled={locked}
           className={cn('items-start', locked && selected && 'opacity-100')}
           onClick={() => void change(option.value)}

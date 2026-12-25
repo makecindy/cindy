@@ -3,7 +3,6 @@ import i18n from '@/i18n';
 
 let scheduled = false;
 
-/** One notice per app run, deferred until foreground; streaming must not spam alerts. */
 export function notifyCacheWriteFailure(): void {
   if (scheduled) return;
   scheduled = true;

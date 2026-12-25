@@ -1,8 +1,18 @@
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import type { ControlSteerOutcome } from './agent-input-coordinator.desktop.js';
+import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('maker-ipc:session-queue-control');
 
 export type SessionQueueControlFailureCode =
-  'QUEUED_MESSAGE_NOT_FOUND' | 'MESSAGE_CONSUMING' | 'NOT_AUTHORIZED' | 'INVALID_ARGS' | 'UNSUPPORTED_CAPABILITY';
+  | 'QUEUED_MESSAGE_NOT_FOUND'
+  | 'MESSAGE_CONSUMING'
+  | 'MESSAGE_HELD'
+  | 'QUEUE_HELD_BOUNDARY'
+  | 'NOT_AUTHORIZED'
+  | 'INVALID_ARGS'
+  | 'UNSUPPORTED_CAPABILITY';
 
 export type SessionQueueControlResult =
   | { ok: true; queuedMessageId: string }
@@ -19,11 +29,9 @@ export interface SessionQueueControlSnapshot {
 
 export type UnsupportedQueueSnapshot = { ok: false; errorCode: 'UNSUPPORTED_CAPABILITY'; message: string };
 
-/** 排队消息转插话没插成时的原因；消息仍留在队列里。 */
 export type QueuedSteerFallbackReason =
   'NO_ACTIVE_TURN' | 'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY' | 'STEER_UNCERTAIN';
 
-/** Host-side outcome; `gone` means the row left the queue without being steered. */
 export type QueuedSteerOutcome =
   | { kind: 'steered' }
   | { kind: 'queued'; reason: QueuedSteerFallbackReason }
@@ -38,17 +46,21 @@ export type SessionQueueMoveResult =
   | { ok: true; queuedMessageId: string; position: number }
   | Exclude<SessionQueueControlResult, { ok: true }>;
 
+export type SessionQueueHoldReleaseResult =
+  | { ok: true; released: true }
+  | Exclude<SessionQueueControlResult, { ok: true }>;
+
 export interface SessionQueueControlDeps {
   getSnapshot(sessionId: string): Promise<SessionQueueControlSnapshot | UnsupportedQueueSnapshot>;
   replaceQueuedMessage(sessionId: string, clientId: string, next: AgentInputQueuedMessage, expected?: AgentInputQueuedMessage): boolean;
   removeQueuedMessage(sessionId: string, clientId: string, expected?: AgentInputQueuedMessage): boolean;
   steerQueuedMessage(sessionId: string, clientId: string): Promise<QueuedSteerOutcome>;
-  /**
-   * Moves among waiting rows; returns the final waiting-row index, null when it is gone,
-   * or 'locked' while the user is editing it.
-   */
   moveQueuedMessage(sessionId: string, clientId: string, position: number): number | null | 'locked';
+  holdQueuedMessage(sessionId: string, clientId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
+  releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate, clientId?: string): void | Promise<void>;
 }
+
+export type SessionQueueHoldGate = { assertAuthorized?: () => void | Promise<void> };
 
 export type SessionQueueAuthorization = (
   item: AgentInputQueuedMessage,
@@ -61,15 +73,12 @@ type BaseControlParams = {
   beforeMutation?: () => Promise<void>;
 };
 
-/**
- * 排队消息控制的统一事务边界。Orca 与 cindy_helper 只提供身份策略和正文重建，
- * 恢复后定位、consuming 拒绝、replace/remove 竞态复核都只在这里维护。
- */
 export function createSessionQueueControlService(deps: SessionQueueControlDeps) {
   async function resolve(
     params: BaseControlParams,
   ): Promise<
-    { ok: true; item: AgentInputQueuedMessage } | Exclude<SessionQueueControlResult, { ok: true }>
+    | { ok: true; item: AgentInputQueuedMessage; queue: readonly AgentInputQueuedMessage[] }
+    | Exclude<SessionQueueControlResult, { ok: true }>
   > {
     const snapshot = await deps.getSnapshot(params.sessionId);
     if ('errorCode' in snapshot) return snapshot;
@@ -88,7 +97,7 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
         message: authorization.message,
       };
     }
-    return { ok: true, item };
+    return { ok: true, item, queue: snapshot.pendingQueue };
   }
 
   async function classifyLostRace(
@@ -147,10 +156,16 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
       return { ok: true, queuedMessageId: params.queuedMessageId };
     },
 
-    /** 转插话不改正文与身份；没插成时消息原位保留并说明原因。 */
     async steer(params: BaseControlParams): Promise<SessionQueueSteerResult> {
       const resolved = await resolve(params);
       if (!resolved.ok) return resolved;
+      if (resolved.item.held === true) {
+        return {
+          ok: false,
+          errorCode: 'MESSAGE_HELD',
+          message: `queued message ${params.queuedMessageId} is paused; resume it before steering`,
+        };
+      }
       await params.beforeMutation?.();
       const outcome = await deps.steerQueuedMessage(params.sessionId, params.queuedMessageId);
       if (outcome.kind === 'gone') return classifyLostRace(params.sessionId, params.queuedMessageId);
@@ -186,6 +201,51 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
       }
       return { ok: true, queuedMessageId: params.queuedMessageId, position };
     },
+
+    async hold(params: BaseControlParams): Promise<SessionQueueControlResult> {
+      const resolved = await resolve(params);
+      if (!resolved.ok) return resolved;
+      if (isAnsweredAsyncQuestionClientId(params.queuedMessageId)) {
+        return {
+          ok: false,
+          errorCode: 'INVALID_ARGS',
+          message: `queued message ${params.queuedMessageId} is an automatic answer with no row in the queue; hold a visible message instead`,
+        };
+      }
+      await params.beforeMutation?.();
+      await deps.holdQueuedMessage(params.sessionId, params.queuedMessageId, {
+        assertAuthorized: params.beforeMutation,
+      });
+      const latest = await deps.getSnapshot(params.sessionId);
+      if ('errorCode' in latest) return latest;
+      const row = latest.pendingQueue.find(
+        (candidate) => candidate.clientId === params.queuedMessageId,
+      );
+      if (!row) return classifyLostRace(params.sessionId, params.queuedMessageId);
+      if (row.held !== true) return consumingFailure(params.queuedMessageId);
+      return { ok: true, queuedMessageId: params.queuedMessageId };
+    },
+
+    async releaseHold(params: {
+      sessionId: string;
+      queuedMessageId?: string;
+      beforeMutation?: () => Promise<void>;
+    }): Promise<SessionQueueHoldReleaseResult> {
+      const snapshot = await deps.getSnapshot(params.sessionId);
+      if ('errorCode' in snapshot) return snapshot;
+      const queuedMessageId = params.queuedMessageId;
+      if (queuedMessageId !== undefined
+        && !snapshot.pendingQueue.some((candidate) => candidate.clientId === queuedMessageId)) {
+        return snapshot.consumingClientIds.includes(queuedMessageId)
+          ? consumingFailure(queuedMessageId)
+          : missingFailure(queuedMessageId);
+      }
+      await params.beforeMutation?.();
+      const gate = { assertAuthorized: params.beforeMutation };
+      if (queuedMessageId === undefined) await deps.releaseQueueHold(params.sessionId, gate);
+      else await deps.releaseQueueHold(params.sessionId, gate, queuedMessageId);
+      return { ok: true, released: true };
+    },
   };
 }
 
@@ -207,13 +267,13 @@ function consumingFailure(
   };
 }
 
-/** createQueueReorderAdapter 只需要 coordinator 的这几项能力。 */
 export interface QueueReorderCoordinator {
   steerControlInput(
     sessionId: string,
     target: { queuedClientId: string },
     expectedTurn: { session: object; turnGeneration: number },
   ): Promise<ControlSteerOutcome>;
+  retryStaleQueueBoundary(sessionId: string, clientId: string): void;
   isQueuePaused(sessionId: string): boolean;
   getQueueControlSnapshot(sessionId: string): { pendingQueue: readonly AgentInputQueuedMessage[] };
   getProjection(sessionId: string): {
@@ -223,11 +283,6 @@ export interface QueueReorderCoordinator {
   move(sessionId: string, clientId: string, targetIndex: number): unknown;
 }
 
-/**
- * Host adapter shared by cindy_orca and cindy_helper. Capability, remote-host and turn
- * identity are decided here; queue guards, the pre-dispatch re-check and acceptance
- * bookkeeping stay in the coordinator.
- */
 export function createQueueReorderAdapter(deps: {
   getLiveSession(sessionId: string):
     | {
@@ -238,7 +293,7 @@ export function createQueueReorderAdapter(deps: {
       }
     | null
     | undefined;
-  hasSendToSessionLock(sessionId: string): boolean;
+  hasSendToSessionLock(sessionId: string): false | Promise<unknown>;
   getCoordinator(): QueueReorderCoordinator;
 }): {
   steerStoredControlMessage(sessionId: string, clientId: string): Promise<QueuedSteerOutcome>;
@@ -252,7 +307,28 @@ export function createQueueReorderAdapter(deps: {
   return {
     async steerStoredControlMessage(sessionId, clientId) {
       const live = deps.getLiveSession(sessionId);
-      if (!live?.isTurnRunning()) return { kind: 'queued', reason: 'NO_ACTIVE_TURN' };
+      if (!live?.isTurnRunning()) {
+        const lock = deps.hasSendToSessionLock(sessionId);
+        if (!lock) {
+          deps.getCoordinator().retryStaleQueueBoundary(sessionId, clientId);
+        } else if (live) {
+          const coordinator = deps.getCoordinator();
+          const generation = live.getTurnGeneration();
+          const target = coordinator.getQueueControlSnapshot(sessionId).pendingQueue.find(item => item.clientId === clientId);
+          const retryAfterUnlock = async (item: AgentInputQueuedMessage) => {
+            let current: Promise<unknown> | false = lock;
+            while (current) {
+              await current;
+              current = deps.hasSendToSessionLock(sessionId);
+            }
+            if (deps.getLiveSession(sessionId) !== live || live.getTurnGeneration() !== generation || live.isTurnRunning()) return;
+            if (!coordinator.getQueueControlSnapshot(sessionId).pendingQueue.includes(item)) return;
+            coordinator.retryStaleQueueBoundary(sessionId, clientId);
+          };
+          if (target) void retryAfterUnlock(target).catch(() => log.warn('queue wake after send lock failed', { sessionId }));
+        }
+        return { kind: 'queued', reason: 'NO_ACTIVE_TURN' };
+      }
       if (!live.capabilities.sameTurnSteer.supported || live.remoteHostId) {
         return { kind: 'queued', reason: 'STEER_UNSUPPORTED' };
       }
@@ -264,7 +340,6 @@ export function createQueueReorderAdapter(deps: {
         { session: live, turnGeneration: live.getTurnGeneration() },
       );
       if (outcome === 'steered') return { kind: 'steered' };
-      // rejected = screening discarded the row; any other outcome without the row is a lost race.
       if (outcome === 'rejected' || waitingIndex(sessionId, clientId) < 0) return { kind: 'gone' };
       if (outcome === 'queued' && coordinator.isQueuePaused(sessionId)) {
         return { kind: 'queued', reason: 'STEER_UNCERTAIN' };
@@ -279,13 +354,10 @@ export function createQueueReorderAdapter(deps: {
       if (from < 0) return null;
       const coordinator = deps.getCoordinator();
       const projection = coordinator.getProjection(sessionId);
-      // A row that started steering is being consumed; move() would silently refuse it.
       if (projection.steeringQueueClientIds.includes(clientId)) return null;
-      // Same rule as the queue UI: a row the user is editing keeps its place.
       if (projection.queueEditLocks.includes(clientId)) return 'locked';
       const waitingCount = coordinator.getQueueControlSnapshot(sessionId).pendingQueue.length;
       const to = Math.min(position, waitingCount - 1);
-      // coordinator.move 的 targetIndex 是「插到原队列第 n 条之前」。
       coordinator.move(sessionId, clientId, to > from ? to + 1 : to);
       const index = waitingIndex(sessionId, clientId);
       return index < 0 ? null : index;

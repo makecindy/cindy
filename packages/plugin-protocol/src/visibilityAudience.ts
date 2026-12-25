@@ -1,14 +1,5 @@
 import { PluginProtocolError } from './internal/parse.js';
 
-/**
- * Organization plugin visibility audience.
- *
- * Mirrors plugin-server `management/types.ts` `VisibilityAudience` and the rules of its
- * `parseVisibilityAudience`. The server stays authoritative; this copy lets the client refuse
- * to send a value the server would reject, and gives both repositories the same fixtures.
- */
-
-/** Organization role names accepted by plugin policy writers. */
 export const ORGANIZATION_ROLES = ['owner', 'admin', 'finance', 'department_manager', 'member'] as const;
 export type OrganizationRole = (typeof ORGANIZATION_ROLES)[number];
 
@@ -17,17 +8,14 @@ export type VisibilityAudience =
   | {
       type: 'matchAny';
       membershipIds?: string[];
-      /** Cindy department IDs; matches current members of these departments and descendants. */
       departmentIds?: string[];
       emails?: string[];
-      /** Legacy condition: shown and removable, never newly added by authors. */
       roles?: OrganizationRole[];
     };
 
 export const VISIBILITY_AUDIENCE_MAX_ITEMS = 500;
 const MEMBERSHIP_ID_MAX_LENGTH = 128;
 const DEPARTMENT_ID_MAX_LENGTH = 191;
-/** Longest email the server accepts in an audience; it checks no other email format. */
 export const VISIBILITY_AUDIENCE_EMAIL_MAX_LENGTH = 320;
 
 function stringArray(value: unknown, path: string, maxItemLength: number): string[] | undefined {
@@ -44,14 +32,6 @@ function stringArray(value: unknown, path: string, maxItemLength: number): strin
   return [...new Set(values)].sort();
 }
 
-/**
- * Validates and normalizes an audience exactly like plugin-server: arrays are de-duplicated and
- * sorted, emails lowercased, empty arrays dropped, and `matchAny` needs at least one item.
- *
- * `existingRoles` (the roles already on the plugin) switches to the author rule of plugin-server
- * `preservesLegacyAudience`: existing role conditions may be kept or removed, whatever their
- * name, but no role may be added.
- */
 export function parseVisibilityAudience(
   value: unknown,
   path = 'visibilityAudience',
@@ -103,7 +83,6 @@ export function parseVisibilityAudience(
   };
 }
 
-/** Compares two audiences after normalization; an unparsable value never equals anything. */
 export function sameVisibilityAudience(left: unknown, right: unknown): boolean {
   try {
     return JSON.stringify(parseVisibilityAudience(left)) === JSON.stringify(parseVisibilityAudience(right));

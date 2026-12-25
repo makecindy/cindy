@@ -1,7 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-// Keep Expo's app-group/launch contract; format policy lives in one Swift unit.
 function patchIncomingShareFormats(source) {
   const replace = (from, to) => {
     if (source.split(from).length !== 2) throw new Error('expo-sharing input contract changed');
@@ -27,6 +26,8 @@ function patchIncomingShareFormats(source) {
 
     return results`);
   source = replace('          results.append(payload)\n        }', `          results.append(payload)
+        } else if self.isAuxiliaryUnsupportedProvider(provider) {
+          continue
         } else {
           // Do not silently deliver a subset. The source app still owns the inputs.
           self.cleanupSharedPayloads(results)

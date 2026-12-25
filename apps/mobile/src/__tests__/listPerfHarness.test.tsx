@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-// Regression #7086: a changed route must own its scroll window. Existing tail
-// controller tests never mount this harness or cancel its delayed/rAF sweep.
-// Real ListPerfHarness + runScrollSweep; only native/router ports are replaced.
-// Minimal failures: leave during the 400ms settle delay or during an active sweep.
-// Tier: unit, virtual timers; native scrolling remains simulator acceptance.
 import { act, useEffect, useMemo } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';

@@ -1,4 +1,3 @@
-/** 同账号托管任务的来源必须在首个请求前进入 proxy 的查询路径，且随运行实例收尾。 */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -68,10 +67,7 @@ beforeEach(() => {
 afterEach(async () => {
   for (const release of releaseGates) release();
   await host?.abortAll();
-  // `dispose()` 返回 Promise，它会跑完每个 run 的目录清理；不 await 就会与下面的
-  // 目录断言赛跑（Windows 分片负载高时 `vi.waitFor` 的默认 1s 不够）。
   await host?.dispose();
-  // 目录断言作为收尾后的不变量保留。
   await vi.waitFor(() => {
     for (const dir of shadowRoots) expect(fs.existsSync(dir)).toBe(false);
   });
@@ -109,7 +105,6 @@ function setup(hooks: {
     startHosted: async (input) => {
       starts.push(input);
       shadowRoots.add(path.dirname(input.mirrorRoot));
-      // 与 Codex proxy 相同的解析器：核对实际 upstream 与凭证，而不只看传入的 providerId。
       routes.push(await resolveSessionRouteDecision(input.hostSessionId, 'codex', 'unused-gateway-key', MODEL));
       await hooks.start?.(input);
       const end = deferred();
@@ -135,7 +130,6 @@ async function open(providerId: string | null = 'fp', sessionId = 'task-1', cont
     op: 'open', runId, agentKind: kind, payload: { json: {
       sessionId, options: { model: MODEL, providerId },
       ...(virtualWorkspace ? { virtualWorkspace: true } : {}),
-      // 控制端的逻辑 POSIX 路径，与测试宿主平台无关。
       workspace: { workingDir: '/Users/owner/proj', platform: 'darwin', shell: 'zsh' },
       projectFiles: [], ancestorFiles: [], personal: { files: [] }, mcpServers: [],
     } },
@@ -149,8 +143,6 @@ async function waitForEvent(runId: string, type: string, callId?: string, contro
     stream = { cursor: 0, splitter: new LineSplitter(1024 * 1024), received: [], done: false };
     eventStreams.set(runId, stream);
   }
-  // 用协议长轮询等事件到达,避免 vi.waitFor 默认 1 秒给磁盘/隧道启动加上额外期限。
-  // 总等待仍受用例超时约束;保留已收事件,避免同批返回的后续 result 被游标确认丢弃。
   for (;;) {
     const found = stream.received.find((event) => event.t === type && (!callId || event.callId === callId));
     if (found) return found;
@@ -176,9 +168,6 @@ async function switchProvider(runId: string, providerId?: string | null) {
 }
 
 describe('same-account hosted provider routing', () => {
-  // Review 4333949156 / sharing §12, unit: the old host suite checked only the
-  // HTTP proxy. Query the real run tunnel as owner Pi's API-key adapter does;
-  // another approved source is allowed, but revocation/stale bindings are denied.
   it('checks owner native requests against the actual provider and current model grant', async () => {
     const allowedProviders = new Set(['fp', 'other']);
     const env = setup({ allowsModel: (providerId, model) => allowedProviders.has(providerId) && model === MODEL });
@@ -200,9 +189,6 @@ describe('same-account hosted provider routing', () => {
     clearAllSessionProviders();
     expect(await query('fp')).toBe(false);
   });
-  // Unit regression for review 4327641928: real host registration must reach the
-  // proxy before the first request and read live grants. Previous tests only checked
-  // provider selection; minimum is a hosted session allowed one of two catalog models.
   it('binds live owner model authorization before routing hosted Claude requests', async () => {
     let allowedModel = MODEL;
     const sdkSessionId = randomUUID();

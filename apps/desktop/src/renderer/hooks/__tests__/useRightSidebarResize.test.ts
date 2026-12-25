@@ -1,16 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * useRightSidebarResize 单测(B1b-1:布局树全局持久化)
- * ---------------------------------------------------------------------------
- * 覆盖:树 → fraction → width 读取链、松手/复位写回树、layout:changed 订阅刷新、
- * 旧 localStorage 键的一次性迁移(:last 迁入树 + 全量清键 + memo 幂等)。
- *
- * 拖拽 PointerEvent 流 (handleDragStart → pointermove → pointerup) 涉及 document 全局
- * listener,在 jsdom 下需要手工 dispatch 模拟,可读性差;这里测 fraction → width
- * 换算 + reset + 订阅 + 迁移,覆盖本次改造的核心点。
- */
-
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -23,14 +12,9 @@ import {
 } from '../useRightSidebarResize';
 import { RSB_FRACTION_KEY_PREFIX, RSB_FRACTION_LAST_KEY } from '@/lib/sessionLayoutPrefs';
 
-/** 选 2000 让 fraction ∈ [0.1, 0.8] 不会被双侧下限 clamp(maxWidth = 2000−400 = 1600)。 */
 const AVAIL = 2000;
 const DEFAULT_FRACTION = 0.5;
 
-/**
- * jsdom 自带的 localStorage 在当前 vitest 版本下实现不完整,换成带 length/key 的
- * 最小 stub(迁移逻辑要遍历全部 key,length/key 是必须的)。
- */
 class MemLocalStorage {
   private store = new Map<string, string>();
   get length(): number {
@@ -53,7 +37,6 @@ class MemLocalStorage {
   }
 }
 
-/** 内存版 electronAPI.layout stub:getStateSync / set / onChanged 全链路可断言。 */
 function makeLayoutApiStub(initial?: Layout) {
   let layout = initial ?? createDefaultLayout();
   const listeners = new Set<(payload: { layout: Layout }) => void>();
@@ -77,7 +60,6 @@ function makeLayoutApiStub(initial?: Layout) {
   return {
     api,
     getLayout: () => layout,
-    /** 模拟外部写方(dev 工具 / 其它窗口)直接换树并广播。 */
     externalSet: (next: Layout) => {
       layout = next;
       for (const cb of listeners) cb({ layout });
@@ -85,7 +67,6 @@ function makeLayoutApiStub(initial?: Layout) {
   };
 }
 
-/** 造一棵指定 right-tabs fraction 的树。 */
 function layoutWithRightFraction(fraction: number): Layout {
   const layout = createDefaultLayout();
   const split = layout.content as Extract<Layout['content'], { type: 'split' }>;
@@ -134,9 +115,6 @@ describe('useRightSidebarResize(树驱动宽度)', () => {
     expect(result.current.width).toBe(Math.round(0.7 * AVAIL));
   });
 
-  // resetWidth 已随私有把手拆除:复位语义 = 引擎分割线双击(RootDivider),
-  // 由 layoutTree 的 transferSplitFraction 单测锁定,不再经本 hook。
-
   it('树里没有 right-tabs(单 pane content)→ 落渲染兜底默认', () => {
     const solo = createDefaultLayout();
     (solo as { content: unknown }).content = {
@@ -151,7 +129,6 @@ describe('useRightSidebarResize(树驱动宽度)', () => {
   });
 
   it('fraction 过小时宽度 clamp 到最小宽', () => {
-    // 树上 0.1(MIN_FRACTION)× 2000 = 200 < 280 → clamp 到 280。
     layoutStub.externalSet(layoutWithRightFraction(0.1));
     const { result } = renderHook(() => useRightSidebarResize(AVAIL));
     expect(result.current.width).toBeGreaterThanOrEqual(RIGHT_SIDEBAR_MIN_WIDTH);
@@ -201,7 +178,6 @@ describe('migrateLegacyRsbFraction(旧 localStorage → 树,一次性)', () => {
     expect(localStorage.getItem(`${RSB_FRACTION_KEY_PREFIX}session-a`)).toBeNull();
     expect(localStorage.getItem(`${RSB_FRACTION_KEY_PREFIX}session-b`)).toBeNull();
     expect(localStorage.getItem('unrelated-key')).toBe('keep-me');
-    // 迁移值已写树
     const ref = findSplitChildByPanelKind(layoutStub.getLayout(), 'right-tabs');
     expect(ref?.fraction).toBeCloseTo(0.65);
   });
@@ -221,9 +197,7 @@ describe('migrateLegacyRsbFraction(旧 localStorage → 树,一次性)', () => {
   it('memo 幂等:第二次调用直接吃缓存(StrictMode 双跑不会误判无旧值)', () => {
     localStorage.setItem(RSB_FRACTION_LAST_KEY, '0.65');
     expect(migrateLegacyRsbFraction()).toBeCloseTo(0.65);
-    // 键已被第一次调用清掉,但 memo 仍返回迁移值
     expect(migrateLegacyRsbFraction()).toBeCloseTo(0.65);
-    // 树只写一次
     expect(layoutStub.api.set).toHaveBeenCalledTimes(1);
   });
 

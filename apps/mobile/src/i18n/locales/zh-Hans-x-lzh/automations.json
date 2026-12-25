@@ -6,6 +6,7 @@
   "offline": "离线",
   "searchPlaceholder": "寻访自运",
   "partialLoadError": "未能自 {{devices}} 录得自运名册。",
+  "expiredRetention": "期满七日，自动清除此项及运行记录，所系任务仍存。若有未阅之败报，暂缓清理。",
   "projectManagedHint": "此自运由项目典籍所辖，请于电脑之项目文书内修葺。",
   "a11y": {
     "chooseComputer": "择电脑以筛",
@@ -52,7 +53,11 @@
     "expandPrompt": "展全文",
     "collapsePrompt": "收起",
     "loadMoreRuns": "载更多往绩",
-    "loadConfigError": "未能载取全备设置，请重试。"
+    "runsCapped": "仅示近 {{count}} 次施行之录。",
+    "loadConfigError": "未能载取全备设置，请重试。",
+    "groupDelivery": "发往群聊",
+    "groupSenderAssistant": "@{{appName}}",
+    "groupSenderBot": "同伴"
   },
   "form": {
     "createTitle": "新立自运",
@@ -85,11 +90,15 @@
     "workingDirPlaceholder": "/path/to/project",
     "options": "行止",
     "persistentSession": "续用同一差事",
-    "silentWhenIdle": "无变则静默",
-    "optionsHint": "续用差事可承前文；无变静默可免频扰。",
+    "silentWhenIdle": "默行",
+    "optionsHint": "续用差事可承前文。默行之时，事成则常不告、不转。AI 可请告。",
     "save": "存此修订",
     "create": "立此自运",
     "saving": "存录中…",
+    "unsavedTitle": "弃所改乎？",
+    "unsavedBody": "君之所改尚未存之。",
+    "keepEditing": "继续编辑",
+    "discard": "弃所改",
     "selectComputerRequired": "请先择一在线电脑。",
     "invalidTime": "请入正时刻（HH:MM）。",
     "selectTime": "行时",

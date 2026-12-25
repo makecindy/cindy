@@ -4,12 +4,17 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const fixture = vi.hoisted(() => ({ root: '', packaged: true }));
-vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
+const fixture = vi.hoisted(() => ({
+  root: '', packaged: true, reportFatal: vi.fn(),
+  log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+vi.mock('../../logger', () => ({ createLogger: () => fixture.log }));
 vi.mock('../../userDataPath.js', () => ({ userDataPath: () => fixture.root }));
 vi.mock('../../host-client-mode.js', () => ({ isHostClientMode: () => false }));
 vi.mock('../../cindy-make/versionRuntimeIdentity.js', () => ({ isCindyPersonalRuntime: () => false }));
-vi.mock('../hostUi.js', () => ({ localDbHostUi: () => ({ isPackaged: () => fixture.packaged, showMessageBoxSync: () => 1 }) }));
+vi.mock('../hostUi.js', () => ({ localDbHostUi: () => ({
+  isPackaged: () => fixture.packaged, showMessageBoxSync: () => 1, reportFatal: fixture.reportFatal,
+}) }));
 vi.mock('../betterSqliteFactory', () => ({ createBetterSqliteDatabase: vi.fn((file: string) => new Database(file)) }));
 vi.mock('../registerCjkSeg', () => ({ ensureCjkFtsTempTriggersInstalled: () => undefined }));
 vi.mock('../migrate', () => ({ getDrizzleDir: () => fixture.root, prepareBackupDiskSpace: vi.fn(), pruneMigrationBackupsToBudget: vi.fn(), runMigrations: vi.fn() }));
@@ -32,7 +37,8 @@ vi.mock('../schemaStartupPolicy', () => ({ runSchemaStartupPolicy: vi.fn(async (
 vi.mock('../dbSlimmingWorkerClient', () => ({ deferReleaseUntilDbSlimmingWorkerTermination: () => false }));
 vi.mock('../modelDefaultsProfile', () => ({ ownerDatabasePath: (root: string, user: string) => path.join(root, `${user}.db`), prepareModelDefaultsProfile: vi.fn() }));
 vi.mock('../../devStartupStatus', () => ({ recordDesktopDevLocalDbStartupResult: vi.fn() }));
-import { backupDb } from '../backup';
+import { backupDb, tryRestoreWithFallback } from '../backup';
+import { prepareModelDefaultsProfile } from '../modelDefaultsProfile';
 import { detectSchemaDrift } from '../schemaDriftDetector';
 import { reconcileKnownEquivalentMigrationHashes } from '../schemaDriftCompatibility';
 import { repairSchemaDriftWithBackup } from '../schemaDriftRepair';
@@ -47,14 +53,9 @@ import { cleanupStaleOrcaLeadIndex } from '../orcaStaleIndexCleanup';
 import { acquireSchemaStartupLease } from '../schemaMigrationLease';
 import type { CreateDbClientOptions, DbClient } from '../client/DbClient';
 
-// #11401 / standard unit: actual index.ensureReady/native pragma/timer/close.
-// Client-facade tests miss main's maintenance SQL. A quarantine signal must
-// stop periodic and normal-teardown optimize, while healthy close keeps it.
-// All startup maintenance/leases are isolated ports; only the exclusively
-// created mkdtemp database is opened. Separate file isolates index singleton
-// state/mocks from the inproc factory regression. No migration/App claim.
-describe('main native connection quarantine', () => {
+describe('main native connection startup and quarantine', () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     fixture.packaged = true;
     fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-optimize-quarantine-'));
     vi.useFakeTimers();
@@ -64,6 +65,148 @@ describe('main native connection quarantine', () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
     fs.rmSync(fixture.root, { recursive: true, force: true });
+  });
+
+  function failFirstOpen(code: string) {
+    const started = Promise.withResolvers<void>();
+    vi.mocked(createBetterSqliteDatabase).mockImplementationOnce(() => {
+      started.resolve();
+      throw Object.assign(new Error('disk I/O error'), { code });
+    });
+    return started.promise;
+  }
+
+  it('retries only opening and closes a partially initialized connection before the next attempt', async () => {
+    const started = failFirstOpen('SQLITE_IOERR_READ');
+    const partial = new Database(':memory:');
+    vi.spyOn(partial, 'pragma').mockImplementationOnce(() => {
+      throw Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR_TRUNCATE' });
+    });
+    vi.mocked(createBetterSqliteDatabase).mockReturnValueOnce(partial);
+    const pending = runtime.ensureReady('synthetic-owner');
+    await started;
+    await vi.advanceTimersByTimeAsync(249);
+    expect(createBetterSqliteDatabase).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(partial.open).toBe(false);
+    await vi.advanceTimersByTimeAsync(749);
+    expect(createBetterSqliteDatabase).toHaveBeenCalledTimes(2);
+    expect(runSchemaStartupPolicy).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(pending).resolves.toEqual({ ready: true });
+    expect(createBetterSqliteDatabase).toHaveBeenCalledTimes(3);
+    expect(prepareModelDefaultsProfile).toHaveBeenCalledOnce();
+    expect(acquireSchemaStartupLease).toHaveBeenCalledOnce();
+    expect(runSchemaStartupPolicy).toHaveBeenCalledOnce();
+    expect(fixture.reportFatal).not.toHaveBeenCalled();
+    expect(tryRestoreWithFallback).not.toHaveBeenCalled();
+    expect(fixture.log.warn.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+      { event: 'localDb.open.retry', attempt: 1, sqliteCode: 'SQLITE_IOERR_READ', retryDelayMs: 250 },
+      { event: 'localDb.open.retry', attempt: 2, sqliteCode: 'SQLITE_IOERR_TRUNCATE', retryDelayMs: 750 },
+    ]);
+    expect(fixture.log.info).toHaveBeenCalledWith(expect.stringContaining('localDb.open.recovered'));
+  });
+
+  it('reports the final SQLite failure once and releases the lease after two retries', async () => {
+    const release = vi.fn();
+    vi.mocked(acquireSchemaStartupLease).mockResolvedValueOnce({
+      acquired: true, kind: 'writer', newlyAcquired: true, lease: { kind: 'writer', release },
+    });
+    const started = failFirstOpen('SQLITE_IOERR_SHMOPEN');
+    const fail = () => { throw Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR_SHMMAP' }); };
+    vi.mocked(createBetterSqliteDatabase).mockImplementationOnce(fail).mockImplementationOnce(fail);
+    const pending = runtime.ensureReady('synthetic-owner');
+    await started;
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fixture.reportFatal).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(pending).resolves.toEqual({ ready: false, error: { code: 'DB_INIT_FAILED', message: 'disk I/O error' } });
+    expect(createBetterSqliteDatabase).toHaveBeenCalledTimes(3);
+    expect(fixture.reportFatal).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+    expect(runSchemaStartupPolicy).not.toHaveBeenCalled();
+    expect(tryRestoreWithFallback).not.toHaveBeenCalled();
+    expect(fixture.log.error).toHaveBeenCalledWith(JSON.stringify({
+      event: 'localDb.open.failed', attempt: 3, sqliteCode: 'SQLITE_IOERR_SHMMAP',
+    }));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['SQLITE_FULL', 'SQLITE_READONLY', 'SQLITE_BUSY', 'SQLITE_IOERR', 'SQLITE_IOERR_WRITE',
+    'SQLITE_IOERR_CORRUPTFS', 'SQLITE_IOERR_READ_PRIVATE'])('does not retry %s based on message text', async code => {
+    failFirstOpen(code);
+    await expect(runtime.ensureReady('synthetic-owner')).resolves.toMatchObject({
+      ready: false, error: { code: 'DB_INIT_FAILED' },
+    });
+    expect(createBetterSqliteDatabase).toHaveBeenCalledOnce();
+    expect(fixture.log.error).toHaveBeenCalledWith(JSON.stringify({
+      event: 'localDb.open.failed', attempt: 1, sqliteCode: code.endsWith('_PRIVATE') ? 'UNKNOWN' : code,
+    }));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops retrying and uses the existing recovery path if the next open detects corruption', async () => {
+    const started = failFirstOpen('SQLITE_IOERR_READ');
+    vi.mocked(createBetterSqliteDatabase).mockImplementationOnce(() => {
+      throw Object.assign(new Error('bad page'), { code: 'SQLITE_CORRUPT' });
+    });
+    const pending = runtime.ensureReady('synthetic-owner');
+    await started;
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(pending).resolves.toMatchObject({ ready: false, error: { code: 'DB_CORRUPT_NO_BACKUP' } });
+    expect(tryRestoreWithFallback).toHaveBeenCalledOnce();
+    expect(createBetterSqliteDatabase).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not reopen or restore a database quarantined during backoff', async () => {
+    const owner = 'synthetic-owner';
+    const started = failFirstOpen('SQLITE_IOERR_LOCK');
+    const pending = runtime.ensureReady(owner);
+    await started;
+    const failure = Object.assign(new Error('bad page'), { code: 'SQLITE_CORRUPT' });
+    runtime.markRuntimeDbCorrupt(owner, failure);
+    const rejected = expect(pending).rejects.toBe(failure);
+    await vi.advanceTimersByTimeAsync(250);
+    await rejected;
+    expect(createBetterSqliteDatabase).toHaveBeenCalledOnce();
+    expect(tryRestoreWithFallback).not.toHaveBeenCalled();
+    expect(fixture.reportFatal).not.toHaveBeenCalled();
+    runtime.closeDb({ skipOptimize: true, recoverRuntimeCorruptionForUserId: owner });
+  });
+
+  it.each(['close', 'owner-change'])('cancels pending retries on %s without a fatal dialog', async reason => {
+    const started = failFirstOpen('SQLITE_IOERR_RDLOCK');
+    let current = true;
+    const run = createOwnerEnsureCoordinator({
+      isOwnerCurrent: () => current, ensureReady: runtime.ensureReady, discardReadyOwner: vi.fn(),
+    });
+    const pending = run('synthetic-owner');
+    await started;
+    if (reason === 'close') runtime.closeDb();
+    else current = false;
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(pending).resolves.toMatchObject({ ready: false, error: { code: 'DB_INIT_FAILED' } });
+    expect(createBetterSqliteDatabase).toHaveBeenCalledOnce();
+    expect(fixture.reportFatal).not.toHaveBeenCalled();
+    expect(runSchemaStartupPolicy).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not create a blank database if the original disappears during backoff', async () => {
+    const owner = 'synthetic-owner';
+    const file = runtime.getDbPathForUser(owner);
+    new Database(file).close();
+    const started = failFirstOpen('SQLITE_IOERR_READ');
+    const pending = runtime.ensureReady(owner);
+    await started;
+    fs.renameSync(file, file + '.moved');
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(pending).resolves.toMatchObject({ ready: false, error: { code: 'DB_INIT_FAILED' } });
+    expect(createBetterSqliteDatabase).toHaveBeenCalledOnce();
+    expect(fs.existsSync(file)).toBe(false);
+    expect(fixture.reportFatal).toHaveBeenCalledOnce();
+    expect(tryRestoreWithFallback).not.toHaveBeenCalled();
   });
   it.each([false, true])('stops maintenance SQL after quarantine, preserving healthy optimize (corrupt=%s)', async corrupt => {
     await expect(runtime.ensureReady('synthetic-owner')).resolves.toEqual({ ready: true });
@@ -77,8 +220,6 @@ describe('main native connection quarantine', () => {
     expect(pragma).toHaveBeenCalledTimes(corrupt ? 0 : 2);
     expect(db.open).toBe(false);
   });
-  // #11721 / unit: previous tests signalled corruption from a worker. Exercise
-  // the IPC reply when the native startup optimize itself reports a failure.
   it.each(['SQLITE_CORRUPT', 'SQLITE_BUSY'])('handles %s from optimize during explicit reopen', async code => {
     const owner = 'synthetic-owner';
     await runtime.ensureReady(owner);
@@ -106,14 +247,11 @@ describe('main native connection quarantine', () => {
       await expect(reply()).resolves.toEqual(failure);
       expect(onReady).not.toHaveBeenCalled();
       expect(vi.getTimerCount()).toBe(0);
-      // The next native open sees healthy data, as after external restoration.
       recover();
     }
     await expect(reply()).resolves.toEqual({ ready: true });
     expect(onReady).toHaveBeenCalledOnce();
   });
-  // The original late-handle test spied only after startup SQL had run. Observe
-  // the actual native factory before the passive open, including lease waits.
   it('blocks passive startup SQL after worker corruption with no main handle', async () => {
     const owner = 'synthetic-owner';
     await runtime.ensureReady(owner);
@@ -135,19 +273,18 @@ describe('main native connection quarantine', () => {
     try {
       await manager.ensure(owner, {});
       runtime.closeDb({ preserveSchemaMigrationLease: true });
-      await manager.prepareForEnsure(owner); // Already admitted before corruption.
+      await manager.prepareForEnsure(owner);
       failure = Object.assign(new Error('bad page'), { code: 'SQLITE_CORRUPT' });
       onCorruption!(failure);
       vi.mocked(createBetterSqliteDatabase).mockClear();
       await expect(runtime.ensureReady(owner)).rejects.toBe(failure);
       expect(createBetterSqliteDatabase).not.toHaveBeenCalled();
-      // Closing/switching a healthy different owner must not forget this file.
       await expect(runtime.ensureReady('healthy-owner')).resolves.toEqual({ ready: true });
       const healthyDb = runtime.getRawDb();
       await manager.dispose('owner-switch');
       await expect(runtime.ensureReady(owner)).rejects.toBe(failure);
       await manager.prepareForEnsure(owner, true);
-      expect(healthyDb.open).toBe(true); // Recovery must not close another owner.
+      expect(healthyDb.open).toBe(true);
       await expect(runtime.ensureReady(owner)).resolves.toEqual({ ready: true });
       expect(runtime.getRawDb().open).toBe(true);
     } finally {
@@ -181,7 +318,6 @@ describe('main native connection quarantine', () => {
       db = runtime.getRawDb();
       runtime.markRuntimeDbCorrupt(owner, failure);
       pragma = vi.spyOn(db, 'pragma');
-      // Same port invoked by the real policy after its awaited migration/drift.
       options.cleanupSchemaDdl();
       return { ready: true, compatibility: null };
     });
@@ -193,8 +329,6 @@ describe('main native connection quarantine', () => {
     runtime.closeDb({ skipOptimize: true, recoverRuntimeCorruptionForUserId: owner });
   });
 
-  // Real schema helpers, not policy-port substitutes: an online backup yields
-  // while the live worker can report corruption. Only exclusively synthetic DBs.
   it.each([false, true])('guards actual drift apply after backup (corrupt=%s)', async corrupt => {
     fixture.packaged = false;
     const owner = 'synthetic-owner';
@@ -224,12 +358,30 @@ describe('main native connection quarantine', () => {
     runtime.closeDb({ skipOptimize: true, recoverRuntimeCorruptionForUserId: owner });
   });
 
+  it.each(['SQLITE_BUSY', 'SQLITE_IOERR'])('keeps the migration failure reply and skips maintenance on close (%s)', async code => {
+    const owner = 'synthetic-owner';
+    const failure = Object.assign(new Error('migration failed'), { code });
+    const statements: string[] = [];
+    vi.mocked(runSchemaStartupPolicy).mockImplementationOnce(async () => {
+      const spy = vi.spyOn(runtime.getRawDb(), 'pragma');
+      spy.mockImplementation(statement => { statements.push(statement); });
+      throw failure;
+    });
+    expect(await runtime.ensureReady(owner)).toEqual({
+      ready: false, error: { code: 'MIGRATE_FAILED', message: 'migration failed' },
+    });
+    expect(statements).toEqual([]);
+    expect(await runtime.ensureReady(owner)).toEqual({ ready: true });
+  });
+
   it.each([false, true])('guards actual migration replay after backup (corrupt=%s)', async corrupt => {
     const actual = await vi.importActual<typeof import('../migrate')>('../migrate');
     const drizzleDir = path.join(fixture.root, 'drizzle');
     fs.mkdirSync(drizzleDir);
-    // Synthetic migration input only; never modifies the repository chain.
-    fs.writeFileSync(path.join(drizzleDir, '0111_fixture.sql'), 'CREATE TABLE synthetic_guard(id INTEGER);');
+    fs.writeFileSync(
+      path.join(drizzleDir, '0111_fixture.sql'),
+      'CREATE TABLE synthetic_guard(id INTEGER); INSERT INTO synthetic_guard VALUES (1);',
+    );
     configureMigrationRuntime({ drizzleDir, isPackaged: true });
     const file = path.join(fixture.root, 'migration.db');
     const db = new Database(file);
@@ -244,8 +396,68 @@ describe('main native connection quarantine', () => {
       finishBackup('NO_DB_TO_BACKUP');
       await result;
       expect(db.prepare("SELECT name FROM sqlite_master WHERE name='synthetic_guard'").get()).toEqual(corrupt ? undefined : { name: 'synthetic_guard' });
-      expect(db.open).toBe(true); // A quarantine rejection must not restore/replace files.
+      expect(db.open).toBe(true);
     } finally { db.close(); }
+  });
+
+  it('reconciles stale async ask_user rows before releasing the writer lease', async () => {
+    const owner = 'synthetic-owner';
+    const file = path.join(fixture.root, `${owner}.db`);
+    const insertRow = (target: Database.Database, id: string, requestId: string, createdAt: number) => {
+      target.prepare(
+        'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      ).run(
+        id,
+        id,
+        's1',
+        'ask_user',
+        JSON.stringify({ requestId, delivery: 'async', status: 'pending', answers: null }),
+        createdAt,
+      );
+    };
+    const seed = new Database(file);
+    try {
+      seed.exec(`
+        CREATE TABLE messages (
+          id TEXT PRIMARY KEY,
+          client_id TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          content TEXT NOT NULL,
+          tool_use_id TEXT,
+          agent_meta TEXT,
+          agent_kind TEXT,
+          created_at INTEGER NOT NULL,
+          rewind_at INTEGER
+        );
+      `);
+      insertRow(seed, 'stale-before-open', 'async-stale-1', 1000);
+    } finally {
+      seed.close();
+    }
+
+    const release = vi.fn(() => {
+      const peer = new Database(file);
+      try {
+        insertRow(peer, 'live-after-release', 'async-live-1', 2000);
+      } finally {
+        peer.close();
+      }
+    });
+    vi.mocked(acquireSchemaStartupLease).mockResolvedValueOnce({
+      acquired: true,
+      kind: 'writer',
+      newlyAcquired: true,
+      lease: { kind: 'writer', release },
+    });
+
+    await expect(runtime.ensureReady(owner)).resolves.toEqual({ ready: true });
+    expect(release).toHaveBeenCalledOnce();
+    const db = runtime.getRawDb();
+    const statusOf = (id: string) =>
+      (JSON.parse((db.prepare('SELECT content FROM messages WHERE id = ?').get(id) as { content: string }).content) as { status: string }).status;
+    expect(statusOf('stale-before-open')).toBe('cancelled');
+    expect(statusOf('live-after-release')).toBe('pending');
   });
 
 });

@@ -7,7 +7,6 @@ import { EMPTY_MODEL_CATALOG_OVERRIDES, sanitizeModelCatalogOverrides } from '..
 import { parseCachedXaiModels, parseXaiAccountModels } from '../model-discovery/xai-models.js';
 
 const observedAt = '2026-09-24T12:00:00.000Z';
-// The API shape is real; this deliberately unseen ID guards against per-model branches.
 const account = { data: [{ id: 'grok-4.8', name: 'Grok 4.8', context_window: 600_000,
   api_backend: 'responses', reasoning_efforts: ['xhigh', 'high', 'medium', 'low'], reasoning_effort: 'high' }] };
 const details = { models: [{ id: 'grok-4.8', input_modalities: ['text', 'image'], output_modalities: ['text'],
@@ -66,7 +65,6 @@ describe('xAI API sync through the actual picker import', () => {
     const catalog = structuredClone(BUNDLED_CATALOG);
     const xai = catalog.providers.find(p => p.id === 'xai')!;
     for (const agent of ['claude-code', 'codex', 'pi'] as const) {
-      // Older server catalogs also lack the valid 4.7 mapping; bundled fallback must still work.
       for (const model of xai.models[agent]!) {
         delete model.fastModelId;
         if (source === 'catalog' && model.id.endsWith('grok-4.6')) model.supportsFastMode = true;
@@ -116,7 +114,6 @@ describe('xAI API sync through the actual picker import', () => {
   it('imports verified 4.7 Fast execution and exact tariffs without giving 4.6 a Fast mapping', () => {
     const members = ['grok-4.7', 'grok-4.7-build-fast', 'grok-4.6'].map(id => ({ ...account.data[0], id, name: id }));
     const candidate = build({ data: members }, { models: ['grok-4.7', 'grok-4.6'].map(id => ({ ...details.models[0], id })) });
-    // Old readers ignore fastModelId; the serialized artifact must not make them send priority.
     for (const models of Object.values(candidate.catalog.providers.find(p => p.id === 'xai')!.models)) {
       expect(models!.find(m => m.id === 'grok-4.7' || m.id === 'xai/grok-4.7')!.supportsFastMode).not.toBe(true);
     }

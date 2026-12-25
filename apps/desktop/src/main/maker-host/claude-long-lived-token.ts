@@ -1,16 +1,3 @@
-/**
- * claude-long-lived-token —— 把官方 `claude setup-token` 生成的长期令牌放进该账号自己的
- * Claude 配置目录,或从那里拿掉。只有官方 CLI 读它:
- *
- *   - macOS / Linux:账号目录下的 `cindy-long-lived-token`(仅本人可读)。拉起 CLI 时把这个
- *     文件的句柄交给它(maker-core claudeLongLivedTokenFile),所有任务类型都拿得到,终端里的
- *     `claude` 不受影响。
- *   - Windows:CLI 读不了继承来的句柄(它走 /dev/fd),令牌写进该账号用户设置文件的 `env`,
- *     由 CLI 加载用户设置时自己读;不加载用户设置的任务(设备托管、隔离伙伴)读不到它。
- *
- * 写入方只在生成令牌那一次经手它(claude-setup-token.ts),这里不提供读取令牌的入口。
- */
-
 import { randomBytes } from 'node:crypto';
 import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -20,9 +7,7 @@ import { CLAUDE_LONG_LIVED_TOKEN_FILE, claudeConfigDirectory } from '@cindy/make
 const TOKEN_ENV_KEY = 'CLAUDE_CODE_OAUTH_TOKEN';
 
 export interface PendingClaudeLongLivedToken {
-  /** Confirm the written token and remove any temporary backup of the previous one. */
   commit(): Promise<void>;
-  /** Restore the previous token (or remove the newly written one if none existed). */
   rollback(): Promise<void>;
 }
 
@@ -38,7 +23,6 @@ async function writePrivateFile(file: string, contents: string): Promise<void> {
   }
 }
 
-/** The account's user settings as an object; a file that is not a JSON object is left alone. */
 async function readUserSettingsWithPresence(file: string): Promise<{ existed: boolean; settings: Record<string, unknown> }> {
   let raw: string;
   try {
@@ -77,11 +61,6 @@ async function backupExistingFile(file: string, backup: string): Promise<boolean
   }
 }
 
-/**
- * Write a new long-lived token while keeping a rollback path to any existing token until the
- * official CLI confirms the replacement. On POSIX the previous file is preserved via link/copy
- * without reading token bytes into memory.
- */
 export async function replaceClaudeLongLivedToken(
   configDir: string | undefined,
   token: string,
@@ -165,7 +144,6 @@ export async function saveClaudeLongLivedToken(
   await writePrivateFile(file, `${JSON.stringify({ ...settings, env: { ...settingsEnv(settings), [TOKEN_ENV_KEY]: token } }, null, 2)}\n`);
 }
 
-/** Returns whether a token was there to remove. The token stays valid at Anthropic until it expires. */
 export async function removeClaudeLongLivedToken(
   configDir: string | undefined,
   platform: NodeJS.Platform = process.platform,

@@ -1,9 +1,6 @@
 import Foundation
 import Security
 
-/// Restricted to Cindy's non-biometric Expo SecureStore connection slots. No secret
-/// values leave Keychain: updating only accessibility cannot overwrite refreshed values
-/// or resurrect entries removed by logout. The caller must check the CarPlay build flag.
 enum CindyCarPlayCredentialAccess {
   static func protection(for key: String) -> String? {
     if key == "xdt.mobile.deviceId"
@@ -12,17 +9,11 @@ enum CindyCarPlayCredentialAccess {
       return kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
     }
     if key == "cindy.mobile.auth.session.v1" || key == "cindy.mobile.auth.accounts.v1" {
-      // Existing login policy; backfill old installations, without changing backup semantics.
       return kSecAttrAccessibleAfterFirstUnlock as String
     }
     return nil
   }
 
-  /// iOS Keychain returns a default `SecAccessControl` (`accc`) for every item even when
-  /// only `kSecAttrAccessible` was set with no biometric/passcode flags. Accept `nil`, a
-  /// flagless `SecAccessControl` created with `SecAccessControlCreateWithFlags(..., [], ...)`,
-  /// or iOS Keychain's empty-constraints default `<SecAccessControlRef: <accessible>>`, and
-  /// reject any item carrying authentication or other ACL constraints.
   static func isUnconstrainedAccessControl(
     _ value: Any?,
     accessible: String,
@@ -50,7 +41,6 @@ enum CindyCarPlayCredentialAccess {
     }
   ) throws -> Bool {
     var foundDevice = false
-    // Expo tries these two services for non-authenticated items. Do not touch :auth.
     for service in ["app:no-auth", "app"] {
       let (status, items) = query([
         kSecClass as String: kSecClassGenericPassword,
@@ -69,7 +59,6 @@ enum CindyCarPlayCredentialAccess {
         if key == "xdt.mobile.deviceId" { foundDevice = true }
         let current = item[kSecAttrAccessible as String] as? String
         if current == target { continue }
-        // Do not weaken a biometric/passcode policy if a future writer introduces one.
         guard unlocked,
           let current,
           current == kSecAttrAccessibleWhenUnlocked as String
@@ -77,8 +66,6 @@ enum CindyCarPlayCredentialAccess {
           isUnconstrainedAccessControl(item[kSecAttrAccessControl as String], accessible: current) else {
           return false
         }
-        // Match the primary-key attributes used by expo-secure-store without kSecAttrAccessible
-        // in the search query, which can cause SecItemUpdate to miss or fail on iOS.
         var match: [String: Any] = [
           kSecClass as String: kSecClassGenericPassword,
           kSecAttrService as String: service,
@@ -91,8 +78,6 @@ enum CindyCarPlayCredentialAccess {
         guard changed == errSecSuccess || changed == errSecItemNotFound else { throw failure(changed) }
       }
     }
-    // New installs require an unlocked setup. The JS gate additionally reads the
-    // device ID, so metadata alone never counts as first-unlock/readability proof.
     return unlocked || foundDevice
   }
 

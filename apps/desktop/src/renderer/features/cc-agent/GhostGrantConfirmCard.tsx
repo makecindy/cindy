@@ -2,23 +2,6 @@ import { FileTypeTile } from '@/components/ui/file-type-tile';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Kbd } from '@/components/ui/kbd';
-/**
- * GhostGrantConfirmCard
- * ---------------------------------------------------------------------------
- * ghost_call 过户 workdir 外文件的确认卡片(kind='ghost_grant_confirm')。
- * 两层策略(2026-07-14 定案):workdir 内自动放行;workdir 外由 main 侧
- * GhostGrantConfirmBridge 推清单到这里,用户看清「哪个意识、哪些文件、
- * 什么路径」后点允许,main 才继续过户——决定权在点击上,模型点不了按钮。
- *
- * 展示要素:目标意识名 + 通道语义说明 + 逐条文件(图片带真实字节缩略预览,
- * 目录带文件数/总体积),完整绝对路径必须可见(知情授权的前提)。
- *
- * 视觉对齐 RenameSessionsConfirmCard(替换 ChatInput 的占位卡片)。
- *
- * Keyboard shortcuts:
- *   Ctrl/Cmd+Enter → 允许
- *   Esc            → 拒绝
- */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Folder, X } from 'lucide-react';
@@ -36,9 +19,7 @@ interface GhostGrantConfirmCardProps {
     requestId: string,
     result: { confirmed: true; allowDirs?: boolean } | { confirmed: false },
   ) => void;
-  /** SplitGroup / 非可见窗格传入 false，避免后台窗格响应 window 快捷键。 */
   shortcutsEnabled?: boolean;
-  /** 只读任务视图禁止点击或快捷键提交宿主文件授权。 */
   readOnly?: boolean;
 }
 
@@ -53,11 +34,8 @@ export function GhostGrantConfirmCard({
   const cardRef = useRef<HTMLFieldSetElement>(null);
   const actionsDisabled = readOnly || Boolean(pending.submitting);
   const showShortcutHint = !readOnly && shortcutsEnabled && isPaneFocused;
-  // 目录级授权勾选(仅 attachments 通道展示):允许的同时把文件所在目录记入
-  // 会话级记忆,同目录后续媒体文件免弹——跨调用批量任务只点一次。
   const [allowDirs, setAllowDirs] = useState(false);
 
-  // 同会话连续两次确认(新 requestId)时重置勾选,不让上一单的选择泄漏到下一单。
   useEffect(() => {
     setAllowDirs(false);
   }, [pending.requestId]);
@@ -146,9 +124,6 @@ export function GhostGrantConfirmCard({
         </Badge>
       </div>
 
-      {/* 文件清单:自适应高度,超出封顶滚动。上限 = 4 整行 + 半行(行高 ≈65px:
-          48px 缩略图 + py-2 + 分隔线)——刻意露出第 5 条的半截,让"还能往下滚"
-          一眼可见(整 4 条收边会看起来像全部内容)。 */}
       <div className="mt-3 max-h-[296px] overflow-y-auto rounded-lg border border-[var(--perm-code-border)] bg-[var(--perm-code-bg)]">
         {pending.items.map((item, idx) => (
           <div

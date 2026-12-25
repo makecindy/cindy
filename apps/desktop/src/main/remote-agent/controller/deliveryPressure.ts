@@ -1,4 +1,3 @@
-/** Peer-local admission after an actual unsent/backpressure failure. */
 export function isDeliveryBackpressure(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code;
   return code === 'BACKPRESSURE' || ((code === undefined || code === 'IPC_ERROR')
@@ -13,12 +12,6 @@ interface Delivery {
   stop(): void;
 }
 
-/**
- * All runs using one peer poller share pressure evidence. Healthy first sends
- * remain concurrent; after BACKPRESSURE only one queued RPC probes capacity.
- * Failed probes back off together, successful round trips drain the FIFO one
- * RPC at a time. No payloads, identities, retry counts or wire IDs are changed.
- */
 export class RemoteAgentDeliveryGate {
   private pressured = false;
   private delay = 500;
@@ -55,8 +48,6 @@ export class RemoteAgentDeliveryGate {
       return result;
     } catch (error) {
       if (isDeliveryBackpressure(error)) {
-        // Concurrent initial failures are one pressure episode, not twenty
-        // exponential-backoff steps. Only an admitted probe advances backoff.
         if (!this.pressured) {
           this.pressured = true;
           this.delay = 500;
@@ -88,8 +79,6 @@ export class RemoteAgentDeliveryGate {
       delivery.resolve(value);
     }, delivery.reject).finally(() => {
       this.running = false;
-      // An old first-send success cannot release a pressured backlog. Only a
-      // successful admitted probe with no remaining demand restores concurrency.
       if (succeeded && this.queue.size === 0) this.pressured = false;
       this.drain();
     });
