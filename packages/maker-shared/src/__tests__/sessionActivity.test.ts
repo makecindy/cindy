@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   getSessionArchivedActivityAt,
+  getSessionInboxActivityAt,
   isSessionErrorAttentionExpired,
   projectSessionActivity,
   SESSION_ERROR_ATTENTION_TTL_MS,
@@ -98,6 +99,14 @@ describe('session activity projection', () => {
     expect(getSessionArchivedActivityAt({ ...base, archivedAt: undefined, lastActivityAt: null })).toBe(base.userSendAt);
     expect(getSessionArchivedActivityAt({ updatedAt: base.updatedAt })).toBe(base.updatedAt);
     expect(getSessionArchivedActivityAt({ updatedAt: undefined })).toBeUndefined();
+  });
+
+  it('orders inbox tasks by delivery, user message, then creation, and ignores background row updates', () => {
+    const base = { lastActivityAt: 40, userSendAt: 30, createdAt: 10, updatedAt: 99 };
+    expect(getSessionInboxActivityAt(base)).toBe(40);
+    expect(getSessionInboxActivityAt({ ...base, lastActivityAt: null })).toBe(30);
+    expect(getSessionInboxActivityAt({ ...base, lastActivityAt: null, userSendAt: null })).toBe(10);
+    expect(getSessionInboxActivityAt({ ...base, lastActivityAt: undefined, userSendAt: null })).toBe(99);
   });
 
   it('expires error attention at the shared 4-hour boundary', () => {

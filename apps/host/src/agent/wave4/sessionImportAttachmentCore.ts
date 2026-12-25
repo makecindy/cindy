@@ -1,6 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { assertProjectRootSync, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import {
+  assertProjectRootSync,
+  resolvePersistedProjectRootSync,
+  sameProjectRootIdentity,
+  type ProjectRootIdentity,
+} from '@cindy/maker-core/at-resources';
 import { readAtResourceRootGrants } from '../../../../desktop/src/main/projectDirectoryStore.js';
 import type { BoundImportAttachment } from '../../../../desktop/src/main/session-import/sessionImportOwnership.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
@@ -34,18 +39,19 @@ export function bindSessionImportAttachment(file: string, assertWrite: () => voi
   for (let dir = parent; dir !== path.dirname(dir); dir = path.dirname(dir)) ancestors.push(dir);
   const grant = readAtResourceRootGrants(ancestors).find(entry => !entry.attachmentScope);
   if (!grant) return null;
+  let liveRoot: ProjectRootIdentity;
   try {
-    assertProjectRootSync(grant.root);
+    liveRoot = resolvePersistedProjectRootSync(grant.root);
   } catch {
     assertWrite();
     return null;
   }
-  const relative = path.relative(grant.root.path, parent);
+  const relative = path.relative(liveRoot.path, parent);
   if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return null;
-  const physicalParent = relative ? path.join(grant.root.canonical, relative) : grant.root.canonical;
+  const physicalParent = relative ? path.join(liveRoot.canonical, relative) : liveRoot.canonical;
   let pin: ReturnType<typeof pinDirectory>;
   try {
-    pin = pinDirectory(grant.root.canonical, physicalParent);
+    pin = pinDirectory(liveRoot.canonical, physicalParent);
   } catch {
     assertWrite();
     return null;
@@ -83,10 +89,9 @@ export function bindSessionImportAttachment(file: string, assertWrite: () => voi
       assertWrite();
       if (closed) authorityError();
       const activeGrant = findRegisteredRoot(grant.project);
-      if (!activeGrant || activeGrant.root.canonical !== grant.root.canonical) authorityError();
+      if (!activeGrant || !sameProjectRootIdentity(activeGrant.root, grant.root)) authorityError();
       try {
-        assertProjectRootSync(activeGrant.root);
-        assertProjectRootSync(grant.root);
+        assertProjectRootSync(liveRoot);
         const directory = fs.lstatSync(physicalParent, { bigint: true });
         if (fs.realpathSync.native(physicalParent) !== physicalParent || !sameStatIdentity(directory, pin.stat)) {
           authorityError();

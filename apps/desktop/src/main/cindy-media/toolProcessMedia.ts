@@ -1,3 +1,4 @@
+import { compressOutboundImage } from '../device-link/outboundImageCompress';
 import { ingestMedia } from './ingest';
 import { createToolProcessMedia, type ToolMediaPorts } from './toolProcessMediaCore';
 export type { ToolMediaOrigin } from './toolProcessMediaCore';
@@ -12,4 +13,5 @@ export const materializeToolProcessMedia = createToolProcessMedia({
     if (!remoteReader) throw new Error('Remote media service is not initialized');
     return remoteReader(...args);
   },
+  shrinkCommandImage: (buffer, mimeType) => compressOutboundImage(buffer, mimeType),
 });

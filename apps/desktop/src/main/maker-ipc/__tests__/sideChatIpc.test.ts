@@ -22,6 +22,7 @@ import { markAppContentWindow } from '../../windowFocusClassifier';
 import { configureOwnerContext } from '../../ownerContext';
 import { registerMakerForkIpc } from '../fork';
 import { MAKER_INVOKE } from '../channels';
+import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
 import { forkError } from '../../maker-orchestration/sessionBranchCreationCore';
 import { extractIpcError } from '../../../shared/ipcError';
 
@@ -122,9 +123,32 @@ describe('side chat IPC caller boundary', () => {
       message: 'Wait for the first completed reply',
     });
 
-    mocks.create.mockRejectedValueOnce(forkError('CODEX_FORK_STATE_UNAVAILABLE', 'codex archived'));
+    mocks.create.mockRejectedValueOnce(forkError('CODEX_FORK_STATE_UNAVAILABLE', 'codex archived at /private/path'));
     const codexFailed = await invokeFailure();
     expect(extractIpcError(new Error(codexFailed.message))).toEqual({
+      code: 'CODEX_FORK_STATE_UNAVAILABLE',
+      message: 'Native history state is unavailable',
+    });
+    expect(codexFailed.message).not.toContain('/private/path');
+
+    mocks.create.mockRejectedValueOnce(forkError('CODEX_FORK_STATE_UNAVAILABLE', CODEX_RESUME_NOT_READY_WIRE_MESSAGE));
+    const codexNotReady = await invokeFailure();
+    expect(extractIpcError(new Error(codexNotReady.message))).toEqual({
+      code: 'CODEX_FORK_STATE_UNAVAILABLE',
+      message: CODEX_RESUME_NOT_READY_WIRE_MESSAGE,
+    });
+
+    mocks.create.mockRejectedValueOnce(forkError('UNSUPPORTED_HISTORY', 'internal legacy boundary detail'));
+    const unsupportedHistory = await invokeFailure();
+    expect(extractIpcError(new Error(unsupportedHistory.message))).toEqual({
+      code: 'FORK_UNSUPPORTED_HISTORY',
+      message: 'Could not create a side chat from this history',
+    });
+    expect(unsupportedHistory.message).not.toContain('internal legacy boundary detail');
+
+    mocks.create.mockRejectedValueOnce(new Error('unexpected failure'));
+    const genericFailed = await invokeFailure();
+    expect(extractIpcError(new Error(genericFailed.message))).toEqual({
       code: 'PRECONDITION_FAILED',
       message: 'Could not create a side chat from this history',
     });

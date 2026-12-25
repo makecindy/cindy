@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { ModelSelector } from '../../../src/renderer/components/new-chat/ModelSelector';
-import type { Effort, ProviderView } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider, type Effort, type ProviderView } from '@cindy/model-providers';
 
 type Engine = 'cc' | 'codex' | 'pi';
 const model = (id: string, name: string, efforts: Effort[], defaultEffort: Effort, extra: Record<string, unknown> = {}) => ({
@@ -37,7 +37,22 @@ function providers(long: boolean): ProviderView[] {
 }
 const ready = { status: 'ready' as const, refresh: () => {} };
 
+function glmProviders(engine: unknown, noReasoning: boolean): ProviderView[] {
+  const agent = engine === 'cc' ? 'claude-code' : 'codex';
+  const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'aliyun-bailian-token-plan-cn')!;
+  const models = [
+    { id: 'glm-5.4', name: 'GLM-5.4', discoveredMetadata: noReasoning ? { supportsReasoning: false } : undefined },
+    { id: 'glm-5.3', name: 'GLM-5.3' },
+  ];
+  const provider = buildUserProvider({ id: 'token-plan', name: preset.name, runtimes: {
+    [agent]: { ...preset.runtimes[agent]!, catalogPresetId: preset.id, models },
+  } }, BUNDLED_CATALOG);
+  return [{ ...provider, connected: true }];
+}
+
 function Fixture({ data }: { data: Record<string, unknown> }) {
+  const catalog = useMemo(() => data.providerId === 'token-plan'
+    ? glmProviders(data.engine, data.noReasoning === true) : providers(data.long === true), [data]);
   const [current, setCurrent] = useState({
     providerId: String(data.providerId ?? 'openai'), modelId: String(data.modelId ?? 'gpt-6-astra'),
     effort: (data.effort ?? 'medium') as Effort, fast: false as boolean | 'ultrafast', engine: (data.engine ?? 'codex') as Engine,
@@ -78,7 +93,7 @@ function Fixture({ data }: { data: Record<string, unknown> }) {
           modelMemory={modelMemory}
           {...(remote ? { deviceId: 'studio' } : {})}
           quickConfig={{ device: remote ? { deviceId: 'studio', name: String(data.device) } : null }}
-          providersOverride={providers(data.long === true)} providersOverrideState={ready}
+          providersOverride={catalog} providersOverrideState={ready}
         />
       </div>
     </main>

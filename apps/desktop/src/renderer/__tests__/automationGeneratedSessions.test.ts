@@ -591,17 +591,10 @@ describe('automation-generated sessions', () => {
   });
 
   it('maps a focused schedule to the status bucket that can reveal it', () => {
-    const schedules = [
-      { id: 'active-schedule', status: 'active' },
-      { id: 'expired-schedule', status: 'expired' },
-      { id: 'paused-schedule', status: 'paused' },
-    ] as const;
-
-    expect(getFocusedScheduleStatusFilter(schedules, 'active-schedule')).toBe('active');
-    expect(getFocusedScheduleStatusFilter(schedules, 'expired-schedule')).toBe('active');
-    expect(getFocusedScheduleStatusFilter(schedules, 'paused-schedule')).toBe('paused');
-    expect(getFocusedScheduleStatusFilter(schedules, 'missing')).toBeNull();
-    expect(getFocusedScheduleStatusFilter(schedules, null)).toBeNull();
+    expect(getFocusedScheduleStatusFilter({ status: 'active' })).toBe('active');
+    expect(getFocusedScheduleStatusFilter({ status: 'expired' })).toBe('all');
+    expect(getFocusedScheduleStatusFilter({ status: 'paused' })).toBe('paused');
+    expect(getFocusedScheduleStatusFilter(undefined)).toBeNull();
   });
 
   it('shows all recent runs as rows in the default expanded view, consistent with show-all', () => {

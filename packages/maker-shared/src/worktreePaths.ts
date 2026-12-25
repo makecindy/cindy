@@ -78,11 +78,16 @@ function stripTrailingSeparators(value: string, allowBackslash: boolean): string
   return end === value.length ? value : value.slice(0, end);
 }
 
-function resolveWorktreeBase(
+interface ResolvedWorktreeContainer {
+  readonly base: string;
+  readonly rootEnd: number;
+}
+
+function resolveWorktreeContainer(
   value: string,
   containers: readonly (readonly string[])[],
   comparison: 'exact' | 'windows-insensitive',
-): string | null {
+): ResolvedWorktreeContainer | null {
   const allowBackslash = usesBackslashSeparator(value);
   const ignoreCase = comparison === 'windows-insensitive'
     && (allowBackslash || value.startsWith('//'));
@@ -102,22 +107,58 @@ function resolveWorktreeBase(
 
       const markerStart = segments[i].start;
       if (markerStart === 0) continue;
-      const base = stripTrailingSeparators(value.slice(0, markerStart), allowBackslash);
-      if (base === '') return value.slice(0, 1);
-      if (isDriveRoot(base)) return `${base}${value[markerStart - 1]}`;
-      return base;
+      let base = stripTrailingSeparators(value.slice(0, markerStart), allowBackslash);
+      if (base === '') base = value.slice(0, 1);
+      else if (isDriveRoot(base)) base = `${base}${value[markerStart - 1]}`;
+      const nameSegment = segments[i + container.length];
+      return { base, rootEnd: nameSegment.start + nameSegment.text.length };
     }
   }
   return null;
 }
 
-export function managedWorktreeBaseRepo(value: string): string | null {
-  return resolveWorktreeBase(value, MANAGED_WORKTREE_CONTAINERS, 'exact');
+function resolveWorktreeBase(
+  value: string,
+  containers: readonly (readonly string[])[],
+  comparison: 'exact' | 'windows-insensitive',
+): string | null {
+  return resolveWorktreeContainer(value, containers, comparison)?.base ?? null;
 }
 
-export function groupingWorktreeBaseRepo(value: string): string | null {
-  return resolveWorktreeBase(value, GROUPING_WORKTREE_CONTAINERS, 'windows-insensitive');
+function resolveWorktreeRoot(
+  value: string,
+  containers: readonly (readonly string[])[],
+  comparison: 'exact' | 'windows-insensitive',
+): string | null {
+  const resolved = resolveWorktreeContainer(value, containers, comparison);
+  return resolved ? value.slice(0, resolved.rootEnd) : null;
 }
+
+const REMEMBERED_PATH_LIMIT = 1024;
+
+export function rememberByPath<T extends string | null>(resolve: (path: string) => T): (path: string) => T {
+  const known = new Map<string, T>();
+  return (path) => {
+    const remembered = known.get(path);
+    if (remembered !== undefined) return remembered;
+    const resolved = resolve(path);
+    if (known.size >= REMEMBERED_PATH_LIMIT) known.clear();
+    known.set(path, resolved);
+    return resolved;
+  };
+}
+
+export const managedWorktreeBaseRepo = rememberByPath(
+  (path) => resolveWorktreeBase(path, MANAGED_WORKTREE_CONTAINERS, 'exact'),
+);
+
+export const groupingWorktreeBaseRepo = rememberByPath(
+  (path) => resolveWorktreeBase(path, GROUPING_WORKTREE_CONTAINERS, 'windows-insensitive'),
+);
+
+export const groupingWorktreeRoot = rememberByPath(
+  (path) => resolveWorktreeRoot(path, GROUPING_WORKTREE_CONTAINERS, 'windows-insensitive'),
+);
 
 export function collapseWorktreeDirForGrouping(value: string): string {
   return groupingWorktreeBaseRepo(value) ?? value;

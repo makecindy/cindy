@@ -39,6 +39,7 @@ export interface ProviderGroupRuntimePorts {
   readSubscriptionPoolModelAvailability: SubscriptionRuntime['readSubscriptionPoolModelAvailability'];
   getReceivedShares: ReceivedShares['getReceivedShares'];
   providerShareAccessEpoch: ReceivedShares['providerShareAccessEpoch'];
+  receivedShareRemoved(shareId: string): boolean;
   captureCatalogAccess: NonNullable<ProviderGroupDirectoryDeps['captureCatalogAccess']> | null;
   listLocalProviders(): Promise<ProviderView[]>;
   pluginGroups: PluginGroupLocalPorts | null;
@@ -328,6 +329,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
         }
         return parseOfferedPluginEngines(reply.result);
       },
+      receivedShareRemoved: (shareId) => ports.receivedShareRemoved(shareId),
       listReceivedShares: (options) => ports.getReceivedShares(options?.retainUnavailable ? { retainUnavailable: true } : undefined),
       isMobilePlatform: (platform) => isMobilePlatform(platform),
       captureCandidateScope: () => {

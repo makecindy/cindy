@@ -51,8 +51,10 @@ export type PendingFolder = string | { path: string; source: 'task' } | { path: 
 
 export interface UseAttachmentsReturn {
   attachments: AttachedFile[];
+  pendingImages?: readonly PendingImage[];
   hasAttachments: boolean;
-  addFiles: (fileList: FileList | readonly File[]) => Promise<void>;
+  addFiles: (fileList: FileList | readonly File[], options?: { onBeforeCommit?: () => void }) => Promise<void>;
+  getAttachmentsCount: () => number;
   addClipboardImage: (blob: Blob) => Promise<void>;
   rejections: AttachmentRejection[];
   dismissRejection: (id: string) => void;
@@ -68,6 +70,11 @@ export interface UseAttachmentsReturn {
   discardFiles: () => void;
   restoreFiles: (files: readonly AttachedFile[]) => AttachedFile[];
   clearFiles: () => void;
+}
+
+export interface PendingImage {
+  id: string;
+  name: string;
 }
 
 interface AttachmentDraftScope {
@@ -169,7 +176,10 @@ export function cleanupRemovedCachedImage(file: Pick<AttachedFile, 'url'> | unde
 export function useAttachments(sessionId?: string, draftKey?: string): UseAttachmentsReturn {
   const { t } = useTranslation();
   const [attachments, setAttachments] = useState<AttachedFile[]>([]);
+  const pendingRef = useRef(new Map<string, PendingImage & { scope: TrackedAttachmentScope }>());
+  const [pending, setPending] = useState<readonly (PendingImage & { scope: TrackedAttachmentScope })[]>([]);
   const attachmentsRef = useRef<AttachedFile[]>(attachments);
+  const committedAttachmentsRef = useRef<AttachedFile[]>(attachments);
   const mountedRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
@@ -221,7 +231,10 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     });
   }, []);
 
-  attachmentsRef.current = attachments;
+  if (committedAttachmentsRef.current !== attachments) {
+    committedAttachmentsRef.current = attachments;
+    attachmentsRef.current = attachments;
+  }
 
   const isAttachmentOperationScopeCurrent = useCallback(
     (scope: AttachmentOperationScope): boolean =>
@@ -249,11 +262,30 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     return { storageKey, liveScope, active };
   }, []);
 
+  const beginImage = useCallback((scope: TrackedAttachmentScope, name: string) => {
+    const id = crypto.randomUUID();
+    pendingRef.current.set(id, { id, name, scope });
+    setPending([...pendingRef.current.values()]);
+    return id;
+  }, []);
+
+  const finishImages = useCallback((scope?: TrackedAttachmentScope) => {
+    let changed = false;
+    for (const [id, image] of pendingRef.current) {
+      if (scope ? image.scope === scope : getAttachmentDestination(image.scope).liveScope) {
+        pendingRef.current.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) setPending([...pendingRef.current.values()]);
+  }, [getAttachmentDestination]);
+
   const settleAttachmentsForScope = useCallback(
-    (scope: TrackedAttachmentScope, items: readonly AttachedFile[]) => {
+    (scope: TrackedAttachmentScope, items: readonly AttachedFile[], onBeforeCommit?: () => void) => {
       if (items.length === 0) return;
       const { storageKey: destination, liveScope, active } = getAttachmentDestination(scope);
       if (liveScope) {
+        onBeforeCommit?.();
         appendAttachments(items);
         return { storageKey: destination };
       }
@@ -272,6 +304,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         },
         { silent: true, preserveRemoteOptimisticRecovery: true },
       );
+      onBeforeCommit?.();
       return { storageKey: destination };
     },
     [appendAttachments, getAttachmentDestination],
@@ -342,8 +375,8 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     }
   }, [getAttachmentDestination, pushScopedRejections, t]);
 
-  const settleUserAddedAttachments = useCallback((scope: TrackedAttachmentScope, files: readonly AttachedFile[], sources?: AddedAttachmentSources) => {
-    const destination = settleAttachmentsForScope(scope, files);
+  const settleUserAddedAttachments = useCallback((scope: TrackedAttachmentScope, files: readonly AttachedFile[], sources?: AddedAttachmentSources, onBeforeCommit?: () => void) => {
+    const destination = settleAttachmentsForScope(scope, files, onBeforeCommit);
     if (destination && sources && readPluginUiEntries('composer.attachment').length) {
       void withAttachmentDestination(scope, destination.storageKey, tracked => processAddedFiles(tracked, files, sources));
     }
@@ -386,6 +419,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
           attachments: attachmentsRef.current,
           quotes: existing?.quotes ?? [],
           botGroupQuote: existing?.botGroupQuote,
+          botGroupSelectionQuotes: existing?.botGroupSelectionQuotes,
           botGroupMentions: existing?.botGroupMentions,
           browserComments: existing?.browserComments ?? [],
           ...(existing?.botGroupEdit ? { botGroupEdit: existing.botGroupEdit } : {}),
@@ -441,6 +475,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         attachments,
         quotes: existing?.quotes ?? [],
         botGroupQuote: existing?.botGroupQuote,
+        botGroupSelectionQuotes: existing?.botGroupSelectionQuotes,
         botGroupMentions: existing?.botGroupMentions,
         browserComments: existing?.browserComments ?? [],
         ...(existing?.botGroupEdit ? { botGroupEdit: existing.botGroupEdit } : {}),
@@ -482,7 +517,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
   }, []);
 
   const readAddedFiles = useCallback(
-    async (operationScope: TrackedAttachmentScope, fileList: FileList | readonly File[]) => {
+    async (operationScope: TrackedAttachmentScope, fileList: FileList | readonly File[], onBeforeCommit?: () => void) => {
       const attachmentCountAtStart = attachmentsRef.current.length;
       setRejections([]);
       type RawFile = { name: string; path: string; size: number; file: File };
@@ -623,10 +658,14 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       const newAttachments: AttachedFile[] = [];
       const pluginSources = readPluginUiEntries('composer.attachment').length
         ? new Map<string, Blob>(rawFiles.map(raw => [raw.path, raw.file])) : undefined;
-      const currentSessionId = operationScope.sessionId;
+      const imageCacheKey = operationScope.sessionId ?? operationScope.storageKey;
+      const imageIds = new Map(valid.filter(item => item.category === 'image')
+        .map(item => [item, beginImage(operationScope, item.name)] as const));
 
       for (const item of valid) {
         if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) break;
+        const imageId = imageIds.get(item);
+        if (imageId && !pendingRef.current.has(imageId)) continue;
         const previousCount = pluginSources ? newAttachments.length : 0;
         let stagedAttachmentPath: string | null = null;
         try {
@@ -649,12 +688,12 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
             stagedAttachmentPath = staged.path;
           }
 
-          if (item.category === 'image') {
+          if (item.category === 'image' && imageId) {
             let cached: { url: string } | null = null;
-            if (currentSessionId) {
+            if (imageCacheKey) {
               try {
                 cached = await window.electronAPI.cacheImageFromPath({
-                  sessionId: currentSessionId,
+                  sessionId: imageCacheKey,
                   sourcePath: attachmentPath,
                   originalName: item.name,
                 });
@@ -664,14 +703,19 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
               }
             }
 
-            if (!cached && !isDataOwnerGenerationCurrent(operationScope.dataOwner)) {
+            if (!pendingRef.current.has(imageId)) {
+              cleanupRemovedCachedImage(cached ?? undefined);
+              cleanupStagedChatAttachmentFiles([{ path: stagedAttachmentPath ?? '' }]);
+              continue;
+            }
+            if (!cached?.url && !isDataOwnerGenerationCurrent(operationScope.dataOwner)) {
               cleanupStagedChatAttachmentFiles([{ path: stagedAttachmentPath ?? '' }]);
               break;
             }
 
-            if (cached) {
+            if (cached?.url) {
               newAttachments.push({
-                id: crypto.randomUUID(),
+                id: imageId,
                 name: item.name,
                 path: attachmentPath,
                 ext: item.ext,
@@ -686,6 +730,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
                 filePath: attachmentPath,
                 encoding: 'base64',
               });
+              if (!pendingRef.current.has(imageId)) continue;
               if (!result.success) {
                 cleanupStagedChatAttachmentFiles([{ path: stagedAttachmentPath ?? '' }]);
                 pushScopedRejections(operationScope, [
@@ -693,11 +738,11 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
                 ]);
                 continue;
               }
-              if (currentSessionId && isAttachmentOperationScopeCurrent(operationScope)) {
+              if (operationScope.sessionId && isAttachmentOperationScopeCurrent(operationScope)) {
                 toast.warning(t('logic.toasts.attachmentLocalCacheFailed'));
               }
               newAttachments.push({
-                id: crypto.randomUUID(),
+                id: imageId,
                 name: item.name,
                 path: attachmentPath,
                 ext: item.ext,
@@ -744,9 +789,14 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         }
       }
 
-      settleUserAddedAttachments(operationScope, newAttachments, pluginSources);
+      const ready = newAttachments.filter(file => {
+        if (file.category !== 'image' || pendingRef.current.has(file.id)) return true;
+        cleanupRemovedCachedImage(file);
+        return false;
+      });
+      settleUserAddedAttachments(operationScope, ready, pluginSources, onBeforeCommit);
     },
-    [isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
+    [beginImage, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
 
   const readClipboardImage = useCallback(
@@ -759,22 +809,23 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         'image/gif': '.gif',
         'image/webp': '.webp',
       };
-      const currentSessionId = operationScope.sessionId;
+      const imageCacheKey = operationScope.sessionId ?? operationScope.storageKey;
+      const timestamp = Date.now();
+      const imageId = beginImage(operationScope, `clipboard-${timestamp}${extMap[blob.type] ?? '.png'}`);
       try {
         const image = await resolveClipboardImageBytes(blob);
-        if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
+        if (!pendingRef.current.has(imageId) || !isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
         if (!image) throw new Error(t('logic.fileTypes.fileEmpty'));
         const { buffer } = image;
         const mimeType = image.blob.type || 'image/png';
         const ext = extMap[mimeType] ?? '.png';
-        const timestamp = Date.now();
         const name = `clipboard-${timestamp}${ext}`;
 
         let cached: { url: string } | null = null;
-        if (currentSessionId) {
+        if (imageCacheKey) {
           try {
             cached = await window.electronAPI.cacheImageFromBuffer({
-              sessionId: currentSessionId,
+              sessionId: imageCacheKey,
               buffer,
               mimeType,
               suggestedName: name,
@@ -785,18 +836,22 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
           }
         }
 
+        if (!pendingRef.current.has(imageId)) {
+          cleanupRemovedCachedImage(cached ?? undefined);
+          return;
+        }
         let base64: string | undefined;
         if (!cached?.url) {
           if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
           base64 = await blobToBase64(image.blob);
-          if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
+          if (!pendingRef.current.has(imageId) || !isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
           if (!base64) throw new Error(t('logic.fileTypes.fileEmpty'));
-          if (currentSessionId && isAttachmentOperationScopeCurrent(operationScope)) {
+          if (operationScope.sessionId && isAttachmentOperationScopeCurrent(operationScope)) {
             toast.warning(t('logic.toasts.attachmentLocalCacheFailed'));
           }
         }
         settleUserAddedAttachments(operationScope, [{
-          id: crypto.randomUUID(),
+          id: imageId,
           name,
           path: `clipboard://paste-${timestamp}`,
           ext,
@@ -807,6 +862,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
           originalName: name,
         }], buffer);
       } catch (err) {
+        if (!pendingRef.current.has(imageId)) return;
         pushScopedRejections(operationScope, [
           t('logic.toasts.attachmentPasteFailed', {
             message: err instanceof Error ? err.message : String(err),
@@ -814,27 +870,40 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         ]);
       }
     },
-    [isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
+    [beginImage, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
 
-  const addFiles = useCallback(async (fileList: FileList | readonly File[]) => {
+  const addFiles = useCallback(async (fileList: FileList | readonly File[], options?: { onBeforeCommit?: () => void }) => {
     const scope = attachmentOperationScopeRef.current;
     if (!isAttachmentDraftScopeActive(scope)) return;
-    await withAttachmentDestination(scope, scope.storageKey, tracked => readAddedFiles(tracked, fileList));
-  }, [readAddedFiles]);
+    await withAttachmentDestination(scope, scope.storageKey, async tracked => {
+      try { await readAddedFiles(tracked, fileList, options?.onBeforeCommit); }
+      finally { finishImages(tracked); }
+    });
+  }, [finishImages, readAddedFiles]);
+
+  const getAttachmentsCount = useCallback(() => attachmentsRef.current.length, []);
 
   const addClipboardImage = useCallback(async (blob: Blob) => {
     const scope = attachmentOperationScopeRef.current;
     if (!isAttachmentDraftScopeActive(scope)) return;
-    await withAttachmentDestination(scope, scope.storageKey, tracked => readClipboardImage(tracked, blob));
-  }, [readClipboardImage]);
+    await withAttachmentDestination(scope, scope.storageKey, async tracked => {
+      try { await readClipboardImage(tracked, blob); }
+      finally { finishImages(tracked); }
+    });
+  }, [finishImages, readClipboardImage]);
 
   const removeFile = useCallback((id: string) => {
+    if (pendingRef.current.delete(id)) {
+      setPending([...pendingRef.current.values()]);
+      return;
+    }
     const removed = attachmentsRef.current.find((f) => f.id === id);
     if (!removed?.cacheUrlShared) {
       cleanupRemovedCachedImage(removed);
     }
     if (removed) cleanupStagedChatAttachmentFiles([removed]);
+    attachmentsRef.current = attachmentsRef.current.filter((f) => f.id !== id);
     setAttachments((prev) => {
       const next = prev.filter((f) => f.id !== id);
       attachmentsRef.current = next;
@@ -867,6 +936,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
   }, []);
 
   const discardFiles = useCallback(() => {
+    finishImages();
     const current = attachmentsRef.current;
     for (const file of current) {
       if (!file.cacheUrlShared) cleanupRemovedCachedImage(file);
@@ -875,18 +945,22 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     setAttachments([]);
     attachmentsRef.current = [];
     setRejections([]);
-  }, []);
+  }, [finishImages]);
 
   const clearFiles = useCallback(() => {
+    finishImages();
     setAttachments([]);
     attachmentsRef.current = [];
     setRejections([]);
-  }, []);
+  }, [finishImages]);
 
+  const pendingImages = pending.filter(image => getAttachmentDestination(image.scope).liveScope);
   return {
     attachments,
+    pendingImages: pendingImages.length ? pendingImages : undefined,
     hasAttachments: attachments.length > 0,
     addFiles,
+    getAttachmentsCount,
     addClipboardImage,
     rejections,
     dismissRejection,

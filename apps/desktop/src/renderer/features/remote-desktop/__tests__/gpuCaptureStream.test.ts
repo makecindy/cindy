@@ -148,3 +148,25 @@ it('bounds native startup even if the first frame arrives before the IPC reply',
   expect(canvas()).toBeNull();
   expect(track.stop).toHaveBeenCalledOnce();
 });
+
+it('waits for a fresh GPU frame across hold and resume during in-place display swap', async () => {
+  stubCanvasCapture();
+  const stream = await gpuCaptureStream(
+    async () => {
+      queueMicrotask(() => canvas()!.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME)));
+      return true;
+    },
+    () => true,
+  );
+  stream.hold();
+  let resolved = false;
+  const resuming = stream.resume(500).then((ok) => {
+    resolved = true;
+    return ok;
+  });
+  await Promise.resolve();
+  expect(resolved).toBe(false);
+  canvas()!.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+  await expect(resuming).resolves.toBe(true);
+  stream.stop();
+});

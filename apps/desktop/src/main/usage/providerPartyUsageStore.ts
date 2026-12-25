@@ -300,6 +300,28 @@ export function createProviderPartyUsageStore(filePath: string, options: { now?:
       return { local: local[0] ?? null, devices: devices.sort(recent), relays: relays.sort(recent) };
     },
 
+    tokenSnapshot(providerId: string, days: number): {
+      available: boolean; windowStart: string; windowEnd: string; nextWindowAt: number;
+      models: Array<{ model: string; tokens: number }>;
+    } {
+      const at = now();
+      const start = localDay(at - days * 86_400_000);
+      const date = new Date(at);
+      const models = new Map<string, number>();
+      for (const row of load().values()) {
+        if (row.providerId !== providerId || (row.party !== 'local' && row.party !== 'device') || row.day < start) continue;
+        const tokens = row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheCreateTokens;
+        models.set(row.model, (models.get(row.model) ?? 0) + tokens);
+      }
+      return {
+        available: true,
+        windowStart: start,
+        windowEnd: localDay(at),
+        nextWindowAt: new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime(),
+        models: [...models].map(([model, tokens]) => ({ model, tokens })),
+      };
+    },
+
     history(providerId: string): ProviderPartyUsageHistory {
       const self: ProviderPartyDailyUsage = { lastUsedAt: null, days: [] };
       const relays = new Map<string, ProviderPartyDailyUsage & { deviceId: string }>();

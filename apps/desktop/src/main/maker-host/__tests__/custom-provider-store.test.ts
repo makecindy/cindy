@@ -108,7 +108,7 @@ describe('custom provider updates through the runtime database proxy', () => {
       } },
     });
 
-    const refresh = async (phase: 'initial' | 'timeout' | 'partial' | 'empty', price: number) => {
+    const refresh = async (phase: 'initial' | 'linked' | 'conflict' | 'timeout' | 'unfiltered' | 'error' | 'partial' | 'empty' | 'removed' | 'flagged', price: number) => {
       const ordinary = { data: ids.map(id => row(id, ['text'], price)) };
       const catalog = await collectModelDiscoveryPagesWithStatus(ordinary, catalogUrl, async url => {
         if (url.endsWith('=speech')) {
@@ -117,6 +117,17 @@ describe('custom provider updates through the runtime database proxy', () => {
         }
         if (phase === 'timeout' || url.endsWith('cursor=next')) throw new Error('image timeout');
         if (phase === 'partial') return { data: [row(ids[2], ['image'])], next_cursor: 'next' };
+        if (phase === 'unfiltered') return ordinary;
+        if (phase === 'error') return { error: { code: 503 }, data: [] };
+        if (phase === 'flagged') return { data: [row(ids[2], ['image'])], error: false };
+        if (phase === 'removed') return { data: [row(ids[1], ['image'])] };
+        if (phase === 'linked' || phase === 'conflict') {
+          const query = new URL(url).searchParams;
+          if (query.get('output_modalities') !== 'image') return ordinary;
+          if (query.has('page')) return { data: [row(ids[0], ['image'])] };
+          const next = phase === 'linked' ? '?page=2' : '?output_modalities=text&page=2';
+          return { data: [row(ids[1], ['image'])], links: { next } };
+        }
         return { data: phase === 'initial' ? ids.slice(0, 2).map(id => row(id, ['image'])) : [] };
       });
       const current = (await getCustomProvider(providerId))!;
@@ -145,9 +156,18 @@ describe('custom provider updates through the runtime database proxy', () => {
 
     const firstImages = [...ids.slice(0, 2)].sort();
     expect(await refresh('initial', 2)).toEqual({ complete: true, imageIds: firstImages });
+    expect(await refresh('linked', 2.25)).toEqual({ complete: true, imageIds: firstImages });
+    expect(await refresh('conflict', 2.5)).toEqual({ complete: false, imageIds: firstImages });
     expect(await refresh('timeout', 3)).toEqual({ complete: false, imageIds: firstImages });
+    expect(await refresh('unfiltered', 3.25)).toEqual({ complete: false, imageIds: firstImages });
+    expect(await refresh('error', 3.5)).toEqual({ complete: false, imageIds: firstImages });
     expect(await refresh('partial', 4)).toEqual({ complete: false, imageIds: [...ids.slice(0, 3)].sort() });
     expect(await refresh('empty', 5)).toEqual({ complete: false, imageIds: [] });
+    expect(await refresh('initial', 6)).toEqual({ complete: true, imageIds: firstImages });
+    expect(await refresh('removed', 7)).toEqual({ complete: true, imageIds: [ids[1]] });
+    expect(await refresh('flagged', 8)).toEqual({ complete: false, imageIds: [ids[1], ids[2]].sort() });
+    expect(await refresh('error', 9)).toEqual({ complete: false, imageIds: [ids[1], ids[2]].sort() });
+    expect(await refresh('removed', 10)).toEqual({ complete: true, imageIds: [ids[1]] });
   });
 
   it('restores Token Rhythm configuration and explicit model overrides after closing and reopening SQLite', async () => {
@@ -290,6 +310,35 @@ describe('custom provider updates through the runtime database proxy', () => {
     } finally {
       clearCurrentDbClient(worker);
       await worker.dispose();
+    }
+  });
+  it('keeps an explicit decision model type and System One protocol through storage and catalog building', async () => {
+    mountDb();
+    const config: CustomProviderConfig = {
+      id: 'local-system-one', name: 'Local System One', auth: { method: 'apiKey' },
+      runtimes: { codex: {
+        baseUrl: 'http://127.0.0.1:18743/v1', wireProtocol: 'openai-responses', headers: { Authorization: 'Bearer fixture' },
+        models: [{ id: 'system-one-local', name: 'System One', mode: 'evaluation', nativeApi: 'typesafe-system-one' }],
+      } },
+    };
+    try {
+      expect(validateCustomProviderConfig(config)).toEqual({ ok: true });
+      await createCustomProvider(config);
+      const restored = (await getCustomProvider(config.id))!;
+      expect(restored.runtimes.codex!.models[0]).toMatchObject({
+        id: 'system-one-local', mode: 'evaluation', nativeApi: 'typesafe-system-one',
+      });
+      const provider = buildUserProvider(restored);
+      expect(provider.models.codex![0]).toMatchObject({
+        id: 'system-one-local', mode: 'evaluation', nativeApi: 'typesafe-system-one',
+      });
+      expect(provider.models.codex![0].userModelConfig).toMatchObject({
+        mode: 'evaluation', nativeApi: 'typesafe-system-one',
+      });
+      expect(provider.routing.codex?.upstream).toBe('http://127.0.0.1:18743/v1');
+    } finally {
+      if (client) clearCurrentDbClient(client);
+      raw?.close(); raw = null; client = null;
     }
   });
 });

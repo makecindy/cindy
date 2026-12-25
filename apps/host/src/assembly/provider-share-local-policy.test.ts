@@ -23,7 +23,7 @@ test('the provider share local policy is assembled but no production module load
     }
   };
   walk(src);
-  assert.deepEqual(importers, []);
+  assert.deepEqual(importers, [path.join('assembly', 'provider-share-command.ts')]);
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
 });
 

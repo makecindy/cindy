@@ -30,6 +30,7 @@ subscribeDataOwnerGeneration(() => {
 export interface UseWechatBotReturn {
   state: WechatBotState;
   channelSettings: WechatChannelSettingsState | null;
+  unread?: 'pending' | 'failed';
   isAuthorizing: boolean;
   isUnbinding: boolean;
   isUpdatingWorkingDir: boolean;
@@ -57,6 +58,7 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
   const [channelSettings, setChannelSettings] = useState<WechatChannelSettingsState | null>(
     () => (override ? null : cachedChannelSettings),
   );
+  const [unread, setUnread] = useState<UseWechatBotReturn['unread']>(override && 'pending');
   const [isAuthorizing, setIsAuthorizing] = useState(false);
   const [isUnbinding, setIsUnbinding] = useState(false);
   const [isUpdatingWorkingDir, setIsUpdatingWorkingDir] = useState(false);
@@ -72,6 +74,7 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
       pushVersionRef.current += 1;
       if (!override) cachedState = next;
       setState(next);
+      setUnread(undefined);
     });
     const unsubscribeSettings = api().onChannelSettingsChange?.((settings) => {
       if (cancelled || !isDataOwnerIdCurrent(owner)) return;
@@ -91,6 +94,7 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
         if (pushVersionRef.current === initialPushVersion) {
           if (!override) cachedState = nextState;
           setState(nextState);
+          setUnread(undefined);
         }
         if (settingsVersionRef.current === initialSettingsVersion) {
           if (!override) cachedChannelSettings = nextChannelSettings;
@@ -99,6 +103,7 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
       })
       .catch(() => {
         if (cancelled) return;
+        if (override && pushVersionRef.current === initialPushVersion) setUnread('failed');
         log.error('failed to load personal WeChat state');
       });
     return () => {
@@ -210,6 +215,7 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
   return {
     state,
     channelSettings,
+    unread,
     isAuthorizing,
     isUnbinding,
     isUpdatingWorkingDir,

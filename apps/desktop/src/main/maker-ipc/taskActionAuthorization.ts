@@ -243,7 +243,12 @@ function digestFileSummary(
   ]) ?? null;
 }
 
-function digestOriginSummary(origin: AgentInputQueuedMessage['origin']) {
+type LocalTaskActionDigestFormat = 'current' | 'legacy-empty-group-reply-slot';
+
+function digestOriginSummary(
+  origin: AgentInputQueuedMessage['origin'],
+  format: LocalTaskActionDigestFormat,
+) {
   if (!origin) return null;
   if (origin.kind === 'session') {
     return [
@@ -253,8 +258,10 @@ function digestOriginSummary(origin: AgentInputQueuedMessage['origin']) {
       origin.displayText ?? null,
       origin.groupThread ?? null,
       origin.groupRequest ?? null,
+      ...(format === 'legacy-empty-group-reply-slot' ? [null] : []),
       origin.pluginReply ?? null,
       ...(origin.dispatchReceipt ? [['dispatch-receipt', origin.dispatchReceipt.status ?? null]] : []),
+      ...(origin.groupReplyUnavailable === true ? [['group-reply-unavailable']] : []),
     ];
   }
   if (origin.kind === 'orca') {
@@ -293,7 +300,15 @@ export function localTaskActionAuthDigest(
   item: AgentInputQueuedMessage,
   baseline: LocalTaskActionDeliveryBaseline,
 ): string {
-  const stable = sanitizeQueuedMessageForPersistence(item);
+  return digestLocalTaskAction(targetSessionId, sanitizeQueuedMessageForPersistence(item), baseline, 'current');
+}
+
+function digestLocalTaskAction(
+  targetSessionId: string,
+  stable: AgentInputQueuedMessage,
+  baseline: LocalTaskActionDeliveryBaseline,
+  format: LocalTaskActionDigestFormat,
+): string {
   return createHash('sha256')
     .update(
       JSON.stringify([
@@ -313,7 +328,7 @@ export function localTaskActionAuthDigest(
         stable.mentions ?? null,
         stable.agentReferences ?? null,
         digestChatMessageSummary(stable.chatMessage),
-        digestOriginSummary(stable.origin),
+        digestOriginSummary(stable.origin, format),
         digestFileSummary(stable.files),
         digestFileSummary(stable.contextFiles),
         stable.autoReviewUserText ?? null,
@@ -386,6 +401,28 @@ export function isLocalTaskActionRestorableItem(item: AgentInputQueuedMessage): 
 
 function isPersistableLocalTaskActionItem(item: AgentInputQueuedMessage): boolean {
   return isLocalTaskActionRestorableItem(item) && !hasUnpersistableChatImagePayload(item);
+}
+
+export function restoreLocalTaskActionAuth(
+  target: string,
+  item: AgentInputQueuedMessage,
+  auth: unknown,
+): PersistedLocalTaskActionAuth | undefined {
+  if (!isPersistedLocalTaskActionAuth(auth) || !isLocalTaskActionRestorableItem(item)) return undefined;
+  const stable = sanitizeQueuedMessageForPersistence(item);
+  const textDigest = digestLocalTaskAction(target, stable, auth, 'current');
+  if (auth.textDigest === textDigest) return auth;
+  const { origin } = stable;
+  if (
+    origin?.kind !== 'session'
+    || origin.senderSessionId !== auth.senderSessionId
+    || origin.groupReplyUnavailable !== undefined
+    || origin.groupThread !== undefined
+    || origin.groupRequest !== undefined
+    || origin.pluginReply !== undefined
+    || auth.textDigest !== digestLocalTaskAction(target, stable, auth, 'legacy-empty-group-reply-slot')
+  ) return undefined;
+  return { ...auth, textDigest };
 }
 
 export function readPersistedLocalTaskActionAuth(

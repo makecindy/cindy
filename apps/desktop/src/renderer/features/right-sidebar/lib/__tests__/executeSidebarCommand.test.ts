@@ -27,6 +27,7 @@ vi.mock('../openInSidebarFileBrowser', () => ({
 vi.mock('../openSubagentsTab', () => ({
   openSubagentsTab: vi.fn(async () => undefined),
 }));
+vi.mock('../openMediaPreview', () => ({ openMediaPreview: vi.fn(async () => true) }));
 vi.mock('../../plugins/orca-workers/actions', () => ({
   ensureOrcaWorkersTab: vi.fn(async () => undefined),
   closeOrcaWorkersTabAfterTeamEnd: vi.fn(async () => undefined),
@@ -47,6 +48,7 @@ import {
 } from '../openInSidebarFileBrowser';
 import { openPluginPreviewInSidebar, openUrlInSidebarBrowser } from '../openInSidebarBrowser';
 import { openSubagentsTab } from '../openSubagentsTab';
+import { openMediaPreview } from '../openMediaPreview';
 
 describe('executeSidebarCommand', () => {
   const getContext = vi.fn();
@@ -60,6 +62,12 @@ describe('executeSidebarCommand', () => {
     await executeSidebarCommand({ type: 'open-plugin-view', instanceId: 'sim', resourceViewId: 'board', resourceInput: { selected: 'one' } });
     expect(openPluginUiView).toHaveBeenCalledWith('sim', 'board', null, { selected: 'one' });
     expect(ensureHydrated).not.toHaveBeenCalled();
+  });
+
+  it('hands the selected frame to the detached sidebar without routing it back', async () => {
+    const preview = { kind: 'video' as const, name: 'clip.mp4', src: 'cindy-media://blobs/clip.mp4', time: 2.5 };
+    await executeSidebarCommand({ type: 'open-media-preview', sessionId: 's1', preview });
+    expect(openMediaPreview).toHaveBeenCalledExactlyOnceWith('s1', preview, true);
   });
 
   it.each([true, false, undefined])('preserves plugin task intent, defaulting old commands to passive: %s', async (userInitiated) => {

@@ -44,7 +44,7 @@ export interface GatewayMediaBillingPorts {
   rebroadcastTodaySpend(scope: OwnerBroadcastScope): Promise<void> | void;
   sessionTurn: {
     captureMediaUserTurn(db: DbClient, sessionId: string): Promise<MediaUserTurn | null>;
-    refreshMediaUserTurnCost(db: DbClient, sessionId: string, clientId: string): Promise<MessageTurnCostPayload | null>;
+    refreshMediaUserTurnCost(db: DbClient, sessionId: string, clientId: string, preSend?: () => void): Promise<MessageTurnCostPayload | null>;
     broadcastTurnCostPayload(payload: MessageTurnCostPayload, scope: OwnerBroadcastScope): void;
     broadcastSchedulerChanged(scheduleId: string): void;
     broadcastSessionSpend(payload: SessionSpendPayload, scope: OwnerBroadcastScope): void;
@@ -129,7 +129,7 @@ export async function prepareGatewayMediaBillingWith(
           : await db.tx('usage.recordMediaSpend', spend);
         const turnCost =
           input.sessionId && userTurn && sessionTurn
-            ? await sessionTurn.refreshMediaUserTurnCost(db, input.sessionId, userTurn.clientId).catch(
+            ? await sessionTurn.refreshMediaUserTurnCost(db, input.sessionId, userTurn.clientId, input.preSend).catch(
                 (error) => {
                   log.warn('Failed to refresh media user-turn cost', String(error));
                   return null;

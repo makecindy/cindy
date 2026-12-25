@@ -1,3 +1,5 @@
+import { contextPrefix } from './contextTextCore.js';
+
 export interface CompanionContextHistoryItem {
   role: string;
   content: unknown;
@@ -75,8 +77,8 @@ function normalizeMessageText(raw: unknown): string {
     .replace(/\r\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  if (collapsed.length <= MAX_TURN_CHARS) return collapsed;
-  return `${collapsed.slice(0, MAX_TURN_CHARS - 1).trimEnd()}…`;
+  if (collapsed.length <= MAX_TURN_CHARS) return collapsed.toWellFormed();
+  return `${contextPrefix(collapsed, MAX_TURN_CHARS - 1).trimEnd()}…`;
 }
 
 export function formatCompanionSourceExcerpt(
@@ -172,9 +174,8 @@ export function formatCompanionCollabEntryMessage(params: {
   const cleanedTitle = (params.title ?? '')
     .replace(/\s+/g, ' ')
     .replace(/[[\]]/g, '')
-    .trim()
-    .slice(0, 80);
-  const safeTitle = cleanedTitle || fallbackTitle;
+    .trim();
+  const safeTitle = contextPrefix(cleanedTitle, 80) || fallbackTitle;
   const link = `[${safeTitle}](cindy://session/${params.targetSessionId})`;
 
   if (isTraditionalZh) {

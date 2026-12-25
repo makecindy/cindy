@@ -980,6 +980,7 @@ describe('BotHomeComputerSetting', () => {
   const skill = { slug: 'research-paper-writing', bodyBytes: 71_560 };
   it.each([
     { target: laptop, code: 'OFFLINE', key: 'switchOffline' },
+    { target: laptop, code: 'FAILED', key: 'switchFailed' },
     { target: cloud, code: 'TARGET_OUTDATED', key: 'projectMoveRefused' },
     { target: laptop, code: 'TARGET_OUTDATED', key: 'targetOutdated' },
     { target: cloud, code: 'SKILL_TARGET_OUTDATED', key: 'skillTargetOutdated' },

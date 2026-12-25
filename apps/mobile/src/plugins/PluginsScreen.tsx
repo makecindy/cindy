@@ -30,6 +30,7 @@ import { seedPluginChecksForVisualMock } from "@/debug/pluginChecksVisualFixture
 import type { SearchBarCommands } from "react-native-screens";
 import { resolveIosSearchBarPlacement } from "@/platform/chrome/nativeSearchBarOptions";
 import { goBackGuarded } from "@/utils/backGuard";
+import { useGuardedPush } from "@/utils/useGuardedPush";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import {
@@ -113,6 +114,7 @@ function PluginDirectory() {
   const auth = useAuth(),
     router = useRouter(),
     focused = useIsFocused();
+  const push = useGuardedPush();
   const { t, i18n } = useTranslation();
   const { preview, market: marketPreview, checks: checksPreview } = useLocalSearchParams<{
     preview?: string;
@@ -696,7 +698,7 @@ function PluginDirectory() {
           {!targets.length ? (
             <Pressable
               style={styles.button}
-              onPress={() => router.push("/devices/manage")}
+              onPress={() => push("/devices/manage")}
             >
               <Text style={styles.controlText}>
                 {t("plugins.connectComputer")}
@@ -748,7 +750,7 @@ function PluginDirectory() {
           onDetail={(row) => {
             void showDetail(row);
           }}
-          onConnectComputer={() => router.push("/devices/manage")}
+          onConnectComputer={() => push("/devices/manage")}
           segment={segment}
           onSegmentChange={setSegment}
           market={marketView}
@@ -826,7 +828,7 @@ function PluginDirectory() {
           {showMarket ? (
             <PluginMarketSection
               market={marketView}
-              onConnectComputer={() => router.push("/devices/manage")}
+              onConnectComputer={() => push("/devices/manage")}
             />
           ) : null}
         </ScrollView>
@@ -1130,7 +1132,7 @@ function PluginDirectory() {
     if (!selected || !model || busy) return;
     switch (model.statusAction) {
       case "connect":
-        router.push("/devices/manage");
+        push("/devices/manage");
         break;
       case "retry":
         void management.controller?.reconcile();

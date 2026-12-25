@@ -14,7 +14,10 @@ export interface OverrideSettingsMutation<T> {
   clear?: Array<keyof T>;
 }
 type OverrideSettingsPatchOptions = { preserveDefaults?: boolean; repairMalformedFile?: boolean };
-type OverrideSettingsMutationFactory<T> = (current: OverrideSettingsState<T>, overrides: Readonly<Partial<T> & Record<string, unknown>>) => OverrideSettingsMutation<T>;
+type PrepareWrite = () => (() => void) | undefined;
+type UpdateReservation = ReturnType<PrepareWrite> | false;
+type LockedSettingsMutation<T> = OverrideSettingsMutation<T> & { prepareWrite?: PrepareWrite };
+type OverrideSettingsMutationFactory<T> = (current: OverrideSettingsState<T>, overrides: Readonly<Partial<T> & Record<string, unknown>>) => LockedSettingsMutation<T>;
 
 export interface OverrideSettingsCommitOptions {
   expectedRevision?: string;
@@ -48,17 +51,28 @@ export interface OverrideSettingsState<T> {
 
 export type LockedPublication = (publish: () => void) => Promise<void>;
 
-type AtomicUpdateOptions = {
+type AtomicUpdateOptions<T> = {
   preserveDefaults?: boolean;
   assertWritable?: () => void;
   prepareLockedWrite?: () => void;
+  prepareWrite?: (current: OverrideSettingsState<T>, patch: Partial<T>) => UpdateReservation;
   publishLocked?: LockedPublication;
 };
+
+function writeWithReservation(undo: ReturnType<PrepareWrite>, write: () => void): void {
+  try {
+    write();
+  } catch (error) {
+    undo?.();
+    throw error;
+  }
+}
 
 export interface OverrideSettingsFile<T> {
   read(): T;
   readStrict(): T;
   readState(): OverrideSettingsState<T>;
+  readCachedOverrides(): Readonly<Record<string, unknown>> | null;
   inspect(): OverrideSettingsSnapshot<T>;
   commitAtomic(
     mutation: OverrideSettingsMutation<T> | OverrideSettingsMutationFactory<T>,
@@ -69,7 +83,7 @@ export interface OverrideSettingsFile<T> {
   writePatchAtomic(patch: Partial<T>, options?: { preserveDefaults?: boolean; assertWritable?: () => void }): Promise<void>;
   updateAtomic(
     updater: (current: OverrideSettingsState<T>) => Partial<T> | null,
-    options?: AtomicUpdateOptions,
+    options?: AtomicUpdateOptions<T>,
   ): Promise<T>;
   reset(): T;
   resetAtomic(options?: { assertWritable?: () => void }): Promise<T>;
@@ -320,7 +334,7 @@ export function createOverrideSettingsFile<T>(options: {
             open = false;
           }
         };
-        const change = typeof mutation === 'function' ? mutation(before, clone(cached!.overrides) as Partial<T> & Record<string, unknown>) : mutation;
+        const change: LockedSettingsMutation<T> = typeof mutation === 'function' ? mutation(before, clone(cached!.overrides) as Partial<T> & Record<string, unknown>) : mutation;
         if (!Object.keys(change.set ?? {}).length && !change.clear?.length) {
           if (coordinate) await publish(coordinate, before.revision);
           else {
@@ -338,14 +352,15 @@ export function createOverrideSettingsFile<T>(options: {
           revision: createHmac('sha256', revisionKey).update(stableStringify({ file, scope, defaults: before.defaults, overrides })).digest('base64url') };
         const serialized = coordinate ? serializeOverrides(overrides, maxBytes, commitOptions.compactIfOversized) : undefined;
         if (commitOptions.beforePublish) await commitOptions.beforePublish();
+        const write = (guard: () => void) => writeWithReservation(change.prepareWrite?.(), () => {
+          writeOverrides(overrides, prepared, maxBytes, commitOptions.compactIfOversized, guard, serialized);
+        });
         if (coordinate) {
-          await publish(coordinate, receipt.revision, () => writeOverrides(
-            overrides, prepared, maxBytes, commitOptions.compactIfOversized, check, serialized,
-          ));
+          await publish(coordinate, receipt.revision, () => write(check));
         } else {
           checkWritable();
           commitOptions.assertCurrent?.();
-          writeOverrides(overrides, prepared, maxBytes, commitOptions.compactIfOversized, checkWritable);
+          write(checkWritable);
         }
         return receipt;
       },
@@ -371,7 +386,12 @@ export function createOverrideSettingsFile<T>(options: {
     }
   }
 
-  function writePatch(patch: Partial<T>, writeOptions?: OverrideSettingsPatchOptions, beforePublish?: () => void): void {
+  function writePatch(
+    patch: Partial<T>,
+    writeOptions?: OverrideSettingsPatchOptions,
+    beforePublish?: () => void,
+    prepareWrite?: () => UpdateReservation,
+  ): void {
     const repairOnWrite = options.preserveUnreadableFile === 'until-write' && !preserveUnreadableFilesByDefault;
     if (repairOnWrite || writeOptions?.repairMalformedFile) invalidateIfChanged();
     const current = readWritableState(writeOptions?.repairMalformedFile);
@@ -411,7 +431,13 @@ export function createOverrideSettingsFile<T>(options: {
       beforePublish?.();
       return;
     }
-    writeOverrides(nextOverrides, undefined, undefined, false, beforePublish);
+    const reservation = prepareWrite && Object.keys(patch).length > 0 ? prepareWrite() : undefined;
+    if (reservation === false) {
+      options.assertWritable?.();
+      beforePublish?.();
+      return;
+    }
+    writeWithReservation(reservation, () => writeOverrides(nextOverrides, undefined, undefined, false, beforePublish));
   }
 
   async function writePatchAtomic(
@@ -447,7 +473,7 @@ export function createOverrideSettingsFile<T>(options: {
 
   async function updateAtomic(
     updater: (current: OverrideSettingsState<T>) => Partial<T> | null,
-    writeOptions?: AtomicUpdateOptions,
+    writeOptions?: AtomicUpdateOptions<T>,
   ): Promise<T> {
     const checkWritable = () => {
       options.assertWritable?.();
@@ -475,7 +501,8 @@ export function createOverrideSettingsFile<T>(options: {
           const patch = updater(current);
           if (patch === null) return current.value;
           checkWritable();
-          writePatch(patch, writeOptions, checkWritable);
+          const prepare = writeOptions?.prepareWrite;
+          writePatch(patch, writeOptions, checkWritable, prepare && (() => prepare(current, patch)));
           return readState().value;
         };
         if (!writeOptions?.publishLocked) return commit();
@@ -642,6 +669,11 @@ export function createOverrideSettingsFile<T>(options: {
     read: () => readState().value,
     readStrict: () => readState(true).value,
     readState,
+    readCachedOverrides: () => {
+      if (cached?.readStatus !== 'readable' || cachedResolvedPath !== options.filePath() ||
+          cachedScopeKey !== options.scopeKey?.()) return null;
+      return clone(cached.overrides);
+    },
     inspect,
     commitAtomic,
     onChanged: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -711,6 +743,7 @@ export interface PortableOverrideSettings {
     select: (customizedHere: Record<string, unknown>) => Record<string, unknown>,
     assertWritable?: () => void,
     publishLocked?: LockedPublication,
+    reportWritten?: (names: readonly string[]) => void,
   ): Promise<boolean>;
 }
 
@@ -718,8 +751,10 @@ class NothingToWrite extends Error {}
 
 const PORTABLE_SETTINGS_KEY_RE = /^[A-Za-z][A-Za-z0-9_]{0,127}$/;
 
+export type PortableSettingsFile<T> = Pick<OverrideSettingsFile<T>, 'readState' | 'invalidateIfChanged' | 'updateAtomic'>;
+
 export function portableOverrideSettings<T>(
-  file: OverrideSettingsFile<T> | (() => OverrideSettingsFile<T>),
+  file: PortableSettingsFile<T> | (() => PortableSettingsFile<T>),
   options: {
     omitKeys?: readonly string[];
     optionalKeys?: readonly string[];
@@ -747,7 +782,9 @@ export function portableOverrideSettings<T>(
   };
   return {
     readCustomized() {
-      return customizedOf(resolve().readState());
+      const current = resolve();
+      current.invalidateIfChanged();
+      return customizedOf(current.readState());
     },
     async applyPatch(select, assertWritable, publishLocked) {
       try {

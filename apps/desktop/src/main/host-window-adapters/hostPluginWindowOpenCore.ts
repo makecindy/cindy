@@ -5,6 +5,7 @@ export const HOST_PLUGIN_WINDOW_OPEN_CHANNELS: ReadonlySet<string> = new Set([
   'ghosts:schedule-draft',
   'ghosts:task-view-open',
   'ghosts:preview-open',
+  'ghosts:live-screen-view',
 ]);
 
 export function createHostPluginWindowOpenRelay<TWindow>(deps: {

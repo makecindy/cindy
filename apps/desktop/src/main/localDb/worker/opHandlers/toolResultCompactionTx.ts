@@ -17,7 +17,7 @@ export function compactStoredToolResult(
   compactCardResult?: CompactCardResult,
 ): string | null {
   const diagnostics = extractDiagnostics(content);
-  const richMarker = /xdt_(?:card_id|anchor_card_id|card_turn_end|image_url|video_url|audio_url|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/;
+  const richMarker = /xdt_(?:card_id|anchor_card_id|card_turn_end|image_urls?|video_urls?|audio_urls?|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/;
   if (preservePresentation) {
     if (content.includes('cindy_process_media') || content.includes('xdt-file://')) return null;
     if (content.includes('target_session_id') && content.includes('wake_kind')) {
@@ -52,7 +52,7 @@ export function compactStoredToolResult(
     if (content.includes('\\u')) {
       const hasPresentationKey = (value: unknown): boolean =>
         value !== null && typeof value === 'object' && !Array.isArray(value)
-        && Object.keys(value).some(key => richMarker.test(key));
+        && Object.keys(value).some(key => richMarker.exec(key)?.[0] === key);
       try {
         const first = JSON.parse(content);
         const payload = typeof first === 'string' ? JSON.parse(first) : first;

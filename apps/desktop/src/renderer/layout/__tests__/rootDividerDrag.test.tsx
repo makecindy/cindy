@@ -376,9 +376,9 @@ describe('RootDivider 拖宽 · 在场份额口径', () => {
 });
 
 
-it('keeps chat width during native resize, then drags the divider from the resized geometry', async () => {
-  let resolve!: (delta: number) => void;
-  window.electronAPI.windowSidebarExpansion = vi.fn(() => new Promise<number>((done) => { resolve = done; }));
+it('keeps chat width during user resize, then drags the divider from the resized geometry', async () => {
+  const expand = vi.fn(async () => 0);
+  window.electronAPI.windowSidebarExpansion = expand;
   const viewport = window.innerWidth;
   const view = (collapsed: boolean) => (
     <BuiltinPanelBridgeProvider value={bridge}>
@@ -387,13 +387,9 @@ it('keeps chat width during native resize, then drags the divider from the resiz
   );
   const rendered = render(view(true));
   const root = screen.getByTestId('layout-root-content');
-  mockElementWidth(root, 800);
+  mockElementWidth(root, 1600);
   rendered.rerender(view(false));
-  await act(async () => {
-    window.innerWidth = viewport + 800;
-    mockElementWidth(root, 1600);
-    resolve(800);
-  });
+  expect(expand).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.getByTestId('w-right-tabs').textContent)
     .toBe('clamp(120px, max(800px, calc(100cqw - 800px)), calc(100cqw - 400px))'));
 
@@ -433,7 +429,7 @@ it('remembers native edge resizing and reopens at the saved pixel width', async 
   expect((saved.content as SplitNode).children[1].node).toHaveProperty('preferredWidth', 500);
   await act(async () => { rendered.rerender(view(true)); });
   await act(async () => { rendered.rerender(view(false)); });
-  expect(expand).toHaveBeenLastCalledWith(501);
+  expect(expand).not.toHaveBeenCalled();
   expect(screen.getByTestId('w-right-tabs').textContent).toContain('calc(100cqw - 700px)');
   const count = setCalls.length;
   mockElementWidth(root, 850);
@@ -442,9 +438,9 @@ it('remembers native edge resizing and reopens at the saved pixel width', async 
   expect(setCalls).toHaveLength(count);
 });
 
-it('reopens with the same combined width and divider allocation', async () => {
+it('reopens within the same window and keeps the dragged divider allocation', async () => {
   const viewport = window.innerWidth;
-  let bounds = { x: 0, y: 0, width: 800, height: 800 };
+  let bounds = { x: 0, y: 0, width: 1200, height: 800 };
   const native = {
     isDestroyed: () => false, isMaximized: () => false,
     isFullScreen: () => false, isSimpleFullScreen: () => false,
@@ -471,6 +467,7 @@ it('reopens with the same combined width and divider allocation', async () => {
       act(() => { frames.splice(0).forEach((callback) => callback(0)); });
     };
     await toggle(false);
+    expect(bounds.width).toBe(1200);
     const expanded = bounds.width;
     mockPaneWidth('chat-main', expanded / 2 - 1);
     mockPaneWidth('right-tabs', expanded / 2);
@@ -478,7 +475,7 @@ it('reopens with the same combined width and divider allocation', async () => {
     const allocation = screen.getByTestId('w-right-tabs').textContent;
     const saved = structuredClone(currentLayout);
     await toggle(true);
-    expect(bounds.width).toBe(800);
+    expect(bounds.width).toBe(1200);
     await toggle(false);
     expect(bounds.width).toBe(expanded);
     expect(screen.getByTestId('w-right-tabs').textContent).toBe(allocation);
@@ -585,7 +582,7 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     );
   });
 
-  it('原生窗口边缘缩放按当前场景保存宽度，展开时按对应场景外扩且已展开切场景不晃动窗口', async () => {
+  it('原生窗口边缘缩放按当前场景保存宽度，开合和切换场景均不调整窗口', async () => {
     let nativeResized: () => void = () => undefined;
     window.electronAPI.onSidebarWindowUserResize = (callback) => {
       nativeResized = callback;
@@ -607,12 +604,10 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     await waitFor(() => expect(readRightTabsPreferredWidth('partner')).toBe(360));
     expect(setCalls).toHaveLength(0);
 
-    const expandCountBeforeSwitch = expand.mock.calls.length;
     await act(async () => {
       rendered.rerender(renderScoped('group', false));
     });
-    expect(expand).toHaveBeenCalledTimes(expandCountBeforeSwitch + 1);
-    expect(expand).toHaveBeenLastCalledWith(0, undefined, undefined, 'group', true);
+    expect(expand).not.toHaveBeenCalled();
 
     mockPaneWidth('chat-main', 659);
     mockPaneWidth('right-tabs', 540);
@@ -626,7 +621,8 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     await act(async () => {
       rendered.rerender(renderScoped('partner', false));
     });
-    expect(expand).toHaveBeenLastCalledWith(361, undefined, undefined, 'partner');
+    expect(expand).not.toHaveBeenCalled();
+    expect(screen.getByTestId('w-right-tabs').textContent).toContain('max(360px, calc(100cqw - 840px))');
 
     await act(async () => {
       rendered.rerender(renderScoped('group', true));
@@ -634,7 +630,8 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     await act(async () => {
       rendered.rerender(renderScoped('group', false));
     });
-    expect(expand).toHaveBeenLastCalledWith(541, undefined, undefined, 'group');
+    expect(expand).not.toHaveBeenCalled();
+    expect(screen.getByTestId('w-right-tabs').textContent).toContain('max(540px, calc(100cqw - 660px))');
   });
 
   it('双击分割线仅重置当前场景宽度，清空分桶宽度后即时回到默认比例', () => {
@@ -698,6 +695,131 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     );
   });
 
+  describe('有停放份额的三栏在分场景下拖左侧分割线', () => {
+    const WIDTH = 1600;
+
+    function renderThreePane(options: {
+      parked: number;
+      shares: [number, number, number];
+      preferredWidth?: number;
+      scope: Exclude<RightTabsWidthScope, 'default'>;
+      scopedWidth: number;
+    }) {
+      const { parked, shares, preferredWidth, scope, scopedWidth } = options;
+      const visible = 1 - parked;
+      const layout = createDefaultLayout();
+      (layout.content as SplitNode).children = [
+        ...(parked > 0
+          ? [{ fraction: parked, node: { type: 'pane' as const, id: 'ghost-parked', panelKind: 'ghost:parked' } }]
+          : []),
+        { fraction: shares[0] * visible, node: { type: 'pane', id: 'ghost-left', panelKind: 'ghost:left' } },
+        { fraction: shares[1] * visible, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+        {
+          fraction: shares[2] * visible,
+          node: {
+            type: 'pane',
+            id: 'right',
+            panelKind: 'right-tabs',
+            ...(preferredWidth === undefined ? {} : { preferredWidth }),
+          },
+        },
+      ];
+      currentLayout = layout;
+      registerPanelKind({
+        kind: 'ghost:left',
+        collapseMemory: 'global',
+        Component: () => <div data-panel-drag-root="ghost:left" />,
+      });
+      writeRightTabsPreferredWidth(scope, scopedWidth);
+      const rendered = render(renderScoped('default', false, WIDTH));
+      const defaultWidth = screen.getByTestId('w-right-tabs').textContent;
+      rendered.rerender(renderScoped(scope, false, WIDTH));
+      mockPaneWidth('ghost:left', shares[0] * WIDTH);
+      mockPaneWidth('chat-main', WIDTH - shares[0] * WIDTH - scopedWidth);
+      mockPaneWidth('right-tabs', scopedWidth);
+      return { rendered, defaultWidth, visible };
+    }
+
+    function committedPane(kind: string) {
+      return (setCalls.at(-1)!.content as SplitNode).children.find(
+        (child) => child.node.type === 'pane' && child.node.panelKind === kind,
+      )!;
+    }
+
+    function rightTabsPercent(): number {
+      const width = screen.getByTestId('w-right-tabs').textContent ?? '';
+      return Number(width.match(/^clamp\(120px, ([\d.]+)cqw, calc\(100cqw - 400px\)\)$/)?.[1]);
+    }
+
+    const cases = [0, 0.85, 0.9].flatMap((parked) =>
+      (['partner', 'group'] as const).flatMap((scope) =>
+        [60, -60].map((movedPx) => ({ parked, scope, movedPx })),
+      ),
+    );
+
+    it.each(cases)(
+      '停放 $parked、$scope 拖 $movedPx px：普通任务右栏仍是 480px',
+      ({ parked, scope, movedPx }) => {
+        const { rendered, visible } = renderThreePane({
+          parked,
+          shares: [0.2, 0.5, 0.3],
+          scope,
+          scopedWidth: 700,
+        });
+
+        dragDividerLeftAt(rendered.container, -movedPx, 0);
+
+        expect(setCalls).toHaveLength(1);
+        expect((committedPane('ghost:left').fraction / visible) * WIDTH).toBeCloseTo(320 + movedPx, 6);
+        expect((committedPane('chat-main').fraction / visible) * WIDTH).toBeCloseTo(800 - movedPx, 6);
+        expect((committedPane('right-tabs').fraction / visible) * WIDTH).toBeCloseTo(480, 6);
+        expect(committedPane('right-tabs').node).not.toHaveProperty('preferredWidth');
+        if (parked > 0) expect(committedPane('ghost:parked').fraction).toBeCloseTo(parked, 9);
+        expect(readRightTabsPreferredWidth(scope)).toBe(700);
+        rendered.rerender(renderScoped('default', false, WIDTH));
+        expect((rightTabsPercent() / 100) * WIDTH).toBeCloseTo(480, 6);
+      },
+    );
+
+    it.each([0, 0.85, 0.9])('停放 %s：普通任务已保存的右栏像素宽和份额都不变', (parked) => {
+      const { rendered, defaultWidth, visible } = renderThreePane({
+        parked,
+        shares: [0.2, 0.5, 0.3],
+        preferredWidth: 520,
+        scope: 'partner',
+        scopedWidth: 700,
+      });
+
+      dragDividerLeftAt(rendered.container, -60, 0);
+
+      expect(setCalls).toHaveLength(1);
+      expect(committedPane('right-tabs').node).toHaveProperty('preferredWidth', 520);
+      expect(committedPane('right-tabs').fraction / visible).toBeCloseTo(0.3, 9);
+      rendered.rerender(renderScoped('default', false, WIDTH));
+      expect(screen.getByTestId('w-right-tabs').textContent).toBe(defaultWidth);
+    });
+
+    it.each([0.3, 0.55, 0.7, 0.8, 0.85, 0.9, 0.93, 0.97])(
+      '停放 %s：余量放不下普通任务右栏时，聊天停在可见份额下限，不写入伙伴宽度',
+      (parked) => {
+        const { rendered, visible } = renderThreePane({
+          parked,
+          shares: [0.1, 0.3, 0.6],
+          scope: 'partner',
+          scopedWidth: 360,
+        });
+
+        dragDividerLeftAt(rendered.container, -2000, 0);
+
+        expect(setCalls).toHaveLength(1);
+        expect((committedPane('ghost:left').fraction / visible) * WIDTH).toBeCloseTo(840, 6);
+        expect(committedPane('chat-main').fraction / visible).toBeCloseTo(0.05, 6);
+        expect((committedPane('right-tabs').fraction / visible) * WIDTH).toBeCloseTo(680, 6);
+        expect(readRightTabsPreferredWidth('partner')).toBe(360);
+      },
+    );
+  });
+
   it('localStorage 写入抛错时仍保留当前场景拖动宽度，松手不回弹', () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
@@ -724,126 +846,28 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     );
   });
 
-  it('通过真实 SidebarWindowExpansion 控制器在伙伴收起后展开群聊，按各自场景外扩而不沿用伙伴缓存宽度', async () => {
-    const viewport = window.innerWidth;
-    let bounds = { x: 0, y: 0, width: 800, height: 800 };
-    const setBounds = vi.fn((next: typeof bounds) => {
-      bounds = next;
-      window.innerWidth = next.width;
-    });
-    const native = {
-      isDestroyed: () => false,
-      isMinimized: () => false,
-      isMaximized: () => false,
-      isFullScreen: () => false,
-      isSimpleFullScreen: () => false,
-      getBounds: () => ({ ...bounds }),
-      setBounds,
-    } as unknown as BrowserWindow;
-    const controller = new SidebarWindowExpansion();
-    window.innerWidth = bounds.width;
-    window.electronAPI.windowSidebarExpansion = async (width, _shrink, _adopt, scope, scopeOnly) => {
-      if (scopeOnly === true) {
-        controller.setScope(native, scope ?? 'default');
-        return 0;
-      }
-      return controller.update(native, width, { x: 0, y: 0, width: 3000, height: 1200 }, undefined, scope);
-    };
-
-    const frames: FrameRequestCallback[] = [];
-    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
-      frames.push(callback);
-      return frames.length;
-    });
-
+  it('切换伙伴与群聊并反复开合时保留用户调整后的窗口宽度', () => {
+    const expand = vi.fn(async () => 0);
+    window.electronAPI.windowSidebarExpansion = expand;
     writeRightTabsPreferredWidth('partner', 360);
     writeRightTabsPreferredWidth('group', 540);
-
-    try {
-      const rendered = render(renderScoped('partner', true, 800));
-      const root = screen.getByTestId('layout-root-content');
-      root.getBoundingClientRect = () => ({ width: bounds.width }) as DOMRect;
-      const flushFrames = () => {
-        act(() => {
-          frames.splice(0).forEach((callback) => callback(0));
-        });
-      };
-
-      await act(async () => {
-        rendered.rerender(renderScoped('partner', false, 800));
-      });
-      flushFrames();
-      expect(bounds.width).toBe(1161);
-
-      await act(async () => {
-        rendered.rerender(renderScoped('partner', true, 800));
-      });
-      flushFrames();
-      expect(bounds.width).toBe(800);
-
-      await act(async () => {
-        rendered.rerender(renderScoped('group', false, 800));
-      });
-      flushFrames();
-      expect(bounds.width).toBe(1341);
-
-      await act(async () => {
-        rendered.rerender(renderScoped('group', true, 800));
-      });
-      flushFrames();
-      expect(bounds.width).toBe(800);
-
-      await act(async () => {
-        rendered.rerender(renderScoped('partner', false, 800));
-      });
-      flushFrames();
-      expect(bounds.width).toBe(1161);
-
-      const boundsCallsBeforeSwitch = setBounds.mock.calls.length;
-      await act(async () => {
-        rendered.rerender(renderScoped('group', false, 800));
-      });
-      expect(setBounds).toHaveBeenCalledTimes(boundsCallsBeforeSwitch);
-      expect(bounds.width).toBe(1161);
-
-      bounds = { ...bounds, width: 1561 };
-      window.innerWidth = 1561;
-      controller.recordUserResize(native);
-
-      const boundsCallsBeforeReturn = setBounds.mock.calls.length;
-      await act(async () => {
-        rendered.rerender(renderScoped('partner', false, 800));
-      });
-      expect(setBounds).toHaveBeenCalledTimes(boundsCallsBeforeReturn);
-      expect(bounds.width).toBe(1561);
-
-      await act(async () => {
-        rendered.rerender(renderScoped('partner', true, 800));
-      });
-      flushFrames();
-      expect(bounds.width).toBe(800);
-
-      await act(async () => {
-        rendered.rerender(renderScoped('partner', false, 800));
-      });
-      flushFrames();
-      expect(bounds.width).toBe(1161);
-
-      await act(async () => {
-        rendered.rerender(renderScoped('partner', true, 800));
-      });
-      flushFrames();
-      expect(bounds.width).toBe(800);
-
-      await act(async () => {
-        rendered.rerender(renderScoped('group', false, 800));
-      });
-      flushFrames();
-      expect(bounds.width).toBe(1561);
-    } finally {
-      raf.mockRestore();
-      window.innerWidth = viewport;
-    }
+    const rendered = render(renderScoped('partner', true, 800));
+    const root = screen.getByTestId('layout-root-content');
+    mockElementWidth(root, 800);
+    rendered.rerender(renderScoped('partner', false, 800));
+    expect(screen.getByTestId('w-right-tabs').textContent).toContain('max(360px, calc(100cqw - 440px))');
+    rendered.rerender(renderScoped('group', false, 800));
+    expect(screen.getByTestId('w-right-tabs').textContent).toContain('max(400px, calc(100cqw - 400px))');
+    mockElementWidth(root, 1561);
+    fireEvent(window, new Event('resize'));
+    rendered.rerender(renderScoped('partner', true, 1561));
+    rendered.rerender(renderScoped('partner', false, 1561));
+    expect(screen.getByTestId('w-right-tabs').textContent).toContain('max(360px, calc(100cqw - 1201px))');
+    rendered.rerender(renderScoped('group', true, 1561));
+    rendered.rerender(renderScoped('group', false, 1561));
+    expect(screen.getByTestId('w-right-tabs').textContent).toContain('max(540px, calc(100cqw - 1021px))');
+    expect(expand).not.toHaveBeenCalled();
+    expect(setCalls).toHaveLength(0);
   });
 
   it('含第三方面板的展开伙伴布局在原生窗口扩宽保存宽度重锚定时，保持第三方面板像素宽不变', async () => {
@@ -1150,7 +1174,7 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
 
   it('含无 preferredWidth 第三方面板的非最大化伙伴窗口扩宽后收起再展开，保持第三方面板像素宽且不写回共享布局', async () => {
     const viewport = window.innerWidth;
-    let bounds = { x: 0, y: 0, width: 800, height: 800 };
+    let bounds = { x: 0, y: 0, width: 1252, height: 800 };
     const setBounds = vi.fn((next: typeof bounds) => {
       bounds = next;
       window.innerWidth = next.width;
@@ -1210,7 +1234,7 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     writeRightTabsPreferredWidth('partner', 360);
 
     try {
-      const rendered = render(renderScoped('partner', true, 800));
+      const rendered = render(renderScoped('partner', true, 1252));
       const root = screen.getByTestId('layout-root-content');
       root.getBoundingClientRect = () => ({ width: bounds.width }) as DOMRect;
       const flushFrames = () => {
@@ -1220,7 +1244,7 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
       };
 
       await act(async () => {
-        rendered.rerender(renderScoped('partner', false, 800));
+        rendered.rerender(renderScoped('partner', false, 1252));
       });
       flushFrames();
       expect(bounds.width).toBe(1252);
@@ -1244,13 +1268,13 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
       );
 
       await act(async () => {
-        rendered.rerender(renderScoped('partner', true, 800));
+        rendered.rerender(renderScoped('partner', true, 1452));
       });
       flushFrames();
-      expect(bounds.width).toBe(800);
+      expect(bounds.width).toBe(1452);
 
       await act(async () => {
-        rendered.rerender(renderScoped('partner', false, 800));
+        rendered.rerender(renderScoped('partner', false, 1452));
       });
       flushFrames();
       expect(bounds.width).toBe(1452);
@@ -1264,10 +1288,10 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
       );
 
       await act(async () => {
-        rendered.rerender(renderScoped('partner', true, 800));
+        rendered.rerender(renderScoped('partner', true, 1452));
       });
       flushFrames();
-      expect(bounds.width).toBe(800);
+      expect(bounds.width).toBe(1452);
 
       act(() => {
         clearAllRightTabsPreferredWidths();
@@ -1281,13 +1305,14 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
       });
 
       await act(async () => {
-        rendered.rerender(renderScoped('partner', false, 800));
+        rendered.rerender(renderScoped('partner', false, 1452));
       });
       flushFrames();
       expect(bounds.width).toBe(1452);
       expect(screen.getByTestId('w-ghost:left').textContent).toBe(
         `clamp(120px, ${0.2 * 1452}px, calc(100cqw - 400px))`,
       );
+      expect(setBounds).not.toHaveBeenCalled();
     } finally {
       raf.mockRestore();
       window.innerWidth = viewport;
@@ -1328,7 +1353,7 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
 
   it('伙伴窗口扩宽后展开态切换到已有缓存宽度的群聊，收起再展开群聊仍保持转移过来的第三方面板像素宽', async () => {
     const viewport = window.innerWidth;
-    let bounds = { x: 0, y: 0, width: 800, height: 800 };
+    let bounds = { x: 0, y: 0, width: 1252, height: 800 };
     const setBounds = vi.fn((next: typeof bounds) => {
       bounds = next;
       window.innerWidth = next.width;
@@ -1384,7 +1409,7 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     writeRightTabsPreferredWidth('group', 520);
 
     try {
-      const rendered = render(renderScoped('group', true, 800));
+      const rendered = render(renderScoped('group', true, 1252));
       const root = screen.getByTestId('layout-root-content');
       root.getBoundingClientRect = () => ({ width: bounds.width }) as DOMRect;
       const flushFrames = () => {
@@ -1394,19 +1419,19 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
       };
 
       await act(async () => {
-        rendered.rerender(renderScoped('group', false, 800));
+        rendered.rerender(renderScoped('group', false, 1252));
       });
       flushFrames();
-      expect(bounds.width).toBe(1452);
+      expect(bounds.width).toBe(1252);
 
       await act(async () => {
-        rendered.rerender(renderScoped('group', true, 800));
+        rendered.rerender(renderScoped('group', true, 1252));
       });
       flushFrames();
-      expect(bounds.width).toBe(800);
+      expect(bounds.width).toBe(1252);
 
       await act(async () => {
-        rendered.rerender(renderScoped('partner', false, 800));
+        rendered.rerender(renderScoped('partner', false, 1252));
       });
       flushFrames();
       expect(bounds.width).toBe(1252);
@@ -1428,20 +1453,20 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
       );
 
       await act(async () => {
-        rendered.rerender(renderScoped('group', false, 800));
+        rendered.rerender(renderScoped('group', false, 1452));
       });
       expect(screen.getByTestId('w-ghost:left').textContent).toBe(
         'clamp(120px, 250.4px, calc(100cqw - 400px))',
       );
 
       await act(async () => {
-        rendered.rerender(renderScoped('group', true, 800));
+        rendered.rerender(renderScoped('group', true, 1452));
       });
       flushFrames();
-      expect(bounds.width).toBe(800);
+      expect(bounds.width).toBe(1452);
 
       await act(async () => {
-        rendered.rerender(renderScoped('group', false, 800));
+        rendered.rerender(renderScoped('group', false, 1452));
       });
       flushFrames();
       expect(bounds.width).toBe(1452);
@@ -1450,6 +1475,7 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
       expect(screen.getByTestId('w-ghost:left').textContent).toBe(
         'clamp(120px, 250.4px, calc(100cqw - 400px))',
       );
+      expect(setBounds).not.toHaveBeenCalled();
     } finally {
       raf.mockRestore();
       window.innerWidth = viewport;

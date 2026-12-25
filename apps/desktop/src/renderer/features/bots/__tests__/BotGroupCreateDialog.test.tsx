@@ -19,6 +19,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => 1,
   isDataOwnerGenerationCurrent: () => true,
+  subscribeDataOwnerGeneration: () => () => {},
 }));
 vi.mock('../botStore', () => ({ useBotProfiles: () => mocks.profiles }));
 vi.mock('../botGroupStore', () => ({

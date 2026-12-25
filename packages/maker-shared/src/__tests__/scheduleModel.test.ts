@@ -6,6 +6,7 @@ import {
   normalizeScheduleInflightCount,
   normalizeScheduleList,
   normalizeScheduleRuns,
+  showsExpiredScheduleRetention,
   sortSchedulesForMobile,
   summarizeAutomationOverview,
   summarizeRun,
@@ -88,6 +89,15 @@ describe('schedule model', () => {
     ]);
   });
 
+  it('shows the retention notice only for expired user schedules', () => {
+    expect(showsExpiredScheduleRetention({ status: 'expired' })).toBe(true);
+    expect(showsExpiredScheduleRetention({ status: 'expired', source: 'user' })).toBe(true);
+    expect(showsExpiredScheduleRetention({ status: 'expired', source: 'bot' })).toBe(false);
+    expect(showsExpiredScheduleRetention({ status: 'expired', source: 'project' })).toBe(false);
+    expect(showsExpiredScheduleRetention({ status: 'expired', projectConfigId: 'managed' })).toBe(false);
+    expect(showsExpiredScheduleRetention({ status: 'paused' })).toBe(false);
+  });
+
   it('sorts like the desktop scheduler list', () => {
     const sorted = sortSchedulesForMobile([
       schedule({ id: 'paused-new', status: 'paused', lastFiredAt: NOW }),
@@ -97,10 +107,10 @@ describe('schedule model', () => {
     ]);
 
     expect(sorted.map((item) => item.id)).toEqual([
-      'expired-new',
       'active-old',
       'active-never',
       'paused-new',
+      'expired-new',
     ]);
   });
 

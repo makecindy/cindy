@@ -4,6 +4,16 @@ use std::time::{Duration, Instant};
 
 use crate::protocol::VideoSettings;
 
+pub const CAPTURE_USER_STOPPED_EXIT_CODE: i32 = 6;
+
+pub fn capture_exit_failure_reason(exit_code: Option<i32>) -> &'static str {
+    if exit_code == Some(CAPTURE_USER_STOPPED_EXIT_CODE) {
+        "capture-user-stopped"
+    } else {
+        "capture-helper-exited"
+    }
+}
+
 pub fn clear_unlock_delay(args: &mut Vec<String>) {
     if let Some(index) = args
         .windows(2)
@@ -13,9 +23,22 @@ pub fn clear_unlock_delay(args: &mut Vec<String>) {
     }
 }
 
-pub fn enable_high_profile(args: &mut Vec<String>) {
-    if args.len() >= 4 && !args.iter().any(|arg| arg == "--high-profile") {
-        args.push("--high-profile".into());
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MacH264Profile {
+    Baseline,
+    ConstrainedHigh,
+    High,
+}
+
+pub fn apply_h264_profile(args: &mut Vec<String>, profile: MacH264Profile) {
+    if args.len() < 4 {
+        return;
+    }
+    args.retain(|arg| arg != "--high-profile" && arg != "--constrained-high-profile");
+    match profile {
+        MacH264Profile::Baseline => {}
+        MacH264Profile::ConstrainedHigh => args.push("--constrained-high-profile".into()),
+        MacH264Profile::High => args.push("--high-profile".into()),
     }
 }
 
@@ -161,15 +184,26 @@ mod tests {
     }
 
     #[test]
-    fn enable_high_profile_appends_once_for_capture_helper_args() {
+    fn apply_h264_profile_sets_mutually_exclusive_flag_for_capture_helper_args() {
         let mut short = vec!["1".into(), "30".into()];
-        enable_high_profile(&mut short);
+        apply_h264_profile(&mut short, MacH264Profile::High);
+        apply_h264_profile(&mut short, MacH264Profile::ConstrainedHigh);
         assert_eq!(short, ["1", "30"]);
 
         let mut args = vec!["1".into(), "60".into(), "4000000".into(), "2560".into()];
-        enable_high_profile(&mut args);
-        enable_high_profile(&mut args);
+        apply_h264_profile(&mut args, MacH264Profile::High);
+        apply_h264_profile(&mut args, MacH264Profile::High);
         assert_eq!(args, ["1", "60", "4000000", "2560", "--high-profile"]);
+
+        apply_h264_profile(&mut args, MacH264Profile::ConstrainedHigh);
+        apply_h264_profile(&mut args, MacH264Profile::ConstrainedHigh);
+        assert_eq!(
+            args,
+            ["1", "60", "4000000", "2560", "--constrained-high-profile"]
+        );
+
+        apply_h264_profile(&mut args, MacH264Profile::Baseline);
+        assert_eq!(args, ["1", "60", "4000000", "2560"]);
     }
 
     #[test]
@@ -183,5 +217,16 @@ mod tests {
             assert_eq!(c.update(false, true, false).unwrap(), "v800000,30,0\n");
             assert_eq!(c.update(true, true, false).unwrap(), "v800000,15,0\n");
         }
+    }
+
+    #[test]
+    fn capture_exit_failure_reason_distinguishes_user_stopped_from_other_exits() {
+        assert_eq!(
+            capture_exit_failure_reason(Some(CAPTURE_USER_STOPPED_EXIT_CODE)),
+            "capture-user-stopped"
+        );
+        assert_eq!(capture_exit_failure_reason(Some(5)), "capture-helper-exited");
+        assert_eq!(capture_exit_failure_reason(Some(0)), "capture-helper-exited");
+        assert_eq!(capture_exit_failure_reason(None), "capture-helper-exited");
     }
 }

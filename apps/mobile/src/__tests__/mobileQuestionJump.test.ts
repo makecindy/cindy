@@ -1,0 +1,462 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { HistoryViewController, projectHistoryView, type HistoryViewPage } from '@cindy/maker-shared/message-window';
+import { expect, it, vi } from 'vitest';
+import {
+  extendMobileQuestionLocation, locateMobileQuestion, MOBILE_QUESTION_NEWER_AUTO_LIMIT,
+} from '../session/mobileQuestionJump';
+import type { RemoteMessage } from '../session/types';
+import { useMobileQuestionReading } from '../session/useMobileQuestionJump';
+import { setMobileDebugSink } from '../debug/mobileDebugLog';
+
+const row = (id: string, seconds: number, role: RemoteMessage['role'] = 'user', sessionId = 'session'): RemoteMessage => ({
+  id: `row-${id}`, clientId: id, sessionId, role,
+  content: role === 'ask_user' ? { requestId: id, status: 'answered', question: 'First?', reply: 'Yes' } : 'A question',
+  toolUseId: null, agentMeta: null, createdAt: new Date(seconds * 1000).toISOString(),
+});
+
+const historyPage = (rows: readonly RemoteMessage[], nextCursor: string | null = null): HistoryViewPage<RemoteMessage> => ({
+  version: 1, items: projectHistoryView([...rows], false), hasMore: nextCursor !== null, nextCursor,
+});
+
+function harness(target = row('target', 1)) {
+  const successor = row('successor', 2);
+  const late = row('latest', 4000);
+  const page = vi.fn(async (before?: string) => before === successor.id
+    ? historyPage([target])
+    : historyPage([late], late.id));
+  const details = vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }));
+  const tail = new HistoryViewController({ page, details, expanded: async () => {} });
+  const around = vi.fn(async () => [target, successor, row('other-session', 3, 'user', 'elsewhere')]);
+  const mergeRaw = vi.fn();
+  const input = {
+    clientId: target.clientId, deviceId: 'device', sessionId: 'session', detachedReading: false,
+    inCurrentTimeline: false, clearedAtMs: null, tail, around, mergeRaw, isCurrent: () => true,
+  };
+  return { input, page, details, tail, around, mergeRaw, late, successor };
+}
+
+it.each(['user', 'ask_user'] as const)('opens a cold %s near the target with precisely two remote reads', async role => {
+  const target = row('target', 1, role);
+  const h = harness(target);
+  await h.tail.refresh();
+  h.page.mockClear();
+  const result = await locateMobileQuestion(h.input);
+  expect(result?.kind).toBe('section');
+  expect(h.around).toHaveBeenCalledExactlyOnceWith('session', 'target', { radius: 20 });
+  expect(h.page).toHaveBeenCalledExactlyOnceWith(h.successor.id);
+  expect(h.page).not.toHaveBeenCalledWith(h.late.id);
+  expect(h.details).not.toHaveBeenCalled();
+  expect(h.mergeRaw).not.toHaveBeenCalled();
+  expect(h.tail.getSnapshot().nextCursor).toBe(h.late.id);
+  if (result?.kind === 'section') {
+    expect(result.location.section.getSnapshot().ready).toBe(true);
+    result.location.section.setActive(false);
+  }
+});
+
+it('needs no requests for a visible target or for one already in the live tail', async () => {
+  const h = harness();
+  expect(await locateMobileQuestion({ ...h.input, inCurrentTimeline: true })).toEqual({ kind: 'current' });
+  await h.tail.refresh();
+  h.page.mockClear();
+  expect(await locateMobileQuestion({ ...h.input, clientId: h.late.clientId, detachedReading: true })).toEqual({ kind: 'tail' });
+  expect(h.around).not.toHaveBeenCalled();
+  expect(h.page).not.toHaveBeenCalled();
+});
+
+it('merges only the current session around a raw target without requesting any history page', async () => {
+  const h = harness();
+  expect(await locateMobileQuestion(h.input)).toEqual({ kind: 'tail' });
+  expect(h.around).toHaveBeenCalledExactlyOnceWith('session', 'target', { radius: 60 });
+  expect(h.mergeRaw).toHaveBeenCalledExactlyOnceWith([row('target', 1), h.successor]);
+  expect(h.page).not.toHaveBeenCalled();
+});
+
+it('opens a bounded reading window when history becomes ready while around is in flight', async () => {
+  const target = row('target', 1);
+  const h = harness(target);
+  const after = Array.from({ length: 12 }, (_, idx) => row(`after-${idx + 1}`, idx + 2));
+  const boundedSuccessor = after[7];
+  const pendingAround = Promise.withResolvers<RemoteMessage[]>();
+  h.around.mockReturnValueOnce(pendingAround.promise);
+  h.page.mockImplementation(async (before?: string) => before === boundedSuccessor.id
+    ? historyPage([target])
+    : historyPage([h.late], h.late.id));
+  const jump = locateMobileQuestion(h.input);
+  await h.tail.refresh();
+  h.page.mockClear();
+  pendingAround.resolve([target, ...after]);
+  const result = await jump;
+  expect(result?.kind).toBe('section');
+  expect(h.around).toHaveBeenCalledExactlyOnceWith('session', 'target', { radius: 60 });
+  expect(h.page).toHaveBeenCalledExactlyOnceWith(boundedSuccessor.id);
+  expect(h.mergeRaw).not.toHaveBeenCalled();
+  if (result?.kind === 'section') result.location.section.setActive(false);
+});
+
+it('reuses the live tail without merging raw rows when history becomes ready with the target during around', async () => {
+  const h = harness();
+  const pendingAround = Promise.withResolvers<RemoteMessage[]>();
+  h.around.mockReturnValueOnce(pendingAround.promise);
+  const jump = locateMobileQuestion({ ...h.input, clientId: h.late.clientId });
+  await h.tail.refresh();
+  h.page.mockClear();
+  pendingAround.resolve([h.late]);
+  expect(await jump).toEqual({ kind: 'tail' });
+  expect(h.mergeRaw).not.toHaveBeenCalled();
+  expect(h.page).not.toHaveBeenCalled();
+});
+
+it.each([{ clearedAtMs: 1000 }, { sideChatBoundary: 1001 }])('rejects targets outside the readable range %j', async bound => {
+  const h = harness();
+  await h.tail.refresh();
+  h.page.mockClear();
+  expect(await locateMobileQuestion({ ...h.input, ...bound })).toBeNull();
+  expect(h.mergeRaw).not.toHaveBeenCalled();
+  expect(h.page).not.toHaveBeenCalled();
+});
+
+it('discards an around result after another jump supersedes it', async () => {
+  const h = harness();
+  const pending = Promise.withResolvers<RemoteMessage[]>();
+  h.around.mockReturnValueOnce(pending.promise);
+  let active = true;
+  const jump = locateMobileQuestion({ ...h.input, isCurrent: () => active });
+  active = false;
+  pending.resolve([row('target', 1)]);
+  expect(await jump).toBeNull();
+  expect(h.mergeRaw).not.toHaveBeenCalled();
+});
+
+
+it('reports a detached pagination error, clears it on retry, and recovers if the history view is unavailable', async () => {
+  const target = row('target', 2);
+  const h = harness(target);
+  await h.tail.refresh();
+  h.page.mockResolvedValueOnce(historyPage([target], target.id));
+  const result = await locateMobileQuestion(h.input);
+  if (result?.kind !== 'section') throw new Error('Expected a reading window');
+  const oldest = row('older', 0);
+  const timeout = new Error('[INVOKE_TIMEOUT] private transport context');
+  const unavailable = new Error('[UNSUPPORTED_CAPABILITY] private transport context');
+  h.page.mockRejectedValueOnce(timeout)
+    .mockResolvedValueOnce(historyPage([oldest], oldest.id))
+    .mockRejectedValueOnce(unavailable);
+  const log = vi.fn();
+  setMobileDebugSink(log);
+  const onHistoryError = vi.fn();
+  const onHistoryUnavailable = vi.fn(async () => {});
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const root = createRoot(document.createElement('div'));
+  let reading!: ReturnType<typeof useMobileQuestionReading>;
+  function Screen() {
+    reading = useMobileQuestionReading({ ...h.input, accountGeneration: 1, remoteHistoryAvailable: true });
+    return null;
+  }
+  try {
+    await act(async () => root.render(createElement(Screen)));
+    await act(async () => reading.setLocation(result.location));
+    const loadOlder = () => act(async () => reading.loadOlder({ onHistoryError, onHistoryUnavailable }));
+    await loadOlder();
+    expect(onHistoryError).toHaveBeenCalledExactlyOnceWith(timeout);
+    expect(onHistoryUnavailable).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledExactlyOnceWith('warn', 'device-link', ['[nav-index]', {
+      stage: 'reading-older', code: 'SYNC_INVOKE_TIMEOUT',
+    }]);
+    await loadOlder();
+    expect(onHistoryError).toHaveBeenNthCalledWith(2, null);
+    expect(onHistoryUnavailable).not.toHaveBeenCalled();
+    await loadOlder();
+    expect(onHistoryError).toHaveBeenNthCalledWith(3, null);
+    expect(onHistoryUnavailable).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenLastCalledWith('warn', 'device-link', ['[nav-index]', {
+      stage: 'reading-older', code: 'NAV_INDEX_HISTORY_UNAVAILABLE',
+    }]);
+  } finally {
+    setMobileDebugSink(undefined);
+    await act(async () => root.unmount());
+  }
+});
+
+it('deactivates the independent window and invalidates old jump callbacks when route focus changes', async () => {
+  const h = harness();
+  await h.tail.refresh();
+  const result = await locateMobileQuestion(h.input);
+  if (result?.kind !== 'section') throw new Error('Expected a reading window');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const root = createRoot(document.createElement('div'));
+  let reading!: ReturnType<typeof useMobileQuestionReading>;
+  function Screen({ routeFocusKey }: { routeFocusKey?: string }) {
+    reading = useMobileQuestionReading({
+      ...h.input, accountGeneration: 1, remoteHistoryAvailable: true, routeFocusKey,
+    });
+    return null;
+  }
+  try {
+    await act(async () => root.render(createElement(Screen)));
+    const pendingJump = reading.begin();
+    await act(async () => reading.setLocation(result.location));
+    expect(reading.active?.section).toBe(result.location.section);
+    expect(pendingJump()).toBe(true);
+    await act(async () => root.render(createElement(Screen, { routeFocusKey: 'new-target' })));
+    expect(reading.active).toBeNull();
+    expect(result.location.section.isActive()).toBe(false);
+    expect(pendingJump()).toBe(false);
+  } finally { await act(async () => root.unmount()); }
+});
+
+async function longHistory(turns: number, pageSize = 6) {
+  const all = Array.from({ length: turns }, (_, idx) => row(`q${idx}`, idx + 1));
+  const page = vi.fn(async (before?: string) => {
+    const end = before ? all.findIndex(item => item.id === before) : all.length;
+    const start = Math.max(0, end - pageSize);
+    return historyPage(all.slice(start, end), start > 0 ? all[start].id : null);
+  });
+  const tail = new HistoryViewController({
+    page, details: async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }),
+    expanded: async () => {},
+  });
+  await tail.refresh();
+  const around = vi.fn(async (_session: string, clientId: string, options?: { radius?: number }) => {
+    const index = all.findIndex(item => item.clientId === clientId);
+    const radius = options?.radius ?? 0;
+    return all.slice(Math.max(0, index - radius), index + radius + 1);
+  });
+  const section = await tail.openReadingWindow(all[10].id, item => item.clientId === 'q8', () => true);
+  if (!section) throw new Error('Expected a reading window');
+  const location = { deviceId: 'device', sessionId: 'session', tail, section };
+  const ids = (view: typeof tail) => view.getSnapshot().items
+    .flatMap(item => item.type === 'messages' ? item.messages.map(message => message.clientId) : []);
+  const extend = (isCurrent = () => true) => extendMobileQuestionLocation({ location, around, isCurrent });
+  return { all, page, around, tail, section, location, ids, extend };
+}
+
+it('appends following messages until the window reaches the latest history, then hands over keeping every row', async () => {
+  const h = await longHistory(32, 10);
+  expect(h.ids(h.section)).toEqual(h.all.slice(0, 10).map(item => item.clientId));
+  expect(await h.extend()).toBe('extended');
+  expect(h.ids(h.section)).toEqual(h.all.slice(0, 18).map(item => item.clientId));
+  expect(h.around).toHaveBeenLastCalledWith('session', 'q9', { radius: 20 });
+  expect(await h.extend()).toBe('extended');
+  expect(h.ids(h.section)).toEqual(h.all.slice(0, 26).map(item => item.clientId));
+  h.page.mockClear();
+  h.around.mockClear();
+  expect(await h.extend()).toBe('connected');
+  expect(h.around).not.toHaveBeenCalled();
+  expect(h.ids(h.tail)).toEqual(expect.arrayContaining(h.ids(h.section)));
+  expect(h.ids(h.tail).at(-1)).toBe('q31');
+});
+
+it('reads the latest history back to the start of the window before handing over', async () => {
+  const h = await longHistory(19, 10);
+  expect(h.ids(h.tail)).not.toContain('q0');
+  const locate = vi.spyOn(h.tail, 'locate');
+  expect(await h.extend()).toBe('connected');
+  expect(h.around).not.toHaveBeenCalled();
+  expect(locate).not.toHaveBeenCalled();
+  expect(h.ids(h.tail)).toEqual(h.all.map(item => item.clientId));
+});
+
+it('falls back to the latest history when a following page cannot be joined, and ignores superseded work', async () => {
+  const h = await longHistory(40, 4);
+  const append = vi.spyOn(h.section, 'appendFollowingPage').mockResolvedValue(false);
+  const before = h.ids(h.section);
+  expect(await h.extend(() => false)).toBeNull();
+  expect(h.around).not.toHaveBeenCalled();
+  expect(await h.extend()).toBe('connected');
+  expect(append).toHaveBeenCalledOnce();
+  expect(h.ids(h.section)).toEqual(before);
+  expect(h.ids(h.tail)).toEqual(expect.arrayContaining(before));
+});
+
+it('loads following messages a bounded number of times and stays silent after a failure', async () => {
+  const h = await longHistory(200, 20);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const root = createRoot(document.createElement('div'));
+  const log = vi.fn();
+  setMobileDebugSink(log);
+  let reading!: ReturnType<typeof useMobileQuestionReading>;
+  function Screen() {
+    reading = useMobileQuestionReading({
+      accountGeneration: 1, deviceId: 'device', sessionId: 'session', tail: h.tail, clearedAtMs: null,
+      remoteHistoryAvailable: true,
+    });
+    return null;
+  }
+  try {
+    await act(async () => root.render(createElement(Screen)));
+    await act(async () => reading.setLocation(h.location));
+    const load = () => act(async () => reading.loadNewer(h.around));
+    for (let i = 0; i < MOBILE_QUESTION_NEWER_AUTO_LIMIT + 3; i++) await load();
+    expect(h.around).toHaveBeenCalledTimes(MOBILE_QUESTION_NEWER_AUTO_LIMIT);
+    reading.allowNewer();
+    h.around.mockClear();
+    h.around.mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] private transport context'));
+    await load();
+    await load();
+    expect(h.around).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledExactlyOnceWith('warn', 'device-link', ['[nav-index]', {
+      stage: 'reading-newer', code: 'SYNC_INVOKE_TIMEOUT',
+    }]);
+    reading.allowNewer();
+    await load();
+    expect(h.around).toHaveBeenCalledTimes(2);
+    expect(reading.active?.section).toBe(h.section);
+  } finally {
+    setMobileDebugSink(undefined);
+    await act(async () => root.unmount());
+  }
+});
+
+it('ends reading windows on whole turns so following pages can be joined', async () => {
+  const work = (id: string, seconds: number, role: RemoteMessage['role'], content: unknown, extra: Partial<RemoteMessage> = {}) =>
+    ({ ...row(id, seconds, role), content, ...extra });
+  const all = Array.from({ length: 12 }, (_, turn) => {
+    const at = turn * 10 + 1;
+    return [
+      row(`q${turn}`, at),
+      work(`tool${turn}`, at + 1, 'tool_use', { toolName: 'Read', toolUseId: `tool${turn}`, input: {} }),
+      work(`done${turn}`, at + 2, 'tool_result', 'ok', { toolUseId: `tool${turn}` }),
+      work(`note${turn}`, at + 3, 'assistant', 'Working', { agentMeta: { assistantPhase: 'commentary' } }),
+      work(`answer${turn}`, at + 4, 'assistant', 'Done', { agentMeta: { assistantPhase: 'final_answer', turnCompleted: true } }),
+    ];
+  }).flat();
+  const page = vi.fn(async (before?: string) => {
+    const end = before ? all.findIndex(item => item.id === before) : all.length;
+    let start = Math.max(0, end - 20);
+    while (start > 0 && all[start].role !== 'user') start -= 1;
+    return historyPage(all.slice(start, end), start > 0 ? all[start].id : null);
+  });
+  const tail = new HistoryViewController({
+    page, details: async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }),
+    expanded: async () => {},
+  });
+  await tail.refresh();
+  const around = vi.fn(async (_session: string, clientId: string, options?: { radius?: number }) => {
+    const index = all.findIndex(item => item.clientId === clientId);
+    const radius = options?.radius ?? 0;
+    return all.slice(Math.max(0, index - radius), index + radius + 1);
+  });
+  const result = await locateMobileQuestion({
+    clientId: 'q2', deviceId: 'device', sessionId: 'session', detachedReading: false, inCurrentTimeline: false,
+    clearedAtMs: null, tail, around, mergeRaw: vi.fn(), isCurrent: () => true,
+  });
+  if (result?.kind !== 'section') throw new Error('Expected a reading window');
+  expect(page).toHaveBeenLastCalledWith('row-q3');
+  const append = vi.spyOn(result.location.section, 'appendFollowingPage');
+  const extend = () => extendMobileQuestionLocation({
+    location: result.location, around, isCurrent: () => true,
+  });
+  expect(await extend()).toBe('extended');
+  expect(await extend()).toBe('extended');
+  expect(append.mock.settledResults.map(item => item.value)).toEqual([true, true]);
+});
+
+async function toolHeavyHistory(turns: number, calls: number) {
+  const all = Array.from({ length: turns }, (_, turn) => {
+    const at = turn * 1000 + 1;
+    const work = (id: string, seconds: number, role: RemoteMessage['role'], content: unknown,
+      extra: Partial<RemoteMessage> = {}) => ({ ...row(id, at + seconds, role), content, ...extra });
+    return [
+      row(`q${turn}`, at),
+      ...Array.from({ length: calls }, (_, call) => [
+        work(`tool${turn}-${call}`, call * 2 + 1, 'tool_use',
+          { toolName: 'Read', toolUseId: `tool${turn}-${call}`, input: {} }),
+        work(`done${turn}-${call}`, call * 2 + 2, 'tool_result', 'ok', { toolUseId: `tool${turn}-${call}` }),
+      ]).flat(),
+      work(`answer${turn}`, 900, 'assistant', 'Done',
+        { agentMeta: { assistantPhase: 'final_answer', turnCompleted: true } }),
+    ];
+  }).flat();
+  const page = vi.fn(async (before?: string) => {
+    const end = before ? all.findIndex(item => item.id === before) : all.length;
+    let start = end;
+    while (start > 0 && projectHistoryView(all.slice(start, end), false).length < 20) {
+      do start -= 1; while (start > 0 && all[start].role !== 'user');
+    }
+    return historyPage(all.slice(start, end), start > 0 ? all[start].id : null);
+  });
+  const tail = new HistoryViewController({
+    page, details: async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }),
+    expanded: async () => {},
+  });
+  await tail.refresh();
+  const around = vi.fn(async (_session: string, clientId: string, options?: { radius?: number }) => {
+    const index = all.findIndex(item => item.clientId === clientId);
+    const radius = options?.radius ?? 0;
+    return all.slice(Math.max(0, index - radius), index + radius + 1);
+  });
+  return { all, page, tail, around };
+}
+
+it.each([3, 9, 12, 30, 150])('keeps appending one page at a time when each turn has %i tool calls', async calls => {
+  const h = await toolHeavyHistory(60, calls);
+  const result = await locateMobileQuestion({
+    clientId: 'q5', deviceId: 'device', sessionId: 'session', detachedReading: false, inCurrentTimeline: false,
+    clearedAtMs: null, tail: h.tail, around: h.around, mergeRaw: vi.fn(), isCurrent: () => true,
+  });
+  if (result?.kind !== 'section') throw new Error('Expected a reading window');
+  const boundary = h.page.mock.calls.at(-1)?.[0];
+  expect(h.all.find(item => item.id === boundary)?.role).toBe('user');
+  const append = vi.spyOn(result.location.section, 'appendFollowingPage');
+  h.page.mockClear();
+  for (let round = 0; round < 3; round++) {
+    expect(await extendMobileQuestionLocation({ location: result.location, around: h.around, isCurrent: () => true }))
+      .toBe('extended');
+  }
+  expect(append.mock.settledResults.map(item => item.value)).toEqual([true, true, true]);
+  expect(h.page).toHaveBeenCalledTimes(3);
+});
+
+it('does not end a reading window at a mid-turn interjection', async () => {
+  const h = await toolHeavyHistory(60, 3);
+  const at = h.all.findIndex(item => item.clientId === 'done5-1');
+  const steer = { ...row('steer', 5005), agentMeta: { delivery: 'steer' } };
+  h.all.splice(at + 1, 0, steer);
+  await locateMobileQuestion({
+    clientId: 'q5', deviceId: 'device', sessionId: 'session', detachedReading: false, inCurrentTimeline: false,
+    clearedAtMs: null, tail: h.tail, around: h.around, mergeRaw: vi.fn(), isCurrent: () => true,
+  });
+  expect(h.page.mock.calls.at(-1)?.[0]).not.toBe(steer.id);
+});
+
+it.each(['another reading window', 'another jump in the same window'])(
+  'loads following messages for %s while the previous request is still pending', async kind => {
+    const h = await longHistory(200, 20);
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const root = createRoot(document.createElement('div'));
+    let reading!: ReturnType<typeof useMobileQuestionReading>;
+    function Screen() {
+      reading = useMobileQuestionReading({
+        accountGeneration: 1, deviceId: 'device', sessionId: 'session', tail: h.tail, clearedAtMs: null,
+        remoteHistoryAvailable: true,
+      });
+      return null;
+    }
+    try {
+      await act(async () => root.render(createElement(Screen)));
+      await act(async () => reading.setLocation(h.location));
+      const stale = Promise.withResolvers<RemoteMessage[]>();
+      const pending = vi.fn(() => stale.promise);
+      let first!: Promise<void>;
+      await act(async () => { first = reading.loadNewer(pending); });
+      await act(async () => reading.loadNewer(pending));
+      expect(pending).toHaveBeenCalledOnce();
+      await act(async () => {
+        reading.begin();
+        if (kind === 'another reading window') reading.setLocation({ ...h.location });
+      });
+      const next = Promise.withResolvers<RemoteMessage[]>();
+      const fresh = vi.fn(() => next.promise);
+      let second!: Promise<void>;
+      await act(async () => { second = reading.loadNewer(fresh); });
+      expect(fresh).toHaveBeenCalledOnce();
+      await act(async () => { stale.resolve([]); await first; });
+      await act(async () => reading.loadNewer(fresh));
+      expect(fresh).toHaveBeenCalledOnce();
+      await act(async () => { next.resolve([]); await second; });
+    } finally { await act(async () => root.unmount()); }
+  });

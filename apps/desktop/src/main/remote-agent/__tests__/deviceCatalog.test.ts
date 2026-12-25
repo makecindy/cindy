@@ -157,6 +157,27 @@ it('rejects an explicitly selected stopped remote route instead of falling back'
   await expect(readRemoteProviderRoute({ agentDeviceId: 'device-b', agentKind: 'pi', providerId: 'spark', model: 'spark/qwen' })).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
 });
 
+it('explains a remote Cindy update when checking whether a plugin engine can run', async () => {
+  deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({
+    ok: false, error: { code: 'IPC_ERROR', message: 'CINDY_APP_UPGRADING' },
+  });
+  await expect(readRemotePluginEngines('device-b', { forAdmission: true })).rejects.toMatchObject({
+    message: '[REMOTE_AGENT_UNAVAILABLE] Cindy is updating on the remote computer. Try again after the update finishes.',
+  });
+});
+
+it.each([
+  ['IPC_ERROR', 'CINDY_APP_UPGRADING: extra details', { forAdmission: true }],
+  ['PERMISSION_DENIED', 'CINDY_APP_UPGRADING', { forAdmission: true }],
+  ['IPC_ERROR', 'CINDY_APP_UPGRADING', { catalog: true, forAdmission: true }],
+  ['IPC_ERROR', 'CINDY_APP_UPGRADING', {}],
+] as const)('keeps other remote plugin failures generic (%s, %s, %j)', async (code, message, options) => {
+  deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({ ok: false, error: { code, message } });
+  await expect(readRemotePluginEngines('device-b', options)).rejects.toMatchObject({
+    message: '[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.',
+  });
+});
+
 it('treats refused remote plugins as absent only for catalog discovery and keeps transient failures retryable', async () => {
   for (const [code, message] of [
     ['CHANNEL_NOT_ALLOWED', 'unsupported'], ['PERMISSION_DENIED', 'denied'], ['IPC_ERROR', '[PERMISSION_DENIED] denied'],
@@ -165,7 +186,7 @@ it('treats refused remote plugins as absent only for catalog discovery and keeps
     await expect(readRemotePluginEngines('device-b', { catalog: true })).resolves.toEqual([]);
   }
   expect(deviceLink.remoteBackgroundInvoke).toHaveBeenLastCalledWith(
-    'device-b', expect.any(String), [], { emptyPluginListOnShareRefusal: true },
+    'device-b', expect.any(String), [{ includeIcons: false, staleWhileRevalidate: true }], { emptyPluginListOnShareRefusal: true },
   );
   deviceLink.remoteBackgroundInvoke.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'ACCESS_REVOKED' }));
   await expect(readRemotePluginEngines('device-b', { catalog: true })).resolves.toEqual([]);
@@ -175,6 +196,18 @@ it('treats refused remote plugins as absent only for catalog discovery and keeps
   await expect(readRemotePluginEngines('device-b', { catalog: true })).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
   deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' } });
   await expect(readRemotePluginEngines('device-b')).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+});
+
+it('uses stale-while-revalidate only for display reads and forces fresh models for admission', async () => {
+  deviceLink.remoteBackgroundInvoke.mockResolvedValue({ ok: true, result: { engines: [] } });
+  await readRemotePluginEngines('device-b');
+  expect(deviceLink.remoteBackgroundInvoke).toHaveBeenLastCalledWith(
+    'device-b', expect.any(String), [{ includeIcons: false, staleWhileRevalidate: true }],
+  );
+  await readRemotePluginEngines('device-b', { forAdmission: true });
+  expect(deviceLink.remoteBackgroundInvoke).toHaveBeenLastCalledWith(
+    'device-b', expect.any(String), [{ includeIcons: false, forceRefresh: true }],
+  );
 });
 
 it.each(['builtin', 'acp'] as const)(

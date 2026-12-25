@@ -133,6 +133,29 @@ for (const [index, device] of GROUP_DEVICES.entries()) {
     providerId: 'openai', configured: true, strategy: 'weighted', accounts: groupAccounts[index],
   };
 }
+const SINGLE_ACCOUNT_DEVICES = [
+  { deviceId: 'demo-map-mac', name: '演示 Mac' },
+  { deviceId: 'demo-map-pc', name: '演示电脑' },
+];
+const localSingleConfig = (withRemote: boolean): ModelGroupsConfig => ({ routes: [{
+  id: 'local-single', name: '演示路由', strategy: 'weighted',
+  candidates: [
+    { agentKind: 'codex', providerId: 'openai', model: 'gpt-6-astra' },
+    { agentKind: 'codex', providerId: 'demo-api', model: 'gpt-6-astra' },
+    ...(withRemote ? SINGLE_ACCOUNT_DEVICES.map(({ deviceId }, index) => ({
+      agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-6-astra', agentDeviceId: deviceId, off: index === 1,
+    })) : []),
+  ],
+}] });
+for (const [index, { deviceId }] of SINGLE_ACCOUNT_DEVICES.entries()) {
+  REMOTE_POOLS[`${deviceId}\u0000openai`] = {
+    providerId: 'openai', configured: true, strategy: 'weighted',
+    accounts: [0, 1].map(accountIndex => {
+      const id = `demo-${index}-${accountIndex}`;
+      return account(id, `${id}@example.com`, codexUsage(10, 20 + accountIndex * 20), { accountKey: id, plan: 'Plus' });
+    }),
+  };
+}
 const REMOTE_CREDITS_DEVICES = [
   { deviceId: 'credits-single', name: '测试电脑 A' },
   { deviceId: 'credits-pool', name: '测试电脑 B' },
@@ -394,6 +417,12 @@ void mountPage({
             ...codexUsage(10, 20).codex, credits: { hasCredits: true, unlimited: false, balance: '50' },
           } }, { accountKey: sharedGroupLogin, plan: 'Team' })],
         };
+        if (ctx.data.localSingle && providerId === 'openai') return {
+          providerId, configured: true, strategy: 'weighted',
+          accounts: [account('local-demo', 'local-demo@example.com', { codex: {
+            ...codexUsage(8, 11).codex, credits: { hasCredits: true, unlimited: false, balance: '19000' },
+          } }, { accountKey: 'local-demo', plan: 'Plus' })],
+        };
         if (ctx.data.exhausted && providerId === exhaustedProvider) return { providerId, kind: ctx.data.codex ? 'openai' : 'anthropic', strategy: 'weighted', configured: true, accounts: [
           account('spent', 'week@example.com', ctx.data.codex
             ? { codex: { ...codexUsage(20, ctx.data.creditsQuotaReady ? 25 : 100).codex, credits: ctx.data.credits ? { hasCredits: true, unlimited: false, balance: '33804.31' } : null } }
@@ -452,6 +481,10 @@ void mountPage({
     decisions: async () => (ctx.data.empty === true ? [] : decisions),
     resolve: async ({ selection, cachedQuota }: { selection: ModelGroupSelection; cachedQuota?: boolean }) => {
       if (cachedQuota) calls.resolved.push(selection.id);
+      if (ctx.data.localSingle) return { outcome: 'routed', trace: localSingleConfig(ctx.data.withRemote === true).routes[0]!.candidates.map(candidate => ({
+        ...candidate, state: candidate.off ? 'skipped' : 'standby', why: candidate.off ? 'off' : 'order',
+        sourceName: candidate.providerId === 'demo-api' ? 'OpenAI API' : 'OpenAI', modelName: 'GPT-6-Astra',
+      })) };
       if (ctx.data.remoteGroup) return { outcome: 'routed', trace: (remoteGroupConfig.routes.find(route => route.id === selection.id)?.candidates ?? []).map(candidate => ({
         ...candidate, state: 'standby', why: 'order', sourceName: 'OpenAI', modelName: 'GPT-6-Astra',
         quota: { usedPercent: 100, resetAtMs: reset, windowMs: 7 * 86_400_000 },
@@ -479,6 +512,24 @@ void mountPage({
     },
   } }),
   render: (ctx) => {
+    if (ctx.data.localSingle) {
+      overviewFixture.local = catalog([
+        provider('openai', 'OpenAI', 'codex', GPT, { auth: { method: 'oauth', native: 'codex' } }),
+        provider('demo-api', 'OpenAI API', 'codex', GPT),
+      ]);
+      overviewFixture.engines = [];
+      overviewFixture.editDevices = ctx.data.withRemote ? SINGLE_ACCOUNT_DEVICES : [];
+      Object.assign(overviewFixture.selectable, { devices: overviewFixture.editDevices.map(device => ({ ...device, online: true })) });
+      for (const { deviceId } of overviewFixture.editDevices) {
+        overviewFixture.remote[deviceId] = catalog([provider('openai', 'OpenAI', 'codex', GPT, {
+          auth: { method: 'oauth', native: 'codex' }, subscriptionAccountPool: 'openai', remoteInvocationEnabled: true,
+          subscriptionAccountKeys: ['demo-one', 'demo-two'],
+        })]);
+      }
+      return <main className="mx-auto w-full max-w-[1160px] p-6">
+        <OverviewPage config={localSingleConfig(ctx.data.withRemote === true)} privacyToggle />
+      </main>;
+    }
     if (ctx.data.remoteGroup) {
       overviewFixture.local = catalog([provider('openai', 'OpenAI', 'codex', GPT, { auth: { method: 'oauth', native: 'codex' } })]);
       overviewFixture.engines = [];

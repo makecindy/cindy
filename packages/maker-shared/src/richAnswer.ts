@@ -633,10 +633,11 @@ export interface RichTableColumn {
   link?: string;
 }
 const MAX_TABLE_ROWS = 200;
+const TABLE_COLUMN_KEY = /^[a-zA-Z0-9_\p{Script=Han}-]{1,80}$/u;
 export function richTableColumns(node: RichNode): RichTableColumn[] {
   if (!Array.isArray(node.props.columns)) return [];
   return node.props.columns.slice(0, 20).filter(record).flatMap((column) => {
-    if (typeof column.key !== "string" || !ID.test(column.key)) return [];
+    if (typeof column.key !== "string" || !TABLE_COLUMN_KEY.test(column.key) || UNSAFE_KEYS.includes(column.key)) return [];
     const input = ["text", "number", "date", "select"].includes(String(column.input))
       ? (column.input as RichTableColumn["input"])
       : undefined;
@@ -1621,8 +1622,9 @@ export function richTableMarkdown(node: RichNode, values: RichValues): string {
     [`| ${columns.map((c) => cell(c.label)).join(" | ")} |`,
       `| ${columns.map(() => "---").join(" | ")} |`,
       ...rows.map((row) => `| ${columns.map((c) => {
-        const url = c.link ? richSafeUrl(row[c.link]) : undefined;
-        return url ? `[${cell(row[c.key]) || url}](${url})` : cell(row[c.key]);
+        const url = c.link ? richSafeUrl(field(row, c.link)) : undefined;
+        const text = cell(field(row, c.key));
+        return url ? `[${text || url}](${url})` : text;
       }).join(" | ")} |`)].join("\n"),
   ].filter(Boolean).join("\n\n");
 }

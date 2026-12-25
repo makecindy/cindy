@@ -46,7 +46,8 @@ function fixture(root?: string) {
     },
     wechat: { state: () => ({ bound: true }), authorize: async (_scope, opener) => {
       await opener('fixture-qr'); return { started: true };
-    }, cancel() {}, unbind: async () => {}, setCompanion: async () => ({}), resetWorkingDirectory: () => ({}) },
+    }, cancel() {}, unbind: async () => {}, setCompanion: async () => ({}), resetWorkingDirectory: () => ({}),
+      setWorkingDirectory: () => ({}) },
     notifications: { getState: () => ({ configured: false, enabled: false }),
       test: async () => {}, saveAndTest: async () => ({ configured: true, enabled: true }),
       setEnabled: enabled => ({ configured: true, enabled }), clear: () => ({ configured: false, enabled: false }) },
@@ -64,9 +65,9 @@ function fixture(root?: string) {
     handoff: () => { holder = 'host'; hold++; }, switchDuringClear: () => { closeDuringClear = true; } };
 }
 
-test('all 22 bindings stay closed while Desktop owns the instance and do not kick its socket', async () => {
+test('all 23 bindings stay closed while Desktop owns the instance and do not kick its socket', async () => {
   const f = fixture();
-  assert.equal(Object.keys(f.routes).length, 22);
+  assert.equal(Object.keys(f.routes).length, 23);
   for (const key of Object.keys(f.routes) as DomesticImChannel[]) await assert.rejects(f.invoke(key), /UNSUPPORTED_CAPABILITY/);
   assert.deepEqual(f.count(), [0, 0]);
   assert.equal(f.disk.size, 0);

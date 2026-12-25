@@ -9,7 +9,7 @@ import { useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import type { Session } from '@/lib/ccAgent.types';
-import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isTaskListSession } from '@/lib/orcaSessionIdentity';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { registerActiveViewedSession, useViewedSessionSource } from '@/lib/sessionAttentionStore';
 import {
@@ -129,7 +129,7 @@ export function SessionNotificationProvider({ children }: { children: ReactNode 
         remoteSessionsForNotificationRef.current,
       ]);
       if (!CINDY_MAKE_ENABLED && session && isCindyMakeSource(session.source)) return;
-      if (session && isOrcaWorkerSession(session)) {
+      if (session && !isTaskListSession(session)) {
         if (!shouldNotifyOrcaWorkerEvent(kind, session)) return;
         const leadSessionId = findOrcaLeadSessionIdForWorker(sessionId);
         const leadSession = leadSessionId

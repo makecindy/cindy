@@ -1,12 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   collapseWorktreeDirForGrouping,
   sessionProjectDirectory,
   sessionTaskProjectIconDirectory,
   groupingWorktreeBaseRepo,
+  groupingWorktreeRoot,
   isManagedWorktreeDirectoryName,
   managedWorktreeBaseRepo,
+  rememberByPath,
 } from '../worktreePaths.js';
 
 describe('worktreePaths', () => {
@@ -52,6 +54,19 @@ describe('worktreePaths', () => {
     expect(managedWorktreeBaseRepo('/repo/.claude/worktrees/feature')).toBeNull();
     expect(groupingWorktreeBaseRepo('/repo/.worktrees/feature')).toBe('/repo');
     expect(groupingWorktreeBaseRepo('/repo/.claude/worktrees/feature/src')).toBe('/repo');
+  });
+
+  it('resolves a worktree root without including subdirectories', () => {
+    expect(groupingWorktreeRoot('/repo/.cindy-worktrees/alpha')).toBe('/repo/.cindy-worktrees/alpha');
+    expect(groupingWorktreeRoot('/repo/.cindy-worktrees/alpha/src')).toBe('/repo/.cindy-worktrees/alpha');
+    expect(groupingWorktreeRoot('/repo/.xdt-worktrees/alpha/src')).toBe('/repo/.xdt-worktrees/alpha');
+    expect(groupingWorktreeRoot('/repo/.worktrees/feature/src')).toBe('/repo/.worktrees/feature');
+    expect(groupingWorktreeRoot('/repo/.claude/worktrees/feature/src')).toBe('/repo/.claude/worktrees/feature');
+    expect(groupingWorktreeRoot('/repo/.cindy-worktrees/outer/.worktrees/inner')).toBe('/repo/.cindy-worktrees/outer');
+    expect(groupingWorktreeRoot(String.raw`C:\Repo\.CINDY-WORKTREES\alpha\src`))
+      .toBe(String.raw`C:\Repo\.CINDY-WORKTREES\alpha`);
+    expect(groupingWorktreeRoot('/repo')).toBeNull();
+    expect(groupingWorktreeRoot('/repo/.cindy-worktrees')).toBeNull();
   });
 
   it('returns null when the path is not a worktree path', () => {
@@ -113,5 +128,23 @@ describe('inbox project icon identity', () => {
     [{ workingDir: null }, null],
   ])('resolves displayed membership for %j', (session, directory) => {
     expect(sessionTaskProjectIconDirectory(session)).toBe(directory);
+  });
+});
+
+describe('remembering resolved paths', () => {
+  it('resolves a path once, including one that is not a worktree', () => {
+    const resolve = vi.fn((path: string) => path === '/plain' ? null : `${path}!`);
+    const remembered = rememberByPath(resolve);
+    expect(['/plain', '/a', '/plain', '/a'].map(remembered)).toEqual([null, '/a!', null, '/a!']);
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
+  it('stays bounded and correct when far more paths are seen than it keeps', () => {
+    const resolve = vi.fn((path: string) => `${path}!`);
+    const remembered = rememberByPath(resolve);
+    for (let i = 0; i < 5_000; i += 1) expect(remembered(`/p${i}`)).toBe(`/p${i}!`);
+    resolve.mockClear();
+    expect(remembered('/p0')).toBe('/p0!');
+    expect(resolve).toHaveBeenCalledTimes(1);
   });
 });

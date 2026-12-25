@@ -29,6 +29,7 @@ import {
   ProviderShareDialogTitle,
 } from './ProviderShareDialog';
 import { formatShareTokens } from './providerShareFormat';
+import type { RemoteAgentLimitsView } from '../../../shared/remoteAgentLimits';
 
 const key = 'providerShare.memberTokenLimit.';
 
@@ -37,14 +38,16 @@ export function ProviderShareMemberTokenLimitDialog({
   deviceId,
   memberId,
   memberName,
+  owner: ownerMode = false,
   returnFocusTo,
   onClose,
   onSaved,
 }: {
   providerId: string;
   deviceId?: string;
-  memberId: string;
+  memberId?: string;
   memberName: string;
+  owner?: boolean;
   returnFocusTo?: HTMLElement | null;
   onClose: () => void;
   onSaved?: (next: ProviderShareMemberTokenLimitView) => void;
@@ -53,6 +56,8 @@ export function ProviderShareMemberTokenLimitDialog({
   useOptionalAuthUser();
   const owner = getDataOwnerGeneration();
   const [view, setView] = useState<ProviderShareMemberTokenLimitView | null>(null);
+  const [runLimits, setRunLimits] = useState<RemoteAgentLimitsView | null>(null);
+  const [runDraft, setRunDraft] = useState<{ perDevice?: string; total?: string }>({});
   const [enabled, setEnabled] = useState(false);
   const [amountText, setAmountText] = useState('');
   const [unit, setUnit] = useState<MemberTokenLimitUnit>('M');
@@ -68,8 +73,14 @@ export function ProviderShareMemberTokenLimitDialog({
     const request = ++sequence.current;
     setView(null);
     setError(null);
+    if (ownerMode) {
+      void providerShareManagementCommand({ action: 'get-run-limits' }, deviceId).then(
+        (limits) => { if (active && request === sequence.current && isDataOwnerGenerationCurrent(owner)) setRunLimits(limits); },
+        () => undefined,
+      );
+    }
     void providerShareManagementCommand(
-      { action: 'get-member-token-limit', providerId, memberId },
+      ownerMode ? { action: 'get-owner-token-limit', providerId } : { action: 'get-member-token-limit', providerId, memberId: memberId! },
       deviceId,
     ).then(
       (next) => {
@@ -100,13 +111,15 @@ export function ProviderShareMemberTokenLimitDialog({
     return () => {
       active = false;
     };
-  }, [providerId, deviceId, memberId, owner]);
+  }, [providerId, deviceId, memberId, ownerMode]);
 
   const parsedTokens = enabled ? parseMemberTokenLimitInput(amountText, unit) : null;
   const usedTokens = view?.status.usedTokens ?? null;
   const wouldPauseOnSave = enabled
     && parsedTokens !== null
     && (usedTokens === null ? view?.status.state === 'unavailable' : usedTokens >= parsedTokens);
+  const separateOwnerLimits = runLimits !== null
+    && (runLimits.value.ownerPerDevice !== undefined || runLimits.value.ownerTotal !== undefined);
 
   const save = async () => {
     if (!view || inFlight.current) return;
@@ -122,19 +135,36 @@ export function ProviderShareMemberTokenLimitDialog({
         maxTokens: parsedTokens,
       };
     }
+    if (ownerMode && runLimits && (runDraft.perDevice !== undefined || runDraft.total !== undefined)) {
+      const perDevice = Number(runDraft.perDevice ?? runLimits.value.ownerPerDevice ?? runLimits.value.perDevice);
+      const total = Number(runDraft.total ?? runLimits.value.ownerTotal ?? runLimits.value.total);
+      if (!Number.isInteger(perDevice) || !Number.isInteger(total) || perDevice < 1 || total < perDevice || total > 1000) {
+        setError('providerShare.runLimits.invalid');
+        return;
+      }
+    }
     inFlight.current = true;
     setSaving(true);
     setError(null);
     const request = ++sequence.current;
     try {
       const next = await providerShareManagementCommand(
-        { action: 'set-member-token-limit', providerId, memberId, tokenLimit },
+        ownerMode ? { action: 'set-owner-token-limit', providerId, tokenLimit } : { action: 'set-member-token-limit', providerId, memberId: memberId!, tokenLimit },
         deviceId,
       );
       if (request === sequence.current && isDataOwnerGenerationCurrent(owner)) {
         if (next?.version !== 1) {
           setError(key + 'needsUpdate');
           return;
+        }
+        if (ownerMode && runLimits && (runDraft.perDevice !== undefined || runDraft.total !== undefined)) {
+          const patch = {
+            ...(runDraft.perDevice !== undefined ? { ownerPerDevice: Number(runDraft.perDevice) } : {}),
+            ...(runDraft.total !== undefined ? { ownerTotal: Number(runDraft.total) } : {}),
+          };
+          const updated = await providerShareManagementCommand({ action: 'set-run-limits', limits: patch }, deviceId);
+          setRunLimits(updated);
+          setRunDraft({});
         }
         if (onSaved) onSaved(next);
         else onClose();
@@ -268,6 +298,18 @@ export function ProviderShareMemberTokenLimitDialog({
                 {t(key + 'pausedOnSave')}
               </p>
             )}
+          </div>
+        )}
+
+        {ownerMode && runLimits && (
+          <div className="mt-5 border-t border-[var(--border-default)] pt-4">
+            <h3 className="text-13 font-medium text-[var(--text-primary)]">{t('providerShare.runLimits.title')}</h3>
+            <p className="mt-1 text-12 leading-[1.5] text-[var(--text-secondary)]">{t(separateOwnerLimits ? 'providerShare.runLimits.descriptionOwner' : 'providerShare.runLimits.description')}</p>
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="text-12 text-[var(--text-secondary)]">{t('providerShare.runLimits.perDevice')}<Input type="number" min={1} max={1000} value={runDraft.perDevice ?? String(runLimits.value.ownerPerDevice ?? runLimits.value.perDevice)} onChange={value => setRunDraft(current => ({ ...current, perDevice: value }))} /></label>
+              <label className="text-12 text-[var(--text-secondary)]">{t('providerShare.runLimits.total')}<Input type="number" min={1} max={1000} value={runDraft.total ?? String(runLimits.value.ownerTotal ?? runLimits.value.total)} onChange={value => setRunDraft(current => ({ ...current, total: value }))} /></label>
+            </div>
+            <p className="mt-2 text-12 leading-[1.5] text-[var(--text-tertiary)]">{t('providerShare.runLimits.applyHint')}</p>
           </div>
         )}
 

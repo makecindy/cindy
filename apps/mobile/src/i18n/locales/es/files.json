@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "Compartir / Guardar todo",
+    "showAll": "Mostrar todos los archivos",
     "titleFallback": "Archivos remotos",
     "workdirSuffix": " · Directorio de trabajo",
     "footerOnline": "Conectado · Sincronización en vivo",
@@ -108,6 +110,8 @@
     "videoControls": "Mostrar u ocultar los controles de reproducción",
     "videoBuffering": "Almacenando en búfer…",
     "videoBufferingPercent": "Almacenando en búfer {{percent}}%",
+    "videoBufferingEstimate": "Almacenando en búfer {{percent}}% · empieza en unos {{seconds}} s",
+    "videoSwitchingToSmooth": "Cambiando a una versión más fluida…",
     "fetchAvFailed": "Error de recuperación: {{detail}}",
     "fetchPdfFailed": "Error de recuperación de PDF: {{detail}}",
     "fetchingPdf": "Obteniendo PDF desde tu computadora…",

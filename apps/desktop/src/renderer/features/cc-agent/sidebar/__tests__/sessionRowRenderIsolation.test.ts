@@ -574,6 +574,7 @@ describe('父层 — 行级 handler 的引用稳定性', () => {
     expect(deps).not.toMatch(/\bactiveSessionId\b/);
     expect(deps).not.toMatch(/\bselectedSessionIds\b/);
     expect(deps).not.toMatch(/\bselectionAnchorSessionId\b/);
+    expect(source).not.toMatch(/\[\s*selectionAnchorSessionId\s*,\s*setSelectionAnchorSessionId\s*\]\s*=\s*useState/);
   });
 
   it('handleSessionClick 的 deps 不得含点击清通知就会换引用的集合', () => {

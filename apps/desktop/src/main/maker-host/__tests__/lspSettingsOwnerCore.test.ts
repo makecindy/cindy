@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { acquireHostAdmission, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
 import { createLspSettingsOwner } from '../lspSettingsOwnerCore.js';
+import { applyAttachedClientElectronPaths, resetAttachedClientDataForTest } from '../../attachedClientDataCore.js';
 import { setHostClientMode } from '../../host-client-mode.js';
 import * as desktop from '../lsp-mode-store.js';
 
@@ -263,4 +264,23 @@ it('rejects a pending cloud update when delegation starts before publish', async
   })).rejects.toThrow(/Host/);
   expect(fs.existsSync(f.file)).toBe(false);
   expect(f.temps()).toEqual([]);
+});
+
+it('reads portable LSP choices from the shared profile in an attached client without changing either file', async () => {
+  const f = await fixture();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lsp-client-'));
+  cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  cleanup.push(() => { resetAttachedClientDataForTest(); setHostClientMode(false); });
+  observed.profile = root;
+  const clientFile = path.join(root, 'lsp-mode-settings.json');
+  fs.writeFileSync(clientFile, '{"enabled":false}');
+  fs.writeFileSync(f.file, '{"enabled":true}');
+  applyAttachedClientElectronPaths({ setPath() {} }, {
+    root, profileDir: f.profile, scope: 'test', sessionDataDir: root, crashDumpsDir: root,
+  });
+  setHostClientMode(true);
+  expect(desktop.lspModePortableSettings.readCustomized()).toEqual({ enabled: true });
+  await expect(desktop.lspModePortableSettings.applyPatch(() => ({ enabled: false }))).rejects.toThrow(/Host/);
+  expect(fs.readFileSync(f.file, 'utf8')).toBe('{"enabled":true}');
+  expect(fs.readFileSync(clientFile, 'utf8')).toBe('{"enabled":false}');
 });

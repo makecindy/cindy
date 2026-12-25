@@ -22,7 +22,9 @@ import { createHostCloudLoginWindowCoordinator, type HostCloudLoginDocument } fr
 import type { ModelPageConnection } from '../../shared/officialModelPaging.js';
 import { DOCUMENT_LIFETIME_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
 import { isMainShellWindowUrl } from '../cindy-brain/scheduleSlot.js';
-import { createHostIpcProxy, registerHostIpcProxies } from '../host-ipc-proxy.js';
+import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxyDeps } from '../host-ipc-proxy.js';
+import type { ControlCommit } from '../device-link/controlCommitCore.js';
+import { deviceLinkSettingsObservation } from '../device-link/settingsObservationClientCore.js';
 import { startHostEventBridge } from '../host-delegation.js';
 import { createHostWindowRoles, nativeWindowPublicKey } from '../hostWindowRoleCore.js';
 import { contributionHandoffMessage } from '../plugin-contributions/contributionHandoffProofCore.js';
@@ -48,9 +50,10 @@ const loginReplies = new Map<string, unknown>([
   [CLOUD_LOGIN_WINDOW.close, undefined],
 ]);
 entries.push(...[...loginReplies.keys()].map(channel => findHostIpcEntry(channel)!));
+entries.push(deviceLinkSettingsObservation);
 const progress = { kind: 'image', wallpaperId: 'cindy-neon', loaded: 33, total: 100 };
 
-async function fixture(negotiate = true, challenge = randomBytes(32).toString('base64url')) {
+async function fixture(negotiate = true, challenge = randomBytes(32).toString('base64url'), extra: Partial<HostIpcProxyDeps> = {}) {
   const owner = { dataOwnerId: 'account', ownerGeneration: 7 };
   const original = { ...owner };
   const packagedRendererFile = path.resolve('fixture/index.html');
@@ -109,6 +112,7 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
     instanceId: 'host', token: 'fixture', baseUrl: 'http://127.0.0.1', modelConnection: () => stream,
     windows: roles, documentPolicy: createHostIpcDocumentPolicy(entries), readOwner: () => ({ ...owner, canEnterApp: true }),
     applyAuthState: vi.fn(),
+    ...extra,
     async fetch(url, init) {
       if (String(url).endsWith('ipc-manifest')) return Response.json({ protocol: 1, instanceId: 'host',
         entries: entries.map(entry => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })) });
@@ -119,6 +123,12 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
       if (call.args) beforeWrite();
       const login = [...loginReplies].find(([channel]) => decodeURIComponent(String(url)).endsWith(channel));
       if (call.args && login) return Response.json({ ok: true, result: login[1] });
+      if (call.args && decodeURIComponent(String(url)).endsWith(deviceLinkSettingsObservation.channel)) {
+        const message = call.args[0] as { operation: string; epoch?: string; seq?: number };
+        if (message.operation === 'open') return Response.json({ ok: true, result: { epoch: 'epoch-' + call.documentId + '-' + calls.length, seq: message.seq } });
+        if (message.operation === 'close') return Response.json({ ok: true, result: { epoch: message.epoch, closed: true } });
+        return Response.json({ ok: true, result: { epoch: message.epoch, seq: message.seq } });
+      }
       if (decodeURIComponent(String(url)).endsWith(quota)) {
         const target = call.args?.[1] as { receipt?: string };
         return Response.json({ ok: true, result: target.receipt ? { kind: 'accepted' } :
@@ -134,7 +144,9 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
     },
   });
   const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  let track: ((sender: WebContents, event?: IpcMainInvokeEvent) => { id: string; signal: AbortSignal }) | undefined;
   registerHostIpcProxies({ entries, proxy, ipcMain: { removeHandler: vi.fn(), handle: (name, fn) => handlers.set(name, fn) },
+    trackWebContents(tracked) { track = tracked; },
     admit: { 'trusted-app-renderer': vi.fn(), 'trusted-main-shell-renderer': vi.fn(), 'trusted-main-window-main-frame': vi.fn() } });
   function page(role: 'main' | 'secondary' | 'unknown' = 'main', url = role === 'secondary' ? app + '?secondaryWindow=1' : app) {
     let destroyed = false;
@@ -165,7 +177,7 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
       ? { providerId: 'q' } : { providerId: 'q', action: 'connect' });
     return { sender, frame, event, invoke, download, destroy, connect, quotaCall };
   }
-  return { calls, open, roles, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge, reconnect };
+  return { calls, open, roles, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge, reconnect, track: track! };
 }
 
 function handoffAt(f: Awaited<ReturnType<typeof fixture>>, index: number) {
@@ -631,4 +643,77 @@ it('a cloud login step after the event stream reconnects rebuilds the opener lea
   await expect(download.finish()).resolves.toBe(true);
   expect(f.calls.filter(item => item.operation === 'open')).toHaveLength(2);
   expect(f.calls.filter(item => item.documentId !== openerDoc.id)).toEqual([]);
+});
+
+it('refuses to open a regional push document before its window is attested, then reuses the attested lease', async () => {
+  const f = await fixture();
+  const page = f.page('main');
+  const document = f.track(page.sender as unknown as WebContents);
+  let watched = 0;
+  const target = {
+    contents: page.sender,
+    frame: page.frame,
+    pageGeneration: () => 1,
+    watchGone(onGone: () => void) { watched += 1; void onGone; return () => { watched -= 1; }; },
+  };
+  await expect(f.proxy.openRegional!(document, target as never)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(f.calls).toEqual([]);
+  await page.invoke();
+  expect(f.calls[0]).toMatchObject({ operation: 'open', documentId: document.id, windowBinding: { windowRole: 'main' } });
+  await expect(f.proxy.openRegional!(document, target as never)).resolves.toBeDefined();
+  expect(f.calls.filter(call => call.operation === 'open')).toHaveLength(1);
+  expect(watched).toBe(1);
+});
+
+it('refuses to reuse an unattested document lease for regional push', async () => {
+  const f = await fixture();
+  const page = f.page('main');
+  const document = f.track(page.sender as unknown as WebContents);
+  await expect(f.proxy.openLocalModeWindow!(document)).resolves.toMatchObject({ instance: 'host' });
+  expect(f.calls[0]).toMatchObject({ operation: 'open', documentId: document.id });
+  expect(f.calls[0]).not.toHaveProperty('windowBinding');
+  const target = {
+    contents: page.sender, frame: page.frame, pageGeneration: () => 1,
+    watchGone: () => () => undefined,
+  };
+  await expect(f.proxy.openRegional!(document, target as never)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(f.calls).toHaveLength(1);
+});
+
+it('a stream reconnect ends the previous settings observation without sending its commits or close through the new stream', async () => {
+  const listeners = new Set<(commit: ControlCommit | null) => void>();
+  let latest: ControlCommit = { observer: 'observer', seq: 1, version: 'v1', counts: {} };
+  const commits = {
+    latest: () => latest,
+    attest: async () => ({ ...latest, digest: 'a'.repeat(64) }),
+    subscribe(listener: (commit: ControlCommit | null) => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+  const f = await fixture(true, undefined, { settingsObservation: { commits: () => commits } });
+  const target = f.page('main');
+  await target.invoke();
+  const documentId = f.calls[0]!.documentId;
+  const observed = () => f.calls.filter(item => (item.args?.[0] as { operation?: string } | undefined)?.operation)
+    .map(item => item.args![0] as { operation: string; epoch?: string; seq?: number; pid?: number });
+  await vi.waitFor(() => expect(observed().map(item => item.operation)).toEqual(['open', 'attest']));
+  expect(observed()[0]!.pid).toBe(process.pid);
+  const first = (await f.proxy.nativeSettingsObservation!(documentId))!.epoch;
+  expect(listeners.size).toBe(1);
+
+  const streamId = await f.reconnect();
+  expect(streamId).not.toBe(f.streamId);
+  await vi.waitFor(() => expect(listeners.size).toBe(0));
+  await target.invoke();
+  await vi.waitFor(() => expect(observed().map(item => item.operation)).toEqual(['open', 'attest', 'open', 'attest']));
+  const second = (await f.proxy.nativeSettingsObservation!(documentId))!.epoch;
+  expect(second).not.toBe(first);
+  expect(listeners.size).toBe(1);
+
+  latest = { observer: 'observer', seq: 2, version: 'v2', counts: {} };
+  for (const listener of [...listeners]) listener(latest);
+  await vi.waitFor(() => expect(observed().map(item => item.operation)).toEqual(['open', 'attest', 'open', 'attest', 'commit']));
+  expect(observed().slice(2).every(item => item.operation === 'open' || item.epoch === second)).toBe(true);
+  expect(observed().filter(item => item.epoch === first).map(item => item.operation)).toEqual(['attest']);
 });

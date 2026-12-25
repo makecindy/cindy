@@ -20,6 +20,7 @@ export interface FolderUploadDeps {
     suggestedName: string;
     expectedSize: bigint;
     copyTo: StagedAttachmentWriter;
+    assertWritable(): void;
   }): Promise<string>;
   discard(filePath: string): Promise<void>;
 }
@@ -80,7 +81,11 @@ export async function uploadChatFolder(
     staged = await deps.stage({
       suggestedName: path.basename(source),
       expectedSize: BigInt(size),
-      copyTo: (dest) => dest.writeFile(createReadStream(archive)),
+      assertWritable: check,
+      copyTo: async (dest) => {
+        check();
+        await dest.writeFile(createReadStream(archive, { signal }));
+      },
     });
     check();
     return { path: staged, size };

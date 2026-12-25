@@ -16,6 +16,7 @@ import {
   isLocalTaskActionRestorableItem,
   isPersistedLocalTaskActionAuth,
   localTaskActionAuthDigest,
+  restoreLocalTaskActionAuth,
   type PersistedLocalTaskActionAuth,
 } from '../maker-ipc/taskActionAuthorization.js';
 
@@ -183,10 +184,14 @@ async function flushCancellations(owner: CurrentDbClientSnapshot, sessionId: str
   for (const [clientId, expiry] of intents) {
     assertQueueOwner(owner);
     const now = Date.now();
+    await writeSnapshotQuery(owner, owner.client.drizzle.update(sessions).set({ listMessageCount: null })
+      .where(eq(sessions.id, sessionId)), check);
     await writeSnapshotQuery(owner, owner.client.drizzle.insert(messages).values({
       id: randomUUID(), sessionId, clientId, role: 'message_tombstone',
       content: expiry ? JSON.stringify({ state: 'expired', ...expiry }) : 'null', createdAt: now, rewindAt: now,
     }).onConflictDoNothing(), check);
+    await writeSnapshotQuery(owner, owner.client.drizzle.update(sessions).set({ listMessageCount: null })
+      .where(eq(sessions.id, sessionId)), check);
     intents.delete(clientId);
   }
   if (!intents.size) pendingCancellations.delete(key);
@@ -405,10 +410,18 @@ export function saveAgentInputQueueSnapshot(
         }), beforeCommit);
       const mergedIds = new Set(persistableItems.flatMap(item =>
         Array.isArray(item.mergedDeliveryClientIds) ? item.mergedDeliveryClientIds.filter(id => typeof id === 'string' && id !== item.clientId) : []));
+      if (mergedIds.size > 0) {
+        await writeSnapshotQuery(owner, db.update(sessions).set({ listMessageCount: null })
+          .where(eq(sessions.id, sessionId)), beforeCommit);
+      }
       for (const clientId of mergedIds) {
         assertQueueOwner(owner);
         await writeSnapshotQuery(owner, db.insert(messages).values({ id: randomUUID(), sessionId, clientId,
           role: 'message_tombstone', content: 'null', createdAt: now, rewindAt: now }).onConflictDoNothing(), beforeCommit);
+      }
+      if (mergedIds.size > 0) {
+        await writeSnapshotQuery(owner, db.update(sessions).set({ listMessageCount: null })
+          .where(eq(sessions.id, sessionId)), beforeCommit);
       }
     } catch (err) {
       log.warn('saveAgentInputQueueSnapshot failed', {
@@ -501,7 +514,7 @@ export async function listResumableQueuedSessionIds(): Promise<string[]> {
            AND json_type(item.value, '$.chatMessage') = 'object'
            AND json_type(item.value, '$.createOpts') = 'object'
            AND json_extract(item.value, '$.createOpts.agentKind')
-               IN ('claude-code', 'codex', 'pi')
+               IN ('claude-code', 'codex', 'pi', 'acp')
            AND COALESCE(json_extract(item.value, '$.origin.kind'), '') <> 'scheduler'
          ELSE 0 END
        )
@@ -555,7 +568,7 @@ export async function loadAgentInputQueueSnapshotCounts(
                       AND json_type(snapshot_item.value, '$.chatMessage') = 'object'
                       AND json_type(snapshot_item.value, '$.createOpts') = 'object'
                       AND json_extract(snapshot_item.value, '$.createOpts.agentKind')
-                          IN ('claude-code', 'codex', 'pi')
+                          IN ('claude-code', 'codex', 'pi', 'acp')
                       AND COALESCE(
                         json_extract(snapshot_item.value, '$.origin.kind'),
                         ''
@@ -725,11 +738,7 @@ export async function loadAgentInputQueueSnapshotState(
     const receipts = attachmentReceipts.get(item.clientId);
     const acceptedReplay = !item.unsentGeneration && acceptedReplays.has(item.clientId);
     const candidateAuth = !item.unsentGeneration ? localTaskActionAuths.get(item.clientId) : undefined;
-    const localTaskActionAuth = candidateAuth
-      && isLocalTaskActionRestorableItem(item)
-      && candidateAuth.textDigest === localTaskActionAuthDigest(sessionId, item, candidateAuth)
-      ? candidateAuth
-      : undefined;
+    const localTaskActionAuth = candidateAuth && restoreLocalTaskActionAuth(sessionId, item, candidateAuth);
     return receipts?.length || acceptedReplay || pendingEdit || localTaskActionAuth
       ? {
           ...item,

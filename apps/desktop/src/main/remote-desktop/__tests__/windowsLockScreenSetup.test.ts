@@ -201,7 +201,7 @@ describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnos
       path.join(os.tmpdir(), `cindy-lock-screen-status-${process.pid}`),
     );
 
-    expect(await readWindowsDesktopSupport()).toBe('missing');
+    expect(await readWindowsDesktopSupport()).toBe('installRequired');
     expect(execFile).not.toHaveBeenCalled();
   });
 
@@ -281,7 +281,7 @@ describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnos
       now = 9_000;
       throw new Error('DESKTOP_SYSTEM_SERVICE_UNAVAILABLE');
     });
-    expect(await readWindowsDesktopSupport()).toBe('missing');
+    expect(await readWindowsDesktopSupport()).toBe('refused');
     expect(desktopOpen).toHaveBeenCalledTimes(1);
     clock.mockRestore();
   });
@@ -326,5 +326,40 @@ describe('Windows removal verification with a simulated host', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('Windows service registration with a simulated host', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it.each(['stopped', 'mismatch', 'unavailable'])('reports %s without probing', async status => {
+    vi.stubGlobal('process', { ...process, platform: 'win32', resourcesPath: process.resourcesPath });
+    helperPrints(status);
+    expect(await readWindowsDesktopSupport()).toBe(status);
+    expect(desktopOpen).not.toHaveBeenCalled();
+  });
+
+  it('requires a fresh successful probe after restart and reauthorization', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('process', { ...process, platform: 'win32', resourcesPath: process.resourcesPath });
+    desktopOpen.mockResolvedValue({ close: vi.fn() });
+    helperPrints('ready');
+    await configureWindowsDesktopSupport(true);
+    expect(await readWindowsDesktopSupport()).toBe('ready');
+    resetWindowsDesktopSupportCache();
+    desktopOpen.mockRejectedValue(new Error('connection refused'));
+    const restarted = readWindowsDesktopSupport();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await restarted).toBe('refused');
+    helperPrints('missing');
+    await configureWindowsDesktopSupport(false);
+    expect(await readWindowsDesktopSupport()).toBe('missing');
+    helperPrints('ready');
+    desktopOpen.mockResolvedValue({ close: vi.fn() });
+    await configureWindowsDesktopSupport(true);
+    expect(await readWindowsDesktopSupport()).toBe('ready');
   });
 });

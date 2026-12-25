@@ -5,7 +5,7 @@ import type { PeerInbox } from './peerInboxCore.js';
 
 export interface PeerInboxIpcDeps {
   assertTrustedCaller(event: unknown): void;
-  inbox(): PeerInbox;
+  inbox(): PeerInbox | null;
 }
 
 export function registerPeerInboxIpc(registry: IpcHandlerRegistry, deps: PeerInboxIpcDeps): void {

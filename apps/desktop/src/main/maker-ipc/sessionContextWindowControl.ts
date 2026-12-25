@@ -1,4 +1,5 @@
 import type { AgentKind } from '@cindy/maker-core';
+import type { Catalog } from '@cindy/model-providers';
 import {
   contextWindowBudgetTierPercent,
   MAX_CONTEXT_WINDOW_BUDGET,
@@ -6,7 +7,61 @@ import {
   normalizeContextWindowBudget,
   resolveContextWindowBudgetTiers,
 } from '../../shared/sessionContextWindowBudget.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { resolveRouteContextWindowBounds, resolveShareClientDefaultWindow } from '../../shared/sessionContextWindow.js';
 import type { SessionContextWindowBounds } from '../../shared/sessionContextWindowBounds.js';
+import { readModelContextLimit } from '../maker-host/model-context-limit-store.js';
+
+export type RemoteContextWindowCatalogReader = (
+  deviceId: string,
+) => Promise<{ views: Pick<Catalog, 'providers'>['providers'] }>;
+
+export async function resolveRemoteSessionContextWindowBounds(input: {
+  agentDeviceId: string;
+  agent: AgentKind;
+  providerId: string | null;
+  modelId: string;
+  budget: number | null;
+  budgetCustomized: boolean;
+  readCatalog: RemoteContextWindowCatalogReader;
+  onError?: (error: unknown) => void;
+}): Promise<SessionContextWindowBounds | null> {
+  let catalog: { views: Pick<Catalog, 'providers'>['providers'] };
+  try {
+    catalog = await input.readCatalog(input.agentDeviceId);
+  } catch (error) {
+    input.onError?.(error);
+    return null;
+  }
+  const share = isProviderShareAgentDeviceId(input.agentDeviceId);
+  const remoteBounds = resolveRouteContextWindowBounds(
+    { providers: catalog.views },
+    input.agent,
+    input.providerId,
+    input.modelId,
+    share ? 'share' : 'remote',
+  );
+  if (!remoteBounds) return null;
+  const clientLimit = share
+    ? readModelContextLimit(input.agent, remoteBounds.providerId, input.modelId, input.agentDeviceId)
+    : null;
+  const budget = typeof input.budget === 'number' && Number.isFinite(input.budget) && input.budget > 0
+    ? Math.round(input.budget)
+    : null;
+  return {
+    providerId: remoteBounds.providerId,
+    defaultWindow: share
+      ? resolveShareClientDefaultWindow(clientLimit, remoteBounds.defaultWindow, remoteBounds.maxWindow)
+      : remoteBounds.defaultWindow,
+    maxWindow: remoteBounds.maxWindow,
+    modelLimit: null,
+    budget,
+    budgetCustomized: input.budgetCustomized === true,
+    defaultEffectiveWindow: null,
+    maxEffectiveWindow: null,
+    effectiveWindowsReported: false,
+  };
+}
 
 export interface SessionContextWindowSource {
   agent: AgentKind;

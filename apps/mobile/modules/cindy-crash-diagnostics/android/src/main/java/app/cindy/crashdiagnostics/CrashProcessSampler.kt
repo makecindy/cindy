@@ -4,10 +4,32 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Process
 import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
+import java.io.File
 
 internal object CrashProcessSampler {
   private var previousElapsed: Long? = null
   private var previousCpu: Long? = null
+  private var previousThreads: ThreadSnapshot? = null
+  private val tickMs: Long by lazy {
+    try {
+      Os.sysconf(OsConstants._SC_CLK_TCK).takeIf { it in 1..10_000 }?.let { 1000L / it } ?: 0L
+    } catch (_: Exception) {
+      0L
+    }
+  }
+
+  private fun threads(background: Boolean, native: Boolean): ThreadEvidence? {
+    if (!background) {
+      previousThreads = null
+      return null
+    }
+    val current = ThreadCpu.read(File("/proc/self/task"), File("/proc/self/stat"), Process.myPid())
+    val summary = ThreadCpu.summarize(previousThreads, current, tickMs)
+    previousThreads = current
+    return ThreadEvidence(summary, native)
+  }
 
   @Suppress("DEPRECATION")
   private fun service(context: Context): String = try {
@@ -32,10 +54,11 @@ internal object CrashProcessSampler {
   }
 
   @Synchronized
-  fun sample(context: Context, states: String, actions: String, origin: String, work: String): String? {
+  fun sample(context: Context, states: String, actions: String, origin: String, work: String, native: Boolean = false): String? {
     if (states.isEmpty()) {
       previousElapsed = null
       previousCpu = null
+      previousThreads = null
       return null
     }
     val elapsed = SystemClock.elapsedRealtime()
@@ -45,14 +68,13 @@ internal object CrashProcessSampler {
     val delta = previousCpu?.let { cpu - it }?.takeIf { span != null && cpu >= 0 && it >= 0 }
     previousElapsed = elapsed
     previousCpu = cpu.takeIf { it >= 0 }
-    val backgroundMs = work.substringAfter(':', "").toLongOrNull()?.takeIf {
-      it in 0..elapsed && states.substringAfterLast('>') == "background"
-    }
+    val background = states.substringAfterLast('>') == "background"
+    val backgroundMs = work.substringAfter(':', "").toLongOrNull()?.takeIf { it in 0..elapsed && background }
     val runtime = Runtime.getRuntime()
     return CrashScene.encode(
       states, actions, now, runtime.totalMemory() - runtime.freeMemory(), runtime.maxMemory(),
       origin, work.substringBefore(':'), now - (elapsed - Process.getStartElapsedRealtime()), delta, span,
-      backgroundMs, service(context),
+      backgroundMs, service(context), threads(background, native),
     )
   }
 }

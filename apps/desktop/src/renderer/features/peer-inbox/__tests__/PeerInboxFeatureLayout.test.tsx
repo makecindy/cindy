@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -12,9 +12,16 @@ vi.mock('@/components/layout/ContentHeader', () => ({
   useIsContentHeaderHidden: () => contentHeaderHidden,
 }));
 vi.mock('@/features/cc-agent/useRegisterCCAgentSidebar', () => ({ useRegisterCCAgentSidebar: () => undefined }));
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  useDeviceLinkDeviceList: () => [
+    { deviceId: 'local', name: 'Studio', isSelf: true, online: true },
+    { deviceId: 'office', name: 'Office', isSelf: false, online: true },
+  ],
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
+const actMock = vi.fn(async (_action: unknown) => ({ ok: true, data: {} }));
 vi.mock('../usePeerInbox', () => ({
-  usePeerInbox: () => ({ snapshot: currentSnapshot, act: async () => ({ ok: true, data: {} }) }),
+  usePeerInbox: () => ({ snapshot: currentSnapshot, act: actMock }),
   runPeerInboxAction: async () => ({ ok: true, data: [] }),
 }));
 
@@ -65,6 +72,7 @@ afterEach(() => {
   cleanup();
   contentHeaderHidden = false;
   currentSnapshot = baseSnapshot;
+  actMock.mockClear();
   vi.unstubAllGlobals();
 });
 
@@ -173,4 +181,57 @@ it('omits the page drag strip when ContentHeader is visible and keeps header con
     expect(boundary).not.toBeNull();
     expect(Boolean(peopleDragStrip.compareDocumentPosition(boundary!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   }
+});
+
+function renderRemoteReply({ requested, claimed, processing }: {
+  requested: boolean;
+  claimed: boolean;
+  processing: boolean;
+}) {
+  vi.stubGlobal('electronAPI', { getPeerInboxThread: async () => ({ ok: false }) });
+  currentSnapshot = {
+    ...baseSnapshot,
+    processing: processing ? ['remote-reply'] : [],
+    messages: [{
+      id: 'remote-reply',
+      seq: '10',
+      threadId: 'remote-reply',
+      fromId: 'sender',
+      toId: 'me',
+      replyToId: 'origin-1',
+      text: 'Reply from peer',
+      createdAt: new Date(3000).toISOString(),
+      recalled: false,
+      state: 'new',
+      routeDeviceId: 'office',
+      requestedAt: requested ? new Date(4000).toISOString() : null,
+      claimed,
+    }],
+  };
+
+  render(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+}
+
+it.each([false, true])('offers local takeover of an unclaimed remote reply (requested: %s)', async (requested) => {
+  renderRemoteReply({ requested, claimed: false, processing: false });
+
+  expect(screen.getByRole('button', { name: 'peerInbox.detail.handleOn' }).hasAttribute('disabled')).toBe(requested);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'peerInbox.detail.handleHere' }));
+  });
+  expect(actMock).toHaveBeenCalledWith({ kind: 'handle', messageId: 'remote-reply', here: true });
+});
+
+it.each([
+  { claimed: true, processing: false },
+  { claimed: false, processing: true },
+])('prevents takeover while a remote reply is in progress (claimed: $claimed, processing: $processing)', (state) => {
+  renderRemoteReply({ requested: true, ...state });
+
+  expect(screen.queryByRole('button', { name: 'peerInbox.detail.handleHere' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'peerInbox.detail.handleOn' }).hasAttribute('disabled')).toBe(true);
 });

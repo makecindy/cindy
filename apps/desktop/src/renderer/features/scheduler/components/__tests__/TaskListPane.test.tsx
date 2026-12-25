@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { scheduleItemKey, type ScopedSchedule } from '../../lib/schedulerTransport';
+import { __resetStoreForTest, handleSchedulerEvent, schedulesStore } from '../../lib/schedulesStore';
 import { flattenVisualScheduleKeys, TaskListPane, type TaskListDeviceSection } from '../TaskListPane';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -41,6 +42,29 @@ function schedules(deviceId: string | null, devicePlatform: string | null): Scop
 }
 
 describe('scheduler project groups', () => {
+  it('moves a paused local schedule on manual start without waiting for completion or reloading', async () => {
+    const items = schedules(null, 'win32');
+    const rows = items.map(({ schedule }, i) => ({
+      ...schedule, status: 'paused' as const, lastFiredAt: i + 1, nextFireAt: 60,
+    }));
+    const list = vi.fn().mockResolvedValue(rows);
+    vi.stubGlobal('electronAPI', { platform: 'win32', maker: { schedule: { list } } });
+    const order = () => flattenVisualScheduleKeys(
+      (schedulesStore.getSnapshot() ?? []).map((schedule, i) => ({ ...items[i], schedule })), false,
+    );
+    __resetStoreForTest();
+    try {
+      await schedulesStore.ensure();
+      expect(order()).toEqual(['local:second', 'local:first']);
+      handleSchedulerEvent({ type: 'fired', scheduleId: 'first', runId: 'r1', lastFiredAt: 3 });
+      expect(order()).toEqual(['local:first', 'local:second']);
+      expect(schedulesStore.getSnapshot()?.[0]).toEqual({ ...rows[0], lastFiredAt: 3 });
+      expect(list).toHaveBeenCalledTimes(1);
+    } finally {
+      __resetStoreForTest();
+    }
+  });
+
   it.each([
     ['darwin', 'pc', 'win32', true],
     ['win32', 'mac', 'darwin', false],
@@ -69,6 +93,39 @@ describe('scheduler project groups', () => {
       onCreateProjectSchedule: vi.fn(), width: 320, onResizeStart: vi.fn(), onResizeReset: vi.fn(),
     };
   }
+
+  it.each([false, true])('keeps expired dialogue schedules last in the list and keyboard order with run history: %s', (hasRuns) => {
+    const sample = schedules(null, null)[0];
+    const items = (['active', 'paused', 'expired'] as const).map((status, index) => ({
+      ...sample,
+      key: scheduleItemKey(null, status),
+      schedule: {
+        ...sample.schedule, id: status, status, workspaceKind: 'dialogue' as const, workingDir: undefined,
+        lastFiredAt: hasRuns ? 10 + index : undefined, updatedAt: hasRuns ? 3 - index : index + 1,
+      },
+    }));
+    const expected = [items[1].key, items[0].key, items[2].key];
+    const props = windowsDeviceProps();
+    render(<TaskListPane {...props} items={items} showDeviceHeaders={false} deviceSections={undefined} selectedKey={null} />);
+    expect(screen.getAllByRole('listitem').map((el) => el.dataset.scheduleKey)).toEqual(expected);
+    expect(flattenVisualScheduleKeys(items, false)).toEqual(expected);
+  });
+
+  it('prioritizes project schedules only within the same expiration group', () => {
+    const sample = schedules('pc', 'win32')[0];
+    const items = (['active', 'expired'] as const).flatMap(status =>
+      (['user', 'project'] as const).map(source => {
+        const id = `${status}-${source}`;
+        return {
+          ...sample, key: scheduleItemKey('pc', id),
+          schedule: { ...sample.schedule, id, status, source, lastFiredAt: source === 'user' ? 10 : 1 },
+        };
+      }),
+    );
+    expect(flattenVisualScheduleKeys(items, false)).toEqual([
+      'pc:active-project', 'pc:active-user', 'pc:expired-project', 'pc:expired-user',
+    ]);
+  });
 
   it('keeps the original project path for actions and collapses both Windows spellings', () => {
     const props = windowsDeviceProps();

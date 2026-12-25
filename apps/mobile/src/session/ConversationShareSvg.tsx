@@ -146,13 +146,9 @@ export const ConversationShareSvg = forwardRef<
     };
   });
   const [assetGate] = useState(() =>
-    createConversationShareAssetGate([
-      "character",
-      "logo",
-      ...diagramKeys.values(),
-      ...Array.from(imageKeysByUri.values()).flat(),
-      ...Array.from(avatarPresetKeys.values()).flat(),
-    ]),
+    createConversationShareAssetGate(
+      conversationShareAssetKeys({ avatarPresetKeys, diagramKeys, imageKeysByUri }),
+    ),
   );
   const reusableLayout = initialPreview
     && initialPreview.allShareableIds === allShareableIds
@@ -177,22 +173,33 @@ export const ConversationShareSvg = forwardRef<
       diagrams: new Map(current.diagrams).set(source, image),
     });
   }, [assetGate, diagramKeys]);
-  const captureMessages = useMemo(
-    () =>
-      readyAssets
-        ? messages.map((message) => ({
-            ...message,
-            images: new Map(
-              Array.from(message.images ?? []).filter(([, image]) =>
-                imageKeysByUri
-                  .get(image.uri)
-                  ?.every((key) => readyAssets.has(key)),
-              ),
-            ),
-          }))
-        : messages,
-    [imageKeysByUri, messages, readyAssets],
-  );
+  const captureMessages = useMemo(() => {
+    if (!readyAssets) return messages;
+    const captured = messages.map((message) => {
+      const kept = Array.from(message.images ?? []).filter(([, image]) =>
+        imageKeysByUri
+          .get(image.uri)
+          ?.every((key) => readyAssets.has(key)),
+      );
+      return kept.length === (message.images?.size ?? 0)
+        ? message
+        : { ...message, images: new Map(kept) };
+    });
+    return captured.some((message, index) => message !== messages[index])
+      ? captured
+      : messages;
+  }, [imageKeysByUri, messages, readyAssets]);
+  const layoutDiagrams = useMemo(() => {
+    if (
+      !readyAssets
+      || Array.from(diagramKeys.values()).every((key) => readyAssets.has(key))
+    ) {
+      return diagrams;
+    }
+    return new Map(
+      [...diagrams].filter(([source]) => readyAssets.has(diagramKeys.get(source)!)),
+    );
+  }, [diagrams, diagramKeys, readyAssets]);
   const layout = useMemo(
     () =>
       reusableLayout ?? buildConversationShareSvgLayout({
@@ -200,13 +207,9 @@ export const ConversationShareSvg = forwardRef<
         colors,
         messages: captureMessages,
         width,
-        resolveMermaid: (source) => {
-          const key = diagramKeys.get(source);
-          if (!key || (readyAssets && !readyAssets.has(key))) return undefined;
-          return diagrams.get(source) ?? undefined;
-        },
+        resolveMermaid: (source) => layoutDiagrams.get(source) ?? undefined,
       }),
-    [allShareableIds, colors, captureMessages, width, diagrams, diagramKeys, readyAssets, reusableLayout],
+    [allShareableIds, colors, captureMessages, width, layoutDiagrams, reusableLayout],
   );
   const { keyedImages, keyedAvatars } = useMemo(() => {
     const occurrences = new Map<string, number>();
@@ -299,7 +302,13 @@ export const ConversationShareSvg = forwardRef<
               finish(new Error("conversation share footer is unavailable"));
               return;
             }
-            setPreview((current) => ({ ...current, initialPreview: null, readyAssets: ready }));
+            setPreview((current) => ({
+              ...current,
+              initialPreview: conversationShareAssetKeys(current).every((key) => ready.has(key))
+                ? current.initialPreview
+                : null,
+              readyAssets: ready,
+            }));
           };
           const decodeTimer = setTimeout(
             prepareCapture,
@@ -529,6 +538,23 @@ export const ConversationShareSvg = forwardRef<
     </View>
   );
 });
+
+function conversationShareAssetKeys({
+  avatarPresetKeys,
+  diagramKeys,
+  imageKeysByUri,
+}: Pick<
+  ConversationShareSvgPreviewState,
+  "avatarPresetKeys" | "diagramKeys" | "imageKeysByUri"
+>): string[] {
+  return [
+    "character",
+    "logo",
+    ...diagramKeys.values(),
+    ...Array.from(imageKeysByUri.values()).flat(),
+    ...Array.from(avatarPresetKeys.values()).flat(),
+  ];
+}
 
 function SvgAvatarView({
   avatar,

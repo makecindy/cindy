@@ -21,6 +21,7 @@ export const domesticImChannels = {
   'wechatBot:unbind': 'wechat',
   'wechatBot:set-companion': 'wechat',
   'wechatBot:reset-working-directory': 'wechat',
+  'wechatBot:set-working-directory': 'wechat',
   'wecomGroupNotification:get-state': 'wecom',
   'wecomGroupNotification:save-and-test': 'wecom',
   'wecomGroupNotification:test': 'wecom',
@@ -37,6 +38,7 @@ export interface DomesticWechatPorts {
   unbind(scope: DomesticImScope): Promise<void>;
   setCompanion(botId: string | null, allowReassign: boolean, scope: DomesticImScope): Promise<unknown>;
   resetWorkingDirectory(scope: DomesticImScope): unknown;
+  setWorkingDirectory(selected: string, scope: DomesticImScope): unknown;
 }
 export function createDomesticProviderCommands(
   platform: 'wecom' | 'dingtalk', host: IMHost,
@@ -104,6 +106,10 @@ export async function runDomesticImOperation(
     }
     case 'wechatBot:reset-working-directory':
       result = required(ports.wechat).resetWorkingDirectory(scope);
+      break;
+    case 'wechatBot:set-working-directory':
+      if (typeof args[0] !== 'string' || !args[0] || args[0].length > 4096) throw new Error('[INVALID_ARGUMENT] WECHAT_WORKING_DIR_INVALID');
+      result = await required(ports.wechat).setWorkingDirectory(args[0], scope);
       break;
     case 'wecomGroupNotification:get-state':
       result = required(ports.notifications).getState();

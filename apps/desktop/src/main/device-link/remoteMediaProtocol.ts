@@ -15,6 +15,7 @@ import { parseRangeHeader } from '../videoProtocol';
 import * as blobStore from '../cindy-media/blobStore.desktop';
 import * as ledger from '../cindy-media/ledger';
 import { buildRangedFileResponse, buildRangedMediaResponse } from '../cindy-media/rangeResponse';
+import { restrictSvg } from '../cindy-media/svgDocument';
 import { remoteInvoke } from './index';
 import { DL_MEDIA_FETCH_CHANNEL, FILE_PEER_CHANNEL, validFileVersion } from '@cindy/device-link';
 import { downloadToBuffer, openMediaStream, removeRemote } from './mediaTransfer.desktop';
@@ -489,7 +490,9 @@ async function invokeMediaFetch(
   origUrl: string,
   skipCache: boolean,
 ): Promise<MediaFetchResult> {
-  const payload = skipCache ? { url: origUrl, skipCache: true } : { url: origUrl };
+  const payload = skipCache
+    ? { url: origUrl, prepareOnly: false, skipCache: true }
+    : { url: origUrl, prepareOnly: false };
   const res = await remoteInvoke(deviceId, DL_MEDIA_FETCH_CHANNEL, [payload]);
   if (!res.ok) {
     throw new Error(`media:fetch ${res.error?.code ?? 'FAIL'}: ${res.error?.message ?? ''}`);
@@ -1100,9 +1103,10 @@ export const remoteMediaSchemePrivilege: CustomScheme = {
 let sweepTimer: ReturnType<typeof setInterval> | null = null;
 
 export function registerRemoteMediaProtocolHandler(): void {
-  protocol.handle(REMOTE_MEDIA_SCHEME, (request) =>
-    handleRemoteMedia(request.url, request.headers.get('range'), request.signal, false, undefined, true),
-  );
+  protocol.handle(REMOTE_MEDIA_SCHEME, async (request) => {
+    const response = await handleRemoteMedia(request.url, request.headers.get('range'), request.signal, false, undefined, true);
+    return parseRemoteMediaUrl(request.url)?.origUrl.startsWith('cindy-media:') ? restrictSvg(response) : response;
+  });
   if (!sweepTimer) {
     sweepTimer = setInterval(() => {
       cache.sweepIdleLocalEntries();

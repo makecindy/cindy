@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { dataOwnerStorageKey } from '../../main/dataOwnerPath';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { resolveActivePluginEngine, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
+import { resolveActivePluginEngine, restrictedPluginEngine, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import {
   DEFAULT_WORKER_CREATION_PREFS,
   applyWorkerRolesMutation,
@@ -219,6 +219,41 @@ it('persists and syncs plugin engine, custom model group, and merged built-in ro
   expect(workerPermissionOverride(afterPermissionOnly, owner)).toBe('auto');
   expect(afterPermissionOnly.modelSelectionByHost?.[modelScope]).toEqual(customGroupRoute);
   expect(afterPermissionOnly.lastAgent).toBe('claude-code');
+});
+
+it.each([
+  { name: 'an empty engine list', providerId: 'acp-plugin:antigravity:agy', models: [], model: 'default' },
+  { name: 'a listed model', providerId: 'acp-plugin:antigravity:agy', models: [{ id: 'saved', displayName: 'Saved' }], model: 'saved' },
+  { name: 'a host-routed model', providerId: 'acp-plugin:antigravity:agy@xai', models: [], model: 'saved' },
+])('gives new Workers a Lead default they can create with $name', ({ providerId, models, model }) => {
+  const engine: PluginEngineChoice = {
+    key: 'antigravity:agy', providerId, ghostId: 'antigravity', harnessId: 'agy', name: 'Synthetic',
+    availability: { state: 'available' }, models, permissionModes: [], defaultPermissionMode: 'ask', deviceId: 'device-studio',
+  };
+  expect(leadDefaultFromDraft({
+    pluginEngine: { engine, modelId: 'saved', permissionMode: 'ask', effort: null }, agent: 'codex',
+  })).toEqual({ model: { agent: 'acp', model, providerId, effort: '' }, agentDeviceId: 'device-studio' });
+});
+
+it.each([
+  { list: 'an empty list', models: [] },
+  { list: 'other models only', models: [{ id: 'other', displayName: 'Other' }] },
+])('keeps a restricted plugin engine as the Lead default instead of a built-in model with $list', ({ models }) => {
+  const providerId = 'acp-plugin:antigravity:agy';
+  const engine: PluginEngineChoice = {
+    key: 'antigravity:agy', providerId, ghostId: 'antigravity', harnessId: 'agy', name: 'Synthetic',
+    availability: { state: 'available' }, models, defaultModelAllowed: false, permissionModes: [], defaultPermissionMode: 'ask', deviceId: 'device-studio',
+  };
+  const selection = { providerId, deviceId: 'device-studio', modelId: 'saved' };
+  const lead = (engines: PluginEngineChoice[]) => leadDefaultFromDraft({
+    pluginEngine: resolveActivePluginEngine(engines, selection),
+    restrictedPluginEngine: restrictedPluginEngine(engines, selection),
+    agent: 'claude-code', model: 'builtin', providerId: 'anthropic', agentDeviceId: null,
+  });
+  expect(lead([engine])).toEqual({ model: { agent: 'acp', model: 'default', providerId, effort: '' }, agentDeviceId: 'device-studio' });
+  expect(lead([{ ...engine, models: [{ id: 'saved', displayName: 'Saved' }] }]).model).toMatchObject({ agent: 'acp', model: 'saved' });
+  expect(lead([]).model).toMatchObject({ agent: 'claude-code', model: 'builtin' });
+  expect(lead([{ ...engine, availability: { state: 'unavailable' } }]).model).toMatchObject({ agent: 'claude-code', model: 'builtin' });
 });
 
 it('anchors the draft Lead default to the plugin engine device, not the cleared draft agent device', () => {

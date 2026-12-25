@@ -32,6 +32,7 @@ import { createDomesticProviderCommands } from '../../../../desktop/src/main/im/
 import type { DomesticImScope } from '../../../../desktop/src/main/im/domesticImOwnershipCore.js';
 import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { imChatMembersAllowed } from '../../../../desktop/src/main/im/shared/chatSettingsStore.js';
+import { imChatMemberSettingsBotId } from '../../../../desktop/src/main/im/shared/guestGate.js';
 import { clearPersonalChannelChoice, readPersonalChannelChoice } from '../../../../desktop/src/main/im/shared/personalChannelStore.js';
 import { createBotImConnectionAdd, type BotImConnectionAddPorts } from '../../../../desktop/src/main/im/shared/botImConnectionAddCore.js';
 import {
@@ -85,6 +86,9 @@ import '../../../../desktop/src/main/im/transportText.js';
 export const REGIONAL_REGISTRATION_CHANNELS = [
   'botImConnection:wecom-registration-begin',
   'botImConnection:wecom-registration-cancel',
+  'wechatBot:authorize',
+  'wechatBot:cancel-authorization',
+  'wechatBot:set-working-directory',
   'wecomBot:disconnect',
   'wecomBot:get-status',
   'wecomBot:reconnect',
@@ -98,6 +102,7 @@ export type RegionalRegistrationChannel = (typeof REGIONAL_REGISTRATION_CHANNELS
 
 export const REGIONAL_REGISTRATION_PUSH_CHANNELS = [
   'botImConnection:wecom-registration-status',
+  'wechatBot:authorization-url',
   'wecomBot:registration-status',
   'wecomBot:status-changed',
 ] as const;
@@ -875,8 +880,8 @@ export function createRegionalRegistrationRuntime(
         shouldAnnounceLifecycle: () => ports.isPackaged === true || process.env.XDT_PASSIVE_SHARED_USER_DATA !== '1',
         admitMember(chatId) {
           check();
-          return !readPersonalChannelChoice('wecom', session.root).companionBotId
-            && imChatMembersAllowed('wecom', createdIm.getConfigState().botId ?? '', chatId, session.root);
+          const botId = imChatMemberSettingsBotId('wecom', createdIm.getConfigState().botId ?? '', session.root);
+          return imChatMembersAllowed('wecom', botId, chatId, session.root);
         },
         serializeRegistrationCommit: commit => trackBackground(session, enqueue(session, commit)),
         captureOwnership() {
@@ -1301,6 +1306,23 @@ export function createRegionalRegistrationRuntime(
     if (getDeviceLinkInvokeContext()) denied('Regional IM registration requires a local window');
     if (request.caller !== 'local' || !request.callerDocument || !request.registerReplyCheck || !request.assertCallerAuthorized) {
       denied('Original IM document required');
+    }
+    if (channel.startsWith('wechatBot:')) {
+      const delegatedWechat = ports.delegateRegional?.(request, channel);
+      if (delegatedWechat) {
+        const checkRequest = () => {
+          if (request.signal.aborted) unavailable('Request document retired');
+          request.assertCallerAuthorized!();
+        };
+        checkRequest();
+        request.registerReplyCheck(() => isValid(checkRequest));
+        return async (args: readonly unknown[]): Promise<unknown> => {
+          checkRequest();
+          return delegatedWechat(args);
+        };
+      }
+      if (ports.requireRegionalHandover?.() === true) unavailable('IM_REGIONAL_HANDOVER_REQUIRED');
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'WeChat authorization runtime unavailable');
     }
     const delegated = ports.delegateRegional?.(request, channel);
     if (delegated) {

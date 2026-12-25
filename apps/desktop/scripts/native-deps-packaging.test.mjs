@@ -1,16 +1,18 @@
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { preparePackagedNodePty } from '../forge-node-pty';
 import { prunePackagedRuntime } from '../forge-prune-runtime';
 
+const FIXED_NODE_PTY_VERSION = '1.2.0-beta.15';
 const windowsFiles = [
-  'pty.node',
   'conpty.node',
   'conpty_console_list.node',
-  'winpty-agent.exe',
-  'winpty.dll',
   path.join('conpty', 'conpty.dll'),
   path.join('conpty', 'OpenConsole.exe'),
 ];
@@ -22,6 +24,10 @@ beforeAll(() => {
 afterAll(() => {
   if (root) fs.rmSync(root, { recursive: true, force: true });
 });
+
+function nativePath(platform, prebuildDir) {
+  return path.join(prebuildDir, platform === 'win32' ? 'conpty.node' : 'pty.node');
+}
 
 function fixture(platform = 'win32', arch = 'x64') {
   const buildPath = path.join(root, String(++fixtureId));
@@ -55,6 +61,65 @@ function seedBundledConptyCopies(packageDir) {
 }
 
 describe('native dependency packaging', () => {
+  it('pins node-pty to a release containing the Windows ptyHandles synchronization fix', () => {
+    const desktopManifest = JSON.parse(
+      fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+    );
+    expect(desktopManifest.dependencies['node-pty']).toBe(FIXED_NODE_PTY_VERSION);
+    const installedManifest = JSON.parse(
+      fs.readFileSync(createRequire(import.meta.url).resolve('node-pty/package.json'), 'utf8'),
+    );
+    expect(installedManifest.version).toBe(FIXED_NODE_PTY_VERSION);
+  });
+
+  it.skipIf(process.platform !== 'win32' && process.platform !== 'darwin')(
+    'packages and loads the fixed node-pty prebuild for the current platform',
+    async () => {
+      const sourceDir = path.dirname(createRequire(import.meta.url).resolve('node-pty/package.json'));
+      const buildPath = path.join(root, `real-node-pty-${++fixtureId}`);
+      const packageDir = path.join(buildPath, 'node_modules', 'node-pty');
+      fs.mkdirSync(path.dirname(packageDir), { recursive: true });
+      fs.cpSync(sourceDir, packageDir, { recursive: true, dereference: true });
+      const stale = ['Release', 'Debug'].flatMap((variant) =>
+        ['pty.node', 'conpty.node', 'conpty_console_list.node'].map((file) =>
+          path.join(packageDir, 'build', variant, file),
+        ),
+      );
+      for (const file of stale) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, 'stale local build');
+      }
+
+      const prepared = preparePackagedNodePty(buildPath, process.platform, process.arch);
+      expect(prepared).toEqual({
+        rebuild: false,
+        nativePath: path.join(packageDir, 'prebuilds', `${process.platform}-${process.arch}`,
+          process.platform === 'win32' ? 'conpty.node' : 'pty.node'),
+      });
+      expect(fs.statSync(prepared.nativePath).size).toBeGreaterThan(0);
+      expect(stale.every((file) => !fs.existsSync(file))).toBe(true);
+
+      const packagedRequire = createRequire(path.join(buildPath, 'package.json'));
+      expect(JSON.parse(fs.readFileSync(packagedRequire.resolve('node-pty/package.json'), 'utf8')).version)
+        .toBe(FIXED_NODE_PTY_VERSION);
+
+      const token = `CINDY_PTY_PACKAGED_${process.pid}`;
+      const probe = fileURLToPath(new URL('./fixtures/packaged-node-pty.mjs', import.meta.url));
+      const { stdout } = await promisify(execFile)(process.execPath, [probe, token], {
+        cwd: buildPath,
+        timeout: 20_000,
+      });
+      const { output, exitCode, loadedNative } = JSON.parse(stdout);
+      expect(output).toContain(token);
+      expect(exitCode).toBe(0);
+
+      expect(loadedNative).toHaveLength(1);
+      expect(loadedNative[0]).toContain(`/node-pty/prebuilds/${process.platform}-${process.arch}/`);
+      expect(loadedNative[0]).not.toContain('/node-pty/build/');
+      expect(Object.keys(packagedRequire.cache)).not.toContain(fs.realpathSync(prepared.nativePath));
+    },
+  );
+
   it.each([
     ['win32', 'x64'],
     ['win32', 'arm64'],
@@ -69,7 +134,7 @@ describe('native dependency packaging', () => {
     fs.writeFileSync(license, 'license');
     expect(preparePackagedNodePty(f.buildPath, platform, arch)).toEqual({
       rebuild: false,
-      nativePath: path.join(f.prebuildDir, 'pty.node'),
+      nativePath: nativePath(platform, f.prebuildDir),
     });
     for (const file of f.files) {
       expect(fs.readFileSync(path.join(f.prebuildDir, file), 'utf8')).toBe('fixture binary');
@@ -128,9 +193,6 @@ describe('native dependency packaging', () => {
     const pdbs = [
       'conpty.pdb',
       'conpty_console_list.pdb',
-      'pty.pdb',
-      'winpty-agent.pdb',
-      'winpty.pdb',
       path.join('conpty', 'CONPTY.PDB'),
     ];
     for (const pdb of pdbs) {
@@ -140,7 +202,7 @@ describe('native dependency packaging', () => {
     }
     expect(preparePackagedNodePty(f.buildPath, 'win32', arch)).toEqual({
       rebuild: false,
-      nativePath: path.join(f.prebuildDir, 'pty.node'),
+      nativePath: nativePath('win32', f.prebuildDir),
     });
     for (const pdb of pdbs) {
       expect(fs.existsSync(path.join(f.prebuildDir, pdb))).toBe(false);
@@ -164,7 +226,7 @@ describe('native dependency packaging', () => {
       fs.writeFileSync(neighbor, 'keep');
       const expected = {
         rebuild: false,
-        nativePath: path.join(f.prebuildDir, 'pty.node'),
+        nativePath: nativePath(platform, f.prebuildDir),
       };
       expect(preparePackagedNodePty(f.buildPath, platform, arch)).toEqual(expected);
       expect(preparePackagedNodePty(f.buildPath, platform, arch)).toEqual(expected);

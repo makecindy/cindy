@@ -28,6 +28,7 @@ node --test scripts/__tests__/run-ts7-typecheck.test.mjs scripts/__tests__/vites
 | --- | --- |
 | `main.rss`、`main.heapUsed`、`main.external`、`main.arrayBuffers` | 进程常驻集、主线程已用堆、外部内存和其中的二进制缓冲，单位 MiB |
 | `mainCodeSpaceUsedBytes`、`mainCodeSpaceCommittedBytes` | 主进程 V8 机器码空间（`code_space` 与 `code_large_object_space`）的已用与已提交字节数。不含 Worker 的用量。arm64 上机器码使用进程级 256 MiB 保留区，独立于堆上限；已提交量达到其 55% 时触发空闲会话回收，降到 40% 以下时解除 |
+| `mainV8CodeAndMetadataBytes`、`mainV8BytecodeAndMetadataBytes`、`mainV8ExternalScriptSourceBytes`、`mainV8CpuProfilerMetadataBytes` | 主进程 `v8.getHeapCodeStatistics()` 提供的聚合字节数，分别是代码及元数据、字节码及元数据、外部脚本源，以及 V8 提供时的 CPU profiler 元数据。不含 Worker 的用量。这些类别不是正则编译专属的用量，也不等于机器码空间的已提交量，彼此不要相加；V8 未提供或读数非有限非负数的字段会省略，不按 0 记录 |
 | `processPrivateKiB`、`processSharedKiB` | Electron 可提供时记录进程私有与共享内存 |
 | `db`、`libraryDb`、`cliProxy`、`speaker` 前缀 | 按工作线程用途汇总。比较 `HeapUsedBytes`、`HeapPhysicalBytes`、`ExternalBytes` 和 `V8MallocBytes` 的变化 |
 | `dbRpcInFlight`、`dbRpcQueued` | 采样时正在处理和排队的数据库请求数 |
@@ -36,4 +37,16 @@ node --test scripts/__tests__/run-ts7-typecheck.test.mjs scripts/__tests__/vites
 
 RSS 已包含同一进程内的工作线程。各字段有重叠，不能相加后再从 RSS 中扣除。数据库初始化日志中的 `sqliteCacheTargetKiB` 和 `sqliteMmapLimitBytes` 是配置值。若上表中各项稳定而进程私有内存持续增长，需要结合系统分配器和内存映射工具继续定位。
 
-ARM64 主进程沿用 V8 启动时的正则编译策略。Electron 加载业务入口时已经初始化 V8，此时再用 `v8.setFlagsFromString` 切换到 `--regexp-interpret-all`，在 macOS arm64 的 Electron 42.11.16 上可触发 `SIGTRAP`，导致主窗口无法创建。无需再设置 `XDT_REGEXP_NATIVE`。排查长时间运行后的机器码压力时，继续观察上表的 `mainCodeSpaceCommittedBytes` 和空闲会话回收情况。
+ARM64 主进程沿用 V8 启动时的正则编译策略。Electron 加载业务入口时已经初始化 V8，此时再用 `v8.setFlagsFromString` 切换到 `--regexp-interpret-all`，在 macOS arm64 的 Electron 42.11.16 上可触发 `SIGTRAP`，导致主窗口无法创建。无需再设置 `XDT_REGEXP_NATIVE`。排查长时间运行后的机器码压力时，继续观察上表的 `mainCodeSpaceCommittedBytes` 和空闲会话回收情况；V8 堆代码统计只用于区分代码类别变化，不参与回收判断。
+
+需要判断机器码空间里主要是哪些正则时，在日志目录的 `log-config.json` 中设置 `"mainRegexpDiagnostics": true`，重启后每 30 分钟在 `regexp-diagnostics` 日志类别输出一次来源汇总；该开关默认关闭，未开启时不启动堆快照解析。每条记录包含 `regexpTotalObjects`、`regexpTotalGroups`、`regexpTotalBytes`、`codeSpaceUsedBytes`、`codeSpaceCommittedBytes`、`heapUsedBytes`、`heapTotalBytes`、`heapSizeLimitBytes`、`mcpBridgeSessions`，以及按数量排序的前 20 组 `regexpGroups`。每组只包含 `hash` 前缀、`flags`、数量、脱敏截断并转义的 `summary` 和对象总字节数 `totalBytes`：`summary` 最多取原文长度减一的前缀并追加省略号，反斜杠和控制字符转义，其余字符逐个用 `*` 遮蔽，不输出完整正则原文、文件路径、会话正文或原始堆快照，也不把堆快照写入磁盘。输出组数、摘要长度和总字节数都有上限；读取或解析失败时只记录警告并省略对应字段，不按 0 记录。
+
+## 远程工作区恢复后机器码持续增长
+
+先用与崩溃报告中 Electron Framework 标识和架构匹配的符号还原主线程。若调用链包含 `CompileIrregexpFromBytecode`、`RegExpMacroAssemblerARM64::GetCode`、`CodeBuilder::BuildInternal` 和 `FatalProcessOutOfMemory`，可以确认最后失败的分配来自正则编译。仅凭这条栈无法判断此前哪些正则占用了空间。
+
+在隔离的同版本 Electron 进程中只使用合成路径。每轮创建 10 个带独立标识的 Windows 虚拟工作区，各含工作目录、主目录和 24 层祖先别名。重新构造其中一半，释放其中两个。分别用 ASCII 和中文文件名重复执行命令映射、输入和输出投影。连续六轮记录上表两项机器码指标，再释放全部引用并触发回收。比较时保持工作区数量、路径深度和采样时机一致。
+
+单独跑一次归因实验。按 V8 代码创建记录中正则源的哈希汇总生成字节，与同轮回收后堆快照中的存活指令块交叉核对。生成量可能包括已释放的代码，大小相同的指令块也可能来自不同来源，需单列未归因部分。代码记录和快照可能包含原文，只在隔离环境分析，公开结果仅保留汇总数字。
+
+旧版 `aliasPrefixes` 把所有路径拼成一个正则，还为每条路径构造独立正则。不同工作区的路径会产生不同的机器码，释放工作区也不能保证 V8 同步释放机器码。当前实现只用固定模式找候选位置，按原有优先级逐条比较路径。排查时应同时覆盖命中和未命中的输入。

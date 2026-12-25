@@ -17,6 +17,7 @@ export default {
   cases: {
     default: { about: 'One game opens directly from the title bar' },
     multiple: { about: 'A single menu lists both games without crowding the title', viewport: { width: 360, height: 215 } },
+    crowded: { about: 'The final shortcut is reachable by wheel in a short window', viewport: { width: 1280, height: 420 } },
   },
   async check(page, ui) {
     const game = page.locator('header button:has(svg[class*="gamepad"])');
@@ -25,7 +26,30 @@ export default {
     const a = await game.boundingBox();
     const b = await desktop.boundingBox();
     assert.ok(a && b && a.x + a.width <= b.x);
-    if (await page.evaluate(() => window.__uiPage.ctx.case === 'multiple')) {
+    if (ui.case === 'crowded') {
+      await game.click();
+      const menu = page.getByRole('menu');
+      const last = menu.getByRole('menuitem', { name: /Orbit 16$/ });
+      await last.waitFor();
+      assert.equal(await menu.getByRole('menuitem').count(), 16);
+      await ui.capture('menu-open');
+      assert.ok(await menu.evaluate(el => el.getBoundingClientRect().bottom <= window.innerHeight));
+      if (await menu.evaluate(el => el.scrollHeight > el.clientHeight)) {
+        await menu.hover();
+        await page.mouse.wheel(0, 1000);
+        await page.waitForFunction(() => {
+          const el = document.querySelector('[role="menu"]');
+          return el && el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+        });
+      }
+      assert.ok(await last.evaluate(el => {
+        const box = el.closest('[role="menu"]').getBoundingClientRect();
+        const item = el.getBoundingClientRect();
+        return item.top >= box.top && item.bottom <= box.bottom;
+      }));
+      await last.click({ trial: true });
+      await ui.capture('last-shortcut');
+    } else if (ui.case === 'multiple') {
       await game.click();
       await page.getByRole('menuitem', { name: /Rally/ }).waitFor();
       assert.equal(await page.getByRole('menuitem').count(), 2);

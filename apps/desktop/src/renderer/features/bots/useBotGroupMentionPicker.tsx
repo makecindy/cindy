@@ -36,20 +36,25 @@ import {
 } from './botGroupMentions';
 import {
   botGroupMentionOptions,
+  type BotGroupMentionContextInput,
   type BotGroupMentionOption as MentionOption,
   chatGroupMentionRoster,
+  collectBotGroupMentionContextIds,
   isActiveBotGroupMember,
   sortBotGroupMentionCandidates,
 } from '@cindy/maker-shared/botGroupPresentation';
-import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
+import { createBotGroupMentionSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 
 const mentionHintKeys = {
   all: 'bots.groupChat.mention.allHint',
   allBots: 'bots.groupChat.mention.allBotsHint',
   assistant: 'bots.groupChat.mention.groupBuddyTag',
+  ownBuddy: 'bots.groupChat.mention.myBuddyTag',
   buddy: 'bots.groupChat.server.settings.teammateTag',
   owner: 'bots.groupChat.server.settings.owner',
   admin: 'bots.groupChat.server.settings.admin',
+  thread: 'bots.groupChat.mention.inThreadHint',
+  recent: 'bots.groupChat.mention.recentHint',
 } as const;
 
 function optionKey(option: MentionOption): string {
@@ -76,6 +81,7 @@ export function useBotGroupMentionPicker({
   disabled = false,
   allowMentionAll = true,
   allowMentionAllBots = false,
+  mentionContext = null,
 }: {
   text: string;
   initialTracked?: BotGroupTrackedMention[];
@@ -88,6 +94,7 @@ export function useBotGroupMentionPicker({
   allLabels?: readonly string[];
   allowMentionAll?: boolean;
   allowMentionAllBots?: boolean;
+  mentionContext?: BotGroupMentionContextInput | null;
 }) {
   const { t } = useTranslation();
   const listboxId = useId();
@@ -115,7 +122,8 @@ export function useBotGroupMentionPicker({
   textRef.current = text;
   const pendingCaretRef = useRef<number | null>(null);
   const composingRef = useRef(false);
-  const listRef = useMenuPanel<HTMLDivElement>(undefined, {
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useMenuPanel<HTMLDivElement>(scrollContainerRef, {
     lockWidth: false,
     options: {
       current: currentSelectedOption,
@@ -134,7 +142,14 @@ export function useBotGroupMentionPicker({
     () => sortBotGroupMentionCandidates(activeMembers),
     [activeMembers],
   );
-  const searchMembers = useMemo(() => createBotGroupMemberSearch(sortedActiveMembers), [sortedActiveMembers]);
+  const contextIds = useMemo(
+    () => collectBotGroupMentionContextIds(sortedActiveMembers, mentionContext),
+    [sortedActiveMembers, mentionContext],
+  );
+  const searchMembers = useMemo(
+    () => createBotGroupMentionSearch(sortedActiveMembers, { contextIds }),
+    [sortedActiveMembers, contextIds],
+  );
   const query = focused && !disabled ? findBotGroupMentionQuery(text, caret, sortedActiveMembers) : null;
   const queryText = query?.query;
   const options = useMemo<MentionOption[]>(() => {
@@ -142,8 +157,11 @@ export function useBotGroupMentionPicker({
     return botGroupMentionOptions(searchMembers(queryText), queryText, {
       allBots: allowMentionAllBots ? allBotsLabel : undefined,
       all: allowMentionAll ? allLabel : undefined,
+    }, {
+      mode: mentionContext?.mode,
+      contextIds,
     });
-  }, [activeMembers.length, allLabel, allBotsLabel, allowMentionAll, allowMentionAllBots, queryText, searchMembers]);
+  }, [activeMembers.length, allLabel, allBotsLabel, allowMentionAll, allowMentionAllBots, queryText, searchMembers, mentionContext?.mode, contextIds]);
   const open = query !== null && options.length > 0 && dismissedStart !== query.start;
   const defaultIndex = useMemo(() => defaultMentionIndex(options, queryText), [options, queryText]);
   const selectedIndex = highlightKey === null ? -1 : options.findIndex(option => optionKey(option) === highlightKey);
@@ -159,8 +177,11 @@ export function useBotGroupMentionPicker({
 
   useLayoutEffect(() => {
     if (!open) return;
+    if (activeIndex === 0 && scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
     document.getElementById(`${listboxId}-${activeIndex}`)?.scrollIntoView?.({ block: 'nearest' });
-  }, [open, activeIndex, listboxId]);
+  }, [open, activeIndex, queryText, listboxId]);
 
   const syncCaret = () => {
     const element = textareaRef.current;
@@ -316,7 +337,11 @@ export function useBotGroupMentionPicker({
     >
       <MenuHighlightLayer />
       {options.map((option, index) => {
-        const hint = option.kind === 'member' ? option.badge : option.kind;
+        const hint = option.kind !== 'member'
+          ? option.kind
+          : option.ownBuddy
+            ? 'ownBuddy'
+            : option.badge ?? option.recommended ?? null;
         const key = optionKey(option);
         return <Fragment key={key}>
           {option.dividerBefore && (

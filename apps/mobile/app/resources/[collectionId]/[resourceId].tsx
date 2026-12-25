@@ -48,8 +48,6 @@ function RemoteResourceResolverScreenContent() {
   const returnToList = useTaskListBack();
   const { invoke, openLink, connectionEpoch, status, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLink();
   const { accountGeneration } = useAuth();
-  const binding = `${accountGeneration}:${connectionEpoch}`;
-  const currentBinding = useRef(binding); currentBinding.current = binding;
   const { sessionEntry, taskListEntry, ...params } = useLocalSearchParams<{
     collectionId?: string;
     resourceId?: string;
@@ -75,6 +73,9 @@ function RemoteResourceResolverScreenContent() {
     return () => sub?.remove?.();
   }, [returnsToTaskList, returnToList]));
   const deviceId = firstParam(params.deviceId);
+  const binding = useMemo(() => ({ accountGeneration, connectionEpoch, deviceId, collectionId, resourceKind, resourceId }),
+    [accountGeneration, connectionEpoch, deviceId, collectionId, resourceKind, resourceId]);
+  const currentBinding = useRef(binding); currentBinding.current = binding;
   const deviceName = deviceDisplayName(deviceId, firstParam(params.deviceName));
   const title = firstParam(params.title) || t('devices.resources.titleFallback');
   const host = useMemo<RemoteResourceHostTarget>(
@@ -82,8 +83,8 @@ function RemoteResourceResolverScreenContent() {
     [deviceId, deviceName],
   );
   const [error, setError] = useState<string | null>(null);
-  const [preparation, setPreparation] = useState<{ binding: string; resource: RemoteResource; stage: string } | null>(null);
-  const [retrying, setRetrying] = useState(false);
+  const [preparation, setPreparation] = useState<{ binding: typeof binding; resource: RemoteResource; stage: string } | null>(null);
+  const [retryingFor, setRetryingFor] = useState<typeof binding | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const profileOpenRef = useRef(false);
   const pendingHistory = useRef<string | null>(null);
@@ -92,8 +93,9 @@ function RemoteResourceResolverScreenContent() {
     pendingHistory.current = null;
     setProfileOpen(false);
   }, [binding, deviceId, resourceId]);
-  const [retryFailed, setRetryFailed] = useState<string | null>(null);
-  const retryLock = useRef(false);
+  const [retryFailed, setRetryFailed] = useState<typeof binding | null>(null);
+  const retryLock = useRef<{ binding: typeof binding; reportFailure: boolean } | null>(null);
+  useEffect(() => () => { if (retryLock.current?.binding === binding) retryLock.current = null; }, [binding]);
   const visiblePreparation = preparation?.binding === binding ? preparation : null;
   const historyTarget = visiblePreparation?.resource.links.find(link => link.rel === 'conversation')?.target as RemoteSessionLinkTarget | undefined;
   const historySessionId = historyTarget?.kind === 'session' && typeof historyTarget.sessionId === 'string' ? historyTarget.sessionId : null;
@@ -122,6 +124,10 @@ function RemoteResourceResolverScreenContent() {
       if (profileOpenRef.current) return true;
       const invitation = response.blocks?.find(block => block.id === 'invitation' && block.primitive === 'status');
       const stage = (invitation?.data as { stage?: string } | undefined)?.stage;
+      if (resourceKind === 'bot' && stage && stage !== 'failed') {
+        if (retryLock.current?.binding === binding) retryLock.current.reportFailure = false;
+        setRetryFailed(null);
+      }
       if (resourceKind === 'bot' && stage && stage !== 'ready') {
         setPreparation({ binding, resource: response, stage });
         return stage !== 'failed';
@@ -197,14 +203,17 @@ function RemoteResourceResolverScreenContent() {
 
   const retryInvitation = async () => {
     const action = visiblePreparation?.resource.actions?.find(item => !item.disabled);
-    if (!action || retryLock.current) return;
-    retryLock.current = true; setRetrying(true); setRetryFailed(null);
+    if (!action || currentBinding.current !== binding || retryLock.current?.binding === binding) return;
+    const operation = { binding, reportFailure: true };
+    retryLock.current = operation; setRetryingFor(binding); setRetryFailed(null);
     try {
       await invokeRemoteResourceAction(invoke, host, { collectionId, resourceRef: visiblePreparation!.resource.ref, actionId: action.id }, i18n.language);
-      if (currentBinding.current === binding) setAttempt(value => value + 1);
+      if (currentBinding.current === binding && retryLock.current === operation) setAttempt(value => value + 1);
     } catch {
-      if (currentBinding.current === binding) setRetryFailed(binding);
-    } finally { retryLock.current = false; setRetrying(false); }
+      if (currentBinding.current === binding && retryLock.current === operation && operation.reportFailure) setRetryFailed(binding);
+    } finally {
+      if (retryLock.current === operation) { retryLock.current = null; setRetryingFor(null); }
+    }
   };
 
   return (
@@ -243,7 +252,7 @@ function RemoteResourceResolverScreenContent() {
               <Text style={styles.preparationStageText}>{t(`devices.companions.invitation.${visiblePreparation.stage === 'ready' ? 'welcome' : visiblePreparation.stage}`, { name: resolveRemoteText(visiblePreparation.resource.display.title, i18n.language) })}</Text>
             </View>
           ) : visiblePreparation.resource.actions?.some(action => !action.disabled) ? (
-            <MainWindowActionButton action={{ label: retrying ? t('devices.resources.resolving') : t('devices.resources.retry'), onPress: () => { void retryInvitation(); }, testID: 'remoteResourceResolver.retryInvitation' }} />
+            <MainWindowActionButton action={{ label: retryingFor === binding ? t('devices.resources.resolving') : t('devices.resources.retry'), onPress: () => { void retryInvitation(); }, testID: 'remoteResourceResolver.retryInvitation' }} />
           ) : null}
           {retryFailed === binding ? <Text accessibilityRole="alert" style={styles.muted} testID="remoteResourceResolver.retryInvitationFailed">{t('devices.companions.invitation.retryFailed')}</Text> : null}
           <MainWindowActionButton action={{

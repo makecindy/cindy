@@ -3,13 +3,13 @@ import { PassThrough } from 'node:stream';
 import { REMOTE_DESKTOP_OFFER_BUDGET } from '@cindy/device-link';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
-  spawn: vi.fn(), execFile: vi.fn(), gpu: false, open: vi.fn(), close: vi.fn(),
+  spawn: vi.fn(), execFile: vi.fn(), gpu: false, open: vi.fn(), close: vi.fn(), gpuFrame: vi.fn(),
 }));
 vi.mock('../macGpuCapture', () => ({
   macGpuCaptureEnabled: () => h.gpu,
   MacGpuCapture: class {
     constructor(readonly options: unknown) { h.open(options); }
-    async frame() { return { textureId: 'test', width: 1920, height: 1080 }; }
+    async frame() { return h.gpuFrame(); }
     stop() { h.close(); }
   },
 }));
@@ -38,6 +38,7 @@ beforeEach(() => {
   h.gpu = false;
   h.open.mockReset();
   h.close.mockReset();
+  h.gpuFrame.mockReset().mockResolvedValue({ textureId: 'test', width: 1920, height: 1080 });
 });
 afterEach(() => {
   owners.splice(0).forEach((o) => o.stop());
@@ -707,4 +708,112 @@ it('retries preparePrivacy once on transient macOS exit code 5 but not on permis
   stoppedChild.emit('exit', 5, null);
   await cancelledAssert;
   expect(h.spawn).toHaveBeenCalledOnce();
+});
+
+it('notifies onUserStopped on macOS capture exit code 6 without backoff and can capture again on a new session', async () => {
+  const firstChild = makeChild();
+  const secondChild = makeChild();
+  h.spawn.mockReturnValueOnce(firstChild).mockReturnValueOnce(secondChild);
+  const onUserStopped = vi.fn();
+  const owner = new NativeDesktopCapture({ encodeOnRequest: true, onUserStopped });
+  owners.push(owner);
+
+  const first = owner.frame('1', false, { fps: 30, quality: 'auto', audio: false });
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
+  firstChild.emit('exit', 6, null);
+  await expect(first).rejects.toThrow('DESKTOP_STOPPED');
+  expect(onUserStopped).toHaveBeenCalledOnce();
+
+  const second = owner.frame('1', false, { fps: 30, quality: 'auto', audio: false });
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
+  secondChild.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+  await expect(second).resolves.toBe('anBlZw==');
+});
+
+it('notifies onUserStopped on Mac GPU DESKTOP_STOPPED without falling back to JPEG and allows GPU capture again', async () => {
+  h.gpu = true;
+  h.gpuFrame
+    .mockRejectedValueOnce(new Error('DESKTOP_STOPPED'))
+    .mockResolvedValueOnce({ textureId: 'restarted', width: 1920, height: 1080 });
+  const onUserStopped = vi.fn();
+  const owner = new NativeDesktopCapture({ encodeOnRequest: true, onUserStopped });
+  owners.push(owner);
+  const texture = {
+    target: { isDestroyed: () => false } as never,
+    current: () => true,
+  };
+
+  await expect(
+    owner.frame('1', false, { fps: 30, quality: 'auto', audio: false }, { unchanged: true, texture }),
+  ).rejects.toThrow('DESKTOP_STOPPED');
+  expect(onUserStopped).toHaveBeenCalledOnce();
+  expect(h.spawn).not.toHaveBeenCalled();
+
+  await expect(
+    owner.frame('1', false, { fps: 30, quality: 'auto', audio: false }, { unchanged: true, texture }),
+  ).resolves.toEqual({ textureId: 'restarted', width: 1920, height: 1080 });
+  expect(h.open).toHaveBeenCalledTimes(2);
+});
+
+it('does not retry preparePrivacy on exit code 6 and notifies onUserStopped', async () => {
+  const child = makeChild();
+  h.spawn.mockReturnValueOnce(child);
+  const onUserStopped = vi.fn();
+  const owner = new NativeDesktopCapture({ encodeOnRequest: true, onUserStopped });
+  owners.push(owner);
+  owner.setExcludedWindows([9]);
+
+  const privacy = owner.preparePrivacy('1', { fps: 30, quality: 'auto', audio: false }, true);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
+  child.emit('exit', 6, null);
+  await expect(privacy).rejects.toThrow('DESKTOP_STOPPED');
+  expect(onUserStopped).toHaveBeenCalledOnce();
+  expect(h.spawn).toHaveBeenCalledOnce();
+});
+
+it('still notifies onUserStopped when child stdin EPIPE fires before macOS exit code 6', async () => {
+  const child = makeChild();
+  h.spawn.mockReturnValueOnce(child);
+  const onUserStopped = vi.fn();
+  const owner = new NativeDesktopCapture({ encodeOnRequest: true, onUserStopped });
+  owners.push(owner);
+
+  const first = owner.frame('1', false, { fps: 30, quality: 'auto', audio: false });
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
+  child.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+  await expect(first).resolves.toBeNull();
+  child.emit('exit', 6, null);
+  expect(onUserStopped).toHaveBeenCalledOnce();
+});
+
+it('notifies onUserStopped via Mac GPU push callback while idle and when texture.current turns false mid-read', async () => {
+  h.gpu = true;
+  const onUserStopped = vi.fn();
+  const owner = new NativeDesktopCapture({ encodeOnRequest: true, onUserStopped });
+  owners.push(owner);
+  let active = true;
+  const texture = {
+    target: { isDestroyed: () => false } as never,
+    current: () => active,
+  };
+
+  await expect(
+    owner.frame('1', false, { fps: 30, quality: 'auto', audio: false }, { unchanged: true, texture }),
+  ).resolves.toEqual({ textureId: 'test', width: 1920, height: 1080 });
+  const openedOptions = h.open.mock.calls[0]?.[0] as { onUserStopped?: () => void };
+  expect(openedOptions.onUserStopped).toBeTypeOf('function');
+  openedOptions.onUserStopped?.();
+  openedOptions.onUserStopped?.();
+  expect(onUserStopped).toHaveBeenCalledOnce();
+  expect(h.close).toHaveBeenCalledOnce();
+
+  h.gpuFrame.mockImplementationOnce(async () => {
+    active = false;
+    throw new Error('DESKTOP_STOPPED');
+  });
+  await expect(
+    owner.frame('1', false, { fps: 30, quality: 'auto', audio: false }, { unchanged: true, texture }),
+  ).rejects.toThrow('DESKTOP_STOPPED');
+  expect(onUserStopped).toHaveBeenCalledTimes(2);
+  expect(h.spawn).not.toHaveBeenCalled();
 });

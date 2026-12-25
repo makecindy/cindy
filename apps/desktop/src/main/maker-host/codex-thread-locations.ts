@@ -192,13 +192,31 @@ export class CodexThreadLocations {
     await this.writeLocation({ threadId, path: rolloutPath, sqliteHome });
   }
 
+  private async matchesExistingLocation(file: string, serialized: string): Promise<boolean> {
+    try {
+      const stat = await fs.lstat(file, { bigint: true });
+      if (!stat.isFile()) return false;
+      return (await fs.readFile(file, 'utf8')) === serialized;
+    } catch {
+      return false;
+    }
+  }
+
   private async writeLocation(value: ThreadLocation, expected?: DamagedLocation): Promise<void> {
     const file = this.file(value.threadId);
+    const serialized = JSON.stringify(value);
+    if (!expected) {
+      this.recovery?.check();
+      if (await this.matchesExistingLocation(file, serialized)) {
+        this.recovery?.check();
+        return;
+      }
+    }
     if (expected) this.recovery?.checkDirectory();
     await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
     const temporary = `${file}.${randomUUID()}.tmp`;
     try {
-      await fs.writeFile(temporary, JSON.stringify(value), { mode: 0o600, flag: 'wx', flush: true });
+      await fs.writeFile(temporary, serialized, { mode: 0o600, flag: 'wx', flush: true });
       await withCrossProcessLock(file + '.lock', { label: 'codex-thread-location' }, async lock => {
         if (!lock.held) throw new Error('Codex history location is busy');
         if (expected) {

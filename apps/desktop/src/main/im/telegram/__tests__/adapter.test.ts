@@ -121,7 +121,7 @@ describe('Telegram group history access scope', () => {
     }
   });
 
-  it('only lets owner-triggered group turns omit the policy in Full access', () => {
+  it('keeps owner-triggered group turns unrestricted while enforcing policy on guests', () => {
     const groupEvent = {
       messageId: 'm-policy',
       speaker: { id: 'guest', name: 'Guest', isOwner: false },
@@ -137,11 +137,8 @@ describe('Telegram group history access scope', () => {
       origin: { kind: 'im', channel: 'telegram', taskId: 'm-policy' },
       confirmationSurface: 'channel',
     });
-    expect(ownerPolicy).toBeDefined();
+    expect(ownerPolicy).toBeUndefined();
     expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!)).toBe(false);
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', ownerPolicy!)).toBe(true);
-    expect(adapter.turnPolicyOptionalForMode?.('auto', ownerPolicy!)).toBe(false);
-    expect(adapter.turnPolicyOptionalForMode?.('ask', ownerPolicy!)).toBe(false);
   });
 
   it('settings bot: a teammate chosen in 谁来回复 takes effect per message and can be switched back', () => {
@@ -153,11 +150,18 @@ describe('Telegram group history access scope', () => {
       messageId: 'm-owner',
       speaker: { id: 'owner', name: 'Owner', isOwner: true },
     } as unknown as IMMessageEvent;
-    expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeDefined();
+    const guestTurn = {
+      messageId: 'm-guest',
+      speaker: { id: 'guest', name: 'Guest', isOwner: false },
+    } as unknown as IMMessageEvent;
+    expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeUndefined();
+    const guestPersonal = adapter.turnPermissionPolicyFor?.(guestTurn);
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPersonal!)).toBe(false);
     companion = 'bot-mimi';
     expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeUndefined();
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPersonal!)).toBe(true);
     companion = null;
-    expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeDefined();
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPersonal!)).toBe(false);
   });
 
   it('teammate bot: owner turns carry no policy, guest turns confirm destructive calls only, Full access wins', () => {

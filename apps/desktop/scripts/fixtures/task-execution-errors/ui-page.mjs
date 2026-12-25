@@ -7,6 +7,7 @@ export default {
   real: 'Live ErrorBanner, failed automation banner, historical error card, subagent error notice, ErrorNotice, localized details and redaction',
   notCovered: 'Live scheduler execution, host transport and new-task navigation; covered separately by targeted tests',
   cases: {
+    'remote-model-window': { about: 'A blocked remote switch explains stale metadata and how to recover', viewport: { width: 360, height: 440 } },
     'claude-login': { about: 'Claude session sign-in recovery in the live banner', viewport: { width: 560, height: 210 } },
     'claude-login-history': { about: 'Claude session sign-in guidance after reopening a task', viewport: { width: 320, height: 260 } },
     'safety-refusal': { about: 'Provider safety refusal offers Switch model & retry and smart-route switch without same-model Retry', viewport: { width: 640, height: 300 } },
@@ -166,7 +167,10 @@ export default {
       assert.equal(await page.locator('[data-retry-count]').getAttribute('data-retry-count'), '0');
     }
     await show.click();
-    if (ui.case === 'catalog-unconfirmed') {
+    if (ui.case === 'remote-model-window') {
+      assert.ok(await page.getByText(/from example-small to example-large\. The remote model catalog is stale/).isVisible());
+      assert.ok(await page.getByText(/Select the previous model or retry after the catalog refreshes/).isVisible());
+    } else if (ui.case === 'catalog-unconfirmed') {
       assert.ok(await page.getByText(/\[MODEL_CATALOG_UNCONFIRMED\]/).isVisible());
     } else if (timeout) {
       assert.ok(await page.getByText(/\[INVOKE_TIMEOUT\] no invoke-result within 30000ms/).isVisible());

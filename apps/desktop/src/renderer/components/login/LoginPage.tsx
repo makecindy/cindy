@@ -27,6 +27,7 @@ import { CredentialStoreHelpDialog } from '@/components/auth/CredentialStoreHelp
 import { useLogin, type UseLoginReturn } from '@/hooks/useLogin';
 import { endLoginFirstLaunchLightGate, loginFirstLaunchLightActive } from '@/hooks/useTheme';
 import { LOGIN_HANDOFF_TIMINGS, useLoginHandoff } from '@/contexts/LoginHandoffContext';
+import { extractIpcError } from '@/utils/ipcError';
 
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
 
@@ -171,6 +172,11 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
   const isMac = window.electronAPI?.platform === 'darwin';
   const [localModePending, setLocalModePending] = useState(false);
   const localModePendingRef = useRef(false);
+  const [skipRefusedForm, setSkipRefusedForm] = useState<typeof loginState>(null);
+  const loginStateRef = useRef(loginState);
+  useLayoutEffect(() => {
+    loginStateRef.current = loginState;
+  }, [loginState]);
   const markLocalModeTransition = (pending: boolean) => {
     localModePendingRef.current = pending;
     setLocalModePending(pending);
@@ -184,12 +190,22 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
       localModePendingRef.current ||
       !enterLocalMode
     ) return;
+    const form = loginStateRef.current;
+    setSkipRefusedForm(null);
     markLocalModeTransition(true);
     try {
       await enterLocalMode();
       persistPrivacyConsent();
     } catch (error) {
       log.error('enter not-signed-in session failed', error);
+      if (
+        form?.step === 'identifier' &&
+        loginStateRef.current === form &&
+        extractIpcError(error)?.code === 'PRECONDITION_FAILED'
+      ) {
+        setIdentifierFormatError(null);
+        setSkipRefusedForm(form);
+      }
     } finally {
       markLocalModeTransition(false);
     }
@@ -229,6 +245,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
     options?: { deferConsentPersist?: boolean },
   ) => {
     if (localModePendingRef.current) return;
+    setSkipRefusedForm(null);
     const deferConsentPersist = options?.deferConsentPersist === true;
     if (consentAccepted) {
       if (!deferConsentPersist) persistPrivacyConsent();
@@ -594,6 +611,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
     if (!loginState || loginState.step !== 'identifier') return null;
     const providers = loginState.providers;
     if (ssoOrgMode) return renderSsoOrg();
+    const skipRefused = skipRefusedForm === loginState;
     return (
       <>
         <LoginPanel testId="login-panel-identifier">
@@ -619,6 +637,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
               value={identifier}
               onChange={(next) => {
                 if (identifierFormatError) setIdentifierFormatError(null);
+                setSkipRefusedForm(null);
                 setIdentifier(next);
               }}
               placeholder={t(
@@ -634,7 +653,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
             >
               {isLoading ? t('login.working') : t('login.continue')}
             </LoginPrimaryButton>
-            {(identifierFormatError || errorMessage) && (
+            {(identifierFormatError || errorMessage || skipRefused) && (
               <LoginErrorText>
                 {identifierFormatError
                   ? t(
@@ -642,11 +661,11 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
                         ? 'login.invalidEmail'
                         : 'login.invalidPhone',
                     )
-                  : errorMessage}
+                  : errorMessage ?? t('ipcError.PRECONDITION_FAILED')}
               </LoginErrorText>
             )}
           </form>
-          {loginState.canRetrySavedLogin && !isAddAccount && !identifierFormatError && !errorMessage && (
+          {loginState.canRetrySavedLogin && !isAddAccount && !identifierFormatError && !errorMessage && !skipRefused && (
             <LoginTextLink
               top={ERROR_TEXT.y}
               disabled={isLoading || localModePending}
@@ -699,6 +718,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
             onClick={() => {
               if (isLoading || localModePendingRef.current) return;
               clearError();
+              setSkipRefusedForm(null);
               const nextHistory = getSsoOrgHistory();
               setSsoOrgHistory(nextHistory);
               if (!ssoOrg.trim()) setSsoOrg(nextHistory[0] ?? '');

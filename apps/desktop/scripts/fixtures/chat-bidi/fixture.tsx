@@ -147,11 +147,11 @@ void mountPage({
       onGlobalShortcutTrigger: subscription('voice-shortcut'),
     },
     deviceLink: { onRemotePush: subscription('remote-push') },
-    ghosts: { listSync: () => ({ ghosts: [] }) },
+    ghosts: { listSync: () => ({ ghosts: [] }), onChanged: () => () => {} },
   },
   render: (ctx) => ctx.case === 'numbered-paste' ? <NumberedPaste source={String(ctx.data.source)} />
     : ctx.case === 'context' ? <HookContextFixture /> : ctx.case === 'orca' ? <OrcaMessagesFixture />
     : ctx.case === 'sources' ? <SourceMessagesFixture />
     : ctx.case === 'long-inline-code' ? <LongInlineCodeFixture />
-    : <Fixture composerOnly={ctx.case === 'lists' || ctx.case === 'slash-pill-wrap'} />,
+    : <Fixture composerOnly={ctx.case === 'lists' || ctx.case === 'list-monospace' || ctx.case === 'plain-markers' || ctx.case === 'slash-pill-wrap'} />,
 });

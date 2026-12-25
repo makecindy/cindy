@@ -18,6 +18,10 @@ export type BotCapabilityEntry = {
   cindyOfficial?: boolean;
   missing?: boolean;
 };
+export type BotCapabilityCatalog = Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>> & {
+  personalFailed?: boolean;
+  retriedPersonal?: BotCapabilityEntry[];
+};
 
 type Bots = NonNullable<Window['electronAPI']['localDb']>['bots'];
 type VoiceApi = Window['electronAPI']['voiceConversation'];
@@ -49,7 +53,8 @@ export interface BotSettingsTarget {
   skills: Bots['skills'] | null;
   history: { search(body: { botId: string; query: string; limit: number }): Promise<ConversationSearchResponse> };
   capabilities: {
-    load(bot: BotProfile, modelChain: BotModelRoute[], isCurrent: () => boolean): Promise<Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>>>;
+    load(bot: BotProfile, modelChain: BotModelRoute[], isCurrent: () => boolean): Promise<BotCapabilityCatalog>;
+    loadPersonal?(botId: string): Promise<BotCapabilityEntry[]>;
     watch(bot: BotProfile, refresh: () => void): () => void;
   };
   channels: {

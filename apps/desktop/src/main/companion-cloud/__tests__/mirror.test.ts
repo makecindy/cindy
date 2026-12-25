@@ -336,6 +336,14 @@ describe('companion conversation mirror', () => {
       expect(noUpload.imported()[0]![0]!.content).toEqual([{ type: 'text', text: 'documents/report.docx' }]);
     });
 
+    it('reports unavailable explicit files without including a local path', async () => {
+      const answer = reply('done');
+      const gone = setup([answer], undefined, vi.fn(async () => { throw new Error('ATTACHMENT_UNAVAILABLE'); }),
+        async () => [{ ...report, delivered: true }]);
+      await gone.mirror.syncBot('bot', 'actor', 'Mia');
+      expect(gone.imported()[0]![0]!.content).toEqual([{ type: 'text', text: 'done\n[附件未同步: report.docx]' }]);
+    });
+
     it('keeps the reply text only for a file that never uploads, and retries one that may still go up', async () => {
       const answer = reply('see documents/report.docx');
       const find = async () => [{ ...report, id: `${answer.id}:reply:0` }];
@@ -421,6 +429,41 @@ describe('companion conversation mirror', () => {
       canonicalSession: async () => null, rowsAfter: async () => [], latestRows: async () => [] });
     await mirror.syncBot('bot', 'actor', 'Mia');
     expect(calls).toEqual([]);
+  });
+});
+
+describe('restored cloud history copies', () => {
+  const ID = 'row-1';
+  const withFile = (clientId: string, id = ID) => row('user', { text: 'same text', images: [], files: [{ name: 'a.txt', path: '/synthetic/a.txt' }] },
+    { id, clientId, createdAt: 5_000 });
+
+  it('skips only the exact copy, still uploading an ordinary message with the same text and time', async () => {
+    const upload = vi.fn(async () => [{ type: 'media', mediaId: 'm1' }]);
+    const t = setup([withFile(`restored:old-session:${ID}:cloud-history:c1`), withFile('typed', 'row-2')], undefined, upload);
+    await t.mirror.syncBot('bot', 'actor', 'Mia');
+    await t.mirror.syncBot('bot', 'actor', 'Mia');
+    expect(t.imported().flat().map(message => message.sourceId)).toEqual(['cindy:session-1:row-2']);
+    expect(upload).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['another row id', 'restored:old-session:row-2:cloud-history:c1'],
+    ['a longer row id', `restored:old-session:x${ID}:cloud-history:c1`],
+    ['no restored prefix', `old-session:${ID}:cloud-history:c1`],
+    ['text before the prefix', `x:restored:old-session:${ID}:cloud-history:c1`],
+    ['no session id', `restored::${ID}:cloud-history:c1`],
+    ['an extra segment', `restored:old:session:${ID}:cloud-history:c1`],
+    ['no row id', 'restored:old-session:cloud-history:c1'],
+    ['no cloud prefix', `restored:old-session:${ID}:c1`],
+    ['an ordinary original id', `restored:old-session:${ID}:typed`],
+    ['a direct original id', `restored:old-session:${ID}:chat-direct:e:c1`],
+    ['a lookalike cloud prefix', `restored:old-session:${ID}:cloud-history-c1`],
+    ['no cloud id', `restored:old-session:${ID}:cloud-history:`],
+    ['a compound cloud id', `restored:old-session:${ID}:cloud-history:c1:x`],
+  ])('uploads a message whose client id has %s', async (_name, clientId) => {
+    const t = setup([withFile(clientId)]);
+    await t.mirror.syncBot('bot', 'actor', 'Mia');
+    expect(t.imported().flat().map(message => message.sourceId)).toEqual([`cindy:session-1:${ID}`]);
   });
 });
 

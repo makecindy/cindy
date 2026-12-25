@@ -23,6 +23,7 @@ import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetRe
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
 import { createOrcaWorkerApprovalContext } from '../orcaWorkerApprovalContext.js';
 import { canRecoverDirectSessionOrigin } from '../queuedInputOrigin.js';
+import { prepareDispatcherReply } from '../archivedDispatcherRestoreCore.js';
 
 const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
 const compile = (code: string) => ts.transpileModule(code, {
@@ -243,14 +244,16 @@ it.each(['codex', 'claude-code'] as const)(
       runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
       modelChoiceStore: { read: async () => null },
       maker: { getSession: () => undefined, getSessionMeta: async () => ({ agentKind }) },
-      assertSessionNotRestarting: () => {}, withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(), scheduledModelScope: { restoreBeforeSend: async () => {} },
+      assertSessionNotRestarting: () => {}, withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(), withSendToSessionLockAndWake: (_id: string, run: () => Promise<unknown>, onReleased: () => void) => run().finally(onReleased), scheduledModelScope: { restoreBeforeSend: async () => {} },
       getSessionRowSnapshot: async () => ({ status: 'active', title: 'task', userSendAt: null,
         agentDeviceId: agentKind === 'claude-code' ? 'share:attachment-fixture' : undefined }),
       isProviderShareAgentDeviceId,
       canRecoverDirectSessionOrigin,
-      inputCoordinator: { ensureQueueRestored: async () => {}, setInteractionLock: vi.fn() },
+      prepareDispatcherReply,
+      inputCoordinator: { ensureQueueRestored: async () => {}, setInteractionLock: vi.fn(), wakeSession: vi.fn() },
       handoffProvisioningHolder: null,
       enqueueSendToSessionMessage: enqueue,
+      awaitAgentInputQueueSnapshotPersistence: async () => {},
     };
     const start = source.indexOf('  async function sendToSessionInternal(params: {');
     const end = source.indexOf('  const welcomeDispatchReceipts', start);

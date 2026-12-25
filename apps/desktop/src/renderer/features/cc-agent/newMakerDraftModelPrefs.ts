@@ -6,6 +6,7 @@ import {
 } from '@cindy/model-providers';
 
 import type { Effort } from '@/lib/userPreferences.types';
+import type { NewTaskPluginEngineSelection } from '../../../shared/pluginEngines';
 
 function effortRank(effort: string): number {
   return (EFFORT_VALUES as readonly string[]).indexOf(effort);
@@ -78,4 +79,20 @@ export function savedDraftModelIssue({
   if (!effectiveSource) return 'model';
   const effectiveProvider = providers.find((provider) => provider.id === effectiveSource);
   return effectiveProvider?.modelDiscoveryFailure ? 'source' : null;
+}
+
+export function savedPluginEngineIssue(args: {
+  selection: NewTaskPluginEngineSelection | null | undefined;
+  active: boolean;
+  pending: boolean;
+}): 'loading' | 'source' | null {
+  if (!args.selection || args.active) return null;
+  return args.pending ? 'loading' : 'source';
+}
+
+export function savedPluginEngineSelection(args: {
+  selection: NewTaskPluginEngineSelection | null | undefined;
+  active: NewTaskPluginEngineSelection | null | undefined;
+}): NewTaskPluginEngineSelection | null {
+  return args.active ?? args.selection ?? null;
 }

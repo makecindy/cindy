@@ -27,6 +27,10 @@ const mocks = vi.hoisted(() => ({
   watchAttention: vi.fn(),
   refreshProjection: vi.fn(),
   refreshSettings: vi.fn(),
+  registerActiveViewedSession: vi.fn(),
+  clearSessionAttention: vi.fn(),
+  getSessionAttentionKind: vi.fn(),
+  getRemoteSessionActivity: vi.fn(),
   workerAgentInput: null as Record<string, unknown> | null,
   workerAgentDevices: {
     leadAgentDeviceId: 'agent-pc' as string | null,
@@ -79,6 +83,26 @@ vi.mock('@/hooks/useWindowVisible', () => ({
   useWindowVisible: () => mocks.windowVisible,
   useDocumentVisible: () => true,
 }));
+vi.mock('@/lib/sessionAttentionStore', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/sessionAttentionStore')>(),
+  registerActiveViewedSession: mocks.registerActiveViewedSession,
+  clearSessionAttention: mocks.clearSessionAttention,
+  getSessionAttentionKind: mocks.getSessionAttentionKind,
+  useSessionAttentionKind: (sessionId: string) =>
+    mocks.getSessionAttentionKind(sessionId),
+}));
+vi.mock('@/features/device-link/remoteSessionActivityStore', async importOriginal => ({
+  ...await importOriginal<typeof import('@/features/device-link/remoteSessionActivityStore')>(),
+  getRemoteSessionActivity: mocks.getRemoteSessionActivity,
+  useRemoteSessionActivity: (sessionId: string, deviceId?: string | null) =>
+    mocks.getRemoteSessionActivity(sessionId, deviceId),
+}));
+beforeEach(() => {
+  mocks.registerActiveViewedSession.mockReset().mockReturnValue(vi.fn());
+  mocks.clearSessionAttention.mockReset().mockReturnValue(true);
+  mocks.getSessionAttentionKind.mockReset();
+  mocks.getRemoteSessionActivity.mockReset();
+});
 vi.mock('../hooks/useOrcaWorkerAttentionWatcher', () => ({
   useOrcaWorkerAttentionByLeadIds: mocks.watchAttention,
 }));
@@ -603,6 +627,135 @@ describe('OrcaWorkerPanel in the separate sidebar window', () => {
   });
 });
 
+describe('OrcaWorkerPanel embedded Worker completion attention', () => {
+  const localWorker = {
+    workerId: 'w-1',
+    sessionId: 'worker-s1',
+    role: 'developer',
+    agent: 'claude-code',
+    model: 'm',
+    effort: null,
+    label: null,
+    status: 'running',
+    focused: true,
+    idleSince: null,
+  };
+  const remoteWorker = {
+    ...localWorker,
+    sessionId: 'proxy-1',
+    executionDevice: {
+      deviceId: 'mac-mini',
+      remoteSessionId: 'remote-1',
+      deviceName: 'Mac mini',
+      reachable: true,
+      workingDir: '/Users/demo/Interviews',
+    },
+  };
+  const select = (worker: Record<string, unknown>) => {
+    mocks.selection = {
+      workers: [worker],
+      focusedWorker: worker,
+      selectedWorkerRecord: worker,
+      selectedWorkerId: worker.workerId,
+      workerSessionId: worker.sessionId,
+    };
+  };
+
+  afterEach(() => {
+    cleanup();
+    mocks.selection = {};
+    mocks.sessionViewProps = null;
+    mocks.remotePaneProps = null;
+  });
+
+  it('registers the shown local Worker, passively clears done attention, and releases on hide', () => {
+    const release = vi.fn();
+    mocks.registerActiveViewedSession.mockReturnValue(release);
+    mocks.getSessionAttentionKind.mockImplementation((sessionId: string) =>
+      sessionId === 'worker-s1' ? 'done' : undefined);
+    select(localWorker);
+    const view = render(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} viewVisible />);
+
+    expect(mocks.registerActiveViewedSession).toHaveBeenCalledExactlyOnceWith('worker-s1', undefined);
+    expect(mocks.getSessionAttentionKind).toHaveBeenCalledWith('worker-s1');
+    expect(mocks.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('worker-s1', { intent: 'passive' });
+
+    view.rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} viewVisible={false} />);
+    expect(release).toHaveBeenCalledOnce();
+    expect(mocks.clearSessionAttention).toHaveBeenCalledOnce();
+  });
+
+  it('releases the active viewed registration when unmounted while visible', () => {
+    const release = vi.fn();
+    mocks.registerActiveViewedSession.mockReturnValue(release);
+    select(localWorker);
+    const view = render(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} viewVisible />);
+
+    expect(mocks.registerActiveViewedSession).toHaveBeenCalledExactlyOnceWith('worker-s1', undefined);
+    view.unmount();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it.each(['awaiting', 'error', undefined])('keeps %s local attention uncleared', kind => {
+    mocks.getSessionAttentionKind.mockReturnValue(kind);
+    select(localWorker);
+    render(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} viewVisible />);
+
+    expect(mocks.registerActiveViewedSession).toHaveBeenCalledOnce();
+    expect(mocks.clearSessionAttention).not.toHaveBeenCalled();
+  });
+
+  it('registers the remote Worker session and passively clears completed attention with its device id', () => {
+    const release = vi.fn();
+    const completed = { phase: 'completed', attention: true };
+    mocks.registerActiveViewedSession.mockReturnValue(release);
+    mocks.getRemoteSessionActivity.mockImplementation((sessionId: string, deviceId: string) =>
+      sessionId === 'remote-1' && deviceId === 'mac-mini' ? completed : undefined);
+    select(remoteWorker);
+    const view = render(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} viewVisible />);
+
+    expect(mocks.registerActiveViewedSession).toHaveBeenCalledExactlyOnceWith('remote-1', 'mac-mini');
+    expect(mocks.getRemoteSessionActivity).toHaveBeenCalledWith('remote-1', 'mac-mini');
+    expect(mocks.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('remote-1', {
+      intent: 'passive',
+      deviceId: 'mac-mini',
+    });
+
+    view.rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} viewVisible={false} />);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { phase: 'completed', attention: false },
+    { phase: 'running', attention: true },
+    { phase: 'needs-interaction', attention: true },
+    { phase: 'error', attention: true },
+  ])('does not clear remote Worker activity for %o', activity => {
+    mocks.getRemoteSessionActivity.mockReturnValue(activity);
+    select(remoteWorker);
+    render(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} viewVisible />);
+
+    expect(mocks.registerActiveViewedSession).toHaveBeenCalledOnce();
+    expect(mocks.clearSessionAttention).not.toHaveBeenCalled();
+  });
+
+  it('uses the remote device id for a same-device Worker viewed under a remote Lead', () => {
+    const release = vi.fn();
+    const completed = { phase: 'completed', attention: true };
+    mocks.registerActiveViewedSession.mockReturnValue(release);
+    mocks.getRemoteSessionActivity.mockImplementation((sessionId: string, deviceId: string) =>
+      sessionId === 'worker-s1' && deviceId === 'studio' ? completed : undefined);
+    select(localWorker);
+    render(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="studio" viewVisible />);
+
+    expect(mocks.registerActiveViewedSession).toHaveBeenCalledExactlyOnceWith('worker-s1', 'studio');
+    expect(mocks.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('worker-s1', {
+      intent: 'passive',
+      deviceId: 'studio',
+    });
+  });
+});
+
 describe('OrcaWorkersTabBody Lead Agent context', () => {
   const ctx = {
     tabId: 'orca-tab',
@@ -668,7 +821,7 @@ describe('OrcaWorkersTabBody Lead Agent context', () => {
     expect(mocks.createProps.executionDevicesEnabled).toBe(true);
     expect(mocks.createProps.onCreate).toBeTypeOf('function');
     await act(async () => (mocks.toolbarProps.onOpenCreate as () => void)());
-    expect(mocks.setCreateOpen).toHaveBeenCalledWith(true);
+    await waitFor(() => expect(mocks.setCreateOpen).toHaveBeenCalledWith(true));
 
     mocks.sessions = [{ id: 'lead-1', agentDeviceId: null, orcaRole: 'lead' }];
     rerender(<OrcaWorkersTabBody ctx={ctx} state={{}} active />);

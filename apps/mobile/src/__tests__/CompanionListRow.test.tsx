@@ -15,7 +15,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/components/AppText', () => ({ Text: 'Text' }));
 vi.mock('@/components/MobilePrimitives', () => ({ StatusDot: 'StatusDot' }));
 vi.mock('@/device-link/MobileDeviceIcon', () => ({ LinkedMobileDeviceIcon: 'LinkedMobileDeviceIcon' }));
-vi.mock('lucide-react-native', () => ({ MonitorOff: 'MonitorOff' }));
+vi.mock('lucide-react-native', () => ({ MonitorOff: 'MonitorOff', Pin: 'Pin' }));
 vi.mock('@/theme', async () => {
   const tokens = await import('../theme/tokens');
   return {
@@ -30,9 +30,9 @@ vi.mock('@/theme/useWallpaperReadingSurface', () => ({ useWallpaperReadingSurfac
 vi.mock('../session/sessionList', () => ({ formatRemoteSessionSidebarTime: () => '10 小时' }));
 vi.mock('../session/SessionRightSpinner', () => ({ SessionRightSpinner: 'SessionRightSpinner' }));
 
-import { CompanionListRow } from '../session/CompanionListRow';
+import { CompanionListRow, COMPANION_TRAILING_ACTION_STYLE } from '../session/CompanionListRow';
 import { isHomeProjectMachineLabelVisible } from '../session/HomeProjectMachineLabel';
-import { spacing } from '../theme/tokens';
+import { iconSize, spacing } from '../theme/tokens';
 
 type NodeLike = ReactElement<Record<string, any>>;
 
@@ -114,6 +114,56 @@ describe('CompanionListRow title flex sizing', () => {
     const children = (titleRow.props.children as unknown[]).filter(Boolean) as NodeLike[];
     const spacerView = children[2]!;
     expect(flattenStyle(spacerView.props.style)).toEqual({ flexGrow: 1, minWidth: spacing.sm });
+  });
+
+  it('places the pin icon before the title and keeps the right rail aligned when trailingAction is present', () => {
+    const plainTree = CompanionListRow({
+      avatar: createElement('Avatar'),
+      title: 'Cindy Group',
+      pinned: true,
+      trailing: { kind: 'time', timestamp: Date.UTC(2026, 11, 6, 8, 0, 0) },
+      preview: 'Preview text',
+      accessibilityLabel: 'Cindy Group',
+      onPress: () => {},
+    }) as NodeLike;
+    const actionTree = CompanionListRow({
+      avatar: createElement('Avatar'),
+      title: 'Cindy',
+      pinned: true,
+      trailing: { kind: 'time', timestamp: Date.UTC(2026, 11, 6, 8, 0, 0) },
+      trailingAction: createElement('Pressable', { style: COMPANION_TRAILING_ACTION_STYLE }),
+      preview: 'Preview text',
+      accessibilityLabel: 'Cindy',
+      onPress: () => {},
+    }) as NodeLike;
+
+    const extractRows = (tree: NodeLike) => {
+      const views = collectByType(tree, 'View');
+      const body = views.find((view) => flattenStyle(view.props.style).paddingRight === spacing.lg);
+      const rowViews = views.filter((view) => flattenStyle(view.props.style).flexDirection === 'row');
+      return { body, titleRow: rowViews[0]!, previewRow: rowViews[1]! };
+    };
+
+    const plain = extractRows(plainTree);
+    const withAction = extractRows(actionTree);
+
+    expect(plain.body).toBeDefined();
+    expect(withAction.body).toBeDefined();
+    expect(flattenStyle(withAction.body!.props.style).paddingRight).toBe(spacing.lg);
+
+    const titleChildren = (withAction.titleRow.props.children as unknown[]).filter(Boolean) as NodeLike[];
+    expect(titleChildren[0]!.type).toBe('Pin');
+    expect(titleChildren[0]!.props.testID).toBe('companion.row.pinned');
+    expect(titleChildren[0]!.props.size).toBe(iconSize.sm);
+    expect(titleChildren[1]!.type).toBe('Text');
+    expect(collectByType(withAction.previewRow, 'Pin')).toHaveLength(0);
+
+    expect(flattenStyle(plain.previewRow.props.style).paddingRight).toBeUndefined();
+    expect(flattenStyle(withAction.previewRow.props.style).paddingRight).toBe(iconSize.sm + spacing.xs);
+
+    const slot = collectByType(actionTree, 'View').find((view) => flattenStyle(view.props.style).position === 'absolute');
+    expect(slot).toBeDefined();
+    expect(flattenStyle(slot!.props.style)).toMatchObject({ position: 'absolute', right: 0, bottom: 0, width: 44, height: 44 });
   });
 });
 

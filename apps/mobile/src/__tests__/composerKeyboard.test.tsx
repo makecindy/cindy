@@ -821,6 +821,14 @@ describe('composer keyboard geometry and motion', () => {
     emit('keyboardWillChangeFrame', foreign(444, 400));
     emit('keyboardDidChangeFrame', foreign(444, 400));
     expect(height()).toBe(300);
+    emit('keyboardWillHide', foreign(844, 0));
+    expect(height()).toBe(300);
+    emit('keyboardDidHide', foreign(844, 0));
+    expect(height()).toBe(300);
+    emit('keyboardDidChangeFrame', keyboardEvent(564, 280));
+    expect(height()).toBe(280);
+    emit('keyboardWillHide');
+    expect(height()).toBe(0);
   });
 
   it('ignores a stale keyboardDidShow arriving after keyboardWillHide', () => {

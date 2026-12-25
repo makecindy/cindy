@@ -6,7 +6,6 @@ import {
   type ProviderShareRequestState,
 } from '@cindy/device-link';
 
-import { isIpcError } from '../../shared/ipc-errors.js';
 import { activeOwnerScopeKey, getDataOwnerLifetime, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getActiveAuthRealm, getAuthState } from '../authManager.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
@@ -38,7 +37,12 @@ import {
   startProviderShareCrossRegion,
   stopProviderShareCrossRegion,
 } from './providerShareCrossRegion.js';
-import { forgetProviderShareGuestPrefs, isProviderShareCredentialConsentSkipped, retryProviderShareGuestPrefsRemovals } from './providerShareGuestPrefs.js';
+import {
+  forgetProviderShareGuestPrefs,
+  isProviderShareCredentialConsentSkipped,
+  retryProviderShareGuestPrefsRemovals,
+  withProviderShareGuestLeave,
+} from './providerShareGuestPrefs.js';
 import { setProviderShareCredentialConsentFromIpc } from './providerShareGuestPrefsIpc.js';
 import { invalidateProviderMetadataContinuity } from './providerMetadataContinuity.js';
 import { resetStandbyCatalogBackoff } from './providerShareAvailabilityBackoff.js';
@@ -46,8 +50,8 @@ import { hasAgentNetProviderGuestRoute } from './agentNetSharing.js';
 import {
   createProviderShareGuestCore,
   parseProviderShareAgentDeviceId,
-  type ProviderShareGuestPendingRequest,
 } from './providerShareGuestCore.js';
+import { createProviderShareGuestRequests } from './providerShareGuestRequestCore.js';
 
 export {
   PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
@@ -60,10 +64,7 @@ export {
 
 const log = createLogger('provider-share:guest');
 
-const REQUEST_POLL_MS = 4_000;
-
 type Region = 'cn' | 'global';
-type GuestSession = ReturnType<typeof guest.requireSession>;
 
 interface ResolvedLink {
   intent: ProviderShareInvitationIntent;
@@ -119,6 +120,7 @@ export const {
   getConfirmedReceivedShareIds,
   assertReceivedShareNotRemoved,
   isReceivedShareExplicitlyLeft,
+  receivedShareRemoved,
   findReceivedShare,
   receivedShareCredentialTrustInfo,
   skipsReceivedShareCredentialConsent,
@@ -161,152 +163,64 @@ export async function resolveProviderShareLink(input: string | ProviderShareInvi
   return { intent, region };
 }
 
-async function handleMembershipError(rt: GuestSession, error: unknown): Promise<never> {
-  if (isIpcError(error) && error.code === 'PROVIDER_SHARE_ALREADY_MEMBER') {
-    if (rt.current()) await rt.refreshMembership();
-    if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
-  }
-  throw error;
+const requests = createProviderShareGuestRequests({
+  session: () => guest.requireSession(),
+  resolveLink: async (link) => {
+    const { intent, region, v2 } = await resolveProviderShareLink(link);
+    return { invitation: intent.invitation, region, ...(v2 ? { api: v2.api, ...(v2.identityCard ? { identityCard: v2.identityCard } : {}) } : {}) };
+  },
+  api: {
+    preview: invitation => providerShareApi.preview(invitation),
+    sendRequest: (invitation, card) => providerShareApi.sendRequest(invitation, card),
+    getRequest: requestId => providerShareApi.getRequest(requestId),
+    withdraw: requestId => providerShareApi.withdraw(requestId),
+    leave: memberId => providerShareApi.leave(memberId),
+  },
+  identityCard: invitation => fetchIdentityCard('share-request', sha256Hex(invitation)),
+  crossRegion: {
+    preview: (region, invitation) => crossRegionPreview(region, invitation),
+    sendRequest: (region, invitation) => crossRegionSendRequest(region, invitation),
+    getRequest: (region, requestId, token) => crossRegionGetRequest(region, requestId, token),
+    withdraw: (region, requestId, token) => crossRegionWithdraw(region, requestId, token),
+    leave: (memberId, onLeft) => crossRegionLeave(memberId, onLeft),
+    refresh: region => refreshProviderShareCrossRegion(region),
+    waitForReceived: () => waitForCrossRegionReceived(),
+  },
+  refreshReceived: reason => refreshReceivedShares(reason),
+  refreshReceivedAfterCurrent: reason => refreshReceivedSharesAfterCurrent(reason),
+  prefs: {
+    withLeave: (shareId, leave) => withProviderShareGuestLeave(shareId, leave),
+    forget: shareId => forgetProviderShareGuestPrefs(shareId),
+    setCredentialConsent: (shareId, region, skip) => setProviderShareCredentialConsentFromIpc(shareId, region, skip),
+    credentialConsentSkipped: shareId => isProviderShareCredentialConsentSkipped(shareId),
+  },
+  findReceivedShare: shareId => findReceivedShare(shareId),
+  directoryRegion: share => providerShareDirectoryRegion(share),
+  warn: (message, meta) => log.warn(message, meta),
+});
+
+export function previewProviderShare(link: string | ProviderShareInvitationIntent): Promise<ProviderShareLinkPreview> {
+  return requests.preview(link);
 }
 
-export async function previewProviderShare(link: string | ProviderShareInvitationIntent): Promise<ProviderShareLinkPreview> {
-  const rt = guest.requireSession();
-  const { intent, region, v2 } = await resolveProviderShareLink(link);
-  if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
-  if (region) return crossRegionPreview(region, intent.invitation);
-  return (v2?.api ?? providerShareApi).preview(intent.invitation).catch(error => handleMembershipError(rt, error));
+export const receiveRemoteProviderShare = requests.receiveRemote;
+
+export function sendProviderShareRequest(link: string | ProviderShareInvitationIntent): Promise<ProviderShareRequestState> {
+  return requests.send(link);
 }
 
-function pollRequest(rt: GuestSession, requestId: string): void {
-  const pending = rt.pending.get(requestId);
-  if (!pending || !rt.active()) return;
-  pending.timer = setTimeout(() => {
-    void (async () => {
-      const entry = rt.pending.get(requestId);
-      if (!entry || !rt.active()) return;
-      if (!rt.current()) {
-        pollRequest(rt, requestId);
-        return;
-      }
-      try {
-        const state = entry.cross
-          ? await crossRegionGetRequest(entry.cross.region, requestId, entry.cross.requestToken)
-          : await providerShareApi.getRequest(requestId);
-        if (!rt.current()) return;
-        entry.state = state;
-        if (state.status === 'pending') {
-          pollRequest(rt, requestId);
-          return;
-        }
-        rt.pending.delete(requestId);
-        if (state.status === 'approved') {
-          if (entry.cross) await refreshProviderShareCrossRegion(entry.cross.region);
-          else await refreshReceivedShares('approved');
-        }
-        rt.settled(state, entry.preview);
-      } catch (error) {
-        log.warn('provider share request status failed', { error: error instanceof Error ? error.message : String(error) });
-        pollRequest(rt, requestId);
-      }
-    })();
-  }, REQUEST_POLL_MS);
-  (pending.timer as { unref?: () => void }).unref?.();
+export function getProviderShareRequest(requestId: string): Promise<ProviderShareRequestState> {
+  return requests.get(requestId);
 }
 
-export async function sendProviderShareRequest(link: string | ProviderShareInvitationIntent): Promise<ProviderShareRequestState> {
-  const rt = guest.requireSession();
-  const { intent, region, v2 } = await resolveProviderShareLink(link);
-  if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
-  const { invitation } = intent;
-  let state: ProviderShareRequestState;
-  let cross: ProviderShareGuestPendingRequest['cross'] = null;
-  let preview: ProviderShareLinkPreview | null;
-  if (region) {
-    preview = await crossRegionPreview(region, invitation).catch(() => null);
-    if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
-    const sent = await crossRegionSendRequest(region, invitation);
-    state = sent.state;
-    cross = { region, requestToken: sent.requestToken };
-  } else {
-    const api = v2?.api ?? providerShareApi;
-    preview = await api.preview(invitation).catch(() => null);
-    if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
-    const card = v2?.identityCard ?? await fetchIdentityCard('share-request', sha256Hex(invitation));
-    if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
-    state = await api.sendRequest(invitation, card).catch(error => handleMembershipError(rt, error));
-  }
-  if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
-  if (state.status === 'pending') {
-    rt.pending.set(state.requestId, { state, preview, timer: null, cross });
-    pollRequest(rt, state.requestId);
-  } else if (state.status === 'approved') {
-    if (region) await refreshProviderShareCrossRegion(region).catch(() => undefined);
-    else await refreshReceivedShares('approved').catch(() => undefined);
-    if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
-  }
-  return state;
+export function withdrawProviderShareRequest(requestId: string): Promise<void> {
+  return requests.withdraw(requestId);
 }
 
-export async function getProviderShareRequest(requestId: string): Promise<ProviderShareRequestState> {
-  const rt = guest.requireSession();
-  const local = rt.pending.get(requestId);
-  if (local?.cross) {
-    local.state = await crossRegionGetRequest(local.cross.region, requestId, local.cross.requestToken);
-    return local.state;
-  }
-  const state = await providerShareApi.getRequest(requestId);
-  if (local) local.state = state;
-  return state;
+export function leaveProviderShare(memberId: string): Promise<void> {
+  return requests.leave(memberId);
 }
 
-export async function withdrawProviderShareRequest(requestId: string): Promise<void> {
-  const rt = guest.requireSession();
-  const pending = rt.pending.get(requestId);
-  if (pending?.cross) await crossRegionWithdraw(pending.cross.region, requestId, pending.cross.requestToken);
-  else await providerShareApi.withdraw(requestId);
-  if (pending?.timer) clearTimeout(pending.timer);
-  rt.pending.delete(requestId);
-}
-
-export async function leaveProviderShare(memberId: string): Promise<void> {
-  const rt = guest.requireSession();
-  let shareId = rt.shareOfMember(memberId);
-  if (!shareId) {
-    await refreshReceivedSharesAfterCurrent('leave-lookup');
-    if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
-    shareId = rt.shareOfMember(memberId);
-  }
-  if (!shareId) {
-    const crossReady = await waitForCrossRegionReceived();
-    if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
-    shareId = rt.shareOfMember(memberId);
-    if (!shareId && !crossReady) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider sharing is not ready');
-    if (!shareId) throwIpcError('NOT_FOUND', 'Could not verify which provider share to leave');
-  }
-  const departedShareId = shareId;
-  try {
-    await forgetProviderShareGuestPrefs(departedShareId);
-  } catch {
-    throwIpcError('INTERNAL', 'Failed to save provider share credential consent');
-  }
-  if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
-  let left = false;
-  const noteLeft = () => {
-    if (left) return;
-    left = true;
-    rt.noteLeft(departedShareId, memberId);
-  };
-  const crossRegion = await crossRegionLeave(memberId, noteLeft);
-  let refreshed: Promise<void> | undefined;
-  let changed: Promise<void> | void = undefined;
-  if (!crossRegion) {
-    if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
-    await providerShareApi.leave(memberId);
-    noteLeft();
-    if (rt.current()) {
-      changed = rt.dropMember(memberId);
-      refreshed = refreshReceivedShares('left');
-    }
-  } else noteLeft();
-  await Promise.all([changed, refreshed]);
+export function setReceivedShareCredentialConsent(shareId: string, skip: boolean): Promise<{ skip: boolean }> {
+  return requests.setCredentialConsent(shareId, skip);
 }

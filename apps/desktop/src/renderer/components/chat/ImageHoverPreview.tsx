@@ -23,6 +23,7 @@ interface ImageHoverPreviewProps {
   src: string;
   alt: string;
   annotationStrokes?: readonly AnnotationStroke[];
+  annotationImageSize?: ImageDimensions;
 }
 
 export function ImageHoverPreview({
@@ -31,6 +32,7 @@ export function ImageHoverPreview({
   src,
   alt,
   annotationStrokes,
+  annotationImageSize,
 }: ImageHoverPreviewProps) {
   const [position, setPosition] = useState<PreviewPosition | null>(null);
   const [naturalSize, setNaturalSize] = useState<ImageDimensions | null>(null);
@@ -125,8 +127,8 @@ export function ImageHoverPreview({
       {annotationStrokes?.length && naturalSize && displaySize ? (
         <AnnotationStrokesSvg
           strokes={annotationStrokes}
-          naturalWidth={naturalSize.width}
-          naturalHeight={naturalSize.height}
+          naturalWidth={annotationImageSize?.width ?? naturalSize.width}
+          naturalHeight={annotationImageSize?.height ?? naturalSize.height}
           style={{
             position: 'absolute',
             top: 0,

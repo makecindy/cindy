@@ -5,7 +5,7 @@ import { codexImportedThreadModelProviderId } from '../../../desktop/src/main/ma
 import { createCodexLocalSessions } from '../../../desktop/src/main/maker-host/codexLocalSessionsCore.js';
 import { getNewMakerModelTuning, getSelectedNewMakerPluginEngine, getSelectedNewMakerRoute } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { resolveDefaultScheduleRouteFromProviders } from '../../../desktop/src/main/maker-host/schedulerModelRouteCore.js';
-import { listPluginEngineViews } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViewsForAdmission } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { importExecution, type DirectoryPorts, type ImportRuntime } from '../../../desktop/src/main/session-import/sessionImportOwnership.js';
 import { hostChatAttachments, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { resolveHostAppDataDir } from '../profile-path.mjs';
@@ -33,7 +33,9 @@ export function createHostImportRuntime(profile: string, assertOwner: () => void
       await getHostNewMakerDefaultsByVendor();
       check();
       if (!native) {
-        const plugin = pickPluginRoute(preferred, getSelectedNewMakerPluginEngine(owner), listPluginEngineViews());
+        const engines = await listPluginEngineViewsForAdmission();
+        check();
+        const plugin = pickPluginRoute(preferred, getSelectedNewMakerPluginEngine(owner), engines);
         if (plugin) return plugin;
       }
       const raw = getSelectedNewMakerRoute(owner);

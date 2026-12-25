@@ -390,8 +390,9 @@ describe('rightSidebarWindow 鍛藉悕绌洪棿', () => {
 describe('sidebar nested namespace contract', () => {
   it('localDb nested namespace contract', () => {
     expect(localDbKeys).toEqual(
-      expect.arrayContaining(['sessions', 'messages', 'rightSidebarTabs', 'subagentRuns']),
+      expect.arrayContaining(['sessions', 'messages', 'sessionShare', 'rightSidebarTabs', 'subagentRuns']),
     );
+    expect(exposedNestedKeys(localDbBody, 'sessionShare')).toEqual(['classifyPath']);
     expect(exposedNestedKeys(localDbBody, 'sessions')).toEqual(
       expect.arrayContaining(['get', 'list', 'resolveReferences', 'ackInterrupted']),
     );

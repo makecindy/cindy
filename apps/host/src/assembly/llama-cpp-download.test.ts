@@ -44,11 +44,17 @@ async function fixture(t: TestContext) {
   const db = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
   setCurrentDbClient(db, 'test');
   const stored = () => opened.db.prepare('SELECT * FROM custom_providers WHERE id = ?').get(MANAGED_LLAMACPP_PROVIDER_ID);
-  const probe = createServer();
-  probe.listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const port = (probe.address() as AddressInfo).port;
-  await new Promise<void>(resolve => probe.close(() => resolve()));
+  const reservation = createServer();
+  reservation.listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const port = (reservation.address() as AddressInfo).port;
+  const releasePort = async () => {
+    if (reservation.listening) {
+      await new Promise<void>((resolve, reject) =>
+        reservation.close(error => error ? reject(error) : resolve()));
+    }
+  };
+  t.after(releasePort);
   const confirmations = createHostConfirmations({ current: () => true, onRegistered() {} });
   const state = {
     hold: 0, held: false, publications: 0, transfers: 0, services: 0, turns: false,
@@ -147,7 +153,7 @@ async function fixture(t: TestContext) {
   assert.equal(stored(), undefined);
   await first.call('ensure');
   assert.ok(stored());
-  return { first, window, runtime, executor, owner, state, stored, profileDir, root: path.join(profileDir, 'llamacpp-runtime') };
+  return { first, window, runtime, executor, owner, state, stored, profileDir, releasePort, root: path.join(profileDir, 'llamacpp-runtime') };
 }
 
 test('local model proxy publishes once through the managed provider and polls only in the originating document', { timeout: 25_000 }, async t => {
@@ -179,7 +185,7 @@ test('local model proxy publishes once through the managed provider and polls on
 });
 
 test('the same proxy installs a synthetic archive, starts a loopback fixture and stops it', { timeout: 25_000 }, async t => {
-  const { state, runtime, executor, first, profileDir } = await fixture(t);
+  const { state, runtime, executor, first, profileDir, releasePort } = await fixture(t);
   const script = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
   const archive = path.join(profileDir, 'synthetic.tar');
   await fs.writeFile(path.join(profileDir, script), '#!' + process.execPath +
@@ -194,6 +200,8 @@ test('the same proxy installs a synthetic archive, starts a loopback fixture and
   await assert.rejects(first.call('start'));
   if (process.platform !== 'win32') {
     executor.onExecutorAttach({ id: 'test', pid: process.pid });
+    await assert.rejects(first.call('start'), /PORT_CONFLICT/);
+    await releasePort();
     await first.call('start');
     assert.equal((await first.status()).running, true);
     await runtime.preflight({ providerId: MANAGED_LLAMACPP_PROVIDER_ID, remoteHostId: null });

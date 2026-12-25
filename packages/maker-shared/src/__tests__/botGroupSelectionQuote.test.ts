@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BOT_GROUP_SELECTION_QUOTE_MAX_CHARS,
+  botGroupOwnWords,
+  clipBotGroupSelection,
+  formatBotGroupSelectionQuotes,
+  parseBotGroupSelectionQuotes,
+} from '../botGroupSelectionQuote';
+import { botGroupMessageSummaryText } from '../botGroupTask';
+
+const visible = (text: string) => text.replaceAll('\uFEFF', '');
+
+describe('group selection quotes', () => {
+  it('reads as an ordinary quote and gives back every fragment with the reply', () => {
+    const quotes = [
+      { authorName: '小满', text: '第一行\n\n> 原本就有的引用\n# 标题' },
+      { authorName: 'Ann: Beta', text: '<div>**原样**</div> me@example.com' },
+    ];
+    const content = formatBotGroupSelectionQuotes(quotes, '就按这个\n\n> 我自己写的引用');
+    expect(visible(content)).toBe([
+      '> 小满: 第一行', '>', '> > 原本就有的引用', '> # 标题', '',
+      '> Ann: Beta: <div>**原样**</div> me@example.com', '',
+      '就按这个', '', '> 我自己写的引用',
+    ].join('\n'));
+    expect(parseBotGroupSelectionQuotes(content)).toEqual({ quotes, body: '就按这个\n\n> 我自己写的引用' });
+  });
+
+  it('leaves messages people typed themselves alone', () => {
+    for (const content of ['> 小满: 手打的引用\n\n正文', '普通消息', '', '\n\n前面有空行']) {
+      expect(parseBotGroupSelectionQuotes(content)).toEqual({ quotes: [], body: content });
+      expect(botGroupOwnWords(content)).toBe(content);
+    }
+    expect(formatBotGroupSelectionQuotes([], '普通消息')).toBe('普通消息');
+  });
+
+  it('names a message by the words typed under the fragment, or by the fragment when nothing was typed', () => {
+    const quotes = [{ authorName: '小满', text: '周六 8:10 有票' }];
+    expect(botGroupOwnWords(formatBotGroupSelectionQuotes(quotes, '就这班'))).toBe('就这班');
+    expect(botGroupOwnWords(formatBotGroupSelectionQuotes(quotes, ''))).toBe('小满: 周六 8:10 有票');
+    const summary = (content: string) => botGroupMessageSummaryText({ content });
+    expect(summary(formatBotGroupSelectionQuotes(quotes, '就这班'))).toBe('就这班');
+    expect(summary(formatBotGroupSelectionQuotes(quotes, ''))).toBe('小满: 周六 8:10 有票');
+  });
+
+  it('clips a long fragment without cutting a character in half', () => {
+    const clipped = clipBotGroupSelection(`\n${'x'.repeat(BOT_GROUP_SELECTION_QUOTE_MAX_CHARS - 1)}😀尾巴`);
+    expect(clipped).toBe(`${'x'.repeat(BOT_GROUP_SELECTION_QUOTE_MAX_CHARS - 1)}…`);
+    expect(clipBotGroupSelection('\r\n一\r\n二\n')).toBe('一\n二');
+  });
+});

@@ -91,6 +91,7 @@ export async function readExistingKeysFromDb(
   const importRecords = await db.query<{ sessionId: string; source: string; sourceSessionId: string; status: string }>(`
     SELECT i.session_id AS sessionId, i.source, i.source_session_id AS sourceSessionId, s.status AS status
     FROM session_imports i JOIN sessions s ON s.id = i.session_id
+    WHERE i.source != 'shared'
   `);
   const importedSessionIds = new Set<string>();
   for (const r of importRecords) {
@@ -310,7 +311,7 @@ async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> 
   const env = defaultClassifyEnv({ appDataDir: paths.appData, dialogueRoots: paths.dialogues, peerEditionDirs: peerDirs, ownEditionDir: paths.userData });
   const ctx = { homeDir: paths.homeDir ?? os.homedir(), cindyUserDataDir: paths.userData, peerEditionUserDataDirs: peerDirs };
   const [settled, existing] = await Promise.all([
-    Promise.all((importExecution.getStore()?.sources ?? SOURCE_ADAPTERS).map(async (adapter) => {
+    Promise.all((importExecution.getStore()?.sources ?? (paths.readsHostHistory === false ? [] : SOURCE_ADAPTERS)).map(async (adapter) => {
       try {
         return { adapter, result: await adapter.list(ctx), error: null as string | null };
       } catch (err) {

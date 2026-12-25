@@ -31,6 +31,7 @@ vi.mock('react-native', async () => {
   return {
     View, Text: View,
     ScrollView: View, Pressable, ActivityIndicator: () => null, Alert: {}, Platform: { OS: 'android' },
+    AppState: { currentState: 'active', addEventListener: () => ({ remove: () => {} }) },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
     FlatList: (props: { data: unknown[]; renderItem: (row: { item: unknown; index: number }) => ReactNode;
@@ -260,6 +261,20 @@ describe('Android file preview navigation', () => {
 });
 
 describe('Android PDF preview', () => {
+  it('mounts only the selected document even when the pager renders PDF and model neighbors', async () => {
+    storeCachedListing(state.scope, '/repo', 'docs', [
+      ...entries,
+      { ...entries[0], name: 'other.pdf', relPath: 'docs/other.pdf' },
+      { ...entries[0], name: 'scene.glb', relPath: 'docs/scene.glb' },
+    ]);
+    await renderFocused(true);
+    expect(state.pager.data).toHaveLength(3);
+    expect(state.exportFile).toHaveBeenCalledOnce();
+    expect(state.exportFile.mock.calls[0][2]).toBe('docs/report.pdf');
+    expect(host.querySelectorAll('[data-testid="pdf.reader"]')).toHaveLength(1);
+    expect(state.shareTemp).not.toHaveBeenCalled();
+  });
+
   it('cancels pending export on blur, retries on return and ignores the late result', async () => {
     let finish!: (url: string) => void;
     state.exportFile.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));

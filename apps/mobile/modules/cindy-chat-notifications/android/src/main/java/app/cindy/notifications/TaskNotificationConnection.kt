@@ -6,11 +6,14 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-internal class TaskNotificationConnection(private val context: Context) {
-  private val executor = Executors.newSingleThreadExecutor()
+internal class TaskNotificationConnection(
+  private val context: Context,
+  private val executor: ExecutorService = Executors.newSingleThreadExecutor(),
+) {
   private val http = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS)
     .readTimeout(45, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
   private val wake = Object()
@@ -20,12 +23,14 @@ internal class TaskNotificationConnection(private val context: Context) {
   @Volatile private var failedAuthToken: String? = null
 
   fun configure(config: ChatConnection) {
-    if (closed || active == config) return
+    if (closed || executor.isShutdown || active == config) return
     if (failedAuthToken != null && failedAuthToken != config.token) {
       failedAuthToken = null
     }
     active = config; call?.cancel(); synchronized(wake) { wake.notifyAll() }
-    executor.execute { run(config) }
+    if (!submitIfActive(executor, { closed }) { run(config) } && active === config) {
+      active = null
+    }
   }
   fun close() { closed = true; active = null; failedAuthToken = null; call?.cancel(); synchronized(wake) { wake.notifyAll() }; executor.shutdownNow(); http.dispatcher.cancelAll() }
   private fun current(config: ChatConnection) = !closed && active === config

@@ -63,6 +63,7 @@ async function assertBeforeWrite(beforeWrite?: () => Promise<void> | void): Prom
 export interface GroupMessageWriteGuard {
   prepare?: () => Promise<void> | void;
   check?: () => void;
+  acceptResponse?: () => boolean;
 }
 
 export interface ChatServerAgentToolsPorts {
@@ -1378,8 +1379,12 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             `目标消息 ${targetId} 不存在、已删除或是系统通知，无法在其上发起或回复话题。`,
           );
         }
-        const createdNewThread = target.threadRootId === null && (target.replyCount ?? 0) === 0;
         const rootId = target.threadRootId ?? target.id;
+        const createdNewThread = target.threadRootId === null && (target.replyCount ?? 0) === 0
+          && ports.projection.shownMessages(
+            s.messages.filter(message => message.threadRootId === rootId && !message.deleted && message.origin !== 'system'),
+            s.members, s.room.assistant_device_id ?? null,
+          ).length === 0;
         if (target.threadRootId !== null) {
           const root = await readSingleMessage(roomId, rootId);
           if (!root || root.deleted) {
@@ -1463,6 +1468,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           ...(posted.seq ? { seq: posted.seq } : {}),
           created_new_thread: createdNewThread,
           author_actor_id: authorActorId,
+          ...(postActorId && input.mentionActorIds?.length ? teammateMentionReceipt(s, recipients) : {}),
           ...(input.alsoShareToMain
             ? {
                 shared_to_main: sharedToMain,

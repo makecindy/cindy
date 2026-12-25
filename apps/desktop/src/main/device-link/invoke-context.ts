@@ -6,6 +6,7 @@ import { sanitizeSourceName, type MessageSourceDevice } from '@cindy/maker-share
 
 import { isDesktopPlatform, isMobilePlatform } from './controllerPlatform';
 import * as subscriptions from './subscriptions.js';
+import type { RemoteInvokeTiming } from './remoteInvokeTiming.js';
 import type { SharedTaskPeerCapture } from './sharedTaskDispatch.js';
 
 export interface MobileBoundByokSelection {
@@ -19,6 +20,7 @@ export interface MobileBoundByokSelection {
 export interface DeviceLinkInvokeContext {
   controllerDeviceId: string;
   channel: string;
+  workdirTiming?: RemoteInvokeTiming;
   providerPicker?: 'available' | ProviderPickerModel;
   assertMobileBoundByokSelection?: () => void;
   admitMobileBoundByokSelection?: (target: MobileBoundByokSelection) => 'low' | 'medium' | 'high' | 'xhigh' | 'max' | '' | undefined;

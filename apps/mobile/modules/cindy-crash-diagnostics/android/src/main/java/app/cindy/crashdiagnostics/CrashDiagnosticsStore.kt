@@ -2,7 +2,10 @@ package app.cindy.crashdiagnostics
 
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
@@ -13,13 +16,33 @@ object CrashDiagnosticsStore {
   private const val DIR_NAME = "cindy-crash-diagnostics"
   private const val PENDING_JAVA_FILE = "pending-java-crash.json"
   private const val HISTORY_FILE = "crash-history.json"
+  private const val RESAMPLE_INTERVAL_MS = 60_000L
+  private const val RESAMPLE_LIMIT_MS = 30L * 60_000L
 
   private val installed = AtomicBoolean(false)
   private val lock = Any()
   @Volatile private var latestScene: String? = null
+  private var resampleHandler: Handler? = null
+  private val resampler = SceneResampler(
+    RESAMPLE_INTERVAL_MS, RESAMPLE_LIMIT_MS, SystemClock::elapsedRealtime,
+    post = { delayMs, task ->
+      val handler = resampleHandler ?: HandlerThread("CindyCrashScene", Process.THREAD_PRIORITY_BACKGROUND)
+        .also { it.start() }.let { Handler(it.looper) }.also { resampleHandler = it }
+      handler.postDelayed({ task() }, delayMs)
+    },
+    cancel = { resampleHandler?.removeCallbacksAndMessages(null) },
+  )
 
   fun updateScene(context: Context, states: String, actions: String, origin: String = "", work: String = "") {
-    val scene = CrashProcessSampler.sample(context, states, actions, origin, work)
+    val app = context.applicationContext ?: context
+    resampler.update(
+      states, work,
+      publish = { publishScene(context, CrashProcessSampler.sample(context, states, actions, origin, work)) },
+      resample = { next -> publishScene(app, CrashProcessSampler.sample(app, states, actions, origin, next, native = true)) },
+    )
+  }
+
+  private fun publishScene(context: Context, scene: String?) {
     latestScene = scene
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Api30ExitReasonReader.publishScene(context, scene)
   }
@@ -82,8 +105,9 @@ object CrashDiagnosticsStore {
     val pending = pendingFiles(dir)
     val previous = readHistoryState(historyFile)
     val crashes = pending.take(CrashDiagnosticsLogic.MAX_STORED_RECORDS).mapNotNull(::readPendingJavaCrash)
+    val nowMs = System.currentTimeMillis()
     val exitSnapshots = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      Api30ExitReasonReader.readSnapshots(context, previous)
+      Api30ExitReasonReader.readSnapshots(context, previous, nowMs)
     } else {
       emptyList()
     }
@@ -91,7 +115,7 @@ object CrashDiagnosticsStore {
       previous = previous,
       pendingJava = crashes,
       exitSnapshots = exitSnapshots,
-      nowMs = System.currentTimeMillis(),
+      nowMs = nowMs,
     )
     val historyWritten = (merged == previous && pending.isEmpty()) || writeFileAtomically(
       historyFile,
@@ -105,7 +129,7 @@ object CrashDiagnosticsStore {
         Log.w(TAG, "stage=pending-delete error=${error.javaClass.simpleName}")
       }
     }
-    CrashDiagnosticsLogic.encodeRecordsForBridge(merged.records)
+    CrashDiagnosticsLogic.encodeRecordsForBridge(merged.records, nowMs)
   }
 
   fun acknowledgeAutoReported(context: Context, ids: List<String>) {
@@ -115,6 +139,7 @@ object CrashDiagnosticsStore {
       val historyFile = File(dir, HISTORY_FILE)
       val previous = readHistoryState(historyFile)
       val updated = CrashDiagnosticsLogic.acknowledgeRecords(previous, ids.toSet())
+      if (updated == previous) return
       writeFileAtomically(
         historyFile,
         CrashDiagnosticsLogic.encodeCrashHistory(updated).toByteArray(Charsets.UTF_8),

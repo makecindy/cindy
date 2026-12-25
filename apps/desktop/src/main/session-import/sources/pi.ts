@@ -33,7 +33,8 @@ function piSessionRoots(homeDir = os.homedir()): string[] {
   try {
     const settings = JSON.parse(readFileSync(path.join(agentDir, 'settings.json'), 'utf-8')) as unknown;
     if (isRecord(settings) && typeof settings.sessionDir === 'string' && settings.sessionDir) {
-      roots.add(path.resolve(agentDir, settings.sessionDir.replace(/^~(?=$|\/)/, homeDir)));
+      const tilde = process.platform === 'win32' ? /^~(?=$|[/\\])/ : /^~(?=$|\/)/;
+      roots.add(path.resolve(agentDir, settings.sessionDir.replace(tilde, () => homeDir)));
     }
   } catch { }
   return [...roots];
@@ -98,7 +99,8 @@ export function parsePiEntry(entry: PiEntry, sdkSessionId: string): NormalizedMe
   const base = { uuid: entry.id, sdkSessionId };
   if (m.role === 'user') {
     const cleaned = cleanUserText(piText(m.content)).trim();
-    const text = isInjectedContextText(cleaned) ? '' : cleaned;
+    const hasAgentsMarkdownBody = /^# AGENTS\.md instructions[ \t]*\r?\n\s*[^\s<]/.test(cleaned);
+    const text = !hasAgentsMarkdownBody && isInjectedContextText(cleaned) ? '' : cleaned;
     const images = piImages(m.content);
     if (!text && !images.length) return [];
     return [{ key: `${entry.id}-user`, role: 'user', content: text, images: images.length ? images : undefined, agentMeta: base, createdAt }];

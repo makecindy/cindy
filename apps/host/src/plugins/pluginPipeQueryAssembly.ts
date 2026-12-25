@@ -2,6 +2,16 @@ import { createTaskPermissionBinding } from './pluginTaskPermissionCore.js';
 import type { PluginTaskOrigins } from './pluginTaskOriginCore.js';
 import { createPluginTaskDispatch, projectObservedRun, taskRunSettled } from './pluginTaskDispatchCore.js';
 import { preparePluginTaskCreation, type HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
+import {
+  listHostPluginTaskModels,
+  openHostPluginTask,
+  preparePluginTaskArchive,
+  preparePluginTaskModelChange,
+  readHostPluginTaskRoute,
+  type HostPluginTaskControlPorts,
+  type HostPluginTaskWindow,
+} from './pluginTaskControlsCore.js';
+import { preparePluginPageTask } from './pluginPageTasksCore.js';
 import type { RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -37,14 +47,25 @@ import { createCompanionLiveLocalCore } from '../../../desktop/src/main/maker-ip
 import { listPluginObserveTasks, listPluginSessionStatuses } from '../../../desktop/src/main/maker-ipc/pluginObserveTasks.js';
 import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/pluginTargetStore.js';
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
-import type { PluginTaskReceipt } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
-import { createHostPluginPipeQueryCore, type HostPluginPipeQueries } from './pluginPipeQueryCore.js';
+import { hasPluginTargetApproval } from '../../../desktop/src/main/cindy-brain/taskCapability.js';
+import type { PluginPageBinding, PluginTaskReceipt } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
+import {
+  createHostPluginPipeQueryCore,
+  type HostPluginPipeQueries,
+  type HostPluginPipeTargetsPorts,
+} from './pluginPipeQueryCore.js';
+import { createHostPluginTargetDelivery } from './pluginTargetDeliveryCore.js';
+import { createHostPluginCompanionAnswers, type HostPluginCompanionConfirmPrompt } from './pluginCompanionAnswerCore.js';
+import { createHostPluginHostRequests, type HostPluginHostRequestPorts } from './pluginHostRequestCore.js';
+import { createHostPluginCapabilityConsent, type HostPluginCapabilityConsentPorts } from './pluginCapabilityConsentCore.js';
 
 export interface HostPluginPipeQueryAssemblyDeps {
   taskOrigins?: PluginTaskOrigins;
   canRecover?(): boolean;
   ownerId: string;
   execution(): HostPluginTaskExecutionPorts | undefined;
+  taskControls?(): HostPluginTaskControlPorts | undefined;
+  taskWindow?(): HostPluginTaskWindow | undefined;
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
   ownerRoot(): string;
   getGhost(id: string): InstalledGhost | null;
@@ -53,6 +74,16 @@ export interface HostPluginPipeQueryAssemblyDeps {
   setSessionHidden(input: SetSessionHiddenInput): Promise<boolean>;
   sendToPlugin(id: string, payload: GhostPipeCompanionsChanged): boolean;
   readOrgImLane?: typeof readRegisteredOrgImLane;
+  interactions?(): HostPluginPipeInteractions | undefined;
+  confirmCompanionAllow?(id: string, prompt: HostPluginCompanionConfirmPrompt, isCurrent: () => boolean): Promise<boolean>;
+  hostRequests: HostPluginHostRequestPorts;
+  capabilityConsent?: Omit<HostPluginCapabilityConsentPorts, 'getGhost'>;
+  pageViews?(): ((pluginId: string, viewId: string) => PluginPageBinding) | undefined;
+}
+
+export interface HostPluginPipeInteractions {
+  pending(sessionId: string): ReadonlyArray<{ request: unknown }>;
+  respond(sessionId: string | null, requestId: string, decision: unknown): unknown;
 }
 
 type StoredPluginTaskRun = PluginTaskRun & {
@@ -203,14 +234,15 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     const map = new Map<string, ReadonlyArray<SessionActivitySnapshot | undefined>>();
     for (const source of sources) {
       const sessionId = source.canonicalSessionId;
-      if (sessionId && deps.getSession(sessionId)?.isTurnRunning() === true) {
+      const waiting = !!sessionId && (deps.interactions?.()?.pending(sessionId).length ?? 0) > 0;
+      if (sessionId && (waiting || deps.getSession(sessionId)?.isTurnRunning() === true)) {
         map.set(source.id, [{
           sessionId,
-          phase: 'running',
+          phase: waiting ? 'needs-interaction' : 'running',
           currentActionSummary: null,
           startedAtMs: null,
           lastActivityAtMs: source.activityAt,
-          attention: false,
+          attention: waiting,
           workflow: null,
           turnGeneration: null,
           gracefulStopState: 'none',
@@ -297,6 +329,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
             ne(sessions.source, 'bot'),
             ne(sessions.source, 'review'),
             or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
+            isNull(sessions.orcaRemoteLead),
           ),
         )
         .orderBy(desc(sessions.userSendAt), desc(sessions.updatedAt));
@@ -382,14 +415,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     ) {
       return null;
     }
-    const resolvedConfig: PluginTaskRoute = {
-      agentKind: row.agentKind as PluginTaskRoute['agentKind'],
-      providerId: row.providerId ?? '',
-      model: row.model,
-      effort: row.effort,
-      fastMode: row.fastMode,
-      ...(row.agentDeviceId ? { agentDeviceId: row.agentDeviceId } : {}),
-    };
+    const resolvedConfig = await readHostPluginTaskRoute(taskId, row, deps.taskControls?.()?.runtime, check);
     const revisionConfig = {
       agentKind: resolvedConfig.agentKind,
       providerId: resolvedConfig.providerId,
@@ -489,16 +515,114 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     return createCompanionLiveLocalCore({
       listSources: () => readLocalBotSources(check),
       candidates: sources => readCompanionActivities(sources),
-      pending: () => [],
+      pending: sessionId => [...(deps.interactions?.()?.pending(sessionId) ?? [])],
       flushMessages: async () => {},
     });
   }
+
+  const targetPorts: HostPluginPipeTargetsPorts = {
+    store(assertAuthorized) {
+      const { client, check } = captureDb(assertAuthorized);
+      return createPluginTargetStore(client, check);
+    },
+    candidates: listTargetCandidates,
+    async targetForSession(sessionId, assertAuthorized): Promise<PluginTargetRef> {
+      const { client, check } = captureDb(assertAuthorized);
+      const links = await client.drizzle
+        .select({ botId: botSessionLinks.botId, role: botSessionLinks.role, archivedAt: botSessionLinks.archivedAt })
+        .from(botSessionLinks)
+        .where(eq(botSessionLinks.sessionId, sessionId))
+        .limit(2);
+      check();
+      if (links.length === 0) return { kind: 'task', id: sessionId };
+      const link = links[0]!;
+      if (links.length !== 1 || link.role !== 'canonical' || link.archivedAt !== null || companionHomes.isShadowed(link.botId)) {
+        throw coded('TARGET_UNAVAILABLE');
+      }
+      const canonical = await resolveBotCanonicalSession(link.botId, client);
+      check();
+      if (canonical.status !== 'resolved' || canonical.sessionId !== sessionId) {
+        throw coded('TARGET_UNAVAILABLE');
+      }
+      return { kind: 'bot', id: link.botId };
+    },
+    async session(kind, targetId, assertAuthorized) {
+      const candidates = await listTargetCandidates(kind, assertAuthorized);
+      if (!candidates.some(row => row.id === targetId)) throw coded('TARGET_UNAVAILABLE');
+      if (kind === 'task') return targetId;
+      const { client, check } = captureDb(assertAuthorized);
+      const canonical = await resolveBotCanonicalSession(targetId, client);
+      check();
+      if (canonical.status !== 'resolved') throw coded('TARGET_UNAVAILABLE');
+      return canonical.sessionId;
+    },
+    async deliverySettled(taskId, _clientId, assertAuthorized) {
+      const { check } = captureDb(assertAuthorized);
+      check();
+      return deps.getSession(taskId)?.isTurnRunning() !== true;
+    },
+  };
+
+  const targetDelivery = createHostPluginTargetDelivery({
+    store(guard) {
+      const { client, check } = captureDb(guard);
+      return createPluginTargetStore(client, check);
+    },
+    approvalRevision(pluginId) {
+      const ghost = deps.getGhost(pluginId);
+      return hasPluginTargetApproval(ghost) && ghost?.approval.state === 'approved' ? ghost.approval.revision : null;
+    },
+    candidates: listTargetCandidates,
+    targetForSession: targetPorts.targetForSession,
+    session: targetPorts.session,
+    async acceptsInput(taskId, guard) {
+      const { client, check } = captureDb(guard);
+      const [row] = await client.drizzle.select({ source: sessions.source }).from(sessions)
+        .where(eq(sessions.id, taskId)).limit(1);
+      check();
+      if (!row) throw coded('TARGET_UNAVAILABLE');
+      if (row.source === 'plugin-page') throw coded('UNSUPPORTED_CAPABILITY');
+    },
+    pluginName: pluginId => deps.getGhost(pluginId)?.manifest.name,
+    queue() {
+      if (!unbind) return null;
+      try { return deps.execution()?.tasks?.queue() ?? null; }
+      catch { return null; }
+    },
+    admit() {
+      const execution = deps.execution();
+      if (!execution?.tasks || !unbind) throw coded('HOST_NOT_READY');
+      const admit = execution.capture();
+      return () => {
+        admit();
+        if (deps.execution() !== execution || !unbind) throw coded('PERMISSION_DENIED');
+      };
+    },
+  });
+
+  const companionAnswers = createHostPluginCompanionAnswers({
+    view: guard => makeCompanionCore(guard).localView(guard),
+    pending: sessionId => deps.interactions?.()?.pending(sessionId) ?? [],
+    respond: (sessionId, requestId, decision) => deps.interactions?.()?.respond(sessionId, requestId, decision) === true,
+    pluginName: id => deps.getGhost(id)?.manifest.name,
+    confirm(id, prompt, guard) {
+      if (!deps.confirmCompanionAllow) throw coded('HOST_NOT_READY');
+      return deps.confirmCompanionAllow(id, prompt, () => {
+        try { guard(); return true; }
+        catch { return false; }
+      });
+    },
+  });
 
   const queries = createHostPluginPipeQueryCore({
     getGhost: deps.getGhost,
     availableGhosts: deps.availableGhosts,
     readOrgImLane: deps.readOrgImLane ?? readRegisteredOrgImLane,
     sendToPlugin: deps.sendToPlugin,
+    hostRequests: createHostPluginHostRequests(deps.hostRequests),
+    ...(deps.capabilityConsent
+      ? { consent: createHostPluginCapabilityConsent({ ...deps.capabilityConsent, getGhost: deps.getGhost }) }
+      : {}),
     observe: {
       async projectTasks(project, assertAuthorized) {
         const { check } = captureDb(assertAuthorized);
@@ -563,53 +687,17 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       },
       async interaction(companionId, ref, assertAuthorized) {
         const { check } = captureDb(assertAuthorized);
-        const view = await makeCompanionCore(check).localView(check);
-        const owner = view.companions.find(item => item.id === companionId);
-        if (!owner || !view.sessions[ref]) throw coded('TARGET_UNAVAILABLE');
-        throw coded('TARGET_UNAVAILABLE');
+        return await companionAnswers.interaction(companionId, ref, check);
+      },
+      async answer(ghostId, companionId, ref, answer, assertWritable) {
+        const { check } = captureDb(assertWritable);
+        return await companionAnswers.answer(ghostId, companionId, ref, answer, check);
       },
     },
     targets: {
-      store(assertAuthorized) {
-        const { client, check } = captureDb(assertAuthorized);
-        return createPluginTargetStore(client, check);
-      },
-      candidates: listTargetCandidates,
-      async targetForSession(sessionId, assertAuthorized): Promise<PluginTargetRef> {
-        const { client, check } = captureDb(assertAuthorized);
-        const links = await client.drizzle
-          .select({ botId: botSessionLinks.botId, role: botSessionLinks.role, archivedAt: botSessionLinks.archivedAt })
-          .from(botSessionLinks)
-          .where(eq(botSessionLinks.sessionId, sessionId))
-          .limit(2);
-        check();
-        if (links.length === 0) return { kind: 'task', id: sessionId };
-        const link = links[0]!;
-        if (links.length !== 1 || link.role !== 'canonical' || link.archivedAt !== null || companionHomes.isShadowed(link.botId)) {
-          throw coded('TARGET_UNAVAILABLE');
-        }
-        const canonical = await resolveBotCanonicalSession(link.botId, client);
-        check();
-        if (canonical.status !== 'resolved' || canonical.sessionId !== sessionId) {
-          throw coded('TARGET_UNAVAILABLE');
-        }
-        return { kind: 'bot', id: link.botId };
-      },
-      async session(kind, targetId, assertAuthorized) {
-        const candidates = await listTargetCandidates(kind, assertAuthorized);
-        if (!candidates.some(row => row.id === targetId)) throw coded('TARGET_UNAVAILABLE');
-        if (kind === 'task') return targetId;
-        const { client, check } = captureDb(assertAuthorized);
-        const canonical = await resolveBotCanonicalSession(targetId, client);
-        check();
-        if (canonical.status !== 'resolved') throw coded('TARGET_UNAVAILABLE');
-        return canonical.sessionId;
-      },
-      async deliverySettled(taskId, _clientId, assertAuthorized) {
-        const { check } = captureDb(assertAuthorized);
-        check();
-        return deps.getSession(taskId)?.isTurnRunning() !== true;
-      },
+      ...targetPorts,
+      deliver: (pluginId, request, assertAuthorized, canWrite) =>
+        targetDelivery.handle(pluginId, request, assertAuthorized, canWrite),
     },
     tasks: {
       async list(pluginId, after = '', limit = 50, assertAuthorized) {
@@ -702,6 +790,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
         };
       },
       canCreate: () => Boolean(availableExecution()),
+      canAutoTitle: () => Boolean(availableExecution()?.scheduleAutoTitle),
       canDispatch: () => Boolean(availableExecution()?.tasks && unbind),
       dispatch(pluginId, request, assertWritable) {
         const execution = deps.execution();
@@ -716,6 +805,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           request, pluginId, client, check, queue: execution.tasks.queue(),
           readSession: id => readPluginTaskSession(client, id, check),
           readLiveSession: deps.getSession, modelRouteSources: deps.modelRouteSources,
+          getGhost: deps.getGhost, scheduleAutoTitle: execution.scheduleAutoTitle,
         });
         return serializeWrite(async () => {
           const result = await run();
@@ -740,6 +830,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           opened: request.callId ? permissions.begin(pluginId, request, check) : undefined,
           modelRouteSources: deps.modelRouteSources,
           readSession: id => readPluginTaskSession(client, id, check),
+          getGhost: deps.getGhost,
         });
         return serializeWrite(run);
       },
@@ -763,6 +854,77 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           return view;
         });
       },
+      async models(_pluginId, assertAuthorized) {
+        const { check } = captureTaskDb(assertAuthorized);
+        const result = await listHostPluginTaskModels(deps.modelRouteSources(), check);
+        check();
+        return result;
+      },
+      canSetModel: () => Boolean(deps.taskControls?.()?.runtime),
+      setModel(pluginId, request, assertWritable) {
+        const control = deps.taskControls?.()?.runtime;
+        if (!control) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+        const { client, check } = captureTaskDb(() => {
+          assertWritable();
+          if (deps.taskControls?.()?.runtime !== control) throw new PluginTaskError('PERMISSION_DENIED', 'Task runtime changed');
+        });
+        const run = preparePluginTaskModelChange({
+          pluginId, request, client, check, control, modelRouteSources: deps.modelRouteSources,
+          readSession: id => readPluginTaskSession(client, id, check),
+        });
+        return serializeWrite(run);
+      },
+      canOpen: () => Boolean(deps.taskWindow?.()),
+      async open(pluginId, taskId, assertAuthorized) {
+        const window = deps.taskWindow?.();
+        if (!window) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+        const { client, check } = captureTaskDb(assertAuthorized);
+        return openHostPluginTask({
+          pluginId, taskId, check, window,
+          getTask: async (owner, id) => (await readOwnedTask(client, owner, id, check)).view,
+        });
+      },
+      canArchive: () => Boolean(deps.taskControls?.()?.archive && availableExecution()?.tasks),
+      archive(pluginId, taskId, assertWritable) {
+        const archive = deps.taskControls?.()?.archive;
+        const execution = deps.execution();
+        if (!archive || !execution?.tasks) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+        const admit = execution.capture();
+        const { client, check } = captureTaskDb(() => {
+          assertWritable();
+          admit();
+          if (deps.execution() !== execution || deps.taskControls?.()?.archive !== archive) {
+            throw new PluginTaskError('PERMISSION_DENIED', 'Task owner changed');
+          }
+        });
+        const run = preparePluginTaskArchive({
+          pluginId, taskId, client, check, archive, tasks: execution.tasks,
+          readSession: id => readPluginTaskSession(client, id, check),
+        });
+        return serializeWrite(run);
+      },
+      canPage: () => Boolean(deps.pageViews?.() && availableExecution()?.sessionPatched),
+      page(pluginId, request, assertWritable) {
+        const execution = deps.execution();
+        const resolve = deps.pageViews?.();
+        const sessionPatched = execution?.sessionPatched;
+        if (!execution || !resolve || !sessionPatched) {
+          throw new PluginTaskError('HOST_NOT_READY', 'Plugin page tasks are unavailable', true);
+        }
+        const admit = execution.capture();
+        const { client, check } = captureTaskDb(() => {
+          assertWritable();
+          admit();
+          if (deps.execution() !== execution || deps.pageViews?.() !== resolve) {
+            throw new PluginTaskError('PERMISSION_DENIED', 'Plugin page owner changed');
+          }
+        });
+        const run = preparePluginPageTask({
+          pluginId, request, client, check,
+          pages: { resolve, sessionCreated: id => execution.sessionCreated(id), sessionPatched },
+        });
+        return serializeWrite(run);
+      },
     },
   });
   return {
@@ -771,22 +933,34 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       unbind?.();
       dispatch.reset();
       permissions.bind(ports);
-      unbind = ports.tasks?.bind(dispatch.hooks);
+      targetDelivery.reset();
+      unbind = ports.tasks?.bind({
+        ...dispatch.hooks,
+        onTargetAccepted: targetDelivery.accepted,
+        onSettled(...args) {
+          dispatch.hooks.onSettled(...args);
+          targetDelivery.settled(...args);
+        },
+      });
     },
     recoverTaskWriteAccess: permissions.recover,
     flushTaskWrites(id) {
       const writes = dispatch.flush(id);
       const pending = permissions.flush();
-      return writes && pending ? Promise.all([writes, pending]) : writes ?? pending;
+      const targets = targetDelivery.flush();
+      const all = [writes, pending, targets].filter(item => item !== undefined);
+      return all.length > 1 ? Promise.all(all) : all[0];
     },
     pause() {
       dispatch.reset();
+      targetDelivery.reset();
       queries.pause();
     },
     close() {
       unbind?.();
       unbind = undefined;
       dispatch.reset();
+      targetDelivery.reset();
       permissions.reset();
       queries.close();
     },

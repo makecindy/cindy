@@ -32,6 +32,7 @@ function harness(ghostId = 'mail-suite', name = 'Google Gmail') {
   const market = {
     lookup: vi.fn(async () => snapshot),
     query: vi.fn(async () => snapshot), detail: vi.fn(async () => detail),
+    captureInstallationReporter: vi.fn<() => NonNullable<PluginMarketInstallContext['installReporter']> | null>(() => null),
     install: vi.fn(async (_id: string, _options: unknown, context: PluginMarketInstallContext) => {
       context.assertCurrent?.();
       state.installed = true;
@@ -49,6 +50,30 @@ function harness(ghostId = 'mail-suite', name = 'Google Gmail') {
 }
 
 describe('Agent plugin discovery and installation', () => {
+  it('uses only the normal catalog query for local discovery', async () => {
+    const h = harness();
+    h.market.query.mockResolvedValueOnce({ ...h.snapshot, items: [] })
+      .mockResolvedValueOnce({ ...h.snapshot, items: [h.detail, { ...h.detail, pluginId: 'two' }] });
+    expect(await h.tools.search('  fixture-one  ')).toMatchObject({ ok: true, items: [] });
+    expect(await h.tools.search('fixture-two')).toMatchObject({ ok: true, items: [{ plugin_id: h.detail.pluginId }, { plugin_id: 'two' }] });
+    expect(h.market.query.mock.calls).toEqual([
+      [{ query: 'fixture-one', limit: 20, counts: false }], [{ query: 'fixture-two', limit: 20, counts: false }],
+    ]);
+    expect(h.market.detail).not.toHaveBeenCalled();
+    expect(h.market.install).not.toHaveBeenCalled();
+    expect(h.market.captureInstallationReporter).not.toHaveBeenCalled();
+  });
+  it('passes the selected source and keeps native confirmation with a permission-free installation reporter', async () => {
+    const h = harness();
+    const reporter = { report: vi.fn() };
+    h.market.captureInstallationReporter.mockReturnValue(reporter);
+    await expect(h.tools.install({ pluginId: 'catalog-id', releaseId: 'release-1', source: 'agent_proactive' }))
+      .resolves.toMatchObject({ ok: true, status: 'installed' });
+    expect(h.market.install.mock.calls[0]?.[2]).toMatchObject({
+      consent: { prompt: h.consentPrompt, initiator: 'agent' },
+      installSource: 'agent_recommendation', installReporter: reporter, agentSource: 'agent_proactive',
+    });
+  });
   it('updates the selected installed release through the native transaction and reports observed versions', async () => {
     const h = harness();
     h.detail.namespace = null;
@@ -121,6 +146,7 @@ describe('Agent plugin discovery and installation', () => {
       expect(h.market.install).toHaveBeenCalledWith('catalog-id', { expectedReleaseId: 'release-1', expectedManifest: h.detail.manifest, allowSourceReplacement: false }, {
         consent: { prompt: h.consentPrompt, initiator: 'agent' },
         installSource: 'agent_recommendation',
+        installReporter: null,
         assertCurrent: expect.any(Function),
       });
       expect(h.release).toHaveBeenCalledOnce();

@@ -7,9 +7,10 @@ import {
 } from '../../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import { controlledCatalogReader, type CatalogReader } from './providerCatalogReadCore.js';
+import { controlledCatalogReader, type CatalogReadScope } from './providerCatalogReadCore.js';
 import { captureCatalogPolicy } from './providerCatalogPolicyCore.js';
 import { openPeerDirectory } from './providerRegionCore.js';
+import { createReceivedShareHostLookup, type ReceivedShareHostSession } from './receivedShareHostLookupCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { receivedProviderCatalogs } from '../../../../desktop/src/main/device-link/providerShareCommandsCore.js';
 import { parseProviderShareAgentDeviceId } from '../../../../desktop/src/main/device-link/providerShareGuestCore.js';
@@ -37,8 +38,11 @@ function origin(value?: string) {
   return url.origin;
 }
 
+export type { ReceivedShareHostSession };
+
 export function createReceivedDirectory(services: ProviderDirectoryServices, deviceLink: () => ProviderCatalogLink | null,
-  realm: Region, version: string, createWebSocket?: DeviceLinkClientOptions['createWebSocket']) {
+  realm: Region, version: string, createWebSocket?: DeviceLinkClientOptions['createWebSocket'],
+  shareSession?: () => ReceivedShareHostSession | null | undefined) {
   const profile = realpathSync.native(services.profileDir);
   const root = statSync(profile, { bigint: true });
   function verifyRoot() {
@@ -46,11 +50,14 @@ export function createReceivedDirectory(services: ProviderDirectoryServices, dev
     const now = statSync(profile, { bigint: true });
     if (!now.isDirectory() || root.dev !== now.dev || root.ino !== now.ino) refuse();
   }
+  const sessionLookup = shareSession
+    ? createReceivedShareHostLookup({ services, deviceLink, realm, profile, verifyRoot, shareSession })
+    : undefined;
   let sequence = 0;
   let lookup: ((id: string) => string | null) | undefined;
   let reading = false;
   const peer = realm === 'cn' ? 'global' : 'cn';
-  const read: CatalogReader = async (args, scope) => {
+  const read = async (args: readonly unknown[], scope: CatalogReadScope, shareDeviceId?: string) => {
     const link = deviceLink();
     const device = services.currentDeviceId;
     const control = services.sessionControlAdmission;
@@ -154,9 +161,11 @@ export function createReceivedDirectory(services: ProviderDirectoryServices, dev
       const checks: Array<() => void> = [];
       const invoke = link.createReceivedCatalogInvoke({
         signal, assertAuthorized: check, accessEpoch: epoch, registerDelivery: verify => checks.push(verify),
+        receivedShareHost: lookup,
       });
       const result = await receivedProviderCatalogs([...args], {
-        shares, find, epoch, running: true, ready: true,
+        shares: shareDeviceId ? shares.filter(row => `share:${row.shareId}` === shareDeviceId) : shares,
+        find, epoch, running: true, ready: true,
         invoke(target, channel, params, options) {
           const member = find(parseProviderShareAgentDeviceId(target) ?? refuse()) ?? refuse();
           if (member.status !== 'active' || channel !== 'maker:provider:list') refuse();
@@ -195,7 +204,8 @@ export function createReceivedDirectory(services: ProviderDirectoryServices, dev
     read,
     devicePorts: {
       authRealm: () => realm,
-      receivedShareHost: (id: string) => lookup?.(id) ?? null,
+      receivedShareHost: (id: string) => (sessionLookup ? sessionLookup(id) : lookup?.(id) ?? null),
+      activeDirectoryShareHost: (id: string) => lookup?.(id) ?? null,
       invokeReceivedCatalogs,
     },
   };

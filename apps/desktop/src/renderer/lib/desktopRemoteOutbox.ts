@@ -74,6 +74,7 @@ export function toOutboxAttachments(
     ...(file.annotationSourceUrl ? { annotationSourceUrl: file.annotationSourceUrl } : {}),
     ...(file.annotationStrokes ? { annotationStrokes: [...file.annotationStrokes] } : {}),
     ...(file.annotationRegions ? { annotationRegions: [...file.annotationRegions] } : {}),
+    ...(file.annotationCrop ? { annotationCrop: file.annotationCrop } : {}),
     ...(file.cacheUrlShared ? { cacheUrlShared: true } : {}),
     ...(file.stagedPathShared ? { stagedPathShared: true } : {}),
     ...(file.remoteTargetDeviceId ? { remoteTargetDeviceId: file.remoteTargetDeviceId } : {}),
@@ -112,6 +113,9 @@ export function fromOutboxAttachments(
         : {}),
       ...(att.annotationRegions
         ? { annotationRegions: att.annotationRegions as AttachedFile['annotationRegions'] }
+        : {}),
+      ...(att.annotationCrop
+        ? { annotationCrop: att.annotationCrop as AttachedFile['annotationCrop'] }
         : {}),
       ...(att.cacheUrlShared ? { cacheUrlShared: true } : {}),
       ...(att.stagedPathShared ? { stagedPathShared: true } : {}),
@@ -532,6 +536,7 @@ export function waitForRemoteCreationReconnect(
 
 export async function persistRemoteOutboxMessage(input: {
   deviceId: string;
+  companionId?: string;
   sessionId: string;
   clientId: string;
   deliveryMode: DesktopRemoteOutboxDeliveryMode;
@@ -562,6 +567,7 @@ export async function persistRemoteOutboxMessage(input: {
     kind: 'message',
     id: existing?.id ?? messageRecordId(clientId),
     deviceId,
+    ...(input.companionId ? { companionId: input.companionId } : {}),
     sessionId,
     clientId,
     createdAt: existing?.createdAt ?? now,

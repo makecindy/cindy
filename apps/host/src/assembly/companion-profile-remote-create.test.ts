@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { HOST_IPC_CONTRACT_HEADER } from '@cindy/maker-shared/host-ipc-registry';
+import { RemoteResourceRegistryError } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { createHostRemoteCompanionCreator } from './companion-profile.js';
 
 function fakeRoute(body: { ok: true; result?: unknown } | { ok: false; error: { code: string; message: string } }) {
@@ -33,6 +34,21 @@ test('remote companion creator routes through the local bots:create contract wit
   assert.deepEqual(call.body, { args: [{ ...input, prepareInvitation: true }], owner });
   assert.equal(call.assertCallerAuthorized, assertAccess);
   assert.equal(rosterChanges, 1);
+});
+
+test('remote creation exposes only a fixed model sync error for a typed visibility rejection', async () => {
+  const { route } = fakeRoute({ ok: false, error: { code: 'MODEL_VISIBILITY_NOT_READY', message: 'private diagnostics' } });
+  let rosterChanges = 0;
+  const create = createHostRemoteCompanionCreator({
+    route: route as never, instance: 'instance-1', owner: () => owner, rosterChanged: () => { rosterChanges += 1; },
+  });
+  await assert.rejects(create(input, () => {}), (error: unknown) => {
+    assert.ok(error instanceof RemoteResourceRegistryError);
+    assert.equal(error.code, 'MODEL_VISIBILITY_NOT_READY');
+    assert.equal(error.message, 'Model settings have not synced');
+    return true;
+  });
+  assert.equal(rosterChanges, 0);
 });
 
 test('remote companion creator surfaces the Host error code and skips the roster change', async () => {

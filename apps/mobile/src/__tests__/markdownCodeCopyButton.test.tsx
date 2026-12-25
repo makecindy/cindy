@@ -127,3 +127,55 @@ it('resets for a recycled code block and ignores a late result from its previous
   expect(h.write.mock.calls).toEqual([['old code'], ['new code']]);
   expect(button().getAttribute('aria-label')).toBe('message.renderer.copyStateCopied');
 });
+
+it('accepts only one code copy if two presses arrive before the disabled state commits', async () => {
+  const code = 'const sample = 41 + 1;';
+  let finish!: () => void;
+  h.write.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+  await render(code);
+
+  act(() => {
+    button().click();
+    button().click();
+  });
+  expect(h.write).toHaveBeenCalledExactlyOnceWith(code);
+  expectIcon('loading');
+
+  await act(async () => { finish(); await Promise.resolve(); });
+  expectIcon('check');
+});
+
+it('does not replace feedback for a successful code copy with a duplicate write failure', async () => {
+  let finish!: () => void;
+  h.write
+    .mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }))
+    .mockRejectedValueOnce(new Error('duplicate write'));
+  await render('const ready = true;');
+
+  act(() => {
+    button().click();
+    button().click();
+  });
+  await act(async () => { finish(); await Promise.resolve(); });
+  expectIcon('check');
+});
+
+it('keeps a new code copy pending after the previous block finishes late', async () => {
+  let finishOld!: () => void;
+  let finishNew!: () => void;
+  h.write
+    .mockImplementationOnce(() => new Promise<void>((resolve) => { finishOld = resolve; }))
+    .mockImplementationOnce(() => new Promise<void>((resolve) => { finishNew = resolve; }));
+  await render('const oldBlock = true;');
+  act(() => button().click());
+
+  await render('const newBlock = true;');
+  act(() => button().click());
+  await act(async () => { finishOld(); await Promise.resolve(); });
+  expectIcon('loading');
+  act(() => button().click());
+  expect(h.write.mock.calls).toEqual([['const oldBlock = true;'], ['const newBlock = true;']]);
+
+  await act(async () => { finishNew(); await Promise.resolve(); });
+  expectIcon('check');
+});

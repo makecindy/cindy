@@ -1,12 +1,34 @@
-import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionContextWindowBounds } from '../../../shared/sessionContextWindowBounds.js';
+import { __testing, resetModelContextLimits, writeModelContextLimit } from '../../maker-host/model-context-limit-store.js';
+import { configureOwnerContext } from '../../ownerContext.js';
 import { createSessionControlService, type SessionControlServiceDeps } from '../sessionControlService.js';
 import { createModelGroupHandlers } from '../../model-groups/handlersCore.js';
 import {
   projectSessionContextWindow,
+  resolveRemoteSessionContextWindowBounds,
   resolveSessionContextWindowBudget,
   type SessionContextWindowSource,
 } from '../sessionContextWindowControl.js';
+
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-context-window-control-'));
+
+beforeEach(() => {
+  configureOwnerContext({
+    read: () => ({ dataOwnerId: null, generation: 1, boundaryPending: false }),
+    fallbackBaseDir: () => tempRoot,
+  });
+  __testing.invalidate();
+  resetModelContextLimits();
+});
+
+afterAll(() => {
+  fs.rmSync(tempRoot, { recursive: true, force: true });
+});
 
 function bounds(defaultWindow: number, maxWindow: number | null, extra: Partial<SessionContextWindowBounds> = {}): SessionContextWindowBounds {
   return {
@@ -260,5 +282,225 @@ describe('session control service: leaving smart routing (model_group=null)', ()
       beforeMutation: async () => { if (!authorized) throw new Error('revoked'); },
     })).rejects.toThrow('revoked');
     expect(clear).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveRemoteSessionContextWindowBounds', () => {
+  const remoteProvider = {
+    id: 'remote-provider',
+    name: 'Remote',
+    agents: ['claude-code'] as const,
+    connected: true,
+    routing: { 'claude-code': {} },
+    models: {
+      'claude-code': [
+        {
+          id: 'claude-1m',
+          name: 'Claude 1M',
+          contextWindow: 400_000,
+          contextWindowMax: 1_000_000,
+          contextWindowVerified: true,
+          efforts: [],
+          defaultEffort: null,
+        },
+      ],
+    },
+  };
+
+  it('resolves remote/share catalog bounds with chip semantics and persists max budget', async () => {
+    for (const agentDeviceId of ['dev-remote-1', 'share:sh-1']) {
+      const readCatalog = vi.fn(async () => ({ views: [remoteProvider as never] }));
+      let savedBudget: number | null = null;
+      const readSource = async (): Promise<SessionContextWindowSource> => {
+        const remoteBounds = await resolveRemoteSessionContextWindowBounds({
+          agentDeviceId,
+          agent: 'claude-code',
+          providerId: 'remote-provider',
+          modelId: 'claude-1m',
+          budget: savedBudget,
+          budgetCustomized: savedBudget !== null,
+          readCatalog,
+        });
+        return {
+          agent: 'claude-code',
+          providerId: 'remote-provider',
+          modelId: 'claude-1m',
+          bounds: remoteBounds,
+          compactionPercent: null,
+        };
+      };
+      const commit = vi.fn(async ({ budget, beforeMutation }: { sessionId: string; budget: number | null; beforeMutation: () => Promise<void> }) => {
+        await beforeMutation();
+        savedBudget = budget;
+      });
+      const { svc } = service({
+        readSessionContextWindow: readSource,
+        commitSessionContextWindowBudget: commit,
+      });
+
+      const initial = await svc.getSessionContextWindow({ targetSessionId: 't' });
+      expect(readCatalog).toHaveBeenCalledWith(agentDeviceId);
+      expect(initial).toMatchObject({
+        ok: true,
+        contextWindow: {
+          available: true,
+          defaultWindow: 400_000,
+          maxWindow: 1_000_000,
+          modelLimit: null,
+          compactionPercent: null,
+        },
+      });
+      if (initial.ok) {
+        expect(initial.contextWindow.options.map((o) => o.tokens)).toEqual([400_000, 700_000, 1_000_000]);
+      }
+
+      const updated = await svc.setSessionContextWindow({ targetSessionId: 't', window: 'max' });
+      expect(commit).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 't', budget: 1_000_000 }));
+      expect(updated).toMatchObject({
+        ok: true,
+        changed: true,
+        contextWindow: { currentWindow: 1_000_000, budget: 1_000_000, customized: true },
+      });
+    }
+  });
+
+  it('folds share-scoped client model limit into the default window like the context chip', async () => {
+    writeModelContextLimit('claude-code', 'remote-provider', 'claude-1m', 600_000, 'share:sh-1');
+    const shareBounds = await resolveRemoteSessionContextWindowBounds({
+      agentDeviceId: 'share:sh-1',
+      agent: 'claude-code',
+      providerId: 'remote-provider',
+      modelId: 'claude-1m',
+      budget: null,
+      budgetCustomized: false,
+      readCatalog: async () => ({ views: [remoteProvider as never] }),
+    });
+    const view = projectSessionContextWindow({
+      agent: 'claude-code',
+      providerId: 'remote-provider',
+      modelId: 'claude-1m',
+      bounds: shareBounds,
+      compactionPercent: null,
+    });
+    expect(view).toMatchObject({
+      available: true,
+      defaultWindow: 600_000,
+      currentWindow: 600_000,
+      maxWindow: 1_000_000,
+    });
+    expect(view.options.map((option) => ({ tokens: option.tokens, kind: option.kind }))).toEqual([
+      { tokens: 600_000, kind: 'default' },
+      { tokens: 1_000_000, kind: 'percent' },
+    ]);
+
+    for (const agentDeviceId of ['dev-remote-1', 'share:other-1']) {
+      const bounds = await resolveRemoteSessionContextWindowBounds({
+        agentDeviceId,
+        agent: 'claude-code',
+        providerId: 'remote-provider',
+        modelId: 'claude-1m',
+        budget: null,
+        budgetCustomized: false,
+        readCatalog: async () => ({ views: [remoteProvider as never] }),
+      });
+      expect(bounds?.defaultWindow).toBe(400_000);
+    }
+  });
+
+  it('caps a share-scoped default and saved budget at the catalog maximum', async () => {
+    writeModelContextLimit('claude-code', 'remote-provider', 'claude-1m', 1_200_000, 'share:sh-1');
+    for (const budget of [null, 1_300_000]) {
+      const resolved = await resolveRemoteSessionContextWindowBounds({
+        agentDeviceId: 'share:sh-1', agent: 'claude-code', providerId: 'remote-provider',
+        modelId: 'claude-1m', budget, budgetCustomized: budget !== null,
+        readCatalog: async () => ({ views: [remoteProvider as never] }),
+      });
+      const view = projectSessionContextWindow(source(resolved));
+      expect(view).toMatchObject({ defaultWindow: 1_000_000, currentWindow: 1_000_000, maxWindow: 1_000_000 });
+      expect(view.options.every((option) => option.tokens <= 1_000_000)).toBe(true);
+      expect(resolveSessionContextWindowBudget(view, 'default')).toEqual({ ok: true, budget: null });
+      expect(resolveSessionContextWindowBudget(view, 'max')).toEqual({ ok: true, budget: null });
+      expect(resolveSessionContextWindowBudget(view, 1_200_000).ok).toBe(false);
+    }
+  });
+
+  it('respects remote contextWindowOverride using remote mode semantics', async () => {
+    const resolved = await resolveRemoteSessionContextWindowBounds({
+      agentDeviceId: 'dev-remote-1',
+      agent: 'claude-code',
+      providerId: 'remote-provider',
+      modelId: 'claude-1m',
+      budget: null,
+      budgetCustomized: false,
+      readCatalog: async () => ({
+        views: [{
+          ...remoteProvider,
+          models: {
+            'claude-code': [{ ...remoteProvider.models['claude-code'][0], contextWindowOverride: 600_000 }],
+          },
+        } as never],
+      }),
+    });
+    expect(resolved).toMatchObject({
+      providerId: 'remote-provider',
+      defaultWindow: 600_000,
+      maxWindow: 600_000,
+      effectiveWindowsReported: false,
+      modelLimit: null,
+      defaultEffectiveWindow: null,
+      maxEffectiveWindow: null,
+    });
+  });
+
+  it('fails closed when remote catalog throws or has no unique match and keeps runtimeWindow fallback', async () => {
+    const onError = vi.fn();
+    const throwingBounds = await resolveRemoteSessionContextWindowBounds({
+      agentDeviceId: 'share:sh-offline',
+      agent: 'claude-code',
+      providerId: 'remote-provider',
+      modelId: 'claude-1m',
+      budget: 700_000,
+      budgetCustomized: true,
+      readCatalog: async () => { throw new Error('offline'); },
+      onError,
+    });
+    expect(throwingBounds).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    const unmatchedBounds = await resolveRemoteSessionContextWindowBounds({
+      agentDeviceId: 'dev-remote-1',
+      agent: 'claude-code',
+      providerId: 'remote-provider',
+      modelId: 'missing-model',
+      budget: null,
+      budgetCustomized: false,
+      readCatalog: async () => ({ views: [remoteProvider as never] }),
+    });
+    expect(unmatchedBounds).toBeNull();
+
+    const { svc } = service({
+      readSessionContextWindow: async () => ({
+        agent: 'claude-code',
+        providerId: 'remote-provider',
+        modelId: 'claude-1m',
+        bounds: throwingBounds,
+        compactionPercent: null,
+      }),
+      getLiveSession: (() => ({ getUsageSnapshot: () => ({ contextWindow: 512_000 }) })) as never,
+    });
+    const read = await svc.getSessionContextWindow({ targetSessionId: 't' });
+    expect(read).toMatchObject({
+      ok: true,
+      contextWindow: {
+        available: false,
+        currentWindow: 512_000,
+        defaultWindow: null,
+        maxWindow: null,
+        options: [],
+        compactionPercent: null,
+      },
+    });
+    expect(await svc.setSessionContextWindow({ targetSessionId: 't', window: 'max' }))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
   });
 });

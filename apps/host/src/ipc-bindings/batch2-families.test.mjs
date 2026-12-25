@@ -28,6 +28,8 @@ import {
 } from '../../../desktop/src/main/maker-host/claude-session-background-activity.js';
 import { writeSessionContextWindowBudget, readSessionContextWindowBudget } from '../../../desktop/src/main/maker-host/session-context-budget-store.js';
 import { createSessionContextBudget } from '../../../desktop/src/main/maker-host/sessionContextBudgetCore.js';
+import { projectSessionContextWindow, resolveSessionContextWindowBudget } from '../../../desktop/src/main/maker-ipc/sessionContextWindowControl.js';
+import { readHostSessionContextWindowRoute } from './maker-context-window.ts';
 import { createSessionRuntimeFallbackSettingsFile } from '../../../desktop/src/main/maker-host/sessionRuntimeFallbackSettingsCore.js';
 import { createSilentEncryptedRetryStore } from '../../../desktop/src/main/maker-host/silentEncryptedRetryCore.js';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
@@ -121,6 +123,7 @@ async function setupBatch2Harness(t, opts = {}) {
         });
       }
     },
+    ...(opts.readRemoteContextWindowCatalog ? { readRemoteContextWindowCatalog: opts.readRemoteContextWindowCatalog } : {}),
     updateSessionContextWindowBudget: async (sessionId, budget) => {
       budgetUpdates.push({ sessionId, budget });
       writeSessionContextWindowBudget(sessionId, budget);
@@ -375,6 +378,167 @@ test('maker-context-window family handles bounds, session budgets, model context
     { code: 'INVALID_PARAMS' },
   );
 
+  assert.equal(h.events.some(e => e.outcome === 'result_mismatch'), false);
+});
+
+test('maker-context-window resolves remote/share sessions from execution device catalog and fails closed', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const remoteCalls = [];
+  let remoteMode = 'ok';
+  const remoteCatalog = {
+    views: [
+      {
+        id: 'remote-only-provider',
+        name: 'Remote Only',
+        agents: ['claude-code'],
+        connected: true,
+        routing: { 'claude-code': {} },
+        models: {
+          'claude-code': [
+            {
+              id: 'claude-remote-1m',
+              name: 'Claude Remote 1M',
+              contextWindow: 400_000,
+              contextWindowMax: 1_000_000,
+              contextWindowVerified: true,
+              efforts: [],
+              defaultEffort: null,
+            },
+          ],
+        },
+      },
+    ],
+  };
+  const readCatalog = async deviceId => {
+    remoteCalls.push(deviceId);
+    if (remoteMode === 'throw') throw new Error('offline');
+    if (remoteMode === 'empty') return { views: [] };
+    if (remoteMode === 'same-name-high') {
+      return {
+        views: [
+          {
+            ...h.claudeProvider,
+            models: {
+              ...h.claudeProvider.models,
+              'claude-code': [
+                {
+                  ...h.claudeModel,
+                  contextWindow: 400_000,
+                  contextWindowMax: 1_000_000,
+                  contextWindowVerified: true,
+                },
+              ],
+            },
+          },
+        ],
+      };
+    }
+    return remoteCatalog;
+  };
+  const h = await setupBatch2Harness(t, {
+    readRemoteContextWindowCatalog: readCatalog,
+  });
+
+  const owner = h.ownerStamp();
+  await h.invoke(
+    'maker:model-context-limit:set',
+    { agent: 'claude-code', providerId: h.claudeProvider.id, modelId: h.claudeModel.id },
+    180_000,
+    owner,
+  );
+
+  h.sqlite.exec(`INSERT INTO sessions(id,agent_kind,provider_id,model,agent_device_id,remote_host_id,status,created_at,updated_at) VALUES
+    ('sess-remote','claude-code','remote-only-provider','claude-remote-1m','dev-remote-1',NULL,'active',1,1),
+    ('sess-share','claude-code','remote-only-provider','claude-remote-1m','share:sh-1',NULL,'active',2,2),
+    ('sess-same-name','claude-code','${h.claudeProvider.id}','${h.claudeModel.id}','dev-remote-2',NULL,'active',3,3),
+    ('sess-ssh','claude-code','${h.claudeProvider.id}','${h.claudeModel.id}','dev-ssh-1','host-ssh-1','active',4,4),
+    ('sess-local','claude-code','${h.claudeProvider.id}','${h.claudeModel.id}',NULL,NULL,'active',5,5)`);
+
+  const resolveBounds = input => {
+    const budgetCore = createSessionContextBudget({
+      resolveContextProviderId: resolveModelContextProviderId,
+      readSessionContextWindowBudget,
+      logger: { warn() {} },
+    });
+    return budgetCore.resolveSessionContextWindowBounds(input);
+  };
+  const remotePort = { readCatalog };
+
+  for (const [sid, deviceId] of [['sess-remote', 'dev-remote-1'], ['sess-share', 'share:sh-1']]) {
+    const ipcBounds = await h.invoke('maker:get-context-window-bounds', sid);
+    assert.deepEqual(ipcBounds, {
+      providerId: 'remote-only-provider',
+      defaultWindow: 400_000,
+      maxWindow: 1_000_000,
+      modelLimit: null,
+      budget: null,
+      budgetCustomized: false,
+      defaultEffectiveWindow: null,
+      maxEffectiveWindow: null,
+      effectiveWindowsReported: false,
+    });
+    assert.equal(remoteCalls.at(-1), deviceId);
+
+    const route = await readHostSessionContextWindowRoute(sid, null, resolveBounds, remotePort);
+    assert.ok(route);
+    assert.equal(route.settledElsewhere, true);
+    const view = projectSessionContextWindow({ ...route, compactionPercent: route.settledElsewhere ? null : 80 });
+    assert.equal(view.available, true);
+    assert.equal(view.defaultWindow, 400_000);
+    assert.equal(view.maxWindow, 1_000_000);
+    assert.deepEqual(view.options.map(o => o.tokens), [400_000, 700_000, 1_000_000]);
+    assert.equal(view.compactionPercent, null);
+    assert.deepEqual(resolveSessionContextWindowBudget(view, 'max'), { ok: true, budget: 1_000_000 });
+  }
+
+  await h.invoke('maker:set-context-window-budget', 'sess-remote', 1_000_000);
+  const savedRemoteBounds = await h.invoke('maker:get-context-window-bounds', 'sess-remote');
+  assert.equal(savedRemoteBounds.budget, 1_000_000);
+  assert.equal(savedRemoteBounds.budgetCustomized, true);
+
+  remoteMode = 'same-name-high';
+  const sameNameBounds = await h.invoke('maker:get-context-window-bounds', 'sess-same-name');
+  assert.equal(sameNameBounds.defaultWindow, 400_000);
+  assert.equal(sameNameBounds.maxWindow, 1_000_000);
+  assert.equal(sameNameBounds.modelLimit, null);
+  assert.equal(sameNameBounds.effectiveWindowsReported, false);
+
+  for (const mode of ['throw', 'empty']) {
+    remoteMode = mode;
+    assert.equal(await h.invoke('maker:get-context-window-bounds', 'sess-same-name'), null);
+    const route = await readHostSessionContextWindowRoute('sess-same-name', null, resolveBounds, remotePort);
+    assert.ok(route);
+    assert.equal(route.settledElsewhere, true);
+    assert.equal(route.bounds, null);
+    const view = projectSessionContextWindow({ ...route, compactionPercent: null, runtimeWindow: 640_000 });
+    assert.equal(view.available, false);
+    assert.equal(view.currentWindow, 640_000);
+    assert.equal(view.defaultWindow, null);
+    assert.equal(view.maxWindow, null);
+    assert.deepEqual(view.options, []);
+    assert.equal(resolveSessionContextWindowBudget(view, 'max').ok, false);
+  }
+
+  const noRemoteRoute = await readHostSessionContextWindowRoute('sess-same-name', null, resolveBounds);
+  assert.ok(noRemoteRoute);
+  assert.equal(noRemoteRoute.settledElsewhere, true);
+  assert.equal(noRemoteRoute.bounds, null);
+
+  const callsBeforeLocal = remoteCalls.length;
+  const localBounds = await h.invoke('maker:get-context-window-bounds', 'sess-local');
+  const sshBounds = await h.invoke('maker:get-context-window-bounds', 'sess-ssh');
+  assert.equal(localBounds.modelLimit, 180_000);
+  assert.equal(sshBounds.modelLimit, 180_000);
+  assert.equal(localBounds.effectiveWindowsReported, true);
+  assert.equal(sshBounds.effectiveWindowsReported, true);
+  assert.equal(remoteCalls.length, callsBeforeLocal);
+
+  const explicitBounds = await h.invoke('maker:get-context-window-bounds', 'sess-same-name', {
+    agent: 'claude-code',
+    providerId: h.claudeProvider.id,
+    model: h.claudeModel.id,
+  });
+  assert.equal(explicitBounds.modelLimit, 180_000);
+  assert.equal(remoteCalls.length, callsBeforeLocal);
   assert.equal(h.events.some(e => e.outcome === 'result_mismatch'), false);
 });
 

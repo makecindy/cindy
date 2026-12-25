@@ -12,7 +12,7 @@ import {
   type RegionalRegistrationPorts,
 } from '../agent/wave4/regionalRegistrationCore.js';
 import type { HostImRegionalProductionLifecycle } from './im-regional-production.js';
-import type { RegionalRegistrationSources } from './wave4-im-regional-registration.js';
+import type { HostAssemblySources } from './context.js';
 import type { ImServices } from './wiring/im.js';
 import type { SharedWiringServices } from './wiring/services.js';
 
@@ -28,11 +28,13 @@ export type Wave4ImRegionalRegistrationServices = Pick<
   | 'profileDir'
   | 'profileHolds'
   | 'taskWriteAdmission'
-> & Partial<Pick<SharedWiringServices, 'ownerConfirmations' | 'targetedConfirmations'>> & Pick<ImServices, 'telegram'> & {
+> & Partial<Pick<
+  SharedWiringServices,
+  'ownerConfirmations' | 'requireRegionalHandover' | 'targetedConfirmations'
+>> & Pick<ImServices, 'telegram'> & {
   readonly sendToDocument?: SendToDocument;
   readonly canSendToDocument?: RegionalRegistrationPorts['canSendToDocument'];
   readonly delegateRegional?: RegionalRegistrationPorts['delegateRegional'];
-  readonly requireRegionalHandover?: RegionalRegistrationPorts['requireRegionalHandover'];
 };
 
 export function createWave4ImRegionalRegistrationWiring(
@@ -74,7 +76,7 @@ export function createWave4ImRegionalRegistrationWiring(
     captureRegionalRegistration(request, channel: RegionalRegistrationChannel) {
       return runtime().invoke(request, channel);
     },
-  } satisfies RegionalRegistrationSources;
+  } satisfies Pick<HostAssemblySources, 'captureRegionalRegistration'>;
 
   return {
     sources,
@@ -101,7 +103,7 @@ function delegateRegionalWecom(
   ...[request, channel]: Parameters<Fallback['delegateRegional']>
 ): ReturnType<Fallback['delegateRegional']> {
   const owner = ports.taskWriteAdmission.readOwnerStamp();
-  if (channel.startsWith('wecomBot:')) {
+  if (channel.startsWith('wecomBot:') || channel.startsWith('wechatBot:')) {
     return resolveActiveRegionalImOperation(ports.profileDir, owner, request, channel);
   }
   if (!isRegionalImHandoffActive(ports.profileDir, owner)) return null;

@@ -1,7 +1,13 @@
 import { createContext, useContext } from 'react';
 
-export type LocalDbGateStatus = 'pending' | 'ready' | 'fatal';
-export type StartupTarget = 'splash' | 'login' | 'app' | 'database-error' | 'route-error';
+export type LocalDbGateStatus = 'pending' | 'ready' | 'fatal' | 'decision';
+export type StartupTarget =
+  | 'splash'
+  | 'login'
+  | 'app'
+  | 'database-error'
+  | 'database-decision'
+  | 'route-error';
 export interface LocalDbOwnerStamp {
   dataOwnerId: string | null;
   ownerGeneration: number;

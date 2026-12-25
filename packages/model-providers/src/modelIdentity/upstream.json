@@ -1,0 +1,56 @@
+{
+  "path": "packages/model-identity",
+  "commit": "36f811017ba9297146e96a76be632836d3964ec3",
+  "files": [
+    {
+      "source": "src/types.ts",
+      "target": "src/modelIdentity/types.ts",
+      "sha256": "c7270a1ae5c29edfd5bf1dd607f75c58d0ca485213a54ec1060fd4414e147c5e"
+    },
+    {
+      "source": "src/config.ts",
+      "target": "src/modelIdentity/config.ts",
+      "sha256": "3843663aa15050b220dcd383843134e1634dd9cdf14e9a1acc7d5077fcc91072"
+    },
+    {
+      "source": "src/normalize.ts",
+      "target": "src/modelIdentity/normalize.ts",
+      "sha256": "425b796218cc475d6eef13cb69016375645b418c9ce5b60385cd799b5e3c3b1f"
+    },
+    {
+      "source": "src/resolver.ts",
+      "target": "src/modelIdentity/resolver.ts",
+      "sha256": "1a8794598b9def3b603241096e9c69f7c0846528a18d678ccad5b1ac868abc79"
+    },
+    {
+      "source": "src/vocabulary.ts",
+      "target": "src/modelIdentity/vocabulary.ts",
+      "sha256": "302b9b568876f58b0ba986cf4560a7e0d17f01f6cf35642a32085e71c5cd3c66"
+    },
+    {
+      "source": "src/allowlist.ts",
+      "target": "src/modelIdentity/allowlist.ts",
+      "sha256": "c4134b8e8171cc5e03304035e290d0b5fd240ca0cac6af9a37906f7e147c7b85"
+    },
+    {
+      "source": "src/index.ts",
+      "target": "src/modelIdentity/index.ts",
+      "sha256": "87ec40bb266de077cbbde3a5016831bb73fb0b7ecc9d91e03c42cec926062f8d"
+    },
+    {
+      "source": "conformance/fixture.json",
+      "target": "src/modelIdentity/conformance/fixture.json",
+      "sha256": "38449bb060105d7063b52f23cb463ce04b97e9f081bc01554d7036fcca1fe207"
+    },
+    {
+      "source": "conformance/inputs.json",
+      "target": "src/modelIdentity/conformance/inputs.json",
+      "sha256": "fbebd0e759729a0bdd424e303be39d730a5183483dc70e0c3ca48dec99047895"
+    },
+    {
+      "source": "conformance/vectors.json",
+      "target": "src/modelIdentity/conformance/vectors.json",
+      "sha256": "3532c559353931aab679e8bd5741655e243700c2a98e207ec81a5cedcccad18d"
+    }
+  ]
+}

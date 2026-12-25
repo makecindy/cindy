@@ -33,6 +33,7 @@ import { AutoUpdateToggleRow } from '@/components/settings/AboutSection';
 import { MyDevicesPanel } from '@/components/settings/MyDevicesPanel';
 import { RelayServicePanel, useSelfHostedRelayState } from '@/components/settings/RelayServicePanel';
 import { RemoteDesktopSetting } from '@/components/settings/RemoteDesktopSetting';
+import { RemotePowerControlSetting } from '@/components/settings/RemotePowerControlSetting';
 import { SshAccessSetting } from '@/components/settings/SshAccessSetting';
 import { remoteControlSettings } from '@/components/settings/RemoteControlSection.settings-search';
 import { resolveActiveConnectionIssue } from '@/components/settings/myDevicesModel';
@@ -81,7 +82,7 @@ export function DeviceStatusModal() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  const { mode, dataOwnerId } = useAuth();
+  const { mode, dataOwnerId, isAuthenticated, ownerBoundaryPending } = useAuth();
   const modal = useDeviceStatusModalState();
   const { pendingNewDevices } = useNewDeviceArrival();
   const [pairDialogOpen, setPairDialogOpen] = useState(false);
@@ -90,13 +91,13 @@ export function DeviceStatusModal() {
   const active = modal.open && mode === 'cloud';
   const accountKey = mode === 'cloud' && dataOwnerId ? dataOwnerId : null;
 
-  const s = useDeviceLinkSettings(active);
+  const relay = useSelfHostedRelayState(active);
+  const s = useDeviceLinkSettings(active, isAuthenticated === true && !ownerBoundaryPending && relay.state?.mode !== 'self-hosted');
   const deviceCardsSettings = useMemo(
     () => (mode === 'cloud' ? s : { ...s, devices: [] }),
     [mode, s],
   );
   const peerLinks = usePeerLinks(active);
-  const relay = useSelfHostedRelayState(active);
   const recent = useRecentPresence(active);
   const v2 = useRemoteConnectionV2();
   const sshHosts = useSshDeviceHosts(active);
@@ -596,6 +597,7 @@ export function DeviceStatusModal() {
                         selfSettings={
                           <div className="flex flex-col gap-2">
                             <RemoteDesktopSetting />
+                            <RemotePowerControlSetting />
                             <SshAccessSetting
                               selfName={self ? selfDeviceName(self) : undefined}
                               selfDeviceId={self?.deviceId}
@@ -629,7 +631,7 @@ export function DeviceStatusModal() {
                       </SettingsCard>
                     </SettingsSection>
 
-                    <NetworkProtocolCard v2={v2} />
+                    <NetworkProtocolCard guidance={s.rejoinGuidance} v2={v2} />
                   </div>
                 </div>
               )}
@@ -646,7 +648,7 @@ export function DeviceStatusModal() {
                       showRecentActivity={false}
                     />
                   ) : (
-                    <NetworkProtocolCard v2={v2} />
+                    <NetworkProtocolCard guidance={s.rejoinGuidance} v2={v2} />
                   )}
                 </div>
               )}

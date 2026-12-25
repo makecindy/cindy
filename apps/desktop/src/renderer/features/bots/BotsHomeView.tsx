@@ -259,6 +259,7 @@ export function BotSettings({
   const botIdentityRef = useRef(bot.id);
   const reconciledBotRef = useRef(bot);
   const savingProfileRef = useRef(false);
+  const confirmedRemoteAvatarRef = useRef<Pick<BotProfile, 'avatar' | 'avatarColor'> | null>(null);
   const saveOwner = useRef(getDataOwnerGeneration()).current;
   const savedSettingsRef = useRef(
     normalizeBotSettingsPayload(
@@ -280,13 +281,17 @@ export function BotSettings({
       if (!isDataOwnerIdCurrent(saveOwner)) throw new Error('Settings owner changed');
       const operationOwner = getDataOwnerGeneration();
       savingProfileRef.current = true;
+      const avatarBeforeSave = confirmedRemoteAvatarRef.current;
       try {
         await target.profile.update(bot.id, {
           ...botSettingsChanges(savedSettingsRef.current, payload, true, modelSelection),
           ...(modelSelection ? { acceptModelSelection: true } : {}),
         });
         if (!isDataOwnerGenerationCurrent(operationOwner)) throw new Error('Settings owner changed');
-        savedSettingsRef.current = payload;
+        const confirmedAvatar = confirmedRemoteAvatarRef.current;
+        savedSettingsRef.current = confirmedAvatar && confirmedAvatar !== avatarBeforeSave
+          ? { ...payload, ...confirmedAvatar }
+          : payload;
       } finally {
         savingProfileRef.current = false;
       }
@@ -464,17 +469,23 @@ export function BotSettings({
   }
 
   const handleChooseAvatar = async (portrait: string) => {
-    if (avatarInFlight.current) return;
+    if (avatarInFlight.current || !isDataOwnerIdCurrent(saveOwner)) return;
+    const operationOwner = getDataOwnerGeneration();
     avatarInFlight.current = true;
     setAvatarBusy(true);
     setAvatarError(false);
     try {
       await autosave.flush();
-      if (autosave.isDirty()) return;
+      if (!isDataOwnerGenerationCurrent(operationOwner) || autosave.isDirty()) return;
       const next = isLiveBlackCatAvatar(portrait)
         ? await target.profile.update(bot.id, { avatar: LIVE_BLACK_CAT_AVATAR })
         : await target.profile.chooseAvatar(bot.id, portrait.split(',')[1]);
-      if (!next) return;
+      if (!next || !isDataOwnerGenerationCurrent(operationOwner)) return;
+      if (isRemote) {
+        const confirmedAvatar = { avatar: next.avatar, avatarColor: next.avatarColor };
+        confirmedRemoteAvatarRef.current = confirmedAvatar;
+        savedSettingsRef.current = { ...savedSettingsRef.current, ...confirmedAvatar };
+      }
       setAvatar(next.avatar);
       setAvatarColor(next.avatarColor);
     } catch {
@@ -488,6 +499,7 @@ export function BotSettings({
   const avatarPicker = (
     <BotPortraitPicker
       allowLiveAvatar
+      allowAnimatedUpload={!isRemote}
       value={isLiveBlackCatAvatar(avatar) ? LIVE_BLACK_CAT_AVATAR : undefined}
       disabled={avatarBusy}
       onChange={portrait => void handleChooseAvatar(portrait)}

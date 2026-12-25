@@ -59,7 +59,12 @@ function loadPortraitArt(index: number): Promise<string | null> {
   const pending = (index === 0 ? Promise.resolve(cindyPortrait) : galleryPortrait(index))
     .catch(() => null)
     .then((art) => {
-      settledPortraitArt.set(index, art);
+      if (art === null) {
+        portraitArt.delete(index);
+        settledPortraitArt.delete(index);
+      } else {
+        settledPortraitArt.set(index, art);
+      }
       return art;
     });
   portraitArt.set(index, pending);

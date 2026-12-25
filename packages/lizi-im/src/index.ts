@@ -149,6 +149,7 @@ export { TELEGRAM_PROGRESS_FRAME_MAX_CHARS } from './telegram/progressFrame.js';
 export {
   startTelegramProgressCarrier,
   startTelegramTurnCarrier,
+  TelegramProgressBehindError,
 } from './telegram/streamingText.js';
 export type {
   TelegramProgressCarrier,
@@ -157,12 +158,14 @@ export type {
   TelegramTurnCarrier,
 } from './telegram/streamingText.js';
 export { markdownToTelegramHtml, stripTelegramHtmlTags } from './telegram/markdown.js';
+export { markdownToBlueBubblesText } from './bluebubbles/markdown.js';
 export { chunkTelegramSource } from './telegram/chunk.js';
 export { layoutTelegramCard } from './telegram/components.js';
 export type { TelegramCardLayoutInput } from './telegram/components.js';
 export {
   callWithTelegramRateLimitRetry,
   isTelegramBadRequest,
+  isTelegramRateLimited,
   editTelegramHtmlWithFallback,
   sendTelegramHtmlWithFallback,
 } from './telegram/outboundPolicy.js';

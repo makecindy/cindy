@@ -1,6 +1,7 @@
+import { Platform } from 'react-native';
 import { Directory, File, Paths } from "expo-file-system";
 import { isCanonicalBase64, isLooseBase64Chars, parseBase64DataUrl } from "@cindy/maker-shared";
-import { releasePeerMedia } from '@/device-link/peerFileRegistry';
+import { PEER_FILE_DISK_RESERVE_BYTES, releasePeerMedia } from '@/device-link/peerFileRegistry';
 
 import {
   extOfMime,
@@ -11,6 +12,7 @@ const CACHE_DIR_NAME = "remote-media";
 const INDEX_FILE_NAME = "index.json";
 const INDEX_TMP_NAME = "index.json.tmp";
 const SHARE_TMP_DIR_NAME = "remote-media-share";
+const activeDirectShareDownloads = new Set<string>();
 
 async function downloadCancellable(
   url: string,
@@ -42,7 +44,7 @@ async function downloadCancellable(
   try {
     if (signal.aborted) throw new Error("DOWNLOAD_CANCELLED");
     const result = await Promise.race([task.downloadAsync(), stopped]);
-    if (!result || result.status < 200 || result.status >= 300)
+    if (!result || result.status < 200 || result.status >= 300 || result.status === 206)
       throw new Error("DOWNLOAD_FAILED");
     return target;
   } catch (error) {
@@ -118,10 +120,14 @@ export async function downloadRemoteMediaShareTemp(
   fileName?: string,
   signal?: AbortSignal,
   onProgress?: (loaded: number, total: number) => void,
+  options?: { preview: true },
 ): Promise<string | null> {
+  let ownedDownload: File | undefined;
   try {
     if (signal?.aborted) return null;
-    const dir = new Directory(Paths.cache, SHARE_TMP_DIR_NAME);
+    const directDownload = Platform.OS === 'android' && !options?.preview && !signal && !onProgress && /^https?:\/\//i.test(url);
+    const root = new Directory(Paths.cache, SHARE_TMP_DIR_NAME);
+    const dir = directDownload ? new Directory(root, 'direct-downloads') : root;
     dir.create({ intermediates: true, idempotent: true });
     const unique = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const safeName = fileName?.replace(/[\\/:*?"<>|]/g, "_").trim();
@@ -133,15 +139,24 @@ export async function downloadRemoteMediaShareTemp(
     } else {
       target = new File(dir, `share-${unique}.${extOfMime(mimeType)}`);
     }
-    const file = await copyRemoteFile(url, target, signal, undefined, onProgress);
-    if (signal?.aborted) {
+    if (directDownload) {
+      if (activeDirectShareDownloads.has(target.uri)) return null;
+      target.create({ overwrite: false });
+      ownedDownload = target;
+      activeDirectShareDownloads.add(target.uri);
+    }
+    const budget = options?.preview ? previewDiskBudget() : undefined;
+    const file = await copyRemoteFile(url, target, signal, budget, onProgress);
+    if (signal?.aborted || (budget !== undefined && file.size > budget)) {
       if (file.exists) file.delete();
       return null;
     }
     return file.exists ? file.uri : null;
   } catch {
+    try { if (ownedDownload?.exists) ownedDownload.delete(); } catch { }
     return null;
   } finally {
+    if (ownedDownload) activeDirectShareDownloads.delete(ownedDownload.uri);
     if (url.startsWith('file://')) releasePeerMedia(url);
   }
 }
@@ -164,14 +179,26 @@ export async function downloadRemoteMediaAsDataUri(
   );
 }
 
+function previewDiskBudget(): number {
+  const free = Paths.availableDiskSpace;
+  return Number.isFinite(free) ? Math.max(0, free - PEER_FILE_DISK_RESERVE_BYTES) : Infinity;
+}
+
+function releaseFileOnAbort(file: File, lifetime: AbortSignal) {
+  const release = () => {
+    try { file.delete(); } catch { }
+  };
+  lifetime.addEventListener('abort', release, { once: true });
+}
+
 export async function withDownloadedRemoteMediaFile<T>(
   url: string,
   mimeType: string,
-  maxBytes: number,
+  maxBytes: number | undefined,
   read: (file: File) => Promise<T | null>,
   signal?: AbortSignal,
   onTooLarge?: () => void,
-  options?: { allowEmpty?: boolean },
+  options?: { allowEmpty?: boolean; expectedBytes?: number; retainUntil?: (result: T) => AbortSignal | undefined },
 ): Promise<T | null> {
   const dir = new Directory(Paths.cache, SHARE_TMP_DIR_NAME);
   let target: File | null = null;
@@ -180,15 +207,27 @@ export async function withDownloadedRemoteMediaFile<T>(
     dir.create({ intermediates: true, idempotent: true });
     const unique = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     target = new File(dir, `res-${unique}.${extOfMime(mimeType)}`);
-    const file = await copyRemoteFile(url, target, signal, maxBytes);
+    const budget = maxBytes ?? previewDiskBudget();
+    const expected = options?.expectedBytes;
+    if (expected !== undefined && (!Number.isSafeInteger(expected) || expected < 0)) return null;
+    if (expected !== undefined && expected > budget) throw new Error('PREVIEW_TOO_LARGE');
+    const file = await copyRemoteFile(url, target, signal, budget);
     const size = file.size ?? 0;
-    if (signal?.aborted || size < 0 || (size === 0 && !options?.allowEmpty)) return null;
-    if (size > maxBytes) {
+    if (signal?.aborted || !Number.isSafeInteger(size) || size < 0 || (size === 0 && !options?.allowEmpty)) return null;
+    if (expected !== undefined && expected !== size) return null;
+    if (size > budget) {
       onTooLarge?.();
       return null;
     }
     const result = await read(file);
-    return signal?.aborted ? null : result;
+    if (signal?.aborted || result === null) return null;
+    const lifetime = options?.retainUntil?.(result);
+    if (lifetime?.aborted) return null;
+    if (lifetime) {
+      releaseFileOnAbort(file, lifetime);
+      target = null;
+    }
+    return result;
   } catch (error) {
     if (error instanceof Error && error.message === 'PREVIEW_TOO_LARGE') onTooLarge?.();
     return null;
@@ -201,8 +240,13 @@ export async function withDownloadedRemoteMediaFile<T>(
   }
 }
 
+export function deleteRemoteMediaCacheNamespace(namespace: 'chat-files'): void {
+  const dir = new Directory(Paths.cache, CACHE_DIR_NAME, namespace);
+  if (dir.exists) dir.delete();
+}
+
 export function createExpoRemoteMediaDiskCacheIO(namespace?: string): RemoteMediaDiskCacheIO {
-  if (namespace && !/^(?:files|agent-net)-[a-f0-9]{64}$/.test(namespace)) throw new Error('INVALID_CACHE_NAMESPACE');
+  if (namespace && !/^(?:(?:files|agent-net)-[a-f0-9]{64}|chat-files)$/.test(namespace)) throw new Error('INVALID_CACHE_NAMESPACE');
   const root = new Directory(Paths.cache, CACHE_DIR_NAME);
   const dir = namespace ? new Directory(root, namespace) : root;
   return {

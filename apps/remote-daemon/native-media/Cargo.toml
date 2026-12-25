@@ -16,11 +16,21 @@ base64 = "0.22"
 bytes = "1"
 jpeg-decoder = "0.3"
 openh264 = { version = "0.9.10", default-features = false, features = ["source"] }
+rustls = { version = "0.23.27", default-features = false, features = ["std", "ring", "tls12"] }
+rusty-opus = "1.2.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "io-std", "io-util", "net", "process"] }
 uuid = { version = "1", features = ["v4"] }
-webrtc = "0.17.1"
+webpki-roots = "1"
+webrtc = "0.17.4"
+
+[dev-dependencies]
+rcgen = "0.13"
+tokio-rustls = { version = "0.26", default-features = false }
+
+[patch.crates-io]
+webrtc-ice = { path = "vendor/webrtc-ice" }
 
 [target.'cfg(windows)'.dependencies]
 jpeg-encoder = "0.6"
@@ -32,8 +42,12 @@ windows = { version = "0.58", features = [
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
+  "Win32_Media_Audio",
+  "Win32_Media_KernelStreaming",
   "Win32_Media_MediaFoundation",
+  "Win32_Media_Multimedia",
   "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
 ] }
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",

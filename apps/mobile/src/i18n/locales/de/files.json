@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "Alle teilen / sichern",
+    "showAll": "Alle Dateien anzeigen",
     "titleFallback": "Remote-Dateien",
     "workdirSuffix": " · Arbeitsverzeichnis",
     "footerOnline": "Verbunden · Live-Synchronisierung",
@@ -106,6 +108,8 @@
     "videoControls": "Wiedergabesteuerung ein- oder ausblenden",
     "videoBuffering": "Wird gepuffert…",
     "videoBufferingPercent": "Wird gepuffert: {{percent}}%",
+    "videoBufferingEstimate": "Wird gepuffert: {{percent}}% · startet in ca. {{seconds}} s",
+    "videoSwitchingToSmooth": "Wechsel zur flüssigeren Version…",
     "fetchAvFailed": "Abruf fehlgeschlagen: {{detail}}",
     "fetchPdfFailed": "PDF-Abruf fehlgeschlagen: {{detail}}",
     "fetchingPdf": "PDF wird von deinem Computer abgerufen…",

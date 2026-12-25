@@ -74,14 +74,20 @@ export async function sendMobileAgentNetNotification(
   const payload = { ...input, title: Array.from(input.title).slice(0, 128).join('') };
   const id = (await identity.signer.random()).slice(0, 24); guard();
   let ciphertext = '';
-  for (const length of [640, 320, 160, 0]) {
-    payload.body = Array.from(input.body ?? '').slice(0, length).join('');
-    try {
-      ciphertext = await identity.signer.command<string>({ op: 'notificationSeal', recipientKey: binding.encryptionKey,
-        text: notificationPayload(c.networkId, api.identity.deviceId, c.deviceId, id, Date.now(), payload) }); break;
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== 'NOTIFICATION_TOO_LARGE') throw error;
-      if (payload.sender?.avatar) payload.sender = { id: payload.sender.id };
+  const attempts: Array<{ lengths: readonly number[]; keepAvatar: boolean }> = payload.sender?.avatar
+    ? [{ lengths: [640, 240, 140, 80], keepAvatar: true }, { lengths: [640, 320, 160, 0], keepAvatar: false }]
+    : [{ lengths: [640, 320, 160, 0], keepAvatar: false }];
+  outer: for (const attempt of attempts) {
+    if (!attempt.keepAvatar && payload.sender?.avatar) payload.sender = { id: payload.sender.id };
+    for (const length of attempt.lengths) {
+      payload.body = Array.from(input.body ?? '').slice(0, length).join('');
+      try {
+        ciphertext = await identity.signer.command<string>({ op: 'notificationSeal', recipientKey: binding.encryptionKey,
+          text: notificationPayload(c.networkId, api.identity.deviceId, c.deviceId, id, Date.now(), payload) });
+        break outer;
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'NOTIFICATION_TOO_LARGE') throw error;
+      }
     }
   }
   if (!ciphertext) throw new Error('NOTIFICATION_TOO_LARGE');
