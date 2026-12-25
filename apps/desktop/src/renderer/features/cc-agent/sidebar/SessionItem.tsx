@@ -122,6 +122,7 @@ import {
 import { shouldPrefetchSessionOnPointerDown } from './sessionSwitchPrefetch';
 import { useCindyMakeActivity } from './useCindyMakeActivity';
 import { CINDY_MAKE_SESSION_SOURCE } from '../../../../shared/cindyMakeSession';
+import { isRestoredAwaitingQuestion, useRestoredAwaitingQuestions } from '@/lib/restoredAwaitingQuestions';
 
 let _scheduleIndexPromise: Promise<ScheduleSidebarIndexRun[]> | null = null;
 function loadScheduleSidebarIndexRunsCached(): Promise<ScheduleSidebarIndexRun[]> {
@@ -495,9 +496,11 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     : hasAttentionNotification ||
       orcaWorkerAttentionKind !== undefined ||
       remoteSchedule?.hasUnreadRun === true;
+  useRestoredAwaitingQuestions();
   const sessionActivity = projectSidebarSessionActivity({
     interruption: session,
     pendingIssueConfirm,
+    restoredAwaitingQuestion: !session.deviceLinkDeviceId && isRestoredAwaitingQuestion(session.id),
     sessionId: session.id,
     title: session.title,
     recordStatus: session.status,
