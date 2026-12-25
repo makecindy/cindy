@@ -6,7 +6,7 @@ import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { cn } from '@/lib/utils';
 import { MODEL_HARNESS_COLOR } from '@/lib/modelHarnessPresentation';
 import { MODEL_PROTOCOL_LABEL } from '@/lib/modelProtocolLabel';
-import type { boundByokPluginEffort, PluginEngineChoice } from '@/lib/pluginEngineSelection';
+import type { PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import type { EffortWriteResult } from './useEffortScrubGesture';
 import { ModelCompatibilityNotice } from './ModelCompatibilityNotice';
@@ -19,7 +19,11 @@ export interface HostRoutedPluginHarnessOption {
   modelId?: string;
   active: boolean;
   onSelect(effort?: PluginEngineEffort | null): void;
-  byokEffort?: NonNullable<ReturnType<typeof boundByokPluginEffort>>;
+  byokEffort?: {
+    efforts: readonly PluginEngineEffort[];
+    defaultEffort: PluginEngineEffort | null;
+    effort: PluginEngineEffort | null;
+  };
   onSelectEffort?: (effort: PluginEngineEffort) => EffortWriteResult;
 }
 
