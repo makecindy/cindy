@@ -107,6 +107,7 @@ export function createTurnExecutor(deps) {
   const histories = new Map();
   const errorReceipts = new HostTurnErrorReceipts();
   const bindings = new Map();
+  const liveGroupAccount = new WeakMap();
   const wireNotes = createWireNoteMemory();
   const log = createLogger('host-input');
   const installSessionReadHint = session => {
@@ -927,6 +928,7 @@ export function createTurnExecutor(deps) {
       const usageSlot = { consumed: undefined };
       if ((event.type === 'done' || isTerminalTurnErrorEvent(event))
         && (event.turnScope === 'background' || isTurnContinuationBoundaryEvent(event))) settleTurnBoundary(sessionId, history, event, usageSlot);
+      if (event.type === 'done' && isTurnContinuationBoundaryEvent(event)) deps.onContinuationBoundary?.(sessionId);
       if ((event.type === 'done' || isTerminalTurnErrorEvent(event))
         && event.turnScope !== 'background' && !isTurnContinuationBoundaryEvent(event)) {
         if (silentStop?.isScheduled(event)) {
@@ -1250,6 +1252,7 @@ export function createTurnExecutor(deps) {
         const session = await (taskPlugins
           ? taskPlugins.createSessionWithRuntimePlugins({ ...opts }, signal)
           : deps.getMaker().createSession({ ...opts }, signal));
+        if (turn?.groupAccountKey) liveGroupAccount.set(session, turn.groupAccountKey);
         deps.assertCurrent();
         turn?.check();
         if (opts.requireRemoteRuntimeSelection) assertAccess?.();
@@ -1537,7 +1540,14 @@ export function createTurnExecutor(deps) {
   async function dispatchSelectedRoute(sessionId, turn, message, sendOpts) {
     const dispatch = (...args) => transaction.sendToAgentAccepted(...args);
     await turn.preparing;
-    if (!turn.group) return dispatchTurn(sessionId, turn, message, dispatch);
+    if (!turn.group) {
+      const live = deps.getMaker().getSession(sessionId);
+      if (live && liveGroupAccount.has(live)) {
+        await closeRuntime(sessionId);
+        turn.check();
+      }
+      return dispatchTurn(sessionId, turn, message, dispatch);
+    }
     let committed = false;
     const checkGroupSend = () => {
       turn.check();
@@ -1557,8 +1567,13 @@ export function createTurnExecutor(deps) {
         turn.reportStartFailure = hooks.failedStart;
         turn.createOpts.providerId = route.providerId;
         turn.createOpts.agentDeviceId = route.agentDeviceId ?? undefined;
+        const accountKey = !route.agentDeviceId && (route.accountId !== undefined || route.apiConnectionId !== undefined)
+          ? JSON.stringify([route.accountId ?? null, route.apiConnectionId ?? null]) : null;
+        turn.groupAccountKey = accountKey;
         const live = deps.getMaker().getSession(sessionId);
-        if (live && ((live.agentDeviceId ?? null) !== route.agentDeviceId || (live.providerId ?? null) !== route.providerId)) {
+        if (live && ((live.agentDeviceId ?? null) !== route.agentDeviceId
+          || (live.providerId ?? null) !== route.providerId
+          || (liveGroupAccount.get(live) ?? null) !== accountKey)) {
           await closeRuntime(sessionId);
           checkGroupSend();
         }
@@ -1779,11 +1794,12 @@ export function createTurnExecutor(deps) {
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
     drainHistory(id) { return histories.get(id)?.drain(); },
     resetWireNotes: wireNotes.reset,
-    closeRuntime(id, expected) {
+    closeRuntime(id, expected, opts) {
       if (expected === undefined) return closeRuntime(id);
       const maker = deps.getMaker();
       if (maker.getSession(id) !== expected) return Promise.resolve('replaced');
-      const closing = maker.closeSessionIfCurrent(expected, 'runtime-refresh', { onlyIfIdle: true });
+      const closing = maker.closeSessionIfCurrent(expected, 'runtime-refresh',
+        opts?.retryFailedClose ? undefined : { onlyIfIdle: true });
       const live = maker.getSession(id);
       if (expected.hasStartedClosing?.() && (!live || live === expected)) releaseRuntimeBinding(id);
       return closing;

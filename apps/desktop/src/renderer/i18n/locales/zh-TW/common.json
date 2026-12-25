@@ -1708,7 +1708,7 @@
     "INVALID_PARAMS": "輸入無效，請檢查後重試。",
     "PRECONDITION_FAILED": "目前狀態下無法執行此操作，請稍後再試。",
     "PROVIDER_GROUP_CHANGED": "電腦組已在別處修改，本次操作未執行。請查看最新設定後重新操作",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未切換：無法確認目前任務已使用的上下文。請保留目前模型，或新增任務後再選擇",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未切換：無法確認目前任務已使用的上下文長度，因此無法判斷目標模型能否容納。請保留目前模型，或新增任務後再選擇",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "模型未切換：無法確認目前模型的上下文視窗。請檢查自訂模型的視窗設定；若無法修改，請保留目前模型或新增任務",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "模型未切換：無法確認目標模型的上下文視窗。若為自訂模型，請在設定該連線的電腦上前往「設定 → 模型供應商」，選擇對應連線，在該模型的「進階設定」中將「上下文上限」填為模型的真實視窗，再重新選擇該模型。若無法修改，請選擇其他模型或新增任務",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "模型未切換：遠端任務無法為較小的上下文視窗安全整理上下文。請保留目前模型，或新增任務後選擇目標模型",
@@ -2759,7 +2759,18 @@
         "importWriteError": "無法儲存主題，檢查磁碟空間與權限",
         "importInternalError": "無法讀取或處理該檔案，嘗試重新選擇",
         "openDirFailed": "開啟目錄失敗：{{error}}",
-        "refreshed": "已重新整理本地主題"
+        "refreshed": "已重新整理本地主題",
+        "installed": "已匯入的主題",
+        "installedNote": "每個主題可以單獨移除；同一主題套件裡的其他主題會保留，最後一個主題被移除後才會清理套件檔案。",
+        "remove": "移除 {{name}}（{{type}}）",
+        "removeConfirm": "移除 {{name}}（{{type}}）？",
+        "removeDetail": "只會移除這一套主題。同一主題套件中的其他主題仍可使用；當這個套件裡沒有任何剩餘主題時，會一併清理套件檔案。",
+        "removeConfirmAction": "移除主題",
+        "removeSuccess": "已移除 {{name}}（{{type}}）",
+        "removeFailed": "無法移除 {{name}}（{{type}}），請檢查主題目錄權限後重試",
+        "removeNotFound": "{{name}}（{{type}}）已不在已安裝清單中，清單已重新整理",
+        "removeBusy": "另一個主題操作正在進行，請稍後重試",
+        "removeInvalid": "無法從介面移除此主題"
       },
       "font": {
         "reset": "恢復預設",
@@ -6520,6 +6531,27 @@
           "idle": "目前記憶與技能皆很整潔，無需更動",
           "skipped": "暫無需要整理的夥伴",
           "failed": "記憶整理失敗"
+        },
+        "history": {
+          "title": "最近執行記錄",
+          "empty": "尚無執行記錄",
+          "period": "開始於 {{start}}，結束於 {{end}}",
+          "triggers": {
+            "manual": "手動",
+            "scheduled": "定時"
+          },
+          "outcomes": {
+            "idle": "無需更動",
+            "updated": "已更新",
+            "error": "失敗"
+          },
+          "reasons": {
+            "usageLimited": "模型用量已達上限。請稍後重試，或改用其他模型。",
+            "timeout": "執行時間過長，已停止。請稍後重試。",
+            "notReady": "Cindy 尚未準備好，請稍後重試。",
+            "noModel": "沒有可用的模型。請檢查模型設定後重試。",
+            "failed": "整理未能完成，請稍後重試。"
+          }
         }
       }
     },
@@ -8744,6 +8776,11 @@
         "modelLabel": "模型",
         "effortLabel": "推理強度",
         "permissionLabel": "權限模式",
+        "worktreeModeLabel": "Git worktree 模式",
+        "worktreeModeOnDemand": "按需 worktree",
+        "worktreeModeOnDemandHint": "預設唯讀啟動，僅在需要修改程式碼或執行本機指令／腳本時建立獨立 Git worktree。",
+        "worktreeModeDirect": "直接在專案執行",
+        "worktreeModeDirectHint": "略過唯讀模式與 worktree 隔離，IM 新任務直接在專案目錄執行。",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -10658,7 +10695,6 @@
         "debugTitle": "確認使用 Cindy 除錯身分",
         "debugDescription": "安裝後，這個開發副本向下列網域傳送請求時，會附上以你目前個人身分簽發的除錯權杖。請確認這是你剛剛建置的插件；不確認也會照常安裝，只是不使用除錯身分。",
         "debugHostsLabel": "接收除錯權杖的網域",
-        "typedIdLabel": "輸入插件 id <strong>{{id}}</strong> 以確認",
         "confirm": "安裝並允許自測",
         "cancel": "取消",
         "debugConfirm": "安裝並使用除錯身分",
@@ -14382,6 +14418,7 @@
       "showLess": "收起",
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任務",
+      "silentTasks": "靜默任務",
       "activeTasksHint": "查看結果不會完成任務",
       "unread": "未讀結果",
       "outputs": "輸出內容",
@@ -15037,6 +15074,13 @@
         "lockTopic": "鎖定話題",
         "unlockTopic": "解鎖話題",
         "lockTopicFailed": "無法更新話題鎖定狀態。",
+        "topicMoreActions": "更多操作",
+        "renameTopic": "重新命名話題",
+        "renameTopicTitle": "重新命名話題",
+        "renameTopicHint": "僅更新話題顯示名稱，原訊息、回覆與歷史保持完整。",
+        "renameTopicPlaceholder": "輸入話題名稱",
+        "renameTopicEmpty": "話題名稱不能為空。",
+        "renameTopicFailed": "重新命名話題失敗。",
         "chatModeSwitchedToTopic": "從這裡開始使用話題模式",
         "chatModeSwitchedToStandard": "從這裡恢復一般對話",
         "chatModeSwitchedToTopicBy": "{{name}} 開啟了話題模式 · 以下新訊息以話題呈現",
@@ -15182,7 +15226,9 @@
         "messageDeleteForbidden": "無權刪除這則訊息。",
         "slowmodeLimited": "目前已開啟慢速模式，冷卻結束後再傳送。",
         "topicLocked": "此話題已鎖定，無法繼續回覆。",
-        "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。"
+        "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。",
+        "topicRenameForbidden": "只有話題建立者、群主或管理員可以重新命名此話題。",
+        "topicTitleRequired": "話題名稱不能為空。"
       },
       "organizer": "負責人",
       "plan": {
@@ -15556,7 +15602,7 @@
           "manageHintOwner": "接話方式、負責人、分工、歸檔與解散",
           "manageHintAdmin": "接話方式、負責人、分工、歸檔",
           "manageCaption": "這一頁只有群主和管理員看得到。",
-          "hideHint": "不退出群組，只是不在你的列表中顯示",
+          "hideHint": "不退出群組，但從所有裝置的列表中移除",
           "leaveRowHint": "你的夥伴會和你一起退出",
           "leaveRowHintAlone": "退出後不再收到新訊息，也看不到群組歷史",
           "leaveBlocked": "先把群主轉讓給別人，才能退出",
@@ -19729,6 +19775,8 @@
       "failed": "圖片生成失敗，請重試"
     },
     "errorBanner": {
+      "currentModelLabel": "目前模型：{{model}}",
+      "targetModelLabel": "目標模型：{{model}}",
       "companionModelRequired": "為此對話選擇可用模型，或到主力電腦的「設定 → 模型供應商 → 智慧路由 → 夥伴的模型」設定後重試原訊息。",
       "companionDefaultModelHint": "{{message}}。如果剛改過夥伴的預設模型，可在「模型供應商 → 智慧路由」裡改回原模型。若仍無法切換，請到夥伴設定裡選擇「重新啟動夥伴」重建上下文（對話記錄與待發訊息會保留，失敗的待切換模型選擇會被清除），重新啟動後重新選擇可用或上下文視窗較小的模型再傳送。",
       "companionRequestTooLarge": "目前夥伴對話的歷史請求超過本機 Proxy 大小限制。可壓縮或重建目前對話以保留文字進度與待發佇列，再繼續對話。",
@@ -22569,6 +22617,7 @@
         "menuInsertTable": "插入表格",
         "externalChangeBlocked": "檔案已被外部修改，已暫停自動儲存。確認後可手動儲存覆蓋。",
         "targetChanged": "檔案指向已變更，目前的草稿仍保留在編輯器中。請先複製草稿，再重新開啟檔案",
+        "notUtf8": "檔案不是 UTF-8 編碼，儲存會損壞原內容，因此未寫入。請只複製新增的內容，再用支援原編碼的編輯器修改",
         "tableMenu": {
           "addRowAbove": "在上方新增列",
           "addRowBelow": "在下方新增列",

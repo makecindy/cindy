@@ -14,7 +14,12 @@ const mocks = vi.hoisted(() => ({
   start: vi.fn(),
   view: vi.fn(),
   background: vi.fn(),
+  dismiss: vi.fn(),
+  toastError: vi.fn(),
   runs: [] as { leadSessionId: string; blocking: boolean }[],
+  enableRun: { viewing: false } as { run?: unknown; viewing: boolean },
+  viewId: '',
+  settled: false,
   createSingle: vi.fn(),
   archive: vi.fn(),
   dialog: null as CreateWorkerPopoverProps | null,
@@ -33,13 +38,22 @@ vi.mock('../CreateWorkerPopover', () => ({
   },
 }));
 vi.mock('../createSingleOrcaWorker', () => ({ createSingleOrcaWorker: mocks.createSingle }));
-vi.mock('../OrcaTeamEnableDialog', () => ({ useOrcaTeamEnableRun: () => ({ viewing: false }) }));
+vi.mock('../OrcaTeamEnableDialog', () => ({
+  useOrcaTeamEnableRun: (_lead: string, viewId: string) => {
+    mocks.viewId = viewId;
+    return mocks.enableRun;
+  },
+}));
+vi.mock('@/lib/toast', () => ({ toast: { error: mocks.toastError } }));
 vi.mock('../OrcaTeamEnableProgress', () => ({ useOrcaTeamCanvasProgress: () => undefined }));
 vi.mock('../orcaTeamEnableRun', () => ({
+  createdTeamWorkerIds: () => ['worker'],
   isTeamEnableRunBlocking: (run: { blocking: boolean }) => run.blocking,
   isTeamEnableRunForSession: (run: { leadSessionId: string }, sessionId: string) => run.leadSessionId === sessionId,
   orcaTeamEnableRuns: {
-    background: mocks.background, getSnapshot: () => ({ runs: mocks.runs }), start: mocks.start, view: mocks.view,
+    background: mocks.background, dismiss: mocks.dismiss, start: mocks.start, view: mocks.view,
+    getSnapshot: () => ({ runs: mocks.runs, viewing: mocks.enableRun.viewing ? { run: mocks.enableRun.run, viewId: mocks.viewId } : null }),
+    isCleanlyFinished: () => mocks.settled,
   },
 }));
 vi.mock('../orcaMemberCreation', () => ({ requestCreateOrcaMember: vi.fn() }));
@@ -72,6 +86,8 @@ describe('Orca Lead composer team entry', () => {
     vi.clearAllMocks();
     mocks.runs = [];
     mocks.dialog = null;
+    mocks.enableRun = { viewing: false };
+    mocks.settled = false;
   });
 
   afterEach(() => {
@@ -150,6 +166,47 @@ describe('Orca Lead composer team entry', () => {
       lead: { name: 'Lead' }, devices: [], members: {},
     })).toBe(false);
     expect(mocks.start).not.toHaveBeenCalled();
+  });
+
+  it('opens the shared team entry quietly only while the expected members are still active', async () => {
+    mocks.refresh.mockResolvedValue({ status: 'applied', workers: [existing], hardLimit: 3 });
+    render(team(roster('applied', [existing as WorkerInfo])));
+    const open = getLeadWorkerCreationDialog('lead', null)!;
+    let opened: boolean | undefined;
+    await act(async () => { opened = await open('team', undefined, undefined, ['worker', 'archived']); });
+    expect(opened).toBe(false);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    mocks.refresh.mockResolvedValueOnce({ status: 'failed' });
+    await act(async () => { opened = await open('team', undefined, undefined, ['worker']); });
+    expect(opened).toBe(false);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+
+    await act(async () => { opened = await open('team', undefined, undefined, ['worker']); });
+    expect(opened).toBe(true);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(mocks.dialog).toMatchObject({ forceInitialTeamMode: true, appendTeam: { id: 'team', existingMembers: [{ id: 'worker' }] } });
+    await act(async () => { opened = await open('team'); });
+    expect(opened).toBe(false);
+  });
+
+  it('turns a finished append progress view into the team editor and leaves an unsettled one alone', async () => {
+    const run = { leadSessionId: 'lead', blocking: false };
+    mocks.refresh.mockResolvedValue({ status: 'applied', workers: [existing], hardLimit: 3 });
+    mocks.enableRun = { run, viewing: true };
+    const view = render(team(roster('applied', [existing as WorkerInfo])));
+    await act(async () => {});
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(mocks.dismiss).not.toHaveBeenCalled();
+
+    mocks.settled = true;
+    view.rerender(team(roster('applied', [existing as WorkerInfo])));
+    await waitFor(() => expect(mocks.dismiss).toHaveBeenCalledExactlyOnceWith(run, mocks.viewId));
+    expect(mocks.refresh).toHaveBeenCalledOnce();
+    mocks.enableRun = { viewing: false };
+    view.rerender(team(roster('applied', [existing as WorkerInfo])));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(mocks.view).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
   it('drops a pending open when the source session changes', async () => {
