@@ -1259,7 +1259,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     updates?: ReadonlyMap<string, GuestSessionRecord | undefined>
       | ((current: Map<string, GuestSessionRecord>) => ReadonlyMap<string, GuestSessionRecord | undefined>),
     guard?: () => void): Promise<void> {
-    if (!strict && updates === undefined) {
+    if (!strict && !guard && updates === undefined) {
       if (pendingNonStrictGuestWrite?.map === map) return pendingNonStrictGuestWrite.promise;
       const batch = createDeferredNonStrictGuestWrite(map);
       pendingNonStrictGuestWrite = batch;
@@ -1267,26 +1267,53 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       return batch.promise;
     }
 
+    let guardRejected = false;
+    const guarded = guard
+      ? () => {
+        try {
+          guard();
+        } catch (error) {
+          guardRejected = true;
+          throw error;
+        }
+      }
+      : undefined;
+
     const commit = guestIndexWrite.then(async () => {
-      const pending = typeof updates === 'function' ? updates(map) : updates;
-      if (pending?.size === 0) return;
       const absorbed = pendingNonStrictGuestWrite?.map === map ? pendingNonStrictGuestWrite : null;
       if (absorbed) pendingNonStrictGuestWrite = null;
-      const next = pending ? new Map(map) : map;
-      if (pending) applyGuestIndexUpdates(next, pending);
       try {
-        await writeGuestIndexSnapshot(next, guard);
+        guarded?.();
+        const pending = typeof updates === 'function' ? updates(map) : updates;
+        if (pending?.size === 0) {
+          if (absorbed) requeueNonStrictGuestWrite(absorbed);
+          return;
+        }
+        const next = pending ? new Map(map) : map;
+        if (pending) applyGuestIndexUpdates(next, pending);
+        await writeGuestIndexSnapshot(next, guarded);
         if (pending) applyGuestIndexUpdates(map, pending);
         absorbed?.resolve();
       } catch (error) {
-        if (absorbed) requeueNonStrictGuestWrite(absorbed);
+        if (guardRejected) {
+          absorbed?.resolve();
+          if (pendingNonStrictGuestWrite?.map === map) {
+            const deferred = pendingNonStrictGuestWrite;
+            pendingNonStrictGuestWrite = null;
+            deferred.resolve();
+          }
+        } else if (absorbed) {
+          requeueNonStrictGuestWrite(absorbed);
+        }
         throw error;
       }
     });
     guestIndexWrite = commit.catch((error) => {
       deps.log?.warn('remote agent guest session index write failed', { error: String(error) });
     });
-    return strict ? commit : guestIndexWrite;
+    if (strict) return commit;
+    if (guard) return commit.catch((error) => { if (guardRejected) throw error; });
+    return guestIndexWrite;
   }
 
   async function recordDirectGuestOwner(ownerDeviceId: string,
@@ -4380,17 +4407,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
     guard?.();
     if (!records.length) return;
-    let forgets = false;
-    for (const [, record] of records) {
+    const forgetDevices = new Map<string, string[]>();
+    for (const [digest, record] of records) {
       const devices = new Set([
         ...Object.values(record.members ?? {}).map((member) => member.agentDeviceId),
         ...(record.relayDevices ?? []),
         ...(record.forgetPending ?? []),
       ]);
       if (!devices.size || !deps.groupRelay) continue;
-      record.forgetPending = [...devices];
-      forgets = true;
+      forgetDevices.set(digest, [...devices]);
     }
+    const forgets = forgetDevices.size > 0;
     if (strict && !deps.purgeHostedTranscripts) {
       fail('REMOTE_AGENT_INVALID', 'direct guest transcript cleanup is unavailable');
     }
@@ -4404,20 +4431,34 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (strict) throw error;
       guard?.();
       if (forgets) {
-        await persistGuestIndex(map);
+        if (guard) {
+          const forgetUpdates = new Map<string, GuestSessionRecord>();
+          for (const [digest, record] of records) {
+            const devices = forgetDevices.get(digest);
+            if (devices) forgetUpdates.set(digest, { ...record, forgetPending: devices });
+          }
+          await persistGuestIndex(map, false, forgetUpdates, guard);
+        } else {
+          for (const [digest, record] of records) {
+            const devices = forgetDevices.get(digest);
+            if (devices) record.forgetPending = devices;
+          }
+          await persistGuestIndex(map);
+        }
         void retryPendingForgets();
       }
       return;
     }
     const updates = new Map<string, GuestSessionRecord | undefined>();
     for (const [digest, record] of records) {
-      if (record.forgetPending?.length) {
+      const pendingDevices = forgetDevices.get(digest);
+      if (pendingDevices?.length) {
         updates.set(digest, {
           controller: record.controller,
           ...(record.relay ? { relay: record.relay } : {}),
           hostSessionIds: [],
           nativeIds: [],
-          forgetPending: record.forgetPending,
+          forgetPending: pendingDevices,
         });
       } else if (directForgetId && record.directOwnerDeviceId && !record.relay) {
         updates.set(digest, { controller: record.controller, hostSessionIds: [], nativeIds: [],
@@ -4430,8 +4471,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
     }
     guard?.();
-    if (!strict) applyGuestIndexUpdates(map, updates);
-    await persistGuestIndex(map, strict, strict ? updates : undefined, guard);
+    const useCopy = strict || Boolean(guard);
+    if (!useCopy) applyGuestIndexUpdates(map, updates);
+    await persistGuestIndex(map, strict, useCopy ? updates : undefined, guard);
     if (requireComplete && forgets) {
       void retryPendingForgets();
       throw new Error('Provider share relay cleanup is still pending');
