@@ -12,6 +12,7 @@ import { admitRetiredPluginWriter } from '../agent/m7/pluginTaskRetirementCore.j
 import { pluginTaskRetirementSql } from '../../../desktop/src/main/maker-ipc/pluginTaskWriterCore.js';
 import { transportCloseSql } from '../../../desktop/src/main/sharedTaskRetirementProofCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { renameSync, writeFileSync } from 'node:fs';
 import { type PluginAnswerPorts } from '../agent/wave4/plugin43/answers.js';
 import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
 import { createHostProfile } from '../ipc-bindings/profile.js';
@@ -73,7 +74,7 @@ import { SUPPORTED_AUTO_REVIEW_PROJECTION_VERSION } from '../../../desktop/src/m
 import { AUTO_REVIEW_PROJECTION_VERSION } from '../../../desktop/src/main/localDb/autoReviewProjection.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import {
-  ghostInstallApprovalToken, type GhostPipeCompanionsChanged, type GhostResourceUsageResult, type InstalledGhost,
+  GHOST_INSTALL_MANIFEST_MAX_BYTES, ghostInstallApprovalToken, type GhostPipeCompanionsChanged, type GhostResourceUsageResult, type InstalledGhost,
 } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -92,8 +93,20 @@ import { createHostPluginRuntime } from './runtime.js';
 import { createHostReviewContextResolver, HOST_PLUGIN_DELEGATION_UNAVAILABLE, provideHostPluginTargetReview } from '../agent/review-context.js';
 import { createHostPluginTargetDelivery, type HostPluginTargetReview } from './pluginTargetDeliveryCore.js';
 import { HOST_PLUGIN_INVOCATION_UNSUPPORTED_MESSAGE } from './pluginInvocationGateCore.js';
-import { bindPluginInvocations, createHostPluginInvocationAssembly, hostPluginMarketBaseUrl } from '../assembly/plugin-invocations.js';
+import {
+  bindPluginInvocations, createHostPluginInvocationAssembly, hostPluginMarketBaseUrl, type HostPluginInvocationServices,
+} from '../assembly/plugin-invocations.js';
 import { resolveHostRegion } from '../profile-path.mjs';
+import { createHostPluginInvocationUsage } from './pluginInvocationUsageCore.js';
+import { createHostAnalyticsConsent, createHostPluginUsageReporting } from './pluginUsageReportingCore.js';
+import { createAnalyticsPreferenceStore } from '../../../desktop/src/main/analyticsPreferenceStoreCore.js';
+import { PluginMarketApi } from '../../../desktop/src/main/plugin-market/api.js';
+import type { PluginMarketInstallationRecord } from '../../../desktop/src/main/plugin-market/ledger.js';
+import { readInstalledGhostManifestSnapshot } from '../../../desktop/src/main/installedGhostManifest.js';
+import type {
+  PluginUsageEntryKind, PluginUsageIdentity, PluginUsageOutcome,
+} from '../../../desktop/src/shared/pluginUsage.js';
+import { PLUGIN_USAGE_BUCKET_MS, type PluginUsageSource } from '@cindy/plugin-protocol';
 import type { HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import type { HostPluginPipeInteractions } from './pluginPipeQueryAssembly.js';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
@@ -2084,6 +2097,24 @@ const INVOCATION_PEER = {
   },
 };
 
+const SIGNED_OUT = { account: { authenticated: false, realm: 'global' }, accountUser: null, currentSessionToken: null };
+
+async function servePluginEndpoint(f: { profile: string; cleanup: ReturnType<typeof lifoCleanup> }, pluginApiBaseUrl: string) {
+  const endpoints = await fs.mkdtemp(path.join(f.profile, 'endpoints-'));
+  await fs.writeFile(path.join(endpoints, 'endpoint.global.json'),
+    JSON.stringify({ authApiBaseUrl: 'https://auth.invalid', pluginApiBaseUrl }));
+  useEnv(f.cleanup, 'CINDY_HOST_ENDPOINT_DIR', endpoints);
+}
+
+function useEnv(cleanup: ReturnType<typeof lifoCleanup>, name: string, value: string) {
+  const previous = process.env[name];
+  process.env[name] = value;
+  cleanup.after(() => {
+    if (previous === undefined) delete process.env[name];
+    else process.env[name] = previous;
+  });
+}
+
 async function invocationCarrierQueue(t: TestContext) {
   const clock = { offset: 0 };
   const f = await boundTargetQueue(t, { extraPlugins: [INVOCATION_PEER] });
@@ -2124,17 +2155,9 @@ async function invocationCarrierQueue(t: TestContext) {
     run: (await run('startup-run', { invocationId: unboundTool.callId })).error?.code,
   };
   await unboundTool.finish();
-  const endpoints = await fs.mkdtemp(path.join(f.profile, 'endpoints-'));
-  await fs.writeFile(path.join(endpoints, 'endpoint.global.json'),
-    JSON.stringify({ authApiBaseUrl: 'https://auth.invalid', pluginApiBaseUrl: 'https://plugins.invalid' }));
-  const previousEndpoints = process.env.CINDY_HOST_ENDPOINT_DIR;
-  process.env.CINDY_HOST_ENDPOINT_DIR = endpoints;
-  f.cleanup.after(() => {
-    if (previousEndpoints === undefined) delete process.env.CINDY_HOST_ENDPOINT_DIR;
-    else process.env.CINDY_HOST_ENDPOINT_DIR = previousEndpoints;
-  });
-  const bind = () => bindPluginInvocations({ taskWriteAdmission: f.taskWriteAdmission, account: { realm: 'global' } },
-    { plugins: () => f.runtime, now: () => Date.now() + clock.offset });
+  await servePluginEndpoint(f, 'https://plugins.invalid');
+  const bind = () => bindPluginInvocations({ taskWriteAdmission: f.taskWriteAdmission, ...SIGNED_OUT },
+    { plugins: () => f.runtime, market: null, now: () => Date.now() + clock.offset });
   const invocations = bind();
   assert.ok(invocations);
   const startup = { ...unbound, toolMetered: usedBy(unboundTool.callId), rebound: bind() };
@@ -2213,8 +2236,8 @@ test('the invocation binder takes the plugin service root by the plugin market r
   assert.equal(hostPluginMarketBaseUrl({ realm: 'global' }), '');
   await fs.writeFile(path.join(dir, 'endpoint.global.json'), '{');
   assert.equal(hostPluginMarketBaseUrl({ realm: 'global' }), '');
-  assert.equal(bindPluginInvocations({ taskWriteAdmission: {} as HostTaskWriteAdmissionDeps, account: { realm: 'global' } },
-    { plugins: () => null }), null);
+  assert.equal(bindPluginInvocations({ taskWriteAdmission: {} as HostTaskWriteAdmissionDeps, ...SIGNED_OUT },
+    { plugins: () => null, market: null }), null);
 });
 
 test('through the production invocation assembly, tasks.send and targets.send ride one accepted parent call once and meter only unparented sends', async t => {
@@ -2279,6 +2302,7 @@ test('through the production invocation assembly, tasks.send and targets.send ri
   const ghost = f.installed.get('query-full')!;
   const decoy = {
     current: () => false, getGhost: () => null, isAvailableForSession: () => false, identity: f.runtime.identity, ownerId: f.ownerId,
+    profileDir: f.runtime.profileDir,
   };
   let served: typeof decoy | typeof f.runtime = decoy;
   const other = createHostPluginInvocationAssembly({
@@ -2375,6 +2399,534 @@ test('through the production invocation assembly, parent calls drop on owner cha
   carrier.acceptInvocation(f.pluginId, 'closed-plain');
   assert.equal(f.bind(), null);
   assert.deepEqual([f.usage().length, pluginInvocationLedger(f)], metered);
+});
+
+const USAGE_SERVER = 'https://plugins.test';
+const USAGE_GRANTED = { privacyConsentAccepted: true, analyticsEnabled: true };
+const USAGE_BUCKET_WINDOW_MS = 11 * 60_000;
+type UsageRequest = {
+  path: string; method: string; token?: string; aborted?: boolean;
+  body?: { format: string; buckets: Array<Record<string, unknown>> };
+};
+type UsageFetchOptions = {
+  method?: string; token?: string; signal?: AbortSignal; beforeHop?(baseUrl: string): void; bodyFactory?(): unknown;
+};
+
+function usageIdentity(ghostId: string, organizationId: string | null, serverRoot = USAGE_SERVER): PluginUsageIdentity {
+  return {
+    ghostId, displayName: ghostId, revision: 'rev-1', sourceKind: 'server', stableKey: `stable-${ghostId}`,
+    pluginId: `plugin-${ghostId}`, organizationId, sourceKey: null, serverRoot, verifiedServerRoot: serverRoot,
+    reportingScope: organizationId ? 'organization' : 'public', version: '1.0.0', releaseId: `release-${ghostId}`,
+  };
+}
+
+function usageMarket(root: () => string, hooks: { before?(): unknown; held?(): Promise<void> | undefined } = {}) {
+  const requests: UsageRequest[] = [];
+  const fetcher = async (apiPath: string, options: UsageFetchOptions) => {
+    await hooks.before?.();
+    options.beforeHop?.(root());
+    const request: UsageRequest = {
+      path: apiPath, method: options.method ?? 'GET', token: options.token, body: options.bodyFactory?.() as UsageRequest['body'],
+    };
+    requests.push(request);
+    const held = request.method === 'POST' ? hooks.held?.() : undefined;
+    if (held) {
+      await new Promise<void>((resolve, reject) => {
+        options.signal?.addEventListener('abort', () => { request.aborted = true; reject(options.signal!.reason); }, { once: true });
+        void held.then(resolve);
+      });
+    }
+    if (apiPath === '/api/plugins/usage/capabilities') return { schemaVersion: 1, bucketFormat: 'usage-buckets-v2', failedCountSchemaVersion: 1 };
+    const buckets = request.body!.buckets;
+    return { format: request.body!.format, accepted: buckets.map(({ eventId, count }) => ({ eventId, count })), duplicate: [], rejected: [] };
+  };
+  return { requests, api: new PluginMarketApi(fetcher as never, () => '1.0.0', root) };
+}
+
+async function usageReportingRig(t: TestContext, now: number | null = Date.parse('2026-12-24T00:00:00.000Z')) {
+  const cleanup = lifoCleanup(t);
+  const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-usage-report-')));
+  cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
+  const db = await createMigratedDb(path.join(profile, 'usage.sqlite'));
+  cleanup.after(() => db.close());
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+  const settingsFile = path.join(profile, 'analytics-settings.json');
+  const settings = (value: object | string) => fs.writeFile(settingsFile, typeof value === 'string' ? value : JSON.stringify(value));
+  const state = {
+    owner: 'owner-a', userId: 'owner-a' as string | null, authenticated: true, realm: 'global' as string | null,
+    org: 'org-a' as string | null, token: 'token-a' as string | null, root: `${USAGE_SERVER}/`,
+    writable: true, key: 'binding-1', build: true,
+  };
+  const identities = new Map([
+    ['ghost-a', usageIdentity('ghost-a', null)], ['ghost-org', usageIdentity('ghost-org', 'org-a')],
+    ['ghost-elsewhere', usageIdentity('ghost-elsewhere', null, 'https://plugins-elsewhere.test')],
+  ]);
+  let gate: PromiseWithResolvers<void> | null = null;
+  let intercept: (() => unknown) | null = null;
+  const { api, requests } = usageMarket(() => state.root, { before: () => intercept?.(), held: () => gate?.promise });
+  const consent = createHostAnalyticsConsent(profile, () => state.build);
+  const sessionListeners = new Set<() => void>();
+  const usage = createHostPluginInvocationUsage({
+    binding: () => ({ key: state.key, client }),
+    writable: () => state.writable,
+    identity: ghost => identities.get((ghost as unknown as { id: string }).id) ?? null,
+    stillTarget: () => true,
+    sessionInvalidated(listener) {
+      sessionListeners.add(listener);
+      return () => { sessionListeners.delete(listener); };
+    },
+    deviceName: 'Test',
+    warn() {},
+    reporting: () => createHostPluginUsageReporting(state.owner, {
+      api, serverRoot: () => state.root, consent,
+      account: () => ({
+        authenticated: state.authenticated, userId: state.userId, realm: state.realm, organizationId: state.org, token: state.token,
+      }),
+    }),
+  });
+  cleanup.after(() => usage.close());
+  let clock = 1_000;
+  t.mock.method(performance, 'now', () => clock);
+  t.mock.timers.enable(now === null ? { apis: ['setTimeout'] } : { apis: ['setTimeout', 'Date'], now });
+  const settle = async (rounds = 40) => { for (let i = 0; i < rounds; i++) await new Promise(resolve => setImmediate(resolve)); };
+  let calls = 0;
+  const call = async (ghostId = 'ghost-a', kind: 'tool' | 'execution' = 'tool', outcome: PluginUsageOutcome | null = 'succeeded', callId = `usage-call-${++calls}`) => {
+    const observer = usage.observe(ghostId, { revision: 'rev-1', ghost: { id: ghostId } as never }, { operation: 'echo', origin: 'user' });
+    if (!observer) return null;
+    observer.accepted(callId, kind, Date.now());
+    await settle();
+    if (outcome) {
+      observer.settled(callId, outcome);
+      await settle();
+    }
+    return callId;
+  };
+  const subject = (ghostId: string) => String(db.prepare('SELECT id FROM plugin_usage_subjects WHERE ghost_id = ?').pluck().get(ghostId));
+  return {
+    state, requests, settingsFile, profile, usage, settle, call, settings,
+    recorded: (ghostId: string, kind: PluginUsageEntryKind, source: PluginUsageSource) =>
+      usage.reportRecorded(ghostId, identities.get(ghostId)!, subject(ghostId), kind, source),
+    posts: () => requests.filter(request => request.method === 'POST'),
+    sent: () => requests.filter(request => request.method === 'POST').flatMap(request =>
+      request.body!.buckets.map(({ kind, source, count, failedCount }) => ({ path: request.path, kind, source, count, failedCount }))),
+    events: () => Number(db.prepare('SELECT COUNT(*) FROM plugin_usage_events').pluck().get()),
+    async step(ms: number) {
+      clock += ms;
+      t.mock.timers.tick(ms);
+      await settle(6);
+    },
+    async advance(ms = USAGE_BUCKET_WINDOW_MS) {
+      for (let passed = 0; passed < ms; passed += 1_000) await this.step(1_000);
+    },
+    hold() { gate = Promise.withResolvers<void>(); },
+    release() { const held = gate; gate = null; held?.resolve(); },
+    intercept(next: (() => unknown) | null) { intercept = next; },
+    sessionBoundary() { for (const listener of [...sessionListeners]) listener(); },
+    sessionListeners: () => sessionListeners.size,
+  };
+}
+
+const byUsageKind = (a: { path: string; kind: unknown }, b: { path: string; kind: unknown }) =>
+  `${a.path} ${String(a.kind)}`.localeCompare(`${b.path} ${String(b.kind)}`);
+
+test('usage reporting: without analytics consent Host collects and sends no plugin usage, and unreadable or unpublished consent counts as none', async t => {
+  const r = await usageReportingRig(t, null);
+  const store = createAnalyticsPreferenceStore(() => r.settingsFile, silentLog as never);
+  const everyKind = async () => {
+    await r.call('ghost-a', 'tool', 'failed');
+    await r.call('ghost-a', 'execution', null);
+    r.recorded('ghost-a', 'main-view', 'user');
+    r.recorded('ghost-a', 'control-point', 'user');
+  };
+  await everyKind();
+  const refusals: Array<[string, () => Promise<unknown>]> = [
+    ['no settings file', () => fs.rm(r.settingsFile, { force: true })],
+    ['consent not accepted', () => r.settings({ privacyConsentAccepted: false, analyticsEnabled: true })],
+    ['analytics turned off', () => r.settings({ privacyConsentAccepted: true, analyticsEnabled: false })],
+    ['truncated file', () => r.settings('{"privacyConsentAccepted":true,"analyticsEnabled":true')],
+    ['non-object file', () => r.settings('[true]')],
+    ['oversized file', () => r.settings(JSON.stringify(USAGE_GRANTED) + ' '.repeat(70_000))],
+    ['symlinked file', async () => {
+      const real = path.join(r.profile, 'linked-settings.json');
+      await fs.writeFile(real, JSON.stringify(USAGE_GRANTED));
+      await fs.rm(r.settingsFile, { force: true });
+      await fs.symlink(real, r.settingsFile);
+    }],
+    ['not a reporting build', async () => {
+      await fs.rm(r.settingsFile, { force: true });
+      await r.settings(USAGE_GRANTED);
+      r.state.build = false;
+    }],
+  ];
+  for (const [label, arrange] of refusals) {
+    await arrange();
+    await everyKind();
+    await r.advance();
+    r.state.build = true;
+    assert.deepEqual(r.requests, [], label);
+  }
+
+  await fs.rm(r.settingsFile, { force: true });
+  await r.settings({ privacyConsentAccepted: false, analyticsEnabled: true });
+  const pending = (patch: Record<string, boolean>) => {
+    const reached = Promise.withResolvers<void>();
+    const publish = Promise.withResolvers<void>();
+    const committed = store.commitAtomic({ set: patch }, {
+      async beforePublish() { reached.resolve(); await publish.promise; },
+    });
+    return {
+      reached: reached.promise,
+      async finish() {
+        publish.resolve();
+        let done = false;
+        void committed.finally(() => { done = true; }).catch(() => undefined);
+        while (!done) await r.step(40);
+        await committed;
+      },
+    };
+  };
+  const granting = pending({ privacyConsentAccepted: true });
+  await granting.reached;
+  await everyKind();
+  await granting.finish();
+  await r.advance();
+  assert.deepEqual(r.requests, [], 'usage taken while a consent grant has not published is never collected, not even once it publishes');
+
+  await everyKind();
+  const revoking = pending({ analyticsEnabled: false });
+  await revoking.reached;
+  await everyKind();
+  await revoking.finish();
+  await everyKind();
+  await r.advance();
+  assert.deepEqual(r.requests, [], 'once the revocation publishes, nothing collected before it is sent and nothing after it is collected');
+
+  await fs.rm(r.settingsFile, { force: true });
+  await r.settings(USAGE_GRANTED);
+  await r.call('ghost-a', 'tool', 'succeeded');
+  await r.advance();
+  assert.deepEqual(r.sent(), [{ path: '/api/plugins/plugin-ghost-a/usage-buckets', kind: 'tool', source: 'user', count: 1, failedCount: 0 }]);
+  assert.equal(r.events(), 2 * (1 + refusals.length + 4) + 1, 'the local usage table still keeps every call, as on desktop');
+
+  const before = r.requests.length;
+  r.intercept(() => r.settings({ privacyConsentAccepted: true, analyticsEnabled: false }));
+  await r.call('ghost-a', 'tool', 'succeeded');
+  await r.advance();
+  r.intercept(null);
+  await r.settings(USAGE_GRANTED);
+  await r.advance();
+  assert.equal(r.requests.length, before, 'turning analytics off as a send starts stops that send and drops its buckets');
+
+  const granted = await fs.stat(r.settingsFile);
+  await r.call('ghost-a', 'tool', 'succeeded');
+  await r.advance(60_000);
+  await r.settings({ privacyConsentAccepted: true, analyticsEnabled: false });
+  await r.advance(60_000);
+  await r.settings(USAGE_GRANTED);
+  await fs.utimes(r.settingsFile, granted.atime, new Date(granted.mtimeMs + 120_000));
+  await r.advance();
+  assert.equal(r.requests.length, before, 'usage from before analytics was turned off is never sent, even when analytics is back on by the time it drains');
+});
+
+test('usage reporting: Host sends the desktop bucket fields through one reporter, never a call id, and stops on owner, realm, organization, server or write handover', async t => {
+  const r = await usageReportingRig(t);
+  await r.settings(USAGE_GRANTED);
+  const ids = [await r.call('ghost-a', 'tool', 'failed'), await r.call('ghost-a', 'tool', 'succeeded'), await r.call('ghost-a', 'execution', null)];
+  const duplicate = await r.call('ghost-a', 'tool', null, ids[1]!);
+  await r.call('ghost-org', 'tool', 'succeeded');
+  await r.call('ghost-elsewhere', 'tool', 'succeeded');
+  r.recorded('ghost-a', 'main-view', 'user');
+  r.recorded('ghost-a', 'control-point', 'user');
+  r.recorded('ghost-a', 'panel', 'automatic');
+  await r.advance();
+  const posts = r.posts();
+  assert.deepEqual(posts.map(post => [post.path, post.token]).sort(), [
+    ['/api/plugins/plugin-ghost-a/usage-buckets', 'token-a'], ['/api/plugins/plugin-ghost-org/usage-buckets', 'token-a'],
+  ]);
+  const fields = ['bucketStart', 'count', 'eventId', 'kind', 'releaseId', 'source'];
+  for (const post of posts) {
+    assert.deepEqual([Object.keys(post.body!).sort(), post.body!.format], [['buckets', 'format'], 'usage-buckets-v2']);
+    for (const bucket of post.body!.buckets) {
+      assert.deepEqual(Object.keys(bucket).sort(), 'failedCount' in bucket ? [...fields.slice(0, 3), 'failedCount', ...fields.slice(3)] : fields);
+      assert.equal(bucket.bucketStart, '2026-12-24T00:00:00.000Z');
+    }
+  }
+  const wire = JSON.stringify(posts.map(post => post.body));
+  for (const id of [...ids, duplicate]) assert.equal(wire.includes(id!), false, 'call ids stay in the local table');
+  assert.doesNotMatch(wire, /call_?id/i);
+  assert.deepEqual(r.sent().sort(byUsageKind), [
+    { path: '/api/plugins/plugin-ghost-a/usage-buckets', kind: 'control-point', source: 'user', count: 1, failedCount: undefined },
+    { path: '/api/plugins/plugin-ghost-a/usage-buckets', kind: 'execution', source: 'user', count: 1, failedCount: undefined },
+    { path: '/api/plugins/plugin-ghost-a/usage-buckets', kind: 'main-view', source: 'user', count: 1, failedCount: undefined },
+    { path: '/api/plugins/plugin-ghost-a/usage-buckets', kind: 'panel', source: 'automatic', count: 1, failedCount: undefined },
+    { path: '/api/plugins/plugin-ghost-a/usage-buckets', kind: 'tool', source: 'user', count: 2, failedCount: 1 },
+    { path: '/api/plugins/plugin-ghost-org/usage-buckets', kind: 'tool', source: 'user', count: 1, failedCount: 0 },
+  ]);
+
+  const dropped: Array<[string, () => void, () => void]> = [
+    ['owner', () => { r.state.userId = 'owner-b'; }, () => { r.state.userId = 'owner-a'; }],
+    ['signed out', () => { r.state.authenticated = false; }, () => { r.state.authenticated = true; }],
+    ['realm', () => { r.state.realm = 'cn'; }, () => { r.state.realm = 'global'; }],
+    ['server root', () => { r.state.root = 'https://plugins-next.test/'; }, () => { r.state.root = `${USAGE_SERVER}/`; }],
+    ['write handover', () => { r.state.writable = false; }, () => { r.state.writable = true; }],
+    ['owner generation or hold', () => { r.state.key = `${r.state.key}+`; }, () => {}],
+  ];
+  for (const [label, change, restore] of dropped) {
+    const before = r.posts().length;
+    await r.call('ghost-a');
+    await r.call('ghost-org');
+    change();
+    await r.advance();
+    restore();
+    await r.advance();
+    assert.equal(r.posts().length, before, `${label}: buckets collected before the change are dropped, never sent later`);
+  }
+
+  const before = r.posts().length;
+  await r.call('ghost-a');
+  await r.call('ghost-org');
+  r.state.org = 'org-b';
+  await r.advance();
+  assert.deepEqual(r.posts().slice(before).map(post => post.path), ['/api/plugins/plugin-ghost-a/usage-buckets'],
+    'an organization bucket never goes out under another organization');
+  r.state.org = 'org-a';
+  await r.advance();
+  assert.deepEqual(r.posts().slice(before).map(post => post.path),
+    ['/api/plugins/plugin-ghost-a/usage-buckets', '/api/plugins/plugin-ghost-org/usage-buckets']);
+
+  const cuts: Array<[string, () => void | Promise<void>, boolean]> = [
+    ['hold', () => r.usage.invalidateReporting(), true],
+    ['write lost without a hold', () => { r.state.writable = false; }, false],
+    ['app session boundary', () => r.sessionBoundary(), true],
+    ['close', () => r.usage.close(), true],
+  ];
+  for (const [label, cut, aborts] of cuts) {
+    r.state.writable = true;
+    const sent = r.posts().length;
+    r.hold();
+    await r.call('ghost-a');
+    await r.advance();
+    const inflight = r.posts().at(-1)!;
+    assert.equal(r.posts().length, sent + 1, label);
+    await cut();
+    await r.settle();
+    assert.equal(inflight.aborted === true, aborts, `${label}: a hold, a session boundary or close aborts the in-flight request at once`);
+    r.release();
+    await r.settle();
+    r.state.writable = true;
+    await r.advance();
+    await r.advance();
+    assert.equal(r.posts().length, sent + 1, `${label}: the cut buckets are not sent again`);
+  }
+  assert.equal(await r.call('ghost-a'), null, 'a closed usage core no longer meters');
+  assert.equal(r.sessionListeners(), 0, 'a closed usage core stops listening for session boundaries');
+});
+
+test('usage reporting: one admission reads the consent file once and carries the identity that read granted', () => {
+  const reads: Array<string | null> = [];
+  let consent: string | null = 'file-1';
+  let authenticated = true;
+  const reporting = createHostPluginUsageReporting('owner-a', {
+    api: {} as never, serverRoot: () => USAGE_SERVER,
+    account: () => ({ authenticated, userId: 'owner-a', realm: 'global', organizationId: null, token: 'token-a' }),
+    consent() { reads.push(consent); return consent; },
+  });
+  const granted = reporting.scope();
+  assert.deepEqual([reads, granted?.includes('file-1')], [['file-1'], true]);
+  consent = null;
+  assert.equal(reporting.scope(), null, 'a refused read never falls back to the identity granted before');
+  consent = 'file-2';
+  authenticated = false;
+  assert.equal(reporting.scope(), null, 'a signed-out account is refused without reading consent');
+  authenticated = true;
+  const rewritten = reporting.scope();
+  assert.deepEqual([reads, rewritten?.includes('file-2'), rewritten === granted], [['file-1', null, 'file-2'], true, false]);
+});
+
+test('usage reporting: a consent file rewritten while it is being read counts as no consent', async t => {
+  const cleanup = lifoCleanup(t);
+  const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-usage-consent-')));
+  cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
+  const file = path.join(profile, 'analytics-settings.json');
+  const granted = JSON.stringify(USAGE_GRANTED);
+  await fs.writeFile(file, granted);
+  const consent = createHostAnalyticsConsent(profile, () => true);
+  const first = consent();
+  assert.ok(first);
+  const parse = JSON.parse;
+  let rewrite: (() => void) | null = null;
+  t.mock.method(JSON, 'parse', ((text: string, ...rest: []) => {
+    const next = text === granted ? rewrite : null;
+    if (next) {
+      rewrite = null;
+      next();
+    }
+    return parse(text, ...rest);
+  }) as typeof JSON.parse);
+  const replace = (text: string) => {
+    writeFileSync(`${file}.next`, text);
+    renameSync(`${file}.next`, file);
+  };
+  for (const [label, text] of [['revoked', JSON.stringify({ ...USAGE_GRANTED, analyticsEnabled: false })], ['granted again', granted]] as const) {
+    replace(granted);
+    rewrite = () => replace(text);
+    assert.equal(consent(), null, `${label}: the value read belongs to a file that is no longer there`);
+    assert.equal(rewrite, null, `${label}: the rewrite must land between the read and the second identity check`);
+    const next = consent();
+    assert.equal(next !== null, text === granted, label);
+    assert.notEqual(next, first, label);
+  }
+});
+
+function usageBucketClock(t: TestContext) {
+  const now = performance.now.bind(performance);
+  const arm = globalThis.setTimeout;
+  const disarm = globalThis.clearTimeout;
+  const armed = new Map<unknown, () => void>();
+  let offset = 0;
+  t.mock.method(performance, 'now', () => now() + offset);
+  t.mock.method(globalThis, 'setTimeout', ((run: () => void, delay?: number, ...args: []) => {
+    const timer = arm(run, delay, ...args);
+    if (delay !== undefined && delay > PLUGIN_USAGE_BUCKET_MS - 1_000 && delay <= PLUGIN_USAGE_BUCKET_MS + 30_000) armed.set(timer, run);
+    return timer;
+  }) as typeof setTimeout);
+  t.mock.method(globalThis, 'clearTimeout', ((timer: NodeJS.Timeout) => { armed.delete(timer); disarm(timer); }) as typeof clearTimeout);
+  return {
+    armed: () => armed.size,
+    async elapse() {
+      offset += USAGE_BUCKET_WINDOW_MS;
+      for (const [timer, run] of [...armed]) {
+        armed.delete(timer);
+        disarm(timer as NodeJS.Timeout);
+        run();
+      }
+      for (let i = 0; i < 200; i++) await new Promise(resolve => setImmediate(resolve));
+    },
+  };
+}
+
+async function reportingTargetQueue(t: TestContext) {
+  const f = await boundTargetQueue(t);
+  await servePluginEndpoint(f, USAGE_SERVER);
+  useEnv(f.cleanup, 'XDT_TAPDB_DEV', '1');
+  await fs.writeFile(path.join(f.runtime.profileDir, 'analytics-settings.json'), JSON.stringify(USAGE_GRANTED));
+  const manifest = readInstalledGhostManifestSnapshot(f.installed.get('query-full')!.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+  assert.ok(manifest.ok);
+  const record: PluginMarketInstallationRecord = {
+    pluginId: 'plugin-query-full', ghostId: 'query-full', releaseId: 'release-query-full', version: '1.0.0', sha256: 'fixture',
+    scope: 'public', organizationId: null, source: 'market', installed: true, updatedAt: '2026-12-25T00:00:00.000Z',
+    serverRoot: USAGE_SERVER, rawManifestSha256: manifest.snapshot.rawManifestSha256,
+  };
+  const { api, requests } = usageMarket(() => USAGE_SERVER);
+  const served = { ...f.runtime, identity: { ...f.runtime.identity, marketInstallation: () => record } };
+  const services: HostPluginInvocationServices = { taskWriteAdmission: f.taskWriteAdmission, ...SIGNED_OUT };
+  assert.ok(bindPluginInvocations(services, { plugins: () => served, market: api }));
+  Object.assign(services, {
+    account: { authenticated: true, realm: 'global' }, accountUser: { id: f.ownerId, orgId: null }, currentSessionToken: 'token-a',
+  });
+  return {
+    ...f,
+    reported: () => requests.filter(request => request.method === 'POST').map(request => {
+      assert.deepEqual([request.path, request.token], ['/api/plugins/plugin-query-full/usage-buckets', 'token-a']);
+      return request.body!.buckets.map(({ kind, count }) => [kind, count]);
+    }),
+    metered: () => Number(f.db.prepare('SELECT count(*) FROM plugin_usage_events').pluck().get()),
+  };
+}
+
+test('usage reporting: a note cut by a hold at acceptance never reports its failed terminal and never counts twice, and unsent buckets die with the hold, the owner or the write right', async t => {
+  t.after(() => commitVolatileAppSession('local', null, true));
+  const clock = usageBucketClock(t);
+  for (const [bucket, cutBy] of [['unsent', 'hold'], ['sent', 'hold'], ['unsent', 'next owner'],
+    ['unsent', 'lost write right'], ['unsent', 'owner generation without a hold'], ['unsent', 'owner session without a hold']] as const) {
+    const label = `${bucket} bucket, ${cutBy}`;
+    const f = await reportingTargetQueue(t);
+    let page = f.pages.get('query-full')!;
+    const target = { kind: 'task', id: f.taskId };
+    const call = (body: object) => page.send('send', { type: 'targets-request', ...body }) as Promise<{ ok: boolean; data: any }>;
+    let turns = 0;
+    f.maker.onSent(() => { turns++; });
+    const terminal = () => (JSON.parse((f.db.prepare(`SELECT payload FROM plugin_task_requests
+      WHERE operation = 'target' AND request_key = 'old'`).get() as { payload: string }).payload) as { terminal?: object }).terminal;
+    assert.equal((await call({ kind: 'send', requestKey: 'first', target, text: 'First note' })).ok, true, label);
+    await waitUntil(() => turns === 1, `${label}: the first note must start a turn`);
+    const live = f.maker.getSession(f.taskId)!;
+    assert.equal((await call({ kind: 'send', requestKey: 'old', target, text: 'Old note' })).data.delivery, 'queue', label);
+    await waitUntil(() => f.metered() === 2 && clock.armed() === 1, `${label}: both sends must be metered into one waiting bucket`);
+    const before = bucket === 'sent' ? [[['execution', 2]]] : [];
+    if (bucket === 'sent') {
+      await clock.elapse();
+      await waitUntil(() => f.reported().length === 1, `${label}: the bucket must go out before the hold`);
+    }
+    assert.deepEqual(f.reported(), before, label);
+
+    if (cutBy === 'lost write right' || cutBy === 'owner generation without a hold' || cutBy === 'owner session without a hold') {
+      const session = cutBy === 'owner session without a hold';
+      if (session) commitVolatileAppSession('cloud', 'next-owner');
+      else if (cutBy === 'lost write right') f.state.writable = false;
+      else f.state.generation++;
+      assert.equal(clock.armed(), session ? 0 : 1, `${label}: only a session change drops the waiting bucket before it is due`);
+      await clock.elapse();
+      assert.deepEqual([f.reported(), clock.armed()], [[], 0], label);
+      if (session) commitVolatileAppSession('local', null, true);
+      else if (cutBy === 'lost write right') f.state.writable = true;
+      else f.state.generation--;
+      await clock.elapse();
+      assert.deepEqual([f.reported(), clock.armed(), f.metered()], [[], 0, 2], `${label}: the old bucket stays dropped once the first owner is back`);
+      await f.queue.dispose();
+      await f.runtime.close();
+      continue;
+    }
+    let armedAtHold: number | undefined;
+    f.state.onReceiptRead = () => {
+      f.queue.holdForDesktop(HOLD_MESSAGE);
+      f.runtime.pauseForDesktop(HOLD_MESSAGE);
+      armedAtHold = clock.armed();
+    };
+    live.emit({ type: 'done', data: { status: 'completed' } });
+    await waitUntil(async () => (await f.queue.getProjection(f.taskId)).error === 'Plugin target delivery is no longer authorized',
+      `${label}: the hold must cut the acceptance`);
+    assert.equal(armedAtHold, 0, `${label}: the hold must drop the waiting bucket at once`);
+    await waitUntil(() => !f.queue.isTurnRunning(f.taskId), `${label}: the held task must go idle`);
+    await clock.elapse();
+    assert.deepEqual([f.reported(), terminal()], [before, undefined], label);
+
+    if (cutBy === 'next owner') {
+      commitVolatileAppSession('cloud', 'next-owner');
+      f.state.generation++;
+      await f.queue.releaseDesktopHold().catch(() => false);
+      await f.runtime.resumeAfterDesktop().catch(() => false);
+      await clock.elapse();
+      assert.deepEqual([f.reported(), clock.armed(), f.metered(), terminal()], [[], 0, 2, undefined], label);
+      await f.runtime.close();
+      await f.queue.dispose();
+      commitVolatileAppSession('local', null, true);
+      continue;
+    }
+    assert.equal(await f.queue.releaseDesktopHold(), true, label);
+    const restarted = f.sandbox.waitForPage(f.sandbox.pages.length + 1);
+    assert.equal(await f.runtime.resumeAfterDesktop(), true, label);
+    page = await restarted;
+    await waitUntil(() => terminal() !== undefined, `${label}: the resumed owner must settle the cut note`);
+    assert.deepEqual(terminal(), { instanceId: live.instanceId, generation: live.generation, outcome: 'failed' }, label);
+    assert.equal((await call({ kind: 'get', requestKey: 'old' })).data.settled, true, label);
+    assert.equal((await call({ kind: 'send', requestKey: 'old', target, text: 'Old note' })).data.accepted, true, label);
+    await clock.elapse();
+    assert.deepEqual([f.reported(), clock.armed(), f.metered(), turns], [before, 0, 2, 1],
+      `${label}: neither the recovered terminal nor a replay of the same key is usage`);
+
+    await f.queue.resume(f.taskId);
+    assert.equal((await call({ kind: 'send', requestKey: 'old-again', target, text: 'Old note' })).ok, true, label);
+    await waitUntil(() => turns === 2 && f.metered() === 3 && clock.armed() === 1, `${label}: a new key must deliver and meter once`);
+    f.maker.getSession(f.taskId)!.emit({ type: 'done', data: { status: 'completed' } });
+    await waitUntil(() => !f.queue.isTurnRunning(f.taskId), `${label}: the new note must finish`);
+    await clock.elapse();
+    await waitUntil(() => f.reported().length === before.length + 1, `${label}: the new note must be reported`);
+    assert.deepEqual([f.reported(), f.metered()], [[...before, [['execution', 1]]], 3], label);
+    await f.queue.dispose();
+    await f.runtime.close();
+  }
+  assertSlowFsObserved(t);
 });
 
 test('targets-request asks tasks, targets and delegation in that order for a first delegated note and stops at a refusal', async t => {
