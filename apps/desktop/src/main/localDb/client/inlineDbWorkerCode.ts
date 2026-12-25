@@ -20,6 +20,7 @@ import { planMessageDelete } from '../worker/opHandlers/messageDeletePlan.js';
 import { isHostLeaseDatabaseName, isVerifiedHostLeaseSchema, scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
+import { installScheduleIndexWriteCounters } from '../scheduleIndexWrites.js';
 import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
 import { ACTIVE_REMOTE_WORKER_PROXY_SQL, ATTACHED_OWNED_REMOTE_WORKER_SQL, activeRemoteWorkerArchiveError } from '../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState, viewStateCardSql, assertViewStateCard } from '../worker/opHandlers/mcpAppViewState.js';
@@ -112,6 +113,7 @@ const registerPluginPage = ${registerPluginPage.toString()};
 const updatePluginPage = ${updatePluginPage.toString()};
 const installDeletedTaskVectorCleanup = ${installDeletedTaskVectorCleanup.toString()};
 const installHistorySessionWriteCounters = ${installHistorySessionWriteCounters.toString()};
+const installScheduleIndexWriteCounters = ${installScheduleIndexWriteCounters.toString()};
 const isSqliteCorruption = ${isSqliteCorruption.toString()};
 const createCorruptDbUnavailableError = ${createCorruptDbUnavailableError.toString()};
 let corruptionError = null;
@@ -503,6 +505,7 @@ function createDatabase(opts) {
     registerCjkSeg(nextDb);
     ensureCjkFtsTempTriggersInstalled(nextDb);
     installHistorySessionWriteCounters(nextDb);
+    installScheduleIndexWriteCounters(nextDb);
     if (dbPath !== ':memory:') {
       const vec = loadSqliteVec(nextDb, opts.sqliteVecExtPath);
       postLog(vec.loaded ? 'info' : 'warn', 'db-worker', {
