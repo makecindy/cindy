@@ -470,7 +470,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
             ...(message.serverSequence && !replacement.serverSequence ? { serverSequence: message.serverSequence } : {}),
             ...(message.threadShare?.status === 'available' && replacement.threadShare?.status === 'loading'
               ? { threadShare: message.threadShare } : {}),
-            ...((replacement.entryMode ?? latestGroup.chatMode) !== 'topic' && message.threadPreview && !replacement.threadPreview && (replacement.replyCount ?? 0) > 0
+            ...((replacement.entryMode ?? latestGroup.chatMode) !== 'topic' && (replacement.replyCount ?? 0) === (message.replyCount ?? 0)
+              && message.threadPreview && !replacement.threadPreview && (replacement.replyCount ?? 0) > 0
               ? { threadPreview: message.threadPreview } : {}),
           };
           if (JSON.stringify(candidate) !== JSON.stringify(current)) {
@@ -478,16 +479,9 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
             changed = true;
           }
         }
-        const preview = current.threadPreview;
-        if (deletedIds.size && preview && (
-          preview.replies.some(reply => deletedIds.has(reply.id))
-          || preview.responders?.some(reply => deletedIds.has(reply.id)))) {
-          const replies = preview.replies.filter(reply => !deletedIds.has(reply.id));
-          const responders = preview.responders?.filter(reply => !deletedIds.has(reply.id));
-          current = {
-            ...current,
-            threadPreview: replies.length ? { ...preview, replies, ...(responders ? { responders } : {}) } : undefined,
-          };
+        if (deletedIds.size && current.threadPreview?.replies.some(reply => deletedIds.has(reply.id))) {
+          const replies = current.threadPreview.replies.filter(reply => !deletedIds.has(reply.id));
+          current = { ...current, threadPreview: replies.length ? { ...current.threadPreview, replies } : undefined };
           changed = true;
         }
         if (current.quote && deletedIds.has(current.quote.messageId) && !current.quote.originalDeleted) {
