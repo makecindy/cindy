@@ -365,6 +365,7 @@ export interface UnifiedModelPanelProps {
     onActivate: (target: { deviceId: string; providerId: string } | null) => void;
   };
   narrowRows?: boolean;
+  sourceBlockedReason?: (deviceId: string | null, providerId: string) => string | undefined;
   sizeFromCatalog?: boolean;
   compactEffortLabelOf?: (agent: AgentKind, effort: Effort) => string;
   quickConfig?: {
@@ -483,6 +484,7 @@ function UnifiedModelPanelContent({
   panelElement,
   overlayClassName,
   narrowRows = false,
+  sourceBlockedReason,
   sizeFromCatalog = false,
   compactEffortLabelOf,
   catalogNotice,
@@ -833,6 +835,12 @@ function UnifiedModelPanelContent({
   );
   const effectiveRail = remoteRail ?? (query.trim() || !railListed ? RAIL_ALL : rail);
   const remoteListPending = remoteRail !== null && !remoteSources?.ready;
+  const remoteBlockedReason = remoteActiveDeviceId ? sourceBlockedReason?.(remoteActiveDeviceId, remoteActiveProviderId ?? '') : undefined;
+  const remoteBlockedNotice = remoteBlockedReason ? (
+    <div role="status" data-remote-target-blocked="" className="px-3 py-2 text-12 text-[var(--text-secondary)]">
+      {remoteBlockedReason}
+    </div>
+  ) : null;
   const hasAllRecentTab = selectionPolicy !== 'official' && !deviceId;
   const hasAllFavoritesTab = selectionPolicy !== 'official';
   const allCellOpen = effectiveRail.kind === 'all' && !query.trim() && (hasAllRecentTab || hasAllFavoritesTab);
@@ -1706,8 +1714,10 @@ function UnifiedModelPanelContent({
     if (row.favorite) return listRail.kind === 'favorites' && active.providerId === row.favorite.providerId;
     return pluginEngineHostProviderIdFromProviderId(active.providerId) === row.entry.providerId;
   }, [pluginEngines?.active, listRail.kind]);
+  const rowBlockedReason = (row: UnifiedListRow) =>
+    row.pluginEngine ? undefined : sourceBlockedReason?.(row.agentDeviceId ?? remoteActiveDeviceId, row.entry.providerId);
   const rowIsDisabled = (row: UnifiedListRow, knownConfig?: UnifiedRowConfig) => {
-    if (interactionDisabled || actionPending || row.unavailable) return true;
+    if (interactionDisabled || actionPending || row.unavailable || rowBlockedReason(row)) return true;
     if (!isRouteDisabled || row.boundPluginOnly || row.agentDeviceId || row.pluginEngine || row.entry.upstreamAccess) return false;
     const config = knownConfig ?? withOptimisticConfig(
       row.anchor, configOf(row.entry, row.favorite ?? row.recent, effectiveRail), optimisticConfig,
@@ -2038,14 +2048,14 @@ function UnifiedModelPanelContent({
             ? t('newChat.modelSelector.unified.remoteFavoriteUnavailable', { source: label })
             : label
         }
-        sourceNotice={remoteSources?.homeUnavailableReasonOf?.(rowDeviceId, row.entry.providerId)}
+        sourceNotice={rowBlockedReason(row) ?? remoteSources?.homeUnavailableReasonOf?.(rowDeviceId, row.entry.providerId)}
         selected={false}
         active={false}
         isFavoriteRow
         justFavorited={false}
         configurationEnabled={configurationEnabled}
         customizable={false}
-        interactionDisabled={sizer || interactionDisabled || actionPending || !!row.unavailable}
+        interactionDisabled={sizer || interactionDisabled || actionPending || !!row.unavailable || !!rowBlockedReason(row)}
         {...lockedRowProps(row, !sizer)}
         effortLabelOf={effortLabelOf}
         providers={rowProviders}
@@ -2402,9 +2412,9 @@ function UnifiedModelPanelContent({
         config={config}
         sourceLabel={sourceRouteLabel?.(row.entry.providerId, row.entry.modelId)
           ?? (showsSourceRow ? aggregateSourceLabel(row.entry.providerId) : undefined)}
-        sourceNotice={remoteActiveDeviceId
+        sourceNotice={rowBlockedReason(row) ?? (remoteActiveDeviceId
           ? remoteSources?.homeUnavailableReasonOf?.(remoteActiveDeviceId, row.entry.providerId)
-          : undefined}
+          : undefined)}
         selected={!row.entry.upstreamAccess && isSelectedRow(row.anchor, row.entry)}
         active={sameAnchor(flyAnchor, row.anchor)}
         isFavoriteRow={!!starredFavorite}
@@ -2570,7 +2580,7 @@ function UnifiedModelPanelContent({
         </>
       )}
       {favoritesPinned && listRail.kind === 'favorites' && !query.trim() ? favoritesPinned : null}
-      {!remoteListPending && remoteRail !== null ? remoteSources?.status : null}
+      {!remoteListPending && remoteRail !== null ? remoteBlockedNotice ?? remoteSources?.status : null}
       {routeTabs && routeSub === ROUTE_ALL && !remoteListPending && !catalogNotice ? (
         <>
           {favoritesSection ? renderSection(favoritesSection) : null}
@@ -2643,6 +2653,11 @@ function UnifiedModelPanelContent({
         providers={providers}
         providerLabel={providerHeading}
         interactionDisabled={interactionDisabled || actionPending}
+        {...(sourceBlockedReason ? {
+          blockedNoteOf: (item: UnifiedRailItem) => item.kind === 'remote-provider'
+            ? sourceBlockedReason(item.deviceId, item.providerId)
+            : item.kind === 'provider' ? sourceBlockedReason(null, item.providerId) : undefined,
+        } : {})}
         {...(pluginEngineTabs?.length ? { pluginEngineTabs } : {})}
         {...(deviceModelGroupTabs?.length ? { modelGroupDeviceTabs: deviceModelGroupTabs } : {})}
         {...(remoteSources
@@ -2781,7 +2796,7 @@ function UnifiedModelPanelContent({
               )}
             </>
           ) : remoteListPending ? (
-            remoteSources?.failure ?? (
+            remoteBlockedNotice ?? remoteSources?.failure ?? (
               <div
                 role="status"
                 className="flex items-center justify-center gap-1.5 px-3 py-6 text-13 text-[var(--text-tertiary)]"

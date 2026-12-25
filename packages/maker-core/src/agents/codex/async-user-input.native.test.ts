@@ -3,11 +3,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer, type ServerResponse } from 'node:http';
 import { expect, it, vi } from 'vitest';
+import { CodexAgent } from './index.js';
+import type { AgentSessionHandle } from '../base-agent.js';
 import { AppServerHost } from './app-server/host.js';
 import { createStdioTransport } from './app-server/stdioTransport.js';
 import { Method, type ItemEnvelope, type ThreadStartResponse, type TurnStartResponse } from './app-server/protocol.js';
 import { formatAskUserContinuationMessage } from './request-user-input.js';
-import { asyncUserInputQuestions } from './async-user-input.js';
+import { asyncUserInputQuestions, isOrcaQuestionPolicyEcho, orcaQuestionPolicyFeedback } from './async-user-input.js';
 import type { Logger } from '../../interfaces/logger.js';
 
 const binaryPath = process.env.CINDY_CODEX_TEST_BINARY;
@@ -15,7 +17,7 @@ const logger: Logger = {
   trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger,
 };
 
-it.skipIf(!binaryPath).each(['during', 'after', 'unanswered'] as const)(
+it.skipIf(!binaryPath).each(['during', 'after', 'unanswered', 'worker-policy'] as const)(
   'native async question lifecycle with answer=%s', async (answerTiming) => {
   const root = await mkdtemp(path.join(tmpdir(), 'cindy-async-question-'));
   const codexHome = path.join(root, 'codex-home');
@@ -57,6 +59,7 @@ it.skipIf(!binaryPath).each(['during', 'after', 'unanswered'] as const)(
     }
   });
   let host: AppServerHost | undefined;
+  let handle: AgentSessionHandle | undefined;
   try {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
@@ -78,6 +81,60 @@ stream_max_retries = 0
         env: { ...process.env, CODEX_HOME: codexHome, OPENAI_API_KEY: 'invalid-test-key' } }),
       logger, clientInfo: { name: 'cindy-async-question-test', version: '0.0.0' },
     });
+    if (answerTiming === 'worker-policy') {
+      const review = vi.fn(async () => ({ verdict: 'block' as const }));
+      const agent = new CodexAgent({ binaryPath: binaryPath!, runtimeConfig: {}, logger, reviewAutoPermissionAction: review,
+        auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }),
+          logout: async () => {}, getAuthEnv: async () => ({}) } });
+      const nativeHost = host;
+      const request = vi.spyOn(nativeHost, 'request');
+      vi.spyOn(nativeHost, 'getDefaultModelProviderId').mockReturnValue('mock');
+      Object.defineProperty(agent, 'getHost', { value: async () => {
+        (Reflect.get(agent, 'hosts') as Map<string, AppServerHost>).set('local', nativeHost);
+        await nativeHost.ensureStarted();
+        return nativeHost;
+      } });
+      const subscribe = nativeHost.subscribeThread.bind(nativeHost);
+      const completedItems: ItemEnvelope[] = [];
+      vi.spyOn(nativeHost, 'subscribeThread').mockImplementation((threadId, handlers) => subscribe(threadId, {
+        ...handlers, itemCompleted(params) {
+          completedItems.push(params.item);
+          handlers.itemCompleted?.(params);
+        },
+      }));
+      handle = await agent.startSession({ sessionId: 'worker-native-async', workingDir, model: 'gpt-6-astra',
+        vendorOptions: { orcaRemoteWorker: true } });
+      const resolve = vi.fn();
+      handle.setInteractionResolver(resolve);
+      const events: import('../../types/events.js').AgentEvent[] = [];
+      const collecting = (async () => {
+        for await (const event of handle!.events()) {
+          events.push(event);
+          if (event.type === 'done') return;
+        }
+      })();
+      await handle.send({ type: 'user', content: 'Ask which bot and continue independent work.' });
+      await vi.waitFor(() => expect(continueResponse).toBeDefined(), { timeout: 10_000 });
+      await vi.waitFor(() => expect(request.mock.calls.filter(([method]) => method === Method.TurnSteer)).toHaveLength(1));
+      const calls = request.mock.calls;
+      const steerCall = calls.findIndex(([method]) => method === Method.TurnSteer);
+      await request.mock.results[steerCall]!.value;
+      send(continueResponse!, answer, 2);
+      await collecting;
+      const text = orcaQuestionPolicyFeedback('fixture-turn', 'fixture-thread').input[0].text;
+      expect(requests.length).toBeGreaterThanOrEqual(2);
+      expect(requests.length).toBeLessThanOrEqual(3);
+      expect(requests.at(-1)!.input).toContainEqual(expect.objectContaining({
+        type: 'message', role: 'user', content: expect.arrayContaining([{ type: 'input_text', text }]),
+      }));
+      const echo = completedItems.find(item => item.type === 'userMessage' && isOrcaQuestionPolicyEcho(item.content));
+      expect(echo).toMatchObject({ type: 'userMessage', content: [expect.objectContaining({ type: 'text', text })] });
+      expect(events.filter(event => event.type === 'text').map(event => JSON.stringify(event.data)).join('')).not.toContain(text);
+      expect(resolve).not.toHaveBeenCalled();
+      expect(review).not.toHaveBeenCalled();
+      expect(calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+      return;
+    }
     const thread = await host.request<ThreadStartResponse>(Method.ThreadStart, {
       model: 'gpt-6-astra', modelProvider: 'mock', cwd: workingDir,
       approvalPolicy: 'never', sandbox: 'read-only',
@@ -107,7 +164,7 @@ stream_max_retries = 0
     }
     send(continueResponse!, answer, 2);
     await vi.waitFor(() => expect(completed).toBe(true), { timeout: 10_000 });
-    if (answerTiming !== 'during') {
+    if (answerTiming === 'after' || answerTiming === 'unanswered') {
       expect(requests).toHaveLength(2);
       await expect(host.request(Method.TurnSteer, {
         threadId: thread.thread.id, expectedTurnId: turn.turn.id, input: answerInput,
@@ -122,7 +179,11 @@ stream_max_retries = 0
     expect(blockingQuestions).not.toHaveBeenCalled();
     expect(completedStatuses).toEqual(answerTiming === 'after' ? ['completed', 'completed'] : ['completed']);
     expect(requests).toHaveLength(answerTiming === 'unanswered' ? 2 : 3);
-    if (answerTiming !== 'unanswered') expect(requests[2].input).toContainEqual(expect.objectContaining({ role: 'user', content: expect.arrayContaining([expect.objectContaining({ text: answerInput[0].text })]) }));
+    if (answerTiming !== 'unanswered') {
+      expect(requests[2].input).toContainEqual(expect.objectContaining({
+        role: 'user', content: expect.arrayContaining([expect.objectContaining({ text: answerInput[0].text })]),
+      }));
+    }
     expect(requests.at(-1)?.instructions).toEqual(requests[0].instructions);
     const prefix = (request: typeof requests[number]) => request.input
       .filter((item) => item.role === 'system' || item.role === 'developer')
@@ -130,6 +191,7 @@ stream_max_retries = 0
     expect(prefix(requests.at(-1)!)).toEqual(prefix(requests[0]));
   } finally {
     continueResponse?.destroy();
+    await handle?.close();
     await host?.shutdown();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));

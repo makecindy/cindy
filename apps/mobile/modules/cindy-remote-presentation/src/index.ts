@@ -1,5 +1,5 @@
 import { requireOptionalNativeModule } from "expo-modules-core";
-import type { AgentNetIceServer, AgentNetRtcRoute } from "@cindy/agent-net/portable";
+import type { AgentNetIceServer, AgentNetRtcIceTransportPolicy, AgentNetRtcRoute } from "@cindy/agent-net/portable";
 
 export type DeviceThermalState = "nominal" | "fair" | "serious" | "critical" | "unknown";
 
@@ -7,11 +7,16 @@ export type NativeRtcEvent = { id: string } & (
   | { type: "open" | "route"; route: AgentNetRtcRoute }
   | { type: "datagram"; frame: Uint8Array }
   | { type: "writable"; ok: boolean }
-  | { type: "closed" }
+  | { type: "closed"; reason?: string }
 );
 
 interface NativeAgentNetRtc {
   rtcOffer(id: string, servers: readonly AgentNetIceServer[]): Promise<string>;
+  rtcOfferWithPolicy?(
+    id: string,
+    servers: readonly AgentNetIceServer[],
+    iceTransportPolicy: AgentNetRtcIceTransportPolicy,
+  ): Promise<string>;
   rtcAnswer(id: string, sdp: string): Promise<void>;
   rtcSend(id: string, frame: Uint8Array): boolean;
   rtcClose(id: string): void;

@@ -1,4 +1,5 @@
 import { classifySyncErrorCode } from './syncErrorCode';
+import { DeviceLinkError } from '@cindy/device-link';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MAX_META_KEYS, sanitizeStructuredDiagnosticEvent } from '@cindy/maker-shared/diagnostic-events';
 import {
@@ -66,6 +67,44 @@ describe('structured diagnostic events', () => {
       expect(buildSyncFailureDiagnostic({ phase: 'pending', errorCode: classifySyncErrorCode(error) })?.meta).toMatchObject({ reason });
     }
     expect(buildSyncFailureDiagnostic({ phase: 'pending', errorCode: 'SYNC_ALICE' })?.meta).toMatchObject({ reason: 'SYNC_FAILED' });
+  });
+
+  it.each([
+    ['Encrypted transport required', 'SYNC_ENCRYPTION_REQUIRED'],
+    ['Untrusted transport mode', 'SYNC_UNTRUSTED_TRANSPORT'],
+    ['Transport disabled by current host policy', 'SYNC_TRANSPORT_DISABLED'],
+    ["channel 'device-link:subscribe' not allowed remotely", 'SYNC_CHANNEL_NOT_ALLOWED'],
+    ['Encrypted transport required by alice@example.com', 'SYNC_CHANNEL_NOT_ALLOWED'],
+  ])('separates transport refusals from channel denials without the original text: %s', (message, reason) => {
+    const errorCode = classifySyncErrorCode(new DeviceLinkError('CHANNEL_NOT_ALLOWED', message));
+    expect(queued(buildSyncFailureDiagnostic({ phase: 'subscription', errorCode, elapsedMs: 3487 })!)).toMatchObject({
+      code: 'SYNC_CHANNEL_NOT_ALLOWED',
+      message: 'sync phase failed',
+      meta: { source: 'recovery', phase: 'subscription', reason, elapsedMs: 3487 },
+    });
+  });
+
+  it('keeps the channel denial when reading the error message throws', () => {
+    const errorCode = classifySyncErrorCode({
+      code: 'CHANNEL_NOT_ALLOWED',
+      get message() { throw new Error('private'); },
+    });
+    expect(buildSyncFailureDiagnostic({ phase: 'subscription', errorCode })).toMatchObject({
+      code: 'SYNC_CHANNEL_NOT_ALLOWED',
+      meta: { phase: 'subscription', reason: 'SYNC_CHANNEL_NOT_ALLOWED' },
+    });
+  });
+
+  it('keeps a missing task distinguishable from an unrecognized projection failure', () => {
+    const report = (message: string) => buildSyncFailureDiagnostic({
+      phase: 'projection', errorCode: classifySyncErrorCode(new Error(message)),
+    });
+    expect(report('[NOT_FOUND] Session private-id not found')).toMatchObject({
+      code: 'SYNC_FAILED', meta: { phase: 'projection', reason: 'SYNC_NOT_FOUND' },
+    });
+    expect(report('unexpected private detail')).toMatchObject({
+      code: 'SYNC_FAILED', meta: { phase: 'projection', reason: 'SYNC_FAILED' },
+    });
   });
 
   it('maps render and uncaught JS errors with numeric frames and closed-enum context without free text', () => {
@@ -221,6 +260,15 @@ describe('structured diagnostic events', () => {
     ['connect-timeout', 'ICE_CONNECTION_FAILED', 'connect-timeout'],
     ['answer', 'RTC_SIGNALING_FAILED', 'answer'],
     ['offer', 'RTC_SIGNALING_FAILED', 'offer'],
+    ['transport', 'RTC_MEDIA_FALLBACK', 'transport'],
+    ['candidates', 'RTC_MEDIA_FALLBACK', 'candidates'],
+    ['answer-timeout', 'RTC_MEDIA_FALLBACK', 'answer-timeout'],
+    ['first-frame-timeout', 'RTC_MEDIA_FALLBACK', 'first-frame-timeout'],
+    ['setup', 'RTC_MEDIA_FALLBACK', 'setup'],
+    ['unsupported', 'RTC_MEDIA_FALLBACK', 'unsupported'],
+    ['capture-pending', 'RTC_MEDIA_FALLBACK', 'capture-pending'],
+    ['constructor', 'RTC_MEDIA_FALLBACK', 'other'],
+    [['transport'], 'RTC_MEDIA_FALLBACK', 'other'],
     ['/Users/alice/secret', 'RTC_MEDIA_FALLBACK', 'other'],
     [undefined, 'RTC_MEDIA_FALLBACK', 'other'],
   ])('classifies a remote desktop media fallback caused by %s', (reason, code, metaReason) => {
@@ -301,6 +349,7 @@ it('only sends bounded mobile health measurements through the existing structure
   }, 1);
   recordMobileHealth({
     code: 'MOBILE_RECOVERY_SLOW', action: 'subscribe', durationMs: 10000, connectMs: 2500.4, subscribeMs: 7500, contentMs: 0,
+    phase: 'write_reported', retryCount: 2,
   }, 2);
   recordMobileHealth({ code: 'MOBILE_LINK_TIMEOUT', durationMs: 12000 }, 3);
   const events = sink.mock.calls.map(([event]) => queued(event));
@@ -314,7 +363,10 @@ it('only sends bounded mobile health measurements through the existing structure
   });
   expect(events[2]).toMatchObject({
     category: 'sync-error',
-    meta: { appState: 'active', action: 'subscribe', durationMs: 10000, connectMs: 2500, subscribeMs: 7500, contentMs: 0 },
+    meta: {
+      appState: 'active', action: 'subscribe', durationMs: 10000, connectMs: 2500, subscribeMs: 7500, contentMs: 0,
+      phase: 'write_reported', retryCount: 2,
+    },
   });
   expect(JSON.stringify(events)).not.toContain('private');
 });
@@ -329,7 +381,11 @@ it('keeps every experience signal field through the sanitizer', () => {
       code: 'MOBILE_HEAP_GROWTH', heapGrowthMiBTotal: 420, heapMiBTotal: 910, foregroundElapsedMs: 900000,
       openedTaskCount: 9, ...heapContext,
     }, 'runtime-error', true],
-    [{ code: 'MOBILE_VOICE_CALL_DROPPED', action: 'host_offline', phase: 'reconnecting', durationMs: 65000 }, 'runtime-error', false],
+    [{
+      code: 'MOBILE_VOICE_CALL_DROPPED', action: 'microphone', phase: 'listening', durationMs: 3118,
+      stage: 'recovery_exhausted', reason: 'audio_session_failed', source: 'engine_configuration_changed',
+      capturedAudioMs: 0,
+    }, 'runtime-error', false],
     [{ code: 'MOBILE_VOICE_INPUT_FAILED', action: 'api_unauthenticated_401', phase: 'asr', durationMs: 800 }, 'runtime-error', false],
     [{ code: 'MOBILE_VOICE_RESULT_LOST', action: 'empty_transcript', phase: 'recognition', durationMs: 4200 }, 'runtime-error', false],
   ] as const;
