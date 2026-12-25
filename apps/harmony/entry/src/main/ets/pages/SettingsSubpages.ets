@@ -527,6 +527,7 @@ export struct ProviderSharesSheet {
   @State private providers: ShareableProvider[] = [];
   @State private createdLink: string = '';
   @State private failure: string = '';
+  @State private readFailure: string = '';
 
   aboutToAppear(): void {
     this.loadList();
@@ -537,7 +538,13 @@ export struct ProviderSharesSheet {
     this.loading = true;
     this.failure = '';
     try {
-      this.groups = await this.service.listProviderShares();
+      const groups: ProviderShareGroup[] = await this.service.listProviderShares();
+      this.groups = groups
+        .map((g: ProviderShareGroup): ProviderShareGroup =>
+          g.error ? (this.groups.find((old: ProviderShareGroup) => old.deviceId === g.deviceId) || g) : g)
+        .filter((g: ProviderShareGroup) => !g.error);
+      this.readFailure = groups.filter((g: ProviderShareGroup) => !!g.error)
+        .map((g: ProviderShareGroup) => g.deviceName + ': ' + g.error).join('\n');
       if (this.selectedShare) {
         const sid = this.selectedShare.shareId;
         const did = this.selectedShare.deviceId;
@@ -556,6 +563,7 @@ export struct ProviderSharesSheet {
     if (!this.service) return;
     this.pickDeviceId = group.deviceId;
     this.pickDeviceName = group.deviceName;
+    this.providers = [];
     this.createdLink = '';
     this.subpage = 'pick';
     this.busy = true;
@@ -633,13 +641,16 @@ export struct ProviderSharesSheet {
       if (this.failure) {
         Text(this.failure).fontSize(13 * this.uiScale).fontColor($r('app.color.danger')).width('100%')
       }
+      if (this.readFailure && this.subpage !== 'pick') {
+        Text(this.readFailure).fontSize(13 * this.uiScale).fontColor($r('app.color.danger')).width('100%')
+      }
 
       if (this.loading && !this.groups.length) {
         LoadingProgress().width(24).height(24).margin(12)
       } else if (this.subpage === 'list') {
         Scroll() {
           Column({ space: 14 }) {
-            if (!this.groups.length) {
+            if (!this.groups.length && !this.readFailure) {
               Text($r('app.string.provider_shares_empty')).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).padding(12)
             }
             ForEach(this.groups, (group: ProviderShareGroup) => {
@@ -682,7 +693,7 @@ export struct ProviderSharesSheet {
               Text($r('app.string.provider_shares_none')).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).padding(8)
             } else {
               ForEach(this.providers, (p: ShareableProvider) => {
-                OptionRow({ label: p.name, value: p.kind, control: 'pshare-pick-' + p.id,
+                OptionRow({ label: p.name, value: '', control: 'pshare-pick-' + p.id,
                   action: () => { this.createLink(p.id); } })
               }, (p: ShareableProvider) => p.id)
             }

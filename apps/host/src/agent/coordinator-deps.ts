@@ -4,7 +4,7 @@ import { queuedSendClientIds, retainQueuedBatchCallbacks } from '../../../deskto
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { discardPeerInboxQueuedInput } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.js';
-import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { shouldTouchInputActivity, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
 import { recordSessionTurnInboxPolicy } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
@@ -64,7 +64,10 @@ export interface HostCoordinatorQueueDeps {
   getOrca?: () => HostOrca | null;
   getLocalDeviceId?(): string | null;
   getTaskRuntimePlugins?(): Pick<Deps, 'screenUserMessage' | 'onUserMessageBlocked' | 'onUserMessageRewritten'> | null;
-  getMaker(): { getSession(sessionId: string): LiveSession | undefined } | null | undefined;
+  getMaker(): {
+    getSession(sessionId: string): LiveSession | undefined;
+    getAgentAuthState?(agentKind: 'codex', options?: { retrySharedLink?: boolean }): Promise<{ authenticated: boolean; authSource?: string; [key: string]: unknown }>;
+  } | null | undefined;
   readSession(sessionId: string): Promise<{
     sdkSessionId?: string | null;
     workingDir?: string | null;
@@ -75,9 +78,12 @@ export interface HostCoordinatorQueueDeps {
     orcaRemoteLead?: string | null;
     source?: string | null;
     agentDeviceId?: string | null;
+    providerId?: string | null;
     remoteHostId?: string | null;
     status?: string | null;
   }>;
+  groupDeviceMember?(sessionId: string, row: { providerId?: string | null; agentDeviceId?: string | null;
+    remoteHostId?: string | null; status?: string | null }): boolean;
   persistMessage?: Deps['createUserMessage'];
   touchUserSend?: Deps['touchUserSend'];
   interactions?: { pending(sessionId: string): unknown[] | undefined } | null;
@@ -131,6 +137,7 @@ export interface HostCoordinatorContext {
   mayStartQueuedDispatch(id: string): boolean;
   noteAborting(sessionId: string, aborting: Promise<void>): void;
   publish: Deps['emitProjection'];
+  publishAuthStateChanged?(payload: Record<string, unknown>): void;
   persist: NonNullable<Deps['persistQueueSnapshot']>;
   flushed: NonNullable<Deps['awaitQueuePersistence']>;
   loadQueueSnapshot: Deps['loadQueueSnapshot'];
@@ -159,6 +166,14 @@ type HostCoordinatorDeps = Omit<AgentInputCoordinatorDeps, 'abortSession'> & {
 
 export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinatorDeps {
   const { deps, executor } = ctx;
+  const failWaitingScheduledRun = (id: string) => {
+    const coordinator = ctx.coordinator();
+    const { schedulerAutoResume } = ctx.autoResume;
+    const startupRetryInFlight = !coordinator.getProjection(id).recovery && !coordinator.hasActiveDispatchedTurn(id)
+      && coordinator.hasQueuedItemWhere(id, item => !item.autoResume && item.origin?.kind === 'scheduler'
+        && !!item.origin.runId && schedulerAutoResume.isPending(id, item.origin.runId));
+    if (!startupRetryInFlight) schedulerAutoResume.fail(id);
+  };
   const finalizeUndispatchedClaimedRetry = (id: string, item: AgentInputQueuedMessage, disposition: 'cancelled' | 'failed') =>
     disposition === 'failed'
       ? ctx.autoResume.autoResumeBookkeeping.surfaceSuppressedErrorForRetry(id, item.clientId)
@@ -187,7 +202,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
               if (row?.orcaRole === 'worker' || parseOrcaRemoteLead(row?.orcaRemoteLead)) ctx.workerInputs.add(createOpts);
               else ctx.workerInputs.delete(createOpts);
             }
-            if (ctx.remoteStartupRecovery && row && isScheduledDeviceAgentTask(row) && typeof row.agentDeviceId === 'string' && row.agentDeviceId.length > 0) {
+            if (ctx.remoteStartupRecovery && row && (isScheduledDeviceAgentTask(row) || deps.groupDeviceMember?.(id, row) === true) && typeof row.agentDeviceId === 'string' && row.agentDeviceId.length > 0) {
               scheduledRemoteDeviceId = row.agentDeviceId;
             }
           }
@@ -233,6 +248,12 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     getTurnGeneration: id => deps.getMaker()?.getSession(id)?.getTurnGeneration?.() ?? null,
     getTurnSessionIdentity: id => (deps.getMaker()?.getSession(id) as object | undefined) ?? null,
     closeSessionForRebuild: async id => { await executor.closeRuntime(id); },
+    retryCodexSharedAuthLink: async () => {
+      const state = await deps.getMaker()?.getAgentAuthState?.('codex', { retrySharedLink: true });
+      if (state?.authenticated && state.authSource === 'oauth') {
+        ctx.publishAuthStateChanged?.({ agentKind: 'codex', ...state });
+      }
+    },
     getObservedCurrentTurnTerminal: id => deps.getMaker()?.getSession(id)?.getObservedCurrentTurnTerminal?.(),
     reconcileTurnIdle: executor.reconcileIdle,
     getAgentKind: id => (makerKind(deps.getMaker()?.getSession(id)?.agentKind) ?? null) as ReturnType<Deps['getAgentKind']>,
@@ -397,14 +418,18 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         deps.getOrca?.()?.handleRejectedInput(id, item.clientId, error, location);
       }
     },
-    onDispatchedUserTurn: (id, item, preVendorDispatchAt) => {
-      if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') void deps.touchSessionActivity?.(id, preVendorDispatchAt);
+    onDispatchedUserTurn: (id, item, preVendorDispatchAt, queueHeadAttemptToken) => {
+      if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id, preVendorDispatchAt);
       void settleTaskActionInput(item).catch(() => undefined);
       const attemptToken = ctx.autoResume.autoResumeAttemptToken(item);
       if (attemptToken !== null) ctx.autoResume.autoResumeBookkeeping.discardSuppressedError(id, attemptToken);
+      const runToken = item.autoResume ? attemptToken : queueHeadAttemptToken;
+      if (item.origin?.kind === 'scheduler' && item.origin.runId && runToken != null) {
+        ctx.autoResume.schedulerAutoResume.settleDispatched(id, item.origin.runId, runToken);
+      }
     },
     onSteerAccepted: (id, item) => {
-      if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') void deps.touchSessionActivity?.(id);
+      if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id);
       void settleTaskActionInput(item).catch(() => undefined);
       deps.getOrca?.()?.dispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
     },
@@ -415,6 +440,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (source === 'auto' && attemptToken !== undefined) bookkeeping.bindSuppressedErrorToClient(id, attemptToken, clientId);
       if (source === 'manual') {
         ctx.rollover()?.cancelRecovery(id);
+        ctx.autoResume.schedulerAutoResume.fail(id);
         ctx.autoResume.silentStopAutoResumeGuard.noteUserSend(id);
         ctx.autoResume.interruptedTurnAutoResumeGuard.noteUserSend(id);
       }
@@ -422,11 +448,13 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onUserEnqueue: id => {
       ctx.rollover()?.cancelRecovery(id);
       ctx.autoResume.autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(id);
+      failWaitingScheduledRun(id);
       publishUiSessionIntervention(id);
     },
     onAutomaticEnqueue: id => {
       ctx.rollover()?.cancelRecovery(id);
       ctx.autoResume.autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(id);
+      failWaitingScheduledRun(id);
       publishUiSessionIntervention(id);
     },
     getLastAssistantTranscriptUuid: id => executor.autoResumeHistory(id).getLastAssistantTranscriptUuid(id),
@@ -463,7 +491,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onScheduledStartupRejected: (id, item, message) => ctx.scheduleBridge().rejectStartup(id, item, message),
     scheduledModelFallbackAllowed: (id, item) => ctx.scheduleBridge().modelFallbackAllowed(id, item),
     onSchedulerQueueHeadRetryClaim: undefined,
-    bindSchedulerRetryDispatch: undefined,
+    bindSchedulerRetryDispatch: (id, runId, attemptToken, _clientId, _autoResume, turn) =>
+      ctx.autoResume.schedulerAutoResume.bindDispatch(id, runId, attemptToken, turn),
     onUserAction: (id) => {
       ctx.noteQuietArchiveUserAction(id);
       ctx.turnNotificationRegistry?.onUserAction(id);

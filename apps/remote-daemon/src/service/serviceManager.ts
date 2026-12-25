@@ -78,17 +78,48 @@ export async function installDaemonSupervisor(store: VersionedDaemonStore): Prom
   }
 }
 
+async function sameRuntimeBytes(runtime: string, source: string, size: number): Promise<boolean> {
+  const flags = constants.O_RDONLY | constants.O_NOFOLLOW;
+  const installed = await fs.open(runtime, flags);
+  let bundled: fs.FileHandle | undefined;
+  try {
+    bundled = await fs.open(source, flags);
+    const chunkSize = Math.min(size, 1024 * 1024);
+    const current = Buffer.allocUnsafe(chunkSize);
+    const expected = Buffer.allocUnsafe(chunkSize);
+    for (let offset = 0; offset < size; offset += chunkSize) {
+      const length = Math.min(chunkSize, size - offset);
+      const [left, right] = await Promise.all([
+        installed.read(current, 0, length, offset),
+        bundled.read(expected, 0, length, offset),
+      ]);
+      if (left.bytesRead !== length || right.bytesRead !== length) return false;
+      if (!current.subarray(0, length).equals(expected.subarray(0, length))) return false;
+    }
+    return true;
+  } finally {
+    await Promise.all([installed.close(), bundled?.close()]);
+  }
+}
+
 export async function installSupervisorRuntime(store: VersionedDaemonStore): Promise<string> {
   const name = process.platform === 'win32' ? 'node.exe' : 'node';
   const runtime = path.join(store.paths.stateDir, name);
   const source = path.join(store.paths.currentLink, 'native', name);
-  if (!(await fs.lstat(source)).isFile()) throw new Error('REMOTE_DAEMON_RUNTIME_INVALID');
-  if (process.platform === 'win32') {
-    const installed = await fs.lstat(runtime).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error;
-      return null;
-    });
-    if (installed?.isFile() && installed.size > 0) return runtime;
+  const bundled = await fs.lstat(source);
+  if (!bundled.isFile()) throw new Error('REMOTE_DAEMON_RUNTIME_INVALID');
+  const installed = await fs.lstat(runtime).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (installed?.isFile() && installed.size > 0) {
+    if (process.platform === 'win32') return runtime;
+    if (
+      installed.size === bundled.size &&
+      installed.nlink === 1 &&
+      (installed.mode & 0o7777) === 0o700 &&
+      await sameRuntimeBytes(runtime, source, bundled.size)
+    ) return runtime;
   }
   const temporary = runtime + '.' + process.pid + '.tmp';
   try {

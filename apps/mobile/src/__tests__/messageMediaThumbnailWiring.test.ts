@@ -13,7 +13,7 @@ describe('mobile message media thumbnail wiring', () => {
 
   it('seeds restored outbox identities before visible rows and authoritative queue captures', () => {
     const pendingItems = screenSource.slice(
-      screenSource.indexOf('const pendingSendItems = useMemo('),
+      screenSource.indexOf('const projectedSendItems = useMemo('),
       screenSource.indexOf('const messageListItems = useMemo('),
     );
     const seed = pendingItems.indexOf('rememberOutboxImagePreviews(');
@@ -126,9 +126,9 @@ describe('mobile message media thumbnail wiring', () => {
       rendererSource.indexOf('function MarkdownBody'),
       rendererSource.indexOf('function renderInline'),
     );
-    expect(markdownBody).toContain('const openMarkdownMedia = useMemo(() => onOpenPayload');
-    expect(markdownBody).toContain(': undefined, [onOpenPayload]);');
-    const mediaCallbackStart = markdownBody.indexOf('const openMarkdownMedia');
+    expect(markdownBody).toContain('const openMarkdownMedia = onOpenPayload ? openVideo : undefined;');
+    expect(markdownBody).toContain('onOpenMedia: openMarkdownMedia,');
+    const mediaCallbackStart = markdownBody.indexOf('const openVideo = useStableCallback(');
     const mediaCallbackEnd = markdownBody.indexOf(
       'const sessionLinkTitles = useMarkdownSessionLinkTitles(text);',
       mediaCallbackStart,

@@ -21,6 +21,7 @@ import { isUnknownRunNowOutcome } from '../../renderer/features/scheduler/lib/ru
 import { admitBillingMainWindowFrame } from '../billing/admission';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { markAppContentWindow } from '../windowFocusClassifier';
+import { isProviderShareHostProxyChannel } from '../host-window-adapters/providerShareHostProxyCore';
 
 const ENTRY = findHostIpcEntry('maker:side-chat:list:v1')!;
 const FINGERPRINT = hostIpcFingerprint(ENTRY);
@@ -449,6 +450,7 @@ describe('host IPC proxy', () => {
       let owner = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
       let pending = false;
       const deps = { ...pluginDelivery, isOwnerLocationChooser: () => false, isAppSessionBoundaryPending: () => false,
+        providerShare: { handles: isProviderShareHostProxyChannel },
         authManager: { getAuthState: () => ({ ownerBoundaryPending: pending }) }, projectWindowOwnerStamp: () => owner,
         ipcProxy: { invoke: async (...args: Parameters<typeof client.invoke>) => {
           const result = await client.invoke(...args);
@@ -778,6 +780,30 @@ describe('client-mode registration', () => {
     host.replies.push(() => ({ status: 404, body: { ok: false, error: { code: 'NOT_FOUND', message: 'Bot does not exist' } } }));
     await expect(handler(event('trusted'), 'companion')).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(host.ipc.map(call => call.body.args)).toEqual([['companion']]);
+  });
+
+  it.each([false, true])('reads public reviews once with the negotiated Host contract (v3=%s)', async v3 => {
+    const legacy = findHostIpcEntry('plugin-market:reviews:v2')!;
+    const current = findHostIpcEntry('plugin-market:reviews:v3')!;
+    const { host, fetch } = fakeHost();
+    host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    if (v3) host.offered.set(current.channel, hostIpcFingerprint(current));
+    const controller = new AbortController();
+    const stream = { id: 'stream', instance: host.instanceId, owner: host.auth, signal: controller.signal };
+    const proxy = createHostIpcProxy({
+      baseUrl: 'http://127.0.0.1:1', token: 'tok', instanceId: host.instanceId, fetch: fetch as unknown as typeof globalThis.fetch,
+      readOwner: () => host.auth, applyAuthState() {}, modelConnection: () => stream,
+    });
+    const page = { items: [], nextCursor: null, summary: { count: 0, average: null, distribution: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 } } };
+    host.replies.push(() => ({ status: 200, body: { ok: true, result: 'ticket' } }),
+      () => ({ status: 200, body: { ok: true, result: page } }));
+    try {
+      const args = [{ pluginId: 'test-plugin', serverRoot: 'https://example.test', ownerKey: 'owner', installedVersion: null }, null, true];
+      await expect(proxy.invoke(current, args, { id: 'window', signal: controller.signal })).resolves.toEqual(page);
+      expect(host.ipc).toHaveLength(2);
+      expect(host.ipc[1].headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v3 ? current : legacy));
+      expect(host.ipc[1].body.args).toEqual(args);
+    } finally { controller.abort(); }
   });
 
   it('forwards market installations on the existing Host contract', async () => {
@@ -1423,4 +1449,35 @@ it.each([false, true])('drops a breakdown during a pending owner boundary at del
   boundaryPending = true;
   reply.resolve({ status: 200, body: { ok: true, result: null } });
   await result;
+});
+
+it('negotiates model-context-limit v2 for remote agentDeviceId targets and rejects legacy Host when agentDeviceId is set', async () => {
+  const v1 = findHostIpcEntry('maker:model-context-limit:set')!;
+  const v2 = findHostIpcEntry('maker:model-context-limit:set:v2')!;
+  const resultPayload = {
+    catalogDefault: 200_000,
+    catalogMax: 400_000,
+    verified: true,
+    override: 300_000,
+    effective: 300_000,
+    isCustomized: true,
+    compaction: { pct: 90, isCustomized: false },
+  };
+  const { host, proxy } = fakeHost();
+  host.offered.set(v1.channel, hostIpcFingerprint(v1));
+  host.offered.set(v2.channel, hostIpcFingerprint(v2));
+  host.replies.push(() => ({ status: 200, body: { ok: true, result: resultPayload } }));
+  await expect(proxy().invoke(v1, [{ providerId: 'share:s1', agent: 'claude-code', modelId: 'm1', agentDeviceId: 'dev-host' }, 300_000]))
+    .resolves.toEqual(resultPayload);
+  expect(host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v2));
+
+  const legacy = fakeHost();
+  legacy.host.offered.set(v1.channel, hostIpcFingerprint(v1));
+  await expect(legacy.proxy().invoke(v1, [{ providerId: 'share:s1', agent: 'claude-code', modelId: 'm1', agentDeviceId: 'dev-host' }, 300_000]))
+    .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  expect(legacy.host.ipc).toHaveLength(0);
+  legacy.host.replies.push(() => ({ status: 200, body: { ok: true, result: resultPayload } }));
+  await expect(legacy.proxy().invoke(v1, [{ providerId: 'anthropic', agent: 'claude-code', modelId: 'm1' }, 300_000]))
+    .resolves.toEqual(resultPayload);
+  expect(legacy.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v1));
 });

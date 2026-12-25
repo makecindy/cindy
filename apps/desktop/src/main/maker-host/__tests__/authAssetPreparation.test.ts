@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   fingerprint: 'fp-1',
   readFingerprint: vi.fn(),
   projectionHome: '',
+  homeDir: '',
   logs: [] as Array<{ level: string; scope: string; warning?: unknown }>,
 }));
 vi.mock('electron', () => ({ app: { getPath: () => '', getAppPath: () => '', isPackaged: true }, safeStorage: {} }));
@@ -26,6 +27,19 @@ vi.mock('../../appSessionState.js', async (original) => ({
   isAppSessionBoundaryPending: () => state.boundary,
 }));
 vi.mock('../codex-global-plugins.js', () => ({ prepareCodexGlobalPluginsBridge: state.bridge }));
+vi.mock('../codex-global-rules.js', async (original) => {
+  const actual = await original<typeof import('../codex-global-rules.js')>();
+  return {
+    ...actual,
+    prepareCodexGlobalRulesCopy: (
+      codexHome: string,
+      opts?: { homeDir?: string; sourceCodexHome?: string },
+    ) => actual.prepareCodexGlobalRulesCopy(
+      codexHome,
+      state.homeDir && !opts?.homeDir && !opts?.sourceCodexHome ? { ...opts, homeDir: state.homeDir } : opts,
+    ),
+  };
+});
 vi.mock('../codex-global-skills.js', async (original) => ({
   ...await original<typeof import('../codex-global-skills.js')>(),
   prepareCodexGlobalSkillsLinks: state.codexLinks,
@@ -80,6 +94,7 @@ beforeEach(() => {
   state.codexLinks.mockReset().mockResolvedValue({ changed: false, sources: [], warnings: [] });
   state.managedSkills = [];
   state.fingerprint = 'fp-1';
+  state.homeDir = '';
   state.readFingerprint.mockReset();
   state.logs = [];
 });
@@ -449,5 +464,131 @@ describe('asset preparation boundaries', () => {
     state.owner.generation += 1;
     await adapter.ensureGlobalCodexSkillsForListing();
     expect(state.codexLinks).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('isolated OpenAI subscription account global rules', () => {
+  const accountId = 'cindy-0123456789ab-11111111-1111-4111-8111-111111111111';
+
+  function makeAccount(configDir: string, assertCurrent = vi.fn()) {
+    return {
+      id: 'cindy-0123456789ab:openai:office',
+      configDir,
+      defaultProfile: false,
+      assertCurrent,
+      readState: async () => ({ authenticated: true }),
+    };
+  }
+
+  it('copies, updates, and removes managed rules for an independent pool account', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-isolated-pool-rules-'));
+    const homeDir = path.join(root, 'home');
+    const sourceDir = path.join(homeDir, '.codex');
+    const configDir = path.join(homeDir, `.codex-${accountId}`);
+    mkdirSync(sourceDir, { recursive: true });
+    state.homeDir = homeDir;
+    writeFileSync(path.join(sourceDir, 'AGENTS.md'), 'POOL-RULES-VERSION-ONE');
+    const assertCurrent = vi.fn();
+    const account = makeAccount(configDir, assertCurrent);
+    const adapter = new DesktopCodexAuthAdapter();
+    try {
+      expect(await adapter.getAuthEnv({ nativeSubscriptionAccount: account }))
+        .toEqual({ CODEX_HOME: configDir });
+      expect(readFileSync(path.join(configDir, 'AGENTS.md'), 'utf8')).toBe('POOL-RULES-VERSION-ONE');
+      expect(existsSync(path.join(configDir, 'AGENTS.md.xdt-managed'))).toBe(true);
+      expect(assertCurrent.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+      writeFileSync(path.join(sourceDir, 'AGENTS.md'), 'POOL-RULES-VERSION-TWO-UPDATED');
+      await adapter.getAuthEnv({ nativeSubscriptionAccount: account });
+      expect(readFileSync(path.join(configDir, 'AGENTS.md'), 'utf8')).toBe('POOL-RULES-VERSION-TWO-UPDATED');
+      expect(existsSync(path.join(configDir, 'AGENTS.md.xdt-managed'))).toBe(true);
+
+      rmSync(path.join(sourceDir, 'AGENTS.md'));
+      await adapter.getAuthEnv({ nativeSubscriptionAccount: account });
+      expect(existsSync(path.join(configDir, 'AGENTS.md'))).toBe(false);
+      expect(existsSync(path.join(configDir, 'AGENTS.md.xdt-managed'))).toBe(false);
+    } finally {
+      state.homeDir = '';
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('copies, updates, and removes managed AGENTS.override.md copies for an independent pool account', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-isolated-pool-override-'));
+    const homeDir = path.join(root, 'home');
+    const sourceDir = path.join(homeDir, '.codex');
+    const configDir = path.join(homeDir, `.codex-${accountId}`);
+    mkdirSync(sourceDir, { recursive: true });
+    state.homeDir = homeDir;
+    writeFileSync(path.join(sourceDir, 'AGENTS.override.md'), 'POOL-OVERRIDE-ONE');
+    const account = makeAccount(configDir);
+    const adapter = new DesktopCodexAuthAdapter();
+    try {
+      await adapter.getAuthEnv({ nativeSubscriptionAccount: account });
+      expect(readFileSync(path.join(configDir, 'AGENTS.override.md'), 'utf8')).toBe('POOL-OVERRIDE-ONE');
+      expect(existsSync(path.join(configDir, 'AGENTS.override.md.xdt-managed'))).toBe(true);
+
+      writeFileSync(path.join(sourceDir, 'AGENTS.override.md'), 'POOL-OVERRIDE-TWO-UPDATED');
+      await adapter.getAuthEnv({ nativeSubscriptionAccount: account });
+      expect(readFileSync(path.join(configDir, 'AGENTS.override.md'), 'utf8')).toBe('POOL-OVERRIDE-TWO-UPDATED');
+
+      rmSync(path.join(sourceDir, 'AGENTS.override.md'));
+      await adapter.getAuthEnv({ nativeSubscriptionAccount: account });
+      expect(existsSync(path.join(configDir, 'AGENTS.override.md'))).toBe(false);
+      expect(existsSync(path.join(configDir, 'AGENTS.override.md.xdt-managed'))).toBe(false);
+    } finally {
+      state.homeDir = '';
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps unmarked user rules in an independent pool account home', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-isolated-pool-user-rules-'));
+    const homeDir = path.join(root, 'home');
+    const sourceDir = path.join(homeDir, '.codex');
+    const configDir = path.join(homeDir, `.codex-${accountId}`);
+    mkdirSync(sourceDir, { recursive: true });
+    mkdirSync(configDir, { recursive: true });
+    state.homeDir = homeDir;
+    writeFileSync(path.join(sourceDir, 'AGENTS.md'), 'GLOBAL BASE RULES');
+    writeFileSync(path.join(sourceDir, 'AGENTS.override.md'), 'GLOBAL OVERRIDE RULES');
+    writeFileSync(path.join(configDir, 'AGENTS.md'), 'LOCAL USER BASE RULES');
+    writeFileSync(path.join(configDir, 'AGENTS.override.md'), 'LOCAL USER OVERRIDE RULES');
+    const adapter = new DesktopCodexAuthAdapter();
+    try {
+      await adapter.getAuthEnv({ nativeSubscriptionAccount: makeAccount(configDir) });
+      expect(readFileSync(path.join(configDir, 'AGENTS.md'), 'utf8')).toBe('LOCAL USER BASE RULES');
+      expect(readFileSync(path.join(configDir, 'AGENTS.override.md'), 'utf8')).toBe('LOCAL USER OVERRIDE RULES');
+      expect(existsSync(path.join(configDir, 'AGENTS.md.xdt-managed'))).toBe(false);
+      expect(existsSync(path.join(configDir, 'AGENTS.override.md.xdt-managed'))).toBe(false);
+    } finally {
+      state.homeDir = '';
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not write into the user Codex home or unmanaged directories', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-isolated-pool-skip-'));
+    const homeDir = path.join(root, 'home');
+    const userCodexHome = path.join(homeDir, '.codex');
+    mkdirSync(userCodexHome, { recursive: true });
+    state.homeDir = homeDir;
+    writeFileSync(path.join(userCodexHome, 'AGENTS.md'), 'USER CODEX RULES');
+    const unknownDir = path.join(root, '.codex-cindy-0123456789ab-not-a-uuid');
+    mkdirSync(unknownDir, { recursive: true });
+    const adapter = new DesktopCodexAuthAdapter();
+    try {
+      await adapter.getAuthEnv({ nativeSubscriptionAccount: makeAccount(userCodexHome) });
+      expect(readFileSync(path.join(userCodexHome, 'AGENTS.md'), 'utf8')).toBe('USER CODEX RULES');
+      expect(existsSync(path.join(userCodexHome, 'AGENTS.md.xdt-managed'))).toBe(false);
+      expect(existsSync(path.join(userCodexHome, 'AGENTS.override.md'))).toBe(false);
+
+      await adapter.getAuthEnv({ nativeSubscriptionAccount: makeAccount(unknownDir) });
+      expect(existsSync(path.join(unknownDir, 'AGENTS.md'))).toBe(false);
+      expect(existsSync(path.join(unknownDir, 'AGENTS.md.xdt-managed'))).toBe(false);
+    } finally {
+      state.homeDir = '';
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

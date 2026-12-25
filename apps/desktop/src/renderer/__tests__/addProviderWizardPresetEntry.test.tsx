@@ -2450,7 +2450,14 @@ describe('speech models in the existing provider wizard', () => {
     await enter('openai-api', true);
     const recommended = await screen.findByRole('checkbox', { name: /gpt-4o-mini-tts/i });
     expect((recommended as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByRole('checkbox', { name: /tts-1(?!-hd)/i }) as HTMLInputElement).checked).toBe(false);
+    const tts1 = screen.getByRole('checkbox', { name: /tts-1(?!-hd)/i }) as HTMLInputElement;
+    expect(tts1.checked).toBe(false);
+    expect(
+      within(recommended.closest('label')!).getByText('settings.providers.speechSetup.openAiSpeechRetirementNotice'),
+    ).toBeTruthy();
+    expect(
+      within(tts1.closest('label')!).getByText('settings.providers.speechSetup.openAiSpeechRetirementNotice'),
+    ).toBeTruthy();
     fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
     await waitFor(() => expect(createCustomProvider).toHaveBeenCalled());
     const config = vi.mocked(createCustomProvider).mock.calls[0][0];
@@ -2459,6 +2466,50 @@ describe('speech models in the existing provider wizard', () => {
     expect(config.runtimes.codex?.models.some(model => model.id === 'tts-1')).toBe(false);
     expect(updateCustomProvider).not.toHaveBeenCalled();
   });
+  it('shows the retirement notice for dated gpt-4o-mini-tts snapshots and omits it for non-OpenAI speech presets', async () => {
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true,
+      models: [
+        { id: 'gpt-4o-mini-tts', name: 'GPT-4o Mini TTS' },
+        { id: 'gpt-4o-mini-tts-2025-12-15', name: 'GPT-4o Mini TTS (2025-12-15)' },
+        { id: 'tts-1', name: 'TTS-1' },
+      ],
+    });
+    await enter('openai-api', true);
+    const speechRegion = screen.getByRole('region', { name: 'settings.providers.speechSetup.title' });
+    fireEvent.click(within(speechRegion).getByText('settings.providers.speechSetup.more'));
+    const dated = within(speechRegion).getByRole('checkbox', { name: /gpt-4o-mini-tts-2025-12-15/i });
+    expect(
+      within(dated.closest('label')!).getByText('settings.providers.speechSetup.openAiSpeechRetirementNotice'),
+    ).toBeTruthy();
+    for (const keptId of ['tts-1', 'tts-1-hd']) {
+      const keptRow = within(speechRegion).getByTitle(keptId).closest('label')!;
+      expect(
+        within(keptRow).getByText('settings.providers.speechSetup.openAiSpeechRetirementNotice'),
+      ).toBeTruthy();
+    }
+
+    cleanup();
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: false });
+    await enter('elevenlabs-api');
+    expect(screen.queryByText('settings.providers.speechSetup.openAiSpeechRetirementNotice')).toBeNull();
+  });
+  it('does not attach OpenAI notices to the same IDs discovered from another service', async () => {
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true,
+      models: [
+        { id: 'gpt-4o-mini-tts', name: 'Shared voice', discoveredMetadata: { mode: 'audio_speech' } },
+        { id: 'tts-1', name: 'Another voice', discoveredMetadata: { mode: 'audio_speech' } },
+      ],
+    });
+    await enter('elevenlabs-api');
+    const region = screen.getByRole('region', { name: 'settings.providers.speechSetup.title' });
+    fireEvent.click(within(region).getByText('settings.providers.speechSetup.more'));
+    expect(within(region).getByTitle('gpt-4o-mini-tts')).toBeTruthy();
+    expect(within(region).getByTitle('tts-1')).toBeTruthy();
+    expect(within(region).queryByText('settings.providers.speechSetup.openAiSpeechRetirementNotice')).toBeNull();
+  });
+
   it('supports ElevenLabs discovery and explicit false revokes a recommended offline TTS model', async () => {
     vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: true, models: parseModelsListResponse([
       { model_id: 'eleven_flash_v2_5', can_do_text_to_speech: false },
@@ -2755,6 +2806,55 @@ describe('existing connection speech additions', () => {
     expect(updateCustomProvider).not.toHaveBeenCalled();
     expect(createCustomProvider).not.toHaveBeenCalled();
   });
+  it('omits the retirement notice for a non-OpenAI upstream that discovers gpt-4o-mini-tts', async () => {
+    const elevenProvider = {
+      ...buildUserProvider({
+        id: 'my-eleven',
+        name: 'Eleven connection',
+        runtimes: {
+          codex: { baseUrl: 'https://api.elevenlabs.io/v1', wireProtocol: 'openai-chat', models: [] },
+        },
+      }),
+      connected: true,
+    } as ProviderView;
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true,
+      models: [{ id: 'gpt-4o-mini-tts', name: 'GPT-4o Mini TTS', discoveredMetadata: { mode: 'audio_speech' } }],
+    });
+
+    render(<AddSpeechModelsDialog provider={elevenProvider} onClose={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.click(await screen.findByText('settings.providers.speechSetup.more'));
+    const choice = await screen.findByRole('checkbox', { name: /gpt-4o-mini-tts/i });
+
+    expect(
+      within(choice.closest('label')!).queryByText('settings.providers.speechSetup.openAiSpeechRetirementNotice'),
+    ).toBeNull();
+  });
+
+  it('warns on retiring OpenAI speech choices without changing checked models', async () => {
+    const openaiProvider = { ...buildUserProvider({ id: 'my-openai', name: 'OpenAI connection', runtimes: {
+      codex: { baseUrl: 'https://api.openai.com/v1', wireProtocol: 'openai-responses', models: [
+        { id: 'gpt-5.4', name: 'GPT-5.4', defaultEnabled: true },
+      ] },
+    } }), connected: true } as ProviderView;
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: false });
+    render(<AddSpeechModelsDialog provider={openaiProvider} onClose={vi.fn()} onSaved={vi.fn()} />);
+    const recommended = await screen.findByRole('checkbox', { name: /gpt-4o-mini-tts/i });
+    expect((recommended as HTMLInputElement).checked).toBe(true);
+    expect(
+      within(recommended.closest('label')!).getByText('settings.providers.speechSetup.openAiSpeechRetirementNotice'),
+    ).toBeTruthy();
+    const tts1 = screen.getByRole('checkbox', { name: /tts-1(?!-hd)/i }) as HTMLInputElement;
+    expect(tts1.checked).toBe(false);
+    expect(
+      within(tts1.closest('label')!).getByText('settings.providers.speechSetup.openAiSpeechRetirementNotice'),
+    ).toBeTruthy();
+
+    cleanup();
+    render(<AddSpeechModelsDialog provider={provider} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await screen.findByRole('checkbox', { name: /speech-2.8-turbo/ });
+    expect(screen.queryByText('settings.providers.speechSetup.openAiSpeechRetirementNotice')).toBeNull();
+  });
 });
 
 describe('general manual fallback beside speech suggestions', () => {
@@ -2782,6 +2882,25 @@ describe('general manual fallback beside speech suggestions', () => {
       expect(saved.find(model => model.id === 'my-new-chat-model')?.mode).toBeUndefined();
     },
   );
+  it('adds a typed model only after the input method has committed its text', async () => {
+    window.electronAPI.maker.listProviderPresets = vi.fn(async () => ({ presets: [{
+      id: 'empty-mixed-api', name: 'Relay', runtimes: { codex: { baseUrl: 'https://relay.example/v1', models: [] } },
+    }] }));
+    renderWizard('empty-mixed-api');
+    fireEvent.change(await screen.findByPlaceholderText('sk-…'), { target: { value: 'fake-test-key' } });
+    fireEvent.click(screen.getByText('settings.providers.wizard.next'));
+    const input = await screen.findByPlaceholderText('settings.providers.wizard.manualModelPlaceholder') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'qwen ma x' } });
+    expect(fireEvent.keyDown(input, { key: 'Enter', isComposing: true })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })).toBe(true);
+    expect(input.value).toBe('qwen ma x');
+    fireEvent.change(input, { target: { value: 'qwen-max' } });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 });
+    expect(input.value).toBe('');
+    fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    expect(vi.mocked(createCustomProvider).mock.calls[0][0].runtimes.codex!.models.map(model => model.id)).toEqual(['qwen-max']);
+  });
   it.each(['elevenlabs', 'speech-only'] as const)('does not offer a chat fallback in %s setup', async (kind) => {
     window.electronAPI.maker.listProviderPresets = vi.fn(async () => ({ presets: [{
       id: 'empty-api', name: 'Empty API', runtimes: { codex: {

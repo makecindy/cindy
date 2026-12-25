@@ -34,6 +34,45 @@ export interface MobileHistoryAnchorPendingCorrection {
 
 export type MobileHistoryAnchorCorrectionStatus = 'acknowledged' | 'missed' | 'waiting';
 
+export interface AndroidHistoryPrependStage {
+  generation: number;
+  phase: 'disabling-mvcp' | 'committing';
+  forcedAfterCap?: boolean;
+}
+
+export interface AndroidHistoryPrependStageInput {
+  usesAppOwnedAnchor: boolean;
+  hasActiveTransaction: boolean;
+  transactionGeneration: number;
+  pageCommitted: boolean;
+  startProgressKey: string | null;
+  incomingProgressKey: string | null;
+  stage: AndroidHistoryPrependStage | null;
+  hasCommittedSnapshot: boolean;
+  snapshotMatchesViewport: boolean;
+  committedItemCount: number;
+  incomingItemCount: number;
+  initialAnchorDone: boolean;
+  hasFocusedItem: boolean;
+  userInitiated: boolean;
+  nearBottom: boolean;
+  hasUnfollowedFreshLocalSend: boolean;
+}
+
+export interface AndroidHistoryPrependMvcpDisableInput {
+  usesAppOwnedAnchor: boolean;
+  hasActiveTransaction: boolean;
+  transactionGeneration: number;
+  stage: AndroidHistoryPrependStage | null;
+  holdingPrepend: boolean;
+  incomingItemCount: number;
+  initialAnchorDone: boolean;
+  hasFocusedItem: boolean;
+  userInitiated: boolean;
+  nearBottom: boolean;
+  hasUnfollowedFreshLocalSend: boolean;
+}
+
 export interface MobileHistoryTopOffsetState {
   contentLength: number;
   data: readonly unknown[];
@@ -48,6 +87,51 @@ const MOBILE_HISTORY_SHORT_LIST_TOLERANCE = 2;
 
 export function mobileHistoryPrependUsesAppOwnedAnchor(platformOS: string): boolean {
   return platformOS === 'android';
+}
+
+export function shouldStageAndroidHistoryPrepend(
+  input: AndroidHistoryPrependStageInput,
+): boolean {
+  if (
+    !input.usesAppOwnedAnchor
+    || !input.hasActiveTransaction
+    || input.pageCommitted
+    || input.incomingProgressKey === input.startProgressKey
+    || !input.hasCommittedSnapshot
+    || !input.snapshotMatchesViewport
+    || input.committedItemCount <= 0
+    || input.incomingItemCount <= 0
+    || !input.initialAnchorDone
+    || input.hasFocusedItem
+    || (input.userInitiated && input.nearBottom)
+    || input.hasUnfollowedFreshLocalSend
+  ) {
+    return false;
+  }
+  return input.stage === null
+    || (input.stage.generation === input.transactionGeneration
+      && input.stage.phase === 'disabling-mvcp');
+}
+
+export function shouldDisableAndroidHistoryPrependNativeMvcp(
+  input: AndroidHistoryPrependMvcpDisableInput,
+): boolean {
+  if (
+    !input.usesAppOwnedAnchor
+    || !input.hasActiveTransaction
+    || !input.stage
+    || input.stage.generation !== input.transactionGeneration
+  ) {
+    return false;
+  }
+  if (input.stage.phase === 'disabling-mvcp') {
+    return input.holdingPrepend;
+  }
+  return input.incomingItemCount > 0
+    && input.initialAnchorDone
+    && !input.hasFocusedItem
+    && !(input.userInitiated && input.nearBottom)
+    && !input.hasUnfollowedFreshLocalSend;
 }
 
 export function mobileHistoryAnchorCorrectionStatus(
