@@ -5,6 +5,7 @@ import {
   safeJsErrorBundleSource,
   safeJsErrorComponent,
   safeJsErrorReason,
+  type JsErrorFrames,
   type JsErrorComponent,
 } from "./diagnosticEvents";
 import { safeCrashScene, safeProcessEvidence } from "./androidCrashEvidence";
@@ -69,7 +70,7 @@ export interface NativeCrashRecord {
 export const LAUNCH_JS_CRASH_STAGES = ["launch", "runtime"] as const;
 export type LaunchJsCrashStage = (typeof LAUNCH_JS_CRASH_STAGES)[number];
 
-export interface LaunchJsCrashRecord {
+export interface LaunchJsCrashRecord extends JsErrorFrames {
   id: string;
   timestampMs: number;
   kind: (typeof JS_ERROR_KINDS)[number];
@@ -78,12 +79,6 @@ export interface LaunchJsCrashRecord {
   component?: JsErrorComponent;
   reason?: string;
   source?: string;
-  line1?: number;
-  column1?: number;
-  line2?: number;
-  column2?: number;
-  line3?: number;
-  column3?: number;
   autoReported: boolean;
 }
 

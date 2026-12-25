@@ -8,6 +8,7 @@ import {
   normalizeOrcaDeviceId,
   normalizeOrcaWorkerLabel,
   normalizeOrcaWorkerRole,
+  orcaDispatchToolFromCall,
   orcaLeadSessionKey,
   orcaWorkerSessionTitle,
   orcaWorkerSlotState,
@@ -239,5 +240,35 @@ describe('orca team shared helpers', () => {
     expect(getActiveOrcaWorkersForLead(index, { id: 'lead-1', deviceLinkDeviceId: 'dev-b' }, 'dev-self')).toEqual([
       { sessionId: 'w-other-dev', deviceId: 'dev-b' },
     ]);
+  });
+
+  it('unwraps only strict cindy_orca call_tool envelopes in orcaDispatchToolFromCall', () => {
+    expect(orcaDispatchToolFromCall('mcp__cindy_orca__call_tool', {
+      name: 'send_to_worker',
+      args: { target_session_id: 'w-1', message: 'go' },
+    })).toEqual({
+      tool: 'send_to_worker',
+      input: { target_session_id: 'w-1', message: 'go' },
+    });
+    expect(orcaDispatchToolFromCall('mcp:cindy_orca:call_tool', {
+      name: 'create_workers',
+      args: { workers: [] },
+    })).toEqual({
+      tool: 'create_workers',
+      input: { workers: [] },
+    });
+    expect(orcaDispatchToolFromCall('mcp__cindy_orca__call_tool', {
+      name: 'send_to_worker',
+      args: { target_session_id: 'w-1' },
+      extra: true,
+    })).toBeUndefined();
+    expect(orcaDispatchToolFromCall('mcp__cindy_orca__call_tool', {
+      name: ' send_to_worker',
+      args: {},
+    })).toBeUndefined();
+    expect(orcaDispatchToolFromCall('mcp__cindy_orca__call_tool', {
+      name: 'create_workers',
+      args: [],
+    })).toBeUndefined();
   });
 });

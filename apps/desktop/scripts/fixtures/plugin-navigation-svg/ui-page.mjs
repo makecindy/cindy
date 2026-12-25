@@ -4,6 +4,7 @@ export default {
   name: 'plugin-navigation-svg', entry: './fixture.tsx',
   cases: {
     default: { about: 'Expanded and collapsed entries, selected backgrounds, More and Customize' },
+    unread: { about: 'Unread attention in expanded, collapsed and More navigation' },
     custom: { about: 'Selected background opposite to the sidebar theme, with reversed system appearance' },
     tabs: { about: 'Add Tab menu with a plugin navigation image' },
     motion: { about: 'Static by default, single hover playback, replay, and reduced motion' },
@@ -22,7 +23,6 @@ export default {
     'src/renderer/features/cc-agent/sidebar/SidebarInlineSearch': 'export const SidebarInlineSearch=()=>null;',
     'src/renderer/features/plugin/GhostPluginRoute': 'export const preloadPluginPage=()=>{};',
     'src/renderer/cindy-brain/PluginUiContributions': 'export const readPluginUiEntries=()=>[];export const PluginUiSlotControls=()=>null;',
-    'src/renderer/cindy-brain/ghostUnreadStore': 'export const useAnyGhostUnread=()=>false;',
     'src/renderer/features/right-sidebar/pluginPlacement': 'export const openPluginInWindow=()=>{};export const openPluginInSidebar=()=>{};export const resetPluginPlacementAndReturn=()=>{};export const resolvePluginOpenTarget=()=>"page";export const focusExistingPluginTab=()=>false;',
   },
   async check(page, ui) {
@@ -96,9 +96,21 @@ export default {
       return;
     }
     assert.ok(await page.locator('[aria-current="page"] img').count() >= 2);
+    const checkUnread = ui.case === 'unread' && ui.role === 'after';
+    const dot = '[class*="--card-status-done"]';
+    if (checkUnread) {
+      const unreadLabel = await ui.t('bots.avatarStatus.unread');
+      const entries = page.getByRole('button', { name: '工作台', exact: true });
+      assert.equal(await entries.locator(dot).count(), 2);
+      assert.deepEqual(await entries.evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-description'))), [
+        unreadLabel, unreadLabel,
+      ]);
+    }
     await ui.capture('row-rail-selected');
     await page.getByRole('button', { name: await ui.t('sidebar.navigation.more'), exact: false }).click();
-    await page.getByRole('menuitem', { name: /素材库/ }).locator('img').waitFor();
+    const assetLibrary = page.getByRole('menuitem', { name: /素材库/ });
+    await assetLibrary.locator('img').waitFor();
+    if (checkUnread) assert.equal(await assetLibrary.locator(dot).count(), 1);
     await ui.capture('more');
     await page.getByRole('menuitem', { name: await ui.t('sidebar.navigation.customize.title') }).click();
     await page.getByRole('dialog').locator('img').first().waitFor();

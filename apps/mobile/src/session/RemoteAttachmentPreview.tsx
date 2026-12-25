@@ -49,6 +49,8 @@ export interface ResolvedPreviewFile {
   url: string;
   mimeType?: string;
   size?: number;
+  isAvailable?(): boolean;
+  closeUnusedStream?(): void;
   protectLocalFile?(): () => void;
 }
 
@@ -160,7 +162,10 @@ export function RemoteAttachmentPreview(props: RemoteAttachmentProps) {
     try {
       if (signal?.aborted) throw new Error("ABORTED");
       const result = await resolver.current(controller.signal, forceRefresh);
-      if (controller.signal.aborted) throw new Error("ABORTED");
+      if (controller.signal.aborted) {
+        result.closeUnusedStream?.();
+        throw new Error("ABORTED");
+      }
       return result;
     } finally {
       requests.current.delete(controller);
@@ -308,7 +313,10 @@ function RemoteAttachmentBody({
     void resolver
       .current(abort.signal, refreshOnRetry.current)
       .then(async (value) => {
-        if (abort.signal.aborted) return;
+        if (abort.signal.aborted) {
+          value.closeUnusedStream?.();
+          return;
+        }
         releaseSource = value.protectLocalFile?.();
         setFile(value);
         if (mediaKind === 'audio') mobileDebugLog('debug', 'files', 'audio attachment source resolved', {

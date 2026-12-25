@@ -1,3 +1,4 @@
+import { ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, ORCA_WORKER_USER_QUESTION_HINT } from '@cindy/maker-shared/session-identity';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import fsp from 'node:fs/promises';
 import {
@@ -261,6 +262,7 @@ export interface RemoteHandleDeps {
   runtimeSelectionDeviceId?: string;
   sharedReconnectSendEvidence?(): SharedReconnectSendEvidence | undefined;
   getExecutorCwd?(): string;
+  isOrcaWorker?(): boolean;
   link?: RemoteAgentLink;
   client?: RemoteAgentRunClient;
   started: RemoteStartedInfo;
@@ -1016,6 +1018,9 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   }
 
   async function answerInteraction(request: InteractionRequest): Promise<RemoteAgentReply> {
+    if (request.kind === 'ask_user_question' && deps.isOrcaWorker?.()) {
+      return { type: 'error', error: { code: ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, message: ORCA_WORKER_USER_QUESTION_HINT } };
+    }
     if (!resolver) {
       const decision: InteractionDecision = request.kind === 'ask_user_question'
         ? { kind: 'ask_user_question', answers: {}, dismissed: true }
