@@ -26,6 +26,7 @@ import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionSt
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { resolveProjectsRoot } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
@@ -741,7 +742,7 @@ test('attached profile without handover enables collaboration and creates the fi
     { team_id: string; session_id: string; worktree_branch: string | null } | undefined;
   assert.deepEqual(keepWorker, { team_id: keep.teamId, session_id: keep.workerSessionId, worktree_branch: null });
   assert.deepEqual(sessionRow(f, keep.workerSessionId), {
-    status: 'active', workspace_kind: 'project', working_dir: f.workDir, project_dir: null,
+    status: 'active', workspace_kind: 'project', working_dir: normalizeWorkingDirForStorage(f.workDir), project_dir: null,
     worktree_path: null, orca_role: 'worker',
   });
   assert.equal(sessionRow(f, 'lead-http')?.orca_role, 'lead');
@@ -757,8 +758,8 @@ test('attached profile without handover enables collaboration and creates the fi
   assert.deepEqual(worktreeWorker, { team_id: worktree.teamId, session_id: worktree.workerSessionId });
   const worktreeSession = sessionRow(f, worktree.workerSessionId);
   assert.ok(worktreeSession?.working_dir);
-  assert.notEqual(worktreeSession.working_dir, f.workDir);
-  assert.equal(worktreeSession.worktree_path, worktreeSession.working_dir);
+  assert.notEqual(worktreeSession.working_dir, normalizeWorkingDirForStorage(f.workDir));
+  assert.equal(normalizeWorkingDirForStorage(worktreeSession.worktree_path), worktreeSession.working_dir);
   assert.equal(fs.existsSync(worktreeSession.working_dir), true);
   assert.equal(fs.existsSync(path.join(worktreeSession.working_dir, '.git')), true);
   const branch = git(worktreeSession.working_dir, 'rev-parse', '--abbrev-ref', 'HEAD');
@@ -777,7 +778,7 @@ test('attached profile without handover enables collaboration and creates the fi
   const pickedWorker = f.db.prepare('SELECT worktree_branch FROM orca_workers WHERE id = ?').get(picked.workerId) as
     { worktree_branch: string | null } | undefined;
   assert.equal(pickedWorker?.worktree_branch, null);
-  assert.equal(sessionRow(f, picked.workerSessionId)?.working_dir, selectedDir);
+  assert.equal(sessionRow(f, picked.workerSessionId)?.working_dir, normalizeWorkingDirForStorage(selectedDir));
   const history = JSON.parse(fs.readFileSync(path.join(f.profile, 'orca-worker-projects.json'), 'utf8')) as
     { byOwner?: Record<string, string[]> };
   assert.ok(history.byOwner?.['http-sharing-owner']?.includes(selectedDir));
@@ -814,7 +815,7 @@ test('attached profile creates projects from dialogue tasks at the default and a
     [{ sessionId: defaultDlg, name: 'DefaultProject', parentDir: defaultRoot.path }],
     f.doc,
   ) as { movedEntries: number; workingDir: string; session: { workingDir: string; projectDir: string | null } };
-  const expectedDefault = path.join(defaultRoot.path, 'DefaultProject');
+  const expectedDefault = normalizeWorkingDirForStorage(path.join(defaultRoot.path, 'DefaultProject'))!;
   assert.equal(defaultCreated.movedEntries, 2);
   assert.equal(defaultCreated.workingDir, expectedDefault);
   assert.equal(defaultCreated.session.workingDir, expectedDefault);
@@ -847,7 +848,7 @@ test('attached profile creates projects from dialogue tasks at the default and a
     [{ sessionId: customDlg, name: 'CustomProject', parentDir, remember: true }],
     { ...f.doc, pickedProject: parentPick },
   ) as { movedEntries: number; workingDir: string; session: { workingDir: string; projectDir: string | null } };
-  const expectedCustom = path.join(parentDir, 'CustomProject');
+  const expectedCustom = normalizeWorkingDirForStorage(path.join(parentDir, 'CustomProject'))!;
   assert.equal(created.movedEntries, 2);
   assert.equal(created.workingDir, expectedCustom);
   assert.equal(created.session.workingDir, expectedCustom);
