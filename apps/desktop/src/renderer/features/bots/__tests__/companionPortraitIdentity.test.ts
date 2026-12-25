@@ -21,11 +21,21 @@ const h = vi.hoisted(() => ({
   failures: new Map<string, number>(),
   reads: [] as string[],
   getImageDataCalls: 0,
+  decodeFailures: 0,
+  decodeCalls: 0,
+  canvasFailures: 0,
+  sampleFailures: 0,
+  failAtRead: new Map<string, number>(),
 }));
 
 vi.mock('@/lib/annotationBurnIn', () => ({
   loadImageSourceBase64: async (source: string) => {
     h.reads.push(source);
+    const readNumber = h.reads.filter((read) => read === source).length;
+    if (h.failAtRead.get(source) === readNumber) {
+      h.failAtRead.delete(source);
+      throw new Error('host image read failed');
+    }
     const remaining = h.failures.get(source) ?? 0;
     if (remaining > 0) {
       h.failures.set(source, remaining - 1);
@@ -66,6 +76,10 @@ class CanvasContext {
 
   getImageData(): { data: Uint8ClampedArray } {
     h.getImageDataCalls += 1;
+    if (h.sampleFailures > 0) {
+      h.sampleFailures -= 1;
+      throw new Error('sample failed');
+    }
     return { data: this.pixels };
   }
 }
@@ -80,7 +94,11 @@ class Canvas {
     this.height = height;
   }
 
-  getContext(): CanvasContext {
+  getContext(): CanvasContext | null {
+    if (h.canvasFailures > 0) {
+      h.canvasFailures -= 1;
+      return null;
+    }
     return this.context;
   }
 }
@@ -151,7 +169,17 @@ beforeEach(async () => {
   h.failures.clear();
   h.reads.length = 0;
   h.getImageDataCalls = 0;
+  h.decodeFailures = 0;
+  h.decodeCalls = 0;
+  h.canvasFailures = 0;
+  h.sampleFailures = 0;
+  h.failAtRead.clear();
   vi.stubGlobal('createImageBitmap', async (blob: Blob, options?: { resizeWidth?: number; resizeHeight?: number }) => {
+    h.decodeCalls += 1;
+    if (h.decodeFailures > 0) {
+      h.decodeFailures -= 1;
+      throw new Error('image decode failed');
+    }
     const bytes = Buffer.from(await blob.arrayBuffer());
     const width = options?.resizeWidth ?? 0;
     const height = options?.resizeHeight ?? 0;
@@ -222,6 +250,132 @@ describe('companion portrait identity', () => {
     expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 0 });
     await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
     expect(readsOf(url)).toBe(2);
+  });
+
+  it('retries a transient image decode failure after a remount', async () => {
+    const url = managedUrl(12);
+    h.sources.set(url, await storedPortrait());
+    h.decodeFailures = 1;
+
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 0 });
+    expect(readsOf(url)).toBe(1);
+    expect(h.decodeCalls).toBe(1);
+
+    await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    expect(readsOf(url)).toBe(2);
+    expect(h.decodeCalls).toBe(2);
+  });
+
+  it('recovers a valid portrait after two transient decode failures', async () => {
+    const url = managedUrl(18);
+    h.sources.set(url, await storedPortrait());
+    h.decodeFailures = 2;
+
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    expect(h.decodeCalls).toBe(3);
+    expect(readsOf(url)).toBe(3);
+  });
+
+  it.each(['canvas', 'sample'] as const)('retries a transient %s failure after a remount', async (failure) => {
+    const url = managedUrl(failure === 'canvas' ? 14 : 15);
+    h.sources.set(url, await storedPortrait());
+    if (failure === 'canvas') h.canvasFailures = 2;
+    else h.sampleFailures = 2;
+
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 0 });
+    expect(readsOf(url)).toBe(1);
+
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 0 });
+    expect(readsOf(url)).toBe(2);
+
+    await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    expect(readsOf(url)).toBe(3);
+  });
+
+  it('temporarily suppresses repeated decode failures for unchanged corrupt bytes', async () => {
+    const url = managedUrl(13);
+    h.sources.set(url, Buffer.from('corrupt-image-bytes'));
+
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 0 });
+    expect(readsOf(url)).toBe(1);
+    expect(h.decodeCalls).toBe(1);
+
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 0 });
+    expect(readsOf(url)).toBe(2);
+    expect(h.decodeCalls).toBe(2);
+
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(readsOf(url)).toBe(3);
+    expect(h.decodeCalls).toBe(2);
+
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 30_000);
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(readsOf(url)).toBe(4);
+    expect(h.decodeCalls).toBe(3);
+  });
+
+  it('does not carry a corrupt negative result over to a different artwork key', async () => {
+    const corrupt = managedUrl(16);
+    const valid = managedUrl(17);
+    h.sources.set(corrupt, Buffer.from('corrupt-image-bytes'));
+    h.sources.set(valid, await storedPortrait());
+
+    await expect(identifyCompanionPortrait(corrupt)).resolves.toBeNull();
+    await expect(identifyCompanionPortrait(corrupt)).resolves.toBeNull();
+    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 0 });
+
+    await expect(identifyCompanionPortrait(valid)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    expect(readsOf(valid)).toBe(1);
+  });
+
+  it('drops short-lived suppression when the artwork bytes change', async () => {
+    const url = managedUrl(19);
+    h.sources.set(url, Buffer.from('corrupt-image-bytes'));
+
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    h.sources.set(url, await storedPortrait());
+
+    await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    expect(h.decodeCalls).toBe(3);
+  });
+
+  it('reuses the replacement blob when the second shared read would fail', async () => {
+    const url = managedUrl(20);
+    h.sources.set(url, Buffer.from('corrupt-image-bytes'));
+
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    h.sources.set(url, await storedPortrait());
+    h.failAtRead.set(url, 4);
+
+    await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    expect(readsOf(url)).toBe(3);
+    expect(h.decodeCalls).toBe(3);
+  });
+
+  it('bounds decode failure records while rotating through many corrupt avatars', async () => {
+    const rotation = 80;
+    const shared = Buffer.from('corrupt-image-bytes');
+    for (let seed = 60; seed < 60 + rotation; seed += 1) {
+      const url = managedUrl(seed);
+      h.sources.set(url, shared);
+      await identifyCompanionPortrait(url);
+      await identifyCompanionPortrait(url);
+    }
+
+    const first = managedUrl(60);
+    await identifyCompanionPortrait(first);
+    expect(readsOf(first)).toBe(3);
+    expect(h.decodeCalls).toBeGreaterThan(rotation * 2);
   });
 
   it('does not load the fingerprint table before an artwork has to be matched', async () => {
@@ -324,6 +478,138 @@ describe('write-safe legacy portrait signature', () => {
     h.sources.set(url, image);
     return url;
   }
+
+  async function matchingWebpFrames() {
+    const first = await sharp(await storedPortrait()).ensureAlpha().raw().toBuffer();
+    const animated = await sharp(Buffer.concat([first, Buffer.alloc(first.length, 255)]), {
+      raw: { width: STORED_SIZE, height: STORED_SIZE * 2, pageHeight: STORED_SIZE, channels: 4 },
+    }).webp({ lossless: true, loop: 0, delay: [100, 100] }).toBuffer();
+    const still = await sharp(animated).webp({ lossless: true }).toBuffer();
+    const signature = await signatureOf(still);
+    expect(await signatureOf(animated)).toBe(signature);
+    setCompanionPortraitFingerprintTableLoaderForTests(async () => signedTable(signature, await displaySample(still)));
+    return { animated, still };
+  }
+
+  async function matchingGifFrames() {
+    const first = await sharp(await storedPortrait()).ensureAlpha().raw().toBuffer();
+    const animated = await sharp(Buffer.concat([first, Buffer.alloc(first.length, 255)]), {
+      raw: { width: STORED_SIZE, height: STORED_SIZE * 2, pageHeight: STORED_SIZE, channels: 4 },
+    }).gif({ loop: 0, delay: [100, 100] }).toBuffer();
+    const still = await sharp(animated).png().toBuffer();
+    const signature = await signatureOf(still);
+    setCompanionPortraitFingerprintTableLoaderForTests(async () => signedTable(signature, await displaySample(still)));
+    return { animated, still };
+  }
+
+  it.each(['managed', 'blob'])('keeps a %s GIF animation when its first frame matches a preset', async (source) => {
+    const { animated } = await matchingGifFrames();
+    const pages = (await sharp(animated, { animated: true }).metadata()).pages;
+    expect(pages).toBe(2);
+    const close = vi.fn();
+    vi.stubGlobal('ImageDecoder', class {
+      tracks = { ready: Promise.resolve(), selectedTrack: { frameCount: pages } };
+      close = close;
+    });
+    const fetchBlob = vi.fn(async () => new Response(new Uint8Array(animated)));
+    vi.stubGlobal('fetch', fetchBlob);
+    const url = source === 'managed' ? await register(animated, 51) : 'blob:gif-portrait';
+    const results = await Promise.all([identifyCompanionPortrait(url), identifyLegacyPortraitSignature(url)]);
+    expect(results).toEqual([null, null]);
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(source === 'managed' ? readsOf(url) : fetchBlob.mock.calls.length).toBe(1);
+    expect(close).toHaveBeenCalledOnce();
+    expect(h.getImageDataCalls).toBe(0);
+    expect(h.decodeCalls).toBe(0);
+  });
+
+  it('still recognises a single-frame GIF portrait as a static image', async () => {
+    const still = await sharp({ create: { width: STORED_SIZE, height: STORED_SIZE, channels: 4, background: { r: 100, g: 120, b: 140, alpha: 1 } } }).gif().toBuffer();
+    const close = vi.fn();
+    vi.stubGlobal('ImageDecoder', class {
+      tracks = { ready: Promise.resolve(), selectedTrack: { frameCount: 1 } };
+      close = close;
+    });
+    setCompanionPortraitFingerprintTableLoaderForTests(async () => signedTable(await signatureOf(await sharp(still).png().toBuffer()), await displaySample(await sharp(still).png().toBuffer())));
+    const url = await register(still, 52);
+    await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    expect(close).toHaveBeenCalledOnce();
+    expect(h.getImageDataCalls).toBeGreaterThan(0);
+  });
+
+  it.each(['managed', 'blob'])('keeps a %s animation when its first frame matches a preset', async (source) => {
+    const { animated } = await matchingWebpFrames();
+    const frameCount = (await sharp(animated, { animated: true }).metadata()).pages;
+    expect(frameCount).toBe(2);
+    const close = vi.fn();
+    vi.stubGlobal('ImageDecoder', class {
+      tracks = { ready: Promise.resolve(), selectedTrack: { frameCount } };
+      close = close;
+    });
+    const fetchBlob = vi.fn(async () => new Response(new Uint8Array(animated)));
+    vi.stubGlobal('fetch', fetchBlob);
+    const url = source === 'managed' ? await register(animated, 48) : 'blob:portrait';
+    const results = await Promise.all([identifyCompanionPortrait(url), identifyLegacyPortraitSignature(url)]);
+    expect(results).toEqual([null, null]);
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(source === 'managed' ? readsOf(url) : fetchBlob.mock.calls.length).toBe(1);
+    expect(close).toHaveBeenCalledOnce();
+    expect(h.getImageDataCalls).toBe(0);
+  });
+
+  it('keeps both recognition paths for a single WebP frame', async () => {
+    const { still } = await matchingWebpFrames();
+    const frameCount = (await sharp(still, { animated: true }).metadata()).pages ?? 1;
+    expect(frameCount).toBe(1);
+    vi.stubGlobal('ImageDecoder', class {
+      tracks = { ready: Promise.resolve(), selectedTrack: { frameCount } };
+      close = vi.fn();
+    });
+    const url = await register(still, 49);
+    await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    await expect(identifyLegacyPortraitSignature(url)).resolves.toEqual({ index: PORTRAIT_INDEX, source: 'gallery-26' });
+  });
+
+  it('leaves a WebP portrait untouched when frame count is unavailable', async () => {
+    const { animated } = await matchingWebpFrames();
+    vi.stubGlobal('ImageDecoder', undefined);
+    const url = await register(animated, 50);
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    await expect(identifyLegacyPortraitSignature(url)).resolves.toBeNull();
+  });
+
+  async function unmatchedSignedPortrait() {
+    const pristine = await storedPortrait();
+    const signature = await signatureOf(pristine);
+    const other = await displaySample(await smallImage(64));
+    return { pristine, table: signedTable(signature, other) };
+  }
+
+  it('still verifies a static portrait after its display match settled to null', async () => {
+    const { pristine, table } = await unmatchedSignedPortrait();
+    setCompanionPortraitFingerprintTableLoaderForTests(async () => table);
+    const url = await register(pristine, 70);
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 1 });
+    await expect(identifyLegacyPortraitSignature(url)).resolves.toEqual({ index: PORTRAIT_INDEX, source: 'gallery-26' });
+  });
+
+  it('verifies a static portrait requested the moment the display match settles', async () => {
+    const { pristine, table } = await unmatchedSignedPortrait();
+    const url = await register(pristine, 71);
+    let legacy: ReturnType<typeof identifyLegacyPortraitSignature> | undefined;
+    const poll = (left: number): void => {
+      if (companionPortraitIdentityCacheStatsForTests().settled === 1) legacy = identifyLegacyPortraitSignature(url);
+      else if (left > 0) queueMicrotask(() => poll(left - 1));
+    };
+    setCompanionPortraitFingerprintTableLoaderForTests(async () => {
+      if (!legacy) queueMicrotask(() => poll(500));
+      return table;
+    });
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(legacy).toBeDefined();
+    await expect(legacy).resolves.toEqual({ index: PORTRAIT_INDEX, source: 'gallery-26' });
+  });
 
   it('recognises exactly the stored export bytes the old picker produced', async () => {
     const pristine = await storedPortrait();

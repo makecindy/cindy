@@ -61,6 +61,7 @@ import {
 import { TestFlightSettingsUpdateDot } from '@/update/TestFlightUpdateIndicators';
 import { TestFlightUpdateDrawerCard } from '@/update/TestFlightUpdateDrawerCard';
 import { confirmLogout } from './confirmLogout';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
 const DRAWER_CLOSE_DISTANCE_RATIO = 1 / 3;
 const DRAWER_CLOSE_VELOCITY = -800;
@@ -137,7 +138,6 @@ export function HomeChromeDrawer({
   const finishClose = useCallback(() => {
     if (openRef.current) return;
     setMounted(false);
-    panelReady.current = false;
   }, []);
   const onClosedRef = useRef(onClosed);
   onClosedRef.current = onClosed;
@@ -148,6 +148,10 @@ export function HomeChromeDrawer({
     if (!wasMounted || mounted) return;
     onClosedRef.current?.();
   }, [mounted]);
+
+  useEffect(() => {
+    mobileDebugLog('info', 'lifecycle', 'home chrome menu', { event: open ? 'open' : mounted ? 'close' : 'closed' });
+  }, [mounted, open]);
 
   const settingsButtonRef = useRef<ViewInstance>(null);
   useEffect(() => {
@@ -189,7 +193,11 @@ export function HomeChromeDrawer({
   }, [closeInstant, finishClose, gestureClosing, open, progress, reduceMotion, targetOpen]);
 
   useLayoutEffect(() => {
-    if (mounted && (!open || panelReady.current)) animatePanel();
+    if (!mounted) {
+      panelReady.current = false;
+      return;
+    }
+    if (!open || panelReady.current) animatePanel();
   }, [animatePanel, mounted, open]);
 
   const handlePanelLayout = useCallback(() => {

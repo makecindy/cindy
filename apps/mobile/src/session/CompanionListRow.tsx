@@ -3,7 +3,7 @@ import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
 import type { ReactElement, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, StyleSheet, View, type AccessibilityActionEvent, type AccessibilityActionInfo } from 'react-native';
-import { Pin } from 'lucide-react-native';
+import { BellOff, Pin } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
 import { StatusDot } from '@/components/MobilePrimitives';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, type ThemeColors } from '@/theme';
@@ -20,12 +20,26 @@ export const COMPANION_ROW_HEIGHT = 78;
 export const COMPANION_ROW_AVATAR_SIZE = TEAMMATE_AVATAR.row;
 export const COMPANION_ROW_DOT_SIZE = TEAMMATE_AVATAR.dot;
 const LEFT_INSET = spacing.lg;
+const TRAILING_ACTION_TOUCH_SIZE = 44;
+const TRAILING_ACTION_RESERVE = iconSize.sm + spacing.xs;
+const TRAILING_ACTION_BOTTOM_INSET =
+  (COMPANION_ROW_HEIGHT - lineHeight.listTitle - lineHeight.subtitle) / 2
+  + (lineHeight.subtitle - iconSize.sm) / 2;
+
+export const COMPANION_TRAILING_ACTION_STYLE = {
+  width: TRAILING_ACTION_TOUCH_SIZE,
+  height: TRAILING_ACTION_TOUCH_SIZE,
+  alignItems: 'flex-end',
+  justifyContent: 'flex-end',
+  paddingRight: spacing.md,
+  paddingBottom: TRAILING_ACTION_BOTTOM_INSET,
+} as const;
 
 export type CompanionRowTrailing = { kind: 'time'; timestamp?: number } | { kind: 'working' };
 
 export function CompanionListRow({
   avatar, title, titleBadge, pinned = false, device, trailing, trailingAction, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
-  unread = false, unreadCount, mentioned = false, unreadLabel, active, disabled = false, last = false, accessibilityLabel,
+  unread = false, unreadCount, mentioned = false, mutedLabel, unreadLabel, active, disabled = false, last = false, accessibilityLabel,
   accessibilityActions, onAccessibilityAction, onPress, onLongPress, testID,
 }: {
   avatar: ReactNode;
@@ -42,6 +56,7 @@ export function CompanionListRow({
   unread?: boolean;
   unreadCount?: number;
   mentioned?: boolean;
+  mutedLabel?: string;
   unreadLabel?: string;
   active?: boolean;
   disabled?: boolean;
@@ -67,6 +82,7 @@ export function CompanionListRow({
   const bodyContent = (
     <>
       <View style={styles.titleRow}>
+        {pinned ? <Pin size={iconSize.sm} strokeWidth={iconStroke.thin} color={colors.textTertiary} testID="companion.row.pinned" /> : null}
         <Text numberOfLines={1} style={[styles.title, !hasInlineSuffix && styles.titleFill]}>{title}</Text>
         {titleBadge}
         {device ? <Text numberOfLines={1} style={[styles.device, styles.deviceFill]}>{`· ${device}`}</Text> : null}
@@ -77,14 +93,14 @@ export function CompanionListRow({
             : validDate ? <CompanionTime iso={validDate.toISOString()} /> : null}
         </View>
       </View>
-      <View style={styles.previewRow}>
+      <View style={[styles.previewRow, trailingAction ? styles.previewRowWithAction : null]}>
         {typeof preview === 'string'
           ? <Text numberOfLines={1} style={[styles.preview, previewTone === 'tertiary' && styles.previewQuiet]}>
             {previewPrefix ? <Text style={styles.prefix} testID={previewPrefixTestID}>{`${previewPrefix} · `}</Text> : null}
             {preview}
           </Text>
           : <View style={styles.previewSlot}>{preview}</View>}
-        {pinned ? <Pin size={iconSize.md} strokeWidth={iconStroke.thin} color={colors.textTertiary} testID="companion.row.pinned" /> : null}
+        {mutedLabel ? <BellOff size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textTertiary} accessibilityLabel={mutedLabel} testID="companion.row.muted" /> : null}
         {unread ? unreadCount !== undefined
           ? <Text style={[styles.unreadCount, mentioned && styles.unreadCountMentioned]} accessibilityLabel={unreadLabel} testID="companion.row.unread">
             {`${mentioned ? '@ ' : ''}${unreadCount > 99 ? '99+' : unreadCount}`}
@@ -109,9 +125,9 @@ export function CompanionListRow({
         disabled={disabled} onPress={onPress} onLongPress={onLongPress} delayLongPress={onLongPress ? SESSION_ROW_LONG_PRESS_MS : undefined}
         style={({ pressed }) => [styles.rowMain, pressed && !disabled && styles.pressed]} testID={testID}>
         <View style={styles.avatar}>{avatar}</View>
-        <View style={[styles.bodyWithAction, !last && styles.divider]}>{bodyContent}</View>
+        <View style={[styles.body, !last && styles.divider]}>{bodyContent}</View>
       </Pressable>
-      <View style={[styles.trailingActionSlot, !last && styles.divider]}>
+      <View pointerEvents="box-none" style={styles.trailingActionSlot}>
         {trailingAction}
       </View>
     </View>
@@ -136,15 +152,28 @@ export function CompanionPresenceDot({ connected, testID = 'teammate.connection'
 const companionRowHeight = (reading: ReadingLayout) =>
   reading.fitRow(COMPANION_ROW_HEIGHT, lineHeight.listTitle + lineHeight.subtitle, 0);
 
+const trailingActionShift = (reading: ReadingLayout) => {
+  const title = reading.scale(lineHeight.listTitle);
+  const preview = reading.scale(lineHeight.subtitle);
+  return (companionRowHeight(reading) - title - preview) / 2 + (preview - iconSize.sm) / 2 - TRAILING_ACTION_BOTTOM_INSET;
+};
+
 const makeStyles = (colors: ThemeColors, reading: ReadingLayout) => StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, height: companionRowHeight(reading), paddingLeft: LEFT_INSET },
-  rowWithAction: { flexDirection: 'row', alignItems: 'stretch', height: companionRowHeight(reading) },
+  rowWithAction: { position: 'relative', height: companionRowHeight(reading) },
   rowMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingLeft: LEFT_INSET },
   pressed: { opacity: 0.72 },
   avatar: { width: COMPANION_ROW_AVATAR_SIZE, height: COMPANION_ROW_AVATAR_SIZE },
   body: { flex: 1, minWidth: 0, alignSelf: 'stretch', justifyContent: 'center', paddingRight: spacing.lg },
-  bodyWithAction: { flex: 1, minWidth: 0, alignSelf: 'stretch', justifyContent: 'center', paddingRight: spacing.xs },
-  trailingActionSlot: { alignSelf: 'stretch', justifyContent: 'center', alignItems: 'center', paddingRight: spacing.sm },
+  trailingActionSlot: {
+    position: 'absolute',
+    right: 0,
+    bottom: trailingActionShift(reading),
+    width: TRAILING_ACTION_TOUCH_SIZE,
+    height: TRAILING_ACTION_TOUCH_SIZE,
+    alignItems: 'flex-end',
+    justifyContent: 'flex-end',
+  },
   divider: { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, height: reading.scale(lineHeight.listTitle) },
   title: { flexShrink: 1, color: colors.textPrimary, fontSize: typeScale.subtitle, lineHeight: lineHeight.listTitle, fontWeight: fontWeight.medium },
@@ -156,6 +185,7 @@ const makeStyles = (colors: ThemeColors, reading: ReadingLayout) => StyleSheet.c
   trailing: { minWidth: COMPANION_ROW_DOT_SIZE, alignItems: 'flex-end', justifyContent: 'center' },
   time: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.body, fontWeight: fontWeight.regular, fontVariant: ['tabular-nums'] },
   previewRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, height: reading.scale(lineHeight.subtitle) },
+  previewRowWithAction: { paddingRight: TRAILING_ACTION_RESERVE },
   preview: { flex: 1, minWidth: 0, color: colors.textSecondary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.subtitle, fontWeight: fontWeight.regular },
   previewQuiet: { color: colors.textTertiary },
   previewSlot: { flex: 1, minWidth: 0, flexDirection: 'row' },

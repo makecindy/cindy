@@ -11,6 +11,7 @@ import { assertTaskImageGrants } from '../../../../desktop/src/main/localDb/task
 import { readTaskImage, taskImageUrls } from '../../../../desktop/src/main/task-migration/taskImageCore.js';
 import { createSessionShareExporter } from '../../../../desktop/src/main/session-share/sessionShareExportCore.js';
 import { collectMediaUrls } from '../../../../desktop/src/main/session-share/mediaUrlRewrite.pure.js';
+import type { TaskMoveBindingsBundle } from '../../../../desktop/src/main/task-migration/moveBindingsBundle.js';
 import { readPeerWorkspace } from '../../../../desktop/src/main/task-migration/peerWorkspaceCore.js';
 import { MigrationSizeError, memoryBudget } from '../../../../desktop/src/main/task-migration/resources.js';
 import type { SourceSession } from '../../../../desktop/src/main/task-migration/sourceInspectionCore.js';
@@ -112,7 +113,7 @@ function restrictedExporter(input: Snapshot) {
 }
 
 interface Snapshot {
-  move?: { autoContinue: boolean };
+  move?: { autoContinue: boolean; bindings?: TaskMoveBindingsBundle };
   handoffId: string;
   db: DbClient;
   member: SourceSession;
@@ -149,9 +150,11 @@ export async function captureTaskSnapshot(input: Snapshot) {
           result.mediaMissing || result.mediaDropped || result.orcaWorkers || result.unpackedBytes > maxSession) unsupported();
       current();
       const manifest = Buffer.from(JSON.stringify({ ...captured.description,
-        ...(input.move && { move: { autoContinue: input.move.autoContinue } }), contextBytes: result.unpackedBytes }));
+        ...(input.move && { move: { autoContinue: input.move.autoContinue,
+          ...(input.move.bindings && { bindings: input.move.bindings, sourceWorkingDir: member.workingDir }) } }),
+        contextBytes: result.unpackedBytes }));
       if (manifest.length > 8 * 1024 ** 2) unsupported();
-      readPeerWorkspace(manifest, !!input.move, input.handoffId);
+      readPeerWorkspace(manifest, !!input.move, input.handoffId, member.id);
       const session = await readOwned(result.filePath, maxSession, current);
       const { workspace, repository } = captured;
       const checkAssets = () => {

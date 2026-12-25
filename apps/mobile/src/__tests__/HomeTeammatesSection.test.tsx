@@ -21,7 +21,8 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   removeItem: vi.fn(async (key: string) => { h.disk.delete(key); }),
 } }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.invoke, openLink: h.openLink }) }));
-vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { subscribe: () => () => {}, subscribeHomeStatus: () => () => {}, getPendingInteractions: () => [], getSessionLiveActivity: () => null } }));
+const visibility = vi.hoisted(() => ({ isActive: () => true, onResume: () => () => {} }));
+vi.mock('@/session/remoteSessionStore', () => ({ useRemoteSessionStoreVisibility: () => visibility, remoteSessionStore: { subscribe: () => () => {}, subscribeHomeStatus: () => () => {}, getPendingInteractions: () => [], getSessionLiveActivity: () => null } }));
 vi.mock('@/session/SessionRightSpinner', () => ({ SessionRightSpinner: ({ testID }: any) => el('i', { 'data-testid': testID }) }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
@@ -193,11 +194,12 @@ vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () =>
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { wallpaperRaisedFill, wallpaperReadingFill } from '@/theme/wallpaper';
 import { palettes } from '@/theme/tokens';
-import { HomeActiveSelectionContext } from '@/session/HomeActiveSelectionContext';
+import { HomeActiveSelectionProvider } from '@/session/HomeActiveSelectionContext';
 import { HomeTeammatesSection } from '../session/HomeTeammatesSection';
 import { groupHomeTeammateTasks, useStableTeammateTaskGrouping, type MobileHomeTeammateTasksGrouping } from '../session/teammateWorkspaceTasks';
 import { __testing as pinStoreTesting, botPinFallbackKey, setMobileBotGroupPinned, unpinMobileBotGroup } from '../session/teammatePinStore';
 import { resetMobilePartnerTaskDoneAckForTests } from '../session/partnerTaskDoneAckStore';
+import { resetPartnerConversationVisitsForTests, usePartnerConversationVisit } from '../session/partnerConversationVisits';
 import { getHomeViewSession } from '../session/homeViewSession';
 import { CONNECTION_NOTICE_DELAY_MS } from '../components/connectionNoticeDelay';
 
@@ -207,7 +209,7 @@ const roster = { items: [item], createTargets: [], groupTargets: [], loading: fa
   isOnline: () => true, connectionState: undefined, refresh: vi.fn(async () => {}) };
 const groups = { items: [] as any[], supported: true, refreshing: false, error: null, isOnline: () => true, refresh: vi.fn(async () => {}) };
 let root: Root; let node: HTMLDivElement;
-beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); node = document.createElement('div'); root = createRoot(node); vi.clearAllMocks(); h.disk.clear(); pinStoreTesting.reset(); resetMobilePartnerTaskDoneAckForTests(); h.cloudActor = null; vi.useFakeTimers(); roster.error = 'LIST_FAILED'; roster.isOnline = () => true; roster.items = [item]; h.selected = 'none'; h.collapsed = false; h.showAvatars = true; h.unread = false; groups.items = [];
+beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); node = document.createElement('div'); root = createRoot(node); vi.clearAllMocks(); h.disk.clear(); pinStoreTesting.reset(); resetMobilePartnerTaskDoneAckForTests(); resetPartnerConversationVisitsForTests(); h.cloudActor = null; vi.useFakeTimers(); roster.error = 'LIST_FAILED'; roster.isOnline = () => true; roster.items = [item]; h.selected = 'none'; h.collapsed = false; h.showAvatars = true; h.unread = false; groups.items = [];
   h.openTeammate.mockReset().mockImplementation(async (_row, options) => { options?.onOpened?.(); });
   h.push.mockReset().mockImplementation((_href: unknown, onAccepted?: () => void) => { onAccepted?.(); });
   h.owner = 'owner'; h.chatEnabled = true;
@@ -292,21 +294,48 @@ it('exposes one create action on the header and keeps it out of section options'
   expect(byId('home.teammatesOptions.createBot.host')).toBeNull();
 });
 
-it('uses server read receipts and thread unread state in the collapsed group strip', async () => {
+it('omits gray dots on collapsed group avatars, aggregates ordinary unread in the header pill, and shows only blue dots for @me', async () => {
   h.collapsed = true; h.showAvatars = true;
-  const group = { ...item, key: 'host:group', chatUnread: { count: 1, threadCount: 1 },
+  const group: any = { ...item, key: 'host:group', notificationMode: 'all', chatUnread: { count: 3, mentioned: false, threadCount: 1, threadMentioned: false },
     item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'group' }, display: { title: 'Team' } } };
-  groups.items = [group];
-  await render(0);
+  const mentionsQuiet: any = { ...item, key: 'host:group-mentions', notificationMode: 'mentions', chatUnread: { count: 4, mentioned: false, threadCount: 0, threadMentioned: false },
+    item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'group-mentions' }, display: { title: 'Quiet' } } };
+  const muted: any = { ...item, key: 'host:group-none', notificationMode: 'none', chatUnread: { count: 5, mentioned: true, threadCount: 0, threadMentioned: false },
+    item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'group-none' }, display: { title: 'Muted' } } };
+  groups.items = [group, mentionsQuiet, muted];
+  const onChangeViewMode = vi.fn();
+  await render(0, { onChangeViewMode });
   const cell = () => byId('home.teammatesStrip.group.host.group');
-  expect(cell()?.querySelector('[data-testid="teammate.status.unread"]')).not.toBeNull();
-  h.unread = true;
-  group.chatUnread = { count: 0, threadCount: 0 };
-  await render(0);
   expect(cell()?.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
-  group.chatUnread = { count: 2, threadCount: 0 };
-  await render(0);
-  expect(cell()?.querySelector('[data-testid="teammate.status.unread"]')).not.toBeNull();
+  expect(byId('home.teammatesStrip.group.host.group-mentions')?.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+  expect(byId('home.teammatesStrip.group.host.group-none')?.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+  expect(byId('home.teammatesAttention')).toBeNull();
+  expect(byId('home.teammatesHeaderUnread')?.textContent).toBe('1');
+
+  h.unread = true;
+  await render(0, { onChangeViewMode });
+  expect(cell()?.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+  expect(byId('home.teammatesHeaderUnread')?.textContent).toBe('3');
+
+  group.chatUnread = { count: 0, mentioned: false, threadCount: 0, threadMentioned: false };
+  await render(0, { onChangeViewMode });
+  expect(cell()?.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+  expect(byId('home.teammatesHeaderUnread')).toBeNull();
+
+  group.chatUnread = { count: 2, mentioned: true, threadCount: 0, threadMentioned: false };
+  await render(0, { onChangeViewMode });
+  const blueDot = cell()?.querySelector('[data-testid="teammate.status.unread"]');
+  expect(blueDot).not.toBeNull();
+  expect(blueDot?.firstElementChild?.getAttribute('data-fill')).toBe(palettes.light.botUnread);
+  expect(byId('home.teammatesHeaderUnread')).toBeNull();
+  expect(byId('home.teammatesAttention')?.getAttribute('data-fill')).toBe(palettes.light.botUnread);
+
+  group.chatUnread = { count: 2, mentioned: false, threadCount: 0, threadMentioned: false };
+  await render(0, { viewMode: 'icons', onChangeViewMode });
+  expect(byId('home.teammatesHeaderUnread')?.textContent).toBe('2');
+  await act(async () => byId('home.teammatesHeaderUnread')!.click());
+  expect(onChangeViewMode).toHaveBeenCalledWith('list');
+  expect(h.setTeammatesCollapsed).toHaveBeenCalledWith(false);
 });
 
 it.each(['cloud', 'group', 'created-group'] as const)('defers the %s route until the drawer closes', async kind => {
@@ -537,15 +566,17 @@ it('keeps display preferences inside header options while exposing create on the
 });
 it('carries unread and pending attention on the hidden header without opening it or changing read receipts', async () => {
   h.collapsed = true; h.showAvatars = false;
-  const group = { ...item, key: 'host:group', chatUnread: { count: 1, threadCount: 1 },
+  const group = { ...item, key: 'host:group', chatUnread: { count: 1, mentioned: false, threadCount: 1, threadMentioned: false },
     item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'group' }, display: { title: 'Team' } } };
   groups.items = [group];
   await render(0);
-  expect(byId('home.teammatesAttention')).not.toBeNull();
+  expect(byId('home.teammatesAttention')).toBeNull();
+  expect(byId('home.teammatesHeaderUnread')?.textContent).toBe('1');
   expect(byId('home.teammatesHeader')?.getAttribute('aria-label')).toContain('devices.companions.unread');
-  group.chatUnread = { count: 0, threadCount: 0 };
+  group.chatUnread = { count: 0, mentioned: false, threadCount: 0, threadMentioned: false };
   await render(0);
   expect(byId('home.teammatesAttention')).toBeNull();
+  expect(byId('home.teammatesHeaderUnread')).toBeNull();
   await act(async () => { h.unreadIds.add('bot'); h.cacheListeners.forEach(listener => listener()); });
   expect(byId('home.teammatesAttention')).not.toBeNull();
   expect(byId('home.teammatesStrip')).toBeNull();
@@ -568,12 +599,12 @@ it('carries unread and pending attention on the hidden header without opening it
   expect(byId('home.teammatesStrip')).toBeNull();
 });
 
-it.each(['light', 'dark'] as const)('keeps group activity quiet while showing real mentions and waits (%s)', async mode => {
+it.each(['light', 'dark'] as const)('keeps group activity and task waits quiet while showing real @me mentions (%s)', async mode => {
   h.mode = mode;
   h.collapsed = true;
   h.showAvatars = false;
-  const group = { ...item, key: 'host:group', chatUnread: { count: 0, threadCount: 0, mentioned: false, threadMentioned: false },
-    item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'group' }, display: { title: 'Team' } } };
+  const group: any = { ...item, key: 'host:group', chatUnread: { count: 0, threadCount: 0, mentioned: false, threadMentioned: false },
+    item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'group' }, display: { title: 'Team', teammateActivity: { phase: 'needs-interaction' } } } };
   groups.items = [group];
   const taskSummary = {
     inbox: [], working: [], snoozed: [], archived: [], allTasks: [], sidebarTasks: [],
@@ -589,13 +620,39 @@ it.each(['light', 'dark'] as const)('keeps group activity quiet while showing re
   expect(byId('home.teammatesHeader')?.getAttribute('aria-label')).not.toContain('devices.companions.avatarStatus.done');
   await renderGroup({ workingCount: 1 });
   expect(byId('home.teammatesAttention')).toBeNull();
+  await renderGroup({ awaitingCount: 1 });
+  expect(byId('home.teammatesAttention')).toBeNull();
 
   group.chatUnread = { count: 1, threadCount: 1, mentioned: true, threadMentioned: true };
-  await renderGroup();
+  await renderGroup({ awaitingCount: 1 });
   expect(dotColor()).toBe(palettes[mode].botUnread);
 
+  h.showAvatars = true;
   await renderGroup({ awaitingCount: 1 });
-  expect(dotColor()).toBe(palettes[mode].statusAwaiting);
+  const cell = byId('home.teammatesStrip.group.host.group');
+  expect(cell?.querySelector('[data-testid="teammate.status.awaiting"]')).toBeNull();
+  expect(cell?.querySelector('[data-testid="teammate.status.unread"]')?.firstElementChild?.getAttribute('data-fill')).toBe(palettes[mode].botUnread);
+});
+
+it('shows neutral unread count pill instead of gray dot on show-all row when extra groups have ordinary unread', async () => {
+  const bots = ['one', 'two', 'three'].map((id) => ({
+    ...item,
+    key: `host:${id}`,
+    item: { ...item.item, ref: { ...item.item.ref, id }, display: { title: id, timestamp: 100 } },
+  }));
+  const extraGroup = {
+    ...item,
+    key: 'host:g-extra',
+    notificationMode: 'all' as const,
+    chatUnread: { count: 4, mentioned: false, threadCount: 4, threadMentioned: false },
+    item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g-extra' }, display: { title: 'Extra Group', timestamp: 1 } },
+  };
+  await render(0, { context: { navigation: null, route: null, shared: {
+    roster: { ...roster, items: bots },
+    groups: { ...groups, items: [extraGroup] },
+  } } } as any);
+  expect(byId('home.teammatesMoreAttention')).toBeNull();
+  expect(byId('home.teammatesMoreUnread')?.textContent).toBe('4');
 });
 
 it.each([
@@ -698,11 +755,39 @@ it('consistently claims visible teammate and group tasks even when collapsed or 
   expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-muted', 'host:group-snoozed', 'host:group-task']));
   await act(async () => byId('home.teammatesHeader')!.click());
   expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-muted', 'host:group-snoozed', 'host:group-task']));
-  const collapsedTasksToggle = byId('home.teammatesStripTasksToggle');
-  expect(collapsedTasksToggle).not.toBeNull();
-  expect(byId('home.teammatesStripTask.follow-up')).toBeNull();
-  await act(async () => collapsedTasksToggle!.click());
-  expect(byId('home.teammatesStripTask.follow-up')).not.toBeNull();
+});
+
+it.each([
+  { viewMode: 'list', showAvatars: true },
+  { viewMode: 'list', showAvatars: false },
+  { viewMode: 'icons', showAvatars: true },
+] as const)('folds teammate tasks with the section and keeps their attention visible ($viewMode, avatars=$showAvatars)', async ({ viewMode, showAvatars }) => {
+  h.showAvatars = showAvatars;
+  roster.error = null;
+  const options = {
+    viewMode,
+    onOpenTask: vi.fn(),
+    activeTasksByTeammate: new Map([[JSON.stringify(['host', 'bot']), {
+      sidebarTasks: [{ session: { id: 'waiting-task', status: 'active', deviceLinkDeviceId: 'host', title: 'Waiting task' }, status: 'awaiting' }],
+      inbox: [], working: [], snoozed: [], archived: [], allTasks: [],
+      inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0, awaitingCount: 1, errorCount: 0, unreadDoneCount: 0, unreadDoneKeys: [],
+    }]]),
+  } as unknown as Partial<Parameters<typeof HomeTeammatesSection>[0]>;
+  await render(0, options);
+  if (viewMode === 'icons') {
+    await act(async () => byId('home.teammatesStripTasksToggle')!.click());
+    expect(byId('home.teammatesStripTask.waiting-task')).not.toBeNull();
+  }
+
+  await act(async () => byId('home.teammatesHeader')!.click());
+  expect(byId('home.teammatesStripTasks')).toBeNull();
+  expect(node.textContent).not.toContain('Waiting task');
+  expect(byId('home.teammatesHeader')!.getAttribute('aria-label')).toContain('devices.companions.awaiting');
+  expect(byId('home.teammatesAttention')).not.toBeNull();
+
+  await act(async () => byId('home.teammatesHeader')!.click());
+  if (viewMode === 'icons') expect(byId('home.teammatesStripTask.waiting-task')).not.toBeNull();
+  else expect(byId('row.bot')).not.toBeNull();
 });
 
 it.each(['cloud', 'regular'] as const)('retains the %s partner dot until its navigation is accepted', async kind => {
@@ -754,6 +839,23 @@ it('clears the mobile partner done dot and collapsed attention indicator on pres
 
   await renderWithSummary(initialDoneAt - 500, false);
   expect(byId('home.teammatesStrip.bot.host.bot')!.getAttribute('aria-label')).toContain('devices.companions.avatarStatus.done');
+});
+
+it('clears the partner done dot when the conversation is opened from outside the home list', async () => {
+  const doneKey = JSON.stringify(['host', 'notified-task', 2_000]);
+  const summary = { sidebarTasks: [{ session: { id: 'notified-task', status: 'active', deviceLinkDeviceId: 'host' }, status: 'pending', unreadDone: true }],
+    inbox: [], working: [], snoozed: [], archived: [], allTasks: [], inboxCount: 1, workingCount: 0,
+    snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 1, unreadDoneKeys: [doneKey] };
+  await render(0, { viewMode: 'icons', activeTasksByTeammate: new Map([[JSON.stringify(['host', 'bot']), summary]]) } as unknown as Partial<Parameters<typeof HomeTeammatesSection>[0]>);
+  const cell = () => byId('home.teammatesStrip.bot.host.bot')!;
+  expect(cell().getAttribute('aria-label')).toContain('avatarStatus.done');
+
+  const conversation = createRoot(document.createElement('div'));
+  const OpenedFromNotification = () => { usePartnerConversationVisit({ enabled: true, userId: 'owner', deviceId: 'host', botId: 'bot' }); return null; };
+  await act(async () => conversation.render(el(OpenedFromNotification)));
+  expect(h.openTeammate).not.toHaveBeenCalled();
+  expect(cell().getAttribute('aria-label')).not.toContain('avatarStatus.done');
+  await act(async () => conversation.unmount());
 });
 
 it('syncs multi-device Cindy task-done ack across strip cells and collapsed header, and ignores swipe-dismiss taps', async () => {
@@ -950,7 +1052,7 @@ it.each(['light', 'dark'] as const)('highlights only the active companion or gro
 
     await act(async () => root.render(
       el(selection.Provider, { value: h.selected },
-        el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', botId: 'bot', sessionId: 'bot-session' } },
+        el(HomeActiveSelectionProvider, { value: { highlightSidebarSelection: true, deviceId: 'host', botId: 'bot', sessionId: 'bot-session' } },
           el(HomeTeammatesSection, {
             context: { navigation: null, route: null, shared: { roster, groups } } as any,
             active: true, refreshKey: 0, visible: true, query: '', viewMode: 'icons',
@@ -968,7 +1070,7 @@ it.each(['light', 'dark'] as const)('highlights only the active companion or gro
 
     await act(async () => root.render(
       el(selection.Provider, { value: h.selected },
-        el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', groupId: 'group' } },
+        el(HomeActiveSelectionProvider, { value: { highlightSidebarSelection: true, deviceId: 'host', groupId: 'group' } },
           el(HomeTeammatesSection, {
             context: { navigation: null, route: null, shared: { roster, groups } } as any,
             active: true, refreshKey: 0, visible: true, query: '', viewMode: 'icons',

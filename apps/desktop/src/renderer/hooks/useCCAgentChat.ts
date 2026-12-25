@@ -183,11 +183,13 @@ interface UseCCAgentChatReturn {
   errorRetryText: string | null;
   queueHeadRetry: boolean;
   inputNotDispatched: boolean;
+  blockedQueueHeadClientId: string | null;
   failedLocalCodexProviderId?: string;
   worktreeRestoreRecheckKey: string | null;
   errorCanContinue?: boolean;
   errorInstanceId?: string;
   errorPersistId: string | null;
+  liveErrorPersistedRow: ChatMessage | null;
   disposedErrorPersistId: string | null;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   usageLimitWait: { resumeAt: number } | null;
@@ -626,12 +628,13 @@ export function useCCAgentChat(
     return makerChatStore.loadOlderMessages(sessionId, automatic);
   }, [sessionId]);
 
+  const permissionRequestId = lightState.pendingPermission?.requestId;
   const respondToPermission = useCallback(
     (result: CCAgentPermissionResult) => {
-      if (!sessionId) return;
-      makerChatStore.respondToPermission(sessionId, result);
+      if (!sessionId || !permissionRequestId) return;
+      makerChatStore.respondToPermission(sessionId, result, { requestId: permissionRequestId });
     },
-    [sessionId],
+    [sessionId, permissionRequestId],
   );
 
   const respondToIssueConfirm = useCallback(
@@ -930,7 +933,8 @@ export function useCCAgentChat(
     updateLastSystemCardData,
     updateSystemCardData,
     error: lightState.error ?? lightState.recoverableError,
-    usageLimitRecovery: lightState.error ? (lightState.usageLimitRecovery ?? null) : null,
+    usageLimitRecovery:
+      lightState.error || lightState.recoverableError ? (lightState.usageLimitRecovery ?? null) : null,
     errorSourceProviderId: lightState.error ? lightState.errorSourceProviderId : undefined,
     errorReason:
       lightState.error != null
@@ -946,11 +950,13 @@ export function useCCAgentChat(
     errorRetryText: lightState.errorRetryText,
     queueHeadRetry: lightState.queueHeadRetry,
     inputNotDispatched: lightState.inputNotDispatched,
+    blockedQueueHeadClientId: lightState.blockedQueueHeadClientId,
     failedLocalCodexProviderId: lightState.failedLocalCodexProviderId,
     worktreeRestoreRecheckKey: lightState.worktreeRestoreRecheckKey,
     errorCanContinue: lightState.errorCanContinue,
     errorInstanceId: lightState.errorInstanceId,
     errorPersistId: lightState.errorPersistId,
+    liveErrorPersistedRow: lightState.liveErrorPersistedRow,
     disposedErrorPersistId: lightState.disposedErrorPersistId,
     credentialSwitchWait: lightState.credentialSwitchWait,
     usageLimitWait: lightState.error ? (lightState.usageLimitWait ?? null) : null,

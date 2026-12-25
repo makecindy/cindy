@@ -9,6 +9,7 @@ import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionSta
 import { listPrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { ensureDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { recordSessionTurnDeliveredElsewhere } from '../../../desktop/src/main/localDb/sessionActiveTurn.js';
 import { openSession, type SessionOpenBody } from '../../../desktop/src/main/localDb/sessionOpening.js';
 import { getSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import { createBotGroupWorkDir } from '../../../desktop/src/main/maker-ipc/botGroupWorkDir.js';
@@ -36,6 +37,7 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
   input: {
     dispatchGroup(input: Parameters<Runtime['dispatch']>[0], current: () => void): ReturnType<Runtime['dispatch']>;
     isGroupInputLive(id: string, clientId: string): boolean;
+    hasQueuedItems?(id: string): boolean;
     stopGroupInput(id: string, clientId: string): Promise<void>;
     closeRuntime(id: string): Promise<void>;
   };
@@ -46,6 +48,7 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
   sessionCreated(id: string): void;
   sessionPatched(id: string, patch: Record<string, unknown>): void;
   pendingInteraction(id: string): boolean;
+  acknowledgeAttention?(id: string): Promise<void>;
   readLocalActivity(id: string): Promise<SessionActivitySnapshot>;
   worktree: HostWorktreeLifecycle;
   authority: ReturnType<typeof createHostGroupToolAuthority>;
@@ -123,6 +126,20 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
     },
     isGroupInputLive: ports.input.isGroupInputLive,
     hasPendingInteraction: ports.pendingInteraction,
+    onGroupAssistantReplyDelivered: async (sessionId) => {
+      assertCurrent();
+      if (
+        ports.maker()?.getSession(sessionId)?.isTurnRunning() ||
+        ports.pendingInteraction(sessionId) ||
+        ports.input.hasQueuedItems?.(sessionId)
+      ) {
+        return;
+      }
+      const handledAt = Date.now();
+      await ports.acknowledgeAttention?.(sessionId).catch(() => undefined);
+      assertCurrent();
+      await recordSessionTurnDeliveredElsewhere(sessionId, handledAt);
+    },
     projectOfWorkDir: async dir => (await projectForNewTask(dir)).projectDir,
     async ensureGroupAssistantSession({ sessionId, title, projectDir }) {
       try {

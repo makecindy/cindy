@@ -10,6 +10,7 @@ import {
   BOT_GROUP_ASSISTANT_NAME,
   botGroupFollowedRootIds,
   botGroupMessageHeadline,
+  botGroupOwnWords,
   type botGroupThreadMentionReads,
   isBotGroupPlanOpen,
   isBotGroupCapabilityNoticeCode,
@@ -18,10 +19,12 @@ import {
   readBotGroupRuntimeFailureReason,
   readBotGroupThreadShareCard,
   readImportedBotGroupRuntimeFailureCode,
+  type BotGroupAuthorKind,
   type BotGroupDetail,
   type BotGroupErrorCode,
   type BotGroupExecutionFailureView,
   type BotGroupInvitePermission,
+  type BotGroupMention,
   type BotGroupMemberView,
   canMemberUseBotGroupInvitePermission,
   type BotGroupMessageView,
@@ -159,6 +162,18 @@ export function canMentionBotGroupMember(
   return isActiveBotGroupMember(member) && Boolean(member.botId && member.name.trim());
 }
 
+export function botGroupRichAnswerMentions(input: {
+  direct?: boolean;
+  authorKind?: BotGroupAuthorKind;
+  authorBotId?: string | null;
+  members: readonly BotGroupMemberView[];
+}): BotGroupMention {
+  const empty: BotGroupMention = { all: false, botIds: [] };
+  if (input.direct || input.authorKind !== 'bot' || !input.authorBotId) return empty;
+  const member = input.members.find(candidate => candidate.botId === input.authorBotId);
+  return member && isActiveBotGroupMember(member) ? { all: false, botIds: [input.authorBotId] } : empty;
+}
+
 export function botGroupMentionMemberRoleBadge(
   member: Pick<BotGroupMemberView, 'actorKind' | 'assistant' | 'role'>,
 ): 'owner' | 'admin' | 'buddy' | 'assistant' | null {
@@ -167,35 +182,332 @@ export function botGroupMentionMemberRoleBadge(
   return member.role === 'owner' || member.role === 'admin' ? member.role : null;
 }
 
-export type BotGroupMentionOption = { label: string; dividerBefore?: boolean } & (
+export type BotGroupMentionOption = {
+  label: string;
+  dividerBefore?: boolean;
+  recommended?: 'thread' | 'recent';
+} & (
   | { kind: 'all' | 'allBots' }
-  | { kind: 'member'; member: BotGroupMemberView; badge?: ReturnType<typeof botGroupMentionMemberRoleBadge> }
+  | {
+      kind: 'member';
+      member: BotGroupMemberView;
+      badge?: ReturnType<typeof botGroupMentionMemberRoleBadge>;
+      ownBuddy?: true;
+    }
 );
 
-export function botGroupMentionOptions(
-  matches: readonly BotGroupMemberView[], query: string, broadcasts: { all?: string; allBots?: string },
-): BotGroupMentionOption[] {
-  const buddies: BotGroupMentionOption[] = [];
-  const others: BotGroupMentionOption[] = [];
-  const { allBots, all } = broadcasts;
-  if (allBots && filterBotGroupMentionCandidates(query, [{ name: allBots }]).length) {
-    buddies.push({ kind: 'allBots', label: allBots });
+export interface BotGroupMentionContextMessage {
+  id?: string;
+  authorBotId?: string | null;
+  authorName?: string;
+  authorKind?: string;
+  isSelf?: boolean;
+  deleted?: boolean;
+  kind?: string;
+  mentions?: { all: boolean; allBots?: boolean; botIds: string[] };
+  title?: string | null;
+  content?: string;
+  quote?: { messageId?: string; authorName?: string } | null;
+  threadPreview?: {
+    replies?: ReadonlyArray<{ authorBotId?: string | null }>;
+  };
+}
+
+export interface BotGroupMentionContextInput {
+  mode?: 'group' | 'thread';
+  messages?: readonly BotGroupMentionContextMessage[];
+  rootMessage?: BotGroupMentionContextMessage | null;
+  quoteAuthorBotId?: string | null;
+  quoteMessageId?: string | null;
+  quoteAuthorName?: string | null;
+  activeSpeakerIds?: readonly (string | null | undefined)[];
+  topicText?: string | null;
+}
+
+const MAX_THREAD_CONTEXT_MENTIONS = 8;
+const MAX_GROUP_CONTEXT_MENTIONS = 6;
+const MAX_THREAD_CONTEXT_MESSAGES = 50;
+const MAX_GROUP_CONTEXT_MESSAGES = 20;
+const ASCII_SUBJECT_LABEL_RE = /^[a-z0-9_.\s-]+$/i;
+const ASCII_WORD_CHAR_RE = /[a-z0-9_]/i;
+
+function normalizeMentionSubject(value: string): string {
+  return value.normalize('NFKC').trim().toLowerCase();
+}
+
+function memberPlainSubjectNames(member: BotGroupMemberView): string[] {
+  const names: string[] = [];
+  const raw = member.name.trim();
+  const suffix = member.actorKind === 'human' && member.showOrgName && member.orgName
+    ? `${BOT_GROUP_ORG_SEPARATOR}${member.orgName.trim()}`
+    : member.actorKind === 'bot' && member.ownerName?.trim()
+      ? ` (${member.ownerName.trim()})`
+      : '';
+  const base = suffix && raw.endsWith(suffix) ? raw.slice(0, -suffix.length).trim() : raw;
+  for (const candidate of [base, member.nickname?.trim(), member.displayName?.trim()]) {
+    if (!candidate) continue;
+    const normalized = normalizeMentionSubject(candidate);
+    if (Array.from(normalized).length >= 2 && !names.includes(normalized)) {
+      names.push(normalized);
+    }
   }
+  return names;
+}
+
+function textMentionsSubjectLabel(text: string, label: string): boolean {
+  if (!text || !label) return false;
+  if (!ASCII_SUBJECT_LABEL_RE.test(label)) return text.includes(label);
+  let start = text.indexOf(label);
+  while (start >= 0) {
+    const before = start > 0 ? text[start - 1] ?? '' : '';
+    const after = text[start + label.length] ?? '';
+    if (!ASCII_WORD_CHAR_RE.test(before) && !ASCII_WORD_CHAR_RE.test(after)) return true;
+    start = text.indexOf(label, start + 1);
+  }
+  return false;
+}
+
+export function collectBotGroupMentionContextIds(
+  members: readonly BotGroupMemberView[],
+  context?: BotGroupMentionContextInput | null,
+): string[] {
+  if (!context || members.length === 0) return [];
+  const mode = context.mode === 'thread' ? 'thread' : 'group';
+  const limit = mode === 'thread' ? MAX_THREAD_CONTEXT_MENTIONS : MAX_GROUP_CONTEXT_MENTIONS;
+  const byId = new Map<string, BotGroupMemberView>();
+  const activeMembers: BotGroupMemberView[] = [];
+  for (const member of members) {
+    if (!isActiveBotGroupMember(member)) continue;
+    activeMembers.push(member);
+    if (member.isSelf === true) continue;
+    byId.set(member.botId, member);
+    if (member.actorId && member.actorId !== member.botId) byId.set(member.actorId, member);
+  }
+  if (byId.size === 0) return [];
+
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const addId = (rawId: string | null | undefined) => {
+    if (!rawId || ordered.length >= limit) return;
+    const member = byId.get(rawId);
+    if (!member || seen.has(member.botId)) return;
+    seen.add(member.botId);
+    ordered.push(member.botId);
+  };
+
+  const rawMessages = context.messages ?? [];
+  const root = context.rootMessage && context.rootMessage.deleted !== true ? context.rootMessage : null;
+  const messageAuthorById = new Map<string, string>();
+  for (const message of rawMessages) {
+    if (message.id && message.authorBotId) messageAuthorById.set(message.id, message.authorBotId);
+  }
+  if (root?.id && root.authorBotId) messageAuthorById.set(root.id, root.authorBotId);
+
+  const uniqueMemberByExactName = new Map<string, string | null>();
+  for (const member of activeMembers) {
+    for (const raw of [member.name, member.displayName, member.nickname]) {
+      if (!raw) continue;
+      const key = normalizeMentionSubject(raw);
+      if (!key) continue;
+      const existing = uniqueMemberByExactName.get(key);
+      if (existing === undefined) uniqueMemberByExactName.set(key, member.isSelf === true ? null : member.botId);
+      else if (existing !== member.botId) uniqueMemberByExactName.set(key, null);
+    }
+  }
+  const addQuote = (quote?: { messageId?: string | null; authorName?: string | null } | null) => {
+    if (!quote) return;
+    if (quote.messageId && messageAuthorById.has(quote.messageId)) {
+      addId(messageAuthorById.get(quote.messageId));
+      return;
+    }
+    if (quote.authorName) {
+      const matched = uniqueMemberByExactName.get(normalizeMentionSubject(quote.authorName));
+      if (matched) addId(matched);
+    }
+  };
+
+  addId(context.quoteAuthorBotId);
+  if (context.quoteMessageId || context.quoteAuthorName) {
+    addQuote({ messageId: context.quoteMessageId, authorName: context.quoteAuthorName });
+  }
+  for (const speakerId of context.activeSpeakerIds ?? []) addId(speakerId);
+
+  const scanLimit = mode === 'thread' ? MAX_THREAD_CONTEXT_MESSAGES : MAX_GROUP_CONTEXT_MESSAGES;
+  const recentMessages: BotGroupMentionContextMessage[] = [];
+  for (let i = rawMessages.length - 1; i >= 0 && recentMessages.length < scanLimit; i -= 1) {
+    const message = rawMessages[i]!;
+    if (message.deleted === true || message.kind === 'notice') continue;
+    recentMessages.push(message);
+    addId(message.authorBotId);
+    for (const mentionedId of message.mentions?.botIds ?? []) addId(mentionedId);
+    addQuote(message.quote);
+    if (mode === 'group' && message.threadPreview?.replies?.length) {
+      for (let j = message.threadPreview.replies.length - 1; j >= 0; j -= 1) {
+        addId(message.threadPreview.replies[j]?.authorBotId);
+      }
+    }
+  }
+
+  if (root) {
+    addId(root.authorBotId);
+    for (const mentionedId of root.mentions?.botIds ?? []) addId(mentionedId);
+  }
+
+  if (ordered.length < limit) {
+    const subjectTexts: string[] = [];
+    const pushText = (value: string | null | undefined) => {
+      if (!value) return;
+      const normalized = normalizeMentionSubject(value);
+      if (normalized) subjectTexts.push(normalized);
+    };
+    if (mode === 'thread') {
+      pushText(root?.title);
+      pushText(root?.content);
+      for (const message of recentMessages.slice(0, 3)) {
+        pushText(message.title);
+        pushText(message.content);
+      }
+    } else {
+      pushText(context.topicText);
+      for (const message of recentMessages.slice(0, 5)) {
+        pushText(message.title);
+        pushText(message.content);
+      }
+    }
+
+    if (subjectTexts.length > 0) {
+      const labelOwners = new Map<string, Set<string>>();
+      const memberLabels = new Map<string, string[]>();
+      for (const member of activeMembers) {
+        if (member.assistant === true) continue;
+        const labels = memberPlainSubjectNames(member);
+        memberLabels.set(member.botId, labels);
+        for (const label of labels) {
+          let owners = labelOwners.get(label);
+          if (!owners) {
+            owners = new Set();
+            labelOwners.set(label, owners);
+          }
+          owners.add(member.botId);
+        }
+      }
+
+      const uniqueMatchers: Array<{ botId: string; labels: string[] }> = [];
+      for (const member of activeMembers) {
+        if (member.isSelf === true || member.assistant === true || seen.has(member.botId)) continue;
+        const labels = (memberLabels.get(member.botId) ?? []).filter(label => (labelOwners.get(label)?.size ?? 0) === 1);
+        if (labels.length > 0) uniqueMatchers.push({ botId: member.botId, labels });
+      }
+
+      for (const text of subjectTexts) {
+        if (ordered.length >= limit) break;
+        for (const matcher of uniqueMatchers) {
+          if (ordered.length >= limit) break;
+          if (seen.has(matcher.botId)) continue;
+          if (matcher.labels.some(label => textMentionsSubjectLabel(text, label))) {
+            addId(matcher.botId);
+          }
+        }
+      }
+    }
+  }
+
+  return ordered;
+}
+
+function buildMentionMemberOption(
+  member: BotGroupMemberView,
+  recommended?: 'thread' | 'recent',
+): BotGroupMentionOption {
+  const badge = botGroupMentionMemberRoleBadge(member);
+  const ownBuddy = badge === 'buddy' && member.isOwned === true ? true : undefined;
+  return {
+    kind: 'member',
+    label: member.name,
+    member,
+    badge,
+    ...(ownBuddy ? { ownBuddy } : {}),
+    ...(recommended ? { recommended } : {}),
+  };
+}
+
+export function botGroupMentionOptions(
+  matches: readonly BotGroupMemberView[],
+  query: string,
+  broadcasts: { all?: string; allBots?: string },
+  context?: { mode?: 'group' | 'thread'; contextIds?: readonly string[] },
+): BotGroupMentionOption[] {
+  const { allBots, all } = broadcasts;
+  const trimmed = query.trim();
+  const contextIds = context?.contextIds ?? [];
+  const contextSet = new Set(contextIds);
+  const recKind: 'thread' | 'recent' = context?.mode === 'thread' ? 'thread' : 'recent';
+
+  if (trimmed) {
+    const result: BotGroupMentionOption[] = matches.map(member =>
+      buildMentionMemberOption(member, contextSet.has(member.botId) ? recKind : undefined),
+    );
+    const matchedBroadcasts: BotGroupMentionOption[] = [];
+    if (allBots && filterBotGroupMentionCandidates(query, [{ name: allBots }]).length) {
+      matchedBroadcasts.push({ kind: 'allBots', label: allBots });
+    }
+    if (all && filterBotGroupMentionCandidates(query, [{ name: all }]).length) {
+      matchedBroadcasts.push({ kind: 'all', label: all, ...(matchedBroadcasts.length > 0 ? { dividerBefore: true } : {}) });
+    }
+    if (matchedBroadcasts.length > 0) {
+      if (result.length > 0) matchedBroadcasts[0]!.dividerBefore = true;
+      result.push(...matchedBroadcasts);
+    }
+    return result;
+  }
+
+  const recommended: BotGroupMentionOption[] = [];
+  if (contextIds.length > 0) {
+    const byId = new Map(matches.map(member => [member.botId, member]));
+    for (const id of contextIds) {
+      const member = byId.get(id);
+      if (member) recommended.push(buildMentionMemberOption(member, recKind));
+    }
+  }
+  const recommendedIds = new Set(
+    recommended.flatMap(option => (option.kind === 'member' ? [option.member.botId] : [])),
+  );
+
+  const priorityBuddies: BotGroupMentionOption[] = [];
+  const otherBuddies: BotGroupMentionOption[] = [];
+  const others: BotGroupMentionOption[] = [];
   if (all && filterBotGroupMentionCandidates(query, [{ name: all }]).length) {
     others.push({ kind: 'all', label: all });
   }
   for (const member of matches) {
-    const badge = botGroupMentionMemberRoleBadge(member);
-    const section = badge === 'assistant' || badge === 'buddy' ? buddies : others;
-    section.push({ kind: 'member', label: member.name, member, badge });
+    if (recommendedIds.has(member.botId)) continue;
+    const option = buildMentionMemberOption(member);
+    if (option.kind !== 'member') continue;
+    if (option.badge === 'assistant' || option.ownBuddy) {
+      priorityBuddies.push(option);
+    } else if (option.badge === 'buddy') {
+      otherBuddies.push(option);
+    } else {
+      others.push(option);
+    }
   }
-  if (buddies.length && others[0]) others[0].dividerBefore = true;
-  return buddies.concat(others);
+  const buddies: BotGroupMentionOption[] = [...priorityBuddies];
+  if (allBots && filterBotGroupMentionCandidates(query, [{ name: allBots }]).length) {
+    buddies.push({ kind: 'allBots', label: allBots });
+  }
+  buddies.push(...otherBuddies);
+
+  const sections = [recommended, buddies, others].filter(section => section.length > 0);
+  for (let i = 1; i < sections.length; i += 1) {
+    sections[i]![0]!.dividerBefore = true;
+  }
+  return sections.flat();
 }
 
 function botGroupMentionTier(member: BotGroupMemberView): number {
   if (member.assistant) return 0;
   if (member.actorKind === 'bot') return member.isOwned ? 1 : 2;
+  if (member.isSelf) return 6;
   if (member.role === 'owner') return 3;
   if (member.role === 'admin') return 4;
   return 5;
@@ -763,7 +1075,9 @@ export type BotGroupErrorVariant =
   | 'messageDeleteForbidden'
   | 'slowmodeLimited'
   | 'topicLocked'
-  | 'topicLockForbidden';
+  | 'topicLockForbidden'
+  | 'topicRenameForbidden'
+  | 'topicTitleRequired';
 
 const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGroupErrorCode, BotGroupErrorVariant>([
   ['INVALID_ATTACHMENT', 'invalidAttachment'],
@@ -798,6 +1112,8 @@ const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGro
   ['SLOWMODE_LIMITED', 'slowmodeLimited'],
   ['TOPIC_LOCKED', 'topicLocked'],
   ['TOPIC_LOCK_FORBIDDEN', 'topicLockForbidden'],
+  ['TOPIC_RENAME_FORBIDDEN', 'topicRenameForbidden'],
+  ['TOPIC_TITLE_REQUIRED', 'topicTitleRequired'],
 ]);
 
 export function botGroupErrorVariant(errorCode: BotGroupErrorCode | null | undefined): BotGroupErrorVariant | null {
@@ -1112,7 +1428,7 @@ export function includeRunningThreadRoots(
   for (const root of messages) {
     if (!missing.has(root.id) || !isBotGroupVisibleTimelineMessage(root)
       || root.kind !== 'message' || (root.replyCount ?? 0) > 0) continue;
-    const title = botGroupMessageHeadline(root).trim();
+    const title = botGroupOwnWords(botGroupMessageHeadline(root)).trim();
     const file = root.attachments?.[0];
     pending.push({
       rootId: root.id, rootAuthorName: root.authorName, rootAuthorBotId: root.authorBotId,

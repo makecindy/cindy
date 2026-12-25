@@ -32,11 +32,17 @@
   "usageOther": "其余",
   "usageTitle": "用度总览",
   "usageAutomatic": "自动",
+  "usageAutomaticAway": "暂不能通 {{name}}",
   "usageAllComputers": "诸电脑",
   "usageAllWaitingNotice": "尚未同步：{{names}}",
   "usageAllOutdatedNotice": "须更新 Cindy：{{names}}",
   "usageOnlyDevice": "唯 {{name}}",
   "usagePlans": "诸约余量",
+  "usageSummary": "总览",
+  "usageAllSubscriptions": "诸订阅",
+  "usagePageNext": "次页",
+  "usagePageFirst": "回初页",
+  "usagePageProgress": "第 {{page}} 页，共 {{count}} 页",
   "usageBudget": "本期预算之余",
   "usageWaiting": "既连电脑，诸约余量及今日耗用当见于此",
   "usageUpdateDesktop": "更新电脑之 Cindy，即可观耗用",
@@ -207,8 +213,36 @@
         "proxyUpdateRequired": "请先升级同一局域网内在线电脑上的 Cindy，再使用局域网远程唤醒。",
         "rateLimited": "操作过于频繁，请稍后再试。",
         "noLanProxy": "当前同一局域网内没有可用的在线 Cindy 电脑可唤醒该设备。",
-        "failed": "未能唤醒“{{name}}”。"
-      }
+        "failed": "未能唤醒“{{name}}”。",
+        "sent": "已向“{{name}}”发唤醒包，候其上线…",
+        "timeout": "候之逾时，“{{name}}”犹未上线。或已闭机、未启网络唤醒，抑或 {{appName}} 未随系统自启。",
+        "powerDisabled": "“{{name}}”未启远程电源控制。",
+        "powerUpdateRequired": "请先更新“{{name}}”之 {{appName}}，再行远程休眠、重启与关机。",
+        "sleepSent": "已向“{{name}}”发送休眠指令。",
+        "sleepFailed": "未能让“{{name}}”进入休眠。",
+        "restartSent": "已向“{{name}}”发重启令。",
+        "restartFailed": "未能重启“{{name}}”。",
+        "shutdownSent": "已向“{{name}}”发关机令。",
+        "shutdownFailed": "未能关闭“{{name}}”。"
+      },
+      "powerSectionTitle": "电源与锁屏",
+      "sleepButton": "远程休眠",
+      "sleepConfirmTitle": "让“{{name}}”进入休眠？",
+      "sleepConfirmDescription": "“{{name}}”将立即进入休眠并暂停远程连接，正在运行的任务可能会被中断。",
+      "sleepConfirmAction": "确认休眠",
+      "restartButton": "远程重启",
+      "restartConfirmTitle": "重启“{{name}}”？",
+      "restartConfirmDescription": "“{{name}}”将即刻重启，远连与正行差事俱将中断。",
+      "restartConfirmAction": "即刻重启",
+      "shutdownButton": "远程关机",
+      "shutdownConfirmTitle": "关闭“{{name}}”？",
+      "shutdownConfirmDescription": "“{{name}}”将即刻断电关机，未存之稿恐有失。关机后（S5）若主板未启关机唤醒，将难再由局域网远程唤醒。",
+      "shutdownConfirmAction": "即刻关机",
+      "powerDisabledHint": "休眠、重启与关机未启。请于该机「本机」设置中启之。",
+      "powerUpdateHint": "更新该机 {{appName}} 后，方可用休眠、重启与关机。",
+      "sleepShort": "休眠",
+      "restartShort": "重启",
+      "shutdownShort": "关机"
     },
     "iconEditor": {
       "title": "修器徽",
@@ -277,6 +311,28 @@
       "openedOnComputer": "已于「{{name}}」启远程连接之规制。",
       "openFailed": "未能遥启规制，请于电脑自入「规制 → 远程连接」。",
       "dismiss": "闭此示"
+    },
+    "control": {
+      "beingControlledShort": "正受控",
+      "controlledCount": "{{count}} 端控中",
+      "controlledByPeer": "正为“{{name}}”所控",
+      "viewedByPeer": "正为“{{name}}”所观",
+      "controlledByMultiple": "正有 {{count}} 器相连",
+      "disconnectAll": "断其控制",
+      "disconnectAndLockConfirmAction": "断连并锁屏",
+      "disconnected": "已断“{{name}}”远程桌面连接。",
+      "disconnectedAndLocked": "已断“{{name}}”远程桌面连接并锁屏。",
+      "disconnectFailed": "未能断去“{{name}}”远程桌面连接。",
+      "upgradeRequired": "请更新“{{name}}”之 {{appName}} 以行远程管控。",
+      "lockButton": "远程锁屏",
+      "locked": "已锁“{{name}}”屏幕。",
+      "lockUnsupported": "“{{name}}”尚不支持远程锁屏，请更新其 {{appName}}。",
+      "lockFailed": "未能锁定“{{name}}”屏幕。",
+      "disconnectShort": "断开",
+      "disconnectActionSheetTitle": "欲断「{{name}}」之远控乎？",
+      "disconnectActionSheetDescription": "此举即止今之远控连结，亦可择并锁其屏。",
+      "disconnectOnlyAction": "仅断远控",
+      "lockShort": "锁屏"
     }
   },
   "common": {
@@ -781,7 +837,9 @@
         "automations": "自动之务",
         "taskCreated": "他差事所立之务",
         "teammates": "同伴之务",
-        "im": "即时通讯之务"
+        "im": "即时通讯之务",
+        "taskSuggestions": "差事之荐",
+        "inboxClearedHint": "收件箱既清之示"
       },
       "taskInfoSection": {
         "identity": "差事之识",
@@ -854,6 +912,7 @@
     },
     "viewAllConversations": "尽览差事 {{count}} 件",
     "viewAllRuns": "尽览所行 {{count}} 次",
+    "viewAllRunsEntry": "尽览所行",
     "preview": {
       "needAttention": "{{count}} 件须留意",
       "waiting": "待理 {{count}} 件",
@@ -990,6 +1049,13 @@
     },
     "child": {
       "openA11y": "启自运所生之差事 {{title}}"
+    },
+    "earlierTasks": {
+      "load": "载更早差事",
+      "loading": "方载更早差事…",
+      "retry": "载之未成，点此再试",
+      "update": "欲载更早差事，请更新案头之 Cindy。",
+      "moreOnDevice": "此机尚有更早差事"
     },
     "viewAllRuns": "尽览所行 {{count}} 次"
   },
@@ -1148,6 +1214,7 @@
     "artifacts": "所成",
     "direct": "同伴往来",
     "settings": "模型与权柄",
+    "confirmToggleOff": "阖",
     "search": "寻讯",
     "models": "模型链",
     "permissions": "所为之权柄",

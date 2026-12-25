@@ -1,11 +1,17 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { release } from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import sharp from 'sharp';
 
 const state = vi.hoisted(() => ({
   windows: [] as any[],
   displays: [] as any[],
   confirm: vi.fn(),
+  pickImage: vi.fn(),
+  userDataDir: '',
   loadFails: false,
   createFails: false,
 }));
@@ -23,6 +29,7 @@ const away = vi.hoisted(() => ({
   quit: () => {},
   lock: vi.fn<() => Promise<void>>(),
   helperLock: vi.fn<() => Promise<boolean>>(),
+  verifyOwner: vi.fn(() => new Promise<void>(() => {})),
   shortcut: async () => {},
   shortcutEnabled: (() => false) as () => boolean,
 }));
@@ -55,7 +62,7 @@ vi.mock('../inputHost', () => ({
   readDesktopInputPermission: away.permission,
   requestDesktopInputPermission: async () => {},
   lockDesktopScreen: away.lock,
-  verifyDesktopOwner: () => new Promise(() => {}),
+  verifyDesktopOwner: away.verifyOwner,
 }));
 vi.mock('../privacyInput', () => ({
   watchPrivacyInput: vi.fn(),
@@ -67,6 +74,7 @@ vi.mock('../privacyInput', () => ({
 vi.mock('electron', () => ({
   app: {
     focus: vi.fn(),
+    getPath: () => state.userDataDir,
     setActivationPolicy: vi.fn(),
     dock: { isVisible: vi.fn(() => false), show: vi.fn(async () => {}) },
   },
@@ -74,7 +82,7 @@ vi.mock('electron', () => ({
   powerMonitor: new EventEmitter(),
   powerSaveBlocker: { start: () => 1, stop: vi.fn(), isStarted: () => true },
   ipcMain: { handle: vi.fn() },
-  dialog: { showMessageBox: state.confirm },
+  dialog: { showMessageBox: state.confirm, showOpenDialog: state.pickImage },
   BrowserWindow: class extends EventEmitter {
     static getFocusedWindow() { return null; }
     getNativeWindowHandle() { return Buffer.from([this.id, 0, 0, 0, 0, 0, 0, 0]); }
@@ -165,10 +173,17 @@ import {
   resetLocalPrivacyScreenPresenceForTests,
 } from '../privacyScreenPresence';
 import {
+  AWAY_GUARD_CHOOSE_CUSTOM_IMAGE_CHANNEL,
+  AWAY_GUARD_CLEAR_CUSTOM_IMAGE_CHANNEL,
+  AWAY_GUARD_CUSTOM_IMAGE_FILE,
   AWAY_GUARD_GET_STATE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
+  AWAY_GUARD_SET_APPEARANCE_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
+  type AwayGuardAppearance,
 } from '../../../shared/awayGuard';
+import { resolveAwayGuardCover } from '../../awayGuardImage';
+import { setSharpForTest } from '../../utils/lazySharp';
 import {
   coverRemoteDesktopExit,
   isAwayCoverUp,
@@ -177,15 +192,18 @@ import {
   startAwayGuard,
 } from '../awayGuardService';
 import { LinuxPrivacyScreen } from '../linuxPrivacy';
-import { ipcMain, powerMonitor, screen } from 'electron';
+import { BrowserWindow, ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
   resetLocalPrivacyScreenPresenceForTests();
   screen.removeAllListeners();
   state.displays = [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } }];
   state.windows.length = 0;
+  state.pickImage.mockReset();
+  state.userDataDir = '';
   state.loadFails = false;
   state.createFails = false;
   state.confirm.mockReset().mockResolvedValue({ response: 1 });
+  away.verifyOwner.mockClear();
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -854,6 +872,148 @@ it.each(['closed', 'render-process-gone'] as const)(
   },
 );
 
+it('repositions a reconnected Mac display without a metrics event and leaves healthy masks alone', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+  await f.masks.set(true, () => true);
+  try {
+    const [first, second] = state.windows;
+    state.displays.pop();
+    await f.masks.extend();
+    state.displays.push({ id: 2, bounds: { x: -900, y: -100, width: 900, height: 1200 } });
+    await f.masks.extend();
+    expect(second.getBounds()).toEqual(state.displays[1].bounds);
+    expect(first.showInactive).toHaveBeenCalledOnce();
+    expect(state.windows).toHaveLength(2);
+    expect(f.excluded).toHaveBeenCalledExactlyOnceWith([first.id, second.id]);
+    expect(f.watch).toHaveBeenCalledOnce();
+    expect(f.stopped).not.toHaveBeenCalled();
+  } finally {
+    f.masks.stop();
+  }
+});
+
+it('moves the surviving Mac mask to the new origin when the main display is removed', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+  await f.masks.set(true, () => true);
+  try {
+    state.displays = [{ id: 2, bounds: { x: 0, y: 0, width: 900, height: 1200 } }];
+    await f.masks.recheckCoverage();
+    expect(state.windows[1].getBounds()).toEqual(state.displays[0].bounds);
+    expect(f.stopped).not.toHaveBeenCalled();
+  } finally {
+    f.masks.stop();
+  }
+});
+
+it.each([true, false])('covers a second hotplug while a Mac mask loads (first stays=%s)', async (stays) => {
+  usePlatform('darwin');
+  const f = fixture();
+  await f.masks.set(true, () => true);
+  let loaded!: () => void;
+  const load = vi.spyOn(BrowserWindow.prototype, 'loadURL').mockImplementationOnce(
+    () => new Promise<void>((resolve) => { loaded = resolve; }),
+  );
+  try {
+    state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+    const first = f.masks.recheckCoverage();
+    await settle();
+    if (!stays) state.displays.pop();
+    state.displays.push({ id: 3, bounds: { x: -900, y: 0, width: 900, height: 1200 } });
+    const second = f.masks.recheckCoverage();
+    loaded();
+    await Promise.all([first, second]);
+    expect(state.windows).toHaveLength(3);
+    expect(state.windows[1].isDestroyed()).toBe(!stays);
+    expect(state.windows[1].showInactive).toHaveBeenCalledTimes(stays ? 1 : 0);
+    expect(state.windows[2].getBounds()).toEqual(state.displays.at(-1).bounds);
+    expect(f.excluded).toHaveBeenLastCalledWith(stays ? [1, 2, 3] : [1, 3]);
+    expect(f.stopped).not.toHaveBeenCalled();
+  } finally {
+    load.mockRestore();
+    f.masks.stop();
+  }
+});
+
+it('restores a hidden Mac mask on repeat enable without raising it above authentication', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  await f.masks.set(true, () => true);
+  try {
+    const win = state.windows[0];
+    f.masks.lowerForSystemPrompt(true);
+    configureMacMask.mockClear();
+    let visible = false;
+    win.isVisible = () => visible;
+    win.showInactive.mockImplementation(() => { visible = true; });
+    await f.masks.set(true, () => true);
+    expect(visible).toBe(true);
+    expect(configureMacMask).toHaveBeenCalledExactlyOnceWith(win, true);
+    expect(win.focus).not.toHaveBeenCalled();
+    expect(f.watch).toHaveBeenCalledOnce();
+    expect(f.monitor.stop).not.toHaveBeenCalled();
+  } finally {
+    f.masks.stop();
+  }
+});
+
+it.each(['hidden', 'bounds', 'level', 'empty'] as const)(
+  'ends Mac privacy if coverage cannot be confirmed after repair (%s)', async (failure) => {
+    usePlatform('darwin');
+    const f = fixture();
+    await f.masks.set(true, () => true);
+    const win = state.windows[0];
+    if (failure === 'hidden') win.isVisible = () => false;
+    if (failure === 'bounds') win.getBounds = () => ({ ...win.bounds, x: 1 });
+    if (failure === 'level') win.isAlwaysOnTop = () => false;
+    if (failure === 'empty') state.displays = [];
+    await expect(f.masks.set(true, () => true)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(f.stopped).toHaveBeenCalledOnce();
+    expect(f.masks.active).toBe(false);
+    expect(f.excluded).toHaveBeenLastCalledWith([]);
+    expect(win.destroyed).toBe(true);
+  },
+);
+
+it.each([
+  { replace: false, rejectLoad: false },
+  { replace: true, rejectLoad: false },
+  { replace: false, rejectLoad: true },
+  { replace: true, rejectLoad: true },
+])('discards late Mac mask loading after stop ($replace, $rejectLoad)', async ({ replace, rejectLoad }) => {
+  usePlatform('darwin');
+  const f = fixture();
+  await f.masks.set(true, () => true);
+  let finish!: () => void;
+  const load = vi.spyOn(BrowserWindow.prototype, 'loadURL').mockImplementationOnce(
+    () => new Promise<void>((resolve, reject) => {
+      finish = () => rejectLoad ? reject(new Error('ERR_FAILED')) : resolve();
+    }),
+  );
+  try {
+    state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+    const pending = f.masks.set(true, () => true);
+    await settle();
+    const late = state.windows[1];
+    f.masks.stop();
+    if (replace) await f.masks.set(true, () => true);
+    finish();
+    await expect(pending).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    expect(late.isDestroyed()).toBe(true);
+    expect(late.showInactive).not.toHaveBeenCalled();
+    expect(f.stopped).not.toHaveBeenCalled();
+    expect(f.masks.active).toBe(replace);
+    expect(f.excluded).toHaveBeenLastCalledWith(replace ? [3, 4] : []);
+    expect(state.windows.filter((win) => !win.isDestroyed())).toHaveLength(replace ? 2 : 0);
+  } finally {
+    load.mockRestore();
+    f.masks.stop();
+  }
+});
+
 it('covers an added display and replaces a dead mask before removing it', async () => {
   usePlatform('darwin');
   const f = fixture();
@@ -1027,14 +1187,17 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
       needsDisplay: () => false,
       enabled: () => enabled,
       delaySeconds: () => 30,
+      cover: () => ({ appearance: 'default', customImageDataUrl: null }),
       screenLocked: () => false,
       seedScreenLocked: () => {},
       msSinceOwnerInput: () => Infinity,
     });
     registerAwayGuardIpc({
-      read: () => ({ enabled, delaySeconds: 30 }),
+      read: () => ({ enabled, delaySeconds: 30, appearance: 'default' }),
       writeEnabled: (next) => { enabled = next; },
       writeDelay: vi.fn(),
+      writeAppearance: vi.fn(),
+      writeCustomImage: vi.fn(),
     });
     const preview = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_PREVIEW_CHANNEL)![1];
     const setEnabled = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_SET_ENABLED_CHANNEL)![1];
@@ -1262,11 +1425,13 @@ it('logs and keeps the Linux cover up without unhandled rejections when disablin
     vi.mocked(ipcMain.handle).mockClear();
     logWarn.mockClear();
     registerAwayGuardIpc({
-      read: () => ({ enabled, delaySeconds: 30 }),
+      read: () => ({ enabled, delaySeconds: 30, appearance: 'default' }),
       writeEnabled: (next) => {
         enabled = next;
       },
       writeDelay: vi.fn(),
+      writeAppearance: vi.fn(),
+      writeCustomImage: vi.fn(),
     });
     const setEnabled = vi
       .mocked(ipcMain.handle)
@@ -1478,6 +1643,378 @@ it('renders privacy screen HTML without infinite CSS animations while preserving
   expect(html).not.toContain('infinite');
   expect(html).toContain('.dim{animation:dim 1500ms ease-in-out 10s forwards}');
   expect(html).toContain('@media(prefers-reduced-motion:reduce){.drift{transition:none}}');
+});
+
+it('renders a pure black privacy screen without illustration, wordmark, or text from the first frame', () => {
+  const html = privacyScreenHtml('Cindy is working', 'Press any key', 'black');
+  expect(html).toContain(`content="default-src 'none'; style-src 'unsafe-inline'"`);
+  expect(html).toContain('background:#000');
+  expect(html).toContain('<body></body>');
+  expect(html).not.toContain('<img');
+  expect(html).not.toContain('data:image');
+  expect(html).not.toContain('Cindy');
+  expect(html).not.toContain('Press any key');
+  expect(html).not.toContain('<h1');
+  expect(html).not.toContain('<p');
+  const original = privacyScreenHtml('Cindy is working', 'Press any key');
+  expect(original).toContain('Cindy is working');
+  expect(original).toContain('Press any key');
+  expect(original).toContain('<img');
+});
+
+it('shows pure black on every display for preview and idle covers in black appearance, restores the default screen, and keeps the lock-failure hint', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('process', Object.create(process, {
+    platform: { value: 'darwin' },
+    getSystemVersion: { value: () => '15.0' },
+    execPath: { value: '/Applications/Cindy.app/Contents/MacOS/Cindy' },
+  }));
+  state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 1280, height: 800 } });
+  away.permission.mockResolvedValue('granted');
+  away.lock.mockRejectedValue(new Error('DESKTOP_LOCK_FAILED'));
+  away.helperLock.mockResolvedValue(true);
+  let enabled = true;
+  let appearance: AwayGuardAppearance = 'default';
+  let idleSince: number | null = 0;
+  const pureBlack = (page: string) => {
+    expect(page).toContain('background:#000');
+    expect(page).toContain('<body></body>');
+    expect(page).not.toContain('<img');
+    expect(page).not.toContain('data:image');
+    expect(page).not.toContain('awayGuard.status');
+    expect(page).not.toContain('awayGuard.hint');
+  };
+  try {
+    vi.mocked(ipcMain.handle).mockClear();
+    startAwayGuard({
+      excludedWindows: () => {},
+      notifyFailure: vi.fn(),
+      needsDisplay: () => false,
+      enabled: () => enabled,
+      delaySeconds: () => 30,
+      cover: () => ({ appearance, customImageDataUrl: null }),
+      screenLocked: () => false,
+      seedScreenLocked: () => {},
+      msSinceOwnerInput: () => idleSince,
+    });
+    registerAwayGuardIpc({
+      read: () => ({ enabled, delaySeconds: 30, appearance }),
+      writeEnabled: (next) => { enabled = next; },
+      writeDelay: vi.fn(),
+      writeAppearance: (next) => { appearance = next; },
+      writeCustomImage: vi.fn(),
+    });
+    const handler = (channel: string) =>
+      vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === channel)![1];
+    const event = {} as Electron.IpcMainInvokeEvent;
+    const setAppearance = handler(AWAY_GUARD_SET_APPEARANCE_CHANNEL);
+    const preview = handler(AWAY_GUARD_PREVIEW_CHANNEL);
+    await settle();
+
+    await expect(setAppearance(event, 'invalid')).rejects.toThrow('INVALID_PARAMS');
+    expect(await setAppearance(event, 'black')).toMatchObject({ appearance: 'black' });
+    expect(await preview(event)).toEqual({ ok: true });
+    await settle();
+    expect(state.windows).toHaveLength(2);
+    for (const window of state.windows) pureBlack(window.page);
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    await settle();
+    expect(state.windows.every((window) => window.destroyed)).toBe(true);
+
+    expect(await setAppearance(event, 'default')).toMatchObject({ appearance: 'default' });
+    expect(await preview(event)).toEqual({ ok: true });
+    await settle();
+    const defaultWindows = state.windows.slice(-2);
+    expect(defaultWindows).toHaveLength(2);
+    for (const window of defaultWindows) {
+      expect(window.page).toContain('awayGuard.status');
+      expect(window.page).toContain('awayGuard.hint');
+      expect(window.page).toContain('<img');
+    }
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    await settle();
+    expect(defaultWindows.every((window) => window.destroyed)).toBe(true);
+
+    await setAppearance(event, 'black');
+    idleSince = Infinity;
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
+    const idleWindows = state.windows.filter((window) => !window.destroyed);
+    expect(idleWindows).toHaveLength(2);
+    for (const window of idleWindows) pureBlack(window.page);
+
+    away.ended(false, 'timeout');
+    await settle();
+    expect(away.verifyOwner).toHaveBeenCalledWith('awayGuard.verifyReason', expect.anything());
+    for (const window of idleWindows) {
+      expect(window.page).toContain('awayGuard.lockFailed.status');
+      expect(window.page).toContain('awayGuard.lockFailed.hint');
+      expect(window.page).toContain('<img');
+    }
+  } finally {
+    away.quit();
+    powerMonitor.removeAllListeners();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('renders a custom cover image as the only full-screen content with zero-script CSP', () => {
+  const dataUrl = 'data:image/webp;base64,UklGRgAAAAA=';
+  const html = privacyScreenHtml('Cindy is working', 'Press any key', 'custom', dataUrl);
+  expect(html).toContain(`content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"`);
+  expect(html).toContain(`<img src="${dataUrl}" alt="">`);
+  expect(html).not.toContain('Cindy');
+  expect(html).not.toContain('Press any key');
+  expect(html).not.toContain('awayGuard.status');
+  expect(html).not.toContain('class="hero"');
+  expect(html).not.toContain('class="wordmark"');
+  expect(html).not.toContain('<h1');
+  expect(html).not.toContain('<p');
+  expect(html).not.toContain('animation');
+  const fallback = privacyScreenHtml('Cindy is working', 'Press any key', 'custom');
+  expect(fallback).toContain('Cindy is working');
+  expect(fallback).toContain('Press any key');
+});
+
+it('lets the user pick a custom cover image, shows it on every display for preview and idle covers, and keeps the lock-failure hint', async () => {
+  vi.stubGlobal('process', Object.create(process, {
+    platform: { value: 'darwin' },
+    getSystemVersion: { value: () => '15.0' },
+    execPath: { value: '/Applications/Cindy.app/Contents/MacOS/Cindy' },
+  }));
+  setSharpForTest(sharp);
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-away-cover-'));
+  const source = path.join(userDataDir, 'source.png');
+  await sharp({ create: { width: 64, height: 36, channels: 3, background: { r: 210, g: 70, b: 40 } } })
+    .png()
+    .toFile(source);
+  state.userDataDir = userDataDir;
+  state.pickImage.mockResolvedValueOnce({ canceled: false, filePaths: [source] });
+  state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 1280, height: 800 } });
+  away.permission.mockResolvedValue('granted');
+  away.lock.mockRejectedValue(new Error('DESKTOP_LOCK_FAILED'));
+  away.helperLock.mockResolvedValue(true);
+  const settings: {
+    enabled: boolean;
+    delaySeconds: 30;
+    appearance: AwayGuardAppearance;
+    customImage: string | null;
+  } = { enabled: true, delaySeconds: 30, appearance: 'default', customImage: null };
+  let idleSince: number | null = 0;
+  try {
+    vi.useFakeTimers();
+    vi.mocked(ipcMain.handle).mockClear();
+    startAwayGuard({
+      excludedWindows: () => {},
+      notifyFailure: vi.fn(),
+      needsDisplay: () => false,
+      enabled: () => settings.enabled,
+      delaySeconds: () => settings.delaySeconds,
+      cover: () => resolveAwayGuardCover({
+        awayGuardAppearance: settings.appearance,
+        awayGuardCustomImage: settings.customImage,
+      }),
+      screenLocked: () => false,
+      seedScreenLocked: () => {},
+      msSinceOwnerInput: () => idleSince,
+    });
+    registerAwayGuardIpc({
+      read: () => settings,
+      writeEnabled: (next) => { settings.enabled = next; },
+      writeDelay: vi.fn(),
+      writeAppearance: (next) => { settings.appearance = next; },
+      writeCustomImage: (next, appearance) => {
+        settings.customImage = next;
+        settings.appearance = appearance;
+      },
+    });
+    const handler = (channel: string) =>
+      vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === channel)![1];
+    const event = {} as Electron.IpcMainInvokeEvent;
+    const choose = handler(AWAY_GUARD_CHOOSE_CUSTOM_IMAGE_CHANNEL);
+    const preview = handler(AWAY_GUARD_PREVIEW_CHANNEL);
+    await settle();
+
+    const picked = await choose(event);
+    expect(state.pickImage).toHaveBeenCalledWith(expect.objectContaining({ properties: ['openFile'] }));
+    expect(picked.appearance).toBe('custom');
+    expect(picked.customImageDataUrl).toMatch(/^data:image\/webp;base64,/);
+    expect(settings).toMatchObject({ appearance: 'custom', customImage: AWAY_GUARD_CUSTOM_IMAGE_FILE });
+    const stored = path.join(userDataDir, 'away-guard', AWAY_GUARD_CUSTOM_IMAGE_FILE);
+    expect(fs.statSync(stored).size).toBeGreaterThan(0);
+    fs.rmSync(source);
+
+    expect(await preview(event)).toEqual({ ok: true });
+    await settle();
+    const previewWindows = state.windows.slice(-2);
+    expect(previewWindows).toHaveLength(2);
+    for (const window of previewWindows) {
+      expect(window.page).toContain(picked.customImageDataUrl);
+      expect(window.page).not.toContain('awayGuard.status');
+      expect(window.page).not.toContain('awayGuard.hint');
+      expect(window.page).not.toContain('class="hero"');
+      expect(window.page).not.toContain('class="wordmark"');
+      expect(window.page).not.toContain('<h1');
+      expect(window.page).not.toContain('<p');
+    }
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    await settle();
+    expect(previewWindows.every((window) => window.destroyed)).toBe(true);
+
+    idleSince = Infinity;
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
+    const idleWindows = state.windows.filter((window) => !window.destroyed);
+    expect(idleWindows).toHaveLength(2);
+    for (const window of idleWindows) {
+      expect(window.page).toContain(picked.customImageDataUrl);
+      expect(window.page).not.toContain('awayGuard.status');
+      expect(window.page).not.toContain('class="wordmark"');
+    }
+
+    away.ended(false, 'timeout');
+    await settle();
+    expect(away.verifyOwner).toHaveBeenCalledWith('awayGuard.verifyReason', expect.anything());
+    for (const window of idleWindows) {
+      expect(window.page).toContain('awayGuard.lockFailed.status');
+      expect(window.page).toContain('awayGuard.lockFailed.hint');
+      expect(window.page).not.toContain(picked.customImageDataUrl);
+      expect(window.page).toContain('<img');
+    }
+  } finally {
+    away.quit();
+    powerMonitor.removeAllListeners();
+    screen.removeAllListeners();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    setSharpForTest(null);
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    state.userDataDir = '';
+  }
+});
+
+it('falls back to the default screen when the chosen custom image is missing or damaged and removes it on clear', async () => {
+  vi.stubGlobal('process', Object.create(process, {
+    platform: { value: 'darwin' },
+    getSystemVersion: { value: () => '15.0' },
+    execPath: { value: '/Applications/Cindy.app/Contents/MacOS/Cindy' },
+  }));
+  setSharpForTest(sharp);
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-away-cover-'));
+  const source = path.join(userDataDir, 'source.png');
+  await sharp({ create: { width: 32, height: 32, channels: 3, background: { r: 10, g: 200, b: 90 } } })
+    .png()
+    .toFile(source);
+  state.userDataDir = userDataDir;
+  state.pickImage.mockResolvedValue({ canceled: false, filePaths: [source] });
+  state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 1280, height: 800 } });
+  away.permission.mockResolvedValue('granted');
+  const settings: {
+    enabled: boolean;
+    delaySeconds: 30;
+    appearance: AwayGuardAppearance;
+    customImage: string | null;
+  } = { enabled: true, delaySeconds: 30, appearance: 'default', customImage: null };
+  try {
+    vi.useFakeTimers();
+    vi.mocked(ipcMain.handle).mockClear();
+    startAwayGuard({
+      excludedWindows: () => {},
+      notifyFailure: vi.fn(),
+      needsDisplay: () => false,
+      enabled: () => settings.enabled,
+      delaySeconds: () => settings.delaySeconds,
+      cover: () => resolveAwayGuardCover({
+        awayGuardAppearance: settings.appearance,
+        awayGuardCustomImage: settings.customImage,
+      }),
+      screenLocked: () => false,
+      seedScreenLocked: () => {},
+      msSinceOwnerInput: () => 0,
+    });
+    registerAwayGuardIpc({
+      read: () => settings,
+      writeEnabled: (next) => { settings.enabled = next; },
+      writeDelay: vi.fn(),
+      writeAppearance: (next) => { settings.appearance = next; },
+      writeCustomImage: (next, appearance) => {
+        settings.customImage = next;
+        settings.appearance = appearance;
+      },
+    });
+    const handler = (channel: string) =>
+      vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === channel)![1];
+    const event = {} as Electron.IpcMainInvokeEvent;
+    const choose = handler(AWAY_GUARD_CHOOSE_CUSTOM_IMAGE_CHANNEL);
+    const clear = handler(AWAY_GUARD_CLEAR_CUSTOM_IMAGE_CHANNEL);
+    const preview = handler(AWAY_GUARD_PREVIEW_CHANNEL);
+    const getState = handler(AWAY_GUARD_GET_STATE_CHANNEL);
+    const setAppearance = handler(AWAY_GUARD_SET_APPEARANCE_CHANNEL);
+    await settle();
+    const stored = path.join(userDataDir, 'away-guard', AWAY_GUARD_CUSTOM_IMAGE_FILE);
+
+    const picked = await choose(event);
+    expect(picked.appearance).toBe('custom');
+    expect(fs.existsSync(stored)).toBe(true);
+
+    const original = fs.readFileSync(stored);
+    expect(original.length).toBeGreaterThan(30);
+    const damaged = Buffer.alloc(original.length, 0xff);
+    original.copy(damaged, 0, 0, 30);
+    fs.writeFileSync(stored, damaged);
+    await expect(sharp(damaged).raw().toBuffer()).rejects.toThrow();
+    const damagedState = await getState(event);
+    expect(damagedState).toMatchObject({ appearance: 'default' });
+    expect(damagedState.customImageDataUrl).toBeUndefined();
+    expect(await preview(event)).toEqual({ ok: true });
+    await settle();
+    const damagedWindows = state.windows.slice(-2);
+    expect(damagedWindows).toHaveLength(2);
+    for (const window of damagedWindows) {
+      expect(window.page).toContain('awayGuard.status');
+      expect(window.page).toContain('awayGuard.hint');
+      expect(window.page).not.toContain(picked.customImageDataUrl);
+    }
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    await settle();
+
+    const restored = await choose(event);
+    expect(restored.appearance).toBe('custom');
+    fs.rmSync(stored);
+    const missing = await getState(event);
+    expect(missing).toMatchObject({ appearance: 'default' });
+    expect(missing.customImageDataUrl).toBeUndefined();
+
+    const repicked = await choose(event);
+    expect(repicked.appearance).toBe('custom');
+    expect(fs.existsSync(stored)).toBe(true);
+    const cleared = await clear(event);
+    expect(cleared).toMatchObject({ appearance: 'default' });
+    expect(cleared.customImageDataUrl).toBeUndefined();
+    expect(fs.existsSync(stored)).toBe(false);
+    expect(settings).toMatchObject({ appearance: 'default', customImage: null });
+
+    expect(await setAppearance(event, 'black')).toMatchObject({ appearance: 'black' });
+    expect(await preview(event)).toEqual({ ok: true });
+    await settle();
+    const blackWindows = state.windows.slice(-2);
+    expect(blackWindows).toHaveLength(2);
+    for (const window of blackWindows) {
+      expect(window.page).toContain('<body></body>');
+      expect(window.page).not.toContain('<img');
+      expect(window.page).not.toContain('data:image');
+    }
+  } finally {
+    away.quit();
+    powerMonitor.removeAllListeners();
+    screen.removeAllListeners();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    setSharpForTest(null);
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    state.userDataDir = '';
+  }
 });
 
 it('steps privacy mask drift from main process every interval, removes previous CSS keys, syncs new displays, and resets on replacePage and stop', async () => {

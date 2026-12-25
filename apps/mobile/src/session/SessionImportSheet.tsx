@@ -153,19 +153,24 @@ export function ImportSourceMarkNative({ source, color, size = iconSize.md }: { 
   </Svg>;
 }
 
-const ImportCandidateRow = memo(function ImportCandidateRow({ candidate, selected, disabled, separated, onToggle }: {
-  candidate: Candidate; selected: boolean; disabled: boolean; separated: boolean; onToggle(key: string): void;
+const ImportCandidateRow = memo(function ImportCandidateRow({ candidate, selected, disabled, separated, sameTitle, onToggle }: {
+  candidate: Candidate; selected: boolean; disabled: boolean; separated: boolean; sameTitle: boolean; onToggle(key: string): void;
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
-  return <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: selected, disabled: candidate.unsupported }} accessibilityLabel={candidate.title}
+  const source = sameTitle ? IMPORT_SOURCE_NAMES[candidate.source] : undefined;
+  const meta = [
+    source === candidate.title ? undefined : source,
+    candidate.unsupported ? t('devices.sessionImport.unsupported') : candidate.archived ? t('devices.sessionImport.archived') : undefined,
+  ].filter(Boolean);
+  return <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: selected, disabled: candidate.unsupported }} accessibilityLabel={candidate.title} accessibilityValue={sameTitle && meta.length ? { text: meta.join(', ') } : undefined}
     disabled={disabled} onPress={() => onToggle(candidate.key)} style={[styles.row, separated && styles.separator]} testID={`sessionImport.row.${candidate.key}`}>
     <View style={[styles.check, selected && styles.checkOn, candidate.unsupported && styles.dim]}>{selected ? <Check size={iconSize.sm} strokeWidth={iconStroke.bold} color={colors.ctaText} /> : null}</View>
     <View style={[styles.markSlot, candidate.unsupported && styles.dim]}><ImportSourceMarkNative source={candidate.source} color={colors.textPrimary} /></View>
     <View style={styles.flex}>
       <Text numberOfLines={1} style={[styles.title, candidate.unsupported && styles.dimText]}>{candidate.title}</Text>
-      {candidate.unsupported || candidate.archived ? <Text style={styles.count}>{candidate.unsupported ? t('devices.sessionImport.unsupported') : t('devices.sessionImport.archived')}</Text> : null}
+      {meta.length ? <Text style={styles.count}>{meta.join(' · ')}</Text> : null}
     </View>
   </Pressable>;
 });
@@ -249,6 +254,12 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
     return [...map.entries()].sort(([a], [b]) => Number(a === 'dialogue') - Number(b === 'dialogue'));
   }, [visibleItems]);
   const byKey = useMemo(() => new Map((scan?.candidates ?? []).map(c => [c.key, c])), [scan]);
+  const sameTitles = useMemo(() => {
+    const seen = new Set<string>();
+    const repeated = new Set<string>();
+    for (const c of scan?.candidates ?? []) (seen.has(c.title) ? repeated : seen).add(c.title);
+    return repeated;
+  }, [scan]);
   const picked = [...selected].map(k => byKey.get(k)).filter((c): c is Candidate => !!c);
   const pickedBytes = picked.reduce((acc, c) => acc + c.sizeBytes, 0);
   const formatSize = (bytes: number) => {
@@ -355,7 +366,7 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
             <Text style={styles.count}>{tr('groupTasks', { count: items.length })}</Text>
           </View>
           <View style={styles.box}>
-            {items.map((c, i) => <ImportCandidateRow key={c.key} candidate={c} selected={selected.has(c.key)} disabled={c.unsupported || !!job} separated={i > 0} onToggle={toggle} />)}
+            {items.map((c, i) => <ImportCandidateRow key={c.key} candidate={c} selected={selected.has(c.key)} disabled={c.unsupported || !!job} separated={i > 0} sameTitle={sameTitles.has(c.title)} onToggle={toggle} />)}
           </View>
         </View>)}
       </>}

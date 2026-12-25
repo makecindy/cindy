@@ -3,6 +3,7 @@ import { commitContextRebuildWithPorts } from '../contextRebuildPersistence.js';
 import { rebroadcastAgentSwitchBoundaryWith } from '../agentSwitchRows.js';
 import { patchMessageAgentMetaWithResultRow, findVisibleToolUseMessageByAliasesRow,
   writeMessageContentRow, rollbackAssistantMessageRow, readVisiblePiUserEntry, writeWindowMessageAgentMeta } from '../messageMutations.js';
+import { cancelPendingAsyncAskUserByRequestId } from '../staleAsyncAskUserReconcile.js';
 import type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
 export type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
 import { broadcastSubagentRunsInvalidated } from './subagentRuns.js';
@@ -21,6 +22,7 @@ import {
   lt,
   gt,
   desc,
+  inArray,
   isNull,
   or,
   sql,
@@ -64,6 +66,7 @@ import {
   mergeDismissedIntoErrorContent,
 } from '../../../shared/interruptedTurn.js';
 import { turnEstimateAmounts } from '../../../shared/turnEstimateAmounts.js';
+import { mediaValueEstimates } from '../../../shared/mediaValueEstimates.js';
 import { readSessionCostDetails } from '../../usage/sessionCostDetails.js';
 import {
   addCompatibleRegionalMoney,
@@ -249,10 +252,11 @@ export function registerMessageIpc(
     const historyDelta = context && !context.sharedTask && !isScopedPeer(context.controllerDeviceId)
       ? parseHistoryViewDeltaOptions(opts) : null;
     const lazyDetails = (opts as { lazyDetails?: unknown } | null)?.lazyDetails === true;
+    const retryPending = !isDeviceLinkInvoke() && (opts as { retryPending?: unknown } | null)?.retryPending === true;
     let shape: HistoryPageShape | undefined;
     const page = await historyView.page(sid, before == null ? undefined : requireString(before, 'before'),
       lazyDetails,
-      workLines || historyDelta ? { workLines, onShape: (value) => { shape = value; } } : {}).catch((error) => {
+      workLines || historyDelta ? { workLines, onShape: (value) => { shape = value; } } : { retryPending }).catch((error) => {
       if (isHistoryViewUnavailable(error)) context?.historyView?.disable();
       throw error;
     });
@@ -418,13 +422,14 @@ export function registerMessageIpc(
     const rows = await db
       .select({
         clientId: messages.clientId,
+        role: messages.role,
         agentMeta: messages.agentMeta,
       })
       .from(messages)
       .where(
         and(
           eq(messages.sessionId, sid),
-          eq(messages.role, 'assistant'),
+          inArray(messages.role, ['assistant', 'user']),
           isNull(messages.rewindAt),
           ...visibleConds,
         ),
@@ -594,7 +599,7 @@ export function broadcastMessageRow(
   broadcastOwnedPayload('local-db:messages:created', { sessionId, message }, ownerScope, localWindowsOnly);
   if (!localWindowsOnly && (msg.role === 'user' || msg.role === 'assistant')) {
     if (hasTaskChangeListener('message')) publishTaskChange({ kind: 'message', sessionId, message }, ownerStampForBroadcast(ownerScope));
-    scheduleBotRemoteResourceChangedForSession(sessionId, ownerScope?.ownerScopeKey);
+    scheduleBotRemoteResourceChangedForSession(sessionId, ownerScope?.ownerScopeKey, 'message');
   }
   if (
     msg.role === 'user' ||
@@ -1063,6 +1068,23 @@ export async function updateMessageContent(
   return finishMessageContentEdit(dbClient, sessionId, clientId, updated, ownerScope, isCurrent, original, undefined, finalSnapshot?.isCurrent);
 }
 
+export async function reconcilePendingAsyncAskUserByRequestId(
+  sessionId: string,
+  requestId: string,
+  acceptedAt = Date.now(),
+): Promise<Message[]> {
+  if (!sessionId || !requestId) return [];
+  const dbClient = getDbClient();
+  invalidateSessionGetFlight(sessionId);
+  let rows: Awaited<ReturnType<typeof cancelPendingAsyncAskUserByRequestId>>;
+  try {
+    rows = await cancelPendingAsyncAskUserByRequestId(dbClient, sessionId, requestId, acceptedAt);
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
+  return rows.map((row) => messageToCamel(row));
+}
+
 export function withAccountMessageEditAdmission<T>(edit: (sessionId: string, clientId: string, content: unknown) => Promise<T>) {
   return (sessionId: string, clientId: string, content: unknown) => {
     assertAccountMessageContentAvailable(safeStringify(content));
@@ -1225,7 +1247,7 @@ export async function updateAgentMeta(
 }
 
 export function extractEstimatedSessionValueEntries(
-  rows: Array<{ clientId: string; agentMeta: string | null }>,
+  rows: Array<{ clientId: string; agentMeta: string | null; role?: string }>,
 ): EstimatedSessionValueEntry[] {
   const entries: EstimatedSessionValueEntry[] = [];
   for (const row of rows) {
@@ -1240,6 +1262,12 @@ export function extractEstimatedSessionValueEntries(
       continue;
     }
     if (!meta) continue;
+    if (row.role === 'user') {
+      const [media, ...moreMedia] = mediaValueEstimates(meta);
+      if (media) entries.push({ clientId: row.clientId, money: media, ...(moreMedia.length ? { additionalEstimates: moreMedia } : {}) });
+      continue;
+    }
+    if (row.role !== undefined && row.role !== 'assistant') continue;
     const [money, ...additionalEstimates] = turnEstimateAmounts(meta);
     if (!money) continue;
     entries.push({

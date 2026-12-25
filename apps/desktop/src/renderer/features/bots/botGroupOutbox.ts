@@ -14,6 +14,7 @@ import type {
   BotGroupErrorCode,
   BotGroupMessageView,
   BotGroupQuoteView,
+  BotGroupSelectionQuote,
   BotGroupSendInput,
   BotGroupSendResult,
   BotGroupSlowmodeScope,
@@ -45,6 +46,7 @@ export interface BotGroupOutboxDraft {
   draft: string;
   tracked: readonly BotGroupTrackedMention[];
   quote?: BotGroupQuoteView | null;
+  selectionQuotes?: readonly BotGroupSelectionQuote[];
   files: readonly AttachedFile[];
   attachmentScope: string;
   slowmodeScope?: BotGroupSlowmodeScope;
@@ -92,7 +94,7 @@ interface GroupOutbox {
 
 const CLAIMED_LIMIT = 64;
 const CONTENT_REFUSALS: ReadonlySet<BotGroupErrorCode> = new Set([
-  'TOPIC_POST_FORBIDDEN', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'QUOTE_UNAVAILABLE',
+  'TOPIC_POST_FORBIDDEN', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'TOPIC_RENAME_FORBIDDEN', 'TOPIC_TITLE_REQUIRED', 'QUOTE_UNAVAILABLE',
   'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
   'INVALID_PARAMS',
   'INVALID_ATTACHMENT',
@@ -541,7 +543,7 @@ export function retryBotGroupSend(groupId: string, clientId: string): void {
   if (entry.legacyNeedsExplicitSubmit) {
     void enqueueBotGroupSend({
       input: { ...entry.input }, signature: entry.signature, draft: entry.draft, tracked: [...entry.tracked],
-      quote: entry.quote, files: [...entry.files], attachmentScope: entry.attachmentScope,
+      quote: entry.quote, selectionQuotes: entry.selectionQuotes, files: [...entry.files], attachmentScope: entry.attachmentScope,
       enqueueOperationId: entry.enqueueOperationId ?? entry.input.clientId,
     }).catch(() => undefined);
     return;
@@ -1014,6 +1016,27 @@ function subscribe(listener: () => void): () => void {
 export function getBotGroupOutbox(groupId: string): readonly BotGroupOutboxEntry[] {
   ensureOwner();
   return groups.get(groupId)?.entries ?? EMPTY;
+}
+
+export function getBotGroupOutboxBlockedIds(groupId: string): ReadonlySet<string> {
+  const blocked = new Set<string>();
+  const entries = getBotGroupOutbox(groupId);
+  const head = entries.find(waitingForSend);
+  if (!coordinator() || !head || head.input.conversationKind !== undefined || head.status !== 'failed' || head.retryable !== false
+    || head.retryAt !== undefined || !head.errorKey || head.queueOrdinal === undefined) return blocked;
+  const ordinals = new Set<number>();
+  for (const entry of entries) {
+    if (entry.input.conversationKind !== undefined) continue;
+    if (entry.coordinated && (!Number.isSafeInteger(entry.entryRevision) || entry.entryRevision! <= 0)) return new Set();
+    const ordinal = entry.queueOrdinal;
+    if (ordinal === undefined) continue;
+    if (!Number.isSafeInteger(ordinal) || ordinal <= 0 || ordinals.has(ordinal)) return new Set();
+    ordinals.add(ordinal);
+    if (ordinal > head.queueOrdinal && entry.status === 'sending' && entry.retryAt === undefined && waitingForSend(entry)) {
+      blocked.add(entry.input.clientId);
+    }
+  }
+  return blocked;
 }
 
 export function getBotGroupOutboxClaims(groupId: string): readonly string[] {

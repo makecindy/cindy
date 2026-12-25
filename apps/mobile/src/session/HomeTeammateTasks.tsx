@@ -23,7 +23,7 @@ import { useReadingThemedStyles } from '@/theme/useReadingStyles';
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useWallpaper } from '@/theme/wallpaper';
 import { useMinuteNow } from '@/utils/useMinuteNow';
-import { isNestedTaskActive, resolveSidebarActiveFill, useHomeActiveSelection } from './HomeActiveSelectionContext';
+import { isNestedTaskActive, resolveSidebarActiveFill, useHighlightedHomeSelection } from './HomeActiveSelectionContext';
 import { SessionRightSpinner } from './SessionRightSpinner';
 import type {
   MobileTeammateTaskItem,
@@ -155,7 +155,7 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
   const styles = useReadingThemedStyles(makeStyles);
   const wallpaper = useWallpaper();
   const readingSurface = useWallpaperReadingSurface(wallpaper);
-  const activeSelection = useHomeActiveSelection();
+  const activeSelection = useHighlightedHomeSelection();
   const activeFill = resolveSidebarActiveFill(colors, mode, wallpaper);
   const [showAll, setShowAll] = useState(false);
 
@@ -255,7 +255,7 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
   const styles = useReadingThemedStyles(makeStyles);
   const wallpaper = useWallpaper();
   const readingSurface = useWallpaperReadingSurface(wallpaper);
-  const activeSelection = useHomeActiveSelection();
+  const activeSelection = useHighlightedHomeSelection();
   const activeFill = resolveSidebarActiveFill(colors, mode, wallpaper);
   const [showAll, setShowAll] = useState(false);
 

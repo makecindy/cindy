@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "すべて共有・保存",
+    "showAll": "すべてのファイルを表示",
     "titleFallback": "リモートファイル",
     "workdirSuffix": " · 作業ディレクトリ",
     "footerOnline": "接続済み · リアルタイム同期",
@@ -106,6 +108,8 @@
     "videoControls": "再生コントロールの表示・非表示",
     "videoBuffering": "バッファリング中…",
     "videoBufferingPercent": "バッファリング中 {{percent}}%",
+    "videoBufferingEstimate": "バッファリング中 {{percent}}% · 約{{seconds}}秒後に再生",
+    "videoSwitchingToSmooth": "軽い画質に切り替えています…",
     "fetchAvFailed": "取得に失敗しました：{{detail}}",
     "fetchPdfFailed": "PDF の取得に失敗しました：{{detail}}",
     "fetchingPdf": "パソコンから PDF を取得中…",

@@ -12,6 +12,7 @@ import { errorCode } from './apply.js';
 import type { createSetupApplyFence } from './setupApplyWriterCore.js';
 import type { SetupCheck } from './setupExecutionCore.js';
 import type { SetupMigrationService } from './service.js';
+import type { TargetSkillFact } from './setupLocalSkillPortsCore.js';
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
 import type { SetupActionScope } from './setupMigrationActionsCore.js';
 import { createSetupWindowHandoff, SETUP_HOST_EXECUTION_CHANNEL } from './setupWindowHandoffCore.js';
@@ -20,6 +21,7 @@ type Window = {
   capture(sender: IpcMainInvokeEvent['sender']): SetupActionScope;
   owner(): string | null;
   service: Pick<SetupMigrationService, 'buildPreview' | 'looksNew' | 'legacyMigrated' | 'reserveHostPlan' | 'refreshChecklist'>;
+  canScanHostSkills?: boolean;
   fence?: Pick<ReturnType<typeof createSetupApplyFence>, 'seal' | 'withdraw' | 'settled'>;
   executionRoot?(): string;
   executionOwner?(): string | null;
@@ -176,6 +178,25 @@ export function answerSetupWindow(op: Request, signal: AbortSignal) {
   return (requests.get(op.ticket) ?? expired())(op, signal);
 }
 
+function readTargetSkills(skills: readonly { name: string }[], op: Request, canScanHostSkills: boolean) {
+  const hasV2 = Object.hasOwn(op, 'targetSkillsV2');
+  if (canScanHostSkills && skills.length > 0 && !hasV2 && !Object.hasOwn(op, 'targetSkillsV1')) return undefined;
+  const states = hasV2 ? op.targetSkillsV2 : op.targetSkillsV1;
+  const result = new Map<string, TargetSkillFact>();
+  if (!Array.isArray(states) || states.length !== skills.length) return null;
+  for (const [index, skill] of skills.entries()) {
+    const state = states[index];
+    if (state === null) continue;
+    if (hasV2 && state === 'conflict') {
+      result.set(skill.name, { conflict: true });
+      continue;
+    }
+    if (typeof state !== 'boolean') return null;
+    result.set(skill.name, { enabled: state });
+  }
+  return result;
+}
+
 export async function invokeSetupWindow(event: IpcMainInvokeEvent, document: { id: string; signal: AbortSignal },
   channel: string, args: readonly unknown[], call: (intent: unknown) => Promise<unknown>) {
   const native = windowServices ?? expired();
@@ -241,7 +262,9 @@ export async function invokeSetupWindow(event: IpcMainInvokeEvent, document: { i
     if (op.document !== document.id || op.channel !== channel || op.deviceId !== (guide ? undefined : deviceId)) expired();
     if (op.action === 'open' && !opened) {
       opened = true;
-      return { legacyMigrated: guide && native.service.legacyMigrated() };
+      return guide
+        ? { legacyMigrated: native.service.legacyMigrated() }
+        : { legacyMigrated: false, targetSkillsVersion: 1, targetSkillsMaxVersion: 2 };
     }
     if (!opened || used) expired();
     used = true;
@@ -252,8 +275,10 @@ export async function invokeSetupWindow(event: IpcMainInvokeEvent, document: { i
       return { looksNew };
     }
     if (guide || op.action !== 'plan' || typeof deviceId !== 'string' || typeof op.name !== 'string') expired();
-    plan = await native.service.buildPreview({ deviceId, name: op.name }, parseSetupSnapshot(op.snapshot),
-      owner, sender.id, scope, authorize);
+    const snapshot = parseSetupSnapshot(op.snapshot);
+    const targetSkills = readTargetSkills(snapshot.skills, op, native.canScanHostSkills === true);
+    plan = await native.service.buildPreview({ deviceId, name: op.name }, snapshot,
+      owner, sender.id, scope, authorize, targetSkills);
     signal.throwIfAborted();
     scope.assertCurrent();
     return { planId: plan.planId, proof };

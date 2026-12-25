@@ -1,5 +1,5 @@
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
-import type { RemoteAgentFastPolicy } from '@cindy/device-link';
+import { parseRemoteAgentCaps, type RemoteAgentFastPolicy } from '@cindy/device-link';
 import { supportsSubscriptionFastPolicy } from '@cindy/model-providers';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
@@ -10,9 +10,15 @@ import { createGroupFastPolicySync, type GroupFastPolicySyncPorts } from '../../
 import { captureProviderManagementScope } from '../../../desktop/src/main/provider-group/managementScope.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createProviderGroupCommandCore, type ProviderGroupCommandPorts } from '../agent/wave4/providerGroup/commandCore.js';
+import type { ProviderGroupInboundFastPolicyPorts } from '../agent/wave4/providerGroup/inboundFastPolicyCore.js';
 import type { createHostOpenAiAccountSources } from '../agent/wave4/providerGroup/openAiAccountSourcesCore.js';
+import type { ProviderGroupHostQuotaRefresh } from '../agent/wave4/providerGroup/quotaRefreshCore.js';
+import type { ProviderGroupHostRebalance } from '../agent/wave4/providerGroup/rebalanceCore.js';
 import { createProviderGroupHostReadDeps, type ProviderGroupHostReadDeps } from '../ipc-bindings/provider-group.js';
 import type { createHostGroupStorage } from './provider-group-storage.js';
+import {
+  boundedProviderGroupSource, PROVIDER_GROUP_REAL_TIMERS, PROVIDER_GROUP_SOURCE_BOUNDS, type ProviderGroupBoundTimers,
+} from '../agent/wave4/providerGroup/boundedSourceCore.js';
 
 type Ports = ProviderGroupCommandPorts;
 type Config = Ports['config'];
@@ -20,12 +26,12 @@ type Config = Ports['config'];
 export interface HostProviderGroupCutoverPorts {
   reshare: Config['reshare'];
   notifyShareCatalogChanged: Config['notifyShareCatalogChanged'];
-  accounts: Pick<Ports['accounts'], 'refreshAccountQuota' | 'rebalanceDecision' | 'rebalancePreference'>;
   remote: Ports['remote'];
 }
 
 export interface HostProviderGroupCommandSources {
   profileDir: string;
+  readonly boundTimers?: ProviderGroupBoundTimers;
   storage: ReturnType<typeof createHostGroupStorage>;
   runtime: ProviderGroupHostReadDeps['runtime'];
   reads: Omit<ProviderGroupHostReadDeps, 'groups' | 'runtime'>;
@@ -41,14 +47,18 @@ export interface HostProviderGroupCommandSources {
   selfDeviceId(): string | null;
   notifyFastPolicyChanged(): Promise<unknown>;
   shareChanged?(providerId: string): void;
+  rebalance: Pick<ProviderGroupHostRebalance, 'suggestion' | 'decision' | 'preference'>;
+  quota: ProviderGroupHostQuotaRefresh;
   cutover: HostProviderGroupCutoverPorts;
 }
 
 const eligible = (group: string) => supportsSubscriptionFastPolicy(getActiveCatalog().providers.find(provider => provider.id === group));
 
 export function createHostGroupFastPolicy(sources: Pick<HostProviderGroupCommandSources,
-  'storage' | 'invokeRemoteAgent' | 'selfDeviceId' | 'notifyFastPolicyChanged' | 'assertWritable' | 'isHeldForDesktop' | 'profileHoldGeneration'>) {
+  'storage' | 'invokeRemoteAgent' | 'selfDeviceId' | 'notifyFastPolicyChanged' | 'assertWritable' | 'isHeldForDesktop' | 'profileHoldGeneration'
+  | 'boundTimers'>) {
   const { groups, withWriter } = sources.storage;
+  const timers = sources.boundTimers ?? PROVIDER_GROUP_REAL_TIMERS;
   const refused = (): never => throwIpcError('PRECONDITION_FAILED', 'Host provider group writer unavailable');
   function captureScope() {
     const scope = captureProviderManagementScope();
@@ -78,11 +88,33 @@ export function createHostGroupFastPolicy(sources: Pick<HostProviderGroupCommand
     assertCurrent();
     return { revision: result.revision, allowFast: result.allowFast };
   }
-  return createGroupFastPolicySync({
+  const sync = createGroupFastPolicySync({
     store, eligible, ownerKey: activeOwnerScopeKey, captureScope,
     readGroup: id => groups.readProviderGroup(id), listGroups: () => groups.listProviderGroups(),
     invoke: sources.invokeRemoteAgent, receiveLocal, notify: sources.notifyFastPolicyChanged,
   });
+  const bind: ProviderGroupInboundFastPolicyPorts = {
+    eligible,
+    readGroup: id => groups.readProviderGroup(id),
+    selfDeviceId: () => sources.selfDeviceId(),
+    store: {
+      prepare: (...args) => withWriter(() => groupFastPolicyStore.prepare(...args)),
+      receive: (...args) => withWriter(() => groupFastPolicyStore.receive(...args)),
+      acknowledge: (...args) => withWriter(() => groupFastPolicyStore.acknowledge(...args)),
+    },
+    send: (device, command, assertCurrent, background) => boundedProviderGroupSource({ name: 'Fast policy send',
+      ms: PROVIDER_GROUP_SOURCE_BOUNDS.fastPolicyMs, timers, check: assertCurrent },
+    () => sync.send(device, command, assertCurrent, background)),
+    async peerCachesPolicy(device, assertCurrent) {
+      const caps = await boundedProviderGroupSource({ name: 'Fast policy capability check',
+        ms: PROVIDER_GROUP_SOURCE_BOUNDS.fastPolicyMs, timers, check: assertCurrent },
+      () => sources.invokeRemoteAgent(device, { op: 'caps' }));
+      assertCurrent();
+      return caps.ok && parseRemoteAgentCaps(caps.result).subscriptionFastPolicyCache === true;
+    },
+    notify: async () => { await sources.notifyFastPolicyChanged(); },
+  };
+  return Object.assign(sync, { bind });
 }
 
 export function createHostProviderGroupCommand(sources: HostProviderGroupCommandSources) {
@@ -102,9 +134,10 @@ export function createHostProviderGroupCommand(sources: HostProviderGroupCommand
     captureDocument: sources.captureDocument,
     writer: storage.writer,
     keyChecks: () => sources.accounts.keyChecks(),
+    fastPolicy: fastPolicy.bind,
     reads: {
       router: reads.router, directory: reads.directory, sessionGroup: reads.sessionGroup,
-      rebalanceSuggestion: reads.rebalanceSuggestion, accountResult: row => sources.accounts.accountResult(row),
+      rebalanceSuggestion: sessionId => sources.rebalance.suggestion(sessionId), accountResult: row => sources.accounts.accountResult(row),
     },
     config: {
       profileDir: sources.profileDir, groups: storage.groups, bindings: storage.bindings,
@@ -122,9 +155,9 @@ export function createHostProviderGroupCommand(sources: HostProviderGroupCommand
     },
     accounts: {
       probeAccount: (id, agent, control) => sources.accounts.probeAccount(id, agent, control),
-      refreshAccountQuota: cutover.accounts.refreshAccountQuota,
-      rebalanceDecision: cutover.accounts.rebalanceDecision,
-      rebalancePreference: cutover.accounts.rebalancePreference,
+      refreshAccountQuota: (providerId, forceUsage, control) => sources.quota.refreshAccountQuota(providerId, forceUsage, control),
+      rebalanceDecision: (sessionId, memberKey, remember, clientId, control) => sources.rebalance.decision(sessionId, memberKey, remember, clientId, control),
+      rebalancePreference: (sessionId, enabled, control) => sources.rebalance.preference(sessionId, enabled, control),
       changed,
       withWriter: storage.withWriter,
     },

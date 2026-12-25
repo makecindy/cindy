@@ -1211,3 +1211,166 @@ it('uses bounded readDeviceLinkSettings maxAgeMs in scoped socket hot guard whil
     stop();
   }
 });
+
+it('ignores delayed relay auth closes carrying a grant that is no longer the cached one so they never park a connection with a valid grant', async () => {
+  vi.useFakeTimers();
+  const host = accountNetwork('remote-host', 'remote-owner');
+  const hostPeer = providerShareHostPeer('share-stale', 'remote-host');
+  const route = { server: OFFICIAL, networkId: 'account:remote-owner', rootPublicKey: host.rootPublicKey, hostDeviceId: 'remote-host', region: 'global' as const };
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (!String(url).endsWith('/api/agent-net/sharing/transport')) return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+    const body = JSON.parse(String(init?.body));
+    const guestGrant = createDelegation(host.identity, host.certificate, {
+      kind: 'provider-share', resourceId: body.resourceId,
+      scope: { memberId: body.memberId, guestSubject: 'account-owner-a', memberVersion: 1 },
+      guest: { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey },
+      now: Date.now(), lifetimeMs: 600_000,
+    });
+    return Response.json({ id: guestGrant.id, status: 'ready', networkId: route.networkId, rootPublicKey: host.rootPublicKey,
+      certificate: host.certificate, delegation: guestGrant });
+  });
+  let onClosed: ((code: number, serverReason?: string, localReason?: string, grant?: { id: string; expiresAt: number }) => void) | undefined;
+  let currentGrant: { id: string; expiresAt: number } | undefined;
+  const opened: FakeSocket[] = [];
+  state.openSocket.mockImplementation(async (api: { delegation: { id: string; expiresAt: number } }, _guard: () => void, onRelayClosed?: typeof onClosed) => {
+    onClosed = onRelayClosed;
+    currentGrant = { id: api.delegation.id, expiresAt: api.delegation.expiresAt };
+    const socket = new FakeSocket();
+    socket.send = ((raw: string) => {
+      const frame = JSON.parse(raw);
+      if (frame.kind === 'hello') queueMicrotask(() => socket.emit('message', JSON.stringify({
+        v: 1, kind: 'hello-ack',
+        payload: { serverProtocolVersion: 1, deviceId: 'self-device', userId: 'account-owner-a', capabilities: ['provider-share-v1'] },
+      })));
+      if (frame.kind === 'ping') queueMicrotask(() => socket.emit('message', JSON.stringify({ v: 1, kind: 'pong' })));
+    }) as FakeSocket['send'];
+    setTimeout(() => socket.emit('open'), 0);
+    opened.push(socket);
+    return socket;
+  });
+  const invoke = vi.fn(async () => ({ ok: true as const, result: { route } }));
+  const stop = bindGuest();
+  try {
+    linkReceivedProviderShares({
+      received: [share({ shareId: 'share-stale', memberId: 'member-stale', hostDeviceId: 'remote-host' })],
+      confirmedShareIds: new Set(['share-stale']),
+      isAgentNetShare: () => false,
+      invoke,
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(opened).toHaveLength(1);
+    expect(state.sessionRoute!(hostPeer)).toBe(opened[0]);
+    expect(currentGrant).toBeDefined();
+
+    const stale = { id: 'previous-grant', expiresAt: currentGrant!.expiresAt - 1 };
+    onClosed!(4410, 'access unavailable', undefined, stale);
+    opened[0]!.emit('close', 1006);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(opened).toHaveLength(2);
+    expect(hasLinkedProviderShareGuest('share-stale')).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    onClosed!(4410, 'access unavailable', undefined, currentGrant);
+    opened[1]!.emit('close', 4410);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(hasLinkedProviderShareGuest('share-stale')).toBe(true);
+  } finally {
+    stop();
+  }
+});
+
+it('invalidates cached grant on guest 4401/4408, avoids double-counting handshake 4401, and falls back to Device Link across rapid device-removed reinstalls', async () => {
+  vi.useFakeTimers();
+  const host = accountNetwork('remote-host', 'remote-owner');
+  const hostPeer = providerShareHostPeer('share-auth', 'remote-host');
+  const route = { server: OFFICIAL, networkId: 'account:remote-owner', rootPublicKey: host.rootPublicKey, hostDeviceId: 'remote-host', region: 'global' as const };
+  let grantSeq = 0;
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (!String(url).endsWith('/api/agent-net/sharing/transport')) return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+    const body = JSON.parse(String(init?.body));
+    grantSeq += 1;
+    const guestGrant = createDelegation(host.identity, host.certificate, {
+      kind: 'provider-share', resourceId: body.resourceId,
+      scope: { memberId: body.memberId, guestSubject: 'account-owner-a', memberVersion: 1 },
+      guest: { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey },
+      now: Date.now(), lifetimeMs: 600_000,
+    });
+    return Response.json({ id: guestGrant.id, status: 'ready', networkId: route.networkId, rootPublicKey: host.rootPublicKey,
+      certificate: host.certificate, delegation: guestGrant });
+  });
+  let openAttempt = 0;
+  const sockets: Array<{ socket: FakeSocket; grant: { id: string; expiresAt: number }; onRelayClosed?: (code: number, serverReason?: string, localReason?: string, grant?: { id: string; expiresAt: number }) => void }> = [];
+  state.openSocket.mockImplementation(async (api: { delegation: { id: string; expiresAt: number } }, _guard: () => void, onRelayClosed?: (code: number, serverReason?: string, localReason?: string, grant?: { id: string; expiresAt: number }) => void) => {
+    openAttempt += 1;
+    const grant = { id: api.delegation.id, expiresAt: api.delegation.expiresAt };
+    if (openAttempt === 1) {
+      onRelayClosed?.(4401, 'access revoked', undefined, grant);
+      throw new Error('AGENT_NET_CLOSED_4401');
+    }
+    const socket = new FakeSocket();
+    socket.send = ((raw: string) => {
+      const frame = JSON.parse(raw);
+      if (frame.kind === 'hello') queueMicrotask(() => socket.emit('message', JSON.stringify({
+        v: 1, kind: 'hello-ack',
+        payload: { serverProtocolVersion: 1, deviceId: 'self-device', userId: 'account-owner-a', capabilities: ['provider-share-v1'] },
+      })));
+      if (frame.kind === 'ping') queueMicrotask(() => socket.emit('message', JSON.stringify({ v: 1, kind: 'pong' })));
+    }) as FakeSocket['send'];
+    setTimeout(() => socket.emit('open'), 0);
+    sockets.push({ socket, grant, onRelayClosed });
+    return socket;
+  });
+  const invoke = vi.fn(async () => ({ ok: true as const, result: { route } }));
+  const stop = bindGuest();
+  try {
+    const input = {
+      received: [share({ shareId: 'share-auth', memberId: 'member-auth', hostDeviceId: 'remote-host' })],
+      confirmedShareIds: new Set(['share-auth']),
+      isAgentNetShare: () => false,
+      invoke,
+    };
+    linkReceivedProviderShares(input);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(openAttempt).toBe(1);
+    expect(grantSeq).toBe(1);
+    expect(hasLinkedProviderShareGuest('share-auth')).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(openAttempt).toBe(2);
+    expect(grantSeq).toBe(2);
+    expect(sockets).toHaveLength(1);
+    expect(state.sessionRoute!(hostPeer)).toBe(sockets[0]!.socket);
+
+    sockets[0]!.onRelayClosed?.(4408, 'credential expired', undefined, sockets[0]!.grant);
+    sockets[0]!.socket.emit('close', 1006);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(openAttempt).toBe(3);
+    expect(grantSeq).toBe(3);
+    expect(sockets).toHaveLength(2);
+    expect(hasLinkedProviderShareGuest('share-auth')).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(openAttempt).toBe(3);
+    expect(grantSeq).toBe(3);
+    sockets[1]!.onRelayClosed?.(4410, 'access unavailable', undefined, sockets[1]!.grant);
+    sockets[1]!.socket.emit('close', 4410);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(hasLinkedProviderShareGuest('share-auth')).toBe(true);
+
+    linkReceivedProviderShares(input);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(openAttempt).toBe(4);
+    expect(grantSeq).toBe(4);
+    expect(sockets).toHaveLength(3);
+    expect(state.sessionRoute!(hostPeer)).toBe(sockets[2]!.socket);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    sockets[2]!.onRelayClosed?.(4410, 'access unavailable', undefined, sockets[2]!.grant);
+    sockets[2]!.socket.emit('close', 4410);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(hasLinkedProviderShareGuest('share-auth')).toBe(false);
+    expect(state.sessionRoute!(hostPeer)).toBe('primary');
+  } finally {
+    stop();
+  }
+});

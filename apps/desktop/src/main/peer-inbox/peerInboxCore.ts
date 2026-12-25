@@ -276,21 +276,36 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       ports.request(`/inbox/messages?box=out&limit=${LIST_LIMIT}`, { method: 'GET' }) as Promise<InboxPage>,
       ports.request('/inbox/contacts', { method: 'GET' }) as Promise<PeerInboxContact[]>,
     ]);
-    const inboxMessages = [...inbound.messages];
+    const inboxMessages: PeerInboxMessage[] = [];
+    const seenMessageIds = new Set<string>();
+    const addInboxMessages = (pageMessages: readonly PeerInboxMessage[]) => {
+      for (const message of pageMessages) {
+        if (seenMessageIds.has(message.id)) continue;
+        seenMessageIds.add(message.id);
+        inboxMessages.push(message);
+      }
+    };
+    addInboxMessages(inbound.messages);
     const inboxPeople = { ...outbound.people, ...inbound.people };
+    const seenCursors = new Set<string>();
     let before = inbound.nextBefore;
     while (before && !disposed) {
+      if (seenCursors.has(before)) break;
+      seenCursors.add(before);
       const page = await ports.request(
         `/inbox/messages?box=in&state=new&limit=${LIST_LIMIT}&before=${encodeURIComponent(before)}`, { method: 'GET' },
       ) as InboxPage;
-      inboxMessages.push(...page.messages);
+      addInboxMessages(page.messages);
       Object.assign(inboxPeople, page.people);
       before = page.nextBefore;
     }
     if (disposed) return;
     settings = nextSettings;
     preferences = normalizePeerInboxPreferences(preference);
-    messages = [...inboxMessages, ...outbound.messages].sort((a, b) => (BigInt(a.seq) < BigInt(b.seq) ? 1 : -1));
+    messages = [...inboxMessages, ...outbound.messages]
+      .map((message, index) => ({ message, index, seq: BigInt(message.seq) }))
+      .sort((a, b) => a.seq === b.seq ? a.index - b.index : (a.seq < b.seq ? 1 : -1))
+      .map(entry => entry.message);
     people = inboxPeople;
     contacts = nextContacts;
     available = true;

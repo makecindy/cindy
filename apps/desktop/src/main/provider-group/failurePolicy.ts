@@ -13,7 +13,7 @@ import {
 import type { AutoResumeAgentSwitchCause } from '../../shared/agentInputQueue.js';
 import { providerGroupCoolingMessage, readProviderGroupCoolingInfo, type ProviderGroupCoolingInfo, type ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
-import { isProviderSpendLimitError } from '../../shared/usageLimitRecovery.js';
+import { isGatewayBudgetRejection, isProviderSpendLimitError } from '../../shared/usageLimitRecovery.js';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../goal-host/usageLimit.js';
 import { isContextOverflowErrorData, isOversizedHistoryErrorData } from '../maker-ipc/contextOverflowRollover.js';
 import type { InterruptedTurnErrorSignals } from '../maker-ipc/interruptedTurnAutoResume.js';
@@ -44,7 +44,8 @@ export type ProviderGroupStayReason =
   | 'user'
   | 'local'
   | 'task-state'
-  | 'group-unavailable';
+  | 'group-unavailable'
+  | 'budget-exhausted';
 
 export const PROVIDER_GROUP_SUPERSEDED_ERROR = 'provider group: superseded by user action';
 
@@ -184,7 +185,7 @@ const STAY_CODEX_ERRORS: ReadonlyMap<string, ProviderGroupStayReason> = new Map(
 
 const USER_DECISION_TEXT = /\b(?:permission denied by (?:the )?user|user (?:denied|rejected|declined) (?:the )?(?:permission|request|tool))\b/i;
 const TOOL_FAILURE_TEXT = /\btool (?:execution|call) failed\b|\bworking directory is missing\b/i;
-const AUTH_TEXT = /\b(?:authentication[_ ](?:failed|error)|invalid[_ -]?(?:x-)?api[_ -]?key|unauthorized|not (?:logged in|authenticated)|login (?:has )?expired|oauth token (?:has )?expired|token (?:has been )?revoked)\b/i;
+const AUTH_TEXT = /\b(?:invalid[_ -]?authentication[_ ]?(?:failed|error)|authentication[_ ](?:failed|error)|invalid[_ -]?(?:x-)?api[_ -]?key|api[_ -]?key\s+(?:appears?\s+to\s+be|is|was)\s+invalid|unauthorized|not (?:logged in|authenticated)|login (?:has )?expired|oauth token (?:has )?expired|token (?:has been )?revoked)\b/i;
 const LEADING_CODE = /^\s*\[([A-Z][A-Z0-9_]+)\]/;
 const REMOTE_CODE = /\[(REMOTE_AGENT_[A-Z_]+)\]/;
 const TASK_STATE_CODES = new Set([
@@ -283,6 +284,7 @@ export function decideProviderGroupFailure(
   }
 
   if (reason === 'account_access_denied' || signals.sdkError === 'account_on_hold') return switchTo('auth', null);
+  if (isGatewayBudgetRejection(signals)) return { action: 'stay', why: 'budget-exhausted' };
   if (isProviderSpendLimitError(signals)) return switchTo('usage-limit', null);
   if (reason === 'acp-auth-required' || isAcpSourceUnavailableError(message, reason)) return switchTo('auth', null);
   if (classifyTurnOverload(signals)) return switchTo('overload', null);
@@ -296,9 +298,10 @@ export function decideProviderGroupFailure(
     return switchTo('auth', null);
   }
 
+  const explicitModelUnavailable = signals.errorStatus === 400 && reason === 'model_unavailable';
   if (
     signals.sdkError === 'invalid_request'
-    || signals.errorStatus === 400
+    || (signals.errorStatus === 400 && !explicitModelUnavailable)
     || signals.errorStatus === 413
     || signals.errorStatus === 422
   ) {

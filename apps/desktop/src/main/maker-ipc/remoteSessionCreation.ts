@@ -26,8 +26,9 @@ export function createRemoteSessionExecutionResolver(deps: {
   resolveLocal(input: RemoteSessionCreation): Promise<Execution>;
   readDefault(): SessionExecutionSelection | undefined;
   readRemoteRouting(deviceId: string, agent: AgentKind): Promise<Parameters<typeof resolveSessionExecutionSelection>[0]['providerRouting']>;
-  readLocalPluginEngines?: () => readonly PluginEngineView[];
+  readLocalPluginEngines?: (providerId?: string | null) => readonly PluginEngineView[] | Promise<readonly PluginEngineView[]>;
   readRemotePluginEngines?: (deviceId: string) => Promise<readonly PluginEngineView[]>;
+  readLocalPluginEngineSettings?: (provider: { key: string }) => { disabledModels?: readonly string[] };
 }) {
   return async (input: RemoteSessionCreation): Promise<Execution> => {
     const deviceId = input.agentDeviceId && !deps.isSelfDeviceId(input.agentDeviceId) ? input.agentDeviceId : null;
@@ -40,7 +41,7 @@ export function createRemoteSessionExecutionResolver(deps: {
         if (!deps.readLocalPluginEngines) {
           throw Object.assign(new Error('Plugin engines are not supported on this computer'), { code: 'UNSUPPORTED_CAPABILITY' });
         }
-        engines = deps.readLocalPluginEngines();
+        engines = await deps.readLocalPluginEngines(input.providerId?.trim());
       } else {
         if (!deps.readRemotePluginEngines) {
           throw Object.assign(new Error(`Cannot read plugin engines of provider_device_id "${deviceId}"`), { code: 'PROVIDER_ROUTE_UNAVAILABLE' });
@@ -66,6 +67,9 @@ export function createRemoteSessionExecutionResolver(deps: {
         engines,
         agentDeviceId: deviceId,
         locationChanged: Boolean(deviceId),
+        ...(!deviceId && deps.readLocalPluginEngineSettings
+          ? { localPluginEngineSettingsOf: deps.readLocalPluginEngineSettings }
+          : {}),
       });
       if (!resolved.ok) throw Object.assign(new Error(resolved.message), { code: resolved.errorCode });
       return {
@@ -350,7 +354,7 @@ export function createRemoteSessionOpener(deps: {
       }
     }); } catch (error) {
       const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-      return { ok: false, errorCode: code === 'PROVIDER_ROUTE_UNAVAILABLE' || code === 'BUDGET_MODEL_REQUIRES_API_MODE' || code === 'UNSUPPORTED_CAPABILITY' ? code : 'INVALID_ARGS',
+      return { ok: false, errorCode: code === 'PROVIDER_ROUTE_UNAVAILABLE' || code === 'BUDGET_MODEL_REQUIRES_API_MODE' || code === 'MODEL_CATALOG_UNCONFIRMED' || code === 'UNSUPPORTED_CAPABILITY' ? code : 'INVALID_ARGS',
         message: error instanceof Error ? error.message : 'Task creation validation failed' };
     }
   };
