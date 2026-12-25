@@ -67,7 +67,10 @@ vi.mock('lucide-react-native', () => ({
   PinOff: () => null, RefreshCw: () => null, Search: () => null, X: () => null,
   ChevronDown: () => null, ChevronRight: () => null,
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({
+  t: (key: string, options?: { count?: number }) => options?.count === undefined ? key : `${key}:${options.count}`,
+  i18n: { language: 'en' },
+}) }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }) }));
 vi.mock('@/theme', async () => {
@@ -211,26 +214,27 @@ it('prefixes a teammate stopped on a question or permission with 「等你确认
 });
 
 it('labels nested task toggles by awaiting count while keeping other tasks expandable', async () => {
-  const makeSummary = (awaitingCount: number) => {
-    const status = awaitingCount > 0 ? 'awaiting' : 'running';
-    const task = {
-      session: { id: 'child-task', title: 'Child task', status: 'active', deviceLinkDeviceId: 'host' },
-      status,
-    };
+  const makeSummary = (awaitingCount: number, total: number) => {
+    const tasks = Array.from({ length: total }, (_, index) => ({
+      session: { id: `child-task-${index}`, title: `Child task ${index}`, status: 'active', deviceLinkDeviceId: 'host' },
+      status: index < awaitingCount ? 'awaiting' : 'running',
+    }));
+    const awaiting = tasks.slice(0, awaitingCount);
+    const working = tasks.slice(awaitingCount);
     return {
-      sidebarTasks: [task],
-      allTasks: [task],
-      inbox: awaitingCount > 0 ? [task] : [],
-      working: awaitingCount > 0 ? [] : [task],
+      sidebarTasks: tasks,
+      allTasks: tasks,
+      inbox: awaiting,
+      working,
       snoozed: [],
       archived: [],
-      inboxCount: awaitingCount > 0 ? 1 : 0,
-      workingCount: awaitingCount > 0 ? 0 : 1,
+      inboxCount: awaiting.length,
+      workingCount: working.length,
       snoozedCount: 0,
       archivedCount: 0,
       awaitingCount,
       errorCount: 0,
-      unreadDoneCount: awaitingCount > 0 ? 0 : 1,
+      unreadDoneCount: awaitingCount > 0 ? 0 : working.length,
       unreadDoneKeys: [],
     };
   };
@@ -239,17 +243,17 @@ it('labels nested task toggles by awaiting count while keeping other tasks expan
     isOnline: () => true,
     onSelect: vi.fn(),
     teammateKeyForRow: () => 'tm',
-    taskSummaries: new Map([['tm', makeSummary(awaiting) as any]]),
+    taskSummaries: new Map([['tm', makeSummary(awaiting, 3) as any]]),
     expandedTasksByKey: { tm: expanded },
     onToggleTeammateTasks: vi.fn(),
     onOpenTask: vi.fn(),
   });
   const toggle = () => node.querySelector('[data-testid="teammates.tasksToggle.host.bot"]');
-  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, props(1)))));
-  expect(toggle()?.getAttribute('aria-label')).toBe('Mimi, devices.companions.needsResponse');
+  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, props(2)))));
+  expect(toggle()?.getAttribute('aria-label')).toBe('Mimi, devices.companions.needsResponse:2');
   await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, props(0)))));
   expect(toggle()?.getAttribute('aria-label')).toBe('Mimi, devices.companions.expandNested');
-  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, props(1, true)))));
+  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, props(2, true)))));
   expect(toggle()?.getAttribute('aria-label')).toBe('Mimi, devices.companions.collapseNested');
 
   const group = {
@@ -267,17 +271,17 @@ it('labels nested task toggles by awaiting count while keeping other tasks expan
     isOnline: () => true,
     onSelect: vi.fn(),
     groups: { items: [group], isOnline: () => true, onSelect: vi.fn() },
-    groupTaskSummaries: new Map([['g1', makeSummary(awaiting) as any]]),
+    groupTaskSummaries: new Map([['g1', makeSummary(awaiting, 3) as any]]),
     expandedTasksByKey: { 'group:g1': expanded },
     onOpenTask: vi.fn(),
     onToggleTeammateTasks: vi.fn(),
   });
   const groupToggle = () => node.querySelector('[data-testid="botGroups.tasksToggle.host.g1"]');
-  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, groupProps(1)))));
-  expect(groupToggle()?.getAttribute('aria-label')).toBe('Launch, devices.companions.needsResponse');
+  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, groupProps(2)))));
+  expect(groupToggle()?.getAttribute('aria-label')).toBe('Launch, devices.companions.needsResponse:2');
   await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, groupProps(0)))));
   expect(groupToggle()?.getAttribute('aria-label')).toBe('Launch, devices.companions.expandNested');
-  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, groupProps(1, true)))));
+  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, groupProps(2, true)))));
   expect(groupToggle()?.getAttribute('aria-label')).toBe('Launch, devices.companions.collapseNested');
 });
 

@@ -446,9 +446,6 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
   });
 
   it('hides the avatar strip summary when there are no active tasks', async () => {
-    const summary = classifyMobileTeammateTasks([], {
-      runningSessionIds: new Set(), getLiveActivity: () => null,
-    }, Date.parse('2026-12-06T10:00:00Z'));
     await act(async () => root.render(el(HomeTeammatesStripActiveTasks, {
       entries: [], expanded: false, onToggleExpand: vi.fn(), onOpenTask: vi.fn(),
     })));

@@ -1151,6 +1151,7 @@
     "createTeammate": "新增夥伴",
     "createMenu": "新增",
     "awaiting": "等你確認",
+    "needsResponse_one": "{{count}} 項需回應",
     "needsResponse_other": "{{count}} 項需回應",
     "expandNested": "展開夥伴任務",
     "collapseNested": "收合夥伴任務",

@@ -1151,6 +1151,7 @@
     "createTeammate": "增同伴",
     "createMenu": "增",
     "awaiting": "候君確認",
+    "needsResponse_one": "候覆 {{count}} 事",
     "needsResponse_other": "候覆 {{count}} 事",
     "expandNested": "展同伴之務",
     "collapseNested": "斂同伴之務",
