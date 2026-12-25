@@ -7,6 +7,7 @@ import {
 } from '../../../desktop/src/main/scheduler-host/cindyGroupDelivery.js';
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
+import { hostModelPriceOverrides } from './modelPriceOverridesCore.js';
 import type { createHostSessionControl } from './session-control.js';
 import { createLiziMcpProviders, createSendToSessionCreateBreaker, createSendToSessionCreateDeduplicator, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
 import { createLogger } from '../../../desktop/src/main/logger.js';
@@ -69,6 +70,7 @@ interface Options {
   getPluginPendingCallLookup?: () => {
     pendingCallSessionIdFor(ghostId: string, callId: string): string | null;
     pendingCallSessionIdsFor(ghostId: string): readonly string[];
+    isSessionCardActionBusy?(sessionId: string): boolean;
   } | null;
   terminal?: HostTerminalService;
   assertNewWork?: () => void;
@@ -431,6 +433,7 @@ export function createHostToolService(options: Options) {
       return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), withPluginSchedulerApproval(id, {
         owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
         modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
+        modelPriceOverrides: hostModelPriceOverrides,
         createRuntime: (server, caller) => supportsPluginServer(server) ? createProviderHostToolRuntime(providers, server, caller) : null,
         unavailableRuntimeError: { errorCode: 'UNSUPPORTED_CAPABILITY',
           message: payload && typeof payload === 'object' && 'server' in payload && payload.server === 'cindy_computer'
