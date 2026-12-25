@@ -78,6 +78,7 @@ import {
   OFFICIAL_PREFS_CHANNELS,
   adoptReadyChannels,
   clearLegacyGlobalDefaultsOnce,
+  getSharedProjectPref,
   listSharedProjectPrefs,
   projectSharedOntoChannel,
   settleSharedProjectPrefs,
@@ -344,6 +345,13 @@ function parseWorkspacePrefsWrite(payload: unknown): {
       throwIpcError('INVALID_PARAMS', `${field} too long`);
     }
     patch[field] = value as string | null;
+  }
+  if (rawPatch.worktreeMode !== undefined) {
+    const value = rawPatch.worktreeMode;
+    if (value !== null && value !== 'on-demand' && value !== 'direct') {
+      throwIpcError('INVALID_PARAMS', 'worktreeMode must be "on-demand", "direct", or null');
+    }
+    patch.worktreeMode = value;
   }
   return { workspace, patch };
 }
@@ -727,6 +735,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         resolveGroupHistoryImageFile, warn: message => log.warn(message),
       }, ...args),
       onDemandWorktree: true,
+      isDirectWorkspace: (alias) => getSharedProjectPref(alias).worktreeMode === 'direct',
       prepareWorktree: async (workingDir, options) => {
         try {
           const prepOptions =

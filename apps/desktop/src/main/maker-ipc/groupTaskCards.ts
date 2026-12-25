@@ -194,17 +194,19 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     if (typeof value === 'string') return { sessionId: value };
     return value.sessionId ? value : null;
   };
+  const allowsReturn = (card: ChatLiveTaskCardRecord) =>
+    card.allowsTaskReturn !== false || card.returnAuthorized === true;
   const appendBounded = (list: readonly string[] | undefined, value: string): string[] =>
     list?.includes(value) ? [...list] : [...(list ?? []), value].slice(-TURNS_KEPT);
 
   function noteTaskReturn(taskId: string, openerTaskId: string, inputClientId?: string | null) {
     if (!deps.current() || !taskId || !openerTaskId || !inputClientId) return;
     bufferPending(taskId, openerTaskId, waiting => {
-      if (waiting.allowsTaskReturn === false) return;
+      if (waiting.allowsTaskReturn === false && !waiting.target) return;
       waiting.returnedInputs = appendBounded(waiting.returnedInputs, inputClientId);
     });
     const matching = Object.entries(deps.store().read()).filter(([, card]) =>
-      card.taskId === taskId && card.openerTaskId === openerTaskId && mine(card) && card.allowsTaskReturn !== false);
+      card.taskId === taskId && card.openerTaskId === openerTaskId && mine(card) && allowsReturn(card));
     for (const [key] of matching) {
       update(key, card => {
         const returnedInputs = appendBounded(card.returnedInputs, inputClientId);
@@ -237,13 +239,14 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       const next: ChatLiveTaskCardRecord = { ...card, lastLine: line || undefined };
       if (!turn) return next;
       next.turns = [...(card.turns ?? []), turn].slice(-TURNS_KEPT);
+      const returnAuthorizedResume = card.allowsTaskReturn === false && card.returnAuthorized === true;
       const returnedInSameThread = Boolean(
         card.threadRootId
-        && card.allowsTaskReturn !== false
+        && allowsReturn(card)
         && inputId
         && card.returnedInputs?.includes(inputId),
       );
-      if (!fromThread && text && !returnedInSameThread) {
+      if (!fromThread && text && (!returnAuthorizedResume || sender?.sessionId === card.openerTaskId) && !returnedInSameThread) {
         const op = opOf('task-reply', key, turn);
         if (sender && sender.sessionId === card.openerTaskId && card.allowsTaskReturn && !resultMentionOf(card))
           next.resultMentionOp = op;
@@ -272,7 +275,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     if (!text) return;
     const turn = turnOf(terminal);
     for (const key of keys) update(key, card => {
-      if (card.allowsTaskReturn === false) return card;
+      if (!allowsReturn(card)) return card;
       const op = opOf('task-result', key, turn);
       return card.outbox?.some(item => item.op === op) || card.answers?.includes(op) ? card
         : { ...card, resultMentionOp: card.embedded ? resultMentionOf(card) ?? op : undefined,

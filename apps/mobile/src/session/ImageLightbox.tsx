@@ -116,7 +116,7 @@ type PageResolveState = (
   | { status: 'loading'; media?: MobileResolvedRemoteMedia }
   | { status: 'ready'; media: MobileResolvedRemoteMedia }
   | { status: 'error'; error?: unknown; media?: MobileResolvedRemoteMedia }
-) & { sourceUnavailable?: boolean; autoPlay?: boolean };
+) & { sourceUnavailable?: boolean; autoPlay?: boolean; startAt?: number };
 
 export interface ImageLightboxAction {
   key: string;
@@ -425,11 +425,14 @@ export const ImageLightbox = memo(function ImageLightbox({
   }, [isAnnotating, prewarmAnnotation]);
 
   const imageErrorRetryUsedRef = useRef<Set<string>>(new Set());
-  const resolvingImagesRef = useRef(new Map<string, AbortController>());
+  const resolvingImagesRef = useRef(new Map<string, {
+    request: AbortController;
+    kind: MobileMessageGalleryImage['payload']['media']['kind'];
+  }>());
   useEffect(() => {
     const requests = resolvingImagesRef.current;
     return () => {
-      for (const request of requests.values()) request.abort();
+      for (const { request } of requests.values()) request.abort();
       requests.clear();
     };
   }, []);
@@ -456,10 +459,16 @@ export const ImageLightbox = memo(function ImageLightbox({
         (!resolveOpaqueSource && !isDesktopLocalMediaUrl(media.url))) return;
     const key = image.url;
     const current = resolveMapRef.current[key];
+    const videoCompat = media.kind === 'video'
+      ? videoCompatForPlatform(media.url, Platform.OS) ?? videoCompatForPlatform(image.title, Platform.OS)
+      : undefined;
+    const adaptivePlayback = media.kind === 'video' && !videoCompat && !resolveOpaqueSource
+      && Platform.OS === 'ios' && !originalVideosRef.current.has(key);
     if (resolvingImagesRef.current.has(key)) {
       if (front && !forceRefresh && !resolveOpaqueSource) {
         void onResolveRemoteMedia(
-          { kind: media.kind, url: media.url, previewable: media.previewable },
+          { kind: media.kind, url: media.url, previewable: media.previewable,
+            ...(videoCompat ? { videoCompat } : adaptivePlayback ? { adaptivePlayback: true } : {}) },
           { front: true, cachedOnly: true },
         ).catch(() => undefined);
       }
@@ -470,16 +479,14 @@ export const ImageLightbox = memo(function ImageLightbox({
     const timing = front && key === initialUrl ? imageOpen : undefined;
     timing?.request();
     const request = new AbortController();
-    resolvingImagesRef.current.set(key, request);
+    resolvingImagesRef.current.set(key, { request, kind: media.kind });
     setResolveMap((prev) => {
       return { ...prev, [key]: { status: 'loading', media: leavingSmallerVideo ? undefined : prev[key]?.media,
         sourceUnavailable: prev[key]?.sourceUnavailable } };
     });
-    const videoCompat = media.kind === 'video'
-      ? videoCompatForPlatform(media.url, Platform.OS) ?? videoCompatForPlatform(image.title, Platform.OS)
-      : undefined;
     void onResolveRemoteMedia(
-      { kind: media.kind, url: media.url, previewable: media.previewable, ...(videoCompat ? { videoCompat } : {}) },
+      { kind: media.kind, url: media.url, previewable: media.previewable,
+        ...(videoCompat ? { videoCompat } : adaptivePlayback ? { adaptivePlayback: true } : {}) },
       { front, ...(!front && { prefetch: true }), forceRefresh, signal: request.signal, imageOpen: timing },
     )
       .then((resolved) => {
@@ -498,7 +505,7 @@ export const ImageLightbox = memo(function ImageLightbox({
           sourceUnavailable: prev[key]?.sourceUnavailable } }));
       })
       .finally(() => {
-        if (resolvingImagesRef.current.get(key) === request) resolvingImagesRef.current.delete(key);
+        if (resolvingImagesRef.current.get(key)?.request === request) resolvingImagesRef.current.delete(key);
       });
     if (!forceRefresh && !resolveOpaqueSource) {
       void onResolveRemoteMedia(
@@ -528,17 +535,26 @@ export const ImageLightbox = memo(function ImageLightbox({
     const request = new AbortController();
     smallerVideosRef.current.get(key)?.request.abort();
     smallerVideosRef.current.set(key, { original: waiting, request });
-    void onResolveRemoteMedia({ kind, url, previewable, adaptivePlayback: 'stalled' }, { front: true, signal: request.signal })
+    return onResolveRemoteMedia({ kind, url, previewable, adaptivePlayback: 'stalled' }, { front: true, signal: request.signal })
       .then((smaller) => {
         if (request.signal.aborted || selectedUrlRef.current !== key || resolveMapRef.current[key]?.media !== waiting
           || !smaller.playbackPreview || !smaller.previewable || !slow.needed()) {
           smaller.closeUnusedStream?.();
+          if (smaller.playbackPreview && smallerVideosRef.current.get(key)?.request === request) smallerVideosRef.current.delete(key);
           return;
         }
-        setResolveMap((prev) => ({ ...prev, [key]: { status: 'ready', media: smaller, autoPlay: slow.playRequested() } }));
+        setResolveMap((prev) => ({ ...prev, [key]: { status: 'ready', media: smaller,
+          autoPlay: slow.playRequested(), startAt: slow.startAt() } }));
       })
       .catch(() => undefined);
   }, [onResolveRemoteMedia, resolveOpaqueSource]);
+
+  const handleResumeUsed = useCallback((image: MobileMessageGalleryImage) => {
+    setResolveMap((prev) => {
+      const current = prev[image.url];
+      return current?.startAt ? { ...prev, [image.url]: { ...current, startAt: undefined } } : prev;
+    });
+  }, []);
 
   const playOriginalVideo = useCallback((image: MobileMessageGalleryImage) => {
     originalVideosRef.current.add(image.url);
@@ -581,10 +597,10 @@ export const ImageLightbox = memo(function ImageLightbox({
   useEffect(() => {
     const active = visual(images[activeIndex]);
     if (!resolveOpaqueSource) {
-      for (const [url, request] of resolvingImagesRef.current) {
+      for (const [url, { request, kind }] of resolvingImagesRef.current) {
         if (url === active?.url) continue;
         if (url === images[activeIndex - 1]?.url || url === images[activeIndex + 1]?.url) continue;
-        if (images.find(item => item.url === url)?.payload?.media.kind !== 'image') continue;
+        if ((images.find(item => item.url === url)?.payload?.media.kind ?? kind) !== 'image') continue;
         request.abort();
         resolvingImagesRef.current.delete(url);
       }
@@ -904,6 +920,7 @@ export const ImageLightbox = memo(function ImageLightbox({
               insetBottom={chromeBottom}
               insetTop={chromeTop}
               onPlayOriginal={playOriginalVideo}
+              onResumeUsed={handleResumeUsed}
               onRetry={handleRetryPage}
               onSlowStart={handleSlowVideo}
               onSourceUnavailable={handleVideoSourceUnavailable}
@@ -2021,6 +2038,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
   insetBottom,
   insetTop,
   onPlayOriginal,
+  onResumeUsed,
   onRetry,
   onSlowStart,
   onSourceUnavailable,
@@ -2038,8 +2056,9 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
   insetBottom: number;
   insetTop: number;
   onPlayOriginal(image: MobileMessageGalleryImage): void;
+  onResumeUsed(image: MobileMessageGalleryImage): void;
   onRetry(image: MobileMessageGalleryImage): void;
-  onSlowStart(image: MobileMessageGalleryImage, slow: SlowVideoStart): void;
+  onSlowStart(image: MobileMessageGalleryImage, slow: SlowVideoStart): Promise<void> | void;
   timing?: MessageImageOpen;
   onControlsVisible(visible: boolean): void;
   onSourceUnavailable(image: MobileMessageGalleryImage, source: MobileResolvedRemoteMedia, error: unknown): void;
@@ -2084,6 +2103,10 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
     }
   }, [active, protectLocalFile, retainSource, uri]);
   const smallerVideo = !!resolveState?.media?.playbackPreview;
+  const resumeAt = resolveState?.startAt;
+  useEffect(() => {
+    if (active && uri && resumeAt) onResumeUsed(image);
+  }, [active, image, onResumeUsed, resumeAt, uri]);
   const handleNativeError = useCallback(() => {
     if (smallerVideo) onPlayOriginal(image);
     else if (uri) setNativeFailedUri(uri);
@@ -2139,6 +2162,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
         style={StyleSheet.absoluteFill}
         preview={{ onControlsVisible }}
         autoPlay={resolveState?.autoPlay}
+        startAt={resumeAt}
         onSlowStart={(slow) => onSlowStart(image, slow)}
         onError={handleNativeError}
         testID="message.imageLightboxVideoPlayer"

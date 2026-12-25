@@ -2728,6 +2728,43 @@ describe('AcpSession stop and failure', () => {
     await session.close();
   });
 
+  it('reports the measured overflow input and limit instead of the last plugin reading', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'read the PDFs' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'usage_update', used: 910_000, size: 1_048_576 });
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(inputOverflow), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    expect(events.at(-1)?.data).toMatchObject({
+      reason: 'context-overflow',
+      contextSnapshot: { contextTokens: 1_110_505, contextWindow: 1_048_576 },
+    });
+    await expect(session.getContextUsage()).resolves.toMatchObject({
+      totalTokens: 1_110_505, maxTokens: 1_048_576,
+    });
+    await session.close();
+  });
+
+  it.each([
+    [inputOverflow, { contextTokens: 1_110_505, contextWindow: 1_048_576 }],
+    ['The input token count exceeds the maximum number of tokens allowed (1048576).', { contextTokens: 1_048_576, contextWindow: 1_048_576 }],
+  ])('records the overflow context reading on the terminal error: %s', async (message, contextSnapshot) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    expect(events.at(-1)?.data).toMatchObject({
+      isTerminal: true, reason: 'context-overflow', contextSnapshot,
+    });
+    await expect(session.getContextUsage()).resolves.toMatchObject({
+      totalTokens: contextSnapshot.contextTokens, maxTokens: contextSnapshot.contextWindow,
+    });
+    await session.close();
+  });
+
   const unreadableMedia = 'INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
 
   it.each([
@@ -3692,11 +3729,16 @@ describe('Cindy system context snapshot over ACP', () => {
   const fromCindy = (params: AcpRecord) => asRecord(asRecord(params._meta).cindy);
   const snapshot = (params: AcpRecord) => asRecord(fromCindy(params).contextSnapshot);
 
-  function endpoint(options: { maxUtf8Bytes?: number; ack?: string; load?: boolean; mcpHttp?: boolean } = {}) {
+  function endpoint(options: {
+    maxUtf8Bytes?: number; ack?: string; load?: boolean; mcpHttp?: boolean; systemPrompt?: boolean;
+  } = {}) {
     const supported = options.maxUtf8Bytes !== undefined;
     const capabilities = {
       mcpCapabilities: { http: options.mcpHttp ?? true },
-      sessionCapabilities: { systemPrompt: {}, ...(options.load ? {} : { resume: {} }) },
+      sessionCapabilities: {
+        ...(options.systemPrompt === false ? {} : { systemPrompt: {} }),
+        ...(options.load ? {} : { resume: {} }),
+      },
       ...(options.load ? { loadSession: true } : {}),
     };
     const accept = (params: AcpRecord) => {
@@ -3738,17 +3780,22 @@ describe('Cindy system context snapshot over ACP', () => {
   function engine(
     connect: () => FakeAgent,
     content: () => string,
-    options: { servers?: () => string[]; logger?: Logger } = {},
+    options: {
+      servers?: () => string[];
+      logger?: Logger;
+      token?: string;
+      skills?: () => Array<{ name: string; description?: string; path?: string; managed?: boolean; builtin?: boolean }>;
+    } = {},
   ) {
     return new AcpAgent({
       auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
       runtimeConfig: {}, binaryPath: '', logger: options.logger ?? silentLogger, clientInfo: { name: 'cindy', version: 'test' },
       endpoints: { connect: async () => connect().transport },
       getGhostRosterPrompt: () => '<ghost-roster>' + content() + '</ghost-roster>',
-      listSessionSkills: async () => [{ name: 'task-check', description: 'Current task skill', path: resolve('task-check', 'SKILL.md') }],
+      listSessionSkills: async () => options.skills?.() ?? [{ name: 'task-check', description: 'Current task skill', path: resolve('task-check', 'SKILL.md') }],
       preparePiExtraSpawnConfig: async () => ({
         mcpBridge: {
-          token: 'fixture',
+          token: options.token ?? 'fixture',
           servers: (options.servers?.() ?? ['cindy', 'cindy_orca', 'orca_worker_bridge']).map((name) => ({
             name, url: 'http://127.0.0.1:9/mcp/' + name,
           })),
@@ -3965,6 +4012,188 @@ describe('Cindy system context snapshot over ACP', () => {
       if (pluginEngineBriefing) expect(JSON.stringify(logs)).not.toContain(pluginEngineBriefing);
     },
   );
+
+  it('logs snapshot v1 negotiation and per-block UTF-8 bytes without leaking prompt text or credentials', async () => {
+    const agent = peer({ maxUtf8Bytes: 32768 });
+    const info = vi.fn<Logger['info']>();
+    const logger: Logger = { ...silentLogger, info, child: () => logger };
+    const rosterBody = '{"id":"cindy-github","recall":"发布中文 PR 时使用 🚀"}';
+    const roster = '<ghost-roster>' + rosterBody + '</ghost-roster>';
+    const memoryIndex = '记忆索引：用户偏好简洁中文回答 ✅';
+    const userPrompt = '个人说明：请用中文，保持简短。';
+    const builtinDescription = '创建插件，支持中文与 emoji 🧩';
+    const builtinPath = '/managed/cindy-plugin-creator/SKILL.md';
+    const builtinLine = `- cindy-plugin-creator: ${builtinDescription} (${JSON.stringify(builtinPath)})`;
+    const skills = [
+      { name: 'cindy-plugin-creator', description: builtinDescription, path: builtinPath, managed: true, builtin: true },
+      { name: 'custom-deploy', description: '部署到生产环境 🚀', path: '/skills/custom-deploy/SKILL.md' },
+    ];
+    const token = 'secret-bridge-token-value';
+    const handle = await engine(() => agent, () => rosterBody, {
+      logger, token, skills: () => skills,
+      servers: () => ['cindy', 'cindy_memory', 'cindy_scheduler'],
+    }).startSession({
+      ...opts, makerMemoryEnabled: true, makerMemoryIndexSnapshot: memoryIndex, userPrompt,
+    });
+    const text = String(snapshot(paramsFor(agent, 'session/new')).text);
+    const bytes = Buffer.byteLength(text, 'utf8');
+    await sendToPeer(handle, agent, '你好');
+    await handle.close();
+    const logs = info.mock.calls.filter(([message]) => message === 'session startup context footprint');
+    expect(logs).toHaveLength(1);
+    const footprint = logs[0]![1] as Record<string, any>;
+    expect(footprint).toEqual(expect.objectContaining({
+      engine: 'acp',
+      sessionMode: 'ordinary',
+      systemTotalBytes: bytes,
+      systemBlocks: { contextSnapshot: bytes },
+      contextSnapshot: {
+        version: 1,
+        negotiated: true,
+        source: 'snapshot',
+        totalBytes: bytes,
+        blocks: {
+          builtinDevSkills: Buffer.byteLength(builtinLine + '\n', 'utf8'),
+          ghostRoster: Buffer.byteLength(roster.trim(), 'utf8'),
+          memoryIndex: Buffer.byteLength(memoryIndex.trim(), 'utf8'),
+          memoryRules: expect.any(Number),
+          schedulerHint: expect.any(Number),
+          skills: Buffer.byteLength(formatPluginEngineSkillList(skills), 'utf8'),
+          userPrompt: Buffer.byteLength(userPrompt, 'utf8'),
+        },
+      },
+    }));
+    expect(footprint.contextSnapshot.blocks.memoryIndex).toBeGreaterThan(memoryIndex.length);
+    expect(footprint.contextSnapshot.blocks.builtinDevSkills).toBeGreaterThan(builtinDescription.length);
+    const { builtinDevSkills, ...disjointBlocks } = footprint.contextSnapshot.blocks as Record<string, number>;
+    expect(Object.values(disjointBlocks).reduce((sum, value) => sum + value, 0)).toBeLessThanOrEqual(bytes);
+    expect(builtinDevSkills).toBeLessThan(footprint.contextSnapshot.blocks.skills);
+    const serialized = JSON.stringify(logs);
+    for (const secret of [roster, rosterBody, memoryIndex, userPrompt, builtinDescription, 'custom-deploy', token]) {
+      expect(serialized).not.toContain(secret);
+    }
+  });
+
+  it.each([
+    { name: 'unsupported', options: {} },
+    { name: 'over-budget', options: { maxUtf8Bytes: 128 } },
+  ])('logs legacy briefing blocks and snapshot fallback ($name) without double counting', async ({ name, options }) => {
+    const agent = peer(options);
+    const info = vi.fn<Logger['info']>();
+    const logger: Logger = { ...silentLogger, info, child: () => logger };
+    const rosterBody = '{"id":"cindy-github","recall":"中文伙伴名单 📚"}';
+    const roster = '<ghost-roster>' + rosterBody + '</ghost-roster>';
+    const memoryIndex = '记忆索引：偏好中文简洁回答 🧠';
+    const builtinDescription = '创建主题，支持中文与 emoji 🎨';
+    const builtinPath = '/managed/cindy-theme-creator/SKILL.md';
+    const builtinLine = `- cindy-theme-creator: ${builtinDescription} (${JSON.stringify(builtinPath)})`;
+    const skills = [
+      { name: 'cindy-theme-creator', description: builtinDescription, path: builtinPath, managed: true, builtin: true },
+      { name: 'custom-deploy', description: '部署到生产环境 🚀', path: '/skills/custom-deploy/SKILL.md' },
+    ];
+    const handle = await engine(() => agent, () => rosterBody, {
+      logger, skills: () => skills,
+      servers: () => ['cindy', 'cindy_memory', 'cindy_scheduler'],
+    }).startSession({
+      ...opts, makerMemoryEnabled: true, makerMemoryIndexSnapshot: memoryIndex,
+    });
+    await sendToPeer(handle, agent, '你好');
+    await handle.close();
+    const logs = info.mock.calls.filter(([message]) => message === 'session startup context footprint');
+    expect(logs).toHaveLength(1);
+    const footprint = logs[0]![1] as Record<string, any>;
+    expect(footprint).toEqual(expect.objectContaining({
+      engine: 'acp',
+      sessionMode: 'ordinary',
+      contextSnapshot: {
+        version: 1,
+        negotiated: false,
+        source: 'legacy-briefing',
+        fallbackReason: name,
+        blocks: {
+          builtinDevSkills: Buffer.byteLength(builtinLine + '\n', 'utf8'),
+          ghostRoster: Buffer.byteLength(roster.trim(), 'utf8'),
+          memoryIndex: Buffer.byteLength(memoryIndex.trim(), 'utf8'),
+          memoryRules: expect.any(Number),
+          schedulerHint: expect.any(Number),
+          skills: Buffer.byteLength(formatPluginEngineSkillList(skills), 'utf8'),
+          userPrompt: Buffer.byteLength(opts.userPrompt, 'utf8'),
+        },
+      },
+    }));
+    expect(footprint.contextSnapshot.totalBytes).toBeUndefined();
+    expect(footprint.systemBlocks).not.toHaveProperty('contextSnapshot');
+    expect(footprint.systemTotalBytes).toBe(
+      Object.values(footprint.systemBlocks as Record<string, number>).reduce((sum, value) => sum + value, 0),
+    );
+    expect(footprint.contextSnapshot.blocks.builtinDevSkills).toBeLessThan(footprint.contextSnapshot.blocks.skills);
+    const serialized = JSON.stringify(logs);
+    for (const secret of [roster, rosterBody, memoryIndex, opts.userPrompt, builtinDescription, 'custom-deploy']) {
+      expect(serialized).not.toContain(secret);
+    }
+  });
+
+  it('logs fallback negotiation and the personal prompt when optional inputs are empty', async () => {
+    const agent = peer({});
+    const info = vi.fn<Logger['info']>();
+    const logger: Logger = { ...silentLogger, info, child: () => logger };
+    const handle = await engine(() => agent, () => '', {
+      logger, skills: () => [], servers: () => [],
+    }).startSession({
+      ...opts, makerMemoryEnabled: false,
+    });
+    expect(paramsFor(agent, 'session/new').systemPrompt).toEqual({
+      mode: 'append', content: [{ type: 'text', text: opts.userPrompt }],
+    });
+    await sendToPeer(handle, agent, '你好');
+    await handle.close();
+    const logs = info.mock.calls.filter(([message]) => message === 'session startup context footprint');
+    expect(logs).toHaveLength(1);
+    const footprint = logs[0]![1] as Record<string, any>;
+    expect(footprint).toEqual(expect.objectContaining({
+      engine: 'acp',
+      sessionMode: 'ordinary',
+      systemTotalBytes: 0,
+      systemBlocks: {},
+      contextSnapshot: {
+        version: 1,
+        negotiated: false,
+        source: 'legacy-briefing',
+        fallbackReason: 'unsupported',
+        blocks: {
+          builtinDevSkills: 0,
+          userPrompt: Buffer.byteLength(opts.userPrompt, 'utf8'),
+        },
+      },
+    }));
+    expect(footprint.contextSnapshot.totalBytes).toBeUndefined();
+    expect(JSON.stringify(logs)).not.toContain(opts.userPrompt);
+  });
+
+  it('omits the personal prompt from the fallback footprint when the peer does not accept a system prompt', async () => {
+    const agent = peer({ systemPrompt: false });
+    const info = vi.fn<Logger['info']>();
+    const logger: Logger = { ...silentLogger, info, child: () => logger };
+    const handle = await engine(() => agent, () => '', {
+      logger, skills: () => [], servers: () => [],
+    }).startSession({
+      ...opts, makerMemoryEnabled: false,
+    });
+    expect(paramsFor(agent, 'session/new').systemPrompt).toBeUndefined();
+    await sendToPeer(handle, agent, '你好');
+    await handle.close();
+    const logs = info.mock.calls.filter(([message]) => message === 'session startup context footprint');
+    expect(logs).toHaveLength(1);
+    const footprint = logs[0]![1] as Record<string, any>;
+    expect(footprint.contextSnapshot).toEqual({
+      version: 1,
+      negotiated: false,
+      source: 'legacy-briefing',
+      fallbackReason: 'unsupported',
+      blocks: { builtinDevSkills: 0 },
+    });
+    expect(JSON.stringify(logs)).not.toContain(opts.userPrompt);
+  });
 
   it.each([undefined, 128, 100_000])('keeps the legacy personal prompt separate when the peer budget is %s', async (maxUtf8Bytes) => {
     const agent = peer({ maxUtf8Bytes });
@@ -7110,6 +7339,28 @@ describe('AcpSession turnChangeCapture', () => {
 });
 
 describe('AcpSession form elicitation, plans, additionalDirectories, planMode and context usage', () => {
+  it('declines a Worker form before touching the resolver, then accepts after release', async () => {
+    const agent = createFakeAgent();
+    let worker = true;
+    const { session } = await open(agent, { isOrcaWorker: () => worker,
+      onVendorOptionsChange: patch => { worker = patch.orcaRemoteWorker === true; } });
+    const resolve = vi.fn(async () => ({ kind: 'ask_user_question' as const, answers: { scope: 'Build' } }));
+    session.setInteractionResolver(resolve);
+    try {
+      await session.send({ type: 'user', content: 'Review' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const form = { mode: 'form', message: 'Which scope?', requestedSchema: { type: 'object',
+        properties: { scope: { type: 'string', title: 'Which scope?' } } } };
+      expect(await agent.requestElicitation(form)).toMatchObject({ result: { action: 'decline' } });
+      expect(resolve).not.toHaveBeenCalled();
+      await session.setVendorOptions({ orcaRemoteWorker: false });
+      expect(await agent.requestElicitation(form)).toMatchObject({ result: { action: 'accept', content: { scope: 'Build' } } });
+      expect(resolve).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+    }
+  });
+
   it('translates ACP form elicitation (single, multi-select, write-in) into ask_user_question cards', async () => {
     const agent = createFakeAgent();
     const { session } = await open(agent);
@@ -9208,6 +9459,34 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     expect((agent.prompts[2]!.params.prompt as Array<{ text: string }>)[0]!.text).not.toContain('INITIAL_WORKER_CONTRACT');
     agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
     await session.close();
+  });
+
+  it('withdraws a resumed remote Worker briefing after compaction and release', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { loadSession: true }, handlers: { 'session/load': () => ({}) } });
+    let worker = true;
+    const { session } = await open(agent, {
+      resumeSessionId: 'old-worker',
+      initialRemoteWorkerBriefing: 'REMOTE_WORKER_QUESTION_RULE',
+      getPersistentRoleBriefing: () => 'REMOTE_WORKER_QUESTION_RULE',
+      refreshDurableBriefing: async () => ({ text: 'DURABLE_MEMORY' }),
+      isOrcaWorker: () => worker,
+      onVendorOptionsChange: patch => { worker = patch.orcaRemoteWorker === true; },
+    });
+    try {
+      await session.send({ type: 'user', content: 'Continue as a Worker' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      expect(JSON.stringify(agent.prompts[0]!.params.prompt)).toContain('REMOTE_WORKER_QUESTION_RULE');
+      agent.update({ sessionUpdate: 'context_compacted' }, 'old-worker');
+      await session.setVendorOptions({ orcaRemoteWorker: false });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await session.send({ type: 'user', content: 'Continue after release' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      const prompt = JSON.stringify(agent.prompts[1]!.params.prompt);
+      expect(prompt).toContain('Your Orca Worker assignment has ended.');
+      expect(prompt).toContain('DURABLE_MEMORY');
+      expect(prompt).not.toContain('REMOTE_WORKER_QUESTION_RULE');
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally { await session.close(); }
   });
 
   function makeWatermarkStore() {

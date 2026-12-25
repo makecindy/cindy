@@ -36,6 +36,7 @@ describe('buildRewindDraftAttachments', () => {
       mimeType: 'image/png',
       url: 'xdt-image://session-a/cache-001.png',
       originalName: 'pasted.png',
+      cacheUrlShared: true,
     });
     expect(attachments[1]).toMatchObject({
       name: 'notes.txt',
@@ -43,6 +44,7 @@ describe('buildRewindDraftAttachments', () => {
       ext: '.txt',
       category: 'text',
       mimeType: 'text/plain',
+      stagedPathShared: true,
     });
     expect(attachments[2]).toMatchObject({
       name: 'spec.pdf',
@@ -50,6 +52,7 @@ describe('buildRewindDraftAttachments', () => {
       ext: '.pdf',
       category: 'pdf',
       mimeType: 'application/pdf',
+      stagedPathShared: true,
     });
   });
 
@@ -267,7 +270,7 @@ describe('dropMissingAnnotationSources', () => {
       baseAnnotated: true,
     });
     expect(attachment.annotationStrokes).toBeUndefined();
-    expect(attachment.cacheUrlShared).toBeUndefined();
+    expect(attachment.cacheUrlShared).toBe(true);
   });
 
   it('keeps the editable restore when the source still exists or the probe cannot decide', async () => {

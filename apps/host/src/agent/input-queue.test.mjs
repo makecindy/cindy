@@ -12,7 +12,7 @@ import { test, after } from 'node:test';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
-import { CONTINUE_AFTER_APP_EXIT_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT, CONTINUE_AFTER_ERROR_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { createHostIpcBindings } from '../ipc-bindings/index.ts';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
@@ -54,7 +54,7 @@ import { bindTaskActionInput, captureTaskActionDeliveryGuard, copyLocalTaskActio
 import { withToolCallAuthority } from '../../../../packages/lizi-mcps/src/tool-call-authority.ts';
 import { assertSshPlainContent } from '../ssh/task-dispatch.ts';
 import { collectQueuedAttachmentRefs } from '../../../desktop/src/shared/queuedAttachmentRefs.ts';
-import { attachMainOwnedInputBoundary } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
+import { attachMainOwnedInputBoundary, DEVICE_INPUT_ORIGIN } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
 import { createProviderGroupSend } from './wave4/providerGroup/groupSendCore.ts';
 import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
@@ -131,7 +131,7 @@ import { createUserInputEnqueue } from './user-input.ts';
 import { getThinkingEnabledFromMemory } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.ts';
 import { createHostMessageStore, createHostMessageRecovery } from '../message-store.ts';
 import { resolveSessionReferencesWithPorts } from '../../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
-import { beginSessionTurnEndedSuppression, listErrorTailPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
+import { beginSessionTurnEndedSuppression, getRecoveryContextSnapshot, hasAssistantProgressAfterMessage, listErrorTailPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { acquireSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { AgentStartupStoppedError, Maker, PiByomRouteAbsentError, TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError } from '@cindy/maker-core';
 import { RemoteAgentRemoteError } from '../../../desktop/src/main/remote-agent/controller/runClient.ts';
@@ -5377,7 +5377,7 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
     rehydrateColdPiRuntimeForWindowVerification: id => selection.rehydrateColdPiRuntimeForWindowVerification(id),
   });
   h.maker.getSessionMeta = id => new OwnerSessionStorage({ db: () => getCurrentDbClientSnapshot().client }).get(id);
-  selection = createHostRuntimeSelection({
+  const createSelection = () => createHostRuntimeSelection({
     getMaker: () => h.maker,
     getMakerIfReady: () => h.maker,
     publish: event => h.events.push(event),
@@ -5392,6 +5392,7 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
     modelGroups,
     log: { debug() {}, info() {}, warn() {}, error() {}, ...log },
   });
+  selection = createSelection();
   const createTask = id => new OwnerSessionStorage({ db: () => getCurrentDbClientSnapshot().client }).create({
     id, title: 'Model change fixture', agentKind: agent, model: 'big', providerId: 'prov-a', workDir: db.root });
   const runTurn = async (id, clientId, usage) => {
@@ -5414,12 +5415,122 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
   const restoreModels = () => { views.current = SWITCH_VIEWS; };
   const rename = (from, to) => { views.current = SWITCH_VIEWS.map(view => ({ ...view,
     models: { [agent]: view.models[agent].map(entry => (entry.id === from ? switchModel(to) : entry)) } })); };
-  const invoke = createHostService({ setSessionModel: (...args) => selection.setModel(...args) });
+  const invoke = createHostService({
+    setSessionModel: (...args) => selection.setModel(...args),
+    getSessionAgentSwitchIntent: id => selection.readIntent(id),
+  });
   const selectFromPhone = (id, model, providerId) => runDeviceLinkInvokeContext({
     controllerDeviceId: 'owner-phone', controllerPlatform: 'ios', channel: 'maker:set-model',
   }, () => invoke('/api/sessions/set-model', { sessionId: id, model, providerId }));
-  return { db, h, handoffs, selection, row, createTask, runTurn, rebuilds, userRows, withdraw, restoreModels, rename, landings, views, budgets, selectFromPhone };
+  const restart = () => {
+    selection.disposeTurnSettlements();
+    selection = createSelection();
+  };
+  return { db, h, handoffs, get selection() { return selection; }, restart, invoke, row, createTask, runTurn, rebuilds, userRows, withdraw, restoreModels, rename, landings, views, budgets, selectFromPhone };
 }
+
+for (const readFirst of [true, false]) {
+  test(`Host local model restart: ${readFirst ? 'read before sending' : 'send directly'} consumes the explicit pick once`, async t => {
+    const r = await modelChangeRuntime(t);
+    const sessionId = 'restart-pick';
+    await r.createTask(sessionId);
+    await r.runTurn(sessionId, 'initial');
+    const picked = await r.invoke('/api/sessions/set-model', { sessionId, model: 'small', providerId: 'prov-a' });
+    assert.equal(picked.body.pendingUntilSend, true);
+    assert.equal(r.row(sessionId).model, 'big');
+    await r.h.maker.closeSession(sessionId);
+    r.restart();
+    if (readFirst) {
+      const { body } = await r.invoke('/api/sessions/agent-switch-intent', { sessionId });
+      assert.equal(body?.model, 'small');
+      assert.equal(body.providerId, 'prov-a');
+      assert.equal(r.row(sessionId).model, 'big');
+    }
+    const live = await r.runTurn(sessionId, 'after-restart');
+    assert.equal(live.options.model, 'small');
+    assert.equal(r.row(sessionId).model, 'small');
+    assert.equal(r.row(sessionId).pending_model_choice, null);
+    r.restart();
+    assert.equal((await r.invoke('/api/sessions/agent-switch-intent', { sessionId })).body, null);
+    assert.equal(r.userRows(sessionId).length, 2);
+  });
+}
+
+test('Host local model restart: a newer pick wins over stale cancellation and a cold cancellation persists', async t => {
+  const r = await modelChangeRuntime(t);
+  const id = 'restart-latest';
+  await r.createTask(id);
+  await r.selection.setModel(id, 'small', 'prov-a');
+  const previous = r.selection;
+  r.restart();
+  const profiles = await r.selection.readSessionRuntimeProfiles(id);
+  assert.equal(profiles.effective.model, 'big');
+  assert.equal(profiles.pendingMutation?.profile.model, 'small');
+  await r.selection.setModel(id, 'big', 'prov-a');
+  await previous.pendingSwitches.clear(id);
+  r.restart();
+  assert.equal((await r.selection.readIntent(id))?.model, 'big');
+  r.restart();
+  await r.selection.pendingSwitches.clear(id);
+  r.restart();
+  assert.equal(await r.selection.readIntent(id), null);
+  assert.equal(r.row(id).pending_model_choice, null);
+});
+
+test('Host local model restart: the selected source must still offer the exact model before dispatch', async t => {
+  const r = await modelChangeRuntime(t);
+  const id = 'restart-withdrawn';
+  await r.createTask(id);
+  await r.selection.setModel(id, 'small', 'prov-a');
+  r.restart();
+  r.withdraw('small');
+  r.views.current.push({ ...switchViews('claude-code')[0], id: 'prov-b' });
+  await r.h.queue.enqueue(id, { clientId: 'withdrawn', text: 'after restart' });
+  await waitFor(() => r.h.queue.projection(id).error);
+  assert.match(r.h.queue.projection(id).error, /MODEL_SELECTION_UNAVAILABLE/);
+  assert.deepEqual(r.h.queue.projection(id).recovery, { kind: 'queue-head', clientId: 'withdrawn' });
+  assert.equal(r.userRows(id).length, 0);
+  assert.equal(r.row(id).model, 'big');
+  r.restart();
+  assert.equal((await r.selection.readIntent(id))?.providerId, 'prov-a');
+});
+
+test('Host local model restart: a temporary configuration and a shared controller do not become owner preferences', async t => {
+  const r = await modelChangeRuntime(t);
+  const id = 'restart-ephemeral';
+  await r.createTask(id);
+  await r.selection.switchAgent({ sessionId: id, targetAgentKind: 'claude-code', model: 'small', providerId: 'prov-a', configStaged: true });
+  assert.equal(r.selection.projectIntent(id)?.model, 'small');
+  r.restart();
+  assert.equal(await r.selection.readIntent(id), null);
+  const result = await runDeviceLinkInvokeContext({
+    controllerDeviceId: 'guest', channel: 'maker:set-model', sharedTask: {
+      author: { sessionId: id }, isCurrent: () => true, authorize: op => op === 'agent.configure',
+    },
+  }, () => r.selection.setModel(id, 'small', 'prov-a'));
+  assert.equal(result.pendingUntilSend, true);
+  r.restart();
+  assert.equal(await r.selection.readIntent(id), null);
+  assert.equal(r.row(id).pending_model_choice, null);
+});
+
+test('Host local model restart: an account boundary and a desktop hold protect the saved choice', async t => {
+  const r = await modelChangeRuntime(t);
+  const id = 'restart-owner';
+  await r.createTask(id);
+  await r.selection.setModel(id, 'small', 'prov-a');
+  const saved = r.row(id).pending_model_choice;
+  const userDataDir = path.join(r.db.root, 'profile');
+  const pendingRead = r.selection.readIntent(id);
+  configureHostOwner({ userDataDir, ownerId: 'another-owner' });
+  await assert.rejects(pendingRead, { code: 'PRECONDITION_FAILED' });
+  assert.equal(await r.selection.readIntent(id), null);
+  configureHostOwner({ userDataDir, ownerId: 'owner-recovery' });
+  assert.equal((await r.selection.readIntent(id))?.model, 'small');
+  r.h.queue.holdForDesktop('desktop owns the profile');
+  await assert.rejects(r.selection.setModel(id, 'big', 'prov-a'), { code: 'PRECONDITION_FAILED' });
+  assert.equal(r.row(id).pending_model_choice, saved);
+});
 
 test('owner dispatch rebuilds Claude and hot Pi on the host-verified window and keeps an unverifiable Pi route', async t => {
   for (const [agent, target, finalWindow, rebuild, missingOldWindow] of [
@@ -5543,7 +5654,7 @@ test('remote Pi skill preparation refuses ineligible tasks before applying the p
         const [assignment, value] = assignments[condition];
         r.db.db.prepare(`UPDATE sessions SET ${assignment} WHERE id = ?`).run(value, id);
       }
-      if (condition === 'wrong harness') r.selection.pendingSwitches.set(id, { targetAgentKind: 'claude-code', model: 'small' });
+      if (condition === 'wrong harness') await r.selection.pendingSwitches.set(id, { targetAgentKind: 'claude-code', model: 'small' });
       if (condition === 'busy') {
         const live = await r.h.maker.createSession({ id, agentKind: 'pi', model: 'big', workingDir: r.db.root });
         live.running = true;
@@ -5797,7 +5908,7 @@ test('L342 N6 config-follow waits for the send without registering a user creden
   const live = await r.runTurn(id, 'initial');
   const configured = { sameAgentSelection: true, configStaged: true,
     targetAgentKind: 'claude-code', model: 'small', providerId: 'prov-b', effort: 'medium', fastMode: false };
-  r.selection.pendingSwitches.set(id, configured);
+  await r.selection.pendingSwitches.set(id, configured);
   live.requiresModelSwitchRebuild = async () => { live.running = true; return true; };
   t.mock.timers.enable({ apis: ['setTimeout'] });
   await r.h.queue.enqueue(id, { clientId: 'next', text: 'next' });
@@ -7138,7 +7249,7 @@ test('context recovery assembly: the coordinator holds an overflow error from it
   assert.deepEqual(r.rows(id, 'error'), []);
 });
 
-async function preSendRecovery(t, agent = 'codex') {
+async function preSendRecovery(t, agent = 'codex', overrides = {}) {
   const db = await recoveryDatabase(t);
   const home = path.join(db.root, 'home');
   mkdirSync(home);
@@ -7170,6 +7281,7 @@ async function preSendRecovery(t, agent = 'codex') {
       persistMessage: (...args) => db.persistMessage(...args), publish: event => h.events.push(event), log: quiet,
     }),
     getOwner: getCurrentDbClientSnapshot, pendingHandoff, persistMessage: db.persistMessage,
+    ...overrides,
     readSession: async () => {
       const row = db.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(id);
       return { id, agentKind: agent, status: 'active', model: 'stored-model', providerId: 'xd',
@@ -7267,6 +7379,82 @@ for (const requestedPlan of [true, false]) {
     await waitFor(() => session.sendOptions.length === 2);
     assert.equal(session.sendOptions[1].planMode, requestedPlan);
     assert.equal(session.options.permissionMode, 'bypassPermissions');
+  });
+}
+
+async function acpMediaFailure(t, progress) {
+  const r = await preSendRecovery(lifoCleanup(t), 'acp', {
+    hasAssistantProgressAfter: hasAssistantProgressAfterMessage, getRecoveryContextSnapshot,
+  });
+  await r.h.queue.enqueue(r.id, { clientId: 'desktop-request', text: 'finish report' }, undefined, { [DEVICE_INPUT_ORIGIN]: 'local' });
+  await waitFor(() => r.first.sent.length === 2);
+  if (progress) await r.db.persistMessage(r.id, { role: 'assistant', clientId: 'progress', content: 'export complete' });
+  const media = { output: [{ type: 'image', data: 'broken-image-bytes' }] };
+  await r.db.persistMessage(r.id, { role: 'tool_result', clientId: 'preview', content: media });
+  const oldId = r.db.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(r.id).sdk_session_id;
+  assert.ok(oldId);
+  const error = {
+    message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.',
+    reason: 'acp-request-failed', errorStatus: 400, isTerminal: true,
+  };
+  r.first.emit({ type: 'error', data: error, sessionTurnGeneration: r.first.generation, sessionInstanceId: r.first.instanceId });
+  await waitFor(() => Boolean(r.h.queue.projection(r.id).error) && r.db.errorRows(r.id).length === 1);
+  return { r, oldId, error, media };
+}
+
+for (const progress of [false, true]) {
+  test(`pre-send recovery: ACP phone retry of a local input keeps the native session (progress=${progress})`, async t => {
+    const { r, oldId } = await acpMediaFailure(t, progress);
+    await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', controllerPlatform: 'ios', channel: 'maker:input:retry-last-error' },
+      () => r.h.queue.retryLastError(r.id));
+    await waitFor(() => r.h.maker.getSession(r.id)?.sent.length === 1);
+    assert.equal(r.h.maker.getSession(r.id).options.resumeSessionId, oldId);
+    assert.equal(r.markers().length, 0);
+  });
+}
+
+for (const action of ['retry', 'retry with progress', 'continue', 'follow-up']) {
+  test(`pre-send recovery: ACP ${action} leaves unreadable tool media in the old native session`, async t => {
+    const { r, oldId, error, media } = await acpMediaFailure(t, action === 'retry with progress');
+    const history = new Map([[oldId, [media]]]);
+    const create = r.h.maker.createSession.bind(r.h.maker);
+    const rejected = [];
+    r.h.maker.createSession = async opts => {
+      const session = await create(opts);
+      if (history.get(opts.resumeSessionId)?.includes(media)) {
+        session.send = async () => {
+          rejected.push(opts.resumeSessionId);
+          throw new Error(error.message);
+        };
+      }
+      return session;
+    };
+    if (action === 'retry' || action === 'retry with progress') await r.h.queue.retryLastError(r.id);
+    else {
+      if (action === 'continue') await r.h.maker.closeSession(r.id, 'runtime-refresh');
+      const text = action === 'continue' ? CONTINUE_AFTER_ERROR_PROMPT : 'next step';
+      await r.h.queue.enqueue(r.id, { clientId: 'next', text }, undefined, { [DEVICE_INPUT_ORIGIN]: 'local' });
+    }
+    await waitFor(() => rejected.length || r.h.maker.getSession(r.id)?.sent.length === 1);
+    assert.deepEqual(rejected, []);
+    const fresh = r.h.maker.getSession(r.id);
+    assert.notEqual(fresh, r.first);
+    assert.equal(fresh.options.resumeSessionId, undefined);
+    assert.equal(r.markers().length, 1);
+    assert.match(fresh.sent[0], /previous answer to retain/);
+    if (action === 'retry with progress') {
+      assert.match(fresh.sent[0], /export complete/);
+      assert.ok(fresh.sent[0].includes(CONTINUE_AFTER_ERROR_PROMPT));
+    }
+    if (action === 'follow-up') assert.ok(fresh.sent[0].endsWith('next step'));
+    assert.equal(fresh.sent[0].split('finish report').length - 1, 1);
+    assert.doesNotMatch(fresh.sent[0], /broken-image-bytes|INVALID_ARGUMENT/);
+    assert.equal(r.db.errorRows(r.id).length, 1);
+    await r.done(fresh);
+    await r.send('again');
+    await waitFor(() => fresh.sent.length === 2);
+    assert.equal(fresh.sent[1], 'again');
+    assert.equal(r.markers().length, 1);
   });
 }
 
@@ -15322,8 +15510,21 @@ function groupRouteExecutor(routes, order, row) {
       let last;
       for (const route of routes) {
         row.providerId = route.providerId;
-        const settled = await dispatch(route, () => order.push(`before:${route.providerId}`));
-        if (settled.kind === 'completed') return settled.result;
+        let sent = false;
+        const settled = await dispatch(route, () => {
+          if (sent) throw new Error('[PRECONDITION_FAILED] beforeSend already called');
+          turn.assertSessionCurrent();
+          turn.assertCallerCurrent();
+          sent = true;
+          order.push(`before:${route.providerId}`);
+        });
+        if (settled.kind === 'completed') {
+          if (!sent) throw new Error('[PRECONDITION_FAILED] completed without beforeSend');
+          turn.assertSessionCurrent();
+          turn.assertCallerCurrent();
+          return settled.result;
+        }
+        if (sent) throw settled.error;
         order.push(`not-started:${route.providerId}:${settled.error?.sdkError ?? ''}`);
         last = settled.error;
       }
@@ -15384,7 +15585,7 @@ test('provider group: a member that fails to start hands the turn to the next me
   assert.deepEqual(created, ['down', 'up']);
   assert.deepEqual(h.maker.getSession('group-switch').sent, ['try again elsewhere']);
   assert.equal(h.maker.getSession('group-switch').options.providerId, 'up');
-  assert.deepEqual(order, ['execute:first', 'before:down', 'not-started:down:rate_limit', 'before:up']);
+  assert.deepEqual(order, ['execute:first', 'not-started:down:rate_limit', 'before:up']);
 });
 
 test('provider group: a failure after the vendor turn is reserved is not retried on another member', async t => {
@@ -15550,7 +15751,7 @@ test('provider group: when every member fails to start the original send failure
   await waitFor(() => Boolean(h.queue.projection('group-all-down').error));
   assert.equal(h.queue.projection('group-all-down').error, 'LAZY_CREATE_FAILED: rate limited');
   assert.equal(h.queue.projection('group-all-down').pendingQueue[0].clientId, 'one');
-  assert.deepEqual(order, ['execute:first', 'before:down', 'not-started:down:rate_limit']);
+  assert.deepEqual(order, ['execute:first', 'not-started:down:rate_limit']);
 });
 
 test('provider group: turn-executor settles an undispatched marker only once per send failure and never prematurely between member attempts', async t => {
@@ -15786,8 +15987,8 @@ test('turn-executor without providerGroupSend: send failure, beforeSend/prepare 
   await r.h.queue.dispose();
 });
 
-test('provider group: turn stays running across pre-reservation member failure barrier for hold, revoke, stop, abortSession, release, and single marker settlement', async t => {
-  for (const mode of ['hold-release', 'revoke-authority', 'user-stop', 'abort-session', 'switch-succeeds']) {
+test('provider group: turn stays running across pre-reservation member failure barrier for hold, revoke, stop, abortSession, beginStop, release, and single marker settlement', async t => {
+  for (const mode of ['hold-release', 'revoke-authority', 'user-stop', 'abort-session', 'begin-stop', 'switch-succeeds']) {
     const id = `group-barrier-${mode}`;
     let markEndedCalls = 0;
     let failFirstEnd = mode === 'revoke-authority';
@@ -15819,16 +16020,31 @@ test('provider group: turn stays running across pre-reservation member failure b
     });
     const executor = {
       async execute(turn, dispatch) {
-        const first = await dispatch({ providerId: 'first', agentDeviceId: null, memberKey: 'local' }, () => {});
+        let sent1 = false;
+        const first = await dispatch({ providerId: 'first', agentDeviceId: null, memberKey: 'local' }, () => {
+          if (sent1) throw new Error('[PRECONDITION_FAILED] duplicate beforeSend');
+          turn.assertSessionCurrent();
+          sent1 = true;
+        });
         assert.equal(first.kind, 'not-started', `mode=${mode}: first member must fail before reservation`);
+        assert.equal(sent1, false, `mode=${mode}: first pre-reservation failure must not call beforeSend`);
         barrierEntered.resolve();
         await releaseBarrier.promise;
-        if (mode === 'abort-session') {
+        if (mode === 'abort-session' || mode === 'begin-stop') {
           try { turn.assertSessionCurrent(); }
           catch (error) { checkThrewCode = error?.code ?? 'NO_CODE'; }
         }
-        const second = await dispatch({ providerId: 'second', agentDeviceId: null, memberKey: 'local' }, () => {});
-        if (second.kind === 'completed') return second.result;
+        let sent2 = false;
+        const second = await dispatch({ providerId: 'second', agentDeviceId: null, memberKey: 'local' }, () => {
+          if (sent2) throw new Error('[PRECONDITION_FAILED] duplicate beforeSend');
+          turn.assertSessionCurrent();
+          sent2 = true;
+        });
+        if (second.kind === 'completed') {
+          assert.equal(sent2, true, `mode=${mode}: completed requires beforeSend`);
+          turn.assertSessionCurrent();
+          return second.result;
+        }
         secondErrorCode = second.error?.code ?? 'NO_CODE';
         throw second.error;
       },
@@ -15916,6 +16132,15 @@ test('provider group: turn stays running across pre-reservation member failure b
       assert.equal(markEndedCalls, baseMarkEnded + 1, `${mode}: releasing barrier must not double-settle after stop/abort`);
       h.queue.holdForDesktop('Desktop is using the profile');
       assert.equal(await h.queue.releaseDesktopHold(), true, `${mode}: Desktop hold releases cleanly`);
+    } else if (mode === 'begin-stop') {
+      h.queue.beginStop();
+      releaseBarrier.resolve();
+      await waitFor(() => !h.queue.hasRunningTurns() && !h.queue.projection(id).turnInProgress);
+      await settle();
+      assert.equal(checkThrewCode, 'PRECONDITION_FAILED', 'begin-stop: executionCore check must fail with PRECONDITION_FAILED during Host shutdown');
+      assert.equal(secondErrorCode, 'PRECONDITION_FAILED', 'begin-stop: member 2 send must be refused with PRECONDITION_FAILED during Host shutdown');
+      assert.equal(member2Sent, 0, 'begin-stop: Host shutdown must refuse dispatching member 2');
+      assert.equal(h.queue.hasRunningTurns(), false);
     } else {
       releaseBarrier.resolve();
       await waitFor(() => member2Sent === 1 && handles.some(handle => handle.sent.length === 1));
@@ -15931,6 +16156,157 @@ test('provider group: turn stays running across pre-reservation member failure b
       assert.equal(isMarkerOpen(await task.marker()), false);
       h.queue.holdForDesktop('Desktop is using the profile');
       assert.equal(await h.queue.releaseDesktopHold(), true, 'switch-succeeds: Desktop hold releases after done');
+    }
+    await h.queue.dispose();
+  }
+});
+
+test('provider group: real makerSendTransaction canRebuildClosedSession re-fences beginStop, profileHold, and terminal on second reservation while keeping normal rebuild single-beforeSend and accepted beginStop intact', async t => {
+  for (const mode of ['begin-stop', 'profile-hold', 'terminal', 'normal', 'accepted-begin-stop']) {
+    const id = `group-closed-rebuild-${mode}`;
+    let markEndedCalls = 0;
+    const task = await undispatchedMarkerTask(id, {
+      markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+        markEndedCalls += 1;
+        return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+      },
+    });
+    const row = { ...groupRow(id) };
+    let beforeSendCalls = 0;
+    let createCount = 0;
+    let firstPersistAttempt = true;
+    let closedRebuildTriggered = false;
+    const acceptedInSend = Promise.withResolvers();
+    const releaseAcceptedSend = Promise.withResolvers();
+    let queueRef = null;
+    const { maker, handles } = createRealMarkerMaker(t, {
+      send: async (handle, msg) => {
+        if (mode === 'accepted-begin-stop') {
+          acceptedInSend.resolve();
+          await releaseAcceptedSend.promise;
+        }
+        handle.sent.push(msg);
+      },
+    });
+    const baseCreate = maker.createSession.bind(maker);
+    const session1Listeners = [];
+    maker.createSession = async (...args) => {
+      createCount += 1;
+      if (createCount === 2) {
+        closedRebuildTriggered = true;
+        if (mode === 'begin-stop') queueRef.beginStop();
+        if (mode === 'profile-hold') queueRef.holdForDesktop('Desktop is using the profile');
+        if (mode === 'terminal') {
+          for (const listener of [...session1Listeners]) {
+            listener({ type: 'done', source: 'claude-code', data: {}, turnGeneration: 1 });
+          }
+          await waitFor(() => markEndedCalls === 1);
+          await maker.closeSession(id);
+        }
+      }
+      const sess = await baseCreate(...args);
+      if (createCount === 1 && mode === 'terminal') {
+        const baseOnEvent = sess.onEvent.bind(sess);
+        sess.onEvent = listener => {
+          session1Listeners.push(listener);
+          const off = baseOnEvent(listener);
+          return () => {
+            const idx = session1Listeners.indexOf(listener);
+            if (idx >= 0) session1Listeners.splice(idx, 1);
+            off();
+          };
+        };
+      }
+      return sess;
+    };
+    const executor = {
+      async execute(turn, dispatch) {
+        let sent = false;
+        const settled = await dispatch({ providerId: 'xd-member', agentDeviceId: null, memberKey: 'local' }, () => {
+          beforeSendCalls += 1;
+          if (sent) throw new Error('[PRECONDITION_FAILED] duplicate beforeSend');
+          turn.assertSessionCurrent();
+          sent = true;
+        });
+        if (settled.kind === 'completed') {
+          assert.equal(sent, true, `mode=${mode}: completed requires beforeSend`);
+          turn.assertSessionCurrent();
+          return settled.result;
+        }
+        throw settled.error;
+      },
+    };
+    const h = createHarness({
+      ...task.deps,
+      getMaker: () => maker,
+      readSession: async sessionId => ({ ...(await task.deps.readSession(sessionId)), ...row }),
+      assertProviderExecutionSupported: GROUP_REFUSAL,
+      providerGroupSend: groupSend(executor),
+      persistMessage: async (sessionId, body) => {
+        if (mode !== 'accepted-begin-stop' && firstPersistAttempt && body.role === 'user') {
+          firstPersistAttempt = false;
+          if (mode === 'terminal') {
+            const live = maker.getSession(sessionId);
+            Object.defineProperty(live, 'hasStartedClosing', { value: () => true, configurable: true });
+          } else {
+            await maker.closeSession(sessionId);
+          }
+          throw Object.assign(new Error('Session is closing before persist'), { code: 'SESSION_CLOSING' });
+        }
+        return {};
+      },
+    });
+    queueRef = h.queue;
+    t.after(() => h.queue.dispose());
+
+    await h.queue.enqueue(id, { clientId: `closed-rebuild-${mode}`, text: `closed rebuild ${mode}` });
+
+    if (mode === 'accepted-begin-stop') {
+      await acceptedInSend.promise;
+      h.queue.beginStop();
+      releaseAcceptedSend.resolve();
+      await waitFor(() => handles[0]?.sent.length === 1);
+      await settle();
+      assert.equal(closedRebuildTriggered, false);
+      assert.equal(h.queue.projection(id).error ?? null, null, 'accepted-begin-stop: accepted turn must not be reclassified as failed');
+      assert.equal(beforeSendCalls, 1);
+      assert.equal(handles[0].sent.length, 1);
+      assert.equal(h.queue.hasRunningTurns(), true);
+    } else if (mode === 'normal') {
+      await waitFor(() => handles.length === 2 && handles[1].sent.length === 1);
+      await settle();
+      assert.equal(closedRebuildTriggered, true, 'normal: must traverse real canRebuildClosedSession');
+      assert.equal(h.queue.projection(id).error ?? null, null);
+      assert.equal(handles[0].sent.length, 0);
+      assert.equal(handles[1].sent.length, 1, 'normal: rebuilt session dispatches once');
+      assert.equal(beforeSendCalls, 1, 'normal: beforeSend must still be called only once across rebuild');
+      handles[1].emit({ type: 'done', data: {} });
+      await waitFor(() => !h.queue.projection(id).turnInProgress && markEndedCalls === 1);
+      await settle();
+      assert.equal(h.queue.hasRunningTurns(), false);
+      assert.equal(isMarkerOpen(await task.marker()), false);
+    } else {
+      await waitFor(() => closedRebuildTriggered && ((handles[1]?.sent.length ?? 0) > 0 || (!h.queue.hasRunningTurns() && !h.queue.projection(id).turnInProgress)));
+      await settle();
+      assert.equal(closedRebuildTriggered, true, `mode=${mode}: must traverse real canRebuildClosedSession`);
+      assert.equal(handles.length, 2, `mode=${mode}: rebuild created second session`);
+      assert.equal(handles[0].sent.length, 0, `mode=${mode}: first closed session sent nothing`);
+      assert.equal(handles[1].sent.length, 0, `mode=${mode}: rebuilt session must refuse dispatch on second reservation`);
+      assert.equal(beforeSendCalls, 1, `mode=${mode}: beforeSend was not called a second time`);
+      assert.equal(h.queue.hasRunningTurns(), false);
+      if (mode === 'profile-hold') {
+        assert.equal(markEndedCalls, 0, 'profile-hold: Host must not write markEnded while profile is held for Desktop');
+        assert.match(String(h.queue.projection(id).error), /Desktop is using the profile/);
+        assert.equal(await h.queue.releaseDesktopHold(), true);
+      } else {
+        assert.equal(isMarkerOpen(await task.marker()), false, `mode=${mode}: undispatched marker must settle closed`);
+        assert.equal(markEndedCalls, 1, `mode=${mode}: undispatched marker settles exactly once`);
+        if (mode === 'begin-stop') {
+          assert.match(String(h.queue.projection(id).error), /The service is stopping/);
+        } else if (mode === 'terminal') {
+          assert.match(String(h.queue.projection(id).error), /Host turn was stopped/);
+        }
+      }
     }
     await h.queue.dispose();
   }
