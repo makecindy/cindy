@@ -47,7 +47,8 @@ export function captureSessionClearCommit(id: string, assertCurrent: () => void)
       if (!Number.isSafeInteger(boundary)) throwIpcError('PRECONDITION_FAILED', 'Clear boundary cannot advance');
       if (preview) return { applied: true, boundary, goalCleared: false };
       db.prepare(`UPDATE sessions SET cleared_at = ?, updated_at = MAX(COALESCE(updated_at, 0), ?),
-        sdk_session_id = NULL, codex_plan_json = NULL, list_preview = NULL, list_preview_role = NULL
+        sdk_session_id = NULL, codex_plan_json = NULL, list_preview = NULL, list_preview_role = NULL,
+        list_message_count = NULL
         WHERE id = ?`).run(boundary, boundary, id);
       db.prepare('DELETE FROM agent_input_queue_snapshots WHERE session_id = ?').run(id);
       const goalCleared = db.prepare('DELETE FROM session_goals WHERE session_id = ?').run(id).changes > 0;
@@ -82,8 +83,8 @@ export function applyMonotonicSessionClearBoundary(
       return { applied: false, boundary: stored, goalCleared: false };
     }
     db.prepare(`UPDATE sessions SET cleared_at = ?, updated_at = MAX(COALESCE(updated_at, 0), ?),
-      sdk_session_id = NULL, codex_plan_json = NULL, list_preview = NULL, list_preview_role = NULL
-      WHERE id = ?`).run(clearedAtMs, clearedAtMs, id);
+      sdk_session_id = NULL, codex_plan_json = NULL, list_preview = NULL, list_preview_role = NULL,
+      list_message_count = NULL WHERE id = ?`).run(clearedAtMs, clearedAtMs, id);
     db.prepare('DELETE FROM agent_input_queue_snapshots WHERE session_id = ?').run(id);
     const goalCleared = db.prepare('DELETE FROM session_goals WHERE session_id = ?').run(id).changes > 0;
     assertCurrent();

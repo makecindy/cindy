@@ -19,7 +19,8 @@ summary: Automations run a prompt (or a script) for you on a schedule, once, or 
 
 **Managing automations:**
 
-- The list groups automations by project and filters by status (All / Active / Paused).
+- The list groups automations by project and filters by status (All / Active / Paused). Find expired automations at the bottom of **All**.
+- Cindy automatically removes expired personal automations and their run history after 7 days. A new edit or run restarts the 7 days. Cleanup waits for runs to finish and for you to read any failures. It keeps linked sessions and files. Paused, project-managed, and companion-managed automations are exempt.
 - **Run now**, **Edit**, **Rename**, **Pause** / **Resume**, and **Delete Automation**. Deleting asks what to do with the sessions it created: keep, archive, or delete them. Pausing or deleting stops any run in progress.
 - **Promote to project automation** saves an automation into the project's repository so collaborators can share it. Edit project automations through their config file. **Script only** automations stay personal, even when they run in a project directory.
 

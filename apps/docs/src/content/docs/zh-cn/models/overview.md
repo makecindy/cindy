@@ -5,10 +5,13 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
+  - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
   - "apps/desktop/src/renderer/components/settings/ProvidersSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/OwnRemoteProviders.tsx"
+  - "apps/desktop/src/renderer/components/settings/ReadOnlyProviderModels.tsx"
   - "apps/desktop/src/renderer/components/settings/SubscriptionAccountsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/subscriptionAccountErrors.ts"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
@@ -45,6 +48,8 @@ verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 
 回到新任务，用模型选择器选择刚连接的模型，发送「回复一个‘好’」。如果连接已保存但模型未出现，检查它是否已启用，以及当前任务选择的引擎是否支持该模型。[模型错误排查](/docs/zh-cn/troubleshooting/overview/)
 
+要查看同账号另一台电脑上的最新模型，在 **设置 → 模型供应商** 中选择那台电脑的供应商，再到 **可用的模型** 区域点 **刷新模型列表**。如果刷新失败，点提示里的 **重试**。
+
 ## 为什么没看到年度回顾卡片？
 
 每年 12 月 15 日至次年 1 月 7 日，桌面端新任务页和手机首页会向当年累计使用满 7 天的用户显示邀请。只统计回顾年度内产生过 Token 用量的日期，无需连续，同一天使用多台电脑只算一天。
@@ -76,6 +81,9 @@ verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 
 - **Codex 组件不可用**：重启 Cindy，再到 **设置 → 模型供应商 → OpenAI** 重试。
 - **未能确认 ChatGPT 登录状态**：核对 Codex 是否使用目标 ChatGPT 账号登录。仅配置 API Key 不能确认 ChatGPT 登录；这条提示也不代表订阅已过期。
+- **Codex 正在使用 API Key**：请改用 ChatGPT 登录 Codex，或选择**登录另一个账号**来使用独立配置。
+- **Codex 配置或账号请求错误**：检查 Codex 配置和 ChatGPT 登录状态后重试。如果 Codex 进程退出了，请重启 Cindy 后重试。
+- **无法连接账号服务**：检查网络连接后重试。
 
 ## 复用已有的 Codex 登录
 
@@ -101,3 +109,9 @@ verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 如果想在 Cindy 内的多个账号间沿用同一条偏好，打开 **设置 → 个性化**，找到 **自定义提示词**，输入偏好并点 **保存**。这项设置也适用于 Cindy 内的 Claude 会话。新建一个本机 Codex 任务验证效果，例如先设置“回答开头用一句话概括结论”，再提出一个普通问题。
 
 若结果与预期不符，核对这次任务实际使用的账号，并检查对应目录中是否另有 `AGENTS.override.md`。反馈时只需说明账号接入方式和相关文件是否存在，省略完整路径、规则正文和登录凭据。
+
+## 在 Pi 中使用 Google AI Ultra
+
+在 **设置 → 模型供应商** 中点 **添加供应商**，选择 **Google AI Ultra (Pi)**。如果 Cindy 检测到本机 Pi 已有 Ultra 登录，点 **使用本机 Pi 登录**。否则点 **登录**，在浏览器完成 Google 授权。新建 Pi 任务后即可选择 Ultra 订阅模型。
+
+Cindy 从 `PI_CODING_AGENT_DIR` 指定的 Pi 目录读取 Ultra 登录，默认目录为 `~/.pi/agent`。导入后，Cindy 会为当前用户保存一份独立副本，供 Cindy 的 Pi 运行时自行刷新。授权失效或在命令行切换账号后，可以重新打开连接页并导入目标账号。

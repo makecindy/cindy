@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RelayConfig } from '../selfHostedRelayConfig';
+import { parseRelayConfig, serializeRelayConfig } from '../selfHostedRelayConfigCore';
 import type { SelfHostedRelayCommand, SelfHostedRelayCommandResult } from '../../../shared/selfHostedRelay';
 import { RELAY_VERSION } from '../../../../../../packages/device-link-relay/src/version';
 import { RELAY_DEPLOY_STEPS } from '../../../shared/selfHostedRelay';
@@ -8,6 +9,7 @@ import { resetClientEndpointsForTest } from '../../clientEndpointsService.js';
 import { TEST_CLIENT_ENDPOINTS } from '../../../test/vitest/clientEndpointsFixture.js';
 
 const h = vi.hoisted(() => ({
+  save: vi.fn(),
   owner: 'account-a',
   generation: 0,
   boundaryPending: false,
@@ -61,6 +63,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({
   app: { on: vi.fn(), getVersion: () => 'test' },
+  dialog: { showSaveDialog: h.save },
   ipcMain: {
     handle: (key: string, fn: never) => h.handlers.set(key, fn),
     removeHandler: (key: string) => h.handlers.delete(key),
@@ -800,6 +803,129 @@ it('applies the configured public media address and restarts when it changes', a
     expect(h.startServer).toHaveBeenCalledTimes(2);
     expect(close).toHaveBeenCalledTimes(1);
   } finally { await command({ type: 'disable-host' }); }
+});
+
+const saveLocalRelay = (port: number) => command({ type: 'enable-host', port, listenAll: false, externalUrl: null });
+
+async function runningLocalRelay() {
+  h.config.get(h.owner)!.host.relayId = RELAY_ID;
+  h.startServer.mockImplementation(async ({ port }: { port: number }) => ({ port, close: vi.fn(async () => {}) }));
+  const info = vi.fn(async () => Response.json({ name: 'Home relay' }));
+  vi.stubGlobal('fetch', info);
+  expect((await saveLocalRelay(47820)).error).toBeUndefined();
+  h.write.mockClear();
+  return info;
+}
+
+async function expectLocalRelayAfterRestart(port: number) {
+  expect(h.relayLock.held).toBe(false);
+  const saved = serializeRelayConfig(h.config.get(h.owner)!);
+  h.config.set(h.owner, parseRelayConfig(JSON.parse(saved)));
+  h.startServer.mockClear();
+  disposeRelay = registerSelfHostedRelayIpc();
+  await vi.runAllTimersAsync();
+  expect(getState()).toMatchObject({
+    mode: 'self-hosted', relay: { origin: 'host', relayId: RELAY_ID, baseUrl: 'http://127.0.0.1:' + port },
+    host: { enabled: true, running: true, port, listenAll: false, externalUrl: null },
+  });
+  expect(h.startServer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ port }));
+  await disposeRelay();
+  h.startServer.mockReset();
+}
+
+async function withPendingLocalSave(
+  check: (saving: Promise<SelfHostedRelayCommandResult>, release: ReturnType<typeof deferred<Response>>) => Promise<void>,
+) {
+  const info = await runningLocalRelay();
+  const entered = deferred<void>();
+  const release = deferred<Response>();
+  info.mockImplementationOnce(() => { entered.resolve(); return release.promise; });
+  const saving = saveLocalRelay(47821);
+  try {
+    await expect(Promise.race([entered.promise, saving])).resolves.toBeUndefined();
+    await check(saving, release);
+  } finally {
+    release.resolve(Response.json({ name: 'Home relay' }));
+    await Promise.allSettled([saving]);
+    await disposeRelay();
+  }
+}
+
+it('keeps the last complete local relay settings when quit interrupts the final save', async () => {
+  await withPendingLocalSave(async (saving, release) => {
+    await disposeRelay();
+    await disposeRelay();
+    release.resolve(Response.json({ name: 'Home relay' }));
+    await expect(saving).rejects.toThrow('PRECONDITION_FAILED');
+    expect(h.write).not.toHaveBeenCalled();
+  });
+  await expectLocalRelayAfterRestart(47820);
+});
+
+it.each(['desktop', 'host'])('refuses a late %s local relay save after quit', async source => {
+  await runningLocalRelay();
+  const gate = deferred<void>();
+  const routed = vi.fn();
+  const detach = source === 'host' ? setSelfHostedRelayHostRoute({
+    async command(_raw, _event, local) { routed(); await gate.promise; return local(); },
+    view: () => null,
+    async reclaim() {},
+  }) : null;
+  const pending = detach ? saveLocalRelay(47820) : null;
+  try {
+    await disposeRelay();
+    gate.resolve();
+    if (pending) await expect(pending).rejects.toThrow('PRECONDITION_FAILED');
+    await expect(saveLocalRelay(47820)).rejects.toThrow('PRECONDITION_FAILED');
+    expect(routed).toHaveBeenCalledTimes(detach ? 1 : 0);
+    expect(h.write).not.toHaveBeenCalled();
+  } finally {
+    gate.resolve();
+    detach?.();
+    if (pending) await Promise.allSettled([pending]);
+    await disposeRelay();
+  }
+  await expectLocalRelayAfterRestart(47820);
+});
+
+it.each(['fails', 'succeeds'])('keeps a newer save on the same listener when the older info request %s', async outcome => {
+  await withPendingLocalSave(async (older, release) => {
+    expect((await saveLocalRelay(47821)).error).toBeUndefined();
+    if (outcome === 'fails') {
+      release.reject(new Error('info failed'));
+      await expect(older).rejects.toThrow('info failed');
+    } else {
+      release.resolve(Response.json({ name: 'Stale relay name' }));
+      await expect(older).rejects.toThrow('PRECONDITION_FAILED');
+    }
+    expect(h.write).toHaveBeenCalledOnce();
+    expect(h.startServer).toHaveBeenCalledTimes(2);
+    expect(h.startServer).toHaveBeenLastCalledWith(expect.objectContaining({ port: 47821 }));
+    expect(getState().relay).toMatchObject({ name: 'Home relay', baseUrl: 'http://127.0.0.1:47821' });
+  });
+  await expectLocalRelayAfterRestart(47821);
+});
+
+it('keeps the last complete local relay settings when the final write fails', async () => {
+  await runningLocalRelay();
+  h.write.mockImplementation((_owner: string, next: RelayConfig) => {
+    if (next.active?.origin === 'host') throw new Error('write failed');
+  });
+  try {
+    await expect(saveLocalRelay(47821)).rejects.toThrow('write failed');
+    expect(h.startServer).toHaveBeenLastCalledWith(expect.objectContaining({ port: 47820 }));
+    expect(getState().host.running).toBe(true);
+  } finally { h.write.mockReset(); }
+  await disposeRelay();
+  await expectLocalRelayAfterRestart(47820);
+});
+
+it('keeps completed local relay settings across normal quit', async () => {
+  await runningLocalRelay();
+  expect((await saveLocalRelay(47821)).error).toBeUndefined();
+  expect(h.write).toHaveBeenCalledOnce();
+  await disposeRelay();
+  await expectLocalRelayAfterRestart(47821);
 });
 
 it('waits for the relay to close once on quit without retiring it', async () => {
@@ -2166,7 +2292,69 @@ it('a re-registered Desktop never revives listeners, retries or a return watch f
 });
 
 const RELAY_ID = '6f1c2a4e-8b3d-4c5e-9f60-718293a4b5c6';
+const exportRequest = { type: 'export-agent-net-bootstrap', relayId: RELAY_ID } as const;
+
+function exportFixture() {
+  const ownerPublicKey = relayPublicKeyOf(nodeRelayAuthCrypto, 'A'.repeat(43))!;
+  h.config.get(h.owner)!.deployments.push({
+    relayId: RELAY_ID, ownerPublicKey, name: 'Selected', complete: true, sshHostId: 'test-server',
+    baseUrl: 'https://relay.example.org', address: 'relay.example.org', deployedAt: new Date().toISOString(), relayVersion: '1',
+  });
+  h.save.mockResolvedValue({ canceled: false, filePath: 'selected.json' });
+  const networkId = 'private:' + RELAY_ID;
+  const ownerCertificate = { v: 2, role: 'owner', networkId, subject: h.owner, deviceId: 'test-device',
+    signingKey: 'sign', transportKey: 'transport', issuedAt: 1, expiresAt: 2, serial: 'serial', signature: 'sig' } as const;
+  const bootstrap = { networkId, name: 'Selected', rootPublicKey: ownerPublicKey, ownerCertificate };
+  const extra = { ...bootstrap, seed: 'secret', ownerCertificate: { ...ownerCertificate, signingPrivateKey: 'secret' } };
+  vi.mocked(ensureOwnerAgentNetBootstrap).mockReturnValue(extra);
+  return bootstrap;
+}
+
+it('exports only public bootstrap fields for the selected deployment without deploying or switching', async () => {
+  const expected = exportFixture();
+  for (let i = 0; i < 2; i++) {
+    expect((await command(exportRequest)).error).toBeUndefined();
+    expect(JSON.parse(h.files.get('selected.json')!)).toEqual(expected);
+  }
+  expect(ensureOwnerAgentNetBootstrap).toHaveBeenCalledWith(RELAY_ID, 'Selected');
+  expect(h.save).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: 'agent-net-bootstrap.json' }));
+  expect(h.deploy).not.toHaveBeenCalled();
+  expect(h.restart).not.toHaveBeenCalled();
+  expect(h.write).not.toHaveBeenCalled();
+});
+
+it('cancels bootstrap export before initializing any identity', async () => {
+  exportFixture();
+  h.save.mockResolvedValueOnce({ canceled: true });
+  expect((await command(exportRequest)).error).toBeUndefined();
+  expect(ensureOwnerAgentNetBootstrap).not.toHaveBeenCalled();
+  expect(h.files.has('selected.json')).toBe(false);
+});
+
+it('rejects missing owner credentials and a replaced deployment key after choosing the file', async () => {
+  exportFixture();
+  h.secrets.set(RELAY_ID, { credential: '', seed: 'A'.repeat(43) });
+  expect((await command(exportRequest)).error).toBe('NOT_OWNER');
+  expect(h.save).not.toHaveBeenCalled();
+  h.secrets.delete(RELAY_ID);
+  h.save.mockImplementationOnce(async () => {
+    h.secrets.set(RELAY_ID, { credential: 'other', seed: 'Q'.repeat(43) });
+    return { canceled: false, filePath: 'selected.json' };
+  });
+  expect((await command(exportRequest)).error).toBe('NOT_OWNER');
+  expect(ensureOwnerAgentNetBootstrap).not.toHaveBeenCalled();
+  expect(h.files.has('selected.json')).toBe(false);
+});
+
+it('does not save when the original bootstrap identity fails validation', async () => {
+  exportFixture();
+  vi.mocked(ensureOwnerAgentNetBootstrap).mockImplementationOnce(() => { throw new Error('AGENT_NET_IDENTITY_MISMATCH'); });
+  expect((await command(exportRequest)).error).toBe('NOT_OWNER');
+  expect(h.files.has('selected.json')).toBe(false);
+});
+
 const EVERY_RELAY_COMMAND: SelfHostedRelayCommand[] = [
+  exportRequest,
   { type: 'state' },
   { type: 'refresh-account-relays' },
   { type: 'deployment-status', relayId: RELAY_ID },
@@ -2194,7 +2382,7 @@ const EVERY_RELAY_COMMAND: SelfHostedRelayCommand[] = [
   { type: 'use-official' },
   { type: 'disable-host' },
 ] as SelfHostedRelayCommand[];
-const DESKTOP_READS = new Set(['state', 'refresh-account-relays', 'deployment-status']);
+const DESKTOP_READS = new Set(['state', 'refresh-account-relays', 'deployment-status', 'export-agent-net-bootstrap']);
 
 async function everyRelayCommand(clientMode: boolean) {
   // reset-modules: each pass starts a fresh Desktop process, standalone or attached to a Host, so neither inherits the other's relay
@@ -2310,11 +2498,11 @@ async function everyRelayCommand(clientMode: boolean) {
   }
 }
 
-it('in client mode all 26 relay commands still reach Desktop through the real proxy registration with the same results, Host answers only state while it holds the relay, and every other command takes it back first', async () => {
+it('in client mode all 27 relay commands still reach Desktop through the real proxy registration with the same results, Host answers only state while it holds the relay, and every other command takes it back first', async () => {
   const standalone = await everyRelayCommand(false);
   const client = await everyRelayCommand(true);
   expect(EVERY_RELAY_COMMAND.map(sample => sample.type).sort()).toEqual([...new Set(EVERY_RELAY_COMMAND.map(sample => sample.type))].sort());
-  expect(EVERY_RELAY_COMMAND).toHaveLength(26);
+  expect(EVERY_RELAY_COMMAND).toHaveLength(27);
   expect(client.routed).not.toContain('self-hosted-relay:command');
   expect(client.routed).not.toContain('self-hosted-relay:handover');
   expect(client.outcomes.map(({ type, outcome }) => ({ type, outcome })))

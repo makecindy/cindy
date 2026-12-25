@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { linkSync, truncateSync, unlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +28,33 @@ describe('group reply file delivery', () => {
     scope.snapshot = { client: { drizzle: { select: () => ({ from: (table: unknown) => ({ where: () => ({ limit: async () => table === messages ? (scope.reply ? [scope.reply] : []) : [{ ...scope.row }] }) }) }) } } };
   });
   afterAll(async () => { await fs.rm(root, { recursive: true, force: true }); });
+
+  it('attaches originals in the group execution only when uploads, anchors and workspace match', async () => {
+    const db = new Database(':memory:');
+    try {
+      db.exec("CREATE TABLE sessions(id TEXT, working_dir TEXT, remote_host_id TEXT, status TEXT, cleared_at INTEGER)");
+      db.exec("CREATE TABLE messages(session_id TEXT, role TEXT, client_id TEXT, tool_use_id TEXT, created_at INTEGER, content TEXT, agent_meta TEXT, rewind_at INTEGER)");
+      db.prepare("INSERT INTO sessions VALUES ('lane', ?, NULL, 'active', NULL)").run(work);
+      const add = db.prepare("INSERT INTO messages VALUES ('lane', ?, ?, 'tool', ?, ?, NULL, NULL)");
+      const url = 'xdt-file://local/?path=' + encodeURIComponent(pdf);
+      add.run('user', 'q', 1, 'start');
+      add.run('tool_use', 'u', 2, JSON.stringify({ toolName: 'mcp:cindy:deliver_files' }));
+      add.run('tool_result', 'r', 3, JSON.stringify({ ok: true, xdt_delivered_files: [{ url }] }));
+      add.run('assistant', 'a', 4, 'done');
+      scope.snapshot = { client: { drizzle: drizzle(db) } };
+      const prepare = (allow: boolean, input = 'q', original = work) =>
+        prepareChatReplyFiles('done', 'lane', () => {}, undefined, allow, original, { input, reply: 'a' });
+      const result = await prepare(true);
+      expect(result.text).toBe('done');
+      expect(result.attachments).toHaveLength(1);
+      expect((await result.attachments[0]!.readBytes!()).toString()).toContain('report');
+      expect((await prepare(false)).attachments).toHaveLength(0);
+      expect((await prepare(true, 'other')).attachments).toHaveLength(0);
+      expect((await prepare(true, 'q', root)).attachments).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
 
   it('delivers explicit PDF links once with their bytes and removes local links from the body', async () => {
     const url = pathToFileURL(pdf).href.replace(/^file:/, 'xdt-file:');

@@ -4,16 +4,76 @@ use std::time::{Duration, Instant};
 
 use crate::protocol::VideoSettings;
 
-#[derive(Default)]
-pub struct CaptureClock {
-    last: Option<(Instant, Duration)>,
+pub const CAPTURE_USER_STOPPED_EXIT_CODE: i32 = 6;
+
+pub fn capture_exit_failure_reason(exit_code: Option<i32>) -> &'static str {
+    if exit_code == Some(CAPTURE_USER_STOPPED_EXIT_CODE) {
+        "capture-user-stopped"
+    } else {
+        "capture-helper-exited"
+    }
 }
 
-impl CaptureClock {
-    pub fn advance(&mut self, now: Instant, duration: Duration) -> Option<Duration> {
-        let (last, previous) = self.last.replace((now, duration))?;
-        let gap = now.saturating_duration_since(last).saturating_sub(previous);
-        (gap > previous / 2).then_some(gap.min(Duration::from_secs(3600)))
+pub fn clear_unlock_delay(args: &mut Vec<String>) {
+    if let Some(index) = args
+        .windows(2)
+        .position(|pair| pair[0] == "--post-unlock-delay-ms")
+    {
+        args.drain(index..index + 2);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MacH264Profile {
+    Baseline,
+    ConstrainedHigh,
+    High,
+}
+
+pub fn apply_h264_profile(args: &mut Vec<String>, profile: MacH264Profile) {
+    if args.len() < 4 {
+        return;
+    }
+    args.retain(|arg| arg != "--high-profile" && arg != "--constrained-high-profile");
+    match profile {
+        MacH264Profile::Baseline => {}
+        MacH264Profile::ConstrainedHigh => args.push("--constrained-high-profile".into()),
+        MacH264Profile::High => args.push("--high-profile".into()),
+    }
+}
+
+pub struct FirstFrameTimeout {
+    waiting_since: Option<Instant>,
+    budget: Duration,
+}
+
+impl FirstFrameTimeout {
+    pub fn new(args: &[String], retry: bool, now: Instant) -> Self {
+        let settle = args
+            .windows(2)
+            .find(|pair| pair[0] == "--post-unlock-delay-ms")
+            .and_then(|pair| pair[1].parse::<u64>().ok())
+            .unwrap_or(0)
+            .min(3000);
+        let capture_ms = if retry { 5000 } else { 4800 };
+        Self {
+            waiting_since: Some(now),
+            budget: Duration::from_millis(capture_ms + settle),
+        }
+    }
+
+    pub fn received(&mut self) {
+        self.waiting_since = None;
+    }
+
+    pub fn timed_out(&mut self, now: Instant, hidden: bool) -> bool {
+        let Some(started) = self.waiting_since.as_mut() else {
+            return false;
+        };
+        if hidden {
+            *started = now;
+        }
+        now.saturating_duration_since(*started) >= self.budget
     }
 }
 
@@ -30,6 +90,15 @@ impl CaptureControl {
             bitrate,
             previous: None,
         }
+    }
+
+    pub fn hold_for_send(&mut self, bytes: usize, limit: Option<u32>) -> Option<String> {
+        let (bitrate, fps, held) = self.previous?;
+        if held || bytes as u64 * 8_000 < u64::from(limit?) * 22 {
+            return None;
+        }
+        self.previous = Some((bitrate, fps, true));
+        Some(format!("v{bitrate},{fps},1\n"))
     }
 
     pub fn update(
@@ -63,52 +132,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn skipped_capture_time_advances_the_rtp_clock_without_losing_sequence_numbers() {
-        use bytes::Bytes;
-        use webrtc::rtp::{
-            codecs::h264::H264Payloader,
-            packetizer::{new_packetizer, Packetizer},
-            sequence::new_fixed_sequencer,
-        };
-
-        let mut clock = CaptureClock::default();
+    fn first_video_timeout_excludes_unlock_and_hidden_time_and_ends_on_video() {
         let start = Instant::now();
-        let frame = Duration::from_millis(17);
-        assert_eq!(clock.advance(start, frame), None);
-        assert_eq!(
-            clock.advance(start + Duration::from_millis(19), frame),
-            None
-        );
-        let now = start + Duration::from_millis(119);
-        let gap = clock.advance(now, Duration::from_millis(33)).unwrap();
-        assert_eq!(gap, Duration::from_millis(83));
-        assert_eq!(clock.advance(now + Duration::from_millis(33), frame), None);
-        let mut packetizer = new_packetizer(
-            1200,
-            96,
-            7,
-            Box::<H264Payloader>::default(),
-            Box::new(new_fixed_sequencer(1)),
-            90000,
-        );
-        let nal = Bytes::from_static(&[0, 0, 0, 1, 0x65, 0x88]);
-        let before = packetizer.packetize(&nal, 1530).unwrap();
-        assert!(packetizer
-            .packetize(&Bytes::new(), gap.as_millis() as u32 * 90)
-            .unwrap()
-            .is_empty());
-        let after = packetizer.packetize(&nal, 2970).unwrap();
-        assert_eq!(
-            after[0].header.sequence_number,
-            before[0].header.sequence_number + 1
-        );
-        assert_eq!(
-            after[0]
-                .header
-                .timestamp
-                .wrapping_sub(before[0].header.timestamp),
-            9000
-        );
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut args = vec![
+            "3".into(),
+            "--post-unlock-delay-ms".into(),
+            "750".into(),
+            "--cursor-overlay".into(),
+        ];
+        let mut first = FirstFrameTimeout::new(&args, false, start);
+        assert!(!first.timed_out(at(5549), false));
+        assert!(first.timed_out(at(5550), false));
+        clear_unlock_delay(&mut args);
+        assert_eq!(args, ["3", "--cursor-overlay"]);
+        let mut retry = FirstFrameTimeout::new(&args, true, start);
+        assert!(!retry.timed_out(at(4999), false));
+        assert!(!retry.timed_out(at(10000), true));
+        assert!(!retry.timed_out(at(14999), false));
+        assert!(retry.timed_out(at(15000), false));
+        retry.received();
+        assert!(!retry.timed_out(at(80000), false));
     }
 
     #[test]
@@ -125,6 +169,44 @@ mod tests {
     }
 
     #[test]
+    fn only_large_paced_frames_hold_capture_and_the_next_tick_resumes_at_the_same_rate() {
+        let mut c = CaptureControl::new(VideoSettings::default(), None);
+        assert!(c.hold_for_send(6000, Some(1_600_000)).is_none());
+        assert_eq!(c.update(false, true, false).unwrap(), "v4000000,60,0\n");
+        assert!(c.hold_for_send(6000, None).is_none());
+        assert!(c.hold_for_send(4000, Some(1_600_000)).is_none());
+        assert_eq!(
+            c.hold_for_send(4400, Some(1_600_000)).unwrap(),
+            "v4000000,60,1\n"
+        );
+        assert!(c.hold_for_send(6000, Some(1_600_000)).is_none());
+        assert_eq!(c.update(false, true, false).unwrap(), "v4000000,60,0\n");
+    }
+
+    #[test]
+    fn apply_h264_profile_sets_mutually_exclusive_flag_for_capture_helper_args() {
+        let mut short = vec!["1".into(), "30".into()];
+        apply_h264_profile(&mut short, MacH264Profile::High);
+        apply_h264_profile(&mut short, MacH264Profile::ConstrainedHigh);
+        assert_eq!(short, ["1", "30"]);
+
+        let mut args = vec!["1".into(), "60".into(), "4000000".into(), "2560".into()];
+        apply_h264_profile(&mut args, MacH264Profile::High);
+        apply_h264_profile(&mut args, MacH264Profile::High);
+        assert_eq!(args, ["1", "60", "4000000", "2560", "--high-profile"]);
+
+        apply_h264_profile(&mut args, MacH264Profile::ConstrainedHigh);
+        apply_h264_profile(&mut args, MacH264Profile::ConstrainedHigh);
+        assert_eq!(
+            args,
+            ["1", "60", "4000000", "2560", "--constrained-high-profile"]
+        );
+
+        apply_h264_profile(&mut args, MacH264Profile::Baseline);
+        assert_eq!(args, ["1", "60", "4000000", "2560"]);
+    }
+
+    #[test]
     fn manual_quality_keeps_requested_fps_and_respects_lower_link_capacity() {
         for quality in ["hd", "saver"] {
             let settings = VideoSettings {
@@ -135,5 +217,16 @@ mod tests {
             assert_eq!(c.update(false, true, false).unwrap(), "v800000,30,0\n");
             assert_eq!(c.update(true, true, false).unwrap(), "v800000,15,0\n");
         }
+    }
+
+    #[test]
+    fn capture_exit_failure_reason_distinguishes_user_stopped_from_other_exits() {
+        assert_eq!(
+            capture_exit_failure_reason(Some(CAPTURE_USER_STOPPED_EXIT_CODE)),
+            "capture-user-stopped"
+        );
+        assert_eq!(capture_exit_failure_reason(Some(5)), "capture-helper-exited");
+        assert_eq!(capture_exit_failure_reason(Some(0)), "capture-helper-exited");
+        assert_eq!(capture_exit_failure_reason(None), "capture-helper-exited");
     }
 }

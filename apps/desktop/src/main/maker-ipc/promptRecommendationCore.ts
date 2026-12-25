@@ -1,6 +1,5 @@
 import type { AgentKind } from '@cindy/maker-core';
 import { eq } from 'drizzle-orm';
-import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
@@ -8,17 +7,17 @@ import { regenerateTitleMaterial } from '../localDb/latestMessageText.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { TITLE_AGENT_KINDS } from './titleCore.js';
-import type { PromptPredictionParams } from './promptPredictionCore.js';
+import {
+  resolvePredictionAgentKind,
+  type PredictionAgentKind,
+  type PromptPredictionParams,
+} from './promptPredictionCore.js';
 import { notePromptPredictionSessionCancelled, wasPromptPredictionSessionCancelled } from './promptPredictionStopLedger.js';
 
 const log = createLogger('maker-ipc/title');
 const SESSION_ID_MAX = 128;
 
 const PREDICTION_RECENT_MESSAGE_LIMIT = 6;
-
-type PredictionAgentKind = AgentKind | 'acp';
-const predictionAgentKindOf = (dbKind: typeof sessions.agentKind._.data): PredictionAgentKind =>
-  dbKind === 'acp' ? 'acp' : dbToMakerAgentKind(dbKind);
 
 interface PredictPromptRequest {
   sessionId: string;
@@ -104,9 +103,13 @@ async function readPromptPredictionSession(sessionId: string) {
       remoteHostId: sessions.remoteHostId,
       source: sessions.source,
       agentKind: sessions.agentKind,
+      scheduledModelBaseline: sessions.scheduledModelBaseline,
+      providerId: sessions.providerId,
       workingDir: sessions.workingDir,
       status: sessions.status,
       updatedAt: sessions.updatedAt,
+      userSendAt: sessions.userSendAt,
+      clearedAt: sessions.clearedAt,
       activeTurnStartedAt: sessions.activeTurnStartedAt,
       lastTurnEndedAt: sessions.lastTurnEndedAt,
     })
@@ -145,7 +148,7 @@ export function createPromptRecommendationCore(ports: {
     }
     if (options.isSessionTurnPendingCompletion?.(sessionId)) throw new PromptPredictionPendingError();
 
-    const dbAgentKind = predictionAgentKindOf(sessionRow.agentKind);
+    const dbAgentKind = resolvePredictionAgentKind(sessionRow);
     if (dbAgentKind !== agentKind) {
       log.warn('predict-prompt agentKind mismatch — rejecting', {
         sessionId,
@@ -166,7 +169,7 @@ export function createPromptRecommendationCore(ports: {
           latest.source === 'review' || latest.status === 'deleted' ||
           latest.lastTurnEndedAt !== completionRevision ||
           (latest.activeTurnStartedAt != null && latest.activeTurnStartedAt >= completionRevision) ||
-          predictionAgentKindOf(latest.agentKind) !== agentKind ||
+          resolvePredictionAgentKind(latest) !== agentKind ||
           (latest.workingDir ?? null) !== (sessionRow.workingDir ?? null) ||
           ports.stopped(sessionId) ||
           wasPromptPredictionSessionCancelled(sessionId, completionRevision, ownerScope)) return null;
@@ -217,11 +220,7 @@ export function createPromptRecommendationCore(ports: {
       ) {
         return null;
       }
-      if (latestSessionRow.updatedAt !== sessionRow.updatedAt) {
-        log.debug('predict-prompt session updated during drain — rejecting', { sessionId });
-        return null;
-      }
-      const latestDbAgentKind = predictionAgentKindOf(latestSessionRow.agentKind);
+      const latestDbAgentKind = resolvePredictionAgentKind(latestSessionRow);
       if (latestDbAgentKind !== agentKind) {
         log.warn('predict-prompt agentKind changed after drain — rejecting', {
           sessionId,
@@ -229,6 +228,19 @@ export function createPromptRecommendationCore(ports: {
           dbAgentKind: latestDbAgentKind,
         });
         return null;
+      }
+      if (latestSessionRow.updatedAt !== sessionRow.updatedAt) {
+        if (
+          latestSessionRow.source !== sessionRow.source ||
+          latestSessionRow.status !== sessionRow.status ||
+          latestSessionRow.workingDir !== sessionRow.workingDir ||
+          latestSessionRow.providerId !== sessionRow.providerId ||
+          latestSessionRow.activeTurnStartedAt !== sessionRow.activeTurnStartedAt ||
+          latestSessionRow.userSendAt !== sessionRow.userSendAt ||
+          latestSessionRow.clearedAt !== sessionRow.clearedAt ||
+          wasPromptPredictionSessionCancelled(sessionId, completionRevision, ownerScope)
+        ) return null;
+        throw new PromptPredictionPendingError();
       }
 
       const material = await regenerateTitleMaterial(

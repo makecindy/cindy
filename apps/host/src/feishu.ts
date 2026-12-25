@@ -10,6 +10,8 @@ import { createOwnerScopedImSecretStore } from '../../desktop/src/main/im/ownerS
 import { createSerializedConnectionLifecycle } from '../../desktop/src/main/im/connectionLifecycle.js';
 import { personalFeishuReply } from '../../desktop/src/main/im/shared/botImConnectionStore.js';
 import { imChatMembersAllowed } from '../../desktop/src/main/im/shared/chatSettingsStore.js';
+import type { ImChatSource } from '../../desktop/src/main/im/shared/chatSources.js';
+import { cachedFeishuGroupAvatar, feishuBotGroups } from '../../desktop/src/main/im/feishu/groupList.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { isFeishuAppId } from '../../desktop/src/shared/feishuAppId.js';
@@ -170,6 +172,20 @@ export function createHostFeishu(ports: HostFeishuPorts) {
         getStatus() { check(); return im.getStatus(); },
         getOwnerOpenId() { check(); return im.getOwnerOpenId(); },
         getBotAppId() { check(); return im.getBotAppId(); },
+      };
+    },
+    chatSource(check: () => void): ImChatSource {
+      check();
+      return {
+        botId() { check(); return im.getBotAppId() || null; },
+        connected() { check(); return im.getStatus().kind === 'connected'; },
+        async remote(refresh) {
+          check();
+          const groups = await feishuBotGroups(im, im.getBotAppId() ?? '', refresh);
+          check();
+          return groups;
+        },
+        cachedAvatar(botId, chatId) { check(); return cachedFeishuGroupAvatar(botId, chatId); },
       };
     },
     regionalPersonal(check: () => void, busy: () => boolean) {

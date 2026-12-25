@@ -533,7 +533,19 @@ test('failed pause followed by premature resume still lets a later close release
   }
 });
 
-test('close after SSE disconnect still writes abort for the previously drained Host epoch so peer can reclaim', async t => {
+async function eventually<T>(attempt: () => Promise<T>, timeoutMs = 5000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  }
+}
+
+test('SSE disconnect drains the Host and writes abort so the Desktop reclaims without waiting for close', async t => {
   const f = await fixture(t);
   await f.a.request('take');
   await f.a.request('active');
@@ -545,14 +557,31 @@ test('close after SSE disconnect still writes abort for the previously drained H
   await disconnectDrained.promise;
   assert.equal(f.state.stopped, 1);
 
-  await assert.rejects(f.gate.reclaim('blocked-before-host-close', 2));
-  await f.center.close();
-
-  const peer = await f.gate.reclaim('peer-after-disconnect-close', 2);
+  const peer = await eventually(() => f.gate.reclaim('peer-after-disconnect', 2));
   assert.equal(peer.phase, 'active');
   assert.equal(peer.epoch, 3);
   assert.equal(peer.holder, 'desktop');
   assert.equal(f.gate.phase(), 'local');
+  assert.equal(f.state.live, 3);
   await f.gate.retireLocal();
   assert.equal(f.gate.phase(), 'idle');
+});
+
+test('after SSE disconnect the Host resumes from its own abort on another connection', async t => {
+  const f = await fixture(t);
+  await f.a.request('take');
+  await f.a.request('active');
+  await f.center.whenTeammatesReady();
+
+  const disconnectDrained = Promise.withResolvers<void>();
+  f.state.onStopped = disconnectDrained.resolve;
+  f.a.stop();
+  await disconnectDrained.promise;
+
+  const resumed = await eventually(() => f.b.request('take', 'resume', 3));
+  assert.equal(resumed.phase, 'take');
+  assert.equal((await f.b.request('active', 'resume', 3)).phase, 'active');
+  await f.center.whenTeammatesReady();
+  assert.equal(f.state.starts, 2);
+  await assert.rejects(f.gate.reclaim('blocked-while-host-serves', 3));
 });

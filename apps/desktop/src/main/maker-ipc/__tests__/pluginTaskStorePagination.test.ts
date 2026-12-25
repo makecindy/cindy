@@ -163,7 +163,7 @@ it('rejects a target-store write against a stale account snapshot before mutatio
   } finally { sqlite.close(); }
 });
 
-import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetReview.js';
+import { createPluginTargetReviewLoader, SUPPORTED_AUTO_REVIEW_PROJECTION_VERSION } from '../../cindy-brain/pluginTargetReview.js';
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
 import type { CurrentDbClientSnapshot } from '../../localDb/client/current.js';
 it.each(['valid','legacy','cancelled','reinstalled','other plugin','shared guest','owner text','steered',
@@ -180,7 +180,7 @@ it.each(['valid','legacy','cancelled','reinstalled','other plugin','shared guest
         INSERT INTO sessions VALUES ('s','/answer','auto',0,'active','pi','p','m','low',0,NULL,NULL,NULL);
         INSERT INTO bot_session_links VALUES ('s','canonical',NULL,'bot');
         INSERT INTO bot_profiles VALUES ('bot','active',NULL);
-        INSERT INTO auto_review_projections VALUES ('s','s',1,1,3);`);
+        INSERT INTO auto_review_projections VALUES ('s','s',1,1,${SUPPORTED_AUTO_REVIEW_PROJECTION_VERSION});`);
       const receipt = {id:'plugin-target:r',pluginId:'p',requestKey:'k',hash:'h',taskId:'s',
         target:{kind:'bot',id:'bot'},status:state==='cancelled'?'cancelled':'accepted',approvalRevision:'install',
         ...(state==='legacy'?{}:{delegation:{version:1,task:'Write the requested report and return its file.'}})};
