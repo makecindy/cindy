@@ -122,13 +122,23 @@ export function isOwnQuestion(source: {
 
 export const NAV_RAIL_PROMPT_MAX_CHARS = 160;
 
+export function clipPreviewText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let end = Math.max(0, maxChars);
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return text.slice(0, end);
+}
+
 export function answeredQuestionPreview(classification: AskUserCardClassification, imageCount: number) {
   if (classification.withdrawalReason || (!classification.answeredCount && !imageCount)) return null;
-  const preview = classification.items
-    .filter((item) => item.status === 'answered')
-    .map((item) => item.answerItems.map((answer) => answer.trim()).join(', '))
-    .join(' · ')
-    .slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
+  const preview = clipPreviewText(
+    classification.items
+      .filter((item) => item.status === 'answered')
+      .map((item) => item.answerItems.map((answer) => answer.trim()).join(', '))
+      .join(' · '),
+    NAV_RAIL_PROMPT_MAX_CHARS,
+  );
   const isOwn = !classification.answeredBy || classification.answeredBy.kind === 'owner';
   return {
     preview,
@@ -138,14 +148,16 @@ export function answeredQuestionPreview(classification: AskUserCardClassificatio
   };
 }
 
-const previewWord = new RegExp(`\\S{1,${NAV_RAIL_PROMPT_MAX_CHARS}}`, 'g');
+const previewWord = new RegExp(`\\S{1,${NAV_RAIL_PROMPT_MAX_CHARS}}`, 'gu');
 
-function appendPreviewWords(preview: string, line: string): string {
+function appendPreviewWords(preview: string, line: string): { preview: string; clipped: boolean } {
   for (const [word] of line.matchAll(previewWord)) {
     preview += (preview ? ' ' : '') + word;
-    if (preview.length >= NAV_RAIL_PROMPT_MAX_CHARS) return preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
+    if (preview.length >= NAV_RAIL_PROMPT_MAX_CHARS) {
+      return { preview: clipPreviewText(preview, NAV_RAIL_PROMPT_MAX_CHARS), clipped: true };
+    }
   }
-  return preview;
+  return { preview, clipped: false };
 }
 
 export function promptPreviewLine(visibleText: string, isOwn = false): string {
@@ -162,9 +174,10 @@ export function promptPreviewLine(visibleText: string, isOwn = false): string {
       continue;
     }
     if (!isOwn) return line;
-    preview = appendPreviewWords(preview, line);
-    if (preview.length === NAV_RAIL_PROMPT_MAX_CHARS) return preview;
+    const appended = appendPreviewWords(preview, line);
+    preview = appended.preview;
+    if (appended.clipped) return preview;
   }
   if (preview || !firstQuote) return preview;
-  return isOwn ? appendPreviewWords('', firstQuote) : firstQuote;
+  return isOwn ? appendPreviewWords('', firstQuote).preview : firstQuote;
 }

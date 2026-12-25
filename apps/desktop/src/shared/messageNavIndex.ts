@@ -16,6 +16,7 @@ import {
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import {
   answeredQuestionPreview,
+  clipPreviewText,
   isOwnQuestion,
   NAV_RAIL_PROMPT_MAX_CHARS,
   parseOrcaCommunicationContent,
@@ -151,11 +152,11 @@ export function normalizeExcerpt(raw: string): string {
     if (prefix) {
       const normalizedPrefix = normalizeExcerptText(prefix);
       if (normalizedPrefix.length >= NAV_RAIL_EXCERPT_MAX_CHARS) {
-        return normalizedPrefix.slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
+        return clipPreviewText(normalizedPrefix, NAV_RAIL_EXCERPT_MAX_CHARS);
       }
     }
   }
-  return normalizeExcerptText(stripHtmlComments(raw)).slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
+  return clipPreviewText(normalizeExcerptText(stripHtmlComments(raw)), NAV_RAIL_EXCERPT_MAX_CHARS);
 }
 
 function safeParseJson(raw: string | null | undefined): unknown {
@@ -655,8 +656,8 @@ export function projectNavIndexDbRow(row: NavIndexDbRow): NavFoldEvent | null {
     if (!preview && parsed.attachmentNames.length > 0) {
       preview = parsed.attachmentNames.join(' · ');
     }
-    preview = preview.slice(
-      0,
+    preview = clipPreviewText(
+      preview,
       isOwn ? NAV_RAIL_PROMPT_MAX_CHARS : NAV_RAIL_NON_OWN_PREVIEW_MAX_CHARS,
     );
 

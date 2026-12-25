@@ -29,6 +29,7 @@ import {
   NAV_RAIL_MIN_ENTRIES,
   NAV_RAIL_PROMPT_MAX_CHARS,
   NAV_RAIL_RANGE_BOTTOM_EDGE_PX,
+  clipPreviewText,
   hasNavRailRoom,
   nearestOwnNavIndex,
   pickActiveNavIdFromMounted,
@@ -1110,8 +1111,8 @@ export const MessageNavRail = memo(function MessageNavRail({
                     aria-label={t('chat.messageNavRail.jumpAria', {
                       index: fullIdx + 1,
                       preview: entry.isAnswer
-                        ? `${t('chat.messageNavRail.answeredQuestion')} · ${preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS)}`
-                        : preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS),
+                        ? `${t('chat.messageNavRail.answeredQuestion')} · ${clipPreviewText(preview, NAV_RAIL_PROMPT_MAX_CHARS)}`
+                        : clipPreviewText(preview, NAV_RAIL_PROMPT_MAX_CHARS),
                     })}
                     aria-describedby={descriptionId}
                     tabIndex={dimmed ? -1 : undefined}

@@ -10,6 +10,7 @@ import {
   NAV_RAIL_PROMPT_MAX_CHARS,
   nextMessageSearchIndex,
   normalizeMessageSearchIndex,
+  promptPreviewLine,
   type MessageSearchMessageLike,
 } from '../messageSearch';
 import { classifyAskUserCard, queuedAsyncQuestionReplyRequestId, asyncQuestionNeedsSupplement } from '../interaction';
@@ -25,6 +26,27 @@ describe('answered question previews', () => {
       answeredBy: { kind: 'shared_member', displayName: 'Lin' } });
     expect(answeredQuestionPreview(partial, 1)).toEqual({ preview: 'x'.repeat(NAV_RAIL_PROMPT_MAX_CHARS), isOwn: false,
       attachmentsOnly: undefined, responderName: 'Lin' });
+  });
+
+  it('clips a long answer without splitting an emoji at the preview limit', () => {
+    const prefix = 'a'.repeat(NAV_RAIL_PROMPT_MAX_CHARS - 1);
+    const classification = classifyAskUserCard({
+      status: 'answered',
+      questions: [{ id: 'color', question: 'Which color?' }],
+      answers: { color: `${prefix}😀 tail` },
+    });
+    expect(answeredQuestionPreview(classification, 0)).toEqual({
+      preview: prefix, isOwn: true, attachmentsOnly: undefined, responderName: undefined,
+    });
+  });
+
+  it('clips a long own prompt preview without splitting an emoji at the preview limit', () => {
+    const prefix = 'a'.repeat(NAV_RAIL_PROMPT_MAX_CHARS - 1);
+    expect(promptPreviewLine(`${prefix}😀 and more`, true)).toBe(prefix);
+    const beforeWord = 'b'.repeat(NAV_RAIL_PROMPT_MAX_CHARS - 2);
+    expect(promptPreviewLine(`${beforeWord} 😀 tail`, true)).toBe(`${beforeWord} `);
+    expect(promptPreviewLine(`${'c'.repeat(NAV_RAIL_PROMPT_MAX_CHARS - 2)}😀 tail`, true))
+      .toBe(`${'c'.repeat(NAV_RAIL_PROMPT_MAX_CHARS - 2)}😀`);
   });
 
   it('requires an answer or images, ignores withdrawal, and treats the owner as self', () => {

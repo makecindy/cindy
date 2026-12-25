@@ -3,6 +3,7 @@ import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { classifyAskUserCard, queuedAsyncQuestionReplyRequestId } from '@cindy/maker-shared/interaction';
 import {
   answeredQuestionPreview,
+  clipPreviewText,
   isOwnQuestion,
   NAV_RAIL_PROMPT_MAX_CHARS,
   promptPreviewLine,
@@ -14,7 +15,7 @@ import {
   normalizeExcerpt,
   type NavRailEntry,
 } from '../../../shared/messageNavIndex';
-export { NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine } from '@cindy/maker-shared/message-search';
+export { NAV_RAIL_PROMPT_MAX_CHARS, clipPreviewText, promptPreviewLine } from '@cindy/maker-shared/message-search';
 export { NAV_RAIL_EXCERPT_MAX_CHARS, normalizeExcerpt, type NavRailEntry };
 
 export const NAV_RAIL_MIN_ENTRIES = 4;
@@ -464,7 +465,7 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
         ...(m.files ?? []).map((file) => file.name),
       ].filter((name): name is string => Boolean(name));
       if (!preview) preview = attachmentNames.join(' · ');
-      if (isOwn) preview = preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
+      if (isOwn) preview = clipPreviewText(preview, NAV_RAIL_PROMPT_MAX_CHARS);
       const attachmentCount = (m.images?.length ?? 0) + (m.files?.length ?? 0);
       closeAnswerTurn();
       const requestId = queuedAsyncQuestionReplyRequestId(m.clientId);
