@@ -1307,8 +1307,12 @@ export function ghostHostUiPermissionItems(manifest: GhostManifest): GhostPermis
 
 export function allowsRemotePluginStatus(ghost: InstalledGhost, item: NonNullable<GhostHostUi['contributions']>[number]): boolean {
   return ghost.enabled && ghost.approval.state === 'approved' && item.remoteSessions === true &&
-    item.kind === 'status' && (item.position === 'statusbar' || item.position === 'statusbar.trailing') &&
-    declaredGhostHostToolGroups(ghost.manifest).includes('history');
+    (item.position === 'statusbar' || item.position === 'statusbar.trailing') &&
+    declaredGhostHostToolGroups(ghost.manifest).includes('history') &&
+    (item.kind === 'status' || item.kind === 'button' && (
+      typeof item.tool === 'string' && item.tool.length > 0 ||
+      item.presentation === 'popover' && typeof item.view === 'string' && item.view.length > 0
+    ));
 }
 
 export function getApprovedGhostHostUi(ghost: InstalledGhost): GhostHostUi | undefined {

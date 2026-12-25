@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
+import { isScopedPeer } from '@cindy/device-link';
 import { McpAppCard, type ComposerPetSurface } from '@/components/chat/McpAppCard';
 import { getApprovedGhostHostUi, type InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
@@ -15,8 +16,8 @@ function sameContext(left: unknown, right: unknown, depth = 1): boolean {
     sameContext((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key], depth - 1));
 }
 
-export function PluginUiView({ ghost, viewId, petSurface, composerPlacement, composerAction, sessionId: requestedSessionId, input, context, onUnavailable, chrome = 'card', sizing = 'content' }: {
-  ghost: InstalledGhost; viewId: string; sessionId: string | null; context?: Record<string, unknown> | (() => Record<string, unknown>);
+export function PluginUiView({ ghost, viewId, petSurface, composerPlacement, composerAction, sessionId: requestedSessionId, deviceId, input, context, onUnavailable, chrome = 'card', sizing = 'content' }: {
+  ghost: InstalledGhost; viewId: string; sessionId: string | null; deviceId?: string; context?: Record<string, unknown> | (() => Record<string, unknown>);
   petSurface?: ComposerPetSurface;
   input?: Record<string, unknown>;
   composerPlacement?: string;
@@ -27,6 +28,8 @@ export function PluginUiView({ ghost, viewId, petSurface, composerPlacement, com
   const host = getApprovedGhostHostUi(ghost);
   const view = host?.views?.find(view => view.id === viewId);
   const sessionId = view?.scope === 'task' ? requestedSessionId : null;
+  const remoteDeviceId = deviceId;
+  const contextSessionId = remoteDeviceId ? requestedSessionId : sessionId;
   const instanceId = installedGhostStoragePart(ghost);
   const contextRef = useRef(context); contextRef.current = context;
   const inputRef = useRef(input); inputRef.current = input;
@@ -36,10 +39,13 @@ export function PluginUiView({ ghost, viewId, petSurface, composerPlacement, com
   const contextSource = useMemo(() => ({
     read: () => ({
       input: inputRef.current ?? {},
-      ...(hasContext && sessionId !== null ? { context: { sessionId, ...(typeof contextRef.current === 'function' ? contextRef.current() : contextRef.current) }, selection: pluginUiSelection(sessionId) } : {}),
+      ...(hasContext && contextSessionId !== null ? { context: {
+        sessionId: contextSessionId, ...(remoteDeviceId ? { deviceId: remoteDeviceId } : {}),
+        ...(typeof contextRef.current === 'function' ? contextRef.current() : contextRef.current),
+      }, selection: remoteDeviceId ? '' : pluginUiSelection(contextSessionId) } : {}),
     }),
     subscribe(changed: () => void) {
-      const context = () => hasContext && sessionId !== null
+      const context = () => hasContext && contextSessionId !== null
         ? typeof contextRef.current === 'function' ? contextRef.current() : contextRef.current : undefined;
       let previousContext = context(), previousInput = inputRef.current;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -56,19 +62,20 @@ export function PluginUiView({ ghost, viewId, petSurface, composerPlacement, com
         }
       };
       listeners.current.add(update);
-      let lastSelection = sessionId === null ? '' : pluginUiSelection(sessionId);
+      let lastSelection = contextSessionId === null || remoteDeviceId ? '' : pluginUiSelection(contextSessionId);
       const selection = () => {
-        const next = sessionId === null ? '' : pluginUiSelection(sessionId);
+        const next = contextSessionId === null || remoteDeviceId ? '' : pluginUiSelection(contextSessionId);
         if (next !== lastSelection) { lastSelection = next; changed(); }
       };
-      if (hasContext && sessionId !== null) document.addEventListener('selectionchange', selection);
+      if (hasContext && contextSessionId !== null && !remoteDeviceId) document.addEventListener('selectionchange', selection);
       return () => { clearTimeout(timer); listeners.current.delete(update); document.removeEventListener('selectionchange', selection); };
     },
-  }), [sessionId, hasContext]);
-  if (!view || (petSurface && host?.composerPet?.view !== viewId)) return null;
-  return <McpAppCard key={`${instanceId}:${viewId}:${ghost.approval.state === 'approved' ? ghost.approval.revision : ''}`}
+  }), [contextSessionId, hasContext, remoteDeviceId]);
+  if (!view || remoteDeviceId && isScopedPeer(remoteDeviceId) || (petSurface && host?.composerPet?.view !== viewId)) return null;
+  return <McpAppCard key={`${instanceId}:${viewId}:${ghost.approval.state === 'approved' ? ghost.approval.revision : ''}:${remoteDeviceId ?? ''}`}
     source={{ instanceId, viewId, ...(composerAction ? { composerAction } : {}) }} composerPlacement={composerPlacement}
     petSurface={petSurface} contextSource={contextSource} onUnavailable={onUnavailable}
-    sessionId={view.scope === 'task' ? sessionId : null} clientId={`${instanceId}:${viewId}`}
+    sessionId={remoteDeviceId ? requestedSessionId : view.scope === 'task' ? sessionId : null} clientId={`${instanceId}:${viewId}`}
+    deviceId={remoteDeviceId} targetDeviceId={remoteDeviceId}
     chrome={chrome} sizing={sizing} title={view.title} plugin={{ name: ghost.manifest.name, source: ghost.installationSource ?? { kind: 'unknown' } }} />;
 }

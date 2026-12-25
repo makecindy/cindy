@@ -24,7 +24,7 @@ export const mcpAppOperationSchema = z.discriminatedUnion('op', [
     offset: z.number().int().nonnegative().max(MCP_APP_FILE_MAX_BYTES - 1).multipleOf(MCP_APP_FILE_BLOCK_BYTES) }).strict(),
   z.object({ op: z.literal('open-resource'), source: z.object({ instanceId: id, viewId: id,
     composerAction: z.object({ id: z.string().uuid(), contributionId: id }).strict().optional(),
-  }), openId: id.optional(), context: McpUiHostContextSchema.default({}) }),
+  }), openId: id.optional(), deviceId: z.string().min(1).max(2048).optional(), context: McpUiHostContextSchema.default({}) }),
   z.object({ op: z.literal('cancel-open'), openId: id }),
   z.object({ op: z.literal('message'), viewId: id, message: z.unknown() }),
   z.object({ op: z.literal('poll'), viewId: id, after: z.number().int().nonnegative().default(0) }),
@@ -46,7 +46,7 @@ export const mcpAppOperationSchema = z.discriminatedUnion('op', [
 ]);
 interface LocalViewDeps {
   supply(document: McpAppDocument, caller: string, hostContext: Record<string, unknown>): void;
-  resource?(source: Extract<z.infer<typeof mcpAppOperationSchema>, { op: 'open-resource' }>['source'], openId?: string): Promise<McpAppResourceBinding>;
+  resource?(source: Extract<z.infer<typeof mcpAppOperationSchema>, { op: 'open-resource' }>['source'], openId?: string, deviceId?: string): Promise<McpAppResourceBinding>;
 }
 export async function handleMcpAppFrameOperation(
   host: McpAppsHost, caller: string, sessionId: string | null, viewId: string, raw: unknown,
@@ -127,8 +127,8 @@ export async function handleMcpAppOperation(
       if (!local?.resource) throw new Error('MCP_APP_OWNER_ONLY');
       if (input.source.composerAction && !input.openId) throw new Error('MCP_APP_INVALID_REQUEST');
       const binding = input.source.composerAction
-        ? await local.resource(input.source, input.openId)
-        : await local.resource(input.source);
+        ? await local.resource(input.source, input.openId, input.deviceId)
+        : await local.resource(input.source, undefined, input.deviceId);
       const document = await host.openResource(caller, sessionId, binding, input.context, input.openId);
       if (parseCindyLink) host.allowCindyLinks(caller, sessionId, document.viewId, url => parseCindyLink(url)?.url);
       local.supply(document, caller, input.context as Record<string, unknown>);

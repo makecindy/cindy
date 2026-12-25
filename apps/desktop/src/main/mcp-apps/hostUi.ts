@@ -6,6 +6,7 @@ import type { Tool, CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { McpUiHostContext } from '@modelcontextprotocol/ext-apps/app-bridge';
 import { isInlineComposerAction } from '@cindy/plugin-protocol';
 import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
+import { allowsRemotePluginStatus } from '../../shared/ghost.js';
 import type { McpAppResourceBinding } from './host.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
@@ -93,24 +94,44 @@ const tool = (name: string, description: string, properties: Record<string, obje
   name: `cindy.ui.${name}`, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
 });
 
+export interface PluginUiRemoteTarget {
+  deviceId: string;
+  assertCurrent?: () => void;
+}
+
 export function bindPluginUiResource(caller: string, sessionId: string | null, instance: string, viewId: string,
   revision: (config: NonNullable<ReturnType<typeof readPluginHostUi>>['config']) => string,
   assertScope?: () => Promise<void>, task?: Record<string, unknown>,
-  inlineAction?: { id: string; contributionId: string; openId: string }): McpAppResourceBinding {
+  inlineAction?: { id: string; contributionId: string; openId: string },
+  remote?: PluginUiRemoteTarget): McpAppResourceBinding {
   const entry = readPluginHostUi(instance);
   const view = entry?.host.views?.find(view => view.id === viewId);
+  const remoteDeviceId = remote?.deviceId;
   if (!entry || !view || view.scope === 'task' && sessionId === null) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
-  if (view.scope !== 'task' && sessionId !== null) throw new Error('MCP_APP_INVALID_SCOPE');
+  if (remote && (!remoteDeviceId?.trim() || sessionId === null)) throw new Error('MCP_APP_INVALID_SCOPE');
+  if (view.scope !== 'task' && sessionId !== null && !remote) throw new Error('MCP_APP_INVALID_SCOPE');
+  if (remote && (!entry.ghost || !entry.host.contributions?.some(item => item.view === viewId &&
+    item.kind === 'button' && item.presentation === 'popover' && allowsRemotePluginStatus(entry.ghost!, item))))
+    throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
   const window = callerWindow(caller);
-  if (inlineAction && (sessionId === null || isRsbWindowWebContentsId(window.webContents.id) ||
+  if (inlineAction && (remoteDeviceId || sessionId === null || isRsbWindowWebContentsId(window.webContents.id) ||
     !entry.host.contributions?.some(item => item.id === inlineAction.contributionId && item.view === viewId &&
       isInlineComposerAction(item, entry.host.views)))) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
   const composerAction = inlineAction ? { ...inlineAction, instanceId: instance } : undefined;
   const owner = activeOwnerScopeKey();
   const capabilities = entry.host.capabilities ?? [];
-  const watching = sessionId !== null && (capabilities.includes('draft') || capabilities.includes('context'))
+  const watching = sessionId !== null && !remoteDeviceId && (capabilities.includes('draft') || capabilities.includes('context'))
     ? new AbortController() : undefined;
+  const assertRemoteCurrent = () => {
+    if (!remote) return;
+    remote.assertCurrent?.();
+    if (readPluginHostUi(instance) !== entry || !entry.ghost ||
+        !entry.host.contributions?.some(item => item.view === viewId &&
+          item.kind === 'button' && item.presentation === 'popover' && allowsRemotePluginStatus(entry.ghost!, item)))
+      throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+  };
   const assertBindingCurrent = () => {
+    assertRemoteCurrent();
     if (watching?.signal.aborted) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
     if (owner !== activeOwnerScopeKey() || readPluginHostUi(instance) !== entry) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
     callerWindow(caller);
@@ -122,7 +143,7 @@ export function bindPluginUiResource(caller: string, sessionId: string | null, i
   assertCurrent();
   const assertOperation = async () => { assertCurrent(); await assertScope?.(); assertCurrent(); };
   let draft: Record<string, unknown> | null = null;
-  const tools: Tool[] = [tool('open', 'Open another approved view of this plugin.', { viewId: { type: 'string' }, input: { type: 'object' } }, ['viewId'])];
+  const tools: Tool[] = remoteDeviceId ? [] : [tool('open', 'Open another approved view of this plugin.', { viewId: { type: 'string' }, input: { type: 'object' } }, ['viewId'])];
   if (composerAction) tools.push(tool('composerAction', 'Start once or finish this composer presentation.', {
     phase: { enum: ['start', 'finish'] }, status: { enum: ['success', 'error'] },
     message: { type: 'string', maxLength: 160 },
@@ -130,7 +151,7 @@ export function bindPluginUiResource(caller: string, sessionId: string | null, i
   if (entry.host.settings?.length) tools.push(tool('settings', 'Read, update or reset this plugin’s registered settings.', {
     operation: { enum: ['get', 'update', 'reset'] }, patch: { type: 'object' },
   }, ['operation']));
-  if (capabilities.includes('draft') && sessionId !== null) tools.push(tool('draft',
+  if (!remoteDeviceId && capabilities.includes('draft') && sessionId !== null) tools.push(tool('draft',
     'Read or edit the bound task draft. Read returns JSON document chunks. Write text or a structured document, never both. A structured write needs the mounted editor. Replacing requires revision; never sends a message.', {
       mode: { enum: ['read', 'append', 'replace', 'replace-selection'] }, text: { type: 'string', maxLength: 128000 }, revision: { type: 'string' },
       document: { type: 'object', properties: { type: { const: 'doc' }, content: { type: 'array' } }, required: ['type', 'content'],
@@ -144,7 +165,7 @@ export function bindPluginUiResource(caller: string, sessionId: string | null, i
     visible: { type: 'boolean' }, regions: { type: 'object', additionalProperties: { type: 'boolean' } },
   }));
   return {
-    config: entry.config, id: `${instance}:${viewId}`, title: view.title, serverId: entry.config.id,
+    config: entry.config, ...(remoteDeviceId ? { remoteDeviceId } : {}), id: `${instance}:${viewId}`, title: view.title, serverId: entry.config.id,
     serverRevision: revision(entry.config), resourceUri: view.resourceUri, assertCurrent, assertBindingCurrent, assertOperation, hostTools: tools,
     ...(watching ? {
       async observeContext(changed: () => void, signal: AbortSignal) {
@@ -171,14 +192,15 @@ export function bindPluginUiResource(caller: string, sessionId: string | null, i
       assertCurrent();
       const supplied = context.cindy && typeof context.cindy === 'object' && !Array.isArray(context.cindy)
         ? context.cindy as Record<string, unknown> : {};
-      return { source: { instanceId: instance, viewId, sessionId }, capabilities,
+      return { source: { instanceId: instance, viewId, sessionId, ...(remoteDeviceId ? { deviceId: remoteDeviceId } : {}) }, capabilities,
         input: supplied.input && typeof supplied.input === 'object' && !Array.isArray(supplied.input) ? supplied.input : {},
         ...(composerAction ? { composerAction: { version: 1, dynamicItems: true, draftDocument: true, queuedActions: true } } : {}),
         ...(sessionId !== null && capabilities.includes('context') ? {
           context: { ...(supplied.context && typeof supplied.context === 'object' && !Array.isArray(supplied.context) ? supplied.context : {}),
-            ...(task ? { task } : {}), sessionId }, selection: supplied.selection ?? '',
+            ...(!remoteDeviceId && task ? { task } : {}), sessionId, ...(remoteDeviceId ? { deviceId: remoteDeviceId } : {}) },
+          selection: remoteDeviceId ? '' : supplied.selection ?? '',
         } : {}),
-        ...(sessionId !== null && capabilities.includes('draft') ? { draft } : {}),
+        ...(!remoteDeviceId && sessionId !== null && capabilities.includes('draft') ? { draft } : {}),
       };
     },
     async callHostTool(name, args, signal) {

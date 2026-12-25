@@ -21,7 +21,7 @@ import { stageLocalFileToCache, cleanupOwnedUnpersistedStagedChatAttachments } f
 import { ingestMedia } from '../cindy-media/ingest.js';
 import { ingestChatImageBuffer } from '../cindy-media/chatAttachments.js';
 import { resolveSafe } from '../cindy-media/blobStore.desktop.js';
-import { GHOST_HANDOFF_MAX_BYTES_PER_FILE } from '../../shared/ghost.js';
+import { allowsRemotePluginStatus, GHOST_HANDOFF_MAX_BYTES_PER_FILE } from '../../shared/ghost.js';
 import { saveAppDownload } from './downloadFile.js';
 import { randomUUID } from 'node:crypto';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -50,6 +50,7 @@ import { MCP_APPS_INVOKE, MCP_APP_COMPOSER_ATTACHMENT_EVENT, parseMcpAppRecord, 
 import { handleMcpAppOperation, handleMcpAppFrameOperation } from './operations.js';
 import { openMcpAppCindyLink, parseMcpAppCindyLink } from './cindyLinks.js';
 import { RemoteMcpAppViews } from './remoteViews.js';
+import { assertRemotePluginTarget } from './remotePluginUi.js';
 import { viewPackagesEnabled } from './viewPackage.js';
 import { createAnswerPluginCall } from './answerPluginCall.js';
 import { createComposerSnapshotReceiver, type ComposerSnapshotDelivery } from './composerSnapshotCore.js';
@@ -289,12 +290,25 @@ export function registerMcpAppsIpc(
         return { updates: nativePluginUi.subscribe(caller, subscription.epoch, parsePluginUiInterests(subscription.entries)) };
       }
       if (!remote && raw && typeof raw === 'object' && 'op' in raw && raw.op === 'plugin-action') {
-        const action = raw as { instanceId?: unknown; id?: unknown; kind?: unknown; value?: unknown; input?: unknown; requestId?: unknown };
+        const action = raw as { instanceId?: unknown; id?: unknown; kind?: unknown; value?: unknown; input?: unknown; requestId?: unknown; deviceId?: unknown };
         if (typeof action.instanceId !== 'string' || typeof action.id !== 'string') throw new Error('MCP_APP_INVALID_REQUEST');
+        if (action.deviceId !== undefined && (typeof action.deviceId !== 'string' || !action.deviceId.trim() || action.deviceId.length > 2048))
+          throw new Error('MCP_APP_INVALID_REQUEST');
+        const remoteDeviceId = action.deviceId;
         const entry = readPluginHostUi(action.instanceId);
         const declaration = action.kind === 'command' ? entry?.host.commands?.find(command => command.id === action.id)
           : entry?.host.contributions?.find(contribution => contribution.id === action.id);
         if (!entry || !declaration?.tool) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+        if (remoteDeviceId !== undefined) {
+          if (action.kind === 'command') throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+          if (sessionId === null) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
+          const contribution = declaration as GhostHostUiContribution;
+          if (contribution.kind !== 'button' || contribution.dynamicItems === true ||
+              !allowsRemotePluginStatus(entry.ghost, contribution) ||
+              !entry.ghost.manifest.tools?.some(tool => tool.name === declaration.tool))
+            throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+          assertRemotePluginTarget(remoteDeviceId);
+        }
         const position = 'position' in declaration ? declaration.position : undefined;
         const ownerId = position === 'composer.attachment' ? getActiveAppSession().dataOwnerId : null;
         const cleanup = (paths: string[]) => ownerId
@@ -311,12 +325,18 @@ export function registerMcpAppsIpc(
           const timeout = AbortSignal.timeout(position === 'composer.completion' ? 2000 : 30 * 60_000);
           const signal = controller ? AbortSignal.any([controller.signal, timeout]) : timeout;
           const owner = currentOwner();
-          const scope = sessionId === null ? undefined : await assertSession(sessionId);
-          const dynamic = action.kind !== 'command' && isDynamicComposerContribution(declaration as GhostHostUiContribution);
+          const scope = remoteDeviceId || sessionId === null ? undefined : await assertSession(sessionId);
+          const dynamic = !remoteDeviceId && action.kind !== 'command' && isDynamicComposerContribution(declaration as GhostHostUiContribution);
           const assertCurrent = async () => {
             signal.throwIfAborted();
             if (owner !== currentOwner() || readPluginHostUi(action.instanceId as string) !== entry || event.sender.isDestroyed()) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
             entry.config.plugin!.assertCurrent(sessionId ?? undefined);
+            if (remoteDeviceId) {
+              assertRemotePluginTarget(remoteDeviceId);
+              const contribution = declaration as GhostHostUiContribution;
+              if (contribution.kind !== 'button' || !allowsRemotePluginStatus(entry.ghost, contribution))
+                throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+            }
             if (scope && sessionId !== null) {
               const latest = await assertSession(sessionId);
               if (latest.owner !== scope.owner || latest.session.clearedAt !== scope.session.clearedAt || latest.session.remoteHostId)
@@ -332,7 +352,7 @@ export function registerMcpAppsIpc(
             signal.throwIfAborted();
           };
           await assertCurrent();
-          if (sessionId !== null && (await assertSession(sessionId)).session.remoteHostId) throw new Error('MCP_APP_OWNER_ONLY');
+          if (!remoteDeviceId && sessionId !== null && (await assertSession(sessionId)).session.remoteHostId) throw new Error('MCP_APP_OWNER_ONLY');
           let value: string | undefined;
           if (action.value !== undefined) {
             const allowed = dynamic || 'options' in declaration && Array.isArray(declaration.options) && declaration.options.some(option => option.value === action.value);
@@ -371,7 +391,8 @@ export function registerMcpAppsIpc(
           } else if (action.input !== undefined || action.requestId !== undefined) throw new Error('MCP_APP_INVALID_REQUEST');
           signal.throwIfAborted();
           const result = await host.callPluginAction(caller, sessionId, { id: action.id, config: entry.config,
-            title: declaration.title, assertCurrent, ...(attachmentBytes ? { attachmentBytes } : {}) }, declaration.tool, args, signal);
+            title: declaration.title, assertCurrent, ...(remoteDeviceId ? { deviceId: remoteDeviceId } : {}),
+            ...(attachmentBytes ? { attachmentBytes } : {}) }, declaration.tool, args, signal);
           return position === 'composer.attachment'
             ? await preparePluginAttachmentResult(action.instanceId, result, { access: pluginFiles, stage, cleanup, assertCurrent, signal }) : result;
         } finally {
@@ -390,9 +411,12 @@ export function registerMcpAppsIpc(
       const owner = currentOwner();
       const dispatch = async (allocated?: (limit?: 'pending' | 'document') => void) => {
         if (raw && typeof raw === 'object' && 'deviceId' in raw) {
-          if (remote) throw new Error('MCP_APP_INVALID_REQUEST');
-          if (sessionId === null) throw new Error('MCP_APP_INVALID_SCOPE');
-          return await remoteViews.control(caller, raw.deviceId, sessionId, raw, allocated);
+          const localPluginTarget = 'op' in raw && raw.op === 'open-resource' && !remote;
+          if (!localPluginTarget) {
+            if (remote) throw new Error('MCP_APP_INVALID_REQUEST');
+            if (sessionId === null) throw new Error('MCP_APP_INVALID_SCOPE');
+            return await remoteViews.control(caller, raw.deviceId, sessionId, raw, allocated);
+          }
         }
         return await handleMcpAppOperation(
           host,
@@ -402,7 +426,21 @@ export function registerMcpAppsIpc(
           remote
             ? undefined
             : {
-                resource: async (source, openId) => {
+                resource: async (source, openId, deviceId) => {
+                  if (deviceId !== undefined) {
+                    if (remote) throw new Error('MCP_APP_INVALID_REQUEST');
+                    if (sessionId === null) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
+                    if (source.composerAction) throw new Error('MCP_APP_OWNER_ONLY');
+                    assertRemotePluginTarget(deviceId);
+                    const entry = readPluginHostUi(source.instanceId);
+                    if (!entry || !entry.ghost || !entry.host.views?.some(view => view.id === source.viewId) ||
+                        !entry.host.contributions?.some(item => item.kind === 'button' && item.presentation === 'popover' &&
+                          item.view === source.viewId && allowsRemotePluginStatus(entry.ghost!, item)))
+                      throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+                    return bindPluginUiResource(caller, sessionId, source.instanceId, source.viewId,
+                      config => host.serverRevision(config), undefined, undefined, undefined,
+                      { deviceId, assertCurrent: () => assertRemotePluginTarget(deviceId) });
+                  }
                   const scope = sessionId === null ? undefined : await assertSession(sessionId);
                   if (scope?.session.remoteHostId)
                     throw new Error('MCP_APP_OWNER_ONLY');
@@ -450,8 +488,9 @@ export function registerMcpAppsIpc(
       };
       if (remote || !raw || typeof raw !== 'object') return await dispatch();
       const input = raw as Record<string, unknown>;
-      const peer = typeof input.deviceId === 'string' ? input.deviceId : caller;
-      const remoteOpen = typeof input.deviceId === 'string' && typeof input.openId === 'string';
+      const localPluginTarget = input.op === 'open-resource' && typeof input.deviceId === 'string';
+      const peer = typeof input.deviceId === 'string' && !localPluginTarget ? input.deviceId : caller;
+      const remoteOpen = typeof input.deviceId === 'string' && !localPluginTarget && typeof input.openId === 'string';
       const linkEpoch = remoteOpen ? getRemoteLinkCloseEpoch(peer) : 0;
       return await slots.control(owner, caller, peer, input, dispatch, linkEpoch,
         remoteOpen ? closed => {
