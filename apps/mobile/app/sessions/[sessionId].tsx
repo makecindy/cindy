@@ -17695,8 +17695,9 @@ function ComposerActivityStatus({
       && generationDurationMs > 0));
   const rateText = rateValue ? t('session.screen.tokenRate', { rate: rateValue }) : null;
   const showUsageMeta = !showElapsedOnly && (Boolean(rateText) || tokenUsage > 0);
-  const tokenCountHint = !showElapsedOnly && tokenUsage > 0 && !rateText
-    && (!inline || !canShowRateDetails) && agentKind === 'cc'
+  const showTokenCount = !showElapsedOnly && tokenUsage > 0 && !rateText
+    && (!inline || (!compact && !canShowRateDetails));
+  const tokenCountHint = showTokenCount && agentKind === 'cc'
     ? t('session.screen.claudeTokenCountHint')
     : undefined;
   const usageMeta = (
@@ -17758,6 +17759,7 @@ function ComposerActivityStatus({
         generationDurationMs={generationDurationMs}
         generationReliable={(tokenSpeed ? true : generationReliable) && !showElapsedOnly}
         tokenCountHint={tokenCountHint}
+        tokenCountText={tokenText}
         label={[label, attempt ?? elapsedText, rateText, showUsageMeta && tokenUsage > 0 && tokenA11yText].filter(Boolean).join(' · ')}
       >
         <View style={styles.composerProgressLine} testID="session.composerActivityStatus">
@@ -17795,6 +17797,7 @@ function ComposerActivityStatus({
         generationDurationMs={generationDurationMs}
         generationReliable={(tokenSpeed ? true : generationReliable) && !showElapsedOnly}
         tokenCountHint={tokenCountHint}
+        tokenCountText={tokenText}
         label={showUsageMeta ? `${elapsedText} · ${rateText ?? tokenA11yText}` : elapsedText}
       >
         {usageMeta}

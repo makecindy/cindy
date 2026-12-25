@@ -51,6 +51,7 @@ export function RunningTokenRatePopover({
   inline = false,
   history: managedHistory,
   tokenCountHint,
+  tokenCountText,
 }: {
   sessionKey: string;
   startedAt: number | null;
@@ -66,6 +67,7 @@ export function RunningTokenRatePopover({
   inline?: boolean;
   history?: RateHistory;
   tokenCountHint?: string;
+  tokenCountText?: string;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -112,6 +114,11 @@ export function RunningTokenRatePopover({
     ),
   );
   const [mode, setMode] = useState<"closed" | "pinned" | "held">("closed");
+  const previousEnabled = useRef(enabled);
+  useEffect(() => {
+    if (previousEnabled.current !== enabled) setMode("closed");
+    previousEnabled.current = enabled;
+  }, [enabled]);
   useEffect(() => {
     if (!enabled && !tokenCountHint) setMode("closed");
   }, [enabled, tokenCountHint]);
@@ -240,6 +247,9 @@ export function RunningTokenRatePopover({
     rate === null
       ? "—"
       : t("session.screen.tokenRate", { rate: formatTokenRate(rate) });
+  const hintText = tokenCountHint
+    ? `${tokenCountText ? `${tokenCountText} ` : ""}${tokenCountHint}`
+    : undefined;
   const card = (
     <View
       pointerEvents={mode === "held" ? "none" : "auto"}
@@ -270,72 +280,83 @@ export function RunningTokenRatePopover({
           opacity: cardHeight > 0 ? 1 : 0,
         },
       ]}
-      accessibilityLabel={t("session.screen.tokenRateDescription")}
+      accessibilityLabel={
+        enabled ? t("session.screen.tokenRateDescription") : hintText
+      }
     >
       <ScrollView
         style={{ maxHeight: maxCardHeight - 2 }}
         contentContainerStyle={styles.cardContent}
       >
-        <View style={styles.top}>
-          <View style={styles.metric}>
-            <Text ref={cardFocusTarget} style={styles.label}>
-              {t(history.latestKind === "request" && recent !== null ? "session.screen.lastRequestRate" : "session.screen.currentRate")}
-            </Text>
-            <Text style={styles.value}>
-              {formatTokenRate(recent)}{" "}
-              <Text style={styles.label}>
-                {t("session.screen.tokenRateUnit")}
-              </Text>
-            </Text>
-          </View>
-          <Svg
-            width={120}
-            height={48}
-            viewBox="0 0 120 48"
-            accessibilityLabel={t("session.screen.rateHistory")}
-          >
-            <Path d="M4 44H112" stroke={colors.textPrimary} opacity={0.12} />
-            {points.length > 1 && (
-              <>
-                <Path
-                  d={`${line} L112,44 L${points[0].x},44 Z`}
-                  fill={colors.textPrimary}
-                  opacity={0.08}
-                />
-                <Path
-                  d={line}
-                  fill="none"
-                  stroke={colors.textPrimary}
-                  strokeWidth={iconStroke.thin}
-                  strokeLinejoin="round"
-                />
-              </>
-            )}
-          </Svg>
-        </View>
-        <View style={thinkingShare !== null ? styles.metricsSpread : styles.top}>
-          {[
-            ["averageRate", rateText(average)],
-            [
-              "outputTotal",
-              t("session.screen.tokenCount", {
-                tokens:
-                  totalOutputTokens >= 1000
-                    ? `${(totalOutputTokens / 1000).toFixed(1)}k`
-                    : totalOutputTokens,
-              }),
-            ],
-            ["observedPeak", rateText(samples.length || history.peak > 0 ? history.peak : null)],
-            ...(thinkingShare !== null ? [["thinkingShare", thinkingShare]] : []),
-          ].map(([key, value]) => (
-            <View style={thinkingShare !== null ? styles.metricCompact : styles.metric} key={key}>
-              <Text style={styles.label}>{t(`session.screen.${key}`)}</Text>
-              <Text style={styles.detail}>{value}</Text>
+        {enabled ? (
+          <>
+            <View style={styles.top}>
+              <View style={styles.metric}>
+                <Text ref={cardFocusTarget} style={styles.label}>
+                  {t(history.latestKind === "request" && recent !== null ? "session.screen.lastRequestRate" : "session.screen.currentRate")}
+                </Text>
+                <Text style={styles.value}>
+                  {formatTokenRate(recent)}{" "}
+                  <Text style={styles.label}>
+                    {t("session.screen.tokenRateUnit")}
+                  </Text>
+                </Text>
+              </View>
+              <Svg
+                width={120}
+                height={48}
+                viewBox="0 0 120 48"
+                accessibilityLabel={t("session.screen.rateHistory")}
+              >
+                <Path d="M4 44H112" stroke={colors.textPrimary} opacity={0.12} />
+                {points.length > 1 && (
+                  <>
+                    <Path
+                      d={`${line} L112,44 L${points[0].x},44 Z`}
+                      fill={colors.textPrimary}
+                      opacity={0.08}
+                    />
+                    <Path
+                      d={line}
+                      fill="none"
+                      stroke={colors.textPrimary}
+                      strokeWidth={iconStroke.thin}
+                      strokeLinejoin="round"
+                    />
+                  </>
+                )}
+              </Svg>
             </View>
-          ))}
-        </View>
-        {tokenCountHint ? (
-          <Text style={styles.hint}>{tokenCountHint}</Text>
+            <View style={thinkingShare !== null ? styles.metricsSpread : styles.top}>
+              {[
+                ["averageRate", rateText(average)],
+                [
+                  "outputTotal",
+                  t("session.screen.tokenCount", {
+                    tokens:
+                      totalOutputTokens >= 1000
+                        ? `${(totalOutputTokens / 1000).toFixed(1)}k`
+                        : totalOutputTokens,
+                  }),
+                ],
+                ["observedPeak", rateText(samples.length || history.peak > 0 ? history.peak : null)],
+                ...(thinkingShare !== null ? [["thinkingShare", thinkingShare]] : []),
+              ].map(([key, value]) => (
+                <View style={thinkingShare !== null ? styles.metricCompact : styles.metric} key={key}>
+                  <Text style={styles.label}>{t(`session.screen.${key}`)}</Text>
+                  <Text style={styles.detail}>{value}</Text>
+                </View>
+              ))}
+            </View>
+          </>
+        ) : null}
+        {hintText ? (
+          <Text
+            ref={enabled ? undefined : cardFocusTarget}
+            style={styles.hint}
+          >
+            {hintText}
+          </Text>
         ) : null}
       </ScrollView>
     </View>

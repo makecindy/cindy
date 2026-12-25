@@ -191,6 +191,7 @@ const bindings = {
   ComposerActivityPill: ({ label, live, children }: any) =>
     createElement("span", { "data-testid": "session.composerActivityPill", "aria-live": live ? "polite" : undefined }, label, children),
   ArrowDown: () => null,
+  Sparkles: () => null,
   iconSize: {},
   iconStroke: {},
   RunningTokenRatePopover,
@@ -595,6 +596,185 @@ it("explains the Claude running token count in the activity card without applyin
   expect(card()!.textContent).not.toContain(
     "session.screen.claudeTokenCountHint",
   );
+});
+
+it("keeps the Claude count card free of speed details and closes it when rate metadata becomes unavailable", async () => {
+  const renderStatus = (status: Record<string, unknown> = {}) =>
+    act(async () =>
+      root.render(
+        createElement(ActivityStatus, {
+          ...base,
+          outputTokens: 100,
+          generationDurationMs: 2000,
+          visible: true,
+          tokenUsage: 915800,
+          sideTaskRunning: false,
+          reconnectAttempt: null,
+          agentKind: "cc",
+          ...status,
+        }),
+      ),
+    );
+  const trigger = () =>
+    host.querySelector('[data-testid="session.tokenRate.trigger"]');
+  await renderStatus();
+  await gesture("onPressIn");
+  await gesture("onPress");
+  expect(card()).not.toBeNull();
+  for (const unavailable of [
+    { outputTokens: Number.NaN },
+    { generationReliable: false },
+  ]) {
+    await renderStatus(unavailable);
+    expect(card()).toBeNull();
+    expect(trigger()).not.toBeNull();
+    await gesture("onPressIn");
+    await gesture("onPress");
+    expect(card()).not.toBeNull();
+    expect(card()!.textContent).toContain("session.screen.claudeTokenCountHint");
+    expect(card()!.textContent).not.toContain("NaN");
+    expect(card()!.textContent).not.toContain("100 tok");
+    expect(card()!.querySelector("svg")).toBeNull();
+    for (const speedText of [
+      "session.screen.currentRate",
+      "session.screen.averageRate",
+      "session.screen.outputTotal",
+      "session.screen.observedPeak",
+      "session.screen.rateHistory",
+      "tok/s",
+    ]) {
+      expect(card()!.textContent).not.toContain(speedText);
+    }
+    await gesture("onPressIn");
+    await gesture("onPress");
+    expect(card()).toBeNull();
+    await renderStatus();
+  }
+});
+
+it("shows only the Claude count hint when a new turn has no rate metadata, without the previous turn's chart or peak", async () => {
+  const renderStatus = (status: Record<string, unknown> = {}) =>
+    act(async () =>
+      root.render(
+        createElement(ActivityStatus, {
+          ...base,
+          visible: true,
+          tokenUsage: 100,
+          sideTaskRunning: false,
+          reconnectAttempt: null,
+          agentKind: "cc",
+          ...status,
+        }),
+      ),
+    );
+  await renderStatus({ startedAt: 1000, outputTokens: 100, generationDurationMs: 1000 });
+  await renderStatus({ startedAt: 1000, outputTokens: 200, generationDurationMs: 2000 });
+  await renderStatus({ startedAt: 1000, outputTokens: 350, generationDurationMs: 3000 });
+  await renderStatus({
+    startedAt: null,
+    outputTokens: 0,
+    generationDurationMs: 0,
+    tokenUsage: 5000,
+    streaming: true,
+  });
+  await gesture("onPressIn");
+  await gesture("onPress");
+  expect(card()).not.toBeNull();
+  expect(card()!.textContent).toContain("session.screen.claudeTokenCountHint");
+  expect(card()!.querySelector("svg")).toBeNull();
+  expect(card()!.textContent).not.toContain("150");
+  for (const speedText of [
+    "session.screen.currentRate",
+    "session.screen.averageRate",
+    "session.screen.outputTotal",
+    "session.screen.observedPeak",
+    "session.screen.rateHistory",
+  ]) {
+    expect(card()!.textContent).not.toContain(speedText);
+  }
+  await act(async () =>
+    harness.card.onLayout({ nativeEvent: { layout: { height: 80 } } }),
+  );
+  expect(harness.card.accessibilityLabel).toBe(
+    "session.screen.tokenCount session.screen.claudeTokenCountHint",
+  );
+  expect(harness.focus).toEqual([
+    "text:session.screen.tokenCount session.screen.claudeTokenCountHint",
+  ]);
+});
+
+it("ties the Claude count hint in the speed card to the activity bar count", async () => {
+  await act(async () =>
+    root.render(
+      createElement(ActivityStatus, {
+        ...base,
+        visible: true,
+        tokenUsage: 915800,
+        outputTokens: 50,
+        generationDurationMs: 2000,
+        sideTaskRunning: false,
+        reconnectAttempt: null,
+        agentKind: "cc",
+      }),
+    ),
+  );
+  await gesture("onPressIn");
+  await gesture("onPress");
+  expect(card()).not.toBeNull();
+  expect(harness.card.accessibilityLabel).toBe("session.screen.tokenRateDescription");
+  expect(card()!.textContent).toContain(
+    "session.screen.tokenCount session.screen.claudeTokenCountHint",
+  );
+  expect(card()!.textContent).toContain("50 tok");
+});
+
+it("does not offer the Claude count hint when the inline compact bar does not show the count", async () => {
+  const renderStatus = (status: Record<string, unknown> = {}) =>
+    act(async () =>
+      root.render(
+        createElement(ActivityStatus, {
+          ...base,
+          visible: true,
+          inline: true,
+          tokenUsage: 915800,
+          outputTokens: 0,
+          generationDurationMs: 0,
+          sideTaskRunning: false,
+          reconnectAttempt: null,
+          agentKind: "cc",
+          ...status,
+        }),
+      ),
+    );
+  const trigger = () =>
+    host.querySelector('[data-testid="session.tokenRate.trigger"]');
+  await renderStatus({ compact: true });
+  expect(trigger()).toBeNull();
+  expect(host.textContent).toContain("1s");
+  expect(host.textContent).not.toContain("session.screen.tokenCount");
+  expect(host.textContent).not.toContain("session.screen.claudeTokenCountHint");
+
+  await renderStatus({ compact: false });
+  expect(trigger()).not.toBeNull();
+  expect(trigger()!.textContent).toContain("session.screen.tokenCount");
+  expect(harness.press.accessibilityHint).toBe("session.screen.claudeTokenCountHint");
+  await gesture("onPressIn");
+  await gesture("onPress");
+  expect(card()).not.toBeNull();
+  expect(card()!.textContent).toContain("session.screen.claudeTokenCountHint");
+  expect(card()!.querySelector("svg")).toBeNull();
+  expect(card()!.textContent).not.toContain("session.screen.currentRate");
+  await gesture("onPressIn");
+  await gesture("onPress");
+  expect(card()).toBeNull();
+
+  await renderStatus({ compact: true, outputTokens: 100, generationDurationMs: 2000 });
+  expect(trigger()).not.toBeNull();
+  expect(harness.press.accessibilityHint).toBeUndefined();
+  await gesture("onPressIn");
+  await gesture("onPress");
+  expect(card()).not.toBeNull();
+  expect(card()!.textContent).not.toContain("session.screen.claudeTokenCountHint");
 });
 
 it("uses paired generation samples, keeps the last reading past a minute, and isolates a different task", async () => {
