@@ -95,8 +95,13 @@ describe('classifyError', () => {
     expect(classifyError({ stderr })).toEqual({
       kind: 'unknown',
       message: '操作失败',
-      rawStderr: sanitizeWorktreeErrorSummary(stderr),
+      rawStderr: 'warning: lazy fetching disabled; some objects may not be available fatal: invalid reference',
     });
+  });
+
+  it('keeps a permission failure ahead of the missing checkout file hint', () => {
+    const stderr = 'error: unable to read sha1 file of report.txt (' + 'a'.repeat(40) + ')\nPermission denied';
+    expect(classifyError({ stderr }).kind).toBe('permission-denied');
   });
 
   it('keeps the permission error when access to a promisor remote is denied', () => {

@@ -608,7 +608,7 @@ describe('provider upstream failure diagnostic', () => {
     for (const marker of privateMarkers) expect(logged).not.toContain(marker);
   });
 
-  it('distinguishes Zhipu 1113 from 1302 without verbose proxy non-2xx logs', async () => {
+  it('distinguishes Zhipu 1113 from 1302 when proxy non-2xx logs are identical', async () => {
     const proxyWarnings: Array<{ message: string; fields: Record<string, unknown> }> = [];
     const server = createServer((request, response) => {
       const chunks: Buffer[] = [];
@@ -662,12 +662,18 @@ describe('provider upstream failure diagnostic', () => {
         expect(options).toMatchObject({ hostname: 'open.bigmodel.cn', path: '/api/anthropic/v1/messages' });
       }
       const non2xx = proxyWarnings
-        .filter(entry => entry.message === '◀ upstream response (non-2xx)')
+        .filter(entry => entry.message === 'anthropic passthrough upstream response rejected')
         .map(entry => entry.fields);
-      expect(non2xx).toHaveLength(0);
-      expect(JSON.stringify(proxyWarnings)).not.toContain('1113');
-      expect(JSON.stringify(proxyWarnings)).not.toContain('1302');
-      expect(JSON.stringify(proxyWarnings)).not.toContain('private-body-marker');
+      expect(non2xx).toHaveLength(2);
+      expect(non2xx[0]).toEqual(non2xx[1]);
+      expect(non2xx[0]).toEqual({ status: 429, reason: 'unknown' });
+      const proxyLogged = JSON.stringify(proxyWarnings);
+      expect(proxyLogged).not.toContain('1113');
+      expect(proxyLogged).not.toContain('1302');
+      expect(proxyLogged).not.toContain('private-body-marker');
+      expect(proxyLogged).not.toContain('private-session-marker');
+      expect(proxyLogged).not.toContain('quota-marker');
+      expect(proxyLogged).not.toContain('rate-marker');
       expect(logMock.warn).toHaveBeenCalledTimes(2);
       expect(logMock.warn.mock.calls).toEqual([
         ['provider upstream failure', { stage: 'upstream-response', reason: 'ZHIPU_QUOTA_1113' }],

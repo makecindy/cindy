@@ -1188,7 +1188,8 @@ import {
 } from './orcaIdleReleaseWatcher.js';
 import { createOrcaWorkerResumeScheduler } from './orcaWorkerResumeScheduler.js';
 import { readClaudeIdleMinutes } from '../maker-host/claude-idle-release-settings.js';
-import { createBotBoundIdleReleaseCheck, createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, DEFAULT_CODEX_IDLE_RELEASE_MINUTES, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES } from './claudeIdleReleaseWatcher.js';
+import { createBotBoundIdleReleaseCheck, createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, DEFAULT_CODEX_IDLE_RELEASE_MINUTES, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES, resolveAsyncQuestionIdleReleaseMinutes } from './claudeIdleReleaseWatcher.js';
+import { collectPendingAsyncQuestions, registerAwaitingQuestionSource } from '../agent-island/completedUnreadHandoff.js';
 import { configureTaskArchiveRuntime } from '../task-management/service.js';
 import { hasIdleReleaseQueuedWork, hasPendingIdleReleaseInput as hasPendingIdleReleaseInputFor, hasScheduledIdleReleaseAutoResume } from './idleReleaseInputGates.js';
 import {
@@ -3626,6 +3627,7 @@ function cancelCoveredStartupContinuation(sessionId: string): void {
 }
 
 function noteStartupUserInput(sessionId: string, text: string, clientId?: unknown): void {
+  try { getAgentIslandService()?.noteAskUserFollowUp(sessionId, clientId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }
   const runner = activeStartupAutoResumeRunner;
   if (!runner || startupAutoResumeState?.scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()
     || isSyntheticTriggerText(text) || isRemoteExecBackgroundWakeupClientId(clientId)
@@ -14979,7 +14981,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     applyModel: async (route) => {
       const thinking = await applyScheduledRuntimeModelSelection(
-        applySessionRuntimeSelection, sessionId, route, signal, assertModelCurrent,
+        applySessionRuntimeSelection, sessionId, route, signal, assertModelCurrent, applyOptions,
       );
       if (thinking !== undefined && !maker.getSession(sessionId)) {
         agentSwitchDeps.rememberThinkingIntent?.({ agentKind: 'pi', model: route.model, providerId: route.providerId, thinking });
@@ -22280,6 +22282,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   piIdleReleaseWatcher.start();
 
+  registerAwaitingQuestionSource(() => collectPendingAsyncQuestions(maker.listActiveSessions(), (agentKind) => {
+    const base = agentKind === 'claude-code' ? readClaudeIdleMinutes() : DEFAULT_CODEX_IDLE_RELEASE_MINUTES;
+    return base > 0 ? resolveAsyncQuestionIdleReleaseMinutes(base) : 0;
+  }));
   claudeIdleReleaseWatcher?.stop();
   claudeIdleReleaseWatcher = createClaudeIdleReleaseWatcher({
     listSessions: () => maker.listActiveSessions(),
@@ -23448,7 +23454,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const createOpts = await readSharedTaskTaskCreateOpts(id);
         await beforeMutation();
         if (createOpts.agentKind !== 'claude-code') {
-          return compactSessionFromHost(id, instructions, beforeMutation, beforeDelivery, undefined, assertCurrent);
+          return compactSessionFromHost(id, instructions, beforeMutation, beforeDelivery, { retryFailedClose: true }, assertCurrent);
         }
         if (instructions !== undefined) throwIpcError('UNSUPPORTED_CAPABILITY', 'Claude compact control does not accept custom instructions');
         return inputCoordinator.compact(id, createOpts, { beforeMutation: beforeDelivery, ownerConfirmed: false });
@@ -23843,6 +23849,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   displayText: message,
                   ...(remoteSender.senderSessionTitle ? { senderSessionTitle: remoteSender.senderSessionTitle } : {}),
                   ...(remoteSender.replyUnavailable ? { replyUnavailable: true } : {}),
+                  ...(remoteSender.groupReplyUnavailable ? { groupReplyUnavailable: true } : {}),
                 },
               }),
           meta,
