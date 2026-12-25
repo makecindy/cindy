@@ -206,7 +206,6 @@ export function NativeVideoPlayer({
         if (stalled()) requestSmaller({ needed: stalled, playRequested: () => true, startAt: () => player.currentTime });
       }, STALLED_PLAYBACK_MS);
     };
-    // 只累计前台时间：退到后台就停表，回到前台再从头计时，避免后台里错过检查后一直卡着。
     if (AppState.currentState === "active") arm();
     const lifecycle = AppState.addEventListener("change", next => {
       clearTimeout(timer);

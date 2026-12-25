@@ -2100,7 +2100,6 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
     }
   }, [active, protectLocalFile, retainSource, uri]);
   const smallerVideo = !!resolveState?.media?.playbackPreview;
-  // 播放中换流畅版的续播位置只用一次：播放器接手后就清掉，翻页走开再回来重新挂载时不能再跳回旧的卡顿位置。
   const resumeAt = resolveState?.startAt;
   useEffect(() => {
     if (active && uri && resumeAt) onResumeUsed(image);
