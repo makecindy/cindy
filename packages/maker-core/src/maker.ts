@@ -1883,21 +1883,26 @@ export class Maker {
     binaryPath: string | null;
     authReady: boolean;
     identity?: string;
+    binaryError?: 'engine_directory_unavailable';
   }> {
     const agent = this.agents[agentKind];
     if (!agent) {
       return { binaryReady: false, binaryPath: null, authReady: false };
     }
     let binaryPath: string | null = null;
+    let binaryError: 'engine_directory_unavailable' | undefined;
     try {
       binaryPath = agent.getBinaryPath() || null;
-    } catch {
-      binaryPath = null;
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENGINE_DIRECTORY_UNAVAILABLE') {
+        binaryError = 'engine_directory_unavailable';
+      }
     }
     if (options?.binaryOnly) {
       return {
         binaryReady: binaryPath !== null,
         binaryPath,
+        ...(binaryError && { binaryError }),
         authReady: false,
       };
     }
@@ -1905,6 +1910,7 @@ export class Maker {
     return {
       binaryReady: binaryPath !== null,
       binaryPath,
+      ...(binaryError && { binaryError }),
       authReady: auth.authenticated,
       identity: auth.identity,
     };
