@@ -11,11 +11,15 @@ export function heldCredentialError(what: string): Error {
   return new Error(heldCredentialMessage(what));
 }
 
+export function heldCredentialResponse(what: string): Response {
+  return new Response(JSON.stringify({ error: HOST_PROFILE_IN_USE_BY_DESKTOP, error_description: heldCredentialMessage(what) }),
+    { status: 503, headers: { 'content-type': 'application/json' } });
+}
+
 export function holdCredentialFetch<F extends (input: any, init?: any) => Promise<Response>>(fetchImpl: F, isProfileHeld: () => boolean, what: string): F {
   return (async (input: unknown, init?: unknown) => {
     if (!isProfileHeld()) return fetchImpl(input, init);
-    return new Response(JSON.stringify({ error: HOST_PROFILE_IN_USE_BY_DESKTOP, error_description: heldCredentialMessage(what) }),
-      { status: 503, headers: { 'content-type': 'application/json' } });
+    return heldCredentialResponse(what);
   }) as F;
 }
 

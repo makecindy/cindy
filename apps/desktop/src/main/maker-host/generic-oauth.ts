@@ -221,7 +221,12 @@ function removeGenericOAuthCredentialsReversibly(
   };
 }
 
-function resetGenericOAuthMemoryCache(): void {
+function resetGenericOAuthMemoryCache(providerId?: string): void {
+  if (providerId !== undefined) {
+    blobCache.delete(providerId);
+    loginGenerations.set(providerId, ++nextLoginGeneration);
+    return;
+  }
   blobCache.clear();
   refreshInFlight.clear();
   cacheGeneration = ++nextLoginGeneration;
