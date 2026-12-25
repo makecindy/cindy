@@ -264,8 +264,11 @@ test('one session hands off to a shared computer once at a time, including while
   await first;
   assert.match(await second, /already in progress/);
   state.beforeWrite = async () => {};
+  assert.equal(await core.handoff(SESSION, shared(core.admit(member(await pick()), ctx(new Set()))), check, signal), false);
+  state.grants.clear();
   await core.handoff(SESSION, shared(core.admit(member(await pick()), ctx(new Set()))), check, signal);
   assert.deepEqual(state.calls, [`${SESSION} share:a`, `${SESSION} share:a`]);
+  state.grants.clear();
   const releasing = Promise.withResolvers<void>();
   const released = Promise.withResolvers<void>();
   state.fail = true;
@@ -289,6 +292,7 @@ test('the handoff carries the engine and model frozen at admission with the stor
   assert.ok(Object.isFrozen(admitted.task));
   (context as { model: string }).model = 'claude-opus-5-6';
   await core.handoff(SESSION, admitted, check, signal);
+  state.grants.clear();
   for (const changed of [{ ...TASK, model: 'claude-opus-5-6' }, { ...TASK, agentKind: 'codex' }, null]) {
     const before = shared(core.admit(member(await pick()), ctx(new Set())));
     state.task = changed;
@@ -349,6 +353,23 @@ test('a shared member whose real session route is not proven is left out before 
   assert.equal(keyOf(await pick({ exclude: core.unreachable(config, READ) })), 'local');
   assert.deepEqual([...core.unreachable(config, { ...READ, sessionId: UNPROVEN })], [SHARE.key]);
   assert.deepEqual(state.calls, []);
+});
+
+test('a standing lease is continued without asking the owner again until the task, the proof or the lease changes, and leaving gives it back once', async t => {
+  const { core, state, pick, check } = await sharedFixture(t, [SHARE, LOCAL]);
+  const signal = new AbortController().signal;
+  const hand = async () => core.handoff(SESSION, shared(core.admit(member(await pick()), ctx(new Set(), { model: state.task!.model }))), check, signal);
+  assert.deepEqual([await hand(), await hand(), state.calls.length], [true, false, 1]);
+  state.task = { ...TASK, model: 'claude-sonnet-5-5' };
+  assert.deepEqual([await hand(), await hand(), state.calls.length], [true, false, 2]);
+  state.grants.clear();
+  assert.deepEqual([await hand(), state.calls.length, state.released.length], [true, 3, 0]);
+  core.leave(SESSION);
+  core.leave(SESSION);
+  core.leave('s-never');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([state.released, state.grants.size], [[`${SESSION} share:a`], 0]);
+  assert.deepEqual([await hand(), state.calls.length], [true, 4]);
 });
 
 test('a lease on a computer that is not proven to hold this task history is released and refused, and a proof lost after the handoff voids the authorization', async t => {

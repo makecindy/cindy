@@ -107,7 +107,7 @@ export interface ProviderExecutionSources {
   readBoundSubscriptionBelowReserve?(providerId: string, sessionId: string, model: string, reservePercent: number,
     nativeSessionId?: string | null): Promise<boolean | undefined>;
   recoveryLease?: ProviderGroupRecoveryLease;
-  shareHandoff?: Pick<ProviderGroupShareHandoff, 'unreachable' | 'admit' | 'handoff' | 'authorized' | 'release'>;
+  shareHandoff?: Pick<ProviderGroupShareHandoff, 'unreachable' | 'admit' | 'handoff' | 'authorized' | 'release' | 'leave'>;
 }
 
 export interface ProviderExecutionPorts extends ProviderExecutionSources {
@@ -345,7 +345,9 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         if (move.moved ? !isDeepStrictEqual(original, move.binding)
           : !isDeepStrictEqual(routeRow(fresh), confirmed) || !sameMember(original, before)) refused();
         located();
-        if (move.moved) confirmed = routeRow(fresh);
+        if (!move.moved) return;
+        confirmed = routeRow(fresh);
+        ports.shareHandoff?.leave(id);
       }
       const turn = config && relocate ? continuity.open({
         sessionId: id, providerId, config, agentKind, model, pick: { reservePercent, ...scoped },
@@ -504,12 +506,12 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
             route.apiConnectionId = account.apiConnectionId;
           }
           selected();
-          const check = () => { selected(); account?.dispatch(); if (admission) ports.shareHandoff!.authorized(id, admission); };
+          const permitted = () => { if (admission) ports.shareHandoff!.authorized(id, admission); };
+          const check = () => { selected(); account?.dispatch(); permitted(); };
           let sent = false, lost: { kind: 'not-started'; error: unknown } | null = null;
           if (admission) {
             try {
-              await ports.shareHandoff!.handoff(id, admission, selected, AbortSignal.any([signal, stopping.signal]));
-              leased = true;
+              leased = await ports.shareHandoff!.handoff(id, admission, selected, AbortSignal.any([signal, stopping.signal]));
             } catch (error) {
               lost = { kind: 'not-started', error };
             }
@@ -520,6 +522,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
               await bindings.writeProviderGroupBinding(id, { providerId, memberKey }, Date.now(), () => {
                 write();
                 target.assertCurrent();
+                permitted();
                 if (!isDeepStrictEqual(groups.readProviderGroup(providerId), config)
                   || bindings.isProviderGroupReleased(id, { providerId })) refused();
               }, expected);
@@ -527,7 +530,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
               if (expected?.providerId !== providerId || expected.memberKey !== memberKey || expected.groupDeviceId) refused();
             }
             selected();
-            await target.persistRoute(selected);
+            await target.persistRoute(() => { selected(); permitted(); });
             await verifyRoute({ ...row, providerId: route.providerId, agentDeviceId: route.agentDeviceId });
             confirmed = routeRow(route);
             check();
@@ -543,12 +546,12 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           });
           if (result.kind === 'completed') {
             if (!sent) refused();
+            kept = true;
             receipt();
             continuity.settled(id);
             input.registerReplyCheck(() => { try { receipt(); return true; } catch { return false; } });
             if (account && !ports.held() && ports.holdGeneration() === generation) account.success();
             receipt();
-            kept = true;
             return result.result;
           }
           if (result.kind !== 'not-started') refused();
@@ -581,6 +584,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           const eligible = await ports.isEligible(id, failure(signals));
           current();
           if (!eligible) throw result.error;
+          leased ||= !!admission && !lost;
           excluded.add(route.memberKey);
           router.markTried(id, route.memberKey);
           if (decision.cool) cool(route.memberKey, decision, signals);
@@ -708,6 +712,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         || fresh.providerId !== move.route.providerId || fresh.agentDeviceId !== move.route.agentDeviceId) refused();
       expected = bindings.readProviderGroupBinding(id);
       if (!isDeepStrictEqual(expected, move.binding)) refused();
+      ports.shareHandoff?.leave(id);
       return proceed();
     } catch {
       return handBack();

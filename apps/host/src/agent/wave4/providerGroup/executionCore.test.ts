@@ -1904,7 +1904,7 @@ test('a reachable shared member is handed off once for a local task and a same-a
     [null, [`${SHARE.key}@share:a`, 'local@here'], 'local', 1, 1]);
 });
 
-test('a model, engine, hold, owner or abort change during the handoff ends the turn with the lease released, the task unbound and nothing dispatched', async t => {
+test('a model, engine, hold, group or abort change during the handoff ends the turn with the lease released, the task unbound and nothing dispatched', async t => {
   type Group = Awaited<ReturnType<typeof sharedGroup>>;
   const update = (f: Group, values: object) => { f.db.update(sessions).set(values).where(eq(sessions.id, f.id)).run(); };
   const changes: Record<string, (f: Group) => unknown> = {
@@ -2125,7 +2125,7 @@ test('with the real executor a revoke between the dispatch and its send stops th
   assert.deepEqual([sent, f.sys!.executor.authorization(f.id, SHARE_X.key), f.peers!.machines.get('exec-1')!.state.starts], [false, null, 0]);
 });
 
-test('the next turn of a task on a real shared computer keeps the same computer, and history proven elsewhere or a different granted computer is refused with the lease released', async t => {
+test('the next turn of a task on a real shared computer continues the open conversation on the same lease, a dead link asks the owner again, and a computer without the proven history is refused and released', async t => {
   const history = { device: 'exec-1' as string | null, asked: [] as (string | null)[] };
   const proof = (_target: ProviderGroupShareTarget, sessionId: string, device: string | null) => {
     assert.ok(sessionId);
@@ -2133,27 +2133,109 @@ test('the next turn of a task on a real shared computer keeps the same computer,
     return device === null || device === history.device;
   };
   const f = await sharedGroup(t, [SHARE_X], undefined, { shareExecutor: 'real', routeReady: proof });
-  const first = await f.run(f.turn);
-  assert.deepEqual([first.error, first.device], [null, `share:${PEER_SHARE}`]);
-  const next = async () => f.run({ ...f.turn, row: await f.row(), phase: 'continue' });
-  const second = await next();
-  assert.deepEqual([second.error, second.routes.length, second.binding], [null, 2, SHARE_X.key]);
-  assert.deepEqual(f.peers!.ledger.allocations.map(row => row.preferredExecutorDeviceId ?? null), [null, 'exec-1']);
-  assert.deepEqual([f.peers!.ledger.releases.length, f.sys!.executor.authorization(f.id, SHARE_X.key)?.executorDeviceId, new Set(history.asked)],
-    [0, 'exec-1', new Set([null, 'exec-1'])]);
+  const peers = f.peers!, sys = f.sys!;
+  const say = async (runId: string, content: string) => sys.outbound.send(f.id, [{ type: 'user', content }], { runId });
+  const runId = await f.core.execute(f.turn, async (route, send) => {
+    const run = await sys.outbound.start(peers.startFor(PEER_SHARE, f.id, outboundPayload(f.id), route.memberKey));
+    send();
+    await say(run.runId, 'first');
+    return accepted(run.runId);
+  });
+  assert.equal(await f.core.execute({ ...f.turn, row: await f.row(), phase: 'continue' }, async (_route, send) => {
+    send();
+    await say(runId, 'second');
+    return accepted('same conversation');
+  }), 'same conversation');
+  const there = peers.machines.get('exec-1')!.state;
+  assert.deepEqual([there.starts, there.sends.length, peers.seen.closed, peers.ledger.allocations.length, peers.ledger.releases.length], [1, 2, [], 1, 0]);
+  assert.deepEqual([f.binding()?.memberKey, new Set(history.asked)], [SHARE_X.key, new Set([null, 'exec-1'])]);
+  await sys.outbound.close(f.id);
 
-  history.device = 'exec-2';
+  const next = async () => f.run({ ...f.turn, row: await f.row(), phase: 'continue' });
+  peers.rebuild(peers.peerOf('exec-1', PEER_SHARE));
+  assert.equal((await next()).error, null);
+  assert.deepEqual([peers.ledger.allocations.length, sys.executor.authorization(f.id, SHARE_X.key)?.executorDeviceId], [2, 'exec-1']);
+
+  peers.ledger.executorFor = OWNER_DEVICE;
+  peers.rebuild(peers.peerOf('exec-1', PEER_SHARE));
   const elsewhere = await next();
   assert.match(elsewhere.error!, /no proven session route or history/);
-  assert.deepEqual([elsewhere.routes.length, elsewhere.binding, elsewhere.device, f.sys!.executor.authorization(f.id, SHARE_X.key), f.peers!.ledger.slots.size],
-    [2, SHARE_X.key, `share:${PEER_SHARE}`, null, 0]);
+  assert.deepEqual([elsewhere.routes.length, elsewhere.binding, elsewhere.device, sys.executor.authorization(f.id, SHARE_X.key), peers.ledger.slots.size],
+    [1, SHARE_X.key, `share:${PEER_SHARE}`, null, 0]);
+});
 
-  history.device = 'exec-1';
-  assert.equal((await next()).routes.length, 3);
-  f.peers!.ledger.executorFor = OWNER_DEVICE;
-  const moved = await next();
-  assert.ok(moved.error);
-  assert.deepEqual([moved.routes.length, moved.binding, f.sys!.executor.authorization(f.id, SHARE_X.key), f.peers!.ledger.slots.size], [3, SHARE_X.key, null, 0]);
+test('a turn that already ran on the shared computer keeps its lease when the turn is stopped or the controlling device is lost before the receipt', async t => {
+  const losses: Record<string, (f: Awaited<ReturnType<typeof sharedGroup>>) => void> = {
+    'a stopped turn': f => { f.abort.abort(new Error('turn stopped')); },
+    'a lost controlling device': f => { f.state.deviceRevoked = true; },
+  };
+  for (const [name, lose] of Object.entries(losses)) {
+    const f = await sharedGroup(t, [SHARE, LOCAL], undefined, { shareExecutor: 'reachable' });
+    await assert.rejects(runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel },
+      () => f.core.execute({ ...f.turn, source: getDeviceLinkInvokeContext() }, async (_route, send) => {
+        send();
+        lose(f);
+        return accepted('already running there');
+      })), Error, name);
+    assert.deepEqual([f.state.share.calls.length, f.state.share.releases, f.state.share.grants.size], [1, [], 1], name);
+  }
+});
+
+test('a later turn that cannot be sent leaves the standing lease alone, and moving the task off the shared computer gives it back once', async t => {
+  const open = async () => {
+    const f = await sharedGroup(t, [SHARE, LOCAL], undefined, { shareExecutor: 'reachable' });
+    assert.equal((await f.run(f.turn)).error, null);
+    const again = async (first?: () => unknown, phase: 'continue' | 'retry' = 'continue') => {
+      const attempts: string[] = [];
+      const error = await f.core.execute({ ...f.turn, row: await f.row(), phase }, async (route, send) => {
+        attempts.push(route.memberKey!);
+        if (attempts.length === 1 && first) return first() as never;
+        send();
+        return accepted(route.memberKey!);
+      }).then(() => null, (failure: Error) => failure.message);
+      return { error, attempts, binding: f.binding()?.memberKey, calls: f.state.share.calls.length, releases: f.state.share.releases.length };
+    };
+    return { ...f, again };
+  };
+  const stopped = await open();
+  assert.deepEqual(await stopped.again(() => { throw new Error('dispatch lost'); }),
+    { error: 'dispatch lost', attempts: [SHARE.key], binding: SHARE.key, calls: 1, releases: 0 });
+  assert.deepEqual(await stopped.again(), { error: null, attempts: [SHARE.key], binding: SHARE.key, calls: 1, releases: 0 });
+
+  const limitedThere = await open();
+  assert.deepEqual(await limitedThere.again(() => limited), { error: null, attempts: [SHARE.key, 'local'], binding: 'local', calls: 1, releases: 1 });
+
+  const retried = await open();
+  assert.deepEqual(await retried.again(() => limited, 'retry'), { error: null, attempts: [SHARE.key, 'local'], binding: 'local', calls: 1, releases: 1 });
+
+  const cooling = await open();
+  cooling.core.runtime.router.markCooling('anthropic', SHARE.key, Date.now() + 60 * 60_000, 'claude-fable-5-2');
+  assert.deepEqual(await cooling.again(), { error: null, attempts: ['local'], binding: 'local', calls: 1, releases: 1 });
+
+  const failed = await open();
+  const run = hooked();
+  await failed.core.onTurnError(failed.id, LIMIT, 7, run.hooks);
+  assert.deepEqual([run.calls, failed.binding()?.memberKey, failed.state.share.releases.length, failed.state.share.grants.size], [['continuing'], 'local', 1, 0]);
+});
+
+test('an engine, model, link or share change while the binding or the route is being written leaves neither of them on the shared computer', async t => {
+  type Group = Awaited<ReturnType<typeof sharedGroup>>;
+  const changes: Record<string, (f: Group) => void> = {
+    'a changed model': f => { f.db.update(sessions).set({ model: 'claude-opus-5-6' }).where(eq(sessions.id, f.id)).run(); },
+    'a changed engine': f => { f.db.update(sessions).set({ agentKind: 'codex' }).where(eq(sessions.id, f.id)).run(); },
+    'a rebuilt executor link': f => { f.peers!.rebuild(f.peers!.peerOf('exec-1', PEER_SHARE)); },
+    'a revoked share': f => { f.peers!.share.shared = false; },
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    for (const when of ['beforeBindingWrite', 'afterBindingWrite'] as const) {
+      const f = await sharedGroup(t, [SHARE_X, LOCAL], undefined, { shareExecutor: 'real' });
+      f.state[when] = () => { change(f); };
+      const ran = await f.run(f.turn);
+      assert.ok(ran.error, `${name} ${when}`);
+      assert.deepEqual([ran.routes, ran.binding, ran.device, f.sys!.executor.authorization(f.id, SHARE_X.key)],
+        [[], when === 'beforeBindingWrite' ? null : SHARE_X.key, null, null], `${name} ${when}`);
+    }
+  }
 });
 
 test('two concurrent turns of one task reach the real owner once and only the first one runs there', async t => {
