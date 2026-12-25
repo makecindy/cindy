@@ -219,6 +219,7 @@ function createStandbyHarness(options: {
     getStandbyService: () => service,
     hasEmbeddedState: () => Boolean(embedded.controller.state),
     embeddedPeer: () => embedded.controller.state?.peer ?? null,
+    embeddedLeases: () => embedded.controller.activeLeases.map(({ lease, peer }) => ({ lease, peer })),
     hasEmbeddedLease: (lease) => embedded.controller.hasLease(lease),
     requestEmbedded,
     stopEmbeddedForTakeover: async () => {
@@ -1031,6 +1032,43 @@ describe('multi-display standby routing', () => {
     await expect(h.embedded.controller.request('new-peer', {
       op: 'heartbeat', lease: replacement.lease,
     })).resolves.toMatchObject({ controlling: true });
+  });
+
+  it.each([
+    { name: 'new peer', peer: 'new-peer' },
+    { name: 'same peer reconnect', peer: 'daemon-peer' },
+    { name: 'live screen', peer: 'screen-peer', screen: { plugin: 'sim', id: 'UDID-1' } },
+  ])('does not stop an embedded $name created after daemon lock starts', async ({ peer, screen }) => {
+    const h = createStandbyHarness({ platform: 'darwin' });
+    const daemon = createEmbeddedHarness({ platform: 'darwin' });
+    const daemonLease = await daemon.controller.request('daemon-peer', {
+      op: 'start', displayId: '1', control: true, lockOnExit: true,
+    }) as { lease: string };
+    h.setDaemonActive({ lease: daemonLease.lease, peer: 'daemon-peer' });
+
+    let entered!: () => void;
+    let releaseLock!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+    daemon.lockScreen.mockImplementationOnce(async () => {
+      entered();
+      return new Promise<void>((resolve) => { releaseLock = resolve; });
+    });
+    h.requestDesktop.mockImplementation((requestPeer, request) => daemon.controller.request(requestPeer, request));
+
+    const forceStop = h.route('admin', { op: 'forceStop', lockScreen: true }, 'relay');
+    await enteredPromise;
+    const replacement = h.embedded.controller.request(peer, {
+      op: 'start', displayId: '1', control: true, ...(screen ? { screen } : {}),
+    }) as Promise<{ lease: string }>;
+    releaseLock();
+
+    await expect(forceStop).resolves.toEqual({ stopped: 1, locked: true });
+    const lease = await replacement;
+    await expect(h.embedded.controller.request(peer, {
+      op: 'heartbeat', lease: lease.lease,
+    })).resolves.toMatchObject({ controlling: true });
+    expect(daemon.lockScreen).toHaveBeenCalledOnce();
+    expect(h.embedded.lockScreen).not.toHaveBeenCalled();
   });
 
   it('propagates daemon auth/disabled errors on sessions and forceStop instead of falling back as victim peer', async () => {
