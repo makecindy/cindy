@@ -2825,6 +2825,12 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       const canActionMessage = !selectedImages && !queued && message.kind === 'message' && !message.deleted;
       const quotable = canActionMessage && !readOnlyGroup && !!onReply && isMobileGroupMessageQuotable(message, threadRootId);
       const canReact = canActionMessage && !readOnlyGroup && !!onReact && online;
+      const fallbackEntryMode: BotGroupChatMode = group.chatMode === 'topic' ? 'topic' : 'standard';
+      const messageEntryMode = !threadRootId && group.conversationKind !== 'direct'
+        ? (timelineEntryModes.get(message.id) ?? fallbackEntryMode)
+        : fallbackEntryMode;
+      const topicCardMode = messageEntryMode === 'topic' && !threadRootId && !message.threadRootId && group.conversationKind !== 'direct'
+        && message.kind === 'message' && !message.threadShare && !message.chatModeChange;
       const openMessageMenu = (anchorRect?: BotGroupMessageAnchorRect) => {
         if (!canActionMessage) return;
         const authorMember = message.authorBotId ? memberById.get(message.authorBotId) : undefined;
@@ -2838,7 +2844,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
         );
         setMenuTarget({
           message,
-          align: ownMessage ? 'right' : 'left',
+          align: ownMessage && !topicCardMode ? 'right' : 'left',
           anchorRect,
           canReact,
           readOnly: readOnlyGroup,
@@ -2871,10 +2877,6 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       const key = rowKey(message.id);
       const selectable = selectedImages && !queued && message.kind === 'message' && !message.deleted
         && (!message.threadShare || message.threadShare.status === 'available');
-      const fallbackEntryMode: BotGroupChatMode = group.chatMode === 'topic' ? 'topic' : 'standard';
-      const messageEntryMode = !threadRootId && group.conversationKind !== 'direct'
-        ? (timelineEntryModes.get(message.id) ?? fallbackEntryMode)
-        : fallbackEntryMode;
       const previousEntryMode = previous && !threadRootId && group.conversationKind !== 'direct'
         ? (timelineEntryModes.get(previous.id) ?? fallbackEntryMode)
         : null;
@@ -2889,8 +2891,6 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
         && previousEntryMode !== messageEntryMode
         ? messageEntryMode
         : null;
-      const topicCardMode = messageEntryMode === 'topic' && !threadRootId && !message.threadRootId && group.conversationKind !== 'direct'
-        && message.kind === 'message' && !message.threadShare && !message.chatModeChange;
       const threadEntryNode = !topicCardMode && canActionMessage && onOpenThread && !message.threadRootId && !message.threadShare && (message.replyCount ?? 0) > 0
         ? <BotGroupThreadEntry message={message} identityFor={identityFor} onPress={() => onOpenThread(message)} />
         : null;
