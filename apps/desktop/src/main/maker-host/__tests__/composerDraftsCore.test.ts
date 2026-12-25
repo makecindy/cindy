@@ -636,6 +636,39 @@ describe('composerDraftsCore', () => {
     expect(() => makeStore().getAllProtectedMediaUrlsSync()).toThrow();
   });
 
+  it('returns live non-new draft session keys synchronously and fails closed on unreadable draft files', async () => {
+    let clock = 1_700_000_000_000;
+    const store = makeStore({ now: () => clock });
+    expect(store.getProtectedDraftSessionKeysSync({ requireOwner: true })).toEqual([]);
+
+    await store.mutate({ op: 'setText', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, text: 'new task' }, { caller: 'local' });
+    await store.mutate({ op: 'setText', sessionKey: 'sess-text', text: 'hello' }, { caller: 'remote', sourceDeviceId: 'phone-1' });
+    await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-attach',
+        attachment: { id: 'att-1', name: 'photo.png', mimeType: 'image/png', size: 4096, ext: '.png', category: 'image', mediaUrl: BLOB_A },
+      },
+      { caller: 'local' },
+    );
+    expect(new Set(store.getProtectedDraftSessionKeysSync({ requireOwner: true }))).toEqual(new Set(['sess-text', 'sess-attach']));
+    expect(new Set(store.getProtectedDraftSessionKeysSync({ requireOwner: true }))).toEqual(new Set(['sess-text', 'sess-attach']));
+
+    await store.mutate({ op: 'clear', sessionKey: 'sess-text' }, { caller: 'local' });
+    expect(store.getProtectedDraftSessionKeysSync({ requireOwner: true })).toEqual(['sess-attach']);
+
+    clock += COMPOSER_DRAFT_TTL_MS + 1;
+    expect(store.getProtectedDraftSessionKeysSync({ requireOwner: true })).toEqual([]);
+
+    const file = path.join(tmpDir, owner, 'composer-drafts.json');
+    await fs.writeFile(file, '{corrupt');
+    expect(() => store.getProtectedDraftSessionKeysSync({ requireOwner: true })).toThrow();
+
+    expect(() => makeStore({ hasDataOwner: () => false }).getProtectedDraftSessionKeysSync({ requireOwner: true })).toThrow(
+      'Draft session protection requires an active account',
+    );
+  });
+
   it('clears stale richDoc when mobile updates plain text and keeps richDoc on same text', async () => {
     const store = makeStore();
     await store.mutate(

@@ -3,7 +3,7 @@ import type { BrowserCommentDraftItem } from '@/lib/browserComments';
 import type { ChatQuote } from '@/lib/chatQuotes';
 import type { PermissionMode } from '@/lib/userPreferences.types';
 import type { BotGroupTrackedMention } from '@cindy/maker-shared/botGroupMentions';
-import type { BotGroupQuoteView } from '../../shared/botGroupChat';
+import type { BotGroupQuoteView, BotGroupSelectionQuote } from '../../shared/botGroupChat';
 import {
   appendQuoteToComposerDocument,
   prependLegacyQuotesToComposerDocument,
@@ -60,6 +60,7 @@ export interface ComposerDraft {
   focusAtEnd?: boolean;
   quotes?: ChatQuote[];
   botGroupQuote?: BotGroupQuoteView;
+  botGroupSelectionQuotes?: readonly BotGroupSelectionQuote[];
   botGroupTopicTitle?: string;
   botGroupMentions?: BotGroupTrackedMention[];
   browserComments?: BrowserCommentDraftItem[];
@@ -824,7 +825,7 @@ export function draftHasContent(draft: ComposerDraft | undefined): boolean {
   if (!draft) return false;
   if (draft.attachments.length > 0) return true;
   if (draft.quotes && draft.quotes.length > 0) return true;
-  if (draft.botGroupQuote || draft.botGroupTopicTitle?.trim()) return true;
+  if (draft.botGroupQuote || draft.botGroupSelectionQuotes?.length || draft.botGroupTopicTitle?.trim()) return true;
   if (draft.browserComments && draft.browserComments.length > 0) return true;
   return tiptapDocHasContent(draft.text);
 }

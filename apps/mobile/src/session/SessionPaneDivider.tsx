@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PanResponder, StyleSheet, View } from 'react-native';
 import { runOnJS } from 'react-native-reanimated';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
@@ -24,14 +24,34 @@ type PaneResize = {
   bottom: number;
   bounds: { min: number; max: number } | null;
   onResize(width: number): void;
+  onResizeStart?: () => void;
+  onResizeEnd?: (width: number) => void;
+  onResizeCancel?: () => void;
+  onCollapse?: (restoreWidth: number) => void;
+  collapseThreshold?: number;
   elastic?: { onStretch(overflow: number): void; onSettle(): void };
 };
 
-export function useSessionPaneDivider({ enabled, width, left, getLeft, top, bottom, bounds, onResize, elastic }: PaneResize) {
+export function useSessionPaneDivider({
+  enabled,
+  width,
+  left,
+  getLeft,
+  top,
+  bottom,
+  bounds,
+  onResize,
+  onResizeStart,
+  onResizeEnd,
+  onResizeCancel,
+  onCollapse,
+  collapseThreshold,
+  elastic,
+}: PaneResize) {
   const { t } = useTranslation();
   const [dragging, setDragging] = useState(false);
-  const latest = useRef({ width, bounds, onResize, elastic });
-  latest.current = { width, bounds, onResize, elastic };
+  const latest = useRef({ width, bounds, onResize, onResizeStart, onResizeEnd, onResizeCancel, onCollapse, collapseThreshold, elastic });
+  latest.current = { width, bounds, onResize, onResizeStart, onResizeEnd, onResizeCancel, onCollapse, collapseThreshold, elastic };
   const active = enabled && !!bounds;
   const anchor = useRef({ left, top, bottom });
   if (!dragging) anchor.current = { left, top, bottom };
@@ -41,22 +61,65 @@ export function useSessionPaneDivider({ enabled, width, left, getLeft, top, bott
     let running = false;
     const resize = (next: number) => {
       const { bounds: range, onResize: report, elastic: spring } = latest.current;
-      if (!range) return;
+      if (!range) return null;
       const clamped = Math.max(range.min, Math.min(range.max, next));
-      report(Math.round(clamped));
+      const rounded = Math.round(clamped);
+      report(rounded);
       spring?.onStretch(next - clamped);
+      return rounded;
     };
     const finish = () => {
       latest.current.elastic?.onSettle();
       setDragging(false);
     };
     return {
-      start() { initial = latest.current.width; running = true; setDragging(true); },
+      start() {
+        if (!latest.current.bounds) return;
+        initial = latest.current.width;
+        running = true;
+        setDragging(true);
+        latest.current.onResizeStart?.();
+      },
       move(dx: number) { if (running) resize(initial + dx); },
-      end(dx: number) { if (!running) return; resize(initial + dx); running = false; finish(); },
-      cancel() { if (!running) return; resize(initial); running = false; finish(); },
+      end(dx: number) {
+        if (!running) return;
+        const {
+          bounds: range,
+          onCollapse: collapse,
+          collapseThreshold: threshold,
+          onResizeEnd: commit,
+          onResizeCancel: cancelResize,
+        } = latest.current;
+        if (!range) {
+          running = false;
+          cancelResize?.();
+          finish();
+          return;
+        }
+        const raw = initial + dx;
+        if (collapse && typeof threshold === 'number' && raw < threshold) {
+          running = false;
+          collapse(initial);
+          finish();
+          return;
+        }
+        const settled = resize(raw);
+        running = false;
+        if (settled !== null) commit?.(settled);
+        finish();
+      },
+      cancel() {
+        if (!running) return;
+        running = false;
+        if (latest.current.bounds) resize(initial);
+        latest.current.onResizeCancel?.();
+        finish();
+      },
     };
   }, []);
+  useEffect(() => {
+    if (!active) drag.cancel();
+  }, [active, drag]);
   const gesture = useMemo(() => Gesture.Pan().enabled(active)
     .hitSlop(getLeft ? { top: -band.top, bottom: -band.bottom }
       : { left: -Math.max(0, band.left - PANE_DIVIDER_BAND / 2), width: PANE_DIVIDER_BAND, top: -band.top, bottom: -band.bottom })
@@ -88,7 +151,11 @@ export function useSessionPaneDivider({ enabled, width, left, getLeft, top, bott
     accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
     onAccessibilityAction={({ nativeEvent }) => {
       const direction = nativeEvent.actionName === 'increment' ? 1 : nativeEvent.actionName === 'decrement' ? -1 : 0;
-      if (direction) onResize(Math.max(bounds.min, Math.min(bounds.max, width + direction * spacing.xl)));
+      if (direction) {
+        const next = Math.max(bounds.min, Math.min(bounds.max, width + direction * spacing.xl));
+        onResize(next);
+        onResizeEnd?.(next);
+      }
     }}
     style={[styles.edge, { left: left - PANE_DIVIDER_BAND / 2, top, bottom }]} /> : null;
   return { gesture, edge, rowInset: active ? PANE_DIVIDER_BAND / 2 : 0 };

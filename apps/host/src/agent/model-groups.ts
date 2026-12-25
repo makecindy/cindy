@@ -1,3 +1,4 @@
+import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq } from 'drizzle-orm';
 import type { ProviderView } from '@cindy/model-providers';
@@ -42,14 +43,17 @@ import {
   type ModelGroupHandlersPorts,
 } from '../../../desktop/src/main/model-groups/handlersCore.js';
 import { scopedWindowApplies, type ModelGroupLocalSubscriptionQuota } from '../../../desktop/src/main/model-groups/resolver.js';
+import { resolveModelGroupWithRemoteRecheck } from '../../../desktop/src/main/model-groups/remoteRecheckCore.js';
 import type { ModelGroupRouteNotePorts } from '../../../desktop/src/main/model-groups/routeNote.js';
 import { createModelGroupRuntime, type ModelGroupRuntimePorts } from '../../../desktop/src/main/model-groups/runtimeCore.js';
 import {
   bindModelGroupSession,
+  isModelGroupSessionBound,
   peekModelGroupSessionBinding,
   projectModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
   readModelGroupBindingForDispatch,
+  readModelGroupSessionBindingRevision,
   readScheduledBaselineModelGroupState,
   subscribeModelGroupSessionBindings,
 } from '../../../desktop/src/main/model-groups/sessionBindings.js';
@@ -256,6 +260,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
   });
 
   const runtime = createModelGroupRuntime({
+    readSourceDisableOverrides: () => readModelDisableOverrides(),
     scope: () => activeOwnerScopeKey(),
     localViews: () => ports.listProviderViews(),
     localAgents: () => ports.listLocalAgents(),
@@ -337,6 +342,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const sessionStart = createModelGroupSessionStart({
     resolve: (request, limits) => runtime.resolver.resolve(request, limits),
+    resolveForStart: (request) => resolveModelGroupWithRemoteRecheck(runtime, request),
     discardDecision: id => runtime.resolver.discard(id),
     commit: (decisionId) => {
       try {
@@ -346,10 +352,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       }
     },
     bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
-    isBound: (sessionId, groupId) => {
-      const binding = peekModelGroupSessionBinding(sessionId);
-      return Boolean(binding && (!groupId || (binding.selection.type === 'route' && binding.selection.id === groupId)));
-    },
+    isBound: (...args) => isModelGroupSessionBound(...args),
+    bindingRevision: sessionId => readModelGroupSessionBindingRevision(sessionId),
     recordFailure: (target, options) => {
       const scope = activeOwnerScopeKey();
       if (options?.unavailableDeviceId) {
@@ -585,6 +589,14 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     readAutoSwitchMode,
     readFallbackCandidate,
     readBeforeSendSessionRow,
+    async isChannelBoundSourceDisabled(sessionId: string): Promise<boolean> {
+      const row = await readBeforeSendSessionRow(sessionId);
+      if (!row || row.scheduledModelBaseline || !row.providerId || !row.model
+        || (row.agentKind !== 'cc' && row.agentKind !== 'codex' && row.agentKind !== 'pi' && row.agentKind !== 'acp')) return false;
+      return runtime.isBoundSourceDisabled(sessionId, {
+        ...row, agentKind: row.agentKind, providerId: row.providerId, model: row.model,
+      });
+    },
     evaluateTurnRouting: runtime.evaluateTurnRouting,
     resolveBoundScheduleModelGroup,
     pickModelGroupRoute: runtime.pickModelGroupRoute,
