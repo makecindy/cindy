@@ -599,6 +599,18 @@ export function createAgentIslandUserPromptRollbackToken(
   };
 }
 
+export function dismissAgentIslandRollbackInteraction(
+  state: AgentIslandState,
+  token: AgentIslandUserPromptRollbackToken,
+  requestId: string,
+  now: number,
+): void {
+  if (!token.session) return;
+  const sessions = new Map([[token.sessionId, token.session]]);
+  dismissPendingInteraction({ ...state, sessions }, token.session, requestId, now, { requirePending: true });
+  token.session = sessions.get(token.sessionId) ?? null;
+}
+
 export function rollbackAgentIslandUserPrompt(
   state: AgentIslandState,
   token: AgentIslandUserPromptRollbackToken,
@@ -1825,6 +1837,14 @@ export function buildLocalAgentIslandTaskOverview(
   return visibleOverviewSessions(state, now, companionChats, { applySidebarVisibility: false })
     .filter((session) => session.sourceDeviceId === null && !session.groupChat)
     .map(toSnapshot);
+}
+
+export function buildRestoredUnreadTaskOverview(state: AgentIslandState, now: number): AgentIslandSessionSnapshot[] {
+  return Array.from(state.remoteUnreadTerminals.values())
+    .filter((unread) => !state.sessions.has(unread.sessionId) && (unread.phase === 'completed'
+      ? unread.lastActivityAt + AGENT_ISLAND_COMPLETED_RETENTION_MS > now
+      : !isExpiredErrorUnreadTerminal(unread, now)))
+    .map(toRemoteUnreadSnapshot);
 }
 
 function visibleOverviewSessions(

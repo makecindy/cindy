@@ -148,7 +148,7 @@ it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a re
 
 describe('companion default model hint', () => {
   const unknown = '[MODEL_CONTEXT_USAGE_UNKNOWN] The context cannot be verified';
-  const show = async (locale: keyof typeof locales, error: string, surface: 'live' | 'tail', props: { sessionSource?: string; deviceLinkDeviceId?: string }) => {
+  const show = async (locale: keyof typeof locales, error: string, surface: 'live' | 'tail', props: { sessionSource?: string; deviceLinkDeviceId?: string; remoteHostId?: string; agentDeviceId?: string }) => {
     const i18n = createInstance();
     await i18n.init({ lng: locale, resources: { [locale]: { translation: locales[locale] } } });
     const { container } = render(<MemoryRouter><I18nextProvider i18n={i18n}>{surface === 'tail'
@@ -160,32 +160,43 @@ describe('companion default model hint', () => {
   };
 
   it.each(SUPPORTED_LOCALES)('follows the original notice and names the real settings path in %s', async locale => {
-    const { ipcError, settings } = locales[locale];
+    const { ipcError, settings, bots } = locales[locale];
     for (const surface of ['live', 'tail'] as const) {
       const companion = await show(locale, unknown, surface, { sessionSource: 'bot' });
       const ordinary = await show(locale, unknown, surface, { sessionSource: 'desktop' });
       const [before, hint] = companion.text.split(ipcError.MODEL_CONTEXT_USAGE_UNKNOWN);
       expect(before).toBe('');
       expect(hint).toContain(`${settings.tabs.providers} → ${settings.tabs.modelGroups}`);
+      expect(hint).toContain(bots.lifecycle.restart);
       expect(hint).not.toMatch(/\{\{|chat\.errorBanner/);
       expect(ordinary.text).toContain(ipcError.MODEL_CONTEXT_USAGE_UNKNOWN);
       expect(ordinary.text).not.toContain('→');
+      expect(ordinary.text).not.toContain(bots.lifecycle.restart);
       expect(companion.buttons).toEqual(ordinary.buttons);
     }
   });
 
   it('uses the approved Chinese sentence', async () => {
     expect((await show('zh-CN', unknown, 'live', { sessionSource: 'bot' })).text)
-      .toContain(`${zhCN.ipcError.MODEL_CONTEXT_USAGE_UNKNOWN}。如果刚改过伙伴的默认模型，可在「模型供应商 → 智能路由」里改回原模型。`);
+      .toContain(`${zhCN.ipcError.MODEL_CONTEXT_USAGE_UNKNOWN}。如果刚改过伙伴的默认模型，可在「模型供应商 → 智能路由」里改回原模型。若仍无法切换，请到伙伴设置里选择「重启伙伴」重建上下文（历史记录和待发消息会保留，失败的待切换模型选择会被清理），重启后重新选择可用或上下文窗口较小的模型再发送。`);
   });
 
   it('is only shown for a companion on this computer, not on another of the user\'s devices', async () => {
+    const remoteCases = [
+      { sessionSource: 'bot', deviceLinkDeviceId: 'other-computer' },
+      { sessionSource: 'bot', remoteHostId: 'ssh-other-computer' },
+      { sessionSource: 'bot', agentDeviceId: 'other-computer' },
+    ];
     for (const surface of ['live', 'tail'] as const) {
       const local = await show('zh-CN', unknown, surface, { sessionSource: 'bot' });
-      const remote = await show('zh-CN', unknown, surface, { sessionSource: 'bot', deviceLinkDeviceId: 'other-computer' });
       expect(local.text).toContain('智能路由');
-      expect(remote.text).toContain(zhCN.ipcError.MODEL_CONTEXT_USAGE_UNKNOWN);
-      expect(remote.text).not.toContain('智能路由');
+      expect(local.text).toContain('重启伙伴');
+      for (const props of remoteCases) {
+        const remote = await show('zh-CN', unknown, surface, props);
+        expect(remote.text).toContain(zhCN.ipcError.MODEL_CONTEXT_USAGE_UNKNOWN);
+        expect(remote.text).not.toContain('智能路由');
+        expect(remote.text).not.toContain('重启伙伴');
+      }
     }
   });
 

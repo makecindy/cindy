@@ -2191,6 +2191,8 @@
       "tasks": "Sessions",
       "tokenUnit": "tokens",
       "noTasksToday": "No sessions yet today",
+      "pinPanel": "Pin card",
+      "unpinPanel": "Unpin card",
       "tabUnread": "Unread",
       "tabOngoing": "In progress",
       "tabUsage": "Today’s usage",
@@ -2725,21 +2727,13 @@
         "width": "Content width",
         "hint": "A share of the space between the chat margins. Narrow panes adjust automatically."
       },
+      "selectionMenuPlacement": {
+        "label": "Text selection menu position",
+        "auto": "Automatic",
+        "below": "Prefer below"
+      },
       "title": "Appearance",
       "modeLabel": "Appearance Mode",
-      "limitedAppearance": {
-        "label": "Interface effects",
-        "mascot": "Holiday cat",
-        "options": {
-          "off": "None",
-          "christmas": "White Christmas"
-        },
-        "menu": {
-          "hideMascot": "Hide cat",
-          "closeAll": "Turn everything off",
-          "openSettings": "Open appearance settings"
-        }
-      },
       "appIcon": {
         "label": "Dock icon",
         "description": "Choose the icon the app uses in the Dock",
@@ -3071,6 +3065,12 @@
           "label": "Show privacy screen after",
           "hint": "How long nobody touches the keyboard or mouse before the privacy screen appears. Defaults to the system’s display-off time.",
           "system": "Display-off time"
+        },
+        "appearance": {
+          "label": "Privacy screen appearance",
+          "hint": "Default shows the illustration, logo, and status. Solid black shows only a black screen.",
+          "default": "Default",
+          "black": "Solid black"
         },
         "hintWindows": "Keeps the computer from sleeping when idle. The screen stays on while tasks on this computer are running or about to start. Without tasks, it may still turn off or lock. A privacy screen covers the screen while you’re away, and AI can keep working while it’s unlocked; a key press or click locks it.",
         "hintLinux": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
@@ -3836,7 +3836,8 @@
             "hint": "Choose the message format implemented by the ASR service.",
             "ariaLabel": "Custom realtime ASR protocol",
             "openai": "OpenAI transcription",
-            "qwen": "Qwen realtime ASR"
+            "qwen": "Qwen realtime ASR",
+            "openaiHttpBatch": "OpenAI-compatible HTTP batch"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3847,7 +3848,8 @@
           "model": {
             "label": "ASR model",
             "hint": "The exact speech-recognition model accepted by this service.",
-            "placeholder": "Speech-recognition model ID"
+            "placeholder": "Speech-recognition model ID",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API key",
@@ -3858,7 +3860,25 @@
             "savedPlaceholder": "Key saved — enter a new value to replace it",
             "clear": "Remove key"
           },
-          "save": "Save voice service"
+          "save": "Save voice service",
+          "httpBatchNotice": "Calls an OpenAI-compatible POST /v1/audio/transcriptions endpoint after recording stops. You can enter a dedicated endpoint and key, or reuse a configured OpenAI-compatible model provider.",
+          "providerSource": {
+            "label": "Connection source",
+            "hint": "Enter a dedicated HTTP endpoint and key, or reuse a configured OpenAI-compatible model provider.",
+            "ariaLabel": "Custom HTTP batch ASR connection source",
+            "standalone": "Custom URL and API key",
+            "standaloneHint": "Uses the URL and locally encrypted API key configured below",
+            "unsupported": "This model provider is not supported for HTTP batch transcription.",
+            "missingKey": "No API key is saved for this model provider.",
+            "unavailable": "The selected model provider is unavailable or no longer configured.",
+            "activeEndpoint": "Reusing credentials and endpoint from the selected model provider: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "Base URL or endpoint URL",
+            "hint": "Enter an https:// base URL (http:// only for local loopback) or full /v1/audio/transcriptions URL. Paths are normalized without duplicating /v1.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "Enter a valid https:// URL (http:// only for local loopback) without credentials, a #fragment, or unsupported query parameters."
+          }
         },
         "credential": {
           "gatewayKey": "Requires your AI gateway to support this realtime ASR route",
@@ -3872,7 +3892,8 @@
           "elevenlabsMissing": "No ElevenLabs key configured (environment variable); this model is unavailable.",
           "customAsrConfigMissing": "Complete and save the realtime ASR service settings before starting voice input.",
           "customAsrKeyMissing": "Add and save an API key for the custom realtime ASR service.",
-          "codexRealtimeUnsupported": "Codex sign-in cannot be used for realtime speech recognition. Choose a supported ASR service."
+          "codexRealtimeUnsupported": "Codex sign-in cannot be used for realtime speech recognition. Choose a supported ASR service.",
+          "customAsrProviderUnavailable": "The selected model provider is unavailable or does not support HTTP batch transcription."
         },
         "manageProviders": "Open model providers",
         "reset": "Reset to default",
@@ -5165,7 +5186,6 @@
           "pricing": "Pricing",
           "pricingLabel": "Pricing",
           "noPricing": "No pricing data for this route",
-          "mediaPrice": "{{price}} per million tokens, billed on actual usage",
           "perMtok": "/ million tokens",
           "discount": "Discount",
           "reasoningToggle": "Auto · Thinking on/off",
@@ -5695,7 +5715,14 @@
         "manualAdd": "Add a model manually",
         "manualId": "Model ID",
         "saveProvider": "Save provider",
-        "removeModel": "Remove model"
+        "piOnlyHint": "This connection starts with Pi only. After saving, use “{{edit}}” to set up Claude Code or Codex.",
+        "removeModel": "Remove model",
+        "manualContextWindow": "Context limit (optional)",
+        "manualContextWindowHint": "Enter tokens, K, or M based on the model’s actual capacity. Leave blank if unknown.",
+        "manualContextWindowUnverified": "Context window unverified",
+        "manualContextWindowUnverifiedHint": "Context window is unverified. Optional here — you can also set it later in the model’s Advanced settings.",
+        "editContextWindow": "Set context limit",
+        "manualContextWindowValue": "Context limit: {{tokens}} tokens"
       },
       "byok": {
         "managed": "Managed by your organization",
@@ -6570,6 +6597,8 @@
       },
       "emptySlot": "Not selected",
       "customHint": "Models are tried in your chosen order and also back up Auto-review when its built-in models are unavailable. Selected providers receive review context: messages and references, the agent's public text (reference only), task and action details (including blocked actions), identity and permissions, file paths, and operating system.",
+      "autoReviewBillingHint": "Cindy's app Auto-review tries its built-in review models before auxiliary models: the paid Cindy AI review model first, then available built-in OpenAI subscription review models. Changing only the auxiliary model therefore does not stop reviews from using your Cindy AI balance. A custom auxiliary chain is tried only after those built-in candidates are unavailable. An engine's own native review is separate from this app Auto-review.",
+      "autoReviewDisableCindyHint": "To use no Cindy AI at all, disable the Cindy AI provider in Model providers and, under Custom, choose models from other providers. Disabling a provider is global: that provider's models are unavailable everywhere, not only for review or auxiliary features, and the Automatic recommendations will not be available. Even then, available OpenAI subscription review models are still tried before your custom fallback.",
       "compatibilityHint": "Only compatible text models are listed. Image-only sources and unsupported protocols, including native Google, are omitted. For Gemini text, add the Google Gemini API connection with OpenAI Chat.",
       "claudeSubscriptionHint": "Claude subscriptions work in the built-in Claude Code engine. To use a Claude model here, choose a compatible provider configured with an API key. API usage is billed separately from your subscription.",
       "signInHint": "Sign in to Cindy to use the automatic recommendations. While signed out, choose a configured model from another provider under Custom.",
@@ -6782,6 +6811,15 @@
       "choose": "Choose directory",
       "clear": "Clear default",
       "failed": "Could not save the default working directory. Try again."
+    },
+    "taskEditor": {
+      "title": "External editor",
+      "label": "Preferred editor",
+      "hint": "Show a button next to the folder name in local sessions to open the current directory or worktree in this editor.",
+      "off": "Hide button",
+      "saveFailed": "Could not save editor preference",
+      "open": "Open current working directory with {{editor}}",
+      "openFailed": "Could not open this directory with {{editor}}. Make sure the app is installed and the directory still exists."
     },
     "linkOpen": {
       "title": "Open Links",
@@ -7639,6 +7677,7 @@
           "NOT_OWNER": "Only the computer that deployed or started this relay can manage it.",
           "BUSY": "A deployment is in progress. Wait for it to finish.",
           "INVALID_ADDRESS": "Enter a public IP or domain, without http:// or a port.",
+          "BOOTSTRAP_SAVE_FAILED": "Couldn’t save the bootstrap file. Choose a writable location and try again.",
           "NO_DEPLOYMENT": "Nothing has been deployed to a server yet.",
           "OWNER_MISMATCH": "The relay returned a certificate that the owner in the share link didn't issue. You may be connected to a fake relay, so joining stopped.",
           "OWNER_UNAVAILABLE": "“{{device}}” didn’t respond. Make sure Cindy is open and online there, or ask for a share link.",
@@ -7801,6 +7840,7 @@
           "version": "Relay version",
           "latest": "Up to date",
           "remove": "Remove This Relay",
+          "exportBootstrap": "Export Agent-Net bootstrap file",
           "protocolsBoth": "Supports Device Link and Agent-Net",
           "protocolsLegacy": "Supports Device Link only",
           "upgradeForSharing": "Upgrade to share with other accounts",
@@ -9297,7 +9337,7 @@
       },
       "sections": {
         "defaults": "Defaults for new sessions",
-        "defaultsHint": "Used when a message starts a new session.",
+        "defaultsHint": "Used when a message starts a new session. If you change the model, existing sessions switch from their next message.",
         "chats": "Groups and DMs",
         "chatsHint": "Open a row to give it its own project, model, and permissions. Anything not set uses the defaults above.",
         "more": "More settings",
@@ -9311,6 +9351,35 @@
         "emptyDescription": "Connect one now. You can add more later.",
         "addTitle": "Add a bot",
         "officialBadge": "Official"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} existing session doesn’t follow this model",
+        "notFollowing_other": "{{count}} existing sessions don’t follow this model",
+        "follow": "Switch to this model",
+        "followed_one": "{{count}} session will use this model from its next message",
+        "followed_other": "{{count}} sessions will use this model from their next message",
+        "followFailed": "Couldn’t switch the existing sessions. Try again."
+      },
+      "changeAll": {
+        "title": "Change all models",
+        "hint": "Switch bots, projects, and existing sessions to one model",
+        "model": "New model",
+        "bots": "Bots",
+        "none": "None",
+        "projects": "Projects",
+        "projectsHint": "Projects without their own model follow the default and switch too",
+        "projectsValue_one": "{{count}} with its own model",
+        "projectsValue_other": "{{count}} with their own model",
+        "tasks": "Existing sessions",
+        "tasksHint": "Use the new model from the next message",
+        "tasksValue_one": "{{count}} session",
+        "tasksValue_other": "{{count}} sessions",
+        "unchanged": "Models chosen for a specific group or DM stay the same, and so do all permissions.",
+        "confirm": "Change all",
+        "done_one": "All changed. {{count}} existing session will use the new model from its next message.",
+        "done_other": "All changed. {{count}} existing sessions will use the new model from their next message.",
+        "partial": "Couldn’t change: {{names}}. Existing sessions haven’t switched yet. Try again.",
+        "unsupported": "{{names}} can’t use this model and stayed the same."
       }
     },
     "shortcuts": {
@@ -9726,6 +9795,10 @@
         "globalOccupied": "Already in use by another app. Choose a different combination."
       },
       "items": {
+        "show-main-window": {
+          "label": "Show main window",
+          "description": "Bring {{appName}} to the front from any app"
+        },
         "away-guard": {
           "label": "Open privacy screen",
           "description": "Cover every display right away while AI keeps working; a key press or click locks the Mac"
@@ -10258,6 +10331,7 @@
         "rerecord": "Record again"
       },
       "yielded": {
+        "savedVoice": "Voice input uses this key combination for this account. Your saved shortcut will work again once the keys are free.",
         "shortcut": "Default key yielded to your existing “{{name}}” binding. Click to assign a new key.",
         "voice": "Default key yielded to your voice input shortcut. Click to assign a new key."
       },
@@ -11960,10 +12034,21 @@
       }
     },
     "mcp": {
+      "oauthSave": "Save and sign in with OAuth",
+      "oauthSignIn": "OAuth sign-in",
+      "oauthConnected": "OAuth connected",
+      "oauthFailed": "Saved. OAuth sign-in failed. Check the address and try again.",
+      "oauthRemote": "For OAuth, sign in on this computer in Settings → External tools.",
       "title": "External tools",
       "subtitle": "Connect your own remote MCP servers. HTTP/Streamable HTTP servers work with both Claude and Codex; SSE is Claude-only.",
       "cancel": "Cancel",
       "save": "Save",
+      "initialize": {
+        "oauth": "Bearer authorization required. Check the OAuth token.",
+        "unauthorized": "Unauthorized. Check credentials.",
+        "server": "Server error. Try again later.",
+        "network": "Connection failed. Check the network and URL."
+      },
       "editAria": "Edit",
       "deleteAria": "Delete",
       "addCustom": {
@@ -13427,7 +13512,7 @@
       "filterRgUnavailable": "ripgrep is not installed on the remote machine; file name filtering is unavailable",
       "filterIndexFailed": "File indexing failed",
       "filterTruncated": "Too many results. Showing the first {{limit}}; try a more specific keyword",
-      "deviceTooOld": "The remote device is running an older {{appName}} version that does not support remote file browsing. Update it and try again.",
+      "channelNotAllowed": "The remote device does not offer or allow remote file browsing",
       "loadFailed": "Failed to load the file tree",
       "unsupportedDropFile": "This file format cannot be previewed yet",
       "multipleDropFilesUnsupported": "Drop one file at a time"
@@ -14442,14 +14527,14 @@
     "profile": {
       "title": "Profile",
       "changeAvatar": "Change avatar",
-      "avatarFailed": "Couldn’t change the avatar. Choose a PNG, JPEG, or WebP image under 5 MB.",
+      "avatarFailed": "Couldn’t change the avatar. Choose a PNG, JPEG, WebP, or GIF image under 5 MB.",
       "summary": "Self-introduction",
       "summaryPlaceholder": "For example: a novelist who loves serial fiction, has a dry sense of humor, and is fascinated by what makes characters tick.",
       "keepAnimation": "Keep animation",
-      "avatarOriginal": "Saves the full animation without cropping and removes EXIF and XMP metadata.",
+      "avatarOriginal": "Saves the full animation without cropping.",
       "avatarStaticCrop": "Cropping keeps just one frame. Your avatar won’t animate.",
       "avatarAnimationTooLarge": "This animation exceeds 5 MB. You can only crop it to a still image.",
-      "avatarSelectionFailed": "Couldn’t read the image. Choose a PNG, JPEG, or WebP image up to 5 MB.",
+      "avatarSelectionFailed": "Couldn’t read the image. Choose a PNG, JPEG, WebP, or GIF image up to 5 MB.",
       "personality": "Personality & conversation",
       "sourceLength": "{{length}} / {{limit}} UTF-16 units (surrounding whitespace excluded).",
       "sourceExcess": "{{excess}} units over the limit. Shorten the text before saving.",
@@ -14563,6 +14648,7 @@
       "working": "Updating…",
       "actionFailed": "The action did not finish. Try again shortly.",
       "deleteFailed": "The buddy was not deleted.",
+      "localCopyDeleted": "Only the buddy’s copy on this computer was deleted.",
       "restart": "Restart buddy",
       "restartDescription": "Stop the current run and prepare a fresh start. Conversation history, memories, and files are kept.",
       "restarting": "Restarting…",
@@ -14879,7 +14965,10 @@
         "allBotsHint": "Buddies only",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Open direct chat",
-        "copyName": "Copy name"
+        "copyName": "Copy name",
+        "myBuddyTag": "My buddy",
+        "inThreadHint": "This thread",
+        "recentHint": "Recent"
       },
       "composer": {
         "label": "Group chat message",
@@ -15437,10 +15526,9 @@
           "noTeammates": "You don't have a buddy yet",
           "createTeammate": "Create buddy",
           "back": "Back to Group Settings",
-          "about": "About",
+          "about": "Group Info",
           "edit": "Edit",
-          "add": "Add",
-          "aboutEmpty": "Add a topic and description so new members know what this group is for.",
+          "aboutEmpty": "You can edit the group name, topic, and description.",
           "showMore": "Show more",
           "showLess": "Show less",
           "you": "You",
@@ -15494,7 +15582,7 @@
           "unarchiveRowHint": "Resume messages and buddy work",
           "dissolveRowHint": "Can't be undone; no one can send messages",
           "editTitle": "Edit Group Info",
-          "topicHint": "Shown first in the About section",
+          "topicHint": "Shown first in the Group Info section",
           "descriptionHint": "Buddies read the latest description every time they reply.",
           "companionTitle": "{{name}} in this group",
           "yourTeammate": "Your buddy",
@@ -15506,6 +15594,11 @@
           "accessChatHint": "Answers from group messages only. No access to your memory or private info, and no tools.",
           "accessToolsTitle": "Tools and information",
           "accessToolsHint": "Can use {{name}}'s existing tools and your private info. Results are visible to everyone. Approvals still apply; finished actions can't be undone after you revoke access.",
+          "ownedMemberAccessChatHint": "When other members ask, answers from group messages only. No access to your memory or private info, and no tools.",
+          "ownedMemberAccessToolsHint": "When other members ask, can use {{name}}’s existing tools and your private info. Results are visible to everyone. Approvals still apply; finished actions can’t be undone after you revoke access.",
+          "memberAccessNoneHint": "Only its owner can ask it to respond here.",
+          "memberAccessChatHint": "When other members ask, answers from group messages only. No access to its owner’s memory or private info, and no tools.",
+          "memberAccessToolsHint": "When other members ask, can use its existing tools and its owner’s private info. Results are visible to everyone. Existing approval rules still apply.",
           "capabilitiesRow": "{{name}}'s tools and access",
           "accessMenu": "Permissions here",
           "botControls": {
@@ -16671,6 +16764,9 @@
       "viewAllTasks_one": "View all {{count}}",
       "viewAllTasks_other": "View all {{count}}",
       "collapseNested": "Collapse buddy sessions",
+      "needsResponse_one": "{{count}} session needs your response",
+      "needsResponse_other": "{{count}} sessions need your response",
+      "expandNested": "Show buddy sessions",
       "separateWindowNotice": "Open this session in the main window to view live progress.",
       "addAutomation": "New",
       "noAutomations": "No automations yet",
@@ -18235,6 +18331,7 @@
       "viewAvailableEngines": "View available engines for this model…",
       "effortStatus": {
         "unknown": "This connection didn’t provide effort levels.",
+        "unknownManual": "You can manually choose an effort level in this model’s Advanced settings.",
         "fixed": "Fixed",
         "none": "No adjustable levels"
       },
@@ -18537,6 +18634,7 @@
       "taskInactive": "This session cannot receive messages right now.",
       "inputNotSupported": "This computer does not support sending this type of message to the session.",
       "taskClearedBeforeSend": "The session was cleared or is being cleared. The message is still saved on this device.",
+      "pluginEngineLeadOnly": "That computer only accepts messages for this plugin engine session from the Lead’s computer.",
       "invalidInput": "The computer rejected the message because its contents are invalid.",
       "maintenanceRetry": "The Cindy background service is preparing for maintenance. Your draft is saved. Try again later.",
       "profileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
@@ -19673,7 +19771,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.",
-      "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing.",
+      "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing. If switching still fails, open buddy settings and choose “Restart buddy” to rebuild the context (conversation history and pending messages are kept, and the failed pending model choice is cleared), then choose an available model or one with a smaller context window and send again.",
       "companionRequestTooLarge": "This buddy conversation exceeded the local proxy request size limit. Compact or rebuild this conversation to keep text progress and queued messages, then continue.",
       "requestStillTooLarge": "The request still exceeds the size limit after compaction or rebuild. Shorten the message or remove large attachments before trying again; nothing was resent.",
       "compactAndRecoverCompanion": "Compact and resume buddy",
@@ -19695,6 +19793,8 @@
       "sharedTurnBusy": "Your message was not sent. The computer running the Agent is still handling the previous message. Try again in a moment.",
       "sharedTurnStopped": "Your message was not sent. The computer running the Agent stopped it before sending.",
       "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this session after it restarts.",
+      "acpInlineMediaLimit": "Images and other media in this conversation exceed the engine’s size limit.",
+      "continueWithText": "Continue with text only",
       "acpExecutorStepInterrupted": "The plugin engine ran into an internal execution state error, interrupting this reply. Retry or continue in this session to start a fresh engine process.",
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
@@ -19772,9 +19872,11 @@
       "networkReconnecting": "Connection interrupted — reconnecting ({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "The model provider is temporarily busy. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "Request rate limited — retrying automatically ({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "Request rate limited — retrying automatically ({{attempt}}/{{maxAttempts}}). Expected to be retryable after {{resetAt}}.",
       "overloadBusy": "The model provider is temporarily busy and has no available capacity. Click Retry or switch to another model.",
       "overloadBusyNoRetry": "The model provider is temporarily busy and has no available capacity. Try again later or switch to another model.",
       "streamInterrupted": "The reply stream from the model provider was interrupted mid-response. Click Retry to try again.",
+      "streamInterruptedSavedReply": "The reply was interrupted. The text received so far has been saved.",
       "streamInterruptedNoRetry": "The reply stream from the model provider was interrupted mid-response. Try again later.",
       "networkShowRaw": "Error Details",
       "networkHideRaw": "Hide Details",
@@ -19924,6 +20026,7 @@
       "enablePlugin": "Turn on plugin",
       "dismissTitle": "Dismiss past failure notice"
     },
+    "worktreeCheckoutPending": "Checkout pending. The reserved branch {{branch}} will be created when the workspace is checked out. Until then, plugin calls and external access are limited. A missing tool in this state cannot diagnose plugin installation, authorization, or gateway health.",
     "worktreeRestoreBanner": {
       "text": "This session's worktree “{{name}}” has been cleaned up (directory missing).",
       "textAutoRestoreFailed": "Worktree “{{name}}” couldn't be restored automatically when your message was sent: {{message}}.",
@@ -20504,6 +20607,7 @@
       "addPrToHeader": "Add to Header",
       "prAlreadyInHeader": "Already in Header",
       "prAddedToHeader": "Added to the header — status follows this session.",
+      "prAssociated": "Associated with this session",
       "prAssociatedNotInHeader": "Linked, not in Header",
       "prSaved": "Link saved.",
       "prSavedNotInHeader": "Link saved. The header is full; pin this PR in the session header’s PR manager.",
@@ -21294,6 +21398,7 @@
     },
     "layout": {
       "new": "New",
+      "newHint": "New sessions are regular sessions and are not assigned to a buddy automatically",
       "automations": "Automations",
       "markAllAsRead": "Mark all as read",
       "markedAsRead_one": "Marked {{count}} run as read",
@@ -21500,6 +21605,7 @@
         "acp": "Plugin engine"
       },
       "filterGroupBy": {
+        "worktree": "Worktree",
         "project": "Project",
         "flat": "Flat list",
         "device": "Device",
@@ -21508,6 +21614,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Inside each project",
         "device": "Outermost",
         "dialogue": "Sessions without a project",
         "automation": "Automation runs",
@@ -21667,6 +21774,7 @@
       },
       "renameFailed": "Rename failed",
       "pinFailed": "Operation failed",
+      "projectPinSaveFailed": "Couldn’t save the project’s pin status. If this keeps happening, upload logs from Settings → About.",
       "muteNotificationsFailed": "Failed to update notification settings",
       "deleteFailed": "Delete failed. Try again.",
       "deleteUnconfirmed": "Deletion has not been confirmed yet. Refresh the session list later to check.",
@@ -21956,6 +22064,7 @@
       },
       "railNavCount": "{{count}} sessions",
       "groupSummary": {
+        "worktree": "Worktree",
         "project": "Project",
         "dialogue": "Chat",
         "automation": "Automation",
@@ -25354,6 +25463,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "Role & label",
         "customRole": "Custom",
         "roleName": "Custom role name",
         "customRoleRequired": "Enter a custom role name",
@@ -25814,6 +25924,7 @@
       "cleared": "Goal cleared"
     },
     "wake": "Wake goal",
+    "wakeByMessage": "Send a message to continue.",
     "networkResumeNotice": "Network restored — resuming the goal"
   },
   "review": {
@@ -27806,6 +27917,8 @@
     "reading": "Reading settings on “{{name}}”…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "Cindy on “{{name}}” is too old to move from. Update Cindy on that computer, then try again",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Couldn't read settings. Check this computer’s connection and try again.",
+      "SETUP_READ_FAILED": "Couldn't read settings from “{{name}}”. Try again.",
       "SETUP_SOURCE_UNAVAILABLE": "Couldn't read settings on “{{name}}”. That computer needs to be online with “Allow same-account devices to control this machine” turned on",
       "SETUP_SNAPSHOT_INVALID": "Settings from “{{name}}” couldn't be read. This happens when the two computers run different Cindy versions; update both to the same version, then try again",
       "SETUP_PLAN_EXPIRED": "This list has expired. Read the settings on “{{name}}” again",
@@ -28627,6 +28740,10 @@
   "crashDiagnosis": {
     "title": "Cindy exited unexpectedly",
     "description": "Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending. An unexpected exit can also result from a forced quit or power loss.",
+    "windowProcessKilled": {
+      "title": "Cindy’s window process was terminated externally",
+      "description": "The window process was forcibly ended by another program or the system, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
+    },
     "diagnose": "Diagnose problem",
     "later": "Not now",
     "logExcerpt": "Relevant logs (excerpt; may be incomplete)",
