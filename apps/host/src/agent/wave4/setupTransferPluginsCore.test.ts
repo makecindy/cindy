@@ -128,6 +128,26 @@ test('catalog includes a custom market plugin from an added source', async () =>
   assert.equal(officialTargets.flat().some(target => 'pluginId' in target && target.pluginId === customId), false);
 });
 
+test('visible keeps a healthy custom market plugin when another custom market source fails in the same batch', async () => {
+  const healthyId = customMarketPluginId('healthy-market', 'alpha');
+  const failingId = customMarketPluginId('failing-market', 'beta');
+  const warnings: string[] = [];
+  const { ports } = fixture({
+    roster: () => [],
+    async resolve() { return { currentOrganization: null, results: [] }; },
+    async detail() { throwIpcError('NOT_FOUND', 'Plugin not found'); },
+    async custom(pluginIds) {
+      if (pluginIds.some(id => id === failingId)) throwIpcError('PRECONDITION_FAILED', 'Market source changed');
+      return pluginIds.filter(id => id === healthyId).map(id => ({
+        pluginId: id, releaseId: customMarketReleaseId('healthy-market', 'alpha', '1.0.0'), version: '1.0.0', manifest,
+      }));
+    },
+    warn(message) { warnings.push(message); },
+  });
+  assert.deepEqual(await ports.visible([healthyId, failingId]), [healthyId]);
+  assert.deepEqual(warnings, ['setup plugin lookup unavailable']);
+});
+
 test('plugin detail and install resolve a custom market plugin release from the custom source', async () => {
   const { calls, ports, customId, customRelease, customRequests } = customMarketFixture();
   const writer = createSetupPluginWriter(ports, () => {});

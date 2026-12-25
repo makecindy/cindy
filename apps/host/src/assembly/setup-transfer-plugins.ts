@@ -4,6 +4,7 @@ import { readOnlyMarketSources } from '../../../desktop/src/main/plugin-market/s
 import { MarketSourceStore } from '../../../desktop/src/main/plugin-market/sources/store.js';
 import { marketPackageReads } from '../../../desktop/src/main/plugin-market/stage5MarketShareCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { customMarketReleaseId, parseCustomMarketPluginId } from '../../../desktop/src/shared/pluginMarket.js';
 import { createHostMarketAccess, type SetupMarketLifecycle } from '../agent/wave4/marketInstallRuntimeCore.js';
 import { hostSetupPluginPorts, type HostSetupPluginPorts, type SetupTransferCustomPlugin } from '../agent/wave4/setupTransferPluginsCore.js';
@@ -67,20 +68,25 @@ export function hostSetupTransferPlugins(s: SetupTransferPluginServices, assertC
     const found: SetupTransferCustomPlugin[] = [];
     for (const [marketName, entries] of Map.groupBy(requests, entry => entry.marketName)) {
       live();
-      if (!sources.getConfig(marketName)) continue;
-      await sources.withDiscoveredSource(marketName, async ({ result }) => {
+      try {
+        if (!sources.getConfig(marketName)) continue;
+        await sources.withDiscoveredSource(marketName, async ({ result }) => {
+          live();
+          if (!result.ok) {
+            hostLog.warn('setup plugin custom source unavailable', { market: marketName, code: result.code });
+            return;
+          }
+          for (const entry of entries) {
+            const plugin = result.marketplace.plugins.find(candidate => candidate.ghostId === entry.ghostId);
+            if (!plugin) continue;
+            found.push({ pluginId: entry.pluginId, releaseId: customMarketReleaseId(marketName, plugin.ghostId, plugin.version),
+              version: plugin.version, manifest: plugin.manifest });
+          }
+        });
+      } catch (error) {
         live();
-        if (!result.ok) {
-          hostLog.warn('setup plugin custom source unavailable', { market: marketName, code: result.code });
-          return;
-        }
-        for (const entry of entries) {
-          const plugin = result.marketplace.plugins.find(candidate => candidate.ghostId === entry.ghostId);
-          if (!plugin) continue;
-          found.push({ pluginId: entry.pluginId, releaseId: customMarketReleaseId(marketName, plugin.ghostId, plugin.version),
-            version: plugin.version, manifest: plugin.manifest });
-        }
-      });
+        hostLog.warn('setup plugin custom source unavailable', { market: marketName, code: isIpcError(error) ? error.code : 'INTERNAL' });
+      }
     }
     live();
     return found;

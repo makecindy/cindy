@@ -2,7 +2,7 @@ import { isValidPluginNamespace, isValidPluginResourceId, type PluginResolveResp
   type VisiblePluginDetail, type VisiblePluginSummary } from '@cindy/plugin-protocol';
 import type { GhostInstallConsentPrompt } from '../../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import { validateNormalizedGhostManifest, type GhostSetupAssessment, type InstalledGhost } from '../../../../desktop/src/shared/ghost.js';
+import { validateNormalizedGhostManifest, type GhostManifest, type GhostSetupAssessment, type InstalledGhost } from '../../../../desktop/src/shared/ghost.js';
 import { parseCustomMarketPluginId } from '../../../../desktop/src/shared/pluginMarket.js';
 import type { SetupPluginCatalogPorts, SetupPluginMarketSelection, SetupPluginPorts } from './setupPluginsCore.js';
 
@@ -10,7 +10,7 @@ export interface SetupTransferCustomPlugin {
   pluginId: string;
   releaseId: string;
   version: string;
-  manifest: unknown;
+  manifest: GhostManifest;
 }
 
 export interface SetupTransferPluginSources {
@@ -63,9 +63,7 @@ export function hostSetupPluginPorts(sources: SetupTransferPluginSources, assert
       const found = (await sources.custom([pluginId])).find(plugin => plugin.pluginId === pluginId);
       assertCurrent();
       if (!found) throwIpcError('NOT_FOUND', 'Plugin is unavailable to the active account');
-      const compatible = validateNormalizedGhostManifest(found.manifest);
-      if (!compatible.ok) throwIpcError('GHOST_FILE_INVALID', 'This Plugin manifest is not supported');
-      return { releaseId: found.releaseId, version: found.version, manifest: compatible.manifest };
+      return { releaseId: found.releaseId, version: found.version, manifest: found.manifest };
     }
     const detail = await sources.detail(pluginId);
     assertCurrent();
@@ -76,18 +74,20 @@ export function hostSetupPluginPorts(sources: SetupTransferPluginSources, assert
     return { releaseId: detail.currentRelease.id, version: detail.currentRelease.version, manifest: compatible.manifest };
   }
   async function customVisible(pluginIds: readonly string[]): Promise<string[]> {
-    if (!pluginIds.length) return [];
-    try {
-      assertCurrent();
-      const found = await sources.custom(pluginIds);
-      assertCurrent();
-      const available = new Set(found.map(plugin => plugin.pluginId));
-      return pluginIds.filter(pluginId => available.has(pluginId));
-    } catch (error) {
-      assertCurrent();
-      sources.warn?.('setup plugin lookup unavailable', { code: codeOf(error) });
-      return [];
+    const visible: string[] = [];
+    for (const ids of Map.groupBy(pluginIds, pluginId => parseCustomMarketPluginId(pluginId)!.marketName).values()) {
+      try {
+        assertCurrent();
+        const found = await sources.custom(ids);
+        assertCurrent();
+        const available = new Set(found.map(plugin => plugin.pluginId));
+        visible.push(...ids.filter(pluginId => available.has(pluginId)));
+      } catch (error) {
+        assertCurrent();
+        sources.warn?.('setup plugin lookup unavailable', { code: codeOf(error) });
+      }
     }
+    return visible;
   }
   return {
     async visible(pluginIds) {
