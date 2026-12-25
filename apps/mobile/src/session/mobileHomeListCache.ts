@@ -7,7 +7,7 @@ import { cachedProjectAliases, projectAliasesForSessionList } from '@cindy/maker
 import { normalizeHomeDisplayOrder, type HomeDisplayOrder } from './homeProjectOrder';
 import { parseTaskCompanion, parseTaskTeammate } from './teammateTaskSource';
 import { getSessionListActivityAt, hasPendingSessionInterruption, isSessionRightStatusWaitingOrError } from '@cindy/maker-shared/session-activity';
-import { compareSessionListStrings, type RemoteSessionScheduleInfo } from '@cindy/maker-shared/session-list';
+import { compareSessionListStrings, type RemoteScheduleAutoRun, type RemoteSessionScheduleInfo } from '@cindy/maker-shared/session-list';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { sha256 } from '@noble/hashes/sha256';
@@ -37,6 +37,7 @@ export const MAX_CACHED_HOME_TEXT_CHARS = 240;
 export const MAX_CACHED_HOME_PREVIEW_CHARS = 120;
 export const MAX_CACHED_HOME_LIST_BYTES = 768 * 1024;
 export const MAX_CACHED_UNREAD_RUN_IDS = 50;
+export const MAX_CACHED_AUTO_RUNS = 20;
 const MAX_CACHED_CREATOR_ID_CHARS = 512;
 const HOME_LIST_PERSIST_DEBOUNCE_MS = 1200;
 const UPDATED_AT_BYTES = 32;
@@ -788,10 +789,25 @@ function coerceCachedScheduleInfo(value: unknown): RemoteSessionScheduleInfo | u
   if (nextFireAt !== undefined) info.nextFireAt = nextFireAt;
   if (value.allSchedulesStopped === true) info.allSchedulesStopped = true;
   if (value.hasActiveFollowUp === true) info.hasActiveFollowUp = true;
+  if (!isRecord(value.latestFailedRun)) {
+    const autoRuns = cachedAutoRuns(value.autoRuns);
+    if (autoRuns) info.autoRuns = autoRuns;
+  }
   if (value.hasUnreadFailedRun === true) info.hasUnreadFailedRun = true;
   const unreadFailedRunIds = cachedRunIds(value.unreadFailedRunIds);
   if (unreadFailedRunIds.length > 0) info.unreadFailedRunIds = unreadFailedRunIds;
   return info;
+}
+
+function cachedAutoRuns(value: unknown): RemoteScheduleAutoRun[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const runs: RemoteScheduleAutoRun[] = [];
+  for (const run of value.slice(0, MAX_CACHED_AUTO_RUNS)) {
+    if (!isRecord(run) || typeof run.scheduleId !== 'string' || !run.scheduleId) continue;
+    const nextFireAt = finiteNumber(run.nextFireAt);
+    runs.push({ scheduleId: run.scheduleId, ...(nextFireAt !== undefined ? { nextFireAt } : {}) });
+  }
+  return runs.length > 0 ? runs : undefined;
 }
 
 function cachedRunIds(value: unknown): string[] {
