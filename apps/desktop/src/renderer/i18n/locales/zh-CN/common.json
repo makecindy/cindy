@@ -7615,6 +7615,7 @@
           "NOT_OWNER": "只有部署或开启这个中转的电脑才能管理它。",
           "BUSY": "正在部署，请稍候。",
           "INVALID_ADDRESS": "请填写公网 IP 或域名，不带 http:// 和端口。",
+          "BOOTSTRAP_SAVE_FAILED": "无法保存初始化文件，请选择可写的位置重试。",
           "NO_DEPLOYMENT": "还没有部署到服务器。",
           "OWNER_MISMATCH": "中转返回的证书不是分享链接里的分享者签发的，可能连到了别人伪造的中转，已停止加入。",
           "OWNER_UNAVAILABLE": "「{{device}}」没有回应。请确认它开着 Cindy 并已联网，或请它分享链接给你。",
@@ -7777,6 +7778,7 @@
           "version": "中转版本",
           "latest": "已是最新",
           "remove": "移除这个中转",
+          "exportBootstrap": "导出 Agent-Net 初始化文件",
           "protocolsBoth": "支持 Device Link 和 Agent-Net",
           "protocolsLegacy": "只支持 Device Link",
           "upgradeForSharing": "升级后可分享给其他账号",
@@ -11977,6 +11979,12 @@
       "subtitle": "接入你自己的远程 MCP 服务器。HTTP / Streamable HTTP 服务器 Claude 和 Codex 均可调用；SSE 仅支持 Claude。",
       "cancel": "取消",
       "save": "保存",
+      "initialize": {
+        "oauth": "需要 Bearer 授权，请检查 OAuth 令牌。",
+        "unauthorized": "未授权，请检查凭据。",
+        "server": "服务器出错，请稍后重试。",
+        "network": "连接失败，请检查网络和地址。"
+      },
       "editAria": "编辑",
       "deleteAria": "删除",
       "addCustom": {
@@ -25310,6 +25318,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "角色与标识",
         "customRole": "自定义",
         "roleName": "自定义角色名",
         "customRoleRequired": "请输入自定义角色名",

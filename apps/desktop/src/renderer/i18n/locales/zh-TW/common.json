@@ -7615,6 +7615,7 @@
           "NOT_OWNER": "只有部署或開啟這個中繼的電腦才能管理它。",
           "BUSY": "正在部署，請稍候。",
           "INVALID_ADDRESS": "請填寫公網 IP 或網域，不含 http:// 和連接埠。",
+          "BOOTSTRAP_SAVE_FAILED": "無法儲存初始化檔案，請選擇可寫入的位置再試。",
           "NO_DEPLOYMENT": "還沒有部署到伺服器。",
           "OWNER_MISMATCH": "中繼回傳的憑證不是分享連結裡的分享者簽發的，可能連到了別人偽造的中繼，已停止加入。",
           "OWNER_UNAVAILABLE": "「{{device}}」沒有回應。請確認它開著 Cindy 並已連網，或請它分享連結給你。",
@@ -7777,6 +7778,7 @@
           "version": "中繼版本",
           "latest": "已是最新",
           "remove": "移除這個中繼",
+          "exportBootstrap": "匯出 Agent-Net 初始化檔案",
           "protocolsBoth": "支援 Device Link 和 Agent-Net",
           "protocolsLegacy": "只支援 Device Link",
           "upgradeForSharing": "升級後可分享給其他帳號",
@@ -11977,6 +11979,12 @@
       "subtitle": "接入你自己的遠端 MCP 伺服器。HTTP / Streamable HTTP 伺服器 Claude 和 Codex 均可呼叫；SSE 僅支援 Claude。",
       "cancel": "取消",
       "save": "儲存",
+      "initialize": {
+        "oauth": "需要 Bearer 授權，請檢查 OAuth 權杖。",
+        "unauthorized": "未授權，請檢查憑證。",
+        "server": "伺服器出錯，請稍後再試。",
+        "network": "連線失敗，請檢查網路與網址。"
+      },
       "editAria": "編輯",
       "deleteAria": "刪除",
       "addCustom": {
@@ -25310,6 +25318,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "角色與標識",
         "customRole": "自訂",
         "roleName": "自訂角色名稱",
         "customRoleRequired": "請輸入自訂角色名稱",
