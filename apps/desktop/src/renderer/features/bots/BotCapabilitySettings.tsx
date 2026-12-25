@@ -138,7 +138,7 @@ export function BotCapabilitySettings({
         const next = await target.capabilities.load(bot, JSON.parse(modelChainKey), isCurrent);
         if (!isCurrent()) return;
         setCatalog({ key: catalogKey, owner, entries: next });
-        setError(kinds.some((kind) => !next[kind]));
+        setError(kinds.some((kind) => !next[kind] || next.unconfirmed?.[kind] === true));
       } catch {
         if (isCurrent()) setError(true);
       } finally {
@@ -214,7 +214,7 @@ export function BotCapabilitySettings({
         missing: true,
       });
     const mode = kind === 'mcp' ? capabilities.mcpMode : kind === 'toolset' ? capabilities.toolsetMode : 'allowlist';
-    const canEdit = mode !== 'inherit' || entries[kind] !== undefined;
+    const canEdit = mode !== 'inherit' || (entries[kind] !== undefined && !entries.unconfirmed?.[kind]);
     const selectedIds = mode === 'inherit'
       ? [...new Set([...selected[kind], ...rows.filter((item) => item.available).map((item) => item.id)])]
       : selected[kind];
@@ -305,12 +305,12 @@ export function BotCapabilitySettings({
 
   for (const kind of projectMode ? [] : ['skill', 'toolset', 'mcp'] as const) {
     const data = rowsOf(kind, false);
-    if (!data.rows.length && (needle || !entries[kind]) && !(kind === 'mcp' && mcpFailed)) continue;
+    const unconfirmed = entries[kind] === undefined || entries.unconfirmed?.[kind] === true;
+    if (!data.rows.length && (needle || unconfirmed) && !(kind === 'mcp' && mcpFailed)) continue;
     const key = `shared-${kind}`;
-    const unconfirmed = target.kind === 'remote' && !entries[kind];
     const fold = folded(data.rows, Boolean(unfolded[key]), Boolean(needle));
     const checkedCount = data.rows.filter((item) => item.checked).length;
-    const meta = !entries[kind] ? undefined : data.mode === 'inherit'
+    const meta = unconfirmed ? undefined : data.mode === 'inherit'
       ? t('bots.capabilities.followMeta', { count: data.rows.filter((item) => item.available).length })
       : t('bots.capabilities.selectedMeta', { count: checkedCount, total: data.total });
     const row = (item: Row) => (
