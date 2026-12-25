@@ -431,6 +431,12 @@ export class RemoteDesktopController {
   private isForcedRevocation(reason: DesktopStopReason | null | undefined): boolean {
     return reason !== null && reason !== undefined && FORCED_REVOCATION_REASONS.has(reason);
   }
+  private deferredStopPriority(reason: DesktopStopReason | null | undefined): number {
+    if (!reason) return 0;
+    if (reason === 'privacy-exit') return 4;
+    if (RESUMABLE_AFTER_COVER.has(reason)) return 2;
+    return 3;
+  }
   private accessRevoked(active: ActiveLease): boolean {
     return !this.deps.authorized(active.peer)
       || !this.authenticationCurrent(active.peer, active.authenticationSession)
@@ -1033,17 +1039,13 @@ export class RemoteDesktopController {
       }
       if ([...this.deferredLeaseControl.values()].some((item) => item.lockScreen))
         this.deferredStopLockScreen = true;
-      const currentPriority = this.deferredStopReason === 'privacy-exit'
-        ? 3
-        : this.deferredStopReason
-          ? 2
-          : 0;
-      const nextPriority = reason === 'privacy-exit' ? 3 : 2;
+      const currentPriority = this.deferredStopPriority(this.deferredStopReason);
+      const nextPriority = this.deferredStopPriority(reason);
       if (nextPriority >= currentPriority) {
         this.deferredStopReason = reason;
         this.deferredStopPeer = peer;
-        this.deferredStopLockScreen = this.deferredStopLockScreen || lockScreen;
       }
+      this.deferredStopLockScreen = this.deferredStopLockScreen || lockScreen;
       if (FORCED_REVOCATION_REASONS.has(reason) && !this.stoppingControlRevoked) {
         this.stoppingControlRevoked = true;
         this.revokeControlForForcedStop();
