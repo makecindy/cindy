@@ -650,6 +650,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       const forceStopStarts = new Set(
         [...activeStarts].filter((token) => !targetPeer || token.peer === targetPeer),
       );
+      if (!wantLock) cancelTokens(forceStopStarts);
       let daemonSnapshotKnown = false;
       let daemonBefore = service?.isDesktopStandby ? activeDaemonSession(service) : null;
       if (daemonBefore) daemonSnapshotKnown = true;
@@ -756,7 +757,6 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       };
       const embeddedFirst = embeddedTargeted || !daemonCandidate;
 
-      if (!wantLock) cancel(targetPeer);
       if (wantLock && embeddedFirst) {
         try {
           await stopEmbedded(lockPayload);
@@ -800,6 +800,10 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       }
       if (wantLock) {
         cancelTokens(forceStopStarts);
+        for (const token of forceStopStarts) {
+          if (await stopTrackedStart(token)) totalStopped += 1;
+        }
+      } else {
         for (const token of forceStopStarts) {
           if (await stopTrackedStart(token)) totalStopped += 1;
         }

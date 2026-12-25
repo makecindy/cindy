@@ -1109,6 +1109,35 @@ describe('multi-display standby routing', () => {
     }, 'relay')).rejects.toThrow('DESKTOP_STOPPED');
   });
 
+  it.each([
+    { name: 'global', request: { op: 'forceStop' } },
+    { name: 'targeted', request: { op: 'forceStop', peerDeviceId: 'screen-peer' } },
+  ])('cancels an in-flight live screen before an unlocked forceStop status wait ($name)', async ({ request }) => {
+    const h = createStandbyHarness({ platform: 'darwin' });
+    const entered = h.embedded.holdNextLiveOpen();
+    const starting = h.route('screen-peer', {
+      op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' },
+    }, 'relay');
+    await entered;
+
+    let releaseStatus!: (status: { activeRemoteDesktop: { lease: string; peer: string } | null }) => void;
+    const statusEntered = new Promise<void>((resolve) => {
+      h.fetchStatus.mockImplementationOnce(() => new Promise((resolveStatus) => {
+        releaseStatus = resolveStatus;
+        resolve();
+      }));
+    });
+    const forceStop = h.route('admin', request, 'relay');
+    await statusEntered;
+
+    h.embedded.releaseLiveOpen();
+    await expect(starting).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    releaseStatus({ activeRemoteDesktop: null });
+
+    await expect(forceStop).resolves.toEqual({ stopped: 0 });
+    expect(h.embedded.controller.activeLeases).toEqual([]);
+  });
+
   it('does not stop a daemon lease created after a confirmed idle snapshot', async () => {
     const h = createStandbyHarness({ platform: 'darwin', daemonActive: null });
     const daemon = createEmbeddedHarness({ platform: 'darwin' });
