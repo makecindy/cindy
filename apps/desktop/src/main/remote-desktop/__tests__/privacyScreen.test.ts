@@ -2149,3 +2149,58 @@ it.each(['reload', 'stop'] as const)('ignores drift cleanup failures after mask 
     vi.useRealTimers();
   }
 });
+
+it('covers a Mac display added while initial masks load', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  let loaded!: () => void;
+  const load = vi.spyOn(BrowserWindow.prototype, 'loadURL').mockImplementationOnce(
+    () => new Promise<void>((resolve) => { loaded = resolve; }),
+  );
+  try {
+    const pending = f.masks.set(true, () => true);
+    await settle();
+    state.displays = [
+      ...state.displays,
+      { id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } },
+    ];
+    loaded();
+    await pending;
+    expect(state.windows).toHaveLength(2);
+    for (const window of state.windows) {
+      expect(window.isDestroyed()).toBe(false);
+      expect(window.showInactive).toHaveBeenCalledOnce();
+    }
+    expect(f.excluded).toHaveBeenLastCalledWith([1, 2]);
+    expect(f.stopped).not.toHaveBeenCalled();
+    expect(f.masks.active).toBe(true);
+  } finally {
+    load.mockRestore();
+    f.masks.stop();
+  }
+});
+
+it('covers a Mac display added while initial input guarding starts', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  let ready!: () => void;
+  f.watch.mockImplementationOnce(
+    () => new Promise((resolve) => { ready = () => resolve(f.monitor); }),
+  );
+  try {
+    const pending = f.masks.set(true, () => true);
+    await settle();
+    state.displays = [
+      ...state.displays,
+      { id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } },
+    ];
+    ready();
+    await pending;
+    expect(state.windows).toHaveLength(2);
+    expect(state.windows.every((window) => !window.isDestroyed())).toBe(true);
+    expect(f.excluded).toHaveBeenLastCalledWith([1, 2]);
+    expect(f.stopped).not.toHaveBeenCalled();
+  } finally {
+    f.masks.stop();
+  }
+});
