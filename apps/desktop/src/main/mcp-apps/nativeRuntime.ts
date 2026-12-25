@@ -1,3 +1,5 @@
+import { allowsRemotePluginStatus } from '../../shared/ghost.js';
+import { onRemoteStatusAccessChanged, remoteStatusAvailable } from './remoteStatus.js';
 import { webContents } from 'electron';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { sendToGhostLogic } from '../cindy-brain/runtime/electronSandboxAdapter.js';
@@ -10,9 +12,14 @@ export const nativePluginUi = new NativePluginUiState({
   isSessionBadge(instance, id) {
     return readPluginHostUi(instance)?.host.contributions?.some(item => item.id === id && item.position === 'session.badge') === true;
   },
+  remoteAvailable: remoteStatusAvailable,
   authority(interest) {
     const entry = readPluginHostUi(interest.instanceId);
-    return entry?.owner === activeOwnerScopeKey() && entry.host.contributions?.some(item => item.id === interest.id && item.position !== 'message.body' && item.position !== 'tool.body') ? entry : undefined;
+    if (!entry || entry.owner !== activeOwnerScopeKey()) return;
+    const item = entry.host.contributions?.find(item => item.id === interest.id);
+    if (!item || item.position === 'message.body' || item.position === 'tool.body') return;
+    if (interest.deviceId && !allowsRemotePluginStatus(entry.ghost, item)) return;
+    return entry;
   },
   demand(instance, consumers) { sendToGhostLogic(instance, { type: 'ui-consumers', consumers }); },
   send(caller, epoch, updates) {
@@ -22,6 +29,8 @@ export const nativePluginUi = new NativePluginUiState({
     window.send('plugin-ui:state', { epoch, updates });
   },
 });
+
+onRemoteStatusAccessChanged(() => nativePluginUi.refreshRemote());
 
 export { parsePluginUiInterests };
 
