@@ -7,7 +7,7 @@ import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { isGeneratedSubscriptionProviderName } from '../../shared/subscriptionProviderName.js';
 import { knownRouteStrategy, type RouteStrategy } from '../../shared/routeStrategy.js';
-import { apiKeyMemberForConnection, apiKeyPoolMember, apiKeyPoolMembers } from './apiKeyMembers.js';
+import { apiKeyMemberForConnection, apiKeyPoolMember, apiKeyPoolMembers, detachApiKeyMembersOfRemovedProviders } from './apiKeyMembers.js';
 import {
   accountIdValid,
   readLegacyCodexAccountId,
@@ -342,6 +342,49 @@ export async function deleteCreatedSubscriptionProvider(providerId: string): Pro
     }
     throw error;
   });
+}
+
+function openAiPlacementsWithoutRemoved(
+  accounts: PlacementFile['accounts'],
+  isRemoved: (providerId: string) => boolean,
+): PlacementFile['accounts'] | null {
+  const next = { ...accounts };
+  let changed = false;
+  for (const removed of new Set(Object.values(accounts).filter(isRemoved))) {
+    const targets = Object.entries(accounts)
+      .filter(([key, providerId]) => providerId === removed && key.startsWith('openai:'))
+      .map(([key]) => ({ key, own: accountOwnProvider('openai', key.slice('openai:'.length)) }))
+      .filter(({ own }) => !own || !isRemoved(own));
+    const shared = targets.find(({ own }) => own)?.own ?? 'openai';
+    for (const { key, own } of targets) next[key] = own ?? shared;
+    changed ||= targets.length > 0;
+  }
+  return changed ? next : null;
+}
+
+export async function detachRemovedProviders(
+  isRemoved: (providerId: string) => boolean,
+  assertCurrent: () => void,
+): Promise<void> {
+  const owner = activeOwnerScopeKey();
+  await detachApiKeyMembersOfRemovedProviders(isRemoved, assertCurrent);
+  assertOwner(owner);
+  file.invalidateIfChanged();
+  if (!openAiPlacementsWithoutRemoved(file.read().accounts, isRemoved)) return;
+  await updateAtomically(({ value }) => {
+    assertOwner(owner);
+    assertCurrent();
+    const accounts = openAiPlacementsWithoutRemoved(value.accounts, isRemoved);
+    return accounts && { accounts };
+  });
+}
+
+export async function detachMissingProviders(connectionIds: ReadonlySet<string>, assertCurrent: () => void): Promise<void> {
+  await detachRemovedProviders((providerId) => {
+    if (isKind(providerId) || connectionIds.has(providerId)) return false;
+    const created = readCreatedSubscriptionProvidersIfReadable();
+    return created !== null && !Object.hasOwn(created, providerId);
+  }, assertCurrent);
 }
 
 export async function renameCreatedSubscriptionProvider(

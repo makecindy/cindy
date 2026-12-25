@@ -649,6 +649,38 @@ it.each(['paused', 'active', 'mixed', 'anthropic'])('keeps the saved pool order 
   }
 });
 
+it('deletes a subscription provider without hiding the API key merged into it', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cindy-pool-remove-'));
+  h.apiKeyMembersDir = dir;
+  const providerId = 'openai-sub-11111111';
+  const membership = await vi.importActual<typeof import('../apiKeyMembers.js')>('../apiKeyMembers.js');
+  try {
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.created[providerId] = { kind: 'openai', name: 'Second', account: 'second' };
+    h.placement['openai:second'] = providerId;
+    await membership.saveApiKeyPoolMembers(providerId, [{ connectionId: 'fixture-key' }], () => {});
+    h.apiMembers = membership.apiKeyPoolMembers(providerId);
+    setCustomProviderKeyReader(id => id === 'fixture-key' ? 'synthetic-key' : null);
+    h.pools.openai.accounts[1].paused = true;
+    const lease = await acquireSubscriptionAccount(providerId, 'gpt-6', [], false, { includeApiKeys: true });
+    expect(lease?.accountId).toBe(h.apiMembers[0].id);
+    h.pools.openai.accounts[1].paused = false;
+    const remove = () => runSubscriptionAccountCommand({ action: 'remove-provider', providerId });
+    await expect(remove()).rejects.toThrow('Account is in use');
+    expect(membership.apiKeyMemberForConnection('fixture-key')?.providerId).toBe(providerId);
+    expect(h.pools.openai.accounts).toHaveLength(2);
+    lease?.release();
+    await remove();
+    expect(membership.apiKeyMemberForConnection('fixture-key')?.providerId).toBe('fixture-key');
+    expect(h.pools.openai.accounts.map(entry => entry.id)).toEqual(['default']);
+    expect(h.created).toEqual({});
+  } finally {
+    setCustomProviderKeyReader(() => null);
+    h.apiKeyMembersDir = undefined;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('reserves one API key slot across local, paired and shared starts with live admission', async () => {
   const model = 'gpt-6';
   const connection = 'fixture-openai-key';

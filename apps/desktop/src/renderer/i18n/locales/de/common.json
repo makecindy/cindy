@@ -28707,7 +28707,7 @@
       "mergeDescription": "Alle Konten dieses Anbieters wechseln zum anderen Anbieter. Dieser Anbieter erscheint dann nicht mehr in der Anbieterliste und für neue Aufgaben. Bestehende Aufgaben behalten ihre Konten.",
       "mergeConfirm": "Zusammenführen",
       "deleteTitle": "{{name}} löschen?",
-      "deleteDescription": "Cindy nutzt die Konten dieses Anbieters nicht mehr. Ihre CLI-Anmeldungen und der Gesprächsverlauf bleiben auf diesem Computer.",
+      "deleteDescription": "Cindy nutzt die Konten dieses Anbieters nicht mehr. Ihre CLI-Anmeldungen und der Gesprächsverlauf bleiben auf diesem Computer. Zusammengeführte API-Schlüssel werden wieder zu eigenen Anbietern.",
       "deleteConfirm": "Löschen",
       "deleteInUse": "Eine Aufgabe nutzt gerade ein Konto dieses Anbieters. Lösche ihn, wenn die Aufgabe beendet ist.",
       "signInQuestion": "Wohin soll das neue Konto?",

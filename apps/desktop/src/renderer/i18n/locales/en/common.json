@@ -28705,7 +28705,7 @@
       "mergeDescription": "All accounts of this provider move to the other provider, and this provider no longer appears in the provider list or for new sessions. Existing sessions keep their accounts.",
       "mergeConfirm": "Merge",
       "deleteTitle": "Delete {{name}}?",
-      "deleteDescription": "Cindy stops using this provider's accounts. Their CLI logins and conversation history stay on this computer.",
+      "deleteDescription": "Cindy stops using this provider's accounts. Their CLI logins and conversation history stay on this computer. Any API keys merged into it become separate providers again.",
       "deleteConfirm": "Delete",
       "deleteInUse": "A session is using this provider's account. Delete it after the session finishes.",
       "signInQuestion": "Where should the new account go?",

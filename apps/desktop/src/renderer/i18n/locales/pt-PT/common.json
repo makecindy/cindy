@@ -29043,7 +29043,7 @@
       "mergeDescription": "Todas as contas deste fornecedor passam para o outro fornecedor, e este deixa de aparecer na lista de fornecedores e para novas tarefas. As tarefas existentes mantêm as suas contas.",
       "mergeConfirm": "Juntar",
       "deleteTitle": "Eliminar {{name}}?",
-      "deleteDescription": "O Cindy deixa de usar as contas deste fornecedor. As sessões da CLI e o histórico de conversas mantêm-se neste computador.",
+      "deleteDescription": "O Cindy deixa de usar as contas deste fornecedor. As sessões da CLI e o histórico de conversas mantêm-se neste computador. As chaves de API juntadas a ele voltam a ser fornecedores separados.",
       "deleteConfirm": "Eliminar",
       "deleteInUse": "Uma tarefa está a usar uma conta deste fornecedor. Elimine-o quando a tarefa terminar.",
       "signInQuestion": "Onde colocar a nova conta?",
