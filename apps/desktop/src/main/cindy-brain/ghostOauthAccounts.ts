@@ -1204,16 +1204,16 @@ export class GhostOauthAccountManager {
     if (!config) return { ok: false, error: 'NO_CLIENT_CONFIG' };
     let refreshToken = this.deps.vault.read(instanceKey, refreshTokenKey(secretKey, accountId));
     if (!refreshToken) {
-      await this.withMutationLock(instanceKey, () => {
-        if (this.ghostGeneration(instanceKey) !== generation) return;
-        if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
-        this.markExpired(instanceKey, secretKey, accountId);
-      });
+      const replaced = await this.expireUnlessReplaced(instanceKey, secretKey, decl, accountId, generation, null);
+      if (replaced) return { ok: false, error: 'REFRESH_FAILED' };
       return { ok: false, error: 'AUTH_EXPIRED' };
     }
 
     for (let attempt = 0; ; attempt += 1) {
       if (this.ghostGeneration(instanceKey) !== generation) return { ok: false, error: 'AUTH_EXPIRED' };
+      if (attempt > 0 && this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) {
+        return { ok: false, error: 'AUTH_EXPIRED' };
+      }
       const result = await refreshGhostOauthToken({
         config,
         refreshToken,
@@ -1289,18 +1289,45 @@ export class GhostOauthAccountManager {
         }
       }
 
-      await this.withMutationLock(instanceKey, () => {
-        if (this.ghostGeneration(instanceKey) !== generation) return;
-        if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
-        this.markExpired(instanceKey, secretKey, accountId);
-        const current = this.deps.vault.read(instanceKey, refreshTokenKey(secretKey, accountId));
-        if (current === refreshToken) {
-          this.deps.vault.remove(instanceKey, refreshTokenKey(secretKey, accountId));
-        }
-        this.tokenCache.delete(cacheKey);
-      });
+      const replaced = await this.expireUnlessReplaced(
+        instanceKey,
+        secretKey,
+        decl,
+        accountId,
+        generation,
+        refreshToken,
+      );
+      if (replaced) return { ok: false, error: 'REFRESH_FAILED' };
       return { ok: false, error: 'AUTH_EXPIRED', detail: result.detail };
     }
+  }
+
+  private expireUnlessReplaced(instanceKey: string,
+    secretKey: string,
+    decl: GhostOauthDecl,
+    accountId: string,
+    generation: number,
+    rejectedRefreshToken: string | null,
+  ): Promise<boolean> {
+    return this.withMutationLock(instanceKey, () => {
+      if (this.ghostGeneration(instanceKey) !== generation) return false;
+      if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return false;
+      const key = refreshTokenKey(secretKey, accountId);
+      const current = this.deps.vault.read(instanceKey, key);
+      if (current && current !== rejectedRefreshToken) {
+        this.deps.logger?.info(
+          'ghost oauth 标记过期前检测到 refresh token 已被替换,保留账号状态,等下次调用续期',
+          { ghostId: instanceKey, secretKey, accountId },
+        );
+        return true;
+      }
+      this.markExpired(instanceKey, secretKey, accountId);
+      if (rejectedRefreshToken !== null) {
+        if (current === rejectedRefreshToken) this.deps.vault.remove(instanceKey, key);
+        this.tokenCache.delete(this.cacheKey(instanceKey, secretKey, accountId));
+      }
+      return false;
+    });
   }
 
   private async readRotatedRefreshToken(instanceKey: string,

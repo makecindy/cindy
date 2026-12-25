@@ -195,11 +195,20 @@ export function parseMobileMarkdownDocument(
   const lines = normalized.split('\n');
   const blocks: MobileMarkdownBlock[] = [];
   const ranges: MobileMarkdownBlockRange[] = [];
-  const previousParagraphs = new Map<number, ParagraphInlineSnapshot>();
-  options?.previous?.blocks.forEach((block, index) => {
-    const snapshot = paragraphInlineSnapshots.get(block);
-    if (snapshot) previousParagraphs.set(options!.previous!.ranges[index].startLine, snapshot);
-  });
+  let previousParagraphs: Map<number, ParagraphInlineSnapshot> | undefined;
+  const previousParagraphSnapshot = (startLine: number): ParagraphInlineSnapshot | undefined => {
+    if (!previousParagraphs) {
+      previousParagraphs = new Map();
+      const previous = options?.previous;
+      if (previous) {
+        for (let index = Math.max(0, blockIndexOffset); index < previous.blocks.length; index += 1) {
+          const snapshot = paragraphInlineSnapshots.get(previous.blocks[index]);
+          if (snapshot) previousParagraphs.set(previous.ranges[index].startLine, snapshot);
+        }
+      }
+    }
+    return previousParagraphs.get(startLine);
+  };
   let reusedInlineUtf16Length = 0;
   const listIndents = [...(options?.listIndents ?? [])];
   const checkpoints: MobileMarkdownParseCheckpoint[] = [{
@@ -262,7 +271,7 @@ export function parseMobileMarkdownDocument(
     if (imageOnlyParagraph) {
       inlines = imageOnlyParagraph;
     } else if (!paragraphStartsInComment && !allowLocalHtmlImages && text.length >= 1024) {
-      const previous = previousParagraphs.get(lineNumber(paragraphStart));
+      const previous = previousParagraphSnapshot(lineNumber(paragraphStart));
       const retained = previous && text.startsWith(previous.source) ? previous : undefined;
       const from = retained?.safeOffset ?? 0;
       const safeOffset = safeParagraphInlineEnd(text, from);

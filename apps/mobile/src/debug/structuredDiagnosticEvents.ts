@@ -7,6 +7,7 @@ import {
   type StructuredDiagnosticMeta,
 } from '@cindy/maker-shared/diagnostic-events';
 import type { PeerPlaybackStage } from '@/device-link/peerPlaybackStart';
+import type { SubscriptionWaitPhase } from '@/device-link/subscriptionWait';
 import type { RuntimeHealthSignal } from './jsStallWatchdog';
 import type { LaunchJsCrashRecord, NativeCrashReason, NativeCrashRecord } from './nativeCrashDiagnostics';
 import type { HeapContext, JsStallContext } from './runtimePressure';
@@ -495,6 +496,7 @@ type MobileHealthSignal = (RuntimeHealthSignal & JsStallContext)
   | {
     code: 'MOBILE_RECOVERY_SLOW'; action: string; durationMs: number;
     connectMs: number; subscribeMs: number; contentMs: number;
+    phase?: SubscriptionWaitPhase; retryCount?: number;
   }
   | { code: 'MOBILE_HISTORY_FALLBACK'; action: string; previousItemCount: number }
   | { code: 'MOBILE_HISTORY_CLEARED'; action: string; previousItemCount: number; durationMs: number }
@@ -569,6 +571,7 @@ export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now())
           retryCount: boundedCount(fields.retryCount),
           capturedAudioMs: boundedCount(fields.capturedAudioMs),
         } : {}),
+        ...(code === 'MOBILE_RECOVERY_SLOW' ? { retryCount: boundedCount(fields.retryCount) } : {}),
         ...healthMeasurements(fields),
       }),
     };

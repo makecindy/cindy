@@ -2031,6 +2031,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     renewLeases,
     syncTaskCards,
     hasFollowedTaskCards: taskCards.hasFollowedCards,
+    hasTaskReturnAuthorization: taskCards.hasTaskReturnAuthorization,
     isTaskCardOpener: taskCards.isTaskCardOpener,
     taskReturnTarget: taskCards.taskReturnTarget,
     heartbeat() {

@@ -50,6 +50,7 @@ const mocks = vi.hoisted(() => ({
   release: vi.fn(async () => undefined),
   confirm: vi.fn<(input: { reasons: string[] }) => Promise<boolean>>(async () => true),
   ingestMedia: vi.fn(),
+  svgPreview: vi.fn(),
   readBlob: vi.fn(),
   resolveBlob: vi.fn(),
   resolveLegacyImage: vi.fn(),
@@ -149,6 +150,7 @@ vi.mock('../providerMediaRuntime.js', async (importOriginal) => ({
   isProviderMediaModelPaused: mocks.pausedModel,
 }));
 vi.mock('../ingest.js', () => ({ ingestMedia: mocks.ingestMedia }));
+vi.mock('../svgPreview.desktop.js', () => ({ renderSvgPreview: mocks.svgPreview }));
 vi.mock('../sharedImageCatalog.js', () => ({
   resolveSharedImageSource: mocks.sharedImageSource,
   invokeSharedImageSource: mocks.remoteInvoke,
@@ -420,6 +422,7 @@ describe('Cindy Core media invocation state and security boundary', () => {
     mocks.ingestMedia.mockReset().mockResolvedValue({
       url: `cindy-media://blobs/${'a'.repeat(64)}.png`,
     });
+    mocks.svgPreview.mockReset().mockResolvedValue(Buffer.from('rendered preview'));
     mocks.readBlob.mockReset();
     mocks.resolveBlob.mockReset().mockReturnValue({
       absPath: process.execPath,
@@ -487,6 +490,106 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(init.method).toBe('GET');
     expect(init.headers).toBeUndefined();
     expect(mocks.ingestMedia).toHaveBeenCalledOnce();
+  });
+
+  describe('SVG results', () => {
+    const SVG = Buffer.from('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1"/></svg>');
+    const original = `cindy-media://blobs/${'b'.repeat(64)}.svg`;
+    const preview = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const raster = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    let storedSvg: Buffer | undefined;
+    const generate = async (...files: (Buffer | Response)[]) => {
+      mocks.ingestMedia.mockImplementation(async ({ mimeType, buffer, filePath }: { mimeType: string; buffer?: Buffer; filePath?: string }) => {
+        if (mimeType === 'image/svg+xml') storedSvg = buffer ?? await fs.readFile(filePath!);
+        return { url: mimeType === 'image/svg+xml' ? original : buffer?.toString() === 'rendered preview' ? preview : raster };
+      });
+      mocks.resolveBlob.mockReturnValue({ absPath: '/media/original.svg', mimeType: 'image/svg+xml', hash: 'b'.repeat(64) });
+      const { model } = setupGuideDriven(operation({ mode: 'sync', media: [{ path: ['data', '*', 'url'], encoding: 'url', kind: 'image' }] }));
+      const prepared = await callCindyMedia({ action: 'prepare', providerId: model.providerId, modelId: model.id, capability: 'image.generate' });
+      mocks.confirm.mockResolvedValue(true);
+      mocks.outboundFetch.mockResolvedValueOnce(Response.json({ data: files.map((_, index) => ({ url: `/out/${index}` })) }));
+      for (const file of files) mocks.outboundFetch.mockResolvedValueOnce(file instanceof Response ? file : new Response(new Uint8Array(file)));
+      return callCindyMedia({ action: 'request', invocationId: String(prepared.invocation_id), body: { prompt: 'an apple' } });
+    };
+
+    it('keeps the original for delivery and shows a preview', async () => {
+      const result = await generate(SVG);
+      expect(result).toMatchObject({ ok: true, status: 'complete', svg_urls: [original], svg_embeddable: true, xdt_image_urls: [preview] });
+      expect(result.hint).toContain('deliver_files');
+      expect(result.hint).toContain('改为嵌入 svg_urls');
+      expect(mocks.svgPreview).toHaveBeenCalledExactlyOnceWith('/media/original.svg');
+      const [svg, png] = mocks.ingestMedia.mock.calls.map(([params]) => params);
+      expect(svg).toMatchObject({ mimeType: 'image/svg+xml', vector: true });
+      expect(storedSvg?.equals(SVG)).toBe(true);
+      expect(png).toMatchObject({ mimeType: 'image/png' });
+      expect(png).not.toHaveProperty('vector');
+    });
+
+    it.each([
+      ['yields nothing', () => mocks.svgPreview.mockResolvedValue(null)],
+      ['fails', () => mocks.svgPreview.mockRejectedValue(new Error('no process'))],
+    ])('delivers the original without showing it when rendering a preview %s', async (_label, arrange) => {
+      arrange();
+      const result = await generate(SVG);
+      expect(result).toMatchObject({ ok: true, svg_urls: [original], svg_embeddable: false });
+      expect(result).not.toHaveProperty('xdt_image_urls');
+      expect(result.hint).toContain('deliver_files');
+      expect(result.hint).toContain('不要在回复中嵌入 svg_urls');
+    });
+
+    it('shows the raster the provider returned next to the SVG and stores no second picture', async () => {
+      expect(await generate(SVG, PNG)).toMatchObject({ ok: true, svg_urls: [original], svg_embeddable: true, xdt_image_urls: [raster] });
+      expect(mocks.ingestMedia).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not offer an SVG for display that cannot be rendered, even next to a raster', async () => {
+      mocks.svgPreview.mockResolvedValue(null);
+      const result = await generate(SVG, PNG);
+      expect(result).toMatchObject({ ok: true, svg_urls: [original], svg_embeddable: false, xdt_image_urls: [raster] });
+      expect(result.hint).toContain('不要在回复中嵌入 svg_urls');
+    });
+
+    it('keeps every picture when only some of the SVGs came with a raster or could be rendered', async () => {
+      expect(await generate(SVG, SVG, PNG)).toMatchObject({ svg_urls: [original, original], xdt_image_urls: [raster, preview, preview] });
+      mocks.svgPreview.mockResolvedValueOnce(null);
+      expect(await generate(SVG, SVG)).toMatchObject({ svg_urls: [original, original], svg_embeddable: false, xdt_image_urls: [preview] });
+    });
+
+    it('trusts the declared type only for bytes that are no other media', async () => {
+      const declared = (body: Buffer) => new Response(new Uint8Array(body), { headers: { 'content-type': 'image/svg+xml; charset=utf-8' } });
+      expect(await generate(declared(Buffer.from('<svg:svg xmlns:svg="http://www.w3.org/2000/svg"/>')))).toMatchObject({ ok: true, svg_urls: [original] });
+      expect(await generate(declared(PNG))).not.toHaveProperty('svg_urls');
+    });
+
+    it('leaves raster results unchanged', async () => {
+      const result = await generate(PNG);
+      expect(result).toMatchObject({ ok: true, xdt_image_urls: [raster] });
+      expect(result).not.toHaveProperty('svg_urls');
+      expect(mocks.svgPreview).not.toHaveBeenCalled();
+    });
+
+    it('refuses an SVG as a reference image before anything is submitted', async () => {
+      const { model } = setupGuideDriven({ ...operation({ mode: 'sync', media: [{ path: ['data', '*', 'url'], encoding: 'url', kind: 'image' }] }), capability: 'image.edit' });
+      const prepared = await callCindyMedia({ action: 'prepare', providerId: model.providerId, modelId: model.id, capability: 'image.edit' });
+      mocks.resolveBlob.mockReturnValue({ absPath: process.execPath, mimeType: 'image/svg+xml', hash: 'b'.repeat(64) });
+      mocks.readBlob.mockResolvedValue({ buffer: SVG, mimeType: 'image/svg+xml' });
+      const result = await callCindyMedia({ action: 'request', invocationId: String(prepared.invocation_id), body: { prompt: 'edit', image: original } });
+      expect(result).toMatchObject({ ok: false, errorCode: 'MEDIA_INPUT_INVALID', message: expect.stringContaining('SVG 不能作为参考图') });
+      expect(mocks.outboundFetch).not.toHaveBeenCalled();
+    });
+
+    it('refuses an SVG reference for models that go through a provider image adapter', async () => {
+      const { model, value } = setupGuideDriven({ ...operation({ mode: 'sync', media: [{ path: ['image'], encoding: 'base64', kind: 'image' }] }), capability: 'image.edit' });
+      const native = { ...model, providerId: 'gemini', guideDriven: false, imageProtocol: 'gemini' };
+      mocks.models.mockResolvedValue([native]);
+      mocks.providerModel.mockReturnValue(native);
+      mocks.resolvedGuide.mockResolvedValue({ source: 'custom', protocol: 'gemini', value });
+      const prepared = await callCindyMedia({ action: 'prepare', providerId: native.providerId, modelId: native.id, capability: 'image.edit' });
+      mocks.resolveBlob.mockReturnValue({ absPath: process.execPath, mimeType: 'image/svg+xml', hash: 'b'.repeat(64) });
+      const result = await callCindyMedia({ action: 'request', invocationId: String(prepared.invocation_id), body: { prompt: 'edit', image: original } });
+      expect(result).toMatchObject({ ok: false, errorCode: 'MEDIA_INPUT_INVALID', message: expect.stringContaining('SVG 不能作为参考图') });
+      expect(mocks.providerInvoke).not.toHaveBeenCalled();
+    });
   });
 
   it.each(['//other.example/image.png', '/\\other.example/image.png', '/\t/other.example/image.png'])(
