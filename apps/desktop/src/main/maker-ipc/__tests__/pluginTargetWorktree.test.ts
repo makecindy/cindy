@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { checkWorktreeBaseRefArg } from '../../worktree/sourceRef.js';
+import { prepareHandoffWorktree as prepareWorktree } from '../handoffWorktree.js';
 import { PluginTaskError } from '../pluginTaskService.js';
 
 const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
@@ -17,7 +18,7 @@ const js = ts.transpileModule(`return ({ ${branch} }).create;`, {
 const route = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: '', fastMode: false };
 
 function fixture(options: {
-  prepare?: (deps: { createId: () => string }, dispatcher: string | undefined, directory: string, opts: unknown) => Promise<unknown>;
+  prepare?: (...args: Parameters<typeof prepareWorktree>) => Promise<unknown>;
   candidates?: () => Promise<Array<{ id: string }>>;
   guard?: () => void;
   createError?: Error;
@@ -68,10 +69,31 @@ describe('plugin target managed worktree creation', () => {
     expect(f.removeWorktreeForSession).not.toHaveBeenCalled();
   });
 
+  it.each(['not-on-remote', 'fetch-failed', undefined])('returns the explicit base refresh outcome after creating the task: %s', async reason => {
+    const f = fixture({
+      prepare: (deps, dispatcher, directory, opts) => prepareWorktree({
+        ...deps,
+        resolveExplicitSource: async () => ({ sourceBranch: 'refs/remotes/origin/topic', fetched: !reason, reason }),
+      }, dispatcher, directory, opts),
+    });
+    f.worktreeManager.detectCwd.mockResolvedValue({ gitInstalled: true, isGitRepo: true, repoRoot: '/repo' });
+    f.worktreeManager.suggestName.mockResolvedValue('task');
+    f.worktreeManager.createWorktreeForHandoff.mockResolvedValue({ ok: true, meta: { path: '/worktrees/task' } });
+    const result = await f.createTarget('plugin', '/repo', 'task-1', 'Title', route, f.guard, undefined, undefined,
+      { useWorktree: true, baseRef: 'origin/topic' });
+    expect(f.worktreeManager.createWorktreeForHandoff).toHaveBeenCalledWith(expect.objectContaining({
+      sourceBranch: 'refs/remotes/origin/topic',
+    }));
+    expect(f.create).toHaveBeenCalledOnce();
+    expect(result).toEqual(reason ? { staleBaseReason: reason } : undefined);
+  });
+
   it('prepares without a source ref when only useWorktree is requested', async () => {
-    const f = fixture();
-    await f.createTarget('plugin', '/repo', 'task-1', 'Title', route, f.guard, undefined, undefined,
-      { useWorktree: true });
+    const f = fixture({ prepare: async () => ({
+      ok: true, meta: { path: '/worktrees/task' }, staleBaseReason: 'fetch-failed',
+    }) });
+    await expect(f.createTarget('plugin', '/repo', 'task-1', 'Title', route, f.guard, undefined, undefined,
+      { useWorktree: true })).resolves.toBeUndefined();
     expect(f.prepareHandoffWorktree.mock.calls[0]?.[3]).toBeUndefined();
     expect(f.create).toHaveBeenCalledWith('plugin', expect.any(Object), expect.objectContaining({
       workingDir: '/worktrees/task', projectDir: '/repo',
