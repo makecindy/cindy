@@ -410,6 +410,7 @@
     "replyStreaming": "Wird generiert…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} Token",
+    "claudeTokenCountHint": "Nicht zwischengespeicherte Eingaben plus alle Ausgaben dieses Durchlaufs. Cache-Lese- und Schreibvorgänge sind nicht enthalten.",
     "tokenRate": "{{rate}} tok/s",
     "currentRate": "Letzte Geschwindigkeit",
     "lastRequestRate": "Durchschnitt der letzten Anfrage",

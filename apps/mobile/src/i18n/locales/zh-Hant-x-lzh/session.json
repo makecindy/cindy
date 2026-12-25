@@ -412,6 +412,7 @@
     "replyStreaming": "方生成…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} tokens",
+    "claudeTokenCountHint": "此輪未快取之輸入與全部輸出之和，不含快取讀寫。",
     "tokenRate": "{{rate}} tok/s",
     "currentRate": "近速",
     "lastRequestRate": "前請均速",

@@ -547,6 +547,56 @@ it("shows recent throughput only in the pinned card while live speed is unavaila
   expect(card()!.textContent).toContain("50");
 });
 
+it("explains the Claude running token count in the activity card without applying that scope to other engines or a rate", async () => {
+  const renderStatus = (status: Record<string, unknown> = {}) =>
+    act(async () =>
+      root.render(
+        createElement(ActivityStatus, {
+          ...base,
+          visible: true,
+          tokenUsage: 915800,
+          sideTaskRunning: false,
+          reconnectAttempt: null,
+          agentKind: "cc",
+          ...status,
+        }),
+      ),
+    );
+  const trigger = () =>
+    host.querySelector('[data-testid="session.tokenRate.trigger"]');
+  await renderStatus();
+  expect(trigger()).not.toBeNull();
+  expect(harness.press.accessibilityHint).toBe(
+    "session.screen.claudeTokenCountHint",
+  );
+  await gesture("onPressIn");
+  await gesture("onPress");
+  expect(card()!.textContent).toContain("session.screen.claudeTokenCountHint");
+  await gesture("onPressIn");
+  await gesture("onPress");
+  expect(card()).toBeNull();
+  await renderStatus({ agentKind: "codex" });
+  expect(card()).toBeNull();
+  expect(trigger()).toBeNull();
+  await renderStatus({
+    tokenSpeed: {
+      rate: 50,
+      average: 40,
+      tokens: 80,
+      elapsedMs: 2000,
+      streaming: true,
+    },
+  });
+  expect(card()).toBeNull();
+  expect(trigger()).not.toBeNull();
+  expect(harness.press.accessibilityHint).toBeUndefined();
+  await gesture("onPressIn");
+  await gesture("onPress");
+  expect(card()!.textContent).not.toContain(
+    "session.screen.claudeTokenCountHint",
+  );
+});
+
 it("uses paired generation samples, keeps the last reading past a minute, and isolates a different task", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1000);

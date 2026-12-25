@@ -412,6 +412,7 @@
     "replyStreaming": "生成中…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} tokens",
+    "claudeTokenCountHint": "このターンのキャッシュされていない入力とすべての出力の合計です。キャッシュの読み書きは含みません。",
     "tokenRate": "{{rate}} tok/s",
     "currentRate": "直近の速度",
     "lastRequestRate": "直近のリクエストの平均",

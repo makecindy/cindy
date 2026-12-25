@@ -413,6 +413,7 @@
     "replyStreaming": "Generando…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} tokens",
+    "claudeTokenCountHint": "Entradas no almacenadas en caché más todas las salidas de este turno. No incluye lecturas ni escrituras de caché.",
     "tokenRate": "{{rate}} tok/s",
     "currentRate": "Última velocidad",
     "lastRequestRate": "Media de la última solicitud",

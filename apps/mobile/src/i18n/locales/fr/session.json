@@ -413,6 +413,7 @@
     "replyStreaming": "Génération…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} jetons",
+    "claudeTokenCountHint": "Entrées non mises en cache, plus toutes les sorties de ce tour. Les lectures et écritures du cache sont exclues.",
     "tokenRate": "{{rate}} tok/s",
     "currentRate": "Vitesse récente",
     "lastRequestRate": "Moyenne de la dernière requête",

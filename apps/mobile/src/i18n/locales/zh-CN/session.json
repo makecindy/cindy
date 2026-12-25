@@ -412,6 +412,7 @@
     "replyStreaming": "正在生成…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} tokens",
+    "claudeTokenCountHint": "本轮未缓存的输入和全部输出之和，不含缓存读写。",
     "tokenRate": "{{rate}} tok/s",
     "currentRate": "最近速度",
     "lastRequestRate": "上次请求均速",

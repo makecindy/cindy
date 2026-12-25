@@ -50,6 +50,7 @@ export function RunningTokenRatePopover({
   enabled = true,
   inline = false,
   history: managedHistory,
+  tokenCountHint,
 }: {
   sessionKey: string;
   startedAt: number | null;
@@ -64,6 +65,7 @@ export function RunningTokenRatePopover({
   enabled?: boolean;
   inline?: boolean;
   history?: RateHistory;
+  tokenCountHint?: string;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -111,8 +113,8 @@ export function RunningTokenRatePopover({
   );
   const [mode, setMode] = useState<"closed" | "pinned" | "held">("closed");
   useEffect(() => {
-    if (!enabled) setMode("closed");
-  }, [enabled]);
+    if (!enabled && !tokenCountHint) setMode("closed");
+  }, [enabled, tokenCountHint]);
   useEffect(
     () => setMode("closed"),
     [
@@ -206,7 +208,7 @@ export function RunningTokenRatePopover({
     if (managedHistory) return;
     saveCachedRateHistory(sessionKey, internalHistory);
   }, [managedHistory, sessionKey, internalHistory]);
-  if (!enabled) return <View pointerEvents="none">{children}</View>;
+  if (!enabled && !tokenCountHint) return <View pointerEvents="none">{children}</View>;
   const recent =
     startedAt === null || startedAt === history.startedAt
       ? history.latestRate
@@ -332,6 +334,9 @@ export function RunningTokenRatePopover({
             </View>
           ))}
         </View>
+        {tokenCountHint ? (
+          <Text style={styles.hint}>{tokenCountHint}</Text>
+        ) : null}
       </ScrollView>
     </View>
   );
@@ -346,6 +351,7 @@ export function RunningTokenRatePopover({
         ref={triggerRef}
         accessibilityRole="button"
         accessibilityLabel={label}
+        accessibilityHint={tokenCountHint}
         accessibilityState={{ expanded: mode !== "closed" }}
         testID="session.tokenRate.trigger"
         style={({ pressed }) => [styles.trigger, pressed && styles.pressed]}
@@ -446,5 +452,10 @@ const makeStyles = (colors: ThemeColors) =>
       lineHeight: lineHeight.caption,
       fontWeight: fontWeight.medium,
       fontVariant: ["tabular-nums"],
+    },
+    hint: {
+      color: colors.textSecondary,
+      fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
     },
   });

@@ -413,6 +413,7 @@
     "replyStreaming": "Membuat…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} token",
+    "claudeTokenCountHint": "Input yang tidak di-cache ditambah seluruh output pada giliran ini. Tidak termasuk pembacaan dan penulisan cache.",
     "tokenRate": "{{rate}} tok/s",
     "currentRate": "Kecepatan terbaru",
     "lastRequestRate": "Rata-rata permintaan terakhir",

@@ -412,6 +412,7 @@
     "replyStreaming": "생성 중…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} tokens",
+    "claudeTokenCountHint": "이번 턴의 캐시되지 않은 입력과 모든 출력의 합입니다. 캐시 읽기와 쓰기는 포함되지 않습니다.",
     "tokenRate": "{{rate}} tok/s",
     "currentRate": "최근 속도",
     "lastRequestRate": "최근 요청 평균",
