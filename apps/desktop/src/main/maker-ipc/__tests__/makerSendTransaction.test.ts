@@ -11170,3 +11170,57 @@ describe('sendToAgentAccepted lock stage reporting', () => {
     }
   });
 });
+
+describe('task receipt review intent at the send transaction', () => {
+  const ownerText = '把项目任务修好并跑通相关测试。';
+  const receiptText = '任务完成：已修复问题并跑通相关测试。';
+  const receipt = (sessionId: string, clientId: string) => ({
+    kind: 'agent-request' as const,
+    request: { sessionId, clientId, plainBody: true as const },
+  });
+  const ownerHistory: AutoReviewHistoryMessage[] = [{
+    clientId: 'owner-1',
+    role: 'user',
+    content: ownerText,
+    agentMeta: { delivery: 'turn', autoReviewUserText: ownerText },
+  }];
+
+  it.each([
+    { label: 'a receipt whose client id is not in the session history', history: ownerHistory, clientId: 'other-message' },
+    { label: 'a receipt whose original grant was cleared', history: [], clientId: 'owner-1' },
+  ])('clears the live review intent for $label', async ({ history, clientId }) => {
+    const { deps, session } = createDeps({ readAutoReviewHistory: async () => history });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', receiptText, undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      persistUserMessage: {
+        clientId: 'receipt-turn',
+        content: receiptText,
+        delivery: 'turn',
+        [FORWARDED_REQUEST_RECEIPT]: receipt('session-1', clientId),
+      },
+    });
+    const opts = vi.mocked(session.send).mock.lastCall?.[1];
+    expect(opts?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+    expect(opts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBeUndefined();
+    expect(appendAutoReviewUserIntent(ownerText, receiptText, opts)).toBe('');
+  });
+
+  it('keeps the original grant when the receipt matches an owner input in history', async () => {
+    const { deps, session } = createDeps({ readAutoReviewHistory: async () => ownerHistory });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', receiptText, undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      persistUserMessage: {
+        clientId: 'receipt-turn',
+        content: receiptText,
+        delivery: 'turn',
+        [FORWARDED_REQUEST_RECEIPT]: receipt('session-1', 'owner-1'),
+      },
+    });
+    const opts = vi.mocked(session.send).mock.lastCall?.[1];
+    expect(opts?.[AUTO_REVIEW_USER_INTENT]).toBe(ownerText);
+    expect(opts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
+    expect(appendAutoReviewUserIntent(ownerText, receiptText, opts)).toBe(ownerText);
+  });
+});

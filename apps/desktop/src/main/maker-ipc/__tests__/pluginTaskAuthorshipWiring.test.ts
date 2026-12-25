@@ -17,7 +17,7 @@ import { buildPluginMessage } from '../../../shared/pluginMessage.js';
 import { redactInputProjectionForSharedGuest } from '../../device-link/sharedTaskMessageOrigin.js';
 import { MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
 import { captureAgentRequest } from '../forwardedRequest.js';
-import { restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
+import { isSessionAgentRequestReceipt, restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
 import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetReview.js';
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
@@ -247,6 +247,7 @@ it.each(['codex', 'claude-code'] as const)(
       getSessionRowSnapshot: async () => ({ status: 'active', title: 'task', userSendAt: null,
         agentDeviceId: agentKind === 'claude-code' ? 'share:attachment-fixture' : undefined }),
       isProviderShareAgentDeviceId,
+      isSessionAgentRequestReceipt,
       canRecoverDirectSessionOrigin,
       inputCoordinator: { ensureQueueRestored: async () => {}, setInteractionLock: vi.fn(), wakeSession: vi.fn() },
       handoffProvisioningHolder: null,

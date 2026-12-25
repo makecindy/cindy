@@ -50,7 +50,7 @@ import { canRecoverDirectSessionOrigin, isKeyedScriptDelivery } from '../queuedI
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
 import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
-import { restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent } from '../autoReviewUserIntent.js';
+import { isSessionAgentRequestReceipt, restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent } from '../autoReviewUserIntent.js';
 import { captureAgentRequest } from '../forwardedRequest.js';
 import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../../scheduler-host/replyOrigin.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
@@ -329,7 +329,7 @@ function botTaskDispatchHarness(
     TurnDispatchRejectedError, toSessionDispatchOutcome,
     BotRouteWaitingForIdleError, BotCapabilityRefreshDeferredError,
     AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION,
-    restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent, readAutoReviewHistory, verifiedOwnerRequestText,
+    restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent, isSessionAgentRequestReceipt, readAutoReviewHistory, verifiedOwnerRequestText,
     maker: {
       getSession: (id: string) => live[id],
       getSessionMeta: async (id: string) => ({
@@ -4111,5 +4111,76 @@ describe('group-thread dispatcher reply guidance', () => {
     expect(ordinary.wireMessages[0]).toContain('在群聊「Launch」(group_id: g-1)的话题里发送');
     expect(ordinary.wireMessages[0]).not.toContain('send_to_session');
     expect(ordinary.wireMessages[0]).not.toContain('reply_group_thread');
+  });
+});
+
+describe('task receipt dispatch through production send admission', () => {
+  const receiptText = '任务完成：已修复问题并跑通相关测试。';
+  const receipt = (sessionId: string, clientId = 'owner-1') => ({
+    kind: 'agent-request' as const,
+    request: { sessionId, clientId, plainBody: true as const },
+  });
+  const dispatchOrigin = (text: string) => ({
+    kind: 'session' as const,
+    senderSessionId: 'child-task',
+    displayText: text,
+    dispatchReceipt: { status: 'done' as const },
+  });
+
+  it.each(['live', 'resumed'] as const)('queues a verified task receipt for an idle %s target instead of sending directly', async path => {
+    const live: Record<string, object> = path === 'live' ? { partner: {
+      id: 'partner', agentKind: 'claude-code', remoteHostId: null,
+      isTurnRunning: () => false, getStatus: () => 'active',
+    } } : {};
+    const h = botTaskDispatchHarness({ partner: { permissionMode: 'auto', planModeEnabled: false } }, live, {
+      sessionQueueOriginForDispatcher,
+    });
+    const result = await h.sendToSessionInternal({
+      targetSessionId: 'partner',
+      dispatcherSessionId: 'child-task',
+      message: receiptText,
+      origin: dispatchOrigin(receiptText),
+      autoReviewUserText: receipt('partner'),
+    });
+    expect(result).toMatchObject({ ok: true, targetSessionId: 'partner', wakeKind: 'queued' });
+    expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      targetSessionId: 'partner',
+      message: receiptText,
+      autoReviewUserText: receipt('partner'),
+      origin: dispatchOrigin(receiptText),
+    }));
+    expect(h.sendOptions).toEqual([]);
+    expect(h.bootstrapped).toEqual([]);
+  });
+
+  it.each([
+    { label: 'without a dispatch receipt', origin: (text: string) => ({
+      kind: 'session' as const, senderSessionId: 'child-task', displayText: text,
+    }), autoReviewUserText: receipt('partner') },
+    { label: 'for another session', origin: dispatchOrigin, autoReviewUserText: receipt('other-session') },
+    { label: 'from a plugin source', origin: dispatchOrigin, autoReviewUserText: receipt('partner'),
+      sourcePlugin: { pluginId: 'demo', name: 'Demo' } },
+  ])('keeps $label out of the continuation path and clears the live intent', async ({ origin, autoReviewUserText, ...rest }) => {
+    const live = { partner: {
+      id: 'partner', agentKind: 'claude-code', remoteHostId: null,
+      isTurnRunning: () => false, getStatus: () => 'active',
+    } };
+    const h = botTaskDispatchHarness({ partner: { permissionMode: 'auto', planModeEnabled: false } }, live, {
+      sessionQueueOriginForDispatcher,
+    });
+    const result = await h.sendToSessionInternal({
+      targetSessionId: 'partner',
+      dispatcherSessionId: 'child-task',
+      message: receiptText,
+      origin: origin(receiptText),
+      autoReviewUserText,
+      ...rest,
+    });
+    expect(result).toMatchObject({ ok: true, targetSessionId: 'partner', wakeKind: 'already-active' });
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+    expect(h.sendOptions).toHaveLength(1);
+    const opts = h.sendOptions[0]!;
+    expect(opts[AUTO_REVIEW_USER_INTENT]).toBe('');
+    expect(opts[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBeUndefined();
   });
 });

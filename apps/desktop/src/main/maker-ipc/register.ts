@@ -407,7 +407,7 @@ import {
   toSessionDispatchOutcome, verifyPiResponsesCompletion, PI_CACHE_RECOVERY_EXPECTATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
   INHERITED_CAPABILITY_SELECTION, MAIN_OWNED_SEND_CONTEXT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, TurnDispatchRejectedError,
 } from '@cindy/maker-core';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, readAutoReviewUserText, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent } from './autoReviewUserIntent.js';
+import { AUTO_REVIEW_DELEGATED_CONTINUATION, isSessionAgentRequestReceipt, readAutoReviewUserText, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent } from './autoReviewUserIntent.js';
 import { redactEventForRenderer } from './rendererEventRedaction.js';
 import { getPluginEngineHandoffWindow, getPluginEngineResumeSupport } from '../maker-host/pluginEngineModelCache.js';
 import { listPluginEngineViews, listPluginEngineViewsForAdmission, pluginEngineDescriptors, pluginEngineModelsOf, pluginEngineSettingsOf, refreshPluginEngineModelsForAdmission, registerPluginEnginesIpc } from './pluginEnginesIpc.js';
@@ -15975,6 +15975,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
       ...(dispatchReceipt ? { dispatchReceipt } : {}),
     });
+    const verifiedTaskReceipt = isSessionAgentRequestReceipt({
+      autoReviewUserText: params.autoReviewUserText,
+      origin: queuedOrigin,
+      sourcePlugin: params.sourcePlugin,
+      feishuGuestScope: params.feishuGuestScope,
+      peerInbox: params.peerInbox,
+      channelGuestInput: params.channelGuestInput,
+      botTaskCoordination: params.botTaskCoordination,
+    }, targetSessionId ?? '');
     const inputAgentMeta: AgentMeta | undefined = queuedOrigin || params.sourcePlugin || params.autoReviewUserText !== undefined
       ? {
           ...(queuedOrigin ? { origin: queuedOrigin } : {}),
@@ -17142,7 +17151,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         && reconnectTarget.hasReclaimedSharedRun() && !reconnectTarget.isTurnRunning() ? reconnectTarget : undefined;
       const sharedClaude = targetAgentKind === 'claude-code' && !dbRow.remoteHostId
         && isProviderShareAgentDeviceId(dbRow.agentDeviceId);
-      if (sharedClaude || params.channelGuestInput === true || params.silent === true || params.expiresAtMs !== undefined || deferredRouteUntilIdle || sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId)) {
+      if (sharedClaude || params.channelGuestInput === true || params.silent === true || params.expiresAtMs !== undefined || deferredRouteUntilIdle || sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || verifiedTaskReceipt || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId)) {
         lockStage = 'enqueue-queued-message';
         const qClientId = explicitClientId ?? createId();
         const durableDelivery = qClientId.startsWith('schedule-delivery:')
@@ -17351,12 +17360,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (live) {
         lockStage = 'live-send';
         try {
+          const restoredTaskReceiptIntent = verifiedTaskReceipt && typeof params.autoReviewUserText === 'object'
+            ? restoreDelegatedAutoReviewIntent(await readAutoReviewHistory(targetSessionId), params.autoReviewUserText, targetSessionId)
+            : undefined;
           const sendResult = await sendUserMessageWithAwaitedGitBaseline(live, message, clientId, {
             ...(params.autoReviewUserText !== undefined ? {
               [AUTO_REVIEW_SOURCE_CONTENT]: typeof params.autoReviewUserText === 'string' ? params.autoReviewUserText : '',
               ...(typeof params.autoReviewUserText === 'string' ? {} : params.autoReviewUserText.kind === 'delegated-continuation' ? {
                 [AUTO_REVIEW_USER_INTENT]: restoreDelegatedAutoReviewIntent(await readAutoReviewHistory(targetSessionId)),
                 [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const,
+              } : verifiedTaskReceipt ? {
+                [AUTO_REVIEW_USER_INTENT]: restoredTaskReceiptIntent ?? '',
+                ...(restoredTaskReceiptIntent ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const } : {}),
               } : { [AUTO_REVIEW_USER_INTENT]: verifiedOwnerRequestText(params.autoReviewUserText) ?? '' }),
             } : {}),
             planMode: false,
@@ -17485,12 +17500,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await ensureRemoteReadyForSessionStart({ createOpts });
         const { session } = await bootstrapSession(createOpts);
         await markOrcaRoleIfNeeded(session.id, createOpts.orcaRole);
+        const restoredTaskReceiptIntent = verifiedTaskReceipt && typeof params.autoReviewUserText === 'object'
+          ? restoreDelegatedAutoReviewIntent(await readAutoReviewHistory(targetSessionId), params.autoReviewUserText, targetSessionId)
+          : undefined;
         const sendResult = await sendUserMessageWithAwaitedGitBaseline(session, message, clientId, {
           ...(params.autoReviewUserText !== undefined ? {
             [AUTO_REVIEW_SOURCE_CONTENT]: typeof params.autoReviewUserText === 'string' ? params.autoReviewUserText : '',
             ...(typeof params.autoReviewUserText === 'string' ? {} : params.autoReviewUserText.kind === 'delegated-continuation' ? {
               [AUTO_REVIEW_USER_INTENT]: restoreDelegatedAutoReviewIntent(await readAutoReviewHistory(targetSessionId)),
               [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const,
+            } : verifiedTaskReceipt ? {
+              [AUTO_REVIEW_USER_INTENT]: restoredTaskReceiptIntent ?? '',
+              ...(restoredTaskReceiptIntent ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const } : {}),
             } : { [AUTO_REVIEW_USER_INTENT]: verifiedOwnerRequestText(params.autoReviewUserText) ?? '' }),
           } : {}),
           planMode: false,

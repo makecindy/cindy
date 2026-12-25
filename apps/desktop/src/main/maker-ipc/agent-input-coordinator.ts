@@ -13,7 +13,7 @@ import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { dispatchReplyTargetOf } from './dispatchReceipt.js';
-import { FORWARDED_REQUEST_RECEIPT, readForwardedRequestSource, verifiedOwnerRequestText, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
+import { FORWARDED_REQUEST_RECEIPT, type ForwardedRequestSource, verifiedOwnerRequestText } from '../../shared/forwardedRequest.js';
 import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
 import { HOST_WAKE_ROUTE, hostWakeRouteOf, inheritHostWakeRetry, stampHostWakeInput, type HostWakeRoute } from './channelTurnSignal.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -108,6 +108,7 @@ import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_INTERRUPTED_CONTINUATION,
   isAttachmentOnlyContent,
+  isSessionAgentRequestReceipt,
   isUntrustedInputSource,
   readAutoReviewUserText,
 } from './autoReviewUserIntent.js';
@@ -241,23 +242,6 @@ function hasVerifiedAutoReviewInput(item: AgentInputQueuedMessage): boolean {
   return !isUntrustedInputSource(item)
     && typeof item.autoReviewUserText === 'string'
     && (item.autoReviewUserText.trim().length > 0 || isAttachmentOnlyContent(item.persistedContent));
-}
-
-function isSessionAgentRequestReceipt(item: AgentInputQueuedMessage, sessionId: string): boolean {
-  const receipt = item.autoReviewUserText;
-  const origin = item.origin;
-  if (!receipt || typeof receipt !== 'object'
-    || receipt.kind !== 'agent-request'
-    || origin?.kind !== 'session'
-    || !origin.dispatchReceipt
-    || isUntrustedInputSource(item)
-    || verifiedOwnerRequestText(receipt) !== undefined) return false;
-  const request = readForwardedRequestSource(receipt.request);
-  return !!request?.plainBody
-    && request.delegatedText === undefined
-    && request.sessionId === sessionId
-    && typeof request.clientId === 'string'
-    && request.clientId.length > 0;
 }
 
 function isMakerImageAttachment(file: Pick<QueuedAttachment, 'category' | 'ext'>): boolean {
