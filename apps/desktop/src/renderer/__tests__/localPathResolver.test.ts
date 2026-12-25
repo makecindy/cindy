@@ -262,6 +262,10 @@ describe('resolveToolFilePath (agent tool-input path absolutizer)', () => {
 
   it('joins a relative tool path onto a POSIX workingDir', () => {
     expect(resolveToolFilePath('src/a.ts', '/home/user/proj')).toBe('/home/user/proj/src/a.ts');
+    expect(resolveToolFilePath('./src/a.ts', '/home/user/proj')).toBe('/home/user/proj/src/a.ts');
+    expect(resolveToolFilePath('.\\a.ts', 'E:\\repo')).toBe('E:\\repo\\a.ts');
+    expect(resolveToolFilePath('.env', '/home/user/proj')).toBe('/home/user/proj/.env');
+    expect(resolveToolFilePath('../a.ts', '/home/user/proj')).toBe('/home/user/proj/../a.ts');
   });
 
   it('normalizes forward slashes in the tool path when workingDir is Windows-style', () => {

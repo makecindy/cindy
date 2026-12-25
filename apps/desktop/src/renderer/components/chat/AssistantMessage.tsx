@@ -2,7 +2,7 @@ import { BotChatReplyTarget } from '@/features/bots/BotChatQuoteViews';
 import { BotStartedTasksFooter, type BotStartedTask, type ReplyAccessPrompt } from './BotStartedTasks';
 import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
 import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
-import { hasRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
+import { hasDraftFrame, hasRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { BotLearningFooter } from '@/features/bots/BotLearningFooter';
 import { MemoryReadsFooter } from '@/components/memory/MemoryReadsFooter';
 import { BotStarterOptions } from '@/features/bots/BotStarterOptions';
@@ -36,6 +36,7 @@ import { buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { insertSessionLinkIntoComposer } from '@/lib/composerActionsBus';
 import { MarkdownRenderer, readMessageBlocks } from './MarkdownRenderer';
+import { canReuseSyntax } from './remarkMessageSnapshot';
 import { MessageActionContext, PluginMessageBody, PluginMessageSurface } from '@/cindy-brain/PluginMessageSurface';
 import { handleAssistantCopy } from '@/lib/assistantSelectionCopy';
 import { MessageActionBar } from './MessageActionBar';
@@ -253,11 +254,16 @@ export const AssistantMessage = memo(function AssistantMessage({
   const messageBody = useRef<HTMLDivElement>(null);
   const allowMessageAction = pluginUi.messageAccess && !isStreaming && showActionBar && !ghostRenderCard &&
     !isRemote && !sharedGuest && !remoteDeviceId && !ghostReplyPending;
+  const richReply = !isStreaming && (allowMessageAction || !!messageSnapshot) && hasRichAnswer(content);
+  const syntaxSnapshot = useMemo(() => {
+    if (isStreaming || richReply) return;
+    return messageSnapshot ?? (allowMessageAction && canReuseSyntax(displayContent) ? {} : undefined);
+  }, [isStreaming, richReply, messageSnapshot, allowMessageAction, displayContent]);
   const surface = useMemo(() => allowMessageAction && currentSessionId && messageClientId
     ? new PluginMessageSurface(currentSessionId, messageClientId, displayContent,
-      () => readMessageBlocks(displayContent, allowPrivilegedLinks), !hasRichAnswer(content),
+      () => readMessageBlocks(displayContent, allowPrivilegedLinks, syntaxSnapshot), !richReply,
       () => visibleReadingBlock(messageBody.current)?.dispatchEvent(new CustomEvent(CARD_EXPAND_TOGGLE_EVENT, { bubbles: true })))
-    : null, [allowMessageAction, currentSessionId, messageClientId, displayContent, allowPrivilegedLinks, content]);
+    : null, [allowMessageAction, currentSessionId, messageClientId, displayContent, allowPrivilegedLinks, syntaxSnapshot, richReply]);
   const streamFadeKey = messageClientId
     ? `${currentSessionId ?? ''}\u0000${messageClientId}`
     : undefined;
@@ -313,7 +319,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         data-plugin-appearance-speaker="assistant"
         bare={!botBubble}
         {...(botBubble ? { 'data-bot-reply-bubble': '' } : {})}
-        className={botBubble ? cn(CHAT_BUBBLE_COLUMN_CLASS, hasRichAnswer(content) ? 'w-full' : 'w-fit') : undefined}
+        className={botBubble ? cn(CHAT_BUBBLE_COLUMN_CLASS, (hasRichAnswer(content) || hasDraftFrame(content)) ? 'w-full' : 'w-fit') : undefined}
       >
         {botBubble && botQuote && messageClientId ? (
           <BotChatReplyTarget message={{ clientId: messageClientId, replyToClientId }} context={botQuote} />
@@ -335,7 +341,7 @@ export const AssistantMessage = memo(function AssistantMessage({
               running={false}
               sessionId={currentSessionId}
             />
-          ) : isStreaming && USE_LINE_COMMIT_STREAMING && !hasRichAnswer(content) ? (
+          ) : isStreaming && USE_LINE_COMMIT_STREAMING && !hasRichAnswer(content) && !hasDraftFrame(content) ? (
             <StreamingBody
               workingDir={workingDir}
               content={displayContent}
@@ -347,7 +353,7 @@ export const AssistantMessage = memo(function AssistantMessage({
             />
           ) : (
             <MarkdownRenderer
-              messageSnapshot={!isStreaming && messageSnapshot && !hasRichAnswer(content) ? messageSnapshot : undefined}
+              messageSnapshot={syntaxSnapshot}
               renderRichAnswers
               workingDir={workingDir}
               content={displayContent}
