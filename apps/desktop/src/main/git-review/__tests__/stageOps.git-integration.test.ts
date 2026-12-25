@@ -235,6 +235,70 @@ describe('git-review stageOps', () => {
     await expect(runGit(['show', ':new.txt'], { cwd: repoPath })).rejects.toThrow();
   });
 
+  describe.each(['stage', 'unstage', 'discard'] as const)('%s of part of a file', (action) => {
+    const block = (value: string) => ['begin', 'a', 'b', 'c', value, 'd', 'e', 'f', 'end'];
+    const text = (...blocks: string[][]) => `${blocks.flat().join('\n')}\n`;
+
+    async function applyPart(before: string | null, after: string | null, pick: (diff: FileDiff) => number[][]) {
+      const filePath = path.join(repoPath, 'part.txt');
+      if (before !== null) await fs.writeFile(filePath, before);
+      await runGit(['add', '-A'], { cwd: repoPath });
+      await runGit(['commit', '--allow-empty', '--no-gpg-sign', '-m', 'before'], { cwd: repoPath });
+      if (after === null) await fs.rm(filePath);
+      else await fs.writeFile(filePath, after);
+      if (action === 'unstage') await runGit(['add', '-A'], { cwd: repoPath });
+      const all = await diffs();
+      const diff = (action === 'unstage' ? all.staged : all.unstaged).find((item) => item.path === 'part.txt')!;
+      const lines = pick(diff).flatMap((lineIndices, hunkIndex) => (lineIndices.length ? [{ hunkIndex, lineIndices }] : []));
+      await applyHunkSelection(scope(), await status(), action, diff, { lines });
+      return action === 'discard'
+        ? fs.readFile(filePath, 'utf8')
+        : (await runGit(['show', ':part.txt'], { cwd: repoPath })).stdout;
+    }
+
+    const added = Array.from({ length: 9 }, (_, i) => `added ${i}`);
+    const before = [block('old'), block('new'), block('old'), block('old'), block('old'), block('old')];
+    const after = [added, block('old'), block('new'), block('new'), block('old'), block('new'), block('old')];
+
+    it('changes the selected block, not an identical one elsewhere', async () => {
+      const result = await applyPart(text(...before), text(...after), (diff) => [[], diff.hunks[1].selectableLines, []]);
+      const [b1, b2, , b4, b5, b6] = before;
+      expect(result).toBe(action === 'stage'
+        ? text(b1, b2, block('new'), b4, b5, b6)
+        : text(added, b1, b2, block('old'), b4, block('new'), b6));
+    });
+
+    it('changes several blocks that are not next to each other', async () => {
+      const result = await applyPart(text(...before), text(...after), (diff) => [
+        diff.hunks[0].selectableLines, [], diff.hunks[2].selectableLines,
+      ]);
+      const [b1, b2, , b4, , b6] = before;
+      expect(result).toBe(action === 'stage'
+        ? text(added, b1, b2, block('old'), b4, block('new'), b6)
+        : text(b1, b2, block('new'), b4, block('old'), b6));
+    });
+
+    it('changes only the selected lines of a block', async () => {
+      const result = await applyPart('a\nb\nc\nd\ne\n', 'a\nB\nc\nD\ne\n', () => [[4, 5]]);
+      expect(result).toBe(action === 'stage' ? 'a\nb\nc\nD\ne\n' : 'a\nB\nc\nd\ne\n');
+    });
+
+    it('does not join lines when the file ended without a newline', async () => {
+      const result = await applyPart('a\nb', 'a\nB\nc\n', () => [[action === 'stage' ? 3 : 1]]);
+      expect(result).toBe(action === 'stage' ? 'a\nb\nc\n' : 'a\nb\nB\nc\n');
+    });
+
+    it('changes only the selected lines of a new file', async () => {
+      const result = await applyPart(null, 'a\nb\na\nc\na\n', () => [[1, 3, 4]]);
+      expect(result).toBe(action === 'stage' ? 'b\nc\na\n' : 'a\na\n');
+    });
+
+    it('changes only the selected lines of a deleted file', async () => {
+      const result = await applyPart('a\nb\na\nc\na\n', null, () => [[1, 3, 4]]);
+      expect(result).toBe(action === 'stage' ? 'a\na\n' : 'b\nc\na\n');
+    });
+  });
+
   it('rejects untracked discard when an intermediate directory becomes an outside symlink', async () => {
     await fs.mkdir(path.join(repoPath, 'new-dir'));
     await fs.writeFile(path.join(repoPath, 'new-dir', 'file.txt'), 'inside\n');

@@ -12,6 +12,7 @@ export class PatchFormatError extends Error {
 interface FormattedHunk {
   header: string;
   lines: string[];
+  lineDelta: number;
 }
 
 function escapeGitPathChar(char: string): string {
@@ -70,11 +71,9 @@ function selectedSetForHunk(selection: DiffSelection, hunk: Hunk): ReadonlySet<n
   return new Set(selection.lines.find((item) => item.hunkIndex === hunk.index)?.lineIndices ?? []);
 }
 
-function formatIncludedLine(line: DiffLine, selected: ReadonlySet<number>): string | null {
-  if (line.type === 'context') return line.raw;
-  if (line.type === 'add') return lineWasSelected(line, selected) ? line.raw : null;
-  if (lineWasSelected(line, selected)) return line.raw;
-  return ` ${line.content}`;
+function formatIncludedLine(line: DiffLine, selected: ReadonlySet<number>, reverse: boolean): string | null {
+  if (line.type === 'context' || lineWasSelected(line, selected)) return line.raw;
+  return line.type === (reverse ? 'add' : 'delete') ? ` ${line.content}` : null;
 }
 
 function lineContributesOld(formatted: string): boolean {
@@ -85,30 +84,55 @@ function lineContributesNew(formatted: string): boolean {
   return formatted[0] === ' ' || formatted[0] === '+';
 }
 
-function formatHunk(hunk: Hunk, selected: ReadonlySet<number>): FormattedHunk | null {
+function firstLineIndex(start: number, count: number): number {
+  return count === 0 ? start : start - 1;
+}
+
+function hunkStart(index: number, count: number): number {
+  return count === 0 ? index : index + 1;
+}
+
+function formatHunk(
+  hunk: Hunk,
+  selected: ReadonlySet<number>,
+  reverse: boolean,
+  lineOffset: number,
+): FormattedHunk | null {
   if (!hunk.lines.some((line) => lineWasSelected(line, selected))) return null;
 
+  const included = hunk.lines.flatMap((line) => {
+    const text = formatIncludedLine(line, selected, reverse);
+    return text === null ? [] : [{ text, noNewline: line.noTrailingNewLine }];
+  });
+  const inResult = reverse ? lineContributesOld : lineContributesNew;
+  const lastInResult = included.findLastIndex(({ text }) => inResult(text));
   const lines: string[] = [];
   let oldLines = 0;
   let newLines = 0;
-  for (const line of hunk.lines) {
-    const formatted = formatIncludedLine(line, selected);
-    if (formatted === null) continue;
-    lines.push(formatted);
-    if (lineContributesOld(formatted)) oldLines += 1;
-    if (lineContributesNew(formatted)) newLines += 1;
-    if (line.noTrailingNewLine) lines.push(NO_NEWLINE_MARKER);
+  for (const [index, { text, noNewline }] of included.entries()) {
+    if (lineContributesOld(text)) oldLines += 1;
+    if (lineContributesNew(text)) newLines += 1;
+    if (!noNewline) lines.push(text);
+    else if (index >= lastInResult || !inResult(text)) lines.push(text, NO_NEWLINE_MARKER);
+    else if (text[0] !== ' ') lines.push(text);
+    else if (reverse) lines.push(`-${text.slice(1)}`, `+${text.slice(1)}`, NO_NEWLINE_MARKER);
+    else lines.push(`-${text.slice(1)}`, NO_NEWLINE_MARKER, `+${text.slice(1)}`);
   }
 
   if (!lines.some((line) => line.startsWith('+') || line.startsWith('-'))) return null;
   const section = hunk.section ? ` ${hunk.section}` : '';
+  const oldIndex = reverse
+    ? firstLineIndex(hunk.newStart, hunk.newLines) - lineOffset
+    : firstLineIndex(hunk.oldStart, hunk.oldLines);
+  const newIndex = oldIndex + lineOffset;
   return {
-    header: `@@ -${hunk.oldStart},${oldLines} +${hunk.newStart},${newLines} @@${section}`,
+    header: `@@ -${hunkStart(oldIndex, oldLines)},${oldLines} +${hunkStart(newIndex, newLines)},${newLines} @@${section}`,
     lines,
+    lineDelta: newLines - oldLines,
   };
 }
 
-function buildPatchHeader(diff: FileDiff, fullSelection: boolean): string[] {
+function buildPatchHeader(diff: FileDiff, fullSelection: boolean, reverse: boolean): string[] {
   const oldPath = diff.status === 'renamed' || diff.status === 'copied'
     ? diff.oldPath ?? diff.path
     : diff.path;
@@ -118,14 +142,14 @@ function buildPatchHeader(diff: FileDiff, fullSelection: boolean): string[] {
   const oldOid = diff.index.oldOid;
   const newOid = diff.index.newOid;
 
-  if (diff.status === 'added' || diff.status === 'untracked') {
+  if ((diff.status === 'added' || diff.status === 'untracked') && (fullSelection || !reverse)) {
     lines.push(`new file mode ${newMode}`);
     if (oldOid || newOid) lines.push(`index ${oldOid ?? '0000000'}..${newOid ?? '0000000'}`);
     lines.push('--- /dev/null', `+++ ${formatPath('b', diff.path)}`);
     return lines;
   }
 
-  if (diff.status === 'deleted' && fullSelection) {
+  if (diff.status === 'deleted' && (fullSelection || reverse)) {
     if (oldMode) lines.push(`deleted file mode ${oldMode}`);
     if (oldOid || newOid) lines.push(`index ${oldOid ?? '0000000'}..${newOid ?? '0000000'}`);
     lines.push(`--- ${formatPath('a', oldPath)}`, '+++ /dev/null');
@@ -140,13 +164,18 @@ function buildPatchHeader(diff: FileDiff, fullSelection: boolean): string[] {
   return lines;
 }
 
-export function formatPatchForSelection(diff: FileDiff, selection: DiffSelection): string {
-  const hunks = diff.hunks
-    .map((hunk) => formatHunk(hunk, selectedSetForHunk(selection, hunk)))
-    .filter((hunk): hunk is FormattedHunk => Boolean(hunk));
+export function formatPatchForSelection(diff: FileDiff, selection: DiffSelection, reverse = false): string {
+  const hunks: FormattedHunk[] = [];
+  let lineOffset = 0;
+  for (const hunk of diff.hunks) {
+    const formatted = formatHunk(hunk, selectedSetForHunk(selection, hunk), reverse, lineOffset);
+    if (!formatted) continue;
+    hunks.push(formatted);
+    lineOffset += formatted.lineDelta;
+  }
   if (hunks.length === 0) throw new PatchFormatError('empty patch selection');
 
-  const lines = buildPatchHeader(diff, isFullySelected(diff, selection));
+  const lines = buildPatchHeader(diff, isFullySelected(diff, selection), reverse);
   for (const hunk of hunks) {
     lines.push(hunk.header, ...hunk.lines);
   }
