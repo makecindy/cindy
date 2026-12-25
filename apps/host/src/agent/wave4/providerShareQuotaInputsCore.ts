@@ -213,10 +213,12 @@ export function createShareQuotaInputs(inputs: ShareQuotaInputs) {
     async result(providerId: string): Promise<ProviderShareQuotaAccountResult> {
       const { check } = captureSharePolicyRuntime(inputs);
       const plugin = pluginEngineKeyFromProviderId(providerId);
-      if (!plugin) {
+      const prepare = async () => {
+        if (plugin) return;
         await inputs.prepareLogins(providerId, check);
         check();
-      }
+      };
+      await prepare();
       const poolStamp = () => plugin ? undefined : JSON.stringify(inputs.pool(providerId));
       const before = poolStamp();
       const entry = reader(providerId, !plugin && before === undefined);
@@ -224,6 +226,7 @@ export function createShareQuotaInputs(inputs: ShareQuotaInputs) {
       if (!entry) return emptyProviderShareQuotaAccount('unavailable');
       try {
         const result = await entry.accounts.result(providerId);
+        await prepare();
         entry.assertCurrent();
         if (before !== poolStamp()) return emptyProviderShareQuotaAccount('unavailable');
         entry.assertCurrent();

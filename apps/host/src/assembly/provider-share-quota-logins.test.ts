@@ -61,19 +61,20 @@ function latch() {
 
 function grokLogins() {
   const secrets = new Map<string, string>();
+  const renewals: object[] = [];
   const io = {
     read: (id: string) => secrets.get(id) ?? null,
     write: (id: string, value: string) => { secrets.set(id, value); return true; },
     remove: (id: string) => { secrets.delete(id); return true; },
   };
   const create = () => createGrokOAuthService({
-    outboundFetch: NO_READ as never, openExternal: NO_READ, genericOAuthSecretIo: io as never,
+    outboundFetch: (async () => Response.json(renewals.shift() ?? assert.fail('unexpected request'))) as never, openExternal: NO_READ, genericOAuthSecretIo: io as never,
     getProviderSecretStore: () => ({ get: io.read, set: io.write, remove: io.remove }) as never,
   });
   let service = create();
-  const store = (id: string, token: string, identity?: string) => {
+  const store = (id: string, token: string, identity?: string, expiresIn = 86_400_000) => {
     secrets.set(id, JSON.stringify({ access_token: token, refresh_token: 'refresh-' + token, obtained_at: Date.now(),
-      expires_at: Date.now() + 86_400_000, ...(identity ? { identity } : {}) }));
+      expires_at: Date.now() + expiresIn, ...(identity ? { identity } : {}) }));
   };
   return {
     service: () => service,
@@ -86,9 +87,13 @@ function grokLogins() {
       while (service.getGrokOAuthCredentialGeneration(id) < before) service.resetGrokOAuthMemoryCache(id);
       assert.equal(service.getGrokOAuthCredentialGeneration(id), before);
     },
-    signIn(id: string, token: string, identity?: string) {
-      store(id, token, identity);
+    signIn(id: string, token: string, identity?: string, expiresIn?: number) {
+      store(id, token, identity, expiresIn);
       service.resetGrokOAuthMemoryCache(id);
+    },
+    renewTo(id: string, token: string) {
+      renewals.push({ access_token: token, refresh_token: 'refresh-' + token, expires_in: 3_600 });
+      return service.getGrokAccessToken(id);
     },
   };
 }
@@ -101,7 +106,7 @@ function world(t: TestContext) {
     bound: new Set<SubscriptionProvider>(['anthropic', 'openai']), signingIn: new Set<string>(),
     auth: new Map<string, SubscriptionAccountAuthRead | Error>(), used: new Map<string, number>(), poolUsage: new Set<string>(),
     providers: [view('xd'), view('byok'), view('anthropic', 'claude'), view('openai', 'codex'), view('xai', 'xai'), view(XAI_EXTRA, 'xai')],
-    beforeAuth: async (_key: string) => {}, beforeUsage: async (_id: string) => {},
+    beforeAuth: async (_key: string) => {}, beforeUsage: async (_id: string) => {}, beforeList: async () => {}, poolUnreadable: false,
   };
   commitVolatileAppSession('cloud', state.owner, true);
   const handle = new Database(path.join(root, 'quota.sqlite'));
@@ -116,7 +121,10 @@ function world(t: TestContext) {
     return auth && !(auth instanceof Error) && auth.authenticated ? auth.identity : undefined;
   };
   const facts = createHostSubscriptionAccountFacts({
-    pool: readPool,
+    pool(kind) {
+      if (state.poolUnreadable) throw new Error('pool file is unreadable');
+      return readPool(kind);
+    },
     defaultBound: kind => state.bound.has(kind),
     signingIn: (kind, id) => state.signingIn.has(`${kind}:${id}`),
     async readAuth(kind, id) {
@@ -193,7 +201,7 @@ function world(t: TestContext) {
     accountKind: () => 'personal',
     deviceLinkApiBaseUrl: () => 'https://link.invalid',
     modelAccessApiBaseUrl: () => 'https://model.invalid',
-    providers: { listProviders: async () => state.providers },
+    providers: { async listProviders() { await state.beforeList(); return state.providers; } },
     usageService: {
       async readClaudeSubscription(id) {
         const identity = signedIn('anthropic', 'default');
@@ -385,6 +393,97 @@ test('an account switched while its usage is read drops that usage, for one acco
   for (const stale of [old, { ...old, generation: fresh.generation }, { ...fresh, generation: old.generation }])
     assert.equal(w.logins.subscriptionUsage('openai', id!, stale), undefined);
 });
+
+const SLOW_READS = {
+  'the default account': async (w: ReturnType<typeof world>) => {
+    w.login('anthropic', 'default', 'a@example.invalid', 20);
+    return { ids: ['default'], shows: [80], pauseAt: 'beforeUsage' as const };
+  },
+  'a pool': async (w: ReturnType<typeof world>) => {
+    const ids = await w.pool('anthropic', 'first', 'second');
+    w.state.bound.delete('anthropic');
+    w.login('anthropic', ids[0]!, 'a@example.invalid', 20, true);
+    w.login('anthropic', ids[1]!, 'c@example.invalid', 40, true);
+    return { ids, shows: [80, 60], pauseAt: 'beforeList' as const };
+  },
+};
+
+async function slowRead(t: TestContext, w: ReturnType<typeof world>, pauseAt: 'beforeUsage' | 'beforeList', passes: number, meanwhile: () => unknown) {
+  const gate = latch();
+  w.state[pauseAt] = gate.pass;
+  const pending = w.quota('anthropic');
+  await gate.heldBy(pending);
+  await meanwhile();
+  t.mock.timers.tick(passes);
+  w.state[pauseAt] = async () => {};
+  gate.release();
+  return pending;
+}
+
+for (const [what, set] of Object.entries(SLOW_READS)) {
+  test('a login replaced outside the app while a slow read outlives its facts is not shown with the old quota: ' + what, async t => {
+    clock(t);
+    const w = world(t);
+    const { ids, pauseAt } = await set(w);
+    const pending = slowRead(t, w, pauseAt, SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS, () => w.login('anthropic', ids[0]!, 'b@example.invalid', 55, ids.length > 1));
+    await assert.rejects(pending, { code: 'PRECONDITION_FAILED' });
+    assert.deepEqual(members(await w.quota('anthropic')), ids.length > 1 ? [45, 60] : [45]);
+  });
+
+  for (const [when, short, reads] of [['just before', 1, 1], ['once', 0, 2]] as const)
+    test(`a slow read ending ${when} its facts expire reads each unchanged login ${reads} time(s) in all: ${what}`, async t => {
+      clock(t);
+      const w = world(t);
+      const { ids, shows, pauseAt } = await set(w);
+      const result = await slowRead(t, w, pauseAt, SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS - short, () => {});
+      assert.deepEqual(members(result), shows);
+      assert.deepEqual(ids.map(id => w.factReads.filter(key => key === `anthropic:${id}`).length), ids.map(() => reads));
+    });
+
+  for (const failure of ['is gone', 'cannot be read', 'cannot even be looked up'] as const)
+    test(`quota is unavailable when the login ${failure} after a slow read: ${what}`, async t => {
+      clock(t);
+      const w = world(t);
+      const { ids, shows, pauseAt } = await set(w);
+      const result = await slowRead(t, w, pauseAt, SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS, () => {
+        if (failure === 'is gone') w.state.auth.set(`anthropic:${ids[0]}`, { authenticated: false });
+        else if (failure === 'cannot be read') w.state.auth.set(`anthropic:${ids[0]}`, new Error('offline'));
+        else w.state.poolUnreadable = true;
+      });
+      assert.deepEqual(shown(result), ['unavailable']);
+      assert.equal(result.accounts, undefined);
+      w.login('anthropic', ids[0]!, 'a@example.invalid', 20, ids.length > 1);
+      w.state.poolUnreadable = false;
+      t.mock.timers.tick(SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS);
+      assert.deepEqual(members(await w.quota('anthropic')), shows);
+    });
+}
+
+test('a login that cannot be read again is not replaced by the expired one', async t => {
+  clock(t);
+  const w = world(t);
+  w.login('anthropic', 'default', 'a@example.invalid', 20);
+  assert.deepEqual(shown(await w.quota('anthropic')), ['ready', 80]);
+  const reads = w.usageReads.length;
+  t.mock.timers.tick(SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS);
+  w.state.poolUnreadable = true;
+  assert.deepEqual(shown(await w.quota('anthropic')), ['unavailable']);
+  assert.equal(w.usageReads.length, reads);
+  assert.equal(w.facts.known('anthropic', 'default')?.authenticated, true);
+  w.state.poolUnreadable = false;
+  assert.deepEqual(shown(await w.quota('anthropic')), ['ready', 80]);
+});
+
+for (const passes of [0, SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS])
+  test(`pool members that change during a read of ${passes} ms are not mixed with the ones already read`, async t => {
+    clock(t);
+    const w = world(t);
+    const { ids, pauseAt } = await SLOW_READS['a pool'](w);
+    const result = await slowRead(t, w, pauseAt, passes, () => updatePool('anthropic', pool =>
+      ({ ...pool, accounts: pool.accounts.map(row => row.id === ids[1] ? { ...row, paused: true } : row) })));
+    assert.deepEqual(shown(result), ['unavailable']);
+    assert.deepEqual(members(await w.quota('anthropic')), [80]);
+  });
 
 test('revoked sharing or a changed owner during the first read stops before any usage read', async t => {
   for (const change of ['grant', 'owner'] as const) {
@@ -603,6 +702,32 @@ test('an xAI login needs no account name, and other providers still need their o
   assert.deepEqual(shown(await w.quota('anthropic')), ['unavailable']);
   assert.deepEqual(shown(await w.quota('openai')), ['unavailable']);
   assert.deepEqual(w.usageReads, []);
+});
+
+test('an xAI login without an account name is a new login after signing in, signing out or a reset, but not after a renewal', async t => {
+  for (const id of ['xai', XAI_EXTRA]) {
+    const w = world(t);
+    const stamp = () => {
+      const login = w.logins.standaloneLogin(id);
+      assert.ok(login && login !== 'not-applicable');
+      assert.ok(login.usageFingerprint.trim());
+      return login;
+    };
+    if (id === 'xai') bindNativeProviderAuth('xai');
+    w.grok.signIn(id, 'token-a', undefined, 60_000);
+    const first = stamp();
+    assert.equal(await w.grok.renewTo(id, 'token-a2'), 'token-a2');
+    assert.deepEqual(stamp(), first);
+    w.grok.signIn(id, 'token-b');
+    const second = stamp();
+    w.grok.service().resetGrokOAuthMemoryCache(id);
+    const third = stamp();
+    w.grok.service().logoutGrok(id);
+    assert.equal(w.logins.standaloneLogin(id), 'not-applicable');
+    w.xaiLogin(id, 'token-b', 71);
+    const stamps = [first, second, third, stamp()].map(login => JSON.stringify(login));
+    assert.equal(new Set(stamps).size, 4);
+  }
 });
 
 test('two xAI accounts keep separate logins and never expose the account name', async t => {
