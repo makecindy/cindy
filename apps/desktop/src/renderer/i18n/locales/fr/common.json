@@ -29106,6 +29106,10 @@
       "title": "Le processus de fenêtre de Cindy a été arrêté de l’extérieur",
       "description": "Le processus de fenêtre a été arrêté de force par un autre programme ou par le système, ce qui a fermé Cindy. Voulez-vous en diagnostiquer la cause ? Nous préparerons un brouillon de tâche avec les détails de l’arrêt et des journaux expurgés, à vérifier avant envoi."
     },
+    "rendererCrashed": {
+      "title": "Le processus d’interface de Cindy a planté",
+      "description": "Le processus d’interface de la fenêtre principale a planté, ce qui a fermé Cindy. Voulez-vous en diagnostiquer la cause ? Nous préparerons un brouillon de tâche avec les détails de l’arrêt et des journaux expurgés, à vérifier avant envoi."
+    },
     "diagnose": "Diagnostiquer le problème",
     "later": "Pas maintenant",
     "logExcerpt": "Journaux pertinents (extrait potentiellement incomplet)",

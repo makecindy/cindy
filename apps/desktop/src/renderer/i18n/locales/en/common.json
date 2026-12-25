@@ -28768,6 +28768,10 @@
       "title": "Cindy’s window process was terminated externally",
       "description": "The window process was forcibly ended by another program or the system, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
     },
+    "rendererCrashed": {
+      "title": "Cindy’s UI process crashed",
+      "description": "The main window’s UI process crashed, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
+    },
     "diagnose": "Diagnose problem",
     "later": "Not now",
     "logExcerpt": "Relevant logs (excerpt; may be incomplete)",
