@@ -14,6 +14,7 @@ import {
   type DocsOutputWriteRequest,
   type DocsOutputWriteResult,
 } from './docsOutputWriterProtocol.js';
+import { startAotHelper } from '../aot-helpers/aotHelperHost.js';
 
 interface DocsOutputWriterChildLike {
   postMessage(message: unknown): void;
@@ -44,11 +45,16 @@ function forkDocsOutputWriter(rootDir: string): DocsOutputWriterChildLike {
   ] as const) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
-  return utilityProcess.fork(path.join(__dirname, 'docsOutputWriterUtilityProcess.js'), [], {
+  return startAotHelper('docs-output-writer', {
     cwd: rootDir,
     env,
-    stdio: ['ignore', 'ignore', 'pipe'],
-    serviceName: 'cindy-docs-output-writer',
+    captureStderr: true,
+    fallback: () => utilityProcess.fork(path.join(__dirname, 'docsOutputWriterUtilityProcess.js'), [], {
+      cwd: rootDir,
+      env,
+      stdio: ['ignore', 'ignore', 'pipe'],
+      serviceName: 'cindy-docs-output-writer',
+    }),
   });
 }
 

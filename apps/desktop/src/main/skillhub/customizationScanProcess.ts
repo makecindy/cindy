@@ -1,3 +1,4 @@
+import { resolveHelperParentPort } from '../aot-helpers/stdioParentPort.js';
 import { buildSkillList } from './skillListProjection';
 import { prepareSkillScanGrants } from './skillScanGrants';
 import {
@@ -5,18 +6,13 @@ import {
 } from '@cindy/maker-core/customization-scanner';
 import type { CustomizationScanRequest, CustomizationScanResponse } from './customizationScanProtocol';
 
-interface ParentPort {
-  postMessage(message: CustomizationScanResponse): void;
-  once(event: 'message', listener: (event: { data: CustomizationScanRequest }) => void): void;
-}
-
-const parentPort = (process as unknown as { parentPort?: ParentPort }).parentPort;
+const parentPort = resolveHelperParentPort<CustomizationScanRequest>();
 parentPort?.once('message', async ({ data: request }) => {
   if (!request || typeof request.id !== 'string') return;
   if (request.kind === 'project' || request.kind === 'grants') {
     try {
       const result = request.kind === 'project' ? buildSkillList(request.input) : prepareSkillScanGrants(request.input);
-      parentPort.postMessage({ kind: 'result', id: request.id, result });
+      parentPort.postMessage({ kind: 'result', id: request.id, result } satisfies CustomizationScanResponse);
     } catch {
       parentPort.postMessage({ kind: 'result', id: request.id, result: request.kind === 'project'
         ? { skills: [], sources: [{ kind: 'skill', scope: 'global', path: '', status: { state: 'error', message: 'Skill list projection failed' } }] }

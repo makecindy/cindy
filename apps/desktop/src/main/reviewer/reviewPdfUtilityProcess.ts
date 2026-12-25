@@ -3,6 +3,7 @@ import './pdfNodeDomPolyfills.ts';
 import 'pdfjs-dist/legacy/build/pdf.worker.mjs';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 
+import { resolveHelperParentPort } from '../aot-helpers/stdioParentPort.js';
 import type {
   ReviewPdfInspectProcessResult,
   ReviewPdfPageInspection,
@@ -11,12 +12,7 @@ import type {
   ReviewPdfUtilityResponse,
 } from './reviewPdfProcessProtocol.js';
 
-interface ParentPortLike {
-  postMessage(message: unknown): void;
-  on(event: 'message', listener: (event: { data: unknown }) => void): void;
-}
-
-const parentPort = (process as unknown as { parentPort?: ParentPortLike }).parentPort;
+const parentPort = resolveHelperParentPort();
 
 function hasValidEnvelope(request: Partial<ReviewPdfUtilityRequest>): boolean {
   return (

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { utilityProcess } from 'electron';
 import type { AgentCustomization, ListCustomizationsOptions, ListCustomizationsResult } from '@cindy/maker-core';
 import { createLogger } from '../logger';
+import { startAotHelper } from '../aot-helpers/aotHelperHost.js';
 import { CustomizationScanClient } from './customizationScanClient';
 
 const log = createLogger('skillhub:discovery');
@@ -19,11 +20,15 @@ const client = new CustomizationScanClient({
     ]) {
       if (process.env[key] !== undefined) env[key] = process.env[key];
     }
-    return utilityProcess.fork(path.join(__dirname, 'customizationScanProcess.js'), [], {
-      serviceName: 'cindy-skill-discovery',
-      env,
+    return startAotHelper('customization-scan', {
       cwd: os.tmpdir(),
-      stdio: 'ignore',
+      env,
+      fallback: () => utilityProcess.fork(path.join(__dirname, 'customizationScanProcess.js'), [], {
+        serviceName: 'cindy-skill-discovery',
+        env,
+        cwd: os.tmpdir(),
+        stdio: 'ignore',
+      }),
     });
   },
 });

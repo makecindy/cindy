@@ -1,5 +1,6 @@
 import { promises as fs, statSync } from 'node:fs';
 import path from 'node:path';
+import { resolveHelperParentPort } from '../aot-helpers/stdioParentPort.js';
 
 export interface DirectoryInfo {
   exists: boolean | null;
@@ -82,7 +83,7 @@ async function respond(data: unknown, send: (value: unknown) => void) {
   }
 }
 
-const port = process.parentPort;
+const port = resolveHelperParentPort();
 if (port) port.on('message', ({ data }) => void respond(data, value => port.postMessage(value)));
 else if (process.send && process.env.CINDY_SESSION_IMPORT_PROBE === '1') {
   process.on('message', data => void respond(data, value => process.send!(value as import('node:child_process').Serializable)));

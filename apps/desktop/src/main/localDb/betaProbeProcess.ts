@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { resolveHelperParentPort } from '../aot-helpers/stdioParentPort.js';
 import type { MigrationRuntimeIdentity } from './migrationRunner';
 
 interface Inspection {
@@ -31,19 +32,16 @@ function inspect({ uri, migrations, schema }: Inspection): boolean {
   }
 }
 
-interface ProbePort {
-  once(event: 'message', listener: (event: { data: Inspection }) => void): void;
-  postMessage(message: boolean | 'ready' | 'error'): void;
+const port = resolveHelperParentPort<Inspection>();
+if (port) {
+  port.once('message', ({ data }) => {
+    try {
+      port.postMessage(inspect(data));
+    } catch (error) {
+      const sqlite = error as { errcode?: number; message?: string };
+      const invalid = [11, 26].includes((sqlite.errcode ?? 0) & 255) || /^no such (table|column): /.test(sqlite.message ?? '');
+      port.postMessage(invalid ? false : 'error');
+    }
+  });
+  port.postMessage('ready');
 }
-
-const port = (process as unknown as { parentPort: ProbePort }).parentPort;
-port.once('message', ({ data }) => {
-  try {
-    port.postMessage(inspect(data));
-  } catch (error) {
-    const sqlite = error as { errcode?: number; message?: string };
-    const invalid = [11, 26].includes((sqlite.errcode ?? 0) & 255) || /^no such (table|column): /.test(sqlite.message ?? '');
-    port.postMessage(invalid ? false : 'error');
-  }
-});
-port.postMessage('ready');

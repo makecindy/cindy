@@ -4,6 +4,7 @@ import path from 'node:path';
 import { utilityProcess } from 'electron';
 
 import { isReviewPdfTextProcessResult } from './reviewPdfProcessProtocol.js';
+import { startAotHelper } from '../aot-helpers/aotHelperHost.js';
 import type {
   ReviewPdfInspectProcessResult,
   ReviewPdfPageInspection,
@@ -47,12 +48,16 @@ function forkReviewPdfUtilityProcess(): ReviewPdfUtilityChildLike {
   ] as const) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
-  return utilityProcess.fork(path.join(__dirname, 'reviewPdfUtilityProcess.js'), [], {
-    serviceName: 'cindy-review-pdf-extractor',
-    env,
+  return startAotHelper('review-pdf', {
     cwd: os.tmpdir(),
-    execArgv: ['--max-old-space-size=128', '--max-semi-space-size=8'],
-    stdio: 'ignore',
+    env,
+    fallback: () => utilityProcess.fork(path.join(__dirname, 'reviewPdfUtilityProcess.js'), [], {
+      serviceName: 'cindy-review-pdf-extractor',
+      env,
+      cwd: os.tmpdir(),
+      execArgv: ['--max-old-space-size=128', '--max-semi-space-size=8'],
+      stdio: 'ignore',
+    }),
   });
 }
 

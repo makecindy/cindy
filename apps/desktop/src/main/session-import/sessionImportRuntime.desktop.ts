@@ -12,6 +12,7 @@ import { captureMediaRefCompensationScope } from '../cindy-media/refCompensation
 import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../../shared/sessionImport.js';
 import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast.js';
 import { createSessionImportRuntimeCore, readsHostImportHistory } from './sessionImportRuntimeCore.js';
+import { startAotHelper } from '../aot-helpers/aotHelperHost.js';
 
 export const { resolveRoute, sendProgress, sessionCreated, codex, modelProvider, media, scanPaths } =
   createSessionImportRuntimeCore({
@@ -40,8 +41,12 @@ export const { resolveRoute, sendProgress, sessionCreated, codex, modelProvider,
     readsHostHistory: () => readsHostImportHistory(process.env, app.isPackaged),
   });
 
-export function startProbe() {
+function forkProbe() {
   return utilityProcess.fork(path.join(__dirname, 'importDirectoryProcess.js'), [], {
     serviceName: 'cindy-session-import-directories', stdio: 'ignore',
   });
+}
+
+export function startProbe() {
+  return startAotHelper('directory-probe', { fallback: forkProbe });
 }

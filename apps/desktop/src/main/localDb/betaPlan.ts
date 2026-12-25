@@ -12,6 +12,7 @@ import {
   type MigrationRuntimeIdentity,
 } from './migrationRunner';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile';
+import { startAotHelper } from '../aot-helpers/aotHelperHost.js';
 
 export interface BetaOwnerPlan {
   database: string;
@@ -26,8 +27,11 @@ function inspectDatabase(uri: string, migrations: MigrationRuntimeIdentity[], sc
     for (const name of ['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG']) {
       if (process.env[name]) env[name] = process.env[name];
     }
-    const child = utilityProcess.fork(path.join(__dirname, 'betaProbeProcess.js'), [], {
-      env, serviceName: 'cindy-recovery-probe', stdio: 'ignore',
+    const child = startAotHelper('beta-probe', {
+      env,
+      fallback: () => utilityProcess.fork(path.join(__dirname, 'betaProbeProcess.js'), [], {
+        env, serviceName: 'cindy-recovery-probe', stdio: 'ignore',
+      }),
     });
     let sent = false;
     let settled = false;

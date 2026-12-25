@@ -2,12 +2,9 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { DocsOutputWriteRequest, DocsOutputWriteResult } from './docsOutputWriterProtocol.js';
+import { resolveHelperParentPort } from '../aot-helpers/stdioParentPort.js';
 
-interface ParentPortLike {
-  postMessage(message: unknown): void;
-  on(event: 'message', listener: (event: { data: unknown }) => void): void;
-}
+import type { DocsOutputWriteRequest, DocsOutputWriteResult } from './docsOutputWriterProtocol.js';
 
 class OutputWriteError extends Error {
   constructor(
@@ -18,7 +15,7 @@ class OutputWriteError extends Error {
   }
 }
 
-const parentPort = (process as unknown as { parentPort?: ParentPortLike }).parentPort;
+const parentPort = resolveHelperParentPort();
 const hasCode = (error: unknown, code: string): boolean =>
   Boolean(error && typeof error === 'object' && (error as NodeJS.ErrnoException).code === code);
 const HARD_LINK_UNSUPPORTED_CODES = new Set([

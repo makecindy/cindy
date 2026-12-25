@@ -21,6 +21,7 @@ import {
   type SpreadsheetPreviewProcessResponse,
 } from './spreadsheetPreviewProcessProtocol.js';
 import { throwIpcError } from './utils/ipcValidate.js';
+import { startAotHelper } from './aot-helpers/aotHelperHost.js';
 
 const XLSX_READ_TIMEOUT_MS = 15_000;
 const MAX_QUEUED_TASKS = 4;
@@ -47,12 +48,16 @@ function forkSpreadsheetPreviewUtilityProcess(): SpreadsheetPreviewProcessChildL
   ] as const) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
-  return utilityProcess.fork(path.join(__dirname, 'spreadsheetPreviewUtilityProcess.js'), [], {
-    serviceName: 'cindy-spreadsheet-preview',
-    env,
+  return startAotHelper('spreadsheet-preview', {
     cwd: os.tmpdir(),
-    execArgv: ['--max-old-space-size=128', '--max-semi-space-size=8'],
-    stdio: 'ignore',
+    env,
+    fallback: () => utilityProcess.fork(path.join(__dirname, 'spreadsheetPreviewUtilityProcess.js'), [], {
+      serviceName: 'cindy-spreadsheet-preview',
+      env,
+      cwd: os.tmpdir(),
+      execArgv: ['--max-old-space-size=128', '--max-semi-space-size=8'],
+      stdio: 'ignore',
+    }),
   });
 }
 

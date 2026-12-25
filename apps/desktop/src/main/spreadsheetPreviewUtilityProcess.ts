@@ -2,16 +2,12 @@ import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 
 import type { SpreadsheetPreviewData } from '../shared/spreadsheetPreview.js';
+import { resolveHelperParentPort } from './aot-helpers/stdioParentPort.js';
 import {
   parseSpreadsheetPreviewRequest,
   type SpreadsheetPreviewProcessRequest,
   type SpreadsheetPreviewProcessResponse,
 } from './spreadsheetPreviewProcessProtocol.js';
-
-interface ParentPortLike {
-  postMessage(message: unknown): void;
-  on(event: 'message', listener: (event: { data: unknown }) => void): void;
-}
 
 const MAX_XLSX_UNCOMPRESSED_BYTES = 128 * 1024 * 1024;
 const MAX_XLSX_COMPRESSION_RATIO = 100;
@@ -245,7 +241,7 @@ export async function respondToSpreadsheetPreviewRequest(
   }
 }
 
-const parentPort = (process as unknown as { parentPort?: ParentPortLike }).parentPort;
+const parentPort = resolveHelperParentPort();
 
 if (parentPort) {
   parentPort.on('message', (event) => {

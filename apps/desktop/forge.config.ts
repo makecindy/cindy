@@ -2005,6 +2005,10 @@ const config: ForgeConfig = {
         });
       }
       stageCindySourceMetadata();
+      const aotHelperBuild = spawnSync(process.execPath, [path.join(__dirname, 'scripts', 'build-aot-helpers.mjs'), '--force'], { stdio: 'inherit' });
+      if (aotHelperBuild.error || aotHelperBuild.status !== 0) {
+        console.warn('[forge:prePackage] experimental AOT helper build skipped');
+      }
       if (targetPlatform === 'win32') {
         if (targetArch !== 'x64' && targetArch !== 'arm64') {
           throw new Error(

@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 
 import { GHOST_ICON_PORTABLE_MAX_BYTES } from '../../shared/ghost.js';
+import { resolveHelperParentPort } from '../aot-helpers/stdioParentPort.js';
 import type {
   ForgeIconConversionRequest,
   ForgeIconConversionResponse,
@@ -16,12 +17,7 @@ const FORGE_ICON_PNG_ATTEMPTS: ReadonlyArray<{ edgePx: number; colours: number }
   { edgePx: 128, colours: 128 },
 ];
 
-interface ParentPortLike {
-  postMessage(message: unknown): void;
-  on(event: 'message', listener: (event: { data: unknown }) => void): void;
-}
-
-const parentPort = (process as unknown as { parentPort?: ParentPortLike }).parentPort;
+const parentPort = resolveHelperParentPort();
 
 export async function convertForgeIconFile(
   absPath: string,

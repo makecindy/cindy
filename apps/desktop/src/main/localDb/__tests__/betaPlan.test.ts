@@ -3,7 +3,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
-import { transformSync } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { planBetaOwner, planBetaRecovery } from '../betaPlan';
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
@@ -11,22 +10,27 @@ import { configureMigrationRuntime } from '../migrationRuntime';
 import { createMigrationRuntimeManifest, migrationRuntimeManifestPath, runMigrationReplay } from '../migrationRunner';
 import { loadSqliteVec } from './sqliteVecTestUtils';
 
-vi.mock('electron', () => ({
-  utilityProcess: {
-    fork(entry: string) {
-      const source = fs.readFileSync(entry.replace(/\.js$/, '.ts'), 'utf8');
-      const script = transformSync(source, { loader: 'ts', format: 'cjs' }).code;
-      const child = spawn(process.execPath, ['-e', `
-        process.parentPort = {
-          once: (event, callback) => process.once(event, data => callback({ data })),
-          postMessage: value => process.send(value)
-        };
-        ${script}
-      `], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
-      return Object.assign(child, { postMessage: child.send.bind(child) });
+vi.mock('electron', async () => {
+  const { createRequire } = await import('node:module');
+  const { pathToFileURL } = await import('node:url');
+  const tsxLoader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
+  return {
+    utilityProcess: {
+      fork(entry: string) {
+        const target = pathToFileURL(entry.replace(/\.js$/, '.ts')).href;
+        const child = spawn(process.execPath, ['--import', tsxLoader, '--input-type=module', '-e', `
+          process.parentPort = {
+            once: (event, callback) => process.once(event, data => callback({ data })),
+            on: (event, callback) => process.on(event, data => callback({ data })),
+            postMessage: value => process.send(value)
+          };
+          await import(${JSON.stringify(target)});
+        `], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+        return Object.assign(child, { postMessage: child.send.bind(child) });
+      },
     },
-  },
-}));
+  };
+});
 
 const drizzleDir = path.resolve(__dirname, '../../../../drizzle');
 const manifest = createMigrationRuntimeManifest(drizzleDir);

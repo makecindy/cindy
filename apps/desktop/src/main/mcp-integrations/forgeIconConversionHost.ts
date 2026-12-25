@@ -3,6 +3,7 @@ import path from 'node:path';
 import { utilityProcess } from 'electron';
 
 import type { ForgeIconConversionChildLike } from './forgeIconConversion.js';
+import { startAotHelper } from '../aot-helpers/aotHelperHost.js';
 
 export function forkForgeIconConversionHost(): ForgeIconConversionChildLike {
   const env: NodeJS.ProcessEnv = {};
@@ -18,9 +19,13 @@ export function forkForgeIconConversionHost(): ForgeIconConversionChildLike {
   ] as const) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
-  return utilityProcess.fork(path.join(__dirname, 'forgeIconConversionProcess.js'), [], {
-    serviceName: 'cindy-forge-icon-converter',
-    env,
+  return startAotHelper('forge-icon-conversion', {
     cwd: os.tmpdir(),
+    env,
+    fallback: () => utilityProcess.fork(path.join(__dirname, 'forgeIconConversionProcess.js'), [], {
+      serviceName: 'cindy-forge-icon-converter',
+      env,
+      cwd: os.tmpdir(),
+    }),
   });
 }
