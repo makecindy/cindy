@@ -57,7 +57,46 @@ describe('Discord narrow operations', () => {
     h.parent.permissionsFor = () => ({ has: () => false });
     await expect(h.tools.history('g/10/20')).rejects.toMatchObject({ code: 'DISCORD_PERMISSION_DENIED' });
   });
-  it.each([15, 5, undefined])('rejects tools and cached discovery without a GuildText parent (parent type %s)', async type => {
+  it('creates a Forum thread only on an authorized Forum lane and verifies the returned title and first post', async () => {
+    const h = harness();
+    h.parent.type = 15; h.parent.name = 'dokii';
+    const title = 'Xbox controller shoulder buttons do not turn pages';
+    const body = 'Shoulder buttons do not change pages.';
+    h.rest.get.mockResolvedValueOnce({ id: '90', name: title, parent_id: '20', guild_id: '10', type: 11 })
+      .mockResolvedValueOnce([{ id: '91', channel_id: '90', author: { id: '2' }, content: body, attachments: [] }]);
+    const created = await h.tools.createForumPost('g/10/20', title, body);
+    expect(h.rest.post).toHaveBeenCalledWith('/channels/20/threads', {
+      body: { name: title, message: { content: body, allowed_mentions: { parse: [] } } },
+    });
+    expect(created).toMatchObject({
+      channelId: '20', channelName: 'dokii', guildId: '10', threadId: '90', title, body, messageId: '91',
+      url: 'https://discord.com/channels/10/90/91', attachments: [],
+    });
+  });
+  it('checks Forum send permission and refuses a mismatched or incomplete post readback', async () => {
+    const denied = harness(); denied.parent.type = 15;
+    denied.parent.permissionsFor = () => ({ has: permission => permission !== 'SendMessages' });
+    await expect(denied.tools.createForumPost('g/10/20', 'title', 'body')).rejects.toMatchObject({ code: 'DISCORD_PERMISSION_DENIED' });
+    expect(denied.rest.post).not.toHaveBeenCalled();
+    const noHistory = harness(); noHistory.parent.type = 15;
+    noHistory.parent.permissionsFor = () => ({ has: permission => permission !== 'ReadMessageHistory' });
+    await expect(noHistory.tools.createForumPost('g/10/20', 'title', 'body')).rejects.toMatchObject({ code: 'DISCORD_PERMISSION_DENIED' });
+    expect(noHistory.rest.post).not.toHaveBeenCalled();
+
+    const mismatch = harness(); mismatch.parent.type = 15;
+    mismatch.rest.get.mockResolvedValueOnce({ id: '90', name: 'other', parent_id: '20', guild_id: '10', type: 11 });
+    await expect(mismatch.tools.createForumPost('g/10/20', 'title', 'body')).rejects.toMatchObject({
+      code: 'DISCORD_POST_CREATED_READBACK_MISMATCH', details: { channelId: '20', threadId: '90' },
+    });
+    expect(mismatch.rest.post).toHaveBeenCalledOnce();
+  });
+  it('does not post when the lane grant changes while fetching the Forum', async () => {
+    const h = harness(); h.parent.type = 15;
+    vi.mocked(h.client.channels.fetch).mockImplementationOnce(async () => { h.revoke(); return h.parent as never; });
+    await expect(h.tools.createForumPost('g/10/20', 'title', 'body')).rejects.toMatchObject({ code: 'DISCORD_LANE_DENIED' });
+    expect(h.rest.post).not.toHaveBeenCalled();
+  });
+  it.each([5, undefined])('rejects tools and cached discovery without a GuildText or Forum parent (parent type %s)', async type => {
     const h = harness();
     if (type === undefined) h.client.channels.cache.delete('20');
     else h.parent.type = type;

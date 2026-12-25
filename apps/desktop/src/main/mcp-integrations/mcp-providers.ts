@@ -166,7 +166,7 @@ import { getBrowserMcpDeps } from './browser.desktop.js';
 import { getComputerMcpDeps } from './computer.desktop.js';
 import { discordIm, feishuIm, wechatIm } from '../im';
 import { directDeliveryFile, prepareDirectDelivery } from '../im/imessage/directDelivery';
-import { getBotFeishuTransport, getBotIMessageDirectTarget, getBotIMessageLaneTarget } from '../im/shared/botImConnectionRuntime';
+import { getBotFeishuTransport, getBotIMessageDirectTarget, getBotIMessageLaneTarget, getBotImDiscordTransport, listBotImDiscordSenders } from '../im/shared/botImConnectionRuntime';
 import { createFeishuTransportResolver } from './feishuTransportRouting';
 import { readChannelToolScope, readFeishuReplyFileScope } from '../im/shared/channelToolScope';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
@@ -3183,11 +3183,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
 
   gated.push({
     name: 'cindy_discord',
-    capability: { title: 'Discord', description: 'Use the already configured Discord bot: allowed channels and threads, history, search, messages, reactions and attachments.', source: 'builtin', discovery: { tool: 'list_tools' } },
+    capability: { title: 'Discord', description: 'Use the personal Discord bot or select a connected companion bot, then work only in its authorized channels and threads. Supports Forum post creation with readback.', source: 'builtin', discovery: { tool: 'list_tools' } },
     isEnabled: () => true,
     toClaudeSdkConfig: ctx => ({ type: 'sdk', name: 'cindy_discord', instance: createDiscordMcpServer({
       getSessionContext: () => resolveLiziMcpSessionContext(ctx),
-      personalAccess: async context => {
+      personalAccess: async (context, senderId) => {
         const db = tryGetDbClient();
         const owner = activeOwnerScopeKey();
         const sessionId = context.sessionId;
@@ -3264,8 +3264,15 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           throw new DiscordOperationError('DISCORD_TRIGGER_TRANSPORT_REQUIRED');
         }
         assertCurrent();
-        return { im: discordIm, assertCurrent };
+        if (!senderId) return { im: discordIm, assertCurrent };
+        const im = getBotImDiscordTransport(senderId);
+        const listed = listBotImDiscordSenders().find(sender => sender.senderId === senderId);
+        if (!im || !listed || listed.botContextId !== im.botContextId) {
+          throw new DiscordOperationError('DISCORD_SENDER_UNAVAILABLE');
+        }
+        return { im, assertCurrent };
       },
+      listSenders: () => listBotImDiscordSenders(),
       authorizeFile: async (context, file) => (await authorizeDesktopSessionPath({
         sessionId: context.sessionId, sessionInstanceId: context.sessionInstanceId,
         workingDir: context.workingDir ?? '', remoteHostId: context.remoteHostId,

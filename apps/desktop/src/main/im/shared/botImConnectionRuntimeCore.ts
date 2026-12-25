@@ -5,7 +5,7 @@ import { createBotImConnectionAdd } from './botImConnectionAddCore';
 import { BLUEBUBBLES_SECRET_KEYS } from '@cindy/im';
 
 import type { TeammateGroupBinding, TeammateGroupRequest } from '@cindy/mcps';
-import type { FeishuIM } from '@cindy/im';
+import type { DiscordIM, FeishuIM } from '@cindy/im';
 import { runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { runOutsideTaskActionContext } from '../../maker-ipc/taskActionAuthorization.js';
 import { withBotProfileLocks } from '../../maker-ipc/botProfileLock';
@@ -432,6 +432,21 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     return instances.get(id)?.transport.orchestrator;
   }
 
+  function getBotImDiscordTransport(id: string): DiscordIM | undefined {
+    const live = instances.get(id);
+    if (live?.transport.kind !== 'discord' || live.transport.im.getStatus().kind !== 'connected') return undefined;
+    return live.transport.im;
+  }
+
+  function listBotImDiscordSenders(): Array<{ senderId: string; botId: string; botContextId: string }> {
+    return listBotImConnections().flatMap(record => {
+      if (record.channel !== 'discord') return [];
+      const im = getBotImDiscordTransport(record.id);
+      if (!im?.botContextId) return [];
+      return [{ senderId: record.id, botId: record.botId, botContextId: im.botContextId }];
+    });
+  }
+
   function getBotFeishuTransport(botId: string, ownerOpenId?: string): FeishuIM | null {
     for (const record of listBotImConnectionsForBot(botId)) {
       if (record.channel !== 'feishu') continue;
@@ -763,7 +778,7 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
   return {
     regionalTeammates, beginBotImRetirement, configureBotImConnectionRuntime, buildBotImConnectionListPayload,
     startBotImConnections: guard(startBotImConnections), getBotIMessageDirectTarget, getBotIMessageLaneTarget,
-    getBotImConnectionOrchestrator, getBotFeishuTransport, findBotImConnectionByIdentity,
+    getBotImConnectionOrchestrator, getBotImDiscordTransport, listBotImDiscordSenders, getBotFeishuTransport, findBotImConnectionByIdentity,
     assertBotImConnectionAddable: guard(assertBotImConnectionAddable), addBotImConnection: guard(addBotImConnection),
     listTeammateIMessageGroups, configureTeammateIMessageGroup: guard(configureTeammateIMessageGroup),
     getBotIMessageConfig, updateBotIMessageConfig: guard(updateBotIMessageConfig),
