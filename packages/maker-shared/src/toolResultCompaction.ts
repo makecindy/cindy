@@ -86,7 +86,27 @@ export function sanitizeToolResultDiagnostics(value: unknown): ToolResultDiagnos
     deliveryMode: ['background', 'foreground'],
     verificationStatus: ['satisfied', 'unsatisfied', 'unknown'],
     errorCode: [
-      'TASK_ACTION_AUTHORIZATION_EXPIRED', ...COMPUTER_TOOL_ERROR_CODES,
+      // Inlined on purpose: this function is serialized with toString() into DB worker / scan child
+      // programs, so it cannot reference module-level constants. A test keeps it in sync with
+      // COMPUTER_TOOL_ERROR_CODES.
+      'TASK_ACTION_AUTHORIZATION_EXPIRED', 'INVALID_ARGS', 'UNKNOWN_TOOL', 'COMPUTER_DRIVER_ERROR', 'CUA_UNAVAILABLE',
+      'COMPUTER_DRIVER_INCOMPATIBLE', 'STALE_SNAPSHOT', 'SECURE_FIELD',
+      'PATH_NOT_ALLOWED', 'REQUEST_CANCELLED', 'ACTION_OUTCOME_UNKNOWN',
+      'POSTCONDITION_NOT_SATISFIED', 'POSTCONDITION_UNVERIFIABLE', 'DESKTOP_INPUT_BUSY', 'DESKTOP_INPUT_YIELDED',
+      'APP_NOT_INSTALLED', 'USER_INPUT_ACTIVE', 'HOTKEY_BLOCKED', 'COMPUTER_USE_DISABLED',
+      'SECURE_FIELD_CHECK_UNAVAILABLE', 'COMPUTER_DRIVER_UPDATING', 'DRIVER_OUTPUT_SCHEMA_MISMATCH',
+      'RECOVERY_FAILED', 'RECOVERY_TIMEOUT', 'REPLAY_BUDGET_EXCEEDED', 'TRAJECTORY_VALIDATION_FAILED',
+      'SCREEN_SHARING_REQUIRES_FOREGROUND_HID', 'SYSTEM_DIALOG_REQUIRES_PERSON',
+      'window_id_not_found', 'window_not_found', 'stale_element_token',
+      'screenshot_context_missing', 'zoom_context_missing', 'capture_expired', 'typed_output_mismatch',
+      'ambiguous_window_target', 'bring_to_front_exact_window_unverified', 'window_owner_pid_mismatch',
+      'invalid_arguments', 'element_bounds_unavailable', 'element_not_visible', 'px_capture_unavailable', 'ax_app_launching', 'user_busy',
+      'background_unavailable', 'foreground_unavailable', 'browser_consent_required',
+      'minimized_or_hidden_window', 'target_focus_unconfirmed', 'off_space_or_ax_unresolved', 'tool_invocation_failed',
+      'element_outside_target_window', 'type_text_incomplete', 'select_menu_would_raise_window',
+      'window_not_key', 'no_focused_text_input', 'delivery_failed', 'target_occluded', 'target_changed',
+      'px_frame_mismatch', 'app_unresponsive', 'ax_window_unresolved', 'popup_keyboard_grab', 'write_not_applied',
+      'screen_locked', 'internal_error',
       'ACT_INVALID_REQUEST', 'BROWSER_UNAVAILABLE', 'BROWSER_NOT_CONNECTED',
       'BROWSER_RUNTIME_ACTION_FAILED', 'BROWSER_RUNTIME_INVALID_REQUEST', 'TIMEOUT',
       'BROWSER_RUNTIME_NOT_CONFIGURED', 'BROWSER_RUNTIME_UNAVAILABLE', 'BROWSER_SCREENSHOT_INVALID',

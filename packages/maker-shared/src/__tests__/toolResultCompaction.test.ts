@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  COMPUTER_TOOL_ERROR_CODES,
   extractToolResultDiagnostics,
   formatToolResultCompactionBytes,
   parseToolResultCompactionMarker,
@@ -45,6 +46,18 @@ describe('tool result compaction marker', () => {
 
 
 describe('tool result diagnostics', () => {
+  it('keeps every declared computer error code in the self-contained sanitizer', () => {
+    for (const errorCode of COMPUTER_TOOL_ERROR_CODES) {
+      expect(extractToolResultDiagnostics({ ok: false, errorCode })?.errorCode).toBe(errorCode);
+    }
+  });
+
+  it('sanitizes diagnostics without module-level references (it is serialized with toString())', async () => {
+    const { sanitizeToolResultDiagnostics } = await import('../toolResultCompaction.js');
+    const standalone = new Function(`return (${sanitizeToolResultDiagnostics.toString()})`)() as typeof sanitizeToolResultDiagnostics;
+    expect(standalone({ errorCode: 'STALE_SNAPSHOT' })?.errorCode).toBe('STALE_SNAPSHOT');
+  });
+
   it('preserves an automation closure receipt through archive compaction', () => {
     const previousFailure = { errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', firedAt: 100, laterRunSucceeded: true };
     const diagnostics = extractToolResultDiagnostics({ content: [{ type: 'text', text: JSON.stringify({
