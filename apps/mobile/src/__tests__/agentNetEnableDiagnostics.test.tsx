@@ -190,3 +190,30 @@ it('logs the preferences stage without copying storage error text', async () => 
   expect(JSON.stringify(logs)).not.toContain('/var/mobile/unit/secret');
   expect(JSON.stringify(logs)).not.toContain('phone-1');
 });
+
+it('logs FAILED without copying an unknown uppercase error message', async () => {
+  fake.identity.mockRejectedValueOnce(new Error('PRIVATE_SAMPLE'));
+  await turnOn();
+  expect(container.querySelector('[data-testid="settings.agentNet.message"]')?.textContent)
+    .toBe(i18n.t('relay.agentNet.failed'));
+  expect(logs).toEqual([['agent-net enable failed', { stage: 'identity', code: 'FAILED' }]]);
+  expect(JSON.stringify(logs)).not.toContain('PRIVATE_SAMPLE');
+});
+
+it('logs FAILED without copying an unknown uppercase error code', async () => {
+  fake.identity.mockRejectedValueOnce(Object.assign(new Error('request failed'), { code: 'PRIVATE_SAMPLE' }));
+  await turnOn();
+  expect(container.querySelector('[data-testid="settings.agentNet.message"]')?.textContent)
+    .toBe(i18n.t('relay.agentNet.failed'));
+  expect(logs).toEqual([['agent-net enable failed', { stage: 'identity', code: 'FAILED' }]]);
+  expect(JSON.stringify(logs)).not.toContain('PRIVATE_SAMPLE');
+});
+
+it('logs FAILED without an HTTP status derived reason code', async () => {
+  fake.identity.mockRejectedValueOnce(Object.assign(new Error('request failed'), { status: 418 }));
+  await turnOn();
+  expect(container.querySelector('[data-testid="settings.agentNet.message"]')?.textContent)
+    .toBe(i18n.t('relay.agentNet.failed'));
+  expect(logs).toEqual([['agent-net enable failed', { stage: 'identity', code: 'FAILED' }]]);
+  expect(JSON.stringify(logs)).not.toContain('HTTP_418');
+});

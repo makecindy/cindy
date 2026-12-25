@@ -209,15 +209,28 @@ export function mobileAgentNetEnableFailureKey(error: unknown): string {
   return 'relay.agentNet.failed';
 }
 
+const MOBILE_AGENT_NET_ENABLE_FAILURE_CODES = new Set([
+  'AGENT_NET_UNAVAILABLE', 'AGENT_NET_OWNER_CHANGED',
+  'AGENT_NET_NOT_CONFIGURED', 'AGENT_NET_IDENTITY_UNREADABLE', 'AGENT_NET_IDENTITY_MISMATCH',
+  'AGENT_NET_ACCOUNT_AUTH_REQUIRED', 'AGENT_NET_PAIRING_REQUIRED', 'AGENT_NET_PAIRING_NOT_APPROVED',
+  'AGENT_NET_REQUEST_TIMEOUT', 'AGENT_NET_NETWORK_ERROR', 'AGENT_NET_REQUEST_FAILED',
+  'AGENT_NET_NATIVE_BINARY_REQUIRED', 'AGENT_NET_NATIVE_IDENTITY_MISMATCH',
+  'AGENT_NET_NATIVE_COMMAND_FAILED', 'AGENT_NET_ENGINE_CLOSED', 'AGENT_NET_CREATE_FAILED',
+  'AGENT_NET_ENGINE_LIMIT', 'AGENT_NET_COMMAND_FAILED', 'AGENT_NET_COMMAND_TOO_LARGE',
+  'AGENT_NET_IDENTITY_CHANGED', 'UNTRUSTED_DIRECTORY', 'DIRECTORY_CACHE_TOO_LARGE',
+  'AGENT_NET_PREFERENCES_UNREADABLE',
+  'DEVICE_REENROLLMENT_REQUIRES_APPROVAL', 'DEVICE_REVOKED', 'PROOF_INVALID', 'CERTIFICATE_INVALID',
+  'DEVICE_UNKNOWN', 'ACCOUNT_AUTH_INVALID', 'ENROLLMENT_PROOF_INVALID',
+  'DEVICE_REJOIN_UNSUPPORTED', 'DEVICE_REJOIN_UNAVAILABLE', 'DEVICE_REJOIN_BUSY', 'DEVICE_REJOIN_SCOPE_CHANGED',
+  'AGENT_NET_REJOIN_UNSUPPORTED', 'AGENT_NET_REJOIN_UNAVAILABLE', 'AGENT_NET_REJOIN_REQUIRES_REMOVAL',
+  'NETWORK_UNAVAILABLE', 'REQUEST_TIMEOUT',
+]);
+
 export function mobileAgentNetEnableFailureCode(error: unknown): string {
-  const value = error as { code?: unknown; status?: unknown; message?: unknown } | null;
+  const value = error as { code?: unknown; message?: unknown } | null;
   const code = typeof value?.code === 'string' ? value.code
     : error instanceof Error ? error.message : typeof value?.message === 'string' ? value.message : '';
-  if (/^[A-Z][A-Z0-9_]{0,79}$/.test(code)) return code;
-  if (typeof value?.status === 'number' && Number.isInteger(value.status) && value.status >= 100 && value.status <= 599) {
-    return 'HTTP_' + value.status;
-  }
-  return 'FAILED';
+  return MOBILE_AGENT_NET_ENABLE_FAILURE_CODES.has(code) ? code : 'FAILED';
 }
 
 export function useMobileDeviceRejoin(issue: DeviceLinkConnectionIssue | null | undefined): {
