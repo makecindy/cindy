@@ -11,9 +11,12 @@ import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchCont
 import { buildMobileSessionMessageDeepLink, parseSessionDeepLinkUrl, resolveSessionLinkDeviceId } from '@/session/sessionLinks';
 import { sessionMenuCopyLink } from '@/session/sessionMenu';
 import type { InputProjection, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
-import { setJankMetricsEnabled, takeJankMetrics } from '@/debug/jankMetrics';
+import { startSevereJsStallMonitor } from '@/debug/jsStallWatchdog';
+import { setJankMetricsEnabled, takeJankMetrics, timedHomeBuild } from '@/debug/jankMetrics';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
+
+vi.mock('@/platform/appForegroundState', () => ({ getEffectiveAppState: () => 'active', subscribeAppForegroundState: vi.fn() }));
 
 function session(id: string, patch: Partial<RemoteSession> = {}): RemoteSession {
   return {
@@ -251,6 +254,46 @@ function pending(kind: string, requestId?: string, persistId?: string): PendingI
     },
   };
 }
+
+it('attributes the longest stalled tick to store work and excludes nested home builds from delivery', () => {
+  remoteSessionStore.clear();
+  let now = 0;
+  let tick!: () => void;
+  let change!: (state: 'active' | 'background') => void;
+  const reportHealth = vi.fn();
+  const stop = startSevereJsStallMonitor(vi.fn(), {
+    now: () => now,
+    getAppState: () => 'active',
+    subscribeAppState(listener) { change = listener; return { remove: vi.fn() }; },
+    setInterval(callback) { tick = callback; return 1; },
+    clearInterval: vi.fn(),
+  }, { reportHealth });
+  const build = timedHomeBuild(() => { now += 350; });
+  const off = remoteSessionStore.subscribe(() => {
+    now += 1700;
+    build(undefined);
+  });
+  try {
+    const update = (id: string) => remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session(id)]);
+    update('before');
+    change('background');
+    change('active');
+    update('peak');
+    now += 1000;
+    tick();
+    for (const delay of [0, 1200, 1300]) {
+      now += 1000 + delay;
+      tick();
+    }
+    expect(reportHealth).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      durationMs: 2050, storeNotifyMs: 1700, homeBuildMs: 350, storeRebuildMs: 0,
+    }));
+  } finally {
+    off();
+    stop();
+    remoteSessionStore.clear();
+  }
+});
 
 it('coalesces running step pushes and still notifies interaction phases immediately', () => {
   vi.useFakeTimers();
@@ -3005,9 +3048,158 @@ describe('remoteSessionStore', () => {
     });
     expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
       isRunning: true,
-      status: 'Compacting context…',
+      status: 'Thinking...',
+      tokenUsage: 80,
     });
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(true);
+  });
+
+  it('clears stuck Compacting status on compact_boundary and foreground output events', () => {
+    vi.useFakeTimers();
+    try {
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'status',
+        data: { isRunning: true, status: 'Compacting...' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'compact_boundary',
+        data: { boundaryId: 'clear-mobile-1', trigger: 'auto', preTokens: 320_000, postTokens: 80_000 },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Thinking...');
+
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'status',
+        data: { isRunning: true, status: 'Compacting...' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'text',
+        data: { text: 'resumed', isFinal: false },
+      });
+      vi.advanceTimersByTime(100);
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Generating...');
+
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'status',
+        data: { isRunning: true, status: 'Compacting...' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'thinking',
+        data: { stage: 'start', blockId: 'think-mobile-1', startedAt: Date.now() },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Thinking...');
+
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'status',
+        data: { isRunning: true, status: 'Compacting...' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'tool_use',
+        data: { toolUseId: 'tool-mobile-1', toolName: 'Read', input: {} },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Working...');
+
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'status',
+        data: { isRunning: true, status: 'Compacting...' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'text',
+        data: { text: 'subagent output', isFinal: false },
+        agentMeta: { parentUuid: 'toolu_parent_1' },
+      });
+      vi.advanceTimersByTime(100);
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'thinking',
+        data: { stage: 'start', blockId: 'subagent-think-mobile', startedAt: Date.now() },
+        agentMeta: { parentUuid: 'toolu_parent_1' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'tool_use',
+        data: { toolUseId: 'subagent-tool-mobile', toolName: 'Read', input: {} },
+        agentMeta: { parentUuid: 'toolu_parent_1' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'thinking',
+        data: { stage: 'final', blockId: 'empty-think-mobile', text: '   ', durationMs: 0 },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'compact_boundary',
+        turnScope: 'background',
+        data: { boundaryId: 'clear-mobile-1', trigger: 'auto', preTokens: 320_000, postTokens: 80_000 },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Compacting...');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps Compacting status when a retired transport replays text or progress events', () => {
+    vi.useFakeTimers();
+    try {
+      remoteSessionStore.setDeviceIdentity([{ deviceId: 'current-mac', name: 'Mac' }]);
+      remoteSessionStore.setDeviceSessions('current-mac', 'Mac', [session('s1')]);
+      remoteSessionStore.applyRemotePush('current-mac', 'maker:event', {
+        sessionId: 's1',
+        persistId: 'live-assistant-1',
+        event: {
+          type: 'text',
+          data: { text: 'Current reply', isFinal: true },
+        },
+      });
+      remoteSessionStore.applyRemotePush('current-mac', 'maker:event', {
+        sessionId: 's1',
+        event: {
+          type: 'status',
+          data: { isRunning: true, status: 'Compacting...' },
+        },
+      });
+
+      remoteSessionStore.applyRemotePush('stale-mac', 'maker:event', {
+        sessionId: 's1',
+        persistId: 'stale-assistant-1',
+        event: {
+          type: 'text',
+          data: { text: 'Stale delta', isFinal: false },
+        },
+      });
+      vi.advanceTimersByTime(100);
+      remoteSessionStore.applyRemotePush('stale-mac', 'maker:event', {
+        sessionId: 's1',
+        persistId: 'stale-assistant-2',
+        event: {
+          type: 'text',
+          data: { text: 'Stale final', isFinal: true },
+        },
+      });
+      remoteSessionStore.applyRemotePush('stale-mac', 'maker:event', {
+        sessionId: 's1',
+        event: {
+          type: 'thinking',
+          data: { stage: 'start', blockId: 'stale-think', startedAt: Date.now() },
+        },
+      });
+      remoteSessionStore.applyRemotePush('stale-mac', 'maker:event', {
+        sessionId: 's1',
+        event: {
+          type: 'tool_use',
+          data: { toolUseId: 'stale-tool', toolName: 'Read', input: {} },
+        },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Compacting...');
+
+      remoteSessionStore.applyRemotePush('current-mac', 'maker:event', {
+        sessionId: 's1',
+        persistId: 'live-assistant-2',
+        event: {
+          type: 'text',
+          data: { text: 'Authoritative delta', isFinal: false },
+        },
+      });
+      vi.advanceTimersByTime(100);
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Generating...');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('increments message version when searchable message windows change', () => {
@@ -3950,6 +4142,109 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({
       attempt: 2,
       maxAttempts: 5,
+    });
+  });
+
+  it.each([
+    { type: 'done', data: { status: 'completed' } },
+    { type: 'error', data: { isTerminal: true, message: 'Provider refused' } },
+    { type: 'text', data: { text: 'Recovered', isFinal: true } },
+  ])('shows Pi region guidance with retry progress until $type', endEvent => {
+    const guidance = "This Go model requires Global regions. Select Global in your workspace's Privacy settings to use it.";
+    const push = (type: string, data: Record<string, unknown>) =>
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:event', { sessionId: 's1', event: { source: 'pi', type, data } });
+    push('status', { isRunning: true });
+    push('error', {
+      message: JSON.stringify({ message: guidance }), errorStatus: 400, isTerminal: false,
+      willRetry: true, retryAttempt: 1, maxRetries: 6,
+    });
+    push('status', { isRunning: true });
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: true, reconnectAttempt: { kind: 'retry', attempt: 1, maxAttempts: 6, providerGuidance: guidance },
+    });
+    push(endEvent.type, endEvent.data);
+    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toBeNull();
+    expect(remoteSessionStore.isSessionRunning('s1')).toBe(endEvent.type === 'text');
+  });
+
+  it('preserves Pi region guidance across active-session snapshot hydration and clears it on new turn, interaction, end, or device switch', () => {
+    const guidance = "This Go model requires Global regions. Select Global in your workspace's Privacy settings to use it.";
+    const expected = { kind: 'retry', attempt: 1, maxAttempts: 6, providerGuidance: guidance };
+    const push = (type: string, data: Record<string, unknown>, seq: number) =>
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+        sessionId: 's1',
+        event: { source: 'pi', type, data, hostTurn: { runtime: 'pi-1', seq } },
+      });
+    const armGuidance = (seq: number) => {
+      push('status', { isRunning: true }, seq);
+      push('error', {
+        message: JSON.stringify({ message: guidance }), errorStatus: 400, isTerminal: false,
+        willRetry: true, retryAttempt: 1, maxRetries: 6,
+      }, seq);
+    };
+
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1'), session('s2')]);
+    armGuidance(1);
+
+    const hydrationEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots(
+      'dev-1',
+      {
+        format: 'active-sessions-v2',
+        sessions: [{ sessionId: 's1', isTurnRunning: true, activityPhase: 'running', activityAttention: false }],
+      },
+      hydrationEpoch,
+    );
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: true,
+      reconnectAttempt: expected,
+    });
+    expect(remoteSessionStore.getSessionRunStatus('s2').reconnectAttempt).toBeNull();
+
+    push('status', { isRunning: true }, 2);
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: true,
+      reconnectAttempt: null,
+    });
+
+    armGuidance(3);
+    const interactionEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots(
+      'dev-1',
+      [{ sessionId: 's1', isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true }],
+      interactionEpoch,
+    );
+    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toBeNull();
+
+    armGuidance(4);
+    const endedEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots(
+      'dev-1',
+      [{ sessionId: 's1', isTurnRunning: false }],
+      endedEpoch,
+    );
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: false,
+      reconnectAttempt: null,
+    });
+
+    armGuidance(5);
+    const missingEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots(
+      'dev-1',
+      { format: 'active-sessions-v2', sessions: [] },
+      missingEpoch,
+    );
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: false,
+      reconnectAttempt: null,
+    });
+
+    armGuidance(6);
+    remoteSessionStore.removeDevice('dev-1');
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: false,
+      reconnectAttempt: null,
     });
   });
 
@@ -8957,4 +9252,24 @@ it('counts every kind of store subscriber and forgets the ones that left', () =>
   expect(countRemoteSessionStoreSubscribers()).toBe(before + releases.length);
   releases.forEach(release => release());
   expect(countRemoteSessionStoreSubscribers()).toBe(before);
+});
+
+it('keeps when an automatic run started from both the pushed activity and the active-task list', () => {
+  remoteSessionStore.clear();
+  remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s-auto')]);
+  const start = () => remoteSessionStore.getSessionLiveActivity('s-auto', 'dev-1')?.autoRunStartedAtMs;
+  const push = (patch: object) => remoteSessionStore.applySessionActivity('dev-1', {
+    sessionId: 's-auto', phase: 'running', compactDetail: 'Checking', attention: false, ...patch,
+  });
+  push({ autoRunStartedAtMs: 500 });
+  expect(start()).toBe(500);
+  push({});
+  expect(start()).toBeUndefined();
+  const active = { sessionId: 's-auto', isTurnRunning: true, activityPhase: 'running', activityAttention: false };
+  remoteSessionStore.setActiveSessionSnapshots('dev-1', [{ ...active, activityAutoRunStartedAtMs: 700 }]);
+  expect(start()).toBe(700);
+  push({ phase: 'needs-interaction', autoRunStartedAtMs: 700 });
+  expect(start()).toBeUndefined();
+  push({ autoRunStartedAtMs: 'soon' });
+  expect(start()).toBeUndefined();
 });

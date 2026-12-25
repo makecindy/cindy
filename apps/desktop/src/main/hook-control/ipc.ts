@@ -28,7 +28,7 @@ import { slackFileConsentDescription } from '../../shared/slackFileConsentCopy.j
 import { SlackUploadAuthorizer } from './slackUploadConsent.js';
 import { getGhostSetupInteractionBridge } from '../cindy-brain/ghostSetupInteractionBridge.js';
 import { setOrgImLaneSource } from '../cindy-brain/orgImHostRequestCore.js';
-import { openDeviceAuthorizationCard } from '../plugin-oauth/deviceCard.js';
+import { openRetryableAuthorizationCard } from '../plugin-oauth/deviceCard.js';
 import { buildOfficialBotCommandMenus } from '../im/shared/botCommands.js';
 import { stopSessionTurnExplicitly } from '../maker-ipc/register.js';
 import { onChannelTurn } from '../maker-ipc/channelTurnSignal.js';
@@ -78,6 +78,7 @@ import {
   OFFICIAL_PREFS_CHANNELS,
   adoptReadyChannels,
   clearLegacyGlobalDefaultsOnce,
+  getSharedProjectPref,
   listSharedProjectPrefs,
   projectSharedOntoChannel,
   settleSharedProjectPrefs,
@@ -344,6 +345,13 @@ function parseWorkspacePrefsWrite(payload: unknown): {
       throwIpcError('INVALID_PARAMS', `${field} too long`);
     }
     patch[field] = value as string | null;
+  }
+  if (rawPatch.worktreeMode !== undefined) {
+    const value = rawPatch.worktreeMode;
+    if (value !== null && value !== 'on-demand' && value !== 'direct') {
+      throwIpcError('INVALID_PARAMS', 'worktreeMode must be "on-demand", "direct", or null');
+    }
+    patch.worktreeMode = value;
   }
   return { workspace, patch };
 }
@@ -727,6 +735,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         resolveGroupHistoryImageFile, warn: message => log.warn(message),
       }, ...args),
       onDemandWorktree: true,
+      isDirectWorkspace: (alias) => getSharedProjectPref(alias).worktreeMode === 'direct',
       prepareWorktree: async (workingDir, options) => {
         try {
           const prepOptions =
@@ -810,7 +819,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       cloudAuthorizationWindows = new HookAuthorizationWindows(cloudAuthorizationBrowser,
         () => log.warn('Cloud authorization window cleanup failed'));
     }
-    const uploadConsent = new SlackUploadAuthorizer();
+    const uploadConsent = new SlackUploadAuthorizer((event) => log.info(`Slack upload authorization: ${event}`));
     manager = createHookControlManager({
       onSlackBindUpdate: payload => uploadConsent.onUpdate(payload),
       onSlackToolProviderEnabledChanged: () => {
@@ -910,7 +919,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         const bridge = getGhostSetupInteractionBridge();
         if (!bridge || !hookControlAvailable()) return 'unavailable';
         return uploadConsent.request(input, m, (card, team) => {
-          return openDeviceAuthorizationCard(card, { bridge, openExternal: url => shell.openExternal(url),
+          return openRetryableAuthorizationCard(card, { bridge, openExternal: url => shell.openExternal(url),
             copy: { title: t('pluginDeviceAuthorization.slackTitle'),
               description: slackFileConsentDescription(t, team, input) } });
         });

@@ -756,6 +756,21 @@ describe('buildUsageWidgetSnapshot', () => {
     expect(snapshot?.sources[0].detail).toMatchObject({ bigValue: view(quota).details.cindy.bigValue, rings: [{ fraction: 0.5 }] });
   });
 
+  it('tells the phone how much this computer was used over the last seven days, whatever the chart covers', () => {
+    const build = input([codex('alpha', 30)], { settings: { scope: 'all' } });
+    const local = {
+      ...build.usage.scopes.local,
+      daily: build.usage.days.map(() => ({ money: [0, 0, 0] as [number, number, number], paid: 0, tokens: [1, 2, 3, 4] as [number, number, number, number] })),
+      monthAmounts: { recorded: 0, estimated: 0 },
+    };
+    const view = buildMenubarView(build);
+    const read = (target: 'mobile' | 'desktop', usage?: typeof local) =>
+      buildUsageWidgetSnapshot(view, NOW, () => null, undefined, target, [], usage);
+    expect(read('mobile', local)).toMatchObject({ localTokens7d: 70, usage: { scope: 'all' } });
+    expect(read('mobile', { ...local, monthAmounts: undefined as never })).toHaveProperty('localTokens7d', null);
+    expect(read('desktop', local)).not.toHaveProperty('localTokens7d');
+  });
+
   it('has nothing to show behind the sign-in gate', () => {
     const view = buildMenubarView({ ...input([]), gate: 'sign-in' });
     expect(buildUsageWidgetSnapshot(view, NOW, () => null)).toBeNull();
@@ -1450,6 +1465,151 @@ describe('plugin engine menubar and widget projection', () => {
   });
 });
 
+describe('Claude two-window quota', () => {
+  const providerView = (id: string, name: string): ProviderView => ({
+    id, name, source: 'builtin', agents: [], auth: { method: 'oauth' }, routing: {}, models: {}, connected: true,
+  });
+  const claude = (
+    fiveHour: number | null,
+    sevenDay: number | null,
+    scoped: { modelDisplayName: string; modelId: string; utilization: number; resetsAt: number }[] = [],
+  ) => claudeSource(providerView('anthropic', 'Claude'), {
+    subscriptionType: 'max',
+    fiveHour: fiveHour === null ? null : { utilization: fiveHour, resetsAt: (NOW + 2 * HOUR) / 1000 },
+    sevenDay: sevenDay === null ? null : { utilization: sevenDay, resetsAt: (NOW + 3 * DAY) / 1000 },
+    scoped,
+    updatedAt: NOW,
+  } as never, NOW);
+
+  it('passes both global Claude windows to widgets and routes without changing the primary value', () => {
+    const source = claude(95, 40, [
+      { modelDisplayName: 'Fable', modelId: 'claude-fable', utilization: 1, resetsAt: (NOW + 3 * DAY) / 1000 },
+    ]);
+    const fable = { id: 'claude-fable', name: 'Fable' };
+    const daily: MenubarRouteInput = { kind: 'custom', id: 'daily', name: 'Daily', sources: [
+      { model: fable, name: 'Claude', logoSvg: '',
+        members: [{ providerId: 'anthropic', name: 'Claude', logoSvg: '', models: [fable] }] },
+    ] };
+    const view = buildMenubarView({ ...input([source]), routes: [daily] });
+    expect(view.sources[0]).toMatchObject({ value: '60', valueUnit: '%', fill: 0.6, resetsAtMs: NOW + 3 * DAY });
+    expect(view.sources[0]?.cycleFill).toBeUndefined();
+    expect(view.sources[0]?.shortFill).toBeCloseTo(0.05, 5);
+    expect(view.sources[0]?.weekFill).toBeCloseTo(0.6, 5);
+    const route = view.routing?.nodes['a:' + source.id];
+    expect(route?.cell).toMatchObject({ value: '60', fill: 0.6 });
+    expect(route?.cell.shortFill).toBeCloseTo(0.05, 5);
+    expect(route?.cell.weekFill).toBeCloseTo(0.6, 5);
+    const modelRow = view.routing!.nodes[view.routing!.nodes['r:daily']!.childIds[0]!]!;
+    expect(modelRow.cell.shortFill).toBeCloseTo(0.05, 5);
+    expect(modelRow.cell.weekFill).toBeCloseTo(0.6, 5);
+
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
+    const account = widget?.sources.find(item => item.id === source.id);
+    expect(account).toMatchObject({ value: '60', unit: '%', fill: 0.6 });
+    expect(account?.shortFill).toBeCloseTo(0.05, 5);
+    expect(account?.weekFill).toBeCloseTo(0.6, 5);
+    const accountRoute = widget?.routing?.scopes.flatMap(scope => scope.sources)
+      .find(item => (item.sourceId ?? item.id) === source.id);
+    expect(accountRoute?.shortFill).toBeCloseTo(0.05, 5);
+    expect(accountRoute?.weekFill).toBeCloseTo(0.6, 5);
+    const modelRoute = widget?.routing?.scopes.find(scope => scope.id === 'routes')
+      ?.sources.find(source => source.id === 'r:daily')?.children?.[0];
+    expect(modelRoute?.shortFill).toBeCloseTo(0.05, 5);
+    expect(modelRoute?.weekFill).toBeCloseTo(0.6, 5);
+    const desktopWidget = buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'desktop');
+    const desktopAccount = desktopWidget?.sources.find(item => item.id === source.id);
+    expect(desktopAccount).toMatchObject({ value: '60', unit: '%', fill: 0.6 });
+    expect(desktopAccount?.shortFill).toBeUndefined();
+    expect(desktopAccount?.weekFill).toBeUndefined();
+    expect(JSON.stringify(desktopWidget)).not.toMatch(/shortFill|weekFill/);
+  });
+
+  it.each([
+    ['short above weekly', 20, 60, 0.8, 0.4],
+    ['equal windows', 40, 40, 0.6, 0.6],
+  ])('keeps both windows independent when %s', (_name, fiveHourUsed, sevenDayUsed, shortFill, weekFill) => {
+    const view = buildMenubarView(input([claude(fiveHourUsed, sevenDayUsed)]));
+    expect(view.sources[0]?.fill).toBeCloseTo(weekFill, 5);
+    expect(view.sources[0]?.shortFill).toBeCloseTo(shortFill, 5);
+    expect(view.sources[0]?.weekFill).toBeCloseTo(weekFill, 5);
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0];
+    expect(widget?.fill).toBeCloseTo(weekFill, 5);
+    expect(widget?.shortFill).toBeCloseTo(shortFill, 5);
+    expect(widget?.weekFill).toBeCloseTo(weekFill, 5);
+  });
+
+  it('keeps an exhausted short window distinguishable from the weekly recovery layer', () => {
+    const view = buildMenubarView(input([claude(100, 40)]));
+    expect(view.sources[0]).toMatchObject({ value: '0', fill: 0 });
+    expect(view.sources[0]?.cycleFill).toBeCloseTo(0.6, 5);
+    expect(view.sources[0]?.shortFill).toBeCloseTo(0, 5);
+    expect(view.sources[0]?.weekFill).toBeCloseTo(0.6, 5);
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0];
+    expect(widget).toMatchObject({ value: '0', fill: 0 });
+    expect(widget?.cycleFill).toBeCloseTo(0.6, 5);
+    expect(widget?.shortFill).toBeCloseTo(0, 5);
+    expect(widget?.weekFill).toBeCloseTo(0.6, 5);
+  });
+
+  it.each([
+    ['missing short window', null, 40],
+    ['missing weekly window', 95, null],
+  ])('omits the pair when %s is absent', (_name, fiveHour, sevenDay) => {
+    const view = buildMenubarView(input([claude(fiveHour, sevenDay)]));
+    expect(view.sources[0]?.shortFill).toBeUndefined();
+    expect(view.sources[0]?.weekFill).toBeUndefined();
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0];
+    expect(widget?.shortFill).toBeUndefined();
+    expect(widget?.weekFill).toBeUndefined();
+  });
+
+  it('leaves other providers unchanged', () => {
+    const other = codex('codex-two', 0, {
+      windows: [
+        { kind: 'session', usedPercent: 95, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 40, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      ],
+    });
+    const view = buildMenubarView(input([other]));
+    expect(view.sources[0]?.shortFill).toBeUndefined();
+    expect(view.sources[0]?.weekFill).toBeUndefined();
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0]?.shortFill).toBeUndefined();
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0]?.weekFill).toBeUndefined();
+  });
+
+  it('keeps pooled accounts independent and does not splice the multi-account route', () => {
+    const first = {
+      ...claude(95, 40),
+      id: 'anthropic:account:first', pooled: true, account: 'first@example.com', accountKeys: ['claude:id:first'],
+    };
+    const second = {
+      ...claude(20, 60),
+      id: 'anthropic:account:second', pooled: true, account: 'second@example.com', accountKeys: ['claude:id:second'],
+    };
+    const route = {
+      kind: 'merged' as const, id: 'auto:anthropic', name: 'Anthropic',
+      members: ['first', 'second'].map(accountId => ({ providerId: 'anthropic', accountId, name: 'Claude', logoSvg: '' })),
+    };
+    const view = buildMenubarView({ ...input([first, second]), routes: [route] });
+    const groupNode = Object.values(view.routing?.nodes ?? {}).find(node => node.childIds.length === 2);
+    expect(groupNode?.cell.shortFill).toBeUndefined();
+    expect(groupNode?.cell.weekFill).toBeUndefined();
+    const children = groupNode!.childIds.map(id => view.routing!.nodes[id]!.cell);
+    expect(children.map(cell => [cell.shortFill, cell.weekFill])).toEqual([
+      [expect.closeTo(0.05, 5), expect.closeTo(0.6, 5)],
+      [expect.closeTo(0.8, 5), expect.closeTo(0.4, 5)],
+    ]);
+    const routingScope = buildUsageWidgetSnapshot(view, NOW, () => null)?.routing?.scopes[0];
+    const groupRoute = routingScope?.sources.find(source => source.children?.length === 2);
+    expect(groupRoute?.shortFill).toBeUndefined();
+    expect(groupRoute?.weekFill).toBeUndefined();
+    expect(groupRoute?.children?.map(child => [child.shortFill, child.weekFill])).toEqual([
+      [expect.closeTo(0.05, 5), expect.closeTo(0.6, 5)],
+      [expect.closeTo(0.8, 5), expect.closeTo(0.4, 5)],
+    ]);
+  });
+});
+
 describe('buildMenubarView routing tree', () => {
   const fable = { id: 'claude-fable-5-2', name: 'Fable 5.2' };
   const pooled = (id: string, providerId: string, usedPercent: number, extra: Partial<MenubarSubscriptionInput> = {}) =>
@@ -1463,7 +1623,112 @@ describe('buildMenubarView routing tree', () => {
     kind: 'merged', id: 'auto:anthropic', name: 'Anthropic', members: [member('anthropic', 'default'), member('anthropic', 'sub2')],
   };
 
-  it('counts all authorized OpenAI accounts once in a merged provider and keeps the standalone share representative', () => {
+  it.each(['none', 'highest', 'all'])('uses the same ten-account Claude pool in mobile, desktop and routes with %s short-limited', blocked => {
+    const accounts = [94, 100, 99, 98, 95, 95, 96, 99, 88, 89].map((remainingPercent, index) => ({
+      state: 'ready', updatedAt: NOW, balance: null, windows: [
+        { kind: 'week', remainingPercent, resetsAt: NOW + (index === 0 ? 74 * 60_000 : 68 * HOUR), windowMinutes: 10_080, label: null },
+        { kind: 'session', remainingPercent: blocked === 'all' || (blocked === 'highest' && index === 1) ? 0 : 100,
+          resetsAt: NOW + (index === 2 ? 30 : 60) * 60_000, windowMinutes: 300, label: null },
+      ],
+    }));
+    const source = sharedSubscription({
+      shareId: 'ten', memberId: 'member', providerId: 'anthropic', providerLabel: 'Claude',
+      deviceName: 'private-device', hostDeviceId: 'remote', owner: { displayName: 'private-owner', avatarUrl: null, region: 'global' },
+      status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' },
+      usage: null, quota: { group: true, partial: false, accounts },
+    }, NOW)!;
+    const received = member('anthropic', undefined, { agentDeviceId: source.id });
+    const view = routed([source], [
+      { kind: 'merged', id: 'auto:anthropic', name: 'Anthropic', members: [received] },
+      { kind: 'custom', id: 'daily', name: 'Daily', sources: [
+        { model: fable, name: 'Claude', logoSvg: '', members: [received] },
+      ] },
+    ], { privacy: true });
+    const expected = { value: blocked === 'all' ? '0' : '95', accountCount: 10,
+      resetsAtMs: NOW + (blocked === 'all' ? 30 : 74) * 60_000 };
+    expect(view.sources[0]).toMatchObject(expected);
+    expect(view.routing?.nodes['r:daily']?.cell).toMatchObject(expected);
+    const mobile = buildUsageWidgetSnapshot(view, NOW, () => null);
+    expect(mobile?.sources[0]).toMatchObject(expected);
+    expect(JSON.stringify(mobile)).not.toMatch(/private-device|private-owner|shared-0/);
+    if (blocked !== 'all') expect(view.sources[0]).toMatchObject({ unusedAtReset: true, expiringPercent: 9 });
+    else expect(view.sources[0]?.unusedAtReset).toBeUndefined();
+  });
+
+  it.each([
+    { name: 'dates the warning by the account about to waste quota', soonLeft: 0, laterLeft: 90, laterResetMs: 20 * HOUR, unused: true },
+    { name: 'keeps quiet when no account will waste quota', soonLeft: 0, laterLeft: 40, laterResetMs: 5 * DAY, unused: false },
+  ])('$name in a shared pool', ({ soonLeft, laterLeft, laterResetMs, unused }) => {
+    const account = (remainingPercent: number, resetsAt: number) => ({
+      state: 'ready', updatedAt: NOW, balance: null,
+      windows: [{ kind: 'week', remainingPercent, resetsAt, windowMinutes: 10_080, label: null }],
+    });
+    const source = sharedSubscription({
+      shareId: 'pair', memberId: 'member', providerId: 'anthropic', providerLabel: 'Claude', deviceName: 'device', hostDeviceId: 'remote',
+      owner: { displayName: 'Friend', avatarUrl: null, region: 'global' }, status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+      quota: { group: true, partial: false, accounts: [account(soonLeft, NOW + HOUR), account(laterLeft, NOW + laterResetMs)] },
+    }, NOW)!;
+    const cell = routed([source], [{ kind: 'merged', id: 'auto:anthropic', name: 'Anthropic',
+      members: [member('anthropic', undefined, { agentDeviceId: source.id })] }]).sources[0]!;
+    expect(cell).toMatchObject({ value: String((soonLeft + laterLeft) / 2), accountCount: 2,
+      resetsAtMs: NOW + (unused ? laterResetMs : HOUR), whenLevel: unused ? 'warn' : 'normal' });
+    expect(cell.unusedAtReset).toBe(unused ? true : undefined);
+  });
+
+  it.each([
+    { providerId: 'anthropic', localId: 'anthropic', family: 'claude', capacityPlan: 'max_20x' },
+    { providerId: 'openai-0b90b56c', localId: 'openai', family: 'codex', capacityPlan: 'Pro' },
+  ] as const)('weighs shared $providerId seats like local accounts of that provider, not like a small Antigravity pool', ({ providerId, localId, family, capacityPlan }) => {
+    const week = (usedPercent: number) => [{ kind: 'week' as const, usedPercent, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 }];
+    const antigravity = [1, 2, 3, 4].map(index => {
+      const id = `acp-plugin:antigravity:agy${index}`;
+      return codex(id, 0, { providerId: id, family: 'plugin', brand: 'Antigravity', plan: 'Pro', windows: [
+        { kind: 'week', label: 'Gemini models · weekly', models: ['gemini-4-neon'], usedPercent: 0, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+        { kind: 'week', label: 'Claude and GPT models · weekly', models: ['claude-opus-5-6'], usedPercent: 90, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      ] });
+    });
+    const shared = sharedSubscription({
+      shareId: 'seats', memberId: 'member', providerId, providerLabel: 'Seats', deviceName: 'device', hostDeviceId: 'remote',
+      owner: { displayName: 'Friend', avatarUrl: null, region: 'global' }, status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+      quota: { group: true, partial: false, accounts: Array.from({ length: 10 }, () => ({ state: 'ready', updatedAt: NOW, balance: null,
+        windows: [{ kind: 'week', remainingPercent: 95, resetsAt: NOW + 3 * DAY, windowMinutes: 10_080, label: null }] })) },
+    }, NOW)!;
+    const cell = routed([codex(localId, 0, { providerId: localId, family, plan: null, capacityPlan, windows: week(80) }), ...antigravity, shared], [{
+      kind: 'merged', id: 'auto:merged', name: 'Merged', members: [member(localId),
+        ...antigravity.map(source => member(source.providerId, undefined, { models: [{ id: 'claude-opus-5-6', name: 'Opus 5.6' }] })),
+        member(providerId, undefined, { agentDeviceId: shared.id })],
+    }]).routing?.nodes['m:auto:merged']?.cell;
+    expect(cell?.accountCount).toBe(15);
+    expect(Number(cell?.value)).toBeGreaterThan(80);
+  });
+
+  it.each([
+    { tier: undefined, value: '88' }, { tier: 'max-20x', value: '88' }, { tier: 'max-5x', value: '83' }, { tier: 'team', value: '70' },
+  ])('weighs ten shared Claude seats by the plan tier $tier the sharer sent', ({ tier, value }) => {
+    const shared = sharedSubscription({
+      shareId: 'seats', memberId: 'member', providerId: 'anthropic', providerLabel: 'Seats', deviceName: 'device', hostDeviceId: 'remote',
+      owner: { displayName: 'Friend', avatarUrl: null, region: 'global' }, status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+      quota: { group: true, partial: false, accounts: Array.from({ length: 10 }, () => ({ state: 'ready', updatedAt: NOW, balance: null,
+        ...(tier ? { capacityTier: tier } : {}),
+        windows: [{ kind: 'week', remainingPercent: 95, resetsAt: NOW + 3 * DAY, windowMinutes: 10_080, label: null }] })) },
+    }, NOW)!;
+    const local = codex('anthropic', 80, { providerId: 'anthropic', family: 'claude', plan: null, capacityPlan: 'max_20x' });
+    const view = routed([local, shared], [{ kind: 'merged', id: 'auto:anthropic', name: 'Anthropic',
+      members: [member('anthropic'), member('anthropic', undefined, { agentDeviceId: shared.id })] }]);
+    expect(view.routing?.nodes['m:auto:anthropic']?.cell).toMatchObject({ value, accountCount: 11 });
+    expect(view.sources.find(source => source.id === shared.id)).toMatchObject({ value: '95', accountCount: 10 });
+    expect(JSON.stringify(buildUsageWidgetSnapshot(view, NOW, () => null))).not.toContain('max-5x');
+  });
+
+  it('counts all authorized OpenAI accounts once in a merged provider and shows the readable pool on the standalone share', () => {
     const local = [10, 20, 30, 40].map((remaining, index) =>
       pooled(index ? `openai:account:${index}` : 'openai', 'openai', 100 - remaining));
     const account = (remainingPercent: number, resetsAt = NOW + DAY) => ({
@@ -1485,7 +1750,7 @@ describe('buildMenubarView routing tree', () => {
       kind: 'merged', id: 'auto:openai', name: 'OpenAI', members: [member('openai'), received, received],
     }]);
     expect(view.routing?.nodes['m:auto:openai']?.cell).toMatchObject({ value: '65', accountCount: 9 });
-    expect(view.sources.find(source => source.id === shared.id)?.value).toBe('99');
+    expect(view.sources.find(source => source.id === shared.id)).toMatchObject({ value: '97', accountCount: 5 });
     expect(shared.windows).toMatchObject([{ usedPercent: 1 }]);
   });
 

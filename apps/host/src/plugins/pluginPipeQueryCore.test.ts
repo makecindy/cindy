@@ -920,6 +920,22 @@ test('targets-request serves capabilities, list, resolve, get and enforces permi
   assert.equal(receiptFound.data.executionId, 'plugin-target:exec-1');
   assert.equal(receiptFound.data.settled, true);
   assert.equal(receiptFound.data.result.outcome, 'completed');
+  assert.equal('worktreeBaseStaleReason' in receiptFound.data, false);
+
+  await targetStore.reserve({
+    id: 'plugin-target:worktree', pluginId: fullStorageId, requestKey: 'req-worktree', hash: 'v2:worktree',
+    taskId: 'sess-task-1', target: { kind: 'project', id: projectDir }, status: 'pending',
+  });
+  await targetStore.accept('plugin-target:worktree', 'queue', 'not-on-remote');
+  const worktreeReceipt = await fullPage.send('send', { type: 'targets-request', kind: 'get', requestKey: 'req-worktree' });
+  assert.deepEqual(worktreeReceipt, {
+    ok: true,
+    data: {
+      found: true, executionId: 'plugin-target:worktree', requestKey: 'req-worktree',
+      target: { kind: 'project', id: projectDir }, taskId: 'sess-task-1', status: 'accepted',
+      delivery: 'queue', settled: false, worktreeBaseStaleReason: 'not-on-remote',
+    },
+  });
 
   assert.deepEqual(
     await fullPage.send('send', { type: 'targets-request', kind: 'get', requestKey: 'req-missing' }),

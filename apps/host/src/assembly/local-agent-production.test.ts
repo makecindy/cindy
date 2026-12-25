@@ -46,7 +46,7 @@ import { assembleHostFamilies } from './manifest.js';
 import { createWave4ConfirmationsWiring } from './wave4-plugin-confirmations-window.js';
 import { wireLocalAgent, type LocalAgentWiringServices } from './wiring/local-agent.js';
 
-const [control, list, dev, revoke, preference] = LOCAL_AGENT_IPC;
+const [legacyControl, control, list, dev, revoke, preference] = LOCAL_AGENT_IPC;
 type Doc = { id: string; signal: AbortSignal };
 
 async function lockHolder(lock: string) {
@@ -302,8 +302,9 @@ async function production(t: TestContext, options: { beforeWindows?(lock: string
   });
   const adapter = localAgentRegistration(LOCAL_AGENT_IPC, true);
   assert.equal(adapter.control, control);
+  assert.deepEqual(adapter.controls, [legacyControl, control]);
   registerHostIpcProxies({
-    proxy, entries: [...LOCAL_AGENT_IPC, ...HOST_IPC_FAMILIES['plugin-ui']!], nativeControls: [adapter.control!],
+    proxy, entries: [...LOCAL_AGENT_IPC, ...HOST_IPC_FAMILIES['plugin-ui']!], nativeControls: [...adapter.controls],
     aliases: [HOST_PLUGIN_UI_ALIAS],
     invoke(event, entry, args, doc) {
       docs.set(event.sender, doc);

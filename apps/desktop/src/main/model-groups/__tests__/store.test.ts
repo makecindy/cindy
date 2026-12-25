@@ -802,6 +802,28 @@ describe('model groups store', () => {
     }
   });
 
+  it('persists, preserves via keep, normalizes, and clears autoEffort', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-model-groups-effort-'));
+    paths.file = path.join(dir, 'model-groups.json');
+    try {
+      const saved = writeModelGroupsConfig(normalizeModelGroupsConfig({
+        routes: [ROUTE],
+        autoEffort: { 'auto:anthropic': 'max', 'auto:ultra': 'ultra', 'auto:empty': '', 'manual:bad': 'high' },
+      }));
+      expect(saved.autoEffort).toEqual({ 'auto:anthropic': 'max' });
+      expect(readModelGroupsConfig().autoEffort).toEqual({ 'auto:anthropic': 'max' });
+
+      const kept = writeModelGroupsConfig({ routes: [ROUTE] }, ['autoEffort']);
+      expect(kept.autoEffort).toEqual({ 'auto:anthropic': 'max' });
+
+      const cleared = writeModelGroupsConfig({ routes: [ROUTE], autoEffort: {} });
+      expect(cleared.autoEffort).toBeUndefined();
+      expect(readModelGroupsConfig().autoEffort).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('persists, preserves via keep, normalizes, and clears reservePercent and autoReservePercent', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-model-groups-reserve-'));
     paths.file = path.join(dir, 'model-groups.json');

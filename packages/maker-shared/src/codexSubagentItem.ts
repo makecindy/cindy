@@ -1,6 +1,6 @@
 import type { SubagentTranscriptEntry } from './subagentWorkspace.js';
 import { formatWaitDuration } from './toolUseDescriptor.js';
-import { unwrapCindyCallTool } from './cindyCallTool.js';
+import { unwrapProgressiveCallTool } from './cindyCallTool.js';
 
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): RecordValue {
@@ -51,8 +51,8 @@ export function codexSubagentItem(
       output = item.aggregatedOutput ?? item.aggregated_output ?? item.formatted_output;
       break;
     case 'mcpToolCall': {
-      const unwrapped = unwrapCindyCallTool(item.server, item.tool, item.arguments);
-      name = unwrapped ? `mcp:cindy:${unwrapped.name}` : 'mcp:' + String(item.server ?? '') + ':' + String(item.tool ?? '');
+      const unwrapped = unwrapProgressiveCallTool(item.server, item.tool, item.arguments);
+      name = unwrapped ? `mcp:${unwrapped.server}:${unwrapped.name}` : 'mcp:' + String(item.server ?? '') + ':' + String(item.tool ?? '');
       input = unwrapped?.args ?? item.arguments;
       output =
         record(item.error).message ??
@@ -100,6 +100,10 @@ export function codexSubagentItem(
   }
   if (input === undefined && (output === undefined || output === '')) return;
   const exitCode = item.exitCode ?? item.exit_code;
+  const unsuccessfulOutcome = done && (
+    ((type === 'commandExecution' || type === 'fileChange') && item.status === 'declined')
+    || (type === 'dynamicToolCall' && item.success === false)
+  );
   return {
     ...base,
     role: 'tool',
@@ -109,6 +113,6 @@ export function codexSubagentItem(
     ...(input !== undefined ? { toolInputJson: clipped(JSON.stringify(input)) } : {}),
     content: done ? clipped(output) : name,
     isError:
-      Boolean(item.error) || item.status === 'failed' || (typeof exitCode === 'number' && exitCode !== 0),
+      unsuccessfulOutcome || Boolean(item.error) || item.status === 'failed' || (typeof exitCode === 'number' && exitCode !== 0),
   };
 }

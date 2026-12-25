@@ -1,5 +1,6 @@
 import { prepareProjectCheckout } from '../worktree/projectCheckoutCore.js';
-import { applyProjectDirectoriesForTurn } from '../projectDirectoryRuntime.js';
+import { broadcastWorktreeChanged } from '../localDb/ipc/sessions.js';
+import { applyProjectDirectoriesForTurn, prepareClaudeWorkerProjectDirectories } from '../projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../usage/auxiliaryUsage.js';
 import { attachmentPreservation, attachmentStorageRoots } from './oversized-attachment-recovery.js';
 import { createCodexLocalModelSink } from './codexLocalModelSink.js';
@@ -23,7 +24,7 @@ import { createCompanionImportProvider } from '../bot-import/importProvider.js';
 import { COMPANION_CONNECTIONS_MCP_NAME, createCompanionConnectionsProvider, readCompanionConnectionsAvailability } from '../bot-import/connectionProvider.js';
 import { resolveCompanionRuntimeEnvironment } from '../bot-import/runtime.js';
 import { registerCodexTextOnlyPolicy } from './codex-text-only-policy.js';
-import { ensureCodexCliLauncher } from '../agent-binaries/codex-cli-launcher.js';
+import { createLaunchBinaryResolver } from './launch-binary.js';
 import { readDisabledSkillPaths } from '../skillhub/activationPreferences';
 import { resolveLocalMcpDuplicateChoices } from './mcp-duplicate-preferences.js';
 import { cindyMakeManager } from '../cindy-make/manager.js';
@@ -123,7 +124,7 @@ import { setAgentAppUpdateSessionHost } from '../agent-app-update/index.js';
 import { isAppUpdateOwnerTurn } from '../agent-app-update/callerAuthority.js';
 import { markKnownOrcaWorkerSession } from '../maker-ipc/orcaManualInterrupt.js';
 import { markOrcaMcpHydratedIfNeeded } from '../maker-ipc/orcaMcpHydrationCache.js';
-import { acpOrcaDiscoveryHandoff, appendOrcaDiscoveryPrompt, isLocalAcpOrcaDiscoveryStartup, preparePersistedOrcaSessionStart } from '../maker-ipc/orcaSessionStartOptions.js';
+import { acpOrcaDiscoveryHandoff, appendOrcaDiscoveryPrompt, isLocalAcpOrcaDiscoveryStartup, preparePersistedOrcaSessionStart, reconcileOrcaRemoteWorkerBeforePublish } from '../maker-ipc/orcaSessionStartOptions.js';
 import {
   hydrateBotProfileRuntime,
   markBotProfileRuntimeApplied,
@@ -960,23 +961,8 @@ export function getMaker(): Maker {
   }
   if (!_maker) {
     makerStartupGate.assertComplete();
-    const requireBinary = (kind: 'claude-code' | 'codex'): string => {
-      const binary = getReadyBinaryPath(kind);
-      if (!binary) {
-        const name = kind === 'claude-code' ? 'Claude Code' : 'Codex';
-        throw new Error(`${name} is not installed. Connect to the network, then open Settings → About to install it.`);
-      }
-      return binary;
-    };
-    let codexLauncherFor: string | undefined;
-    const codexPath = (): string => {
-      const binary = requireBinary('codex');
-      if (codexLauncherFor !== binary) {
-        ensureCodexCliLauncher(binary);
-        codexLauncherFor = binary;
-      }
-      return binary;
-    };
+    const requireBinary = createLaunchBinaryResolver();
+    const codexPath = () => requireBinary('codex');
     ensureBundledRipgrepReady();
 
     configureDefaultImageResizer({
@@ -2373,11 +2359,11 @@ export function getMaker(): Maker {
       makerMemory: makerMemoryManager,
       toolLoopReviewer: reviewToolLoop,
       lifecycleHooks: {
-        beforeTurn: async (session, signal) => {
+        beforeTurn: async (session, signal, start) => {
           if (session.agentKind === 'acp' && !session.agentDeviceId && !session.remoteHostId) {
             await WorktreeManager.ensureBackgroundCheckoutReady(session.id, signal);
           }
-          await applyProjectDirectoriesForTurn(session);
+          await applyProjectDirectoriesForTurn(session, start);
         },
         assertUserInputSupported: (session, message) => {
           assertSessionImageInputSupported(session, message, {
@@ -2488,7 +2474,7 @@ export function getMaker(): Maker {
           }
           await prepareProjectCheckout(sessionId, createOpts, () => {
             if (isAppSessionBoundaryPending()) throw new Error('Account is changing');
-          });
+          }, broadcastWorktreeChanged);
           let preparedSkillLinksDir: string | null = null;
           if (!createOpts.imProjectQuery?.snapshot && !createOpts.remoteHostId && createOpts.workingDir) {
             const result = await prepareSharedProjectSkillLinks({
@@ -2538,6 +2524,7 @@ export function getMaker(): Maker {
           applyBotRuntimeToolPolicy(createOpts, botRuntimeSnapshot,
             getPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir),
             _mcpProviders[companionToolAgentKind(createOpts.agentKind)] ?? []);
+          await prepareClaudeWorkerProjectDirectories(sessionId, opts);
           if (preparedSkillLinksDir && !ranAsyncPostLinkPrep) {
             pendingProjectSkillLinksTokens.set(
               opts,
@@ -2570,6 +2557,11 @@ export function getMaker(): Maker {
             });
           }
         },
+        beforeSessionPublish: async (session, opts) => {
+          const options = opts as MakerSessionCreateOpts;
+          await reconcileOrcaRemoteWorkerBeforePublish(session.id, options, session);
+          markOrcaMcpHydratedIfNeeded(session.id, options);
+        },
         onStartSucceeded: async (sessionId, opts) => {
           const pendingToken = pendingProjectSkillLinksTokens.get(opts);
           if (pendingToken) {
@@ -2577,8 +2569,8 @@ export function getMaker(): Maker {
             pendingProjectSkillLinksTokens.delete(opts);
           }
           const createOpts = opts as MakerSessionCreateOpts;
-          markOrcaMcpHydratedIfNeeded(sessionId, createOpts);
-          if (createOpts.orcaRole === 'worker') {
+          if (createOpts.vendorOptions?.orcaRemoteWorker !== true) markOrcaMcpHydratedIfNeeded(sessionId, createOpts);
+          if (createOpts.orcaRole === 'worker' || createOpts.vendorOptions?.orcaRemoteWorker === true) {
             markKnownOrcaWorkerSession(sessionId);
           }
           const snapshot = pendingBotRuntimeSnapshots.get(sessionId);
@@ -2664,8 +2656,11 @@ export function getMaker(): Maker {
     installRemoteAgentHost({
       getMaker: () => getMaker(),
       userDataDir: app.getPath('userData'),
-      settleContextWindowBudget: (kind, providerId, model, budget) =>
-        resolveConfiguredContextWindow(getActiveCatalog(), kind, providerId, model, budget),
+      settleContextWindowBudget: (kind, providerId, model, budget, settleOptions) =>
+        resolveConfiguredContextWindow(
+          getActiveCatalog(), kind, providerId, model, budget, undefined,
+          settleOptions?.guest ? { ignoreHostModelLimit: true } : undefined,
+        ),
       managedSkills: async () => (await listCindyManagedSkills()).flatMap((skill) =>
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
     });
