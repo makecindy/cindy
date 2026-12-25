@@ -105,6 +105,45 @@ describe('eventLoopLagMonitorCore', () => {
     expect(monitor.snapshot().running).toBe(false);
   });
 
+  it('includes operation tags recorded at the start of a long stall in the lag warning', () => {
+    let now = 10_000;
+    let maxNs = 0;
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    const monitor = createEventLoopLagMonitor({
+      logger,
+      sampleIntervalMs: 500,
+      warnThresholdMs: 500,
+      severeThresholdMs: 2_000,
+      reportCooldownMs: 30_000,
+      platform: 'win32',
+      now: () => now,
+      memoryUsage: () => ({ rss: 256 * 1024 * 1024, heapUsed: 64 * 1024 * 1024 }),
+      createHistogram: () => ({
+        enable: vi.fn(),
+        disable: vi.fn(),
+        reset: () => { maxNs = 0; },
+        get max() { return maxNs; },
+        percentile: () => 0,
+      }),
+    });
+
+    markMainLoopOperation('device-link:local-db:sessions:list', now);
+    now += 31_000;
+    maxNs = 31_020 * 1e6;
+    vi.advanceTimersByTime(500);
+
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenLastCalledWith(
+      'main process event loop lag detected',
+      expect.objectContaining({
+        severity: 'severe',
+        lagMs: 31_000,
+        recentTags: ['device-link:local-db:sessions:list'],
+      }),
+    );
+    monitor.stop();
+  });
+
   it('bounds and expires operation tags while rejecting unsafe characters', () => {
     for (let i = 0; i < 12; i += 1) {
       markMainLoopOperation(`op-${i}`, 10_000 + i * 100);

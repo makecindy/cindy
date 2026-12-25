@@ -164,6 +164,7 @@ import {
 } from '@cindy/device-link';
 import { projectDaemonWorkerCatalog, workerCatalogReferencesShare } from '@cindy/device-link';
 import { isMemberLinkInvoke, MEMBER_LINK_NOT_OPEN_MESSAGE } from './linkRecovery';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { withoutPluginEngineSwitchIntent } from './pluginEngineSwitchIntentPush.js';
 import {
   DEVICE_LINK_RECONCILIATION_PROBE_MARKER,
@@ -6579,6 +6580,18 @@ function isSubscriptionChannel(channel: string): boolean {
   return channel === DL_SUBSCRIBE_CHANNEL || channel === DL_UNSUBSCRIBE_CHANNEL;
 }
 
+const DEVICE_LINK_OPERATION_TAG_PREFIX = 'device-link:';
+const MAX_MAIN_LOOP_TAG_LENGTH = 48;
+const DEVICE_LINK_CHANNEL_TAG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/;
+
+function markDeviceLinkInvokeOperation(channel: unknown): void {
+  if (typeof channel !== 'string' || !channel) return;
+  if (channel.length > MAX_MAIN_LOOP_TAG_LENGTH - DEVICE_LINK_OPERATION_TAG_PREFIX.length) return;
+  if (!DEVICE_LINK_CHANNEL_TAG_RE.test(channel)) return;
+  if (channel.includes('..') || /^[a-zA-Z]:/.test(channel)) return;
+  markMainLoopOperation(`${DEVICE_LINK_OPERATION_TAG_PREFIX}${channel}`);
+}
+
 function dispatchSubscriptionInvoke(
   src: string,
   payload: InvokePayload,
@@ -6587,6 +6600,7 @@ function dispatchSubscriptionInvoke(
   afterAck?: (fn: () => void) => void,
 ): InvokeResultPayload | null | Promise<InvokeResultPayload | null> {
   if (!isCurrent()) return null;
+  markDeviceLinkInvokeOperation(payload.channel);
   const admitting = admitSharedTaskSubscription(src, payload);
   if (!admitting) return handleSubscriptionFrame(src, payload, undefined, client, afterAck);
   return admitting.then((settle) => {
@@ -6743,6 +6757,7 @@ async function runInvoke(
   payload: InvokePayload | undefined,
   timing = new RemoteInvokeTiming(),
 ): Promise<InvokeResultPayload> {
+  markDeviceLinkInvokeOperation(payload?.channel);
   if (isProviderSharePeer(src)) return runProviderShareInvoke(src, payload, timing);
   if (!isSharedTaskPeer(src)) return runAuthorizedInvoke(src, payload, timing);
   const sharedTask = captureSharedTaskPeer(src);

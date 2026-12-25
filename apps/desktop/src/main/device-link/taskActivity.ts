@@ -7,6 +7,7 @@ import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import type { AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
 import type { SessionInboxFacts } from '../localDb/sessionInboxFacts.js';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 
 export function keepInboxCountedTasks(
   rows: readonly AgentIslandSessionSnapshot[],
@@ -198,7 +199,10 @@ export function createTaskActivityPublisher(
     active = online;
     if (online && !disposed) {
       schedule();
-      heartbeat = setInterval(schedule, 60_000);
+      heartbeat = setInterval(() => {
+        markMainLoopOperation('timer:task-activity');
+        schedule();
+      }, 60_000);
       heartbeat.unref?.();
     }
   };

@@ -53,6 +53,8 @@ function sanitizeOperationTag(raw: string): string | null {
 export function markMainLoopOperation(tag: string, nowMs = Date.now()): void {
   const safe = sanitizeOperationTag(tag);
   if (!safe) return;
+  const existing = globalRecentTags.findIndex((entry) => entry.tag === safe);
+  if (existing >= 0) globalRecentTags.splice(existing, 1);
   globalRecentTags.push({ tag: safe, at: nowMs });
   if (globalRecentTags.length > RECENT_TAG_LIMIT) {
     globalRecentTags.splice(0, globalRecentTags.length - RECENT_TAG_LIMIT);
@@ -86,7 +88,9 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
   const platform = options.platform ?? process.platform;
   const nowFn = options.now ?? Date.now;
   const memoryFn = options.memoryUsage ?? (() => process.memoryUsage());
-  const readTags = options.getRecentTags ?? (() => readRecentMainLoopOperations(nowFn()));
+  const readTags = (maxAgeMs?: number): string[] => (
+    options.getRecentTags ? options.getRecentTags() : readRecentMainLoopOperations(nowFn(), maxAgeMs)
+  );
 
   let histogram: Pick<IntervalHistogram, 'enable' | 'disable' | 'reset' | 'max' | 'percentile'> | null = null;
   try {
@@ -109,10 +113,18 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
   let lastLagMs = 0;
   let lastLagAt: number | null = null;
 
-  const flushReport = (nowMs: number, lagMs: number, driftMs: number, histogramMaxMs: number, p99Ms: number) => {
+  const flushReport = (
+    nowMs: number,
+    lagMs: number,
+    driftMs: number,
+    histogramMaxMs: number,
+    p99Ms: number,
+    tagWindowStartAt: number,
+  ) => {
     const severe = lagMs >= severeThresholdMs || windowMaxLagMs >= severeThresholdMs;
     const mem = memoryFn();
-    const recentTags = readTags();
+    const tagWindowMs = Math.max(15_000, lagMs + sampleIntervalMs, nowMs - tagWindowStartAt);
+    const recentTags = readTags(tagWindowMs);
     options.logger.warn('main process event loop lag detected', {
       severity: severe ? 'severe' : 'warn',
       lagMs: Math.round(lagMs),
@@ -137,6 +149,7 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
 
   const tick = () => {
     if (!running) return;
+    const previousTickAt = lastTickAt;
     const nowMs = nowFn();
     const elapsedMs = Math.max(0, nowMs - lastTickAt);
     lastTickAt = nowMs;
@@ -158,12 +171,19 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
       const cooldownElapsed = nowMs - lastReportAt >= reportCooldownMs;
       const firstSevereInWindow = lagMs >= severeThresholdMs && suppressedEvents === 0 && lastReportAt === Number.NEGATIVE_INFINITY;
       if (cooldownElapsed || firstSevereInWindow) {
-        flushReport(nowMs, lagMs, driftMs, histogramMaxMs, p99Ms);
+        flushReport(
+          nowMs,
+          lagMs,
+          driftMs,
+          histogramMaxMs,
+          p99Ms,
+          lastReportAt === Number.NEGATIVE_INFINITY ? previousTickAt : windowStartAt,
+        );
       } else {
         suppressedEvents += 1;
       }
     } else if (suppressedEvents > 0 && nowMs - lastReportAt >= reportCooldownMs) {
-      flushReport(nowMs, windowMaxLagMs, driftMs, histogramMaxMs, p99Ms);
+      flushReport(nowMs, windowMaxLagMs, driftMs, histogramMaxMs, p99Ms, windowStartAt);
     }
   };
 

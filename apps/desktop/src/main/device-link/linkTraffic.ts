@@ -1,4 +1,5 @@
 import type { LinkTrafficBytes, LinkTrafficSnapshot, LinkTrafficTotals } from '../../shared/deviceLinkIpc';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 
 const BUCKET_MS = 15_000;
 export const TICKS_PER_HOUR = 3_600_000 / BUCKET_MS;
@@ -132,7 +133,10 @@ export class LinkTrafficMeter {
     };
     this.sources.add(sample);
     this.updateActivity();
-    this.timer ??= setInterval(() => this.sample(), 2_000).unref();
+    this.timer ??= setInterval(() => {
+      markMainLoopOperation('timer:link-traffic');
+      this.sample();
+    }, 2_000).unref();
     return () => {
       if (!this.sources.delete(sample)) return;
       sample();

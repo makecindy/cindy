@@ -141,6 +141,7 @@ import { setDirectoryThrottleOwnerSource } from './directoryThrottle.js';
 
 setDirectoryThrottleOwnerSource(activeOwnerScopeKey);
 import { createLogger } from '../logger';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { markStartupMilestone } from '../startupTimeline';
 import { onQuit } from '../lifecycle';
 import { captureMemberPolicy, pendingMemberConfirmation, settlePublishedMemberPolicy } from './memberWriteFence.js';
@@ -2176,6 +2177,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   });
   if (responsivenessProbeTimer) clearInterval(responsivenessProbeTimer);
   responsivenessProbeTimer = setInterval(() => {
+    markMainLoopOperation('timer:device-link-probe');
     responsivenessTracker?.probeTick();
   }, RESPONSIVENESS_PROBE_TICK_MS);
   responsivenessProbeTimer.unref();
@@ -3426,6 +3428,7 @@ let busyTimer: ReturnType<typeof setInterval> | null = null;
 function startBusyReporting(): void {
   if (busyTimer) return;
   busyTimer = setInterval(() => {
+    markMainLoopOperation('timer:device-link-busy');
     const latestSettings = readDeviceLinkSettings();
     pollExternalKeepAwakeChange(latestSettings);
     syncSettingsToRemoteDaemon();

@@ -71,6 +71,7 @@ import { registerRetiredBotDelegationIpc } from '../../maker-ipc/retiredBotDeleg
 import { setRemoteBotSessionLookup, type RemoteSessionLookupKind } from '../remoteBotSessionBoundary';
 import { botDeleteResponse } from '../../localDb/ipc/botRemoteSettingsResource';
 import { currentDbRpcAdmissionClass } from '../../localDb/client/rpcAdmission';
+import { readRecentMainLoopOperations, resetMainLoopOperationsForTest } from '../../diagnostics/eventLoopLagMonitorCore.js';
 import { getDeviceLinkInvokeContext } from '../invoke-context';
 import { HistoryViewController, type HistoryViewPage, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import * as subscriptions from '../subscriptions';
@@ -115,6 +116,32 @@ beforeEach(() => {
     revokedControllers: [],
   };
   __testing.reset();
+});
+
+it('records sanitized device-link operation tags for inbound handler dispatch', async () => {
+  registry.register('local-db:sessions:list', () => []);
+  resetMainLoopOperationsForTest();
+  try {
+    await expect(runInvoke('ctrl-1', { channel: 'local-db:sessions:list', args: [] }))
+      .resolves.toEqual({ ok: true, result: [] });
+    expect(readRecentMainLoopOperations()).toContain('device-link:local-db:sessions:list');
+
+    for (const channel of [
+      'has space',
+      'slash/channel',
+      'back\\slash',
+      '/tmp/secret',
+      'C:\\Users\\secret\\file.txt',
+      '../secret',
+      'a'.repeat(40),
+    ]) {
+      resetMainLoopOperationsForTest();
+      await runInvoke('ctrl-1', { channel, args: [] });
+      expect(readRecentMainLoopOperations()).toEqual([]);
+    }
+  } finally {
+    resetMainLoopOperationsForTest();
+  }
 });
 
 it.each([
