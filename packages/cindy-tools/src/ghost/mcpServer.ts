@@ -1968,7 +1968,7 @@ export function createCindyGhostsMcpServer(
   registerGhostTool(
     "deliver_files",
     {
-      description: "交付文件到当前 Cindy 对话，手机可预览或保存。传任务相对或绝对路径。外部 IM 用对应渠道工具。",
+      description: "交付文件到当前 Cindy 对话，手机可预览或保存。只是给用户看的图片用 media 的 import_image 放进正文。传任务相对或绝对路径。外部 IM 用对应渠道工具。",
       inputSchema: { files: z.array(z.object({
         path: z.string().min(1).max(32768),
         title: z.string().max(160).optional(),

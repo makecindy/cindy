@@ -18,6 +18,7 @@ export interface MultimodalCapability {
 export interface Capabilities {
   switchModel: CapabilityStatus;
   availableModels: ModelDescriptor[];
+  availableModelsOmitted?: true;
 
   hasFastMode: boolean;
 

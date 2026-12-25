@@ -7,6 +7,7 @@ import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_SETTINGS_SET_CHANNEL, PROJECT_EMOJ
 import { TASK_TAG_COLORS, canUseLocalCodexRateLimitControl, summarizeCodexRateLimitReset, parseOrcaTeamWorkers,
   ORCA_EXECUTION_DEVICES_CHANNEL, INDEFINITE_SNOOZE_UNTIL, taskSnoozeOptions, formatTaskSnoozeTime, parseMobilePiSessionTree, projectDirectoryName, dbToMakerEngineKind } from './protocol.generated';
 import { TaskInputActions } from './taskInputActions';
+import { pluginEnginePermissionModes } from './unifiedModelPicker';
 import { homeTask } from './homeList';
 import { projectMark } from './taskTools';
 import { feedbackError } from './interfaceFeedback';
@@ -361,7 +362,16 @@ export class TaskActions extends TaskInputActions {
     }
     return {plan,collab};
   }
-  async capabilities() { return this.call('maker:get-capabilities', [this.ws.state.agent]); }
+  async capabilities() {
+    if (this.ws.state.agent !== 'acp') return this.call('maker:get-capabilities', [this.ws.state.agent]);
+    const optionalList = err => {
+      if (!['CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'NOT_FOUND'].includes(err?.code)) throw err;
+      return [];
+    };
+    const probe = rowsOf(await this.call('maker:list-available-agents', []).catch(optionalList)).find(id => ['claude-code', 'codex', 'pi'].includes(id)) || 'claude-code';
+    const [hostCaps, engines] = await Promise.all([this.call('maker:get-capabilities', [probe]), this.call('maker:list-plugin-engines', []).catch(optionalList)]);
+    return { supportsOrcaWorkerPermissionMode: !!hostCaps?.supportsOrcaWorkerPermissionMode, planMode: { supported: false }, permissionModes: pluginEnginePermissionModes(engines, this.ws.state.provider || this.row.providerId) };
+  }
   async plan(on) {
     const caps = await this.capabilities();
     if (caps?.planMode?.supported === true) {

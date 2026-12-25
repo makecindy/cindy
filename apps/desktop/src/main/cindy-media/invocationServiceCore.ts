@@ -336,13 +336,21 @@ function usesProviderReceipt(invocation: StoredMediaInvocation): boolean {
   return invocation.guide.binding.executor === 'provider-http' || isClientVideoInvocation(invocation);
 }
 
+function connectionMatchesRevision(
+  connection: Pick<ProviderVideoConnection, 'revision' | 'matchesRevision'> | undefined,
+  targetRevision: string,
+  persistedRevision: string,
+): boolean {
+  return persistedRevision === targetRevision || connection?.matchesRevision?.(persistedRevision) === true;
+}
+
 async function resolveInvocationConnection(invocation: StoredMediaInvocation): Promise<MediaConnection> {
   const binding = invocation.guide.binding;
   if (binding.executor !== 'provider-video' && binding.executor !== 'provider-http') return resolveConnection(binding.providerId);
   const connection = await (binding.executor === 'provider-http'
     ? resolveProviderHttpConnection(binding.providerId, invocation.modelId, invocation.capability, binding.sourceAgent)
     : resolveProviderVideoConnection(binding.providerId, invocation.modelId, binding.sourceAgent));
-  if (!connection || connection.revision !== binding.connectionRevision) {
+  if (!connection || !connectionMatchesRevision(connection, connection.revision, binding.connectionRevision)) {
     throw new MediaInvocationError('CONNECTION_CHANGED', '视频连接已改变，请恢复原连接后查询原任务；不要重新生成');
   }
   const assertCurrent = () => {
@@ -1650,6 +1658,7 @@ async function prepareInvocation(
   const resolvedModelId = model.id;
   let protocol = 'gateway';
   let binding: MediaInvocationBinding = { providerId: model.providerId, executor: 'gateway' };
+  let preparedConnection: ProviderVideoConnection | undefined;
   let selectedGuide: ResolvedMediaInvocationGuide | undefined;
   let nativeGuideTarget: { providerId: string; agent: AgentKind; modelId: string } | undefined;
   const shared = resolveSharedImageSource(model.providerId);
@@ -1687,6 +1696,7 @@ async function prepareInvocation(
       if (!resolved) return failure('GUIDE_NOT_AVAILABLE', '没有适用 Guide。请通过 manage_media_guide 根据用户文档、cURL 或提示补齐，再重新 prepare', false,
         { outcomeKnown: true, allowedActions: ['get_or_complete_media_guide'], target: { providerId: model.providerId, agent, modelId: resolvedModelId } });
       selectedGuide = { modelId: resolvedModelId, guide: resolved.value };
+      preparedConnection = connection;
       binding = { providerId: model.providerId, executor: 'provider-http', connectionRevision: connection.revision, sourceAgent: agent, guideSource: resolved.source,
         ...(providerModel.guideProtocol ? { guideProtocol: providerModel.guideProtocol } : {}) };
       if (resolved.source === 'official' && resolved.protocol === 'gemini' && connection.imageProtocol === 'gemini') {
@@ -1703,6 +1713,7 @@ async function prepareInvocation(
         if (!videoConnection) return failure('GUIDE_NOT_AVAILABLE',
           '公开 Guide 依赖的视频通道不适用于所选连接；请根据接口资料补齐本地 HTTP Guide，再重新 prepare', false,
           { outcomeKnown: true, allowedActions: GUIDE_FALLBACK_ACTIONS });
+        preparedConnection = videoConnection;
         binding = { providerId: model.providerId, executor: 'provider-video', connectionRevision: videoConnection.revision,
           videoProtocol: resolved.protocol, sourceAgent: agent };
       }
@@ -1716,6 +1727,7 @@ async function prepareInvocation(
       assertAuthScope(scope);
       if (!connection) return failure('CONNECTION_UNAVAILABLE', '视频来源的接口或凭证未就绪');
       protocol = providerModel.videoProtocol;
+      preparedConnection = connection;
       binding = { providerId: model.providerId, executor: 'provider-video', connectionRevision: connection.revision,
         videoProtocol: providerModel.videoProtocol };
     } else {
@@ -1791,7 +1803,7 @@ async function prepareInvocation(
   };
   await pruneInvocations(scope, db);
   assertAuthScope(scope);
-  const receipt = sourceInvocationId ? await preparePaidReceipt(preparedGuide, sourceInvocationId, scope, db) : undefined;
+  const receipt = sourceInvocationId ? await preparePaidReceipt(preparedGuide, sourceInvocationId, scope, db, preparedConnection) : undefined;
   if ((await countMediaInvocations(owner, db, receipt !== undefined)) >= MAX_INVOCATIONS) {
     return failure('TOO_MANY_INVOCATIONS', '媒体任务数量已达上限，请等待现有任务完成后重试');
   }
@@ -1859,7 +1871,13 @@ export async function readMediaInvocationBinding(
   }
 }
 
-async function preparePaidReceipt(guide: PreparedMediaInvocationGuide, sourceId: string, scope: MediaAuthScope, db: DbClient): Promise<{ taskId?: string; responseJson: string }> {
+async function preparePaidReceipt(
+  guide: PreparedMediaInvocationGuide,
+  sourceId: string,
+  scope: MediaAuthScope,
+  db: DbClient,
+  targetConnection?: Pick<ProviderVideoConnection, 'revision' | 'matchesRevision'>,
+): Promise<{ taskId?: string; responseJson: string }> {
   if (activeInvocations.has(`${scope.owner}:${sourceId}`)) throw new MediaInvocationError('MEDIA_INVOCATION_BUSY', '原调用仍在进行，请等待后 prepare');
   const source = await getMediaInvocation(sourceId, scope.owner, db);
   assertAuthScope(scope);
@@ -1871,7 +1889,7 @@ async function preparePaidReceipt(guide: PreparedMediaInvocationGuide, sourceId:
       (targetBinding.executor !== 'provider-http' && targetBinding.executor !== 'provider-video') ||
       sourceBinding.executor !== targetBinding.executor ||
       sourceBinding.providerId !== targetBinding.providerId || sourceBinding.sourceAgent !== targetBinding.sourceAgent ||
-      sourceBinding.connectionRevision !== targetBinding.connectionRevision) {
+      !connectionMatchesRevision(targetConnection, targetBinding.connectionRevision, sourceBinding.connectionRevision)) {
     throw new MediaInvocationError('RECOVERY_TARGET_MISMATCH', '复用回执必须保持原 provider、模型、能力和实际连接；请恢复原连接后重新 prepare');
   }
   if (!['pending', 'unknown', 'failed'].includes(source.state)) throw new MediaInvocationError('RECOVERY_NOT_AVAILABLE', '原调用尚未提交或已经交付；请继续原调用');
