@@ -217,18 +217,35 @@ vi.mock('@/scheduler/AutomationModelPickerSheet', async () => {
   return {
     automationDraftModelLabel: (draft: { model?: string; modelGroup?: string | null; targetSessionId?: string }, t: (k: string) => string) =>
       draft.modelGroup || draft.model || (draft.targetSessionId ? t('models.unified.followTask') : t('models.unified.followDefault')),
-    AutomationModelPickerSheet: ({ visible, onChange, onClose }: {
+    AutomationModelPickerSheet: ({ visible, draft, onChange, onClose }: {
       visible: boolean;
+      draft?: { agentKind?: string; boundAgent?: { agentKind?: string }; modelAgentDeviceId?: string };
       onChange(patch: Record<string, unknown>): void;
       onClose(): void;
     }) => (visible
-      ? createElement('button', {
-          'data-testid': 'automations.form.modelSheet.pickSample',
-          onClick: () => {
-            onChange({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', effort: 'high', fastMode: false, modelGroup: null });
-            onClose();
-          },
-        }, 'Pick GPT-5.5')
+      ? createElement('div', null,
+          createElement('button', {
+            'data-testid': 'automations.form.modelSheet.pickSample',
+            onClick: () => {
+              onChange({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', effort: 'high', fastMode: false, modelGroup: null });
+              onClose();
+            },
+          }, 'Pick GPT-5.5'),
+          createElement('button', {
+            'data-testid': 'automations.form.modelSheet.pickFollow',
+            onClick: () => {
+              const boundAgentKind = draft?.boundAgent?.agentKind && draft.boundAgent.agentKind !== 'acp'
+                ? draft.boundAgent.agentKind : 'claude-code';
+              onChange({
+                ...(draft?.agentKind === 'acp' ? { agentKind: boundAgentKind } : {}),
+                model: '', providerId: '', effort: '', fastMode: false, modelGroup: null,
+                modelAgentKind: undefined,
+                modelAgentDeviceId: draft?.modelAgentDeviceId === undefined ? undefined : '',
+              });
+              onClose();
+            },
+          }, 'Follow default'),
+        )
       : null),
   };
 });
@@ -2274,6 +2291,59 @@ describe('AutomationsScreen', () => {
     expect(updateCall).toBeDefined();
     expect((updateCall![2] as [string, { notify?: { desktop?: boolean } }])[1].notify?.desktop).toBe(false);
     expect(editProbes).toEqual([['codex', 4_000]]);
+  });
+
+  it.each(['', 'peer-device'])('clears a fresh explicit model route on the wire when switching to follow default (%j)', async (location) => {
+    const configured = {
+      id: 'sched-model',
+      name: 'Modeled check',
+      prompt: 'Check status',
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'UTC',
+      recurring: true,
+      agentKind: 'codex',
+      modelAgentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: true,
+      modelAgentDeviceId: location,
+      workspaceKind: 'dialogue',
+      status: 'active',
+      updatedAt: 1_000,
+      notify: { desktop: false, feishu: false },
+    } as RemoteSchedule;
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[] = []) => {
+      if (channel === 'maker:schedule:list') return [configured];
+      if (channel === 'maker:schedule:list-runs') return [];
+      if (channel === 'maker:schedule:update') return { ...configured, ...(args[1] as object), updatedAt: 2_000 };
+      return null;
+    });
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="mac-1" />));
+    await flush();
+    const click = async (testID: string) => {
+      const element = container.querySelector(`[data-testid="${testID}"]`) as HTMLElement | null;
+      expect(element, testID).not.toBeNull();
+      await act(async () => element!.click());
+      await flush();
+    };
+    await click('automations.row.sched-model');
+    await click('automations.detail.edit');
+    await click('automations.form.model');
+    await click('automations.form.modelSheet.pickFollow');
+    await click('automations.form.submit');
+    const updateCall = h.invoke.mock.calls.find((call) => call[1] === 'maker:schedule:update');
+    expect(updateCall).toBeDefined();
+    const wire = JSON.parse(JSON.stringify((updateCall![2] as unknown[])[1]));
+    expect(wire).toMatchObject({
+      modelAgentKind: null,
+      model: null,
+      providerId: null,
+      effort: null,
+      modelAgentDeviceId: null,
+      fastMode: false,
+    });
   });
 
   describe('form computer selection', () => {

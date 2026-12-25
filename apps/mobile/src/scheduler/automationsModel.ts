@@ -344,6 +344,30 @@ export function applyScheduleDesktopNotificationCapability(
   };
 }
 
+const AUTOMATION_UPDATE_CLEAR_KEYS = [
+  'targetSessionId', 'modelGroup', 'model', 'providerId', 'modelAgentKind', 'modelAgentDeviceId', 'effort',
+] as const;
+
+export function withAutomationUpdateClears(
+  payload: RemoteScheduleWriteInput,
+  initial?: Pick<RemoteSchedule, (typeof AUTOMATION_UPDATE_CLEAR_KEYS)[number] | 'fastMode'> | null,
+): RemoteScheduleWriteInput {
+  if (!initial) return payload;
+  const wire = { ...payload } as Record<string, unknown>;
+  const clears = new Set<string>();
+  for (const key of AUTOMATION_UPDATE_CLEAR_KEYS) {
+    if (initial[key] !== undefined && wire[key] === undefined) clears.add(key);
+  }
+  const clearsModelRoute = clears.has('model') && wire.modelAgentKind === undefined;
+  if (clearsModelRoute && wire.modelAgentDeviceId === '') clears.add('modelAgentDeviceId');
+  if (clears.size === 0) return payload;
+  for (const key of clears) wire[key] = null;
+  if (initial.fastMode && clears.has('model') && wire.modelAgentKind == null && wire.fastMode === undefined) {
+    wire.fastMode = false;
+  }
+  return wire as unknown as RemoteScheduleWriteInput;
+}
+
 export function buildValidatedAutomationWriteInput(input: {
   draft: MobileScheduleDraft;
   cadence: AutomationCadenceState;
