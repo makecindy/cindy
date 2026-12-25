@@ -46,6 +46,7 @@ function Probe({
   selectedDeviceId = 'pc-a',
   preferredDefaultDevice = null,
   newSessionPreferences = null,
+  userTouchedRuntime = false,
   settleRuntime,
 }: {
   hostDraftDefaults: NewSessionHostDefaults | null;
@@ -53,20 +54,24 @@ function Probe({
   selectedDeviceId?: string;
   preferredDefaultDevice?: { deviceId: string } | null;
   newSessionPreferences?: NewSessionStoredPreferences | null;
+  userTouchedRuntime?: boolean;
   settleRuntime: (source: string, deviceId: string) => void;
 }) {
   const [draft, setDraft] = useState<NewSessionDraft>({ ...DEFAULT_NEW_SESSION_DRAFT, agentKind });
-  const userTouchedRuntimeRef = useRef(false);
+  const userTouchedRuntimeRef = useRef(userTouchedRuntime);
   const provider = {
     id: 'anthropic',
     name: 'Anthropic',
     connected: true,
-    agents: ['claude-code'],
-    routing: { 'claude-code': { enabled: true } },
+    agents: ['claude-code', 'pi'],
+    routing: { 'claude-code': { enabled: true }, pi: { enabled: true } },
     models: {
       'claude-code': [
         { id: 'claude-opus-4', name: 'Opus 4', efforts: ['high'], defaultEffort: 'high' },
         { id: 'claude-sonnet-4', name: 'Sonnet 4', efforts: ['high'], defaultEffort: 'high' },
+      ],
+      pi: [
+        { id: 'deepseek-v4.1-flash-fast', name: 'DeepSeek V4.1 Flash Fast', efforts: ['high'], defaultEffort: 'high' },
       ],
     },
   } as any;
@@ -393,6 +398,95 @@ describe('useNewSessionDefaultSelection per-agent snapshot deduplication', () =>
     });
     expect(container.querySelector('span')?.getAttribute('data-agent')).toBe('claude-code');
     expect(container.querySelector('span')?.getAttribute('data-permission')).toBe('bypassPermissions');
+  });
+
+  it('follows the host app-default engine and its model instead of a stored local agent', async () => {
+    const settleRuntime = vi.fn();
+    const prefs: NewSessionStoredPreferences = {
+      agentKind: 'claude-code',
+      device: null,
+      workspaceKind: null,
+      lastPermissionMode: 'auto',
+      permissionModeByAgent: { 'claude-code': 'auto' },
+      workingDirByDevice: {},
+      workspaceKindByDevice: {},
+      remoteAgentByDevice: {},
+    };
+    await act(async () => {
+      root.render(createElement(Probe, {
+        newSessionPreferences: prefs,
+        hostDraftDefaults: {
+          deviceId: 'pc-a',
+          selectedAgentKind: 'pi',
+          byAgent: {
+            'claude-code': claudeRuntime,
+            pi: {
+              agentKind: 'pi',
+              model: 'deepseek-v4.1-flash-fast',
+              providerId: 'anthropic',
+              effort: 'high',
+            },
+          },
+          permissionModeByAgent: {
+            'claude-code': 'auto',
+            pi: 'bypassPermissions',
+          },
+        },
+        settleRuntime,
+      }));
+    });
+    expect(container.querySelector('span')?.getAttribute('data-agent')).toBe('pi');
+    expect(container.querySelector('span')?.getAttribute('data-model')).toBe('deepseek-v4.1-flash-fast');
+    expect(container.querySelector('span')?.getAttribute('data-permission')).toBe('bypassPermissions');
+  });
+
+  it('follows the host app-default engine on a fresh draft without stored prefs', async () => {
+    const settleRuntime = vi.fn();
+    await act(async () => {
+      root.render(createElement(Probe, {
+        hostDraftDefaults: {
+          deviceId: 'pc-a',
+          selectedAgentKind: 'pi',
+          byAgent: {
+            'claude-code': claudeRuntime,
+            pi: {
+              agentKind: 'pi',
+              model: 'deepseek-v4.1-flash-fast',
+              providerId: 'anthropic',
+              effort: 'high',
+            },
+          },
+        },
+        settleRuntime,
+      }));
+    });
+    expect(container.querySelector('span')?.getAttribute('data-agent')).toBe('pi');
+    expect(container.querySelector('span')?.getAttribute('data-model')).toBe('deepseek-v4.1-flash-fast');
+  });
+
+  it('keeps a user-selected engine and model when the user already touched the draft', async () => {
+    const settleRuntime = vi.fn();
+    await act(async () => {
+      root.render(createElement(Probe, {
+        userTouchedRuntime: true,
+        hostDraftDefaults: {
+          deviceId: 'pc-a',
+          selectedAgentKind: 'pi',
+          byAgent: {
+            'claude-code': claudeRuntime,
+            pi: {
+              agentKind: 'pi',
+              model: 'deepseek-v4.1-flash-fast',
+              providerId: 'anthropic',
+              effort: 'high',
+            },
+          },
+        },
+        settleRuntime,
+      }));
+    });
+    expect(container.querySelector('span')?.getAttribute('data-agent')).toBe('claude-code');
+    expect(container.querySelector('span')?.getAttribute('data-model')).toBe('');
   });
 
   it('cancels a pending confirmation when switching devices so stale confirmation cannot settle the new device', async () => {

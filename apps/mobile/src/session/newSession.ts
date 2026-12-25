@@ -870,6 +870,12 @@ export function hostDraftModelGroupFromDefaults(
   return id ? { type: 'route', id } : undefined;
 }
 
+export function hostDraftSelectedAgentKindFromDefaults(defaults: unknown): NewSessionAgentKind | undefined {
+  if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) return undefined;
+  const raw = (defaults as { selectedAgentKind?: unknown }).selectedAgentKind;
+  return raw === 'claude-code' || raw === 'codex' || raw === 'pi' ? raw : undefined;
+}
+
 export function hostDraftPermissionModeFromDefaults(
   defaults: unknown,
   agentKind: NewSessionAgentKind,

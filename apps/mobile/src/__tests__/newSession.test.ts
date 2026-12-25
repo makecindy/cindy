@@ -43,6 +43,7 @@ import {
   pickInitialNewSessionWorkspace,
   hostDraftPermissionModeFromDefaults,
   hostDraftRuntimeFromDefaults,
+  hostDraftSelectedAgentKindFromDefaults,
   isHostDraftDefaultsReady,
   pickNewSessionDefaultDevice,
   resolveNewSessionAutoDefault,
@@ -206,6 +207,18 @@ describe('hostDraftRuntimeFromDefaults', () => {
     expect(hostDraftRuntimeFromDefaults({ model: 'seed', modelChosenByUser: false, providerId: null }, 'pi')).toBeNull();
     expect(hostDraftRuntimeFromDefaults({ model: 'seed', modelChosenByUser: false, providerId: 'xd' }, 'pi'))
       .toEqual({ agentKind: 'pi', model: 'seed', effort: '', providerId: 'xd' });
+  });
+});
+
+describe('hostDraftSelectedAgentKindFromDefaults', () => {
+  it('reads the host app-default engine and ignores unknown values', () => {
+    expect(hostDraftSelectedAgentKindFromDefaults({ selectedAgentKind: 'pi' })).toBe('pi');
+    expect(hostDraftSelectedAgentKindFromDefaults({ selectedAgentKind: 'codex' })).toBe('codex');
+    expect(hostDraftSelectedAgentKindFromDefaults({ selectedAgentKind: 'claude-code' })).toBe('claude-code');
+    expect(hostDraftSelectedAgentKindFromDefaults({ selectedAgentKind: 'acp' })).toBeUndefined();
+    expect(hostDraftSelectedAgentKindFromDefaults({ selectedAgentKind: 'bogus' })).toBeUndefined();
+    expect(hostDraftSelectedAgentKindFromDefaults({ model: 'm' })).toBeUndefined();
+    expect(hostDraftSelectedAgentKindFromDefaults(null)).toBeUndefined();
   });
 });
 
@@ -478,7 +491,7 @@ describe('stored agent restore gating', () => {
 
   it('gates the stored agent restore on real data and leaves the auto-default unblocked', () => {
     const source = newSessionSources;
-    const storedStart = source.indexOf('const storedAgentKind = newSessionPreferences?.agentKind;');
+    const storedStart = source.indexOf('const storedAgentKind = preferredStoredAgentKind;');
     const autoStart = source.indexOf('const result = resolveNewSessionAutoDefault({');
     const storedSource = source.slice(storedStart, source.indexOf('storedAgentRestoreRef.current = restoreState', storedStart));
     const autoGuardSource = source.slice(source.lastIndexOf('useEffect(() => {', autoStart), autoStart);
@@ -570,7 +583,7 @@ describe('isNewSessionRuntimePending', () => {
 
   it('rolls back the restore marker and device lock when an automatic write is dropped', () => {
     const source = newSessionSources;
-    const storedStart = source.indexOf('const storedAgentKind = newSessionPreferences?.agentKind;');
+    const storedStart = source.indexOf('const storedAgentKind = preferredStoredAgentKind;');
     const storedEffect = source.slice(storedStart, source.indexOf('}, [', storedStart));
     expect(storedEffect).toContain('if (storedAgentRestoreRef.current === restoreState) storedAgentRestoreRef.current = previousRestore;');
     expect(storedEffect).toContain('autoDefaultDeviceRef.current = previousAutoDefaultDevice;');

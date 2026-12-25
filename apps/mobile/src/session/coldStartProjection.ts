@@ -178,6 +178,7 @@ function defaults(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = record(value);
   const byAgent: Partial<Record<NewSessionAgentKind, NewSessionRuntime | null>> & {
+    selectedAgentKind?: NewSessionAgentKind;
     selectedModelGroup?: { type: 'route'; id: string } | null;
     permissionModeByAgent?: Partial<Record<NewSessionAgentKind, string>>;
   } = {};
@@ -204,6 +205,9 @@ function defaults(value: unknown) {
     if (isSharedPermissionMode(mode) && mode !== 'plan') permissionModeByAgent[agent] = mode;
   }
   if (Object.keys(permissionModeByAgent).length > 0) byAgent.permissionModeByAgent = permissionModeByAgent;
+  if (raw.selectedAgentKind === 'claude-code' || raw.selectedAgentKind === 'codex' || raw.selectedAgentKind === 'pi') {
+    byAgent.selectedAgentKind = raw.selectedAgentKind;
+  }
   return byAgent;
 }
 

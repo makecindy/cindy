@@ -249,6 +249,15 @@ it('caches the host new-task default permission per agent and exposes it', async
   expect(page.state.permissionFor('claude-code')).toBe('bypassPermissions');
 });
 
+it('caches the host app-default engine alongside the per-agent defaults', async () => {
+  const page = mount('engine-desktop', 'claude-code');
+  await act(async () => page.read.resolve({
+    ...defaults('host-model'),
+    selectedAgentKind: 'pi',
+  }));
+  expect(getNewSessionHostDefaults('engine-desktop')?.selectedAgentKind).toBe('pi');
+});
+
 it('does not substitute Grok while restoring a saved engine from an xAI-only startup catalog', async () => {
   const xai: ProviderView = {
     id: 'xai', name: 'xAI', source: 'builtin', agents: ['codex'], connected: true,
