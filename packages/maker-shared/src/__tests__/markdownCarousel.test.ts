@@ -50,6 +50,35 @@ describe('splitCarouselSlides', () => {
     ]);
   });
 
+  it('preserves indented code at the start of a slide', () => {
+    expect(splitCarouselSlides('    const value = 1;\n    return value;')).toEqual([
+      '    const value = 1;\n    return value;',
+    ]);
+    expect(splitCarouselSlides('\tconst value = 1;\n\treturn value;')).toEqual([
+      '\tconst value = 1;\n\treturn value;',
+    ]);
+    for (const indent of [' \t', '  \t', '   \t']) {
+      const markdownImage = `${indent}![example](synthetic.png)`;
+      expect(splitCarouselSlides(markdownImage)).toEqual([markdownImage]);
+    }
+  });
+
+  it('keeps indented slide comments as code and splits only on up to three spaces', () => {
+    const raw = [
+      '    <!-- slide -->',
+      '    four spaces',
+      '\t<!-- slide -->',
+      '\ttab',
+      '   <!--   SLIDE  -->',
+      'next slide',
+    ].join('\r\n');
+
+    expect(splitCarouselSlides(raw)).toEqual([
+      '    <!-- slide -->\n    four spaces\n\t<!-- slide -->\n\ttab',
+      'next slide',
+    ]);
+  });
+
   it('returns empty array for blank or separator-only bodies', () => {
     expect(splitCarouselSlides('')).toEqual([]);
     expect(splitCarouselSlides('  \n<!-- slide -->\n  ')).toEqual([]);
