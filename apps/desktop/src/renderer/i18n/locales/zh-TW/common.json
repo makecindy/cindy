@@ -8942,7 +8942,7 @@
           "reasonExpired": "雲主機已到期，續費後才能更新。",
           "reasonReleaseUnavailable": "暫時取不到新版本，請稍後再試。",
           "reasonUnsupported": "這台雲主機暫不支援在這裡更新。",
-          "reasonHostOutdated": "這台雲主機上的 Cindy 背景服務版本過舊，無法線上更新。在網頁控制台重裝一次系統後即可線上更新；重裝會清除系統碟中的環境與檔案。",
+          "reasonHostOutdated": "這台雲主機上的 Cindy 背景服務版本過舊，需重裝系統才能線上更新。重裝會清除系統碟，請先在網頁控制台確認保留範圍，另行備份重要資料。",
           "outcomeUpdated": "已更新至 {{version}}。",
           "outcomeAlreadyCurrent": "已是最新版本，無需更新。",
           "outcomeBusy": "有任務正在執行，這次沒有更新。",
@@ -28624,6 +28624,10 @@
       "title": "Cindy 上次的視窗處理程序被外部終止了",
       "description": "視窗處理程序被其他程式或系統強制結束，導致 Cindy 結束。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
     },
+    "rendererCrashed": {
+      "title": "Cindy 上次的介面處理程序崩潰了",
+      "description": "主視窗的介面處理程序崩潰，導致 Cindy 結束。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
+    },
     "diagnose": "診斷問題",
     "later": "暫不處理",
     "logExcerpt": "相關日誌（節錄，可能不完整）",
@@ -29483,7 +29487,7 @@
       "rebootTitle": "重啟「{{name}}」？",
       "rebootDescription": "重啟會短暫中斷正在執行的任務與遠端連線，完成後雲主機將自動重新上線。",
       "reinstallTitle": "重裝「{{name}}」的系統？",
-      "reinstallDescription": "重裝系統會清除系統碟中的環境與檔案並還原初始映像。點擊繼續將前往網頁控制台確認並完成重裝。",
+      "reinstallDescription": "重裝會清除系統碟。即使選擇保留資料，個人目錄以外的檔案和 Docker 資料卷也不會還原。請先備份重要資料，再到網頁控制台確認重裝。",
       "reinstallAction": "前往控制台重裝"
     },
     "reconnect": {
