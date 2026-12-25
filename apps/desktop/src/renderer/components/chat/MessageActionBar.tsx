@@ -18,7 +18,7 @@ import {
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 import { cn } from '@/lib/utils';
 import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
-import { CHAT_COLOR_TRANSITION_CLASS, CHAT_ICON_BUTTON_CLASS } from './chatChrome';
+import { CHAT_COLOR_TRANSITION_CLASS, MESSAGE_ACTION_BUTTON_CLASS as actionButtonClass, MESSAGE_ACTION_ICON_CLASS as actionIconClass } from './chatChrome';
 import { MessageReadAloudContext } from './MessageReadAloudContext';
 import { PluginUiSlot, PluginUiMessageMenuItem, runPluginUiEntry, type PluginUiEntry, type PluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { ChatReplyIcon } from './ChatReplyIcon';
@@ -86,16 +86,6 @@ interface MessageActionBarProps {
 }
 
 const COPIED_RESET_MS = 2000;
-
-const actionButtonClass = cn(
-  CHAT_ICON_BUTTON_CLASS,
-  'group h-6 w-6 border-none bg-transparent',
-  'enabled:hover:bg-[var(--cmd-palette-item-hover)]',
-);
-const actionIconClass = cn(
-  CHAT_COLOR_TRANSITION_CLASS,
-  'text-[var(--cmd-palette-item-meta)] group-hover:text-[var(--msg-assistant-text)]',
-);
 
 export function MessageActionBar({
   pluginUi,

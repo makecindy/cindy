@@ -20,6 +20,15 @@
     "unavailable": "Não foi possível abrir o assistente",
     "manual": "Verifique se existe um terminal disponível e se um administrador instalou a mesma versão do serviço em segundo plano do Cindy em /opt/cindy-host. Também pode executar {{command}} na pasta de instalação verificada."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "Ainda indisponível no modo de serviço em segundo plano: executar noutro computador",
+      "share": "Ainda indisponível no modo de serviço em segundo plano: modelos partilhados",
+      "shareCrossRegion": "Ainda indisponível no modo de serviço em segundo plano: modelos partilhados de outra região",
+      "ssh": "Ainda indisponível no modo de serviço em segundo plano: projetos remotos SSH"
+    },
+    "providerGroup": "Ainda indisponível no modo de serviço em segundo plano: grupos de computadores"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "Ligação estabelecida ao serviço local da Cindy",
     "SERVICE_HISTORY": "A aplicação e os dispositivos remotos partilham as mesmas tarefas. As tarefas em segundo plano continuam quando fecha a aplicação. O histórico anterior é guardado à parte. Para o consultar, desative o serviço de arranque e volte a abrir a Cindy.",
@@ -3602,6 +3611,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Espaço de trabalho da conversa",
         "dialogueDirectoryDescription": "Apenas para novas tarefas. Os ficheiros existentes permanecem onde estão.",
+        "engineRoot": "Pasta de transferência do Claude Code e do Codex",
+        "engineRootHint": "As alterações aplicam-se após reiniciar. Os ficheiros existentes não são movidos.",
+        "engineRootUnavailable": "Não foi possível verificar o motor ou a pasta. Volte a ligar a unidade ou altere a pasta em Definições → Sobre e reinicie a aplicação.",
+        "engineRootError": "Não é possível usar esta pasta. Escolha uma pasta vazia com permissão de escrita.",
         "projectsRootTitle": "Localização de novos projetos",
         "projectsRootInferred": "Sugerida",
         "projectsRootDefault": "Predefinida",
@@ -9096,7 +9109,7 @@
           "reasonExpired": "O período pago do computador na nuvem terminou. Renove-o para o atualizar.",
           "reasonReleaseUnavailable": "A nova versão não está disponível de momento. Tente novamente mais tarde.",
           "reasonUnsupported": "Este computador na nuvem ainda não pode ser atualizado aqui.",
-          "reasonHostOutdated": "O serviço em segundo plano do Cindy neste computador na nuvem é demasiado antigo para ser atualizado online. Reinstale uma vez na consola web para ativar as atualizações online. A reinstalação apaga o disco do sistema.",
+          "reasonHostOutdated": "O serviço em segundo plano do Cindy neste computador na nuvem é demasiado antigo para as atualizações online. É preciso reinstalar o sistema, o que apaga o disco do sistema. Verifique na consola web o que pode restaurar e faça primeiro uma cópia de segurança dos dados importantes.",
           "outcomeUpdated": "Atualizado para {{version}}.",
           "outcomeAlreadyCurrent": "Já está atualizado.",
           "outcomeBusy": "Havia uma tarefa em execução, por isso não foi atualizado.",
@@ -11174,6 +11187,11 @@
         "uiHost": "Fornecer interfaces e ações do anfitrião no Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "Ler esta resposta da IA ao clicar no botão do plugin.",
+            "append": "Ler esta resposta da IA e adicionar conteúdo junto do original ao clicar no botão do plugin.",
+            "transform": "Ler esta resposta da IA e ocultar, reordenar ou substituir temporariamente o conteúdo apresentado ao clicar no botão do plugin."
+          },
           "composerPet": "Mostrar um animal acima da caixa de texto. Recebe os movimentos relativos do ponteiro na conversa, a atividade de escrita, a posição do cursor e o estado da tarefa, sem o texto da mensagem.",
           "viewScope": "Mostrar uma página do plugin ({{scope}})",
           "view": "Mostrar uma página {{scope}} com «{{name}}»",
@@ -12233,7 +12251,14 @@
         "saveFailed": "Não foi possível guardar. As ligações podem ter mudado. Escolha novamente na lista atual.",
         "keepThis": "Manter esta ligação",
         "keepThese": "Manter estas ligações"
-      }
+      },
+      "oauthNotAuthorized": "Não autorizado",
+      "oauthNeedsRelogin": "É necessário iniciar sessão novamente",
+      "oauthAuthorize": "Autorizar",
+      "oauthRelogin": "Iniciar sessão novamente",
+      "oauthDisconnect": "Desligar",
+      "oauthDisconnected": "Autorização OAuth removida",
+      "oauthActionFailed": "A autorização OAuth falhou. Tente novamente."
     },
     "remotePermission": {
       "label": "Modo de permissões",
@@ -28110,6 +28135,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "Repor original",
     "settings": "Definições dos plugins",
     "save": "Guardar",
     "settingsFailed": "Não foi possível carregar ou guardar as definições do plugin. Volte a abrir esta página.",
@@ -28166,7 +28192,11 @@
     "customMcp": "MCP personalizado",
     "sourceLabel": "Origem",
     "signatureLabel": "Assinatura",
-    "fullscreen": "Ecrã inteiro"
+    "fullscreen": "Ecrã inteiro",
+    "unauthorized": "O servidor MCP requer autorização (HTTP 401). Autorize-o nas Definições.",
+    "httpClientError": "O servidor MCP recusou o pedido. Verifique o URL e as definições.",
+    "httpServerError": "O servidor MCP devolveu um erro de servidor. Tente novamente mais tarde.",
+    "networkError": "Não foi possível contactar o servidor MCP. Verifique a ligação e tente novamente."
   },
   "richAnswer": {
     "rejection": {
@@ -29111,6 +29141,10 @@
       "title": "O processo de janela do Cindy foi terminado externamente",
       "description": "O processo de janela foi terminado à força por outro programa ou pelo sistema, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registos sem dados sensíveis para rever antes de enviar."
     },
+    "rendererCrashed": {
+      "title": "O processo da interface do Cindy falhou",
+      "description": "O processo da interface da janela principal falhou, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registos sem dados sensíveis para rever antes de enviar."
+    },
     "diagnose": "Diagnosticar problema",
     "later": "Agora não",
     "logExcerpt": "Registos relevantes (excerto, possivelmente incompleto)",
@@ -30007,7 +30041,7 @@
       "rebootTitle": "Reiniciar «{{name}}»?",
       "rebootDescription": "Reiniciar interrompe brevemente tarefas em execução e ligações remotas. O computador na nuvem volta a ligar-se automaticamente.",
       "reinstallTitle": "Reinstalar o sistema em «{{name}}»?",
-      "reinstallDescription": "A reinstalação apaga o disco do sistema e repõe a imagem inicial. Continue para confirmar na consola web.",
+      "reinstallDescription": "A reinstalação apaga o disco do sistema. Mesmo que opte por manter os dados, os ficheiros fora da pasta pessoal e os volumes do Docker não serão restaurados. Faça uma cópia de segurança dos dados importantes antes de confirmar na consola web.",
       "reinstallAction": "Abrir consola para reinstalar"
     },
     "reconnect": {

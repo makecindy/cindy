@@ -20,6 +20,15 @@
     "unavailable": "無法開啟設定助手",
     "manual": "請確認管理員已將相同版本的 Cindy 背景服務安裝在 /opt/cindy-host，且本機有可用的終端機。也可在已驗證的安裝目錄中執行 {{command}}。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "背景服務模式下暫不支援在其他電腦上執行",
+      "share": "背景服務模式下暫不支援使用共享模型",
+      "shareCrossRegion": "背景服務模式下暫不支援使用跨區共享模型",
+      "ssh": "背景服務模式下暫不支援 SSH 遠端專案"
+    },
+    "providerGroup": "背景服務模式下暫不支援使用電腦群組"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "已連接本機的 Cindy 背景服務",
     "SERVICE_HISTORY": "桌面和遠端裝置現在使用同一批任務。退出桌面後，背景任務會繼續執行。原桌面記錄已另外保留，停用開機服務並重新開啟 Cindy 即可查看。",
@@ -3516,6 +3525,10 @@
       "storage": {
         "dialogueDirectoryTitle": "對話工作區",
         "dialogueDirectoryDescription": "僅用於新建任務，現有檔案保留原位置。",
+        "engineRoot": "Claude Code 和 Codex 下載目錄",
+        "engineRootHint": "重新啟動後生效，現有檔案保留在原處。",
+        "engineRootUnavailable": "無法驗證引擎或其資料夾。請重新連接磁碟，或在「設定 → 關於」更換資料夾，然後重新啟動應用程式。",
+        "engineRootError": "無法使用此目錄，請選擇可寫入的空目錄。",
         "projectsRootTitle": "新專案存放位置",
         "projectsRootInferred": "推薦",
         "projectsRootDefault": "預設",
@@ -8942,7 +8955,7 @@
           "reasonExpired": "雲主機已到期，續費後才能更新。",
           "reasonReleaseUnavailable": "暫時取不到新版本，請稍後再試。",
           "reasonUnsupported": "這台雲主機暫不支援在這裡更新。",
-          "reasonHostOutdated": "這台雲主機上的 Cindy 背景服務版本過舊，無法線上更新。在網頁控制台重裝一次系統後即可線上更新；重裝會清除系統碟中的環境與檔案。",
+          "reasonHostOutdated": "這台雲主機上的 Cindy 背景服務版本過舊，需重裝系統才能線上更新。重裝會清除系統碟，請先在網頁控制台確認保留範圍，另行備份重要資料。",
           "outcomeUpdated": "已更新至 {{version}}。",
           "outcomeAlreadyCurrent": "已是最新版本，無需更新。",
           "outcomeBusy": "有任務正在執行，這次沒有更新。",
@@ -11005,6 +11018,11 @@
         "uiHost": "在 Cindy 中提供介面與主機操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "按下插件按鈕時讀取這則 AI 回覆。",
+            "append": "按下插件按鈕時讀取這則 AI 回覆，並在原文旁加入內容。",
+            "transform": "按下插件按鈕時讀取這則 AI 回覆，並可暫時隱藏、重排或取代原文的顯示。"
+          },
           "composerPet": "在輸入框上方顯示寵物，接收對話區內的滑鼠相對移動、輸入狀態、游標位置和任務狀態，不含訊息內文。",
           "viewScope": "提供插件頁面（{{scope}}）",
           "view": "顯示{{scope}}頁面，使用資源「{{name}}」",
@@ -12061,7 +12079,14 @@
         "saveFailed": "未能儲存，連線可能已變更。請依目前清單重新選擇。",
         "keepThis": "保留此連線",
         "keepThese": "保留這些連線"
-      }
+      },
+      "oauthNotAuthorized": "未授權",
+      "oauthNeedsRelogin": "需重新登入",
+      "oauthAuthorize": "授權",
+      "oauthRelogin": "重新登入",
+      "oauthDisconnect": "中斷連線",
+      "oauthDisconnected": "已中斷 OAuth 授權",
+      "oauthActionFailed": "OAuth 授權失敗，請再試一次。"
     },
     "remotePermission": {
       "label": "權限模式",
@@ -27641,6 +27666,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "還原原文",
     "settings": "插件設定",
     "save": "儲存",
     "settingsFailed": "無法讀取或儲存插件設定，請重新開啟此頁。",
@@ -27697,7 +27723,11 @@
     "customMcp": "自訂 MCP",
     "sourceLabel": "來源",
     "signatureLabel": "簽章",
-    "fullscreen": "全螢幕"
+    "fullscreen": "全螢幕",
+    "unauthorized": "MCP 伺服器需要授權（HTTP 401）。請在設定中完成授權。",
+    "httpClientError": "MCP 伺服器拒絕了請求，請檢查 URL 和設定。",
+    "httpServerError": "MCP 伺服器傳回伺服器錯誤，請稍後再試。",
+    "networkError": "無法連線至 MCP 伺服器，請檢查網路後再試。"
   },
   "richAnswer": {
     "rejection": {
@@ -28610,6 +28640,10 @@
       "title": "Cindy 上次的視窗處理程序被外部終止了",
       "description": "視窗處理程序被其他程式或系統強制結束，導致 Cindy 結束。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
     },
+    "rendererCrashed": {
+      "title": "Cindy 上次的介面處理程序崩潰了",
+      "description": "主視窗的介面處理程序崩潰，導致 Cindy 結束。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
+    },
     "diagnose": "診斷問題",
     "later": "暫不處理",
     "logExcerpt": "相關日誌（節錄，可能不完整）",
@@ -29469,7 +29503,7 @@
       "rebootTitle": "重啟「{{name}}」？",
       "rebootDescription": "重啟會短暫中斷正在執行的任務與遠端連線，完成後雲主機將自動重新上線。",
       "reinstallTitle": "重裝「{{name}}」的系統？",
-      "reinstallDescription": "重裝系統會清除系統碟中的環境與檔案並還原初始映像。點擊繼續將前往網頁控制台確認並完成重裝。",
+      "reinstallDescription": "重裝會清除系統碟。即使選擇保留資料，個人目錄以外的檔案和 Docker 資料卷也不會還原。請先備份重要資料，再到網頁控制台確認重裝。",
       "reinstallAction": "前往控制台重裝"
     },
     "reconnect": {

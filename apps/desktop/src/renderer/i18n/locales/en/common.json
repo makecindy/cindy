@@ -20,6 +20,15 @@
     "unavailable": "Couldn’t open the setup assistant",
     "manual": "Check that an administrator installed the same version of the Cindy background service in /opt/cindy-host and a terminal is available. You can also run {{command}} from the verified installation folder."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "Not available yet in background service mode: running on another computer",
+      "share": "Not available yet in background service mode: shared models",
+      "shareCrossRegion": "Not available yet in background service mode: shared models from another region",
+      "ssh": "Not available yet in background service mode: SSH remote projects"
+    },
+    "providerGroup": "Not available yet in background service mode: computer groups"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "Connected to the Cindy service on this computer",
     "SERVICE_HISTORY": "Desktop and remote devices now share the same sessions. Work continues in the background when you quit Desktop. Your previous desktop history is stored separately. To see it, disable the boot service and reopen Cindy.",
@@ -3554,6 +3563,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Chat workspace",
         "dialogueDirectoryDescription": "For new sessions only. Existing files stay where they are.",
+        "engineRoot": "Claude Code and Codex download folder",
+        "engineRootHint": "Changes apply after restart. Existing files stay in place.",
+        "engineRootUnavailable": "Can’t verify the engine or its folder. Reconnect the drive or change the folder in Settings → About, then restart the app.",
+        "engineRootError": "Can’t use this folder. Choose an empty, writable folder.",
         "projectsRootTitle": "New project location",
         "projectsRootInferred": "Suggested",
         "projectsRootDefault": "Default",
@@ -9004,7 +9017,7 @@
           "reasonExpired": "The cloud computer’s paid term has ended. Renew it to update it.",
           "reasonReleaseUnavailable": "The new version isn’t available right now. Try again later.",
           "reasonUnsupported": "This cloud computer can’t be updated here yet.",
-          "reasonHostOutdated": "The Cindy background service on this cloud computer is too old to update online. Reinstall it once from the web console to enable online updates. Reinstalling wipes the system disk.",
+          "reasonHostOutdated": "The Cindy background service on this cloud computer needs a system reinstall to enable online updates. Reinstalling erases the system disk. Check what the web console can restore and back up important data first.",
           "outcomeUpdated": "Updated to {{version}}.",
           "outcomeAlreadyCurrent": "Already up to date.",
           "outcomeBusy": "A session was running, so it wasn’t updated.",
@@ -11067,6 +11080,11 @@
         "uiHost": "Provide interfaces and Host actions in Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "Read this AI reply when you click the plugin button.",
+            "append": "Read this AI reply and add content alongside it when you click the plugin button.",
+            "transform": "Read this AI reply and temporarily hide, reorder or replace its displayed content when you click the plugin button."
+          },
           "composerPet": "Show a pet above the chat input. It receives relative pointer movements in the chat area, typing activity, caret position and session status, without message text.",
           "viewScope": "Show a plugin page ({{scope}})",
           "view": "Show a {{scope}} page using “{{name}}”",
@@ -12124,7 +12142,14 @@
         "saveFailed": "Could not save. The connections may have changed. Choose again from the current list.",
         "keepThis": "Keep this connection",
         "keepThese": "Keep these connections"
-      }
+      },
+      "oauthNotAuthorized": "Not authorized",
+      "oauthNeedsRelogin": "Sign-in required",
+      "oauthAuthorize": "Authorize",
+      "oauthRelogin": "Sign in again",
+      "oauthDisconnect": "Disconnect",
+      "oauthDisconnected": "OAuth authorization removed",
+      "oauthActionFailed": "OAuth authorization failed. Try again."
     },
     "remotePermission": {
       "label": "Permission mode",
@@ -27799,6 +27824,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "Restore original",
     "settings": "Plugin settings",
     "save": "Save",
     "settingsFailed": "Could not load or save the plugin settings. Reopen this page to try again.",
@@ -27855,7 +27881,11 @@
     "customMcp": "Custom MCP",
     "sourceLabel": "Source",
     "signatureLabel": "Signature",
-    "fullscreen": "Fullscreen"
+    "fullscreen": "Fullscreen",
+    "unauthorized": "The MCP server requires authorization (HTTP 401). Authorize it in Settings.",
+    "httpClientError": "The MCP server rejected the request. Check its URL and settings.",
+    "httpServerError": "The MCP server returned a server error. Try again later.",
+    "networkError": "Could not reach the MCP server. Check the connection and try again."
   },
   "richAnswer": {
     "rejection": {
@@ -28773,6 +28803,10 @@
       "title": "Cindy’s window process was terminated externally",
       "description": "The window process was forcibly ended by another program or the system, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
     },
+    "rendererCrashed": {
+      "title": "Cindy’s UI process crashed",
+      "description": "The main window’s UI process crashed, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
+    },
     "diagnose": "Diagnose problem",
     "later": "Not now",
     "logExcerpt": "Relevant logs (excerpt; may be incomplete)",
@@ -29649,7 +29683,7 @@
       "rebootTitle": "Reboot “{{name}}”?",
       "rebootDescription": "Rebooting briefly interrupts running sessions and remote connections. The cloud computer will reconnect automatically once started.",
       "reinstallTitle": "Reinstall OS on “{{name}}”?",
-      "reinstallDescription": "Reinstalling wipes the system disk and restores the initial image. Continue to open the web console to confirm.",
+      "reinstallDescription": "Reinstalling erases the system disk. Even if you choose to keep your data, files outside your home folder and Docker volumes won’t be restored. Back up important data before confirming in the web console.",
       "reinstallAction": "Open console to reinstall"
     },
     "reconnect": {
