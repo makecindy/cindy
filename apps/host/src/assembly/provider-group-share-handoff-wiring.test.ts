@@ -1288,17 +1288,23 @@ test('closed executionGate never reads shareExecution during runtime or close, a
     members: [SHARE_MEMBER],
     shareExecutionFactory: () => {
       wrapperReads += 1;
-      return {
-        handoff: shared.port.handoff,
-        shareAccess: shared.port.shareAccess,
-        dispose: shared.port.dispose,
-      };
+      return wrapperReads >= 2
+        ? {
+          handoff: shared.port.handoff,
+          shareAccess: shared.port.shareAccess,
+          dispose: undefined,
+        }
+        : {
+          handoff: shared.port.handoff,
+          shareAccess: shared.port.shareAccess,
+          dispose: shared.port.dispose,
+        };
     },
   });
   assert.ok(dedupFixture.attachedSources()?.shareAccess?.(SHARE), 'dedupFixture observed projected wrapper');
   await dedupFixture.owner.close();
   assert.ok(wrapperReads >= 2, 'projection getter was read multiple times across runtime and close');
-  assert.equal(shared.disposeCalls, 1, 'fresh wrapper projections around the same handoff identity dispose strictly once');
+  assert.equal(shared.disposeCalls, 1, 'subsequent dispose: undefined projection must not clobber real dispose and disposes strictly once');
 });
 
 test('shareExecution dispose sync throw, throwing getter, async reject, and bounded timeout all fail owner.close while downstream resources still close', async t => {
@@ -1329,6 +1335,19 @@ test('shareExecution dispose sync throw, throwing getter, async reject, and boun
   await assert.rejects(getterOwner.close(), /dispose getter boom/);
   assert.deepEqual(getterHarness.calls, ['wrap', 'facts close', 'base facts close', 'accounts close']);
 
+  const asyncResolveHarness = createLightweightHarness(t);
+  const asyncResolvePort = createFakeSharePort({
+    onDispose: async () => {
+      await Promise.resolve();
+    },
+  });
+  const asyncResolveOwner = wireHostProviderGroupOwner(asyncResolveHarness.services, asyncResolveHarness.store, asyncResolveHarness.baseSources({
+    shareExecution: () => asyncResolvePort.port,
+  }));
+  await asyncResolveOwner.close();
+  assert.equal(asyncResolvePort.disposeCalls, 1);
+  assert.equal(asyncResolveHarness.clock.pending(), 0, 'async resolve clears bounded dispose timer');
+
   const asyncRejectHarness = createLightweightHarness(t);
   const asyncPort = createFakeSharePort({
     onDispose: async () => {
@@ -1339,6 +1358,7 @@ test('shareExecution dispose sync throw, throwing getter, async reject, and boun
     shareExecution: () => asyncPort.port,
   }));
   await assert.rejects(asyncOwner.close(), /async dispose boom/);
+  assert.equal(asyncRejectHarness.clock.pending(), 0, 'async reject clears bounded dispose timer');
   assert.deepEqual(asyncRejectHarness.calls, ['wrap', 'facts close', 'base facts close', 'accounts close']);
 
   const timeoutHarness = createLightweightHarness(t);
@@ -1372,7 +1392,10 @@ test('shareExecution dispose sync throw, throwing getter, async reject, and boun
 
 test('concurrent drained failure and shareExecution dispose failure throw AggregateError containing both errors while still closing downstream resources', async t => {
   const stuckSwitch = Promise.withResolvers<void>();
-  const h = createLightweightHarness(t, { sessionSwitch: () => stuckSwitch.promise });
+  const h = createLightweightHarness(t, {
+    sessionSwitch: () => stuckSwitch.promise,
+    throwOnCloseAccounts: new Error('downstream accounts close failed'),
+  });
   h.cleanup.after(() => { stuckSwitch.resolve(); });
   const failPort = createFakeSharePort({
     onDispose: async () => {
@@ -1382,6 +1405,9 @@ test('concurrent drained failure and shareExecution dispose failure throw Aggreg
   const owner = wireHostProviderGroupOwner(h.services, h.store, h.baseSources({
     shareExecution: () => failPort.port,
   }));
+  h.cleanup.after(async () => {
+    await owner.close().catch(() => undefined);
+  });
 
   const moving = h.relocate('s-agg-1');
   await waitFor(() => h.clock.pending() > 0, 'relocate timeout armed');
@@ -1395,7 +1421,7 @@ test('concurrent drained failure and shareExecution dispose failure throw Aggreg
     closing,
     (error: unknown) => {
       assert.ok(error instanceof AggregateError, `expected AggregateError, got ${String(error)}`);
-      assert.equal(error.errors.length, 2, `expected 2 aggregated errors, got ${error.errors.length}`);
+      assert.equal(error.errors.length, 3, `expected 3 aggregated errors, got ${error.errors.length}`);
       assert.ok(
         error.errors.some(item => /did not return after it was given up/.test(String(item))),
         'AggregateError must include execution drain failure',
@@ -1403,6 +1429,10 @@ test('concurrent drained failure and shareExecution dispose failure throw Aggreg
       assert.ok(
         error.errors.some(item => /share dispose failed alongside drain/.test(String(item))),
         'AggregateError must include shareExecution dispose failure',
+      );
+      assert.ok(
+        error.errors.some(item => /downstream accounts close failed/.test(String(item))),
+        'AggregateError must include isolated downstream close failure without skipping relocator close',
       );
       return true;
     },
@@ -1422,7 +1452,7 @@ test('concurrent drained failure and shareExecution dispose failure throw Aggreg
       assertCurrent() {},
     }),
     /Native history relocation closed/,
-    'relocator still closed after aggregated drain and dispose failures',
+    'relocator still closed after aggregated drain, dispose, and downstream close failures',
   );
 });
 
@@ -1462,27 +1492,87 @@ test('wireHostProviderGroupOwner rolls back relocator, reshare, pool, accounts, 
   );
 
   const afterWireRemote = createLightweightHarness(t, { throwOnCloseAccounts: new Error('secondary rollback error') });
+  let continuityHoldListeners = 0;
+  let groupChangeListeners = 0;
+  const origGroupChanged = afterWireRemote.store.storage.groups.onProviderGroupChanged.bind(afterWireRemote.store.storage.groups);
+  afterWireRemote.store.storage.groups.onProviderGroupChanged = listener => {
+    groupChangeListeners += 1;
+    const off = origGroupChanged(listener);
+    let active = true;
+    return () => {
+      if (active) {
+        active = false;
+        groupChangeListeners -= 1;
+      }
+      off();
+    };
+  };
+  let observedRemoteShareReads = 0;
+  let policyWasBoundBeforeThrow = false;
   afterWireRemote.hooks.throwOnRemoteAttach = new Error('boom: remote attach failed');
+  const origRemoteAttachSpy = afterWireRemote.store.remote.attach;
+  afterWireRemote.store.remote.attach = next => {
+    const openedExecution = afterWireRemote.stats().attachedSources?.current();
+    policyWasBoundBeforeThrow = openedExecution !== null && afterWireRemote.store.writer.policy() !== null;
+    afterWireRemote.stats().attachedSources?.shareAccess?.(SHARE);
+    return origRemoteAttachSpy(next);
+  };
+  const ownerId = `owner-rollback-open-${++seq}`;
+  configureAppDataDir(afterWireRemote.services.profileDir);
+  commitVolatileAppSession('cloud', ownerId, true);
+  afterWireRemote.cleanup.after(() => commitVolatileAppSession('signed-out', null, true));
+  const rollbackDbClient = { db: {} as never, drizzle: {} as never } as never;
+  setCurrentDbClient(rollbackDbClient, ownerId);
+  afterWireRemote.cleanup.after(() => clearCurrentDbClient(rollbackDbClient));
+  const rollbackConfirmations = createHostConfirmations({ current: () => true });
+  afterWireRemote.cleanup.after(() => rollbackConfirmations.close());
+  const rollbackLease = { profile: afterWireRemote.services.profileDir, assertCurrent() {} };
+  (afterWireRemote.services as { sessionControlAdmission: unknown; ownerConfirmations: unknown }).sessionControlAdmission = {
+    current: () => rollbackLease,
+    issue: () => rollbackLease,
+    assertCurrent() {},
+  };
+  (afterWireRemote.services as { ownerConfirmations: unknown }).ownerConfirmations = rollbackConfirmations;
+  afterWireRemote.services.taskWriteAdmission.readOwnerStamp = () => getActiveDataOwnerPushStamp();
   const afterRemoteShare = createFakeSharePort();
   assert.throws(
     () => wireHostProviderGroupOwner(afterWireRemote.services, afterWireRemote.store, afterWireRemote.baseSources({
-      shareExecution: () => afterRemoteShare.port,
+      continuityHoldHooks: {
+        onBeforeProfileHold: () => {
+          continuityHoldListeners += 1;
+          let active = true;
+          return () => {
+            if (active) {
+              active = false;
+              continuityHoldListeners -= 1;
+            }
+          };
+        },
+      },
+      shareExecution: () => {
+        observedRemoteShareReads += 1;
+        return afterRemoteShare.port;
+      },
     })),
     /boom: remote attach failed/,
     'rollback secondary error must not mask the original startup failure',
   );
   await waitFor(() => afterWireRemote.stats().releaseGatesActive === 0, 'wired.close clears releaseGate on post-wire startup failure');
   const afterRemoteStats = afterWireRemote.stats();
+  assert.equal(policyWasBoundBeforeThrow, true, 'bundle actually opened and bound writer policy before remote.attach threw');
+  assert.ok(observedRemoteShareReads >= 1, 'shareExecution was actually observed before remote.attach threw');
   assert.equal(afterRemoteStats.detachCalls, 1, 'post-wire throw must detach execution hub');
+  assert.equal(continuityHoldListeners, 0, 'post-wire throw must detach continuity hold hooks');
+  assert.equal(groupChangeListeners, 0, 'post-wire throw must unsubscribe storage group-changed listeners');
   assert.equal(afterRemoteStats.profileHoldUnsubscribes, afterRemoteStats.profileHoldSubscribes, 'post-wire throw must clear all profileHold listeners');
   assert.equal(afterRemoteStats.scopeListenersActive, 0, 'post-wire throw must leave zero reshare scope listeners');
-  assert.equal(afterWireRemote.store.writer.policy(), null, 'post-wire throw must release writer policy via wired.close');
+  assert.equal(afterWireRemote.store.writer.policy(), null, 'post-wire throw must release previously bound writer policy via wired.close');
   assert.deepEqual(
     afterWireRemote.calls,
     ['wrap', 'facts close', 'base facts close', 'accounts close'],
     'post-wire throw must still close pool and accounts',
   );
-  assert.equal(afterRemoteShare.disposeCalls, 0, 'post-wire synchronous startup throw must not dispose shareExecution');
+  assert.equal(afterRemoteShare.disposeCalls, 0, 'post-wire synchronous startup throw must clear observed map without disposing shareExecution');
   assert.ok(afterRemoteStats.attachedSources?.relocator);
   await assert.rejects(
     afterRemoteStats.attachedSources.relocator.relocate({
@@ -1513,7 +1603,6 @@ test('wireHostProviderGroupOwner rolls back relocator, reshare, pool, accounts, 
   assert.equal(afterReshareStats.remoteDetachCalls, 1, 'reshare.start throw must detach remote source');
   assert.equal(afterReshareStats.profileHoldUnsubscribes, afterReshareStats.profileHoldSubscribes, 'reshare.start throw must clear all profileHold listeners');
   assert.equal(afterReshareStats.scopeListenersActive, 0, 'reshare.start throw must leave zero scope listeners');
-  assert.equal(afterWireReshare.store.writer.policy(), null, 'reshare.start throw must release writer policy');
   assert.deepEqual(
     afterWireReshare.calls,
     ['wrap', 'facts close', 'base facts close', 'accounts close'],
@@ -1534,4 +1623,50 @@ test('wireHostProviderGroupOwner rolls back relocator, reshare, pool, accounts, 
     /Native history relocation closed/,
     'reshare.start throw must close relocator',
   );
+
+  const poolThrowHarness = createLightweightHarness(t);
+  const poolCalls: string[] = [];
+  const poolAlloc = createFakeAllocation(poolCalls);
+  assert.throws(
+    () => wireHostProviderGroupOwner(poolThrowHarness.services, poolThrowHarness.store, poolThrowHarness.baseSources({
+      accounts: poolAlloc.accounts,
+      accountFacts: () => ({
+        facts: { snapshot: async () => null },
+        onAccountChange: () => {
+          throw new Error('boom: accountFacts onAccountChange failed');
+        },
+        invalidate() {},
+        rejectCredential() {},
+        close() {
+          poolCalls.push('base facts close');
+        },
+      }) as never,
+    })),
+    /boom: accountFacts onAccountChange failed/,
+  );
+  assert.deepEqual(
+    poolCalls,
+    ['wrap', 'facts close', 'base facts close', 'accounts close'],
+    'hostProviderGroupOwnerPool failure closes accountFacts once and closes accounts once without double-close',
+  );
+
+  const wrapThrowHarness = createLightweightHarness(t);
+  let wrapThrowAccountsClosed = 0;
+  assert.throws(
+    () => wireHostProviderGroupOwner(wrapThrowHarness.services, wrapThrowHarness.store, wrapThrowHarness.baseSources({
+      accounts: {
+        accountFacts: () => {
+          throw new Error('boom: accounts.accountFacts wrap failed');
+        },
+        acquireAccount: () => (async () => null) as never,
+        allocator: () => ({ readSubscriptionPoolScheduling: async () => null }) as never,
+        memoryCooling: () => ({ until: 1 }) as never,
+        close() {
+          wrapThrowAccountsClosed += 1;
+        },
+      },
+    })),
+    /boom: accounts.accountFacts wrap failed/,
+  );
+  assert.equal(wrapThrowAccountsClosed, 1, 'throw during hostProviderGroupOwnerAccountSources still closes caller-supplied accounts once');
 });

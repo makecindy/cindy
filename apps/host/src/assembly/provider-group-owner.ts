@@ -181,15 +181,29 @@ export function hostProviderGroupOwnerPool(
     close() {
       if (closed) return;
       closed = true;
-      activeOff();
-      activePool.close();
-      accountFacts.close();
+      try {
+        activeOff();
+      } finally {
+        try {
+          activePool.close();
+        } finally {
+          accountFacts.close();
+        }
+      }
     },
   };
 }
 
 function unreachable(): never {
   throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot reach shared computers yet');
+}
+
+function hasShareExecutionDispose(port: HostProviderGroupShareExecutionPort): boolean {
+  for (let current: object | null = port; current; current = Object.getPrototypeOf(current)) {
+    const descriptor = Object.getOwnPropertyDescriptor(current, 'dispose');
+    if (descriptor) return typeof descriptor.get === 'function' || descriptor.value !== undefined;
+  }
+  return false;
 }
 
 function disposeShareExecution(
@@ -334,7 +348,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
       const port = activeSources.shareExecution?.() ?? null;
       if (port) {
         const existing = observedShareExecutions.get(port.handoff);
-        if (!existing || 'dispose' in port || !('dispose' in existing)) {
+        if (!existing || hasShareExecutionDispose(port)) {
           observedShareExecutions.set(port.handoff, port);
         }
       }
@@ -452,8 +466,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
     if (continuity) safe(() => continuity!.close());
     if (shares) safe(() => shares!.close());
     if (pool) safe(() => pool!.close());
-    const accounts = sources?.accounts ?? given.accounts;
-    if (accounts) safe(() => accounts.close());
+    safe(() => (sources?.accounts ?? given.accounts)?.close());
     if (relocator) {
       try { void relocator.close().catch(() => undefined); } catch { }
     }
@@ -515,11 +528,18 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
           for (const settled of shareDisposals) {
             if (settled.status === 'rejected') failures.push(settled.reason);
           }
-          activeContinuity.close();
-          activeShares.close();
-          activePool?.close();
-          activeSources.accounts?.close();
-          await activeRelocator.close();
+          const closeDownstream = (step: () => void) => {
+            try { step(); } catch (error) { failures.push(error); }
+          };
+          closeDownstream(() => activeContinuity.close());
+          closeDownstream(() => activeShares.close());
+          closeDownstream(() => activePool?.close());
+          closeDownstream(() => activeSources.accounts?.close());
+          try {
+            await activeRelocator.close();
+          } catch (error) {
+            failures.push(error);
+          }
         }
         if (failures.length === 1) throw failures[0];
         if (failures.length) throw new AggregateError(failures, 'Provider group owner close did not drain');
