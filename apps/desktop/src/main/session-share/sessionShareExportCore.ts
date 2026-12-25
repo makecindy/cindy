@@ -1070,7 +1070,7 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
         created_at AS createdAt,
         rewind_at AS rewindAt
       FROM messages WHERE session_id = ? ${clearCond}
-      ORDER BY created_at ASC, id ASC`,
+      ORDER BY created_at ASC, rowid ASC`,
       params,
     );
   }
