@@ -342,7 +342,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const sessionStart = createModelGroupSessionStart({
     resolve: (request, limits) => runtime.resolver.resolve(request, limits),
-    resolveForStart: (request) => resolveModelGroupWithRemoteRecheck(runtime, request),
+    resolveForStart: (request, limits) => resolveModelGroupWithRemoteRecheck(runtime, request, limits),
     discardDecision: id => runtime.resolver.discard(id),
     commit: (decisionId) => {
       try {

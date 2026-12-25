@@ -23517,7 +23517,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await beforeMutation?.();
         await refreshAutoModelGroupRoutes({ waitRemote: true });
         await beforeMutation?.();
-        const resolved = await desktopModelGroupRuntime.resolver.resolve({
+        const resolved = await resolveModelGroupWithRemoteRecheck(desktopModelGroupRuntime, {
           selection: { type: 'route', id: modelGroup },
           ...(meta?.remoteHostId ? { sshHostId: meta.remoteHostId } : {}),
           context: {
@@ -24476,7 +24476,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             };
           }
           await refreshAutoModelGroupRoutes({ waitRemote: true });
-          const resolved = await desktopModelGroupRuntime.resolver.resolve({
+          const resolved = await resolveModelGroupWithRemoteRecheck(desktopModelGroupRuntime, {
             selection: { type: 'route', id: requestedModelGroup },
             ...(workerRow?.remoteHostId ? { sshHostId: workerRow.remoteHostId } : {}),
             context: {

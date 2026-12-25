@@ -663,6 +663,42 @@ describe('model groups store', () => {
     expect(remoteViews).toHaveBeenCalledTimes(2);
   });
 
+  it('rechecks remote sources when picking a route for application', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    writeModelGroupsConfig({
+      routes: [{
+        id: 'remote-pick', name: 'Remote pick', strategy: 'order',
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-remote', agentDeviceId: 'peer-mac' }],
+      }],
+    });
+    let remoteReady = false;
+    let remoteReads = 0;
+    const locations = vi.fn(async () => ({ status: 'complete' as const, locations: [{ agentDeviceId: 'peer-mac' }] }));
+    const remoteViews = vi.fn(async () => {
+      remoteReads += 1;
+      if (remoteReads >= 3) remoteReady = true;
+      return { views: remoteReady ? [providerView('openai', 'gpt-remote')] : [], stale: false };
+    });
+    const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
+      scope: () => paths.file,
+      localViews: async () => [],
+      localAgents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      locations,
+      remoteViews,
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+      now: () => 100_000,
+    });
+    const picked = await runtime.pickModelGroupRoute('remote-pick', { dryRun: false });
+    expect(picked?.route).toMatchObject({ providerId: 'openai', model: 'gpt-remote', agentDeviceId: 'peer-mac' });
+    expect(remoteViews.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
+
   it('rebuilds menubar groups on a late remote catalog without delaying first paint or re-reading unchanged devices', async () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     vi.useFakeTimers();
