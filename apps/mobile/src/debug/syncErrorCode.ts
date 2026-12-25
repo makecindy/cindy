@@ -58,7 +58,13 @@ export function classifySyncErrorCode(error: unknown): SyncErrorCode {
         if (inner) return bySourceCode.get(inner[1]) ?? structured;
       }
     }
-    if (structured === 'SYNC_CHANNEL_NOT_ALLOWED') return transportRefusals.get(record?.message) ?? structured;
+    if (structured === 'SYNC_CHANNEL_NOT_ALLOWED') {
+      try {
+        return transportRefusals.get(record?.message) ?? structured;
+      } catch {
+        return structured;
+      }
+    }
     if (structured && structured !== 'SYNC_IPC_ERROR') return structured;
     if (record?.status === 401 || record?.status === 403 || record?.statusCode === 401 || record?.statusCode === 403) return 'SYNC_AUTH_EXPIRED';
     if (record?.name === 'AbortError') return 'SYNC_ABORTED';

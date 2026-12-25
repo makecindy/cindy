@@ -84,6 +84,17 @@ describe('structured diagnostic events', () => {
     });
   });
 
+  it('keeps the channel denial when reading the error message throws', () => {
+    const errorCode = classifySyncErrorCode({
+      code: 'CHANNEL_NOT_ALLOWED',
+      get message() { throw new Error('private'); },
+    });
+    expect(buildSyncFailureDiagnostic({ phase: 'subscription', errorCode })).toMatchObject({
+      code: 'SYNC_CHANNEL_NOT_ALLOWED',
+      meta: { phase: 'subscription', reason: 'SYNC_CHANNEL_NOT_ALLOWED' },
+    });
+  });
+
   it('keeps a missing task distinguishable from an unrecognized projection failure', () => {
     const report = (message: string) => buildSyncFailureDiagnostic({
       phase: 'projection', errorCode: classifySyncErrorCode(new Error(message)),
