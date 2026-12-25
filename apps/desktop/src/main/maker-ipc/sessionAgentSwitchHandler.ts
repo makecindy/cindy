@@ -13,6 +13,7 @@ import {
   parseProviderSharePeer,
 } from '@cindy/device-link';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
+import { modelSwitchNamesSuffix, readModelSwitchNames } from '../../shared/modelSwitchNames.js';
 import { modelGroupCandidateAccountId } from '../../shared/modelGroups.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
@@ -458,6 +459,7 @@ export interface PendingAgentSwitchIntent {
   sameAgentSelection?: boolean;
   reselectBuiltinCodexSource?: true;
   requiresModelReselection?: true;
+  reselectionModelNames?: ReturnType<typeof readModelSwitchNames>;
   reselectionFailureCode?: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' | 'MODEL_CONTEXT_USAGE_UNKNOWN' | 'MODEL_SELECTION_UNAVAILABLE';
   credentialSelectionAxes?: { effort: boolean; fastMode: boolean };
   localAutomationSwitch?: true;
@@ -2505,7 +2507,9 @@ export function applyPendingAgentSwitchIfIdle(
         if (intent.requiresModelReselection) {
           const reselectionCode = intent.reselectionFailureCode ?? 'MODEL_SELECTION_UNAVAILABLE';
           if (reselectionCode === 'MODEL_CONTEXT_USAGE_UNKNOWN') {
-            throwIpcError(reselectionCode, 'Current context usage cannot be verified; choose the model again');
+            const names = intent.reselectionModelNames;
+            throwIpcError(reselectionCode, 'Current context usage cannot be verified; choose the model again'
+              + modelSwitchNamesSuffix(names?.current ?? undefined, names?.target ?? undefined));
           }
           throwIpcError(reselectionCode, reselectionCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
             ? 'The target context window cannot be verified; choose the model again'
@@ -2627,6 +2631,9 @@ export function applyPendingAgentSwitchIfIdle(
       if (intent.sameAgentSelection && isUserPendingAgentSwitchIntent(intent) && requiresReselection) {
         intent.requiresModelReselection = true;
         intent.reselectionFailureCode = applyFailureCode;
+        if (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && err instanceof Error) {
+          intent.reselectionModelNames = readModelSwitchNames(err.message);
+        }
       }
       if (isUserPendingAgentSwitchIntent(intent) && intent.rememberLocalSelection && !opts?.scheduled
         && !opts?.signal?.aborted && opts?.inputClientId && applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE') {
