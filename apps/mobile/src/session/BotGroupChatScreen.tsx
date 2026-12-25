@@ -208,7 +208,7 @@ function isTransientUnreadReadError(error: unknown): boolean {
   const status = error && typeof error === 'object'
     ? (error as { status?: unknown; statusCode?: unknown }).status ?? (error as { status?: unknown; statusCode?: unknown }).statusCode
     : undefined;
-  return status === 0 || status === 429 || (typeof status === 'number' && status >= 500 && status < 600);
+  return status === 408 || status === 429 || (typeof status === 'number' && status >= 500 && status < 600);
 }
 
 function isMobileGroupMessageQuotable(message: BotGroupMessageView, rootId?: string): boolean {
@@ -712,7 +712,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     viewport.current.group = group;
     viewport.current.measuredGroup = null;
   }
-  if (group && mainGroupTimeline && !messageId && !visit.entrySettled && !restoringLocalRead) {
+  if (group && mainGroupTimeline && !messageId && !visit.entrySettled && !restoringLocalRead && !showTail) {
     const id = findFirstUnreadBotGroupMessageId(group.messages, unreadBoundary, undefined, start !== null && start !== '0');
     if (id !== visit.entryMessageId) {
       visit.entryMessageId = id;
@@ -1395,9 +1395,9 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const loadOlderMessages = useCallback(() => {
     jumpingToBottom.current = false; stickToBottom.current = false;
     const fetchPage = chat.loadReadingPage;
-    const request = start !== null && fetchPage ? reading.loadBefore(before => fetchPage(before, 'before')) : chat.loadOlder?.();
+    const request = start !== null && !showTail && fetchPage ? reading.loadBefore(before => fetchPage(before, 'before')) : chat.loadOlder?.();
     void request?.catch(error => report(error, 'groupChat.loadFailedTitle'));
-  }, [chat.loadOlder, chat.loadReadingPage, start, reading, report]);
+  }, [chat.loadOlder, chat.loadReadingPage, start, reading, report, showTail]);
 
   const topicMode = !direct && group?.chatMode === 'topic';
   const selfMember = group?.members.find(member => member.isSelf);
@@ -1874,7 +1874,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const onMentionMember = composerEditable && focused && foreground && !direct && !imageSelectionActive ? mentionMember : undefined;
     const onAddSelectionQuote = composerEditable && !direct && !imageSelectionActive ? addSelectionQuote : undefined;
     const readingTimelineScroll: GroupTimelineScrollConfig = {
-      entryMessageId: visit.entryMessageId, openAtEnd: false, entryTopInset: floatingHeader ? headerHeight : 0,
+      entryMessageId: showTail ? null : visit.entryMessageId, openAtEnd: showTail, entryTopInset: floatingHeader ? headerHeight : 0,
       listRef: readingScrollRef, renderScrollComponent: renderGroupScroll, onMessageUnmount: readingMessageUnmount,
       alignItemsAtEnd: !threadRootId && processLeadingSpace === null,
       onLeadingSpace: value => { if (!processViewport.inspecting.current) processLeading.current = value; },
@@ -1901,7 +1901,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
           pauseReadUntilInteraction.current = false;
           userScrolled.current = true;
           visit.awaitingEntryLayout = false;
-          visit.entrySettled = true;
+          if (!showTail) visit.entrySettled = true;
         },
         onLoad: () => {
           if (!visit.awaitingEntryLayout) return;
@@ -2044,16 +2044,17 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
                 {showTail || !(readingFailedUnloaded || (separate && !page.loaded) || waitingForEntryPosition) ? <MessageListVisibilityContext.Provider value={readingPreviewVisibility}>
                   <GroupTimelineScrollContext.Provider value={readingTimelineScroll}>
                     <BotGroupTimeline
-                      key={viewportOwner + '/reading/' + (visit.entryMessageId ?? '')}
+                      key={viewportOwner + '/reading/' + (showTail ? 'tail' : visit.entryMessageId ?? '')}
                       {...commonTimelineProps}
                       group={group}
-                      earlierRead={start !== null && start !== '0'}
+                      earlierRead={!showTail && start !== null && start !== '0'}
+                      unreadBoundary={showTail ? null : unreadBoundary}
                       workRows={imageSelectionActive || separate ? undefined : workRows}
                       active={focused && foreground}
                       pending={separate ? undefined : chat.pending}
                       onMessageLayout={messageLayout}
                       onOriginalLayout={readingOriginalLayout}
-                      loadOlder={threadRootId ? loadOlderReplies : showTail ? chat.loadOlder : chat.loadOlder || start !== null ? loadOlderMessages : undefined}
+                      loadOlder={threadRootId ? loadOlderReplies : chat.loadOlder || start !== null ? loadOlderMessages : undefined}
                       loadingOlder={page.loadingBefore || chat.loadingOlder}
                     />
                   </GroupTimelineScrollContext.Provider>

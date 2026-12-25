@@ -619,6 +619,7 @@ const ERROR_CODES: readonly BotGroupErrorCode[] = [
   'HOST_NOT_READY',
   'NOT_FOUND',
   'INVALID_PARAMS',
+  'INTERNAL',
 ];
 
 export function botGroupErrorCode(error: unknown): BotGroupErrorCode | null {
