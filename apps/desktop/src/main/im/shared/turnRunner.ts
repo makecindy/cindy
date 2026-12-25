@@ -4530,7 +4530,9 @@ export function createTurnRunner(
             if (!await routeStillCurrent()) return;
             const sent = await im.sendFile(state.userId, absPath, undefined, { threadTs: state.scopeKey });
             if (!sent.ok && channel === 'imessage' && t.finalRouteCurrent) return;
-            if (!sent.ok && sent.reason !== 'SEND_FAIL' && !unsentTextPaths.has(absPath)) unsentImages += 1;
+            if (!sent.ok && sent.reason !== 'SEND_FAIL' && sent.reason !== 'DELIVERY_UNKNOWN' && !unsentTextPaths.has(absPath)) {
+              unsentImages += 1;
+            }
           }
         } catch (error) {
           await reportUnsentImages().catch(() => log.warn('unsent image notice failed'));
