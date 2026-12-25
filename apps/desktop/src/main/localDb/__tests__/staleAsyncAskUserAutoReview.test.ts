@@ -76,4 +76,37 @@ describe('startup reconciliation of stale async ask_user rows and auto-review in
     expect(read(db).sessionIntent).toEqual(expected);
     expect(read(db).reviewIntent).toEqual(expected);
   });
+
+  it('rebuilds a persisted version 6 cache that already recorded the empty-text ambiguity', () => {
+    const db = open();
+    addUser(db, 'u1', 1, '只读检查，不要修改文件');
+    addPendingAsync(db, 'q1', 2);
+    addPendingAsync(db, 'q2', 3);
+    expect(reconcileStaleAsyncAskUserRows(db, 123456)).toBe(2);
+    db.prepare('INSERT INTO auto_review_projections VALUES (?,?,?,?,?,?)').run(
+      'worker', 'lead', 1, 1, 6,
+      JSON.stringify({
+        sessionIntent: '',
+        reviewIntent: {
+          earlierUserMessages: [],
+          currentUserMessage: '只读检查，不要修改文件',
+          historyOmitted: true as const,
+        },
+        reviewUnverified: true,
+        sessionAmbiguous: true,
+        lastEventAt: 123456,
+      }),
+    );
+
+    expect(read(db).sessionIntent).toBe('只读检查，不要修改文件');
+    expect(read(db).reviewIntent).toBe('只读检查，不要修改文件');
+
+    addUser(db, 'u2', 123457, '允许运行测试');
+    const expected = {
+      earlierUserMessages: ['只读检查，不要修改文件'],
+      currentUserMessage: '允许运行测试',
+    };
+    expect(read(db).sessionIntent).toEqual(expected);
+    expect(read(db).reviewIntent).toEqual(expected);
+  });
 });

@@ -610,4 +610,22 @@ describe('restored Auto authorization', () => {
       currentUserMessage: 'Clarifications:\n- 范围 → 不要写入',
     });
   });
+
+  it('ignores cancelled empty-text cards when the same timestamp also has a real answer', () => {
+    const projection = createAutoReviewIntentProjection();
+    const history: AutoReviewHistoryMessage[] = [
+      { ...user('只读检查', 'u1'), createdAt: 1 },
+      { clientId: 'q1', role: 'ask_user', content: {}, createdAt: 2,
+        agentMeta: { autoReviewUserText: { text: 'Clarifications:\n- 允许改 src', acceptedAt: 100 } } },
+      { clientId: 'q2', role: 'ask_user', content: {}, createdAt: 3,
+        agentMeta: { autoReviewUserText: { text: '', acceptedAt: 100 } } },
+    ];
+    const expected = {
+      earlierUserMessages: ['只读检查'],
+      currentUserMessage: 'Clarifications:\n- 允许改 src',
+    };
+    expect(restoreAutoReviewUserIntent(history)).toEqual(expected);
+    expect(projection.ambiguousAnswers(history)).toBe(false);
+    expect(projection.review(history)).toEqual(expected);
+  });
 });

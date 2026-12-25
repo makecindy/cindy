@@ -541,6 +541,8 @@ export function createAutoReviewIntentProjection() {
   ): boolean {
     const counts = new Map<number, number>();
     for (const entry of entries) {
+      const answer = interactionAnswer(entry.message);
+      if (answer !== null && answer.text.length === 0) continue;
       counts.set(entry.at, (counts.get(entry.at) ?? 0) + 1);
     }
     return entries.some((entry) => {
