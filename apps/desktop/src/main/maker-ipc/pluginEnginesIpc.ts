@@ -41,15 +41,41 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { getDataOwnerLifetime, isAppSessionBoundaryPending } from '../appSessionState.js';
 
-function discoveredModelsFor(harness: PluginHarness, key: string): PluginEngineView['models'] {
+function discoveredModelsFor(
+  harness: PluginHarness,
+  key: string,
+  options?: { refresh?: boolean },
+): PluginEngineView['models'] {
   return harness.accounts?.methods.length && accountProvidersAccess
-    ? accountProvidersAccess.models(pluginEngineProviderId(key))
+    ? accountProvidersAccess.models(pluginEngineProviderId(key), undefined, options)
     : getCachedPluginHarnessModels(harness.key);
 }
 
 function engineModels(harness: PluginHarness, key = harness.key): PluginEngineView['models'] {
   if (harness.models?.length) {
-    return publishedModelsWithDiscoveredEfforts(harness, key, harness.models).map((model) => ({
+    const accounts = Boolean(harness.accounts?.methods.length && accountProvidersAccess);
+    const missingEfforts = harness.models.some((model) => !model.efforts?.length);
+    const discovered = accounts || missingEfforts
+      ? discoveredModelsFor(harness, key, { refresh: missingEfforts })
+      : [];
+    const published = publishedModelsWithDiscoveredEfforts(harness.models, discovered);
+    const ids = new Set(published.map((model) => model.id));
+    const extra = accounts
+      ? discovered.flatMap((model) => {
+        if (ids.has(model.id)) return [];
+        ids.add(model.id);
+        const defaultEffort = validDefaultEffort(model.efforts, model.defaultEffort);
+        return [{
+          id: model.id,
+          name: model.displayName,
+          ...(model.description ? { description: model.description } : {}),
+          ...(model.group ? { group: model.group } : {}),
+          ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
+          ...(defaultEffort ? { defaultEffort } : {}),
+        }];
+      })
+      : [];
+    return [...published, ...extra].map((model) => ({
       id: model.id,
       displayName: model.name,
       ...(model.description ? { description: model.description } : {}),
@@ -94,15 +120,12 @@ function validDefaultEffort(
 }
 
 function publishedModelsWithDiscoveredEfforts(
-  harness: PluginHarness,
-  key: string,
   published: NonNullable<PluginHarness['models']>,
+  discovered: readonly PluginEngineView['models'][number][],
 ): NonNullable<PluginHarness['models']> {
-  const discovered = published.some((model) => !model.efforts?.length)
-    ? new Map(discoveredModelsFor(harness, key).map((model) => [model.id, model]))
-    : null;
+  const discoveredById = new Map(discovered.map((model) => [model.id, model]));
   return published.map((model) => {
-    const source = model.efforts?.length ? model : discovered?.get(model.id);
+    const source = model.efforts?.length ? model : discoveredById.get(model.id);
     const { efforts: _efforts, defaultEffort: _defaultEffort, ...base } = model;
     const defaultEffort = validDefaultEffort(source?.efforts, source?.defaultEffort);
     return {
@@ -171,7 +194,7 @@ let settingsAccess: PluginEngineSettingsAccess | null = null;
 
 export interface PluginEngineAccountProvidersAccess {
   list(engineKey: string): Array<{ suffix: string; identity?: string }>;
-  models(providerId: string, pending?: Promise<unknown>[]): PluginEngineView['models'];
+  models(providerId: string, pending?: Promise<unknown>[], options?: { refresh?: boolean }): PluginEngineView['models'];
   onChange(listener: () => void): () => void;
 }
 let accountProvidersAccess: PluginEngineAccountProvidersAccess | null = null;
@@ -291,7 +314,6 @@ export function refreshPluginEngineModelsForAdmission(providerId: string | null 
   const harness = getPluginHarnessRegistry().list().find(item => item.key === engineKey);
   if (
     !harness?.accounts?.methods.length
-    || (harness.models?.length && harness.models.every(model => model.efforts?.length))
     || harness.availability.state === 'unavailable'
   ) return;
   const owner = getDataOwnerLifetime();
@@ -547,7 +569,15 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       throwIpcError('PERMISSION_DENIED', 'The account changed while editing the plugin engine');
     }
     const engineKey = key.replace(/~[a-z0-9]{8}$/, '');
-    if (patch.models?.disabled || patch.modelEffort?.effort) {
+    const currentHarness = getPluginHarnessRegistry().list().find(item => item.key === engineKey);
+    const publishedIds = new Set(currentHarness?.models?.map((model) => model.id) ?? []);
+    const declaredEfforts = patch.modelEffort?.effort
+      ? currentHarness?.models?.find((model) => model.id === patch.modelEffort!.id)?.efforts
+      : undefined;
+    const needsAccountModels = patch.models?.disabled !== undefined
+      ? patch.models.ids.some((id) => !publishedIds.has(id))
+      : !declaredEfforts?.length;
+    if (needsAccountModels) {
       const refresh = refreshPluginEngineModelsForAdmission(pluginEngineProviderId(key));
       if (refresh) await refresh;
       if (settingsAccess !== access || (ownerStamp && !opts.isCurrentOwner?.(ownerStamp))) {
@@ -559,12 +589,19 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       || patch.models?.disabled === true || Boolean(patch.modelEffort?.effort);
     if (sets && !harness) throwIpcError('NOT_FOUND', 'The plugin that provides this engine is disabled or removed');
     if (harness && patch.models?.disabled) {
-      const listed = new Set(engineModels(harness, key).map((model) => model.id));
+      const published = new Set(harness.models?.map((model) => model.id) ?? []);
+      const listed = patch.models.ids.every((id) => published.has(id))
+        ? published
+        : new Set(engineModels(harness, key).map((model) => model.id));
       if (patch.models.ids.some((id) => !listed.has(id))) throwIpcError('INVALID_PARAMS', 'Unknown plugin engine model');
     }
     if (harness && patch.modelEffort?.effort) {
       const { id, effort } = patch.modelEffort;
-      if (!engineModels(harness, key).find(model => model.id === id)?.efforts?.includes(effort)) {
+      const declaration = harness.models?.find((model) => model.id === id);
+      const efforts = declaration?.efforts?.length
+        ? declaration.efforts
+        : engineModels(harness, key).find(model => model.id === id)?.efforts;
+      if (!efforts?.includes(effort)) {
         throwIpcError('INVALID_PARAMS', 'The plugin does not offer this level for the model');
       }
     }
