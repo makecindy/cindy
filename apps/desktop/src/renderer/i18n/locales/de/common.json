@@ -20208,6 +20208,25 @@
       "openInSystem": "Im System öffnen",
       "closeHint": "oder zum Schließen auf den Hintergrund klicken"
     },
+    "remoteWebPage": {
+      "opening": "Webseite auf {{device}} wird geöffnet…",
+      "expiredTitle": "Diese Seite ist geschlossen",
+      "expiredBody": "Gehen Sie zurück zur Aufgabe und klicken Sie erneut auf den Link.",
+      "unreachableTitle": "Die Seite antwortet nicht",
+      "unreachableBody": "Prüfen Sie, ob der Webdienst auf dem anderen Computer noch läuft, und laden Sie die Seite neu.",
+      "movedTitle": "Diese Seite ist jetzt unter einer anderen Adresse",
+      "movedBody": "Sie verweist auf einen anderen lokalen Port des anderen Computers. Öffnen Sie diese Adresse über die Aufgabe.",
+      "unsupported": "Aktualisieren Sie Cindy auf {{device}}, um dortige lokale Webseiten hier zu öffnen",
+      "runsElsewhere": "Diese Aufgabe läuft auf einem anderen Computer, der mit {{device}} verbunden ist. Lokale Webseiten von dort können noch nicht geöffnet werden",
+      "taskUnavailable": "Diese Aufgabe ist auf {{device}} nicht mehr geöffnet, daher kann die Seite nicht geöffnet werden",
+      "notInTask": "Diese Adresse kommt in den Nachrichten der Aufgabe auf {{device}} nicht vor. Falls die Antwort noch geschrieben wird, versuchen Sie es danach erneut",
+      "portBlocked": "Dieser Port wird von Cindy auf {{device}} verwendet und kann nicht geöffnet werden",
+      "unreachable": "Unter dieser Adresse antwortet auf {{device}} kein Webdienst. Prüfen Sie, ob er noch läuft",
+      "limit": "Zu viele Seiten von {{device}} sind geöffnet. Schließen Sie einige und versuchen Sie es erneut",
+      "disconnected": "{{device}} ist nicht verbunden. Versuchen Sie es erneut, sobald die Verbindung wieder besteht",
+      "controlDisabled": "Die Fernsteuerung von {{device}} ist ausgeschaltet, daher kann die Seite nicht geöffnet werden",
+      "failed": "Die Webseite auf {{device}} konnte nicht geöffnet werden. Versuchen Sie es erneut"
+    },
     "remoteFile": {
       "previewFailed": "Die Webvorschau konnte nicht vorbereitet werden. Prüfe das Verzeichnis und die Verbindung und versuche es erneut.",
       "previewNotFound": "Die HTML-Datei wurde nicht gefunden. Prüfe, ob sie noch existiert.",

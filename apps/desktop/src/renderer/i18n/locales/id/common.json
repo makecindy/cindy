@@ -20222,6 +20222,25 @@
       "openInSystem": "Buka di aplikasi sistem",
       "closeHint": "atau klik latar untuk menutup"
     },
+    "remoteWebPage": {
+      "opening": "Membuka halaman web di {{device}}…",
+      "expiredTitle": "Halaman ini sudah ditutup",
+      "expiredBody": "Kembali ke tugas, lalu klik tautannya lagi.",
+      "unreachableTitle": "Halaman tidak merespons",
+      "unreachableBody": "Pastikan layanan web masih berjalan di komputer lain, lalu muat ulang.",
+      "movedTitle": "Halaman ini pindah ke alamat lain",
+      "movedBody": "Halaman ini kini mengarah ke port lokal lain di komputer lain. Buka alamat itu dari tugas.",
+      "unsupported": "Perbarui Cindy di {{device}} untuk membuka halaman web lokalnya di sini",
+      "runsElsewhere": "Tugas ini berjalan di host lain yang terhubung ke {{device}}. Membuka halaman web lokalnya belum didukung",
+      "taskUnavailable": "Tugas ini tidak lagi terbuka di {{device}}, jadi halaman tidak dapat dibuka",
+      "notInTask": "Alamat ini tidak ada dalam pesan tugas di {{device}}. Jika balasan masih ditulis, coba lagi setelah selesai",
+      "portBlocked": "Port ini digunakan oleh Cindy di {{device}} dan tidak dapat dibuka",
+      "unreachable": "Tidak ada layanan web yang merespons di alamat ini pada {{device}}. Pastikan layanannya masih berjalan",
+      "limit": "Terlalu banyak halaman dari {{device}} yang terbuka. Tutup beberapa, lalu coba lagi",
+      "disconnected": "{{device}} tidak terhubung. Coba lagi setelah koneksi pulih",
+      "controlDisabled": "Kendali jarak jauh untuk {{device}} nonaktif, jadi halaman tidak dapat dibuka",
+      "failed": "Tidak dapat membuka halaman web di {{device}}. Coba lagi"
+    },
     "remoteFile": {
       "previewFailed": "Tidak dapat menyiapkan pratinjau web. Periksa direktori dan koneksi, lalu coba lagi.",
       "previewNotFound": "Berkas HTML tidak ditemukan. Pastikan berkas masih ada.",

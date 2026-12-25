@@ -1351,7 +1351,10 @@ function MarkdownTargetLink({
   };
   const activate = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (target.kind === 'external') {
-      return activateMessageUrl(event, sidebarTargetSessionId, target.href, t);
+      return activateMessageUrl(event, sidebarTargetSessionId, target.href, t, {
+        origin: fileCtx.origin,
+        sessionId: sessionId ?? fileCtx.sessionId,
+      });
     }
     event.preventDefault();
     return openInlineTarget(isSeparateLinkActivation(event) ? 'external' : undefined);

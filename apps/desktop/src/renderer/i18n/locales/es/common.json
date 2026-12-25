@@ -20416,6 +20416,25 @@
       "openInSystem": "Abrir con el sistema",
       "closeHint": "o haz clic en el fondo para cerrar"
     },
+    "remoteWebPage": {
+      "opening": "Abriendo una página web en {{device}}…",
+      "expiredTitle": "Esta página está cerrada",
+      "expiredBody": "Vuelve a la tarea y haz clic otra vez en el enlace.",
+      "unreachableTitle": "La página no responde",
+      "unreachableBody": "Comprueba que el servicio web siga en ejecución en el otro equipo y vuelve a cargar la página.",
+      "movedTitle": "Esta página se ha movido a otra dirección",
+      "movedBody": "Ahora apunta a otro puerto local del otro equipo. Abre esa dirección desde la tarea.",
+      "unsupported": "Actualiza Cindy en {{device}} para abrir aquí sus páginas web locales",
+      "runsElsewhere": "Esta tarea se ejecuta en otro host conectado a {{device}}. Todavía no se pueden abrir sus páginas web locales",
+      "taskUnavailable": "Esta tarea ya no está abierta en {{device}}, así que no se puede abrir la página",
+      "notInTask": "Esta dirección no aparece en los mensajes de la tarea en {{device}}. Si la respuesta aún se está escribiendo, inténtalo de nuevo cuando termine",
+      "portBlocked": "Cindy usa este puerto en {{device}} y no se puede abrir",
+      "unreachable": "Ningún servicio web responde en esta dirección de {{device}}. Comprueba que siga en ejecución",
+      "limit": "Hay demasiadas páginas de {{device}} abiertas. Cierra algunas e inténtalo de nuevo",
+      "disconnected": "{{device}} no está conectado. Inténtalo de nuevo cuando vuelva la conexión",
+      "controlDisabled": "El control remoto de {{device}} está desactivado, así que no se puede abrir la página",
+      "failed": "No se pudo abrir la página web en {{device}}. Inténtalo de nuevo"
+    },
     "remoteFile": {
       "previewFailed": "No se pudo preparar la vista previa web. Revisa el directorio y la conexión y vuelve a intentarlo.",
       "previewNotFound": "No se encontró el archivo HTML. Verifica que aún exista.",

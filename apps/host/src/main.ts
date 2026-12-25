@@ -104,6 +104,7 @@ import {
 } from '@cindy/device-link';
 import { uploadPublicAsset } from '../../desktop/src/main/ossPublicUpload.js';
 import { nodeSshAccessMachine } from './ssh-access.js';
+import { nodeWebTunnelMachine } from './web-tunnel.js';
 import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.js';
 import { createHostSessionHandoff } from './agent/session-handoff.js';
 import { createHostSessionControl } from './agent/session-control.js';
@@ -6727,6 +6728,7 @@ function startDeviceLink(): void {
     deviceDirectory: () => readDeviceLinkDeviceIds(),
     listAccountDeviceViews: guard => readDeviceLinkDeviceViews(realm, guard),
     sshAccessMachine: nodeSshAccessMachine(),
+    webTunnelMachine: nodeWebTunnelMachine(),
     officialDeviceLinkFetch: (route, opts) => serverApi(route, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true }),
     invoke: service, subscribe: eventHub.subscribe,
     schedules: withScheduleTemplate(hostScheduler.operations, wiredMaintenance.capture),

@@ -20243,6 +20243,25 @@
       "openInSystem": "Open in system",
       "closeHint": "or click the backdrop to close"
     },
+    "remoteWebPage": {
+      "opening": "Opening a web page on {{device}}…",
+      "expiredTitle": "This page is closed",
+      "expiredBody": "Go back to the session and click the link again.",
+      "unreachableTitle": "The page isn’t responding",
+      "unreachableBody": "Check that the web service is still running on the other computer, then reload.",
+      "movedTitle": "This page moved to another address",
+      "movedBody": "It now points to a different local port on the other computer. Open that address from the session instead.",
+      "unsupported": "Update Cindy on {{device}} to open its local web pages here",
+      "runsElsewhere": "This session runs on another host connected to {{device}}. Opening its local web pages isn’t supported yet",
+      "taskUnavailable": "This session is no longer open on {{device}}, so the page can’t be opened",
+      "notInTask": "This address isn’t in this session’s messages on {{device}}. If the reply is still being written, try again when it’s done",
+      "portBlocked": "This port is used by Cindy on {{device}} and can’t be opened",
+      "unreachable": "No web service is responding at this address on {{device}}. Check that it’s still running",
+      "limit": "Too many pages from {{device}} are open. Close some and try again",
+      "disconnected": "{{device}} isn’t connected. Try again when the connection returns",
+      "controlDisabled": "Remote control of {{device}} is off, so the page can’t be opened",
+      "failed": "Couldn’t open the web page on {{device}}. Try again"
+    },
     "remoteFile": {
       "previewFailed": "Could not prepare the web preview. Check the directory and connection, then try again.",
       "previewNotFound": "The HTML file was not found. Check that it still exists.",

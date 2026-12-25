@@ -20416,6 +20416,25 @@
       "openInSystem": "Abrir no sistema",
       "closeHint": "ou clique fora para fechar"
     },
+    "remoteWebPage": {
+      "opening": "Abrindo uma página da web em {{device}}…",
+      "expiredTitle": "Esta página foi fechada",
+      "expiredBody": "Volte à tarefa e clique no link novamente.",
+      "unreachableTitle": "A página não está respondendo",
+      "unreachableBody": "Verifique se o serviço web ainda está em execução no outro computador e recarregue a página.",
+      "movedTitle": "Esta página mudou de endereço",
+      "movedBody": "Agora ela aponta para outra porta local do outro computador. Abra esse endereço pela tarefa.",
+      "unsupported": "Atualize o Cindy em {{device}} para abrir as páginas da web locais dele aqui",
+      "runsElsewhere": "Esta tarefa é executada em outro host conectado a {{device}}. Ainda não é possível abrir as páginas da web locais dele",
+      "taskUnavailable": "Esta tarefa não está mais aberta em {{device}}, então não é possível abrir a página",
+      "notInTask": "Este endereço não está nas mensagens da tarefa em {{device}}. Se a resposta ainda estiver sendo escrita, tente novamente quando terminar",
+      "portBlocked": "Esta porta é usada pelo Cindy em {{device}} e não pode ser aberta",
+      "unreachable": "Nenhum serviço web responde neste endereço em {{device}}. Verifique se ele ainda está em execução",
+      "limit": "Há muitas páginas de {{device}} abertas. Feche algumas e tente novamente",
+      "disconnected": "{{device}} não está conectado. Tente novamente quando a conexão voltar",
+      "controlDisabled": "O controle remoto de {{device}} está desativado, então não é possível abrir a página",
+      "failed": "Não foi possível abrir a página da web em {{device}}. Tente novamente"
+    },
     "remoteFile": {
       "previewFailed": "Não foi possível preparar a prévia web. Verifique o diretório e a conexão e tente novamente.",
       "previewNotFound": "O arquivo HTML não foi encontrado. Verifique se ele ainda existe.",

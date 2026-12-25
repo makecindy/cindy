@@ -20128,6 +20128,25 @@
       "openInSystem": "以系統應用開",
       "closeHint": "或點背景以闔"
     },
+    "remoteWebPage": {
+      "opening": "方啟「{{device}}」之網頁……",
+      "expiredTitle": "此頁已閉",
+      "expiredBody": "請返任務，復點其鏈接。",
+      "unreachableTitle": "網頁無應",
+      "unreachableBody": "請察彼機網頁之服務尚行否，而後重載。",
+      "movedTitle": "網頁已徙他址",
+      "movedBody": "今指彼機之別端口，請自任務啟其址。",
+      "unsupported": "請更新「{{device}}」之 Cindy，而後可於此啟其本地網頁",
+      "runsElsewhere": "此任務行於「{{device}}」所連之他主機，尚不能啟其本地網頁",
+      "taskUnavailable": "此任務於「{{device}}」已閉，網頁不可啟",
+      "notInTask": "「{{device}}」任務之訊息中無此址；若答覆未畢，請俟其成而再試",
+      "portBlocked": "此端口為「{{device}}」之 Cindy 所用，不可啟",
+      "unreachable": "「{{device}}」此址無應，請察網頁之服務尚行否",
+      "limit": "所啟「{{device}}」之網頁過多，請閉其數頁而再試",
+      "disconnected": "未通「{{device}}」，俟連接復原可再試",
+      "controlDisabled": "「{{device}}」之遠程控制已閉，網頁不可啟",
+      "failed": "未能啟「{{device}}」之網頁，請再試"
+    },
     "remoteFile": {
       "previewFailed": "網頁先覽未能備妥，請察目錄與連線後再試",
       "previewNotFound": "不見 HTML 卷，請確認其尚存",

@@ -61,6 +61,8 @@ import { hostedStartOptions } from '../../desktop/src/main/remote-agent/host/hos
 import type { HostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
 import type { SshAccessTarget } from '../../desktop/src/main/ssh-access/sshAccessTargetCore.js';
 import type { SshTunnelTarget } from '../../desktop/src/main/ssh-access/sshTunnelTarget.js';
+import type { WebTunnelTarget } from '../../desktop/src/main/loopback-tunnel/webTunnelTarget.js';
+import { createHostWebTunnelTarget, type HostWebTunnelMachine } from './web-tunnel.js';
 import { localSshAccess, sshSettingsPublisher } from './agent/wave4/sshAccessCore.js';
 import { createHostSshAccessTarget, createHostSshTunnelTarget, runSshAccessCommand, type HostSshAccessMachine } from './ssh-access.js';
 import { attachHostPluginSyncLink, type HostPluginSyncLinkHandle } from './plugins/pluginDeviceSyncAssembly.js';
@@ -339,6 +341,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   remoteWorkingDirRejectionToIpcError: 'read',
   sshAccessTarget: 'refused-at-entry',
   sshTunnel: 'refused-at-entry',
+  webTunnel: 'refused-at-entry',
   remoteVoiceCall: 'unbound',
   remoteTerminal: 'unbound',
   sharedGuestPluginEngineDisplay: 'unbound',
@@ -470,6 +473,7 @@ export interface HostDeviceLinkPorts {
   deviceDirectory?(): Promise<readonly string[] | null>;
   listAccountDeviceViews?(guard?: DeviceDirectoryReadGuard): Promise<AccountDeviceDirectory | null>;
   sshAccessMachine?: HostSshAccessMachine;
+  webTunnelMachine?: HostWebTunnelMachine;
   remoteAgentPluginEngines?: {
     getMaker(): Pick<Maker, 'startHostedAgentSession'> | null;
     isOffered(providerId: string, model?: string): boolean;
@@ -2120,6 +2124,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     .filter(([, kind]) => kind === 'unbound').map(([name]) => [name, undefined]));
   let sshAccess: SshAccessTarget | null = null;
   let sshTunnel: SshTunnelTarget | null = null;
+  let webTunnel: WebTunnelTarget | null = null;
   const onlinePeers = new Map<string, string | null>();
   const presenceDisabledPeers = new Set<string>();
   const remotePlugins = deps.remotePlugins;
@@ -2242,6 +2247,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     projectInteractionDismissedForRemote,
     RECOVERY_CHECKPOINT_MARKER, remoteWorkingDirRejectionToIpcError,
     sshAccessTarget: () => (current() ? sshAccess : null),
+    webTunnel: () => {
+      if (!current() || deps.profileHold?.() || !webTunnel) return null;
+      const target = webTunnel;
+      if (!deps.maintenance) return target;
+      const maintenance = deps.maintenance;
+      return {
+        ...target,
+        handle: (controller, raw) => {
+          const action = raw && typeof raw === 'object' ? (raw as { action?: unknown }).action : undefined;
+          if (action === 'authorize' || action === 'open') maintenance.assertAccepting();
+          return target.handle(controller, raw);
+        },
+      };
+    },
     sshTunnel: () => {
       if (!current() || deps.profileHold?.() || !sshTunnel) return null;
       const target = sshTunnel;
@@ -3419,6 +3438,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     canWrite: () => current() && !deps.profileHold?.(),
   }) : null;
   sshTunnel = sshAccess && deps.sshAccessMachine ? createHostSshTunnelTarget(sshAccess, deps.sshAccessMachine) : null;
+  webTunnel = deps.webTunnelMachine ? createHostWebTunnelTarget(deps.webTunnelMachine, peer => (
+    agentNetActive() && agentNet?.agentNetPeer(peer) === 'online' && !agentNet.shouldUseLegacyPeer(peer)
+      ? agentNet.route(peer).path === 'direct'
+      : client.connectionFor(peer).getPeerPath(peer) === 'direct')) : null;
   async function revoke(deviceId: string, check?: () => void) {
     assertCurrent();
     refuseHostSettingWrite();
@@ -4536,6 +4559,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         + receivedCatalogStops.size
         + (remoteAgentHost?.maintenanceActiveCount() ?? 0)
         + (sshTunnel?.openCount() ?? 0)
+        + (webTunnel?.openCount() ?? 0)
         + (packagePeer?.activeCount() ?? 0)
         + (pluginManagement?.activeCount() ?? 0);
       return { ownerStamp: runtimeOwner, count, settled: false };
@@ -4563,7 +4587,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       shareExecutorPeers.clear();
       sharePeerCloseListeners.clear();
       sameAccountPeerOnlineListeners.clear();
-      cancelPluginOauth(); sshAccess?.deactivate(); sshTunnel?.dispose();
+      cancelPluginOauth(); sshAccess?.deactivate(); sshTunnel?.dispose(); webTunnel?.closeAll();
       usageAndPlugins.dispose();
       releaseSetupWindows();
       deps.companionEntry?.dispose();

@@ -20416,6 +20416,25 @@
       "openInSystem": "Ouvrir dans le système",
       "closeHint": "ou cliquez sur l'arrière-plan pour fermer"
     },
+    "remoteWebPage": {
+      "opening": "Ouverture d’une page web sur {{device}}…",
+      "expiredTitle": "Cette page est fermée",
+      "expiredBody": "Revenez à la tâche et cliquez de nouveau sur le lien.",
+      "unreachableTitle": "La page ne répond pas",
+      "unreachableBody": "Vérifiez que le service web fonctionne toujours sur l’autre ordinateur, puis rechargez la page.",
+      "movedTitle": "Cette page a changé d’adresse",
+      "movedBody": "Elle pointe maintenant vers un autre port local de l’autre ordinateur. Ouvrez cette adresse depuis la tâche.",
+      "unsupported": "Mettez à jour Cindy sur {{device}} pour ouvrir ici ses pages web locales",
+      "runsElsewhere": "Cette tâche s’exécute sur un autre hôte connecté à {{device}}. L’ouverture de ses pages web locales n’est pas encore prise en charge",
+      "taskUnavailable": "Cette tâche n’est plus ouverte sur {{device}}, la page ne peut donc pas être ouverte",
+      "notInTask": "Cette adresse ne figure pas dans les messages de la tâche sur {{device}}. Si la réponse est en cours de rédaction, réessayez une fois qu’elle est terminée",
+      "portBlocked": "Ce port est utilisé par Cindy sur {{device}} et ne peut pas être ouvert",
+      "unreachable": "Aucun service web ne répond à cette adresse sur {{device}}. Vérifiez qu’il fonctionne toujours",
+      "limit": "Trop de pages de {{device}} sont ouvertes. Fermez-en quelques-unes et réessayez",
+      "disconnected": "{{device}} n’est pas connecté. Réessayez une fois la connexion rétablie",
+      "controlDisabled": "Le contrôle à distance de {{device}} est désactivé, la page ne peut donc pas être ouverte",
+      "failed": "Impossible d’ouvrir la page web sur {{device}}. Réessayez"
+    },
     "remoteFile": {
       "previewFailed": "Impossible de préparer l'aperçu web. Vérifiez le répertoire et la connexion, puis réessayez.",
       "previewNotFound": "Fichier HTML introuvable. Vérifiez qu'il existe toujours.",

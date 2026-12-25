@@ -20137,6 +20137,25 @@
       "openInSystem": "用系统应用打开",
       "closeHint": "或点击背景关闭"
     },
+    "remoteWebPage": {
+      "opening": "正在打开「{{device}}」上的网页…",
+      "expiredTitle": "页面已关闭",
+      "expiredBody": "回到任务里，再点一次链接。",
+      "unreachableTitle": "网页没有响应",
+      "unreachableBody": "请确认另一台电脑上的网页服务仍在运行，然后刷新。",
+      "movedTitle": "网页已转到其他地址",
+      "movedBody": "它现在指向另一台电脑上的其他本地端口，请从任务里打开对应的链接。",
+      "unsupported": "请更新「{{device}}」上的 Cindy，更新后即可在这里打开它的本地网页",
+      "runsElsewhere": "此任务在「{{device}}」连接的另一台主机上运行，暂不支持打开其中的本地网页",
+      "taskUnavailable": "此任务在「{{device}}」上已关闭，无法打开网页",
+      "notInTask": "「{{device}}」上的任务消息里没有这个地址；如果回复还没写完，请等完成后再试",
+      "portBlocked": "该端口由「{{device}}」上的 Cindy 使用，无法打开",
+      "unreachable": "「{{device}}」上的这个地址没有响应，请确认网页服务仍在运行",
+      "limit": "打开的「{{device}}」网页过多，请关闭一些后重试",
+      "disconnected": "尚未连通「{{device}}」，连接恢复后可重试",
+      "controlDisabled": "「{{device}}」的远程控制已关闭，无法打开网页",
+      "failed": "无法打开「{{device}}」上的网页，请重试"
+    },
     "remoteFile": {
       "previewFailed": "无法准备网页预览，请检查目录和连接后重试",
       "previewNotFound": "找不到 HTML 文件，请确认文件仍然存在",

@@ -20136,6 +20136,25 @@
       "openInSystem": "用系統應用程式開啟",
       "closeHint": "或點選背景關閉"
     },
+    "remoteWebPage": {
+      "opening": "正在開啟「{{device}}」上的網頁…",
+      "expiredTitle": "頁面已關閉",
+      "expiredBody": "回到任務中，再點一次連結。",
+      "unreachableTitle": "網頁沒有回應",
+      "unreachableBody": "請確認另一台電腦上的網頁服務仍在執行，然後重新整理。",
+      "movedTitle": "網頁已轉到其他位址",
+      "movedBody": "它現在指向另一台電腦上的其他本機連接埠，請從任務中開啟對應的連結。",
+      "unsupported": "請更新「{{device}}」上的 Cindy，更新後即可在這裡開啟它的本機網頁",
+      "runsElsewhere": "此任務在「{{device}}」連線的另一台主機上執行，暫不支援開啟其中的本機網頁",
+      "taskUnavailable": "此任務在「{{device}}」上已關閉，無法開啟網頁",
+      "notInTask": "「{{device}}」上的任務訊息中沒有這個位址；如果回覆還沒寫完，請等完成後再試",
+      "portBlocked": "該連接埠由「{{device}}」上的 Cindy 使用，無法開啟",
+      "unreachable": "「{{device}}」上的這個位址沒有回應，請確認網頁服務仍在執行",
+      "limit": "開啟的「{{device}}」網頁過多，請關閉一些後重試",
+      "disconnected": "尚未連上「{{device}}」，連線恢復後可重試",
+      "controlDisabled": "「{{device}}」的遠端控制已關閉，無法開啟網頁",
+      "failed": "無法開啟「{{device}}」上的網頁，請重試"
+    },
     "remoteFile": {
       "previewFailed": "無法準備網頁預覽，請檢查目錄和連線後重試",
       "previewNotFound": "找不到 HTML 檔案，請確認檔案仍然存在",

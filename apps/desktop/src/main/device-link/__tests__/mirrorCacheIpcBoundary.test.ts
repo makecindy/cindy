@@ -97,6 +97,7 @@ vi.mock('../../clientEndpointsService.js', () => ({
   getClientEndpoint: vi.fn(),
 }));
 vi.mock('../index', () => ({
+  onRemoteLinkClosed: () => () => undefined,
   getDeviceLinkStatus: () => 'online',
   getDeviceLinkPeerLinks: () => ({ links: [{ deviceId: 'dev-1', path: 'relay', rttMs: 12, open: true, sentAgoMs: null, receivedAgoMs: null }], relayRttMs: 40 }),
   hasOfflineDirectPath: () => false,
@@ -192,6 +193,7 @@ import {
   remoteInvoke,
 } from '../index';
 import { setDeviceControlEnabled } from '../settings-store.desktop';
+import { REMOTE_WEB_PAGE_OPEN } from '../../../shared/remoteWebPage';
 
 const senderEvents = new EventEmitter();
 const destroyedAccess = (): never => { throw new Error('Object has been destroyed'); };
@@ -564,6 +566,32 @@ describe('local control authorization IPC boundary', () => {
     for (const channel of [...calls.map(([channel]) => channel), ...Object.values(DESKTOP_LOCAL), ...Object.values(LOCAL_NETWORK_LOCAL)]) {
       expect(REMOTE_INVOKE_ALLOWLIST.has(channel), channel).toBe(false);
     }
+  });
+});
+
+describe('remote web page IPC', () => {
+  const page = { deviceId: 'dev-1', sessionId: 'task-1', url: 'http://localhost:5173/' };
+
+  it.each<[string, () => void]>([
+    ['an untrusted sender', () => { h.trusted = false; }],
+    ['an account without device links', () => { h.canUseDeviceLink = false; }],
+  ])('refuses %s before contacting the other computer', async (_name, arrange) => {
+    arrange();
+    await expect(call(REMOTE_WEB_PAGE_OPEN, page)).rejects.toThrow(/PERMISSION_DENIED/);
+    expect(remoteInvoke).not.toHaveBeenCalled();
+  });
+
+  it.each<['CHANNEL_NOT_ALLOWED' | 'IPC_ERROR', string, string]>([
+    ['CHANNEL_NOT_ALLOWED', 'not allowed', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'],
+    ['IPC_ERROR', '[WEB_TUNNEL_NOT_IN_TASK] private detail', 'WEB_TUNNEL_NOT_IN_TASK'],
+  ])('reports %s from the other computer without its message', async (code, message, expected) => {
+    vi.mocked(remoteInvoke).mockResolvedValueOnce({ ok: false, error: { code, message } });
+    await expect(call(REMOTE_WEB_PAGE_OPEN, page)).rejects.toThrow(`[${expected}] Remote web page unavailable`);
+  });
+
+  it('refuses any address other than localhost', async () => {
+    await expect(call(REMOTE_WEB_PAGE_OPEN, { ...page, url: 'http://192.0.2.10:5173/' })).rejects.toThrow(/INVALID_PARAMS/);
+    expect(remoteInvoke).not.toHaveBeenCalled();
   });
 });
 

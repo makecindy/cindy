@@ -20137,6 +20137,25 @@
       "openInSystem": "시스템 앱으로 열기",
       "closeHint": "또는 배경을 클릭해 닫기"
     },
+    "remoteWebPage": {
+      "opening": "{{device}}의 웹 페이지를 여는 중…",
+      "expiredTitle": "페이지가 닫혔습니다",
+      "expiredBody": "작업으로 돌아가 링크를 다시 클릭하세요.",
+      "unreachableTitle": "페이지가 응답하지 않습니다",
+      "unreachableBody": "다른 컴퓨터에서 웹 서비스가 아직 실행 중인지 확인한 다음 새로고침하세요.",
+      "movedTitle": "페이지가 다른 주소로 이동했습니다",
+      "movedBody": "이제 다른 컴퓨터의 다른 로컬 포트를 가리킵니다. 작업에서 해당 주소를 여세요.",
+      "unsupported": "{{device}}의 로컬 웹 페이지를 여기에서 열려면 해당 컴퓨터의 Cindy를 업데이트하세요",
+      "runsElsewhere": "이 작업은 {{device}}에 연결된 다른 호스트에서 실행됩니다. 해당 로컬 웹 페이지 열기는 아직 지원되지 않습니다",
+      "taskUnavailable": "이 작업이 {{device}}에서 닫혀 페이지를 열 수 없습니다",
+      "notInTask": "{{device}}의 작업 메시지에 이 주소가 없습니다. 답변이 아직 작성 중이면 완료된 후 다시 시도하세요",
+      "portBlocked": "이 포트는 {{device}}의 Cindy가 사용 중이어서 열 수 없습니다",
+      "unreachable": "{{device}}의 이 주소가 응답하지 않습니다. 웹 서비스가 아직 실행 중인지 확인하세요",
+      "limit": "{{device}}의 페이지가 너무 많이 열려 있습니다. 일부를 닫고 다시 시도하세요",
+      "disconnected": "{{device}}에 연결되어 있지 않습니다. 연결이 복구되면 다시 시도하세요",
+      "controlDisabled": "{{device}}의 원격 제어가 꺼져 있어 페이지를 열 수 없습니다",
+      "failed": "{{device}}의 웹 페이지를 열지 못했습니다. 다시 시도하세요"
+    },
     "remoteFile": {
       "previewFailed": "웹 미리보기를 준비하지 못했습니다. 디렉터리와 연결을 확인한 후 다시 시도하세요.",
       "previewNotFound": "HTML 파일을 찾을 수 없습니다. 파일이 존재하는지 확인하세요.",

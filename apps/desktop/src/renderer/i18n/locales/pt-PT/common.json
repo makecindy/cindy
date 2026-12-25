@@ -20416,6 +20416,25 @@
       "openInSystem": "Abrir no sistema",
       "closeHint": "ou clique no fundo para fechar"
     },
+    "remoteWebPage": {
+      "opening": "A abrir uma página web em {{device}}…",
+      "expiredTitle": "Esta página foi fechada",
+      "expiredBody": "Volte à tarefa e clique novamente na ligação.",
+      "unreachableTitle": "A página não está a responder",
+      "unreachableBody": "Verifique se o serviço web ainda está em execução no outro computador e recarregue a página.",
+      "movedTitle": "Esta página mudou de endereço",
+      "movedBody": "Agora aponta para outra porta local do outro computador. Abra esse endereço a partir da tarefa.",
+      "unsupported": "Atualize o Cindy em {{device}} para abrir aqui as respetivas páginas web locais",
+      "runsElsewhere": "Esta tarefa é executada noutro anfitrião ligado a {{device}}. Ainda não é possível abrir as respetivas páginas web locais",
+      "taskUnavailable": "Esta tarefa já não está aberta em {{device}}, pelo que não é possível abrir a página",
+      "notInTask": "Este endereço não consta das mensagens da tarefa em {{device}}. Se a resposta ainda estiver a ser escrita, tente novamente quando terminar",
+      "portBlocked": "Esta porta é utilizada pelo Cindy em {{device}} e não pode ser aberta",
+      "unreachable": "Nenhum serviço web responde neste endereço em {{device}}. Verifique se ainda está em execução",
+      "limit": "Há demasiadas páginas de {{device}} abertas. Feche algumas e tente novamente",
+      "disconnected": "{{device}} não está ligado. Tente novamente quando a ligação for restabelecida",
+      "controlDisabled": "O controlo remoto de {{device}} está desativado, pelo que não é possível abrir a página",
+      "failed": "Não foi possível abrir a página web em {{device}}. Tente novamente"
+    },
     "remoteFile": {
       "previewFailed": "Não foi possível preparar a pré-visualização Web. Verifique o diretório e a ligação e tente novamente.",
       "previewNotFound": "O ficheiro HTML não foi encontrado. Verifique se ainda existe.",
