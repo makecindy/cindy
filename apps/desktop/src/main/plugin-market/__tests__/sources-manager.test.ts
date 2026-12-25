@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MarketSourceManager, marketCloneSlug } from '../sources/index';
 import type { GitExecutor } from '../sources/git';
-import { releaseCachePath, retainCachePath } from '../sources/cacheLease';
+import { releaseCachePath, retainCachePath, settleCachePathRemovals } from '../sources/cacheLease';
 import { MarketSourceStore } from '../sources/store';
 import { createMarketSourceIdOf } from '../sources/sourceId';
 import { marketSourceKey, pluginMarketFetchAddress } from '../../../shared/pluginMarket';
@@ -1140,5 +1140,109 @@ describe('MarketSourceManager source identity', () => {
     await manager.refreshSource('hub');
     expect((await manager.discoverSource('hub')).sourceIdentity).toBeNull();
     expect(JSON.stringify(logged)).not.toMatch(/SECRET|ghp_/);
+  });
+});
+
+describe('MarketSourceManager corrupt sources file', () => {
+  it('keeps corrupt file and existing git cache when write fails after backup and succeeds on retry without duplicate backups', async () => {
+    const root = makeRoot();
+    const { executor } = fakeGit('hub', [{ rel: 'p', id: 'alpha' }]);
+    const filePath = path.join(root, 'sources.v1.json');
+    const store = new MarketSourceStore(filePath);
+    const manager = new MarketSourceManager({
+      store,
+      cloneRoot: path.join(root, 'sources'),
+      homeDir: root,
+      gitExecutor: executor,
+    });
+    await manager.addSource({ source: 'openai/plugins' });
+
+    const slot = path.join(
+      root,
+      'sources',
+      marketCloneSlug('hub', {
+        type: 'git',
+        url: 'https://github.com/openai/plugins.git',
+        sparsePaths: [],
+      }),
+    );
+    const previousVersion = fs.readFileSync(path.join(slot, 'current'), 'utf8').trim();
+    const previousManifest = path.join(slot, 'versions', previousVersion, '.agents', 'plugins', 'marketplace.json');
+    expect(fs.existsSync(previousManifest)).toBe(true);
+
+    const truncated = '{"schemaVersion":1,"sources":[';
+    fs.writeFileSync(filePath, truncated);
+
+    const open = fs.openSync.bind(fs);
+    const failure = Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    const spy = vi.spyOn(fs, 'openSync').mockImplementation((target, flags, mode) => {
+      if (String(target).startsWith(filePath) && String(target).endsWith('.tmp')) throw failure;
+      return open(target, flags, mode);
+    });
+    try {
+      await expect(manager.addSource({ source: 'openai/plugins' })).rejects.toThrow(/ENOSPC/);
+      await settleCachePathRemovals(slot);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(fs.readFileSync(filePath, 'utf8')).toBe(truncated);
+    expect(fs.existsSync(slot)).toBe(true);
+    expect(fs.existsSync(previousManifest)).toBe(true);
+    const corruptBeforeRetry = fs
+      .readdirSync(root)
+      .filter((name) => /^sources\.v1\.json\.corrupt-\d+-[0-9a-f]{8}$/.test(name));
+    expect(corruptBeforeRetry).toHaveLength(1);
+    expect(fs.readFileSync(path.join(root, corruptBeforeRetry[0]!), 'utf8')).toBe(truncated);
+
+    await manager.addSource({ source: 'openai/plugins' });
+    await settleCachePathRemovals(slot);
+
+    expect(manager.getConfig('hub')?.name).toBe('hub');
+    expect(fs.existsSync(slot)).toBe(true);
+    expect((await manager.discoverSource('hub')).result.ok).toBe(true);
+    const corruptAfterRetry = fs
+      .readdirSync(root)
+      .filter((name) => /^sources\.v1\.json\.corrupt-\d+-[0-9a-f]{8}$/.test(name));
+    expect(corruptAfterRetry).toEqual(corruptBeforeRetry);
+  });
+
+  it('does not modify disk when slotIsConfigured checks a store that only has .bak', async () => {
+    const root = makeRoot();
+    const { executor } = fakeGit('hub', [{ rel: 'p', id: 'alpha' }]);
+    const filePath = path.join(root, 'sources.v1.json');
+    const store = new MarketSourceStore(filePath);
+    const manager = new MarketSourceManager({
+      store,
+      cloneRoot: path.join(root, 'sources'),
+      homeDir: root,
+      gitExecutor: executor,
+    });
+    await manager.addSource({ source: 'openai/plugins' });
+    const saved = fs.readFileSync(filePath, 'utf8');
+
+    const slot = path.join(
+      root,
+      'sources',
+      marketCloneSlug('hub', {
+        type: 'git',
+        url: 'https://github.com/openai/plugins.git',
+        sparsePaths: [],
+      }),
+    );
+
+    retainCachePath(slot);
+    try {
+      await manager.removeSource('hub');
+      fs.rmSync(filePath, { force: true });
+      fs.writeFileSync(`${filePath}.bak`, saved);
+    } finally {
+      releaseCachePath(slot);
+    }
+    await settleCachePathRemovals(slot);
+
+    expect(fs.existsSync(filePath)).toBe(false);
+    expect(fs.existsSync(`${filePath}.bak`)).toBe(true);
+    expect(fs.existsSync(slot)).toBe(true);
   });
 });

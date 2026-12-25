@@ -183,7 +183,7 @@ export class MarketSourceManager {
 
   private slotIsConfigured(slot: string): boolean {
     try {
-      return this.deps.store.list().some((config) => this.cacheSlot(config) === slot);
+      return this.deps.store.listStrict({ repair: false }).some((config) => this.cacheSlot(config) === slot);
     } catch {
       return true;
     }
