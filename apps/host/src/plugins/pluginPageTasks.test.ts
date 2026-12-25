@@ -344,3 +344,17 @@ test('Host opens its plugin pages for the page viewer and reads them like Deskto
   assert.deepEqual(pick(list.find(session => session.id === page.taskId) as unknown as Record<string, unknown>), expected);
   assert.deepEqual(pick(await readHostSession(f.client.drizzle, page.taskId) as unknown as Record<string, unknown>), expected);
 });
+
+test('Host scoped session detail keeps plugin page metadata', async t => {
+  const f = await fixture(t);
+  const page = data<PageView>(await f.send({ kind: 'createPage', requestKey: 'page', title: 'Notes', viewId: 'page' }));
+  data<PageView>(await f.send({ kind: 'updatePage', taskId: page.taskId, hoverText: 'Hover', phase: 'running' }));
+  const detail = await readHostSession(f.client.drizzle, page.taskId, true) as unknown as Record<string, unknown>;
+  assert.deepEqual({
+    id: detail.id, pluginSession: detail.pluginSession,
+    pluginPageHoverText: detail.pluginPageHoverText, pluginPageActivityPhase: detail.pluginPageActivityPhase,
+  }, {
+    id: page.taskId, pluginSession: { instanceId: PLUGIN, name: 'Pages' },
+    pluginPageHoverText: 'Hover', pluginPageActivityPhase: 'running',
+  });
+});
