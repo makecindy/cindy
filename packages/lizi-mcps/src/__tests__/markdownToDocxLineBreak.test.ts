@@ -33,6 +33,20 @@ it('独占一行的 br 标签变成空行', async () => {
   expect(text).toContain('上段¶¶下段¶');
 });
 
+it('连续独占多行的 br 标签各自变成空行', async () => {
+  const text = visibleText(await documentXml('上段\n\n<br>\n<br>\n\n下段'));
+
+  expect(text).toContain('上段¶¶¶下段¶');
+  expect(text).not.toMatch(/<br/i);
+});
+
+it('独占一行的 br 标签后紧跟正文时下一行不被当成标签文字', async () => {
+  const text = visibleText(await documentXml('上段\n\n<br>\n下段'));
+
+  expect(text).toContain('上段¶¶下段¶');
+  expect(text).not.toMatch(/<br/i);
+});
+
 it('代码和其他标签仍按原文保留', async () => {
   const text = visibleText(await documentXml('写 `<br>` 换行,按 <kbd>Enter</kbd>'));
 
