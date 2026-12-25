@@ -412,6 +412,22 @@ describe('buttons that need the task workspace', () => {
     expect(tracker.view('call')?.phase).toBe('slow');
   });
 
+  it('keeps the button locked through card updates while restoring, so the click is delivered once', async () => {
+    const ready = Promise.withResolvers<boolean>();
+    const { restore, ...ports } = restoring(() => ready.promise);
+    const { tracker, dispatcher, sendToGhost, update } = setup(PLAY, ports);
+    await dispatcher.dispatch('call', 'open_phone');
+    await update('call', PLAY);
+    expect(tracker.view('call')).toMatchObject({ actionId: 'open_phone', label: 'Restoring…' });
+    expect(await dispatcher.dispatch('call', 'open_phone')).toEqual({ ok: false, reason: 'action-pending' });
+
+    ready.resolve(true);
+    await vi.waitFor(() => expect(sendToGhost).toHaveBeenCalledOnce());
+    expect(restore).toHaveBeenCalledOnce();
+    tracker.cardUpdated('call', PLAY.replace('>Play<', '>Play again<'));
+    expect(tracker.view('call')).toBeNull();
+  });
+
   it('still tells the plugin when restoring fails', async () => {
     for (const run of [async () => false, async () => { throw new Error('disk full'); }]) {
       const { dispatcher, sendToGhost } = setup(PLAY, { prepareWorkspaceRestore: async () => run });

@@ -36,6 +36,8 @@ export interface CardActionDispatchDeps {
     begin(input: { callId: string; spawnCallId: string; ghostId: string; sessionId: string | null; actionId: string; label?: string }): string;
     cancel(callId: string, clickId: string): void;
     acknowledge?(ghostId: string, reply: { clickId: string; status: 'accepted' | 'rejected' }): unknown;
+    holdForRestore?(ghostId: string, clickId: string): unknown;
+    releaseRestoreHold?(callId: string, clickId: string): void;
   };
   prepareWorkspaceRestore?(sessionId: string): Promise<(() => Promise<boolean>) | null>;
   restoringWorkspaceLabel?(): string;
@@ -214,7 +216,7 @@ export class GhostCardActionDispatcher {
     try {
       try {
         if (restoreWorkspace) {
-          if (clickId) pending?.acknowledge?.(ghostId, { clickId, status: 'accepted' });
+          if (clickId) pending?.holdForRestore?.(ghostId, clickId);
           answerBeforeRestore();
           const startedAt = this.now();
           const restored = await restoreWorkspace().catch(() => false);
@@ -287,6 +289,7 @@ export class GhostCardActionDispatcher {
       if (!change) this.deps.log?.info('card-action delivered', { ghostId, callId, actionId, spawnCallId });
       return { ok: true };
     } finally {
+      if (clickId && restoreWorkspace) pending?.releaseRestoreHold?.(callId, clickId);
       if (clickId && !delivered) {
         if (restoreWorkspace && pending?.acknowledge) pending.acknowledge(ghostId, { clickId, status: 'rejected' });
         else pending?.cancel(callId, clickId);
