@@ -40715,6 +40715,50 @@ describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverNa
   });
 });
 
+describe.each(['cindy', 'cindy_helper'])('fresh task failed expected %s recovery', serverName => {
+  it('replaces the fresh thread before its first turn', async () => {
+    const agent = new CodexAgent(createDeps());
+    let starts = 0;
+    let state = 'failed';
+    const host = installFakeHost(agent, (method, params) => {
+      if (method === Method.ThreadStart) {
+        starts++;
+        state = starts === 1 ? 'failed' : 'connected';
+        return { thread: { id: `fresh-thread-${starts}` }, model: 'gpt-5.4', cwd: '/repo' };
+      }
+      if (method === Method.ThreadBackgroundTerminalsList) return { data: [], nextCursor: null };
+      if (method === Method.McpServerStatusList) {
+        const name = (params as { serverName: string }).serverName;
+        return { data: [{
+          name,
+          runtimeStatus: name === serverName ? state : 'connected',
+          tools: name === 'cindy' ? { ghost_info: {}, ghost_call: {} } : { list_tools: {}, call_tool: {} },
+        }], nextCursor: null };
+      }
+      if (method === Method.TurnStart) return { turn: { id: 'fresh-turn' } };
+      return undefined;
+    }, { buildSessionMcpConfig: () => ({
+      ...(serverName === 'cindy' ? { 'mcp_servers.cindy_helper.command': 'healthy-helper' } : {}),
+      [`mcp_servers.${serverName}.command`]: 'fixture-gateway',
+    }) });
+    const handle = await agent.startSession({ sessionId: 'fresh-recovery', sessionInstanceId: 'fresh-instance',
+      model: 'gpt-5.4', workingDir: '/repo' });
+    try {
+      expect(handle.id).toBe('fresh-thread-1');
+      await handle.send({ type: 'user', content: 'open the canvas' });
+      expect(starts).toBe(2);
+      expect(handle.id).toBe('fresh-thread-2');
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart).map(([, params]) => params))
+        .toMatchObject([{ threadId: 'fresh-thread-2', input: [{ type: 'text', text: 'open the canvas' }] }]);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(0);
+      expect((await handle.readMcpServerTools?.(serverName))?.state).toBe('connected');
+    } finally {
+      await handle.close();
+      await agent.dispose();
+    }
+  });
+});
+
 describe('resumed Orca Lead readiness', () => {
   it.each(['ready', 'failed', 'persistent', 'absent', 'disabled', 'ordinary', 'orca-probe-error', 'promoted', 'timeout'] as const)(
     'scopes recovery and dispatch to the original thread (%s)', async mode => {
