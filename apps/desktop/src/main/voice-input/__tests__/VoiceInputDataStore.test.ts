@@ -79,6 +79,7 @@ describe('VoiceInputDataStore persistence', () => {
 
   afterEach(() => {
     fs.rmSync(dataDir, { recursive: true, force: true });
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -476,6 +477,13 @@ describe('VoiceInputDataStore persistence', () => {
     }
 
     it('暂时读不出时使用保守内存设置、拒绝覆盖且不创建损坏备份，恢复后广播一次并正常保存', () => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+      vi.stubEnv('DISPLAY', ':0');
+      vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+      vi.stubEnv('WAYLAND_DISPLAY', undefined);
+      vi.stubEnv('WAYLAND_SOCKET', undefined);
+      vi.stubEnv('XWAYLAND_DISPLAY', undefined);
+
       const seed = new VoiceInputDataStore();
       seed.updateSettings({ language: 'ja', shortcut: null });
       const oldId = seed.recordHistory('previous dictation sentence');
