@@ -1189,7 +1189,7 @@ import {
 import { createOrcaWorkerResumeScheduler } from './orcaWorkerResumeScheduler.js';
 import { readClaudeIdleMinutes } from '../maker-host/claude-idle-release-settings.js';
 import { createBotBoundIdleReleaseCheck, createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, DEFAULT_CODEX_IDLE_RELEASE_MINUTES, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES, resolveAsyncQuestionIdleReleaseMinutes } from './claudeIdleReleaseWatcher.js';
-import { registerAwaitingQuestionSource } from '../agent-island/completedUnreadHandoff.js';
+import { collectPendingAsyncQuestions, registerAwaitingQuestionSource } from '../agent-island/completedUnreadHandoff.js';
 import { configureTaskArchiveRuntime } from '../task-management/service.js';
 import { hasIdleReleaseQueuedWork, hasPendingIdleReleaseInput as hasPendingIdleReleaseInputFor, hasScheduledIdleReleaseAutoResume } from './idleReleaseInputGates.js';
 import {
@@ -22220,11 +22220,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   piIdleReleaseWatcher.start();
 
-  registerAwaitingQuestionSource(() => maker.listActiveSessions().flatMap((session) => {
-    if (session.remoteHostId || session.agentDeviceId) return [];
-    if (!session.manageAsyncUserQuestions({ action: 'list' }).questions?.some((q) => q.status === 'pending')) return [];
-    const base = session.agentKind === 'claude-code' ? readClaudeIdleMinutes() : DEFAULT_CODEX_IDLE_RELEASE_MINUTES;
-    return [{ sessionId: session.id, minutes: base > 0 ? resolveAsyncQuestionIdleReleaseMinutes(base) : 0 }];
+  registerAwaitingQuestionSource(() => collectPendingAsyncQuestions(maker.listActiveSessions(), (agentKind) => {
+    const base = agentKind === 'claude-code' ? readClaudeIdleMinutes() : DEFAULT_CODEX_IDLE_RELEASE_MINUTES;
+    return base > 0 ? resolveAsyncQuestionIdleReleaseMinutes(base) : 0;
   }));
   claudeIdleReleaseWatcher?.stop();
   claudeIdleReleaseWatcher = createClaudeIdleReleaseWatcher({

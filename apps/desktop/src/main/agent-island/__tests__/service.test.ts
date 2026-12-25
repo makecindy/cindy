@@ -10145,18 +10145,23 @@ describe('async questions handed off across a restart', () => {
     return service;
   }
 
-  async function quitAsking(options: { minutes?: number; unread?: boolean; asking?: boolean } = {}) {
+  async function quitAsking(options: { minutes?: number; unread?: boolean; asking?: boolean; source?: () => { sessionId: string; minutes: number }[]; quitAfterMs?: number } = {}) {
     const dir = mkdtempSync(path.join(tmpdir(), 'island-question-'));
     storageDirs.push(dir);
     mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', title: 'Weekly report', archivedAt: null } as never);
     mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task' });
     const before = await launch(dir);
     before.handleUserPrompt(meta, 'plan the report');
-    before.handleAgentEvent(meta, textEvent('Which week?', true));
+    if (options.asking !== false) {
+      handleInteractionRequestForTest(before, meta, { kind: 'ask_user_question', requestId: 'q1', questions: [{ question: 'Which week?' }], delivery: 'async' } as InteractionRequest);
+    }
+    before.handleAgentEvent(meta, textEvent('Report outline ready.', true));
     before.handleAgentEvent(meta, doneEvent());
     if (!options.unread) before.handleSessionAttentionCleared('s1', 'explicit');
-    registerAwaitingQuestionSource(() => options.asking === false ? [] : [{ sessionId: 's1', minutes: options.minutes ?? 120 }]);
-    handOffCompletedUnread();
+    registerAwaitingQuestionSource(options.source ?? (() => options.asking === false ? [] : [{ sessionId: 's1', minutes: options.minutes ?? 120 }]));
+    const quitAt = Date.now() + (options.quitAfterMs ?? 0);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(quitAt);
+    try { handOffCompletedUnread(); } finally { clock.mockRestore(); }
     registerAwaitingQuestionSource(() => []);
     before.resetRuntimeState();
     return dir;
@@ -10164,7 +10169,7 @@ describe('async questions handed off across a restart', () => {
 
   async function restart(dir: string, sounds?: { native: ReturnType<typeof vi.fn>; helper: ReturnType<typeof vi.fn> }) {
     const service = await launch(dir, sounds);
-    service.listRestoredAwaitingQuestions();
+    service.getForegroundTaskActivity();
     await settleAsyncReads();
     return service;
   }
@@ -10272,5 +10277,58 @@ describe('async questions handed off across a restart', () => {
     service.noteAskUserFollowUp('s1', 'user-1');
     expect(changed).not.toHaveBeenCalled();
     expect(service.getForegroundTaskActivity()).toEqual(before);
+  });
+
+  it('still hands off unread results when the question list cannot be read', async () => {
+    const dir = await quitAsking({ asking: false, unread: true, source: () => { throw new Error('No active question session'); } });
+    const service = await restart(dir);
+    await vi.waitFor(() => expect(view(service)).toEqual({ waitingCount: 0, unreadCount: 1, runningCount: 0, restored: [] }));
+  });
+
+  it('restores a question on a task whose model runs elsewhere, up to a day', async () => {
+    const service = await restart(await quitAsking({ minutes: 0 }));
+    expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+    expect(until(service)).toBeGreaterThan(Date.now() + 23 * 3_600_000);
+  });
+
+  it('does not extend the deadline when the result was viewed long before quitting', async () => {
+    const service = await restart(await quitAsking({
+      quitAfterMs: 30 * 60_000, source: () => [{ sessionId: 's1', minutes: 120 }, { sessionId: 'unknown', minutes: 120 }],
+    }));
+    expect(service.listRestoredAwaitingQuestions()).toEqual(['s1']);
+    expect(until(service)).toBeLessThanOrEqual(Date.now() + 120 * 60_000);
+  });
+
+  it('leaves muted, hidden and snoozed tasks out of the phone count but keeps the sidebar list', async () => {
+    const muted = await restart(await quitAsking());
+    mocks.isSessionNotificationsMutedSync.mockImplementation((id: string) => id === 's1');
+    try {
+      expect(view(muted)).toMatchObject({ waitingCount: 0, restored: ['s1'] });
+    } finally {
+      mocks.isSessionNotificationsMutedSync.mockReturnValue(false);
+    }
+    const hidden = await restart(await quitAsking());
+    hidden.setSidebarVisibility({ hiddenSessionIds: ['s1'], knownSessionIds: ['s1'], fallbackRules: { hideAutomations: false, hideTaskCreated: false, hideTeammates: false } });
+    expect(view(hidden)).toMatchObject({ waitingCount: 0, restored: ['s1'] });
+    const dir = await quitAsking();
+    const later = new Date(Date.now() + 3_600_000).toISOString();
+    mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task', snoozedUntil: later, snoozedAt: new Date().toISOString() } as never);
+    expect(view(await restart(dir))).toMatchObject({ waitingCount: 0, restored: ['s1'] });
+  });
+
+  it('refreshes the phone once the restored task title is known', async () => {
+    const dir = await quitAsking();
+    let release!: () => void;
+    mocks.getSessionRowSnapshot.mockImplementation(() => new Promise((resolve) => {
+      release = () => resolve({ status: 'active', title: 'Weekly report', archivedAt: null } as never);
+    }) as never);
+    const service = await restart(dir);
+    service.getForegroundTaskActivity();
+    const changed = vi.fn();
+    service.subscribeTaskOverview(changed);
+    release();
+    await settleAsyncReads();
+    expect(changed).toHaveBeenCalled();
+    expect(service.getForegroundTaskActivity().selected).toMatchObject({ sessionId: 's1', title: 'Weekly report' });
   });
 });

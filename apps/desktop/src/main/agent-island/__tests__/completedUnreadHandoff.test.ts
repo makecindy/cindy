@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ownerScopedPath } from '../../dataOwnerPath.js';
 import {
+  collectPendingAsyncQuestions,
   handOffCompletedUnread,
   registerCompletedUnreadHandoff,
   takeCompletedUnreadHandoff,
@@ -156,6 +157,24 @@ describe('completed unread handoff file', () => {
       writeCompletedUnreadHandoff(dir, 'owner-a', [], [question('s1')]);
       expect(takeUnreadHandoff(dir, 'owner-b', NOW).awaitingQuestions).toEqual([]);
       expect(takeUnreadHandoff(dir, 'owner-a', NOW).awaitingQuestions).toEqual([question('s1')]);
+    });
+
+    it('collects pending questions per session, skipping one that cannot be read and keeping tasks run elsewhere', () => {
+      const session = (id: string, over: Record<string, unknown> = {}, questions = [{ status: 'pending' }]) => ({
+        id, agentKind: 'codex', getStatus: () => 'active', manageAsyncUserQuestions: () => ({ questions }), ...over,
+      });
+      expect(collectPendingAsyncQuestions([
+        session('closing', { manageAsyncUserQuestions: () => { throw new Error('No active question session'); } }),
+        session('stopped', { getStatus: () => 'closed' }),
+        session('answered', {}, [{ status: 'answer_in_flight' }]),
+        session('local'),
+        session('remote-host', { remoteHostId: 'host-1' }),
+        session('remote-device', { agentDeviceId: 'device-1' }),
+      ] as unknown as Parameters<typeof collectPendingAsyncQuestions>[0], () => 120)).toEqual([
+        { sessionId: 'local', minutes: 120 },
+        { sessionId: 'remote-host', minutes: 0 },
+        { sessionId: 'remote-device', minutes: 0 },
+      ]);
     });
   });
 });

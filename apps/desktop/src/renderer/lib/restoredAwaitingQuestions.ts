@@ -2,8 +2,8 @@ import { useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 let restored = { owner: getDataOwnerGeneration(), ids: new Set<string>() };
-const listeners = new Set<() => void>();
 let started = false;
+const listeners = new Set<() => void>();
 
 function refresh(): void {
   const owner = getDataOwnerGeneration();

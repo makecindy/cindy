@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import type { Session } from '@cindy/maker-core';
 import { ownerScopedPath } from '../dataOwnerPath.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 
@@ -8,10 +9,7 @@ export interface CompletedUnreadHandoffEntry {
   completedAt: number;
 }
 
-export interface AwaitingQuestionHandoffEntry {
-  sessionId: string;
-  until: number;
-}
+export type AwaitingQuestionHandoffEntry = { sessionId: string; until: number };
 
 const HANDOFF_FILENAME = 'completed-unread-handoff.json';
 const HANDOFF_VERSION = 1;
@@ -22,6 +20,17 @@ let writer: (() => void) | null = null;
 let awaitingQuestionSource = (): { sessionId: string; minutes: number }[] => [];
 export const registerAwaitingQuestionSource = (source: typeof awaitingQuestionSource) => { awaitingQuestionSource = source; };
 export const listPendingAsyncQuestions = () => awaitingQuestionSource();
+
+type QuestionSession = Pick<Session, 'id' | 'agentKind' | 'remoteHostId' | 'agentDeviceId' | 'getStatus' | 'manageAsyncUserQuestions'>;
+
+export function collectPendingAsyncQuestions(sessions: readonly QuestionSession[], windowMinutes: (agentKind?: string) => number) {
+  return sessions.flatMap((session) => {
+    try {
+      if (session.getStatus() !== 'active' || !session.manageAsyncUserQuestions({ action: 'list' }).questions?.some((q) => q.status === 'pending')) return [];
+    } catch { return []; }
+    return [{ sessionId: session.id, minutes: session.remoteHostId || session.agentDeviceId ? 0 : windowMinutes(session.agentKind) }];
+  });
+}
 
 export function registerCompletedUnreadHandoff(write: () => void): () => void {
   writer = write;

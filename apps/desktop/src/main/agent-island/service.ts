@@ -1895,10 +1895,12 @@ export class AgentIslandService {
       }
       const now = Date.now();
       const awaiting = new Map(this.restoredAwaitingQuestions);
-      for (const { sessionId, minutes } of listPendingAsyncQuestions()) {
+      let pending: ReturnType<typeof listPendingAsyncQuestions> = [];
+      try { pending = listPendingAsyncQuestions(); } catch (err) { log.warn('async question handoff list failed', { error: String(err) }); }
+      for (const { sessionId, minutes } of pending) {
         const session = this.state.sessions.get(sessionId);
-        const from = !session || session.running ? now : session.lastActivityAt;
-        if (!isOrcaWorkerForActivity(sessionId)) awaiting.set(sessionId, Math.min(minutes > 0 ? from + minutes * 60_000 : Infinity, now + 86_400_000));
+        const from = session?.running ? now : session?.lastActivityAt;
+        if (from !== undefined && !isOrcaWorkerForActivity(sessionId)) awaiting.set(sessionId, Math.min(minutes > 0 ? from + minutes * 60_000 : Infinity, now + 86_400_000));
       }
       writeCompletedUnreadHandoff(scope.userDataDir, scope.ownerId, entries, [...awaiting]
         .flatMap(([sessionId, until]) => until > now && !this.archivedSessionIds.has(sessionId) ? [{ sessionId, until }] : []));
@@ -1922,15 +1924,23 @@ export class AgentIslandService {
   }
 
   listRestoredAwaitingQuestions(): string[] {
-    this.ensureManualUnreadHydrated();
-    return [...this.restoredAwaitingQuestions].flatMap(([sessionId, until]) => until > Date.now() ? [sessionId] : []);
+    return this.restoredAwaitingRows(Date.now()).map(({ sessionId }) => sessionId);
   }
 
   restoredAwaitingQuestionTasks(): StartupInterruptedTask[] {
-    return this.listRestoredAwaitingQuestions().map((sessionId) => {
+    const now = Date.now();
+    const rows = this.restoredAwaitingRows(now).filter(({ sessionId }) => this.inboxFacts.get(sessionId)?.facts
+      && !isLocalActivitySuppressed(sessionId) && !this.isLocalSessionSidebarHidden(sessionId, { phase: 'needs-interaction', attention: true }));
+    return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now).map(({ sessionId, title }) => {
       if (!this.metadataCache.has(sessionId)) this.ensureMetadata(sessionId);
-      return { sessionId, title: this.metadataCache.get(sessionId)?.title ?? '', startedAt: 0, direct: true, interruptions: [[sessionId, 0]] };
+      return { sessionId, title, startedAt: 0, direct: true, interruptions: [[sessionId, 0]] };
     });
+  }
+
+  private restoredAwaitingRows(now: number): AgentIslandSessionSnapshot[] {
+    this.ensureManualUnreadHydrated();
+    return [...this.restoredAwaitingQuestions].flatMap(([sessionId, until]) => until <= now ? [] : [{ sessionId, phase: 'needs-interaction',
+      attention: true, lastActivityAt: until, title: this.metadataCache.get(sessionId)?.title ?? '' } as AgentIslandSessionSnapshot]);
   }
 
   private scheduleRestoredAwaitingExpiry(): void {
@@ -2109,7 +2119,7 @@ export class AgentIslandService {
     });
     const sidebarChanged = this.syncSidebarVisibilityState();
     if (!patched && !sidebarChanged) {
-      if (this.state.remoteUnreadTerminals.has(sessionId)) this.notifyTaskOverview();
+      if (this.state.remoteUnreadTerminals.has(sessionId) || this.restoredAwaitingQuestions.has(sessionId)) this.notifyTaskOverview();
       return;
     }
     if (companion?.groupId && this.state.sessions.get(sessionId)?.phase === 'completed') {
@@ -2458,7 +2468,7 @@ export class AgentIslandService {
         ? [{ ...row, title: meta.title ?? '', ...(meta.agentKind ? { agentKind: meta.agentKind } : {}) }] : [];
     });
     const rows = [...buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections()), ...restored];
-    this.refreshInboxFacts(rows, now);
+    this.refreshInboxFacts([...rows, ...this.restoredAwaitingRows(now)], now);
     return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now)
       .filter((row) => !restored.includes(row) || this.inboxFacts.get(row.sessionId)?.facts);
   }
