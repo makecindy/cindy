@@ -104,6 +104,10 @@ function isLegacyUnsupportedDaemonOpError(error: unknown): boolean {
   );
 }
 
+function isDesktopLockUnavailable(error: unknown): boolean {
+  return error instanceof Error && error.message === 'DESKTOP_LOCK_UNAVAILABLE';
+}
+
 export function mergeStandbyCapabilities(
   result: unknown,
   platform: NodeJS.Platform,
@@ -578,12 +582,12 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       if (!deps.isAuthorized(peer)) throw new Error('DESKTOP_DISABLED');
       syncEmbeddedKind();
       const targetPeer = parsed.peerDeviceId;
-      cancel(targetPeer);
       const wantLock = parsed.lockScreen === true;
       const stopPayload = {
         op: 'forceStop' as const,
         ...(targetPeer ? { peerDeviceId: targetPeer } : {}),
       };
+      const lockPayload = { ...stopPayload, lockScreen: true as const };
       let totalStopped = 0;
       let locked = false;
       const embeddedBeforePeer = deps.embeddedPeer();
@@ -596,65 +600,116 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
         daemonBefore && (!targetPeer || daemonBefore.peer === targetPeer),
       );
 
-      if (wantLock && daemonTargeted && service?.isDesktopStandby) {
+      const daemonCandidate = Boolean(
+        service?.isDesktopStandby && (!targetPeer || !daemonBefore || daemonTargeted),
+      );
+      const embeddedLockFailure = { error: null as unknown };
+      const daemonLockFailure = { error: null as unknown };
+      let daemonLegacyLockFailure = false;
+      let embeddedLockedByForce = false;
+      let daemonLockedByForce = false;
+      const recordEmbedded = (reply: RemoteDesktopForceStopReply | null) => {
+        if (!reply) return;
+        totalStopped += reply.stopped;
+        if (reply.stopped > 0 && embeddedBeforePeer) rememberBounded(displacedPeers, embeddedBeforePeer);
+      };
+      const stopEmbedded = async (payload: unknown): Promise<void> => {
+        recordEmbedded(parseRemoteDesktopForceStopReply(
+          await deps.requestEmbedded(peer, payload, source),
+        ));
+      };
+      const recordDaemonDisplaced = (
+        active: { lease: string; peer: string; leases?: string[] } | null,
+      ) => {
+        if (!active || (targetPeer && active.peer !== targetPeer)) return;
+        const leases = active.leases?.length ? active.leases : [active.lease];
+        for (const leaseId of leases) {
+          rememberBounded(displacedDaemonLeases, leaseId);
+          markDaemonLeaseInactive(leaseId);
+        }
+        if (service) removePendingDaemonLeases(service, leases);
+        rememberBounded(displacedPeers, active.peer);
+      };
+      const stopDaemon = async (
+        payload: unknown,
+        activeBefore: { lease: string; peer: string; leases?: string[] } | null,
+      ): Promise<RemoteDesktopForceStopReply | null> => {
+        if (!service?.isDesktopStandby) return null;
+        const reply = parseRemoteDesktopForceStopReply(
+          await service.requestDesktop(peer, payload),
+        );
+        if (reply) totalStopped += reply.stopped;
+        recordDaemonDisplaced(activeBefore ?? activeDaemonSession(service));
+        return reply;
+      };
+      const embeddedFirst = embeddedTargeted || !daemonCandidate;
+
+      if (!wantLock) cancel(targetPeer);
+      if (wantLock && embeddedFirst) {
         try {
-          await service.requestDesktop(peer, { op: 'lockScreen' });
+          await stopEmbedded(lockPayload);
+          locked = true;
+          embeddedLockedByForce = true;
+        } catch (error) {
+          if (isDesktopLockUnavailable(error)) embeddedLockFailure.error = error;
+          else throw error;
+        }
+      }
+      if (wantLock && !locked && daemonCandidate) {
+        try {
+          const reply = await stopDaemon(lockPayload, daemonBefore);
+          if (reply?.locked === true) {
+            locked = true;
+            daemonLockedByForce = true;
+          }
+          else daemonLockFailure.error = new Error('DESKTOP_LOCK_UNAVAILABLE');
+        } catch (error) {
+          if (isDesktopLockUnavailable(error)) daemonLockFailure.error = error;
+          else if (isLegacyUnsupportedDaemonOpError(error)) daemonLegacyLockFailure = true;
+          else throw error;
+        }
+      }
+      if (wantLock && !locked && daemonCandidate && !embeddedFirst) {
+        try {
+          if (embeddedTargeted) {
+            await stopEmbedded(lockPayload);
+            embeddedLockedByForce = true;
+          } else {
+            await deps.requestEmbedded(peer, { op: 'lockScreen' }, source);
+          }
           locked = true;
         } catch (error) {
-          if (!isLegacyUnsupportedDaemonOpError(error)) throw error;
+          if (!isDesktopLockUnavailable(error)) throw error;
+          throw daemonLockFailure.error ?? error;
         }
       }
-      if (wantLock && embeddedTargeted) {
-        await deps.requestEmbedded(peer, { op: 'lockScreen' }, source);
-        locked = true;
+      if (wantLock && !locked) {
+        throw embeddedLockFailure.error ?? daemonLockFailure.error ?? new Error('DESKTOP_LOCK_UNAVAILABLE');
       }
+      if (wantLock) cancel(targetPeer);
 
-      const embeddedReply = parseRemoteDesktopForceStopReply(
-        await deps.requestEmbedded(peer, stopPayload, source),
-      );
-      if (embeddedReply) {
-        totalStopped += embeddedReply.stopped;
-        if (embeddedReply.stopped > 0 && embeddedBeforePeer) {
-          rememberBounded(displacedPeers, embeddedBeforePeer);
-        }
+      if (!embeddedLockedByForce) {
+        await stopEmbedded(stopPayload);
       }
-      if (service?.isDesktopStandby) {
-        const recordDaemonDisplaced = (
-          active: { lease: string; peer: string; leases?: string[] } | null,
-        ) => {
-          if (!active || (targetPeer && active.peer !== targetPeer)) return;
-          const leases = active.leases?.length ? active.leases : [active.lease];
-          for (const leaseId of leases) {
-            rememberBounded(displacedDaemonLeases, leaseId);
-            markDaemonLeaseInactive(leaseId);
+      if (service?.isDesktopStandby && daemonCandidate && !daemonLockedByForce) {
+        if (daemonLegacyLockFailure) {
+          const active = await resolveActiveDaemonSession(service).catch(() => null);
+          if (active && (!targetPeer || active.peer === targetPeer)) {
+            await stopDaemonForTakeover(service, active);
+            totalStopped += active.leases?.length ?? 1;
           }
-          removePendingDaemonLeases(service, leases);
-          rememberBounded(displacedPeers, active.peer);
-        };
-        try {
-          const daemonReply = parseRemoteDesktopForceStopReply(
-            await service.requestDesktop(peer, stopPayload),
-          );
-          if (daemonReply) {
-            totalStopped += daemonReply.stopped;
-            if (daemonReply.locked === true) locked = true;
-          }
-          recordDaemonDisplaced(daemonBefore ?? activeDaemonSession(service));
-        } catch (error) {
-          if (isLegacyUnsupportedDaemonOpError(error)) {
+        } else {
+          try {
+            await stopDaemon(stopPayload, daemonBefore);
+          } catch (error) {
+            if (!isLegacyUnsupportedDaemonOpError(error)) throw error;
             const active = await resolveActiveDaemonSession(service).catch(() => null);
             if (active && (!targetPeer || active.peer === targetPeer)) {
               await stopDaemonForTakeover(service, active);
               totalStopped += active.leases?.length ?? 1;
             }
-          } else {
-            throw error;
           }
         }
-      }
-      if (wantLock && !locked) {
-        await deps.requestEmbedded(peer, { op: 'lockScreen' }, source);
-        locked = true;
       }
       deps.onOverlaySync();
       return {

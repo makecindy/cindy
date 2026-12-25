@@ -359,6 +359,12 @@ export class RemoteDesktopController {
       }
     }
   }
+  private clearUserStopped(peer: string, lease: string): void {
+    const stopped = this.userStopped.get(peer);
+    if (!stopped) return;
+    stopped.delete(lease);
+    if (stopped.size === 0) this.userStopped.delete(peer);
+  }
   private markCoveredExit(peer: string, lease: string): void {
     if (!this.isUserStoppedLease(peer, lease)) return;
     let covers = this.coveredExits.get(peer);
@@ -955,6 +961,8 @@ export class RemoteDesktopController {
       this.stoppingLocked = false;
       this.forceStopCancelledCover = false;
       this.locking = true;
+      let protectedSuccessfully = false;
+      const preserveOnLockFailure = reason === 'remote-force-stop';
       const cancellation = new AbortController();
       this.lockAbort = cancellation;
       const guardPeer = caller?.peer ?? active.peer;
@@ -983,14 +991,18 @@ export class RemoteDesktopController {
         .then((outcome) => {
           covered = outcome === 'covered';
           this.stoppingLocked = !covered;
+          protectedSuccessfully = true;
         })
         .finally(async () => {
           const allowCoveredExit = !this.forceStopCancelledCover;
           this.stopping = null;
           this.lockAbort = null;
           this.locking = false;
-          if (allActive.some((item) => this.hasActiveLease(item)))
+          if ((!preserveOnLockFailure || protectedSuccessfully) && allActive.some((item) => this.hasActiveLease(item)))
             await this.stop(active.peer, false, reason);
+          if (preserveOnLockFailure && !protectedSuccessfully) {
+            for (const item of allActive) this.clearUserStopped(item.peer, item.lease);
+          }
           if (
             covered &&
             allowCoveredExit &&
@@ -1770,10 +1782,16 @@ export class RemoteDesktopController {
         || (this.starting && (!targetPeer || this.startingPeer === targetPeer))
         || (this.startQueuePending > 0 && (!targetPeer || this.startQueuePeer === targetPeer))
       ) {
-        await this.stop(targetPeer, false, 'remote-force-stop');
+        if (request.lockScreen === true) {
+          await this.lockStandalone(peer, session);
+          await this.stop(targetPeer, false, 'remote-force-stop');
+        } else {
+          await this.stop(targetPeer, false, 'remote-force-stop');
+        }
+      } else if (request.lockScreen === true) {
+        await this.lockStandalone(peer, session);
       }
       if (request.lockScreen === true) {
-        await this.lockStandalone(peer, session);
         return { stopped: 0, locked: true } satisfies RemoteDesktopForceStopReply;
       }
       return { stopped: 0 } satisfies RemoteDesktopForceStopReply;

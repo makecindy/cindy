@@ -4134,6 +4134,28 @@ describe('multi-display concurrent leases', () => {
     expect(lockScreen).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the active privacy screen until forceStop has completed the OS lock', async () => {
+    const h = harness();
+    const stopPrivacyScreen = vi.fn();
+    const lockScreen = vi.fn(async () => {
+      expect(stopPrivacyScreen).not.toHaveBeenCalled();
+    });
+    h.deps.lockScreen = lockScreen;
+    h.deps.privacyScreen = vi.fn(async () => {});
+    h.deps.stopPrivacyScreen = stopPrivacyScreen;
+
+    const { lease } = await h.start();
+    await h.controller.request('phone', { op: 'control', lease, enabled: true });
+    await h.controller.request('phone', { op: 'privacyScreen', lease, enabled: true });
+    await expect(h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true }))
+      .resolves.toEqual({ stopped: 1, locked: true });
+    expect(lockScreen).toHaveBeenCalledOnce();
+    expect(stopPrivacyScreen).toHaveBeenCalledOnce();
+    expect(lockScreen.mock.invocationCallOrder[0]).toBeLessThan(
+      stopPrivacyScreen.mock.invocationCallOrder[0],
+    );
+  });
+
   it('blocks start during standalone lockScreen, aborts standalone lock on revocation, and cancels in-flight start on forceStop', async () => {
     const h = harness();
     let releaseLock!: () => void;
