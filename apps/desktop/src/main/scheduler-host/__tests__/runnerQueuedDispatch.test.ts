@@ -1477,6 +1477,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(failed).toMatchObject({ id: 'missing', sessionId: SESSION_ID, status: 'failed' });
     expect(scheduleFailureMessageKey({ ...failed, runId: failed.id })).toBe('modelCatalogUnconfirmed');
     expect(failed.errorMsg).not.toMatch(/没有开放|重新选择/);
+    expect(failed.errorMsg).not.toContain('重新选择模型');
     view = engine;
     await complete('after');
     expect(queue.enqueueCalls.map(call => call.origin.runId)).toEqual(['before', 'after']);

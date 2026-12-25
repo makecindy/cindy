@@ -442,3 +442,8 @@ export function getImOrchestrator(channel: string): ImOrchestrator | undefined {
 export function listImOrchestrators(): ImOrchestrator[] {
   return Array.from(registry.values());
 }
+
+export function hasPendingImSessionInput(sessionId: string): boolean {
+  return Array.from(registry.values()).some(({ turnRunner }) =>
+    turnRunner.hasPendingSessionInput?.(sessionId) === true);
+}
