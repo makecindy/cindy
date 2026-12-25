@@ -1,10 +1,3 @@
-/**
- * Regression for the circular import through the provider-share availability policy.
- * The adjacent settings and remote-model tests stub the policy or its transport,
- * so they cannot exercise the production import order. Keep the policy import first.
- * Unit: the two public save operations must reject when the share registry is
- * unreadable. An isolated temporary profile replaces any real account data.
- */
 import '../providerShareAvailabilityPolicy.js';
 import { writeDeviceLinkSetting } from '../settings-store.desktop.js';
 import { remoteModelAccess } from '../remoteModelAccess.js';
@@ -27,7 +20,6 @@ beforeAll(async () => {
   vi.spyOn(app, 'getPath').mockImplementation((name) =>
     name === 'userData' ? tempProfile : originalGetPath(name));
   configureUserDataDir(tempProfile);
-  // Signed-out owner storage also uses the OS temp directory as a fallback.
   vi.spyOn(os, 'tmpdir').mockReturnValue(tempProfile);
 
   const registry = ownerScopedUserDataPath('provider-share-availability.json');

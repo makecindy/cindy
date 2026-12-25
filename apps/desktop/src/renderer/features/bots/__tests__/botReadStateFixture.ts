@@ -5,7 +5,6 @@ import { createBotReadStateStorage } from '../../../../main/maker-ipc/botReadSta
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { BotReadStateChanged, BotReadStateRequest } from '../../../../shared/botReadStateStorage';
 
-/** Real Main serial merge + atomic files, shared by independent renderer projections in unit tests. */
 export function botReadStateFixture() {
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-read-projection-'));
   const listeners = new Set<(event: BotReadStateChanged) => void>();
@@ -33,8 +32,6 @@ export function botReadStateFixture() {
     async settled() {
       do {
         await Promise.all([...pending]);
-        // Let the renderer's resolved IPC continuations enqueue the next batch
-        // before declaring the real Main/file fixture quiescent.
         await new Promise<void>(resolve => setImmediate(resolve));
       } while (pending.size);
     },

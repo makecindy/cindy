@@ -1,7 +1,3 @@
-// Integration tier: production Host tools, MCP server and browser router. Only
-// the extension transport/OS facts are faked; no real Chrome, input or credentials.
-// Regression: rebuilding a UI must not rebuild targets, and a stale owner must
-// not start or receive work. Missing platform ports never force another backend.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -79,9 +75,6 @@ test('new MCP attachment sees the same browser target without recreating the bac
   assert.equal(f.tools.clientHandoffReady, false);
 });
 
-// Integration, #9825 / architecture-invariants §5: the upstream Node platform
-// providers must also reach the plugin gateway. Existing tests only attached an
-// Agent client. One approved browser call must use that same retained target.
 test('plugin gateway and Agent attachment share the supplied Node browser provider', async t => {
   const f = await fixture(t);
   const ghost = { enabled: true, dir: '/fixture/browser', approvedHostToolGroups: ['browser'],
@@ -121,14 +114,33 @@ test('owner boundary drops an in-flight browser result and refuses later dispatc
   assert.equal(result.isError, true);
   assert.doesNotMatch(JSON.stringify(result), /private-result/);
   assert.equal((await tabs(a)).isError, true);
-  // This operation bypasses runtime.call: protecting only page dispatch leaves
-  // old MCP attachments able to mutate the new account's browser preferences.
   const switched = await a.callTool({ name: 'call_tool', arguments: {
     name: 'browser', args: { action: 'setBackend', backend: 'external' },
   } });
   assert.equal(switched.isError, true);
   assert.equal(f.settings.readBrowserBackendSettings().kind, 'user-browser');
   assert.equal(f.jobs.length, 1);
+});
+
+test('computer bridge forwards PNG bytes only for requested captures and accepts older replies', async t => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const requests = [];
+  const f = await fixture(t, 'user-browser', {
+    async call(op) {
+      requests.push(structuredClone(op));
+      return { capture_id: 'frame', screenshot_file_path: 'desktop.png', ...(requests.length === 1 ? { managedPng: png } : {}) };
+    },
+  });
+  const client = f.tools.providers.find(p => p.name === 'cindy_computer').toHostTools({ sessionId: 'task-a', agentKind: 'codex' });
+  t.after(() => client.close());
+  for (const include_screenshot of [true, true, false]) {
+    const result = await client.call('get_window_state', { pid: 42, window_id: 7, include_screenshot });
+    assert.equal(result.content.length, requests.length === 1 ? 2 : 1);
+    assert.equal(JSON.parse(result.content[0].text).data.capture_id, 'frame');
+    assert.ok(!result.content[0].text.includes(png));
+    if (requests.length === 1) assert.deepEqual(result.content[1], { type: 'image', mimeType: 'image/png', data: png });
+  }
+  assert.deepEqual(requests.map(op => op.includeManagedPng), [true, true, undefined]);
 });
 
 test('computer OS worker is lazy, shared across attachments and disposed only by Host', async t => {
@@ -163,15 +175,11 @@ test('Host refuses foreground and background writes before opening a native driv
 });
 
 
-// Production closeSession previously cleaned only an unused Host-side driver.
-// A delegated task must release its actual client session, and an old account
-// must not send cleanup into the new account's executor.
 test('delegated computer cleanup never waits for or reaches a replacement client', async t => {
   const gate = createPlatformClientHandoff({ assertCurrent() {} });
   t.after(() => gate.close());
   const calls = [];
   const f = await fixture(t, 'user-browser', gate);
-  // No client, no computer use: close is a no-op, not an undispatched request.
   await f.tools.closeSession('unused');
   assert.equal(gate.status().waiting, 0);
   const identity = { id: 'client-a', pid: 42 };
@@ -192,29 +200,26 @@ test('delegated computer cleanup never waits for or reaches a replacement client
   await assert.rejects(f.tools.closeSession('new-account-task'), /OWNER_CHANGED/);
 });
 
-// Real service + production browser controller/MCP. A settings response must
-// change the executor used by the very next task, not just a settings file.
 test('Host browser settings change the active task backend and reject stale owners', async t => {
   const f = await fixture(t, 'rsb-webview');
   const service = createHostService({ browserBackend: (handler, payload) => f.tools.browserSettings[handler](undefined, payload) });
   const a = await f.client('settings-task');
   const before = await tabs(a);
   assert.match(JSON.stringify(before), /persistent embedded browser is not connected/);
-  const state = () => service('/api/browser-backend/get-state');
+  const native = { trustedNativeClient: true };
+  const state = () => service('/api/browser-backend/get-state', {}, native);
   assert.equal((await state()).body.active, 'rsb-webview');
-  await assert.rejects(service('/api/browser-backend/set-kind', { kind: 'invalid' }));
-  const changed = await service('/api/browser-backend/set-kind', { kind: 'user-browser' });
+  await assert.rejects(service('/api/browser-backend/set-kind', { kind: 'invalid' }, native));
+  const changed = await service('/api/browser-backend/set-kind', { kind: 'user-browser' }, native);
   assert.deepEqual(changed.body, { ok: true, active: 'user-browser' });
   assert.equal((await state()).body.active, 'user-browser');
   assert.equal((await tabs(a)).isError, false);
   assert.equal(f.jobs.length, 1);
   f.stale();
-  await assert.rejects(service('/api/browser-backend/set-kind', { kind: 'external' }), /OWNER_CHANGED/);
+  await assert.rejects(service('/api/browser-backend/set-kind', { kind: 'external' }, native), /OWNER_CHANGED/);
   assert.equal(createBrowserBackendSettingsStore(() => f.profileDir).readBrowserBackendSettings().kind, 'user-browser');
 });
 
-// Production controller + dispatch gate: switching backend disposes its actual
-// executor, and disconnect/replacement never redirects disposal into a new one.
 test('embedded backend disposal follows the executing window without waiting for replacements', async t => {
   const gate = createPlatformClientHandoff({ assertCurrent() {} });
   t.after(() => gate.close());
@@ -238,8 +243,6 @@ test('embedded backend disposal follows the executing window without waiting for
   assert.equal(gate.status().waiting, 0);
 });
 
-// Same production gate for actions and probes: disposal must revoke every
-// pending generation before an attach/resume can wake it (old code replayed it).
 for (const frozen of [false, true]) for (const probe of [false, true]) {
   test(`disposed browser generation cannot dispatch after ${frozen ? 'resume' : 'attach'} (${probe ? 'probe' : 'call'})`, { timeout: 5000 }, async t => {
     const gate = createPlatformClientHandoff({ assertCurrent() {} });

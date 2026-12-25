@@ -16,7 +16,6 @@ vi.mock('../../appSessionState', () => ({
   getActiveAppSession: () => ({ dataOwnerId: ownerScope.key.split(':')[0] }),
 }));
 
-// Existing group-window tables and real SQL exercise restart persistence, not a mocked cursor map.
 const migrations = ['0083_', '0086_', '0087_', '0088_', '0136_'].map(prefix => {
   const dir = path.resolve(__dirname, '../../../../drizzle');
   return fs.readFileSync(path.join(dir, fs.readdirSync(dir).find(name => name.startsWith(prefix))!), 'utf8');
@@ -25,8 +24,6 @@ let sqlite: InstanceType<typeof Database>;
 beforeEach(() => { ownerScope.key = 'owner-1'; sqlite = new Database(':memory:'); sqlite.exec(migrations); db.drizzle = drizzle(sqlite); });
 afterEach(() => sqlite.close());
 
-// db tier: real prepare/commit projection and SQLite migrations. Old adapter tests covered only the speaker line, not recent unmentioned
-// history, exact quotes, attachment budgets or acceptance cursor. Minimal inputs exercise those separate results.
 const message = (id: string, text = `message ${id}`): DiscordHistoryMessage => ({ id, text, channelId: '30', timestamp: 1794268800000, author: { id: '4', name: 'Member', bot: false }, attachments: [], contentUnavailable: false });
 const event = (id = '10'): IMMessageEvent => ({ channelName: 'discord', contextId: '2', senderId: 'g/1/20/30', chatId: '30', messageId: `30|${id}`, text: 'summarize', speaker: { id: '1', name: 'Owner', isOwner: true }, attachments: [], unsupported: [], raw: {} });
 function setup(messages: DiscordHistoryMessage[]) {

@@ -1,12 +1,3 @@
-/**
- * Magic 重命名的消息筛选纯逻辑。
- *
- * 标题素材不能按数据库里的原始消息行数截取：一个 agent turn 可能落下很多条
- * assistant 施工播报，最后一条才是正式答复。这里按 user 边界分组，并优先使用
- * host 写入的 turn 完成标记；没有任何完成标记的老数据才退化为该组最后一条顶层
- * assistant。
- */
-
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 
 export interface TitleMessageCandidate {
@@ -14,7 +5,6 @@ export interface TitleMessageCandidate {
   text: string;
   createdAt: number | null;
   rowid: number;
-  /** Persisted tool_use/tool_result id, used to disambiguate legacy parentUuid. */
   toolUseId?: string | null;
   agentMeta: Record<string, unknown> | null;
 }
@@ -32,11 +22,6 @@ function hasNonEmptyString(value: unknown): boolean {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
-/**
- * Claude subagent assistant rows carry an explicit tool parent and are not
- * top-level answers. Unknown legacy `parentUuid` values are retained because
- * they may be transcript links rather than subagent edges.
- */
 export function isTopLevelTitleAssistant(
   meta: Record<string, unknown> | null,
   knownToolUseIds: ReadonlySet<string> = new Set(),
@@ -48,7 +33,6 @@ export function isTopLevelTitleAssistant(
   return !knownToolUseIds.has(parentUuid) && !isSubagentParentToolUseId(parentUuid);
 }
 
-/** Host writes one of these fields when a real SDK turn reaches its terminal boundary. */
 export function hasTitleTurnBoundaryMeta(meta: Record<string, unknown> | null): boolean {
   if (!meta) return false;
   return (
@@ -59,7 +43,6 @@ export function hasTitleTurnBoundaryMeta(meta: Record<string, unknown> | null): 
   );
 }
 
-/** Equivalent terminal signals used by the renderer's turn-final selection. */
 export function isTitleTurnCompleted(meta: Record<string, unknown> | null): boolean {
   if (!meta) return false;
   if (Object.prototype.hasOwnProperty.call(meta, 'turnCompleted')) {
@@ -78,7 +61,6 @@ export function isTitleTurnCompleted(meta: Record<string, unknown> | null): bool
   return meta.turnUsageDetails !== undefined;
 }
 
-/** System/status cards are not useful conversation subjects even if they have text. */
 function isInternalTitleAssistant(meta: Record<string, unknown> | null): boolean {
   if (!meta) return false;
   return (
@@ -91,13 +73,6 @@ function isInternalTitleAssistant(meta: Record<string, unknown> | null): boolean
   );
 }
 
-/**
- * 伙伴协作里**渲染成内联卡**的那两种行：委派锚点（空正文）与插话留痕。它们是对话
- * 的注解，不是对话内容，不该被拿去当标题或列表预览。
- *
- * 刻意不排除客座请求 / 客座结果 / 终态镜像：那三种带的是伙伴真正说的话，本来就是
- * 合法的会话主题证据，把它们一起挡掉会让「刚收到委派结果」的任务预览凭空变空。
- */
 function isBotCollaborationCardRow(meta: Record<string, unknown>): boolean {
   const collaboration = meta.botCollaboration;
   if (!collaboration || typeof collaboration !== 'object' || Array.isArray(collaboration)) {
@@ -107,12 +82,10 @@ function isBotCollaborationCardRow(meta: Record<string, unknown>): boolean {
   return role === 'delegation-request' || role === 'delegation-result' || role === 'interjection';
 }
 
-/** Only an explicit user send starts a new title turn; steer stays inside the current turn. */
 export function isTitleTurnBoundaryUser(meta: Record<string, unknown> | null): boolean {
   return meta?.delivery !== 'steer' && isVisibleTitleUser(meta);
 }
 
-/** Hidden host-authored continuation prompts are never user-visible title evidence. */
 export function isVisibleTitleUser(meta: Record<string, unknown> | null): boolean {
   return meta?.autoResume !== true;
 }
@@ -147,31 +120,18 @@ function pickTurnAssistant(
 
   const completed = assistants.filter((row) => isTitleTurnCompleted(row.agentMeta));
   if (completed.length > 0) {
-    // A background continuation can seal more than one assistant in one user turn. The
-    // latest sealed answer is the most useful title evidence and avoids reintroducing
-    // intermediate implementation narration.
     const last = completed[completed.length - 1];
     return { role: 'assistant', text: last.text, createdAt: last.createdAt, rowid: last.rowid };
   }
 
-  // New rows may have a UUID/usage payload on every progress message but only the final
-  // row has turnCompleted/turn usage metadata. Once such a boundary-aware row is present,
-  // an unsealed assistant is an in-flight progress update and must not enter the prompt.
   if (unsealedTurnIsInFlight || assistants.some((row) => hasTitleTurnBoundaryMeta(row.agentMeta))) {
     return null;
   }
 
-  // Pre-seal historical rows have no terminal marker at all. Preserve the old behavior
-  // for those sessions by taking the last top-level assistant in the user segment.
   const last = assistants[assistants.length - 1];
   return { role: 'assistant', text: last.text, createdAt: last.createdAt, rowid: last.rowid };
 }
 
-/**
- * Select recent effective title messages from chronologically ordered (or sortable) DB rows.
- * `limit` is a soft effective-message budget, not a raw-row cutoff. Complete
- * user/steer/assistant groups are kept intact, so one selected group may exceed it.
- */
 export function selectRecentTitleMessages(
   inputRows: readonly TitleMessageCandidate[],
   limit: number,
@@ -197,18 +157,11 @@ export function selectRecentTitleMessages(
     } else if (current) {
       current.assistants.push(row);
     } else {
-      // Imported/worker sessions can contain assistant rows without a visible
-      // user row. Keep them in an assistant-only group instead of dropping the
-      // entire session from Magic rename.
       current = { users: [], assistants: [row] };
     }
   }
   if (current) turns.push(current);
 
-  // Legacy data has no terminal metadata, while current persistence seals each
-  // finished turn. Only unsealed turns after the latest sealed boundary are
-  // treated as in-flight progress; older legacy turns retain their final-row
-  // fallback even when the same session later contains sealed data.
   let lastCompletedTurnIndex = -1;
   turns.forEach((turn, index) => {
     const hasCompletedAssistant = turn.assistants.some(
@@ -240,9 +193,6 @@ export function selectRecentTitleMessages(
     if (selected.length > 0) groups.push({ messages: selected });
   }
 
-  // Keep each user/assistant turn intact. Starting from the newest group means
-  // a long history can never leave an orphan Assistant at the front of the
-  // prompt merely because the raw message budget ended between turn members.
   const selectedGroups: EffectiveTitleGroup[] = [];
   let selectedCount = 0;
   for (let index = groups.length - 1; index >= 0; index -= 1) {

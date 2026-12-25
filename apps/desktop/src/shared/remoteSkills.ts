@@ -1,6 +1,5 @@
 import type { SkillhubCatalogScope } from './skillhubCatalog';
 
-/** Paths, registry internals and credentials never cross this projection. */
 export interface RemoteSkillItem {
   id: string;
   revision: string;
@@ -10,7 +9,6 @@ export interface RemoteSkillItem {
   scope: 'global' | 'project';
   project?: string;
   projectId?: string;
-  /** Basename only; the Host retains the absolute entry path. */
   entryFile?: string;
   engines: string[];
   enabled: boolean;
@@ -52,7 +50,6 @@ export interface RemoteSkillsSnapshot {
   market: RemoteSkillMarketItem[];
   nextCursor: string | null;
   marketUnavailable: boolean;
-  /** Absent on older Hosts. IDs authorize a choice, never a caller-supplied path. */
   projects?: RemoteSkillProject[];
 }
 export interface RemoteSkillProject {

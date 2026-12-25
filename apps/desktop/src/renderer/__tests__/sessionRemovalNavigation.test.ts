@@ -34,16 +34,14 @@ describe('pickSessionIdAfterRemoval', () => {
   });
 });
 
-// Unit regression for #11774: a task-only scan lost the teammate between two tasks.
-it('collects pending conversation destinations in their visible mixed order', () => {
+it('collects pending task destinations in visible display order', () => {
   const section = document.createElement('section');
   section.innerHTML = `
     <div data-sidebar-session-row="true" data-session-id="first"></div>
-    <div data-teammate-inbox-route="/bots/remote/studio/partner"></div>
-    <div hidden data-teammate-inbox-route="/bots/hidden"></div>
+    <div hidden data-sidebar-session-row="true" data-session-id="hidden"></div>
     <div data-sidebar-session-row="true" data-session-id="last"></div>`;
   expect([...getVisibleInboxTargets(section).values()]).toEqual([
-    { sessionId: 'first' }, { route: '/bots/remote/studio/partner' }, { sessionId: 'last' },
+    { sessionId: 'first' }, { sessionId: 'last' },
   ]);
   expect(getVisibleSidebarSessionIds(section)).toEqual(['first', 'last']);
 });
@@ -66,7 +64,9 @@ describe('getVisibleSidebarSessionIds', () => {
       expect(spy.mock.calls.filter(([node]) => node === group)).toHaveLength(1);
       expect(spy.mock.calls.filter(([node]) => node === root)).toHaveLength(1);
       group.style.opacity = '0';
+      spy.mockClear();
       expect(getVisibleSidebarSessionIds(root)).toEqual([]);
+      expect(spy.mock.calls.filter(([node]) => node !== group && node !== root && node !== document.body && node !== document.documentElement)).toHaveLength(0);
       group.style.opacity = '1';
       expect(getVisibleSidebarSessionIds(root)).toHaveLength(1000);
     } finally {

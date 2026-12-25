@@ -1,24 +1,98 @@
 import { VideoSitePreview } from '../VideoSitePreview';
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-owner' } }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: Record<string, string>) =>
+  key === 'richAnswer.rejection.line' ? `Line ${values?.line}` :
+  key === 'richAnswer.rejection.missing' ? `Missing ${values?.field}` :
   key === 'richAnswer.requestImageAgainMessage' ? `Show the existing image ${values?.name} (${values?.source}) again without generating a new image.` : key,
 }) }));
 import { RichAnswer } from '../RichAnswer';
 import type { RichNode } from '@cindy/maker-shared/rich-answer';
-afterEach(cleanup);
+const resizeCallbacks = new Map<Element, () => void>();
+afterEach(() => {
+  cleanup();
+  resizeCallbacks.clear();
+  vi.useRealTimers();
+});
 vi.stubGlobal(
   'ResizeObserver',
   class {
-    observe() {}
-    disconnect() {}
+    constructor(private readonly notify: () => void) {}
+    observe(element: Element) {
+      resizeCallbacks.set(element, this.notify);
+    }
+    unobserve(element: Element) {
+      if (resizeCallbacks.get(element) === this.notify) resizeCallbacks.delete(element);
+    }
+    disconnect() {
+      for (const [element, notify] of resizeCallbacks) {
+        if (notify === this.notify) resizeCallbacks.delete(element);
+      }
+    }
   },
 );
 const line = (seq: number, op: Record<string, unknown>) => JSON.stringify({ seq, ...op }) + '\n';
-// Tier 1: mount the production renderer; input identity/state must survive
-// streamed patches, the final marker, and message-list virtualization.
+it('locates a rejected create between readable components without enabling actions', () => {
+  const source =
+    line(1, { op: 'create', id: 'a', kind: 'text', props: { text: 'Visible first' } }) +
+    line(2, { op: 'create', id: 'bad', props: { text: 'Dropped' } }) +
+    line(3, { op: 'create', id: 'b', kind: 'text', props: { text: 'Visible last' } });
+  render(<RichAnswer source={source} stateKey="line-diagnostic" complete renderMarkdown={text => text} />);
+  expect(screen.getByText('Visible first')).toBeTruthy();
+  expect(screen.getByText('Visible last')).toBeTruthy();
+  expect(screen.queryByText('Dropped')).toBeNull();
+  expect(screen.getByRole('status').textContent).toContain('Line 2 · seq=2 · id=bad · Missing kind');
+  expect(screen.queryByRole('button')).toBeNull();
+});
+
+it('renders CSS-wrapped choices once and still measures their folding previews', () => {
+  vi.useFakeTimers();
+  const source =
+    line(1, { op: 'create', id: 'intro', kind: 'markdown', props: { text: 'Weekend' } }) +
+    line(2, { op: 'create', id: 'options', kind: 'grid', props: { columns: 2 } }) +
+    line(3, { op: 'create', id: 'walk', parent: 'options', kind: 'button', props: {
+      label: '按街区安排两天的步行路线，并列出沿途可以休息的地方', send: '按街区安排步行路线。',
+    } }) +
+    line(4, { op: 'create', id: 'map', parent: 'options', kind: 'button', props: { label: '只看地图', send: '显示路线地图。' } });
+  const renderMarkdown = vi.fn((text: string) => <span>{text}</span>);
+  const { container } = render(<RichAnswer source={source} complete stateKey="choices" renderMarkdown={renderMarkdown} />);
+  expect(renderMarkdown).toHaveBeenCalledTimes(1);
+  expect(resizeCallbacks.has(container.querySelector('[data-rich-answer]')!)).toBe(false);
+  const preview = screen.getByText('按街区安排步行路线。');
+  Object.defineProperty(preview, 'scrollHeight', { value: 80 });
+  act(() => {
+    resizeCallbacks.get(preview)!();
+    vi.advanceTimersToNextFrame();
+  });
+  expect(screen.getByRole('button', { name: 'richAnswer.showMore' })).toBeTruthy();
+  expect(renderMarkdown).toHaveBeenCalledTimes(1);
+});
+
+it.each(['$width', '\\u0024width'])('tracks %s when a stream adds a width expression', (ref) => {
+  vi.useFakeTimers();
+  const source = line(1, { op: 'create', id: 'size', kind: 'text', props: { text: 'Size' } });
+  const props = { stateKey: 'width', renderMarkdown: () => null };
+  const view = render(<RichAnswer {...props} source={source} complete={false} />);
+  const root = view.container.querySelector('[data-rich-answer]')!;
+  expect(resizeCallbacks.has(root)).toBe(false);
+  let width = 320;
+  Object.defineProperty(root, 'clientWidth', { get: () => width });
+  const patch = line(2, { op: 'patch', id: 'size', props: { value: { ref: '$width' } } });
+  view.rerender(<RichAnswer {...props} source={source + patch.replace('$width', ref)} complete />);
+  expect(screen.getByText('320')).toBeTruthy();
+  width = 720;
+  act(() => {
+    resizeCallbacks.get(root)!();
+    vi.advanceTimersToNextFrame();
+  });
+  expect(screen.getByText('720')).toBeTruthy();
+  view.rerender(<RichAnswer {...props} source={source} complete />);
+  expect(screen.getByText('Size')).toBeTruthy();
+  expect(resizeCallbacks.has(root)).toBe(false);
+});
+
 it('preserves edited controls through patches, finalization and remount', () => {
   const source =
     line(1, {
@@ -38,7 +112,6 @@ it('preserves edited controls through patches, finalization and remount', () => 
   view.rerender(<RichAnswer {...props} source={updated} complete={true} />);
   expect(screen.getByLabelText('Name')).toBe(input);
   expect((input as HTMLInputElement).value).toBe('Edited');
-  // Immediate reload must save the edit before the debounce fires.
   fireEvent(window, new Event('pagehide'));
   const saved = JSON.parse(localStorage.getItem('cindy.richAnswer.viewState.v1')!);
   expect(saved.entries.find(([key]: [string]) => key === 'test-owner:stream-state')[1].name).toBe(
@@ -72,8 +145,6 @@ it('routes image media through the host renderer without evaluating generated ma
   expect(screen.getByText('<script>throw 1</script>')).toBeTruthy();
 });
 
-// Unit, #9158: completed image nodes contained placeholders despite intact files.
-// Exercise the production component and send boundary, not a copied URL validator.
 it.each(['cindy-media://__SCALE__', 'cindy-media://__A2__', `cindy-media://blobs/${'a'.repeat(51)}.png`])(
   'explains the invalid image reference and requests redelivery only on a click: %s', async (src) => {
     const { SessionQuickSendProvider } = await import('../SessionQuickSendContext');
@@ -104,7 +175,6 @@ it.each(['cindy-media://__SCALE__', 'cindy-media://__A2__', `cindy-media://blobs
   },
 );
 
-// #9164 review: client-wallpaper is also served by the Desktop media protocol.
 it.each([
   `cindy-media://blobs/${'a'.repeat(64)}.png`,
   `cindy-media://client-wallpaper/${'a'.repeat(64)}.webp`,
@@ -121,8 +191,6 @@ it.each([
   expect(screen.getByText('Loaded image')).toBeTruthy();
   expect(renderMedia.mock.calls[0][0].props.src).toBe(src);
 });
-// Tier 1: a referenced result may arrive after its consumer in a live answer.
-// Pending/error states must not erase readable content or misrepresent a total.
 it('renders pending calculated references, resolves them and isolates invalid final values', () => {
   const first =
     line(1, {
@@ -152,8 +220,6 @@ it('renders pending calculated references, resolves them and isolates invalid fi
   expect(screen.getByText('Existing explanation')).toBeTruthy();
 });
 
-// Tier 1: the everyday chart acceptance showed an unlabeled polyline. A streamed
-// data patch must update its visible point values, category labels and accessible data.
 it('labels chart points in place and updates them when the model revises a value', () => {
   const source = line(1, {
     op: 'create',
@@ -201,8 +267,6 @@ it('labels chart points in place and updates them when the model revises a value
   );
 });
 
-// Tier 1: native icons must retain their text (including an unknown icon name),
-// without interpreting a model-supplied name as a resource or action.
 it('renders native icon explanations and keeps unknown icon text readable', () => {
   const source =
     line(1, {
@@ -233,8 +297,6 @@ it('renders native icon explanations and keeps unknown icon text readable', () =
   expect(screen.queryByRole('status')).toBeNull();
 });
 
-// Tier 1: model-selected visuals must survive a streamed patch; invalid SVG
-// content must never introduce executable/remote elements into the DOM.
 it('renders model styling and vector geometry and applies a local visual patch', () => {
   const source =
     line(1, {
@@ -275,6 +337,19 @@ it('renders model styling and vector geometry and applies a local visual patch',
   expect(screen.getByText('自由排版').style.color).toBe('var(--error-fg)');
 });
 
+it('keeps range styling and updates the displayed value and suffix with the keyboard', () => {
+  const source = line(1, {
+    op: 'create', id: 'volume', kind: 'range',
+    props: { label: 'Volume', min: 10, step: 5, suffix: '%', style: { fontSize: 18 } },
+  });
+  render(<RichAnswer source={source} complete stateKey="volume" renderMarkdown={(text) => <span>{text}</span>} />);
+
+  const slider = screen.getByRole('slider', { name: 'Volume' });
+  expect(screen.getByText('10%').closest<HTMLElement>('[style*="font-size"]')?.style.fontSize).toBe('18px');
+  fireEvent.keyDown(slider, { key: 'ArrowRight' });
+  expect(screen.getByText('15%')).toBeTruthy();
+});
+
 it('renders markdown with an empty style string without reporting incomplete content', () => {
   const source =
     line(1, { version: 1, op: 'create', id: 'stack', kind: 'stack' }) +
@@ -297,9 +372,6 @@ it('renders markdown with an empty style string without reporting incomplete con
   expect(screen.queryByText('richAnswer.incomplete')).toBeNull();
 });
 
-// Tier 1: real model output used a unitless line-height and stock data whose
-// dates became a vertical list whenever point values did not fit. Earlier
-// renderer tests only covered two points and did not exercise either failure.
 it('preserves line-height units and keeps dense chart dates on the plot axis', () => {
   const source =
     line(1, {
@@ -347,8 +419,6 @@ it('preserves line-height units and keeps dense chart dates on the plot axis', (
   expect(Math.max(...y) - Math.min(...y)).toBeGreaterThan(100);
 });
 
-// Unit: the user saw a failed <video> for a YouTube page. Mount the production
-// site preview; click-to-load, URL replacement and unmount must own the guest.
 it('loads a site player on demand, retains its source link and disposes it on replacement', () => {
   const view = render(<VideoSitePreview src="https://youtube.com/watch?v=glW1pXWebnY" title="Tutorial" />);
   expect(view.container.querySelector('webview')).toBeNull();
@@ -357,7 +427,6 @@ it('loads a site player on demand, retains its source link and disposes it on re
   const guest = view.container.querySelector('webview')!;
   expect(guest.getAttribute('src')).toContain('youtube.com/embed/glW1pXWebnY');
   expect(view.container.querySelector('video')).toBeNull();
-  // Opening a login page must not discard its player/opener when focus changes.
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
   fireEvent(document, new Event('visibilitychange'));
   expect(guest.isConnected).toBe(true);
@@ -370,8 +439,6 @@ it('loads a site player on demand, retains its source link and disposes it on re
   expect(document.querySelector('webview')).toBeNull();
 });
 
-// Unit: an answer designed on a desktop is also read on a phone, and colors belong to Cindy:
-// wide fixed boxes stay in bounds and model backgrounds or literal colors are not painted.
 it('bounds fixed widths and leaves backgrounds and literal colors to the host', () => {
   const source =
     line(1, { op: 'create', id: 'card', kind: 'stack', props: { style: { backgroundColor: '#14161b', width: 720, minWidth: 480 } } }) +
@@ -385,8 +452,6 @@ it('bounds fixed widths and leaves backgrounds and literal colors to the host', 
 });
 
 
-// Unit: production action renderer and normal-send boundary. Selection changes
-// must stay local; the clicked, visible payload sends once, without running set.
 it('submits visible edited values only on a click and survives remount', async () => {
   const { SessionQuickSendProvider } = await import('../SessionQuickSendContext');
   const { act, waitFor } = await import('@testing-library/react');
@@ -424,4 +489,92 @@ it('disables message actions outside a writable conversation while local buttons
   expect((screen.getByRole('button', { name: 'Send form' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: 'Calculate' }));
   expect(screen.getByText('1')).toBeTruthy();
+});
+
+it.each(['button', 'form'] as const)('explains unavailable send text in a writable %s', async (kind) => {
+  const { SessionQuickSendProvider } = await import('../SessionQuickSendContext');
+  const send = vi.fn(async () => true);
+  const { act } = await import('@testing-library/react');
+  const args = Array.from({ length: 33 }, (_, index) => index % 2 ? { ref: 'color' } : 'Color: ');
+  const source = (expr: unknown) => [
+    { id: 'color', kind: 'select', props: { label: 'Color', default: 'Red', options: [
+      { label: 'Red', value: 'Red' }, { label: 'Blue', value: 'Blue' },
+    ] } },
+    { id: 'send', kind, props: { label: 'Send selections', send: expr } },
+  ].map((op, index) => line(index + 1, { op: 'create', ...op })).join('');
+  const renderAction = (expr: unknown, writable = true) => (
+    <SessionQuickSendProvider value={writable ? { send } : null}>
+      <RichAnswer source={source(expr)} complete stateKey={`send-limit-${kind}`} renderMarkdown={text => <span>{text}</span>} />
+    </SessionQuickSendProvider>
+  );
+
+  const oversized = { op: 'concat', args };
+  const view = render(renderAction(oversized));
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Send selections' });
+  const color = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Color' });
+  fireEvent.change(color, { target: { value: 'Blue' } });
+  expect(color.value).toBe('Blue');
+  expect(button.disabled).toBe(true);
+  expect(screen.getByRole('status').textContent).toBe('richAnswer.sendTooManyArguments');
+  fireEvent.click(button);
+  expect(send).not.toHaveBeenCalled();
+
+  view.rerender(renderAction({ ref: 'missing' }));
+  expect(button.disabled).toBe(true);
+  expect(screen.getByRole('status').textContent).toBe('richAnswer.sendValueUnavailable');
+
+  view.rerender(renderAction(oversized, false));
+  expect(button.disabled).toBe(true);
+  expect(screen.queryByRole('status')).toBeNull();
+
+  const boundary = { op: 'concat', args: args.slice(0, 32) };
+  view.rerender(renderAction(boundary, false));
+  expect(button.disabled).toBe(true);
+  expect(screen.getByText('Color: Blue'.repeat(16))).toBeTruthy();
+
+  view.rerender(renderAction(boundary));
+  expect(button.disabled).toBe(false);
+
+  view.rerender(renderAction({ op: 'concat', args: [
+    { op: 'concat', args: args.slice(0, 16) }, { op: 'concat', args: args.slice(16) },
+  ] }));
+  const preview = screen.getByText('Color: Blue'.repeat(16) + 'Color:').textContent;
+  expect(send).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(button); });
+  expect(send).toHaveBeenCalledExactlyOnceWith(preview, { literalText: true, independent: true });
+});
+
+it('marks model-authored buttons for wrapping while keeping icon chrome buttons separate', () => {
+  const source = [
+    { id: 'grid', kind: 'grid', props: { columns: 3, expand: true } },
+    { id: 'opt-send', kind: 'button', parent: 'grid', props: { label: '长选项文案需要换行显示而不溢出相邻列', send: '选择方案一' } },
+    { id: 'opt-call', kind: 'button', parent: 'grid', props: { label: '调用插件拉取长标签测试数据', call: { plugin: 'demo', tool: 'run', args: {} } } },
+    { id: 'opt-open', kind: 'button', parent: 'grid', props: { label: '打开外部参考文档链接', open: 'https://example.com/doc' } },
+    { id: 'opt-set', kind: 'button', props: { label: '本地切换选项', set: { mode: 'a' } } },
+    { id: 'opt-form', kind: 'form', props: { label: '提交本地表单选项' } },
+    { id: 'tabs', kind: 'tabs' },
+    { id: 'tab-a', kind: 'stack', parent: 'tabs', props: { label: '较长的页签标题' } },
+    { id: 'tbl', kind: 'table', props: { bind: 'rows', addLabel: '添加新行选项', columns: [{ key: 'name', label: '名称', input: 'text' }], default: [{ name: 'A' }] } },
+  ].map((op, index) => line(index + 1, { op: 'create', ...op })).join('');
+  render(
+    <RichAnswer
+      source={source}
+      complete
+      stateKey="wrapping-buttons"
+      renderMarkdown={(text) => <span>{text}</span>}
+    />,
+  );
+  for (const label of [
+    '长选项文案需要换行显示而不溢出相邻列',
+    '调用插件拉取长标签测试数据',
+    '打开外部参考文档链接',
+    '本地切换选项',
+    '提交本地表单选项',
+    '添加新行选项',
+  ]) {
+    expect(screen.getByRole('button', { name: label }).classList.contains('rich-answer-button')).toBe(true);
+  }
+  expect(screen.getByRole('tab', { name: '较长的页签标题' }).classList.contains('rich-answer-button')).toBe(true);
+  expect(screen.getByRole('button', { name: 'richAnswer.expand' }).classList.contains('rich-answer-button')).toBe(false);
+  expect(screen.getByRole('button', { name: 'richAnswer.removeRow' }).classList.contains('rich-answer-button')).toBe(false);
 });

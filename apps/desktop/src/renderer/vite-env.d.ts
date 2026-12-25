@@ -19,6 +19,8 @@ type ModelAccessStatusPayload = import('../shared/modelAccess').ModelAccessStatu
 type AnalyticsSettingsPayload = import('../shared/analyticsSettings').AnalyticsSettingsPayload;
 type LogUploadSettingsPayload = import('../shared/logUpload').LogUploadSettingsPayload;
 type LogUploadResult = import('../shared/logUpload').LogUploadResult;
+type LogUploadPreviewPayload = import('../shared/logUpload').LogUploadPreviewPayload;
+type ManualLogUploadOptions = import('../shared/logUpload').ManualLogUploadOptions;
 type StartupGateStallSnapshot = import('../shared/startupGateStall').StartupGateStallSnapshot;
 type CustomProviderUpdateOptions =
   import('../shared/customProviderUpdate').CustomProviderUpdateOptions;
@@ -31,6 +33,7 @@ type VoiceInputConnectionTestResult =
   import('../shared/voiceInputConnectionTest').VoiceInputConnectionTestResult;
 type DesktopLoginAction = import('../shared/authIpc').DesktopLoginAction;
 type DesktopLoginActionResult = import('../shared/authIpc').DesktopLoginActionResult;
+type DesktopActiveOrgSplash = import('../shared/orgSplash').DesktopActiveOrgSplash;
 type UtilityTextFailure = import('../shared/utilityTextResult').UtilityTextFailure;
 type ProviderRoutingPayload = import('@cindy/model-providers').Provider['routing'];
 type MakerSessionTreeSnapshot = import('@cindy/maker-core').SessionTreeSnapshot;
@@ -49,6 +52,11 @@ type DesktopAccountDeletionConfirmResult =
 type DesktopAccountDeletionStatusResult =
   import('../shared/authIpc').DesktopAccountDeletionStatusResult;
 type DesktopAccountSwitcherSnapshot = import('../shared/authIpc').DesktopAccountSwitcherSnapshot;
+type DesktopContactChangeAvailability = import('../shared/authIpc').DesktopContactChangeAvailability;
+type DesktopContactChangeCodeSent = import('../shared/authIpc').DesktopContactChangeCodeSent;
+type DesktopContactChangeCompleted = import('../shared/authIpc').DesktopContactChangeCompleted;
+type DesktopContactChangeResult<T> = import('../shared/authIpc').DesktopContactChangeResult<T>;
+type DesktopContactChangeVerified = import('../shared/authIpc').DesktopContactChangeVerified;
 type PendingRemotePrecreatedWorktree =
   import('../shared/remotePrecreatedWorktreeLedger').PendingRemotePrecreatedWorktree;
 type PendingRemotePrecreatedWorktreeTarget =
@@ -73,7 +81,7 @@ interface NewMakerWorktreeBranchPreferenceSnapshot {
 /* ── Environment check ── */
 
 interface EnvCheckResult {
-  claudeCode: { status: 'passed' | 'failed'; path?: string; error?: string };
+  claudeCode: { status: 'passed' | 'failed' | 'skipped'; path?: string; error?: string };
   codex: { status: 'passed' | 'failed' | 'skipped'; path?: string; error?: string };
   /** pi 可选实验 agent:failed 不影响 allPassed；本次启动会禁用 pi。 */
   pi?: { status: 'passed' | 'failed' | 'skipped'; path?: string; error?: string };
@@ -102,9 +110,13 @@ type RemoteHostSnapshot = {
     source: 'ssh-config' | 'manual';
     managedByCindy: boolean;
     managedAliasConflict?: boolean;
+    /** 「来自我的设备」:Cindy 按那台设备维护连接信息,这里不能改连接字段。 */
+    deviceHost?: true;
   };
   status: import('@cindy/maker-remote-ssh').RemoteStatus;
   lastError?: string;
+  /** Main 投影的结构化认证失败（已脱敏），renderer 按语言渲染。 */
+  authFailure?: import('@cindy/maker-remote-ssh').AuthFailureDetail;
   hostKeyMismatch?: import('@cindy/maker-remote-ssh').HostSnapshot['hostKeyMismatch'];
   lastAuthLabel?: string;
   statusChangedAt: number;
@@ -113,6 +125,10 @@ type RemoteHostSnapshot = {
   agentProxy: AgentProxyPrefPayload | null;
   /** 隧道实时状态 (main 进程内存态); 无记录 → null。 */
   agentProxyTunnel: AgentProxyTunnelStatePayload | null;
+  /** 来自我的设备(SSH 访问控制端维护的主机)及其此刻是否可用。 */
+  device?: import('../shared/sshAccess').SshHostDeviceLabel;
+  /** 这台设备主机的主机密钥确实已固定(「主机指纹已核对」):配置块要求已知密钥,且 Cindy 的主机密钥记录里有它。 */
+  hostKeyPinned?: true;
 };
 /** 设备互联:REST 设备视图(同 shared/deviceLinkIpc.ts DeviceLinkDeviceView) */
 interface DeviceLinkDeviceInfo {
@@ -134,6 +150,7 @@ interface DeviceLinkDeviceView {
   online: boolean;
   busy: boolean;
   remoteControlEnabled: boolean;
+  remoteDesktopEnabled?: boolean;
   /** 本机是否允许主动控制该目标设备(控制端本地偏好)。 */
   controlEnabled: boolean;
   isSelf: boolean;
@@ -161,6 +178,7 @@ interface DeviceLinkPresenceSnapshot {
   appVersion: string;
   lastSeenAt: number;
   remoteControlEnabled: boolean;
+  remoteDesktopEnabled?: boolean;
   busy: boolean;
 }
 
@@ -182,6 +200,7 @@ interface DeviceLinkPeerLinksSnapshot {
   traffic?: import('../shared/deviceLinkIpc').LinkTrafficSnapshot;
   links: DeviceLinkPeerLinkView[];
   agentNetRoutes?: import('../shared/deviceLinkIpc').DeviceLinkAgentNetPeerRouteView[];
+  providerShareRoutes?: import('../shared/deviceLinkIpc').DeviceLinkProviderShareRouteView[];
   relayProtocol?: 'agent-net' | 'device-link';
   /** 经中转的数据走中转的 UDP 端口还是 WebSocket(见 shared/deviceLinkIpc.ts) */
   relayTransport?: 'udp' | 'websocket';
@@ -192,7 +211,8 @@ interface DeviceLinkPeerLinksSnapshot {
 /** .cshare 导入向导的预览数据(main 侧 SharePreview 的镜像)。 */
 interface SessionSharePreview {
   title: string;
-  agentKind: 'cc' | 'codex' | 'pi';
+  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
+  providerId?: string | null;
   workspaceKind: 'project' | 'dialogue';
   originalWorkingDir: string | null;
   exportedAt: string;
@@ -202,6 +222,7 @@ interface SessionSharePreview {
   mediaCount: number;
   /** 协同包携带的 Worker 会话数;普通包为 0。 */
   orcaWorkerCount: number;
+  hasAcpWorker?: boolean;
 }
 
 interface LocalSshKeyInfo {
@@ -260,7 +281,14 @@ type VoiceInputState = import('@cindy/voice-input-core').VoiceInputState;
 type VoiceAudioTrace = import('@cindy/voice-input-core').AudioTrace;
 type VoiceSpeechSegment = import('@cindy/voice-input-core').SpeechSegment;
 type VoiceInputGlobalErrorCode =
-  'empty' | 'unavailable' | 'unconfirmed' | 'permission' | 'appNotAllowed' | 'failed' | 'superseded';
+  | 'empty'
+  | 'unavailable'
+  | 'unconfirmed'
+  | 'permission'
+  | 'appNotAllowed'
+  | 'copiedToClipboard'
+  | 'failed'
+  | 'superseded';
 type VoiceInputGlobalResult =
   { ok: true } | { ok: false; error: string; errorCode?: VoiceInputGlobalErrorCode };
 type VoiceEditableRange = import('@cindy/voice-input-core').EditableRange;
@@ -274,6 +302,7 @@ type VoiceInputDictionaryLearningAction =
 type VoiceInputSettingsData = import('../shared/voiceInputData').VoiceInputSettings;
 type VoiceSpeakerFilterStatusData = import('../shared/voiceSpeakerFilter').VoiceSpeakerFilterStatus;
 type VoiceSpeakerEnrollResultData = import('../shared/voiceSpeakerFilter').VoiceSpeakerEnrollResult;
+type VoiceLocalAsrStatusData = import('../shared/voiceLocalAsr').VoiceLocalAsrStatus;
 type VoiceInputSettingsPatchData = import('../shared/voiceInputData').VoiceInputSettingsPatch;
 type VoiceInputHistoryEntryData = import('../shared/voiceInputData').VoiceInputHistoryEntry;
 type VoiceInputDataSnapshot = import('../shared/voiceInputData').VoiceInputDataSnapshot;
@@ -292,9 +321,10 @@ type VoiceInputModelSelectionResultData = {
     asrProviderChain: VoiceInputProviderKindData[];
     asrProviderChainSource: 'default' | 'configured';
     customAsr?: {
-      protocol: 'openai-realtime' | 'qwen-realtime';
+      protocol: 'openai-realtime' | 'qwen-realtime' | 'openai-http-batch';
       websocketUrl: string;
       model: string;
+      providerId?: string;
     };
     refinerProvider: VoiceInputRefinerProviderKindData;
     refinerModel?: string;
@@ -303,11 +333,15 @@ type VoiceInputModelSelectionResultData = {
     refinerProviderChainSource: 'default' | 'configured';
     configPath: string;
   };
+  defaultAsrProvider?: VoiceInputProviderKindData;
   asrProfiles: Array<{
     id: VoiceInputProviderKindData;
     model: string;
+    displayName?: string;
+    source?: 'cindy' | 'byok' | 'local';
     mode: VoiceInputAsrModeData;
-    auth: 'api-key' | 'codex';
+    auth: 'api-key' | 'codex' | 'local';
+    pricing?: { unit: 'audio-second'; usd: number } | { unit: 'audio-minute'; usd: number };
   }>;
   refinerProfiles: Array<{
     id: VoiceInputRefinerProviderKindData;
@@ -319,13 +353,25 @@ type VoiceInputModelSelectionResultData = {
     ok: boolean;
     provider: VoiceInputProviderKindData;
     providerModel: string;
-    auth: 'api-key' | 'codex';
+    auth: 'api-key' | 'codex' | 'local';
     settingsTab: 'api-keys' | 'connections' | 'providers';
     error?: string;
     failureReason?:
-      'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
+      | 'custom-asr-config-missing'
+      | 'custom-asr-key-missing'
+      | 'custom-asr-provider-unavailable'
+      | 'codex-realtime-unsupported';
   };
   customAsrApiKeyConfigured: boolean;
+  customAsrReusableProviders?: Array<{
+    id: string;
+    name: string;
+    baseUrl: string;
+    authMethod: 'apiKey' | 'none';
+    credentialConfigured: boolean;
+    supported: boolean;
+    unsupportedReason?: 'missing-credential' | 'invalid-url' | 'disabled';
+  }>;
 };
 type LocalThemeOpenDirResult = import('../shared/local-themes').LocalThemeOpenDirResult;
 type LocalThemesResult = import('../shared/local-themes').LocalThemesResult;
@@ -420,6 +466,7 @@ interface ComputerDriverInstallResult {
   stdout: string;
   stderr: string;
   status: ComputerDriverStatus;
+  updateSource?: 'background' | 'status-only';
 }
 
 type ComputerDriverPermissionGrantResult = ComputerDriverInstallResult & { continueToScreenRecording?: boolean };
@@ -429,15 +476,19 @@ interface ComputerDriverUpdateCheck {
   latestVersion: string | null;
   updateAvailable: boolean;
   updating: boolean;
+  updatingInBackground?: true;
   checkStatus?: 'success' | 'error';
   checkedAt?: number;
   checkError?: { kind: 'rate_limited' | 'network' };
+  /** The latest background update in this app run. */
+  autoUpdated?: { fromVersion: string; version: string; at: number; permissionsNeedAttention: boolean };
 }
 
 interface ComputerDriverUpdateProgress {
   phase: 'downloading' | 'installing' | 'done';
   downloadedBytes: number | null;
   totalBytes: number | null;
+  background?: true;
   /** Standard progress (speed, time left) for the shared DownloadMeter. */
   download?: import('../shared/downloadProgress').DownloadProgress;
 }
@@ -569,7 +620,7 @@ interface WechatChannelSettingsState {
   companionBotId?: string;
 }
 
-/** 服务器频道白名单：默认不开放；个人 bot 只认主人，伙伴连接可显式允许成员。 */
+/** 服务器频道白名单：默认不开放；个人 bot 只认绑定用户，伙伴连接可显式允许成员。 */
 type DiscordBotChannelAccess = import('../shared/botImConnection').BotImDiscordChannelAccess;
 type DiscordBotChannelPermissions = {
   view: boolean;
@@ -604,14 +655,34 @@ interface FeishuBotRegistrationBeginResult {
   verificationUrl?: string;
   expiresIn?: number;
   interval?: number;
+  /** main 侧本轮授权的代号; renderer 据此丢弃旧轮次的结果。 */
+  runId?: number;
   error?: string;
 }
 
 interface FeishuBotRegistrationStatusPayload {
   status: 'pending' | 'success' | 'expired' | 'cancelled' | 'error';
+  /** 产生该结果的授权轮次代号; 缺失时按"无法判定归属"处理。 */
+  runId?: number;
   appId?: string;
   ownerOpenId?: string | null;
   verdict?: 'connected' | 'conflict' | 'error' | 'pending';
+  error?: string;
+}
+
+interface WecomBotRegistrationBeginResult {
+  ok: boolean;
+  scode?: string;
+  verificationUrl?: string;
+  qrPageUrl?: string;
+  expiresIn?: number;
+  runId?: number;
+  error?: string;
+}
+
+interface WecomBotRegistrationStatusPayload {
+  status: 'pending' | 'scanned' | 'success' | 'expired' | 'cancelled' | 'error';
+  runId?: number;
   error?: string;
 }
 
@@ -633,6 +704,7 @@ interface AuthStateChangePayload {
   accountDeletionRestored: boolean;
   /** 持久凭证库(safeStorage)连续多个刷新周期不可用(#1687);旧版 main 不带此字段。 */
   credentialStoreUnavailable?: boolean;
+  recoveringSession?: boolean;
 }
 
 /**
@@ -791,6 +863,7 @@ interface CCAgentStreamEvent {
   agentMeta?: import('@/lib/ccAgent.types').AgentMeta;
   /** Host-owned SDK boundary claim; claimed done/status events are not product completion. */
   turnContinuationId?: number;
+  hostTurn?: { runtime: string; seq: number };
   /** Idle/host compact is not a product turn; must not finalize live streaming. */
   turnScope?: 'turn' | 'background';
   /**
@@ -808,6 +881,8 @@ interface CCAgentStreamEvent {
    * 类型不下发。
    */
   resolvedContent?: string;
+  /** ACP 普通工具结果的明确成功/失败状态；缺省时沿用正文兼容判断。 */
+  toolResultIsError?: boolean;
 }
 
 /**
@@ -843,6 +918,7 @@ interface CCAgentPermissionRequestPayload {
   displayName?: string;
   description?: string;
   suggestions?: unknown[];
+  sharedProviderTrust?: { ownerName: string; providerLabel?: string };
   autoReviewUnavailable?: boolean;
   autoReviewQuotaExhausted?: boolean;
   /** Auto-review's reason for asking; shown as the card's "why". */
@@ -885,6 +961,7 @@ interface CCAgentStatusUpdate {
   /** Host-measured live tok/s; old hosts omit it. */
   tokenSpeed?: import('@cindy/maker-shared/usage-format').TokenSpeedSnapshot;
   isRunning: boolean;
+  manualCompact?: boolean;
   /** Host-owned SDK boundary claim; a claimed `status(false)` is not product idle. */
   turnContinuationId?: number;
   /**
@@ -918,6 +995,7 @@ interface CCAgentUserMessagePersistedPayload {
 interface CCAgentAskUserQuestionOption {
   label: string;
   description?: string;
+  preview?: string;
 }
 
 interface CCAgentAskUserQuestionItem {
@@ -991,6 +1069,7 @@ interface CCAgentSdkSessionIdPayload {
  * 不直接 re-export SDK 类型——避免在 renderer 端拉 main-only 包的 d.ts 编译开销。
  */
 interface RewindFilesResultPayload {
+  queuedBatchMessages?: { clientId: string; content: string }[];
   canRewind: boolean;
   conversationOnly?: boolean;
   gitSafetyDisabled?: boolean;
@@ -1018,10 +1097,21 @@ interface UpdateStatusPayload {
   errorCode?: string;
 }
 
+interface AutoUpdateWindowPayload {
+  startHour: number;
+  durationHours: number;
+}
+
 interface AutoUpdateSettingsPayload {
   autoRelaunchOnIdle: boolean;
+  autoUpdateWindow?: AutoUpdateWindowPayload | null;
   isCustomized?: boolean;
   defaultAutoRelaunchOnIdle?: boolean;
+  defaultAutoUpdateWindow?: AutoUpdateWindowPayload | null;
+  scheduledRelaunch?: { hour: number; weekdays: number[] } | null;
+  /** False when this installation cannot install unattended (Linux system .deb). */
+  unattendedInstallSupported?: boolean;
+  timeZone?: string;
 }
 
 /* ── 跨 Agent 工作区互转 wire 类型（同 main/cross-agent-convert/types.ts） ── */
@@ -1077,6 +1167,7 @@ interface BrowserAvailability {
   detected: boolean;
   browserKind: string | null;
   executablePath: string | null;
+  snapPackaged?: boolean;
 }
 
 type AndroidMcpErrorCode =
@@ -1194,6 +1285,8 @@ interface GoalStatusPayload {
   /** 目标创建时刻(unix ms),供 chip 显示实时运行时长。 */
   startedAt: number;
   lastReason: string | null;
+  /** waiting(active 子态,等会话外事件)进入等待的时刻(unix ms);非等待 null。 */
+  waitingSince?: number | null;
 }
 
 type ElectronLocalDbSessionListOptions = {
@@ -1217,9 +1310,28 @@ type ElectronLocalDbSessionListUsageOptions = Omit<
 };
 
 interface ElectronAPI {
+  workerPrefsOwnerScopeKey: (ownerId: string) => string;
+  orcaSuggestWorkerLabels: (roles: readonly string[]) => Promise<import('../shared/orcaWorkerLabelSuggestion').OrcaWorkerLabelSuggestions>;
+  orcaSavedTeams: {
+    get: (owner: import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsOwner) =>
+      Promise<import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsReadResult>;
+    apply: (owner: import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsOwner,
+      operation: import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsMutation) =>
+      Promise<import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsApplyResult>;
+    onChanged: (listener: () => void) => () => void;
+  };
+
+  hostClientMode?: boolean;
+  firstServiceConnection?: boolean;
+  unattendedService?: {
+    readonly active: boolean;
+    openAssistant(): Promise<'opened' | 'unavailable'>;
+  };
+  readonly mcpAppRetentionV2?: boolean;
   hostConnection?: import('@cindy/maker-shared/host-event-stream').HostConnectionApi;
   performanceTrace: import('../shared/performanceTrace').PerformanceTraceAPI;
   localAgent: import('../shared/localAgent').LocalAgentSettingsApi;
+  mainConfirmation?: import('../shared/mainConfirmation').MainConfirmationApi;
   botMarket: import('../shared/botMarket').BotMarketApi;
   companionImport: import('@cindy/maker-shared/companion-import').CompanionImportApi;
   modelFavoritesHost: import('../shared/modelFavoritesSync').ModelFavoritesHostApi;
@@ -1228,6 +1340,8 @@ interface ElectronAPI {
   /** 当前 Desktop 构建是否具备 Beta 更新渠道。 */
   supportsBetaUpdateChannel?: boolean;
   windowBackdropMaterial: import('../shared/windowBackdrop').WindowsBackdropMaterial;
+  /** 硬件加速回退(软件渲染)模式标记：渲染进程据此关闭昂贵的 CSS backdrop-filter。 */
+  gpuFallback?: boolean;
   onWindowBackdropMaterialChanged?: (
     cb: (material: import('../shared/windowBackdrop').WindowsBackdropMaterial) => void,
   ) => () => void;
@@ -1250,10 +1364,14 @@ interface ElectronAPI {
   getDeviceId: () => Promise<string>;
   windowMinimize: () => void;
   windowMaximize: () => void;
-  windowSidebarExpansion?: (width: number, shrink?: number, adopt?: boolean) => Promise<number | void>;
+  onWindowMaximizedChange?: (callback: (isMaximized: boolean) => void) => () => void;
+  getWindowMaximizedState?: () => Promise<boolean>;
+  windowSidebarExpansion?: (width: number, shrink?: number, adopt?: boolean, scope?: 'default' | 'partner' | 'group', scopeOnly?: boolean) => Promise<number | void>;
   onSidebarWindowUserResize?: (callback: () => void) => () => void;
   windowExitFullscreen: () => void;
   windowClose: (once?: 'quit' | 'tray' | 'minimize') => void;
+  /** 通知主进程当前窗口是否存在全屏预览浮层（图片/视频/文档等），供全局语音浮层的 Esc 让位。 */
+  setForegroundLightboxOpen?: (layerId: number, open: boolean) => void;
   /**
    * 手动窗口拖拽(no-drag 元素上"按住拖动移动窗口"):start 后 main 用光标
    * 位置驱动本窗口跟随,直到 stop。renderer 侧统一经 useManualWindowDrag
@@ -1281,6 +1399,8 @@ interface ElectronAPI {
   appPreferenceControl?: import('../shared/appPreferenceControl').AppPreferenceControlBridge;
   appearanceSettings: {
     loadPluginFont?: (role: string) => Promise<{ family: string; bytes: ArrayBuffer }>;
+    onWallpaperPlaylistChanged: (listener: () => void) => () => void;
+    wallpaperPlaylist: (action: import('../shared/wallpaperPlaylist').PlaylistAction) => Promise<import('../shared/wallpaperPlaylist').WallpaperPlaylist>;
     importWallpaper: () => Promise<import('../shared/appearanceSettings').AppearanceSettings | null>;
     ensureWallpaperVideo?: (id: import('../shared/appearanceSettings').WallpaperId) => Promise<string | null>;
     ensureWallpaperImage?: (id: import('../shared/appearanceSettings').WallpaperId) => Promise<string | null>;
@@ -1296,6 +1416,28 @@ interface ElectronAPI {
     resetFields?: (fields: string[]) => Promise<import('../shared/appearanceSettings').AppearanceSettings>;
     onChanged: (
       callback: (settings: import('../shared/appearanceSettings').AppearanceSettings) => void,
+    ) => () => void;
+  };
+  openSettingsNavigation?: (tab: import('@cindy/maker-shared/settings-tabs').VisibleSettingsTab) => Promise<{ ok: true; deviceId: string }>;
+  companionWallpapers?: {
+    getSync: () => import('../shared/companionWallpapers').CompanionWallpaperMap;
+    get: () => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap>;
+    setPatch: (
+      key: string,
+      patch: import('../shared/companionWallpapers').CompanionWallpaperPatch,
+    ) => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap>;
+    reset: (
+      key: string,
+    ) => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap>;
+    importWallpaper: (
+      key: string,
+    ) => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap | null>;
+    removeWallpaper: (
+      key: string,
+    ) => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap>;
+    deleteEntry: (key: string) => Promise<void>;
+    onChanged: (
+      callback: (map: import('../shared/companionWallpapers').CompanionWallpaperMap) => void,
     ) => () => void;
   };
   onApplicationMenuCommand: (callback: (command: ApplicationMenuCommand) => void) => () => void;
@@ -1324,12 +1466,13 @@ interface ElectronAPI {
   reportStartupGateStall?: (snapshot: StartupGateStallSnapshot) => void;
 
   cindyFiles: {
-    open: (filePath: string) => Promise<import('../shared/cindyFile').CindyFileOpenResult>;
+    open: (request: import('../shared/cindyFile').CindyFileOpenRequest) => Promise<import('../shared/cindyFile').CindyFileOpenResult>;
   };
 
   localThemes: {
     listSync: () => LocalThemesResult;
     list: () => Promise<LocalThemesResult>;
+    whenReady?: () => Promise<void>;
     write: (req: LocalThemeWriteRequest) => Promise<LocalThemeWriteResult>;
     openDir: () => Promise<LocalThemeOpenDirResult>;
     /** 导入 VSCode / Obsidian 主题文件；对话框与读文件都在 main 侧。 */
@@ -1345,9 +1488,14 @@ interface ElectronAPI {
     getState: () => {
       overrides: import('../shared/appShortcuts').AppShortcutOverrides;
       platform: string;
+      linuxX11?: boolean;
       /** 运行态: 注册失败 (多为被其它应用占用) 的全局快捷键 id。 */
       globalFailures?: unknown;
+      waylandGlobalShortcuts?: import('../shared/waylandGlobalShortcuts').WaylandGlobalShortcutsStatus;
     };
+    configureWaylandGlobalShortcuts?: () => Promise<
+      import('../shared/waylandGlobalShortcuts').WaylandGlobalShortcutsConfigureResult
+    >;
     setOverride: (
       id: import('../shared/appShortcuts').AppShortcutId,
       combo: import('../shared/appShortcuts').AppShortcutCombo | null,
@@ -1361,6 +1509,7 @@ interface ElectronAPI {
       callback: (payload: {
         overrides: import('../shared/appShortcuts').AppShortcutOverrides;
         globalFailures?: unknown;
+        waylandGlobalShortcuts?: import('../shared/waylandGlobalShortcuts').WaylandGlobalShortcutsStatus;
       }) => void,
     ) => () => void;
   };
@@ -1372,12 +1521,12 @@ interface ElectronAPI {
     set: (
       layout: import('../shared/layoutTree').Layout,
     ) => Promise<{ layout: import('../shared/layoutTree').Layout; persisted: boolean }>;
-    reset: () => Promise<{
+    reset: (tabGroupResetToken?: string) => Promise<{
       layout: import('../shared/layoutTree').Layout;
       persisted: boolean;
     }>;
     onChanged: (
-      callback: (payload: { layout: import('../shared/layoutTree').Layout }) => void,
+      callback: (payload: { layout: import('../shared/layoutTree').Layout; tabGroupResetToken?: string }) => void,
     ) => () => void;
   };
 
@@ -1385,35 +1534,46 @@ interface ElectronAPI {
   /** 模型组：路线与模式的配置，以及把选中的一项解析成现在能用的具体模型。 */
   modelGroups: {
     commit: (decisionId: string) => Promise<boolean>;
-    get: () => Promise<import('../shared/modelGroups').ModelGroupsConfig>;
-    set: (config: import('../shared/modelGroups').ModelGroupsConfig) => Promise<import('../shared/modelGroups').ModelGroupsConfig>;
+    get: (options?: import('../shared/modelGroups').ModelGroupGetOptions) => Promise<import('../shared/modelGroups').ModelGroupsConfig>;
+    set: (config: import('../shared/modelGroups').ModelGroupsSettingsUpdate) => Promise<import('../shared/modelGroups').ModelGroupsConfig>;
     resolve: (request: import('../shared/modelGroups').ModelGroupResolveRequest) => Promise<import('../shared/modelGroups').ModelGroupResolveResult>;
     decisions: () => Promise<import('../shared/modelGroupDecisions').ModelGroupDecision[]>;
-    bindSession: (request: {
+    bindSession: (request: import('../shared/modelGroups').ModelGroupBindSessionRequest) => Promise<import('../shared/modelGroups').ModelGroupBindSessionResult>;
+    unbindSession: (request: { sessionId: string }) => Promise<{ ok: boolean; unbound: boolean }>;
+    getSessionBinding: (request: { sessionId: string }) => Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null>;
+    alignmentPlan: (request: { routeId: string; activityWindow?: import('../shared/modelGroups').ModelGroupAlignmentActivityWindow }) => Promise<import('../shared/modelGroups').ModelGroupAlignmentPlanView>;
+    alignmentApply: (request: { routeId: string; planId: string; activityWindow?: import('../shared/modelGroups').ModelGroupAlignmentActivityWindow }) => Promise<{ planId: string; pending: number }>;
+    alignmentUndo: (request: { routeId: string; planId: string }) => Promise<{ undone: number }>;
+    alignmentPending: (request: { routeId: string }) => Promise<import('../shared/modelGroups').ModelGroupAlignmentPendingView[]>;
+    switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean; excludeCurrentModel?: boolean }) => Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null>;
+    applySwitchOffer: (request: {
       sessionId: string;
-      selection: import('../shared/modelGroups').ModelGroupSelection;
-      route: Pick<import('../shared/modelGroups').ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model'>;
-    }) => Promise<void>;
-    switchOffer: (request: { sessionId: string }) => Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null>;
+      offer: import('../shared/modelGroups').ModelGroupSwitchOffer;
+      providerGroupExhausted?: boolean;
+      excludeCurrentModel?: boolean;
+    }) => Promise<import('../shared/modelGroups').ModelGroupApplySwitchOfferResult>;
   },
 
   ghosts: {
     activateBrowser: (id: string) => Promise<{ ok: boolean }>;
     mailPreview: (sessionId: string, url: string, read: boolean, opened?: boolean, providerId?: string) => Promise<import('@cindy/maker-shared/mail-message').MailPreviewResult>;
     openRemoteSettings: (target: import('../shared/remotePluginSettings').RemotePluginSettingsTarget) => Promise<import('../shared/remotePluginSettings').RemotePluginSettingsView>;
+    openRemotePreview: (target: import('../shared/remotePluginPreview').RemotePluginPreviewTarget) => Promise<{ ok: true; url: string }>;
+    closeRemotePreview: (url: string) => Promise<void>;
     closeRemoteSettings: (id: string) => Promise<void>;
     onRemoteSettingsDirectory: (callback: (value: import('../shared/remotePluginSettings').RemotePluginSettingsDirectory) => void) => () => void;
     onRemoteSettingsStatus: (callback: (value: import('../shared/remotePluginSettings').RemotePluginSettingsStatus, ownerStamp?: unknown) => void) => () => void;
     answerRemoteSettingsDirectory: (answer: import('../shared/remotePluginSettings').RemotePluginSettingsDirectoryAnswer) => Promise<void>;
     recommendationsSync: () => import('../shared/homePluginRecommendations').HomePluginRecommendationsSnapshot;
     /** 首帧同步拉取已装清单(规则 7:意识面板与内置面板同帧注册,无跳变)。 */
-    listSync: () => { ghosts: import('../shared/ghost').InstalledGhost[] };
+    listSync: () => { ghosts: import('../shared/ghost').DesktopInstalledGhost[] };
     onForgeOidcInstallConfirmRequest: (
       callback: (payload: {
         requestId: string;
         ghostId: string;
         ghostName: string;
         hosts: string[];
+        purpose?: 'debug';
       }) => void,
     ) => () => void;
     resolveForgeOidcInstallConfirm: (
@@ -1429,7 +1589,11 @@ interface ElectronAPI {
     ) => () => void;
     /** Main 已结算(超时、取消或账号切换)某次确认，窗口应收起对应确认框。 */
     onInstallConsentDismissed: (callback: (payload: { requestId: string }) => void) => () => void;
-    resolveInstallConsent: (requestId: string, confirmed: boolean) => Promise<{ handled: boolean }>;
+    resolveInstallConsent: (
+      requestId: string,
+      confirmed: boolean,
+      options?: { deferAfterEngineTurns?: boolean },
+    ) => Promise<{ handled: boolean }>;
     /** Plugin 快捷行最近使用顺序(最新在前,首帧同步读取避免排序跳变)。 */
     recentUsageSync: () => { ids: string[] };
     /** 成功发送一次 Plugin 指令后记录最近使用。 */
@@ -1456,6 +1620,7 @@ interface ElectronAPI {
         expectedPackageSha256: string;
         expectedInstalledApproval: string;
         expectedInstalledInstanceId: string;
+        alwaysConfirm?: boolean;
       },
     ) => Promise<{ ghost: import('../shared/ghost').InstalledGhost }>;
     /**
@@ -1466,6 +1631,8 @@ interface ElectronAPI {
     errandPrefsSync: (id: string) => {
       config: Record<string, unknown>;
       auxiliaryModelLabel?: string | null;
+      /** false = the client-mode cache has not arrived; the card must not save yet. */
+      ready?: boolean;
     };
     /** 整卡替换派活配置(null / 空对象 = 全恢复跟随默认);返回清洗后的落盘值。 */
     setErrandConfig: (
@@ -1507,10 +1674,13 @@ interface ElectronAPI {
     setEnabled: (id: string, enabled: boolean, expectedInstalledApproval?: string) => Promise<{ ok: true }>;
     uiPrompts: () => Promise<Array<{id: string; name: string; version: string}>>;
     deferUiPrompt: (id: string, version: string) => Promise<void>;
+    onUiPromptsChanged: (callback: () => void) => () => void;
     requestUiApproval: (id: string) => Promise<{ granted: boolean }>;
-    requestTaskApproval: (id: string, capability?: 'observe' | 'companions') => Promise<{ granted: boolean }>;
+    requestTaskApproval: (id: string, capability?: 'observe' | 'companions' | 'checks') => Promise<{ granted: boolean }>;
     getControlPoints: (id: string) => Promise<import('../shared/ghost').GhostControlPointInfo[]>;
     listControlPointCandidates: (point: import('../shared/ghost').GhostControlPointId) => Promise<import('../shared/ghost').GhostControlPointCandidate[]>;
+    listEventSources: () => Promise<import('../shared/ghost').GhostEventSourceCandidate[]>;
+    companionPayloadPlugins: (botId: string, pluginId?: string, enabled?: boolean, scope?: import('../shared/pluginRuntime').CompanionPayloadScope) => Promise<string[]>;
     runtimePlugins: (sessionId: string, settings?: import('../shared/pluginRuntime').RuntimePluginSettings) => Promise<import('../shared/pluginRuntime').RuntimePluginSettings>;
     listPickerModels: () => Promise<import('../shared/ghost').GhostPickerModel[]>;
     routeNewTask: (pluginId: string, data: import('../shared/ghost').GhostStartTaskPointData) => Promise<import('../shared/ghost').GhostStartTaskRouteResult>;
@@ -1524,16 +1694,20 @@ interface ElectronAPI {
     workdirPrefsSync: (workdir: string) => { disabled: string[]; workdirKey?: string };
     workdirPrefs: (workdir: string) => Promise<{ disabled: string[]; workdirKey?: string }>;
     onWorkdirPrefsChanged: (callback: (payload: { workdirKey: string; disabled: string[] }, ownerStamp?: unknown) => void) => () => void;
+    /** Client mode: re-read `errandPrefsSync` once the mirror slice is authoritative. */
+    onErrandPrefsChanged: (callback: (payload: { ghostId: string | null }, ownerStamp?: unknown) => void) => () => void;
     /** 写/清一条目录级例外(disabled=false 即清除,回到跟随全局)。 */
     setWorkdirDisabled: (
       workdir: string,
       id: string,
       disabled: boolean,
     ) => Promise<{ disabled: string[] }>;
-    /** 双击 .cindy 的待装路径，原子取走（取即清空；无则 null）。 */
-    takePendingInstall: () => Promise<{ filePath: string | null }>;
+    peekPendingInstall: () => Promise<import('../shared/cindyFile').PendingCindyFileInstall | null>;
     onChanged: (
-      callback: (payload: { ghosts: import('../shared/ghost').InstalledGhost[] }) => void,
+      callback: (payload: {
+        ghosts: import('../shared/ghost').DesktopInstalledGhost[];
+        rosterChanged?: boolean;
+      }) => void,
     ) => () => void;
     /** Host 校验 setup action 后请求打开固定的本地配置入口。 */
     onSetupNavigate: (
@@ -1543,7 +1717,6 @@ interface ElectronAPI {
           | { sessionId: string; target: 'client_settings' },
       ) => void,
     ) => () => void;
-    /** 双击 .cindy 转交信号:收到后调 takePendingInstall 取路径走一键装入流程。 */
     onInstallRequested: (callback: () => void) => () => void;
     /** 设置页接回旧作品库：start 时对应插件面板先卸下，done 时从磁盘重新挂上。 */
     onLibraryReplaced: (callback: (payload: { id: string; phase: 'start' | 'done' }) => void) => () => void;
@@ -1580,6 +1753,17 @@ interface ElectronAPI {
           mimeType: string;
         }
     >;
+    /** 同一插件实例单活 webview 许可:创建 `<webview>` 前先申请,卸载时先 remove() 再释放。 */
+    acquirePanelSlot?: (
+      instanceKey: string,
+      requestId?: string,
+      scope?: string,
+    ) => Promise<{ acquired: boolean; token: string | null }>;
+    releasePanelSlot?: (
+      instanceKey: string,
+      token: string,
+      scope?: string,
+    ) => Promise<{ released: boolean }>;
     /** 意识聊天卡片更新推送(卡槽③):card-update 过闸后带净化 html 全量推,
      *  ghostCardStore 消费;toolUseId 仅 claude 路径有(codex 为 null,
      *  renderer 走同 ghost 启发式锚定)。 */
@@ -1600,6 +1784,12 @@ interface ElectronAPI {
         state?: 'working' | 'done' | null;
       }) => void,
     ) => () => void;
+    /** The host's record of a click on a card changed; pending null = nothing in flight. */
+    onCardPending: (
+      callback: (payload: { callId: string; pending: import('@cindy/maker-shared/ghost-card-action').GhostCardPendingView | null }) => void,
+    ) => () => void;
+    /** Every click on this computer's cards the host is still tracking, keyed by callId. */
+    getCardPendingSnapshot: () => Promise<Record<string, import('@cindy/maker-shared/ghost-card-action').GhostCardPendingView>>;
     /** 意识后台活动(card-action 干活)会话忙闲推送:0↔1 转变才推,
      *  ghostSessionActivityStore 消费(侧栏呼吸 OR 信号)。 */
     onSessionActivity: (
@@ -1614,7 +1804,8 @@ interface ElectronAPI {
      *  here from their data). Null: no card, an older host or a legacy mail card; failed: the read
      *  itself failed. */
     getRemoteCard: (deviceId: string, sessionId: string, callId: string) => Promise<{
-      card: { ghostId: string; html: string; height: number; revision: string; externalLinks: boolean; mailUpload?: boolean } | null;
+      card: { ghostId: string; html: string; height: number; revision: string; externalLinks: boolean; mailUpload?: boolean;
+        pending?: import('@cindy/maker-shared/ghost-card-action').GhostCardPendingView | null } | null;
       unsupported?: true;
       failed?: true;
     }>;
@@ -1673,6 +1864,7 @@ interface ElectronAPI {
       callback: (payload: { sessionId: string; clientId: string; pending: boolean }) => void,
     ) => () => void;
     /** 会话批量取卡(历史回放):一次查出本会话全部卡片(含 turn 级自绘卡)。 */
+    taskArchiveStatus: (id: string) => Promise<import('@cindy/maker-shared/ghost-card-task-archive').TaskArchiveSnapshot>;
     listCardsBySession: (sessionId: string) => Promise<{
       cards: Array<{ callId: string; ghostId: string; html: string; height: number; v: number }>;
     }>;
@@ -1725,7 +1917,9 @@ interface ElectronAPI {
         ghostId: string;
         ghostName: string;
         iconDataUrl?: string;
+        title?: string;
         body: string;
+        download?: import('../shared/ghost').GhostDownloadConfirmDetails;
         confirmText: string | null;
         cancelText: string | null;
         danger: boolean;
@@ -1749,11 +1943,19 @@ interface ElectronAPI {
     resolveForm?: (requestId: string, answer: import('../shared/ghostForm').GhostFormAnswer) => Promise<{ handled: boolean }>;
     onModelPickerRequest: (callback: (request: import('../shared/pluginModelPicker').PluginModelPickerPresentation) => void) => () => void;
     onModelPickerDismissed: (callback: (request: { requestId: string }) => void) => () => void;
-    resolveModelPicker: (requestId: string, route: import('../shared/pluginTasks').PluginTaskRoute | null) => Promise<{ handled: boolean; accepted: boolean }>;
+    resolveModelPicker: (
+      requestId: string,
+      route: import('../shared/pluginTasks').PluginTaskRoute | null,
+      options?: {
+        cleared?: true;
+        decisionChoice?: import('../shared/pluginModelPicker').PluginDecisionModelPickerChoice;
+      },
+    ) => Promise<{ handled: boolean; accepted: boolean }>;
     answerRemoteModelPicker: (viewId: string, requestId: string, route: import('../shared/pluginTasks').PluginTaskRoute | null) => Promise<{ handled: boolean; accepted: boolean }>;
     /** taskView 槽:插件请求在指定任务的右侧栏打开 / 聚焦它的任务页页签(main 已资格审)。 */
     onTaskViewOpen: (
-      callback: (payload: { instanceId: string; sessionId: string; focus?: true }) => void,
+      callback: (payload: { instanceId: string; sessionId: string; focus?: true;
+        usageActivation?: import('../shared/pluginUsage').PluginViewUsageActivation }) => void,
     ) => () => void;
     /** preview 槽:插件请求在右侧栏内置浏览器开预览标签(main 已白名单守门+限速)。 */
     onPreviewOpen: (
@@ -1763,6 +1965,9 @@ interface ElectronAPI {
         iconDataUrl?: string;
         sessionId: string;
         url: string;
+        reuseExisting?: true;
+        slot?: string;
+        reload?: true;
       }) => void,
     ) => () => void;
     /**
@@ -1782,15 +1987,17 @@ interface ElectronAPI {
     reload: (id: string) => Promise<{ state: string }>;
     /** Library(持久作品库)设置面:概览/选位置/绑定/迁移/回默认/解绑/删除。 */
     usageSummary: (id: string) => Promise<import('../shared/pluginUsage').PluginUsageSummary | null>;
+    recordViewActivation: (activation: import('../shared/pluginUsage').PluginViewUsageActivation) => Promise<void>;
     usageHistory: () => Promise<{ subjectId: string; ghostId: string; displayName: string; sourceKind: string }[]>;
     usageHistorySummary: (subjectId: string) => Promise<import('../shared/pluginUsage').PluginUsageSummary | null>;
-    clearUsage: (subjectId: string | null) => Promise<void>;
     readme: (id: string, locale?: string) => Promise<import('@cindy/plugin-protocol').GhostReadmeContent | null>;
     libraryOverview: (id: string) => Promise<import('../shared/ghost').GhostLibraryOverview>;
     reusableAccounts: (id: string) => Promise<import('../shared/pluginAccountReuse').GhostAccountReuseGroup[]>;
     reuseAccount: (id: string, request: import('../shared/pluginAccountReuse').GhostAccountReuseAction) => Promise<import('../shared/pluginAccountReuse').GhostAccountReuseResult>;
-    handoffList: (id: string) => Promise<import('../shared/ghost').GhostHandoffFile[]>;
-    handoffFolder: (id: string) => Promise<string | null>;
+    handoffList(id: string): Promise<import('../shared/ghost').GhostHandoffFile[]>;
+    handoffList(id: string, releaseSource: string): Promise<void>;
+    handoffList(id: string, withSource: true): Promise<{ files: import('../shared/ghost').GhostHandoffFile[]; source: string | null }>;
+    handoffFolder: (id: string, source?: string, open?: true) => Promise<string | null>;
     handoffDelete: (id: string, ref: string) => Promise<{ existed: boolean }>;
     libraryPickLocation: (id: string) => Promise<{
       ok: boolean;
@@ -1825,13 +2032,19 @@ interface ElectronAPI {
 
   /** Plugin Protocol v2 市场；网络、下载与安装全部在 main 进程完成。 */
   pluginMarket: {
+    authorUsage: (pluginId: string) => Promise<import('@cindy/plugin-protocol').PluginAuthorUsage | null>;
+    reviewTarget: (request: import('../shared/pluginMarket').PluginReviewTargetRequest) => Promise<import('../shared/pluginMarket').PluginReviewTarget>;
+    reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor?: string | null, textOnly?: boolean) => Promise<import('@cindy/plugin-protocol').PluginReviewsPage>;
+    myReview: (target: import('../shared/pluginMarket').PluginReviewTarget) => Promise<import('@cindy/plugin-protocol').MyPluginReviewResponse>;
+    putMyReview: (target: import('../shared/pluginMarket').PluginReviewTarget, input: Pick<import('@cindy/plugin-protocol').PutMyPluginReview, 'anonymous' | 'stars' | 'text'>) => Promise<import('@cindy/plugin-protocol').PutMyPluginReviewResponse>;
+    deleteMyReview: (target: import('../shared/pluginMarket').PluginReviewTarget) => Promise<void>;
     cancelOfficialModelPlugins: () => Promise<void>;
     officialModelPlugins: (cursor: string | null) => Promise<import('../shared/pluginMarket').OfficialModelPluginPage>;
     query: (input: import('../shared/pluginMarket').PluginMarketQuery) => Promise<import('../shared/pluginMarket').PluginMarketPage>;
     lookup: (ghostIds: string[]) => Promise<import('../shared/pluginMarket').PluginMarketSnapshot>;
     recommendations: (pluginIds?: string[]) => Promise<import('../shared/pluginMarket').PluginMarketItem[]>;
     snapshot: () => Promise<import('../shared/pluginMarket').PluginMarketSnapshot>;
-    detail: (pluginId: string) => Promise<import('../shared/pluginMarket').PluginMarketDetail>;
+    detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }) => Promise<import('../shared/pluginMarket').PluginMarketDetail>;
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions) => Promise<import('../shared/share').ShareContent>;
     prepareLocalShare: (instanceId: string, operationId: string, options: import('../shared/share').ShareOptions, expected: import('../shared/share').LocalPluginShareBinding, uploadConfirmed: boolean) => Promise<import('../shared/share').SharePreparation>;
     localShareDetail: (snapshotId: string) => Promise<import('@cindy/plugin-protocol').LocalPluginShareSnapshot>;
@@ -1840,6 +2053,12 @@ interface ElectronAPI {
     localIcons: (
       requests: import('../shared/pluginMarket').PluginMarketLocalIconRequest[],
     ) => Promise<import('../shared/pluginMarket').PluginMarketLocalIconResult[]>;
+    cachedServerIcon?: (request: {
+      sha256: string;
+      variant: 'thumb' | 'full';
+      url?: string | null;
+      fetch?: boolean;
+    }) => Promise<string | null>;
     install: (
       pluginId: string,
       options: import('../shared/pluginMarket').PluginMarketInstallOptions,
@@ -1875,23 +2094,33 @@ interface ElectronAPI {
   };
   pluginContributions: import('../shared/pluginContributions').PluginContributionsApi;
   pluginPublisher: {
-    start: (filePath: string) => Promise<{ transferId: string; uploadId: string | null }>;
+    startInstalled: (
+      instanceId: string,
+      expected?: import('../shared/pluginContributions').ContributionInstallationBinding,
+    ) => Promise<{ transferId: string; uploadId: string | null }>;
     status: (transferId: string) => Promise<{ progress: unknown }>;
     cancel: (transferId: string) => Promise<{ cancelled: boolean }>;
-    listMine: (cursor?: string) => Promise<{
-      releases: Array<Record<string, unknown>>;
-      nextCursor: string | null;
-    }>;
     onProgress: (callback: (progress: unknown) => void) => () => void;
     onConfirm: (callback: (request: unknown) => void) => () => void;
-    resolveConfirm: (requestId: string, confirmed: boolean) => Promise<{ handled: boolean }>;
+    resolveConfirm: (
+      requestId: string,
+      confirmed: boolean,
+      visibilityAudience?: import('../shared/pluginAuthor').AuthorVisibilityAudience,
+    ) => Promise<{ handled: boolean }>;
   };
+  pluginAuthor: import('../shared/pluginAuthor').PluginAuthorRendererApi;
   voiceConversation: import('../shared/voiceConversation').VoiceConversationApi;
   voiceInput: {
+    supportsGlobalShortcut?: boolean;
     prewarm: (payload?: {
       sourceLanguage?: string;
       refinementEnabled?: boolean;
     }) => Promise<{ ok: true }>;
+    prewarmOnPress?: (payload?: {
+      sourceLanguage?: string;
+      refinementEnabled?: boolean;
+    }) => Promise<{ ok: true }>;
+    discardPressPrewarm?: () => Promise<{ ok: true }>;
     getBenchmarkFixtureAudio: () => Promise<
       { ok: true; path: string; wav: ArrayBuffer } | { ok: false }
     >;
@@ -1922,51 +2151,48 @@ interface ElectronAPI {
     getReadiness: () => Promise<{
       ok: boolean;
       serviceMode: VoiceInputServiceModeData;
-      provider:
-        | 'custom-realtime-asr'
-        | 'elevenlabs-scribe-realtime'
-        | 'openai-realtime-whisper'
-        | 'litellm-gpt-realtime-whisper'
-        | 'litellm-qwen3-asr-flash-realtime'
-        | 'litellm-volcengine-sauc-asr'
-        | 'litellm-batch';
+      provider: VoiceInputProviderKindData;
       providerModel: string;
-      auth: 'api-key' | 'codex';
+      auth: 'api-key' | 'codex' | 'local';
       settingsTab: 'api-keys' | 'connections' | 'providers';
       error?: string;
       authErrorReason?: string;
       failureReason?:
-        'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
+        | 'custom-asr-config-missing'
+        | 'custom-asr-key-missing'
+        | 'custom-asr-provider-unavailable'
+        | 'codex-realtime-unsupported';
     }>;
     getReadinessCached: () => {
       ok: boolean;
       serviceMode: VoiceInputServiceModeData;
-      provider:
-        | 'custom-realtime-asr'
-        | 'elevenlabs-scribe-realtime'
-        | 'openai-realtime-whisper'
-        | 'litellm-gpt-realtime-whisper'
-        | 'litellm-qwen3-asr-flash-realtime'
-        | 'litellm-volcengine-sauc-asr'
-        | 'litellm-batch';
+      provider: VoiceInputProviderKindData;
       providerModel: string;
-      auth: 'api-key' | 'codex';
+      auth: 'api-key' | 'codex' | 'local';
       settingsTab: 'api-keys' | 'connections' | 'providers';
       error?: string;
       authErrorReason?: string;
       failureReason?:
-        'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
+        | 'custom-asr-config-missing'
+        | 'custom-asr-key-missing'
+        | 'custom-asr-provider-unavailable'
+        | 'codex-realtime-unsupported';
     } | null;
     getModelSelection: () => Promise<VoiceInputModelSelectionResultData>;
+    getOverlayStartChecks?: () => Promise<{
+      accessibility: ReturnType<ElectronAPI['voiceInput']['getSystemPermissionsCached']>['accessibility'];
+      readiness: ReturnType<ElectronAPI['voiceInput']['getReadinessCached']>;
+    }>;
     setModelSelection: (patch: {
       serviceMode?: VoiceInputServiceModeData | null;
       asrProvider?: string | null;
       refinerProvider?: string | null;
       refinerModel?: string | null;
       customAsr?: {
-        protocol: 'openai-realtime' | 'qwen-realtime';
+        protocol: 'openai-realtime' | 'qwen-realtime' | 'openai-http-batch';
         websocketUrl: string;
         model: string;
+        providerId?: string;
       } | null;
       customAsrApiKey?: string | null;
       /** BYOK fallback tail; null clears the override (primary runs alone). */
@@ -2004,6 +2230,8 @@ interface ElectronAPI {
     deleteDictionaryEntries: (entryIds: string[]) => Promise<VoiceInputSettingsData>;
     addDictionaryEntry: (text: string) => Promise<VoiceInputSettingsData>;
     importDictionaryEntries: (texts: string[]) => Promise<VoiceInputSettingsData>;
+    promoteDictionaryCandidate: (text: string) => Promise<VoiceInputSettingsData>;
+    deleteDictionaryCandidate: (text: string) => Promise<VoiceInputSettingsData>;
     renameDictionaryEntry: (entryId: string, text: string) => Promise<VoiceInputSettingsData>;
     editDictionaryEntry: (
       entryId: string,
@@ -2017,7 +2245,9 @@ interface ElectronAPI {
     getHistory: (limit?: number) => VoiceInputHistoryEntryData[];
     getHistoryForRefinement: () => VoiceInputHistoryEntryData[];
     recordHistory: (text: string) => string | null;
-    updateHistoryEntry: (id: string, text: string) => void;
+    recordOverlayHistory?: (text: string) => Promise<import('../shared/voiceInputData').VoiceInputHistoryWriteReceipt | null>;
+    updateOverlayHistory?: (receipt: import('../shared/voiceInputData').VoiceInputHistoryWriteReceipt, text: string, rawText?: string) => Promise<void>;
+    updateHistoryEntry: (id: string, text: string, rawText?: string) => void;
     deleteHistoryEntry: (id: string) => void;
     onDataChanged: (callback: (payload: VoiceInputDataSnapshot) => void) => () => void;
     /** 「识别我的声音」:模型与声纹都留在本机,Renderer 只拿到状态。 */
@@ -2029,6 +2259,13 @@ interface ElectronAPI {
       enroll: (clips: ArrayBuffer[]) => Promise<VoiceSpeakerEnrollResultData>;
       deleteProfile: () => Promise<VoiceSpeakerFilterStatusData>;
       onStatusChanged: (callback: (status: VoiceSpeakerFilterStatusData) => void) => () => void;
+    };
+    /** 离线语音识别：模型由 Cindy 下载，推理在本机完成，音频不离开这台电脑。 */
+    localAsr: {
+      getStatus: () => Promise<VoiceLocalAsrStatusData>;
+      downloadModel: () => Promise<VoiceLocalAsrStatusData>;
+      cancelDownload: () => Promise<VoiceLocalAsrStatusData>;
+      onStatusChanged: (callback: (status: VoiceLocalAsrStatusData) => void) => () => void;
     };
     /** options.suspend = 录制期挂起（故意与存盘不同）；不带它的请求会被 main 按存盘校验。 */
     setGlobalShortcut: (
@@ -2102,6 +2339,11 @@ interface ElectronAPI {
     setAwayGuardDelay: (
       delaySeconds: import('../shared/awayGuard').AwayGuardDelaySeconds | null,
     ) => Promise<import('../shared/awayGuard').AwayGuardState>;
+    setAwayGuardAppearance: (
+      appearance: import('../shared/awayGuard').AwayGuardAppearance,
+    ) => Promise<import('../shared/awayGuard').AwayGuardState>;
+    chooseAwayGuardCustomImage: () => Promise<import('../shared/awayGuard').AwayGuardState>;
+    clearAwayGuardCustomImage: () => Promise<import('../shared/awayGuard').AwayGuardState>;
     previewAwayGuard: () => Promise<import('../shared/awayGuard').AwayGuardPreviewResult>;
     setSwallowActivationClick: (enabled: boolean) => Promise<{ ok: true }>;
     getWindowsCloseBehavior: () => Promise<'quit' | 'tray' | null>;
@@ -2187,6 +2429,7 @@ interface ElectronAPI {
     setDetached: (
       detached: boolean,
       handoff?: import('../shared/rightSidebarWindow').RsbWindowTabHandoff,
+      phase?: import('../shared/sidebarTabWindow').SidebarReturnPhase,
     ) => Promise<{ detached: boolean; lastOpen: boolean; open: boolean }>;
     /** 子窗口 mount 时拉主窗上报的渲染上下文(main 缓存的最后一份)。 */
     getContext: () => Promise<{
@@ -2241,6 +2484,12 @@ interface ElectronAPI {
     onTabHandoff: (
       callback: (handoff: import('../shared/rightSidebarWindow').RsbWindowTabHandoff) => void,
     ) => () => void;
+    onYieldToSecondaryWindow?: (
+      callback: (payload: import('../shared/secondaryWindow').SecondaryWindowYieldRightSidebarPayload) => void,
+    ) => () => void;
+    handoffToSecondaryWindow?: (
+      payload: import('../shared/secondaryWindow').SecondaryWindowRightSidebarHandoffPayload,
+    ) => Promise<boolean>;
     onCommand: (cb: (cmd: RsbWindowCommand) => void) => () => void;
   };
 
@@ -2263,11 +2512,18 @@ interface ElectronAPI {
    * 弹出窗口自身(sidebarWindowPreload)另有 getAssignment / 握手 / mergeBack 等。
    */
   sidebarTabWindow: {
+    navigateGroupTopic?: (
+      tabId: string,
+      target: import('../shared/sidebarTabWindow').SidebarGroupTopicNavigation,
+    ) => Promise<boolean>;
     getState: () => Promise<import('../shared/sidebarTabWindow').SidebarTabWindowsState>;
     open?: (
       request: import('../shared/sidebarTabWindow').SidebarTabWindowOpenRequest,
     ) => Promise<void>;
-    focus: (tabId: string, options?: { userInitiated?: boolean }) => Promise<void>;
+    focus: (
+      tabId: string,
+      options?: import('../shared/sidebarTabWindow').SidebarTabWindowFocusOptions,
+    ) => Promise<import('../shared/sidebarTabWindow').SidebarTabWindowFocusResult | void>;
     closeForTab: (tabId: string) => Promise<void>;
     /** 主窗口:把弹在独立窗口里的全局页签交回侧栏(任务页签不支持)。 */
     returnTab?: (tabId: string) => Promise<boolean>;
@@ -2298,8 +2554,10 @@ interface ElectronAPI {
     ) => Promise<void>;
     adoptTab?: (
       request: import('../shared/sidebarTabWindow').SidebarTabWindowAdoptRequest,
-    ) => Promise<void>;
+    ) => Promise<boolean>;
     onCloseRequested?: (cb: () => void) => () => void;
+    onTeardown?: (cb: () => void) => () => void;
+    teardownDone?: () => Promise<void>;
     onVisibilityChanged?: (cb: (payload: { visible: boolean }) => void) => () => void;
     onLocaleChanged?: (
       cb: (locale: import('../shared/locale').SupportedLocale) => void,
@@ -2313,6 +2571,7 @@ interface ElectronAPI {
     setEnabled: (enabled: boolean) => Promise<{ ok: true }>;
     consumeEntryAlert: (sessionId: string, islandEntryId: string) => Promise<{ ok: true; consumed: boolean }>;
     setRemoteSessions: (sessions: AgentIslandRemoteSessionInput[]) => Promise<{ ok: true }>;
+    setSidebarVisibility?: (snapshot: import('../shared/agentIsland').AgentIslandSidebarVisibilityInput) => Promise<{ ok: true }>;
     setSoundSettings: (settings: AgentIslandSoundSettings) => Promise<{ ok: true }>;
     setMascotSkin: (skin: AgentIslandMascotSkin) => Promise<{ ok: true }>;
     setSubtleReminders: (enabled: boolean) => Promise<{ ok: true }>;
@@ -2360,8 +2619,9 @@ interface ElectronAPI {
   ccSetDebugNet: (enabled: boolean) => Promise<{ ok: true }>;
   /** 网关凭据自动下发(model-access,类型见 shared/modelAccess.ts)。 */
   modelAccess: {
+    getByokGroupQuota: () => Promise<import('../shared/modelAccess').ByokGroupQuotaSnapshot | null>;
     getByokStatus: () => Promise<import('../shared/modelAccess').ByokStatus>;
-    retryByok: () => Promise<import('../shared/modelAccess').ByokStatus>;
+    retryByok: (pluginId?: string) => Promise<import('../shared/modelAccess').ByokRetryStatus>;
     getStatus: () => Promise<ModelAccessStatusPayload>;
     retry: () => Promise<ModelAccessStatusPayload>;
     /** 轮换密钥;失败 reject(IPC 错误经 extractIpcError 解码)。 */
@@ -2371,6 +2631,8 @@ interface ElectronAPI {
   // ── Auth (delegated to main process authManager) ──
   /** 首启亮色门会话线索:主进程是否持有存量会话(sendSync,首帧前判定用)。 */
   authHasPersistedSessionHintSync: () => boolean;
+  /** 企业定制启动图同步缓存读取(sendSync,首帧前判定用;未配置或个人空间返回 null)。 */
+  authGetOrgSplashSync?: () => DesktopActiveOrgSplash | null;
   authInitialize: () => Promise<{
     user: AuthUser | null;
     mode: 'signed-out' | 'local' | 'cloud';
@@ -2386,17 +2648,25 @@ interface ElectronAPI {
     accountDeletionRestored: boolean;
     /** 持久凭证库(safeStorage)连续多个刷新周期不可用(#1687)。 */
     credentialStoreUnavailable?: boolean;
+    recoveringSession?: boolean;
     /** Client mode only: why the Host serving this window did not start (shared/hostStartFailure.ts). */
     hostUnavailable?: { reason: string } | null;
   }>;
   authGetLoginState: () => Promise<DesktopLoginActionResult>;
   authDispatchLoginAction: (action: DesktopLoginAction) => Promise<DesktopLoginActionResult>;
+  /** 扫码登录：本机已登录，为另一台设备出码；凭据只在 main。 */
+  authQrHandoffCreate: () => Promise<import('../shared/authIpc').DesktopQrHandoffResult>;
+  authQrHandoffState: (handoffId: string) => Promise<import('../shared/authIpc').DesktopQrHandoffStateResult>;
+  authQrHandoffDecide: (
+    handoffId: string,
+    approve: boolean,
+  ) => Promise<import('../shared/authIpc').DesktopQrHandoffDecisionResult>;
   /** 登录 captcha 托管挑战页地址(不含 query);LoginCaptchaOverlay 装载 webview 用。 */
   authGetCaptchaChallengeUrl: () => Promise<string>;
   authLogout: () => Promise<void>;
   authListAccounts: () => Promise<DesktopAccountSwitcherSnapshot>;
   authSyncAccounts: () => Promise<DesktopAccountSwitcherSnapshot>;
-  authSwitchAccount: (accountKey: string) => Promise<void>;
+  authSwitchAccount: (accountKey: string, options?: { interruptConfirmed?: boolean }) => Promise<void>;
   authBeginAddAccount: () => Promise<DesktopLoginActionResult>;
   authCancelAddAccount: () => Promise<void>;
   authEnterLocal: () => Promise<AuthStateChangePayload>;
@@ -2410,6 +2680,17 @@ interface ElectronAPI {
   authGetAccountDeletionStatus: () => Promise<DesktopAccountDeletionStatusResult>;
   authClearAccountDeletionReceipt: () => Promise<void>;
   authConsumeAccountDeletionRestoredNotice: () => Promise<boolean>;
+  authGetContactChangeAvailability: () => Promise<DesktopContactChangeAvailability>;
+  authRequestContactChangeCurrentCode: () => Promise<DesktopContactChangeResult<DesktopContactChangeCodeSent>>;
+  authVerifyContactChangeCurrentCode: (
+    code: string,
+  ) => Promise<DesktopContactChangeResult<DesktopContactChangeVerified>>;
+  authRequestContactChangeNewCode: (value: string) => Promise<DesktopContactChangeResult<null>>;
+  authConfirmContactChange: (input: {
+    value: string;
+    code: string;
+  }) => Promise<DesktopContactChangeResult<DesktopContactChangeCompleted>>;
+  authCancelContactChange: () => Promise<void>;
   onAuthStateChange: (callback: (state: AuthStateChangePayload) => void) => () => void;
   onAuthSessionExpired: (callback: (state: AuthSessionExpiredPayload) => void) => () => void;
 
@@ -2427,25 +2708,43 @@ interface ElectronAPI {
   getCrashDiagnosis: () => Promise<import('../shared/crashDiagnosis').CrashDiagnosisSummary | null>;
   prepareCrashDiagnosis: () => Promise<import('../shared/crashDiagnosis').CrashDiagnosisEvidence | null>;
   dismissCrashDiagnosis: () => Promise<void>;
+  consumeStartupResumeInterruptedTasks: () => Promise<boolean>;
   getLogUploadSettings: () => Promise<LogUploadSettingsPayload>;
   setLogUploadCrashAuto: (enabled: boolean) => Promise<LogUploadSettingsPayload>;
   /** 恢复默认:删掉 override,重新跟随当前版本默认的“已有 Git 项目”模式。 */
   resetLogUploadCrashAuto: () => Promise<LogUploadSettingsPayload>;
+  /** 只读采集脱敏后的手动上传预览快照（与实际手动上传复用同一采集与脱敏管线，不发网络请求）。 */
+  previewManualLogUpload: () => Promise<LogUploadPreviewPayload>;
   /**
    * 手动上传一次;成功返回可报的上传编号。失败以 IPC 错误码区分:
    * `LOG_UPLOAD_UNAVAILABLE`(未配置目标)/ `PRIVACY_CONSENT_REQUIRED`(未同意)/
-   * `LOG_UPLOAD_EMPTY`(采到 0 条)/ `LOG_UPLOAD_FAILED`(网络)/ `LOG_UPLOAD_BUSY`。
+   * `LOG_UPLOAD_EMPTY`(采到 0 条)/ `LOG_UPLOAD_FAILED`(网络)/ `LOG_UPLOAD_BUSY`/
+   * `LOG_UPLOAD_PREVIEW_EXPIRED`(预览快照已失效)。
    */
-  uploadLogsNow: () => Promise<LogUploadResult>;
+  uploadLogsNow: (options?: ManualLogUploadOptions) => Promise<LogUploadResult>;
   acceptManualLogUploadConsent: (policyVersion: string) => Promise<LogUploadSettingsPayload>;
   onLogUploadSettingsChange: (callback: (payload: LogUploadSettingsPayload) => void) => () => void;
+  getStructuredDiagnosticsStatus: () => Promise<import('../shared/logUpload').StructuredDiagnosticsStatusPayload | null>;
+  recordStructuredDiagnostic: (input: import('../shared/logUpload').RendererStructuredDiagnosticInput) => Promise<boolean>;
+  reportStructuredDiagnosticCrash: (
+    input: import('../shared/logUpload').RendererStructuredDiagnosticInput,
+  ) => Promise<import('../shared/logUpload').StructuredDiagnosticsReceipt>;
+  sendStructuredDiagnosticsSnapshot: () => Promise<import('../shared/logUpload').StructuredDiagnosticsReceipt>;
+  previewStructuredDiagnostics: () => Promise<import('../shared/logUpload').StructuredDiagnosticsPreviewPayload | null>;
+  sendCrashSummaryOnce: (
+    input: import('../shared/logUpload').RendererStructuredDiagnosticInput,
+  ) => Promise<import('../shared/logUpload').CrashSummaryUploadResult>;
+  notifyDiagnosticsNetworkOnline: () => Promise<void>;
+  onStructuredDiagnosticsStatusChange: (
+    callback: (status: import('../shared/logUpload').StructuredDiagnosticsStatusPayload) => void,
+  ) => () => void;
 
   // ── Profile 编辑(设置 → 用户卡片编辑名字 / 头像;直写服务端,跨设备生效) ──
   profileGetState: () => Promise<{
     name: string;
     avatarUrl: string | null;
   }>;
-  profileChooseAvatar: () => Promise<{
+  profileChooseAvatar: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => Promise<{
     canceled: boolean;
     previewDataUrl?: string;
   }>;
@@ -2482,7 +2781,7 @@ interface ElectronAPI {
     clear: () => Promise<{ ok: true }>;
     setLifecycleAnnouncement: (enabled: boolean) => Promise<{ ok: true }>;
     registrationBegin: (service: 'feishu' | 'lark') => Promise<FeishuBotRegistrationBeginResult>;
-    registrationCancel: () => Promise<{ ok: true }>;
+    registrationCancel: (runId?: number) => Promise<{ ok: true }>;
     onStatusChange: (
       callback: (update: {
         status: FeishuBotStatus;
@@ -2574,6 +2873,30 @@ interface ElectronAPI {
 
   // ── 伙伴自有 IM 机器人连接(Telegram / 飞书, 伙伴设置「消息平台」页)──
   botImConnection: {
+    /** 个人 bot 的「谁来回复」(可选：旧 preload 没有)。 */
+    getPersonalReplyTarget?: (payload: {
+      channel: import('../shared/botImConnection').PersonalReplyTargetChannel;
+    }) => Promise<import('../shared/botImConnection').PersonalReplyTargetState>;
+    /** 切换前有排队消息或运行中的任务 → PRECONDITION_FAILED；伙伴不可用 → NOT_FOUND。 */
+    setPersonalReplyTarget?: (payload: {
+      channel: import('../shared/botImConnection').PersonalReplyTargetChannel;
+      companionBotId: string | null;
+    }) => Promise<import('../shared/botImConnection').PersonalReplyTargetState>;
+    onPersonalReplyTargetChanged?: (
+      listener: (state: import('../shared/botImConnection').PersonalReplyTargetState) => void,
+    ) => () => void;
+    /** 个人机器人的项目选择(可选：旧 preload 没有)。 */
+    getPersonalChannel?: (payload: {
+      channel: import('../shared/botImConnection').PersonalChannelState['channel'];
+    }) => Promise<import('../shared/botImConnection').PersonalChannelState>;
+    /** 只能选侧栏里的本机项目；不认识的目录 → NOT_FOUND。 */
+    setPersonalChannelProject?: (payload: {
+      channel: import('../shared/botImConnection').PersonalChannelState['channel'];
+      projectDir: string | null;
+    }) => Promise<import('../shared/botImConnection').PersonalChannelState>;
+    onPersonalChannelChanged?: (
+      listener: (state: import('../shared/botImConnection').PersonalChannelState) => void,
+    ) => () => void;
     getIMessageConfig?: (payload: { id: string }) => Promise<import('../shared/botImConnection').BotIMessageConfig>;
     updateIMessageConfig?: (payload: { id: string; config: import('../shared/botImConnection').BotIMessageUpdateInput }) => Promise<import('../shared/botImConnection').BotImConnectionListPayload>;
 
@@ -2598,6 +2921,7 @@ interface ElectronAPI {
       chatId: string;
       mode: import('../shared/botImConnection').BotImGroupActivationMode;
     }) => Promise<import('../shared/botImConnection').BotImConnectionGroupsPayload>;
+    setFeishuReplySetting?: (payload: import('../shared/botImConnection').FeishuReplySettingInput) => Promise<import('../shared/botImConnection').BotImConnectionListPayload>;
     /** Discord 连接的服务器频道白名单（可选：旧电脑没有）；默认空 = 不开放。 */
     listDiscordChannels?: (payload: {
       id: string;
@@ -2606,7 +2930,7 @@ interface ElectronAPI {
       id: string;
       access: import('../shared/botImConnection').BotImDiscordChannelAccess;
     }) => Promise<import('../shared/botImConnection').BotImDiscordChannelsPayload>;
-    /** 这条连接下有任务的落点(主人私聊 + 群 / 话题 / 其他人私聊的隐藏任务)。 */
+    /** 这条连接下有任务的落点(本人私聊 + 群 / 话题 / 其他人私聊的隐藏任务)。 */
     listLanes: (payload: {
       id: string;
     }) => Promise<import('../shared/botImConnection').BotImConnectionLanesPayload>;
@@ -2632,6 +2956,25 @@ interface ElectronAPI {
     adopt: (
       payload: import('../shared/botImConnection').BotImAdoptPersonalBotInput,
     ) => Promise<import('../shared/botImConnection').BotImConnectionAddResult>;
+    feishuRegistrationBegin: (payload: {
+      botId: string;
+      service: 'feishu' | 'lark';
+    }) => Promise<import('../shared/botImConnection').BotImFeishuRegistrationBeginResult>;
+    feishuRegistrationCancel: (runId?: number) => Promise<{ ok: true }>;
+    onFeishuRegistrationStatus: (
+      listener: (
+        payload: import('../shared/botImConnection').BotImFeishuRegistrationStatus,
+      ) => void,
+    ) => () => void;
+    wecomRegistrationBegin?: (payload: {
+      botId: string;
+    }) => Promise<import('../shared/botImConnection').BotImWecomRegistrationBeginResult>;
+    wecomRegistrationCancel?: (runId?: number) => Promise<{ ok: true }>;
+    onWecomRegistrationStatus?: (
+      listener: (
+        payload: import('../shared/botImConnection').BotImWecomRegistrationStatus,
+      ) => void,
+    ) => () => void;
     onChanged: (
       listener: (payload: import('../shared/botImConnection').BotImConnectionListPayload) => void,
     ) => () => void;
@@ -2669,28 +3012,41 @@ interface ElectronAPI {
       status: WecomBotTransportStatus;
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }>;
     setConfig: (payload: { botId: string; secret: string }) => Promise<{
       status: WecomBotTransportStatus;
       saveErrorStatus?: WecomBotTransportStatus;
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }>;
     reconnect: () => Promise<{
       status: WecomBotTransportStatus;
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }>;
     disconnect: () => Promise<{
       status: WecomBotTransportStatus;
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }>;
+    setLifecycleAnnouncement?: (
+      enabled: boolean,
+    ) => Promise<{ ok: true; lifecycleAnnouncement: boolean }>;
+    registrationBegin?: () => Promise<WecomBotRegistrationBeginResult>;
+    registrationCancel?: (runId?: number) => Promise<{ ok: true }>;
+    onRegistrationStatus?: (
+      callback: (payload: WecomBotRegistrationStatusPayload) => void,
+    ) => () => void;
     onStatusChange: (
       callback: (update: {
         status: WecomBotTransportStatus;
         botId: string | null;
         ownerUserId: string | null;
+        lifecycleAnnouncement?: boolean;
       }) => void,
     ) => () => void;
   };
@@ -2702,7 +3058,7 @@ interface ElectronAPI {
     cancelAuthorization: () => Promise<{ ok: true }>;
     unbind: () => Promise<{ ok: true }>;
     getChannelSettings: () => Promise<WechatChannelSettingsState>;
-    setCompanion: (botId: string | null) => Promise<WechatChannelSettingsState>;
+    setCompanion: (botId: string | null, options?: { allowReassign?: boolean }) => Promise<WechatChannelSettingsState>;
     onChannelSettingsChange: (callback: (state: WechatChannelSettingsState) => void) => () => void;
     chooseWorkingDirectory: () => Promise<{
       canceled: boolean;
@@ -2725,12 +3081,16 @@ interface ElectronAPI {
     permissionMode: string;
     fastMode: boolean | 'ultrafast';
     providerId: string | null;
-  }) => void;
+  }, owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void;
 
   syncNewMakerDraft: (snapshot: {
     appDefaultModelRequestId?: string;
     ownerStamp: import('../shared/dataOwnerPush').DataOwnerPushStamp;
     selectedRoute?: import('../shared/botModelChain').BotModelRoute;
+    selectedAppDefaultRoute?: import('../shared/botModelChain').BotModelRoute;
+    selectedOverlay?: import('../shared/appDefaultModelSelection').AppDefaultModelOverlay;
+    selectedModelGroup?: import('../shared/modelGroups').ModelGroupSelection;
+    permissionMode?: string;
     selectedPluginEngine?: import('../shared/pluginEngines').NewTaskPluginEngineSelection;
     lastByVendor: Partial<
       Record<
@@ -2749,17 +3109,31 @@ interface ElectronAPI {
         fastByModel: Record<string, boolean | 'ultrafast'>;
       }
     >;
+    agentDeviceModelMemory?: Record<
+      string,
+      Record<
+        string,
+        {
+          effortByModel: Record<string, string>;
+          fastByModel: Record<string, boolean | 'ultrafast'>;
+        }
+      >
+    >;
     /** 「新建会话默认启用 worktree」勾选记忆(vendor 无关根字段,远程草稿播种用)。 */
     worktreeEnabled: boolean;
+    worktreeMode?: import('@cindy/maker-shared/worktree-paths').WorktreeMode;
   }) => void;
 
+  /** Read or restore the active owner's default Worker permission. */
+  workerPermissionPreference: (request?: { kind: 'reset'; confirmedFullAccess: boolean }) => Promise<unknown>;
   /** Renderer localStorage workerCreationPrefs → main 内存镜像。 */
   syncWorkerCreationPrefs: (snapshot: {
-    workerPermissionMode: 'auto' | 'bypassPermissions';
+    workerPermissionMode: 'auto' | 'bypassPermissions' | null;
     selection?: import('../shared/workerCreationSelection').WorkerCreationSelection | null;
     /** 当前账号的协同角色清单与每个角色的记忆，供手机与远程控制的电脑读取。 */
     roles?: import('@cindy/device-link').OrcaWorkerRoles | null;
     ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp;
+    resetRequestId?: string;
   }) => void;
 
   /** 被控端 renderer → 自身 main:providerModelMemory 全量快照镜像(草稿列表行真实读源)。 */
@@ -2771,23 +3145,18 @@ interface ElectronAPI {
   ) => void;
 
   /** 被控端 renderer → 自身 main:会话「非选中模型」effort/fast 变化镜像(转发给控制端)。 */
-  syncSessionModelPref: (pref: {
-    sessionId: string;
-    agent: 'claude-code' | 'codex' | 'pi';
-    providerId: string;
-    model: string;
-    effort?: string;
-    fast?: boolean | 'ultrafast';
-  }) => void;
+  setSessionModelPref: (pref: import('../shared/sessionModelPreference').SessionModelPreference) => Promise<void>;
+  syncSessionModelPref: (receipt: import('../shared/sessionModelPreference').SessionPreferenceReceipt,
+    result: import('../shared/sessionModelPreference').SessionPreferenceAck) => void;
 
-  /** 被控端本地 main → 自身 renderer:控制端写穿的草稿「模型 effort/fast」pref(调本地 setter)。 */
+  /** 被控端本地 main → 自身 renderer:控制端写穿的草稿「模型 effort/fast/自定义路由」pref(调本地 setter)。 */
   onMakerDraftPrefApply: (
     cb: (payload: {
       selectDraftAgent?: true;
       appDefaultSelection?: import('../shared/appDefaultModelSelection').AppDefaultModelSelection;
-      agent: 'claude-code' | 'codex' | 'pi' | 'acp';
-      providerId: string;
-      modelId: string;
+      agent?: 'claude-code' | 'codex' | 'pi' | 'acp';
+      providerId?: string;
+      modelId?: string;
       active: boolean;
       markModelChoice?: boolean;
       /** 已有任务里只换模型时,任务沿用的来源(见 patchVendorPrefsFromTaskModelSwitch)。 */
@@ -2795,11 +3164,19 @@ interface ElectronAPI {
       effort?: string;
       fast?: boolean | 'ultrafast';
       thinking?: boolean;
+      /** 本机自定义路由新建默认同步；null = 清除当前自定义路由。 */
+      modelGroup?: { type: 'route'; id: string } | null;
+      permissionMode?: import('./lib/userPreferences.types').PermissionMode;
+      /** 跨电脑插件引擎所在设备 ID（agent === 'acp' 时可选）。 */
+      deviceId?: string;
+      /** 内置引擎模型所在的 Agent 设备 ID（其他设备写回「模型在别的设备上」的选择时携带）。 */
+      agentDeviceId?: string;
+      agentDeviceName?: string;
     }) => void,
   ) => () => void;
 
   /** 被控端本地 main → 自身 renderer:控制端写穿的「新建会话默认启用 worktree」(patchDraft 写真实草稿)。 */
-  onMakerWorktreePrefApply: (cb: (payload: { worktreeEnabled: boolean }) => void) => () => void;
+  onMakerWorktreePrefApply: (cb: (payload: { worktreeEnabled: boolean; worktreeMode?: 'on-demand' }) => void) => () => void;
 
   /** 工作端 canonical baseRepo scoped 的新建 worktree 源分支；未选过返回 null。 */
   getNewMakerWorktreeBranchPreference: (
@@ -2817,9 +3194,22 @@ interface ElectronAPI {
     cb: (snapshot: NewMakerWorktreeBranchPreferenceSnapshot) => void,
   ) => () => void;
 
+  getPeerInboxSnapshot: () => Promise<import('../shared/peerInbox').PeerInboxSnapshot>;
+  getPeerInboxThread: (
+    threadId: string,
+  ) => Promise<import('../shared/peerInbox').PeerInboxActionResult<import('../shared/peerInbox').PeerInboxThread>>;
+  runPeerInboxAction: (
+    action: import('../shared/peerInbox').PeerInboxAction,
+  ) => Promise<import('../shared/peerInbox').PeerInboxActionResult>;
+  onPeerInboxChanged: (cb: () => void) => () => void;
+
   /** Orca tool 显式修改 Worker 默认权限后，回写 renderer localStorage。 */
   onWorkerCreationPrefsApply: (
-    cb: (payload: { workerPermissionMode: 'auto' | 'bypassPermissions' }) => void,
+    cb: (payload: {
+      workerPermissionMode: 'auto' | 'bypassPermissions' | null;
+      ownerStamp: import('../shared/dataOwnerPush').DataOwnerPushStamp;
+      resetRequest?: { id: string; confirmedFullAccess: boolean; expiresAt: number };
+    }) => void,
   ) => () => void;
 
   /** 手机或远程控制的电脑改了这台电脑的协同角色清单后，回写 renderer localStorage。 */
@@ -2831,22 +3221,13 @@ interface ElectronAPI {
   ) => () => void;
 
   /** 被控端本地 main → 自身 renderer:控制端写穿的会话「模型 effort/fast」pref(调本地 setter)。 */
-  onMakerSessionPrefApply: (
-    cb: (payload: {
-      sessionId: string;
-      agent: 'claude-code' | 'codex' | 'pi';
-      providerId: string;
-      model: string;
-      effort?: string;
-      fast?: boolean | 'ultrafast';
-    }) => void,
-  ) => () => void;
+  onMakerSessionPrefApply: (cb: (payload: import('../shared/sessionModelPreference').SessionPreferencePush) => void) => () => void;
 
   // ── IM Binding (feishu /ctr 接管 → desktop session 路由) ──
   binding: {
     resolveSession: (sessionId: string) => Promise<{
       attached: boolean;
-      identity?: { channel: string; botContextId: string; userId: string } | null;
+      identity?: { channel: string; botContextId: string; userId: string; scopeKey?: string } | null;
       displayName?: string | null;
     }>;
     revoke: (sessionId: string) => Promise<{
@@ -2855,12 +3236,12 @@ interface ElectronAPI {
     }>;
     listAttached: () => Promise<{ sessionIds: string[] }>;
     onChanged: (
-      callback: (payload: {
+      callback: (payload?: {
         sessionId: string | null;
         attached: boolean;
         channel: string | null;
         userId: string | null;
-      }) => void,
+      } | { unavailable: true }) => void,
     ) => () => void;
   };
 
@@ -2979,11 +3360,17 @@ interface ElectronAPI {
         }
       | { ok: false; message: string }
     >;
-    stat: (params: { remoteHostId?: string | null; workdir: string; relPath: string }) => Promise<{
+    stat: (params: {
+      remoteHostId?: string | null;
+      workdir: string;
+      relPath: string;
+      canonicalDirectory?: boolean;
+    }) => Promise<{
       relPath: string;
       type: 'file' | 'directory';
       size: number;
       mtimeMs: number;
+      resolvedPath?: string;
     }>;
     startWatch: (params: {
       remoteHostId?: string | null;
@@ -3044,7 +3431,7 @@ interface ElectronAPI {
     previewHtml: (params: {
       origin:
         | { kind: 'local' }
-        | { kind: 'device'; deviceId: string }
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
         | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
@@ -3052,7 +3439,9 @@ interface ElectronAPI {
     }) => Promise<{ ok: true; url: string }>;
     cancelHtmlPreview: (requestId: string) => Promise<{ ok: true }>;
     chatFetch: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
       requestId?: string;
@@ -3060,13 +3449,15 @@ interface ElectronAPI {
       | { ok: true; cachePath: string; stale: boolean; size: number }
       | {
           ok: false;
-          code: 'BAD_ARGS' | 'OUTSIDE_WORKDIR' | 'NOT_FOUND' | 'FETCH_FAILED';
+          code: 'BAD_ARGS' | 'OUTSIDE_WORKDIR' | 'FORBIDDEN' | 'NOT_FOUND' | 'FETCH_FAILED';
           message?: string;
         }
     >;
     /** 远程文件 / 文件夹下载到系统「下载」文件夹,返回最终路径(进度经 onTransferProgress)。 */
     chatDownload: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
       /** 进度推送回带此 id,用于区分同一路径上的并行请求。 */
@@ -3078,6 +3469,7 @@ interface ElectronAPI {
           code:
             | 'BAD_ARGS'
             | 'OUTSIDE_WORKDIR'
+            | 'FORBIDDEN'
             | 'NOT_FOUND'
             | 'FETCH_FAILED'
             | 'REMOTE_UNSUPPORTED'
@@ -3097,15 +3489,25 @@ interface ElectronAPI {
     >;
     /** 聊天流文件 chip 点亮预检:远端精确 stat。file=点亮;nonfile=保持纯文本;unknown=乐观点亮。 */
     chatStat: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
-    }) => Promise<{ verdict: 'file' | 'directory' | 'nonfile' | 'unknown' }>;
+      modifiedWindow?: { startMs: number; endMs: number | null };
+    }) => Promise<import('../shared/chatFileStat').ChatFileStatResult>;
+    /** SSH 会话的 `~` / `~/...` 展开与存在性判定(经远端 statAbs)。 */
+    chatResolveHome?: (params: {
+      origin: { kind: 'ssh'; remoteHostId: string };
+      href: string;
+    }) => Promise<{ status: 'unique' | 'none'; candidates: string[]; kind?: 'file' | 'directory' }>;
   };
   // Project-wide text search (rg-backed). 单 active 策略:start 时若已有 active
   // search 会自动被 cancel。所有结果通过 onEvent 流式回推。
   search: {
     start: (params: {
+      sessionId?: string | null;
+      clientSearchId?: string;
       /** 非空 = SSH remote 会话;P3 接远端 rg 前 main 直接拒绝。 */
       remoteHostId?: string | null;
       workdir: string;
@@ -3222,12 +3624,19 @@ interface ElectronAPI {
   notificationSetAppAttentionCount: (
     snapshot: import('../shared/sessionAttention').AppAttentionSnapshot,
   ) => Promise<void>;
+  /** 主窗口把当前账号的自定义设备图标与已知官方云主机同步给菜单栏 / 托盘设备页。 */
+  menubarSetDeviceIconPrefs: (
+    prefs: import('../shared/menubarDeviceIcons').MenubarDeviceIconPrefs,
+  ) => Promise<void>;
   /** 将对应 session 标记为需要关注，同步灵动岛状态。 */
   notificationMarkSessionAttention: (sessionId: string) => Promise<void>;
   /** 用户查看或处置对应 session 后，同步逐任务已读回执。 */
+  notificationMarkSessionUnread?: (sessionId: string) => Promise<{ marked: boolean; completionToken?: string }>;
+  notificationListManualUnread?: () => Promise<string[]>;
   notificationClearSessionAttention: (
     sessionId: string,
     intent?: 'explicit' | 'passive',
+    expectedCompletionToken?: string,
   ) => Promise<void>;
   /**
    * main → renderer 的会话已读广播(payload:{ sessionId, intent })。清除来源可能是
@@ -3235,6 +3644,7 @@ interface ElectronAPI {
    * 红绿点一并清掉;本机自己发起的清除收到回声做幂等 no-op。
    */
   onSessionAttentionCleared: (callback: (payload: unknown) => void) => () => void;
+  onSessionAttentionMarked?: (callback: (payload: unknown) => void) => () => void;
   /** 用户点击系统通知后，主进程把对应 sessionId 广播过来，renderer 跳路由。 */
   onNotificationFocusSession: (callback: (sessionId: string) => void) => () => void;
 
@@ -3293,7 +3703,14 @@ interface ElectronAPI {
   onRsbBrowserCommand: (
     callback: (payload: {
       command:
-        'go-back' | 'go-forward' | 'reload' | 'close-tab' | 'right-tab-prev' | 'right-tab-next';
+        | 'go-back'
+        | 'go-forward'
+        | 'reload'
+        | 'close-tab'
+        | 'right-tab-prev'
+        | 'right-tab-next'
+        | 'app-shortcut';
+      shortcutId?: import('../shared/appShortcuts').AppShortcutId;
     }) => void,
   ) => () => void;
 
@@ -3315,13 +3732,17 @@ interface ElectronAPI {
         | { type: 'shared-task-join'; invitation: string; server: string; link?: string }
         | { type: 'chat-invite'; token: string }
         | { type: 'chat-invite-malformed' }
+        | { type: 'public-group'; address: string }
         | { type: 'provider-share-join'; link: string }
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
         | { type: 'installed-plugin'; ghostId?: string }
+        | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
         | { type: 'gift-card'; code: string }
-        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
-        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal' },
+        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
+        | { type: 'plugin-engine-settings'; engineKey: string }
+        | { type: 'device-management' }
+        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
     ) => void,
   ) => () => void;
 
@@ -3341,20 +3762,26 @@ interface ElectronAPI {
     | { type: 'shared-task-join'; invitation: string; server: string; link?: string }
     | { type: 'chat-invite'; token: string }
     | { type: 'chat-invite-malformed' }
+    | { type: 'public-group'; address: string }
     | { type: 'provider-share-join'; link: string }
     | { type: 'plugin'; pluginId: string }
     | { type: 'local-plugin-share'; snapshotId: string }
     | { type: 'installed-plugin'; ghostId?: string }
+    | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
     | { type: 'gift-card'; code: string }
-    | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
-    | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal' }
+    | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
+    | { type: 'plugin-engine-settings'; engineKey: string }
+    | { type: 'device-management' }
+    | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' }
     | null
   >;
 
-  /** 全局截图交给新任务: main 唤醒后取走待处理请求 (只有主窗口能取)。 */
+  /** 全局截图交给主窗口: main 唤醒后取走待处理请求 (只有主窗口能取)。 */
   regionScreenshotCompose?: {
     onWake: (callback: () => void) => () => void;
     take: () => Promise<import('../shared/regionScreenshot').RegionScreenshotComposeRequest | null>;
+    /** 从输入框发起截图, 完成后添加到该输入框; 已在截图中或平台不支持时为 false。 */
+    start: (target: import('../shared/regionScreenshot').RegionScreenshotComposeTarget) => Promise<boolean>;
   };
 
   // ── TextLightbox (text-lightbox F4/F5) ──
@@ -3378,7 +3805,9 @@ interface ElectronAPI {
    * Open a local file path with the OS default application. Used by the
    * TextLightbox toolbar Open-in-System button and the Oversize main button.
    */
-  openPath: (filePath: string) => Promise<import('../shared/openPathResult').OpenPathResult>;
+  listFileOpeners: (filePath: string) => Promise<import('../shared/openPathResult').PluginFileOpener[]>;
+  openWithPlugin: (filePath: string, instanceId: string) => Promise<boolean>;
+  openPath: (filePath: string, editor?: import('../shared/openPathResult').TaskEditor) => Promise<import('../shared/openPathResult').OpenPathResult>;
 
   /**
    * 文件 chip 右键「打开方式」:枚举可打开该文件的应用(Windows 注册表;
@@ -3434,6 +3863,8 @@ interface ElectronAPI {
    * Path is derived in main; renderer cannot pass it. Used by Settings → About.
    */
   openLogsDir: () => Promise<{ success: boolean; error?: string }>;
+  /** Open the local PI Subagent runs directory in the OS file manager for login recovery. */
+  openSubagentRunsDir?: () => Promise<{ success: boolean }>;
 
   /** Open Cindy's managed Make tools directory (`<userData>/cindy-make/tools`). */
   openCindyMakeToolsDir: () => Promise<{ success: boolean }>;
@@ -3531,6 +3962,8 @@ interface ElectronAPI {
   copyPngToClipboard: (
     params: import('../shared/pngClipboard').CopyPngToClipboardParams,
   ) => Promise<void>;
+
+  readImageFromClipboard?: () => Promise<ArrayBuffer | null>;
 
   /** Copy text to the local clipboard; rejects unless it reads back intact. */
   copyTextToClipboard: (
@@ -3658,6 +4091,23 @@ interface ElectronAPI {
     filePath: string;
     maxSize?: number;
   }) => Promise<{ bytes: Uint8Array; size: number }>;
+
+  /** Read-only `.xlsx` worksheet preview parsed in main worker with ZIP/size bounds. */
+  readSpreadsheetPreview: (params: {
+    filePath: string;
+    sheetIndex?: number;
+    maxRows?: number;
+    maxColumns?: number;
+  }) => Promise<{
+    sheetNames: string[];
+    sheetIndex: number;
+    sheetName: string;
+    rows: string[][];
+    totalRows: number;
+    totalColumns: number;
+    truncatedRows: boolean;
+    truncatedColumns: boolean;
+  }>;
 
   // ── File header peek IPC (F-FI-8 fallback inference) ──
   /**
@@ -4035,6 +4485,7 @@ interface ElectronAPI {
       installPath?: string;
       /** force 覆盖时跳过 Cindy 持久备份,直接 rmrf 旧目录(完整替换)。 */
       skipBackup?: boolean;
+      destinationGrantToken?: string;
     }) => Promise<
       | { success: true; name: string; version: string; absolutePath: string }
       | { success: false; errorCode: string; message: string }
@@ -4087,8 +4538,12 @@ interface ElectronAPI {
         }
       | { success: false; errorCode: string; message: string }
     >;
+    pickDestination: (name: string) => Promise<
+      | { success: true; canceled: true }
+      | { success: true; canceled?: false; installPath: string; destinationGrantToken?: string }
+    >;
     /** 使用 main 签发的文件授权导入；registry origin=imported。 */
-    importLocal: (params: { grantToken: string; installPath?: string; force?: boolean }) => Promise<
+    importLocal: (params: { grantToken: string; installPath?: string; destinationGrantToken?: string; force?: boolean }) => Promise<
       | {
           success: true;
           name: string;
@@ -4161,6 +4616,12 @@ interface ElectronAPI {
     choose(): Promise<import('../shared/dialogueWorkspaceSettings').DialogueWorkspaceSettingsState>;
     reset(): Promise<import('../shared/dialogueWorkspaceSettings').DialogueWorkspaceSettingsState>;
   };
+  buddyWorkspace?: {
+    open(): Promise<{ success: boolean }>;
+    get(): Promise<import('../shared/buddyWorkspaceSettings').BuddyWorkspaceSettingsState>;
+    choose(): Promise<import('../shared/buddyWorkspaceSettings').BuddyWorkspaceSettingsState>;
+    reset(): Promise<import('../shared/buddyWorkspaceSettings').BuddyWorkspaceSettingsState>;
+  };
   projectsRoot: {
     get(): Promise<import('../shared/projectsRoot').ProjectsRootState>;
     choose(): Promise<import('../shared/projectsRoot').ProjectsRootState>;
@@ -4177,6 +4638,34 @@ interface ElectronAPI {
     create(
       input: import('../shared/projectsRoot').CreateProjectFromTaskInput,
     ): Promise<import('../shared/projectsRoot').CreateProjectFromTaskResult>;
+  };
+
+  composerDraft?: {
+    get: (sessionKey: string) => Promise<import('@cindy/device-link').ComposerDraftGetResult>;
+    list: () => Promise<import('@cindy/device-link').ComposerDraftListResult>;
+    mutate: (
+      mutation: import('@cindy/device-link').ComposerDraftMutation,
+      owner?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+    ) => Promise<import('@cindy/device-link').ComposerDraftMutateResult>;
+    onChanged: (
+      callback: (
+        event: import('@cindy/device-link').ComposerDraftChangedEvent,
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => void,
+    ) => () => void;
+  };
+
+  remoteOutbox?: {
+    list: () => Promise<import('../main/maker-host/remoteOutboxStoreCore').DesktopRemoteOutboxRecord[]>;
+    upsert: (
+      record: import('../main/maker-host/remoteOutboxStoreCore').DesktopRemoteOutboxRecord,
+    ) => Promise<import('../main/maker-host/remoteOutboxStoreCore').DesktopRemoteOutboxRecord>;
+    remove: (params: {
+      sessionId: string;
+      clientId: string;
+      kind?: 'message' | 'creation';
+    }) => Promise<boolean>;
+    removeSession: (sessionId: string) => Promise<number>;
   };
 
   cindyMediaStorage: {
@@ -4208,6 +4697,7 @@ interface ElectronAPI {
     scan: (params: { draftUrls: string[]; scope?: 'remote-media' }) => Promise<{
       success: boolean;
       error?: string;
+      protectionComplete?: boolean;
       zeroRef: { count: number; bytes: number; hashes: string[]; protectedCount: number };
       cache: {
         totalBytes: number;
@@ -4234,10 +4724,12 @@ interface ElectronAPI {
       deadDirNames: string[];
       cleanTmpFiles: boolean;
     }) => Promise<{
+      protectionComplete?: boolean;
       zeroRef: { deleted: number; freedBytes: number; skipped: number };
       cacheEvicted: { deleted: number; freedBytes: number; skipped: number };
       deadDirs: { removed: string[]; skipped: string[]; freedBytes: number };
       tmpFilesRemoved: number;
+      tmpFilesSkipped?: number;
       freedBytes: number;
     }>;
     reconcile: () => Promise<{
@@ -4245,6 +4737,7 @@ interface ElectronAPI {
       error?: string;
       orphanCount: number;
       orphanBytes: number;
+      orphanScanIncomplete?: boolean;
       missingCount: number;
       strayCount: number;
       tmpFileCount: number;
@@ -4268,7 +4761,9 @@ interface ElectronAPI {
   /** Query and update auto-apply settings for downloaded app updates. */
   getAutoUpdateSettings: () => Promise<AutoUpdateSettingsPayload>;
   setAutoUpdateSettings: (settings: {
-    autoRelaunchOnIdle: boolean;
+    autoRelaunchOnIdle?: boolean;
+    autoUpdateWindow?: AutoUpdateWindowPayload | null;
+    scheduledRelaunch?: { hour: number; weekdays: number[] } | null;
   }) => Promise<AutoUpdateSettingsPayload>;
   resetAutoUpdateSettings: () => Promise<AutoUpdateSettingsPayload>;
   /** beta 测试渠道(设备级)开关的读/写/恢复默认。 */
@@ -4287,17 +4782,19 @@ interface ElectronAPI {
   /** 用户主动重启,让 beta 通道切换在下次冷启动前生效。 */
   relaunchForChannelChange: () => Promise<void>;
   /** 下载并校验指定版本；完成前不重启、不切换当前引擎。 */
-  prepareHarnessUpdate: (kind: 'claude-code' | 'codex', version: string) => Promise<{ ready: true }>;
+  prepareHarnessUpdate: (kind: 'claude-code' | 'codex', version: string) => Promise<{ ready: true; applied?: boolean }>;
   /** 已准备的目标只消费缓存；省略版本保留旧入口的指定引擎修复（Pi 单独管理）。 */
   relaunchForHarnessUpdate: (kind: 'claude-code' | 'codex', preparedVersion?: string) => Promise<{ accepted: true }>;
   /** 打开 beta 前预检:探测 beta manifest 是否可达(HTTP 200)。 */
   probeBetaChannel: () => Promise<{ available: boolean }>;
+  betaRecovery: (action: import('../shared/betaRecovery').BetaRecoveryAction) => Promise<import('../shared/betaRecovery').BetaRecoveryResult>;
   onUpdateChannelSettings: (
     callback: (payload: { enableBeta: boolean; isCustomized?: boolean }) => void,
   ) => () => void;
   setUpdateRelaunchTheme: (theme: 'light' | 'dark') => void;
   // E4D 毛玻璃:family 切换/启动通知 main 开关 vibrancy(仅 CINDY 透壁纸)
   theme: {
+    attachedMode?: 'light' | 'dark';
     setSidebarWidth: (width: number) => void;
     applyVibrancy: (
       familyId: string,
@@ -4356,9 +4853,16 @@ interface ElectronAPI {
   getFullscreenState: () => Promise<boolean>;
   toggleFullscreen: () => Promise<boolean>;
 
+  onWallpaperOcclusionChange?: (callback: (occluded: boolean) => void) => () => void;
+
   /** 窗口是否对用户不可见(最小化 / hide)。装饰动画闸门用它兜底 ——
    *  backgroundThrottling 关闭时 document.visibilityState 会一直停在 visible。 */
-  onWindowHiddenChange: (callback: (hidden: boolean) => void) => () => void;
+  onWindowHiddenChange: (callback: (hidden: boolean, windowHidden?: boolean) => void) => () => void;
+
+  /** 系统级前进/后退导航事件（macOS swipe、Win/Linux app-command 侧键与触摸滚动边界）。 */
+  onWindowNavigationGesture?: (
+    callback: (event: import('../shared/navigationGestures').WindowNavigationGestureEvent) => void,
+  ) => () => void;
 
   // ── Release notes (per-version, fetched from CDN by main) ──
   /**
@@ -4378,8 +4882,15 @@ interface ElectronAPI {
 
   // ── Device Link (设备互联/跨设备远程控制) ─────────────────────────────
   openRemoteDesktop: (target: { deviceId: string; name: string; handoff?: string }) => Promise<void>;
+  getActiveRemoteDesktopTargets?: () => Promise<string[]>;
+  onActiveRemoteDesktopTargetsChanged?: (cb: (deviceIds: string[]) => void) => () => void;
   remoteDesktopViewer: import('../shared/remoteDesktopViewer').RemoteDesktopViewerApi;
+  /** 主窗口：为某台设备打开 SSH 终端窗口。 */
+  openDeviceTerminal: (target: { deviceId: string; name: string }) => Promise<void>;
+  /** 只在设备终端窗口的 preload 里存在。 */
+  deviceTerminal: import('../shared/deviceTerminal').DeviceTerminalApi;
   remoteDesktop: import('../shared/remoteDesktop').RemoteDesktopApi;
+  aiVirtualDisplay: import('../shared/aiVirtualDisplay').AiVirtualDisplayApi;
   localNetwork: import('../shared/localNetwork').LocalNetworkApi;
   selfHostedRelay: import('../shared/selfHostedRelay').SelfHostedRelayApi;
   sharedTask: {
@@ -4387,6 +4898,9 @@ interface ElectronAPI {
     account(command: import('@cindy/device-link').SharedTaskAccountCommand): Promise<unknown>;
   };
   providerShare: {
+    readReceivedNotes(owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<Record<string, string>>;
+    setReceivedNote(owner: import('../shared/dataOwnerPush').DataOwnerPushStamp, shareId: string, note: string): Promise<void>;
+    onReceivedNotesChanged(cb: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void): () => void;
     exportRoster(providerId: string, owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<void>;
     command<C extends import('../shared/providerShare').ProviderShareCommand>(
       command: C,
@@ -4401,7 +4915,8 @@ interface ElectronAPI {
     onReshareRequested(cb: () => void): () => void;
   };
   subscriptionAccounts: {
-    onChanged(cb: (event: { providerId: import('../shared/subscriptionAccounts').SubscriptionProvider; resetAccountId?: string }) => void): () => void;
+    existingLogins?(request: import('../shared/subscriptionAccounts').ExistingLoginRequest): Promise<import('../shared/subscriptionAccounts').ExistingLoginResult>;
+    onChanged(cb: (event: { providerId: import('../shared/subscriptionAccounts').SubscriptionProvider; resetAccountId?: string; change?: 'usage' | 'load' }) => void): () => void;
     command(command: import('../shared/subscriptionAccounts').SubscriptionAccountCommand): Promise<import('../shared/subscriptionAccounts').SubscriptionPoolView>;
     /** Validate the reply with parseSubscriptionSessionAccountView. */
     sessionAccount?(query: import('../shared/subscriptionAccounts').SubscriptionSessionAccountQuery): Promise<unknown>;
@@ -4414,24 +4929,64 @@ interface ElectronAPI {
   };
   deviceLink: {
     cloudComputerEntry(): Promise<unknown>;
+    cloudComputerList(): Promise<import('../shared/cloudComputer').CloudComputerListResult>;
+    cloudComputerPower(
+      request: import('../shared/cloudComputer').CloudComputerPowerRequest,
+    ): Promise<import('../shared/cloudComputer').CloudComputerPowerResult>;
+    cloudComputerReconnect(
+      computerId: string,
+    ): Promise<import('../shared/cloudComputer').CloudComputerReconnectResult>;
+    cloudComputerHostUpdateStatus(
+      computerId: string,
+    ): Promise<import('../shared/cloudComputer').CloudHostUpdateStatusResult>;
+    cloudComputerHostUpdate(
+      request: import('../shared/cloudComputer').CloudHostUpdateRequest,
+    ): Promise<import('../shared/cloudComputer').CloudHostUpdateResult>;
     confirmSkillMutation: (deviceId: string, operationId: string) => Promise<import('../shared/remoteSkills').RemoteSkillReceipt>;
     pickPluginPackage: (deviceId: string) => Promise<{ attachment: string } | null>;
     taskMigration: (deviceId: string | null, request: import('@cindy/device-link').TaskMigrationRequest) => Promise<import('@cindy/device-link').TaskMigrationView>;
     getState: () => Promise<{
       remoteControlEnabled: boolean;
+      remoteTerminalEnabled?: boolean;
       keepAwake: boolean;
+      keepAwakeOnBattery?: boolean;
+      hasBattery?: boolean;
+      remotePowerControlEnabled?: boolean;
       linkStatus: 'stopped' | 'connecting' | 'online';
       directDataDeviceIds?: string[];
       connectionIssue: DeviceLinkConnectionIssuePayload | null;
       standby: boolean;
       identityConflict?: import('../shared/deviceLinkIpc').DeviceLinkIdentityConflict | null;
-      controlledBy: Array<{ deviceId: string; name: string }>;
+      controlledBy: Array<{ deviceId: string; name: string; activity?: 'viewing' | 'executing' }>;
       revokedControllers: string[];
       disabledControlDeviceIds: string[];
+      revokedByRemoteDeviceIds?: string[];
       unresponsiveDeviceIds: string[];
+      untrustedTransportDeviceIds?: string[];
     }>;
-    setEnabled: (enabled: boolean) => Promise<{ remoteControlEnabled: boolean }>;
-    setKeepAwake: (enabled: boolean) => Promise<{ keepAwake: boolean }>;
+    confirmMemberSettings: (id: string) => Promise<{ pending: boolean }>;
+    setEnabled: (enabled: boolean) => Promise<{ remoteControlEnabled: boolean; pending?: true; confirmationId?: string }>;
+    setRemoteTerminalEnabled?: (enabled: boolean) => Promise<{ remoteTerminalEnabled: boolean }>;
+    setKeepAwake: (
+      enabled: boolean,
+      source?: import('../shared/deviceLinkIpc').KeepAwakePowerSource,
+    ) => Promise<Partial<import('../shared/deviceLinkIpc').KeepAwakeState>>;
+    setRemotePowerControlEnabled?: (
+      enabled: boolean,
+    ) => Promise<{ remotePowerControlEnabled: boolean }>;
+    getWolStatus?: () => Promise<import('../shared/deviceLinkIpc').DeviceLinkWolStatusSnapshot>;
+    wakeDevice?: (
+      targetDeviceId: string,
+      preferredProxyDeviceId?: string,
+    ) => Promise<import('../shared/deviceLinkIpc').DeviceLinkWolWakeResult>;
+    remotePowerDevice?: (
+      targetDeviceId: string,
+      action: import('../shared/deviceLinkIpc').DeviceLinkWolPowerAction,
+    ) => Promise<import('../shared/deviceLinkIpc').DeviceLinkWolPowerResult>;
+    setWolTrustedProxy?: (
+      deviceId: string,
+      trusted: boolean,
+    ) => Promise<{ deviceId: string; trusted: boolean; trustedProxyDeviceIds: string[] }>;
     setDeviceControlEnabled: (
       deviceId: string,
       enabled: boolean,
@@ -4439,6 +4994,8 @@ interface ElectronAPI {
     listDevices: () => Promise<{ devices: DeviceLinkDeviceView[]; stale?: boolean;
       /** Only one hybrid discovery leg answered: absence is not an authoritative removal. */
       partial?: boolean;
+      accountDirectory?: true;
+      rejoinHints?: import('../shared/deviceLinkIpc').DeviceRejoinHints;
       displayBudget?: { remainingMs: number }; retryAtMs?: number }>;
     /** 远程连接拓扑:本机已建链对端的路径 / RTT 快照 */
     getPeerLinks: () => Promise<DeviceLinkPeerLinksSnapshot>;
@@ -4455,14 +5012,14 @@ interface ElectronAPI {
     ) => Promise<{ deviceId: string; name: string; manualName?: string | null }>;
     deleteDevice: (deviceId: string) => Promise<{ deviceId: string; deleted: boolean }>;
     /** 本机被移除后「重新加入」(官方网络) */
-    rejoin: () => Promise<{ agentNet: 'rejoined' | 'skipped' | 'failed' }>;
+    rejoin: () => Promise<{ agentNet: 'rejoined' | 'skipped' | 'failed' | 'requires-approval' }>;
     /** 设备身份冲突时给这台电脑换一个新身份；成功后应用随即重启。 */
     replaceDeviceIdentity: () => Promise<{ restarting: true }>;
     // —— 控制端:远程会话视图 ——
     openLink: (deviceId: string) => Promise<{ appVersion: string; allowlistHash: string }>;
     closeLink: (deviceId: string) => Promise<{ ok: true }>;
     /** 远程调用被控端 allowlist 内 channel;成功拿返回值,失败 reject 带 code 的 Error */
-    invoke: (deviceId: string, channel: string, args: unknown[], scheduling?: { background?: boolean }) => Promise<unknown>;
+    invoke: (deviceId: string, channel: string, args: unknown[], scheduling?: { background?: boolean; requireStructuredHistoryMiss?: boolean }) => Promise<unknown>;
     /** 控制端:订阅被控端某 topic 的变更推送(push 驱动侧边栏 / 会话视图) */
     subscribe: (deviceId: string, topics: string[]) => Promise<{ ok: true }>;
     /** 控制端:取消订阅某 topic */
@@ -4470,9 +5027,9 @@ interface ElectronAPI {
     /** 被控端:一键断开当前所有控制链路 */
     disconnectAll: () => Promise<{ ok: true }>;
     /** 被控端:撤销某控制端的访问权限(逐设备黑名单) */
-    revoke: (deviceId: string) => Promise<{ ok: true }>;
+    revoke: (deviceId: string) => Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }>;
     /** 被控端:恢复某控制端的访问权限 */
-    restore: (deviceId: string) => Promise<{ ok: true }>;
+    restore: (deviceId: string) => Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }>;
     /** 同账号某设备 presence 变化(上线/下线/开关/busy) */
     onPresenceChanged: (cb: (snap: DeviceLinkPresenceSnapshot) => void) => () => void;
     /** 本机 relay 连接状态变化 */
@@ -4505,7 +5062,9 @@ interface ElectronAPI {
     ) => () => void;
     /** 被控端可见性:本机正在被哪些控制端控制 */
     onControlledState: (
-      cb: (payload: { controllers: Array<{ deviceId: string; name: string }> }) => void,
+      cb: (payload: {
+        controllers: Array<{ deviceId: string; name: string; activity?: 'viewing' | 'executing' }>;
+      }) => void,
     ) => () => void;
     /** 控制端:被某被控端撤销了访问权限,payload: { deviceId } */
     onAccessRevoked: (cb: (payload: { deviceId: string }) => void) => () => void;
@@ -4518,15 +5077,31 @@ interface ElectronAPI {
       }) => void,
     ) => () => void;
     /** 本机远程控制开关经设置页或授权弹窗变更后推送 */
-    onControlEnabledChanged?: (cb: (payload: { remoteControlEnabled: boolean }) => void) => () => void;
+    onControlEnabledChanged?: (cb: (payload: { remoteControlEnabled: boolean; revokedControllers?: string[] }) => void) => () => void;
+    onRemoteControlConsentRequest?: (
+      cb: (request: import('../shared/deviceLinkIpc').RemoteControlConsentPrompt) => void,
+    ) => () => void;
+    onRemoteControlConsentDismissed?: (cb: (requestId: string) => void) => () => void;
+    answerRemoteControlConsent?: (requestId: string, confirmed: boolean) => Promise<boolean>;
+    requestRemoteControlConsent?: (
+      deviceId: string,
+      purpose: string,
+    ) => Promise<import('../shared/deviceLinkIpc').RemoteControlConsentResult>;
+    /** 本机远程终端显式开关变更后推送 */
+    onRemoteTerminalEnabledChanged?: (cb: (payload: { remoteTerminalEnabled: boolean }) => void) => () => void;
     /** 「保持电脑唤醒」在其它共享 userData 实例被翻转后推送 */
-    onKeepAwakeChanged: (cb: (payload: { keepAwake: boolean }) => void) => () => void;
+    onKeepAwakeChanged: (cb: (payload: import('../shared/deviceLinkIpc').KeepAwakeState) => void) => () => void;
+    onRemotePowerControlChanged?: (cb: (payload: { remotePowerControlEnabled: boolean }) => void) => () => void;
     /** Main 本地投影:单个 peer 的恢复作废旧内容就绪证据，不代表 relay 离线。 */
     onPeerLinkReopened?: (cb: (payload: { deviceId: string }) => void) => () => void;
     onPeerLinkReset?: (cb: (payload: { deviceId: string; offline?: boolean }) => void) => () => void;
     /** 控制端:目标设备「无响应」熔断状态翻转(弱网 / 对端卡死;presence 可能仍在线) */
     onResponsivenessChanged: (
       cb: (payload: { deviceId: string; unresponsive: boolean; recovered?: boolean }) => void,
+    ) => () => void;
+    /** 控制端:目标设备 Agent-Net 传输模式签名校验拒链状态翻转(presence 可能仍在线) */
+    onUntrustedTransportChanged?: (
+      cb: (payload: { deviceId: string; untrusted: boolean }) => void,
     ) => () => void;
     /**
      * 控制端:远程会话镜像的本地冷缓存(main 落 userData,见
@@ -4558,6 +5133,7 @@ interface ElectronAPI {
         devices: Array<{
           deviceId: string;
           deviceName: string;
+          projectAliases?: import('@cindy/maker-shared/project-alias-sync').CachedProjectAliases;
           sessions: Record<string, unknown>[];
         }>;
         ownerToken?: string;
@@ -4567,6 +5143,7 @@ interface ElectronAPI {
         devices: ReadonlyArray<{
           deviceId: string;
           deviceName: string;
+          projectAliases?: import('@cindy/maker-shared/project-alias-sync').CachedProjectAliases;
           sessions: readonly Record<string, unknown>[];
         }>,
         expectedOwnerToken?: string,
@@ -4574,6 +5151,30 @@ interface ElectronAPI {
       ) => Promise<{ ok: true }>;
       /** 清掉一台设备的缓存;deviceId 必填(登出的整体清理由 main 在账号边界自己做) */
       clear: (deviceId: string) => Promise<{ ok: true }>;
+      getPluginIcons?: (deviceId: string) => Promise<{ refs: string[]; icons: Record<string, string> }>;
+      putPluginIcons?: (
+        deviceId: string,
+        refs: readonly string[],
+        icons: Readonly<Record<string, string>>,
+      ) => Promise<{ ok: true }>;
+    };
+    offlineInboxIntents: {
+      list: () => Promise<import('@cindy/maker-shared/offline-inbox-intent').OfflineInboxIntent[]>;
+      upsert: (
+        intent: import('@cindy/maker-shared/offline-inbox-intent').OfflineInboxIntent,
+      ) => Promise<import('@cindy/maker-shared/offline-inbox-intent').OfflineInboxIntent[]>;
+      remove: (
+        deviceId: string,
+        sessionId: string,
+      ) => Promise<import('@cindy/maker-shared/offline-inbox-intent').OfflineInboxIntent[]>;
+      clearDevice: (
+        deviceId: string,
+      ) => Promise<import('@cindy/maker-shared/offline-inbox-intent').OfflineInboxIntent[]>;
+      onChanged: (
+        callback: (payload: {
+          intents: import('@cindy/maker-shared/offline-inbox-intent').OfflineInboxIntent[];
+        }) => void,
+      ) => () => void;
     };
   };
 
@@ -4636,6 +5237,7 @@ interface ElectronAPI {
     statRemotePath: (
       id: string,
       path: string,
+      intent?: 'select-project',
     ) => Promise<{ kind: 'dir' | 'file' | 'missing'; resolvedPath: string }>;
     mkdirPRemote: (id: string, path: string) => Promise<{ resolvedPath: string }>;
     setAutoConnect: (
@@ -4680,7 +5282,7 @@ interface ElectronAPI {
     }>;
     syncCodexAuth: (id: string) => Promise<{
       ok: true;
-      daemonRestart: { ok: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
+      daemonRestart: { ok: true; deferred?: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
     }>;
     // SSH key setup wizard
     listLocalKeys: () => Promise<{ keys: LocalSshKeyInfo[] }>;
@@ -4731,6 +5333,7 @@ interface ElectronAPI {
     baseRepo: string;
     name: string;
     sourceBranch: string;
+    sparseProfile?: string;
   }) => Promise<import('@/lib/worktree.types').CreateWorktreeResp>;
   worktreeDetectCwd: (req: {
     cwd: string;
@@ -4748,28 +5351,74 @@ interface ElectronAPI {
   worktreeCheckout: (req: import('../shared/worktreeCheckout').CheckoutRequest) => Promise<import('../shared/worktreeCheckout').CheckoutReply>;
   worktreeBranchSyncStatus: (req: import('../shared/worktreeBranchSync').BranchSyncRequest) => Promise<import('../shared/worktreeBranchSync').BranchSyncStatus>;
   worktreeSyncBranch: (req: import('../shared/worktreeBranchSync').BranchSyncRequest) => Promise<import('../shared/worktreeBranchSync').BranchSyncReply>;
+  worktreeWorkspaceClutterSummary?: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary>;
+  worktreeWorkspaceClutterSummaryV2?: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary>;
+  worktreeWorkspaceClutterSummaryV3?: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary>;
+  worktreeCleanupCandidates?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse>;
+  worktreeCleanupCandidatesV2?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest & { refreshSizes?: boolean; sizesStale?: boolean; cacheOnly?: boolean }) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse>;
+  worktreeCleanupCandidatesV3?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest & { refreshSizes?: boolean; sizesStale?: boolean; cacheOnly?: boolean; viewId?: string } & import('../shared/worktreeWorkspaceClutter').WorktreeStoragePageRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse>;
+  worktreeOpenMultiboxUi?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiResult>;
+  worktreeCurrentSize?: (request: { sessionId: string; viewId: string; cancel?: boolean }) => Promise<{ bytes: number; measuredAt: number } | null>;
+  worktreeCleanupIdle?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupResult>;
+  worktreeGetAutoCleanupPolicy?: () => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy>;
+  worktreeSetAutoCleanupPolicy?: (patch: import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicyPatch) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy>;
+  worktreeStorageOverview?: () => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
+  worktreeStorageOverviewV2?: (refreshSizes: boolean, cacheOnly?: boolean) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
+  worktreeStorageOverviewV3?: (refreshSizes: boolean, cacheOnly?: boolean, viewId?: string, baseRepo?: string, page?: import('../shared/worktreeWorkspaceClutter').WorktreeStoragePageRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
   worktreeListBranches: (req: {
     baseRepo: string;
   }) => Promise<import('@/lib/worktree.types').ListBranchesResp>;
+  worktreeListSparseProfiles?: (req: {
+    baseRepo: string;
+  }) => Promise<import('@/lib/worktree.types').ListSparseProfilesResp>;
   // P1: 删除/归档确认预检
-  worktreeRemovalPreview: (sessionId: string) => Promise<{ hasWorktree: boolean; dirty: boolean; canDiscardChanges?: true }>;
+  worktreeRemovalPreview: (sessionId: string) => Promise<import('../shared/worktreeRecycle').WorktreeRemovalPreview>;
   // P1: worktree 回收后的可恢复状态 + 一键恢复
   worktreeRestoreStatus: (
     sessionId: string,
   ) => Promise<
     | { state: 'present'; worktreePath: string; hasSnapshot?: boolean }
     | { state: 'no-worktree' }
-    | { state: 'restorable'; worktreePath: string; hasSnapshot: boolean }
+    | {
+        state: 'restorable';
+        worktreePath: string;
+        hasSnapshot: boolean;
+        /** 发消息时的自动重建失败过；旧被控端没有此字段（按旧行为提示）。 */
+        autoRestoreFailed?: boolean;
+        autoRestoreFailureReason?: 'git-error' | 'references-unverified' | 'in-use' | 'state-changed';
+      }
     | { state: 'gone'; worktreePath: string }
   >;
   worktreeRestoreForSession: (sessionId: string) => Promise<{
     ok: boolean;
     snapshotApplied?: boolean;
-    reason?: 'gone' | 'no-worktree' | 'git-error';
+    reason?: 'gone' | 'no-worktree' | 'git-error' | 'references-unverified' | 'in-use' | 'state-changed';
     detail?: string;
   }>;
   /** worktree 回收完成后，按实际受影响的 sessionId 增量更新本机缓存。 */
   onWorktreeChanged: (callback: (payload: { sessionId: string }) => void) => () => void;
+  /** 后台异步 worktree 创建态查询、重试与实时推送。 */
+  worktreeListProvisioning?: () => Promise<
+    import('../shared/worktreeProvisioning').WorktreeProvisioningSnapshot[]
+  >;
+  worktreeRetryProvisioning?: (sessionId: string) => Promise<{
+    ok: boolean;
+    snapshot?: import('../shared/worktreeProvisioning').WorktreeProvisioningSnapshot;
+    errorCode?: string;
+    message?: string;
+  }>;
+  onWorktreeProvisioningChanged?: (
+    callback: (payload: {
+      sessionId: string;
+      snapshot: import('../shared/worktreeProvisioning').WorktreeProvisioningSnapshot | null;
+    }) => void,
+  ) => () => void;
+  onWorktreeCreateProgress?: (
+    callback: (payload: {
+      sessionId: string;
+      progress: import('../shared/worktreeProvisioning').WorktreeProvisioningProgress;
+    }) => void,
+  ) => () => void;
 
   // ── Slack Hook(中心 slack-hook-server 接入) ── 类型正本在 shared/hookControlIpc.ts
   hookControl: {
@@ -4781,7 +5430,7 @@ interface ElectronAPI {
       enabled: boolean,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     setProviderEnabled: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
       enabled: boolean,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     /** 把一个本机目录加进项目列表(侧栏与 IM 机器人共用)。 */
@@ -4791,11 +5440,16 @@ interface ElectronAPI {
     /** Official X assignment, compared with the caller's last observed value. */
     setXCompanion: (botId: string | null, expectedBotId: string | null) =>
       Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
+    /** 官方渠道交给哪位伙伴(可选：旧 preload 没有), 与调用方上次看到的值比较后写入。 */
+    setProviderCompanion?: (
+      provider: 'slack' | 'telegram' | 'feishu' | 'discord' | 'x' | 'wecom' | 'dingtalk',
+      botId: string | null,
+      expectedBotId: string | null,
+    ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     setProviderDefaultWorkspace: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
       alias: string | null,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
-    bindStart: () => Promise<{ ok: true }>;
     bindRevoke: () => Promise<{ ok: true }>;
     // (multi-team)多 workspace 绑定动作
     addBinding: () => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
@@ -4811,22 +5465,22 @@ interface ElectronAPI {
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     cancelPendingBind: () => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     providerBindStart: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
       scopeId?: string,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     providerBindCancel: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     providerBindSelect: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
       bindingId?: string,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     providerBindRevoke: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
       bindingId?: string,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     openProviderAction: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
       action: import('../shared/hookControlIpc').ProviderOpenAction,
       scopeId?: string,
     ) => Promise<{ ok: true }>;
@@ -4840,6 +5494,9 @@ interface ElectronAPI {
     onSharedProjectPrefsChanged: (
       cb: (view: import('../shared/hookControlIpc').SharedProjectPrefsView) => void,
     ) => () => void;
+    listFeishuGroups?: (appId: string) => Promise<{ groups: import('../shared/feishuGroupSettings').FeishuMentionedGroup[]; hook?: import('../shared/hookControlIpc').SlackHookView }>;
+    setFeishuGroupSettings?: (appId: string, settings: import('../shared/feishuGroupSettings').FeishuGroupSettings) =>
+      Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     getTelegramBehavior: (bindingId: string) => Promise<{
       behavior: import('../shared/hookControlIpc').TelegramHookBehaviorState;
     }>;
@@ -4868,6 +5525,7 @@ interface ElectronAPI {
       teamId: string | null;
       workspace: string;
       providerId: string | null;
+      modelGroup?: string | null;
     }) => Promise<{
       entries: import('../shared/hookControlIpc').HookWorkspaceProviderSourceEntry[];
     }>;
@@ -4887,6 +5545,9 @@ interface ElectronAPI {
   // ── session-git-pr-context: 会话分支感知 + PR 关联状态 ──
   gitContext: {
     readGithub: (method: import('@cindy/maker-shared').GithubReadMethod, args: unknown) => Promise<Record<string, unknown>>;
+    resolveGithubItem: (repository: string, number: number) => Promise<
+      | { ok: true; kind: 'pr' | 'issue'; title: string; state: 'open' | 'closed' }
+      | { ok: false; reason: 'not-connected' | 'not-found' | 'unavailable' }>;
     githubSetupStatus: () => Promise<import('../shared/githubSetup').GithubSetupState>;
     githubAppAccess: () => Promise<import('../shared/githubSetup').GithubAppAccess>;
     githubAppStatus: () => Promise<import('../shared/githubSetup').GithubAppConnectionState>;
@@ -4896,10 +5557,14 @@ interface ElectronAPI {
     checkCindyStar: () => Promise<boolean | null>;
     starCindy: () => Promise<boolean | null>;
     githubConnection: () => Promise<import('../shared/githubSetup').GithubConnectionState>;
-    startGithubSetup: () => Promise<import('../shared/githubSetup').GithubSetupState>;
+    startGithubSetup: (
+      options?: import('../shared/githubSetup').GithubSetupStartOptions,
+    ) => Promise<import('../shared/githubSetup').GithubSetupState>;
     cancelGithubSetup: () => Promise<import('../shared/githubSetup').GithubSetupState>;
     onGithubConnected: (cb: () => void) => () => void;
-    onGithubSetupOpen?: (cb: () => void) => () => void;
+    onGithubSetupOpen?: (
+      cb: (request?: import('../shared/githubSetup').GithubSetupOpenRequest) => void,
+    ) => () => void;
     get: (workdir: string) => Promise<import('@/lib/gitContext.types').GitContextSnapshot>;
     getForSession: (input: {
       sessionId: string;
@@ -4907,12 +5572,14 @@ interface ElectronAPI {
       worktreePath: string | null;
       remoteHostId?: string | null;
     }) => Promise<import('@/lib/gitContext.types').SessionGitDirResult>;
+    getForSshDraft: (input: { remoteHostId: string; workingDir: string }) =>
+      Promise<import('@/lib/gitContext.types').GitHeadInfo | null>;
     findLinkedWorktree: (input: { sessionId: string }) => Promise<{
       workdir: string;
       branch: string | null;
     } | null>;
-    watch: (workdir: string) => Promise<void>;
-    unwatch: (workdir: string) => Promise<void>;
+    watch: (workdir: string, consumer: string) => Promise<void>;
+    unwatch: (workdir: string, consumer: string) => Promise<void>;
     listPrRefs: (sessionId: string) => Promise<import('@/lib/gitContext.types').SessionPrRef[]>;
     managePrRefs: (input: { sessionId: string } & (import('@cindy/maker-shared').SessionPrRefAction | { action: 'list' })) => Promise<import('@/lib/gitContext.types').SessionPrRef[]>;
     /** null = main 侧 db 尚未就绪(登录前/启动期),调用方应稍后重试。 */
@@ -4925,11 +5592,18 @@ interface ElectronAPI {
         repo: string;
         prNumber: number;
       }>,
+      options?: { refresh?: boolean },
     ) => Promise<import('@/lib/gitContext.types').PrStatusResult[]>;
     onChanged: (
       cb: (data: import('@/lib/gitContext.types').GitContextSnapshot) => void,
     ) => () => void;
     onPrRefsChanged: (cb: (data: { sessionId: string }) => void) => () => void;
+    onPrStatusChanged: (
+      cb: (
+        data: import('@/lib/gitContext.types').PrStatusResult,
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => void,
+    ) => () => void;
   };
 
   gitReview: {
@@ -5009,9 +5683,12 @@ interface ElectronAPI {
     push: (params: {
       sessionId: string;
       confirmForce?: import('@/lib/gitReview.types').ReviewPushConfirmForce;
+      syncBeforePush?: boolean;
     }) => Promise<import('@/lib/gitReview.types').ReviewPushResult>;
   };
 
+  sshAccess: import('../shared/sshAccess').SshAccessApi;
+  sshDeviceHosts: import('../shared/sshAccess').SshDeviceHostsApi;
   taskManagement: import('../shared/taskManagement').TaskManagementApi;
   sidebarSettings: {
     claimLegacyRendererOwner: () => import('../shared/sidebarSettings').SidebarLegacyRendererOwnerClaim;
@@ -5116,12 +5793,18 @@ interface ElectronAPI {
 
   // ── 首登轻量数据迁移(mToc) — 老 userData → Cindy 一次性复制迁移弹窗 ──
   legacyMigration: {
-    /** 订阅弹窗阶段推送。payload: { phase } */
+    /** 订阅弹窗阶段推送。payload: { phase, stage? } */
     onState: (
-      cb: (data: { phase: 'confirm' | 'running' | 'done' | 'failed' }) => void,
+      cb: (data: {
+        phase: 'confirm' | 'running' | 'done' | 'failed';
+        stage?: 'db' | 'media' | 'dialogues' | 'browser' | null;
+      }) => void,
     ) => () => void;
     /** 挂载时补拉当前阶段(main 先推送、renderer 后订阅时不丢态)。 */
-    getState: () => Promise<{ phase: 'confirm' | 'running' | 'done' | 'failed' | null }>;
+    getState: () => Promise<{
+      phase: 'confirm' | 'running' | 'done' | 'failed' | null;
+      stage?: 'db' | 'media' | 'dialogues' | 'browser' | null;
+    }>;
     /** confirm 态点「确定」放行迁移;failed 态点「继续」清态。 */
     confirm: () => Promise<void>;
   };
@@ -5129,16 +5812,31 @@ interface ElectronAPI {
   // ── chat-data-localization (M-FE2) — local SQLite IPC bridge ──
   localDb: {
     onRuntimeCorruption?: (callback: (stamp: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void) => () => void;
+    onGuestAdoptionProgress?: (
+      callback: (progress: import('../shared/guestAdoption').GuestAdoptionProgress) => void,
+    ) => () => void;
     /** Open / migrate the per-user db file. Failure → fatal dialog + ready:false. */
-    ensureReady: (userId: string, recovery?: import('../shared/dataOwnerPush').DataOwnerPushStamp) => Promise<
+    ensureReady: (
+      userId: string,
+      recovery?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      guestAdoption?: import('../shared/guestAdoption').GuestAdoptionRequest,
+    ) => Promise<
       | { ready: true }
       | {
           ready: false;
           error: {
-            code: 'DB_INIT_FAILED' | 'DB_CORRUPT_NO_BACKUP' | 'MIGRATE_FAILED' | 'DB_SCHEMA_LOCKED' | 'DB_RUNTIME_CORRUPT';
+            code:
+              | 'DB_INIT_FAILED'
+              | 'DB_CORRUPT_NO_BACKUP'
+              | 'MIGRATE_FAILED'
+              | 'DB_SCHEMA_LOCKED'
+              | 'DB_RUNTIME_CORRUPT'
+              | typeof import('../shared/guestAdoption').GUEST_ADOPTION_FAILED
+              | typeof import('../shared/guestAdoption').GUEST_ADOPTION_DECISION_REQUIRED;
             message: string;
           };
         }
+      | { ready: false; guestAdoption: import('../shared/guestAdoption').GuestAdoptionOffer }
     >;
     databaseSizeWarning: {
       getSettings: () => Promise<{
@@ -5173,6 +5871,9 @@ interface ElectronAPI {
       schedule: (
         input: import('../shared/localDbMaintenance').DbSlimmingScheduleInput,
       ) => Promise<import('../shared/localDbMaintenance').DbSlimmingScheduleResult>;
+      restartOutcome: (
+        attempt: string,
+      ) => Promise<import('../shared/localDbMaintenance').DbSlimmingRestartOutcomeResult>;
       getLastResult: () => Promise<import('../shared/localDbMaintenance').DbSlimmingResult | null>;
       openLastBackupDirectory: () => Promise<{ opened: boolean }>;
       getStartupProgress: () => Promise<
@@ -5184,6 +5885,17 @@ interface ElectronAPI {
       onStartupProgress: (
         callback: (
           progress: import('../shared/localDbMaintenance').DbSlimmingStartupProgress | null,
+        ) => void,
+      ) => () => void;
+    };
+    migration: {
+      observeHost?: import('../shared/localDbMigration').ObserveHostMigration;
+      getStartupProgress: () => Promise<
+        import('../shared/localDbMigration').DbMigrationStartupProgress | null
+      >;
+      onStartupProgress: (
+        callback: (
+          progress: import('../shared/localDbMigration').DbMigrationStartupProgress | null,
         ) => void,
       ) => () => void;
     };
@@ -5231,7 +5943,10 @@ interface ElectronAPI {
         source?: 'cindy-make';
         provisional?: boolean;
       }) => Promise<import('@/lib/ccAgent.types').Session>;
-      get: (id: string) => Promise<import('@/lib/ccAgent.types').Session>;
+      get: (
+        id: string,
+        owner?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => Promise<import('@/lib/ccAgent.types').Session>;
       getMany: (ids: string[]) => Promise<import('@/lib/ccAgent.types').Session[]>;
       archiveLinkedSideChat: (id: string, parentId: string) => Promise<import('@/lib/ccAgent.types').Session>;
       resolveReferences: (
@@ -5268,6 +5983,8 @@ interface ElectronAPI {
           /** 任务级「消息免打扰」：不发系统通知 / 灵动岛 / 手机推送 / IM 消息。 */
           notificationsMuted?: boolean;
     snoozedUntil?: string | null;
+          /** 收件箱「完成」一个保持打开的任务：被控端写入处理时间 inboxHandledAt。 */
+          inboxHandled?: string | null | { reopen: string };
           status?: import('@/lib/ccAgent.types').SessionStatus;
           orcaRole?: import('@/lib/ccAgent.types').OrcaRole | null;
           /** 附加只读引用目录覆盖列表 (绝对路径)。 */
@@ -5279,20 +5996,26 @@ interface ElectronAPI {
        * 单字段 bump：把 user_send_at 设为 atMs（默认当前时间）。
        * fire-and-forget；renderer 应在 emitPatch userSendAt 之后调用，作为持久化兜底。
        */
-      touchUserSend: (id: string, atMs?: number) => Promise<void>;
+      touchUserSend: (id: string, atMs: number | undefined, owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => Promise<void>;
       /** 置顶段切到卡片模式才生成/回填任务摘要。 */
       setPinnedCardSummaries: (enabled: boolean) => Promise<void>;
       /** interrupted-turn-resume:「疑似中断」(startedAt > endedAt)的 active 会话 id。 */
       interruptedPending: () => Promise<string[]>;
+      interruptedAwaitingAnswer?: () => Promise<import('../shared/interruptedTurn').InterruptedAwaitingAnswer[]>;
       /** 启动「继续上次中断的任务」弹窗:中断会话 + 中断时间 + 中断前正在做的事。 */
       interruptedResumeCandidates: () => Promise<
         { sessionId: string; interruptedAt: number; activity: string | null }[]
       >;
+      /** 启动期无人值守中断任务自动恢复摘要，供轻量提示消费。 */
+      startupAutoResumeSummary?: () => Promise<{
+        mode: 'resumed' | 'waiting-network' | 'disabled' | 'none';
+        count: number;
+      }>;
       /** 红点派生的周期性重算源:尾部停在未 dismissed 错误行的 active 会话 id。 */
       errorTailPending: () => Promise<string[]>;
       /** 批量处置未处理告警(「全部标为已读」)。failed = 未处置成功的会话 id。 */
       dismissPendingAlerts: (
-        sessionIds: string[],
+        sessionIds: string[], owner: import('../shared/dataOwnerPush').DataOwnerPushStamp,
       ) => Promise<{ dismissed: number; processed: string[]; failed: string[] }>;
       ackInterrupted: (id: string) => Promise<void>;
       // Stage 2 C2: fork 已迁到 electronAPI.maker.fork (走 maker:fork IPC)。
@@ -5300,6 +6023,37 @@ interface ElectronAPI {
     bots: {
       ownsProject: (workingDir: string) => Promise<boolean>;
       projectRepository: (botId: string, retry: boolean) => Promise<import('../shared/botProjectMode').BotProjectRepositoryStatus>;
+      workspaceMigration?: {
+        getStatus: (
+          botId: string,
+        ) => Promise<import('../shared/workspaceMigration').WorkspaceMigrationStatus>;
+        chooseTarget: (
+          botId: string,
+          useDefault?: boolean,
+        ) => Promise<import('../shared/workspaceMigration').WorkspaceMigrationChooseTargetResult>;
+        schedule: (
+          input: import('../shared/workspaceMigration').WorkspaceMigrationScheduleInput,
+        ) => Promise<import('../shared/workspaceMigration').WorkspaceMigrationScheduleResult>;
+        cancel: (
+          botId: string,
+        ) => Promise<import('../shared/workspaceMigration').WorkspaceMigrationStatus>;
+        restart: (
+          botId: string,
+        ) => Promise<import('../shared/workspaceMigration').WorkspaceMigrationRestartResult>;
+        restartOutcome: (
+          attempt: string,
+        ) => Promise<import('../shared/workspaceMigration').WorkspaceMigrationRestartOutcomeResult>;
+        getStartupProgress: () => Promise<
+          import('../shared/workspaceMigration').WorkspaceMigrationStartupProgress | null
+        >;
+        onStartupProgress: (
+          callback: (
+            progress:
+              | import('../shared/workspaceMigration').WorkspaceMigrationStartupProgress
+              | null,
+          ) => void,
+        ) => () => void;
+      };
       getModelChainSettings: () => Promise<{
         modelChain: import('../shared/botModelChain').BotModelRoute[];
         isCustomized: boolean;
@@ -5338,7 +6092,7 @@ interface ElectronAPI {
       ) => Promise<import('../shared/botCreation').BotCreationDraft>;
       generateAvatar: (token: string) => Promise<{ avatarImageBase64: string }>;
       chooseAvatarSource: () => Promise<{ canceled: boolean; previewDataUrl?: string }>;
-      chooseAvatar: (body: { botId: string; avatarImageBase64?: string }) => Promise<{
+      chooseAvatar: (body: { botId: string; avatarImageBase64?: string; expectedAvatar?: string }) => Promise<{
         canceled: boolean;
         profile?: unknown;
       }>;
@@ -5347,6 +6101,7 @@ interface ElectronAPI {
       ) => Promise<import('../shared/botLifecycle').BotHistorySearchResponse>;
       create: (body: unknown) => Promise<unknown>;
       update: (body: unknown) => Promise<unknown>;
+      retryInvitation: (botId: string) => Promise<void>;
       createCanonicalSession: (body: {
         botId: string;
         expectedCanonicalSessionId: string | null;
@@ -5373,7 +6128,7 @@ interface ElectronAPI {
         /** 每个在用本机伙伴开的任务 ID；旧宿主缺字段时不推断。`delegatedSessionIds` 含它开过的全部任务，`sessionIds` 去掉已解除的。 */
         followScopes: () => Promise<Array<{ botId: string; sessionIds?: string[]; delegatedSessionIds?: string[] }>>;
       };
-      listSkills: (botId: string) => Promise<import('../shared/botSkill').BotSkillSummary[]>;
+      listSkills: (botId: string, purpose?: 'config-sync') => Promise<import('../shared/botSkill').BotSkillListItem[]>;
       skills: {
         core: () => Promise<import('../shared/botSkill').BotCoreSkill>;
         read: (botId: string, slug: string) => Promise<import('../shared/botSkill').BotSkillDetail | null>;
@@ -5495,8 +6250,19 @@ interface ElectronAPI {
     projectAliases: {
       autoIcon: (input: { projectKey: string }) => Promise<unknown>;
       iconImage: (input: { projectKey: string }) => Promise<string | null>;
-      snapshot: () => Promise<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>;
-      updateInfo: (input: {projectKey: string; create?: boolean; repositoryUrl?: string; field: 'name' | 'icon' | 'profile'; value: string | null | {name?: string; icon?: string | null; directories?: readonly import('@cindy/maker-shared/project-alias-sync').ProjectDirectory[]}; dataOwnerId: string | null; ownerGeneration: number}) => Promise<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>;
+      cachedAutoIcon?: (input: { deviceId?: string | null; projectKey: string; fetch?: boolean }) => Promise<import('../shared/deviceLinkIpc').CachedAutomaticProjectIcon | null>;
+      cachedIconImage?: (input: { deviceId?: string | null; projectKey: string; icon: string; fetch?: boolean }) => Promise<string | null>;
+      snapshot: (input?: { previewName: string }) => Promise<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>;
+      updateInfo: (input: {projectKey: string; create?: boolean; asyncImport?: boolean; shallow?: boolean; replaceImportId?: string; repositoryUrl?: string; field: 'name' | 'icon' | 'notificationsMuted' | 'profile'; value: string | boolean | null | {name?: string; icon?: string | null; notificationsMuted?: boolean; directories?: readonly import('@cindy/maker-shared/project-alias-sync').ProjectDirectory[]}; dataOwnerId: string | null; ownerGeneration: number}) => Promise<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>;
+      listImports?: () => Promise<import('@cindy/maker-shared/project-alias-sync').ProjectImportJob[]>;
+      cancelImport?: (input: { importId: string; dataOwnerId: string | null; ownerGeneration: number }) => Promise<{ ok: boolean }>;
+      dismissImport?: (input: { importId: string; dataOwnerId: string | null; ownerGeneration: number }) => Promise<{ ok: boolean }>;
+      onImportsChanged?: (
+        cb: (
+          payload: import('@cindy/maker-shared/project-alias-sync').ProjectImportsChangedPayload,
+          ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+        ) => void,
+      ) => () => void;
       list: () => Promise<import('../shared/projectAliases').ProjectAlias[]>;
       set: (input: {
         projectKey: string;
@@ -5583,6 +6349,7 @@ interface ElectronAPI {
         workerId: string,
         status: 'idle' | 'running' | 'done' | 'error',
       ) => Promise<void>;
+      onHostMembersChanged?: (cb: (leads: string[] | null, stamp?: unknown) => void) => () => void;
       onOrcaWorkerChanged: (cb: (payload: unknown) => void) => () => void;
       createWorker: (input: Record<string, unknown>) => Promise<unknown>;
       switchFocus: (input: Record<string, unknown>) => Promise<unknown>;
@@ -5602,7 +6369,7 @@ interface ElectronAPI {
       getCollaborationSettings: () => Promise<unknown>;
       /** 可放 Worker 的同账号其他电脑(`{ devices: OrcaExecutionDeviceView[] }`)。 */
       listExecutionDevices: () => Promise<unknown>;
-      setCollaborationSetting: (key: string, value: number) => Promise<unknown>;
+      setCollaborationSetting: (key: string, value: number | import('@cindy/maker-shared/orca-team').OrcaRemoteWorkerDefault | null) => Promise<unknown>;
       resetCollaborationSettings: () => Promise<unknown>;
     };
     messages: {
@@ -5627,6 +6394,10 @@ interface ElectronAPI {
         sessionId: string,
         opts?: { limit?: number; before?: string; beforeTs?: number },
       ) => Promise<import('@/lib/ccAgent.types').Message[]>;
+      navIndex: (
+        sessionId: string,
+        opts?: import('../shared/messageNavIndex').NavIndexPageOptions,
+      ) => Promise<import('../shared/messageNavIndex').NavIndexPageResult>;
       estimatedSessionValue: (sessionId: string, options?: { includeBreakdown?: boolean; clientId?: string }) => Promise<{
         costBreakdown?: import('@cindy/maker-shared/usage-cost-details').UsageCostRow[];
         totalValueMoney?: import('../shared/regionalMoney').RegionalMoney | null;
@@ -5695,7 +6466,12 @@ interface ElectronAPI {
     sessionsPush: {
       onCreated: (
         callback: (
-          payload: { sessionId: string },
+          payload: {
+            sessionId: string;
+            includeArchived?: boolean;
+            silentPendingArchive?: boolean;
+            session?: { status?: string };
+          },
           ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
         ) => void,
       ) => () => void;
@@ -5819,10 +6595,12 @@ interface ElectronAPI {
   // ── Dialog（v0.6 新增） ────────────────────────────────────────────────────
   dialog: {
     /** 打开系统目录选择对话框，返回用户选中的目录路径（取消时 path=null）。 */
+    previewProjectImport: (params: { parent: string; name: string; projectGrantScope: string }) => Promise<string>;
     showOpenDirectory: (params?: {
       defaultPath?: string;
       writableGrantScope?: string;
       projectGrantScope?: string;
+      sessionShareDraftId?: string;
     }) => Promise<{
       success: boolean;
       path: string | null;
@@ -5864,7 +6642,7 @@ interface ElectronAPI {
     listPluginEngines: () => Promise<import('../shared/pluginEngines').PluginEngineView[]>;
     /** Read the private account snapshot of one approved plugin engine. */
     /** `task`: a local task whose engine keeps accounts reads its own account's usage (2026-11-23). */
-    getPluginEngineUsage?: (key: string, task?: { sessionId: string }) => Promise<import('@cindy/plugin-protocol').GhostHarnessUsage | null>;
+    getPluginEngineUsage?: (key: string, task?: import('../shared/pluginEngines').PluginEngineUsageTask) => Promise<import('@cindy/plugin-protocol').GhostHarnessUsage | null>;
     /**
      * Asks engine plugins to republish their models, like the provider model refresh when the picker
      * opens (main applies a per-plugin cooldown). Results arrive through onPluginEnginesChanged.
@@ -5898,6 +6676,18 @@ interface ElectronAPI {
       viewerBotId: string,
     ) => Promise<import('../shared/botDirectMessage').BotDirectMessageThreadResult>;
     chatServer: import('../shared/botGroupChat').ChatServerApi;
+    groupBotSettingsList: (
+      groupId: string,
+    ) => Promise<Record<string, import('../shared/groupBotSettings').GroupBotSettingsEntry>>;
+    groupBotSettingsGet: (
+      input: { groupId: string; botId: string },
+    ) => Promise<import('../shared/groupBotSettings').GroupBotSettingsView>;
+    groupBotSettingsSet: (
+      input: { groupId: string; botId: string; patch: import('../shared/groupBotSettings').GroupBotSettingsPatch },
+    ) => Promise<import('../shared/groupBotSettings').GroupBotSettingsView>;
+    groupBotSettingsResumeGuests: (
+      input: { groupId: string; botId: string },
+    ) => Promise<import('../shared/groupBotSettings').GroupBotSettingsView>;
     listBotGroups: () => Promise<import('../shared/botGroupChat').BotGroupListResult>;
     getBotGroup: (
       groupId: string,
@@ -5947,19 +6737,27 @@ interface ElectronAPI {
       ) => void,
     ) => () => void;
     getCompanionCloudState: () => Promise<import('../shared/companionCloud').CompanionCloudSnapshot>;
-    takeOverCompanion: (botId: string) => Promise<import('../shared/companionCloud').CompanionCloudActionResult>;
+    takeOverCompanion: (botId: string, options?: import('../shared/companionCloud').CompanionTakeOverOptions) => Promise<import('../shared/companionCloud').CompanionCloudActionResult>;
+    deleteCompanion: (botId: string, options?: import('../shared/companionCloud').CompanionDeleteOptions) => Promise<import('../shared/companionCloud').CompanionCloudActionResult>;
     repairCompanionProfile: (botId: string, request: import('../shared/companionCloud').CompanionProfileRepairRequest) => Promise<import('../shared/companionCloud').CompanionProfileRepairResult>;
     switchCompanionHome: (botId: string, targetDeviceId: string, options?: import('../shared/companionCloud').CompanionSwitchOptions) => Promise<import('../shared/companionCloud').CompanionCloudActionResult>;
     getCompanionTranscript: (botId: string, before?: string) => Promise<import('../shared/companionCloud').CompanionTranscriptPage>;
     getCompanionHomeChoices: (botId: string) => Promise<import('../shared/companionCloud').CompanionHomeChoices>;
+    getCompanionProfileSnapshot?: (
+      botId: string,
+    ) => Promise<import('../shared/companionCloud').CompanionProfileConfigResult>;
+    setCompanionCloudSync: (
+      botId: string,
+      enabled: boolean,
+      options?: import('../shared/companionCloud').CompanionCloudSyncOptions,
+    ) => Promise<import('../shared/companionCloud').CompanionCloudActionResult>;
     listCindyCopies: () => Promise<import('../shared/companionCloud').CompanionCindyCopy[]>;
-    mergeCindy: (keepBotId: string, fromBotIds: string[]) => Promise<import('../shared/companionCloud').CompanionMergeResult>;
     getCompanionAttachment: (botId: string, mediaId: string) => Promise<import('../shared/botGroupChat').BotGroupAttachment>;
     dismissCompanionArrivalNotices: (botId: string) => Promise<void>;
     resolveCompanionAvatar: (request: { avatar: string; deviceId?: string | null; fetch?: boolean }) => Promise<string | null>;
     onCompanionCloudChanged: (
       cb: (
-        payload: import('../shared/companionCloud').CompanionCloudSnapshot,
+        payload: import('../shared/companionCloud').CompanionCloudSnapshot | null,
         ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
       ) => void,
     ) => () => void;
@@ -5993,7 +6791,8 @@ interface ElectronAPI {
     // 模型供应商目录（只读）—— 内置目录元数据 + 各供应商实时连接状态。
     setProviderPresentation: (input: {
       providerId?: string;
-      action: 'rename' | 'remove' | 'restore';
+      action: 'rename' | 'resetName' | 'remove' | 'restore' | 'appearance';
+      icon?: import('@cindy/model-providers/branding').ConnectionArtwork | null;
       name?: string;
       dataOwnerId: string | null;
       ownerGeneration: number;
@@ -6002,6 +6801,7 @@ interface ElectronAPI {
       dataOwnerId: string | null;
       ownerGeneration: number;
       providers: import('@cindy/model-providers').ProviderView[];
+      byokReadUnavailable?: boolean;
       providerOrder: string[];
       disabledProviders?: Record<string, boolean>;
       hiddenProviders?: Record<string, boolean>;
@@ -6064,10 +6864,6 @@ interface ElectronAPI {
     localModelPull: (name: string) => Promise<{ ok: true; stopped?: 'pause' | 'cancel' }>;
     localModelAbort: (reason: 'pause' | 'cancel', name: string) => Promise<{ ok: true }>;
     localModelEnsure: () => Promise<{ ok: true; created: boolean }>;
-    localModelSetInPicker: (
-      name: string,
-      enabled: boolean,
-    ) => Promise<{ ok: true; created: boolean }>;
     localModelDelete: (name: string) => Promise<{ ok: true; created: boolean }>;
     localModelDiscardPaused: (name: string) => Promise<{ ok: true }>;
     localModelInstall: (input: { consent: true }) => Promise<{
@@ -6098,6 +6894,12 @@ interface ElectronAPI {
       input: import('../shared/providerConnectionTest').ProviderConnectionTestRequest,
     ) => Promise<import('../shared/providerConnectionTest').ProviderConnectionTestResult>;
     /** 供应商账户余额查询（API Key 计费连接的余额卡，查询型结构化结果，快照不含密钥材料）。 */
+    onQianfanQuotaChanged?: (callback: () => void) => () => void;
+    setQianfanQuotaConnection?: (input: { providerId: string; action: 'connect' | 'disconnect' }) =>
+      Promise<import('../shared/providerAccountUsage').ProviderAccountUsageResult>;
+    onBailianQuotaChanged?: (callback: (event?: { providerId?: string }) => void) => () => void;
+    setBailianQuotaConnection: (input: { providerId: string; action: 'connect' | 'confirm' | 'disconnect'; confirmationId?: string }) =>
+      Promise<import('../shared/providerAccountUsage').ProviderAccountUsageResult>;
     fetchProviderAccountUsage: (input: {
       providerId: string;
       forceRefresh?: boolean;
@@ -6121,11 +6923,14 @@ interface ElectronAPI {
       apiKey?: string | null;
       headers?: Record<string, string>;
       /** 已保存供应商 id:main 侧据此并入 main-only 鉴权请求头(renderer 不回读明文头)。 */
+      refreshBatch?: string;
+      catalogPresetId?: string;
       savedProviderId?: string;
     }) => Promise<{
       ok: boolean;
       models?: import('@cindy/model-providers').DiscoveredModel[];
       /** true only when every catalog page was read; absent = unknown. */
+      glmFlashProbe?: 'unknown' | 'unavailable';
       complete?: boolean;
       /** Saved-provider fetches only: receipt to pass back as `listingReceipts` when saving. */
       listingReceipt?: string;
@@ -6153,6 +6958,7 @@ interface ElectronAPI {
     onProvidersChanged: (cb: () => void) => () => void;
 
     mcpApps: (sessionId: string | null, input: unknown) => Promise<unknown>;
+    answerPluginCall: (sessionId: string, request: import('@cindy/maker-shared/rich-answer').RichCallRequest) => Promise<import('@cindy/maker-shared/rich-answer').RichPluginCallResult>;
     redeemComposerAttachmentDrag: (input: { sessionId: string; ticket: string }) => Promise<void>;
     onMcpAppComposerAttachment: (cb: (input: import('../shared/mcpApps').McpAppComposerAttachment) => void) => () => void;
     onPluginUiAction: (callback: (input: unknown) => void) => () => void;
@@ -6170,6 +6976,7 @@ interface ElectronAPI {
     deleteCustomMcpServer: (mcpId: string) => Promise<{ ok: true }>;
     /** token-only 后置刷新：safeStorage write/remove 完成后调用，消除竞态窗口。 */
     refreshCustomMcpCodex: () => Promise<{ ok: true }>;
+    authorizeCustomMcp: (config: Pick<import('../shared/customMcp').CustomMcpConfig, 'id' | 'url' | 'transport'>) => Promise<boolean>;
     listMcpDuplicates: () => Promise<import('../shared/customMcp').McpDuplicateReport>;
     chooseMcpDuplicate: (input: { id: string; choice: import('../shared/customMcp').McpDuplicateChoice | null }) => Promise<{ ok: true }>;
     /** 自定义 MCP 变更广播订阅（返回 off）。 */
@@ -6177,7 +6984,7 @@ interface ElectronAPI {
     /** 通用 OAuth 供应商（目录 auth.oauth 描述符驱动）登录 / 登出 / 取消。 */
     providerOAuthLogin: (
       providerId: string,
-      options?: { ownerId?: string; method?: 'browser' | 'device' },
+      options?: { ownerId?: string; method?: 'browser' | 'device' | 'local' },
     ) => Promise<{ ok: boolean; reason?: string }>;
     providerOAuthLogout: (
       providerId: string,
@@ -6225,6 +7032,7 @@ interface ElectronAPI {
         agent: 'claude-code' | 'codex' | 'pi';
         providerId: string;
         providerName?: string;
+        sessionId?: string;
         code: import('../shared/providerErrors').ProviderErrorCode;
         retryable: boolean;
         status: number;
@@ -6335,6 +7143,11 @@ interface ElectronAPI {
     getModelImageInputOverride: (
       target: import('../shared/modelImageInputOverride').ModelImageInputTarget,
     ) => Promise<import('../shared/modelImageInputOverride').ModelImageInputView>;
+    setModelReasoningOverride: (
+      target: import('../shared/modelContextLimit').ModelContextLimitTarget,
+      value: import('../shared/modelReasoningOverride').ReasoningOverride | null,
+      owner: import('../shared/modelImageInputOverride').ModelImageInputOwner,
+    ) => Promise<{ ok: true }>;
     setModelImageInputOverride: (
       target: import('../shared/modelImageInputOverride').ModelImageInputTarget,
       value: boolean | null,
@@ -6377,6 +7190,27 @@ interface ElectronAPI {
       sessionId: string,
       deviceId?: string | null,
     ) => Promise<boolean>;
+    notifySecondaryWindowRendererReady?: () => void;
+    notifySecondaryWindowPresentationReady?: (assignmentId: number) => void;
+    onSecondaryWindowAssign?: (
+      callback: (assignment: import('../shared/secondaryWindow').SecondaryWindowAssignment) => void,
+    ) => () => void;
+    claimSecondaryWindowRightSidebar?: (
+      sessionId: string,
+    ) => Promise<import('../shared/secondaryWindow').SecondaryWindowRightSidebarClaimResult>;
+    handoffSecondaryWindowRightSidebar?: (
+      payload: import('../shared/secondaryWindow').SecondaryWindowRightSidebarHandoffPayload,
+    ) => Promise<boolean>;
+    onSecondaryWindowYieldRightSidebar?: (
+      callback: (
+        payload: import('../shared/secondaryWindow').SecondaryWindowYieldRightSidebarPayload,
+      ) => void,
+    ) => () => void;
+    onSecondaryWindowRightSidebarHandoff?: (
+      callback: (
+        payload: import('../shared/secondaryWindow').SecondaryWindowRightSidebarHandoffPayload,
+      ) => void,
+    ) => () => void;
     beginSessionDragPreview: (
       label: string,
       sessionId: string,
@@ -6406,7 +7240,9 @@ interface ElectronAPI {
       doctorReport?: import('../shared/cindyMakeDoctor').MakeDoctorReport;
     }>;
 
+    captureReviewAction: (sourceId: string, dataOwnerId: string, generation: number) => string;
     startReview: (input: {
+      reviewActionId?: string;
       sourceSessionId: string;
       focus?: string;
       attachments?: import('./lib/fileTypes').SerializedAttachedFile[];
@@ -6459,6 +7295,7 @@ interface ElectronAPI {
     onDesktopCommandTriggered: (
       handler: (payload: {
         command: string;
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp;
         doctorReport?: import('../shared/cindyMakeDoctor').MakeDoctorReport;
         sessionId?: string;
         workingDir?: string;
@@ -6510,6 +7347,7 @@ interface ElectronAPI {
     scanAtResources: (
       agentKind: 'claude-code' | 'codex' | 'pi',
       params: { workingDir: string; cap?: number; query?: string },
+      requestSource?: string,
     ) => Promise<{
       success: boolean;
       error?: string;
@@ -6536,6 +7374,8 @@ interface ElectronAPI {
       }>;
       unavailable: Array<'browser-tabs' | 'desktop-windows'>;
     }>;
+
+    resolveWorkspaceKind: (workingDir: string) => Promise<'project' | 'dialogue'>;
 
     createSession: (opts: {
       /** 可选: 复用外部 sessionId(本端 chat 用 local-db:sessions:create 拿到的 id) */
@@ -6586,13 +7426,14 @@ interface ElectronAPI {
       leadSessionId: string,
       opts: {
         modelGroup?: string;
+        routeTaskEffort?: string | null;
         /** 'acp' = 第一个 Worker 放在插件引擎上(providerId 指出是哪一个)。 */
         workerAgent: 'claude-code' | 'codex' | 'pi' | 'acp';
         delegateTask?: string;
         role?: string;
         label?: string;
         model?: string;
-        effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+        effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
         fast?: boolean | 'ultrafast';
         /** 显式选定的模型来源(标准面板 per-worker 选择);缺省 = 跟随默认路由解析。 */
         providerId?: string | null;
@@ -6606,8 +7447,17 @@ interface ElectronAPI {
         workingDir?: string;
         worktree?: import('../shared/orca-worker-project').WorkerWorktreeRequest;
         projectPath?: string;
+        workerDialogue?: true;
         /** 首个 Worker 的 Agent 所在电脑(远程供应商)；null = 任务所在电脑，缺省 = 跟 Lead。 */
         agentDeviceId?: string | null;
+        /** 可选：首个 Worker 绑定的已有伙伴 id。 */
+        botId?: string;
+        /** 可选：将 Lead 会话绑定到已有伙伴 id（从伙伴聊天拉起独立协同任务时传入）。 */
+        leadBotId?: string;
+        /** 可选：发起协同的源伙伴会话 id，用于记录任务归属与携带上下文。 */
+        sourceSessionId?: string;
+        /** 可选：从伙伴主对话发起协同时是否携带最近对话上下文（默认 true）。 */
+        carrySourceContext?: boolean;
       },
     ) => Promise<{
       teamId: string;
@@ -6710,11 +7560,16 @@ interface ElectronAPI {
       },
     ) => Promise<import('@cindy/maker-core').ContextUsageData>;
 
+    getContextBreakdown: (
+      sessionId: string,
+      opts?: { reportedContextTokens?: number; reportedContextWindow?: number },
+    ) => Promise<import('../shared/contextBreakdown').ContextBreakdownResult | null>;
+
     /** main 侧权威运行态回填(#4513):该会话是否真的在 turn 中(tracker + live isTurnRunning)。 */
     getSessionTurnActive: (sessionId: string) => Promise<{ inTurn: boolean }>;
 
     abortSession: (sessionId: string) => Promise<void>;
-    closeSession: (sessionId: string, opts?: { preserveWorkspace?: boolean }) => Promise<void>;
+    closeSession: (sessionId: string, opts?: { preserveWorkspace?: boolean; onlyIfIdle?: boolean }) => Promise<void>;
     /** 删除单条消息并让下一次发送从剩余本地历史重建 Agent 上下文。 */
     deleteMessage: (
       sessionId: string,
@@ -6723,7 +7578,7 @@ interface ElectronAPI {
     listActive: () => Promise<
       Array<{
         sessionId: string;
-        agentKind: 'claude-code' | 'codex' | 'pi';
+        agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
         workDir: string;
         capabilities: unknown;
         isTurnRunning: boolean;
@@ -6765,16 +7620,16 @@ interface ElectronAPI {
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       resume: (
         sessionId: string,
-        opts?: { expectedClearBoundaryMs?: number | null },
+        opts?: { expectedClearBoundaryMs?: number | null; resumeExecution?: boolean },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       retryImageDelivery: (sessionId: string, imageId: string) => Promise<void>;
       retryLastError: (
         sessionId: string,
-        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number },
+        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number; ownerConfirmed?: boolean; confirmedRecoveryClientId?: string; expectedTailRecoveryId?: string },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       clearError: (
         sessionId: string,
-        opts?: { expectedClearBoundaryMs?: number | null },
+        opts?: { expectedClearBoundaryMs?: number | null; expectedTailRecoveryId?: string },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       /** 取消账号限额重置后的自动继续(错误与重试保留)。 */
       cancelUsageLimitWait: (
@@ -6788,8 +7643,8 @@ interface ElectronAPI {
       ) => Promise<string | undefined>;
       remove: (
         sessionId: string,
-        clientId: string,
-        opts?: { expectedClearBoundaryMs?: number | null },
+        clientId: string | null,
+        opts?: { expectedClearBoundaryMs?: number | null; unsentInput?: import('@cindy/device-link').UnsentInputMutation },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       updateText: (
         sessionId: string,
@@ -6810,6 +7665,7 @@ interface ElectronAPI {
         clientId: string,
         targetIndex: number,
         opts?: { expectedClearBoundaryMs?: number | null },
+        windowOwner?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       setExpanded: (
         sessionId: string,
@@ -6827,6 +7683,13 @@ interface ElectronAPI {
         clientId: string,
         locked: boolean,
         opts?: { expectedClearBoundaryMs?: number | null },
+      ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
+      merge: (sessionId: string, clientIds: string[], opts?: { expectedClearBoundaryMs?: number | null }, windowOwner?: import('../shared/dataOwnerPush').DataOwnerPushStamp) =>
+        Promise<import('../shared/agentInputQueue').AgentInputProjection>;
+      setHold: (
+        sessionId: string,
+        clientId: string | null,
+        opts?: { expectedClearBoundaryMs?: number | null; releaseClientId?: string },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       clearSession: (
         sessionId: string,
@@ -6896,7 +7759,7 @@ interface ElectronAPI {
       model: string,
       providerId?: string | null,
       expectedAgentSwitchRevision?: number,
-      selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean },
+      selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean; taskChoice?: true },
     ) => Promise<{ deferred: boolean; superseded?: boolean } | undefined>;
     /**
      * session-agent-switch:同一会话切换 agent 引擎(claude-code ↔ codex)。
@@ -6938,7 +7801,8 @@ interface ElectronAPI {
       fastMode?: boolean | 'ultrafast';
     } | null>;
     // effort/mode 透传 string —— 合法值由 maker capabilities 决定, vite-env 不重复枚举
-    setEffort: (sessionId: string, effort: string) => Promise<void>;
+    /** options.taskChoice：用户在输入框里自己调的深度(托管中的任务之后换来源沿用)。 */
+    setEffort: (sessionId: string, effort: string, options?: { taskChoice?: true }) => Promise<void>;
     /** 输入框开始打字时提前启动 Agent；尽力而为。 */
     prewarmSession?: (sessionId: string, createOpts: unknown) => Promise<{ accepted: boolean; piRuntimePrepared?: true }>;
     /** 新建页的未发送任务：清空输入时删除 / 第一次发送前转为普通任务（仅本机）。 */
@@ -6978,21 +7842,21 @@ interface ElectronAPI {
     setWritableDirs: (sessionId: string, dirs: string[]) => Promise<string[] | undefined>;
 
     // Memory 控制 (Settings → Personalization → Memory section)
-    memoryGet: (agentKind: 'claude-code' | 'codex' | 'pi') => Promise<{
+    memoryGet: (agentKind: 'claude-code' | 'codex') => Promise<{
       enabled: boolean;
       source: 'agent-default' | 'host-runtime' | 'user-config';
       stats?: { entryCount?: number; sizeBytes?: number; storagePath?: string };
     }>;
     memorySet: (
-      agentKind: 'claude-code' | 'codex' | 'pi',
+      agentKind: 'claude-code' | 'codex',
       enabled: boolean,
     ) => Promise<{
       effective: 'immediate' | 'next-session';
       isCustomized: boolean;
       customizedKeys: string[];
-      defaults: { maker: boolean; claudeCode: boolean; codex: boolean; pi: boolean };
+      defaults: { maker: boolean; claudeCode: boolean; codex: boolean };
     }>;
-    memoryReset: (agentKind: 'claude-code' | 'codex' | 'pi') => Promise<{
+    memoryReset: (agentKind: 'claude-code' | 'codex') => Promise<{
       removedEntries?: number;
       removedBytes?: number;
     }>;
@@ -7005,7 +7869,7 @@ interface ElectronAPI {
       effective: 'next-session';
       isCustomized: boolean;
       customizedKeys: string[];
-      defaults: { maker: boolean; claudeCode: boolean; codex: boolean; pi: boolean };
+      defaults: { maker: boolean; claudeCode: boolean; codex: boolean };
       /** true = Codex 正忙, 存活会话的软重启在任务结束后自动补做 (设置已生效) */
       codexRestartDeferred: boolean;
     }>;
@@ -7013,39 +7877,84 @@ interface ElectronAPI {
     /** Maker Memory 整库重置: 删 <userData>/maker-memory/ 全部 workdir 目录 */
     makerMemoryReset: () => Promise<{ removedCount: number }>;
 
-    /** 启动期拉 main 持久化的三个 memory 开关 — 见 preload memoryGetSettings 注释 */
+    /** Cindy 记忆「查看记忆」页: scopeKey 只能来自 scopes() 的结果, 仅本机窗口可用。 */
+    memoryEntries: {
+      /** 传任务位置时, 结果里指出该任务的项目是哪一份(保存回执点开时用)。 */
+      scopes: (
+        task?: import('../shared/makerMemoryEntries').MakerMemoryTaskLocation,
+      ) => Promise<import('../shared/makerMemoryEntries').MakerMemoryScopesResult>;
+      list: (
+        scopeKey: string,
+        query?: string,
+      ) => Promise<import('../shared/botMemory').BotMemorySummary[]>;
+      read: (
+        scopeKey: string,
+        filename: string,
+      ) => Promise<import('../shared/botMemory').BotMemoryDetail>;
+      update: (
+        body: import('../shared/makerMemoryEntries').MakerMemoryEntryUpdateInput,
+      ) => Promise<import('../shared/botMemory').BotMemoryDetail>;
+      delete: (body: import('../shared/makerMemoryEntries').MakerMemoryEntryDeleteInput) => Promise<void>;
+    };
+
+    /** 启动期拉 main 持久化的 memory 开关 — 见 preload memoryGetSettings 注释 */
     memoryGetSettings: () => Promise<{
       maker: boolean;
       claudeCode: boolean;
       codex: boolean;
-      pi: boolean;
+      legacyMigrationPending?: boolean;
     }>;
     memoryGetSettingsState: () => Promise<{
+      legacyMigrationPending?: boolean;
       maker: boolean;
       claudeCode: boolean;
       codex: boolean;
-      pi: boolean;
       isCustomized: boolean;
       customizedKeys: string[];
-      defaults: { maker: boolean; claudeCode: boolean; codex: boolean; pi: boolean };
+      defaults: { maker: boolean; claudeCode: boolean; codex: boolean };
     }>;
     /** 启动期迁移旧版 renderer/native memory opt-out；null 表示 renderer marker 缺失。 */
-    memoryPreserveLegacyMakerDisabled: (legacyRendererValue: boolean | null) => Promise<{
+    memoryPreserveLegacyMakerDisabled: (legacyRendererValue: boolean | null, expectedOwnerId?: string) => Promise<{
       maker: boolean;
       claudeCode: boolean;
       codex: boolean;
-      pi: boolean;
     }>;
     memoryResetSettings: () => Promise<{
       maker: boolean;
       claudeCode: boolean;
       codex: boolean;
-      pi: boolean;
       isCustomized: boolean;
       customizedKeys: string[];
-      defaults: { maker: boolean; claudeCode: boolean; codex: boolean; pi: boolean };
+      defaults: { maker: boolean; claudeCode: boolean; codex: boolean };
       /** true = Codex 正忙, 存活会话的软重启在任务结束后自动补做 (设置已生效) */
       codexRestartDeferred: boolean;
+    }>;
+    memoryTidyStatus: () => Promise<{
+      cadence: 'weekly' | 'biweekly' | 'monthly' | 'off';
+      isCustomCadence: boolean;
+      running: boolean;
+      lastRunAt: number | null;
+      lastOutcome: 'idle' | 'updated' | 'skipped' | 'error' | null;
+      lastSummary: string;
+      lastTouchedBots: string[];
+      nextEligibleAt: number | null;
+    }>;
+    memoryTidySetCadence: (
+      cadence: 'weekly' | 'biweekly' | 'monthly' | 'off' | null,
+    ) => Promise<{
+      cadence: 'weekly' | 'biweekly' | 'monthly' | 'off';
+      isCustomCadence: boolean;
+      running: boolean;
+      lastRunAt: number | null;
+      lastOutcome: 'idle' | 'updated' | 'skipped' | 'error' | null;
+      lastSummary: string;
+      lastTouchedBots: string[];
+      nextEligibleAt: number | null;
+    }>;
+    memoryTidyRun: () => Promise<{
+      outcome: 'idle' | 'updated' | 'skipped' | 'error';
+      summary: string;
+      touchedBots: string[];
     }>;
 
     /** IM 新会话默认 agent/model/effort/provider。传 channel 时按渠道独立读写。 */
@@ -7055,18 +7964,31 @@ interface ElectronAPI {
       channel?: ImDefaultSettingsChannel,
     ) => Promise<ImDefaultSettingsState>;
     imDefaultSettingsReset: (channel?: ImDefaultSettingsChannel) => Promise<ImDefaultSettingsState>;
-    /** 个人飞书 / Lark 机器人所在的群与各群单独的项目、模型、权限。 */
-    feishuGroupSettingsList: (options?: {
-      /** 用户点了「刷新」：不复用 30 秒内的群名单。 */
-      refresh?: boolean;
-      /** 只给收起时的群数与头像用：不解析项目模型（`project.config` 都是 null）。 */
-      summary?: boolean;
-    }) => Promise<import('../shared/feishuGroupSettings').FeishuGroupSettingsList>;
-    feishuGroupSettingsSet: (
+    /** 个人 IM 机器人的「群聊」总表: 所在的群与各群单独的项目、模型、权限、群成员也能提问。 */
+    imChatSettingsList: (
+      channel: import('../shared/imChatSettings').ImChatSettingsChannel,
+      options?: {
+        /** 用户点了「刷新」：不复用 30 秒内的群名单。 */
+        refresh?: boolean;
+        /** 只给收起时的群数与头像用：不解析项目模型（`project.config` 都是 null）。 */
+        summary?: boolean;
+      },
+    ) => Promise<import('../shared/imChatSettings').ImChatSettingsList>;
+    imChatSettingsSet: (
+      channel: import('../shared/imChatSettings').ImChatSettingsChannel,
       chatId: string,
-      patch: import('../shared/feishuGroupSettings').FeishuGroupSettingsPatch,
+      patch: import('../shared/imChatSettings').ImChatSettingsPatch,
       name: string | null,
-    ) => Promise<import('../shared/feishuGroupSettings').FeishuGroupSettingsView>;
+    ) => Promise<import('../shared/imChatSettings').ImChatSettingsView>;
+    imChatSettingsResumeMembers: (
+      channel: import('../shared/imChatSettings').ImChatSettingsChannel,
+      chatId: string,
+      name: string | null,
+    ) => Promise<import('../shared/imChatSettings').ImChatSettingsView>;
+    imExistingTasksList: () => Promise<import('../shared/imExistingTasks').ImExistingTasksView>;
+    imExistingTasksFollowDefault: (
+      sessionIds: string[],
+    ) => Promise<import('../shared/imExistingTasks').ImExistingTasksFollowResult>;
 
     /** 子代理模型覆盖。null 表示不注入覆盖，仅对新建 agent 会话生效。 */
     subagentModelSettingsGet: () => Promise<SubagentModelSettingsState>;
@@ -7174,6 +8096,8 @@ interface ElectronAPI {
       enabled: boolean;
       isCustomized?: boolean;
       defaultEnabled?: boolean;
+      available?: boolean;
+      configuredEnabled?: boolean;
     }>;
     onChatEmbeddingChanged: (
       cb: (stamp: { dataOwnerId: string | null; ownerGeneration: number }) => void,
@@ -7182,7 +8106,7 @@ interface ElectronAPI {
     chatEmbeddingSet: (
       enabled: boolean,
       owner: { dataOwnerId: string | null; ownerGeneration: number },
-    ) => Promise<{ enabled: boolean; isCustomized: boolean; defaultEnabled: boolean }>;
+    ) => Promise<{ enabled: boolean; isCustomized: boolean; defaultEnabled: boolean; available?: boolean; configuredEnabled?: boolean }>;
     chatEmbeddingReset: (owner: {
       dataOwnerId: string | null;
       ownerGeneration: number;
@@ -7190,6 +8114,8 @@ interface ElectronAPI {
       enabled: boolean;
       isCustomized: boolean;
       defaultEnabled: boolean;
+      available?: boolean;
+      configuredEnabled?: boolean;
     }>;
 
     /** Git 安全保存点开关 — 控制 agent turn 后是否自动创建 XDT savepoint commit */
@@ -7312,13 +8238,14 @@ interface ElectronAPI {
     autoTitle: (request: {
       sessionId: string;
       text: string;
-      agentKind: 'claude-code' | 'codex' | 'pi';
+      agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
       isUserText?: boolean;
     }) => Promise<{ applied: boolean; done: boolean }>;
     /** 输入框推荐提示词:turn 结束后预测用户下一步输入。 */
     predictNextPrompt: (request: {
       sessionId: string;
-      agentKind: 'claude-code' | 'codex' | 'pi';
+      /** 'acp' = plugin-engine task (auxiliary chain only). */
+      agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
       messages: Array<{ role: string; content: string }>;
       workingDir?: string;
       turnGen: number;
@@ -7356,6 +8283,7 @@ interface ElectronAPI {
         }
     >;
     writePlanFile: (params: {
+      sessionId?: string;
       requestId: string;
       planFilePath: string;
       content: string;
@@ -7376,7 +8304,7 @@ interface ElectronAPI {
     rewindCommit: (
       sessionId: string,
       clientId: string,
-      opts?: { requireLatestUser?: boolean; stopIfRunning?: boolean; allowFileRestore?: boolean },
+      opts?: { requireLatestUser?: boolean; stopIfRunning?: boolean; allowFileRestore?: boolean; confirmedBatchClientIds?: readonly string[] },
     ) => Promise<import('@/lib/ccAgent.types').Session>;
     forkStripEncrypted: (sourceSessionId: string) => Promise<import('@/lib/ccAgent.types').Session>;
     /**
@@ -7390,9 +8318,9 @@ interface ElectronAPI {
     createSideChat: (sourceSessionId: string) => Promise<import('./lib/ccAgent.types').Session>;
     listSideChats: (sourceSessionId: string) => Promise<Array<{ id: string }>>;
     fork: (
-      sourceSessionId: string,
-      messageClientId: string,
-    ) => Promise<import('@/lib/ccAgent.types').Session>;
+      sourceSessionId: string | import('@cindy/maker-shared/fork-request').ForkRequest | { action: 'capabilities' },
+      messageClientId?: string,
+    ) => Promise<unknown>;
 
     /* ── Agent 鉴权 (取代老 codex.auth.*) ── */
     auth: {
@@ -7433,7 +8361,10 @@ interface ElectronAPI {
 
     /* ── Agent 联合状态 (binary + auth, 取代老 codex.binary.getStatus) ── */
     agent: {
-      getStatus: (agentKind: 'claude-code' | 'codex' | 'pi') => Promise<{
+      getStatus: (
+        agentKind: 'claude-code' | 'codex' | 'pi',
+        options?: { binaryOnly?: boolean },
+      ) => Promise<{
         binaryReady: boolean;
         binaryPath: string;
         authReady: boolean;
@@ -7506,6 +8437,11 @@ interface ElectronAPI {
         includeTasks?: boolean;
         forceRefresh?: boolean;
       }) => Promise<import('../main/usage/usageHistory').UsageHistoryPayload>;
+      /** 本机订阅套餐容量估算（只读、非敏感）。 */
+      getSubscriptionCapacity?: (query: {
+        providerId?: string | null;
+        sessionId?: string | null;
+      }) => Promise<import('@cindy/maker-shared/subscription-capacity').SubscriptionCapacityEstimate[]>;
       onTodaySpendChanged: (
         cb: (p: {
           day: string;
@@ -7617,7 +8553,7 @@ interface ElectronAPI {
       update: (id: string, patch: unknown) => Promise<unknown>;
       delete: (id: string) => Promise<void>;
       pause: (id: string) => Promise<unknown>;
-      resume: (id: string) => Promise<unknown>;
+      resume: (id: string, expected?: unknown) => Promise<unknown>;
       runNow: (id: string) => Promise<{ runId: string }>;
       /** Webhook 触发的接收地址与最近投递情况;未开启时返回 null。 */
       webhookReceiver: () => Promise<'cloud' | 'local' | 'signed-out' | 'unavailable'>;
@@ -7628,10 +8564,15 @@ interface ElectronAPI {
         lastReceivedAt?: number;
         received: number;
         ignored: number;
+        dispatched?: number;
+        maxRuns?: number;
+        limitReachedAt?: number;
         connected?: boolean;
         problem?: 'limit' | 'failed' | 'unsupported' | 'suspended' | 'quota' | 'released';
         quotaLimit?: number;
         quotaResetAt?: number;
+        /** 插件事件来源：每个选中插件的监听状态。 */
+        plugins?: Array<{ plugin: string; state: 'listening' | 'disconnected' | 'error' | 'stopped' | 'unknown'; reportedAt?: number; lastEventAt?: number }>;
       } | null>;
       /** 设置签名密钥:传入时保存从发送方复制的密钥;不传时生成新密钥,明文只在这次返回。仅任务所在电脑可用。 */
       setWebhookSecret: (id: string, secret?: string) => Promise<{ secret?: string }>;
@@ -7707,6 +8648,9 @@ interface ElectronAPI {
           }
         | UtilityTextFailure
       >;
+      feishuDelivery: (id: string, token?: string) => Promise<{ state: 'confirm' | 'authorized' | 'unavailable'; name?: string; token?: string } | null>;
+      groupDeliveryTargets: () => Promise<import('@cindy/maker-shared/schedule-types').ScheduleGroupDeliveryTarget[]>;
+      groupDelivery: (id: string, token?: string) => Promise<{ state: 'confirm' | 'authorized' | 'unavailable'; name?: string; senderName?: string; sender?: 'assistant' | 'bot'; reason?: string; token?: string } | null>;
       listRuns: (id: string, limit?: number) => Promise<unknown[]>;
       /** { runs, inflightRunIds, inflightPolicies } —— 形态见 features/scheduler/lib/scheduleSidebarIndexRuns。 */
       listSidebarIndexRuns: () => Promise<unknown>;

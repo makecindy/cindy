@@ -23,7 +23,6 @@ import i18n from '../../../src/renderer/i18n';
 const noop = () => {};
 const t = (key: string, options?: Record<string, string>) => i18n.t(key, options);
 
-/** 登录组(680 设计 px)按 0.5 缩放放进画布底,与 LoginStage 的缩放方式一致。 */
 function Stage({ children, height = 700 }: { children: ReactNode; height?: number }) {
   return (
     <div className="min-h-screen p-5" style={{ background: 'var(--login-bg-base)' }}>

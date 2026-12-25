@@ -13,6 +13,8 @@ export const WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL =
   'window-backdrop-material:changed';
 
 const WINDOW_BACKDROP_MATERIAL_ARGUMENT = '--cindy-window-backdrop-material=';
+const ATTACHED_THEME_MODE_ARGUMENT = '--cindy-attached-theme-mode=';
+const GPU_FALLBACK_ARGUMENT = '--cindy-gpu-fallback=1';
 
 export function isWindowsBackdropMaterial(value: string): value is WindowsBackdropMaterial {
   return WINDOWS_BACKDROP_MATERIALS.some((material) => material === value);
@@ -20,6 +22,23 @@ export function isWindowsBackdropMaterial(value: string): value is WindowsBackdr
 
 export function createWindowBackdropMaterialArgument(material: WindowsBackdropMaterial): string {
   return `${WINDOW_BACKDROP_MATERIAL_ARGUMENT}${material}`;
+}
+
+export function createAttachedThemeModeArgument(mode: 'light' | 'dark'): string {
+  return `${ATTACHED_THEME_MODE_ARGUMENT}${mode}`;
+}
+
+export function readAttachedThemeModeFromArgv(argv: readonly string[]): 'light' | 'dark' | undefined {
+  const value = argv.findLast(arg => arg.startsWith(ATTACHED_THEME_MODE_ARGUMENT))?.slice(ATTACHED_THEME_MODE_ARGUMENT.length);
+  return value === 'dark' || value === 'light' ? value : undefined;
+}
+
+export function createGpuFallbackArgument(): string {
+  return GPU_FALLBACK_ARGUMENT;
+}
+
+export function readGpuFallbackFromArgv(argv: readonly string[]): boolean {
+  return argv.includes(GPU_FALLBACK_ARGUMENT);
 }
 
 export function readWindowBackdropMaterialFromArgv(

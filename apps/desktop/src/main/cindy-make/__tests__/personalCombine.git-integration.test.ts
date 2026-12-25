@@ -15,14 +15,6 @@ import { makeSourceCheckoutPath } from '../sourcePaths';
 import { runSourceGit } from '../sourceGit';
 import type { CindyMakeMergeState } from '../../../shared/cindyMakeMerge';
 
-/**
- * Official repository, the user's fork and two computers that each changed the
- * shared personal version on the same official base.
- */
-/**
- * `generic`: personal commits use Cindy Make's shared task identity and message, as
- * real task commits do, so only the author time tells them apart.
- */
 async function fixture(sameFile: boolean, generic = false) {
   const userData = await mkdtemp(path.join(os.tmpdir(), 'cindy-personal-combine-'));
   const source = makeSourceCheckoutPath(userData);
@@ -79,7 +71,6 @@ async function fixture(sameFile: boolean, generic = false) {
     await commit(source, 'shared personal change');
     await git(['push', fork, 'cindy-personal'], source);
 
-    // The other computer uploads its change first.
     await git(['clone', '--branch', 'cindy-personal', fork, other], userData);
     await writeFile(
       path.join(other, sameFile ? 'feature.txt' : 'other.txt'),
@@ -89,11 +80,9 @@ async function fixture(sameFile: boolean, generic = false) {
     await git(['push', 'origin', 'cindy-personal'], other);
     const remoteTip = (await git(['rev-parse', 'HEAD'], other)).trim();
 
-    // This computer changed the same (or a different) file meanwhile.
     await writeFile(path.join(source, 'feature.txt'), 'from this computer\n');
     await commit(source, 'this computer change');
     const local = (await git(['rev-parse', 'HEAD'], source)).trim();
-    // What the last sync fetched from the fork.
     await git(['fetch', fork, `+refs/heads/cindy-personal:${PERSONAL_TRACKING_REF}`], source);
     const main = (await git(['rev-parse', 'main'], source)).trim();
 
@@ -120,13 +109,11 @@ it('keeps both computers’ changes through a conflict resolved in the isolated 
       strategy: 'combine',
       remote: { base: h.base },
     });
-    // Nothing moved on this computer while the conflict waits.
     expect((await h.git(['rev-parse', 'HEAD'], h.source)).trim()).toBe(h.local);
     expect((await h.git(['rev-parse', 'main'], h.source)).trim()).toBe(h.main);
     expect(await readFile(path.join(h.source, 'feature.txt'), 'utf8')).toBe('from this computer\n');
     expect(await h.git(['status', '--porcelain'], h.source)).toBe('');
 
-    // The resolution task combines both sides and finishes the rebase.
     const worktree = mergeWorktree(h.userData, h.state.id);
     expect(await h.git(['diff', '--name-only', '--diff-filter=U'], worktree)).toContain(
       'feature.txt',
@@ -171,11 +158,9 @@ it('keeps both computers’ changes through a conflict resolved in the isolated 
     expect(await readFile(path.join(h.source, 'shared.txt'), 'utf8')).toBe(
       'shared personal change\n',
     );
-    // The GitHub version is contained, the official base and main are unchanged.
     await h.git(['merge-base', '--is-ancestor', h.remoteTip, 'cindy-personal'], h.source);
     expect((await h.git(['rev-parse', PERSONAL_UPSTREAM_REF], h.source)).trim()).toBe(h.base);
     expect((await h.git(['rev-parse', 'main'], h.source)).trim()).toBe(h.main);
-    // This computer's previous version stays recoverable.
     expect(
       (
         await h.git(['rev-parse', `refs/cindy-make/backups/${h.state.id}/personal`], h.source)
@@ -236,7 +221,6 @@ it('cancels a conflicting combine and leaves this computer exactly as it was', a
   }
 }, 60_000);
 
-/** One computer already moved its personal version to a newer official release. */
 async function versionsFixture(newer: 'remote' | 'local') {
   const h = await fixture(false);
   const official = path.join(h.userData, 'official');
@@ -269,11 +253,9 @@ async function versionsFixture(newer: 'remote' | 'local') {
     );
   };
   if (newer === 'remote') {
-    // The other computer updated to release 2 and uploaded.
     await rebaseOnto(other);
     await h.git(['push', '--force', 'origin', 'cindy-personal'], other);
   } else {
-    // This computer updated to release 2 first.
     await rebaseOnto(h.source);
     await h.git(['update-ref', PERSONAL_UPSTREAM_REF, newerBase], h.source);
   }
@@ -308,7 +290,6 @@ it.each(['remote', 'local'] as const)(
         ['release.txt', 'official 2\n'],
       ])
         expect(await readFile(path.join(h.source, file), 'utf8')).toBe(content);
-      // The side on the newer version is kept as is; the official base is that version.
       await h.git(
         ['merge-base', '--is-ancestor', newer === 'remote' ? h.remoteTip : h.local, 'HEAD'],
         h.source,
@@ -316,7 +297,6 @@ it.each(['remote', 'local'] as const)(
       expect((await h.git(['rev-parse', PERSONAL_UPSTREAM_REF], h.source)).trim()).toBe(
         h.newerBase,
       );
-      // The shared personal change is not duplicated.
       const personal = (
         await h.git(['log', '--format=%s', `${h.newerBase}..HEAD`], h.source)
       ).trim();
@@ -338,12 +318,10 @@ it.each([false, true])(
       const result = await preparePersonalCombine(h.userData, h.state, h.git, async () => {});
       expect(result.status).toBe('conflict');
       const worktree = mergeWorktree(h.userData, h.state.id);
-      // The resolver skips this computer's conflicting change instead of combining it.
       await h.git(['-c', 'core.editor=true', 'rebase', '--skip'], worktree);
       await expect(applyUpstreamMerge(h.userData, result, h.git)).rejects.toMatchObject({
         code: 'checksFailed',
       });
-      // Nothing was adopted; the candidate stays for the task.
       expect((await h.git(['rev-parse', 'HEAD'], h.source)).trim()).toBe(h.local);
       expect(await readFile(path.join(h.source, 'feature.txt'), 'utf8')).toBe(
         'from this computer\n',
@@ -403,7 +381,6 @@ it('asks before adopting a fused conflict between commits that share the task id
 it('adopts a combine whose replayed change was already present on the kept side', async () => {
   const h = await fixture(false, true);
   try {
-    // The other computer already has this computer's exact edit, made as its own commit.
     const other = path.join(h.userData, 'other');
     await writeFile(path.join(other, 'feature.txt'), 'from this computer\n');
     await h.git(['add', '.'], other);

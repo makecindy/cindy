@@ -1,0 +1,10 @@
+.astro/
+node_modules/
+dist/
+dist-*/
+.sync/
+src/content/docs/*/reference/changelog.md
+src/content/docs/*/reference/errors.md
+src/content/docs/*/reference/faq.md
+src/content/docs/*/reference/privacy.md
+src/content/docs/*/work/offline-buddy.md

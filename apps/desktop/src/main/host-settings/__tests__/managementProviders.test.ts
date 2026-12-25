@@ -5,7 +5,6 @@ import { registerCloudDomainCall } from '../managementCalls.js';
 import type { ManagementExecution } from '../management.js';
 import { setProviderSetup, type ProviderSetup } from '../../instance-runtime/providerSetup.js';
 
-// The call table fills only on a managed cloud instance.
 vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => ({}) }));
 
 describe('provider management', () => {

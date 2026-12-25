@@ -1,9 +1,3 @@
-/**
- * DesktopPiAuthAdapter.getAuthEnv —— 会话级网关 key(CINDY_PI_API_KEY)注入规则。
- * 关键不变量:只有共用 cindy provider 的订阅 OAuth 路由(anthropic/openai)写占位符;
- * xAI/BYOM 原生 provider 使用独立 env，CINDY_PI_API_KEY 保留真网关 key，否则
- * 会话中途切回网关模型会 401。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({ gatewayKey: 'REAL-GATEWAY-KEY' as string | null }));
@@ -42,6 +36,8 @@ vi.mock('../../secrets/providerSecretStore.js', () => ({
   readCustomProviderKey: (id: string) => (id === 'my-vllm' ? 'BYOM-KEY' : null),
 }));
 
+import { BUNDLED_CATALOG } from '@cindy/model-providers';
+import { setActiveCatalog } from '../active-catalog.js';
 import { desktopPiAuthAdapter } from '../pi-host.js';
 
 const PI_API_KEY_ENV = 'CINDY_PI_API_KEY';
@@ -81,6 +77,36 @@ describe('DesktopPiAuthAdapter.getAuthEnv', () => {
   it('gives the gateway key when no providerId / xd', async () => {
     expect((await desktopPiAuthAdapter.getAuthEnv())[PI_API_KEY_ENV]).toBe('REAL-GATEWAY-KEY');
     expect((await desktopPiAuthAdapter.getAuthEnv({ providerId: 'xd' }))[PI_API_KEY_ENV]).toBe('REAL-GATEWAY-KEY');
+  });
+
+  it('authenticates created OpenAI subscription pool providers via nativeSubscriptionAccount and uses placeholder env', async () => {
+    const openai = BUNDLED_CATALOG.providers.find((provider) => provider.id === 'openai')!;
+    const poolId = 'openai-sub-12345678';
+    setActiveCatalog({
+      ...BUNDLED_CATALOG,
+      providers: [
+        ...BUNDLED_CATALOG.providers,
+        { ...openai, id: poolId, name: 'Work Codex', subscriptionPool: 'openai' },
+      ],
+    });
+    try {
+      const env = await desktopPiAuthAdapter.getAuthEnv({ providerId: poolId });
+      expect(env[PI_API_KEY_ENV]).toBe(PLACEHOLDER);
+
+      const readState = vi.fn(async () => ({ authenticated: true, identity: 'work@example.com', authSource: 'oauth' as const }));
+      await expect(desktopPiAuthAdapter.getState({
+        providerId: poolId,
+        nativeSubscriptionAccount: { id: 'pool:openai:first', configDir: '/tmp/first', readState, assertCurrent: () => {} },
+      })).resolves.toMatchObject({ authenticated: true, identity: 'work@example.com' });
+      expect(readState).toHaveBeenCalledOnce();
+
+      await expect(desktopPiAuthAdapter.getState({ providerId: poolId })).resolves.toEqual({
+        authenticated: false,
+        errorReason: 'openai_oauth_unavailable',
+      });
+    } finally {
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
   });
 
   it('authenticates keyless and keyed native providers independently of Cindy auth', async () => {

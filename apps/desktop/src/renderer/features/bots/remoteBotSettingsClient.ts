@@ -15,12 +15,10 @@ import {
 import { createIpcError, isIpcErrorCode } from '../../../shared/ipc-errors';
 
 const client = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [] };
-/** The invoke channel rejects inputs above 64 KiB; keep a margin for the envelope. */
 const MAX_INPUT_BYTES = 56 * 1024;
 const encoder = new TextEncoder();
 const byteLength = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 
-/** Does the host declare the teammate settings action? (Older hosts only have the generic form.) */
 export async function hostDeclaresBotSettings(deviceId: string): Promise<boolean> {
   const manifest = await window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_MANIFEST_CHANNEL, [{ client }]);
   if (!boundedPluginResponse(manifest)) return false;
@@ -29,7 +27,6 @@ export async function hostDeclaresBotSettings(deviceId: string): Promise<boolean
   );
 }
 
-/** One operation on the teammate's computer. A refused operation rejects with the same IPC error shape the local call has. */
 export async function invokeBotSettings<T = unknown>(
   deviceId: string,
   op: BotSettingsOp,
@@ -60,10 +57,6 @@ export async function readBotSettingsCaps(deviceId: string): Promise<BotSettings
 }
 
 const TEXT_FIELDS = ['name', 'description', 'identitySource', 'userContextSource'] as const;
-/**
- * An autosave patch is a handful of fields. Long personality + user text can exceed the invoke input
- * limit together, so the free text goes in its own requests (each still has to fit by itself).
- */
 export function splitProfilePatch(patch: Record<string, unknown>): Array<Record<string, unknown>> {
   if (byteLength({ patch }) <= MAX_INPUT_BYTES) return [patch];
   const rest = Object.fromEntries(Object.entries(patch).filter(([key]) => !(TEXT_FIELDS as readonly string[]).includes(key)));

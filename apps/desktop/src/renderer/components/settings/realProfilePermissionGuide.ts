@@ -45,10 +45,6 @@ export async function openMacFullDiskAccessSettings(
   return opened.success === true;
 }
 
-/**
- * Keep consent to use a signed-in profile separate from macOS folder access.
- * Offer Settings only when the actual profile read was denied.
- */
 export async function confirmEnableRealProfile(options: {
   platform: string | undefined;
   t: Translate;
@@ -62,7 +58,6 @@ export async function confirmEnableRealProfile(options: {
     : true;
   if (!confirmed) return false;
   if (isMacFullDiskAccessPlatform(options.platform)) {
-    // A missing bridge or failed IPC says nothing about filesystem authorization.
     const readable = await options.canReadSourceProfile?.().catch(() => undefined);
     if (readable === false) {
       await guideFullDiskAccessAfterReadDenied(options);
@@ -71,7 +66,6 @@ export async function confirmEnableRealProfile(options: {
   return true;
 }
 
-/** Fail-closed recovery when a later snapshot hits TCC. */
 export async function guideFullDiskAccessAfterReadDenied(options: {
   platform: string | undefined;
   t: Translate;

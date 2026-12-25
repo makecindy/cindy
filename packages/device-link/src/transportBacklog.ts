@@ -1,33 +1,42 @@
-/**
- * Diagnostics for the reliable send backlog. Every peer shares this device's one
- * relay socket, so one peer's large replies can stall writes to all others
- * (2026-11-04: replies to two controllers filled their queues and every other
- * peer's requests expired before socket write). The existing logs named the
- * blocked replies, never what filled the queue. This module only labels and
- * summarizes; it never affects admission, ordering or retries.
- *
- * The summary is uploaded with the `device-link` scope, so it carries only
- * allowlisted channel names (anything else is "unknown"), counts, byte totals
- * and the 8-character peer prefix the existing transport logs already use.
- */
 import { PUSH_FORWARD_ALLOWLIST, REMOTE_INVOKE_ALLOWLIST } from './allowlist.js';
+import { DIRECT_LINK_SIGNAL } from './directNegotiation.js';
+import { IM_SCHEDULER_PUSH_CHANNEL } from './discordSchedulerProtocol.js';
+import { PLUGIN_SYNC_CHANNEL } from './pluginSyncProtocol.js';
 import type { Envelope } from './protocol.js';
 import { parseProviderSharePeer } from './providerSharePeer.js';
+import { REMOTE_PLUGIN_CATALOG_CHANNEL, REMOTE_PLUGIN_RECEIPT_CHANNEL } from './remotePluginCall.js';
+import { DL_REMOTE_TERMINAL_EVENT_CHANNEL } from './remoteTerminal.js';
 import { parseSharedTaskPeer } from './sharedTaskPeer.js';
+import { SSH_ACCESS_ANNOUNCE_CHANNEL } from './sshAccess.js';
 import { PROVIDER_SHARE_INSIGHTS_DIAGNOSTIC_CHANNEL, shortDeviceRef } from './stallDiagnostics.js';
+import { FILE_BROWSER_EVENT_CHANNEL, MAKER_EVENT_BATCH_CHANNEL } from './topics.js';
+import { DL_VOICE_CALL_EVENT_CHANNEL } from './voiceCall.js';
 
-/** Warn before the queue is full: 3/4 of the message cap, or 4 MiB pending. */
 export const BACKLOG_WARN_MESSAGES = 48;
 export const BACKLOG_WARN_BYTES = 4 * 1024 * 1024;
-/** One summary per peer per window; a stuck queue must not flood the log. */
 export const BACKLOG_WARN_INTERVAL_MS = 30_000;
 const TOP_CHANNELS = 6;
 const TOP_PEERS = 5;
 
+const PROTOCOL_BACKLOG_PUSH_CHANNELS: ReadonlySet<string> = new Set([
+  MAKER_EVENT_BATCH_CHANNEL,
+  FILE_BROWSER_EVENT_CHANNEL,
+  IM_SCHEDULER_PUSH_CHANNEL,
+  PLUGIN_SYNC_CHANNEL,
+  REMOTE_PLUGIN_CATALOG_CHANNEL,
+  REMOTE_PLUGIN_RECEIPT_CHANNEL,
+  SSH_ACCESS_ANNOUNCE_CHANNEL,
+  DL_VOICE_CALL_EVENT_CHANNEL,
+  DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+  DIRECT_LINK_SIGNAL,
+  'device-link:remote-control-consent',
+  'device-link:voice:dictionary:snapshot',
+  'device-link:voice:dictionary:sync-state',
+]);
+
 export interface BacklogEntry {
   bytes: number;
   diagChannel?: string;
-  /** Last physical path; direct frames do not occupy the shared relay socket. */
   path?: string;
 }
 
@@ -36,21 +45,18 @@ export interface BacklogPeer {
   pendingBytes: number;
 }
 
-/** Registered channel names only; anything else is logged (and remembered) as unknown. */
 export function isBacklogChannel(channel: unknown): channel is string {
   return typeof channel === 'string'
     && (channel === PROVIDER_SHARE_INSIGHTS_DIAGNOSTIC_CHANNEL
-      || REMOTE_INVOKE_ALLOWLIST.has(channel) || PUSH_FORWARD_ALLOWLIST.has(channel));
+      || REMOTE_INVOKE_ALLOWLIST.has(channel)
+      || PUSH_FORWARD_ALLOWLIST.has(channel)
+      || PROTOCOL_BACKLOG_PUSH_CHANNELS.has(channel));
 }
 
 function knownChannel(channel: unknown): string {
   return isBacklogChannel(channel) ? channel : 'unknown';
 }
 
-/**
- * Label a queued envelope. Replies carry no channel; the caller passes the
- * channel of the inbound invoke it answers.
- */
 export function backlogLabel(env: Envelope, replyChannel?: string): string {
   if (env.kind === 'invoke-result') return `result:${knownChannel(replyChannel)}`;
   if (env.kind === 'invoke' || env.kind === 'push') {
@@ -59,13 +65,16 @@ export function backlogLabel(env: Envelope, replyChannel?: string): string {
   return env.kind;
 }
 
+export function summarizeQueuedChannels(entries: Iterable<BacklogEntry>): string {
+  const counts = new Map<string, number>();
+  for (const { diagChannel = 'unknown' } of entries) {
+    counts.set(diagChannel, (counts.get(diagChannel) ?? 0) + 1);
+  }
+  return [...counts].map(([label, count]) => `${label}=${count}`).join(',');
+}
+
 const kib = (bytes: number) => Math.round(bytes / 1024);
 
-/**
- * Provider-share and shared-task peers use long internal keys whose first
- * characters are identical across devices. Name them by the real device prefix;
- * share, task and member identifiers stay out of the log.
- */
 export function backlogPeerTag(id: string): string {
   const share = parseProviderSharePeer(id);
   if (share) return `share:${shortDeviceRef(share.deviceId)}`;
@@ -74,7 +83,6 @@ export function backlogPeerTag(id: string): string {
   return shortDeviceRef(id);
 }
 
-/** Split a peer's queue into frames last written directly and those using the relay socket. */
 function splitByPath(peer: BacklogPeer): { relayCount: number; relayBytes: number; directCount: number; directBytes: number } {
   const split = { relayCount: 0, relayBytes: 0, directCount: 0, directBytes: 0 };
   for (const entry of peer.pending.values()) {
@@ -89,7 +97,6 @@ function splitByPath(peer: BacklogPeer): { relayCount: number; relayBytes: numbe
   return split;
 }
 
-/** One line: the congested peer by channel, then the other peers sharing the relay socket. */
 export function summarizeBacklog(
   dst: string,
   peers: ReadonlyMap<string, BacklogPeer>,
@@ -109,7 +116,6 @@ export function summarizeBacklog(
     .slice(0, TOP_CHANNELS)
     .map(([label, total]) => `${label}=${total.count}/${kib(total.bytes)}KiB`);
   const focusSplit = focus ? splitByPath(focus) : { directCount: 0, directBytes: 0 };
-  // Only frames not on a direct path compete for the shared relay socket.
   const others = [...peers]
     .filter(([id]) => id !== dst)
     .map(([id, peer]) => ({ tag: backlogPeerTag(id), ...splitByPath(peer) }));
@@ -128,7 +134,6 @@ export function summarizeBacklog(
     + ` otherDirect=${directCount}/${kib(directBytes)}KiB`;
 }
 
-/** Rate limit for backlog warnings, keyed by peer (and reason). */
 export class BacklogWarnLimiter {
   private readonly lastAt = new Map<string, number>();
 
@@ -139,7 +144,6 @@ export class BacklogWarnLimiter {
     if (last !== undefined && now - last < this.intervalMs) return false;
     this.lastAt.delete(key);
     this.lastAt.set(key, now);
-    // Bound memory to peers seen recently; a peer id map never grows without limit.
     if (this.lastAt.size > 256) this.lastAt.delete(this.lastAt.keys().next().value!);
     return true;
   }

@@ -1,6 +1,3 @@
-// #10142, unit: real bridge at its native IO port. Existing integration only
-// covered fast HTTP reads. Minimal input is a queued/partial read with a live
-// poll; observe ABI updates and cancellation, without real sockets or waits.
 import { afterEach, expect, it, vi } from 'vitest';
 import { openNativeByteStream, type NativeByteReader } from '../nativeMediaStream.js';
 import type { NativeEnginePort } from '../nativeTransport.js';

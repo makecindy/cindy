@@ -16,8 +16,6 @@ function firstPath(ui: React.ReactNode): string | null {
 }
 
 describe('model mark semantics', () => {
-  // Unit: the picker should show server artwork and immediately restore its
-  // original mark when Chromium rejects the image or the catalog removes it.
   it('renders the custom icon as an image and restores the original mark', () => {
     const icon = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M1 1h2v2z"/></svg>';
     const mark = (customIcon?: string) => (
@@ -36,8 +34,39 @@ describe('model mark semantics', () => {
     expect(view.container.querySelector('linearGradient')).toBeTruthy();
   });
 
-  // Unit: two visible provider marks must own their paint servers. Removing a
-  // hidden selector must not remove the gradient referenced by the composer.
+  it('uses a connection mark in the model picker even when the model has its own brand', () => {
+    const model = (logoKind?: 'personal' | 'work' | 'mark-magpie') =>
+      firstPath(<ModelIconMark providerId="zhipu-glm-cn" icon="claude" logoKind={logoKind} />);
+    expect(model('work')).toBe(firstPath(<ProviderMark providerId="zhipu-glm-cn" logoKind="work" />));
+    expect(model('work')).not.toBe(model('personal'));
+    expect(model('mark-magpie')).toBe(firstPath(<ProviderMark providerId="magpie" />));
+    expect(model()).toBe(firstPath(<AnthropicMark />));
+  });
+
+  it('keeps model brand marks over an uploaded provider PNG and uses the PNG only as fallback', () => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAH0lEQVR4nO3BAQEAAACCIP+vbkhAAQAAAAAAAAAALwYkMAAB5ewAXAAAAABJRU5ErkJggg==';
+    const openaiPath = firstPath(<OpenAIMark />);
+    const anthropicPath = firstPath(<AnthropicMark />);
+
+    for (const [icon, expected] of [['gpt', openaiPath], ['codex', openaiPath], ['claude', anthropicPath]] as const) {
+      const view = render(
+        <ModelIconMark providerId="byok-test" name="Relay Studio" icon={icon} logoKind="openai-spectrum" customIcon={png} />,
+      );
+      expect(view.container.querySelector('svg path')?.getAttribute('d')).toBe(expected);
+      expect(view.container.querySelector('img')).toBeNull();
+      view.unmount();
+    }
+
+    for (const icon of [undefined, 'unknown-brand']) {
+      const view = render(
+        <ModelIconMark providerId="byok-test" name="Relay Studio" icon={icon} customIcon={png} />,
+      );
+      expect(view.container.querySelector('img')?.getAttribute('src')).toBe(png);
+      expect(view.container.querySelector('svg')).toBeNull();
+      view.unmount();
+    }
+  });
+
   it('keeps spectrum marks independent when another instance is removed', () => {
     const marks = (showFirst: boolean) => <>
       {showFirst && <ProviderMark key="selector" providerId="byok-test" logoKind="openai-spectrum" />}
@@ -56,8 +85,6 @@ describe('model mark semantics', () => {
     expect(view.container.querySelector('path[fill^="url"]')?.getAttribute('fill')).toBe(`url(#${ids[1]})`);
   });
 
-  // User decision: use the existing themeable XD glyph only for host XD membership.
-  // Unit: regression input is the same provider ID with personal vs XD presentation.
   it('preserves the original XD glyph and theme color while other identities use Cindy', () => {
     const xdPath = firstPath(<XDIncMark />);
     expect(firstPath(<ProviderMark providerId="xd" logoKind="xd" />)).toBe(xdPath);

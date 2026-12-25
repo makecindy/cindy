@@ -3,7 +3,6 @@ export default {
   name: 'teammate-process', entry: './process-fixture.tsx', viewport: { width: 720, height: 850 },
   stubs: {
     'src/renderer/components/chat/GhostToolCard': 'export const GhostToolCard = () => null; export const MailCardEditor = () => null; export const CARD_EXPAND_TOGGLE_EVENT = "xdt-card-expand-toggle";',
-    // Only replace fixture media transport; the actual image/video/audio cards render.
     'src/renderer/hooks/useRemoteMediaUrl': { partial: "export const useRemoteMediaUrl = (url) => url.includes('://fixture/') ? (url.startsWith('xdt-image:') ? \"data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22160%22 height=%22240%22%3E%3Crect width=%22160%22 height=%22240%22 fill=%22%23888%22/%3E%3C/svg%3E\" : url.startsWith('xdt-video:') ? \"data:video/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJnEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggJR7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjIuMy4xMDBXQYxMYXZmNjIuMy4xMDBEiYhAaQAAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WI5u85iR3IihWcgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QCYloA4JCwgaC6gVqagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYyLjMuMTAwc3PWY8CLY8WI5u85iR3IihVnyKFFo4dFTkNPREVSRIeUTGF2YzYyLjExLjEwMCBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAwLjIwMDAwMDAwMAAfQ7Z1QKjngQCju4EAAIBQBQCdASqgAFoAAEcIhYWIhYSIAgIABigSbvz16MvEc9ejLxHPXoy8Rz16MvEc9ejLxGUA/mgAo5iBACgAEQIABRCsABgAGFgv9AAIgIEAAACjmIEAUAARAgAFEKwAGAAYWC/0AAiAgQAAAKOYgQB4ABECAAUQrAAYABhYL/QACICBAAAAo5iBAKAAEQIABRCsABgAGFgv9AAIgIEAAAAcU7trkbuPs4EAt4r3gQHxggGj8IED\" : \"data:audio/wav;base64,UklGRnQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YVAAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==\") : url;" },
     'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
     'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ dataOwnerId: "fixture", isAuthenticated: false });' },
@@ -11,9 +10,10 @@ export default {
   real: 'MessageStream, ThreadPanel with compact styles, BotSessionTaskResultCard, teammate grouping, WorkGroupBlock, GeneratedFilesCard and SheetPreview, Markdown, theme and i18n',
   notCovered: 'Full CCAgentSessionView, login, host execution, document opening, native mobile layout and transport',
   cases: { default: { about: 'Live private turn with stage notes and initial thinking', data: { done: false } }, finished: { about: 'Completed private turn with final answer outside', data: { done: true } }, retry: { about: 'Two failed attempts followed by a running read: current action stays visible', data: { done: false, retry: true } },
+    'long-tool-title': { about: 'A title-only ACP command stays compact until inspected' },
     'feishu-columns': { about: 'Saved and incoming Feishu cards align with companion replies and keep quoted context collapsible' },
     'feishu-edit': { about: 'The inline Feishu editor keeps the source card’s responsive column' },
-    'reply-columns': { about: 'Generated media, plan, running task and MCP App share the companion reply column', data: { columns: true } },
+    'reply-columns': { about: 'Generated media, plan, running task and Interactive view share the companion reply column', data: { columns: true } },
     'reply-columns-narrow': { about: 'All four top-level card kinds fit a narrow reply column', data: { columns: true }, viewport: { width: 320, height: 850 } },
     'reply-columns-task': { about: 'Ordinary tasks keep their original unindented card column', data: { columns: true, ordinary: true } },
     'unread-turn': { about: 'NEW precedes the portrait and completed process instead of splitting the answer', data: { unread: true, done: true } },
@@ -179,14 +179,10 @@ export default {
       return;
     }
     if (ui.data.disclosure) {
-      // Browser integration: a long history plus an expanded tail reproduces
-      // scroll-range clamping. Sample animation frames; endpoint screenshots
-      // alone missed the one-frame jumps in the user's recording.
       if (!ui.data.reduced) await page.emulateMedia({ reducedMotion: 'no-preference' });
       const heading = page.locator('[data-teammate-process] > button').last();
       const scroll = page.locator('[data-scroll-container]');
       await heading.waitFor();
-      // Start with an expanded process at the actual scroll boundary, as in the recording.
       if (await heading.getAttribute('aria-expanded') === 'false') await heading.click();
       await page.evaluate(() => new Promise(resolve => {
         const start = performance.now();
@@ -256,8 +252,6 @@ export default {
         assert.equal(await page.getByText(await ui.t('chat.newMessageIndicator.label', { count: 0 }), { exact: true }).count(), 0, 'The departing unread indicator keeps its last count instead of flashing zero');
       }
       await ui.capture('follow-restored');
-      // #9249 r4501358984: End at the reserved tail has no native movement to
-      // restore following. Use real heading focus/keys and subsequent DOM growth.
       for (const key of ['End', 'Control+End']) {
         if (await heading.getAttribute('aria-expanded') === 'false') await sampleToggle(heading, `${key}-expand`);
         await scroll.evaluate(root => { root.scrollTop = root.scrollHeight; });
@@ -284,8 +278,6 @@ export default {
       }
       return;
     }
-    // Browser integration: the existing static stream cases never changed deferred.loading.
-    // A single visible note plus a detail refresh previously added a spinner row and shifted content.
     if (ui.data.refresh) {
       const journal = page.locator('[data-teammate-process]');
       const heading = journal.locator(':scope > button');
@@ -293,15 +285,20 @@ export default {
       await journal.getByText('正在核对任务进展。').waitFor();
       await page.evaluate(() => document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).forEach(a => a.finish()));
       const height = (await journal.boundingBox()).height;
+      const title = heading.locator(':scope > span:not([aria-hidden])');
+      const titleX = (await title.boundingBox()).x;
       for (let cycle = 0; cycle < 3; cycle++) {
         await page.getByTestId('refresh-start').click();
         await ui.capture(`refresh-${cycle}`);
         assert.equal((await journal.boundingBox()).height, height, 'Background loading must not change the process height');
         assert.equal(await heading.locator('.animate-spinner').count(), 1, 'Existing heading carries the loading state');
+        assert.equal((await title.boundingBox()).x, titleX, 'Loading details keeps the title in place');
         assert.equal(await journal.getByText(await ui.t('chat.teammateProcess.thinking'), { exact: true }).count(), 0, 'No redundant thinking row after prose');
         await page.getByTestId('refresh-end').click();
         assert.equal((await journal.boundingBox()).height, height);
         assert.equal(await heading.locator('.animate-spinner').count(), ui.data.done ? 0 : 1);
+        assert.equal(await heading.locator(':scope > span[aria-hidden] > svg').count(), ui.data.done ? 1 : 0, 'Completed heading restores the resting icon after refresh');
+        assert.equal((await title.boundingBox()).x, titleX, 'Finishing the refresh keeps the title in place');
       }
       await page.getByTestId('refresh-fail').click();
       await journal.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).click();
@@ -309,9 +306,6 @@ export default {
       assert.equal((await journal.boundingBox()).height, height);
       return;
     }
-    // Layout regression tier: the full MessageStream must align confirmed
-    // deliverables with its reply. Card-only jsdom tests cannot measure columns.
-    // Minimal failure: one assistant avatar followed by a generated file.
     if (ui.case.startsWith('artifacts-')) {
       const artifacts = page.getByTestId('bot-generated-artifacts');
       if (ui.case === 'artifacts-missing') {
@@ -332,9 +326,6 @@ export default {
         return;
       }
       if (ui.case === 'artifacts-cached') {
-        // PR #8601 P2: card-only seed tests miss the parent hiding cached chips.
-        // Renderer integration tier: remount the real stream with deferred host
-        // stats; assert geometry and disabled state, then resolve each outcome.
         await page.waitForFunction(() => !document.querySelector('button[title="/repo/deliveries.xlsx"]').disabled);
         const before = await artifacts.boundingBox();
         for (const outcome of ['confirm', 'remove']) {
@@ -377,7 +368,6 @@ export default {
       if (ui.case === 'artifacts-wide' || ui.case === 'artifacts-no-avatar')
         assert.equal(layout.sheetWidth, layout.maxSheetWidth, 'Wide cards keep their existing maximum width');
       assert.ok(layout.sheetRight <= layout.viewport, 'Sheet stays within the narrow column');
-      // Screenshot bug: a long learning row sized the footer to its text and ran past the column.
       const footer = await page.locator('[data-bot-learning-footer]').evaluate(node => {
         const box = node.getBoundingClientRect();
         const text = node.querySelector('span');
@@ -395,17 +385,41 @@ export default {
     const journal = page.locator('[data-teammate-process]');
     await journal.waitFor();
     assert.equal(await journal.count(), 1, 'One disclosure owns all intermediate notes');
-    // #8864 regression: process -> reply must retain a single visible portrait
-    // throughout completion and expansion, rather than splitting the turn visually.
     const processPortrait = journal.locator('xpath=../..').getByTestId('fixture-partner-avatar');
     assert.equal(await processPortrait.count(), 1);
     assert.equal(await processPortrait.isVisible(), true, 'The process portrait is visible');
     const heading = journal.locator(':scope > button');
+    if (ui.case === 'long-tool-title') {
+      const action = journal.locator('[data-teammate-segment] > button');
+      const label = action.getByText(/END_13720/);
+      const height = () => action.evaluate(el => el.getBoundingClientRect().height);
+      const collapsed = await height();
+      assert.ok(await label.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'));
+      await ui.capture('running');
+      await action.click();
+      assert.ok(await height() > collapsed);
+      assert.ok(await label.evaluate(el => el.scrollWidth === el.clientWidth));
+      await page.getByTestId('fixture-finish').click();
+      assert.equal(await action.getAttribute('aria-expanded'), 'true');
+      await ui.capture('complete-expanded');
+      await action.click();
+      assert.equal(await height(), collapsed);
+      await ui.capture('complete-collapsed');
+      return;
+    }
     if (definition.data.retry) {
       const action = journal.locator('[data-teammate-segment] > button');
       assert.match(await action.innerText(), /skills\.md/);
       assert.doesNotMatch(await action.innerText(), /失败|failed|失敗|실패/);
-      assert.equal(await action.evaluate(el => getComputedStyle(el).color), await heading.evaluate(el => getComputedStyle(el).color), 'Prior failures do not turn the current action red');
+      const colors = await action.evaluate(node => {
+        const probe = document.createElement('span');
+        probe.style.color = 'var(--text-secondary)';
+        node.append(probe);
+        const secondary = getComputedStyle(probe).color;
+        probe.remove();
+        return { action: getComputedStyle(node).color, secondary };
+      });
+      assert.equal(colors.action, colors.secondary, 'Prior failures do not turn the current action red');
       await ui.capture('current-action');
       await action.click();
       await journal.getByText('helper', { exact: false }).first().waitFor();
@@ -415,6 +429,8 @@ export default {
     }
     if (definition.data.done) {
       assert.equal(await heading.getAttribute('aria-expanded'), 'false');
+      assert.equal(await heading.locator('.animate-spinner').count(), 0);
+      assert.equal(await heading.locator(':scope > span[aria-hidden] > svg').count(), 1, 'Completed process heading displays the resting icon');
       assert.equal(await journal.getByText('任务与 PR 的进展已整理。未处理完的事项和需要你判断的部分，已分别列出。').count(), 0);
       await ui.capture('collapsed');
       await heading.click();
@@ -429,7 +445,7 @@ export default {
       return { end: Math.abs(rail.bottom - body.bottom), start: Math.abs(rail.top - body.top), indent: Math.abs(title.x - body.x) };
     });
     assert.ok(geometry.end <= 0.5 && geometry.start <= 0.5, `Guide follows content bounds: ${JSON.stringify(geometry)}`);
-    assert.ok(geometry.indent <= 0.5, 'Title and progress share a text origin');
+    assert.ok(geometry.indent <= 0.5, `Title and progress share a text origin: ${JSON.stringify(geometry)}`);
     assert.equal(await journal.getByText('Inspecting task records', { exact: true }).count(), 0, 'Raw reasoning is represented by a phase label');
     const segments = journal.locator('[data-teammate-segment]');
     assert.ok(await segments.count() >= 3, 'Initial thought and both tool segments stay between notes');

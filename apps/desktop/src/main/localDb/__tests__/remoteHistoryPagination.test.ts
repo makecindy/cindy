@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getMessagesForHistory, listSessionsForHistory } from '../chatHistoryReader';
 import { XdtHelperToolRegistry, registerGetChatHistoryTool, registerSearchChatHistoryTool, historyPayload } from '@cindy/mcps';
 import { searchChatHistoryHybrid } from '../chatHistorySearch';
+import { HistoryPageBudget } from '../historyPageBudget';
 import { readRemoteBotSessionAccessBatch } from '../ipc/botRemoteSessionAccess';
 import { setChatEmbeddingEnabled } from '../../embedders/chat-history-embedder';
 import { registerHistoryQueryIpc } from '../ipc/historyQuery';
@@ -14,6 +15,7 @@ import {
   projectRemoteSessionResult,
   setRemoteBotSessionLookup,
 } from '../../device-link/remoteBotSessionBoundary';
+import { loadSqliteVec, supportsBundledSqliteVec } from './sqliteVecTestUtils';
 
 const state = vi.hoisted(() => ({ client: null as any }));
 const handlers = vi.hoisted(() => new Map<string, (...args: any[]) => any>());
@@ -33,10 +35,45 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
 
-// Linux has no bundled sqlite-vec; keep the SQL fixture on every platform.
+function trackSqliteReads(source: Database.Database, onSelect?: (selectIndex: number) => void) {
+  const reads = {
+    selects: 0, stringBytes: 0, largeValues: 0, queries: [] as Array<{ query: string; params: unknown[] }>,
+  };
+  const prepare = (query: string) => {
+    const statement = source.prepare(query);
+    if (!/^\s*select/i.test(query)) return statement;
+    const all = statement.all.bind(statement);
+    Object.defineProperty(statement, 'all', {
+      value: (...params: unknown[]) => {
+        const rows = all(...params) as unknown[];
+        reads.selects++;
+        reads.queries.push({ query, params });
+        onSelect?.(reads.selects);
+        for (const row of rows) {
+          for (const value of Object.values(row as object)) {
+            if (typeof value !== 'string') continue;
+            reads.stringBytes += Buffer.byteLength(value, 'utf8');
+            if (value.length >= 256 * 1024) reads.largeValues++;
+          }
+        }
+        return rows;
+      },
+    });
+    return statement;
+  };
+  const client = new Proxy(source, {
+    get: (target, key) => {
+      if (key === 'prepare') return prepare;
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { reads, drizzle: drizzle(client) };
+}
+
 const modes = [
   'sql-fixture',
-  ...(['darwin', 'win32'].includes(process.platform) ? ['native-vec'] : []),
+  ...(supportsBundledSqliteVec ? ['native-vec'] : []),
 ];
 describe.each(modes)('%s remote history visibility', (mode) => {
   let db: Database.Database;
@@ -45,10 +82,11 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     db.exec(`
     CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT DEFAULT '', working_dir TEXT, project_dir TEXT,
       agent_kind TEXT DEFAULT 'codex', workspace_kind TEXT DEFAULT 'project', model TEXT DEFAULT '',
-      status TEXT DEFAULT 'active', source TEXT DEFAULT 'desktop', orca_role TEXT, orca_remote_lead TEXT,
+      status TEXT DEFAULT 'active', source TEXT DEFAULT 'desktop', orca_role TEXT, orca_remote_lead TEXT, created_by_session TEXT,
       parent_session_id TEXT, created_at INTEGER, updated_at INTEGER, user_send_at INTEGER, hidden_at INTEGER, pinned_at INTEGER);
     CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT,
       content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER);
+    CREATE INDEX idx_messages_rewind_at ON messages(rewind_at) WHERE rewind_at IS NOT NULL;
     CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content);
     CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, hidden_at INTEGER, status TEXT, display_name TEXT DEFAULT 'Companion');
     CREATE TABLE bot_session_links (session_id TEXT PRIMARY KEY, bot_id TEXT, role TEXT DEFAULT 'canonical', route_key TEXT);
@@ -57,7 +95,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     INSERT INTO bot_profiles(id, hidden_at, status) VALUES ('visible', NULL, 'active'), ('zero', 0, 'active'),
       ('hidden', 1, 'active'), ('archived', NULL, 'archived');
   `);
-    // Hidden matches exceed both the FTS limit (50) and KNN over-fetch limit (250).
     const ids = [
       ...Array.from({ length: 300 }, (_, i) => `hidden-${i}`),
       'archived',
@@ -81,14 +118,7 @@ describe.each(modes)('%s remote history visibility', (mode) => {
       db.prepare('INSERT INTO chat_messages_vec_v1 VALUES (?)').run(i + 1);
     }
     if (mode === 'native-vec') {
-      db.loadExtension(
-        path.resolve(
-          __dirname,
-          '../../../../native/sqlite-vec',
-          `${process.platform}-${process.arch}`,
-          process.platform === 'win32' ? 'vec0.dll' : 'vec0.dylib',
-        ),
-      );
+      loadSqliteVec(db);
       db.exec(
         'DROP TABLE chat_messages_vec_v1; CREATE VIRTUAL TABLE chat_messages_vec_v1 USING vec0(embedding float[1])',
       );
@@ -102,7 +132,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     state.client = {
       drizzle: drizzle(db),
       vecAvailable: true,
-      // Deterministic KNN fixture; all production joins, visibility filters and limits execute in SQLite.
       query: async (sql: string, params: unknown[] = []) =>
         db
           .prepare(mode === 'native-vec' ? sql : sql.replace('embedding MATCH ?', '? IS NOT NULL'))
@@ -123,8 +152,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     state.client = null;
   });
 
-  // Unit SQL fixture, #9801: remote directory visibility must precede LIMIT;
-  // the old source registry had no paginated teammate/relationship delivery.
   it('paginates source-owned teammate metadata before the final visibility projection', async () => {
     const execute = (args: Record<string, unknown>) => runDeviceLinkInvokeContext(
       { controllerDeviceId: 'owner', channel: 'local-db:history:query' },
@@ -174,8 +201,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     return projectRemoteSessionResult(channel, result);
   };
 
-  // Real SQLite + public tool cursor: byte budgeting must not skip same-ms
-  // records or truncate a large individual message. Unit, no artificial waits.
   it.each(['asc', 'desc'] as const)('pages complete UTF-8 messages without losing rowid ties (%s)', async (order) => {
     const ids = ['budget-z', 'budget-a', 'budget-m', 'budget-b'];
     const texts = ['中'.repeat(18000), '文'.repeat(18000), '大'.repeat(30000), 'last'];
@@ -208,6 +233,231 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     expect(collected.map(({ id, content }) => ({ id, content }))).toEqual(expected);
   });
 
+  const readTrackedMessagePages = async (
+    args: { limit: number; order: 'asc' | 'desc'; roles: Array<'user' | 'assistant'> | null },
+  ) => {
+    const tracked = trackSqliteReads(db);
+    state.client = { ...state.client, drizzle: tracked.drizzle };
+    const pages: Array<{
+      page: Awaited<ReturnType<typeof getMessagesForHistory>>; selects: number; bytesRead: number; largeValues: number;
+    }> = [];
+    let cursor: Awaited<ReturnType<typeof getMessagesForHistory>>['nextCursor'] = null;
+    for (let i = 0; i < 100 && (i === 0 || cursor); i++) {
+      const before = { ...tracked.reads };
+      const page = await getMessagesForHistory({
+        sessionIds: ['ordinary'], workdir: null, fromMs: null, toMs: null, agentKind: null,
+        includeRewound: false, ...args, cursor,
+      });
+      pages.push({
+        page,
+        selects: tracked.reads.selects - before.selects,
+        bytesRead: tracked.reads.stringBytes - before.stringBytes,
+        largeValues: tracked.reads.largeValues - before.largeValues,
+      });
+      expect(page.hasMore).toBe(page.nextCursor !== null);
+      cursor = page.nextCursor;
+    }
+    expect(cursor).toBeNull();
+    return pages;
+  };
+
+  it.each(['asc', 'desc'] as const)('reads message bodies only up to the page byte budget (%s)', async (order) => {
+    const body = JSON.stringify('x'.repeat(8 * 1024));
+    const insert = db.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'ordinary', 'user', ?, ?)",
+    );
+    const bulkIds = Array.from({ length: 40 }, (_, i) => `bulk-${i}`);
+    bulkIds.forEach((id, i) => insert.run(id, id, body, 2000 + i));
+    const pages = await readTrackedMessagePages({ limit: 100, order, roles: null });
+    const expected = ['ordinary', ...bulkIds];
+    expect(pages.flatMap(({ page }) => page.items.map((item) => item.id)))
+      .toEqual(order === 'asc' ? expected : expected.reverse());
+    expect(pages.length).toBeGreaterThan(4);
+    for (const { page, selects, bytesRead } of pages) {
+      const returnedBytes = Buffer.byteLength(JSON.stringify(page.items), 'utf8');
+      expect(bytesRead).toBeLessThanOrEqual(returnedBytes + 2 * Buffer.byteLength(body, 'utf8'));
+      expect(selects).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it.each([
+    { order: 'asc' as const, limit: 100 },
+    { order: 'desc' as const, limit: 100 },
+    { order: 'asc' as const, limit: 5 },
+    { order: 'desc' as const, limit: 5 },
+  ])('keeps greedy budget pages, filters and tie order when stored sizes mislead ($order, limit=$limit)', async ({ order, limit }) => {
+    const insert = db.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, \'ordinary\', ?, ?, ?, ?, ?)',
+    );
+    const escapedCjk = `"${'\\u4e2d'.repeat(3000)}"`;
+    for (const id of ['tie-z', 'tie-a', 'tie-m', 'tie-b', 'tie-y', 'tie-c', 'tie-x', 'tie-d']) {
+      insert.run(id, id, 'user', escapedCjk, null, 3000, null);
+    }
+    for (let i = 0; i < 6; i++) {
+      insert.run(`meta-${i}`, `meta-${i}`, 'assistant', JSON.stringify('y'.repeat(5000)),
+        JSON.stringify({ note: 'm'.repeat(4000) }), 3001 + i, null);
+    }
+    insert.run('oversize', 'oversize', 'user', JSON.stringify('z'.repeat(70 * 1024)), null, 3010, null);
+    for (let i = 0; i < 3; i++) insert.run(`tool-${i}`, `tool-${i}`, 'tool_use', JSON.stringify('t'.repeat(9000)), null, 3011 + i, null);
+    for (let i = 0; i < 2; i++) insert.run(`rewound-${i}`, `rewound-${i}`, 'user', JSON.stringify('r'.repeat(9000)), null, 3014 + i, 1);
+    for (let i = 0; i < 20; i++) insert.run(`small-${i}`, `small-${i}`, 'assistant', JSON.stringify('ok'), null, 3020 + i, null);
+    const expected = (db.prepare(
+      "SELECT id FROM messages WHERE session_id = 'ordinary' AND rewind_at IS NULL AND role IN ('user', 'assistant') ORDER BY created_at, rowid",
+    ).all() as Array<{ id: string }>).map((row) => row.id);
+    const pages = await readTrackedMessagePages({ limit, order, roles: ['user', 'assistant'] });
+    expect(pages.flatMap(({ page }) => page.items.map((item) => item.id)))
+      .toEqual(order === 'asc' ? expected : expected.reverse());
+    expect(pages.flatMap(({ page }) => page.items).find((item) => item.id === 'tie-z')?.content).toBe('中'.repeat(3000));
+    expect(pages.flatMap(({ page }) => page.items).find((item) => item.id === 'meta-0')?.agentMeta)
+      .toEqual({ note: 'm'.repeat(4000) });
+    expect(pages.some(({ page }) => page.items.length === 1 && page.items[0].id === 'oversize')).toBe(true);
+    pages.forEach(({ page, selects }, index) => {
+      const budget = new HistoryPageBudget();
+      expect(page.items.every((item) => budget.tryAdd(item))).toBe(true);
+      const next = pages[index + 1]?.page.items[0];
+      if (next && page.items.length < limit) expect(budget.tryAdd(next)).toBe(false);
+      expect(page.items.length).toBeLessThanOrEqual(limit);
+      expect(selects).toBeLessThanOrEqual(6);
+    });
+  });
+
+  it('grows hydration batches when stored message sizes overstate the page', async () => {
+    const insert = db.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, 'ordinary', 'user', ?, ?, ?)",
+    );
+    const paddedMeta = `{"k":1${' '.repeat(65 * 1024)}}`;
+    const ids = Array.from({ length: 30 }, (_, i) => `padded-${i}`);
+    ids.forEach((id, i) => insert.run(id, id, JSON.stringify('p'), paddedMeta, 4000 + i));
+    const pages = await readTrackedMessagePages({ limit: 100, order: 'asc', roles: null });
+    expect(pages).toHaveLength(1);
+    expect(pages[0].page.items.map((item) => item.id)).toEqual(['ordinary', ...ids]);
+    expect(pages[0].page.items[1].agentMeta).toEqual({ k: 1 });
+    expect(pages[0].selects).toBeLessThanOrEqual(7);
+  });
+
+  it('caps body reads when large rows follow rows whose stored size overstates them', async () => {
+    const insert = db.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, 'ordinary', 'user', ?, ?, ?)",
+    );
+    const paddedMeta = `{"k":1${' '.repeat(65 * 1024)}}`;
+    const paddedIds = Array.from({ length: 30 }, (_, i) => `padded-${i}`);
+    paddedIds.forEach((id, i) => insert.run(id, id, JSON.stringify('p'), paddedMeta, 4000 + i));
+    const largeBody = JSON.stringify('L'.repeat(1024 * 1024));
+    const largeIds = Array.from({ length: 12 }, (_, i) => `large-${i}`);
+    largeIds.forEach((id, i) => insert.run(id, id, largeBody, null, 5000 + i));
+    const pages = await readTrackedMessagePages({ limit: 100, order: 'asc', roles: null });
+    expect(pages.map(({ page }) => page.items.map((item) => item.id)))
+      .toEqual([['ordinary', ...paddedIds], ...largeIds.map((id) => [id])]);
+    expect(pages[0].selects).toBeLessThanOrEqual(8);
+    for (const { largeValues } of pages) expect(largeValues).toBeLessThanOrEqual(1);
+  });
+
+  it('sizes page candidates from stored lengths without loading message bodies', async () => {
+    const tracked = trackSqliteReads(db);
+    state.client = { ...state.client, drizzle: tracked.drizzle };
+    await getMessagesForHistory({
+      sessionIds: ['ordinary'], workdir: null, fromMs: null, toMs: null, agentKind: null, roles: null,
+      includeRewound: false, limit: 10, cursor: null, order: 'asc',
+    });
+    const keys = tracked.reads.queries[0];
+    const program = db.prepare(`EXPLAIN ${keys.query}`).all(...keys.params) as Array<{
+      opcode: string; p1: number; p2: number; p5: number;
+    }>;
+    const { rootpage } = db.prepare("SELECT rootpage FROM sqlite_schema WHERE name = 'messages'").get() as { rootpage: number };
+    const messageCursors = new Set(program.filter((op) => op.opcode === 'OpenRead' && op.p2 === rootpage).map((op) => op.p1));
+    const bodyColumns = new Set((db.prepare('PRAGMA table_info(messages)').all() as Array<{ cid: number; name: string }>)
+      .filter((column) => column.name === 'content' || column.name === 'agent_meta').map((column) => column.cid));
+    const bodyReads = program.filter((op) => op.opcode === 'Column' && messageCursors.has(op.p1) && bodyColumns.has(op.p2));
+    const sqliteByteLengthOnlyColumnRead = 0xc0;
+    expect(bodyReads).toHaveLength(2);
+    expect(bodyReads.map((op) => op.p5)).toEqual([sqliteByteLengthOnlyColumnRead, sqliteByteLengthOnlyColumnRead]);
+  });
+
+  it.each([false, true])('hydrates page bodies by message primary key even when filter indexes exist (analyzed=%s)', async (analyzed) => {
+    db.exec(`
+      CREATE INDEX test_messages_rewind_at_all ON messages (rewind_at);
+      CREATE INDEX IF NOT EXISTS idx_messages_session_created ON messages (session_id, created_at);
+    `);
+    if (analyzed) db.exec('ANALYZE');
+    const tracked = trackSqliteReads(db);
+    state.client = { ...state.client, drizzle: tracked.drizzle };
+    const hiddenIds = Array.from({ length: 150 }, (_, i) => `hidden-${i}`);
+    const page = await getMessagesForHistory({
+      sessionIds: [...hiddenIds, 'ordinary', 'visible'], workdir: null, fromMs: 1, toMs: null, agentKind: null,
+      roles: ['user'], includeRewound: false, limit: 30, cursor: { createdAt: 1000, id: 'cursor', rowid: 1_000_000 },
+      order: 'desc',
+    });
+    expect(page.items.map((item) => item.id))
+      .toEqual(['visible', 'ordinary', ...hiddenIds.slice(122).reverse()]);
+    expect(page.hasMore).toBe(true);
+    expect(tracked.reads.queries).toHaveLength(2);
+    const body = tracked.reads.queries[1];
+    const plan = (db.prepare(`EXPLAIN QUERY PLAN ${body.query}`).all(...body.params) as Array<{ detail: string }>)
+      .map((row) => row.detail);
+    expect(plan.find((detail) => detail.includes(' messages '))).toMatch(/USING INDEX sqlite_autoindex_messages_1 \(id=\?\)/);
+  });
+
+  it.each([
+    { change: 'deleted', sql: "DELETE FROM messages WHERE id = 'race-1'" },
+    { change: 'rewound', sql: "UPDATE messages SET rewind_at = 1 WHERE id = 'race-1'" },
+  ])('skips a candidate $change between the key and body reads without losing neighbours', async ({ sql }) => {
+    const insert = db.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'ordinary', 'user', ?, ?)",
+    );
+    for (let i = 0; i < 3; i++) insert.run(`race-${i}`, `race-${i}`, JSON.stringify(`race ${i}`), 5000 + i);
+    const tracked = trackSqliteReads(db, (selectIndex) => { if (selectIndex === 1) db.exec(sql); });
+    state.client = { ...state.client, drizzle: tracked.drizzle };
+    const page = await getMessagesForHistory({
+      sessionIds: ['ordinary'], workdir: null, fromMs: null, toMs: null, agentKind: null, roles: null,
+      includeRewound: false, limit: 3, cursor: null, order: 'asc',
+    });
+    expect(page.items.map((item) => item.id)).toEqual(['ordinary', 'race-0']);
+    expect(page).toMatchObject({ hasMore: true, nextCursor: { createdAt: 5001, id: 'race-1' } });
+    const next = await getMessagesForHistory({
+      sessionIds: ['ordinary'], workdir: null, fromMs: null, toMs: null, agentKind: null, roles: null,
+      includeRewound: false, limit: 3, cursor: page.nextCursor, order: 'asc',
+    });
+    expect(next).toMatchObject({ items: [{ id: 'race-2' }], hasMore: false, nextCursor: null });
+  });
+
+  it.each([
+    {
+      change: 'marked as a failed sampling attempt',
+      sql: "UPDATE messages SET agent_meta = json_set(agent_meta, '$.failedSamplingAttempt', json('true')) WHERE id = 'race-1'",
+      args: { pluginProgressInputId: 'input-1', roles: null, includeRewound: false },
+    },
+    {
+      change: 'reassigned to another progress input',
+      sql: "UPDATE messages SET agent_meta = json_set(agent_meta, '$.pluginProgressInputId', 'input-2') WHERE id = 'race-1'",
+      args: { pluginProgressInputId: 'input-1', roles: null, includeRewound: false },
+    },
+    {
+      change: 'tombstoned while rewound rows are included',
+      sql: "UPDATE messages SET role = 'message_tombstone', content = 'null', agent_meta = NULL, rewind_at = 1 WHERE id = 'race-1'",
+      args: { roles: ['assistant' as const], includeRewound: true },
+    },
+    {
+      change: 'rewritten past the time window',
+      sql: "UPDATE messages SET created_at = 9000 WHERE id = 'race-1'",
+      args: { toMs: 6000, roles: null, includeRewound: false },
+    },
+  ])('re-applies page filters to a candidate $change between the key and body reads', async ({ sql, args }) => {
+    const insert = db.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, 'ordinary', 'assistant', ?, ?, ?)",
+    );
+    for (let i = 0; i < 3; i++) {
+      insert.run(`race-${i}`, `race-${i}`, JSON.stringify(`race ${i}`), JSON.stringify({ pluginProgressInputId: 'input-1' }), 5000 + i);
+    }
+    const tracked = trackSqliteReads(db, (selectIndex) => { if (selectIndex === 1) db.exec(sql); });
+    state.client = { ...state.client, drizzle: tracked.drizzle };
+    const page = await getMessagesForHistory({
+      sessionIds: ['ordinary'], workdir: null, fromMs: 4000, toMs: null, agentKind: null,
+      limit: 3, cursor: null, order: 'asc', ...args,
+    });
+    expect(page).toMatchObject({ items: [{ id: 'race-0' }, { id: 'race-2' }], hasMore: false, nextCursor: null });
+    expect(page.items).toHaveLength(2);
+  });
+
   it('advances the activity cursor at the last byte-bounded session through the remote tool entry', async () => {
     db.prepare("UPDATE sessions SET title=?, updated_at=1000 WHERE id IN ('ordinary', 'visible', 'zero')")
       .run('标题'.repeat(6000));
@@ -225,8 +475,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     expect(ids).toEqual(['ordinary', 'visible', 'zero']);
   });
 
-  // r4411387401/r4411387386: real MCP entry must budget while reading, whereas
-  // fixed-page internal consumers keep their original complete hit count (unit/SQLite).
   it.each([0, 2])('continues tool search at the consumed candidate without hydrating the remaining page (radius=%s)', async (radius) => {
     setChatEmbeddingEnabled(false);
     const text = 'budgetneedle ' + '文'.repeat(18000);
@@ -238,9 +486,13 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     }
     const found: string[] = [];
     const registry = new XdtHelperToolRegistry();
-    registerSearchChatHistoryTool(registry, { history: {
+    const searchCompanionRooms = vi.fn(async () => null);
+    registerSearchChatHistoryTool(registry, { getSessionContext: () => ({
+      sessionId: 'ordinary', agentKind: 'pi', workingDir: '/work',
+    }), history: {
       listWorkdirs: vi.fn(), listSessions: vi.fn(), getMessages: vi.fn(),
       searchChatHistory: async args => ({ ok: true, result: await searchChatHistoryHybrid(args) }),
+      searchCompanionRooms,
     } });
     let cursor: string | undefined;
     for (let i = 0; i < 3; i++) {
@@ -264,14 +516,15 @@ describe.each(modes)('%s remote history visibility', (mode) => {
       if (page.nextCursor !== null) { expect(page.nextCursor).not.toBe(cursor); cursor = page.nextCursor; }
     }
     expect(found.sort()).toEqual(ids.sort());
+    expect(searchCompanionRooms).toHaveBeenCalledTimes(1);
+    expect(searchCompanionRooms).toHaveBeenCalledWith(expect.objectContaining({
+      localCandidateIds: expect.arrayContaining(ids),
+    }));
     const internal = await searchChatHistoryHybrid({ ...searchArgs, query: 'budgetneedle', limit: 10, contextRadius: radius });
     expect(internal.hits.map(hit => hit.messageId).sort()).toEqual(ids.sort());
     expect(internal.hasMore).toBe(false);
   });
 
-  // Regression: old-created, recently active chats were lost by workdir/creation
-  // filters; known ownership must include archived channels/topics without claiming
-  // unrelated legacy Telegram records. Unit: real readers + MCP/remote handler + SQLite.
   it('finds old active teammate conversations and keeps legacy source separate', async () => {
     db.exec(`
       UPDATE sessions SET created_at=1, updated_at=1000, status='archived' WHERE id='visible';
@@ -293,9 +546,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     expect((legacy as any).hits.map((hit: any) => hit.sessionId)).toEqual(['ordinary']);
   });
 
-  // #6779: local semantic-only hits were starved by 300 closer vectors from other
-  // teammates before the 250-candidate KNN limit. Exercise the production engine
-  // with both real SQLite joins and native vec0; no FTS hit can mask the failure.
   it.each([{ teammateId: 'visible' }, { source: 'telegram' }])(
     'filters local vector candidates before limiting: %j', async (filter) => {
       db.prepare("UPDATE sessions SET source='telegram' WHERE id='visible'").run();
@@ -309,7 +559,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     },
   );
 
-  // Activity cursor must use the same clock as ordering, including userSendAt and ties.
   it('paginates activity ties and preserves the existing scope intersection', async () => {
     db.exec(`
       UPDATE sessions SET created_at=1, updated_at=2, user_send_at=1000 WHERE id IN ('visible', 'zero');
@@ -356,7 +605,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
       ordinary: 'ordinary',
       visible: 'visible',
       zero: 'visible',
-      // Listing preferences do not revoke the owner's exact-ID access.
       'hidden-0': 'background',
       archived: 'background',
       orphan: 'background',
@@ -379,7 +627,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
       expect(pages.every((page) => page.poolSize === 3 && !page.poolCapped)).toBe(true);
       expect(pages[0].hits[0]).toMatchObject({ ftsRank: 1, vectorRank: skipVector ? null : 1 });
       expect(pages[0].vectorUsed).toBe(!skipVector);
-      // Removing inaccessible data leaves visible ranking and pagination unchanged.
       db.exec("DELETE FROM messages_fts WHERE message_id NOT IN ('ordinary', 'visible', 'zero')");
       const withoutHidden = await searchChatHistoryHybrid({ ...searchArgs, skipVector });
       expect(withoutHidden).toEqual(pages[0]);
@@ -438,8 +685,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
       const mixedIds = ['ordinary', 'visible', ...ids];
       const visible = await invoke(mixedIds);
       expect(visible).toMatchObject({ ok: true, hits: [{ sessionId: 'ordinary' }], hasMore: true });
-      // Use identical requests before/after deletion, including the echoed scope.
-      // No response field may reveal whether inaccessible targets still exist.
       db.exec('SAVEPOINT inaccessible');
       try {
         for (const id of ids) db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
@@ -480,7 +725,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
   });
 
   it('does not expose an invisible-only workdir through empty-scope diagnostics', async () => {
-    // Host filesystem paths use the platform path implementation.
     const workdir = path.resolve('hidden-workdir');
     db.prepare("UPDATE sessions SET working_dir = ? WHERE id = 'hidden-0'").run(workdir);
     const before = await invokeHistory('search_chat_history', { query: 'needle', workdir });

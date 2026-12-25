@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, type RefObject, type UIEvent } from 'react';
-import { readPluginCatalogAnchor, restorePluginCatalogAnchor, type PluginCatalogAnchor } from './pluginCatalogAnchor';
+import { findPluginCatalogCard, readPluginCatalogAnchor, restorePluginCatalogAnchor, type PluginCatalogAnchor } from './pluginCatalogAnchor';
 
 export interface PluginListScrollRestoration {
   listRef: RefObject<HTMLElement | null>;
@@ -9,10 +9,6 @@ export interface PluginListScrollRestoration {
   clearPendingRestore: () => void;
 }
 
-/**
- * Keeps a catalog's scroll offset across a conditional list/detail mount.
- * The caller decides when a return should restore the saved position.
- */
 export function usePluginListScrollRestoration(listVisible: boolean, saved?: { offset: number; anchor?: PluginCatalogAnchor | null }): PluginListScrollRestoration {
   const listRef = useRef<HTMLElement | null>(null);
   const scrollTopRef = useRef(saved?.offset ?? 0);
@@ -54,17 +50,14 @@ export function usePluginListScrollRestoration(listVisible: boolean, saved?: { o
 
     const list = listRef.current;
     if (!list) return;
-    // Restore before paint so returning from detail never flashes the top.
     list.scrollTop = scrollTopRef.current;
     restorePluginCatalogAnchor(list, anchorRef.current);
     pendingRestoreRef.current = false;
     if (!focusIdRef.current) return;
     const restoreFocus = () => {
       if (!focusIdRef.current) return true;
-      const cards = [...list.querySelectorAll<HTMLElement>('[data-plugin-id]')].filter(node => !node.closest('[hidden]'));
       const anchor = anchorRef.current;
-      const card = [focusIdRef.current, ...(anchor ? [anchor.id, ...(anchor.following ?? [])] : [])]
-        .map(id => cards.find(node => node.dataset.pluginId === id)).find(Boolean);
+      const card = findPluginCatalogCard(list, focusIdRef.current, anchor ? [anchor.id, ...(anchor.following ?? [])] : undefined);
       const target = card?.matches('[tabindex], button') ? card : card?.querySelector<HTMLElement>('[role="button"], button, [tabindex]');
       if (!target) return false;
       target.focus({ preventScroll: true });
@@ -72,8 +65,6 @@ export function usePluginListScrollRestoration(listVisible: boolean, saved?: { o
       return true;
     };
     if (restoreFocus()) return;
-    // The grid commits its restored virtual range after its ancestor ref mounts.
-    // Observe that commit before paint rather than focusing a fallback first row.
     const observer = new MutationObserver(() => { if (restoreFocus()) observer.disconnect(); });
     observer.observe(list, { childList: true, subtree: true });
     return () => observer.disconnect();

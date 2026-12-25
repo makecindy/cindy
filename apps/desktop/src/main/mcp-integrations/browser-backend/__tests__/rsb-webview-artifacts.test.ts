@@ -20,9 +20,12 @@ function artifactHarness() {
     },
   };
   const wc = { session } as unknown as WebContents;
-  const emitDownload = (item: ReturnType<typeof downloadItem>) => {
+  const emitDownload = (
+    item: ReturnType<typeof downloadItem>,
+    event: { preventDefault?: () => void } = {},
+  ) => {
     for (const listener of listeners.get('will-download') ?? []) {
-      listener({}, item, wc);
+      listener(event, item, wc);
     }
   };
   return { wc, emitDownload };
@@ -64,9 +67,6 @@ function downloadItem(
 
 let root = '';
 
-// Most cases exercise handling after a known download event, not the production
-// grace window. Keep those cases deterministic; the delayed-start case opts
-// into a short non-zero window to preserve that separate timing contract.
 function createArtifacts(downloadGraceMs = 0): RsbWebviewArtifacts {
   return new RsbWebviewArtifacts(() => root, { warn: vi.fn() }, downloadGraceMs);
 }
@@ -99,18 +99,20 @@ describe('RsbWebviewArtifacts', () => {
   it('stores a completed download in an isolated directory with a safe name', async () => {
     const harness = artifactHarness();
     const item = downloadItem('completed');
+    const event = { preventDefault: vi.fn() };
     const artifacts = createArtifacts();
 
     const result = await artifacts.capture(
       harness.wc,
       { sessionId: 'session/one', timeoutMs: 1000 },
       async () => {
-        harness.emitDownload(item);
+        harness.emitDownload(item, event);
         setTimeout(() => item.finish(), 0);
         return 'clicked';
       },
     );
 
+    expect(event.preventDefault).not.toHaveBeenCalled();
     expect(result.value).toBe('clicked');
     expect(result.downloads).toEqual([
       expect.objectContaining({
@@ -142,14 +144,16 @@ describe('RsbWebviewArtifacts', () => {
     expect(fs.existsSync(item.savedPath())).toBe(false);
   });
 
-  it('does not intercept downloads outside an active agent action', async () => {
+  it('cancels downloads outside an active agent action instead of opening the system save dialog', async () => {
     const harness = artifactHarness();
     const artifacts = createArtifacts();
     await artifacts.capture(harness.wc, { sessionId: 'session-three' }, async () => undefined);
 
     const item = downloadItem('completed');
-    harness.emitDownload(item);
+    const event = { preventDefault: vi.fn() };
+    harness.emitDownload(item, event);
 
+    expect(event.preventDefault).toHaveBeenCalledTimes(1);
     expect(item.setSavePath).not.toHaveBeenCalled();
   });
 

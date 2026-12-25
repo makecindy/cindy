@@ -1,8 +1,27 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { __testing, parseWindowThemeVibrancyPayload } from '../window-theme-mode-store';
+const fallback = vi.hoisted(() => vi.fn());
+vi.mock('../attachedClientDataCore.js', () => ({ readAttachedFallbackJson: fallback }));
+vi.mock('electron', () => ({
+  app: { getPath: () => '/client-data' },
+  nativeTheme: { shouldUseDarkColors: false },
+}));
+
+import { __testing, parseWindowThemeVibrancyPayload, readWindowThemeSnapshot } from '../window-theme-mode-store';
 
 describe('window theme mode store', () => {
+  it.each(['dark', 'light'])('passes an explicit %s fallback to the attached window', mode => {
+    fallback.mockReturnValueOnce({ mode });
+    expect(readWindowThemeSnapshot()).toMatchObject({ mode, attachedMode: mode });
+  });
+
+  it('does not turn the resolved backing of a system theme into an explicit choice', () => {
+    fallback.mockReturnValueOnce({ mode: 'system', resolvedIsDark: true, systemIsDark: false });
+    const snapshot = readWindowThemeSnapshot();
+    expect(snapshot.mode).toBe('dark');
+    expect(snapshot).not.toHaveProperty('attachedMode');
+  });
+
   it('normalizes supported modes and falls back to system', () => {
     expect(__testing.normalize({
       mode: 'light',
@@ -28,7 +47,6 @@ describe('window theme mode store', () => {
     expect(__testing.normalize(null)).toEqual({ mode: 'system' });
   });
 
-  // Windows picks `transparent` before the first window exists, from this remembered need.
   it('keeps the remembered transparent-window need and drops malformed values', () => {
     expect(__testing.normalize({ mode: 'dark', needsTransparentWindow: true })).toEqual({
       mode: 'dark',

@@ -1,11 +1,8 @@
 import { getDbClient } from './client/current.js';
 import type { XdtHelperHistoryDeps } from '@cindy/mcps';
 
-/** Account metadata shared by Agent tools and the authenticated history query.
- * No profile configuration, prompts, credentials or activation side effects. */
 export async function readTeammateDirectory(args: Parameters<NonNullable<XdtHelperHistoryDeps['listTeammates']>>[0] & { remoteVisibleOnly?: boolean }) {
   const db = getDbClient();
-  // Seek through existing primary/role indexes; no startup migration or full directory projection.
   const { limit, cursor, teammateId } = args;
   const visible = '(hidden_at IS NULL OR hidden_at = 0) AND status <> \'archived\'';
   if (teammateId) {

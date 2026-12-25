@@ -15,7 +15,6 @@ export function projectPluginWorkdir(workdir: string): RemotePluginProject {
   };
 }
 
-/** Only the selected Host resolves browser output; subsequent writes use its issued ID. */
 export async function resolvePluginWorkdir(workdir: string): Promise<RemotePluginProject> {
   if (!path.isAbsolute(workdir) || workdir.includes('\0') || !(await stat(workdir)).isDirectory())
     throw new Error('INVALID_PROJECT_DIRECTORY');

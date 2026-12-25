@@ -1,25 +1,30 @@
-import { useState } from 'react';
-import { ListChecks } from 'lucide-react';
+import { createLucideIcon, ListChecks } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { AttentionDot } from './AttentionDot';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
-import { claimTaskInboxIntro, TaskInboxIntro } from '@/features/cc-agent/sidebar/TaskInboxIntro';
-import { useTaskListMode } from '@/hooks/useTaskListMode';
-import { cn } from '@/lib/utils';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
+import { useTaskListModeSwitch } from '@/features/cc-agent/sidebar/TaskInboxIntro';
 
-/**
- * 收件箱开关：侧边栏顶部 chrome 行（前进 / 后退这一排）的最右端，只在任务列表视图出现
- * （2026-11-18 用户决定）。与相邻 chrome 按钮同规格；开启时带选中底色并标记 aria-pressed。
- * 这台电脑第一次开启时弹出收件箱介绍。
- */
+export const ModeFolderListIcon = createLucideIcon('ModeFolderList', [
+  [
+    'path',
+    {
+      d: 'M9 19.5H4.8a1.8 1.8 0 0 1-1.8-1.8V6.3a1.8 1.8 0 0 1 1.8-1.8h3.3a1.6 1.6 0 0 1 1.35.74l.65 1.02a1.6 1.6 0 0 0 1.35.74H19.2A1.8 1.8 0 0 1 21 8.8v1.7',
+      key: 'folder-back',
+    },
+  ],
+  ['path', { d: 'M12.5 14.5h8.5', key: 'bar-top' }],
+  ['path', { d: 'M12.5 19.5h8.5', key: 'bar-bot' }],
+]);
+
 export function TaskListModeToggle({ hasUnread }: { hasUnread: boolean }) {
   const { t } = useTranslation();
-  const { mode, setMode } = useTaskListMode();
-  const [intro, setIntro] = useState(false);
+  const { mode, switchMode, intro } = useTaskListModeSwitch();
   const inbox = mode === 'inbox';
   const showUnread = !inbox && hasUnread;
   const label = t(inbox ? 'ccAgent.sidebar.taskListMode.leaveInbox' : 'ccAgent.sidebar.taskListMode.enterInbox');
+  const toggleInboxShortcut = useAppShortcutDisplay('toggle-inbox');
   return (
     <>
       <ChromeIconButton
@@ -27,18 +32,38 @@ export function TaskListModeToggle({ hasUnread }: { hasUnread: boolean }) {
         aria-pressed={inbox}
         aria-description={showUnread ? t('bots.devicePicker.unread') : undefined}
         tooltip={label}
+        tooltipShortcut={toggleInboxShortcut}
         tooltipSide="bottom"
         data-task-list-mode-toggle=""
-        onClick={() => {
-          setMode(inbox ? 'tasks' : 'inbox');
-          if (!inbox && claimTaskInboxIntro()) setIntro(true);
-        }}
-        className={cn('relative shrink-0', inbox && '[--button-face-bg:var(--surface-hover)] text-[var(--text-primary)]')}
+        data-mode={mode}
+        onClick={() => switchMode(inbox ? 'tasks' : 'inbox')}
+        className="task-mode-toggle relative shrink-0"
       >
-        <ListChecks size={15} />
-        {showUnread && <AttentionDot className="pointer-events-none absolute right-1 top-1" />}
+        <span className="relative grid h-[15px] w-[15px] place-items-center" aria-hidden="true">
+          <span
+            data-mode-icon="tasks"
+            className="col-start-1 row-start-1 flex items-center justify-center"
+          >
+            <ModeFolderListIcon size={15} />
+          </span>
+          <span
+            data-mode-icon="inbox"
+            className="col-start-1 row-start-1 flex items-center justify-center"
+          >
+            <ListChecks size={15} />
+          </span>
+        </span>
+        {hasUnread && (
+          <span
+            aria-hidden="true"
+            data-mode-unread={showUnread ? 'visible' : 'hidden'}
+            className="task-mode-toggle-dot pointer-events-none absolute right-1 top-1 flex"
+          >
+            <AttentionDot />
+          </span>
+        )}
       </ChromeIconButton>
-      {intro ? <TaskInboxIntro open onClose={() => setIntro(false)} /> : null}
+      {intro}
     </>
   );
 }

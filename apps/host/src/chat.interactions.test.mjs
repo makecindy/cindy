@@ -16,16 +16,7 @@ import { createEventHub } from './events.mjs';
 import { createInteractionBroker } from './agent/interactions.mjs';
 import { createInputQueue } from './agent/input-queue.mjs';
 
-/**
- * `POST /chat` must publish tool approvals on the event stream. Without a
- * resolver the session denies every tool call as `no_listener_attached`, which
- * is how file access silently stopped working for API clients.
- */
 test('chat uses the durable queue and approvals reach the client once', async (t) => {
-  // The Host always sends with a signed-in profile and its database: the working-directory check
-  // reads the profile's conversation recovery directories (agent/working-directory.ts), and the send
-  // reads the task's rows (a fixture profile: the guard against migrating the official shared
-  // profile is lifted while it opens).
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-chat-interactions-'));
   configureHostOwner({ userDataDir: profile, ownerId: 'chat-interactions' });
   configureAppDataDir(path.join(profile, 'app-data'));
@@ -59,7 +50,6 @@ test('chat uses the durable queue and approvals reach the client once', async (t
     id: 'session-1',
     instanceId: 'runtime-1', agentKind: 'claude-code', workDir: os.tmpdir(),
     isTurnRunning: () => false,
-    // The Session's turn generation (maker-core session.ts), read at a terminal for its product-turn owner.
     getTurnGeneration: () => 1,
     onEvent(callback) {
       emitEvent = callback;
@@ -90,7 +80,6 @@ test('chat uses the durable queue and approvals reach the client once', async (t
       createSession: async () => { live = true; return session; }, closeSession: async () => { live = false; } }),
     persistMessage: async (_id, message) => { saved.push(message); },
     interactions: broker,
-    // Fixture does not test admission (夹具不测准入): the runtime start admission lets every start through.
     admitLocalRoute: async () => {},
   });
   t.after(() => queue.dispose());
@@ -111,7 +100,6 @@ test('chat uses the durable queue and approvals reach the client once', async (t
     signal: AbortSignal.timeout(5_000),
   });
 
-  // The turn blocks until the approval is answered over the broker.
   const request = await requestPublished;
   assert.ok(request, 'the approval request is published on the hub');
   assert.equal(request.sessionId, 'session-1');
@@ -127,12 +115,6 @@ test('chat uses the durable queue and approvals reach the client once', async (t
 
 });
 
-// §3.2 integration through the real handler over HTTP. Entry: POST /chat (createChatHandler), observed through
-// the response and the create call. Rule: while a desktop holds the profile, an entry outside the service gate
-// writes nothing the desktop shares; /chat used to create the task row (and a dialogue folder) before the queue
-// refused the input. Gap: the queue's own refusal was covered, the row created before it was not. Minimal failing
-// input: drop the profileHold check before createSession in chat.mjs. Tier: integration (in-process HTTP, fake
-// task store and queue). Measured standalone with the whole file.
 test('a held profile refuses /chat before creating a task, and input to an existing task as before', async (t) => {
   const held = { message: null };
   const holdError = () => Object.assign(new Error(`[PRECONDITION_FAILED] ${held.message}`), { code: 'PRECONDITION_FAILED' });
@@ -141,7 +123,6 @@ test('a held profile refuses /chat before creating a task, and input to an exist
   const handler = createChatHandler({
     readSession: async id => tasks.get(id),
     createSession: async body => { created.push(body.id); tasks.set(body.id, { id: body.id, status: 'active' }); return tasks.get(body.id); },
-    // The real queue refuses new input while held (input-queue.mjs refuseWhileHeld) with the same answer.
     enqueue: async () => { if (held.message) throw holdError(); return { items: [] }; },
     inputStatus: async () => 'recorded',
     events: createEventHub(),
@@ -163,9 +144,6 @@ test('a held profile refuses /chat before creating a task, and input to an exist
   const refusedExisting = await chat('existing');
   assert.deepEqual(created, [], 'no task is created while held');
   assert.equal(tasks.has('new-task'), false);
-  // Both end with the same chat_failed event naming PRECONDITION_FAILED. The status differs as other failures
-  // do: a new task is refused before the stream opens (500, like an unknown task), input to an existing task
-  // after it opened (200, unchanged).
   assert.equal(refusedNew.status, 500);
   assert.equal(refusedExisting.status, 200);
   for (const refused of [refusedNew, refusedExisting]) {

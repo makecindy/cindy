@@ -6,6 +6,7 @@ import {
   parseDesktopAccountDeletionConfirmInput,
   parseDesktopAccountKey,
   parseDesktopLoginAction,
+  parseDesktopQrHandoffId,
   settleDesktopLoginResult,
 } from '../authIpc';
 
@@ -71,7 +72,6 @@ describe('desktop auth IPC validation', () => {
       identifier: 'a@b.co',
       captchaToken: 'tok',
     });
-    // 携带即校验:超界/空/非字符串一律整条拒绝,不做静默剥离
     expect(
       parseDesktopLoginAction({
         type: 'request-code',
@@ -181,6 +181,17 @@ describe('desktop auth IPC validation', () => {
         code: '123456',
       }),
     ).not.toBeNull();
+    expect(parseDesktopLoginAction({ type: 'confirm-signup', signupTicket: 'smuggled' })).toEqual({
+      type: 'confirm-signup',
+    });
+    expect(parseDesktopLoginAction({ type: 'start-qr-login' })).toBeNull();
+  });
+
+  it('only forwards server-shaped QR handoff ids to main', () => {
+    expect(parseDesktopQrHandoffId('AbCdEfGh_ijklmn-0123')).toBe('AbCdEfGh_ijklmn-0123');
+    expect(parseDesktopQrHandoffId('short')).toBeNull();
+    expect(parseDesktopQrHandoffId('../../etc/passwd/aaaaaaaa')).toBeNull();
+    expect(parseDesktopQrHandoffId({ id: 'AbCdEfGh_ijklmn-0123' })).toBeNull();
   });
 });
 

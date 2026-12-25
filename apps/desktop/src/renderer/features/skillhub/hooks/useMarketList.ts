@@ -1,24 +1,3 @@
-/**
- * useMarketList — SkillHub Market 浏览列表的 view-model hook。
- *
- * 数据流：renderer → IPC `skillhub:list-market` → main `serverApiFetch` →
- *         SkillHub broker。available 视图在客户端根据本地全局安装状态过滤，
- *         避免 Hub 的分页/安装记录口径与当前机器扫描结果不一致。
- *
- * 服务端已经做了可见性过滤、搜索、排序、cursor 分页。前端只负责:
- *   1. 把 sort/q/mine 状态变化映射到一次新的请求(每次请求都从第一页开始,
- *      cursor 留给后续 loadMore 用)。
- *   2. 把服务端 ListSkillItem 映射成视图模型 MarketSkill。
- *   3. 跨引用本地 useSkillhub().skills,标记 "已安装"：
- *      - 别人的 skill：必须 registryEntry !== null 才算"装的"（避免把用户手写的同名 skill 误判为已装）。
- *      - 自己的 skill：兼容未注册的本地目录；原作者发布记录通过作者 + slug
- *        关联同一条记录的公开投影，版本判断不额外请求详情或文件摘要。
- *      版本号优先取 registryEntry.version，没有时回落 server 的 latestVersion。
- *
- * Stale-result guard:每次 fetch 拿一个 requestId,只有最后一次的结果才能
- * setState,避免快速切换 sort/q 时旧响应覆盖新结果。
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -28,6 +7,7 @@ import {
   isDataOwnerGenerationCurrent,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { i18n } from '@/i18n';
 import { CATEGORY_ALL, type MarketCategory } from '../../../../shared/skillhubCategory';
 import { skillhubCatalogKey, type SkillhubCatalogScope } from '../../../../shared/skillhubCatalog';
@@ -41,38 +21,24 @@ import { publishedLocalIdentity, publishedMarketIdentity, type MarketLocalIdenti
 
 export type SortBy = 'trending' | 'downloads' | 'updated_at' | 'created_at';
 export type CatalogScope = 'all' | 'market' | 'team';
-/** 'all' 表示不筛分类（显示全部）；其他值是 MarketCategory.slug。 */
 export type CategoryFilter = typeof CATEGORY_ALL | string;
-/**
- * Market 列表的归属/可获取过滤。
- * - all：可视范围全部（含自己）
- * - mine：仅我自己发布
- * - available：客户端根据本地扫描结果显示"非自己且全局未装"的技能
- */
 export type Visibility = 'all' | 'mine' | 'available';
 
-/** Card 上的按钮显示根据这 4 个状态分支。 */
 export type MarketCardState =
-  | 'not-installed'         // 未装本地 — 显示「安装」
-  | 'installed-latest'      // 装了且 == latestVersion — 显示「卸载」
-  | 'installed-outdated'    // 装了但 < latestVersion — 显示「更新 vN」
-  | 'installing';           // install IPC 进行中 — 显示「下载中…」可点取消
+  | 'not-installed'
+  | 'installed-latest'
+  | 'installed-outdated'
+  | 'installing';
 
-/** 从服务端 ListSkillItem 派生的视图模型。 */
 export interface MarketSkill {
-  /** 服务端主键 = name,前端 list key 用它。 */
   name: string;
-  /** Skill 图标 URL；旧服务响应缺失时保持 undefined。 */
   icon?: string;
   displayName: string;
   description: string;
   authorName: string;
-  /** 实际提交当前版本的成员；authorName 仍表示个人或组织归属。 */
   publisherName?: string;
   authorId: string;
-  /** 飞书头像 URL;为 null/失败时回落到 avatarInitial 字母。 */
   authorAvatarUrl: string | null;
-  /** Latin/中文首字符,用于头像 fallback。 */
   avatarInitial: string;
   isMine: boolean;
   isCreator?: boolean;
@@ -92,32 +58,19 @@ export interface MarketSkill {
     reason?: string;
   };
   visibleDeptIds: string[];
-  /** 分类 slug 列表。服务端目前还未返回时给空数组兜底。 */
   categories: string[];
-  /** 服务端可搜索标签，保留显示名供详情等消费方使用。 */
   tags: Array<{ slug: string; name: string; source?: 'platform' }>;
-  /** Skill 对应的公开仓库地址；null 表示发布者未配置。 */
   githubUrl: string | null;
-  publishedAt: string; // ISO
-  /** 相对时间显示,如 "3 天前"、"昨天"、"刚刚"。 */
+  publishedAt: string;
   relativeTime: string;
-  /** Hub 统计的下载次数。 */
   downloads: number;
-  /** 跨引用本地扫描结果:本地有同名 skill → true。 */
   installedLocally: boolean;
-  /** 本地安装的版本号字符串,从 registryEntry.version 派生。null = 未装/未追踪。 */
   installedVersion: string | null;
-  /** 本地安装的 absolutePath（卸载时需要），未装为 null。 */
   installedAbsolutePath: string | null;
-  /** A newer remote version is available for the registry-backed primary copy. */
   updateAvailable?: boolean;
-  /** global 或 project 任何位置有安装（用于显示已装 badge + [+] 按钮）。 */
   hasAnyInstall: boolean;
-  /** 跨设备识别：null = pre-feature 历史版本（不亮提示，按 mine 走） */
   latestPublishedFromDeviceId: string | null;
-  /** 派生的 card 状态,UI 直接 switch 这个字段决定按钮。 */
   cardState: MarketCardState;
-  /** 列表所在的通用目录，后续详情和安装请求必须继续携带。 */
   catalogScope?: SkillhubCatalogScope;
 }
 
@@ -153,18 +106,23 @@ interface ServerListItem {
   githubUrl?: string | null;
   publishedAt: string;
   downloads?: number;
-  /** 跨设备识别：null = pre-feature 历史版本 */
   latestPublishedFromDeviceId: string | null;
   catalogScope?: SkillhubCatalogScope;
 }
 
 export const MARKET_PAGE_SIZE = 24;
 
+const marketListPageCache = createOwnerScopedLruCache<
+  string,
+  { items: MarketSkill[]; nextCursor: string | null; resolvedScope: CatalogScope; resolvedMine: boolean }
+>(32);
+
+const categoryListCache = createOwnerScopedLruCache<string, CategoryListState>(16);
+
 function deriveAvatarInitial(authorName: string): string {
   const trimmed = authorName.trim();
   if (!trimmed) return '?';
   const first = trimmed[0];
-  // ASCII letter → 大写;其它字符(中文、emoji 等)原样返回
   return /[a-zA-Z]/.test(first) ? first.toUpperCase() : first;
 }
 
@@ -191,11 +149,8 @@ export function formatMarketRelativeTime(iso: string, translate: TFunction, nowM
 }
 
 export interface LocalSkillEntry {
-  /** 版本号字符串来自 registryEntry.version；null = 无 registry 记录。 */
   version: string | null;
   absolutePath: string;
-  /** 该本地 skill 是否有 registry 记录（registryEntry !== null）。
-      false = 用户手写的本地 skill，从未与市场交互。卸载能力由本地扫描决定。 */
   hasRegistryEntry: boolean;
 }
 
@@ -205,9 +160,7 @@ export interface LocalSkillGroup {
 }
 
 export interface LocalSkillIndex {
-  /** Registry-backed installs are independent for each remote catalog record. */
   byCatalogKey: Map<string, LocalSkillGroup>;
-  /** User-authored local folders have no remote scope and only back owned items. */
   untrackedByName: Map<string, LocalSkillGroup>;
   publishedByIdentity?: Map<string, LocalSkillGroup>;
 }
@@ -253,11 +206,7 @@ export function deriveCardState(
   installing: boolean,
 ): MarketCardState {
   if (installing) return 'installing';
-  // 只看 global 位置决定 cardState（影响"可获取"筛选）。
-  // project-level 安装不改变卡片主状态，用户仍可从 target picker 装到其他位置。
   const g = group?.global;
-  // 自己发布的 skill 可能没有 registry —— 全局目录存在时仍能判定已装。
-  // 换机器 / 卸载后本地无目录 → not-installed，进入「可获取」可重新下载（修正 !isMine 排除 bug）。
   if (item.isMine) return g ? 'installed-latest' : 'not-installed';
   if (!g || !g.hasRegistryEntry) return 'not-installed';
   if (g.version === null) return 'installed-latest';
@@ -269,7 +218,6 @@ export function deriveLocalInstall(
   item: Pick<MarketSkill, 'isMine' | 'latestVersion'>,
   group: LocalSkillGroup | undefined,
 ) {
-  // Keep the badge and update action on the same copy: global, then first project.
   const primary = group?.global ?? group?.projects[0];
   const installed = !!primary && (item.isMine || primary.hasRegistryEntry);
   return {
@@ -363,14 +311,8 @@ type MarketPageResult =
 export function useMarketList(
   initialVisibility: Visibility = 'all',
   options?: {
-    /**
-     * false 时完全不发市场请求(items 保持空、loading 保持 false)。
-     * 供本地技能 Tab 跳过云端请求与骨架屏；切回云端目录后自动补拉。
-     */
     enabled?: boolean;
-    /** Initial server-side catalog partition; `all` preserves historical behavior. */
     initialScope?: CatalogScope;
-    /** Fixed catalog surfaces can avoid an extra request by declaring their initial sort. */
     initialSort?: SortBy;
     initialSearchQuery?: string;
     initialCategoryFilter?: CategoryFilter;
@@ -387,17 +329,12 @@ export function useMarketList(
     () => options?.initialScope ?? 'all',
   );
   const [categoryFilter, setCategoryFilterState] = useState<CategoryFilter>(options?.initialCategoryFilter ?? CATEGORY_ALL);
-  // 默认展示当前身份可见的完整目录；“我的管理”由列表页显式切换。
   const [visibility, setVisibilityState] = useState<Visibility>(() => initialVisibility);
   const [state, setState] = useState<MarketListState>(INITIAL);
-  // 当前正在跑 install 的 name 集合（按 name 串行；同 name 不能重复触发）
   const [installingNames, setInstallingNames] = useState<Set<string>>(() => new Set());
 
-  // 本地扫描结果用来派生 cardState。useSkillhub 是模块级 store,跨组件共享。
   const { skills: localSkills } = useSkillhub();
 
-  // Registry-backed installs use catalog+name; untracked local folders are a
-  // separate fallback for owned items only.
   const localIndex: LocalSkillIndex = {
     ...(() => {
       const byCatalogKey = new Map<string, LocalSkillGroup>();
@@ -422,8 +359,6 @@ export function useMarketList(
     })(),
   };
 
-  // 用 ref 让 fetchPage 始终读到最新的 localIndex/installingNames，避免 useCallback([])
-  // 闭包捕获旧值。后置 useEffect 也会再 derive 一次兜底。
   const localIndexRef = useRef(localIndex);
   localIndexRef.current = localIndex;
   const installingNamesRef = useRef(installingNames);
@@ -432,7 +367,6 @@ export function useMarketList(
   translateRef.current = t;
   const languageKey = i18next.resolvedLanguage ?? i18next.language;
 
-  // Stale-guard:防止快速切换 sort/q 时旧响应覆盖新结果。
   const requestIdRef = useRef(0);
 
   const requestMarketPage = useCallback(async (params: FetchMarketPageInput): Promise<MarketPageResult> => {
@@ -500,12 +434,42 @@ export function useMarketList(
       category?: string;
     }) => {
       const myId = ++requestIdRef.current;
-      const queryKey = JSON.stringify([owner, params]);
-      setState((prev) => ({
-        ...(prev.queryKey === queryKey ? prev : INITIAL),
-        queryKey, loading: true, loadingMore: false, error: null,
-        resolvedScope: params.scope, resolvedMine: params.mine,
-      }));
+      const queryKey = JSON.stringify([owner, target?.deviceId ?? 'local', params]);
+      const cachedPage = marketListPageCache.get(queryKey, owner);
+      setState((prev) => {
+        if (prev.queryKey === queryKey) {
+          return {
+            ...prev,
+            queryKey,
+            loading: prev.items.length === 0,
+            loadingMore: false,
+            error: null,
+            resolvedScope: params.scope,
+            resolvedMine: params.mine,
+          };
+        }
+        if (cachedPage) {
+          return {
+            queryKey,
+            items: cachedPage.items,
+            loading: false,
+            loadingMore: false,
+            error: null,
+            nextCursor: cachedPage.nextCursor,
+            resolvedScope: cachedPage.resolvedScope,
+            resolvedMine: cachedPage.resolvedMine,
+          };
+        }
+        return {
+          ...INITIAL,
+          queryKey,
+          loading: true,
+          loadingMore: false,
+          error: null,
+          resolvedScope: params.scope,
+          resolvedMine: params.mine,
+        };
+      });
       const fail = (error: string) => setState((prev) => ({ ...prev, loading: false, loadingMore: false, error }));
       try {
         const res = await collectVisiblePage({
@@ -516,18 +480,25 @@ export function useMarketList(
           available: params.available,
           category: params.category,
         });
-        if (myId !== requestIdRef.current || !isDataOwnerGenerationCurrent(owner)) return; // 旧响应,丢弃
+        if (myId !== requestIdRef.current || !isDataOwnerGenerationCurrent(owner)) return;
         if (!res.success) {
           fail(res.error ?? i18n.t('skillhub.market.installError'));
           return;
         }
+        const nextItems = res.items ?? [];
+        const nextCursor = res.nextCursor ?? null;
+        marketListPageCache.set(
+          queryKey,
+          { items: nextItems, nextCursor, resolvedScope: params.scope, resolvedMine: params.mine },
+          owner,
+        );
         setState({
           queryKey,
-          items: res.items ?? [],
+          items: nextItems,
           loading: false,
           loadingMore: false,
           error: null,
-          nextCursor: res.nextCursor ?? null,
+          nextCursor,
           resolvedScope: params.scope,
           resolvedMine: params.mine,
         });
@@ -536,9 +507,7 @@ export function useMarketList(
         fail(err instanceof Error ? err.message : String(err));
       }
     },
-    // installedNames/localIndex 通过 ref 读取最新值；
-    // fetchPage 自身只由 sort/q/mine 调用方参数驱动。
-    [collectVisiblePage, owner],
+    [collectVisiblePage, owner, target?.deviceId],
   );
 
   const loadMore = useCallback(async () => {
@@ -573,12 +542,9 @@ export function useMarketList(
     }
   }, [state.nextCursor, state.loadingMore, state.loading, sortBy, searchQuery, catalogScope, visibility, categoryFilter, collectVisiblePage, owner]);
 
-  // 外部主动刷新(删除/改可见性后)→ bump tick 触发重拉
   const [reloadTick, setReloadTick] = useState(0);
   const reload = useCallback(() => setReloadTick((tick) => tick + 1), []);
 
-  // sort/q/visibility/category 任一变化 → 重发请求,从第一页开始。
-  // enabled=false 时跳过(不可见账号不触网);翻回 true 时本效果重跑,自动补拉。
   useEffect(() => {
     if (!enabled) return;
     void fetchPage({
@@ -592,8 +558,6 @@ export function useMarketList(
     return () => { requestIdRef.current++; };
   }, [enabled, sortBy, searchQuery, catalogScope, visibility, categoryFilter, fetchPage, reloadTick]);
 
-  // 当本地扫描结果或 installing 集合变化时,只重新派生 cardState/installedVersion,不重发请求。
-  // Include catalog scope so a same-slug install moving between catalogs remaps immediately.
   const localKey = localSkills
     .filter((s) => s.kind === 'skill')
     .map((s) => `${s.registrySkillName ?? s.name}@${s.registryEntry?.origin}@${s.registryEntry?.authorId}@${s.registryEntry?.catalogScope ?? 'native'}@${s.registryEntry?.version ?? '?'}@${s.registryEntry !== null ? 'R' : '_'}@${s.absolutePath}`)
@@ -632,7 +596,6 @@ export function useMarketList(
   const setCategoryFilter = useCallback((slug: CategoryFilter) => setCategoryFilterState(slug), []);
   const setVisibility = useCallback((v: Visibility) => setVisibilityState(v), []);
 
-  // install 集合修改：组件层调用 markInstalling/clearInstalling 包住 IPC 调用
   const markInstalling = useCallback((name: string) => {
     setInstallingNames((prev) => {
       if (prev.has(name)) return prev;
@@ -651,12 +614,26 @@ export function useMarketList(
     });
   }, []);
 
-  const currentQueryKey = JSON.stringify([owner, {
+  const currentQueryKey = JSON.stringify([owner, target?.deviceId ?? 'local', {
     sort: sortBy, q: searchQuery, scope: catalogScope,
     mine: visibility === 'mine', available: visibility === 'available',
     category: categoryFilter !== CATEGORY_ALL ? categoryFilter : undefined,
   }]);
-  const visibleState = state.queryKey === currentQueryKey ? state : INITIAL;
+  const cachedVisible = state.queryKey === currentQueryKey ? undefined : marketListPageCache.get(currentQueryKey, owner);
+  const visibleState = state.queryKey === currentQueryKey
+    ? state
+    : cachedVisible
+      ? {
+          queryKey: currentQueryKey,
+          items: cachedVisible.items,
+          loading: false,
+          loadingMore: false,
+          error: null,
+          nextCursor: cachedVisible.nextCursor,
+          resolvedScope: cachedVisible.resolvedScope,
+          resolvedMine: cachedVisible.resolvedMine,
+        }
+      : INITIAL;
   return {
     items: visibleState.items,
     loading: visibleState.loading,
@@ -693,12 +670,10 @@ const EMPTY_CATEGORY_STATE: CategoryListState = { categories: [], totalCount: 0,
 
 interface ScopedCategoryListState {
   owner: DataOwnerGeneration;
-  scope: SkillhubCatalogScope;
+  cacheKey: string;
   value: CategoryListState;
 }
 
-// 仅在同一数据所有者代际、同一目录作用域内合并并发请求。账号边界推进后必须
-// 发起新请求，避免新账号复用旧账号仍在飞行中的分类响应。
 const inflightCategories = new Map<
   DataOwnerGeneration,
   Map<SkillhubCatalogScope, Promise<CategoryListState>>
@@ -708,11 +683,13 @@ export function useCategoryList(scope: SkillhubCatalogScope = 'market'): Categor
   const target = useSkillhubTarget();
   const api = useSkillhubBrowseApi();
   const owner = getDataOwnerGeneration();
-  const [state, setState] = useState<ScopedCategoryListState>({
+  const cacheKey = `${target?.deviceId ?? 'local'}:${scope}`;
+  const cachedCategories = categoryListCache.get(cacheKey, owner);
+  const [state, setState] = useState<ScopedCategoryListState>(() => ({
     owner,
-    scope,
-    value: EMPTY_CATEGORY_STATE,
-  });
+    cacheKey,
+    value: cachedCategories ?? EMPTY_CATEGORY_STATE,
+  }));
 
   useEffect(() => {
     if (target && !target.ready) return;
@@ -734,11 +711,16 @@ export function useCategoryList(scope: SkillhubCatalogScope = 'market'): Categor
         inflightCategories.delete(owner);
       }
       if (!cancelled && isDataOwnerGenerationCurrent(owner)) {
-        setState({ owner, scope, value: next });
+        if (next.categories.length > 0 || next.totalCount > 0 || next.myTotalCount > 0) {
+          categoryListCache.set(cacheKey, next, owner);
+        }
+        setState({ owner, cacheKey, value: next });
       }
     });
     return () => { cancelled = true; };
-  }, [owner, scope, api, target?.ready]);
+  }, [owner, scope, api, target?.ready, cacheKey]);
 
-  return state.owner === owner && state.scope === scope ? state.value : EMPTY_CATEGORY_STATE;
+  return state.owner === owner && state.cacheKey === cacheKey
+    ? state.value
+    : (cachedCategories ?? EMPTY_CATEGORY_STATE);
 }

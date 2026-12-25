@@ -9,7 +9,6 @@ export interface ComposerSendSnapshot {
   browserComments: readonly BrowserCommentDraftItem[];
 }
 
-/** Captures object versions without serializing potentially large attachment bytes. */
 export function captureComposerSendSnapshot(
   document: JSONContent,
   attachments: AttachedFile[],

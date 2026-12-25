@@ -196,22 +196,6 @@ export async function resolvePiProjectTrust(
   };
 }
 
-/**
- * Pi project resources that a local root task loads in place.
- *
- * Cindy `05d5e4209` (Pi 0.85.x) makes every local root task hand the workspace's
- * own Skill folders, prompt templates and extensions to Pi as explicit CLI paths
- * (`packages/maker-core/src/agents/pi/project-resource-cli.ts`), so
- * `--no-approve` alone no longer keeps them out of the runtime. Headless keeps
- * the approved-Skill contract of its frozen profiles by denying every Skill the
- * profile did not approve, and records the remaining resources in the artifact
- * because no profile field can freeze them yet.
- *
- * Collection mirrors the upstream rules: non-dot Skill folders that contain
- * `SKILL.md` or `skill.md`, `.agents/skills` from the working directory up to the
- * Git root, `.pi/prompts/*.md`, and `.pi/extensions/<file>.ts` or
- * `<folder>/index.ts`. Every candidate must resolve inside the Git root.
- */
 export interface PiProjectWorkspaceResources {
   readonly canonicalWorkingDir: string;
   readonly canonicalRepoRoot: string;
@@ -245,7 +229,6 @@ async function findNearestGitRoot(start: string): Promise<string | null> {
       markerFound = marker.isDirectory() || marker.isFile();
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      // Mirrors maker-core: anything other than a clean miss stays fail-closed.
       markerFound = code !== 'ENOENT' && code !== 'ENOTDIR';
     }
     if (markerFound) return current;
@@ -318,18 +301,11 @@ export async function inspectPiProjectWorkspaceResources(workingDir: string): Pr
   });
 }
 
-/** Windows resolves the same project path under several letter cases. */
 function canonicalResourceKey(target: string): string {
   const resolved = path.resolve(target);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
-/**
- * Skills Pi would load in place that this profile did not approve.
- *
- * A disabled `piProjectSkills` approves nothing, so every discovered project
- * Skill is denied instead of silently entering the runtime.
- */
 export function piProjectSkillDenials(
   resources: PiProjectWorkspaceResources,
   approvedSkills: readonly string[],
@@ -339,9 +315,7 @@ export function piProjectSkillDenials(
 }
 
 export interface PiProjectResourcesEvidence {
-  /** Local root tasks load project resources from the workspace instead of a staged copy. */
   readonly inPlace: true;
-  /** The profile's approved Skill roots remain the only Skills Pi may load. */
   readonly approvedSkillRootsEnforced: true;
   readonly presentSkills: readonly string[];
   readonly deniedSkills: readonly string[];
@@ -349,7 +323,6 @@ export interface PiProjectResourcesEvidence {
   readonly extensions: readonly string[];
 }
 
-/** Repo-root-relative evidence so reviewers can see what the runtime actually received. */
 export function piProjectResourcesEvidence(
   resources: PiProjectWorkspaceResources | null,
   deniedSkills: readonly string[],

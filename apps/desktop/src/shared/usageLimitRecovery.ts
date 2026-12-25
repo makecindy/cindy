@@ -1,20 +1,28 @@
-/**
- * Usage-limit detection shared by the renderer banner and the main-process
- * usage-limit auto-resume.
- *
- * The terminal error event is the most precise signal available: Claude normally
- * supplies sdkError='rate_limit', while Codex may only supply an HTTP status /
- * codexErrorInfo / human-readable message. Keep this deliberately conservative
- * because a reset time here schedules an automatic continuation.
- */
+import {
+  hasExplicitPaymentRequiredText,
+  isAccountUsageLimitReachedText,
+  isProviderSafetyRefusalError,
+  readProviderAccountLimitCode,
+  REQUEST_BUDGET_EXCEEDED_REASON,
+} from '@cindy/maker-shared/error-redaction';
+import { parseChineseTimeOfDayResetAt } from '@cindy/maker-shared/usage-limit-reset';
+import { pluginEngineKeyFromProviderId } from './pluginEngines.js';
 
-import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
+export function readAcpUsageLimitAttribution(data: unknown): { providerId?: string; usageResetAt?: number } {
+  const detail = asRecord(data);
+  if (detail?.reason !== 'acp-usage-limit') return {};
+  const { providerId, usageResetAt } = detail;
+  return {
+    ...(typeof providerId === 'string' && pluginEngineKeyFromProviderId(providerId) ? { providerId } : {}),
+    ...(typeof usageResetAt === 'number' && Number.isSafeInteger(usageResetAt) && usageResetAt > 0 ? { usageResetAt } : {}),
+  };
+}
+
+export const PROVIDER_QUOTA_REASONS: ReadonlySet<string> = new Set(['provider_quota_limit', REQUEST_BUDGET_EXCEEDED_REASON]);
 
 export interface UsageLimitRecoveryHint {
   resetAtMs: number | null;
-  /** True only when upstream explicitly identifies account-cycle exhaustion, not a generic 429. */
   isAccountUsageLimit?: boolean;
-  /** Upstream subscription plan when the provider exposes it (for example `business`). */
   planType?: string;
 }
 
@@ -41,7 +49,6 @@ const RETRY_AFTER_SECONDS_KEYS = new Set([
 const PLAN_TYPE_KEYS = new Set(['plantype', 'plan_type']);
 const EXPLICIT_ACCOUNT_USAGE_LIMIT_PATTERN = /\busage_limit_reached\b|\busageLimitExceeded\b|\[SUBSCRIPTION_ACCOUNT_LIMITED\]/;
 
-/** Claude may expose only its human-readable limit message, without SDK tags. */
 export function isClaudeUsageLimitMessage(message: string): boolean {
   return /\byou(?:'|’)ve\s+hit\s+your\s+(?:(?:session|weekly|5[- ]hour)\s+)?limit\b/i.test(message);
 }
@@ -92,7 +99,6 @@ function finiteNumber(value: unknown): number | null {
 function normalizeAbsoluteTimestamp(value: unknown, nowMs: number): number | null {
   const numeric = finiteNumber(value);
   if (numeric !== null) {
-    // Epoch seconds are currently around 1e9; epoch milliseconds around 1e12.
     const timestamp = numeric >= 100_000_000_000 ? numeric : numeric * 1000;
     return timestamp > nowMs ? timestamp : null;
   }
@@ -122,6 +128,25 @@ function parseStructuredResetAt(records: readonly UnknownRecord[], nowMs: number
   return null;
 }
 
+export function readProviderInsufficientQuotaResetAt(
+  message: string | undefined,
+  errorStatus: number | undefined,
+  nowMs: number,
+): number | null {
+  const prefixedBody = /^\s*(?:HTTP\s+)?429:\s*(\{[\s\S]*\})\s*$/i.exec(message ?? '')?.[1];
+  const body = prefixedBody ?? (errorStatus === 429 ? message : undefined);
+  if (!body) return null;
+  let response: unknown;
+  try {
+    response = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const root = asRecord(response);
+  if (!root || readProviderAccountLimitCode(429, body) !== 'insufficient_quota') return null;
+  return parseStructuredResetAt(collectRecords(root), nowMs);
+}
+
 function normalizePlanType(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const normalized = value.trim().toLowerCase();
@@ -142,7 +167,6 @@ function parsePlanType(records: readonly UnknownRecord[], text: string): string 
 }
 
 function parseRelativeResetAt(text: string, nowMs: number): number | null {
-  // `~` / `about`: Pi rewrites ChatGPT's resets_at into "Try again in ~N min".
   const relative = text.match(
     /(?:resets?|retry(?:\s+after)?|try\s+again)\s+(?:in\s+)?(?:~\s*|about\s+)?(?:(\d+)\s*d(?:ays?)?\s*)?(?:(\d+)\s*h(?:ours?)?\s*)?(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(?:(\d+)\s*s(?:ec(?:ond)?s?)?)?/i,
   );
@@ -181,8 +205,6 @@ function partsInTimeZone(timestamp: number, timeZone: string): Record<string, nu
       }
       const value = Number(part.value);
       if (!Number.isFinite(value)) continue;
-      // Keep parity with maker-scheduler's wallClock(): some Intl
-      // implementations report midnight as 24 even with hourCycle=h23.
       parts[part.type] = part.type === 'hour' && value === 24 ? 0 : value;
     }
     return parts;
@@ -230,10 +252,6 @@ const MONTH_INDEX: Record<string, number> = {
 };
 
 export interface UsageLimitRecoveryParseOptions {
-  /**
-   * 不带时区的绝对钟点(Codex `try again at 3:05 PM`)是否可按本机时区理解。SSH 远程会话的
-   * 报错用的是远端主机的本地时间,传 false 时这类钟点不解析;相对时长与带时区的时刻不受影响。
-   */
   localTimeZoneTrusted?: boolean;
 }
 
@@ -242,8 +260,6 @@ function parseTimeOfDayResetAt(
   nowMs: number,
   opts?: UsageLimitRecoveryParseOptions,
 ): number | null {
-  // Claude: "resets 1:20am (Pacific/Auckland)".
-  // Codex: "try again at 3:05 PM." / "try again at Oct 8, 2026 3:05 PM." (local time).
   const match = text.match(
     /\b(?:resets?(?:\s+at)?|try\s+again\s+at)\s+(?:([a-z]{3})[a-z]*\.?\s+(\d{1,2}),\s*(\d{4})\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b(?:\s*\(([^)]+)\))?/i,
   );
@@ -307,25 +323,71 @@ function parseTextResetAt(
     if (parsed !== null) return parsed;
   }
 
-  return parseRelativeResetAt(text, nowMs) ?? parseTimeOfDayResetAt(text, nowMs, opts);
+  return parseRelativeResetAt(text, nowMs)
+    ?? parseTimeOfDayResetAt(text, nowMs, opts)
+    ?? parseChineseTimeOfDayResetAt(text, nowMs);
 }
 
-/**
- * Returns a hint only for a restorable account usage/rate limit. Billing
- * depletion and temporary upstream overload are intentionally excluded.
- */
 const BILLING_DEPLETION_PATTERN =
-  /\b(?:insufficient_quota|billing_error|credit(?:s| balance)?\s+(?:depleted|exhausted|too low)|you have run out of credits or need a Grok subscription)\b/i;
+  /\b(?:insufficient_quota|billing_error|credit(?:s| balance)?\s+(?:depleted|exhausted|too low))\b/i;
+const GROK_BILLING_DEPLETION_PATTERN = /\byou have run out of credits or need a Grok subscription\b/i;
 
-/**
- * 余额 / 计费耗尽（要充值，不会到点恢复）。即使文案里也出现 quota / limit，也不是周期额度上限，
- * 所有「等额度重置」的判定都必须先排除它。
- */
+export function isGrokBillingRejection(data: unknown): boolean {
+  const root = asRecord(data);
+  if (!root) return false;
+  const status = finiteNumber(root.errorStatus ?? root.status);
+  if (status !== null && status !== 403) return false;
+  const records = collectRecords(root);
+  const text = collectText(records);
+  if (status === null && /\bHTTP(?:\/\d(?:\.\d)?)?\s+(?!403\b)\d{3}\b/i.test(text)) return false;
+  const now = Date.now();
+  return GROK_BILLING_DEPLETION_PATTERN.test(text) &&
+    parseStructuredResetAt(records, now) === null && parseTextResetAt(text, now) === null;
+}
+
+function readTurnAccountLimitCode(root: UnknownRecord, status: number | undefined, message: string) {
+  const error = asRecord(root.error);
+  return readProviderAccountLimitCode(status, error ? JSON.stringify({ error: {
+    type: typeof error.type === 'string' ? error.type : undefined,
+    code: typeof error.code === 'string' ? error.code : undefined,
+  } }) : message);
+}
+
+function hasGatewayBudgetReceipt(root: UnknownRecord, status: number | undefined, message: string): boolean {
+  return status === 429 && (root.reason === REQUEST_BUDGET_EXCEEDED_REASON
+    || /(?:^| · )Quota exceeded: this request exceeds the available budget\.$/.test(message));
+}
+
+export function isGatewayBudgetRejection(data: unknown): boolean {
+  const root = asRecord(data);
+  if (!root) return false;
+  const message = typeof root.message === 'string' ? root.message : '';
+  const leadingStatus = /^\s*(?:HTTP\s*)?([45]\d{2})\s*:/i.exec(message)?.[1];
+  const status = finiteNumber(root.errorStatus ?? root.status) ?? (leadingStatus ? Number(leadingStatus) : undefined);
+  if (status !== undefined && status !== 429) return false;
+  const code = readTurnAccountLimitCode(root, status, message);
+  return code === 'budget_exceeded' || (status === 429 && code === 'insufficient_balance_error')
+    || hasGatewayBudgetReceipt(root, status, message);
+}
+
 export function isBillingDepletionError(data: unknown): boolean {
   const root = asRecord(data);
   if (!root) return false;
+  const text = collectText(collectRecords(root));
+  const status = finiteNumber(root.errorStatus ?? root.status) ?? undefined;
+  const message = typeof root.message === 'string' ? root.message : text;
+  const code = readTurnAccountLimitCode(root, status, message);
+  if (code) return code !== 'rate_limit_exceeded';
+  if (hasGatewayBudgetReceipt(root, status, message)) return true;
   if (root.sdkError === 'billing_error') return true;
-  return BILLING_DEPLETION_PATTERN.test(collectText(collectRecords(root)));
+  if (hasExplicitPaymentRequiredText(text)) return true;
+  if ((status === undefined || status === 403 || status === 429) && GROK_BILLING_DEPLETION_PATTERN.test(text)) return true;
+  if (status !== undefined && status !== 429) return false;
+  return BILLING_DEPLETION_PATTERN.test(text);
+}
+
+export function isProviderSpendLimitError(data: unknown): boolean {
+  return asRecord(data)?.reason === REQUEST_BUDGET_EXCEEDED_REASON || isBillingDepletionError(data);
 }
 
 export function extractUsageLimitRecoveryHint(
@@ -340,6 +402,7 @@ export function extractUsageLimitRecoveryHint(
 
   const sdkError = typeof root.sdkError === 'string' ? root.sdkError : '';
   const codexErrorInfo = typeof root.codexErrorInfo === 'string' ? root.codexErrorInfo : '';
+  const reason = typeof root.reason === 'string' ? root.reason : '';
   const status = finiteNumber(root.errorStatus ?? root.status);
 
   const hasSafetyRefusal =
@@ -356,13 +419,15 @@ export function extractUsageLimitRecoveryHint(
     hasSafetyRefusal ||
     isBillingDepletionError(root) ||
     codexErrorInfo === 'serverOverloaded' ||
+    reason === 'acp-overloaded' ||
     status === 529 ||
     /\b(?:at capacity|overloaded_error|currently overloaded)\b/i.test(text)
   ) {
     return null;
   }
 
-  const isAccountUsageLimit = EXPLICIT_ACCOUNT_USAGE_LIMIT_PATTERN.test(text);
+  const isAccountUsageLimit =
+    reason === 'acp-usage-limit' || EXPLICIT_ACCOUNT_USAGE_LIMIT_PATTERN.test(text);
   const isUsageLimit =
     sdkError === 'rate_limit' ||
     codexErrorInfo === 'usageLimitExceeded' ||
@@ -371,9 +436,11 @@ export function extractUsageLimitRecoveryHint(
     root.usageLimit === true ||
     status === 429 ||
     isClaudeUsageLimitMessage(text) ||
-    /\b(?:rate.?limit|usage.?limit|too\s+many\s+requests|quota\s+(?:exceeded|exhausted))\b/i.test(
+    isAccountUsageLimitReachedText(text) ||
+    /\b(?:rate.?limit|usage.?limit|too\s+many\s+requests|quota\s+(?:exceeded|exhausted|reached))\b/i.test(
       text,
-    );
+    ) ||
+    /(?:触发?限流|请求(?:过于|太)?频繁|访问(?:过于)?频繁|频率(?:限制|过高)|请求(?:次数)?(?:过多|频繁))/.test(text);
   if (!isUsageLimit) return null;
 
   const planType = parsePlanType(records, text);

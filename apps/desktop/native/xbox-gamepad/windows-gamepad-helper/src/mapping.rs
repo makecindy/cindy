@@ -11,7 +11,6 @@ pub fn family(vendor: u16, name: &str) -> &'static str {
     }
 }
 
-/// Per-device trigger history, independent of deduplication and forced probe frames.
 #[derive(Default, Clone, Copy)]
 pub struct TriggerState {
     lt: bool,
@@ -26,7 +25,6 @@ fn trigger_pressed(previous: bool, value: f64) -> bool {
     }
 }
 
-/// WGI and the existing macOS protocol both use positive Y for stick-up.
 pub fn frame(family: &str, reading: &GamepadReading, triggers: &mut TriggerState) -> Value {
     triggers.lt = trigger_pressed(triggers.lt, reading.LeftTrigger);
     triggers.rt = trigger_pressed(triggers.rt, reading.RightTrigger);
@@ -43,7 +41,6 @@ pub fn frame(family: &str, reading: &GamepadReading, triggers: &mut TriggerState
             "dpadUp": pressed(GamepadButtons::DPadUp), "dpadDown": pressed(GamepadButtons::DPadDown),
             "dpadLeft": pressed(GamepadButtons::DPadLeft), "dpadRight": pressed(GamepadButtons::DPadRight)
         },
-        // Include digital history so main's trigger parser preserves the same hysteresis.
         "triggers": { "lt": reading.LeftTrigger, "rt": reading.RightTrigger },
         "axes": { "lx": reading.LeftThumbstickX, "ly": reading.LeftThumbstickY,
                   "rx": reading.RightThumbstickX, "ry": reading.RightThumbstickY }

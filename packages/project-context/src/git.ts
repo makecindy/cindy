@@ -13,10 +13,6 @@ export interface DiffResult {
   deletions: number;
 }
 
-/**
- * Find the git repository root for the given working directory.
- * Throws if not inside a git repository (D5: project-context strictly requires git).
- */
 export async function findRepoRoot(cwd: string): Promise<string> {
   const git: SimpleGit = simpleGit(cwd);
   try {
@@ -36,29 +32,36 @@ export async function getCurrentHead(repoRoot: string): Promise<string> {
   return sha.trim();
 }
 
-/**
- * Compute file-level diff stats between two commits (or commit..HEAD).
- * Returns the list of changed files (relative to repo root) and aggregate line counts.
- */
 export async function getDiff(repoRoot: string, fromRef: string, toRef = 'HEAD'): Promise<DiffResult> {
   const git = simpleGit(repoRoot);
-  // simple-git diffSummary parses `git diff --shortstat --numstat`.
-  const summary = await git.diffSummary([`${fromRef}..${toRef}`]);
-  return {
-    files: summary.files.map((f) => f.file),
-    fileStats: summary.files.flatMap((f) => {
-      if (f.binary) return [];
-      const t = f as { file: string; insertions: number; deletions: number };
-      return [{ file: t.file, insertions: t.insertions, deletions: t.deletions }];
-    }),
-    insertions: summary.insertions,
-    deletions: summary.deletions,
-  };
+  const output = await git.diff(['--numstat', '-z', '--find-renames', `${fromRef}..${toRef}`, '--']);
+  const fields = output.split('\0');
+  const result: DiffResult = { files: [], fileStats: [], insertions: 0, deletions: 0 };
+  for (let i = 0; i < fields.length; i++) {
+    const record = fields[i];
+    if (!record) continue;
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(record);
+    if (!match) throw new Error('Invalid git diff --numstat record');
+    const oldPath = match[3] || fields[++i];
+    const newPath = match[3] || fields[++i];
+    if (!oldPath || !newPath) throw new Error('Missing git diff path');
+    result.files.push(oldPath);
+    if (oldPath !== newPath) result.files.push(newPath);
+    if (match[1] === '-' || match[2] === '-') continue;
+    const insertions = Number(match[1]);
+    const deletions = Number(match[2]);
+    result.insertions += insertions;
+    result.deletions += deletions;
+    if (oldPath === newPath) {
+      result.fileStats.push({ file: newPath, insertions, deletions });
+    } else {
+      result.fileStats.push({ file: oldPath, insertions: 0, deletions });
+      result.fileStats.push({ file: newPath, insertions, deletions: 0 });
+    }
+  }
+  return result;
 }
 
-/**
- * Get the raw unified-diff text for a specific set of files. Used to feed agent adapter.
- */
 export async function getDiffText(
   repoRoot: string,
   fromRef: string,

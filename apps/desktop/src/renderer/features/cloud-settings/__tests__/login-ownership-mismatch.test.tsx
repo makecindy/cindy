@@ -4,8 +4,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import type { DesktopLoginAction } from '../../../../shared/authIpc';
 
-// The shared error panel must present a wrong cloud-instance account as an
-// account choice, not as a transient failure to retry.
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({}) }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
@@ -22,7 +20,6 @@ const onClose = vi.fn();
 
 function renderError(code: string) {
   render(
-    // The cloud login window renders the login view without the app shell providers.
     <MemoryRouter>
         <LoginPageView
           intent="cloud-instance"

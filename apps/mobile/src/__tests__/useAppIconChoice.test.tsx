@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-// Unit regression for #10727 / discussion_r4580229577: the real settings hook
-// must keep the selected icon equal to the native result after overlapping taps.
-// Native bridge tests do not mount the hook or exercise pending/failure timing.
-// Measured: 2.32s standalone with the adjacent native tests (4 hook cases).
-// Separate DOM file keeps the native/config-plugin tests in their node environment.
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { APP_ICONS } from '@cindy/maker-shared';
@@ -35,14 +30,12 @@ it.each([
     result.current!.select(next);
   });
   expect(bridge.apply).toHaveBeenCalledTimes(1);
-  // The ring represents the confirmed icon, not a still-pending request.
   expect(result.current!.state.current).toBe(APP_ICONS[0]);
   const confirmed = { ...initial, current: fails ? APP_ICONS[0] : APP_ICONS[1] };
   bridge.read.mockResolvedValue(confirmed);
   await act(async () => { settle(); });
   expect(result.current!.state.current).toBe(confirmed.current);
   expect(bridge.alert).toHaveBeenCalledTimes(fails ? 1 : 0);
-  // Both settle paths release pending state, allowing the next selection.
   act(() => result.current!.select(fails ? APP_ICONS[1] : APP_ICONS[0]));
   expect(bridge.apply).toHaveBeenCalledTimes(2);
   await act(async () => { settle(); });

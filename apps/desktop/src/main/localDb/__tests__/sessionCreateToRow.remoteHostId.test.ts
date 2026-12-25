@@ -1,13 +1,3 @@
-/**
- * C 边界规范化回归:main 侧 `local-db:sessions:create` 经由 sessionCreateToRow
- * 入库,remoteHostId 必须统一收敛成 "trim 后非空字符串 | null"。
- *
- * 背景:IPC 是信任边界,renderer 正常路径已 trim,但脚本/测试/未来新入口可能传入
- * 空串。若空串原样入库,renderer grouping(`s.remoteHostId ? 'remote' : 'local'`)
- * 会把它当本地,而 recent_workdirs 排除(`!insertRow.remoteHostId`)与 maker send
- * 等路径对 remote 的判断会出现不一致。这里把"空值一律落 null"钉死成单一真相。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import { normalizeRemoteHostId, sessionCreateToRow } from '../mapper';

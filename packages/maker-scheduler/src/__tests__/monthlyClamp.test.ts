@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, it, expect } from 'vitest';
 import {
   tryParseMonthlyPreset,
@@ -41,20 +42,16 @@ describe('tryParseMonthlyPreset', () => {
 });
 
 describe('nextMonthlyFire', () => {
-  // Use Asia/Shanghai (UTC+8, no DST) for most cases — matches default UI timezone.
 
   it('day=31 from mid-Jan → fires this month (1/31)', () => {
-    // 2026-01-15 12:00 CST
-    const from = Date.UTC(2026, 0, 15, 4, 0); // 12:00 CST = 04:00 UTC
+    const from = Date.UTC(2026, 0, 15, 4, 0);
     const next = nextMonthlyFire({ minute: 0, hour: 9, day: 31 }, from, 'Asia/Shanghai');
-    // Expect 2026-01-31 09:00 CST = 01:00 UTC
     expect(next).toBe(Date.UTC(2026, 0, 31, 1, 0));
   });
 
   it('day=31 from 1/31 09:00 sharp → next is 2/28 (clamp, non-leap year 2026)', () => {
-    const from = Date.UTC(2026, 0, 31, 1, 0); // 09:00 CST sharp
+    const from = Date.UTC(2026, 0, 31, 1, 0);
     const next = nextMonthlyFire({ minute: 0, hour: 9, day: 31 }, from, 'Asia/Shanghai');
-    // 2026-02-28 09:00 CST
     expect(next).toBe(Date.UTC(2026, 1, 28, 1, 0));
   });
 
@@ -77,7 +74,6 @@ describe('nextMonthlyFire', () => {
   });
 
   it('day=29 in leap-year Feb (2024) → fires 2/29', () => {
-    // 2024-02-15 12:00 CST
     const from = Date.UTC(2024, 1, 15, 4, 0);
     const next = nextMonthlyFire({ minute: 0, hour: 9, day: 29 }, from, 'Asia/Shanghai');
     expect(next).toBe(Date.UTC(2024, 1, 29, 1, 0));
@@ -96,9 +92,8 @@ describe('nextMonthlyFire', () => {
   });
 
   it('day=1 always fires on the 1st (no clamp ever needed)', () => {
-    const from = Date.UTC(2026, 0, 1, 1, 0); // 09:00 CST sharp on 1st
+    const from = Date.UTC(2026, 0, 1, 1, 0);
     const next = nextMonthlyFire({ minute: 0, hour: 9, day: 1 }, from, 'Asia/Shanghai');
-    // sharp boundary skips to next month's 1st
     expect(next).toBe(Date.UTC(2026, 1, 1, 1, 0));
   });
 
@@ -115,33 +110,122 @@ describe('nextCronOrMonthlyFire (dispatch)', () => {
   it('routes monthly preset through clamp algorithm', () => {
     const from = Date.UTC(2026, 1, 15, 4, 0);
     const result = nextCronOrMonthlyFire('0 9 31 * *', from, 'Asia/Shanghai');
-    // Monthly preset clamp: Feb 28 (non-leap) at 09:00 CST
     expect(result).toBe(Date.UTC(2026, 1, 28, 1, 0));
   });
 
   it('falls back to standard cron for non-preset shapes', () => {
-    // `0 9 * * *` daily → not a monthly preset, goes through nextRun
-    const from = Date.UTC(2026, 0, 15, 4, 0); // 12:00 CST
+    const from = Date.UTC(2026, 0, 15, 4, 0);
     const result = nextCronOrMonthlyFire('0 9 * * *', from, 'Asia/Shanghai');
-    // next 09:00 CST after 12:00 CST = next day 09:00 CST
     expect(result).toBe(Date.UTC(2026, 0, 16, 1, 0));
   });
 
   it('falls back to standard cron for custom DOM lists (no clamp)', () => {
-    // `0 9 31 * *` would clamp; `0 9 1,31 * *` is custom and stays vixie-cron
-    const from = Date.UTC(2026, 1, 15, 4, 0); // mid-Feb
+    const from = Date.UTC(2026, 1, 15, 4, 0);
     const result = nextCronOrMonthlyFire('0 9 1,31 * *', from, 'Asia/Shanghai');
-    // Standard cron: Feb has no 31, Feb 1 already past → next is March 1 09:00 CST
     expect(result).toBe(Date.UTC(2026, 2, 1, 1, 0));
   });
 
   it('monthly preset in the DST fall-back overlap does not skip the month', () => {
-    // 2026-11-01 06:31Z = 01:31 EST (second pass of the repeated 01:xx hour).
-    // `45 1 1 * *` fires at wall 01:45 on the 1st; the earlier occurrence
-    // (05:45Z) is in the past, which used to push the fire to Dec 1 and skip
-    // November entirely.
     const from = Date.UTC(2026, 10, 1, 6, 31, 0);
     const result = nextCronOrMonthlyFire('45 1 1 * *', from, 'America/New_York');
     expect(result).toBe(Date.UTC(2026, 10, 1, 6, 45, 0));
+  });
+});
+
+const MC_TZS = ['America/New_York', 'Europe/London', 'Australia/Sydney', 'Australia/Lord_Howe', 'America/St_Johns', 'Asia/Shanghai'] as const;
+
+const mcFormatters = new Map<string, Intl.DateTimeFormat>();
+function mcWall(epochMs: number, tz: string): [number, number, number, number, number] {
+  let f = mcFormatters.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+    });
+    mcFormatters.set(tz, f);
+  }
+  const o: Record<string, string> = {};
+  for (const p of f.formatToParts(epochMs)) o[p.type] = p.value;
+  return [Number(o.year), Number(o.month), Number(o.day), Number(o.hour) % 24, Number(o.minute)];
+}
+const dim = (y: number, mo: number) => new Date(Date.UTC(y, mo, 0)).getUTCDate();
+const lexLE = (a: number[], b: number[]) => {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i];
+  return true;
+};
+
+function mcTransitions(tz: string): number[] {
+  const off = (t: number) => {
+    const [y, mo, d, h, mi] = mcWall(t, tz);
+    return Date.UTC(y, mo - 1, d, h, mi) - Math.floor(t / 60_000) * 60_000;
+  };
+  const out: number[] = [];
+  for (let t = Date.UTC(2026, 0, 1); t < Date.UTC(2027, 0, 1); t += 86_400_000) {
+    if (off(t) === off(t + 86_400_000)) continue;
+    let [lo, hi] = [t, t + 86_400_000];
+    while (hi - lo > 60_000) {
+      const mid = Math.floor((lo + hi) / 2 / 60_000) * 60_000;
+      if (off(mid) === off(lo)) lo = mid;
+      else hi = mid;
+    }
+    out.push(hi);
+  }
+  return out;
+}
+const MC_TRANSITIONS = MC_TZS.flatMap((tz) => mcTransitions(tz).map((at) => ({ tz, at })));
+
+describe('properties from fix history (monthly clamp)', () => {
+  it('fires strictly in the future, on the clamped day, without skipping a still-future slot this month', () => {
+    const fromArb = fc.oneof(
+      {
+        weight: 3,
+        arbitrary: fc
+          .tuple(fc.constantFrom(...MC_TRANSITIONS), fc.integer({ min: -3 * 3_600_000, max: 3 * 3_600_000 }))
+          .map(([tr, delta]) => ({ tz: tr.tz as string, from: tr.at + delta })),
+      },
+      {
+        weight: 1,
+        arbitrary: fc
+          .tuple(fc.constantFrom(...MC_TZS), fc.integer({ min: Date.UTC(2024, 0, 1), max: Date.UTC(2027, 11, 1) }))
+          .map(([tz, from]) => ({ tz: tz as string, from })),
+      },
+    );
+    const presetArb = fc.record({
+      minute: fc.integer({ min: 0, max: 59 }),
+      hour: fc.integer({ min: 0, max: 23 }),
+      day: fc.integer({ min: 1, max: 31 }),
+    });
+    fc.assert(
+      fc.property(
+        presetArb,
+        fromArb,
+        fc.boolean(),
+        (preset, { tz, from }, aim) => {
+          const p = { ...preset };
+          if (aim) {
+            const [, , d, h] = mcWall(from, tz);
+            p.day = d;
+            p.hour = h;
+          }
+          const next = nextMonthlyFire(p, from, tz);
+          expect(next).toBeGreaterThan(from);
+          expect(nextCronOrMonthlyFire(`${p.minute} ${p.hour} ${p.day} * *`, from, tz)).toBe(next);
+          const [y, mo, d] = mcWall(next, tz);
+          expect(d).toBe(Math.min(p.day, dim(y, mo)));
+          const start = mcWall(Math.floor(from / 60_000) * 60_000, tz);
+          if (y * 12 + mo !== start[0] * 12 + start[1]) {
+            expect(y * 12 + mo).toBe(start[0] * 12 + start[1] + 1);
+            const slotThisMonth = [start[0], start[1], Math.min(p.day, dim(start[0], start[1])), p.hour, p.minute];
+            expect(lexLE(slotThisMonth, start)).toBe(true);
+          }
+        },
+      ),
+      { seed: 0x4972, numRuns: 400 },
+    );
   });
 });

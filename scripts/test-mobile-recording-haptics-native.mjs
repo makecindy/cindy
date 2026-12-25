@@ -1,10 +1,3 @@
-/** Native integration regression: execute the production session methods with a fake
- * AVAudioSession. Protects PR #10141's restoration across playback takeover and
- * reacquisition; JS recorder tests cannot exercise native ownership. Minimal failure:
- * activate -> change category to playback -> deactivate leaves the flag enabled.
- * Run manually on macOS: node scripts/test-mobile-recording-haptics-native.mjs.
- * No network, microphone, or real AVAudioSession is used.
- */
 import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

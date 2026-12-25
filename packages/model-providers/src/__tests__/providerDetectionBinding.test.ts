@@ -19,7 +19,7 @@ const official = presets.filter(p => classifyProviderAddress(p) === 'official').
   [...new Set(Object.values(p.runtimes).flatMap(rt => rt ? [rt.baseUrl] : []))].map(input => ({ p, input })));
 it.each(official)('official address boundaries: $p.id $input', ({ p, input }) => {
   const parsed = new URL(input);
-  if (parsed.search) return; // query-bound presets intentionally do not auto-identify
+  if (parsed.search) return;
   for (const value of [input, input + '/', input.replace(/^(https?:\/\/)([^/]+)/, (_, scheme, host) => scheme.toUpperCase() + host.toUpperCase())]) {
     expect(matchOfficialProviders(value, [p]).map(row => row.id)).toContain(p.id);
     for (const agent of Object.keys(p.runtimes) as (keyof typeof p.runtimes)[]) expect(bindDetectedProvider(p, agent, value)).toBeDefined();

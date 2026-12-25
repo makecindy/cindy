@@ -9,7 +9,6 @@ function text(value: unknown, max: number, optional = false): string | undefined
   return typeof value === 'string' && value.length > 0 && value.length <= max ? value : invalid();
 }
 
-/** Fixed read operations reuse the same Hub service as the local Skill pages. */
 export async function readRemoteSkillCatalog(
   service: SkillhubMarketService,
   input: Record<string, unknown>,

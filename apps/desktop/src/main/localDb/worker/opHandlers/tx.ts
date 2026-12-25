@@ -1,12 +1,33 @@
+import { botDmThreadAnchorVisibleSql, botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../botDmThreadAuthorityCore.js';
+import { createBotLanePermissionTransactions } from './botLanePermissionTx.js';
+import { createBotProfileTransactions } from './botCreateProfileTx.js';
+import { applyManualAcpRebuild } from '../../manualAcpRebuild.js';
+import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from './orcaMemberTx.js';
+import { runReviewStartTransaction } from './reviewStartReceiptTx.js';
+import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../../reviewer/reviewSourceLease.js';
+import { readReviewRunOwner } from '../../../../shared/reviewRun.js';
+import { createHash } from 'node:crypto';
+import { UI_ACTION_TRIGGER_PREFIX } from '../../../../shared/interruptedTurn.js';
+import { planMessageDelete } from './messageDeletePlan.js';
 import { PROJECT_ARCHIVE_GUARD_SQL, type ProjectArchiveGuard } from '../../projectArchiveGuard.js';
+import { ACTIVE_REMOTE_WORKER_PROXY_SQL, ATTACHED_OWNED_REMOTE_WORKER_SQL, activeRemoteWorkerArchiveError } from '../../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState } from './mcpAppViewState.js';
 import { fastModeFromStorage, fastModeToStorage } from '@cindy/maker-shared';
+import { effectiveBotLanePermissionMode, groupLaneGuestPolicy } from '@cindy/maker-shared/botGroupChat';
+import { isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
+import { compactToolCardResult } from '../../../../shared/toolResultPersistCap.js';
 import { runPluginUsageTransaction } from './pluginUsageTx.js';
 import { runSessionImportTransaction } from './sessionImportTx.js';
+import { registerPluginPage, updatePluginPage } from './pluginPageRegistration.js';
+import { commitGoalEdit } from '../../../goal-host/goalEditCore.js';
+import { runGoalEditTransaction, type GoalEditArgs } from './goalEditTx.js';
 import { runTaskTagsTransaction } from './taskTagsTx.js';
+import { insertTaskImageRefs } from './taskImageRefsCore.js';
 import { botsPruneEmptyLegacyRoutineHistory } from './botLegacyRoutineHistoryTx.js';
 import { recordMediaSpend } from './mediaSpendTx.js';
+import { planGatewayVideoSettlementWrite } from '../../../usage/gatewayVideoSettlementRecord.js';
+import { writeVideoSettlement, updateVideoSettlementTurn, videoSettlementFromRow, type VideoSettlementWriteArgs } from './videoSettlementTx.js';
 import { writeModelUsage, type ModelUsageWrite } from './modelUsageTx.js';
 import { recordPiUsage } from './piUsageTx.js';
 import { batchAutoReviewProjection, readAutoReviewProjectionTransaction } from '../../autoReviewProjection.js';
@@ -14,20 +35,28 @@ import { CLOSE_SHARED_TASKS_FOR_SESSION_SQL } from '../../sharedTaskClosureSql.j
 import { IDLE_ARCHIVE_GUARD_SQL } from '../../../task-management/eligibility.js';
 import { assertSessionDeleteTarget, COMMITTED_SIDE_CHAT_WORKER_SQL, ORCA_WORKER_LINK_TEAM_SQL, SIDE_CHAT_CLOSE_TARGET_SQL } from '../../sessionDeleteTarget.js';
 import { botProfileModelSelectionChanged } from '../../../../shared/botModelChain.js';
-import { dbToMakerAgentKind } from '../../../../shared/agentKindConversion.js';
+import { dbToMakerEngineKind } from '../../../../shared/agentKindConversion.js';
 import { parseScheduledModelBaseline } from '../../../../shared/scheduledModelBaseline.js';
 import { normalizeBotName } from '../../../../shared/botCreation.js';
 import { inferBotTemplatePresetId } from '../../../../shared/botTemplatePreset.js';
-import { isSyntheticUserMessageContent } from '../../../../shared/interruptedTurn.js';
-// inproc 回滚口：仅在 XDT_DB_INPROC=true 时使用。
-// 默认热路径走 file worker（dbWorker.ts + dispatcher），这里要和同名 tx handler 保持一致。
+import { isEditableVisibleUserRow, isSyntheticUserMessageContent } from '../../../../shared/interruptedTurn.js';
 
 import type Database from 'better-sqlite3';
 
-import type { DbTxName, SessionsSetTerminalStatusResult } from '../../client/tx/types.js';
+import type {
+  BotsRestoreRotatedCanonicalSessionPatch,
+  CanonicalScheduleOrigin,
+  DbTxName,
+  SessionsSetTerminalStatusResult,
+} from '../../client/tx/types.js';
 import { runChatCacheTransaction, type ChatCacheTransaction } from './chatCacheTx.js';
+import { runPruneCompanionHotWindow } from './companionHotWindowPruneTx.js';
+import {
+  isBotGroupIdleArchiveEligible,
+  runCompactSessionToolResultsExtended,
+} from './toolResultCompactionTx.js';
 import { computeForkSourceMessagesDigest, type ForkSourceMessage } from '../../forkRecoverySnapshot.js';
-import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir.js';
+import { normalizeWorkingDirForStorage, workingDirEquals } from '../../../../shared/workingDir.js';
 import {
   wechatActivateBindingEpoch,
   wechatCancelForCommand,
@@ -36,6 +65,7 @@ import {
   wechatCommitPreDispatchFailure,
   wechatCommitPollBatch,
   wechatCommitTerminal,
+  wechatExpirePendingTasks,
   wechatLeaseNextTask,
   wechatMarkAccepted,
   wechatMarkOutboxDelivered,
@@ -68,12 +98,19 @@ import type {
 const MAX_ATTEMPTS = 5;
 const RETRY_BACKOFF_MS = [1_000, 5_000, 30_000, 5 * 60_000, 30 * 60_000];
 
-export function tx(db: Database.Database, args: unknown): unknown {
+const { botsPersistSessionPermission, botsReconcileLanePermission } = createBotLanePermissionTransactions({
+  asRecord, expectString, groupLaneGuestPolicy, effectiveBotLanePermissionMode, parseScheduledModelBaseline,
+});
+const { botsCreateProfile, expectOptionalFlag, inactiveCindyIds } = createBotProfileTransactions({
+  asRecord, expectString, expectNumber, invalidArgs, normalizeBotName, inferBotTemplatePresetId,
+});
+
+export function tx(db: Database.Database, args: unknown, assertCommit?: () => void): unknown {
   const name = expectString(asRecord(args, 'tx args').name, 'name');
-  return batchAutoReviewProjection(db, name, () => dispatchTransaction(db, args));
+  return batchAutoReviewProjection(db, name, () => dispatchTransaction(db, args, assertCommit));
 }
 
-function dispatchTransaction(db: Database.Database, args: unknown): unknown {
+function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?: () => void): unknown {
   const payload = asRecord(args, 'tx args');
   const name = expectString(payload.name, 'name') as DbTxName;
   const txArgs = payload.args;
@@ -85,16 +122,25 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
       return recordPiUsage(db, txArgs as import('./piUsageTx.js').PiUsageWrite[]);
     case 'chatCache.execute':
       return runChatCacheTransaction(db, txArgs as ChatCacheTransaction);
+    case 'usage.writeVideoSettlement':
+      return writeVideoSettlement(db, txArgs as VideoSettlementWriteArgs, { plan: planGatewayVideoSettlementWrite, fromRow: videoSettlementFromRow, updateTurn: updateVideoSettlementTurn, recordSpend: recordMediaSpend });
     case 'usage.recordMediaSpend':
       return recordMediaSpend(db, txArgs as import('../../client/tx/types.js').MediaSpendArgs);
     case 'authorization.readProjection':
       return readAutoReviewProjectionTransaction(db, txArgs);
     case 'rewind.commit':
-      return rewindCommit(db, txArgs);
+      return db.transaction(() => {
+        const guarded = asRecord(txArgs, 'rewind.commit args').requireHistoryWriter === true;
+        if (guarded && !assertCommit) throw new Error('History writer is unavailable');
+        assertCommit?.();
+        const result = rewindCommit(db, txArgs);
+        assertCommit?.();
+        return result;
+      }).immediate();
     case 'session.treeRehydrate':
       return sessionTreeRehydrate(db, txArgs);
     case 'fork.session':
-      return forkSession(db, txArgs);
+      return forkSession(db, txArgs, assertCommit);
     case 'embedding.markDone':
       return embeddingMarkDone(db, txArgs);
     case 'embedding.commit':
@@ -111,6 +157,9 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
       return orcaReleaseWorkerCreationReservation(db, txArgs);
     case 'orca.upsertWorker':
       return orcaUpsertWorker(db, txArgs);
+    case 'orca.updateWorkerIdentity': return updateOrcaIdentity(db, txArgs as Parameters<typeof updateOrcaIdentity>[1]);
+    case 'orca.markMemberRole': return markOrcaMemberRole(db, txArgs as Parameters<typeof markOrcaMemberRole>[1]);
+    case 'orca.promoteSideChatLead': return promoteOrcaSideChatLead(db, txArgs as Parameters<typeof promoteOrcaSideChatLead>[1], assertCommit);
     case 'orca.setWorkerFocus':
       return orcaSetWorkerFocus(db, txArgs);
     case 'orca.removeWorker':
@@ -141,22 +190,39 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
       return compactSessionToolResults(db, txArgs);
     case 'session.agentSwitchFallback':
       return sessionAgentSwitchFallback(db, txArgs);
+    case 'session.agentSwitchWithBoundary':
+      return sessionAgentSwitchWithBoundary(db, txArgs, assertCommit);
     case 'context.rebuild':
-      return contextRebuild(db, txArgs);
+      return contextRebuild(db, txArgs, assertCommit);
+    case 'pluginTasks.createPage':
+      return registerPluginPage(db, txArgs as unknown as Parameters<typeof registerPluginPage>[1]);
+    case 'pluginTasks.updatePage':
+      return updatePluginPage(db, txArgs as unknown as Parameters<typeof updatePluginPage>[1]);
     case 'mcpApps.viewState.save':
       return saveMcpAppViewState(db, txArgs);
+    case 'goal.edit':
+      return runGoalEditTransaction(db, txArgs as GoalEditArgs, commitGoalEdit, messageInsert, assertCommit);
     case 'message.insert':
       return messageInsert(db, txArgs);
     case 'message.updateContent':
       return messageUpdateContent(db, txArgs);
+    case 'reviewStart.receipt':
+      return runReviewStartTransaction(db, txArgs, messageLeaseMutate, REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken, readReviewRunOwner);
     case 'message.leaseMutate':
       return messageLeaseMutate(db, txArgs);
     case 'message.rewindUserAfterClear':
       return messageRewindUserAfterClear(db, txArgs);
     case 'message.purgeRewoundSchedulerPrompts':
       return messagePurgeRewoundSchedulerPrompts(db, txArgs);
+    case 'message.deleteTarget': {
+      const req = asRecord(txArgs, 'message.deleteTarget');
+      return planMessageDelete(db, expectString(req.sessionId, 'sessionId'), expectString(req.clientId, 'clientId'),
+        tool => createHash('sha256').update(tool).digest('hex'), UI_ACTION_TRIGGER_PREFIX)?.target ?? null;
+    }
     case 'message.delete':
       return messageDelete(db, txArgs);
+    case 'messages.pruneCompanionHotWindow':
+      return runPruneCompanionHotWindow(db, txArgs);
     case 'im.deleteBindings':
       return imDeleteBindings(db, txArgs);
     case 'im.replaceBinding':
@@ -171,6 +237,8 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
       return botsReconcileCanonicalLink(db, txArgs);
     case 'bots.replaceCanonicalSession':
       return botsReplaceCanonicalSession(db, txArgs);
+    case 'bots.restoreRotatedCanonicalSession':
+      return botsRestoreRotatedCanonicalSession(db, txArgs);
     case 'bots.prepareRuntime':
       return botsPrepareRuntime(db, txArgs);
     case 'bots.finishRuntime':
@@ -183,15 +251,13 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
       return botsArchiveLifecycle(db, txArgs);
     case 'bots.retireCloudCopy': {
       const p = asRecord(txArgs, 'bots.retireCloudCopy args');
-      // Keep every version, session link and message. Only a confirmed cloud retirement
-      // releases this hidden copy's name; moving to another computer never calls this.
       const result = db.prepare(`UPDATE bot_profiles SET status = 'archived', updated_at = ?
         WHERE id = ? AND status NOT IN ('archived', 'deleting')`)
         .run(expectNumber(p.at, 'at'), expectString(p.botId, 'botId'));
       return { changed: result.changes > 0 };
     }
     case 'bots.deleteProfile':
-      return botsDeleteProfile(db, txArgs);
+      return botsDeleteProfile(db, txArgs, assertCommit);
     case 'bots.prepareProfileDeletion':
       expectString(asRecord(txArgs, 'args').botId, 'botId');
       return undefined;
@@ -204,7 +270,7 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
     case 'bots.createChannelLane':
       return botsCreateChannelLane(db, txArgs as BotsCreateChannelLaneArgs);
     case 'bots.createThreadLane':
-      return botsCreateThreadLane(db, txArgs as BotsCreateThreadLaneArgs);
+      return botsCreateThreadLane(db, txArgs as BotsCreateThreadLaneArgs, assertCommit);
     case 'bots.archiveChannelLanes':
       return botsArchiveChannelLanes(db, txArgs as BotsArchiveChannelLanesArgs);
     case 'bots.pruneEmptyLegacyRoutineHistory':
@@ -231,6 +297,8 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
       return wechatActivateBindingEpoch(db, txArgs);
     case 'wechatCommitPollBatch':
       return wechatCommitPollBatch(db, txArgs);
+    case 'wechatExpirePendingTasks':
+      return wechatExpirePendingTasks(db, txArgs);
     case 'wechatLeaseNextTask':
       return wechatLeaseNextTask(db, txArgs);
     case 'wechatReleaseDispatch':
@@ -339,63 +407,6 @@ function projectAliasesReplaceIdentity(
   })();
 }
 
-/** Main → worker internal flag: absent keeps the original behavior. */
-function expectOptionalFlag(value: unknown, name: string): boolean {
-  if (value === undefined) return false;
-  if (typeof value !== 'boolean') throw invalidArgs(`${name} must be a boolean`);
-  return value;
-}
-
-/** Internal main → worker projection; omitted by older callers, preserving their singleton guard. */
-function inactiveCindyIds(value: unknown): Set<string> {
-  if (value === undefined) return new Set();
-  if (!Array.isArray(value)) throw invalidArgs('inactiveCindyIds must be a string array');
-  return new Set(value.map(id => expectString(id, 'inactiveCindyIds item')));
-}
-
-function botsCreateProfile(db: Database.Database, args: unknown): void {
-  const p = asRecord(args, 'bots.createProfile args');
-  const id = expectString(p.id, 'id');
-  const now = expectNumber(p.now, 'now');
-  const allowDuplicateName = expectOptionalFlag(p.allowDuplicateName, 'allowDuplicateName');
-  const inactive = inactiveCindyIds(p.inactiveCindyIds);
-  db.transaction(() => {
-    const config = JSON.parse(expectString(p.capabilitiesJson, 'capabilitiesJson'));
-    const rows = db.prepare(`SELECT p.id, p.status, p.display_name AS name, v.capabilities_json AS config, v.identity_source AS identity
-      FROM bot_profiles p JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version
-      WHERE p.status != 'archived'`).all() as Array<{ id: string; status: string; name: string; config: string; identity: string }>;
-    if ((!allowDuplicateName && rows.some(row => normalizeBotName(row.name) === normalizeBotName(expectString(p.displayName, 'displayName')))) ||
-        (config.templateId === 'cindy' && rows.some(row => (row.status === 'deleting' || !inactive.has(row.id))
-          && (JSON.parse(row.config).templateId === 'cindy' || inferBotTemplatePresetId(row.identity) === 'cindy')))) {
-      throw Object.assign(new Error('A matching companion already exists'), { code: 'ALREADY_EXISTS' });
-    }
-    db.prepare(`INSERT INTO bot_profiles
-      (id, display_name, description, avatar, avatar_color, status, current_version,
-       canonical_session_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'active', 1, NULL, ?, ?)`)
-      .run(id, expectString(p.displayName, 'displayName'), expectString(p.description, 'description'),
-        expectString(p.avatar, 'avatar'), expectString(p.avatarColor, 'avatarColor'), now, now);
-    db.prepare(`INSERT INTO bot_profile_versions
-      (id, bot_id, version, identity_source, capabilities_json, created_at)
-      VALUES (?, ?, 1, ?, ?, ?)`)
-      .run(`${id}:v1`, id, expectString(p.identitySource, 'identitySource'),
-        expectString(p.capabilitiesJson, 'capabilitiesJson'), now);
-    if (p.botAvatarRef !== undefined) {
-      const ref = asRecord(p.botAvatarRef, 'botAvatarRef');
-      const hash = expectString(ref.hash, 'botAvatarRef.hash');
-      if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error('botAvatarRef.hash is invalid');
-      db.prepare(`INSERT INTO media_refs
-        (id, hash, ref_kind, ref_id, origin_kind, created_at)
-        VALUES (?, ?, 'bot-avatar', ?, 'user', ?)`)
-        .run(expectString(ref.id, 'botAvatarRef.id'), hash, id, expectNumber(ref.createdAt, 'botAvatarRef.createdAt'));
-    }
-    db.prepare(`INSERT INTO bot_lifecycle_events
-      (id, bot_id, session_id, event_type, payload_json, created_at)
-      VALUES (?, ?, NULL, 'created', '{}', ?)`)
-      .run(`${id}:created:${now}`, id, now);
-  })();
-}
-
 function botsUpdateProfile(db: Database.Database, args: unknown): { currentVersion: number } {
   const p = asRecord(args, 'bots.updateProfile args');
   const id = expectString(p.id, 'id');
@@ -472,8 +483,6 @@ function botsUpdateProfile(db: Database.Database, args: unknown): { currentVersi
     const nextConfig = editsContent
       ? asRecord(JSON.parse(expectString(p.capabilitiesJson, 'capabilitiesJson')), 'capabilities')
       : latestConfig ? { ...latestConfig } : undefined;
-    // A cloud restoration can reactivate an existing copy as well as create one. Do not
-    // race a new local Cindy into existence after the host's asynchronous preflight.
     if (p.inactiveCindyIds !== undefined && nextConfig?.templateId === 'cindy') {
       const others = db.prepare(`SELECT p.id, p.status, v.capabilities_json AS config, v.identity_source AS identity
         FROM bot_profiles p JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version
@@ -485,15 +494,10 @@ function botsUpdateProfile(db: Database.Database, args: unknown): { currentVersi
     }
     const permission = permissionMode === 'bypassPermissions' ? 'trusted' : permissionMode;
     if (nextConfig && latestConfig) {
-      // Composer saves can change permissions in place without losing the version
-      // CAS. Preserve that latest value unless this is an explicit permission edit.
       if (permission !== undefined) nextConfig.permissions = permission;
       else if (Object.prototype.hasOwnProperty.call(latestConfig, 'permissions')) nextConfig.permissions = latestConfig.permissions;
       else delete nextConfig.permissions;
     }
-    // A same-value settings edit can become a real change while waiting to commit.
-    // Reaccepting the same saved model is a durable selection event too. Give
-    // it a version so cold sends can distinguish it from a legacy restore.
     const changed = editsContent || p.clearScheduledModelBaseline === true
       || (permission !== undefined && latestConfig?.permissions !== permission);
     const nextVersion = changed ? expectedVersion + 1 : expectedVersion;
@@ -516,8 +520,6 @@ function botsUpdateProfile(db: Database.Database, args: unknown): { currentVersi
     } else if (clearAvatarRefs) {
       db.prepare("DELETE FROM media_refs WHERE ref_kind = 'bot-avatar' AND ref_id = ?").run(id);
     }
-    // The canonical chat is the buddy. A later rename must replace the name
-    // captured when the template was installed, or hand-off chips keep the old one.
     if (p.displayName !== undefined && expectString(p.displayName, 'displayName') !== current.displayName) {
       db.prepare(`UPDATE sessions SET title = ?, updated_at = ? WHERE id IN
         (SELECT session_id FROM bot_session_links WHERE bot_id = ? AND role = 'canonical' AND archived_at IS NULL)`)
@@ -530,8 +532,6 @@ function botsUpdateProfile(db: Database.Database, args: unknown): { currentVersi
         .run(`${id}:v${nextVersion}`, id, nextVersion, p.identitySource === undefined ? latest!.identity : expectString(p.identitySource, 'identitySource'),
           JSON.stringify(nextConfig), now);
       if (p.clearScheduledModelBaseline === true || botProfileModelSelectionChanged(latestConfig ?? {}, nextConfig ?? {})) {
-        // Save the pending choice in the same transaction as the profile. A
-        // paused runtime may not receive its refresh before restart/account exit.
         const targets = db.prepare(`SELECT id, scheduled_model_baseline AS baseline,
           agent_kind AS agentKind, model, provider_id AS providerId, effort, fast_mode AS fastMode
           FROM sessions WHERE id IN
@@ -542,29 +542,20 @@ function botsUpdateProfile(db: Database.Database, args: unknown): { currentVersi
 
         const update = db.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?');
         for (const target of targets) {
-          // A save must also fence a begin that read a null baseline, or begins
-          // before the async profile refresh. This record is never restored:
-          // only acceptance of this permanent choice may consume it.
           const baseline = parseScheduledModelBaseline(target.baseline) ?? parseScheduledModelBaseline(JSON.stringify({
-            scopeId: `${target.id}:profile:${nextVersion}`, agentKind: dbToMakerAgentKind(target.agentKind),
+            scopeId: `${target.id}:profile:${nextVersion}`, agentKind: dbToMakerEngineKind(target.agentKind),
             model: target.model, providerId: target.providerId, effort: target.effort,
             fastMode: fastModeFromStorage(target.fastMode),
           }));
           if (baseline) update.run(JSON.stringify({ ...baseline, pendingBotProfileVersion: nextVersion }), target.id);
         }
       }
-      // Hermes capability epoch: the permanent canonical Chat, the Bot's
-      // group-chat lanes and its IM channel lanes follow the latest Profile on
-      // their next runtime bootstrap. Route/worker links remain pinned to their
-      // creation version.
       db.prepare(`UPDATE bot_session_links SET profile_version = ?
-        WHERE bot_id = ? AND role IN ('canonical', 'group', 'channel', 'thread', 'routine') AND archived_at IS NULL`)
+        WHERE bot_id = ? AND role IN ('canonical', 'group', 'channel', 'thread', 'routine', 'collab') AND archived_at IS NULL`)
         .run(nextVersion, id);
     }
     if (permissionMode !== undefined) {
       const mode = permissionMode;
-      // Group and IM channel lanes run under the same permission profile as the
-      // Bot's canonical Chat (per-turn group policies still apply on top).
       db.prepare(`UPDATE sessions SET permission_mode = ? WHERE id IN
         (SELECT session_id FROM bot_session_links WHERE bot_id = ? AND role IN ('canonical', 'group', 'channel', 'thread', 'routine') AND archived_at IS NULL)`)
         .run(mode, id);
@@ -580,10 +571,6 @@ const BOT_DURABLE_ATTENTION_REASONS = new Set([
   'provider_quota_limit',
 ]);
 
-/**
- * Profile-level attention follows a single monotonic clock. A delayed success
- * or failure from an older Session must never overwrite a newer observation.
- */
 function botsUpdateAttention(
   db: Database.Database,
   args: unknown,
@@ -605,6 +592,253 @@ function botsUpdateAttention(
         WHERE id = ? AND (attention_at IS NULL OR attention_at <= ?)`)
         .run(reason, observedAt, botId, observedAt);
   return { changed: result.changes > 0 };
+}
+
+function hasSqliteTable(db: Database.Database, name: string): boolean {
+  return Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name),
+  );
+}
+
+function sqliteTableColumnNames(db: Database.Database, table: string): Set<string> {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return new Set(rows.map(row => row.name));
+}
+
+const ROTATED_SESSION_INHERITED_COLUMNS = [
+  'title_source',
+  'project_dir',
+  'workspace_kind',
+  'model',
+  'scheduled_model_baseline',
+  'pending_model_choice',
+  'effort',
+  'permission_mode',
+  'context_window',
+  'context_window_runtime',
+  'fast_mode',
+  'plan_mode_enabled',
+  'extra_dirs',
+  'writable_dirs',
+  'notifications_muted',
+  'pinned_at',
+  'summary',
+  'snoozed_until',
+  'snoozed_at',
+  'inbox_handled_at',
+  'hidden_at',
+  'provider_id',
+  'agent_kind',
+  'remote_host_id',
+  'agent_device_id',
+  'used_project_context',
+] as const;
+
+function parseJsonStringArray(raw: unknown): string[] {
+  if (typeof raw !== 'string' || raw.length === 0) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function resolveArchivedBoundary(sessionArchivedAt: unknown, linkArchivedAt: unknown): number | null {
+  const sessionTs =
+    typeof sessionArchivedAt === 'number' && Number.isFinite(sessionArchivedAt)
+      ? sessionArchivedAt
+      : null;
+  const linkTs =
+    typeof linkArchivedAt === 'number' && Number.isFinite(linkArchivedAt) ? linkArchivedAt : null;
+  if (sessionTs !== null && linkTs !== null) return Math.min(sessionTs, linkTs);
+  return sessionTs ?? linkTs;
+}
+
+function resolveEffectiveClearedAt(
+  status: unknown,
+  clearedAt: unknown,
+  archivedAt: number | null,
+  hasStoredMessages: boolean,
+): number | null {
+  if (typeof clearedAt !== 'number' || !Number.isFinite(clearedAt)) return null;
+  if (status === 'archived' && archivedAt !== null && clearedAt > archivedAt && !hasStoredMessages) {
+    return null;
+  }
+  return clearedAt;
+}
+
+function buildRestoredSessionPatch(
+  db: Database.Database,
+  sessionId: string,
+  sessionCols: Set<string>,
+  options: { clearedAt: number | null; clearPreview: boolean },
+): BotsRestoreRotatedCanonicalSessionPatch {
+  const candidateCols = [
+    'title',
+    'working_dir',
+    'project_dir',
+    'workspace_kind',
+    'model',
+    'provider_id',
+    'effort',
+    'fast_mode',
+    'permission_mode',
+    'plan_mode_enabled',
+    'agent_kind',
+    'agent_device_id',
+    'remote_host_id',
+    'extra_dirs',
+    'writable_dirs',
+    'notifications_muted',
+    'pinned_at',
+    'summary',
+    'snoozed_until',
+    'snoozed_at',
+    'used_project_context',
+    'inbox_handled_at',
+    'hidden_at',
+    'archived_at',
+    'cleared_at',
+    'user_send_at',
+    'last_activity_at',
+    'last_turn_ended_at',
+    'active_turn_started_at',
+    'context_window',
+  ].filter(col => sessionCols.has(col));
+  if (candidateCols.length === 0) return {};
+  const row = db
+    .prepare(`SELECT ${candidateCols.join(', ')} FROM sessions WHERE id = ?`)
+    .get(sessionId) as Record<string, unknown> | undefined;
+  if (!row) return {};
+  const isoOrNull = (val: unknown): string | null =>
+    typeof val === 'number' && Number.isFinite(val) ? new Date(val).toISOString() : null;
+  const patch: BotsRestoreRotatedCanonicalSessionPatch = {};
+  if ('title' in row && typeof row.title === 'string') patch.title = row.title;
+  if ('working_dir' in row) patch.workingDir = typeof row.working_dir === 'string' ? row.working_dir : null;
+  if ('project_dir' in row) patch.projectDir = typeof row.project_dir === 'string' ? row.project_dir : null;
+  if ('workspace_kind' in row && (row.workspace_kind === 'project' || row.workspace_kind === 'dialogue')) {
+    patch.workspaceKind = row.workspace_kind;
+  }
+  if ('model' in row && typeof row.model === 'string') patch.model = row.model;
+  if ('provider_id' in row) patch.providerId = typeof row.provider_id === 'string' ? row.provider_id : null;
+  if ('effort' in row && typeof row.effort === 'string') patch.effort = row.effort;
+  if ('fast_mode' in row) {
+    patch.fastMode = fastModeFromStorage(typeof row.fast_mode === 'number' ? row.fast_mode : 0);
+  }
+  if ('permission_mode' in row && typeof row.permission_mode === 'string') {
+    patch.permissionMode = row.permission_mode;
+  }
+  if ('plan_mode_enabled' in row) patch.planModeEnabled = Boolean(row.plan_mode_enabled);
+  if ('agent_kind' in row && typeof row.agent_kind === 'string') patch.agentKind = row.agent_kind;
+  if ('agent_device_id' in row) {
+    patch.agentDeviceId = typeof row.agent_device_id === 'string' ? row.agent_device_id : null;
+  }
+  if ('remote_host_id' in row) {
+    patch.remoteHostId = typeof row.remote_host_id === 'string' ? row.remote_host_id : null;
+  }
+  if ('extra_dirs' in row) patch.extraDirs = parseJsonStringArray(row.extra_dirs);
+  if ('writable_dirs' in row) patch.writableDirs = parseJsonStringArray(row.writable_dirs);
+  if ('notifications_muted' in row) patch.notificationsMuted = Boolean(row.notifications_muted);
+  if ('pinned_at' in row) patch.pinnedAt = isoOrNull(row.pinned_at);
+  if ('summary' in row) patch.summary = typeof row.summary === 'string' ? row.summary : null;
+  if ('snoozed_until' in row) patch.snoozedUntil = isoOrNull(row.snoozed_until);
+  if ('snoozed_at' in row) patch.snoozedAt = isoOrNull(row.snoozed_at);
+  if ('used_project_context' in row) patch.usedProjectContext = Boolean(row.used_project_context);
+  if ('inbox_handled_at' in row) patch.inboxHandledAt = isoOrNull(row.inbox_handled_at);
+  if ('hidden_at' in row) patch.hiddenAt = isoOrNull(row.hidden_at);
+  if ('archived_at' in row) patch.archivedAt = null;
+  if ('cleared_at' in row) patch.clearedAt = isoOrNull(options.clearedAt);
+  if ('user_send_at' in row) patch.userSendAt = isoOrNull(row.user_send_at);
+  if ('last_activity_at' in row) patch.lastActivityAt = isoOrNull(row.last_activity_at);
+  if ('last_turn_ended_at' in row) {
+    patch.lastTurnEndedAt = typeof row.last_turn_ended_at === 'number' ? row.last_turn_ended_at : null;
+  }
+  if ('active_turn_started_at' in row) patch.activeTurnStartedAt = null;
+  if ('context_window' in row && typeof row.context_window === 'number') {
+    patch.contextWindow = row.context_window;
+  }
+  if (options.clearPreview) patch.preview = null;
+  return patch;
+}
+
+function copyRotatedSessionPreferences(
+  db: Database.Database,
+  previousSessionId: string,
+  nextSessionId: string,
+): void {
+  const cols = sqliteTableColumnNames(db, 'sessions');
+  const selectCols = [
+    ...ROTATED_SESSION_INHERITED_COLUMNS.filter(col => cols.has(col)),
+    ...(cols.has('title') ? ['title'] : []),
+    ...(cols.has('working_dir') ? ['working_dir'] : []),
+  ];
+  if (selectCols.length === 0) return;
+  const previous = db
+    .prepare(`SELECT ${selectCols.join(', ')} FROM sessions WHERE id = ?`)
+    .get(previousSessionId) as Record<string, unknown> | undefined;
+  if (!previous) return;
+  const writeCols = ROTATED_SESSION_INHERITED_COLUMNS.filter(col => cols.has(col)) as string[];
+  const values: unknown[] = writeCols.map(col => previous[col] ?? null);
+  if (cols.has('title') && typeof previous.title === 'string' && previous.title.trim().length > 0) {
+    writeCols.push('title');
+    values.push(previous.title);
+  }
+  if (cols.has('working_dir') && previous.working_dir !== null && previous.working_dir !== undefined) {
+    writeCols.push('working_dir');
+    values.push(previous.working_dir);
+  }
+  if (writeCols.length === 0) return;
+  const assignments = writeCols.map(col => `${col} = ?`).join(', ');
+  db.prepare(`UPDATE sessions SET ${assignments} WHERE id = ?`).run(...values, nextSessionId);
+  if (cols.has('pinned_at') && previous.pinned_at !== null && previous.pinned_at !== undefined) {
+    if (cols.has('summary')) {
+      db.prepare('UPDATE sessions SET pinned_at = NULL, summary = NULL WHERE id = ?').run(previousSessionId);
+    } else {
+      db.prepare('UPDATE sessions SET pinned_at = NULL WHERE id = ?').run(previousSessionId);
+    }
+  }
+}
+
+function retargetRotatedCreatedBySessions(
+  db: Database.Database,
+  botId: string,
+  previousSessionId: string,
+  nextSessionId: string,
+  now: number,
+): number {
+  const cols = sqliteTableColumnNames(db, 'sessions');
+  if (!cols.has('created_by_session')) return 0;
+  const rows = db
+    .prepare(
+      `SELECT id, created_by_session AS createdBy FROM sessions
+       WHERE status = 'active' AND id != ? AND created_by_session IS NOT NULL AND instr(created_by_session, ?) > 0`,
+    )
+    .all(nextSessionId, previousSessionId) as Array<{ id: string; createdBy: string }>;
+  if (rows.length === 0) return 0;
+  const update = db.prepare('UPDATE sessions SET created_by_session = ?, updated_at = ? WHERE id = ?');
+  let updated = 0;
+  for (const row of rows) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.createdBy);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    const record = parsed as Record<string, unknown>;
+    if (
+      record.kind !== 'session'
+      || record.sessionId !== previousSessionId
+      || record.botId !== botId
+      || typeof record.deviceId === 'string'
+    ) {
+      continue;
+    }
+    update.run(JSON.stringify({ ...record, sessionId: nextSessionId }), now, row.id);
+    updated += 1;
+  }
+  return updated;
 }
 
 function botsReplaceCanonicalSession(
@@ -649,9 +883,6 @@ function botsReplaceCanonicalSession(
       WHERE bot_id = ? AND role = 'canonical'`,
       )
       .get(botId) as { sessionId: string } | undefined;
-    // The compatibility mirror is never runtime authority. Legacy rows are
-    // promoted into bot_session_links by bots.reconcileCanonicalLink before
-    // this transaction is called; without a link we fail the caller's CAS.
     const canonicalSessionId = canonicalLink?.sessionId ?? null;
     if (canonicalSessionId !== expectedCanonical) {
       return { created: false, canonicalSessionId, archivedCanonicalSessionId: null };
@@ -669,37 +900,24 @@ function botsReplaceCanonicalSession(
         code: 'PRECONDITION_FAILED',
       });
     const sessionId = expectString(s.id, 'session.id');
-    // A healthy canonical task is permanent. Long conversations compact in
-    // place; replacement is reserved for a missing/deleted task.
-    if (canonicalSessionId) {
-      const previous = db
-        .prepare('SELECT status FROM sessions WHERE id = ?')
-        .get(canonicalSessionId) as { status: string } | undefined;
-      if (previous && previous.status !== 'deleted') {
-        return { created: false, canonicalSessionId, archivedCanonicalSessionId: null };
-      }
+    const previousSession = canonicalSessionId
+      ? (db
+          .prepare('SELECT source, status FROM sessions WHERE id = ?')
+          .get(canonicalSessionId) as { source: string; status: string } | undefined)
+      : undefined;
+    if (previousSession && previousSession.status !== 'deleted') {
+      return { created: false, canonicalSessionId, archivedCanonicalSessionId: null };
     }
     insertBotSession(db, { ...s, id: sessionId, parentSessionId: null });
     let archived: string | null = null;
     let missingCanonicalSessionId: string | null = compatibilityMissingCanonicalSessionId;
     if (canonicalSessionId) {
-      const previous = db
-        .prepare('SELECT source, status FROM sessions WHERE id = ?')
-        .get(canonicalSessionId) as { source: string; status: string } | undefined;
-      if (!previous) missingCanonicalSessionId = canonicalSessionId;
+      if (!previousSession) missingCanonicalSessionId = canonicalSessionId;
       db.prepare(
         `UPDATE bot_session_links SET role = 'history', archived_at = ?
         WHERE bot_id = ? AND session_id = ? AND role = 'canonical'`,
       ).run(now, botId, canonicalSessionId);
-      if (previous?.source === 'bot') {
-        if (previous.status !== 'deleted') {
-          db.prepare("UPDATE sessions SET status = 'archived', updated_at = ? WHERE id = ?").run(
-            now,
-            canonicalSessionId,
-          );
-        }
-        // Even a soft-deleted canonical Session can own queued descendants;
-        // hand them the same terminal cleanup path during recovery.
+      if (previousSession?.source === 'bot') {
         archived = canonicalSessionId;
       }
     }
@@ -713,9 +931,10 @@ function botsReplaceCanonicalSession(
       now,
       botId,
     );
-    const canonicalEventType = canonicalSessionId || missingCanonicalSessionId
-      ? 'canonical-recovered'
-      : 'canonical-created';
+    const canonicalEventType =
+      canonicalSessionId || missingCanonicalSessionId
+        ? 'canonical-recovered'
+        : 'canonical-created';
     db.prepare(
       `INSERT INTO bot_lifecycle_events
       (id, bot_id, session_id, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -731,7 +950,518 @@ function botsReplaceCanonicalSession(
       }),
       now,
     );
-    return { created: true, canonicalSessionId: sessionId, archivedCanonicalSessionId: archived };
+    return {
+      created: true,
+      canonicalSessionId: sessionId,
+      archivedCanonicalSessionId: archived,
+    };
+  })();
+}
+
+function botsRestoreRotatedCanonicalSession(
+  db: Database.Database,
+  args: unknown,
+): {
+  restored: boolean;
+  canonicalSessionId: string | null;
+  restoredMessageCount: number;
+  updatedAt?: number;
+  clearedAt?: number | null;
+  restoredPatch?: BotsRestoreRotatedCanonicalSessionPatch;
+  restoredRuntimeInputs?: {
+    scheduledModelBaseline?: string | null;
+    pendingModelChoice?: string | null;
+  };
+  retargetedScheduleIds?: string[];
+  retargetedImBindings?: number;
+  retargetedDelegations?: number;
+} {
+  const p = asRecord(args, 'bots.restoreRotatedCanonicalSession args');
+  const botId = expectString(p.botId, 'botId');
+  const currentCanonicalSessionId = expectString(
+    p.currentCanonicalSessionId,
+    'currentCanonicalSessionId',
+  );
+  const targetCanonicalSessionId = expectString(
+    p.targetCanonicalSessionId,
+    'targetCanonicalSessionId',
+  );
+  if (!Array.isArray(p.transientSessionIds) || p.transientSessionIds.length === 0) {
+    throw Object.assign(new Error('transientSessionIds must be a non-empty array'), {
+      code: 'INVALID_PARAMS',
+    });
+  }
+  const scheduleOrigins = new Map<string, CanonicalScheduleOrigin>();
+  if (Array.isArray(p.scheduleOrigins)) {
+    for (const entry of p.scheduleOrigins) {
+      const row = asRecord(entry, 'scheduleOrigin');
+      const scheduleId = expectString(row.scheduleId, 'scheduleId');
+      scheduleOrigins.set(scheduleId, {
+        scheduleId,
+        previousSessionId: expectString(row.previousSessionId, 'previousSessionId'),
+        digest: expectString(row.digest, 'digest'),
+        clientId: row.clientId === null ? null : expectString(row.clientId, 'clientId'),
+      });
+    }
+  }
+  const transientSessionIds = [
+    ...new Set(
+      p.transientSessionIds.map((item, index) =>
+        expectString(item, `transientSessionIds[${index}]`),
+      ),
+    ),
+  ];
+  if (
+    !transientSessionIds.includes(currentCanonicalSessionId)
+    || transientSessionIds.includes(targetCanonicalSessionId)
+  ) {
+    throw Object.assign(new Error('Invalid transientSessionIds for restore'), {
+      code: 'INVALID_PARAMS',
+    });
+  }
+  const handoffMarker =
+    p.handoffMarker === undefined || p.handoffMarker === null
+      ? null
+      : (() => {
+          const marker = asRecord(p.handoffMarker, 'handoffMarker');
+          const expectedClearedAt =
+            marker.expectedClearedAt === undefined
+              ? undefined
+              : marker.expectedClearedAt === null
+                ? null
+                : expectNumber(marker.expectedClearedAt, 'handoffMarker.expectedClearedAt');
+          return {
+            id: expectString(marker.id, 'handoffMarker.id'),
+            clientId: expectString(marker.clientId, 'handoffMarker.clientId'),
+            content: expectString(marker.content, 'handoffMarker.content'),
+            expectedClearedAt,
+          };
+        })();
+  const now = expectNumber(p.now, 'now');
+
+  return db.transaction(() => {
+    const hasCurrentVersion = sqliteTableColumnNames(db, 'bot_profiles').has('current_version');
+    const hasProfileVersions = hasSqliteTable(db, 'bot_profile_versions');
+    const canonicalLink = db
+      .prepare(
+        `SELECT l.session_id AS sessionId, l.profile_version AS profileVersion, s.permission_mode AS permissionMode
+         FROM bot_session_links l
+         JOIN bot_profiles p ON p.id = l.bot_id AND p.canonical_session_id = l.session_id
+         JOIN sessions s ON s.id = l.session_id
+         ${hasProfileVersions ? 'JOIN bot_profile_versions v ON v.bot_id = l.bot_id AND v.version = l.profile_version' : ''}
+         WHERE l.bot_id = ? AND l.role = 'canonical' AND l.archived_at IS NULL
+           AND p.status = 'active' AND s.source = 'bot' AND s.status = 'active'
+           ${hasCurrentVersion ? 'AND p.current_version = l.profile_version' : ''}`,
+      )
+      .get(botId) as { sessionId: string; profileVersion: number; permissionMode: string } | undefined;
+    if (
+      !canonicalLink
+      || canonicalLink.sessionId !== currentCanonicalSessionId
+      || !isSharedPermissionMode(canonicalLink.permissionMode)
+    ) {
+      return {
+        restored: false,
+        canonicalSessionId: canonicalLink?.sessionId ?? null,
+        restoredMessageCount: 0,
+      };
+    }
+    const archivedHistory = db.prepare(
+      `SELECT l.archived_at AS archivedAt FROM bot_session_links l JOIN sessions s ON s.id = l.session_id
+       WHERE l.bot_id = ? AND l.session_id = ? AND l.role = 'history'
+         AND s.source = 'bot' AND s.status = 'archived'`,
+    );
+    const targetLink = archivedHistory.get(botId, targetCanonicalSessionId) as { archivedAt: number | null } | undefined;
+    if (
+      !targetLink
+      || transientSessionIds.some(id => id !== currentCanonicalSessionId && !archivedHistory.get(botId, id))
+    ) {
+      return {
+        restored: false,
+        canonicalSessionId: currentCanonicalSessionId,
+        restoredMessageCount: 0,
+      };
+    }
+    const rotatedEvent = db
+      .prepare(
+        `SELECT id FROM bot_lifecycle_events
+         WHERE bot_id = ? AND session_id = ? AND event_type = 'canonical-rotated'
+         LIMIT 1`,
+      )
+      .get(botId, currentCanonicalSessionId) as { id: string } | undefined;
+    if (!rotatedEvent) {
+      return {
+        restored: false,
+        canonicalSessionId: currentCanonicalSessionId,
+        restoredMessageCount: 0,
+      };
+    }
+
+    const effectiveProfileVersion = canonicalLink.profileVersion;
+    const sessionCols = sqliteTableColumnNames(db, 'sessions');
+    const hasLastActivity = sessionCols.has('last_activity_at');
+    const hasClearedAt = sessionCols.has('cleared_at');
+    const hasArchivedAt = sessionCols.has('archived_at');
+    const hasUserSendAt = sessionCols.has('user_send_at');
+    const hasLastTurnEndedAt = sessionCols.has('last_turn_ended_at');
+    const hasPinnedAt = sessionCols.has('pinned_at');
+    const hasSummary = sessionCols.has('summary');
+    const maxNumber = (a: number | null, b: unknown): number | null => {
+      if (typeof b !== 'number' || !Number.isFinite(b)) return a;
+      return a === null || b > a ? b : a;
+    };
+    const timestampCols = [
+      'status',
+      ...(hasArchivedAt ? ['archived_at AS archivedAt'] : []),
+      ...(hasLastActivity ? ['last_activity_at AS lastActivityAt'] : []),
+      ...(hasClearedAt ? ['cleared_at AS clearedAt'] : []),
+      ...(hasUserSendAt ? ['user_send_at AS userSendAt'] : []),
+      ...(hasLastTurnEndedAt ? ['last_turn_ended_at AS lastTurnEndedAt'] : []),
+    ];
+    const hasMessages = hasSqliteTable(db, 'messages');
+    const hasStoredMessagesForSession = (sessionId: string): boolean =>
+      hasMessages
+      && Boolean(
+        db.prepare('SELECT 1 FROM messages WHERE session_id = ? LIMIT 1').get(sessionId),
+      );
+    let maxLastActivityAt: number | null = null;
+    let maxClearedAt: number | null = null;
+    let maxUserSendAt: number | null = null;
+    let maxLastTurnEndedAt: number | null = null;
+    const targetTimestamps = db
+      .prepare(`SELECT ${timestampCols.join(', ')} FROM sessions WHERE id = ?`)
+      .get(targetCanonicalSessionId) as Record<string, unknown> | undefined;
+    if (targetTimestamps) {
+      const targetArchivedBoundary = resolveArchivedBoundary(
+        targetTimestamps.archivedAt,
+        targetLink.archivedAt,
+      );
+      maxLastActivityAt = maxNumber(maxLastActivityAt, targetTimestamps.lastActivityAt);
+      maxClearedAt = maxNumber(
+        maxClearedAt,
+        resolveEffectiveClearedAt(
+          targetTimestamps.status,
+          targetTimestamps.clearedAt,
+          targetArchivedBoundary,
+          hasStoredMessagesForSession(targetCanonicalSessionId),
+        ),
+      );
+      maxUserSendAt = maxNumber(maxUserSendAt, targetTimestamps.userSendAt);
+      maxLastTurnEndedAt = maxNumber(maxLastTurnEndedAt, targetTimestamps.lastTurnEndedAt);
+    }
+
+    copyRotatedSessionPreferences(db, currentCanonicalSessionId, targetCanonicalSessionId);
+
+    const hasMcpAppViewStates = hasSqliteTable(db, 'mcp_app_view_states');
+    const hasSubagentRuns = hasSqliteTable(db, 'subagent_runs');
+    const hasMessageEmbeddings = hasSqliteTable(db, 'message_embeddings');
+    const hasSchedules = hasSqliteTable(db, 'schedules');
+    const hasScheduleSkipLog =
+      hasSchedules && sqliteTableColumnNames(db, 'schedules').has('skip_log_session_id');
+    const hasImBindings = hasSqliteTable(db, 'im_bindings');
+    const hasBotDelegations = hasSqliteTable(db, 'bot_delegations');
+
+    let restoredMessageCount = 0;
+    const retargetedScheduleIdSet = new Set<string>();
+    const replyOriginMoves: Array<{
+      scheduleId: string; previousSessionId: string; digest: string; messageId: string | null; inputDigest: string | null;
+    }> = [];
+    let retargetedImBindings = 0;
+    let retargetedDelegations = 0;
+
+    for (const transientId of transientSessionIds) {
+      const transientTimestamps = db
+        .prepare(`SELECT ${timestampCols.join(', ')} FROM sessions WHERE id = ?`)
+        .get(transientId) as Record<string, unknown> | undefined;
+      if (transientTimestamps) {
+        const transientLink = db
+          .prepare('SELECT archived_at AS archivedAt FROM bot_session_links WHERE bot_id = ? AND session_id = ?')
+          .get(botId, transientId) as { archivedAt: number | null } | undefined;
+        const transientArchivedBoundary = resolveArchivedBoundary(
+          transientTimestamps.archivedAt,
+          transientLink?.archivedAt ?? null,
+        );
+        maxLastActivityAt = maxNumber(maxLastActivityAt, transientTimestamps.lastActivityAt);
+        maxClearedAt = maxNumber(
+          maxClearedAt,
+          resolveEffectiveClearedAt(
+            transientTimestamps.status,
+            transientTimestamps.clearedAt,
+            transientArchivedBoundary,
+            hasStoredMessagesForSession(transientId),
+          ),
+        );
+        maxUserSendAt = maxNumber(maxUserSendAt, transientTimestamps.userSendAt);
+        maxLastTurnEndedAt = maxNumber(maxLastTurnEndedAt, transientTimestamps.lastTurnEndedAt);
+      }
+      const scheduleRows = hasSchedules ? db.prepare(
+        "SELECT id FROM schedules WHERE target_session_id = ? AND status IN ('active', 'paused')",
+      ).all(transientId) as Array<{ id: string }> : [];
+      if (scheduleRows.length && scheduleOrigins.size && db.prepare(
+        `SELECT 1 FROM bot_session_links WHERE bot_id = ? AND session_id = ? AND role IN ('canonical', 'history')`,
+      ).get(botId, transientId)) {
+        for (const { id } of scheduleRows) {
+          const origin = scheduleOrigins.get(id);
+          if (!origin || origin.previousSessionId !== transientId) continue;
+          const input = origin.clientId !== null && hasMessages
+            ? db.prepare(`SELECT id, agent_meta AS meta FROM messages WHERE session_id = ? AND client_id = ?
+                           AND role = 'user' AND rewind_at IS NULL`).get(transientId, origin.clientId) as
+                { id: string; meta: string | null } | undefined
+            : undefined;
+          if (origin.clientId !== null && !input?.meta) continue;
+          replyOriginMoves.push({
+            scheduleId: id, previousSessionId: transientId, digest: origin.digest, messageId: input?.id ?? null,
+            inputDigest: input?.meta ? createHash('sha256').update(input.meta).digest('hex') : null,
+          });
+        }
+      }
+      if (hasMessages) {
+        const collisions = db
+          .prepare(
+            `SELECT m.id, m.client_id AS clientId FROM messages m
+             WHERE m.session_id = ? AND m.role != 'context_rebuild'
+               AND EXISTS (
+                 SELECT 1 FROM messages existing
+                 WHERE existing.session_id = ? AND existing.client_id = m.client_id
+               )`,
+          )
+          .all(transientId, targetCanonicalSessionId) as Array<{ id: string; clientId: string }>;
+        for (const row of collisions) {
+          db.prepare('UPDATE messages SET client_id = ? WHERE id = ?').run(
+            `restored:${transientId}:${row.id}:${row.clientId}`,
+            row.id,
+          );
+        }
+        restoredMessageCount += db
+          .prepare(
+            "UPDATE messages SET session_id = ? WHERE session_id = ? AND role != 'context_rebuild'",
+          )
+          .run(targetCanonicalSessionId, transientId).changes;
+        db.prepare("DELETE FROM messages WHERE session_id = ? AND role = 'context_rebuild'").run(
+          transientId,
+        );
+        if (hasMcpAppViewStates) {
+          db.prepare('UPDATE mcp_app_view_states SET session_id = ? WHERE session_id = ?').run(
+            targetCanonicalSessionId,
+            transientId,
+          );
+        }
+        if (hasSubagentRuns) {
+          db.prepare('UPDATE subagent_runs SET session_id = ? WHERE session_id = ?').run(
+            targetCanonicalSessionId,
+            transientId,
+          );
+        }
+        if (hasMessageEmbeddings) {
+          db.prepare('UPDATE message_embeddings SET session_id = ? WHERE session_id = ?').run(
+            targetCanonicalSessionId,
+            transientId,
+          );
+        }
+      }
+      if (hasSchedules) {
+        for (const row of scheduleRows) retargetedScheduleIdSet.add(row.id);
+        if (scheduleRows.length > 0) {
+          db.prepare(
+            "UPDATE schedules SET target_session_id = ?, updated_at = ? WHERE target_session_id = ? AND status IN ('active', 'paused')",
+          ).run(targetCanonicalSessionId, now, transientId);
+        }
+        if (hasScheduleSkipLog) {
+          db.prepare(
+            "UPDATE schedules SET skip_log_session_id = ?, updated_at = ? WHERE skip_log_session_id = ? AND status IN ('active', 'paused')",
+          ).run(targetCanonicalSessionId, now, transientId);
+        }
+      }
+      if (hasImBindings) {
+        retargetedImBindings += db
+          .prepare('UPDATE im_bindings SET target_session_id = ? WHERE target_session_id = ?')
+          .run(targetCanonicalSessionId, transientId).changes;
+      }
+      if (hasBotDelegations) {
+        retargetedDelegations += db
+          .prepare(
+            "UPDATE bot_delegations SET parent_session_id = ? WHERE parent_session_id = ? AND status IN ('queued', 'running', 'waiting')",
+          )
+          .run(targetCanonicalSessionId, transientId).changes;
+      }
+      retargetedDelegations += retargetRotatedCreatedBySessions(
+        db,
+        botId,
+        transientId,
+        targetCanonicalSessionId,
+        now,
+      );
+      db.prepare('DELETE FROM bot_session_links WHERE bot_id = ? AND session_id = ?').run(
+        botId,
+        transientId,
+      );
+      const transientDeleteCols = [
+        "status = 'deleted'",
+        ...(hasPinnedAt ? ['pinned_at = NULL'] : []),
+        ...(hasSummary ? ['summary = NULL'] : []),
+        'updated_at = ?',
+      ];
+      db.prepare(`UPDATE sessions SET ${transientDeleteCols.join(', ')} WHERE id = ?`).run(
+        now,
+        transientId,
+      );
+    }
+
+    if (hasMessages && maxClearedAt !== null) {
+      db.prepare(
+        "DELETE FROM messages WHERE session_id = ? AND role = 'context_rebuild' AND created_at <= ?",
+      ).run(targetCanonicalSessionId, maxClearedAt);
+    }
+
+    const hasVisiblePostClearMessage =
+      hasMessages
+      && Boolean(
+        maxClearedAt === null
+          ? db
+              .prepare(
+                "SELECT 1 FROM messages WHERE session_id = ? AND rewind_at IS NULL AND role != 'context_rebuild' LIMIT 1",
+              )
+              .get(targetCanonicalSessionId)
+          : db
+              .prepare(
+                "SELECT 1 FROM messages WHERE session_id = ? AND rewind_at IS NULL AND role != 'context_rebuild' AND created_at > ? LIMIT 1",
+              )
+              .get(targetCanonicalSessionId, maxClearedAt),
+      );
+    const clearBoundaryChanged = Boolean(
+      handoffMarker
+      && handoffMarker.expectedClearedAt !== undefined
+      && (maxClearedAt ?? null) !== handoffMarker.expectedClearedAt,
+    );
+    const canInsertHandoffMarker = Boolean(
+      handoffMarker
+      && hasMessages
+      && !clearBoundaryChanged
+      && (maxClearedAt === null || hasVisiblePostClearMessage),
+    );
+    let markerCreatedAt = now;
+    if (canInsertHandoffMarker) {
+      const lastTargetMessage = db
+        .prepare(
+          "SELECT MAX(created_at) AS lastCreatedAt FROM messages WHERE session_id = ? AND rewind_at IS NULL AND role != 'context_rebuild'",
+        )
+        .get(targetCanonicalSessionId) as { lastCreatedAt: number | null } | undefined;
+      markerCreatedAt = Math.max(
+        now,
+        maxClearedAt !== null ? maxClearedAt + 1 : now,
+        typeof lastTargetMessage?.lastCreatedAt === 'number' ? lastTargetMessage.lastCreatedAt + 1 : now,
+      );
+    }
+    const effectiveUpdatedAt = Math.max(
+      now,
+      maxClearedAt ?? -1,
+      canInsertHandoffMarker ? markerCreatedAt : -1,
+    );
+
+    db.prepare(
+      `UPDATE bot_session_links SET role = 'canonical', archived_at = NULL, profile_version = ?
+       WHERE bot_id = ? AND session_id = ?`,
+    ).run(effectiveProfileVersion, botId, targetCanonicalSessionId);
+    db.prepare('UPDATE bot_profiles SET canonical_session_id = ?, updated_at = ? WHERE id = ?').run(
+      targetCanonicalSessionId,
+      effectiveUpdatedAt,
+      botId,
+    );
+    const restoreSessionColumns = [
+      "status = 'active'",
+      'sdk_session_id = NULL',
+      'context_tokens = 0',
+      ...(sessionCols.has('archived_at') ? ['archived_at = NULL'] : []),
+      ...(sessionCols.has('list_preview') ? ['list_preview = NULL'] : []),
+      ...(sessionCols.has('list_preview_role') ? ['list_preview_role = NULL'] : []),
+      ...(sessionCols.has('list_message_count') ? ['list_message_count = NULL'] : []),
+      ...(sessionCols.has('codex_history_has_product_prompt') ? ['codex_history_has_product_prompt = NULL'] : []),
+      ...(sessionCols.has('codex_plan_json') ? ['codex_plan_json = NULL'] : []),
+      ...(sessionCols.has('active_turn_started_at') ? ['active_turn_started_at = NULL'] : []),
+      ...(sessionCols.has('active_turn_pid') ? ['active_turn_pid = NULL'] : []),
+      ...(hasSummary && maxClearedAt !== null ? ['summary = NULL'] : []),
+      ...(hasClearedAt ? ['cleared_at = ?'] : []),
+      ...(hasLastActivity && maxLastActivityAt !== null ? ['last_activity_at = ?'] : []),
+      ...(hasUserSendAt && maxUserSendAt !== null ? ['user_send_at = ?'] : []),
+      ...(hasLastTurnEndedAt && maxLastTurnEndedAt !== null ? ['last_turn_ended_at = ?'] : []),
+      'updated_at = ?',
+    ];
+    const restoreSessionParams = [
+      ...(hasClearedAt ? [maxClearedAt] : []),
+      ...(hasLastActivity && maxLastActivityAt !== null ? [maxLastActivityAt] : []),
+      ...(hasUserSendAt && maxUserSendAt !== null ? [maxUserSendAt] : []),
+      ...(hasLastTurnEndedAt && maxLastTurnEndedAt !== null ? [maxLastTurnEndedAt] : []),
+      effectiveUpdatedAt,
+      targetCanonicalSessionId,
+    ];
+    db.prepare(`UPDATE sessions SET ${restoreSessionColumns.join(', ')} WHERE id = ?`).run(
+      ...restoreSessionParams,
+    );
+
+    if (canInsertHandoffMarker && handoffMarker) {
+      db.prepare(
+        "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?)",
+      ).run(
+        handoffMarker.id,
+        handoffMarker.clientId,
+        targetCanonicalSessionId,
+        handoffMarker.content,
+        markerCreatedAt,
+        markerCreatedAt,
+      );
+    }
+
+    const restoredPatch = buildRestoredSessionPatch(db, targetCanonicalSessionId, sessionCols, {
+      clearedAt: maxClearedAt,
+      clearPreview: maxClearedAt !== null,
+    });
+    const runtimeInputCols = [
+      ...(sessionCols.has('scheduled_model_baseline') ? ['scheduled_model_baseline AS scheduledModelBaseline'] : []),
+      ...(sessionCols.has('pending_model_choice') ? ['pending_model_choice AS pendingModelChoice'] : []),
+    ];
+    const restoredRuntimeInputs = runtimeInputCols.length > 0
+      ? (db
+          .prepare(`SELECT ${runtimeInputCols.join(', ')} FROM sessions WHERE id = ?`)
+          .get(targetCanonicalSessionId) as {
+            scheduledModelBaseline?: string | null;
+            pendingModelChoice?: string | null;
+          } | undefined)
+      : undefined;
+
+    const retargetedScheduleIds = [...retargetedScheduleIdSet];
+    db.prepare(
+      `INSERT INTO bot_lifecycle_events
+      (id, bot_id, session_id, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(
+      `${botId}:canonical-rotation-reverted:${targetCanonicalSessionId}:${effectiveUpdatedAt}`,
+      botId,
+      targetCanonicalSessionId,
+      'canonical-rotation-reverted',
+      JSON.stringify({
+        restoredFromSessionIds: transientSessionIds,
+        ...(replyOriginMoves.length ? { replyOriginMoves } : {}),
+        restoredMessageCount,
+        retargetedScheduleCount: retargetedScheduleIds.length,
+        retargetedImBindings,
+        retargetedDelegations,
+        profileVersion: effectiveProfileVersion,
+        clearedAt: maxClearedAt,
+        hasHandoffMarker: canInsertHandoffMarker,
+      }),
+      effectiveUpdatedAt,
+    );
+
+    return {
+      restored: true,
+      canonicalSessionId: targetCanonicalSessionId,
+      restoredMessageCount,
+      updatedAt: effectiveUpdatedAt,
+      clearedAt: maxClearedAt,
+      restoredPatch,
+      ...(restoredRuntimeInputs ? { restoredRuntimeInputs } : {}),
+      ...(retargetedScheduleIds.length > 0 ? { retargetedScheduleIds } : {}),
+      ...(retargetedImBindings > 0 ? { retargetedImBindings } : {}),
+      ...(retargetedDelegations > 0 ? { retargetedDelegations } : {}),
+    };
   })();
 }
 
@@ -875,12 +1605,12 @@ function botsFinishRuntime(db: Database.Database, args: unknown): boolean {
 
 function insertBotSession(db: Database.Database, s: Record<string, unknown>): void {
   db.prepare(`INSERT INTO sessions
-    (id, title, working_dir, workspace_kind, model, effort, permission_mode, status,
+    (id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode, status,
      sdk_session_id, total_token_usage, total_cost_usd, context_tokens, context_window,
      fast_mode, plan_mode_enabled, cleared_at, pinned_at, user_send_at, agent_kind,
      orca_role, parent_session_id, forked_at_message_id, worktree_path, extra_dirs,
      remote_host_id, provider_id, source, created_at, updated_at, agent_device_id, project_dir)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'active', NULL, 0, 0, 0, 0, ?, 0, NULL, NULL, NULL,
+    VALUES (?, ?, 'default', ?, ?, ?, ?, ?, 'active', NULL, 0, 0, 0, 0, ?, 0, NULL, NULL, NULL,
      ?, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(expectString(s.id, 'session.id'), expectString(s.title, 'session.title'),
       nullableString(s.workingDir), expectString(s.workspaceKind, 'session.workspaceKind'),
@@ -893,7 +1623,6 @@ function insertBotSession(db: Database.Database, s: Record<string, unknown>): vo
       expectNumber(s.updatedAt, 'session.updatedAt'), nullableString(s.agentDeviceId), nullableString(s.projectDir));
 }
 
-/** One isolated lane per (group, Bot); reuses an active lane instead of creating a second. */
 function botsCreateGroupLane(db: Database.Database, args: BotGroupsCreateLaneArgs): BotGroupsCreateLaneResult {
   const p = asRecord(args, 'bots.createGroupLane args');
   const botId = expectString(p.botId, 'botId');
@@ -920,7 +1649,6 @@ function botsCreateGroupLane(db: Database.Database, args: BotGroupsCreateLaneArg
     const replace = existing && existing.sessionId === p.replaceSessionId;
     if (existing && !replace) return { sessionId: existing.sessionId, created: false };
     if (existing) {
-      // The group's project folder changed on this computer: the lane moves with it.
       db.prepare('UPDATE bot_session_links SET archived_at = ? WHERE session_id = ?').run(createdAt, existing.sessionId);
       db.prepare(`UPDATE sessions SET status = 'archived' WHERE id = ? AND status = 'active'`)
         .run(existing.sessionId);
@@ -936,11 +1664,6 @@ function botsCreateGroupLane(db: Database.Database, args: BotGroupsCreateLaneArg
   })();
 }
 
-/**
- * One hidden IM channel lane per (Bot, route key); reuses an active lane instead
- * of creating a second. Unlike group lanes there is no member table: the
- * connection binding (owner-scoped setting) is the authority, checked by Main.
- */
 function botsCreateChannelLane(db: Database.Database, args: BotsCreateChannelLaneArgs): BotGroupsCreateLaneResult {
   const role = 'channel';
   const p = asRecord(args, 'bots.createChannelLane args');
@@ -963,6 +1686,11 @@ function botsCreateChannelLane(db: Database.Database, args: BotsCreateChannelLan
         AND s.source = 'bot' AND s.status = 'active'
       LIMIT 1`).get(botId, role, routeKey) as { sessionId: string } | undefined;
     if (existing) return { sessionId: existing.sessionId, created: false };
+    db.prepare(`UPDATE bot_session_links
+      SET archived_at = ?
+      WHERE bot_id = ? AND role = ? AND route_key = ? AND archived_at IS NULL
+        AND session_id IN (SELECT id FROM sessions WHERE status != 'active')`)
+      .run(createdAt, botId, role, routeKey);
     insertBotSession(db, s);
     db.prepare(`INSERT INTO bot_session_links
       (id, bot_id, session_id, profile_version, role, route_key, created_at, archived_at)
@@ -974,11 +1702,7 @@ function botsCreateChannelLane(db: Database.Database, args: BotsCreateChannelLan
   })();
 }
 
-/**
- * A private-chat topic lane (`role = 'thread'`). The root must be a visible user or
- * companion message in this Bot's current canonical Chat; one lane per root.
- */
-function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneArgs): BotGroupsCreateLaneResult {
+function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneArgs, assertCommit?: () => void): BotGroupsCreateLaneResult & { anchorCreated?: boolean } {
   const p = asRecord(args, 'bots.createThreadLane args');
   const botId = expectString(p.botId, 'botId');
   const routeKey = expectString(p.routeKey, 'routeKey');
@@ -990,24 +1714,55 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
   const createdAt = expectNumber(s.createdAt, 'session.createdAt');
   if (expectString(s.source, 'session.source') !== 'bot') throw new Error('Thread lane must be a Bot session');
   return db.transaction(() => {
+    if (args.caller && !assertCommit) {
+      throw Object.assign(new Error('Private conversation writer is unavailable'), { code: 'PERMISSION_DENIED' });
+    }
+    if (args.caller) assertCommit?.();
+    const authority = args.caller
+      ? db.prepare(botDmThreadAuthoritySql).get(args.caller.sessionId) as BotDmThreadAuthority | undefined
+      : undefined;
+    if (args.caller && (!authority || authority.botId !== botId || authority.rootSessionId !== rootSessionId ||
+        authority.clearedAt !== args.caller.clearedAt)) {
+      throw Object.assign(new Error('Private conversation authority changed'), { code: 'PERMISSION_DENIED' });
+    }
     const profile = db.prepare('SELECT status, current_version AS version FROM bot_profiles WHERE id = ?')
       .get(botId) as { status: string; version: number } | undefined;
     if (!profile || profile.status !== 'active') {
       throw Object.assign(new Error('伙伴当前不可用'), { code: 'BOT_UNAVAILABLE' });
     }
+    let anchorCreated = false;
+    if (args.anchor) {
+      if (!authority) throw new Error('Private topic anchor requires caller authority');
+      const content = JSON.stringify(args.anchor.summary);
+      const saved = db.prepare('SELECT role, content FROM messages WHERE session_id = ? AND client_id = ?')
+        .get(rootSessionId, rootClientId) as { role: string; content: string } | undefined;
+      if (saved && (saved.role !== 'assistant' || saved.content !== content)) {
+        throw Object.assign(new Error('Idempotency key already used for a different summary'), { code: 'IDEMPOTENCY_CONFLICT' });
+      }
+      if (!saved) {
+        const knownTopic = db.prepare(`SELECT 1 FROM bot_session_links WHERE bot_id = ? AND route_key = ?
+          AND role = 'thread' LIMIT 1`).get(botId, routeKey);
+        if (knownTopic) throw Object.assign(new Error('原消息已不在私聊里'), { code: 'ROOT_UNAVAILABLE' });
+        const anchor = messageInsert(db, { sessionId: rootSessionId, id: args.anchor.id, clientId: rootClientId,
+          role: 'assistant', content, createdAt, agentMeta: JSON.stringify({ turnCompleted: true }) });
+        anchorCreated = anchor.changes === 1;
+      }
+    }
     const root = db.prepare(`SELECT 1 FROM messages m
       INNER JOIN bot_session_links l ON l.session_id = m.session_id
       INNER JOIN sessions s ON s.id = m.session_id
-      WHERE m.session_id = ? AND m.client_id = ? AND m.role IN ('user', 'assistant') AND m.rewind_at IS NULL
+      WHERE m.session_id = ? AND m.client_id = ? AND ${botDmThreadAnchorVisibleSql('m')}
         AND l.bot_id = ? AND l.role = 'canonical' AND l.archived_at IS NULL
         AND s.source = 'bot' AND s.status = 'active'
-      LIMIT 1`).get(rootSessionId, rootClientId, botId);
+        AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
+        AND (? = 0 OR s.remote_host_id IS NULL)
+      LIMIT 1`).get(rootSessionId, rootClientId, botId, Number(!!authority));
     if (!root) throw Object.assign(new Error('原消息已不在私聊里'), { code: 'ROOT_UNAVAILABLE' });
     const existing = db.prepare(`SELECT l.session_id AS sessionId FROM bot_session_links l
       INNER JOIN sessions s ON s.id = l.session_id
       WHERE l.bot_id = ? AND l.role = 'thread' AND l.route_key = ? AND l.archived_at IS NULL
-        AND s.source = 'bot' AND s.status = 'active'
-      LIMIT 1`).get(botId, routeKey) as { sessionId: string } | undefined;
+        AND s.source = 'bot' AND s.status = 'active' AND (? = 0 OR s.remote_host_id IS NULL)
+      LIMIT 1`).get(botId, routeKey, Number(!!authority)) as { sessionId: string } | undefined;
     if (existing) return { sessionId: existing.sessionId, created: false };
     insertBotSession(db, s);
     db.prepare(`INSERT INTO bot_session_links
@@ -1015,12 +1770,12 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
       VALUES (?, ?, ?, ?, 'thread', ?, ?, NULL)`)
       .run(`${botId}:${sessionId}`, botId, sessionId, profile.version, routeKey, createdAt);
     const permission = botsReconcileLanePermission(db, { sessionId });
-    return { sessionId, created: true,
+    if (args.caller) assertCommit?.();
+    return { sessionId, created: true, ...(anchorCreated ? { anchorCreated } : {}),
       ...(permission.canonicalSessionId ? { permissionRepairCanonicalSessionId: permission.canonicalSessionId } : {}) };
-  })();
+  }).immediate();
 }
 
-/** Archive IM channel lanes (link + session) by exact route key or connection prefix. */
 function botsArchiveChannelLanes(
   db: Database.Database,
   args: BotsArchiveChannelLanesArgs,
@@ -1119,121 +1874,6 @@ function tableColumns(db: Database.Database, table: string): Set<string> {
   return new Set(rows.map((row) => row.name));
 }
 
-/**
- * Keep the other teammate's records when this profile row goes away.
- * Delegation targets are foreign keys; null them before delete so cascade cannot
- * remove the requester's task. Direct messages are address text, not profile keys.
- */
-function botsPersistSessionPermission(
-  db: Database.Database,
-  args: unknown,
-): { updated: boolean } {
-  const p = asRecord(args, 'bots.persistSessionPermission args');
-  const sessionId = expectString(p.sessionId, 'sessionId');
-  const mode = expectString(p.mode, 'mode');
-  if (!['ask', 'default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'].includes(mode)) {
-    throw Object.assign(new Error('invalid permission mode'), { code: 'INVALID_PARAMS' });
-  }
-  const profilePermission = mode === 'bypassPermissions' ? 'trusted' : mode === 'auto' ? 'auto' : mode === 'ask' ? 'ask' : null;
-  return db.transaction(() => {
-    const session = db.prepare('SELECT id FROM sessions WHERE id = ?').get(sessionId);
-    if (!session) return { updated: false };
-    if (!profilePermission) {
-      db.prepare('UPDATE sessions SET permission_mode = ?, updated_at = ? WHERE id = ?')
-        .run(mode, Date.now(), sessionId);
-      return { updated: true };
-    }
-    const link = db.prepare(`SELECT bot_id AS botId FROM bot_session_links
-      WHERE session_id = ? AND role IN ('canonical', 'channel', 'group', 'thread', 'routine')
-        AND archived_at IS NULL`).get(sessionId) as { botId: string } | undefined;
-    if (link) {
-      const profile = db.prepare('SELECT current_version AS version FROM bot_profiles WHERE id = ?')
-        .get(link.botId) as { version: number } | undefined;
-      const version = profile
-        ? db.prepare('SELECT capabilities_json AS json FROM bot_profile_versions WHERE bot_id = ? AND version = ?')
-          .get(link.botId, profile.version) as { json: string } | undefined
-        : undefined;
-      if (!profile || !version) {
-        throw Object.assign(new Error('Bot profile version missing'), { code: 'PRECONDITION_FAILED' });
-      }
-      let config: Record<string, unknown>;
-      try {
-        const parsed = JSON.parse(version.json) as unknown;
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('unreadable');
-        config = parsed as Record<string, unknown>;
-      } catch {
-        throw Object.assign(new Error('Bot profile capabilities are unreadable'), { code: 'PRECONDITION_FAILED' });
-      }
-      if (config.permissions !== profilePermission) {
-        const next = JSON.stringify({ ...config, permissions: profilePermission });
-        const changed = db.prepare(`UPDATE bot_profile_versions SET capabilities_json = ?
-          WHERE bot_id = ? AND version = ? AND capabilities_json = ?`).run(next, link.botId, profile.version, version.json);
-        if (changed.changes !== 1) {
-          throw Object.assign(new Error('Bot profile changed while saving permission'), { code: 'PRECONDITION_FAILED' });
-        }
-      }
-    }
-    if (link) {
-      db.prepare(`UPDATE sessions SET permission_mode = ?, updated_at = ? WHERE source = 'bot' AND status = 'active' AND id IN
-        (SELECT session_id FROM bot_session_links WHERE bot_id = ?
-          AND role IN ('canonical', 'group', 'channel', 'thread', 'routine') AND archived_at IS NULL)`)
-        .run(mode, Date.now(), link.botId);
-    } else {
-      db.prepare('UPDATE sessions SET permission_mode = ?, updated_at = ? WHERE id = ?')
-        .run(mode, Date.now(), sessionId);
-    }
-    return { updated: true };
-  })();
-}
-
-/** Repair conflicting Bot snapshots from the active canonical Chat, not the widest lane. */
-function botsReconcileLanePermission(db: Database.Database, args: unknown): { mode: string | null; changed: boolean; canonicalSessionId?: string } {
-  const sessionId = expectString(asRecord(args, 'args').sessionId, 'sessionId');
-  return db.transaction(() => {
-    const row = db.prepare(`SELECT v.capabilities_json AS json, l.bot_id AS botId, l.role,
-        s.permission_mode AS previousMode FROM bot_session_links l
-      JOIN sessions s ON s.id = l.session_id
-      JOIN bot_profiles p ON p.id = l.bot_id
-      LEFT JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version
-      WHERE l.session_id = ? AND l.role IN ('canonical', 'channel', 'group', 'thread', 'routine') AND l.archived_at IS NULL
-        AND s.source = 'bot' AND s.status = 'active' AND p.status = 'active'`).get(sessionId) as
-      { json: string | null; botId: string; role: string; previousMode: string } | undefined;
-    if (!row) return { mode: null, changed: false };
-    let parsed: unknown;
-    try { parsed = typeof row.json === 'string' ? JSON.parse(row.json) : null; }
-    catch { parsed = null; }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw Object.assign(new Error('Bot profile capabilities are unreadable'), { code: 'PRECONDITION_FAILED' });
-    }
-    const config = parsed as Record<string, unknown>;
-    const canonical = db.prepare(`SELECT s.id, s.permission_mode AS mode FROM bot_session_links l
-      JOIN sessions s ON s.id = l.session_id
-      WHERE l.bot_id = ? AND l.role = 'canonical' AND l.archived_at IS NULL
-        AND s.source = 'bot' AND s.status = 'active'`).get(row.botId) as { id: string; mode: string } | undefined;
-    if (canonical && ['ask', 'auto', 'bypassPermissions'].includes(canonical.mode)) {
-      const permission = canonical.mode === 'bypassPermissions' ? 'trusted' : canonical.mode;
-      const staleLane = db.prepare(`SELECT 1 FROM bot_session_links l JOIN sessions s ON s.id = l.session_id
-        WHERE l.bot_id = ? AND l.role IN ('channel', 'group', 'thread', 'routine') AND l.archived_at IS NULL
-          AND s.source = 'bot' AND s.status = 'active' AND s.permission_mode != ? LIMIT 1`)
-        .get(row.botId, canonical.mode);
-      if (config.permissions !== permission || staleLane) {
-        // The read and cascade share this transaction: a later explicit tightening
-        // cannot be undone by an earlier snapshot. Preserve all other capabilities.
-        botsPersistSessionPermission(db, { sessionId: canonical.id, mode: canonical.mode });
-        return { mode: canonical.mode, changed: row.previousMode !== canonical.mode, canonicalSessionId: canonical.id };
-      }
-      return { mode: canonical.mode, changed: false };
-    }
-    // Legacy session-only modes have no Profile equivalent. Do not convert them
-    // implicitly; lanes retain the configured Profile when no three-way mode exists.
-    if (row.role === 'canonical') return { mode: null, changed: false };
-    const mode = config.permissions === 'trusted' ? 'bypassPermissions' : config.permissions === 'auto' ? 'auto' : 'ask';
-    const changed = db.prepare('UPDATE sessions SET permission_mode = ?, updated_at = ? WHERE id = ? AND permission_mode != ?')
-      .run(mode, Date.now(), sessionId, mode).changes > 0;
-    return { mode, changed };
-  })();
-}
-
 function detachSharedHistoryForProfileDeletion(db: Database.Database, botId: string): void {
   const delegationColumns = tableColumns(db, 'bot_delegations');
   if (delegationColumns.has('target_bot_id')) {
@@ -1259,7 +1899,12 @@ function detachSharedHistoryForProfileDeletion(db: Database.Database, botId: str
 function botsDeleteProfile(
   db: Database.Database,
   args: unknown,
-): { sessionIds: string[]; status: 'archived' | 'deleted' } {
+  assertCommit?: () => void,
+): {
+  sessionIds: string[];
+  status: 'archived' | 'deleted';
+  sessionStates: Array<{ id: string; status: 'archived' | 'deleted'; source: string }>;
+} {
   const p = asRecord(args, 'bots.deleteProfile args');
   const botId = expectString(p.botId, 'botId');
   const sessionIds = [...new Set(expectArray(p.sessionIds, 'sessionIds').map((value, index) =>
@@ -1273,8 +1918,12 @@ function botsDeleteProfile(
   const projectSessionIds = [...new Set((p.projectSessionIds === undefined ? [] : expectArray(p.projectSessionIds, 'projectSessionIds'))
     .map((value, index) => expectString(value, `projectSessionIds.${index}`)))]
     .filter((id) => !sessionIds.includes(id));
+  const preserveProjectSessions = p.preserveProjectSessions === true;
+  const oldProjectDir = typeof p.oldProjectDir === 'string' && p.oldProjectDir.trim() ? p.oldProjectDir : undefined;
+  const retainedProjectDir = typeof p.retainedProjectDir === 'string' && p.retainedProjectDir.trim() ? p.retainedProjectDir : undefined;
   const status: 'archived' | 'deleted' = keepTaskHistory ? 'archived' : 'deleted';
-  return db.transaction(() => {
+  const transaction = db.transaction(() => {
+    assertCommit?.();
     const profile = db.prepare('SELECT status FROM bot_profiles WHERE id = ?').get(botId) as
       { status: string }
       | undefined;
@@ -1284,8 +1933,6 @@ function botsDeleteProfile(
       { code: 'PRECONDITION_FAILED' },
     );
 
-    // Profile foreign keys cascade into delegations that target this Bot.
-    // Detach those references first; direct-message rows are not profile keys.
     detachSharedHistoryForProfileDeletion(db, botId);
 
     const allSessionIds = [...new Set(sessionIds)];
@@ -1301,9 +1948,6 @@ function botsDeleteProfile(
         new Error('只能分离属于该 Bot 的任务'),
         { code: 'PRECONDITION_FAILED' },
       );
-      // Group-chat lanes and IM channel lanes hold only hidden channel turns;
-      // they are never kept as standalone task history. The group / IM chat
-      // keeps what was said.
       const hasLinkRoles = tableColumns(db, 'bot_session_links').has('role');
       if (hasLinkRoles) {
         db.prepare(`UPDATE sessions SET status = 'deleted', updated_at = ?
@@ -1311,20 +1955,90 @@ function botsDeleteProfile(
             (SELECT session_id FROM bot_session_links WHERE bot_id = ? AND role IN ('group', 'channel'))`)
           .run(at, ...sessionIds, botId);
       }
-      db.prepare(`UPDATE sessions SET source = 'desktop', status = ?, updated_at = ?
-        WHERE source = 'bot' AND id IN (${placeholders})${hasLinkRoles ? ` AND id NOT IN
-          (SELECT session_id FROM bot_session_links WHERE bot_id = ? AND role IN ('group', 'channel'))` : ''}`)
-        .run(status, at, ...sessionIds, ...(hasLinkRoles ? [botId] : []));
+      if (keepTaskHistory) {
+        const messageColumns = tableColumns(db, 'messages');
+        const canVerifyOpening = hasLinkRoles
+          && ['role', 'client_id', 'agent_kind', 'agent_meta', 'content'].every(column => messageColumns.has(column));
+        const lifecycleColumns = tableColumns(db, 'bot_lifecycle_events');
+        const archivedCanonical = ['bot_id', 'session_id', 'event_type'].every(column => lifecycleColumns.has(column))
+          ? ` OR (opening_link.role = 'history' AND EXISTS
+              (SELECT 1 FROM bot_lifecycle_events opening_archive
+                WHERE opening_archive.bot_id = opening_link.bot_id
+                  AND opening_archive.session_id = sessions.id AND opening_archive.event_type = 'archived'))`
+          : '';
+        const meta = "CASE WHEN json_valid(messages.agent_meta) THEN messages.agent_meta ELSE '{}' END";
+        const openingOnly = canVerifyOpening ? ` AND NOT COALESCE(
+          messages.role = 'assistant' AND messages.agent_kind IS NULL
+          AND json_type(${meta}, '$.botOpening.invitationId') = 'text'
+          AND length(json_extract(${meta}, '$.botOpening.invitationId')) > 0
+          AND messages.client_id = 'bot-opening:' || json_extract(${meta}, '$.botOpening.invitationId')
+          AND messages.content = json_extract(${meta}, '$.botOpening.text')
+          AND EXISTS (SELECT 1 FROM bot_session_links opening_link
+            WHERE opening_link.session_id = sessions.id AND opening_link.bot_id = ?
+              AND (opening_link.role = 'canonical'${archivedCanonical})
+              AND opening_link.bot_id = json_extract(${meta}, '$.botOpening.botId')), 0)` : '';
+        const hasInteraction = `(sessions.user_send_at IS NOT NULL OR EXISTS
+          (SELECT 1 FROM messages WHERE messages.session_id = sessions.id${openingOnly}))`;
+        db.prepare(`UPDATE sessions
+          SET source = CASE WHEN ${hasInteraction} THEN 'desktop' ELSE sessions.source END,
+              status = CASE WHEN ${hasInteraction} THEN 'archived' ELSE 'deleted' END,
+              updated_at = ?
+          WHERE source = 'bot' AND id IN (${placeholders})${hasLinkRoles ? ` AND id NOT IN
+            (SELECT session_id FROM bot_session_links WHERE bot_id = ? AND role IN ('group', 'channel'))` : ''}`)
+          .run(...(canVerifyOpening ? [botId, botId] : []), at, ...sessionIds, ...(hasLinkRoles ? [botId] : []));
+      } else {
+        db.prepare(`UPDATE sessions SET source = 'desktop', status = ?, updated_at = ?
+          WHERE source = 'bot' AND id IN (${placeholders})${hasLinkRoles ? ` AND id NOT IN
+            (SELECT session_id FROM bot_session_links WHERE bot_id = ? AND role IN ('group', 'channel'))` : ''}`)
+          .run(status, at, ...sessionIds, ...(hasLinkRoles ? [botId] : []));
+      }
     }
-    // The teammate's project goes with it: its other tasks follow the same keep-or-delete choice.
     let projectChanged: string[] = [];
-    if (projectSessionIds.length > 0) {
+    if (projectSessionIds.length > 0 && !preserveProjectSessions) {
       const placeholders = projectSessionIds.map(() => '?').join(',');
       projectChanged = (db.prepare(`SELECT id FROM sessions WHERE status != 'deleted' AND id IN (${placeholders})`)
         .all(...projectSessionIds) as Array<{ id: string }>).map((row) => row.id);
       if (projectChanged.length > 0) {
         db.prepare(`UPDATE sessions SET status = ?, updated_at = ? WHERE id IN (${projectChanged.map(() => '?').join(',')})`)
           .run(status, at, ...projectChanged);
+      }
+    }
+    if (oldProjectDir && retainedProjectDir && oldProjectDir !== retainedProjectDir) {
+      const relocatedIds = [...allSessionIds, ...projectSessionIds];
+      if (relocatedIds.length > 0) {
+        const placeholders = relocatedIds.map(() => '?').join(',');
+        const hasProjectDir = tableColumns(db, 'sessions').has('project_dir');
+        const oldNormalized = normalizeWorkingDirForStorage(oldProjectDir)!;
+        const retainedNormalized = normalizeWorkingDirForStorage(retainedProjectDir)!;
+        const rewriteDir = (value: string | null | undefined): string | null => {
+          const normalized = normalizeWorkingDirForStorage(value);
+          if (normalized === null) return null;
+          if (workingDirEquals(normalized, oldNormalized)) return retainedNormalized;
+          if (normalized[oldNormalized.length] === '/'
+            && workingDirEquals(normalized.slice(0, oldNormalized.length), oldNormalized)) {
+            return `${retainedNormalized}${normalized.slice(oldNormalized.length)}`;
+          }
+          return null;
+        };
+        const rows = db.prepare(
+          hasProjectDir
+            ? `SELECT id, working_dir, project_dir FROM sessions WHERE id IN (${placeholders})`
+            : `SELECT id, working_dir FROM sessions WHERE id IN (${placeholders})`,
+        ).all(...relocatedIds) as Array<{ id: string; working_dir: string | null; project_dir?: string | null }>;
+        for (const row of rows) {
+          const nextWorkingDir = rewriteDir(row.working_dir);
+          const nextProjectDir = hasProjectDir ? rewriteDir(row.project_dir) : null;
+          if (nextWorkingDir !== null && nextProjectDir !== null) {
+            db.prepare('UPDATE sessions SET working_dir = ?, project_dir = ?, updated_at = ? WHERE id = ?')
+              .run(nextWorkingDir, nextProjectDir, at, row.id);
+          } else if (nextWorkingDir !== null) {
+            db.prepare('UPDATE sessions SET working_dir = ?, updated_at = ? WHERE id = ?')
+              .run(nextWorkingDir, at, row.id);
+          } else if (nextProjectDir !== null) {
+            db.prepare('UPDATE sessions SET project_dir = ?, updated_at = ? WHERE id = ?')
+              .run(nextProjectDir, at, row.id);
+          }
+        }
       }
     }
 
@@ -1334,19 +2048,31 @@ function botsDeleteProfile(
       "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'media_refs'",
     ).get());
     if (hasMediaRefs) {
-      // The profile row and its private avatar reference are one deletion unit.
-      // A process crash can no longer leave user-owned media permanently pinned.
       db.prepare("DELETE FROM media_refs WHERE ref_kind = 'bot-avatar' AND ref_id = ?")
         .run(botId);
     }
-    const deleted = db.prepare("DELETE FROM bot_profiles WHERE id = ? AND status = 'archived'")
-      .run(botId);
+    const removeProfile = db.prepare("DELETE FROM bot_profiles WHERE id = ? AND status = 'archived'");
+    assertCommit?.();
+    const deleted = removeProfile.run(botId);
     if (deleted.changes !== 1) throw Object.assign(
       new Error('Bot 生命周期已被另一处操作更新'),
       { code: 'PRECONDITION_FAILED' },
     );
-    return { sessionIds: [...allSessionIds, ...projectChanged], status };
-  })();
+    const changed = [...allSessionIds, ...projectChanged];
+    const stateById = new Map(
+      (changed.length === 0
+        ? []
+        : db.prepare(
+          `SELECT id, status, source FROM sessions WHERE id IN (${changed.map(() => '?').join(',')})`,
+        ).all(...changed) as Array<{ id: string; status: 'archived' | 'deleted'; source: string }>
+      ).map((row) => [row.id, row]),
+    );
+    const sessionStates = changed
+      .map((id) => stateById.get(id))
+      .filter((row): row is { id: string; status: 'archived' | 'deleted'; source: string } => Boolean(row));
+    return { sessionIds: changed, status, sessionStates };
+  });
+  return assertCommit ? transaction.immediate() : transaction();
 }
 
 function skillUsageApplyMutation(db: Database.Database, args: unknown): void {
@@ -1489,7 +2215,6 @@ function skillUsageApplyMutation(db: Database.Database, args: unknown): void {
   throw invalidArgs(`unknown skill usage mutation: ${kind}`);
 }
 
-/** Remove every stale startup binding as one all-or-nothing repair. */
 function imDeleteBindings(db: Database.Database, args: unknown): void {
   const payload = asRecord(args, 'im.deleteBindings args');
   const identities = expectArray(payload.identities, 'identities').map((raw, index) => {
@@ -1518,11 +2243,6 @@ function imDeleteBindings(db: Database.Database, args: unknown): void {
   transaction();
 }
 
-/**
- * IM takeover replacement must not expose the delete-before-insert gap: if
- * the insert fails, SQLite restores both the previous target owner and this
- * identity's previous target.
- */
 function imReplaceBinding(db: Database.Database, args: unknown): void {
   const payload = asRecord(args, 'im.replaceBinding args');
   const channel = expectString(payload.channel, 'channel');
@@ -1556,7 +2276,6 @@ function imReplaceBinding(db: Database.Database, args: unknown): void {
   transaction();
 }
 
-/** 清失效停泊 id 与改写交接边界必须同成同败,防止重启后重建出错误 pending。 */
 function sessionAgentSwitchFallback(db: Database.Database, args: unknown): void {
   const payload = asRecord(args, 'session.agentSwitchFallback args');
   const sessionId = expectString(payload.sessionId, 'sessionId');
@@ -1565,7 +2284,7 @@ function sessionAgentSwitchFallback(db: Database.Database, args: unknown): void 
   const updatedAt = expectNumber(payload.updatedAt, 'updatedAt');
   const transaction = db.transaction(() => {
     const sessionResult = db.prepare(
-      'UPDATE sessions SET sdk_session_id = NULL, updated_at = ? WHERE id = ?',
+      'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ? WHERE id = ?',
     ).run(updatedAt, sessionId);
     if (sessionResult.changes !== 1) {
       throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });
@@ -1582,8 +2301,36 @@ function sessionAgentSwitchFallback(db: Database.Database, args: unknown): void 
   transaction();
 }
 
-/** 同一任务换干净原生会话：清 SDK/旧用量 + 追加隐藏 context_rebuild，不改可见消息。 */
-function contextRebuild(db: Database.Database, args: unknown): void {
+function sessionAgentSwitchWithBoundary(db: Database.Database, args: unknown, assertCommit?: () => void): void {
+  const payload = asRecord(args, 'session.agentSwitchWithBoundary args');
+  const sessionId = expectString(payload.sessionId, 'sessionId');
+  const row = asRecord(payload.row, 'row');
+  const rowSql = expectString(row.sql, 'row.sql');
+  if (!Array.isArray(row.params)) throw Object.assign(new Error('row.params must be an array'), { code: 'INVALID_PARAMS' });
+  const rowParams = row.params as unknown[];
+  if (!/^update "sessions" set /.test(rowSql) || !rowSql.endsWith(' where "sessions"."id" = ?') || rowParams[rowParams.length - 1] !== sessionId) {
+    throw Object.assign(new Error('Agent switch row must update only its own session'), { code: 'INVALID_PARAMS' });
+  }
+  const boundary = asRecord(payload.boundary, 'boundary');
+  const boundaryId = expectString(boundary.id, 'boundary.id');
+  const boundaryClientId = expectString(boundary.clientId, 'boundary.clientId');
+  const boundaryContent = expectString(boundary.content, 'boundary.content');
+  const boundaryCreatedAt = expectNumber(boundary.createdAt, 'boundary.createdAt');
+  const transaction = db.transaction(() => {
+    assertCommit?.();
+    if (db.prepare(rowSql).run(...rowParams).changes !== 1) {
+      throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });
+    }
+    db.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at) VALUES (?, ?, ?, 'agent_switch', ?, NULL, NULL, NULL, ?)",
+    ).run(boundaryId, boundaryClientId, sessionId, boundaryContent, boundaryCreatedAt);
+    db.prepare('UPDATE sessions SET list_message_count = list_message_count + 1 WHERE id = ?').run(sessionId);
+    assertCommit?.();
+  });
+  return assertCommit ? transaction.immediate() : transaction();
+}
+
+function contextRebuild(db: Database.Database, args: unknown, assertCommit?: () => void): { updatedAt: number; reused?: true } | undefined {
   const payload = asRecord(args, 'context.rebuild args');
   const sessionId = expectString(payload.sessionId, 'sessionId');
   const markerId = expectString(payload.markerId, 'markerId');
@@ -1596,34 +2343,45 @@ function contextRebuild(db: Database.Database, args: unknown): void {
       ? null
       : expectNumber(payload.expectedClearedAt, 'expectedClearedAt');
   const transaction = db.transaction(() => {
-    const replacement = payload.replacementRoute === undefined
-      ? null : asRecord(payload.replacementRoute, 'replacementRoute');
-    const sessionResult = replacement
-      ? db.prepare(
-          'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL, model = ?, provider_id = ?, effort = COALESCE(?, effort), fast_mode = ? WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1) AND sdk_session_id = ? AND status != ?',
-        ).run(updatedAt, expectString(replacement.model, 'replacementRoute.model'),
-          nullableString(replacement.providerId), nullableString(replacement.effort),
-          fastModeToStorage(replacement.fastMode), sessionId, expectedClearedAt,
-          expectString(replacement.expectedSdkSessionId, 'replacementRoute.expectedSdkSessionId'), 'deleted')
-      : payload.expectedSdkSessionId !== undefined
+    assertCommit?.();
+    let timestamp = markerCreatedAt;
+    if (payload.manualAcp !== undefined) {
+      const condition = asRecord(payload.manualAcp, 'manualAcp');
+      const outcome = applyManualAcpRebuild(db, sessionId, condition.sdkSessionId, expectedClearedAt, Math.max(markerCreatedAt, updatedAt));
+      if (outcome.reused) return outcome;
+      timestamp = outcome.updatedAt;
+    } else {
+      const replacement = payload.replacementRoute === undefined
+        ? null : asRecord(payload.replacementRoute, 'replacementRoute');
+      const sessionResult = replacement
         ? db.prepare(
-            'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1) AND sdk_session_id = ? AND status != ?',
-          ).run(updatedAt, sessionId, expectedClearedAt, expectString(payload.expectedSdkSessionId, 'expectedSdkSessionId'), 'deleted')
-      : db.prepare(
-          'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1)',
-        ).run(updatedAt, sessionId, expectedClearedAt);
-    if (sessionResult.changes !== 1) {
-      throw Object.assign(new Error(`Session missing or clear-boundary changed: ${sessionId}`), {
-        code: 'PRECONDITION_FAILED',
-      });
+            'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL, model = ?, provider_id = ?, effort = COALESCE(?, effort), fast_mode = ? WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1) AND sdk_session_id = ? AND status != ?',
+          ).run(updatedAt, expectString(replacement.model, 'replacementRoute.model'),
+            nullableString(replacement.providerId), nullableString(replacement.effort),
+            fastModeToStorage(replacement.fastMode), sessionId, expectedClearedAt,
+            expectString(replacement.expectedSdkSessionId, 'replacementRoute.expectedSdkSessionId'), 'deleted')
+        : payload.expectedSdkSessionId !== undefined
+          ? db.prepare(
+              'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1) AND sdk_session_id = ? AND status != ?',
+            ).run(updatedAt, sessionId, expectedClearedAt, expectString(payload.expectedSdkSessionId, 'expectedSdkSessionId'), 'deleted')
+        : db.prepare(
+            'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1)',
+          ).run(updatedAt, sessionId, expectedClearedAt);
+      if (sessionResult.changes !== 1) {
+        throw Object.assign(new Error(`Session missing or clear-boundary changed: ${sessionId}`), {
+          code: 'PRECONDITION_FAILED',
+        });
+      }
     }
-    // 只追加新边界。删掉更早的 context_rebuild 会让 fork 在「A 重建 → 切 B → B 再重建」
-    // 后误把 A 重建前的消息接到 A 重建后的 SDK session。
     db.prepare(
       "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?)",
-    ).run(markerId, markerClientId, sessionId, markerContent, markerCreatedAt, markerCreatedAt);
+    ).run(markerId, markerClientId, sessionId, markerContent, timestamp, timestamp);
+    if (payload.manualAcp !== undefined) {
+      assertCommit?.();
+      return { updatedAt: timestamp };
+    }
   });
-  transaction();
+  return payload.manualAcp !== undefined ? transaction.immediate() : transaction();
 }
 
 function messageInsert(db: Database.Database, args: unknown): { changes: number } {
@@ -1644,8 +2402,6 @@ function messageInsert(db: Database.Database, args: unknown): { changes: number 
       : expectNumber(payload.expectedClearBoundaryMs, 'expectedClearBoundaryMs');
   const transaction = db.transaction(() => {
     let changes = 0;
-    // The preflight read in Main can race with a user send. Keep the opening
-    // admission in this transaction, ignoring hidden legacy synthetic trigger rows.
     if (payload.requireNoUserMessage === true && (!payload.publication || payload.publication === 'publish')) {
       const userRows = db
         .prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'user'")
@@ -1656,18 +2412,23 @@ function messageInsert(db: Database.Database, args: unknown): { changes: number 
         });
       }
     }
-    // Connection-local stages never enter history, counts or persistent FTS.
-    // SQLite discards them automatically when this worker exits.
     if (payload.publication) {
       db.exec('CREATE TEMP TABLE IF NOT EXISTS cindy_pending_message_publications (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER NOT NULL)');
     }
     if (payload.publication === 'publish') {
+      if (payload.publicationGuard !== undefined) {
+        const guard = asRecord(payload.publicationGuard, 'publicationGuard');
+        const nativeId = guard.sdkSessionId === null ? null : expectString(guard.sdkSessionId, 'publicationGuard.sdkSessionId');
+        const matches = db.prepare(
+          "SELECT 1 FROM sessions WHERE id = ? AND status NOT IN ('deleted', 'archived') AND sdk_session_id IS ? AND cleared_at IS ?",
+        ).get(sessionId, nativeId, nullableNumber(guard.clearedAt));
+        if (!matches) return { changes: 0 };
+      }
       changes = db.prepare(
         'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at) SELECT id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at FROM temp.cindy_pending_message_publications WHERE id = ? AND session_id = ? AND client_id = ?',
       ).run(id, sessionId, clientId).changes;
       if (changes > 0) db.prepare('DELETE FROM temp.cindy_pending_message_publications WHERE id = ? AND session_id = ?').run(id, sessionId);
     } else if (payload.publication === 'rollback') {
-      // CAS the complete published row; never remove a replacement or edited row.
       changes = db.prepare(
         'DELETE FROM messages WHERE id = ? AND session_id = ? AND client_id = ? AND role = ? AND content = ? AND tool_use_id IS ? AND agent_meta IS ? AND agent_kind IS ? AND created_at = ? AND rewind_at IS NULL',
       ).run(id, sessionId, clientId, role, content, toolUseId, agentMeta, agentKind, createdAt).changes;
@@ -1715,12 +2476,17 @@ function messageInsert(db: Database.Database, args: unknown): { changes: number 
         .changes;
     }
     if (changes > 0 && (!payload.publication || payload.publication === 'publish' || payload.publication === 'rollback')) {
+      const rollback = payload.publication === 'rollback';
       if (role === 'user' || role === 'assistant') {
-        db.prepare(
-          'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
+        db.prepare(rollback
+          ? 'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?'
+          : 'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = list_message_count + 1 WHERE id = ?',
         ).run(sessionId);
       } else {
-        db.prepare('UPDATE sessions SET list_message_count = NULL WHERE id = ?').run(sessionId);
+        db.prepare(rollback
+          ? 'UPDATE sessions SET list_message_count = NULL WHERE id = ?'
+          : 'UPDATE sessions SET list_message_count = list_message_count + 1 WHERE id = ?',
+        ).run(sessionId);
       }
     }
     return { changes };
@@ -1792,7 +2558,13 @@ function messageLeaseMutate(db: Database.Database, args: unknown): { changes: nu
       });
     }
     if (changes > 0) {
-      db.prepare('UPDATE sessions SET list_message_count = NULL WHERE id = ?').run(sessionId);
+      if (op === 'insert') {
+        db.prepare('UPDATE sessions SET list_message_count = list_message_count + ? WHERE id = ?').run(changes, sessionId);
+      } else {
+        db.prepare(
+          'UPDATE sessions SET list_message_count = CASE WHEN list_message_count >= ? THEN list_message_count - ? END WHERE id = ?',
+        ).run(changes, changes, sessionId);
+      }
     }
     return { changes };
   });
@@ -1831,14 +2603,8 @@ function messageRewindUserAfterClear(
   return transaction();
 }
 
-/** 每次最多沿 idx_messages_rewind_at 扫这么多条隐藏行，扫描量与命中数无关。 */
 const PURGE_REWOUND_SCAN_WINDOW = 500;
 
-/**
- * 只删能证明从未送达模型的调度提示：没有派发时写入的 executionModel，且同会话里
- * 没有别的行共用同一个 rewind_at。用户手动回退会给提示和其后所有消息盖同一个时间戳，
- * 所以那种墓碑不会落单。cursor 是上一窗口的末尾 rewind_at，null 表示扫完。
- */
 function messagePurgeRewoundSchedulerPrompts(
   db: Database.Database,
   args: unknown,
@@ -1864,7 +2630,6 @@ function messagePurgeRewoundSchedulerPrompts(
     const windowEnd = window[window.length - 1].rewindAt;
     const exhausted = window.length < PURGE_REWOUND_SCAN_WINDOW;
     const rows = db.prepare(selectSql).all(cursor, windowEnd, limit) as Array<{ id: string; sessionId: string }>;
-    // A full page may hide more matches in this window; rescan it before moving on.
     const nextCursor = rows.length === limit ? cursor : exhausted ? null : windowEnd;
     if (rows.length === 0) return { deleted: 0, sessionIds: [] as string[], cursor: nextCursor };
     const remove = db.prepare(
@@ -1881,7 +2646,6 @@ function messagePurgeRewoundSchedulerPrompts(
   return transaction();
 }
 
-/** 一轮消息内容清除 + 原生上下文失效 + 隐藏重建标记，三者同成同败。 */
 function messageDelete(
   db: Database.Database,
   args: unknown,
@@ -1931,6 +2695,14 @@ function messageDelete(
       })();
 
   const transaction = db.transaction(() => {
+    const scoped = payload.requestedClientId !== undefined;
+    const hashTool = (tool: string) => createHash('sha256').update(tool).digest('hex');
+    const proof = scoped ? planMessageDelete(db, sessionId, expectString(payload.requestedClientId, 'requestedClientId'),
+      hashTool, UI_ACTION_TRIGGER_PREFIX) : null;
+    if (scoped && (!proof || subagentTurnWindow || proof.target.deletedClientIds.length !== clientIds.length
+      || proof.target.deletedClientIds.some((id, index) => id !== clientIds[index]))) {
+      throw Object.assign(new Error('Deletion targets changed'), { code: 'PRECONDITION_FAILED' });
+    }
     const selectTarget = db.prepare(
       "SELECT id, client_id AS clientId, tool_use_id AS toolUseId FROM messages WHERE session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL LIMIT 1",
     );
@@ -1945,6 +2717,8 @@ function messageDelete(
       }
       return target;
     });
+    const effectiveWindow = scoped ? proof?.roundWindow ?? null : subagentTurnWindow;
+    const evidence = proof?.evidence ?? planMessageDelete(db, sessionId, clientIds, hashTool, UI_ACTION_TRIGGER_PREFIX);
 
     for (const target of targets) {
       const jobs = db.prepare(
@@ -1985,12 +2759,13 @@ function messageDelete(
         targets.flatMap((target) => (target.toolUseId ? [target.toolUseId] : [])),
       );
       for (const toolUseId of parentToolUseIds) {
+        if (proof && !proof.allowedTools.has(toolUseId)) continue;
         const linkedRows = selectLinkedSubagents.all(sessionId, toolUseId) as Array<{ id: string }>;
         for (const row of linkedRows) subagentRunIds.add(row.id);
       }
-      if (subagentTurnWindow) {
+      if (effectiveWindow) {
         const parentlessRows = (
-          subagentTurnWindow.startedAtExclusive === undefined
+          effectiveWindow.startedAtExclusive === undefined
             ? db.prepare(
                 `SELECT id
                    FROM subagent_runs
@@ -1999,7 +2774,7 @@ function messageDelete(
                     AND rewind_at IS NULL
                     AND deleted_at IS NULL
                     AND started_at >= ?`,
-              ).all(sessionId, subagentTurnWindow.startedAtInclusive)
+              ).all(sessionId, effectiveWindow.startedAtInclusive)
             : db.prepare(
                 `SELECT id
                    FROM subagent_runs
@@ -2011,12 +2786,15 @@ function messageDelete(
                     AND started_at < ?`,
               ).all(
                 sessionId,
-                subagentTurnWindow.startedAtInclusive,
-                subagentTurnWindow.startedAtExclusive,
+                effectiveWindow.startedAtInclusive,
+                effectiveWindow.startedAtExclusive,
               )
         ) as Array<{ id: string }>;
         for (const row of parentlessRows) subagentRunIds.add(row.id);
       }
+      const deleteTranscript = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subagent_transcript_entries'").get()
+        ? db.prepare('DELETE FROM subagent_transcript_entries WHERE run_id = ?')
+        : null;
       const scrubSubagent = db.prepare(
         `UPDATE subagent_runs
             SET title = NULL,
@@ -2037,20 +2815,19 @@ function messageDelete(
             code: 'PRECONDITION_FAILED',
           });
         }
+        deleteTranscript?.run(runId);
       }
     }
 
-    // 旧重建标记的 handoff 可能包含本次目标消息；先删旧标记，只保留基于
-    // 当前有效历史重新生成的最新版本，避免隐藏派生记录把内容留在本地。
     db.prepare("DELETE FROM messages WHERE role = 'context_rebuild' AND session_id = ?").run(
       sessionId,
     );
     const deleteState = db.prepare('DELETE FROM mcp_app_view_states WHERE message_id = ?');
     const scrubTarget = db.prepare(
-      "UPDATE messages SET role = 'message_tombstone', content = 'null', tool_use_id = NULL, agent_meta = NULL, agent_kind = NULL, rewind_at = ? WHERE id = ? AND session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL",
+      "UPDATE messages SET role = 'message_tombstone', content = 'null', tool_use_id = NULL, agent_meta = ?, agent_kind = NULL, rewind_at = ? WHERE id = ? AND session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL",
     );
     for (const target of targets) {
-      const scrubbed = scrubTarget.run(updatedAt, target.id, sessionId, target.clientId);
+      const scrubbed = scrubTarget.run(evidence?.get(target.id) ?? null, updatedAt, target.id, sessionId, target.clientId);
       deleteState.run(target.id);
       if (scrubbed.changes !== 1) {
         throw Object.assign(new Error(`Message 删除竞态: ${target.clientId}`), {
@@ -2059,7 +2836,7 @@ function messageDelete(
       }
     }
     const sessionResult = db.prepare(
-      'UPDATE sessions SET sdk_session_id = NULL, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
+      "UPDATE sessions SET sdk_session_id = NULL, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL, im_channel = CASE WHEN im_channel = '' THEN NULL ELSE im_channel END WHERE id = ?",
     ).run(updatedAt, sessionId);
     if (sessionResult.changes !== 1) {
       throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });
@@ -2091,7 +2868,7 @@ function sessionsRenameTitles(db: Database.Database, args: unknown): Array<{
     'SELECT id, title, working_dir AS workingDir, updated_at AS updatedAt FROM sessions WHERE id = ? LIMIT 1',
   );
   const updateSession = db.prepare(
-    'UPDATE sessions SET title = ?, updated_at = ? WHERE id = ? AND (? IS NULL OR title = ?) AND (? IS NULL OR updated_at = ?) RETURNING id, title, working_dir AS workingDir, updated_at AS updatedAt',
+    "UPDATE sessions SET title = ?, title_source = 'user', updated_at = ? WHERE id = ? AND (? IS NULL OR title = ?) AND (? IS NULL OR updated_at = ?) RETURNING id, title, working_dir AS workingDir, updated_at AS updatedAt",
   );
   const transaction = db.transaction(() => {
     const applied: Array<{
@@ -2161,9 +2938,6 @@ function sessionsRenameTitles(db: Database.Database, args: unknown): Array<{
 
 const TASK_LIST_BOT_LANE_SQL = "SELECT 1 FROM bot_session_links WHERE session_id = ? AND role IN ('routine', 'channel', 'group') LIMIT 1";
 
-// 批量归档 / 取消归档:存在性预检 + 状态更新放进同一事务,任一 id 缺失整批回滚(全有才写)。
-// 本文件是 inproc 回滚口;默认热路径走 file worker 的同名 handler(client/WorkerThreadTransport.ts)。
-// 两份实现必须同步,typecheck 抓不到 drift。
 function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
   sessionId: string;
   title: string | null;
@@ -2171,6 +2945,7 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
   workspaceKind: string | null;
   remoteHostId: string | null;
   source: string | null;
+  archivedAt: number | null;
   status: 'active' | 'archived';
 }> {
   const payload = asRecord(args, 'sessions.setStatus args');
@@ -2183,10 +2958,10 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
     throw invalidArgs(`invalid status: ${status}`);
   }
   const selectSession = db.prepare(
-    'SELECT status, source, side_chat_close_pending AS sideChatClosePending FROM sessions WHERE id = ? LIMIT 1',
+    'SELECT status, source, archived_at AS archivedAt, side_chat_close_pending AS sideChatClosePending FROM sessions WHERE id = ? LIMIT 1',
   );
   const updateSession = db.prepare(
-    'UPDATE sessions SET status = ?, snoozed_until = NULL, snoozed_at = NULL, updated_at = ? WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source',
+    'UPDATE sessions SET status = ?, snoozed_until = NULL, snoozed_at = NULL, archived_at = ?, last_turn_inbox_policy = CASE WHEN ? THEN NULL ELSE last_turn_inbox_policy END, updated_at = ? WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
   );
   const transaction = db.transaction(() => {
     const applied: Array<{
@@ -2196,6 +2971,7 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
       workspaceKind: string | null;
       remoteHostId: string | null;
       source: string | null;
+      archivedAt: number | null;
       status: 'active' | 'archived';
     }> = [];
     const now = Date.now();
@@ -2204,7 +2980,7 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
       if (guard && !db.prepare(PROJECT_ARCHIVE_GUARD_SQL).get(
         sessionId, guard.workingDir, guard.projectDir, guard.workspaceKind, guard.remoteHostId, status === 'active' ? 'archived' : 'active',
       )) throw Object.assign(new Error('Project task changed'), { code: 'PRECONDITION_FAILED' });
-      const existing = selectSession.get(sessionId) as { status: string; source: string; sideChatClosePending: number } | undefined;
+      const existing = selectSession.get(sessionId) as { status: string; source: string; archivedAt: number | null; sideChatClosePending: number } | undefined;
       if (!existing) {
         throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });
       }
@@ -2216,20 +2992,25 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
       if (existing.sideChatClosePending) {
         throw Object.assign(new Error('Finish closing the follow-up before changing its status'), { code: 'PRECONDITION_FAILED' });
       }
-      // 例行/渠道专线与普通任务一起出现在任务列表，生命周期与普通任务一致（同 setTerminalStatus）；
-      // 伙伴主对话等其余 bot 会话仍必须走 Bot 生命周期。
       if (existing.source === 'bot' && !db.prepare(TASK_LIST_BOT_LANE_SQL).get(sessionId)) {
         throw Object.assign(new Error(`Bot 任务必须通过 Bot 生命周期管理: ${sessionId}`), {
           code: 'PRECONDITION_FAILED',
         });
       }
-      // Restoring history never makes it the live receiver again. Detach in
-      // the same transaction, before a later trigger can create its successor.
+      if ((status === 'archived' && db.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId))
+        || db.prepare(ATTACHED_OWNED_REMOTE_WORKER_SQL).get(sessionId)) {
+        throw activeRemoteWorkerArchiveError(sessionId);
+      }
       if (existing.source === 'bot' && (status === 'archived' || existing.status === 'archived')) {
         db.prepare("UPDATE bot_session_links SET archived_at = COALESCE(archived_at, ?) WHERE session_id = ? AND role = 'group'").run(now, sessionId);
       }
-      const updated = updateSession.get(status, now, sessionId) as
-        | { id: string; title: string | null; workingDir: string | null; workspaceKind: string | null; remoteHostId: string | null; source: string | null }
+      const nextArchivedAt = status === 'active'
+        ? null
+        : existing.status === 'archived'
+          ? (existing.archivedAt ?? null)
+          : now;
+      const updated = updateSession.get(status, nextArchivedAt, status === 'active' ? 1 : 0, now, sessionId) as
+        | { id: string; title: string | null; workingDir: string | null; workspaceKind: string | null; remoteHostId: string | null; source: string | null; archivedAt: number | null }
         | undefined;
       if (!updated) {
         throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });
@@ -2244,6 +3025,7 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
         workspaceKind: updated.workspaceKind,
         remoteHostId: updated.remoteHostId,
         source: updated.source,
+        archivedAt: updated.archivedAt ?? null,
         status,
       });
     }
@@ -2256,16 +3038,21 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
     workspaceKind: string | null;
     remoteHostId: string | null;
     source: string | null;
+    archivedAt: number | null;
     status: 'active' | 'archived';
   }>;
 }
 
-/** Atomically persist a terminal task status and its local-close fence. */
 function sessionsSetTerminalStatus(db: Database.Database, args: unknown): SessionsSetTerminalStatusResult {
   const payload = asRecord(args, 'sessions.setTerminalStatus args');
   const sessionId = expectString(payload.sessionId, 'sessionId');
   const status = expectString(payload.status, 'status');
   if (status !== 'archived' && status !== 'deleted') throw invalidArgs('invalid terminal status: ' + status);
+  const hasExplicitArchivedAt = Object.prototype.hasOwnProperty.call(payload, 'archivedAt');
+  if (hasExplicitArchivedAt && (status !== 'archived'
+    || (payload.archivedAt !== null && (typeof payload.archivedAt !== 'number' || !Number.isFinite(payload.archivedAt))))) {
+    throw invalidArgs('invalid archivedAt');
+  }
   const transaction = db.transaction((): SessionsSetTerminalStatusResult => {
     const guard = payload.projectGuard as ProjectArchiveGuard | undefined;
     if (guard && !db.prepare(PROJECT_ARCHIVE_GUARD_SQL).get(
@@ -2276,12 +3063,17 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
       || !db.prepare(IDLE_ARCHIVE_GUARD_SQL).get(sessionId, payload.idleArchiveCutoff))) {
       throw Object.assign(new Error('Task is no longer idle'), { code: 'PRECONDITION_FAILED' });
     }
+    if (payload.botGroupIdleCutoff !== undefined && (status !== 'archived'
+      || typeof payload.botGroupIdleCutoff !== 'number' || !Number.isFinite(payload.botGroupIdleCutoff)
+      || !isBotGroupIdleArchiveEligible(db, sessionId, payload.botGroupIdleCutoff))) {
+      throw Object.assign(new Error('Group lane is no longer idle'), { code: 'PRECONDITION_FAILED' });
+    }
     if (payload.unusedOnly !== undefined && (payload.unusedOnly !== true || status !== 'deleted'
       || !db.prepare("SELECT id FROM sessions WHERE id = ? AND status = 'active' AND user_send_at IS NULL AND active_turn_started_at IS NULL AND pinned_at IS NULL AND NOT EXISTS (SELECT 1 FROM messages WHERE session_id = sessions.id)").get(sessionId))) {
       throw Object.assign(new Error('Task is no longer unused'), { code: 'PRECONDITION_FAILED' });
     }
-    const existing = db.prepare('SELECT id, status, source, side_chat_promoted AS sideChatPromoted, side_chat_close_pending AS sideChatClosePending FROM sessions WHERE id = ? LIMIT 1').get(sessionId) as
-      | { id: string; status: string; source: string; sideChatPromoted: number; sideChatClosePending: number } | undefined;
+    const existing = db.prepare('SELECT id, status, source, archived_at AS archivedAt, side_chat_promoted AS sideChatPromoted, side_chat_close_pending AS sideChatClosePending FROM sessions WHERE id = ? LIMIT 1').get(sessionId) as
+      | { id: string; status: string; source: string; archivedAt: number | null; sideChatPromoted: number; sideChatClosePending: number } | undefined;
     if (!existing) throw Object.assign(new Error('Session not found: ' + sessionId), { code: 'NOT_FOUND' });
     if (existing.status === 'deleted') throw Object.assign(new Error('Deleted session cannot change status: ' + sessionId), { code: 'PRECONDITION_FAILED' });
     const closeParentId = payload.sideChatCloseParentId;
@@ -2296,27 +3088,36 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
         && Boolean(db.prepare(`SELECT id FROM sessions WHERE id = ? AND ${COMMITTED_SIDE_CHAT_WORKER_SQL}`).get(sessionId));
       assertSessionDeleteTarget({ ...existing, hasCommittedWorker }, payload.deleteTarget);
     }
-    // Routine/channel lanes are listed with ordinary tasks and follow their lifecycle.
     if (existing.source === 'bot' && !db.prepare(TASK_LIST_BOT_LANE_SQL).get(sessionId)) throw Object.assign(new Error('Bot sessions must use Bot lifecycle: ' + sessionId), { code: 'PRECONDITION_FAILED' });
+    if ((status === 'archived' && db.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId))
+        || db.prepare(ATTACHED_OWNED_REMOTE_WORKER_SQL).get(sessionId)) throw activeRemoteWorkerArchiveError(sessionId);
     const now = Date.now();
     if (existing.source === 'bot') {
       db.prepare("UPDATE bot_session_links SET archived_at = COALESCE(archived_at, ?) WHERE session_id = ? AND role = 'group'").run(now, sessionId);
     }
     if (status === 'archived' || status === 'deleted') db.prepare(CLOSE_SHARED_TASKS_FOR_SESSION_SQL).run(now, sessionId);
+    const nextArchivedAt = status === 'deleted'
+      ? null
+      : payload.idleArchiveCutoff !== undefined
+        ? (existing.archivedAt ?? null)
+        : hasExplicitArchivedAt
+          ? (payload.archivedAt as number | null)
+          : existing.status === 'archived'
+            ? (existing.archivedAt ?? null)
+            : now;
+    const preserveUpdatedAt = payload.idleArchiveCutoff ?? payload.botGroupIdleCutoff ?? null;
     const updated = db.prepare(
-      'UPDATE sessions SET status = ?, side_chat_close_pending = CASE WHEN ? THEN 1 ELSE side_chat_close_pending END, snoozed_until = NULL, snoozed_at = NULL, updated_at = CASE WHEN ? IS NOT NULL THEN updated_at ELSE ? END WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source',
-    ).get(status, closeParentId === undefined ? 0 : 1, payload.idleArchiveCutoff ?? null, now, sessionId) as {
-      id: string; title: string | null; workingDir: string | null; workspaceKind: string | null; remoteHostId: string | null; source: string | null;
+      'UPDATE sessions SET status = ?, side_chat_close_pending = CASE WHEN ? THEN 1 ELSE side_chat_close_pending END, snoozed_until = NULL, snoozed_at = NULL, archived_at = ?, updated_at = CASE WHEN ? IS NOT NULL THEN updated_at ELSE ? END WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
+    ).get(status, closeParentId === undefined ? 0 : 1, nextArchivedAt, preserveUpdatedAt, now, sessionId) as {
+      id: string; title: string | null; workingDir: string | null; workspaceKind: string | null; remoteHostId: string | null; source: string | null; archivedAt: number | null;
     } | undefined;
     if (!updated) throw Object.assign(new Error('Session not found: ' + sessionId), { code: 'NOT_FOUND' });
-    // Hidden children must become unreachable in the same commit as the parent.
-    // A failure in either the status write or its closure fence rolls back all rows.
     const deletedSideChats = status === 'deleted' && (existing.source !== 'side-chat' || existing.sideChatPromoted)
-      ? db.prepare(`UPDATE sessions SET status = 'deleted', updated_at = ?
+      ? db.prepare(`UPDATE sessions SET status = 'deleted', archived_at = NULL, updated_at = ?
           WHERE parent_session_id = ? AND source = 'side-chat' AND side_chat_promoted = 0 AND status <> 'deleted'
             AND NOT ${COMMITTED_SIDE_CHAT_WORKER_SQL}
           RETURNING id AS sessionId, title, working_dir AS workingDir, workspace_kind AS workspaceKind,
-            remote_host_id AS remoteHostId, source`).all(now, sessionId) as SessionsSetTerminalStatusResult['deletedSideChats']
+            remote_host_id AS remoteHostId, source, archived_at AS archivedAt`).all(now, sessionId) as SessionsSetTerminalStatusResult['deletedSideChats']
       : [];
     if (status === 'deleted') {
       deleteDeletedSessionViewStates(db, [sessionId, ...deletedSideChats.map(child => child.sessionId)]);
@@ -2324,7 +3125,7 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
     for (const child of deletedSideChats) {
       db.prepare(CLOSE_SHARED_TASKS_FOR_SESSION_SQL).run(now, child.sessionId);
     }
-    return { ...updated, sessionId: updated.id, status, deletedSideChats };
+    return { ...updated, sessionId: updated.id, archivedAt: updated.archivedAt ?? null, status, deletedSideChats };
   });
   return transaction();
 }
@@ -2335,12 +3136,47 @@ function compactSessionToolResults(
 ): {
   compactedRows: number;
   originalBytes: number;
+  deletedSubagentTranscriptRows?: number;
+  hasMore?: boolean;
+  nextAfterCreatedAt?: number;
+  nextAfterRowid?: number;
 } {
   const payload = asRecord(args, 'toolResults.compactSession args');
   const sessionId = expectString(payload.sessionId, 'sessionId');
   const now = expectNumber(payload.now, 'now');
+  const extended =
+    payload.allowActive === true
+    || payload.beforeCreatedAt !== undefined
+    || payload.afterCreatedAt !== undefined
+    || payload.afterRowid !== undefined
+    || payload.maxScanRows !== undefined
+    || payload.maxCompactRows !== undefined
+    || payload.minBytes !== undefined
+    || payload.skipMessageScan === true
+    || payload.pruneSubagentTranscripts === true
+    || payload.maxDeleteTranscriptRows !== undefined;
+  if (extended) {
+    return runCompactSessionToolResultsExtended(
+      db,
+      {
+        sessionId,
+        now,
+        allowActive: payload.allowActive === true,
+        beforeCreatedAt: payload.beforeCreatedAt === undefined ? undefined : expectNumber(payload.beforeCreatedAt, 'beforeCreatedAt'),
+        afterCreatedAt: payload.afterCreatedAt === undefined ? -1 : expectNumber(payload.afterCreatedAt, 'afterCreatedAt'),
+        afterRowid: payload.afterRowid === undefined ? 0 : expectNumber(payload.afterRowid, 'afterRowid'),
+        maxScanRows: Math.max(1, Math.min(2_000, Math.floor(payload.maxScanRows === undefined ? 500 : expectNumber(payload.maxScanRows, 'maxScanRows')))),
+        maxCompactRows: Math.max(1, Math.min(500, Math.floor(payload.maxCompactRows === undefined ? 100 : expectNumber(payload.maxCompactRows, 'maxCompactRows')))),
+        minBytes: payload.minBytes === undefined ? undefined : Math.max(0, Math.floor(expectNumber(payload.minBytes, 'minBytes'))),
+        skipMessageScan: payload.skipMessageScan === true,
+        pruneSubagentTranscripts: payload.pruneSubagentTranscripts === true,
+        maxDeleteTranscriptRows: Math.max(1, Math.min(500, Math.floor(payload.maxDeleteTranscriptRows === undefined ? 200 : expectNumber(payload.maxDeleteTranscriptRows, 'maxDeleteTranscriptRows')))),
+      },
+      extractToolResultDiagnostics,
+      compactToolCardResult,
+    );
+  }
 
-  // Runtime-only function; no persisted schema/trigger depends on it.
   db.function('tool_result_diagnostics', { deterministic: true }, (content: unknown) => {
     const diagnostics = extractToolResultDiagnostics(content);
     return diagnostics ? JSON.stringify(diagnostics) : null;
@@ -2353,10 +3189,6 @@ function compactSessionToolResults(
        AND status IN ('archived', 'deleted')
      LIMIT 1
   `);
-  // Archived/deleted tool results are intentionally treated uniformly. Ordinary
-  // rows only pay for the fixed-prefix check when selecting candidates. JSON validation runs solely for
-  // the tiny set of rows that look like our marker, preventing an unrelated
-  // tool result with the same prefix from being skipped forever.
   const uncompactedContentPredicate = `
     CASE
       WHEN content NOT GLOB '{"type":"tool_result_compacted","version":1,*' THEN 1
@@ -2417,19 +3249,28 @@ function imRotateSession(
     ? null
     : asRecord(payload.detachBinding, 'im.rotateSession detachBinding');
   const now = expectNumber(payload.now, 'now');
+  const imBotContextId = nullableString(session.imBotContextId);
+  const imUserId = nullableString(session.imUserId);
+  const feishuBotAppId = nullableString(session.feishuBotAppId);
+  const feishuOpenId = nullableString(session.feishuOpenId);
+  if (!(imBotContextId && imUserId) && !(feishuBotAppId && feishuOpenId)) {
+    throw new Error('im.rotateSession requires routing markers');
+  }
   const readPrevious = db.prepare('SELECT status FROM sessions WHERE id = ? LIMIT 1');
   const insertCurrent = db.prepare(
     `INSERT INTO sessions (
-      id, title, working_dir, workspace_kind, model, effort, permission_mode,
+      id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode,
       fast_mode, status, agent_kind, provider_id, source, im_bot_context_id,
-      im_user_id, im_default_route, agent_device_id, created_at, updated_at, user_send_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      im_user_id, feishu_bot_app_id, feishu_open_id, im_default_route, agent_device_id, created_at, updated_at, user_send_at
+    ) VALUES (?, ?, 'default', ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const retirePrevious = db.prepare(
     `UPDATE sessions
      SET status = CASE WHEN status = 'deleted' THEN 'deleted' ELSE 'archived' END,
          im_bot_context_id = NULL,
          im_user_id = NULL,
+         feishu_bot_app_id = NULL,
+         feishu_open_id = NULL,
          updated_at = ?
      WHERE id = ?`,
   );
@@ -2454,18 +3295,16 @@ function imRotateSession(
       expectString(session.agentKind, 'session.agentKind'),
       nullableString(session.providerId),
       expectString(session.source, 'session.source'),
-      expectString(session.imBotContextId, 'session.imBotContextId'),
-      expectString(session.imUserId, 'session.imUserId'),
+      imBotContextId,
+      imUserId,
+      feishuBotAppId,
+      feishuOpenId,
       nullableString(session.imDefaultRoute),
       nullableString(session.agentDeviceId),
       now,
       now,
       now,
     );
-    // IM rotation archives the previous task inside this transaction, so hand
-    // its shared-task authority to the journal before the old route disappears.
-    // The runtime will revoke local access and retry the server close from this
-    // durable terminal record, even when the relay is offline.
     if (previousSessionId !== null) {
       db.prepare(CLOSE_SHARED_TASKS_FOR_SESSION_SQL).run(now, previousSessionId);
     }
@@ -2520,26 +3359,18 @@ function rewindCommit(db: Database.Database, args: unknown): string[] {
       })();
   const rows = db
     .prepare(
-      `SELECT id, client_id, role, created_at, agent_meta, tool_use_id
+      `SELECT id, client_id, role, content, created_at, agent_meta, tool_use_id
        FROM messages
       WHERE session_id = ?
         AND rewind_at IS NULL`,
     )
     .all(sessionId) as RewindMessageRow[];
-  // edit-last-message 原子守卫(requireLatestUser):与软删同一同步临界区内
-  // 断言 target 之后没有更新的可见 user 消息(worker 单线程 + better-sqlite3
-  // 同步执行,本函数内不可能被其它写操作打断)。命中 → 抛错,软删不发生,
-  // 并发落库的新轮次被保住;错误前缀被 main 侧识别为 REWIND_TARGET_NOT_LATEST。
-  if (requireLatestUser) {
-    for (const row of rows) {
-      if (row.role !== 'user') continue;
-      const isNewer =
-        row.created_at > targetCreatedAt ||
-        (row.created_at === targetCreatedAt && targetMessageId !== null && row.id > targetMessageId);
-      if (isNewer) {
-        throw new Error('REWIND_TARGET_NOT_LATEST: newer visible user message exists');
-      }
-    }
+  if (payload.requireHistoryWriter === true &&
+      !hasRewindAnchor(rows, targetMessageId, targetClientId, targetCreatedAt)) {
+    throw new Error('Rewind anchor changed');
+  }
+  if (requireLatestUser && hasNewerVisibleUser(rows, targetCreatedAt, targetMessageId)) {
+    throw new Error('REWIND_TARGET_NOT_LATEST: newer visible user message exists');
   }
   const idsToRewind = selectRewindMessageIds(rows, {
     targetCreatedAt,
@@ -2587,15 +3418,13 @@ function rewindCommit(db: Database.Database, args: unknown): string[] {
         { code: 'PRECONDITION_FAILED' },
       );
     }
-    if (currentClearedAt !== null && targetCreatedAt <= currentClearedAt) {
+    if (isAtOrBeforeClear(targetCreatedAt, currentClearedAt)) {
       throw Object.assign(
         new Error(`CLEAR_GENERATION_CHANGED: target is at or before /clear for ${sessionId}`),
         { code: 'PRECONDITION_FAILED' },
       );
     }
     for (const id of idsToRewind) updateMessage.run(now, id);
-    // 保留下来的消息若持有旧 thread 的原生 turn 锚点,随 thread 替换一起重映射
-    // (与 fork.session 复制消息时的处理一致),软删与重映射同一事务。
     if (nativeForkAnchorSessionMap.size > 0) {
       for (const row of rows) {
         if (rewoundIds.has(row.id) || !row.agent_meta) continue;
@@ -2610,10 +3439,6 @@ function rewindCommit(db: Database.Database, args: unknown): string[] {
       for (const toolUseId of parentToolUseIds) {
         rewindSubagentByParent.run(now, sessionId, toolUseId);
       }
-      // Older Claude task_updated events may not carry parentToolUseId. There
-      // is no stable ordering key for a same-millisecond orphan, so fail closed
-      // at the boundary: hiding a possibly older orphan is safer than exposing
-      // work from the branch the user explicitly withdrew.
       rewindParentlessSubagentTail.run(now, sessionId, targetCreatedAt);
     }
     if (nativeContextReset) {
@@ -2689,7 +3514,6 @@ function linkedPiEntryId(agentMeta: string | null): string | null {
 function normalizedTreeUserText(content: string): string | null {
   const parsed = parsedObjectJson(content);
   if (!parsed || typeof parsed.text !== 'string') return null;
-  // Pi 树会把原图 block 投影成 [image]；该占位不是 Cindy 文本的一部分。
   return parsed.text
     .split(/\r?\n/)
     .filter((line) => line.trim() !== '[image]')
@@ -2704,8 +3528,6 @@ function mergeTreeUserAttachments(content: string, source: TreeAttachmentSourceR
   const previous = parsedObjectJson(source.content);
   if (!next || !previous) return content;
   const merged: Record<string, unknown> = { ...next };
-  // 只恢复 Cindy 自己持久化的托管引用；不从 Pi base64 猜路径，也不复制其它
-  // 分支的任意 content 字段。传入消息若将来原生带附件，则以它自己的值为准。
   if (!Object.hasOwn(next, 'images') && Array.isArray(previous.images)) {
     merged.images = previous.images;
   }
@@ -2727,8 +3549,6 @@ function mergeTreeUserAgentMeta(
   const projected = parsedObjectJson(agentMeta) ?? {};
   const merged: Record<string, unknown> = { ...projected };
   let changed = false;
-  // Pi owns the projected entry uuid; Cindy remains authoritative for delivery metadata that
-  // controls scheduler/auto-resume rendering and must survive A→B→A branch reprojection.
   for (const key of TREE_HOST_AGENT_META_KEYS) {
     if (!Object.hasOwn(previous, key)) continue;
     merged[key] = previous[key];
@@ -2737,7 +3557,54 @@ function mergeTreeUserAgentMeta(
   return changed ? JSON.stringify(merged) : agentMeta;
 }
 
-/** Pi 原生分支切换后，把当前活动路径原子投影成 Cindy 可见消息时间线。 */
+const MESSAGE_INSERT_BATCH_SIZE = 200;
+
+function createBatchedValuesWriter(
+  db: Database.Database,
+  sqlPrefix: string,
+  rowPlaceholder: string,
+  sqlSuffix: string,
+  columnsPerRow: number,
+  batchSize: number = MESSAGE_INSERT_BATCH_SIZE,
+): { push: (...values: unknown[]) => void; flush: () => number } {
+  const batchParams: unknown[] = [];
+  let rowCount = 0;
+  let totalChanges = 0;
+  let fullBatchStmt: Database.Statement | null = null;
+  const flush = (): number => {
+    if (rowCount === 0) return totalChanges;
+    if (rowCount === batchSize) {
+      if (!fullBatchStmt) {
+        fullBatchStmt = db.prepare(
+          `${sqlPrefix}${Array.from({ length: batchSize }, () => rowPlaceholder).join(',')}${sqlSuffix}`,
+        );
+      }
+      totalChanges += fullBatchStmt.run(...batchParams).changes;
+    } else {
+      const tailStmt = db.prepare(
+        `${sqlPrefix}${Array.from({ length: rowCount }, () => rowPlaceholder).join(',')}${sqlSuffix}`,
+      );
+      totalChanges += tailStmt.run(...batchParams).changes;
+    }
+    batchParams.length = 0;
+    rowCount = 0;
+    return totalChanges;
+  };
+  return {
+    push: (...values: unknown[]) => {
+      if (values.length !== columnsPerRow) {
+        throw new RangeError(`Expected ${columnsPerRow} parameters, got ${values.length}`);
+      }
+      for (let i = 0; i < values.length; i += 1) {
+        batchParams.push(values[i]);
+      }
+      rowCount += 1;
+      if (rowCount === batchSize) flush();
+    },
+    flush,
+  };
+}
+
 function sessionTreeRehydrate(
   db: Database.Database,
   args: unknown,
@@ -2774,26 +3641,9 @@ function sessionTreeRehydrate(
   const hideVisible = db.prepare(
     'UPDATE messages SET rewind_at = ? WHERE session_id = ? AND rewind_at IS NULL',
   );
-  const upsert = db.prepare(
-    `INSERT INTO messages
-      (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-     ON CONFLICT(session_id, client_id) DO UPDATE SET
-       role = excluded.role,
-       content = excluded.content,
-       tool_use_id = excluded.tool_use_id,
-       agent_meta = excluded.agent_meta,
-       agent_kind = excluded.agent_kind,
-       created_at = excluded.created_at,
-       rewind_at = NULL`,
-  );
   const transaction = db.transaction((): string[] => {
     const session = db.prepare('SELECT id FROM sessions WHERE id = ? LIMIT 1').get(sessionId);
     if (!session) throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });
-    // 在隐藏前冻结附件来源。历史投影行(含已 rewind 的其它分支)按稳定 clientId / Pi
-    // entry uuid 精确复用；首次导航按发送时持久化的 piEntryId 关联。旧 live 行没有关联时，
-    // 只允许“可见公共前缀中
-    // 文本和原始时间戳都一致”的保守回退，避免相同文字的另一分支附件串线。
     const attachmentSources = selectUserAttachmentSources.all(sessionId) as TreeAttachmentSourceRow[];
     const byClientId = new Map(attachmentSources.map((row) => [row.client_id, row]));
     const byUuid = new Map<string, TreeAttachmentSourceRow>();
@@ -2808,11 +3658,25 @@ function sessionTreeRehydrate(
     let visiblePrefixIndex = 0;
     let visiblePrefixIntact = true;
 
-    // 原子快照当前可见集,再隐藏:导航期间(带摘要可等数分钟)并发落库的消息也在其中,
-    // 交给调用方作删除广播的权威集 —— 避免用导航前的陈旧快照漏掉这条(codex review)。
     const hiddenClientIds = (selectVisibleClientIds.all(sessionId) as { client_id: string }[])
       .map((row) => row.client_id);
     hideVisible.run(now, sessionId);
+    const upsertBatch = createBatchedValuesWriter(
+      db,
+      `INSERT INTO messages
+        (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
+       VALUES `,
+      '(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+      ` ON CONFLICT(session_id, client_id) DO UPDATE SET
+         role = excluded.role,
+         content = excluded.content,
+         tool_use_id = excluded.tool_use_id,
+         agent_meta = excluded.agent_meta,
+         agent_kind = excluded.agent_kind,
+         created_at = excluded.created_at,
+         rewind_at = NULL`,
+      9,
+    );
     for (const row of rows) {
       let content = row.content;
       let agentMeta = row.agentMeta;
@@ -2824,8 +3688,6 @@ function sessionTreeRehydrate(
           ?? null;
         const candidate = visibleUserSources[visiblePrefixIndex] ?? null;
         if (source && visiblePrefixIntact && source !== candidate) {
-          // 已经精确命中另一个历史分支，说明公共可见前缀在这里结束；后续消息不能
-          // 再退回按文本/时间猜附件，否则会把旧活动分支的附件串到新分支。
           visiblePrefixIntact = false;
         } else if (!source && visiblePrefixIntact) {
           const samePrefix = !!candidate
@@ -2838,7 +3700,7 @@ function sessionTreeRehydrate(
         content = mergeTreeUserAttachments(row.content, source);
         agentMeta = mergeTreeUserAgentMeta(row.agentMeta, source);
       }
-      upsert.run(
+      upsertBatch.push(
         row.id,
         row.clientId,
         sessionId,
@@ -2850,10 +3712,12 @@ function sessionTreeRehydrate(
         row.createdAt,
       );
     }
+    upsertBatch.flush();
     db.prepare(
       `UPDATE sessions
           SET cleared_at = NULL, context_tokens = ?, context_window = ?, updated_at = ?,
-              list_preview = NULL, list_preview_role = NULL, list_message_count = NULL
+              list_preview = NULL, list_preview_role = NULL, list_message_count = NULL,
+              im_channel = CASE WHEN im_channel = '' THEN NULL ELSE im_channel END
         WHERE id = ?`,
     ).run(contextTokens, contextWindow, now, sessionId);
     return hiddenClientIds;
@@ -2862,10 +3726,60 @@ function sessionTreeRehydrate(
   return { messageCount: rows.length, hiddenClientIds };
 }
 
+export type RewindHistoryState = 'eligible' | 'session_absent' | 'clear_mismatch' | 'anchor_absent' | 'not_latest_user';
+
+export function readRewindHistoryState(db: Database.Database, target: {
+  sessionId: string;
+  messageId: string;
+  clientId: string;
+  createdAt: number;
+  clear: number | null;
+  requireLatestUser: boolean;
+}): RewindHistoryState {
+  return db.transaction(() => readRewindHistorySnapshot(db, target))();
+}
+
+function readRewindHistorySnapshot(db: Database.Database, target: Parameters<typeof readRewindHistoryState>[1]): RewindHistoryState {
+  const session = db.prepare('SELECT cleared_at FROM sessions WHERE id = ?').get(target.sessionId) as
+    { cleared_at: number | null } | undefined;
+  if (!session) return 'session_absent';
+  const cleared = session.cleared_at ?? null;
+  if ((cleared ?? -1) !== (target.clear ?? -1) || isAtOrBeforeClear(target.createdAt, cleared)) return 'clear_mismatch';
+  const rows = db.prepare(
+    `SELECT id, client_id, role, content, created_at, agent_meta, tool_use_id
+       FROM messages
+      WHERE session_id = ?
+        AND rewind_at IS NULL`,
+  ).all(target.sessionId) as RewindMessageRow[];
+  if (!hasRewindAnchor(rows, target.messageId, target.clientId, target.createdAt)) return 'anchor_absent';
+  if (target.requireLatestUser && hasNewerVisibleUser(rows, target.createdAt, target.messageId)) return 'not_latest_user';
+  return 'eligible';
+}
+
+function isAtOrBeforeClear(createdAt: number, cleared: number | null) {
+  return cleared !== null && createdAt <= cleared;
+}
+
+function hasRewindAnchor(rows: RewindMessageRow[], messageId: string | null, clientId: string | null, createdAt: number) {
+  return rows.some(row => row.id === messageId && row.client_id === clientId &&
+    row.role === 'user' && row.created_at === createdAt);
+}
+
+function hasNewerVisibleUser(rows: RewindMessageRow[], createdAt: number, messageId: string | null) {
+  return rows.some(row => isEditableVisibleUserRow({
+    role: row.role,
+    clientId: row.client_id,
+    content: row.content,
+    agentMeta: row.agent_meta,
+  }) && (row.created_at > createdAt ||
+    (row.created_at === createdAt && messageId !== null && row.id > messageId)));
+}
+
 interface RewindMessageRow {
   id: string;
   client_id: string;
   role: string;
+  content?: string | null;
   created_at: number;
   agent_meta: string | null;
   tool_use_id: string | null;
@@ -2880,7 +3794,6 @@ interface RewindSelectOpts {
 }
 
 function selectRewindMessageIds(rows: RewindMessageRow[], opts: RewindSelectOpts): string[] {
-  // Keep this mirror in sync with localDb/client/WorkerThreadTransport.ts.
   const hasTranscriptBranch = Boolean(opts.targetMessageUuid);
   const branchUuids = new Set<string>();
   if (opts.targetMessageUuid) branchUuids.add(opts.targetMessageUuid);
@@ -2927,7 +3840,7 @@ function parseRewindAgentMeta(raw: string | null): { uuid?: string; transcriptPa
   }
 }
 
-function forkSession(db: Database.Database, args: unknown): { messageCount: number } {
+function forkSession(db: Database.Database, args: unknown, assertCommit?: () => void): { messageCount: number } {
   const payload = asRecord(args, 'fork.session args');
   const sourceSessionId = expectString(payload.sourceSessionId, 'sourceSessionId');
   const sourceClearedAt = nullableNumber(payload.sourceClearedAt);
@@ -2946,12 +3859,16 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
   const detachAgentSwitchSessions = payload.detachAgentSwitchSessions === true;
   const resetHandoffBoundaryClientId = nullableString(payload.resetHandoffBoundaryClientId);
   const newMessageIds = normalizeNewMessageIds(payload.newMessageIds);
-  const insertMessage = db.prepare(
-    `INSERT INTO messages
-      (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
-  );
   const transaction = db.transaction(() => {
+    assertCommit?.();
+    if (payload.sourceAnchorClientId != null && !db.prepare(
+      `SELECT 1 FROM sessions s JOIN messages m ON m.session_id = s.id
+       WHERE s.id = ? AND s.status != 'deleted' AND s.cleared_at IS ?
+         AND m.client_id = ? AND m.rewind_at IS NULL AND m.role IN ('user', 'assistant')
+         AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)`,
+    ).get(sourceSessionId, sourceClearedAt, expectString(payload.sourceAnchorClientId, 'sourceAnchorClientId'))) {
+      throw invalidArgs('Source fork point changed while preparing fork');
+    }
     if (newSession.source === 'side-chat' && !db.prepare(
       "SELECT 1 FROM sessions WHERE id = ? AND status = 'active' AND cleared_at IS ?",
     ).get(sourceSessionId, sourceClearedAt)) {
@@ -2972,9 +3889,16 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
        ORDER BY created_at ASC, rowid ASC`,
     ).all(sourceSessionId, sourceClearedAt, sourceClearedAt, targetCreatedAt,
       targetRowid, targetCreatedAt, targetRowid) as ForkSourceMessage[];
+    let sourceDigest: string | undefined;
+    const getSourceDigest = (): string => {
+      if (sourceDigest === undefined) {
+        sourceDigest = computeForkSourceMessagesDigest(sourceMessages);
+      }
+      return sourceDigest;
+    };
     if (payload.recoveryMarker != null) {
       const marker = asRecord(payload.recoveryMarker, 'recoveryMarker');
-      if (computeForkSourceMessagesDigest(sourceMessages)
+      if (getSourceDigest()
         !== expectString(marker.sourceMessagesDigest, 'recoveryMarker.sourceMessagesDigest')) {
         throw invalidArgs('Source history changed while preparing recovery fork');
       }
@@ -2984,15 +3908,18 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
         `newMessageIds length mismatch: expected ${sourceMessages.length}, got ${newMessageIds.length}`,
       );
     }
-    if (payload.sourceMessagesDigest != null && computeForkSourceMessagesDigest(sourceMessages)
+    if (payload.sourceMessagesDigest != null && getSourceDigest()
       !== expectString(payload.sourceMessagesDigest, 'sourceMessagesDigest')) {
       throw invalidArgs('Source history changed while preparing fork');
     }
+    const newSessionId = expectString(newSession.id, 'newSession.id');
     const childCreatedAt = expectNumber(newSession.createdAt, 'newSession.createdAt');
-    // Keep inherited history strictly before the side-chat visibility boundary,
-    // without moving the child into the future or changing source timestamps.
-    const historyTimeOffset = newSession.source === 'side-chat'
-      ? sourceMessages.reduce((offset, message) => Math.max(offset, message.created_at - childCreatedAt + 1), 0)
+    const historyBoundary = newSession.source === 'side-chat' ? childCreatedAt
+      : payload.recoveryMarker != null
+        ? expectNumber(asRecord(payload.recoveryMarker, 'recoveryMarker').createdAt, 'recoveryMarker.createdAt')
+        : null;
+    const historyTimeOffset = historyBoundary !== null
+      ? sourceMessages.reduce((offset, message) => Math.max(offset, message.created_at - historyBoundary + 1), 0)
       : 0;
     db.prepare(
       `INSERT INTO sessions (
@@ -3004,7 +3931,7 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
         created_at, updated_at
       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(
-      expectString(newSession.id, 'newSession.id'),
+      newSessionId,
       expectString(newSession.title, 'newSession.title'),
       normalizeWorkingDirForStorage(nullableString(newSession.workingDir)),
       expectString(newSession.model, 'newSession.model'),
@@ -3032,27 +3959,43 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
       nullableString(newSession.parentSessionId),
       nullableString(newSession.forkedAtMessageId),
       nullableString(newSession.agentDeviceId),
-      expectNumber(newSession.createdAt, 'newSession.createdAt'),
+      childCreatedAt,
       expectNumber(newSession.updatedAt, 'newSession.updatedAt'),
     );
-    // A fork keeps its source project's identity even when cwd is a checkout.
     db.prepare('UPDATE sessions SET project_dir = (SELECT project_dir FROM sessions WHERE id = ?) WHERE id = ?')
-      .run(sourceSessionId, expectString(newSession.id, 'newSession.id'));
+      .run(sourceSessionId, newSessionId);
     if (newSession.source === 'side-chat') {
       db.prepare("UPDATE sessions SET source = 'side-chat', extra_dirs = (SELECT extra_dirs FROM sessions WHERE id = ?), writable_dirs = (SELECT writable_dirs FROM sessions WHERE id = ?) WHERE id = ?")
-        .run(sourceSessionId, sourceSessionId, expectString(newSession.id, 'newSession.id'));
+        .run(sourceSessionId, sourceSessionId, newSessionId);
     }
+    let forkClientIds: Map<string, string> | undefined;
+    const getForkClientIds = (): Map<string, string> => {
+      if (!forkClientIds) {
+        forkClientIds = new Map(sourceMessages.map((message, i) => [message.client_id, newMessageIds[i].clientId]));
+      }
+      return forkClientIds;
+    };
+    const insertBatch = createBatchedValuesWriter(
+      db,
+      `INSERT INTO messages
+        (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
+       VALUES `,
+      '(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+      '',
+      9,
+    );
     for (let i = 0; i < sourceMessages.length; i += 1) {
       const message = sourceMessages[i];
       const ids = newMessageIds[i];
-      insertMessage.run(
+      insertBatch.push(
         ids.id,
         ids.clientId,
-        expectString(newSession.id, 'newSession.id'),
+        newSessionId,
         message.role,
         sanitizeForkedMessageContent(message, {
           detachAgentSwitchSessions,
           resetHandoffBoundaryClientId,
+          getForkClientIds,
         }),
         message.tool_use_id,
         remapForkedAgentMeta(
@@ -3061,61 +4004,80 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
           legacyTranscriptParentUuids,
           toolParentUuids,
           nativeForkAnchorSessionMap,
+          message,
         ),
         message.agent_kind,
         message.created_at - historyTimeOffset,
       );
     }
+    insertBatch.flush();
     if (payload.recoveryMarker != null) {
       const marker = asRecord(payload.recoveryMarker, 'recoveryMarker');
       const markerCreatedAt = newSession.source === 'side-chat'
         ? childCreatedAt
         : expectNumber(marker.createdAt, 'recoveryMarker.createdAt');
+      const markerId = expectString(marker.id, 'recoveryMarker.id');
+      const markerClientId = expectString(marker.clientId, 'recoveryMarker.clientId');
+      const markerContent = expectString(marker.content, 'recoveryMarker.content');
+      const newAgentKind = expectString(newSession.agentKind, 'newSession.agentKind');
       db.prepare(
         "INSERT INTO messages (id, client_id, session_id, role, content, agent_kind, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?, ?)",
       ).run(
-        expectString(marker.id, 'recoveryMarker.id'),
-        expectString(marker.clientId, 'recoveryMarker.clientId'),
-        expectString(newSession.id, 'newSession.id'),
-        expectString(marker.content, 'recoveryMarker.content'),
-        expectString(newSession.agentKind, 'newSession.agentKind'),
+        markerId,
+        markerClientId,
+        newSessionId,
+        markerContent,
+        newAgentKind,
         markerCreatedAt,
         markerCreatedAt,
       );
-      const content = asRecord(JSON.parse(expectString(marker.content, 'recoveryMarker.content')), 'recoveryMarker content');
-      insertMessage.run(
-        expectString(marker.id, 'recoveryMarker.id') + ':card',
-        expectString(marker.clientId, 'recoveryMarker.clientId') + ':card',
-        expectString(newSession.id, 'newSession.id'),
+      const content = asRecord(JSON.parse(markerContent), 'recoveryMarker content');
+      db.prepare(
+        `INSERT INTO messages
+          (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      ).run(
+        markerId + ':card',
+        markerClientId + ':card',
+        newSessionId,
         'assistant', '', null,
         JSON.stringify({ contextRebuild: {
           reason: content.reason,
           handoff: content.handoffPreview ?? content.handoff,
           handoffCoverage: content.handoffCoverage,
         } }),
-        expectString(newSession.agentKind, 'newSession.agentKind'),
+        newAgentKind,
         markerCreatedAt,
       );
     }
+    assertCommit?.();
     return { messageCount: sourceMessages.length };
   });
   return transaction();
 }
 
-/** 复制边界只保留可见语义；vendor session 绑定必须属于父分支。 */
 function sanitizeForkedMessageContent(
   message: { client_id: string; role: string; content: string },
-  opts: { detachAgentSwitchSessions: boolean; resetHandoffBoundaryClientId: string | null },
+  opts: {
+    detachAgentSwitchSessions: boolean;
+    resetHandoffBoundaryClientId: string | null;
+    getForkClientIds: () => Map<string, string>;
+  },
 ): string {
-  const resetConsumed = message.client_id === opts.resetHandoffBoundaryClientId;
-  if (message.role !== 'agent_switch' || (!opts.detachAgentSwitchSessions && !resetConsumed)) {
+  if (message.role !== 'agent_switch') {
     return message.content;
   }
+  const resetConsumed = message.client_id === opts.resetHandoffBoundaryClientId;
   try {
     const parsed = JSON.parse(message.content);
     if (!isRecord(parsed)) return message.content;
+    const refusedTurnClientId = typeof parsed.refusedTurnClientId === 'string'
+      ? opts.getForkClientIds().get(parsed.refusedTurnClientId.trim())
+      : undefined;
+    if (!opts.detachAgentSwitchSessions && !resetConsumed && !refusedTurnClientId) return message.content;
     return JSON.stringify({
       ...parsed,
+      ...(refusedTurnClientId ? { refusedTurnClientId } : {}),
       ...(opts.detachAgentSwitchSessions ? { fromSdkSessionId: null } : {}),
       ...(resetConsumed ? { consumed: false } : {}),
     });
@@ -3124,14 +4086,6 @@ function sanitizeForkedMessageContent(
   }
 }
 
-// 会话分享(.xdtshare)导入落库:单事务插 session 行 + 全量 messages(含 rewind 链)。
-// 行级校验放在事务体内,任一行非法 → 整体回滚零写入(导入编排的"DB 是最后一步"
-// 依赖这个原子性做免回滚)。session 已存在按 ALREADY_EXISTS 抛,编排层在
-// 冲突预检后理论上不会命中,这里是并发双导入的兜底。
-// 协同包经可选 orca 段在同一事务追加 Worker 会话 + orca_teams/orca_workers
-// 关系图,任一子会话失败整包回滚。
-// 本文件是 inproc 回滚口;默认热路径走 file worker 的同名 handler
-// (client/WorkerThreadTransport.ts)。两份实现必须同步,typecheck 抓不到 drift。
 function sessionImportShare(db: Database.Database, args: unknown): { messageCount: number } {
   const payload = asRecord(args, 'session.importShare args');
   const session = asRecord(payload.session, 'session');
@@ -3157,11 +4111,6 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
       fast_mode, plan_mode_enabled, agent_kind, orca_role, source, extra_dirs,
       codex_history_has_product_prompt, cleared_at, user_send_at, created_at, updated_at
     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-  );
-  const insertMessage = db.prepare(
-    `INSERT INTO messages
-      (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertSessionWithMessages = (
     rawSession: Record<string, unknown>,
@@ -3206,9 +4155,23 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
       expectNumber(rawSession.createdAt, 'session.createdAt'),
       expectNumber(rawSession.updatedAt, 'session.updatedAt'),
     );
+    if (rawSession.shareOriginId != null) {
+      runSessionImportTransaction(db, {
+        action: 'shareHandoff', sessionId, shareOriginId: rawSession.shareOriginId, now: rawSession.updatedAt,
+      });
+    }
+    const insertBatch = createBatchedValuesWriter(
+      db,
+      `INSERT INTO messages
+        (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
+       VALUES `,
+      '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      '',
+      10,
+    );
     for (const rawMessage of rawMessages) {
       const m = asRecord(rawMessage, 'message');
-      insertMessage.run(
+      insertBatch.push(
         expectString(m.id, 'message.id'),
         expectString(m.clientId, 'message.clientId'),
         sessionId,
@@ -3221,12 +4184,10 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
         nullableNumber(m.rewindAt),
       );
     }
+    insertBatch.flush();
     return rawMessages.length;
   };
   const transaction = db.transaction(() => {
-    // 覆盖导入的替换必须与新图落库同事务:失败时旧 session 状态原子回滚。
-    // 这里仅改 DB 状态,不能走 patchSessionMetaInDb——它会 fire-and-forget 清理
-    // 图片/媒体引用/附件/worktree,那些副作用无法随 SQLite 事务回滚。
     const deleteReplacedSession = db.prepare(
       "UPDATE sessions SET status = 'deleted', updated_at = ? WHERE id = ? AND status != 'deleted'",
     );
@@ -3237,6 +4198,7 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
     }
     deleteDeletedSessionViewStates(db, replaceSessions.map(session => session.id));
     let messageCount = insertSessionWithMessages(session, messages);
+    if (payload.taskImages !== undefined) insertTaskImageRefs(db, expectString(session.id, 'session.id'), payload.taskImages as Parameters<typeof insertTaskImageRefs>[2]);
     if (orca) {
       const team = asRecord(orca.team, 'orca.team');
       db.prepare(
@@ -3293,15 +4255,6 @@ function embeddingMarkDone(db: Database.Database, args: unknown): void {
 function embeddingCommit(db: Database.Database, args: unknown): void {
   const payload = asRecord(args, 'embedding.commit args');
   const items = expectArray(payload.items, 'items');
-  // 写入侧需要 idempotent 重试:同一 embedding_jobs.rowid 可能因 worker 重启 / 上一轮
-  // tx 部分提交而残留 vec 行,retry 时再 INSERT 撞 UNIQUE。
-  // 历史 fix(0b10635c)用 INSERT OR REPLACE 想实现幂等,但 sqlite-vec vec0 虚表的
-  // xUpdate 不支持 SQLite 的 OR REPLACE conflict resolution(虚表不会把 REPLACE 翻成
-  // 先 DELETE 再 INSERT),仍按主键冲突抛错 → fix 形同虚设,日志里 UNIQUE 仍在出。
-  // 改为显式 DELETE + plain INSERT:sqlite-vec 支持 DELETE,同一事务内做完 → 等价于
-  // upsert,且事务原子性保留(回滚时两条都退)。
-  // 本文件是 inproc 回滚口；默认热路径走 file worker 的同名 tx handler。
-  // 两份实现必须同步，typecheck 抓不到 drift。
   const deleteCache = new Map<string, Database.Statement>();
   const insertCache = new Map<string, Database.Statement>();
   const getDeleteStmt = (vecTable: string): Database.Statement => {
@@ -3335,9 +4288,6 @@ function embeddingCommit(db: Database.Database, args: unknown): void {
       }
       const vecTable = expectString(item.vecTable, 'item.vecTable');
       const rowidBig = BigInt(rowid);
-      // 消息删除可能在 embedding API 请求飞行期间删掉 job 与旧 vec。提交时
-      // 先确认 job 仍存在；不存在就只清理可能的孤立 vec，绝不能把已删除消息
-      // 的派生向量重新写回本地。
       const updated = updateStmt.run(rowid);
       getDeleteStmt(vecTable).run(rowidBig);
       if (updated.changes !== 1) continue;
@@ -3352,8 +4302,6 @@ function embeddingRecordFailures(db: Database.Database, args: unknown): { failCo
   const jobs = expectArray(payload.jobs, 'jobs');
   const errMsg = truncate(expectString(payload.errMsg, 'errMsg'), 2000);
   const now = expectNumber(payload.now, 'now');
-  // #3416:确定性失败(如 INVALID_MODEL)重试永远不可能成功,terminal=true 时
-  // 整批直接进 'failed' 终态,不再烧 5 次退避尝试。缺省 false 保持旧语义。
   const terminal = payload.terminal === true;
   const updReschedule = db.prepare(
     `UPDATE embedding_jobs
@@ -3414,19 +4362,16 @@ function embeddingEnqueue(db: Database.Database, args: unknown): { inserted: num
   return { inserted, skipped: items.length - inserted };
 }
 
-// F-COLLAB orca 事务：与 file worker tx handler 的同名逻辑保持一致。
-// focused 列是 integer(0/1); better-sqlite3 不接受 boolean 绑定, 一律转 0/1。
-// 可选字段 === undefined 表示 "保留 existing 当前值", 与原 drizzle 写法语义一致。
 function orcaSetWorkerFocus(db: Database.Database, args: unknown): void {
   const payload = asRecord(args, 'orca.setWorkerFocus args');
   const teamId = expectString(payload.teamId, 'teamId');
   const workerId = expectString(payload.workerId, 'workerId');
   const now = expectNumber(payload.now, 'now');
   const clearOthers = db.prepare('UPDATE orca_workers SET focused = 0, updated_at = ? WHERE team_id = ? AND focused = 1');
-  const setOne = db.prepare('UPDATE orca_workers SET focused = 1, updated_at = ? WHERE id = ?');
+  const setOne = db.prepare("UPDATE orca_workers SET focused = 1, updated_at = ? WHERE id = ? AND team_id = ? AND EXISTS (SELECT 1 FROM orca_teams WHERE id = ? AND status = 'active' AND (? IS NULL OR lead_session_id = ?))");
   db.transaction(() => {
     clearOthers.run(now, teamId);
-    setOne.run(now, workerId);
+    if (setOne.run(now, workerId, teamId, teamId, payload.leadSessionId ?? null, payload.leadSessionId ?? null).changes !== 1) throw new Error('WORKER_STATE_CHANGED');
   })();
 }
 
@@ -3440,7 +4385,6 @@ function orcaRemoveWorker(db: Database.Database, args: unknown): string | null {
   const transaction = db.transaction(() => {
     const row = selectWorker.get(workerId) as { sessionId: string; deviceId: string | null; releasedAt: number | null } | undefined;
     if (!row) return null;
-    // 回滚先隐藏代理并释放 label；远端 stop/release 未确认前必须保留持久重试路由。
     if (row.deviceId && row.releasedAt == null) {
       db.prepare('UPDATE orca_workers SET label = NULL, updated_at = ? WHERE id = ?').run(now, workerId);
     } else {
@@ -3532,13 +4476,26 @@ function orcaReconcileInactiveTeamWorkersForLead(
   return transaction() as string[];
 }
 
-function orcaUpsertWorker(db: Database.Database, args: unknown): void {
+export function orcaUpsertWorker(db: Database.Database, args: unknown, assertCommit?: () => void): void {
   const payload = asRecord(args, 'orca.upsertWorker args');
   const id = expectString(payload.id, 'id');
   const teamId = expectString(payload.teamId, 'teamId');
   const sessionId = expectString(payload.sessionId, 'sessionId');
   const now = expectNumber(payload.now, 'now');
   db.transaction(() => {
+    assertCommit?.();
+    if (payload.ownedLeadId !== undefined) {
+      const leadId = expectString(payload.ownedLeadId, 'ownedLeadId');
+      const validTeam = db.prepare("SELECT 1 FROM orca_teams WHERE id=? AND lead_session_id=? AND status='active'").get(teamId, leadId);
+      const remote = asRecord(payload.remoteExecution, 'remoteExecution');
+      const reserved = db.prepare('SELECT 1 FROM orca_worker_creation_reservations WHERE id=? AND team_id=? AND label=? AND expires_at>?')
+        .get(id, teamId, payload.label, Date.now());
+      if (!validTeam || !reserved || db.prepare('SELECT 1 FROM sessions WHERE id=?').get(sessionId) ||
+          db.prepare('SELECT 1 FROM orca_workers WHERE id=? OR session_id=? OR (execution_device_id=? AND remote_session_id=?)')
+            .get(id, sessionId, expectString(remote.deviceId, 'deviceId'), expectString(remote.remoteSessionId, 'remoteSessionId'))) {
+        throw new Error('[PRECONDITION_FAILED] Worker worktree registration changed');
+      }
+    }
     const activeTeam = db.prepare(ORCA_WORKER_LINK_TEAM_SQL).get(teamId);
     if (!activeTeam) {
       throw new Error(`Orca team ${teamId} is no longer active`);
@@ -3547,14 +4504,26 @@ function orcaUpsertWorker(db: Database.Database, args: unknown): void {
       const remote = asRecord(payload.remoteExecution, 'remoteExecution');
       if (remote.proxySession !== undefined) {
         const proxy = asRecord(remote.proxySession, 'remoteExecution.proxySession');
-        db.prepare("INSERT INTO sessions (id, title, working_dir, workspace_kind, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role, source, created_at, updated_at, agent_device_id) VALUES (?, ?, NULL, 'project', ?, ?, ?, ?, 'active', ?, 'worker', 'desktop', ?, ?, ?)").run(
+        const hiddenAt = proxy.hiddenAt == null ? null : expectNumber(proxy.hiddenAt, 'proxySession.hiddenAt');
+        const baseParams = [
           sessionId, expectString(proxy.title, 'proxySession.title'),
           expectString(proxy.model, 'proxySession.model'),
           proxy.effort == null ? 'high' : expectString(proxy.effort, 'proxySession.effort'),
           expectString(proxy.permissionMode, 'proxySession.permissionMode'), fastModeToStorage(proxy.fastMode),
           expectString(proxy.agentKind, 'proxySession.agentKind'), now, now,
+          proxy.providerId == null ? null : expectString(proxy.providerId, 'proxySession.providerId'),
           proxy.agentDeviceId == null ? null : expectString(proxy.agentDeviceId, 'proxySession.agentDeviceId'),
-        );
+        ];
+        if (hiddenAt !== null) {
+          db.prepare("INSERT INTO sessions (id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role, source, created_at, updated_at, provider_id, agent_device_id, hidden_at) VALUES (?, ?, 'default', NULL, 'project', ?, ?, ?, ?, 'active', ?, 'worker', 'desktop', ?, ?, ?, ?, ?)").run(
+            ...baseParams,
+            hiddenAt,
+          );
+        } else {
+          db.prepare("INSERT INTO sessions (id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role, source, created_at, updated_at, provider_id, agent_device_id) VALUES (?, ?, 'default', NULL, 'project', ?, ?, ?, ?, 'active', ?, 'worker', 'desktop', ?, ?, ?, ?)").run(
+            ...baseParams,
+          );
+        }
       }
     }
     if (payload.focused === true) {
@@ -3616,6 +4585,7 @@ function orcaUpsertWorker(db: Database.Database, args: unknown): void {
       now,
     );
     persistRemoteExecution();
+    assertCommit?.();
   })();
 }
 
@@ -3628,10 +4598,7 @@ function orcaReserveWorkerCreation(db: Database.Database, args: unknown): unknow
   const now = expectNumber(payload.now, 'now');
   const expiresAt = expectNumber(payload.expiresAt, 'expiresAt');
   return db.transaction(() => {
-    // DELETE 即使没有命中也会先取得 writer lock，后续检查与 INSERT 因而跨连接串行。
     db.prepare('DELETE FROM orca_worker_creation_reservations WHERE expires_at <= ?').run(now);
-    // 已归档／已删除任务的 Worker 不再占用名字：把它的 label 改成带自身 id 的唯一值后放行
-    // （`~` 不在可填写的 label 字符集内，不会与任何新名字相撞）。记录、历史与关联都保留。
     db.prepare(`UPDATE orca_workers SET label = label || '~' || id, updated_at = ?
       WHERE team_id = ? AND label = ? COLLATE NOCASE
         AND session_id IN (SELECT id FROM sessions WHERE status != 'active')`).run(now, teamId, label);
@@ -3643,7 +4610,6 @@ function orcaReserveWorkerCreation(db: Database.Database, args: unknown): unknow
     ).get(teamId, label);
     if (duplicateWorker) return { ok: false, errorCode: 'DUPLICATE_LABEL' };
     if (duplicateReservation) return { ok: false, errorCode: 'WORKER_CREATION_IN_PROGRESS' };
-    // Worker 进入终态仍占槽，只有关联 session 归档后才释放。
     const occupiedWorkerCount = Number(db.prepare(`SELECT COUNT(*)
       FROM orca_workers w INNER JOIN sessions s ON s.id = w.session_id
       WHERE w.team_id = ? AND s.status = 'active'`).pluck().get(teamId) || 0);
@@ -3680,21 +4646,67 @@ function orcaReleaseWorkerCreationReservation(db: Database.Database, args: unkno
   );
 }
 
+function forkedOrcaReportId(
+  message: { client_id: string; role: string; content: string },
+  parsedMeta: Record<string, unknown> | null,
+): string | null {
+  if (message.role !== 'user') return null;
+  let body: unknown;
+  try {
+    body = JSON.parse(message.content);
+  } catch {
+    return null;
+  }
+  if (!isRecord(body) || body.orcaSource !== 'worker' || typeof body.content !== 'string') return null;
+  const origin = parsedMeta?.origin;
+  if (isRecord(origin) && origin.kind !== 'orca') return null;
+  const existing = typeof parsedMeta?.orcaReportId === 'string' ? parsedMeta.orcaReportId.trim() : '';
+  if (existing) return existing;
+  const clientId = message.client_id.trim();
+  return clientId || null;
+}
+
+function mayHaveOrcaSource(
+  message?: { client_id: string; role: string; content: string },
+): boolean {
+  if (!message || message.role !== 'user') return false;
+  const content = message.content;
+  if (!content || !content.trimStart().startsWith('{')) return false;
+  return content.includes('"orcaSource"') || content.includes('\\u');
+}
+
 function remapForkedAgentMeta(
   raw: string | null,
   map: Map<string, string>,
   legacyTranscriptParentUuids: Set<string> = new Set(),
   toolParentUuids: Set<string> = new Set(),
   nativeForkAnchorSessionMap: Map<string, string> = new Map(),
+  message?: { client_id: string; role: string; content: string },
 ): string | null {
-  if (!raw || raw === 'null') return raw;
-  let parsed: Record<string, unknown>;
+  const checkOrca = mayHaveOrcaSource(message);
+  if (!raw || raw === 'null') {
+    if (!checkOrca) return raw;
+    const reportId = message ? forkedOrcaReportId(message, null) : null;
+    return reportId ? JSON.stringify({ orcaReportId: reportId }) : raw;
+  }
+  if (
+    !checkOrca &&
+    !raw.includes('\\u') &&
+    !raw.includes('"uuid"') &&
+    !raw.includes('"parentUuid"') &&
+    !raw.includes('"transcriptParentUuid"') &&
+    (nativeForkAnchorSessionMap.size === 0 || !raw.includes('"nativeForkAnchor"'))
+  ) {
+    return raw;
+  }
+  let parsed: unknown;
   try {
-    parsed = JSON.parse(raw) as Record<string, unknown>;
+    parsed = JSON.parse(raw);
   } catch {
     return raw;
   }
-  const next = { ...parsed };
+  if (!isRecord(parsed)) return raw;
+  const next: Record<string, unknown> = { ...parsed };
   if (
     typeof next.uuid === 'string' &&
     legacyTranscriptParentUuids.has(next.uuid) &&
@@ -3732,10 +4744,11 @@ function remapForkedAgentMeta(
     const mapped = nativeForkAnchorSessionMap.get(nativeForkAnchor.sdkSessionId);
     if (mapped) next.nativeForkAnchor = { ...nativeForkAnchor, sdkSessionId: mapped };
   }
+  const reportId = checkOrca && message ? forkedOrcaReportId(message, next) : null;
+  if (reportId) next.orcaReportId = reportId;
   return JSON.stringify(next);
 }
 
-/** 只重映射 nativeForkAnchor.sdkSessionId,不动 uuid / parent 链(rewind 不复制消息)。 */
 function remapNativeForkAnchorSession(raw: string, map: Map<string, string>): string {
   let parsed: unknown;
   try {

@@ -2,11 +2,13 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import type { BrowserControlResult } from '@cindy/browser-control-runtime';
+import { isCanonicalBase64 } from '@cindy/maker-shared';
 import type { ResolvedBrowserScreenshot } from '@cindy/mcps';
 
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 
-const MAX_BROWSER_SCREENSHOT_BYTES = 5 * 1024 * 1024;
+const MAX_BROWSER_SCREENSHOT_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_INLINE_BROWSER_SCREENSHOT_BYTES = 24 * 1024 * 1024;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 export interface BrowserScreenshotResolverOptions {
@@ -24,16 +26,14 @@ function sniffScreenshotMime(buffer: Buffer): ResolvedBrowserScreenshot['mimeTyp
 }
 
 function decodeStrictBase64(value: string): Buffer | null {
-  if (
-    value.length === 0 ||
-    value.length % 4 !== 0 ||
-    value.length > Math.ceil(MAX_BROWSER_SCREENSHOT_BYTES / 3) * 4 + 4 ||
-    !/^[A-Za-z0-9+/]*={0,2}$/.test(value)
-  ) {
-    return null;
+  if (value.length > Math.ceil(MAX_INLINE_BROWSER_SCREENSHOT_BYTES / 3) * 4) {
+    throw Object.assign(new Error('Browser screenshot exceeds the inline decode limit'), {
+      code: 'BROWSER_SCREENSHOT_TOO_LARGE',
+    });
   }
+  if (value.length === 0 || !isCanonicalBase64(value)) return null;
   const buffer = Buffer.from(value, 'base64');
-  if (buffer.byteLength === 0 || buffer.byteLength > MAX_BROWSER_SCREENSHOT_BYTES) return null;
+  if (buffer.byteLength === 0) return null;
   return buffer.toString('base64') === value ? buffer : null;
 }
 
@@ -61,7 +61,7 @@ async function readExternalScreenshot(
   }
   try {
     const realRoot = await fs.realpath(mediaRoot);
-    const buffer = await readBoundedFileNoFollow(candidate, MAX_BROWSER_SCREENSHOT_BYTES, {
+    const buffer = await readBoundedFileNoFollow(candidate, MAX_BROWSER_SCREENSHOT_FILE_BYTES, {
       containWithin: realRoot,
     });
     if (!buffer || buffer.byteLength === 0) {
@@ -73,7 +73,6 @@ async function readExternalScreenshot(
   }
 }
 
-/** Resolve both browser backends into verified bytes without exposing file reads to the MCP package. */
 export async function resolveBrowserScreenshot(
   result: BrowserControlResult,
   options: BrowserScreenshotResolverOptions,

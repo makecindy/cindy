@@ -1,9 +1,14 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { saveAppDownload } from '../downloadFile.js';
 import { createHash } from 'node:crypto';
 import { createAppMessageSender } from '../messageSender.js';
 import { queuedAppMessageGuard } from '../message.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import type { McpAppsHostDeps } from '../host.js';
 import { GhostPickSlot } from '../../cindy-brain/pickSlot.js';
+import { buildRangedMediaResponse } from '../../cindy-media/rangeResponse.js';
 import { GhostPipeDispatcher } from '../../cindy-brain/pipeDispatcher.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +16,10 @@ import { AppBridge } from '@modelcontextprotocol/ext-apps/app-bridge';
 import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import type { JSONRPCMessage, Notification } from '@modelcontextprotocol/sdk/types.js';
 import type { McpAppRecord } from '../../../shared/mcpApps.js';
+import {
+  chooseMcpAppSuspendedSave, decideMcpAppRetention, decideMcpAppRetainedClose, decideMcpAppViewSlot, finishMcpAppRetention,
+  type McpAppRetentionEntry,
+} from '../../../shared/mcpAppRetention.js';
 import { AppConnection, type AppServerConfig } from '../connection.js';
 import { McpAppsHost, appServerRevision } from '../host.js';
 import { handleMcpAppFrameOperation, handleMcpAppOperation } from '../operations.js';
@@ -19,12 +28,10 @@ import { OwnerScopedAppResourceCache } from '../appResourceCache.js';
 
 const hosts: McpAppsHost[] = [];
 
-// Plugin pages cannot widen the approved network grant. Existing view tests
-// cover custom MCP only; minimal input is one undeclared CSP origin. Tier: unit.
 it.each([true, false])('enforces plugin CSP subset and revokes opened Views (declared=%s)', async declared => {
   const config: AppServerConfig = { id: 'plugin_fixture', url: '', transport: 'in-process', plugin: {
     instance: 'fixture', revision: 'one', packageSha256: 'hash', directory: '/fixture',
-    title: 'Fixture', trust: 'unverified', domains: ['https://allowed.example'],
+    title: 'Fixture', trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: ['https://allowed.example'],
     assertCurrent() {}, createTransport() { throw new Error('unused transport'); },
   } };
   const connection = new AppConnection(config);
@@ -36,7 +43,9 @@ it.each([true, false])('enforces plugin CSP subset and revokes opened Views (dec
   }] } });
   const owner = {};
   const disposeDocument = vi.fn();
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection, disposeDocument,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection, disposeDocument,
     readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form', tool, arguments: {}, result: { content: [] } }),
     writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {},
   });
@@ -44,15 +53,36 @@ it.each([true, false])('enforces plugin CSP subset and revokes opened Views (dec
   if (!declared) await expect(host.open('renderer:1', 'task', 'card', {})).rejects.toThrow('MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED');
   else {
     const document = await host.open('renderer:1', 'task', 'card', {});
+    const dispatch = (message: JSONRPCMessage) => host.dispatch('renderer:1', 'task', document.viewId, message);
+    await dispatch({ jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: {
+      protocolVersion: '2026-01-26', appInfo: { name: 'Fixture', version: '1' }, appCapabilities: {},
+    } });
+    await vi.waitFor(async () => {
+      const events = await host.poll('renderer:1', 'task', document.viewId, 0);
+      expect(events.map(event => event.message)).toContainEqual(expect.objectContaining({ id: 1, result: expect.anything() }));
+    }, { interval: 1 });
+    await dispatch({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+    const released = deferred<void>();
+    const teardown = vi.spyOn(AppBridge.prototype, 'teardownResource').mockImplementation(async () => {
+      await released.promise;
+      return {};
+    });
     const exited = deferred<void>();
     const originalClose = connection.close.bind(connection);
-    vi.spyOn(connection, 'close').mockImplementation(async () => { await exited.promise; await originalClose(); });
+    const close = vi.spyOn(connection, 'close').mockImplementation(async () => { await exited.promise; await originalClose(); });
     const disabled = host.revokePluginServers(new Set([config.id]));
-    let uninstalled = false;
-    const uninstalling = host.revokePluginConnections('fixture').then(() => { uninstalled = true; });
-    await Promise.resolve(); expect(uninstalled).toBe(false);
-    exited.resolve(); await Promise.all([disabled, uninstalling]);
-    expect(uninstalled).toBe(true);
+    const waiting = host.revokePluginConnections('fixture');
+    exited.resolve();
+    await close.mock.results[0].value;
+    let stopped = false;
+    const afterExit = host.revokePluginConnections('fixture').then(() => { stopped = true; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const stoppedBeforeTeardown = stopped;
+    released.resolve();
+    await Promise.all([disabled, waiting, afterExit]);
+    expect(teardown).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(stoppedBeforeTeardown).toBe(false);
     expect(disposeDocument).toHaveBeenCalledExactlyOnceWith(document.viewId, 'MCP_PLUGIN_UNAVAILABLE');
     await expect(host.poll('renderer:1', 'task', document.viewId, 0)).rejects.toThrow();
     expect(connection.isClosed).toBe(true);
@@ -62,14 +92,16 @@ it('reuses prepared resources for a version and owner, then invalidates both bou
   let owner = {};
   const config: AppServerConfig = { id: 'cached-plugin', url: '', transport: 'in-process', plugin: {
     instance: 'cached', revision: 'one', packageSha256: 'hash-one', directory: '/fixture', title: 'Fixture',
-    trust: 'unverified', domains: [], assertCurrent() {}, createTransport() { throw new Error('unused'); },
+    trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {}, createTransport() { throw new Error('unused'); },
   } };
   const tool = { name: 'form', inputSchema: { type: 'object' as const }, _meta: { ui: { resourceUri: 'ui://form' } } };
   const record = () => ({ version: 1 as const, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form', tool, arguments: {}, result: { content: [] } });
   const resource = vi.fn(async () => ({ result: { contents: [{ uri: 'ui://form', mimeType: 'text/html;profile=mcp-app', text: '<p>cached</p>' }] } }));
   const connection = { config, getClient: async () => ({ getServerCapabilities: () => ({}) }), tools: async () => [tool], resource,
     listen: () => () => {}, close: async () => {} } as unknown as AppConnection;
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection,
     readCard: async () => record(), writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {} });
   hosts.push(host);
   await host.open('renderer:cache', 'task', 'card-one', {});
@@ -86,7 +118,6 @@ it('reuses prepared resources for a version and owner, then invalidates both bou
 it('bounds owner-scoped prepared resource cache entries and bytes', () => {
   const cache = new OwnerScopedAppResourceCache<{ html: string }>(2, 10);
   const first = {}, second = {};
-  // The key is retained by Map too, so its bytes must count against the bound.
   cache.set(first, 'long-key', { html: '1' }); cache.set(first, 'other-key', { html: '2' });
   expect(cache.get(first, 'long-key')).toBeUndefined();
   expect(cache.get(first, 'other-key')).toBeDefined();
@@ -140,6 +171,13 @@ const requests = [
 
 async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p>', options: {
   uninitialized?: boolean;
+  retentionV2?: boolean;
+  downloadFile?: McpAppsHostDeps['downloadFile'];
+  disposeDocument?: McpAppsHostDeps['disposeDocument'];
+  peerPluginInstances?: string[];
+  customMcpPeer?: boolean;
+  viewState?: McpAppsHostDeps['viewState'];
+  localPluginEnvironment?: McpAppsHostDeps['localPluginEnvironment'];
   pendingTool?: boolean;
   sendMessage?: McpAppsHostDeps['sendMessage'];
   attachments?: boolean;
@@ -157,7 +195,7 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
   let visible = true;
   const config: AppServerConfig = { id: 'example', url: 'https://mcp.example.invalid', transport: 'http',
     ...(plugin ? { plugin: { instance: 'fixture', revision: 'one', packageSha256: 'hash', directory: '/fixture', title: 'Fixture',
-      trust: 'unverified', domains: [], assertCurrent() {}, createTransport() { throw new Error('unused'); } } } : {}),
+      trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {}, createTransport() { throw new Error('unused'); } } } : {}),
   };
   const card: McpAppRecord = {
     version: 1,
@@ -177,7 +215,7 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     listPrompts: vi.fn(),
   };
   let notify!: (message: Notification) => void;
-  const connection = {
+  const connectionStub = {
     config,
     getClient: async () => ({
       ...methods,
@@ -196,7 +234,17 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
       return () => {};
     },
     close: vi.fn(async () => {}),
-  } as unknown as AppConnection;
+  };
+  const connection = connectionStub as unknown as AppConnection;
+  const peerConnections = new Map((options.peerPluginInstances ?? []).map(instance => {
+    if (!config.plugin) throw new Error('Expected plugin config');
+    const peerConfig = { ...config, id: 'plugin-' + instance, plugin: { ...config.plugin, instance } };
+    return [peerConfig.id, { ...connectionStub, config: peerConfig } as unknown as AppConnection] as const;
+  }));
+  if (options.customMcpPeer) {
+    const custom = { ...config, id: 'custom-mcp', plugin: undefined };
+    peerConnections.set(custom.id, { ...connectionStub, config: custom } as unknown as AppConnection);
+  }
   const outgoing: JSONRPCMessage[] = [];
   const connect = AppBridge.prototype.connect;
   vi.spyOn(AppBridge.prototype, 'connect').mockImplementation(function (
@@ -210,7 +258,6 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     };
     return connect.call(this, transport);
   });
-  // These cases exercise request completion, not the separate bounded teardown handshake.
   vi.spyOn(AppBridge.prototype, 'teardownResource').mockResolvedValue({});
   const authorizeTool = vi.fn<import('../host.js').McpAppsHostDeps['authorizeTool']>(async () => {});
   const readCard = vi.fn(async () => {
@@ -218,8 +265,9 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     return card;
   });
   const host = new McpAppsHost({
+    retentionV2: options.retentionV2,
     owner: () => owner,
-    config: () => (enabled ? config : undefined),
+    config: id => enabled ? peerConnections.get(id)?.config ?? (id === config.id ? config : undefined) : undefined,
     readCard,
     writeCard: async () => {},
     authorizeTool,
@@ -234,9 +282,13 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     } : {}),
     composerDrag: options.composerDrag ? () => true : undefined,
     composerCaller: options.composerCaller,
+    localPluginEnvironment: caller => options.localPluginEnvironment?.(caller),
+    viewState: options.viewState,
+    disposeDocument: options.disposeDocument,
+    downloadFile: options.downloadFile,
     hasComposerAttachment: options.hasComposerAttachment,
     ...(options.sendComposerAttachment ? { sendComposerAttachment: options.sendComposerAttachment } : {}),
-    connection: () => connection,
+    connection: current => peerConnections.get(current.id) ?? connection,
   });
   hosts.push(host);
   if (options.pendingTool) card.connectionId = host.registerConnection(connection);
@@ -273,6 +325,7 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     host,
     document,
     viewId: document.viewId,
+    peerConfigs: [...peerConnections.values()].map(peer => peer.config),
     readCard,
     poll: (after: number) => host.poll(caller, 'task', document.viewId, after),
     notify: () => notify({ method: 'notifications/tools/list_changed' }),
@@ -290,11 +343,80 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
   };
 }
 
+it.each(['temporary task read error', 'owner revoked'] as const)(
+  'settles a committed download after %s without repeating the save',
+  async mode => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-app-download-result-'));
+    const destination = path.join(dir, 'report.txt');
+    const showSaveDialog = vi.fn(async () => destination);
+    try {
+      const downloadFile: NonNullable<McpAppsHostDeps['downloadFile']> = async input => {
+        const result = await saveAppDownload({ ...input, showSaveDialog });
+        if (mode === 'owner revoked') f.revoke('owner');
+        else f.readCard.mockRejectedValue(new Error('Task temporarily unavailable'));
+        return result;
+      };
+      const f = await fixture('renderer:1', true, undefined, { downloadFile });
+      await f.dispatch({ jsonrpc: '2.0', id: 2, method: 'ui/download-file', params: { contents: [
+        { type: 'resource', resource: { uri: 'file:///report.txt', text: 'saved text' } },
+      ] } });
+      await vi.waitFor(() => expect(f.outgoing).toContainEqual(expect.objectContaining(mode === 'owner revoked'
+        ? { id: 2, error: expect.objectContaining({ message: 'MCP_APP_VIEW_UNAVAILABLE' }) }
+        : { id: 2, result: {} })));
+      expect(showSaveDialog).toHaveBeenCalledOnce();
+      expect(await fs.readFile(destination, 'utf8')).toBe('saved text');
+      expect(await fs.readdir(dir)).toEqual(['report.txt']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 describe('MCP App upstream result authorization', () => {
-  // Tier: unit through the production Host/AppBridge entry. The smallest
-  // observable contract is initialize plus one composer request. It covers the
-  // local-only capability boundary and the duplicate receipt guard without
-  // reaching the renderer or a second device.
+  it.each([
+    ['local plugin', 'renderer:1', true, true],
+    ['custom MCP', 'renderer:1', false, false],
+    ['remote plugin', 'device:peer', true, false],
+  ] as const)('exposes owning window facts only when supported: %s', async (_case, caller, plugin, supported) => {
+    let focused = false;
+    const listeners = new Set<() => void>();
+    const environment = vi.fn(() => ({
+      read: () => ({ region: 'global' as const, window: { visible: true, focused } }),
+      subscribe(changed: () => void) { listeners.add(changed); return () => { listeners.delete(changed); }; },
+    }));
+    const f = await fixture(caller, plugin, '<p>Window state</p>', {
+      uninitialized: true, localPluginEnvironment: environment,
+    });
+    focused = true;
+    for (const changed of listeners) changed();
+    const spoof = { cindy: { region: 'cn', window: { visible: false, focused: false } } };
+    f.host.context(caller, 'task', f.viewId, spoof);
+    await f.dispatch({ jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+      params: { protocolVersion: '2026-01-26', appInfo: { name: 'Probe', version: '1' }, appCapabilities: {} } });
+    const events = await f.poll(0);
+    const reply = events.find(e => e.message && 'id' in e.message && e.message.id === 1)?.message;
+    if (!reply || !('result' in reply)) throw new Error('Missing initialize result');
+    const initial = reply.result.hostContext as { cindy?: unknown };
+    if (!supported) {
+      expect(initial.cindy).toBeUndefined();
+      expect(environment).not.toHaveBeenCalled();
+      return;
+    }
+    expect(initial.cindy).toEqual({ region: 'global', window: { visible: true, focused: true } });
+    await f.dispatch({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+    for (const next of [false, true]) {
+      f.outgoing.length = 0;
+      focused = next;
+      for (const changed of listeners) changed();
+      await vi.waitFor(() => expect(f.outgoing).toContainEqual(expect.objectContaining({
+        method: 'ui/notifications/host-context-changed',
+        params: expect.objectContaining({ cindy: { region: 'global', window: { visible: true, focused: next } } }),
+      })));
+    }
+    await f.host.releaseCaller(caller);
+    expect(listeners.size).toBe(0);
+  });
+
   it('advertises composer attachments only to a local App View', async () => {
     const sendComposerAttachment = vi.fn(async () => {});
     const local = await fixture('renderer:1', true, '<p>Composer</p>', {
@@ -327,9 +449,6 @@ describe('MCP App upstream result authorization', () => {
       .toBeUndefined();
   });
 
-  // Unit through the production Host entry. A detached sidebar renderer has no
-  // composer, so an advertised button would stage a file nobody can see.
-  // Minimal failing input: a local View opened by a renderer outside a task window.
   it('withholds composer attachments from a window without a task composer', async () => {
     const sendComposerAttachment = vi.fn(async () => {});
     const sidebar = await fixture('renderer:sidebar', true, '<p>Composer</p>', {
@@ -347,10 +466,6 @@ describe('MCP App upstream result authorization', () => {
     expect(sendComposerAttachment).not.toHaveBeenCalled();
   });
 
-  // Unit through the production AppBridge tools/call entry, for both result
-  // branches. Each returned resource_link stays addable until the View closes,
-  // so a page returning fresh links grew Main memory without bound.
-  // Minimal failing input: 257 distinct links; the oldest must be dropped.
   it.each([false, true])('keeps only the newest resource grants per View (plugin: %s)', async plugin => {
     const sendComposerAttachment = vi.fn(async () => {});
     const f = await fixture('renderer:1', plugin, '<p>Composer</p>', { composer: true, sendComposerAttachment });
@@ -369,11 +484,6 @@ describe('MCP App upstream result authorization', () => {
     await vi.waitFor(() => expect(f.outgoing).toContainEqual(expect.objectContaining({ id: 4, result: {} })));
   });
 
-  // Unit through the production composer request. Pages may add without a
-  // gesture and the per-minute rate refills, so one open card could stage files
-  // indefinitely. Minimal failing input: a 33rd distinct add after the rate window.
-  // Gap: the 512 MiB byte ceiling shares this check but is not exercised here,
-  // because reaching it needs eight 64 MiB reads.
   it('stops a View after its lifetime attachment allowance', async () => {
     const sendComposerAttachment = vi.fn(async () => {});
     const f = await fixture('renderer:1', false, '<p>Composer</p>', { composer: true, sendComposerAttachment });
@@ -398,10 +508,6 @@ describe('MCP App upstream result authorization', () => {
     }));
   });
 
-  // Unit through the production AppBridge tools/call entry. External MCP cards
-  // return results on their own branch; a resource shown only in such a result
-  // was rejected as MCP_APP_FILE_NOT_AUTHORIZED. Minimal failing input: one
-  // resource_link returned by callServerTool, then added to the composer.
   it('accepts a resource returned by an external card tool call', async () => {
     const sendComposerAttachment = vi.fn(async () => {});
     const f = await fixture('renderer:1', false, '<p>Composer</p>', { composer: true, sendComposerAttachment });
@@ -464,8 +570,6 @@ describe('MCP App upstream result authorization', () => {
     expect(sendComposerAttachment).not.toHaveBeenCalled();
   });
 
-  // Unit: the button tests cannot catch a drag ticket escaping its original View
-  // or being redeemed twice. Exercise AppBridge issuance and the local drop entry.
   it('redeems a drag ticket once in its task and window and shares button deduplication', async () => {
     let present = false;
     const send = vi.fn(async () => { present = true; });
@@ -594,7 +698,6 @@ describe('MCP App upstream result authorization', () => {
     expect(mismatched).not.toHaveBeenCalled();
 
     const tooLarge = vi.fn(async () => {});
-    // A rejected file body must be cancelled: an unread file stream keeps its handle open.
     const cancelled = vi.fn();
     const large = await fixture('renderer:21', true, '<p>Composer</p>', {
       attachments: true,
@@ -610,9 +713,6 @@ describe('MCP App upstream result authorization', () => {
     expect(cancelled).toHaveBeenCalledOnce();
   });
 
-  // Unit, via the AppBridge composer request. Content-Length tests cover the plugin file
-  // reader only. An inline MCP response can exceed the byte limit by one while its
-  // UTF-16 length or padded Base64 length still looks like an accepted attachment.
   const limit = 64 * 1024 * 1024;
   it.each([
     { label: 'UTF-8 at the limit', size: limit, resource: () => ({ text: '界'.repeat(Math.floor(limit / 3)) + 'a' }) },
@@ -642,8 +742,6 @@ describe('MCP App upstream result authorization', () => {
     }
   });
 
-  // Unit: fresh SDK request ids for the same card resource used to stage a
-  // second file and exhaust the quota. Removal makes the resource addable again.
   it('skips resources already in the tray before reading or charging the View', async () => {
     const tray = new Set<string>();
     const sendComposerAttachment = vi.fn(async ({ resourceKey }: { resourceKey: string }) => { tray.add(resourceKey); });
@@ -660,7 +758,6 @@ describe('MCP App upstream result authorization', () => {
       expect(sendComposerAttachment).toHaveBeenCalledTimes(id === 14 ? 2 : 1);
     }
     tray.clear();
-    // A redelivery of a duplicate's successful request must not undo removal.
     await f.dispatch({ jsonrpc: '2.0', id: 15, method: 'cindy/composer-attachment/add',
       params: { uri: 'library:fixture.txt', name: 'notes.txt', requestId: '13' } });
     await vi.waitFor(() => expect(f.outgoing).toContainEqual(expect.objectContaining({ id: 15, result: {} })));
@@ -733,6 +830,24 @@ describe('MCP App upstream result authorization', () => {
     expect(link).toEqual({ id: expect.any(String), url: 'https://example.invalid/' });
     return { op: 'open-link', url: link!.url, linkId: link!.id };
   }
+
+  it.each([
+    { plugin: true, supported: false },
+    { plugin: false, supported: true },
+  ])('rejects an ungranted internal link ($plugin / $supported) without stalling HTTP', async ({ plugin, supported }) => {
+    const f = await fixture('device:phone', plugin);
+    const url = 'cindy://session/target';
+    if (supported) f.host.allowCindyLinks('device:phone', 'task', f.viewId, () => url);
+    await f.dispatch({ jsonrpc: '2.0', id: 5, method: 'ui/open-link', params: { url } });
+    await vi.waitFor(() => expect(f.outgoing).toContainEqual(expect.objectContaining({
+      id: 5, error: expect.objectContaining({ message: 'MCP_APP_INVALID_LINK' }),
+    })), { interval: 1 });
+    expect((await f.poll(0)).some(event => event.openLink)).toBe(false);
+    const web = await returnedLink(f);
+    expect(web.url).toBe('https://example.invalid/');
+    await f.host.authorizeLink('device:phone', 'task', f.viewId, web.linkId);
+    f.host.linkResult('device:phone', 'task', f.viewId, web.linkId, true);
+  });
 
   it.each(['card', 'owner', 'server', 'config'] as const)(
     'rejects remote link authorization after %s revocation following a returned poll',
@@ -1105,8 +1220,6 @@ describe('MCP App upstream result authorization', () => {
   );
 });
 
-// Real in-process server behind the real View handler: approval must finish before
-// a one-use page credential reaches main.js. Existing mocks cannot observe this boundary.
 it('approves a plugin page call before binding its card and task in Main', async () => {
   const { createPluginAppTransport, pluginAppTool } = await import('../pluginServer.js');
   const calls: string[] = [];
@@ -1116,13 +1229,15 @@ it('approves a plugin page call before binding its card and task in Main', async
             file: 'ui/form.html'
         }], tools: { open: { resourceUri: "ui://form" }, save: { visibility: ['app' as const] } } };
   const config: AppServerConfig = { id: 'plugin-gate', url: '', transport: 'in-process', plugin: {
-    instance: 'plugin', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Plugin', trust: 'unverified', domains: [], assertCurrent() {},
+    instance: 'plugin', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Plugin', trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {},
     createTransport: () => createPluginAppTransport({ instance: 'plugin', revision: 'approved', tools, ui, assertCurrent() {}, readHtml: () => '<html>Form</html>',
       call: async grant => { calls.push(`${grant.sessionId}/${grant.clientId}/${grant.tool}`); return { content: [{ type: 'text', text: 'saved' }] }; } }),
   } };
   const owner = {}, connection = new AppConnection(config), target = pluginAppTool('plugin', tools[0], ui);
   const authorize = vi.fn(async () => {});
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection,
     readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form', tool: target, arguments: {} }),
     writeCard: async () => {}, sendMessage: async () => {}, authorizeTool: authorize,
   }); hosts.push(host);
@@ -1147,9 +1262,6 @@ it('approves a plugin page call before binding its card and task in Main', async
   expect(calls).toEqual(['task-a/card-a/save']);
 });
 
-// unit: device-link cannot serve execution-computer-only files. Minimal failures:
-// an existing result link at open, or one tools/call returning such a link later.
-// Chat file handoff references are execution-computer files too (card attachments).
 it.each(['initial', 'tool-result', 'standard', 'handoff'] as const)('degrades only remote plugin files (%s)', async stage => {
   const { createPluginAppTransport, pluginAppTool } = await import('../pluginServer.js');
   const tools = [{ name: 'open', description: 'Open' }];
@@ -1160,11 +1272,13 @@ it.each(['initial', 'tool-result', 'standard', 'handoff'] as const)('degrades on
   const content = [{ type: 'resource_link' as const, name: 'photo.png', uri: stage === 'standard' ? 'https://example.com/photo.png' : 'library:photo.png' }];
   const handoff = { type: 'resource_link' as const, name: 'a.csv', uri: 'handoff:00000000-0000-4000-8000-000000000000' };
   const config: AppServerConfig = { id: 'plugin-files', url: '', transport: 'in-process', plugin: {
-    instance: 'plugin', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Plugin', trust: 'unverified', domains: [], assertCurrent() {},
+    instance: 'plugin', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Plugin', trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {},
     createTransport: () => createPluginAppTransport({ instance: 'plugin', revision: 'approved', tools, ui, assertCurrent() {}, readHtml: () => '<p>Page</p>', call: async () => ({ content }) }),
   } };
   const owner = {}, connection = new AppConnection(config), target = pluginAppTool('plugin', tools[0], ui);
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection,
     readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form',
       tool: stage === 'handoff' ? { ...target, _meta: { ...target._meta, 'cindy/attachments': [handoff] } } : target,
       arguments: {}, ...(stage === 'initial' ? { result: { content } } : {}) }),
@@ -1190,9 +1304,90 @@ it.each(['initial', 'tool-result', 'standard', 'handoff'] as const)('degrades on
   });
 });
 
-// Tier: unit. Native pick can outlive the SDK default 60s. Existing fast calls
-// could not expose this. Use the real Host, AppConnection and plugin MCP server;
-// minimum input: one pending page tools/call at 61s, then success or View teardown.
+async function openRemotePluginFile(bytes: Buffer) {
+  const { createPluginAppTransport, pluginAppTool } = await import('../pluginServer.js');
+  const tools = [{ name: 'open', description: 'Open' }];
+  const ui = { resources: [{ uri: 'ui://form', file: 'ui/form.html' }], tools: { open: { resourceUri: 'ui://form' } } };
+  const content = [{ type: 'resource_link' as const, name: 'photo.png', uri: 'library:photo.png' }];
+  const config: AppServerConfig = { id: 'plugin-remote-files', url: '', transport: 'in-process', plugin: {
+    instance: 'plugin', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Plugin', trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {},
+    createTransport: () => createPluginAppTransport({ instance: 'plugin', revision: 'approved', tools, ui, assertCurrent() {}, readHtml: () => '<p>Page</p>', call: async () => ({ content }) }),
+  } };
+  const reads: Array<[string, string, string | null]> = [];
+  const pluginFiles = {
+    describe: vi.fn(async (instance: string, uri: string) => instance === 'plugin' && uri === 'library:photo.png' ? { mimeType: 'image/png', size: bytes.length } : null),
+    read: vi.fn(async (instance: string, uri: string, request: Request) => {
+      reads.push([instance, uri, request.headers.get('range')]);
+      return buildRangedMediaResponse({
+        buffer: bytes, mimeType: 'image/png', rangeHeader: request.headers.get('range'), cacheControl: 'no-store',
+      });
+    }),
+  };
+  const owner = {}, connection = new AppConnection(config), target = pluginAppTool('plugin', tools[0], ui);
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined, pluginFiles,
+    owner: () => owner, config: () => config, connection: () => connection,
+    readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form',
+      tool: target, arguments: {}, result: { content } }),
+    writeCard: async () => {}, sendMessage: async () => {}, authorizeTool: async () => {},
+  }); hosts.push(host);
+  vi.spyOn(AppBridge.prototype, 'teardownResource').mockResolvedValue({});
+  await expect(host.open('device:phone', 'task', 'card', {})).rejects.toThrow('MCP_APP_FILES_LOCAL_ONLY');
+  const doc = await host.open('device:phone', 'task', 'card', {}, undefined, undefined, false, true);
+  expect(doc.files).toBe(1);
+  expect(doc.csp).toMatch(/connect-src [^;]*'self' data:/);
+  await host.dispatch('device:phone', 'task', doc.viewId, { jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'App', version: '1' }, appCapabilities: {} } });
+  await host.poll('device:phone', 'task', doc.viewId, 0);
+  await host.dispatch('device:phone', 'task', doc.viewId, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+  let url = '';
+  await vi.waitFor(async () => {
+    const events = await host.poll('device:phone', 'task', doc.viewId, 0);
+    url = /"url":"(cindy-mcp-app:[^"]+)"/.exec(JSON.stringify(events))?.[1] ?? '';
+    expect(url).toMatch(new RegExp(`^cindy-mcp-app://${doc.viewId}-view/__cindy/files/[0-9a-f-]{36}$`));
+  });
+  const token = url.split('/').pop()!;
+  return { host, doc, token, reads, pluginFiles };
+}
+
+it('projects plugin files for same-account remote viewers through view-scoped block reads', async () => {
+  const bytes = Buffer.alloc(192 * 1024 + 7, 3);
+  const { host, doc, token, reads } = await openRemotePluginFile(bytes);
+  const first = await host.readRemoteFile('device:phone', 'task', doc.viewId, token, 0);
+  const last = await host.readRemoteFile('device:phone', 'task', doc.viewId, token, 192 * 1024);
+  expect(first).toMatchObject({ offset: 0, size: bytes.length, mimeType: 'image/png' });
+  expect(Buffer.concat([Buffer.from(first.data, 'base64'), Buffer.from(last.data, 'base64')]).equals(bytes)).toBe(true);
+  expect(reads).toEqual([['plugin', 'library:photo.png', 'bytes=0-196607'], ['plugin', 'library:photo.png', 'bytes=196608-393215']]);
+  await expect(host.readRemoteFile('device:other', 'task', doc.viewId, token, 0)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+  await expect(host.readRemoteFile('device:phone', 'other-task', doc.viewId, token, 0)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+  await expect(host.readRemoteFile('device:phone', 'task', doc.viewId, '00000000-0000-4000-8000-000000000000', 0)).rejects.toThrow('MCP_APP_FILE_NOT_AUTHORIZED');
+  expect((await host.readPluginFile(doc.viewId, token, new Request('https://cindy.invalid/'))).status).toBe(404);
+});
+
+it('returns a single empty block only for the initial read of an authorized zero-byte file', async () => {
+  const { host, doc, token, reads, pluginFiles } = await openRemotePluginFile(Buffer.alloc(0));
+  const read = (offset: number) => host.readRemoteFile('device:phone', 'task', doc.viewId, token, offset);
+  await expect(read(0)).resolves.toEqual({ offset: 0, size: 0, mimeType: 'image/png', data: '' });
+  expect(reads).toEqual([['plugin', 'library:photo.png', 'bytes=0-196607']]);
+  await expect(read(192 * 1024)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+  pluginFiles.read.mockResolvedValueOnce(new Response(null, { status: 416 }));
+  await expect(read(0)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+  pluginFiles.read.mockResolvedValueOnce(new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */7' } }));
+  await expect(read(0)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+  pluginFiles.read.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await expect(read(0)).rejects.toThrow('MCP_APP_FILE_NOT_AUTHORIZED');
+});
+
+it('keeps remote file blocks owner-only and off for local frames', async () => {
+  const host = { readRemoteFile: vi.fn(async () => ({ offset: 0, size: 1, mimeType: 'image/png', data: 'AA==' })) } as unknown as McpAppsHost;
+  const input = { op: 'file-read', viewId: 'view', token: '00000000-0000-4000-8000-000000000000', offset: 0 };
+  await expect(handleMcpAppOperation(host, 'device:guest', 'task', input)).rejects.toThrow('MCP_APP_OWNER_ONLY');
+  await expect(handleMcpAppOperation(host, 'device:phone', 'task', { ...input, offset: 7 }, undefined, undefined, undefined, true))
+    .rejects.toThrow('MCP_APP_INVALID_REQUEST');
+  await expect(handleMcpAppOperation(host, 'device:phone', 'task', input, undefined, undefined, undefined, true))
+    .resolves.toMatchObject({ size: 1 });
+  expect(host.readRemoteFile).toHaveBeenCalledWith('device:phone', 'task', 'view', input.token, 0);
+});
+
 it.each(['complete', 'unmount'] as const)('keeps plugin page calls alive past 60s and handles %s', async ending => {
   const { createPluginAppTransport, pluginAppTool } = await import('../pluginServer.js');
   const waiting = deferred<string[]>();
@@ -1212,7 +1407,7 @@ it.each(['complete', 'unmount'] as const)('keeps plugin page calls alive past 60
             file: 'ui/form.html'
         }], tools: { pick: { resourceUri: "ui://form" } } };
   const config: AppServerConfig = { id: 'pick-lifetime', url: '', transport: 'in-process', plugin: {
-    instance: 'pick-lifetime', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Picker', trust: 'unverified', domains: [], assertCurrent() {},
+    instance: 'pick-lifetime', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Picker', trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {},
     createTransport: () => createPluginAppTransport({ instance: 'pick-lifetime', revision: 'approved', tools, ui, assertCurrent() {}, readHtml: () => '<p>Select</p>',
       call: async (_grant, _args, signal) => {
         const dispatched = dispatcher.callGhostTool({ ghostId: 'pick-lifetime', tool: 'pick', args: {}, callId: 'page-pick', signal });
@@ -1225,7 +1420,9 @@ it.each(['complete', 'unmount'] as const)('keeps plugin page calls alive past 60
       } }),
   } };
   const owner = {}, connection = new AppConnection(config);
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection,
     readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form', tool: pluginAppTool('pick-lifetime', tools[0], ui), arguments: {} }),
     writeCard: async () => {}, sendMessage: async () => {}, authorizeTool: async () => {},
   }); hosts.push(host);
@@ -1256,9 +1453,6 @@ it.each(['complete', 'unmount'] as const)('keeps plugin page calls alive past 60
   }
 });
 
-// Unit: plugin page calls formerly bypassed all tool approval. Exercise the real
-// Host/AppBridge from local and device callers, with click-like and scripted input.
-// A denial must stop upstream dispatch even when the tool claims readOnlyHint.
 it.each(['renderer:1', 'device:phone'])('requires plugin tool approval before issuing a page ticket: %s', async caller => {
   const f = await fixture(caller, true);
   f.methods.tools.mockResolvedValue([{ ...tool, annotations: { readOnlyHint: true } }] as never);
@@ -1273,9 +1467,6 @@ it.each(['renderer:1', 'device:phone'])('requires plugin tool approval before is
   expect(f.methods.callTool).not.toHaveBeenCalled();
 });
 
-// Host dispatch/poll must isolate reused JSON-RPC IDs across documents (unit).
-// Existing revocation cases close the whole View; none replace a document while
-// an approval or upstream call is pending. The old signal and late reply are observable.
 it.each(['approval', 'call'] as const)('reinitializes a document and cancels its old %s without replaying card input', async phase => {
   const f = await fixture('renderer:1', false, '<script type="module">import "@modelcontextprotocol/ext-apps";</script>');
   const old = deferred<{ content: { type: 'text'; text: string }[] }>();
@@ -1304,7 +1495,6 @@ it.each(['approval', 'call'] as const)('reinitializes a document and cancels its
   expect(messages.some(m => 'method' in m && ['ui/notifications/tool-input', 'ui/notifications/tool-result', 'ui/notifications/tool-cancelled'].includes(m.method))).toBe(false);
 });
 
-// Unit: adding SDK bytes must not reject an existing near-limit remote page.
 it('keeps an old large remote page usable without the optional SDK', async () => {
   const html = 'x'.repeat(4 * 1024 * 1024 - 66 * 1024);
   const f = await fixture('device:phone', false, html);
@@ -1312,8 +1502,6 @@ it('keeps an old large remote page usable without the optional SDK', async () =>
   expect(f.document.sdk).toBeUndefined();
 });
 
-// Unit: a poll can snapshot old replies before its final authorization read.
-// Reinitialize during that read must discard the already-captured old snapshot.
 it('drops an old poll snapshot when its final authorization straddles a new document', async () => {
   const f = await fixture();
   const card = await f.readCard();
@@ -1332,8 +1520,6 @@ it('drops an old poll snapshot when its final authorization straddles a new docu
   expect(next.some(e => e.message && 'method' in e.message && e.message.method === 'ui/notifications/tool-input')).toBe(false);
 });
 
-// Lead R1: accepted messages belong to the card, not a replaceable document.
-// Unit, Host -> production sender -> real queued guard, with a busy Agent.
 it('keeps an accepted queued ui/message after the document changes', async () => {
   let queued!: AgentInputQueuedMessage;
   const owner = {};
@@ -1353,7 +1539,6 @@ it('keeps an accepted queued ui/message after the document changes', async () =>
   await expect(queuedAppMessageGuard(queued)!()).rejects.toThrow();
 });
 
-// Lead R2: a completion never delivered to a document must survive replacement.
 it.each(['result', 'cancelled'] as const)('delivers the first pending tool %s after document replacement', async ending => {
   const f = await fixture('renderer:1', false, '<p>Pending</p>', { pendingTool: true });
   await f.dispatch({ jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'New', version: '1' }, appCapabilities: {} } });
@@ -1367,7 +1552,6 @@ it.each(['result', 'cancelled'] as const)('delivers the first pending tool %s af
   expect(f.outgoing.some(m => 'method' in m && m.method === 'ui/notifications/tool-input')).toBe(false);
 });
 
-// Lead R3: retrying initialize before initialized stays within the first document.
 it('keeps initial input and attachment projection across an initialize retry', async () => {
   const f = await fixture('renderer:1', true, '<p>Retry</p>', { uninitialized: true, pendingTool: true, attachments: true });
   for (const id of [1, 2]) {
@@ -1380,7 +1564,6 @@ it('keeps initial input and attachment projection across an initialize retry', a
   expect(JSON.stringify(context)).toContain('/__cindy/files/');
 });
 
-// #8148: every page receives the optional SDK; the Host never rewrites page bytes.
 it('keeps BOM page bytes while supplying the SDK to a remote viewer', async () => {
   const html = '\ufeff<!doctype html><html><head></head><body>Old page</body></html>';
   const f = await fixture('device:phone', false, html);
@@ -1388,8 +1571,6 @@ it('keeps BOM page bytes while supplying the SDK to a remote viewer', async () =
   expect(typeof f.document.sdk?.source).toBe('string');
 });
 
-// Accepted queued input must survive replacement, but preparation has not accepted it yet.
-// Unit / Host -> real sender, hold session metadata before the enqueue fence.
 it('cancels a ui/message still preparing when its document is replaced', async () => {
   const metadata = deferred<Record<string, never>>();
   const getSessionMeta = vi.fn(() => metadata.promise);
@@ -1436,9 +1617,210 @@ it('keeps SDK negotiation hashes out of the initialized page hostContext', async
   expect(JSON.stringify(reply.result.hostContext)).not.toContain(hash);
 });
 
-// PR-E / §8.3, unit: real Host dispatch/poll and SDK bridge. Previously every
-// hidden request ran immediately. Observe upstream calls, authorization reads,
-// RPC receipts and View disposal rather than a parallel queue implementation.
+it('delivers the hidden window context before pausing and rejects new calls until the visible context is restored', async () => {
+  let visible = true;
+  let changed = () => {};
+  const f = await fixture('renderer:1', true, undefined, {
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible, focused: visible } }),
+      subscribe(callback) { changed = callback; return () => {}; },
+    }),
+  });
+  const initial = await f.poll(0);
+  const cursor = initial.at(-1)!.seq;
+  visible = false;
+  changed();
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, true, true);
+  const retention = f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now(), true);
+  const hidden = await f.poll(cursor);
+  expect(hidden).toContainEqual(expect.objectContaining({ message: expect.objectContaining({
+    method: 'ui/notifications/host-context-changed',
+    params: expect.objectContaining({ cindy: { region: 'global', window: { visible: false, focused: false } } }),
+  }) }));
+  const delivered = vi.fn();
+  const waiting = f.poll(hidden.at(-1)!.seq).then(events => { delivered(events); return events; });
+  await f.dispatch({ jsonrpc: '2.0', id: 801, method: 'tools/call', params: { name: 'form', arguments: {} } });
+  expect(delivered).not.toHaveBeenCalled();
+  expect(f.methods.callTool).not.toHaveBeenCalled();
+  visible = true;
+  changed();
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, false);
+  await expect(retention).resolves.toBe(false);
+  const resumed = await waiting;
+  expect(resumed).toContainEqual(expect.objectContaining({ message: expect.objectContaining({
+    method: 'ui/notifications/host-context-changed',
+    params: expect.objectContaining({ cindy: { region: 'global', window: { visible: true, focused: true } } }),
+  }) }));
+  expect(resumed).toContainEqual(expect.objectContaining({ message: expect.objectContaining({ id: 801, error: expect.anything() }) }));
+  expect(f.methods.callTool).not.toHaveBeenCalled();
+});
+
+it.each([30_000, 60_000])('expires a hidden view after %i ms without extending an unconfirmed hidden window', async keepMs => {
+  let visible = true;
+  const f = await fixture('renderer:1', true, undefined, {
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible, focused: visible } }),
+      subscribe: () => () => {},
+    }),
+  });
+  const viewId = keepMs === 30_000 ? f.viewId : (await f.host.openResource('renderer:1', 'task', {
+    id: 'named', title: 'Named', serverId: f.config.id, serverRevision: appServerRevision(f.config),
+    resourceUri: 'ui://form', assertCurrent() {},
+  }, {})).viewId;
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, true, true);
+  await expect(f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now(), true)).resolves.toBe(true);
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, false);
+  visible = false;
+  vi.useFakeTimers();
+  await f.host.setSuspended('renderer:1', 'task', viewId, true, true);
+  const released = vi.fn();
+  const eviction = f.host.waitForRetentionRelease('renderer:1', 'task', viewId, Date.now(), true).then(released);
+  await vi.advanceTimersByTimeAsync(keepMs - 1);
+  expect(released).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await eviction;
+  expect(released).toHaveBeenCalledExactlyOnceWith(true);
+});
+
+it.each(['expiry', 'eviction'])('closes a hidden view on %s and accepts only its final state save and teardown reply', async reason => {
+  let visible = true;
+  const save = vi.fn(async () => {});
+  const f = await fixture('renderer:1', true, undefined, {
+    viewState: () => ({ read: async () => null, save }),
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible, focused: visible } }),
+      subscribe: () => () => {},
+    }),
+  });
+  vi.mocked(AppBridge.prototype.teardownResource).mockRestore();
+  const initial = await f.poll(0);
+  vi.useFakeTimers();
+  visible = false;
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, true, true);
+  const earliest = Date.now();
+  const release = f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, earliest, true);
+  const hidden = await f.poll(initial.at(-1)!.seq);
+  expect(hidden.at(-1)?.message).toMatchObject({
+    method: 'ui/notifications/host-context-changed', params: { cindy: { window: { visible: false } } },
+  });
+  const nextPoll = f.poll(hidden.at(-1)!.seq);
+  if (reason === 'expiry') {
+    await vi.advanceTimersByTimeAsync(30_000);
+  } else {
+    for (const caller of ['renderer:2', 'renderer:3']) {
+      const peer = await f.host.open(caller, 'task', 'card', {});
+      await f.host.setSuspended(caller, 'task', peer.viewId, true, true);
+      void f.host.waitForRetentionRelease(caller, 'task', peer.viewId, earliest, true, earliest);
+    }
+  }
+  await expect(release).resolves.toBe(true);
+  const closed = vi.fn();
+  const close = handleMcpAppOperation(f.host, 'renderer:1', 'task', {
+    op: 'teardown', viewId: f.viewId, retentionRelease: true,
+  }, { supply() {} }).then(closed);
+  const [event] = await nextPoll;
+  const teardown = event?.message;
+  if (!teardown || !('id' in teardown) || teardown.id === undefined) throw new Error('Missing teardown request');
+  expect(teardown).toMatchObject({ method: 'ui/resource-teardown' });
+  await f.dispatch({ jsonrpc: '2.0', method: 'tools/call', id: 81, params: { name: 'form', arguments: {} } });
+  await f.dispatch({ jsonrpc: '2.0', id: 'unrelated', result: {} });
+  expect(closed).not.toHaveBeenCalled();
+  await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 82, params: { state: { draft: 'last' } } });
+  await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 83, params: { state: { draft: 'second' } } });
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(f.poll(event.seq)).resolves.toEqual([expect.objectContaining({ message: { jsonrpc: '2.0', id: 82, result: {} } })]);
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ json: '{"draft":"last"}' }));
+  expect(f.methods.callTool).not.toHaveBeenCalled();
+  await f.dispatch({ jsonrpc: '2.0', id: teardown.id, result: {} });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(closed).toHaveBeenCalledOnce();
+  await close;
+  await expect(f.poll(event.seq)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+});
+
+it.each(['empty batch', 'discarded batch'] as const)(
+  'delivers retained teardown and the save receipt without retrying the client poll after a %s', async batch => {
+    const caller = 'renderer:1';
+    let visible = true;
+    let changed = () => {};
+    const save = vi.fn(async () => {});
+    const f = await fixture(caller, true, undefined, {
+      viewState: () => ({ read: async () => null, save }),
+      localPluginEnvironment: () => ({
+        read: () => ({ region: 'global', window: { visible, focused: visible } }),
+        subscribe(callback) { changed = callback; return () => {}; },
+      }),
+    });
+    vi.mocked(AppBridge.prototype.teardownResource).mockRestore();
+    const initial = await f.poll(0);
+    vi.useFakeTimers();
+    visible = false;
+    changed();
+    const hidden = await f.poll(initial.at(-1)!.seq);
+    expect(hidden.at(-1)?.message).toMatchObject({
+      method: 'ui/notifications/host-context-changed', params: { cindy: { window: { visible: false } } },
+    });
+
+    const transport = f.host['views'].get(f.viewId)!.transport;
+    const transportPoll = transport.poll.bind(transport);
+    const entered = deferred<void>();
+    const poll = vi.spyOn(transport, 'poll').mockImplementation(cursor => {
+      const batch = transportPoll(cursor);
+      entered.resolve();
+      return batch;
+    });
+    const delivered = vi.fn();
+    const cursor = hidden.at(-1)!.seq;
+    const pending = f.poll(cursor).then(events => { delivered(events); return events; });
+    await entered.promise;
+    await f.host.setSuspended(caller, 'task', f.viewId, true, true);
+    const release = f.host.waitForRetentionRelease(caller, 'task', f.viewId, Date.now(), true);
+    if (batch === 'discarded batch') await transport.send({ jsonrpc: '2.0', id: 70, result: {} });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(poll).toHaveBeenCalledExactlyOnceWith(cursor);
+    expect(f.host['views'].get(f.viewId)?.resumeWaiters.size).toBe(1);
+    expect(delivered).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(release).resolves.toBe(true);
+
+    const teardownResource = AppBridge.prototype.teardownResource;
+    const teardownReady = deferred<void>();
+    vi.spyOn(AppBridge.prototype, 'teardownResource').mockImplementation(async function (
+      this: AppBridge, ...args
+    ) {
+      await teardownReady.promise;
+      return teardownResource.apply(this, args);
+    });
+    const close = f.host.teardown(caller, 'task', f.viewId, false, true);
+    await vi.advanceTimersByTimeAsync(0);
+    const discardedCursor = cursor + (batch === 'discarded batch' ? 1 : 0);
+    expect(poll.mock.calls).toEqual([[cursor], [discardedCursor]]);
+    await transport.send({ jsonrpc: '2.0', id: 71, result: {} });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(poll.mock.calls).toEqual([[cursor], [discardedCursor], [discardedCursor + 1]]);
+    expect(delivered).not.toHaveBeenCalled();
+
+    teardownReady.resolve();
+    const events = await pending;
+    expect(events).toHaveLength(1);
+    const [event] = events;
+    const teardown = event.message;
+    expect(teardown).toMatchObject({ method: 'ui/resource-teardown', id: expect.anything() });
+    if (!teardown || !('id' in teardown) || teardown.id === undefined) throw new Error('Missing teardown ID');
+
+    const receipt = f.poll(event.seq);
+    await transport.send({ jsonrpc: '2.0', id: 72, result: {} });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(poll.mock.calls.slice(-2)).toEqual([[event.seq], [event.seq + 1]]);
+    await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 73, params: { state: { draft: 'last' } } });
+    await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 74, params: { state: { draft: 'duplicate' } } });
+    await expect(receipt).resolves.toEqual([expect.objectContaining({ message: { jsonrpc: '2.0', id: 73, result: {} } })]);
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ json: '{"draft":"last"}' }));
+    await f.dispatch({ jsonrpc: '2.0', id: teardown.id, result: {} });
+    await close;
+  },
+);
+
 it('defers local tools and resource reads, pauses poll reads, and executes each once after resume', async () => {
   const f = await fixture('renderer:1', true);
   const assertPlugin = vi.spyOn(f.config.plugin!, 'assertCurrent');
@@ -1470,7 +1852,160 @@ it('defers local tools and resource reads, pauses poll reads, and executes each 
   expect(f.methods.callTool).toHaveBeenCalledOnce();
 });
 
-it.each(['teardown', 'account', 'disabled', 'revision', 'permission'] as const)(
+it.each([false, true])('evicts the least recently interacted with when a third plugin window retains a view (window hidden=%s)', async windowHidden => {
+  const hiddenCallers = new Set<string>();
+  const { host, viewId, peerConfigs } = await fixture('renderer:1', true, undefined, {
+    uninitialized: true,
+    peerPluginInstances: ['second', 'third'],
+    localPluginEnvironment: caller => ({
+      read: () => {
+        const visible = !hiddenCallers.has(caller);
+        return { region: 'global', window: { visible, focused: visible } };
+      },
+      subscribe: () => () => {},
+    }),
+  });
+  vi.useFakeTimers();
+  const offscreenSince = Date.now() - 100;
+  const retain = async (caller: string, id: string, since: number, interaction: number) => {
+    if (windowHidden) hiddenCallers.add(caller);
+    await host.setSuspended(caller, 'task', id, true, windowHidden);
+    return { evict: host.waitForRetentionRelease(caller, 'task', id, since, windowHidden, interaction) };
+  };
+  const first = await retain('renderer:1', viewId, offscreenSince, offscreenSince - 10);
+  const open = (caller: string, config: AppServerConfig) => host.openResource(caller, 'task', {
+    id: 'form', title: 'Form', serverId: config.id, serverRevision: appServerRevision(config),
+    resourceUri: 'ui://form', assertCurrent() {},
+  }, {});
+  const second = await open('renderer:2', peerConfigs[0]);
+  const idle = await retain('renderer:2', second.viewId, offscreenSince + 1, offscreenSince - 20);
+  const third = await open('renderer:3', peerConfigs[1]);
+  const recent = await retain('renderer:3', third.viewId, offscreenSince + 2, offscreenSince - 1);
+  await expect(idle.evict).resolves.toBe(true);
+  hiddenCallers.delete('renderer:1');
+  await host.setSuspended('renderer:1', 'task', viewId, false);
+  await expect(first.evict).resolves.toBe(false);
+  await host.releaseCaller('renderer:3');
+  await expect(recent.evict).resolves.toBe(false);
+});
+
+it('keeps custom MCP out of the host retention pool', async () => {
+  const f = await fixture('renderer:1');
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, true);
+  await expect(f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now())).resolves.toBe(false);
+  await expect(f.host.assertViewAuthorized('renderer:1', 'task', f.viewId)).resolves.toBeUndefined();
+});
+
+it('reaps ordinary views after more than 60 seconds idle on the next sweep', async () => {
+  vi.useFakeTimers();
+  const caller = 'renderer:1';
+  const disposeDocument = vi.fn();
+  const { host, viewId } = await fixture(caller, true, undefined, { uninitialized: true, disposeDocument });
+  const active = await host.open(caller, 'task', 'active-card', {});
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(disposeDocument).not.toHaveBeenCalled();
+  host.context(caller, 'task', active.viewId, { theme: 'dark' });
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(disposeDocument).toHaveBeenCalledExactlyOnceWith(viewId);
+  await expect(host.assertViewAuthorized(caller, 'task', viewId)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(disposeDocument).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(disposeDocument.mock.calls).toEqual([[viewId], [active.viewId]]);
+  await expect(host.assertViewAuthorized(caller, 'task', active.viewId)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+});
+
+it('caps each device at four views and restores only the released caller’s capacity', async () => {
+  const caller = 'device:phone';
+  const other = 'device:tablet';
+  const { host, viewId } = await fixture(caller, false, undefined, { uninitialized: true });
+  for (let i = 1; i < 4; i++) await host.open(caller, 'task', String(i), {});
+  await expect(host.open(caller, 'task', 'overflow', {})).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+  const peer = await host.open(other, 'other-task', 'card', {});
+  await host.teardown(other, 'other-task', peer.viewId);
+  await expect(host.open(caller, 'task', 'overflow', {})).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+  await host.teardown(caller, 'task', viewId);
+  await expect(host.open(caller, 'task', 'replacement', {})).resolves.toHaveProperty('viewId');
+  await expect(host.open(caller, 'task', 'overflow', {})).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+});
+
+it.each(['timeout', 'owner switch'])('releases a retained close without replaying requests after %s', async ending => {
+  let visible = true;
+  const save = vi.fn(async () => {});
+  const f = await fixture('renderer:1', true, undefined, {
+    viewState: () => ({ read: async () => null, save }),
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible, focused: visible } }),
+      subscribe: () => () => {},
+    }),
+  });
+  vi.mocked(AppBridge.prototype.teardownResource).mockRestore();
+  const caller = 'renderer:1';
+  const initial = await f.poll(0);
+  vi.useFakeTimers();
+  visible = false;
+  await f.host.setSuspended(caller, 'task', f.viewId, true, true);
+  const release = f.host.waitForRetentionRelease(caller, 'task', f.viewId, Date.now(), true);
+  const hidden = await f.poll(initial.at(-1)!.seq);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect(release).resolves.toBe(true);
+  const request = f.poll(hidden.at(-1)!.seq);
+  const closed = vi.fn();
+  const close = f.host.teardown(caller, 'task', f.viewId, false, true).then(closed);
+  const events = await request;
+  expect(events).toEqual([expect.objectContaining({
+    message: expect.objectContaining({ method: 'ui/resource-teardown' }),
+  })]);
+  expect(closed).not.toHaveBeenCalled();
+  const waiting = f.poll(events.at(-1)!.seq);
+  const unavailable = expect(waiting).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+  await vi.advanceTimersByTimeAsync(0);
+  if (ending === 'owner switch') {
+    f.revoke('owner');
+    const reset = f.host.reset();
+    await expect(f.dispatch({
+      jsonrpc: '2.0', id: 33, method: 'cindy/view-state/set', params: { state: { draft: 'stale' } },
+    })).rejects.toThrow(/MCP_APP_(?:OWNER_CHANGED|VIEW_UNAVAILABLE)/);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await reset;
+  } else {
+    await vi.advanceTimersByTimeAsync(999);
+    expect(closed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+  }
+  await close;
+  await unavailable;
+  expect(closed).toHaveBeenCalledOnce();
+  expect(f.methods.callTool).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
+  await expect(f.poll(0)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+  await expect(f.host.open(caller, 'task', 'replacement', {})).resolves.toHaveProperty('viewId');
+});
+
+it('a foreground plugin waits for actual teardown in its own full window even when suspension comes later', async () => {
+  const { host, viewId } = await fixture('renderer:1', true, undefined, { uninitialized: true });
+  const caller = 'renderer:1';
+  const offscreenSince = Date.now() - 100;
+  const other = await host.open('renderer:2', 'task', 'card', {});
+  await host.setSuspended('renderer:2', 'task', other.viewId, true);
+  const otherEvicted = host.waitForRetentionRelease('renderer:2', 'task', other.viewId, offscreenSince);
+  for (let i = 1; i < 16; i++) await host.open(caller, 'task', String(i), {});
+  const open = () => host.open(caller, 'task', 'foreground', {});
+  await expect(open()).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+  const stop = host.requestRetainedViewSlot(caller);
+  await host.setSuspended(caller, 'task', viewId, true);
+  await expect(host.waitForRetentionRelease(caller, 'task', viewId, offscreenSince)).resolves.toBe(true);
+  await expect(open()).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+  await host.teardown(caller, 'task', viewId);
+  await expect(open()).resolves.toHaveProperty('viewId');
+  stop();
+  await host.setSuspended('renderer:2', 'task', other.viewId, false);
+  await expect(otherEvicted).resolves.toBe(false);
+});
+
+it.each(['teardown', 'revoked-before-close', 'account', 'disabled', 'revision', 'permission'] as const)(
   'drops retained requests on %s without affecting another caller', async reason => {
     const f = await fixture('renderer:1', true);
     const runtime = createMcpAppsRuntime();
@@ -1479,9 +2014,14 @@ it.each(['teardown', 'account', 'disabled', 'revision', 'permission'] as const)(
     runtime.replacePluginAppServers(new Map([[f.config.id, () => original]]));
     const peer = await f.host.open('device:healthy', 'task', 'other-card', {});
     await f.host.setSuspended('renderer:1', 'task', f.viewId, true);
+    const retention = f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now());
     await f.dispatch({ jsonrpc: '2.0', id: 401, method: 'tools/call', params: { name: 'form' } });
     if (reason === 'teardown') await f.host.teardown('renderer:1', 'task', f.viewId, true);
-    else if (reason === 'account') { f.revoke('owner'); runtime.resetAppServers(); }
+    else if (reason === 'revoked-before-close') {
+      f.revoke('server');
+      await expect(f.host.teardown('renderer:1', 'task', f.viewId)).rejects.toThrow('MCP_APP_SERVER_CHANGED');
+      await expect(f.poll(0)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+    } else if (reason === 'account') { f.revoke('owner'); runtime.resetAppServers(); }
     else {
       if (reason === 'revision') f.config.plugin!.revision = 'two';
       if (reason === 'disabled') f.revoke('server');
@@ -1490,6 +2030,7 @@ it.each(['teardown', 'account', 'disabled', 'revision', 'permission'] as const)(
     }
     expect(f.methods.callTool).not.toHaveBeenCalled();
     await expect(f.host.setSuspended('renderer:1', 'task', f.viewId, false)).rejects.toThrow();
+    await expect(retention).resolves.toBe(false);
     if (reason === 'teardown') await expect(f.host.assertViewAuthorized('device:healthy', 'task', peer.viewId)).resolves.toBeUndefined();
   },
 );
@@ -1499,6 +2040,7 @@ it('bounds deferred page messages and denies nonlocal and foreign View suspensio
   await expect(f.host.setSuspended('device:phone', 'task', f.viewId, true)).rejects.toThrow('MCP_APP_OWNER_ONLY');
   await expect(f.host.setSuspended('renderer:other', 'task', f.viewId, true)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
   await f.host.setSuspended('renderer:1', 'task', f.viewId, true);
+  await expect(f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now())).resolves.toBe(false);
   for (let i = 0; i < 32; i++) await f.dispatch({ jsonrpc: '2.0', id: 500 + i, method: 'tools/list' });
   await expect(f.dispatch({ jsonrpc: '2.0', id: 600, method: 'tools/list' })).rejects.toThrow('MCP_APP_BACKPRESSURE');
   await expect(f.poll(0)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
@@ -1544,4 +2086,271 @@ it('rejects a waiting poll when normal close drops queued work', async () => {
   await f.host.teardown('renderer:1', 'task', f.viewId, true);
   await expect(waiting).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
   expect(f.methods.callTool).not.toHaveBeenCalled();
+});
+
+const retentionModes = [false, true].map(retentionV2 => ({ retentionV2 }));
+
+function withRetentionModes<T extends object>(scenarios: T[]) {
+  return retentionModes.flatMap(mode => scenarios.map(scenario => ({ ...scenario, ...mode })));
+}
+
+it.each(withRetentionModes([
+  { windowHidden: false, resource: false, duration: 5_000 },
+  { windowHidden: true, resource: false, duration: 30_000 },
+  { windowHidden: true, resource: true, duration: 60_000 },
+]))('matches the Host retention deadline from the original departure ($duration ms, v2=$retentionV2)', async input => {
+  const disposeDocument = vi.fn();
+  const caller = 'renderer:1';
+  const f = await fixture(caller, true, undefined, {
+    uninitialized: true, disposeDocument, retentionV2: input.retentionV2,
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible: !input.windowHidden, focused: !input.windowHidden } }),
+      subscribe: () => () => {},
+    }),
+  });
+  const viewId = input.resource ? (await f.host.openResource(caller, 'task', {
+    id: 'named', title: 'Named', serverId: f.config.id, serverRevision: appServerRevision(f.config),
+    resourceUri: 'ui://form', assertCurrent() {},
+  }, {})).viewId : f.viewId;
+  vi.useFakeTimers();
+  const offscreenSince = Date.now();
+  await vi.advanceTimersByTimeAsync(700);
+  await f.host.setSuspended(caller, 'task', viewId, true, input.windowHidden);
+  const view = { viewId, caller, owner: 'owner', generation: 1, lastInteractionAt: 0 };
+  const decision = decideMcpAppRetention([], view, { layer: 'host',
+    ...input, now: Date.now(), offscreenSince, plugin: true, suspended: true,
+    hiddenSuspended: input.windowHidden, resuming: false, closing: false, waitingForThisCaller: false,
+  });
+  const observed = vi.fn();
+  const release = f.host.waitForRetentionRelease(caller, 'task', viewId, offscreenSince, input.windowHidden)
+    .then(observed);
+  const expiresAt = decision.retained[0].expiresAt;
+  expect(expiresAt).toBe(offscreenSince + input.duration);
+  const expire = () => finishMcpAppRetention(decision.retained, { ...view, now: Date.now(), event: 'timer' });
+  await vi.advanceTimersByTimeAsync(expiresAt - Date.now() - 1);
+  expect(expire().close).toBeUndefined();
+  expect(observed).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(expire().close?.entry.viewId).toBe(viewId);
+  await release;
+  expect(observed).toHaveBeenCalledExactlyOnceWith(true);
+  expect(disposeDocument).not.toHaveBeenCalled();
+  await f.host.teardown(caller, 'task', viewId, false, input.windowHidden);
+  expect(disposeDocument).toHaveBeenCalledExactlyOnceWith(viewId);
+});
+
+it.each(retentionModes)('matches desktop plugin eviction and leaves custom MCP outside the Host pool (v2=$retentionV2)', async ({ retentionV2 }) => {
+  const disposeDocument = vi.fn();
+  const firstCaller = 'renderer:1';
+  const f = await fixture(firstCaller, true, undefined, {
+    uninitialized: true, peerPluginInstances: ['second', 'third'], disposeDocument, retentionV2, customMcpPeer: true,
+  });
+  const customConfig = f.peerConfigs[2];
+  const custom = await f.host.openResource('renderer:2', 'task', {
+    id: 'form', title: 'Form', serverId: customConfig.id, serverRevision: appServerRevision(customConfig),
+    resourceUri: 'ui://form', assertCurrent() {},
+  }, {});
+  vi.useFakeTimers();
+  const offscreenSince = Date.now();
+  let retained: readonly McpAppRetentionEntry[] = [];
+  const observed: string[] = [];
+  const planned: string[] = [];
+  const register = async (host: McpAppsHost, viewId: string, caller: string, plugin: boolean, lastInteractionAt: number) => {
+    await host.setSuspended(caller, 'task', viewId, true);
+    const decision = decideMcpAppRetention(retained, { viewId, caller, owner: 'owner', generation: 1, lastInteractionAt }, { layer: 'host',
+      now: Date.now(), offscreenSince, plugin, suspended: true, hiddenSuspended: false,
+      windowHidden: false, resource: false, resuming: false, closing: false, waitingForThisCaller: false,
+    });
+    retained = decision.retained;
+    planned.push(...decision.evicted.map(entry => entry.viewId));
+    const reply = host.waitForRetentionRelease(caller, 'task', viewId, offscreenSince, false, lastInteractionAt);
+    void reply.then(evicted => { if (evicted) observed.push(viewId); });
+    return { decision, reply };
+  };
+  const first = await register(f.host, f.viewId, firstCaller, true, offscreenSince - 10);
+  const ignored = await register(f.host, custom.viewId, 'renderer:2', false, offscreenSince - 50);
+  expect(ignored.decision.reply).toBe('resume');
+  await expect(ignored.reply).resolves.toBe(false);
+  const [second, third] = await Promise.all(['renderer:2', 'renderer:3'].map((caller, index) => {
+    const config = f.peerConfigs[index];
+    return f.host.openResource(caller, 'task', {
+      id: 'form', title: 'Form', serverId: config.id, serverRevision: appServerRevision(config),
+      resourceUri: 'ui://form', assertCurrent() {},
+    }, {});
+  }));
+  const secondVisit = await register(f.host, second.viewId, 'renderer:2', true, offscreenSince - 20);
+  const thirdVisit = await register(f.host, third.viewId, 'renderer:3', true, offscreenSince - 1);
+  await expect(secondVisit.reply).resolves.toBe(true);
+  expect(observed).toEqual(planned);
+  expect(planned).toEqual([second.viewId]);
+  expect(retained.map(entry => entry.viewId)).toEqual([f.viewId, third.viewId]);
+  expect(disposeDocument).not.toHaveBeenCalled();
+  await f.host.releaseCaller(firstCaller);
+  await f.host.releaseCaller('renderer:3');
+  await expect(first.reply).resolves.toBe(false);
+  await expect(thirdVisit.reply).resolves.toBe(false);
+  expect(disposeDocument.mock.calls.map(([id]) => id)).toEqual([f.viewId, third.viewId]);
+});
+
+it.each(withRetentionModes([{ caller: 'renderer:1', limit: 16 }, { caller: 'device:phone', limit: 4 }]))(
+  'matches admission at the $caller limit and counts an evicted view until disposal (v2=$retentionV2)', async ({ caller, limit, retentionV2 }) => {
+    const f = await fixture(caller, true, undefined, { uninitialized: true, retentionV2 });
+    vi.useFakeTimers();
+    const open = (id: string) => f.host.open(caller, 'task', id, {});
+    const admission = (mountedForCaller: number, waiting = false) => decideMcpAppViewSlot([], {
+      caller, owner: 'owner', mountedForCaller, waiting,
+    }).admission;
+    for (let i = 1; i < limit; i++) {
+      expect(admission(i)).toBe('open');
+      await expect(open(String(i))).resolves.toHaveProperty('viewId');
+    }
+    expect(admission(limit)).toBe('reject');
+    await expect(open('foreground')).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+    if (caller.startsWith('renderer:')) {
+      expect(admission(limit, true)).toBe('queue');
+      const stop = f.host.requestRetainedViewSlot(caller);
+      await f.host.setSuspended(caller, 'task', f.viewId, true);
+      const since = Date.now();
+      const hostDecision = decideMcpAppRetention([], {
+        viewId: f.viewId, caller, owner: 'owner', generation: 1, lastInteractionAt: 0,
+      }, { layer: 'host',
+        now: since, offscreenSince: since, resource: false, plugin: true, windowHidden: false,
+        suspended: true, hiddenSuspended: false, resuming: false, closing: false, waitingForThisCaller: true,
+      });
+      expect(hostDecision.consumedWaiter).toBe(true);
+      await expect(f.host.waitForRetentionRelease(caller, 'task', f.viewId, since)).resolves.toBe(hostDecision.reply === 'evict');
+      await expect(open('foreground')).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+      stop();
+    }
+    await f.host.teardown(caller, 'task', f.viewId);
+    expect(admission(limit - 1)).toBe('open');
+    await expect(open('foreground')).resolves.toHaveProperty('viewId');
+  },
+);
+
+it.each(retentionModes)('evicts the least recently used retained view when the foreground asks for a slot (v2=$retentionV2)', async ({ retentionV2 }) => {
+  const caller = 'renderer:1';
+  const sessionId = 'task';
+  const disposeDocument = vi.fn();
+  const f = await fixture(caller, true, undefined, { uninitialized: true, retentionV2, disposeDocument });
+  const open = (id: string) => f.host.open(caller, sessionId, id, {});
+  const older = await open('older-interaction');
+  for (let index = 2; index < 16; index++) await open(String(index));
+  await expect(open('foreground')).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+
+  vi.useFakeTimers();
+  const since = Date.now();
+  const observeRelease = vi.fn();
+  for (const [viewId, lastInteractionAt] of [[f.viewId, since - 1], [older.viewId, since - 10]] as const) {
+    await f.host.setSuspended(caller, sessionId, viewId, true);
+    void f.host.waitForRetentionRelease(caller, sessionId, viewId, since, false, lastInteractionAt)
+      .then(evicted => observeRelease(viewId, evicted));
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  expect(observeRelease).not.toHaveBeenCalled();
+
+  const stop = f.host.requestRetainedViewSlot(caller);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(observeRelease).toHaveBeenCalledExactlyOnceWith(older.viewId, true);
+  expect(disposeDocument).not.toHaveBeenCalled();
+  await expect(open('foreground')).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+
+  await f.host.teardown(caller, sessionId, older.viewId);
+  expect(disposeDocument).toHaveBeenCalledExactlyOnceWith(older.viewId);
+  await expect(open('foreground')).resolves.toHaveProperty('viewId');
+  await f.host.setSuspended(caller, sessionId, f.viewId, false);
+  expect(observeRelease.mock.calls).toEqual([[older.viewId, true], [f.viewId, false]]);
+  stop();
+});
+
+it.each(withRetentionModes(['reply', 'timeout', 'owner switch'].map(ending => ({ ending }))))(
+  'matches saved drafts and actual disposal during retained close with $ending (v2=$retentionV2)', async ({ ending, retentionV2 }) => {
+  let visible = true;
+  const caller = 'renderer:1';
+  const save = vi.fn(async () => {});
+  const disposeDocument = vi.fn();
+  const f = await fixture(caller, true, undefined, {
+    disposeDocument, retentionV2, viewState: () => ({ read: async () => null, save }),
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible, focused: visible } }), subscribe: () => () => {},
+    }),
+  });
+  vi.mocked(AppBridge.prototype.teardownResource).mockRestore();
+  const initial = await f.poll(0);
+  vi.useFakeTimers();
+  visible = false;
+  await f.host.setSuspended(caller, 'task', f.viewId, true, true);
+  const retention = f.host.waitForRetentionRelease(caller, 'task', f.viewId, Date.now(), true);
+  const hidden = await f.poll(initial.at(-1)!.seq);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect(retention).resolves.toBe(true);
+  expect(disposeDocument).not.toHaveBeenCalled();
+  const request = f.poll(hidden.at(-1)!.seq);
+  const deadline = Date.now() + 1_000;
+  const closed = f.host.teardown(caller, 'task', f.viewId, false, true);
+  const [event] = await request;
+  const teardown = event?.message;
+  if (!teardown || !('id' in teardown) || teardown.id === undefined) throw new Error('Missing teardown request');
+  let close = { generation: 1, owner: 'owner', deadline, teardownId: teardown.id, saved: false, released: false };
+  let saves = 0;
+  let releases = 0;
+  const replay = (event: 'save' | 'reply' | 'timeout' | 'dispose', owner = 'owner', replyId?: string | number) => {
+    const next = decideMcpAppRetainedClose(close, { generation: 1, now: Date.now(), event, owner, replyId });
+    close = next.close;
+    saves += Number(next.save);
+    releases += Number(next.release);
+  };
+  const message = (id: number) => ({ jsonrpc: '2.0' as const, method: 'cindy/view-state/set', id, params: { state: { id } } });
+  if (ending === 'owner switch') {
+    f.revoke('owner');
+    const resetting = f.host.reset();
+    replay('save', 'next-owner');
+    await expect(f.dispatch(message(82))).rejects.toThrow(/MCP_APP_(?:OWNER_CHANGED|VIEW_UNAVAILABLE)/);
+    replay('dispose', 'next-owner');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await resetting;
+  } else if (ending === 'timeout') {
+    await vi.advanceTimersByTimeAsync(999);
+    replay('timeout');
+    expect(disposeDocument).toHaveBeenCalledTimes(releases);
+    await vi.advanceTimersByTimeAsync(1);
+    replay('timeout');
+  } else {
+    replay('reply', 'owner', 'unrelated');
+    await f.dispatch({ jsonrpc: '2.0', id: 'unrelated', result: {} });
+    expect(disposeDocument).toHaveBeenCalledTimes(releases);
+    for (const id of [82, 83]) {
+      replay('save');
+      await f.dispatch(message(id));
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    replay('reply', 'owner', teardown.id);
+    await f.dispatch({ jsonrpc: '2.0', id: teardown.id, result: {} });
+  }
+  await closed;
+  expect(save).toHaveBeenCalledTimes(saves);
+  expect(disposeDocument).toHaveBeenCalledTimes(releases);
+  expect(releases).toBe(1);
+});
+
+it.each(retentionModes)('matches the single latest buffered save on ordinary offscreen teardown (v2=$retentionV2)', async ({ retentionV2 }) => {
+  const caller = 'renderer:1';
+  const save = vi.fn(async () => {});
+  const disposeDocument = vi.fn();
+  const f = await fixture(caller, true, undefined, { disposeDocument, retentionV2, viewState: () => ({ read: async () => null, save }) });
+  vi.useFakeTimers();
+  await f.host.setSuspended(caller, 'task', f.viewId, true);
+  const drafts = [{ draft: 'first' }, { draft: 'latest' }];
+  for (const [index, state] of drafts.entries()) {
+    await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 82 + index, params: { state } });
+  }
+  expect(save).not.toHaveBeenCalled();
+  const planned = chooseMcpAppSuspendedSave(drafts, false);
+  const closed = f.host.teardown(caller, 'task', f.viewId, true);
+  await vi.advanceTimersByTimeAsync(0);
+  await closed;
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ json: JSON.stringify(planned) }));
+  expect(planned).toEqual(drafts[1]);
+  expect(chooseMcpAppSuspendedSave(drafts, true)).toBeUndefined();
+  expect(disposeDocument).toHaveBeenCalledExactlyOnceWith(f.viewId);
 });

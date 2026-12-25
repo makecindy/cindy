@@ -154,7 +154,6 @@ describe('Cindy PI Subagent foreground durable path', () => {
     'waits for the runner and forwards Ask approval through the parent UI',
     async () => {
     const f = await fixture();
-    // #9705: execute the generated launch path; only shell settings may survive.
     const shellSettings = { shellPath: '/fixture/custom shell', shellCommandPrefix: ' export PREFIX=ok\n' };
     await writeFile(path.join(f.configHome, 'settings.json'), JSON.stringify({ ...shellSettings,
       extensions: ['must-not-load'], apiKey: 'not-a-real-secret', compaction: { enabled: false } }));
@@ -187,8 +186,6 @@ describe('Cindy PI Subagent foreground durable path', () => {
         'sha256',
         'parent-session-token-1234567890abcdef',
       ).update('cindy.pi.subagent-route\0anthropic').digest('base64url');
-      // The generated runner supports a binary prefix only in tests. Wrap Node
-      // so the extension's configured binary launches the fake PI script.
       const wrapper = path.join(f.root, process.platform === 'win32' ? 'pi-wrapper.cmd' : 'pi-wrapper');
       await writeFile(
         wrapper,
@@ -230,8 +227,6 @@ describe('Cindy PI Subagent foreground durable path', () => {
       expect(configText).not.toContain('parent-session-token-1234567890abcdef');
       expect(configText).not.toContain(expectedRouteToken);
       expect(await readFile(f.runtimeFile, 'utf8')).not.toContain('Token');
-      // 前台卡片的模型 chip 只由这些进度帧提供:报父会话模型会让委派给别的模型的子代理
-      // 在卡片上显示成父模型(panel 读状态文件,两边同屏矛盾)。
       const progressModels = progressFrames
         .map((frame) => frame.details?.model)
         .filter((model): model is string => typeof model === 'string');
@@ -290,13 +285,7 @@ describe('Cindy PI Subagent foreground durable path', () => {
   it.skipIf(process.platform === 'win32')(
     'ends the parent turn on a bounded stop deadline when an aborted runner never answers',
     async () => {
-      // Regression: the abort branch consumed the single stopWritten latch
-      // without arming a deadline, so the run-deadline branch could never arm
-      // one either. A runner that never consumes the control file left the
-      // parent turn polling forever with no way to finish cancelling.
       const f = await fixture();
-      // Wedged runner: publishes a running status, ignores every control, and
-      // stays alive so the "runner exited" fallback cannot rescue the wait.
       await writeFile(f.runnerFile, `
 'use strict';
 const fs = require('node:fs');
@@ -344,8 +333,6 @@ setTimeout(() => process.exit(0), 20000).unref();
           { ui: { input }, sessionManager: { getBranch: () => [] } },
         );
         setTimeout(() => controller.abort(), 50);
-        // The bound is the 5s stop grace, not the run deadline (which is at
-        // least 25s out) and not the runner exiting (it does not).
         await expect(Promise.race([
           execution,
           new Promise((_, reject) =>
@@ -353,9 +340,6 @@ setTimeout(() => process.exit(0), 20000).unref();
         ])).rejects.toThrow(/did not acknowledge the cancellation/i);
         expect(Date.now() - startedAt).toBeLessThan(15_000);
 
-        // Giving up on the wait is not enough: the retained runner must really
-        // be gone, or it keeps editing the workspace for up to its own 24h
-        // bound while the caller reports the task as stopped.
         const runId = (await readdir(f.runRoot))[0]!;
         const runnerPid = Number(await readFile(path.join(f.runRoot, runId, 'runner-pid'), 'utf8'));
         expect(Number.isSafeInteger(runnerPid)).toBe(true);
@@ -370,8 +354,6 @@ setTimeout(() => process.exit(0), 20000).unref();
           await new Promise((resolve) => setTimeout(resolve, 50));
         }
 
-        // Durable state converges with the real processes: nothing may be left
-        // reading as running, or the panel hides the stop control forever.
         const converged = JSON.parse(
           await readFile(path.join(f.runRoot, runId, 'status.json'), 'utf8'),
         ) as { state: string };
@@ -457,15 +439,12 @@ setTimeout(() => process.exit(2), 5000).unref();
           () => undefined,
           { ui: { input }, sessionManager: { getBranch: () => [] } },
         );
-        // Abort only after the runner is up. A 50ms timer races spawn and the
-        // parent reports "Durable runner exited" instead of the stop status.
         for (let attempt = 0; attempt < 100; attempt += 1) {
           try {
             const runId = (await readdir(f.runRoot))[0];
             if (runId) await readFile(path.join(f.runRoot, runId, 'started'));
             if (runId) break;
           } catch {
-            /* not yet */
           }
           if (attempt === 99) throw new Error('runner did not publish started sentinel');
           await new Promise((resolve) => setTimeout(resolve, 20));

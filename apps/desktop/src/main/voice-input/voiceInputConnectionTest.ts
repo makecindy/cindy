@@ -9,27 +9,27 @@ import type { VoiceInputProviderKind } from '../../shared/voiceInputAsrProfiles.
 export type VoiceInputConnectionTestOptions = {
   provider: VoiceInputProviderKind;
   providerModel: string;
-  /** Stable, non-secret identity of the configuration being probed. */
   configurationKey?: string;
+  apiKey?: string | null;
   createProvider: () => Promise<AsrProvider>;
+  probe?: (provider: AsrProvider) => Promise<void>;
   onError?: (error: unknown) => void;
 };
 
 let activeConnectionTest: {
   key: string;
+  apiKey: string | null | undefined;
   promise: Promise<VoiceInputConnectionTestResult>;
 } | null = null;
 
-/**
- * Coalesce connection probes in Main so a compromised renderer cannot create
- * an unbounded queue or simultaneous outbound WebSocket handshakes.
- */
 export function runSerializedVoiceInputConnectionTest(
   options: VoiceInputConnectionTestOptions,
 ): Promise<VoiceInputConnectionTestResult> {
   const key = options.configurationKey ?? `${options.provider}:${options.providerModel}`;
   if (activeConnectionTest) {
-    if (activeConnectionTest.key === key) return activeConnectionTest.promise;
+    if (activeConnectionTest.key === key && activeConnectionTest.apiKey === options.apiKey) {
+      return activeConnectionTest.promise;
+    }
     return Promise.resolve({
       ok: false,
       provider: options.provider,
@@ -40,15 +40,23 @@ export function runSerializedVoiceInputConnectionTest(
   const current = runVoiceInputConnectionTest(options).finally(() => {
     if (activeConnectionTest?.promise === current) activeConnectionTest = null;
   });
-  activeConnectionTest = { key, promise: current };
+  activeConnectionTest = { key, apiKey: options.apiKey, promise: current };
   return current;
 }
 
 export function classifyVoiceInputConnectionTestError(
   error: unknown,
 ): VoiceInputConnectionTestFailureReason {
+  const status = readHttpStatus(error);
+  if (status === 401 || status === 403) return 'authentication-failed';
+  if (status === 404 || status === 405 || status === 501) return 'route-unavailable';
+
+  const name = error instanceof Error ? error.name.toLowerCase() : '';
+  if (name === 'aborterror' || name === 'timeouterror') return 'timeout';
+
   const message = error instanceof Error ? error.message : String(error);
-  const normalized = message.toLowerCase();
+  const causeText = readErrorCauseText(error);
+  const normalized = `${message} ${causeText}`.toLowerCase();
 
   if (
     /\b(?:401|403)\b/.test(normalized)
@@ -67,6 +75,7 @@ export function classifyVoiceInputConnectionTestError(
     || normalized.includes('sign-in is required')
     || normalized.includes('login is required')
     || normalized.includes('configure the realtime asr websocket url')
+    || normalized.includes('select a local sherpa-onnx asr model folder')
   ) {
     return 'credentials-missing';
   }
@@ -87,6 +96,7 @@ export function classifyVoiceInputConnectionTestError(
     || normalized.includes('enotfound')
     || normalized.includes('eai_again')
     || normalized.includes('socket hang up')
+    || normalized.includes('fetch failed')
     || normalized.includes('network')
     || normalized.includes('certificate')
     || normalized.includes('tls')
@@ -96,6 +106,25 @@ export function classifyVoiceInputConnectionTestError(
   return 'service-error';
 }
 
+function readHttpStatus(error: unknown): number | null {
+  if (!error || typeof error !== 'object') return null;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === 'number' && Number.isInteger(status) ? status : null;
+}
+
+function readErrorCauseText(error: unknown): string {
+  if (!(error instanceof Error) || !error.cause) return '';
+  if (error.cause instanceof Error) {
+    const code = (error.cause as { code?: unknown }).code;
+    return `${error.cause.message} ${typeof code === 'string' ? code : ''}`;
+  }
+  if (typeof error.cause === 'object') {
+    const code = (error.cause as { code?: unknown }).code;
+    return typeof code === 'string' ? code : '';
+  }
+  return String(error.cause);
+}
+
 export async function runVoiceInputConnectionTest(
   options: VoiceInputConnectionTestOptions,
 ): Promise<VoiceInputConnectionTestResult> {
@@ -103,6 +132,9 @@ export async function runVoiceInputConnectionTest(
   try {
     provider = await options.createProvider();
     await provider.start();
+    if (options.probe) {
+      await options.probe(provider);
+    }
     return {
       ok: true,
       provider: options.provider,
@@ -120,13 +152,10 @@ export async function runVoiceInputConnectionTest(
     try {
       await provider?.stop();
     } catch {
-      // Connection-test cleanup is best effort; the classified probe result
-      // remains more useful than replacing it with a close-time failure.
     }
     try {
       await provider?.dispose?.();
     } catch {
-      // Debug recorder finalization must not change the probe result either.
     }
   }
 }

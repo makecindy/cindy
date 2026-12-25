@@ -7,6 +7,8 @@ import {
   readLegacyManagedPlugins,
   hasPluginCatalogPaging,
   parsePluginManagementMarketPage,
+  parsePluginManagementDetail,
+  parsePluginManagementRecommendations,
 } from '../remotePluginManagementClient';
 
 const snapshot = {
@@ -26,6 +28,31 @@ describe('paged Host reads', () => {
     expect(await hasPluginCatalogPaging('target')).toBe(true);
     expect(invoke.mock.calls.every(call => JSON.stringify(call).includes('capabilities'))).toBe(true);
   });
+  it.each([{}, { sizeBytes: 1200 }])('accepts market responses with optional package size %o', (metadata) => {
+    const item = { pluginId: 'market/weather', ghostId: 'weather', releaseId: 'release', name: 'Weather',
+      version: '1.0.0', scope: 'public', publisherKind: 'official', sourceType: 'server', ...metadata };
+    const market = { ...snapshot.market, items: [item] };
+    const detail = { ...item, manifest: { schemaVersion: 3, minCindyVersion: '0.1.61',
+      id: 'weather', name: 'Weather', version: '1.0.0', kind: 'chip', entry: 'main.js' } };
+    expect(parsePluginManagementSnapshot({ ...snapshot, market }).market.items).toEqual([item]);
+    expect(parsePluginManagementMarketPage({ ...market, nextCursor: null, counts: null }).items).toEqual([item]);
+    expect(parsePluginManagementRecommendations([item])).toEqual([item]);
+    expect(parsePluginManagementDetail(detail)).toEqual(detail);
+  });
+  it('accepts only unique, bounded public server recommendations', () => {
+    const official = { pluginId: 'market/weather', ghostId: 'weather', releaseId: 'release', name: 'Weather',
+      scope: 'public', publisherKind: 'official', sourceType: 'server' };
+    const community = { ...official, pluginId: 'market/notes', publisherKind: 'personal' };
+    const unattributed = { ...official, pluginId: 'market/legacy', publisherKind: null };
+    expect(parsePluginManagementRecommendations([official, community, unattributed])).toEqual([official, community, unattributed]);
+    for (const change of [
+      { scope: 'organization' }, { scope: 'personal' }, { publisherKind: 'unknown' },
+      { sourceType: 'local-market' }, { sourceType: 'git-market' },
+    ]) expect(() => parsePluginManagementRecommendations([{ ...official, ...change }])).toThrow('INVALID_RESPONSE');
+    expect(() => parsePluginManagementRecommendations([official, official])).toThrow('INVALID_RESPONSE');
+    expect(() => parsePluginManagementRecommendations(Array.from({ length: 13 }, (_, i) => ({ ...official, pluginId: `market/${i}` }))))
+      .toThrow('INVALID_RESPONSE');
+  });
   it('rejects invalid source counts while preserving bounded custom grouping metadata', () => {
     const page = { ...snapshot.market, nextCursor: null, counts: { all: 1, public: 0, organization: 0, personal: 0, custom: 1 },
       customSourceNames: ['team'], customSourceCounts: [{ name: 'team', count: 1 }] };
@@ -36,6 +63,11 @@ describe('paged Host reads', () => {
       expect(() => parsePluginManagementMarketPage({ ...page, counts: { ...counts, ...change } })).toThrow('INVALID_RESPONSE');
     expect(() => parsePluginManagementMarketPage({ ...page, customSourceCounts: [{ name: 'other', count: 1 }] })).toThrow('INVALID_RESPONSE');
     expect(() => parsePluginManagementMarketPage({ ...page, counts: { ...page.counts, all: 12 } })).toThrow('INVALID_RESPONSE');
+    const publicCounts = { all: 3, public: 2, organization: 0, personal: 0, custom: 1 };
+    expect(parsePluginManagementMarketPage({ ...page, counts: { ...publicCounts, organizationAdopted: 2 } }).counts)
+      .toEqual({ ...publicCounts, organizationAdopted: 2 });
+    for (const organizationAdopted of [-1, 1.5, 3])
+      expect(() => parsePluginManagementMarketPage({ ...page, counts: { ...publicCounts, organizationAdopted } })).toThrow('INVALID_RESPONSE');
   });
 });
 describe('remote project response boundaries', () => {

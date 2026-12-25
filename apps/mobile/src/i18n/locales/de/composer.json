@@ -15,6 +15,10 @@
     "removeFailed": "Fehlgeschlagenen Anhang {{name}} entfernen",
     "cancelUpload": "Hochladen von {{name}} abbrechen",
     "uploadFailed": "{{name}} · Hochladen fehlgeschlagen",
+    "preparing": "Wird vorbereitet…",
+    "uploadingPercent": "Wird hochgeladen {{percent}} %",
+    "uploadPercent": "{{percent}} %",
+    "processing": "Wird verarbeitet…",
     "collapsedBadge": "{{count}} Anhänge, zum Aufklappen tippen",
     "imageNotAnnotatable": "Dieses Bild kann nicht mit Anmerkungen versehen oder weitergeleitet werden.",
     "downloadOriginalFailed": "Das Originalbild konnte nicht heruntergeladen werden. Versuch es später erneut (HTTP {{status}}).",
@@ -33,7 +37,7 @@
     "mediaFetchCancelled": "Abruf des entfernten Mediums abgebrochen",
     "fileMenu": {
       "openBrowser": "Dateimanager öffnen",
-      "sendToSession": "An Sitzung senden",
+      "sendToSession": "An Aufgabe senden",
       "copyPath": "Pfad kopieren",
       "quickPreview": "Schnellvorschau",
       "revealInBrowser": "Im Dateimanager anzeigen",
@@ -43,10 +47,15 @@
     }
   },
   "upload": {
-    "shareReceiveFailed": "Die geteilten Dateien konnten nicht vollständig empfangen werden. Gib Speicherplatz frei und öffne diese Ansicht erneut, um es noch einmal zu versuchen.",
+    "shareReceiveFailed": "Der geteilte Inhalt konnte nicht vollständig empfangen werden. Öffne diese Ansicht erneut, um es noch einmal zu versuchen.",
+    "shareReceiveBusy": "Der geteilte Inhalt ist vorübergehend belegt. Warte einen Moment und öffne diese Ansicht dann erneut, um es noch einmal zu versuchen.",
+    "shareReceiveDataLost": "Der geteilte Inhalt ist beschädigt oder nicht mehr verfügbar. Teile ihn erneut in der ursprünglichen App.",
+    "shareReceiveSystemCancelled": "Das System hat den Empfang des geteilten Inhalts abgebrochen. Öffne diese Ansicht erneut, um es noch einmal zu versuchen.",
     "emptyFile": "Diese Datei ist leer und kann nicht als Anhang gesendet werden.",
     "fileTooLarge": "Die Datei überschreitet {{limit}} und kann daher nur über eine direkte Verbindung zum Computer gesendet werden. Diese ist gerade nicht verfügbar. Stelle sicher, dass Cindy auf dem Computer aktuell ist, lass diese App geöffnet und versuch es erneut.",
     "cancelled": "Hochladen des Anhangs abgebrochen.",
+    "interrupted": "Das Hochladen wurde unterbrochen. Bleib nach dem erneuten Versuch in dieser Unterhaltung, sonst wird es erneut unterbrochen.",
+    "peerUnavailable": "Keine Verbindung zu deinem Computer, deshalb wurde das Hochladen beendet.",
     "incompleteRead": "Datei unvollständig gelesen: {{expected}} Bytes erwartet, {{actual}} Bytes erhalten.",
     "integrityUnavailable": "Die Integrität der Upload-Daten dieses Anhangs kann nicht geprüft werden.",
     "sizeChanged": "Größe des Anhangs geändert: {{expected}} Bytes erwartet, {{actual}} Bytes erhalten.",
@@ -69,7 +78,8 @@
     "simulatorNoCamera": "Der Simulator hat keine Kamera. Verwende „Fotos und Videos“, um Medien aus der Mediathek auszuwählen.",
     "cameraPermission": "Der Kamerazugriff ist deaktiviert. Erlaube {{appName}} in den Systemeinstellungen den Zugriff auf die Kamera.",
     "photoPermission": "Der Fotozugriff ist deaktiviert. Erlaube {{appName}} in den Systemeinstellungen den Zugriff auf Fotos.",
-    "noFileRead": "Keine hochladbare Datei gelesen."
+    "noFileRead": "Keine hochladbare Datei gelesen.",
+    "copyFailed": "Der Anhang konnte nicht kopiert werden. Wähle die Datei erneut aus und versuche es noch einmal."
   },
   "voice": {
     "cancelled": "Spracheingabe abgebrochen.",
@@ -104,7 +114,8 @@
     "recognitionStalled": "Die Spracherkennung liefert keine Ergebnisse mehr. Versuche es erneut.",
     "transcriptKept": "{{message}} Der bisher erkannte Text wurde beibehalten — du kannst ihn direkt bearbeiten.",
     "micPermission": "Der Mikrofonzugriff ist deaktiviert. Erlaube {{appName}} in den Systemeinstellungen den Zugriff auf das Mikrofon.",
-    "realtimeAudioUnavailable": "Dieser Build unterstützt keine Echtzeit-Spracheingabe. Installiere einen Test-Build mit dem nativen Aufnahmemodul."
+    "realtimeAudioUnavailable": "Dieser Build unterstützt keine Echtzeit-Spracheingabe. Installiere einen Test-Build mit dem nativen Aufnahmemodul.",
+    "retryRecognition": "Erneut erkennen"
   },
   "incomingShare": {
     "title": "An Cindy senden",
@@ -123,5 +134,25 @@
     "noMatches": "Keine passenden Ziele",
     "clearSearch": "Suche löschen",
     "loadingDevices": "Computer werden geladen…"
+  },
+  "holdToTalk": {
+    "releaseToSend": "Loslassen zum Senden",
+    "releaseToCancel": "Loslassen zum Abbrechen",
+    "releaseToEdit": "Loslassen zum Bearbeiten",
+    "tapToSend": "Wenn du fertig bist, tippe auf „Senden“",
+    "minimize": "Einklappen",
+    "expand": "Ausklappen",
+    "listeningInComposer": "Höre zu …",
+    "cancel": "Abbrechen",
+    "edit": "Bearbeiten",
+    "send": "Senden",
+    "listening": "Hört zu",
+    "preparing": "Spracherkennung wird vorbereitet…",
+    "accessibilityAction": "Zum Sprechen gedrückt halten",
+    "notice": {
+      "micDenied": "Erlaube zuerst den Mikrofonzugriff",
+      "unsupported": "Spracherkennung auf dem Gerät ist hier nicht verfügbar",
+      "failed": "Zuhören konnte nicht starten. Halte erneut gedrückt"
+    }
   }
 }

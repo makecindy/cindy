@@ -56,12 +56,10 @@ describe('bounded Pi disabled Skill alias discovery', () => {
     const closed = vi.fn();
     vi.spyOn(fs, 'opendirSync').mockImplementation((entry, options) => {
       if (entry === discovery) {
-        // Force the pathological ordering independently of filesystem order.
         const entries = fs.readdirSync(entry, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
         return { readSync: () => entries.shift() ?? null, closeSync: vi.fn() } as unknown as fs.Dir;
       }
       if (entry === large) {
-        // A directory stream with arbitrarily many irrelevant entries.
         return {
           readSync: () => {
             largeReads += 1;
@@ -90,8 +88,6 @@ describe('bounded Pi disabled Skill alias discovery', () => {
   });
 
   it('caps enumeration in a wide directory instead of inspecting every file', () => {
-    // Exercise a wide directory without creating thousands of files on Windows.
-    // Real paths, junctions and directory streams are covered by the other cases.
     let reads = 0;
     const close = vi.fn();
     vi.spyOn(fs, 'opendirSync').mockReturnValue({

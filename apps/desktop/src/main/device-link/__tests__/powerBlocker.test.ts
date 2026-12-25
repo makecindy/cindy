@@ -1,12 +1,5 @@
-/**
- * KeepAwakeController 单测:验证 powerSaveBlocker 的 start/stop 幂等时序,
- * 无需真实 Electron —— 注入一个内存 backend 模拟 electron.powerSaveBlocker。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 
-// electron 在测试环境不可用;power-blocker 顶层 import { powerSaveBlocker } 仅作默认参数引用,
-// 我们始终注入替身,故这里 mock 成惰性对象即可(不会被实际调用)。
 vi.mock('electron', () => ({ powerSaveBlocker: {} }));
 
 import { KeepAwakeController, type PowerSaveBlockerBackend } from '../power-blocker';
@@ -29,8 +22,36 @@ function makeBackend() {
 }
 
 describe('KeepAwakeController', () => {
-  // docs/product-rules/privacy-screen.md (2026-11-14): 「用隐私屏代替锁屏」 includes keeping
-  // the computer awake; turning it off restores the user's own choice, never overrides it.
+  it.each([false, true])('applies independent policies on AC and battery when AC is set to %s', (ac) => {
+    const { backend } = makeBackend();
+    const controller = new KeepAwakeController(backend);
+    controller.apply(ac, !ac);
+    expect(controller.active).toBe(ac);
+    controller.setOnBattery(true);
+    expect(controller.active).toBe(!ac);
+    controller.setOnBattery(true);
+    controller.setOnBattery(false);
+    expect(controller.active).toBe(ac);
+    expect(backend.start).toHaveBeenCalledTimes(ac ? 2 : 1);
+    expect(backend.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the legacy strategy on battery and preserves privacy across power changes', () => {
+    const { backend } = makeBackend();
+    const controller = new KeepAwakeController(backend);
+    controller.setOnBattery(true);
+    controller.apply(true);
+    expect(controller.active).toBe(true);
+    controller.setPrivacyScreen(true);
+    controller.apply(true, false);
+    controller.setOnBattery(false);
+    controller.setOnBattery(true);
+    expect(backend.start).toHaveBeenCalledTimes(1);
+    expect(backend.stop).not.toHaveBeenCalled();
+    controller.setPrivacyScreen(false);
+    expect(controller.active).toBe(false);
+  });
+
   it.each([false, true])('隐私屏开着时不休眠,关掉后恢复用户自己的选择(用户开着=%s)', (user) => {
     const { backend } = makeBackend();
     const c = new KeepAwakeController(backend);
@@ -54,7 +75,7 @@ describe('KeepAwakeController', () => {
     expect(backend.start).toHaveBeenCalledTimes(1);
     expect(backend.start).toHaveBeenCalledWith('prevent-app-suspension');
 
-    c.apply(true); // 幂等:已生效,不再 start
+    c.apply(true);
     expect(backend.start).toHaveBeenCalledTimes(1);
   });
 
@@ -67,7 +88,7 @@ describe('KeepAwakeController', () => {
     expect(c.active).toBe(false);
     expect(backend.stop).toHaveBeenCalledTimes(1);
 
-    c.apply(false); // 未持有,幂等 no-op
+    c.apply(false);
     expect(backend.stop).toHaveBeenCalledTimes(1);
   });
 

@@ -1,7 +1,6 @@
 import type Database from 'better-sqlite3';
 import type { PluginUsageHandle, PluginUsageTransaction } from '../../../../shared/pluginUsage.js';
 
-/** Self-contained for file worker, inline worker and in-process transport. */
 export function runPluginUsageTransaction(
   db: Database.Database,
   raw: unknown,
@@ -52,7 +51,7 @@ export function runPluginUsageTransaction(
       }
       case 'accept': {
         const { handle, callId, toolName, sessionId, occurredAt, entryKind = 'tool' } = body;
-        db.prepare(
+        const { changes } = db.prepare(
           `INSERT OR IGNORE INTO plugin_usage_events
           (call_id,subject_id,history_generation,occurred_at,tool_name,entry_kind,session_id,version,release_id,report_target,report_state)
           SELECT ?,id,history_generation,?,?,?,?,?,?,?,? FROM plugin_usage_subjects WHERE id=? AND history_generation=?`,
@@ -74,7 +73,7 @@ export function runPluginUsageTransaction(
             'SELECT history_generation AS historyGeneration FROM plugin_usage_subjects WHERE id=?',
           )
           .get(handle.subjectId) as { historyGeneration: number } | undefined;
-        return row ? { ...handle, historyGeneration: row.historyGeneration } : null;
+        return row ? { ...handle, historyGeneration: row.historyGeneration, recorded: changes === 1 } : null;
       }
       case 'settle':
         db.prepare(

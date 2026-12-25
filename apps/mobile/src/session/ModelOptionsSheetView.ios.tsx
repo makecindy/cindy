@@ -1,3 +1,4 @@
+import { orderEffortsForDisplay } from "@cindy/model-providers/effort-resolution";
 import { ComposerNativeSection as Section } from './ComposerNativeSection';
 import { Text, Toggle, Picker } from '@expo/ui/swift-ui';
 import { disabled, tint, pickerStyle, tag } from "@expo/ui/swift-ui/modifiers";
@@ -6,7 +7,6 @@ import { useTranslation } from "react-i18next";
 import type { ModelOptionsSheetViewProps } from "./ModelOptionsSheetView";
 import { ComposerNativeRow } from "./ComposerNativeRow";
 import { useDraftModelMemoryVersion } from "./draftModelMemory";
-import { useSessionModelMirrorVersion } from "./sessionModelMirror";
 import {
   buildRowMetaLine,
   effortLabelFor,
@@ -18,7 +18,6 @@ export function ModelOptionsSheetView(p: ModelOptionsSheetViewProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   useDraftModelMemoryVersion();
-  useSessionModelMirrorVersion();
   const meta = buildRowMetaLine({
     provider: p.provider,
     model: {
@@ -97,7 +96,6 @@ export function ModelOptionsSheetView(p: ModelOptionsSheetViewProps) {
                   value,
                 );
             }}
-            // 表单 Toggle 显式用统一开关蓝,不继承 Host 的 textPrimary 黑白 seed。
             modifiers={[disabled(!!p.disabled), tint(colors.inputCaret)]}
             testID={`${p.testID}.fastToggle`}
           />
@@ -105,7 +103,7 @@ export function ModelOptionsSheetView(p: ModelOptionsSheetViewProps) {
       ) : null}
       {p.model.efforts.length ? (
         <Section title={t("models.options.reasoningEffort")}>
-          {p.model.efforts.map((id) => (
+          {orderEffortsForDisplay(p.model.efforts).map((id) => (
             <ComposerNativeRow
               key={id}
               title={effortLabelFor(p.model, id, p.capabilities)}

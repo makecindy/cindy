@@ -1,17 +1,3 @@
-/**
- * Auxiliary-model health: when the user is told that no auxiliary model can run.
- *
- * 测试价值
- * - 生产入口与可观察结果：createAuxiliaryModelHealthTracker 的 get / reportChainOutcome /
- *   reportPluginFallback 返回的状态与 notify 次数（= 设置页卡片与一次性提示）；
- *   evaluateAuxiliaryChainAvailability 对每个候选给出的原因。
- * - Bug／规则依据：docs/product-rules/auxiliary-model-health.md。2026-11-18 起 Cindy AI 被停用，
- *   自动推荐链全部失效却只记日志，字幕翻译悄悄退回 xhigh 默认模型。
- * - 现有覆盖缺口：此前没有任何「全部候选不可用」的用户可见状态。
- * - 最小失败输入：xd 供应商在停用名单里 + 一次 no_candidate 请求。
- * - tier：unit（纯函数与注入依赖，无 Electron、无 I/O）。
- */
-
 import { describe, expect, it } from 'vitest';
 import type { Catalog, CatalogModel, Provider } from '@cindy/model-providers';
 
@@ -87,7 +73,6 @@ describe('auxiliary model health tracker', () => {
     expect(h.notified()).toBe(1);
     h.tracker.reportChainOutcome('success');
     expect(h.tracker.get()).toEqual({ status: 'ok' });
-    // After a success the count starts over.
     h.tracker.reportChainOutcome('failed');
     expect(h.tracker.get()).toEqual({ status: 'ok' });
   });
@@ -130,7 +115,6 @@ describe('evaluateAuxiliaryChainAvailability', () => {
     cindyAiName: 'Cindy AI',
   };
 
-  // Table: each user-fixable cause maps to the reason shown next to the candidate.
   it.each([
     ['usable', { overrides: undefined }, null],
     ['Cindy AI turned off (the 2026-11-18 incident)', { overrides: { disabledModels: {}, disabledProviders: { xd: true } } }, 'provider_disabled'],

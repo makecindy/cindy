@@ -4,7 +4,6 @@ import { mailParticipantEmail, type MailMessage } from '@cindy/maker-shared/mail
 
 const maxMailAvatars = 12;
 
-/** Count positions, including duplicates, so all header rows share one budget. */
 export function mailAvatarLimits(mail: Pick<MailMessage, 'from' | 'to' | 'cc' | 'bcc'>) {
   let remaining = maxMailAvatars;
   const limits = { from: 0, to: 0, cc: 0, bcc: 0 };
@@ -15,7 +14,6 @@ export function mailAvatarLimits(mail: Pick<MailMessage, 'from' | 'to' | 'cc' | 
   return limits;
 }
 
-// A mailbox provider's logo is not the identity of everyone using its service.
 const publicMailDomains = new Set(('gmail.com googlemail.com outlook.com hotmail.com live.com msn.com ' +
   'icloud.com me.com mac.com yahoo.com yahoo.co.uk yahoo.co.jp ymail.com rocketmail.com aol.com ' +
   'qq.com foxmail.com 163.com 126.com yeah.net sina.com sina.cn sohu.com aliyun.com ' +
@@ -25,7 +23,6 @@ function domainIcon(email: string): string | undefined {
   const domain = email.split('@')[1];
   if (!domain || publicMailDomains.has(domain) || /^(yahoo|hotmail|outlook|live|gmx)\./.test(domain) ||
       /(?:^|\.)(?:localhost|local|internal|test|invalid|example)$/.test(domain) || /\.{2}|^-|-$|\.-|-\./.test(domain)) return undefined;
-  // Fixed public image origin: never contact a sender-controlled website directly.
   return `https://icons.duckduckgo.com/ip3/${encodeURIComponent(domain)}.ico`;
 }
 
@@ -37,7 +34,6 @@ function Avatar({ email, label, photo, compact }: { email?: string; label: strin
   useEffect(() => {
     if (!email || contact) return;
     let active = true;
-    // Gravatar receives only the normalized email hash, never the raw address.
     void Promise.resolve().then(() => crypto.subtle.digest('SHA-256', new TextEncoder().encode(email))).then(bytes => {
       const hash = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
       if (active) setPublicPhoto(`https://gravatar.com/avatar/${hash}?s=64&d=404&r=g`);
@@ -53,7 +49,6 @@ function Avatar({ email, label, photo, compact }: { email?: string; label: strin
     return () => clearTimeout(timer);
   }, [src, loaded]);
   const initials = Array.from(label.replace(/^[\s"']+/, '')).slice(0, 1).join('').toUpperCase() || '?';
-  // 拿到域名 logo 时改用方形裁切，属图片内容裁切（DESIGN.md §5 图标裁切登记）
   return <span aria-hidden="true" className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden bg-muted text-muted-foreground ${compact ? 'h-5 w-5 text-11' : 'h-8 w-8 text-13'} ${src === domain && domain ? 'rounded-md' : 'rounded-full'}`}>
     {initials}
     {src && <img key={src} src={src} alt="" referrerPolicy="no-referrer" draggable={false}
@@ -62,7 +57,6 @@ function Avatar({ email, label, photo, compact }: { email?: string; label: strin
   </span>;
 }
 
-/** Shared sender/recipient presentation; the full address remains visible on hover. */
 export function MailParticipants({ value, photos, compact = true, avatarLimit = maxMailAvatars }: {
   value: string; photos?: MailMessage['participantPhotos']; compact?: boolean; avatarLimit?: number;
 }) {

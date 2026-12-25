@@ -64,7 +64,6 @@ export function storedAccountMetadataFromMembership(
   };
 }
 
-/** Reconcile public account metadata without touching either refresh-token family. */
 export function reconcileSavedAccountMetadata(
   vault: AccountMetadataVault,
   input: {

@@ -5,7 +5,6 @@ export function suggestedRelayUrls(config: RelayConfig): string[] {
   return Object.values(os.networkInterfaces()).flatMap(entries => (entries ?? [])
     .filter(entry => entry.family === 'IPv4' && !entry.internal).map(entry => `http://${entry.address}:${config.host.port}`));
 }
-/** External recipients cannot use the host's loopback transport address. */
 export function hostJoinBaseUrl(config: RelayConfig): string | null {
   return config.host.externalUrl ?? suggestedRelayUrls(config)[0] ?? null;
 }

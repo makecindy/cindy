@@ -104,8 +104,6 @@ describe('Beta channel build capability', () => {
     Object.defineProperty(process, 'arch', { value: originalArch, configurable: true });
   });
 
-  // Regression: the real persisted-setting reader must honor ARM64 Beta while
-  // retaining a user's explicit opt-out. Temporary userData only; tier: unit.
   it.each(['x64', 'arm64'])('allows Linux %s to use a persisted beta setting', async (arch) => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
     Object.defineProperty(process, 'arch', { value: arch, configurable: true });

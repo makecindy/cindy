@@ -7,20 +7,10 @@ export interface AccountIntegrationStartupDeps {
   log: Pick<Logger, 'warn'>;
 }
 
-/**
- * Start every account-scoped ingress after the current owner's DbClient is
- * ready. Each integration is optional and isolated: one damaged configuration
- * must not prevent the other transport, or the rest of DB-ready startup, from
- * becoming available.
- */
 export function startAccountIntegrationsAfterOwnerDbReady(
   ownerId: string,
   deps: AccountIntegrationStartupDeps,
 ): boolean {
-  // onReady performs other asynchronous account initialization before it
-  // reaches this point. Logout or account replacement can finish while one of
-  // those awaits is pending, so reject the stale callback immediately before
-  // it can bring an old owner's transports back online.
   if (!deps.isOwnerCurrent(ownerId)) return false;
 
   const integrations = [

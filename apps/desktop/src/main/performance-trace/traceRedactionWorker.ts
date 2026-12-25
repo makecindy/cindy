@@ -2,8 +2,6 @@
 import { parentPort } from 'node:worker_threads';
 import { redact } from '../log-upload/redact';
 
-/** Preserve every event/sample/field, applying the existing log redactor to
- * values rather than raw JSON. All whole-file CPU work stays in this thread. */
 function redactArtifact(bytes: ArrayBuffer): ArrayBuffer {
   const root: unknown = JSON.parse(Buffer.from(bytes).toString('utf8'));
   if (!root || typeof root !== 'object') throw new Error('invalid artifact');

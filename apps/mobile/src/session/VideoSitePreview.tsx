@@ -3,6 +3,7 @@ import { typeScale, lineHeight } from '@/theme/tokens';
 import { useEffect, useState } from 'react';
 import { Image, Linking, Pressable, View } from 'react-native';
 import { WebView } from 'react-native-webview';
+import { useWebViewLifetime } from '@/session/useWebViewLifetime';
 import * as Application from 'expo-application';
 import { useTranslation } from 'react-i18next';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
@@ -20,6 +21,10 @@ function YoutubePreview({ video, title }: { video: NonNullable<ReturnType<typeof
   const { colors } = useTheme();
   const focused = useIsFocused();
   const [active, setActive] = useState(false);
+  const renderer = useWebViewLifetime(active);
+  const leavePlayer = () => {
+    if (renderer.finish()) setActive(false);
+  };
   const [width, setWidth] = useState(0);
   useEffect(() => active ? registerMobileMessageWebView('media') : undefined, [active]);
   useEffect(() => { if (!focused) setActive(false); }, [focused]);
@@ -29,6 +34,7 @@ function YoutubePreview({ video, title }: { video: NonNullable<ReturnType<typeof
       key={video.embed}
       source={{ uri: video.embed, headers: { Referer: `https://${Application.applicationId ?? 'com.xd.cindy'}/` } }}
       style={{ width: '100%', height: Math.max(200, width * 9 / 16), backgroundColor: colors.surface }}
+      nestedScrollEnabled
       allowsInlineMediaPlayback
       allowsFullscreenVideo
       javaScriptEnabled
@@ -42,7 +48,8 @@ function YoutubePreview({ video, title }: { video: NonNullable<ReturnType<typeof
       originWhitelist={['*']}
       setSupportMultipleWindows={false}
       onShouldStartLoadWithRequest={request => allowWebsiteNavigation(request.url)}
-      onError={() => setActive(false)}
+      onError={leavePlayer}
+      onRenderProcessGone={leavePlayer}
       onContentProcessDidTerminate={() => setActive(false)}
     /> : <Pressable accessibilityRole="button" accessibilityLabel={t('message.richAnswer.playVideo')} onPress={() => setActive(true)}>
       <Image source={{ uri: video.poster }} accessibilityLabel={title} style={{ width: '100%', aspectRatio: 16 / 9 }} resizeMode="contain" />

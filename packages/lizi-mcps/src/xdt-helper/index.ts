@@ -1,14 +1,13 @@
-/**
- * xdt-helper/index.ts
- *
- * Bundle export for the xdt-helper tool family. lizi_xdtHelperMcpServer.ts imports
- * from here and registers everything in one go (mirrors scheduler/index.ts).
- *
- * Note: handoff 工具 send_to_session 注册在 cindy_helper 的 handoff 类目(走 call_tool,essential 常开)。
- * 协同 team 工具由 cindy_orca server(src/orca/)托管,通过本目录的 register*Tool 注册。
- */
-
 export { registerGetCapabilitiesTool } from './get_capabilities.js';
+export {
+  registerAiVirtualDisplayTools,
+  GET_AI_VIRTUAL_DISPLAY_TOOL,
+  START_AI_VIRTUAL_DISPLAY_TOOL,
+  STOP_AI_VIRTUAL_DISPLAY_TOOL,
+  MOVE_WINDOW_TO_AI_VIRTUAL_DISPLAY_TOOL,
+  type AiVirtualDisplayToolCallbacks,
+} from './ai_virtual_display.js';
+export { registerGroupChatTools, type GroupChatToolCallbacks, type GroupToolOutcome } from './groups.js';
 export { registerAppUpdateTools, type AppUpdateCallbacks } from './app_update.js';
 export { registerGrokLoginTools, type GrokLoginCallbacks, type GrokLoginState } from './grok_login.js';
 export { registerInputHandoffTool, type InputHandoffCallbacks, type InputHandoffToolRequest, type InputHandoffToolResult } from './input_handoff.js';
@@ -23,6 +22,13 @@ export {
   type SetCurrentSessionTitleResult,
 } from './set_current_session_title.js';
 export {
+  registerTurnNotificationTools,
+  type SetCurrentTurnNotificationResult,
+  type TurnNotificationCallbacks,
+  type TurnNotificationDeps,
+  type TurnNotificationMode,
+} from './turn_notification.js';
+export {
   registerRenameSessionsTool,
   type RenameSessionChange,
   type RenameSessionPreviewItem,
@@ -31,9 +37,31 @@ export {
 } from './rename_sessions.js';
 export {
   registerSendToSessionTool,
+  type SendToRemoteSessionCallback,
   type SendToSessionCallback,
   type SendToSessionDeps,
+  type SessionMessageDelivery,
+  type SessionSteerFallbackReason,
 } from './send_to_session.js';
+export {
+  createSendToSessionCreateDeduplicator,
+  type SendToSessionCreateDeduplicator,
+  type SendToSessionCreateDeduplicatorOptions,
+} from './sendToSessionCreateIdempotency.js';
+export {
+  computeSendToSessionMaxConcurrentRunning,
+  createSendToSessionCreateBreaker,
+  DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS,
+  formatSendToSessionCreateBreakerMessage,
+  type DynamicConcurrencyEstimateInput,
+  type SendToSessionCreateBreaker,
+  type SendToSessionCreateBreakerLimits,
+  type SendToSessionCreateBreakerOptions,
+  type SendToSessionCreateBreakerReason,
+  type SendToSessionCreateBreakerRejection,
+  type SendToSessionCreateBreakerRunInput,
+  type SendToSessionCreateBreakerTrippedEvent,
+} from './sendToSessionCreateBreaker.js';
 export {
   registerArchiveSessionsTool,
   registerUnarchiveSessionsTool,
@@ -45,6 +73,7 @@ export {
   type SessionSnoozeChangeItem,
   type SetSessionsSnoozeResult,
   type SessionStatus,
+  type SessionArchiveSkippedItem,
   type SessionStatusChangeItem,
   type SetSessionsStatusResult,
   type RemoteSessionsStatusResult,
@@ -55,7 +84,6 @@ export {
   type SessionImportDeps,
 } from './session_import.js';
 export type { SessionShareCallbacks } from './session_share.js';
-// multi-worker Phase 1 control tools
 export {
   registerStartTeamTool,
   type StartTeamDeps,
@@ -109,6 +137,10 @@ export {
   type MoveQueuedMessageDeps,
 } from './move_queued_message.js';
 export {
+  registerHoldQueuedMessageTool,
+  type HoldQueuedMessageDeps,
+} from './hold_queued_message.js';
+export {
   registerIdleWorkerTool,
   type IdleWorkerDeps,
 } from './idle_worker.js';
@@ -133,7 +165,6 @@ export {
   type ListAvailableModelsDeps,
   type ModelDescriptor,
 } from './list_available_models.js';
-// history tools (split out from xdt-helper but kept exports here)
 export { registerHistoryDevicesTool, historyPayload } from './_history_devices.js';
 export type { HistoryRemoteDeps, HistoryDevice, HistoryQueryTool } from './_history_devices.js';
 export {
@@ -145,6 +176,31 @@ export {
   type ListSessionsToolDeps,
 } from './list_sessions.js';
 export {
+  registerListTasksTool,
+  boundTaskListItems,
+  LIST_TASKS_MAX_BYTES,
+  type HistoryTaskCallerOwner,
+  type HistoryTaskItem,
+  type HistoryTaskListCounts,
+  type HistoryTaskListResult,
+  type HistoryTaskPhaseFilter,
+  type HistoryTaskScope,
+  type HistoryTaskView,
+  type ListTasksArgs,
+  type ListTasksToolDeps,
+} from './list_tasks.js';
+export {
+  registerCompleteSessionsTool,
+  type CompleteSessionItem,
+  type CompleteSessionsDeps,
+  type CompleteSessionsResult,
+} from './complete_sessions.js';
+export {
+  registerOpenSessionTool,
+  type OpenSessionDeps,
+  type OpenSessionResult,
+} from './open_session.js';
+export {
   registerListSessionQueueTool,
   type SessionQueueDeps,
   type SessionQueuedMessageEntry,
@@ -155,13 +211,23 @@ export {
   registerSteerSessionTool,
   registerSteerSessionQueuedMessageTool,
   registerMoveSessionQueuedMessageTool,
+  registerHoldSessionQueuedMessageTool,
+  registerReleaseSessionQueueHoldTool,
   registerStopSessionTurnTool,
   registerGetSessionRuntimeTool,
   registerSetSessionRuntimeTool,
+  registerGetSessionContextWindowTool,
+  registerSetSessionContextWindowTool,
+  type SessionContextWindowRequest,
+  type SessionContextWindowSnapshot,
   type SessionControlDeps,
   type SessionQueueControlErrorCode,
   type SessionQueueSteerReason,
   type SessionRuntimeProfile,
+  type SessionRuntimeRouteChange,
+  type SessionRuntimeRouteChangeActor,
+  type SessionRuntimeRouteEndpoint,
+  type SessionRuntimeRouteSource,
   type SessionRuntimeSnapshot,
   type SessionSteerErrorCode,
   type SessionStopErrorCode,
@@ -186,19 +252,50 @@ export {
   type TeammateProjectToolDeps,
 } from './teammate_projects.js';
 export {
+  registerListDispatchedTasksTool,
+  boundDispatchedTasks,
+  toDispatchedTaskWire,
+  DISPATCHED_TASKS_MAX_ROWS,
+  type DispatchedTaskHostRow,
+  type DispatchedTaskWire,
+  type ListDispatchedTasksToolDeps,
+} from './list_dispatched_tasks.js';
+export {
   registerGetTaskDigestTool,
   boundTaskDigest,
   TASK_DIGEST_MAX_BYTES,
   TASK_DIGEST_TEXT_MAX,
   type GetTaskDigestToolDeps,
+  type TaskDigestCurrentRoute,
   type TaskDigestPhase,
   type TaskDigestRoute,
+  type TaskDigestRouteChange,
+  type TaskDigestRouteEndpoint,
   type TaskDigestWire,
 } from './get_task_digest.js';
 export {
   registerCreateTeammateTool,
   type CreateTeammateCallbacks,
 } from './create_teammate.js';
+export {
+  registerTeammateManagementTools,
+  isTeammateManagementWriteAction,
+  TEAMMATE_MANAGEMENT_TOOL_NAMES,
+  teammateControlOperationSchema,
+  teammateProfileOperationSchema,
+  teammateCapabilityOperationSchema,
+  teammateMemoryOperationSchema,
+  teammateVoiceOperationSchema,
+  teammateChannelOperationSchema,
+  type TeammateManagementCallbacks,
+  type TeammateManagementCaller,
+  type TeammateControlOperation,
+  type TeammateProfileOperation,
+  type TeammateCapabilityOperation,
+  type TeammateMemoryOperation,
+  type TeammateVoiceOperation,
+  type TeammateChannelOperation,
+} from './teammate_management.js';
 export {
   registerTeammateHomeTools,
   type TeammateHomeCallbacks,
@@ -240,6 +337,7 @@ export type {
   ListWorkdirsArgs,
   ListSessionsArgs,
   GetMessagesArgs,
+  CompanionCloudHistoryFailure,
   SearchChatHistoryArgs,
   SearchChatHistoryHit,
   SearchChatHistoryContextMessage,

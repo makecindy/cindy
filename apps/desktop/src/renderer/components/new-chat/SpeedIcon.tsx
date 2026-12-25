@@ -1,6 +1,5 @@
 import { Zap } from 'lucide-react';
 
-/** Keep the two speed marks distinct even when both use the surrounding text color. */
 export function SpeedIcon({ mode, size = 14, className }: {
   mode: boolean | 'ultrafast';
   size?: number;

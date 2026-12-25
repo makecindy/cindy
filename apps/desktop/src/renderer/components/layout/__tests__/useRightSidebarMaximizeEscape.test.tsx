@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
-// #8998: exercise the real preview + production sidebar listener; existing gesture
-// tests do not cover document -> window propagation. Fake time covers preview exit.
-import React, { useState } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  __resetGlobalTabsForTest,
+  addGlobalPluginTab,
+  isPluginMaximizedPlacement,
+  rememberPluginMaximized,
+} from '@/features/right-sidebar/globalTabs';
+import { _resetStore, getBucket, importTabSnapshot, subscribe as subscribeTabStore } from '@/features/right-sidebar/store';
 import { MermaidLightbox } from '../../chat/MermaidLightbox';
+import { useRememberedPluginMaximize } from '../useRememberedPluginMaximize';
 import { useRightSidebarMaximizeEscape } from '../useRightSidebarMaximizeEscape';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -117,5 +124,100 @@ describe('right sidebar Escape ownership', () => {
       act(() => { vi.advanceTimersByTime(200); });
       expect(onClose).not.toHaveBeenCalled();
     } finally { foreground.remove(); }
+  });
+});
+
+describe('plugin tab maximize memory', () => {
+  function ActiveTabReporter({ sessionId, tabId, onChange }: {
+    sessionId: string | null;
+    tabId: string | null;
+    onChange: (tabId: string | null) => void;
+  }) {
+    const bucket = useSyncExternalStore(subscribeTabStore, () => getBucket(sessionId));
+    const active = bucket.hydrated && bucket.activeTabId ? bucket.activeTabId : tabId;
+    useEffect(() => { onChange(active); }, [active, onChange]);
+    return null;
+  }
+  function Harness({ tabId, canMaximize, sessionId = null }: {
+    tabId: string | null;
+    canMaximize: boolean;
+    sessionId?: string | null;
+  }) {
+    const [maximized, setMaximized] = useState(false);
+    const memory = useRememberedPluginMaximize({ sessionId, maximized, setMaximized,
+      sidebarPresent: true, collapsed: !canMaximize,
+    });
+    useRightSidebarMaximizeEscape(maximized, memory.exitMaximize);
+    return <>
+      <ActiveTabReporter sessionId={sessionId} tabId={tabId} onChange={memory.onActiveTabChange} />
+      <output data-testid="plugin-maximized">{String(maximized)}</output>
+      <button type="button" onClick={memory.toggleMaximize}>toggle</button>
+    </>;
+  }
+  const shown = () => screen.getByTestId('plugin-maximized').textContent;
+
+  it('waits for the task tabs to load before restoring a remembered maximize', () => {
+    window.localStorage.clear();
+    __resetGlobalTabsForTest();
+    _resetStore();
+    setDataOwnerGeneration('owner-a', 1);
+    const tabId = addGlobalPluginTab('castle')!.id;
+    rememberPluginMaximized('castle', true);
+
+    const view = render(<Harness tabId={tabId} sessionId="s1" canMaximize />);
+    expect(shown()).toBe('false');
+    act(() => {
+      importTabSnapshot({
+        sessionId: 's1',
+        tabs: [{ id: 'files-1', kind: 'file-browser', state: {} }],
+        activeTabId: 'files-1',
+        persistable: false,
+      });
+    });
+    expect(shown()).toBe('false');
+    view.unmount();
+
+    render(<Harness tabId={tabId} sessionId="s2" canMaximize />);
+    expect(shown()).toBe('false');
+    act(() => {
+      importTabSnapshot({ sessionId: 's2', tabs: [], activeTabId: null, persistable: false });
+    });
+    expect(shown()).toBe('true');
+    _resetStore();
+    __resetGlobalTabsForTest();
+    window.localStorage.clear();
+  });
+
+  it('restores a user-maximized plugin tab after remount and forgets it on Escape', () => {
+    window.localStorage.clear();
+    __resetGlobalTabsForTest();
+    setDataOwnerGeneration('owner-a', 1);
+    const tabId = addGlobalPluginTab('castle')!.id;
+
+    const first = render(<Harness tabId={tabId} canMaximize />);
+    expect(shown()).toBe('false');
+    fireEvent.click(screen.getByText('toggle'));
+    expect(shown()).toBe('true');
+    first.unmount();
+
+    __resetGlobalTabsForTest();
+    const second = render(<Harness tabId={tabId} canMaximize={false} />);
+    expect(shown()).toBe('false');
+    second.rerender(<Harness tabId={tabId} canMaximize />);
+    expect(shown()).toBe('true');
+
+    escape();
+    expect(shown()).toBe('false');
+    expect(isPluginMaximizedPlacement('castle')).toBe(false);
+    second.rerender(<Harness tabId={null} canMaximize />);
+    second.rerender(<Harness tabId={tabId} canMaximize />);
+    expect(shown()).toBe('false');
+
+    second.rerender(<Harness tabId="file-browser-1" canMaximize />);
+    fireEvent.click(screen.getByText('toggle'));
+    expect(shown()).toBe('true');
+    expect(isPluginMaximizedPlacement('castle')).toBe(false);
+    __resetGlobalTabsForTest();
+    window.localStorage.clear();
   });
 });

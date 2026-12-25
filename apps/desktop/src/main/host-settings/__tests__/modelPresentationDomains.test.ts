@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteModelFavorite } from '@cindy/device-link';
 
-// The app window's stores, reached only through the app's preferences and favorites operations.
 const window = vi.hoisted(() => ({
   visibility: {} as Record<string, boolean>,
   engines: {} as Record<string, 'cc' | 'codex' | 'pi'>,
@@ -62,9 +61,6 @@ describe('model visibility, engines and favorites through the app', () => {
     expect(await readModelPresentationDomain('modelFavorites')).toMatchObject({ value: { entries: [{ harness: 'codex', effort: 'low', fast: true }] } });
   });
 
-  // Unit: each change moves the visibility mirror the model guard watches; the guard is checked
-  // once, before the first change, so a save of several models completes and only the owner is
-  // checked between changes.
   it('saves several visibility changes under a guard that watches the visibility mirror', async () => {
     const seen = JSON.stringify(window.visibility);
     const guard = vi.fn(() => { if (JSON.stringify(window.visibility) !== seen) throw new Error('CONFLICT'); });

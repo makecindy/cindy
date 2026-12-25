@@ -3,6 +3,7 @@ import { act, createElement, createRef, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { TextInputProps, TextStyle } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ComposerVoiceShortcutEvent } from '@/session/composerKeyboardVoice';
 import { MobileComposerInputRow } from '@/session/MobileComposerInputRow';
 import {
   changeNewSessionVoiceSelection, changeNewSessionVoiceText, finishNewSessionVoiceRecording,
@@ -16,12 +17,22 @@ const native = vi.hoisted(() => ({
   platform: 'android',
   mode: 'light' as 'light' | 'dark',
   props: {} as TextInputProps,
+  shortcut: undefined as undefined | ((event: { nativeEvent: ComposerVoiceShortcutEvent }) => void),
+}));
+vi.mock('expo', () => ({
+  requireOptionalNativeModule: () => ({}),
+  requireNativeView: () => ({ children, onVoiceShortcut }: {
+    children: ReactNode;
+    onVoiceShortcut: typeof native.shortcut;
+  }) => {
+    native.shortcut = onVoiceShortcut;
+    return createElement('div', null, children);
+  },
 }));
 vi.mock('react-native', () => ({
   Platform: { get OS() { return native.platform; } },
   StyleSheet: { hairlineWidth: 1 },
   View: ({ children }: { children: ReactNode }) => createElement('div', null, children),
-  // MobileComposerInputRow 经 useReduceMotionEnabled 读系统「减弱动态效果」偏好。
   AccessibilityInfo: {
     isReduceMotionEnabled: () => Promise.resolve(false),
     addEventListener: () => ({ remove: () => {} }),
@@ -57,10 +68,6 @@ vi.mock('@/theme', () => ({
   useThemedStyles: (make: (colors: typeof palettes.light) => unknown) => make(palettes[native.mode]),
 }));
 
-// Unit: production voice/form functions and the real input row protect delayed
-// selection echoes, typing during stop, and Android's native-text regression.
-// Deferred stop plus a user edit is the minimum timing input. Native drawing and
-// hit testing still require the Android emulator regression.
 type Selection = { start: number; end: number };
 
 function pendingVoiceStop(initialDraft = '前后') {
@@ -116,7 +123,7 @@ describe('new-session selection during dictation stop', () => {
       voice.complete();
       await stop;
     }
-    voice.move(5); // the first controlled update arrives after the second JS update
+    voice.move(5);
     expect(voice.selection()).toEqual({ start: 3, end: 3 });
     if (!completed) {
       voice.publish('前最终润色后', { start: 5, end: 5 });
@@ -136,7 +143,7 @@ describe('new-session selection during dictation stop', () => {
     voice.move(4);
     voice.publish('前原始转写后缀', { start: 5, end: 5 }, { start: 1, end: 3, text: '原始转写' });
     voice.publish('前词后缀', { start: 2, end: 2 }, { start: 1, end: 5, text: '词' });
-    voice.move(6); // echo of the first rebase, not another user move
+    voice.move(6);
     expect(voice.selection()).toEqual({ start: 3, end: 3 });
     voice.complete();
     await stop;
@@ -148,8 +155,8 @@ describe('new-session selection during dictation stop', () => {
     const stop = voice.stop();
     voice.publish('前原始转写后', { start: 5, end: 5 });
     voice.publish('前润色后', { start: 3, end: 3 });
-    voice.move(3); // native coalesced the first event
-    voice.move(5); // now a genuine movement back to an old controlled value
+    voice.move(3);
+    voice.move(5);
     voice.publish('前润色后', { start: 3, end: 3 });
     voice.complete();
     await stop;
@@ -212,10 +219,10 @@ describe('new-session selection during dictation stop', () => {
     const voice = pendingVoiceStop();
     voice.publish('前识别后', { start: 3, end: 3 });
     const stop = voice.press();
-    voice.move(5); // native selection change caused by the same stop press
+    voice.move(5);
     voice.publish('前原始转写后', { start: 5, end: 5 });
     expect(voice.selection()).toEqual({ start: 5, end: 5 });
-    voice.move(0); // a real user move during stop owns the selection
+    voice.move(0);
     voice.publish('前润色后', { start: 3, end: 3 });
     voice.complete();
     expect(await stop).toBe('前润色后');
@@ -226,10 +233,10 @@ describe('new-session selection during dictation stop', () => {
     const voice = pendingVoiceStop();
     if (partial) voice.publish('前识别后', { start: 3, end: 3 });
     const stop = voice.stop();
-    voice.move(partial ? 3 : 1); // unchanged native echo must not claim the caret
+    voice.move(partial ? 3 : 1);
     voice.publish('前原始转写后', { start: 5, end: 5 });
     expect(voice.selection()).toEqual({ start: 5, end: 5 });
-    voice.move(5); // echo of the controlled final ASR selection
+    voice.move(5);
     voice.publish('前润色后', { start: 3, end: 3 });
     expect(voice.selection()).toEqual({ start: 3, end: 3 });
     voice.complete();
@@ -282,7 +289,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 afterEach(() => { act(() => root?.unmount()); root = undefined; });
 
-function mountInput() {
+function mountInput(onKeyboardVoice?: (event: ComposerVoiceShortcutEvent) => void) {
   const container = document.createElement('div');
   const ref = createRef<HTMLTextAreaElement>();
   const finishVoiceRecording = vi.fn();
@@ -290,6 +297,7 @@ function mountInput() {
   function render(listening: boolean, draft: string, selection = { start: draft.length, end: draft.length }) {
     const colors = palettes[native.mode];
     act(() => root!.render(createElement(MobileComposerInputRow, {
+      onKeyboardVoice, keyboardVoiceEnabled: true,
       accessibilityLabel: 'Draft', inputTestID: 'draft', inputRef: ref,
       placeholderTextColor: colors.textTertiary,
       onChangeText: vi.fn(), onPasteImages: vi.fn(),
@@ -307,6 +315,18 @@ function mountInput() {
   };
   return { container, ref, render, inputStyle, finishVoiceRecording };
 }
+
+it('routes external keyboard releases while retaining the focused input during recording', () => {
+  const onKeyboardVoice = vi.fn();
+  const input = mountInput(onKeyboardVoice);
+  input.render(false, 'draft');
+  const original = input.ref.current;
+  native.shortcut!({ nativeEvent: { phase: 'down' } });
+  input.render(true, 'draft');
+  native.shortcut!({ nativeEvent: { phase: 'up', duration: 450 } });
+  expect(input.ref.current).toBe(original);
+  expect(onKeyboardVoice.mock.calls).toEqual([[{ phase: 'down' }], [{ phase: 'up', duration: 450 }]]);
+});
 
 describe.each(['light', 'dark'] as const)('new-session dictation input (%s)', (mode) => {
   it('hides Android native drawing while keeping streamed drafts and the same mounted input', () => {

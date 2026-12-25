@@ -62,6 +62,12 @@ describe('schedule model', () => {
     ]);
   });
 
+  it('keeps sleep catch-up history as plain result text from Desktop', () => {
+    const resultText = '检查完成\n\nCatch-up after sleep. Originally scheduled for 2026-12-14 14:05:00 UTC.';
+    const [run] = normalizeScheduleRuns([{ id: 'r1', scheduleId: 's1', status: 'success', resultText }]);
+    expect(run).toEqual({ id: 'r1', scheduleId: 's1', status: 'success', resultText });
+  });
+
   it('sorts like the desktop scheduler list', () => {
     const sorted = sortSchedulesForMobile([
       schedule({ id: 'paused-new', status: 'paused', lastFiredAt: NOW }),
@@ -71,10 +77,10 @@ describe('schedule model', () => {
     ]);
 
     expect(sorted.map((item) => item.id)).toEqual([
-      'expired-new',
       'active-old',
       'active-never',
       'paused-new',
+      'expired-new',
     ]);
   });
 
@@ -103,7 +109,6 @@ describe('schedule model', () => {
   });
 
   it('labels a Pi automation as Pi (not silently mis-shown as Claude)', () => {
-    // 桌面创建的 agentKind:'pi' 任务在手机上必须正确标识为 Pi,而不是回落到 Claude。
     expect(summarizeSchedule(schedule({ agentKind: 'pi' }), [], NOW).detail)
       .toBe('cron 0 9 * * * · 新任务 · Pi · xdt-maker');
   });
@@ -167,7 +172,6 @@ describe('schedule model', () => {
     const runs = [
       run({ id: 'running', status: 'running', readAt: undefined }),
       run({ id: 'failed', status: 'failed', errorMsg: 'boom', readAt: undefined }),
-      // 这条已读成功发生在失败之前，不构成恢复。
       run({ id: 'read', status: 'success', firedAt: NOW - 120_000, readAt: NOW }),
     ];
 

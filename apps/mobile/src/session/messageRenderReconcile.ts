@@ -1,3 +1,4 @@
+import { botStartedTasksEqual } from '@/session/companionStartedTasks';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import type {
   MobileMessageRenderItem,
@@ -13,21 +14,10 @@ function sameDeferred(a?: DeferredHistoryWork, b?: DeferredHistoryWork): boolean
   if (!a || !b) return a === b;
   return a.owner === b.owner && a.key === b.key && a.revision === b.revision
     && a.expanded === b.expanded && a.loading === b.loading && a.failed === b.failed
+    && a.hasRunningTools === b.hasRunningTools
     && a.previewComplete === b.previewComplete && a.awaitingDetails === b.awaitingDetails;
 }
 
-/**
- * Reuse semantically unchanged message-row view models between render-model rebuilds.
- *
- * The normalizer intentionally rebuilds the whole loaded window whenever the store
- * publishes a text delta. Without this reconciliation, every row receives a fresh
- * `item` (and fresh derived attachment arrays), so `RenderItemView`'s memo boundary is
- * defeated even though only the trailing assistant message changed.
- *
- * Matching is O(n) per sibling list. The common delta path compares unchanged source
- * messages by reference; deep comparison is only the fallback for authoritative window
- * refreshes that deserialize unchanged history into new objects.
- */
 export function reconcileMobileMessageRenderItems(
   previous: readonly MobileMessageRenderItem[],
   next: readonly MobileMessageRenderItem[],
@@ -50,29 +40,24 @@ function reconcileRenderItemList<T extends ReconciledRenderItem>(
     0,
     Math.min(stablePrefixItemCount, previous.length, next.length),
   );
-  const previousByKey = new Map<string, T>();
-  for (let index = trustedPrefixLength; index < previous.length; index += 1) {
-    previousByKey.set(previous[index].key, previous[index]);
-  }
-  // Render-model builders hand this reconciler a fresh array. Reconcile its dirty tail in place so
-  // a token update does not allocate another full-history array merely to reuse prior row objects.
+  let previousByKey: Map<string, T> | undefined;
   const reconciled = next as unknown as T[];
+  let unchanged = previous.length === reconciled.length;
   for (let index = trustedPrefixLength; index < reconciled.length; index += 1) {
     const item = reconciled[index];
-    reconciled[index] = reconcileRenderItem(previousByKey.get(item.key), item) as T;
+    const atIndex = previous[index];
+    if (item === atIndex) continue;
+    if (!previousByKey && atIndex && atIndex.key !== item.key) {
+      previousByKey = new Map<string, T>();
+      for (let i = trustedPrefixLength; i < previous.length; i += 1) {
+        previousByKey.set(previous[i].key, previous[i]);
+      }
+    }
+    const prior = previousByKey ? previousByKey.get(item.key) : atIndex;
+    reconciled[index] = reconcileRenderItem(prior, item) as T;
+    if (reconciled[index] !== atIndex) unchanged = false;
   }
-  let allReconciledItemsUnchanged = previous.length === reconciled.length;
-  for (
-    let index = trustedPrefixLength;
-    allReconciledItemsUnchanged && index < reconciled.length;
-    index += 1
-  ) {
-    if (reconciled[index] !== previous[index]) allReconciledItemsUnchanged = false;
-  }
-  if (allReconciledItemsUnchanged) {
-    return previous;
-  }
-  return reconciled;
+  return unchanged ? previous : reconciled;
 }
 
 function reconcileRenderItem(
@@ -138,7 +123,9 @@ function reconcileRenderItem(
         children === prior.children
         && prior.durationMs === next.durationMs
         && prior.isStreaming === next.isStreaming
+        && prior.hasRunningTools === next.hasRunningTools
         && prior.startedAtMs === next.startedAtMs
+        && prior.openTail === next.openTail
         && sameDeferred(prior.deferred, next.deferred)
       ) {
         return prior;
@@ -168,9 +155,11 @@ function reconcileRenderItem(
         ? prior
         : next;
     }
+    case 'bot_started_tasks': {
+      const prior = previous as Extract<ReconciledRenderItem, { type: 'bot_started_tasks' }>;
+      return botStartedTasksEqual(prior.tasks, next.tasks) ? prior : next;
+    }
     default:
-      // 防御未来新增 render item 类型:即使类型联合扩展后遗漏分支,也不能把
-      // undefined 写入列表并让 LegendList 在渲染阶段崩溃。
       return next;
   }
 }
@@ -205,10 +194,6 @@ function normalizedMessageEqual(
   previous: NormalizedRemoteMessage,
   next: NormalizedRemoteMessage,
 ): boolean {
-  // attachments / media / diff / modelMismatch / orcaCard / automationOrigin 都是
-  // source.content 或 source.agentMeta 的确定性派生值;source 深比较覆盖它们的输入。
-  // tool media 的外部结果由 secondaryBody 覆盖。这里不再逐字段 deep compare,避免
-  // 每个 delta 对整段附件/媒体 payload 做重复序列化。
   return previous.key === next.key
     && previous.kind === next.kind
     && previous.role === next.role
@@ -221,8 +206,11 @@ function normalizedMessageEqual(
     && previous.isStreaming === next.isStreaming
     && previous.turnCostUsd === next.turnCostUsd
     && previous.toolSettled === next.toolSettled
+    && previous.settledAt === next.settledAt
+    && deepValueEqual(previous.orcaDispatchEvidence, next.orcaDispatchEvidence)
     && previous.isTurnFinalAssistant === next.isTurnFinalAssistant
     && previous.isSyntheticTrigger === next.isSyntheticTrigger
+    && botStartedTasksEqual(previous.botStartedTasks, next.botStartedTasks)
     && remoteMessageEqual(previous.source, next.source);
 }
 

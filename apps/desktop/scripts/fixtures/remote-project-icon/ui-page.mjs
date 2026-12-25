@@ -1,11 +1,5 @@
 import assert from 'node:assert/strict';
 
-/**
- * Sidebar remote-project icon in its three device-link states. Guards the new `connecting`
- * state (DESIGN.md §5 Layout Structure — sidebar rows; §11 Voice & Content — an in-progress
- * state must not be drawn as a failure): connecting keeps the normal device glyph, dimmed like
- * disconnected, while only disconnected uses the MonitorOff glyph.
- */
 export default {
   name: 'remote-project-icon',
   entry: './remote-project-icon-fixture.tsx',

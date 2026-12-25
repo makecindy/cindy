@@ -6,7 +6,6 @@ import {
 import { ghostNetworkHostMatches, type GhostManifest } from '../../shared/ghost.js';
 import { builtinAuthorizationTargets } from './builtinAuthorizationTargets.js';
 
-/** Narrow only browser authorization delegation; ordinary in-flight plugin network capabilities are unchanged. */
 export function bindDeviceAuthorizationTarget(
   manifest: GhostManifest,
   raw: string,
@@ -18,7 +17,7 @@ export function bindDeviceAuthorizationTarget(
     network: manifest.network ?? null,
   });
   const allowed = (m: GhostManifest) => {
-    if (url.port) return false; // HTTPS default only; no alternate local/private service on a permitted hostname.
+    if (url.port) return false;
     const builtin = Object.hasOwn(builtinAuthorizationTargets, m.id)
       ? builtinAuthorizationTargets[m.id]
       : undefined;
@@ -28,7 +27,6 @@ export function bindDeviceAuthorizationTarget(
       s.oauth ? [new URL(s.oauth.authorizeUrl).origin] : [],
     );
     const hosts = declaration?.hosts ?? [];
-    // Undeclared targets fail closed. An extra confirmation is not a substitute for a trusted target.
     return (
       oauthOrigins.includes(url.origin) ||
       hosts.some((h) => ghostNetworkHostMatches(h, url.hostname))
@@ -49,7 +47,6 @@ export function bindDeviceAuthorizationTarget(
   };
 }
 
-/** Typed mode selection does not relax the current provider/manifest target binding. */
 export function bindPluginAuthorizationTarget(
   manifest: GhostManifest,
   raw: PluginAuthorizationRequest,

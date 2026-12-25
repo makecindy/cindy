@@ -78,7 +78,6 @@ describe('saved API sources (isolated fake credentials only)', () => {
     try {
       stripAnthropicEnvPreservingImportDirectory(stripSensitiveAnthropicEnv, startupEnv);
       expect(startupEnv).toEqual({ KEEP_UNRELATED: 'kept' });
-      // Use the production context builder after scrubbing, not an injected directory.
       const retained = localSourceContext().env;
       expect(retained.CLAUDE_CONFIG_DIR).toBe(dirname(full));
       expect(retained).not.toHaveProperty('ANTHROPIC_API_KEY');
@@ -93,8 +92,6 @@ describe('saved API sources (isolated fake credentials only)', () => {
       stripAnthropicEnvPreservingImportDirectory(stripSensitiveAnthropicEnv, {});
     }
   });
-  // Settings model names are wire IDs; Claude CLI aliases are resolved only
-  // when this same saved file supplies an explicit family mapping.
   it.each([
     [{ model: 'f10-custom-model' }, ['f10-custom-model']],
     [{ model: 'ignored', env: { ANTHROPIC_MODEL: 'env-model' } }, ['env-model']],
@@ -196,10 +193,6 @@ describe('saved API sources (isolated fake credentials only)', () => {
     });
     expect(result.entries[0].endpoints[0].apiKey).toBeUndefined();
   });
-  // Auth sources are independent in Codex. A relay must not adopt an official
-  // key simply because both are saved locally (credentials-and-local-storage).
-  // Existing env_key coverage had no OPENAI_API_KEY, so it missed this leak.
-  // Unit fixtures exercise both adapters without resolving env or executing auth.
   it.each(
     (['codex', 'cc-switch'] as const).flatMap((source) =>
       [
@@ -271,9 +264,6 @@ describe('saved API sources (isolated fake credentials only)', () => {
       expect(result.entries.find((e) => e.ref === prefix + 'unused')?.endpoints[0].apiKey).toBeUndefined();
     },
   );
-  // Protocol selection is user-visible in the import editor. An absent Codex
-  // wire uses its default, but an unknown explicit wire must require user input.
-  // Existing cases only exercise an explicit Responses configuration (unit tier).
   it.each([
     [undefined, 'openai-responses'],
     ['chat', 'openai-chat'],
@@ -466,10 +456,6 @@ describe('saved API sources (isolated fake credentials only)', () => {
       endpoints: [{ protocol: 'openai-responses' }],
     });
     expect(result.entries[1].endpoints[0].headers).toBeUndefined();
-    // Regression: Electron must use its selected native binding, not silently
-    // fall back to the Node ABI module. Ordinary Node-only fixtures missed this.
-    // A missing explicit binding must fail the source instead of reading via the
-    // default binding (unit tier; real Electron ABI smoke is in acceptance evidence).
     const binding = vi
       .spyOn(sqliteRuntime, 'resolveBetterSqliteNativeBinding')
       .mockReturnValue(join(home, 'missing-native-binding.node'));
@@ -495,5 +481,54 @@ describe('saved API sources (isolated fake credentials only)', () => {
     });
     await put('.claude/settings.json', ' '.repeat(4 * 1024 * 1024 + 1));
     expect((await readLocalProviderSource('claude-code', context)).issue).toBe('limit');
+  });
+  it('expands backslash tilde for Codex model_catalog_json on win32 without altering ~name or POSIX behavior', async () => {
+    await put('.codex/auth.json', { OPENAI_API_KEY: 'FAKE-API' });
+    await put('win-catalog.json', { models: [{ slug: 'catalog/win-model', contextWindow: 12345 }] });
+    await put('.codex/~other/catalog.json', { models: [{ slug: 'catalog/named', contextWindow: 12345 }] });
+
+    const winSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      await put('.codex/config.toml', 'model_catalog_json="~\\\\win-catalog.json"');
+      const winBackslash = await readLocalProviderSource('codex', context);
+      expect(winBackslash.issue).toBeUndefined();
+      expect(winBackslash.entries[0].endpoints[0].models).toEqual([
+        { id: 'catalog/win-model', name: 'catalog/win-model', contextWindow: 12345 },
+      ]);
+
+      await put('.codex/config.toml', 'model_catalog_json="~/win-catalog.json"');
+      const winForward = await readLocalProviderSource('codex', context);
+      expect(winForward.issue).toBeUndefined();
+      expect(winForward.entries[0].endpoints[0].models).toEqual([
+        { id: 'catalog/win-model', name: 'catalog/win-model', contextWindow: 12345 },
+      ]);
+
+      await put('.codex/config.toml', 'model_catalog_json="~other/catalog.json"');
+      const winNamed = await readLocalProviderSource('codex', context);
+      expect(winNamed.issue).toBeUndefined();
+      expect(winNamed.entries[0].endpoints[0].models).toEqual([
+        { id: 'catalog/named', name: 'catalog/named', contextWindow: 12345 },
+      ]);
+    } finally {
+      winSpy.mockRestore();
+    }
+
+    for (const platform of ['darwin', 'linux'] as const) {
+      const posixSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+      try {
+        await put('.codex/config.toml', 'model_catalog_json="~\\\\win-catalog.json"');
+        const posixBackslash = await readLocalProviderSource('codex', context);
+        expect(posixBackslash.issue).toBe('missing');
+
+        await put('.codex/config.toml', 'model_catalog_json="~/win-catalog.json"');
+        const posixForward = await readLocalProviderSource('codex', context);
+        expect(posixForward.issue).toBeUndefined();
+        expect(posixForward.entries[0].endpoints[0].models).toEqual([
+          { id: 'catalog/win-model', name: 'catalog/win-model', contextWindow: 12345 },
+        ]);
+      } finally {
+        posixSpy.mockRestore();
+      }
+    }
   });
 });

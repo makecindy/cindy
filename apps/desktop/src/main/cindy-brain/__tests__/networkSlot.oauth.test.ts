@@ -1,8 +1,3 @@
-/**
- * networkSlot · OAuth 凭证注入(source:'oauth')单测。独立文件(不并入
- * networkSlot.test.ts):覆盖 access token 现取注入、authAccount 透传、
- * 结构化错误折叠成人话、401 作废重刷整链重试一次、令牌不回流沙箱。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { GhostNetworkSlot, type NetworkSlotDeps } from '../networkSlot';
@@ -79,8 +74,6 @@ function makeSlot(params: {
 const API_URL = 'https://api.example.com/v1/data';
 
 describe('networkSlot · oauth 凭证注入', () => {
-  // #10130 / 4577903614, unit: the reference double below cannot detect an
-  // own account missing a guard. Exercise real refresh/cache and disconnect.
   it.each(['refreshed', 'cached'] as const)('closes a stream after its directly owned %s OAuth account disconnects', async mode => {
     const values = new Map([
       ['acct-client-id', 'synthetic-client'], ['acct-client-secret', 'synthetic-client-secret'],
@@ -112,8 +105,6 @@ describe('networkSlot · oauth 凭证注入', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  // Tier 1: multipart preparation and open streams outlive token resolution.
-  // A revoked reference must be rechecked at dispatch and at each stream read.
   it('does not dispatch after a referenced account is revoked during upload preparation', async () => {
     let current = true;
     let start!: () => void;
@@ -158,7 +149,6 @@ describe('networkSlot · oauth 凭证注入', () => {
     }), undefined);
     const [, init] = fetchImpl.mock.calls[0] as [string, { headers: Record<string, string> }];
     expect(init.headers.Authorization).toBe('Bearer at-live');
-    // 令牌不回流沙箱(响应体是服务端 JSON,不含令牌)。
     if (r.ok && 'body' in r) expect(String((r as { body?: string }).body ?? '')).not.toContain('at-live');
   });
 
@@ -210,7 +200,6 @@ describe('networkSlot · oauth 凭证注入', () => {
       accountId: 'acc-1',
     }));
     const invalidateAccessToken = vi.fn();
-    // 第一单 401,重试后 200。
     const fetchImpl = vi.fn(async () => (fetchImpl.mock.calls.length <= 1 ? fakeResponse(401, '{"e":1}') : fakeResponse()));
     const { slot } = makeSlot({ fetchImpl, oauthTokens: { getFreshAccessToken, invalidateAccessToken } });
 
@@ -221,7 +210,6 @@ describe('networkSlot · oauth 凭证注入', () => {
     const [, init2] = fetchImpl.mock.calls[1] as unknown as [string, { headers: Record<string, string> }];
     expect(init2.headers.Authorization).toBe('Bearer at-2');
 
-    // 一直 401:只重试一次,最终把 401 原样回给意识。
     const always401 = vi.fn(async () => fakeResponse(401, '{"e":1}'));
     const { slot: slot2 } = makeSlot({
       fetchImpl: always401,

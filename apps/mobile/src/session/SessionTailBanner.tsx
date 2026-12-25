@@ -1,16 +1,13 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
+import type { MobilePluginEngine } from './pluginEngines';
+import { useBoundByokLoginMessage } from './boundByokLogin';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
-/**
- * 会话尾部收尾提示条(error-tail / interrupted)—— 对齐桌面 ErrorTailErrorBanner /
- * InterruptedTurnBanner 的核心语义,状态推导在 sessionTailBanner.ts(纯函数),
- * 本组件只渲染 + 回调。与实时、历史错误共用 ErrorNotice 中性卡片，
- * 渲染位置在消息列表 footer(队列区上方)。
- *
- * 操作语义(与桌面一致):
- *  - 主按钮(重试 / 继续任务)→ 父屏发隐藏续跑指令(带 [UI_ACTION_TRIGGER] 前缀,
- *    消息流不渲染,用户只看到任务继续跑);
- *  - 右上角关闭 → error-tail 持久化 dismiss / interrupted 写 ack,不再提示。
- */
+import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 import { AgentErrorDetails } from './AgentErrorDetails';
+import { resolveMobileErrorExplain } from './chatErrorExplain';
+import { NoticeExplainButton } from './NoticeExplainSheet';
+import { localizeAgentError } from './agentErrorI18n';
 import { ReadableHistoryRecovery } from './ReadableHistoryRecovery';
 import { StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -20,45 +17,116 @@ import type { ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { spacing } from '@/theme/tokens';
 
 export interface SessionTailBannerProps {
+  boundByokLoginEngine?: MobilePluginEngine | null;
   state: NonNullable<SessionTailBannerState>;
   busy?: boolean;
+  providerId?: string | null;
+  providerName?: string | null;
   onRecoverHistory?: () => void;
-  /** 展开详情后的「诊断」：上层带着错误与出错任务去新任务里排查。 */
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
+  providerGroupSwitchOffer?: { label: string; onPress(): void } | null;
+  modelGroupSwitchOffer?: { label: string; onPress(): void } | null;
+  onSwitchModelAndRetry?: () => void;
+  modelSwitchedSinceRefusal?: boolean;
   onContinue(): void;
   onDismiss(): void;
 }
 
 export function SessionTailBanner({
+  boundByokLoginEngine,
   state,
   busy,
+  providerId,
+  providerName,
   onContinue,
   onDismiss,
   onRecoverHistory,
   onDiagnose,
+  modelGroupSwitchOffer,
+  providerGroupSwitchOffer,
+  onSwitchModelAndRetry,
+  modelSwitchedSinceRefusal,
 }: SessionTailBannerProps) {
   const { t } = useTranslation();
+  const pluginLoginMessage = useBoundByokLoginMessage(
+    boundByokLoginEngine,
+    state.kind === 'error-tail' ? state.reason : undefined,
+    state.kind === 'error-tail' ? state.rawError : undefined,
+    state.kind === 'error-tail' ? state.providerId ?? providerId : providerId,
+  );
   const isInterrupted =
     state.kind === 'interrupted' || state.continueKind === 'interrupted';
+  const actionRequiredMessage = state.kind === 'error-tail' && state.reason === ACP_ACTION_REQUIRED_REASON && state.rawError
+    ? localizeAgentError(state.reason, null, state.rawError, undefined, undefined, {
+        actionRequired: state.actionRequired,
+        ...(boundByokLoginEngine && (!state.providerId || state.providerId === boundByokLoginEngine.providerId)
+          ? { pluginEngineName: pluginEngineHarnessName(boundByokLoginEngine) } : {}),
+      })
+    : null;
+  const namedError = state.kind === 'error-tail' && state.rawError && providerName
+    ? localizeAgentError(state.reason, null, state.rawError, undefined, undefined, {
+        providerId: state.providerId ?? providerId,
+        providerName,
+        retry: state.retryable,
+      })
+    : null;
   const text =
-    state.kind === 'error-tail' && state.continueKind === 'error'
+    actionRequiredMessage ?? (state.kind === 'error-tail' && state.continueKind === 'error'
       ? state.summaryKey
         ? t(state.summaryKey)
-        : state.text
-      : t('session.tail.interrupted');
-  const showContinue = state.kind === 'interrupted' || state.retryable;
+        : namedError?.includes(providerName ?? '\0') ? namedError : state.text
+      : t('session.tail.interrupted'));
+  const errorExplain =
+    state.kind === 'error-tail' && state.rawError && !isInterrupted && state.reason !== ACP_ACTION_REQUIRED_REASON
+      ? resolveMobileErrorExplain(
+          {
+            message: state.rawError,
+            reason: state.reason,
+            providerId: state.providerId ?? providerId,
+            providerName,
+          },
+          t,
+        )
+      : null;
+  const isProviderSafetyRefusal =
+    state.kind === 'error-tail'
+    && state.continueKind === 'error'
+    && isProviderSafetyRefusalError(state.rawError ?? '', state.reason ?? undefined);
+  const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
+  const showContinue =
+    state.kind === 'interrupted'
+    || (isProviderSafetyRefusal ? Boolean(modelSwitchedSinceRefusal) : state.retryable);
+  const showSwitchModelAndRetry = safetyRefusalNeedsModelSwitch && Boolean(onSwitchModelAndRetry);
+  const effectiveProviderGroupSwitchOffer = isProviderSafetyRefusal ? null : providerGroupSwitchOffer;
+  const switchOffer = effectiveProviderGroupSwitchOffer ?? modelGroupSwitchOffer;
   const actions = (
     <>
-      {showContinue ? (
+      {switchOffer ? (
         <ErrorNoticeAction
           primary
           disabled={busy}
           busy={busy}
-          label={
-            isInterrupted
-              ? t('session.tail.continueTask')
-              : t('session.tail.retry')
-          }
+          label={switchOffer.label}
+          onPress={switchOffer.onPress}
+          testID={effectiveProviderGroupSwitchOffer ? "session.tailBanner.providerGroupSwitch" : "session.tailBanner.modelGroupSwitch"}
+        />
+      ) : null}
+      {showSwitchModelAndRetry && onSwitchModelAndRetry ? (
+        <ErrorNoticeAction
+          primary={!switchOffer}
+          disabled={busy}
+          busy={busy}
+          label={t('session.tail.switchModelAndRetry')}
+          onPress={onSwitchModelAndRetry}
+          testID="session.tailBanner.switchModelAndRetry"
+        />
+      ) : null}
+      {showContinue ? (
+        <ErrorNoticeAction
+          primary={!switchOffer}
+          disabled={busy}
+          busy={busy}
+          label={t('session.tail.continueTask')}
           onPress={onContinue}
           testID="session.tailBanner.continue"
         />
@@ -72,7 +140,7 @@ export function SessionTailBanner({
     <ErrorNotice
       style={styles.box}
       testID="session.tailBanner"
-      message={text}
+      message={pluginLoginMessage ?? text}
       messageTestID="session.tailBanner.text"
       description={
         onRecoverHistory
@@ -85,10 +153,11 @@ export function SessionTailBanner({
       dismissDisabled={busy}
       dismissBusy={busy}
     >
-      {state.kind === 'error-tail' && state.rawError && !isInterrupted ? (
+      {!pluginLoginMessage && state.kind === 'error-tail' && state.rawError && !isInterrupted ? (
         <AgentErrorDetails
           message={state.rawError}
           actions={actions}
+          explainButton={errorExplain ? <NoticeExplainButton content={errorExplain} /> : undefined}
           onDiagnose={
             onDiagnose
               ? () => onDiagnose({ message: text, details: state.rawError ?? '', reason: state.reason })

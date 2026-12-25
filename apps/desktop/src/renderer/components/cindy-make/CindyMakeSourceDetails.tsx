@@ -6,10 +6,6 @@ import type {
   MakeSourcePreparation,
 } from '../../../shared/cindyMakeDoctor';
 
-/**
- * Verified relationship between the personal source, local main and the online target.
- * Shared by the plain-language summary and the technical comparison so both always agree.
- */
 export function compareCindyMakeSource(
   source: MakeSourcePreparation,
   latestVersion?: MakeSourceLatestVersion,
@@ -42,8 +38,6 @@ export function compareCindyMakeSource(
       latestVersion.ahead !== undefined &&
       latestVersion.ahead > 0);
   const personalIsLatest = personalMatchesOnline || (personalIncludesMain && mainIncludesOnline);
-  // A different personal SHA can still include all official updates. Only report
-  // an update when the verified comparisons prove that official changes are missing.
   const personalNeedsUpdate =
     latestVersion?.status === 'ready' &&
     !!source.commit &&
@@ -83,9 +77,7 @@ export function CindyMakeSourceDetails({
 }: {
   source: MakeSourcePreparation;
   latestVersion?: MakeSourceLatestVersion;
-  /** Progress and errors may occupy the status area while version facts remain visible. */
   showComparison?: boolean;
-  /** Off when a plain-language summary elsewhere already announces the same status. */
   announce?: boolean;
 }) {
   const { t } = useTranslation();

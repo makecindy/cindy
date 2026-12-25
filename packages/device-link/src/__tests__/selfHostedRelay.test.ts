@@ -1,14 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果:`parseRelayJoinLink` / `buildRelayJoinLink` —— 扫码或粘贴的加入链接在这里变成
- *   Desktop / Mobile 要连接的中转地址与一次性加入码。
- * - Bug/规则依据:docs/self-hosted-relay-plan.md §5.1(加入链接格式)、§8(只接受 http(s)、不带账号密码,
- *   加入码不能被拼进别的参数)。
- * - 现有覆盖缺口:新增解析器;relay 包的加入流程测试只覆盖合法链接。
- * - 最小失败输入:见下方表格每一行(非 http 协议、URL 带凭据、未知 App、加入码过短、指向 /api 路径、
- *   缺主人公钥或配对秘密——旧格式链接加入不了需要设备签名的中转)。
- * - tier:unit,纯函数,无 IO。
- */
 import { describe, expect, it } from 'vitest';
 import { buildRelayJoinLink, parseRelayJoinLink } from '../selfHostedRelay';
 
@@ -29,7 +18,6 @@ describe('relay join links', () => {
       const link = buildRelayJoinLink({ baseUrl: 'http://192.168.1.20:47820/', code: CODE, ...keys, app });
       expect(link.startsWith(`${app}://relay/join?`)).toBe(true);
       expect(parseRelayJoinLink(link)).toEqual({ baseUrl: 'http://192.168.1.20:47820', code: CODE, ...keys });
-      // Expo Router native intent 只给路径部分。
       expect(parseRelayJoinLink(link.slice(link.indexOf('/relay/join')))).toEqual({
         baseUrl: 'http://192.168.1.20:47820',
         code: CODE,

@@ -1,17 +1,3 @@
-/**
- * 供应商分享的受邀者任务：git 查看内容的命令在本机核实读不到凭证类文件时不弹确认卡
- * (docs/product-rules/provider-sharing.md §9 第 7 条)。
- *
- * 只看命令文本时，git diff、git log -p、git show、git grep 这类命令按可能读到提交进仓库的凭证处理
- * (credentials.ts)。这里在本机扫一遍仓库：所有分支、标签、stash 与 reflog 可达的提交里出现过的路径，
- * 加上暂存区，记下其中的凭证类路径(扫描结果按仓库缓存，提交变化后只补扫新增的部分)：
- *  - 一个都没有：这个仓库里查看内容的命令读不到凭证；
- *  - 有：命令用 `--` 限定的路径都碰不到这些文件时算读不到；
- *  - 还不行时(git diff、git show、git log)，按原命令只列出会显示的文件，其中没有凭证类文件也算读不到。
- * 认不出 git 在哪个仓库里跑、仓库带子模块、比较仓库外的文件、超过等待时限，都按读得到处理，照旧弹卡。
- * 会打出 git 配置的命令(git remote -v、git config --list 等)按本机生效的配置核对其中没有密钥。
- * 与命令文本判定一样只防误发：不能解析为提交的对象、replacement refs 与前段可能改状态时不授予豁免。
- */
 import { spawn } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -21,52 +7,30 @@ import type { GitRead } from '@cindy/maker-core';
 import { isShareCredentialPath, textSpellsOutSecret } from '../credentials';
 import { resolveExecutorShell } from './shell';
 
-/** 核实一条命令最多等这么久，超过就先弹卡；仓库扫描在后台继续，结果留给后面的命令。 */
 const GIT_CREDENTIAL_WAIT_MS = 8_000;
 const SCAN_TIMEOUT_MS = 120_000;
 const QUERY_TIMEOUT_MS = 15_000;
-/** 记下的凭证类路径上限：超过时不再逐个比对限定路径，按读得到处理。 */
 const MAX_CREDENTIAL_PATHS = 4_096;
 const MAX_REPOS = 16;
 const MAX_PATHSPEC_LENGTH = 256;
 const MAX_PATHSPEC_WILDCARDS = 8;
 
-/** 交给这里核实的查看内容的子命令；git cat-file 直接读对象，不在内。 */
 const CONTENT_SUBCOMMANDS: ReadonlySet<string> = new Set(['diff', 'show', 'log', 'whatchanged', 'grep', 'status']);
-/** 会打出 git 配置的子命令(git credential 一律要确认，不交给这里)。 */
 const CONFIG_SUBCOMMANDS: ReadonlySet<string> = new Set(['remote', 'config', 'var']);
-/** 密码、令牌、http 头这类配置项：有取值就按密钥处理。 */
 const SECRET_CONFIG_KEY = /(?:^|\.)(?:password|passwd|pass|token|secret|smtppass|apikey|api-key|extraheader)$/i;
-/**
- * 这些子命令只按提交与文件显示内容，输出受 `--` 后的路径限定。git diff / git show 可以直接写出文件对象
- * (不受路径限定)，交给按会显示的文件核对。
- */
 const PATHSPEC_SUBCOMMANDS: ReadonlySet<string> = new Set(['log', 'whatchanged', 'grep']);
-/** 扫描覆盖不到：不经仓库比较文件(--no-index)、子模块、别的仓库的对象、从输入读提交。 */
 const UNCOVERED_OPTION = /^--(?:no-i|rec|sub|alt|std)/;
-/** 不在分支、标签与 reflog 里的特殊引用。 */
 const PSEUDO_REF = /(?:ORIG|FETCH|MERGE|CHERRY_PICK|REVERT|REBASE|BISECT)_HEAD|AUTO_MERGE/;
-/** 命令里改 git 的仓库、暂存区或对象位置的环境变量。 */
 const GIT_ENV_ASSIGNMENT = /\bGIT_[A-Z0-9_]*\s*=/i;
 const GIT_CONFIG_ENV_ASSIGNMENT = /\b(?:HOME|XDG_CONFIG_HOME)\s*=/i;
-/** 列出历史里每个路径(每个路径至少在某次提交里以新增出现)。 */
 const HISTORY_PATHS = ['log', '--diff-merges=separate', '--root', '--no-renames', '--diff-filter=A', '--name-only', '--format=', '-z', '--no-show-signature', '--no-textconv', '--no-ext-diff'];
-/**
- * 按原命令只列出会显示的文件(插在原有选项之后，后出现的输出格式生效，见 shownFilesArgs)。合并提交按
- * 每个父提交分别列、不认改名，只会多列。git grep 的选项不能放在搜索词之后，不在内。
- */
 const SHOWN_FILES: Readonly<Record<string, { sub: string; args: readonly string[] }>> = {
   diff: { sub: 'diff', args: ['--name-only', '--no-renames', '--no-relative', '--no-color', '-z', '--no-textconv', '--no-ext-diff'] },
   show: { sub: 'show', args: ['--diff-merges=separate', '--name-only', '--format=', '--no-renames', '--no-relative', '--no-color', '-z', '--no-textconv', '--no-ext-diff', '--no-show-signature'] },
   log: { sub: 'log', args: ['--diff-merges=separate', '--name-only', '--format=', '--root', '--no-renames', '--no-relative', '--no-color', '-z', '--no-textconv', '--no-ext-diff', '--no-show-signature'] },
   whatchanged: { sub: 'log', args: ['--diff-merges=separate', '--name-only', '--format=', '--root', '--no-renames', '--no-relative', '--no-color', '-z', '--no-textconv', '--no-ext-diff', '--no-show-signature'] },
 };
-/** 会在文件名列表里夹进别的内容的输出选项：碰到就不这样核对。 */
 const MIXED_OUTPUT_OPTION = /^--(?:graph|stat|numstat|shortstat|dirstat|summary|raw|name-|check|compact-summary|patch-with|line-prefix)/;
-/**
- * 确定不会把后一个参数当作取值的选项。列文件的选项插在某个参数之后时，前一个参数必须是这类选项、
- * `--名称=值`、带数字的短选项或提交；否则插进去的选项可能被它当成取值(`git log -S <文件名>`)。
- */
 const VALUELESS_OPTIONS: ReadonlySet<string> = new Set([
   '-p', '-u', '--patch', '-W', '--function-context', '--cached', '--staged', '--merge-base', '-R', '--check',
   '-a', '--text', '-w', '-b', '--ignore-all-space', '--ignore-space-change', '--ignore-blank-lines',
@@ -86,22 +50,16 @@ function cannotTakeNextAsValue(token: string | undefined): boolean {
 }
 
 interface RepoHistory {
-  /** 扫描时的提交端点(分支、标签、stash 与 reflog)：变化后只扫新增的部分。 */
   tips: Set<string>;
-  /** 历史里出现过的凭证类路径(相对仓库根，`/` 分隔)。 */
   credentials: Set<string>;
 }
 
 interface RepoEntry {
   history: RepoHistory | null;
   refreshing: Promise<RepoHistory | null> | null;
-  /** 扫描失败或超时：本次运行里不再核实这个仓库。 */
   unavailable: boolean;
 }
 
-/**
- * 跑一条 git。onRecord 逐个收到以 NUL 分隔的输出(-z)，返回 true 表示已有结论：提前结束 git，照常返回。
- */
 function git(
   args: readonly string[],
   cwd: string,
@@ -156,7 +114,6 @@ function git(
   });
 }
 
-/** 收集凭证类路径；超过上限时返回 null。 */
 function credentialCollector(top: string): { add(file: string): void; result(): Set<string> | null } {
   const credentials = new Set<string>();
   return {
@@ -173,7 +130,6 @@ async function scanHistory(top: string, extraArgs: readonly string[], stdin?: st
   return collector.result();
 }
 
-/** 暂存区里的凭证类路径；带子模块或超过上限时返回 null。 */
 async function indexCredentials(top: string, timeoutMs: number): Promise<Set<string> | null> {
   const collector = credentialCollector(top);
   let submodule = false;
@@ -271,10 +227,6 @@ function globMatches(tokens: readonly PathspecToken[], value: string): boolean {
   return patternIndex === tokens.length;
 }
 
-/**
- * git 路径限定是否可能选中 file(都已转小写，相对仓库根)：不含通配符时是这个路径本身或它下面的文件；
- * 含通配符时 `*` 可跨目录，方括号放宽为任意一个字符，上层目录被选中也算(只会多判、不会漏判)。
- */
 function pathspecCouldSelect(spec: string): (file: string) => boolean {
   if (!/[*?[]/.test(spec)) return (file) => spec === '' || file === spec || file.startsWith(`${spec}/`);
   if (pathspecIsTooComplex(spec)) return () => false;
@@ -287,14 +239,12 @@ function pathspecCouldSelect(spec: string): (file: string) => boolean {
   };
 }
 
-/** 命令用 `--` 限定的路径都碰不到这些凭证类路径。 */
 function pathspecsAvoid(read: GitRead, cwd: string, top: string, credentials: ReadonlySet<string>): boolean {
   if (!PATHSPEC_SUBCOMMANDS.has(read.sub)) return false;
   const separator = read.args.indexOf('--');
   if (separator < 0 || separator === read.args.length - 1) return false;
   if (pathspecIsTooComplexForRead(read)) return false;
   if (read.args.slice(0, separator).some((arg) => arg === '--full-diff' || arg.startsWith('--full-diff='))) return false;
-  // `--` 前带 `:` 的是 <提交>:<路径> 这类直接指定的对象，不受后面的路径限定。
   if (read.args.slice(0, separator).some((arg) => !arg.startsWith('-') && arg.includes(':'))) return false;
   const files = [...credentials].map((file) => file.toLowerCase());
   return read.args.slice(separator + 1).every((spec) => {
@@ -371,18 +321,9 @@ async function revisionsAreCovered(
   return true;
 }
 
-/**
- * 按原命令只列出会显示的文件的完整参数；不能这样核对时返回 null。
- *  - git diff / git show 写出的对象都得是提交(或提交区间)：直接写出文件对象(<提交>:<路径>、指向文件的
- *    标签)时显示的是内容本身，列不出文件名；
- *  - 列文件的选项放在原有选项之后，后出现的输出格式生效：有 `--` 时放在它前面，没有时放在第一个路径前
- *    (git 不接受路径之后的选项)。
- */
 async function shownFilesArgs(read: GitRead, cwd: string): Promise<string[] | null> {
   const listing = SHOWN_FILES[read.sub];
   const separator = read.args.indexOf('--');
-  // --check prints source lines and conflicts with --name-only. Remove only
-  // actual flags; preserve path operands and possible values of other options.
   const args = read.args.filter((arg, index) => !(arg === '--check'
     && (separator < 0 || index < separator) && cannotTakeNextAsValue(read.args[index - 1])));
   if (!listing || args.some((arg) => MIXED_OUTPUT_OPTION.test(arg))) return null;
@@ -410,7 +351,6 @@ async function shownFilesArgs(read: GitRead, cwd: string): Promise<string[] | nu
       if (objectsMustBeCommits) return null;
       continue;
     }
-    // 既不是提交也不是别的对象、又是存在的路径：git 从这里起都按路径处理。
     if (await exists(path.resolve(cwd, arg))) insertAt = index;
   }
   if (read.sub === 'show' && !sawCommit && !(await resolves('HEAD^{commit}'))) return null;
@@ -418,17 +358,12 @@ async function shownFilesArgs(read: GitRead, cwd: string): Promise<string[] | nu
   return [listing.sub, ...args.slice(0, insertAt), ...listing.args, ...args.slice(insertAt)];
 }
 
-/**
- * 输出的一行可能指向凭证类文件。正常是一个文件名；原命令的输出格式盖过了只列文件名时(比如选项值
- * 被认错)是补丁之类的整行，按空白拆开、去掉引号与 a/ b/ 前缀后每一段也比对，只会多判。
- */
 function lineMentionsCredential(top: string, line: string): boolean {
   if (!line) return false;
   const parts = line.split(/\s+/).map((part) => part.replace(/^"|"$/g, '').replace(/^[ab]\//, ''));
   return [line, ...parts].some((candidate) => Boolean(candidate) && isShareCredentialPath(path.join(top, candidate)));
 }
 
-/** 按原命令列出会显示的文件，其中没有凭证类文件。 */
 async function shownFilesAvoidCredentials(read: GitRead, cwd: string, top: string, timeoutMs: number): Promise<boolean> {
   const args = await shownFilesArgs(read, cwd);
   if (!args) return false;
@@ -443,7 +378,6 @@ async function shownFilesAvoidCredentials(read: GitRead, cwd: string, top: strin
   return !credential;
 }
 
-/** 读这一项要打出的 git config 键名(小写)；列出全部或认不准键名时为 undefined。 */
 function requestedConfigKey(read: GitRead): string | undefined {
   if (read.sub !== 'config') return undefined;
   const args = read.args;
@@ -453,15 +387,10 @@ function requestedConfigKey(read: GitRead): string | undefined {
   return key && !key.startsWith('-') && key.includes('.') ? key.toLowerCase() : undefined;
 }
 
-/** 配置项里有密钥：键名或取值里直接写着(带令牌的地址、Authorization 头)，或是密码、令牌、http 头这类项。 */
 function configEntryHoldsSecret(key: string, value: string): boolean {
   return textSpellsOutSecret(`${key}=${value}`) || (SECRET_CONFIG_KEY.test(key) && value.trim() !== '');
 }
 
-/**
- * 打出 git 配置的命令(git remote -v / get-url / show、读 git config、git var -l)：按这个目录生效的 git 配置
- * (系统、全局、仓库，含 include)核对它会打出的那些项里没有密钥。读别的配置文件(-f / --blob)的不核对。
- */
 async function configReadProvesSafe(read: GitRead, deadline: number): Promise<boolean> {
   if (read.sub === 'remote') {
     const actionIndex = read.args.findIndex((arg) => !arg.startsWith('-'));
@@ -477,14 +406,10 @@ async function configReadProvesSafe(read: GitRead, deadline: number): Promise<bo
   const remaining = deadline - Date.now();
   if (remaining <= 0) return false;
   if (read.sub === 'var') {
-    // git var includes logical values derived from the environment, not just
-    // config. Inspect exactly the requested output locally without logging it.
     if (read.args.length !== 1 || (read.args[0] !== '-l' && !/^GIT_[A-Z0-9_]+$/.test(read.args[0]))) return false;
     const output = await git(['var', ...read.args], cwd, { timeoutMs: remaining });
     if (textSpellsOutSecret(output)) return false;
     if (read.args[0] !== '-l') return true;
-    // -l also prints config values. Preserve NUL-delimited key/value checks
-    // below so a multiline password/token value cannot lose its key.
   }
   const key = requestedConfigKey(read);
   const configRemaining = deadline - Date.now();
@@ -513,8 +438,6 @@ async function mailmapSourcesAllowProbe(
       return (error as NodeJS.ErrnoException).code === 'ENOENT';
     }
   };
-  // Git reads the worktree mailmap and configured sources even for metadata
-  // formats. Inspect paths, not arbitrary source contents; normal maps stay free.
   if (!(await fileIsSafe(path.join(top, '.mailmap')))) return false;
   if (entries.some((entry) => /^mailmap\.file\n/i.test(entry))) {
     const remaining = deadline - Date.now();
@@ -567,13 +490,8 @@ async function diffHelpersAllowCredentialProbe(read: GitRead, cwd: string, top: 
     const value = newline < 0 ? '' : entry.slice(newline + 1).trim();
     if (lowered === 'log.showsignature') return !/^(?:false|no|off|0)$/i.test(value);
     if (newline < 0 || !value) return false;
-    // Reconstructing a merge can run a configured merge driver even for ordinary
-    // source paths. Check before any probe; unrelated Git reads stay exempt.
     if (mayRemerge && /^merge\..+\.driver$/i.test(key)) return true;
     if ((lowered === 'format.pretty' || lowered.startsWith('pretty.')) && value.includes('%G')) return true;
-    // Trust the standard installed Git LFS commands, just as we trust Git itself.
-    // This gate prevents accidental credential disclosure, not replaced binaries.
-    // Match the complete key/value so custom drivers and shell suffixes still ask.
     const standardLfs = (key === 'filter.lfs.clean' && value === 'git-lfs clean -- %f')
       || (key === 'filter.lfs.process' && value === 'git-lfs filter-process');
     return (/^filter\..+\.(?:clean|process)$/i.test(key) && !standardLfs)
@@ -627,7 +545,6 @@ export class GitCredentialHistory {
 
   constructor(private readonly opts: { waitMs?: number } = {}) {}
 
-  /** 这些 git 调用(credentials.ts shareCredentialGitReads 的结果)在本机核实后都读不到、打不出凭证。 */
   async provesSafe(command: string, reads: readonly GitRead[], signal?: AbortSignal): Promise<boolean> {
     const deadline = Date.now() + Math.max(0, this.opts.waitMs ?? GIT_CREDENTIAL_WAIT_MS);
     if (reads.length === 0 || GIT_ENV_ASSIGNMENT.test(command) || GIT_CONFIG_ENV_ASSIGNMENT.test(command)) return false;
@@ -636,9 +553,6 @@ export class GitCredentialHistory {
     const searchPath = process.env.PATH;
     if (!searchPath || searchPath.split(path.delimiter).some((entry) => !path.isAbsolute(entry))) return false;
     if (reads.some((read) => read.usesInheritedGitRuntime !== true)) return false;
-    // The history/index probe runs before the complete shell command. If an earlier
-    // segment may change Git state, its result can become stale before the later read;
-    // keep the credential confirmation in that case instead of granting an exemption.
     if (reads.some((read) => read.priorSegmentsMayMutate)) return false;
     if (signal?.aborted || deadline <= Date.now()) return false;
     let timer: NodeJS.Timeout | undefined;
@@ -704,7 +618,6 @@ export class GitCredentialHistory {
       (error: NodeJS.ErrnoException) => error.code !== 'ENOENT',
     );
     if (modulesPresent) return false;
-    // 指向仓库外的文件时 git diff 不经仓库、直接比较文件。
     if (read.sub === 'diff' && read.args.some((arg) => !arg.startsWith('-') && isOutside(top, path.resolve(cwd, arg)))) {
       return false;
     }
@@ -719,7 +632,6 @@ export class GitCredentialHistory {
       if (await revisionsAreCovered(read, cwd, history.tips, deadline)
         && (credentials.size === 0 || pathspecsAvoid(read, cwd, top, credentials))) return true;
     }
-    // 仓库里有凭证类文件(或还没扫完)：按这条命令实际会显示的文件再核对一次，与等扫描共用同一个时限。
     const remaining = deadline - Date.now();
     if (signal?.aborted || remaining <= 0) return false;
     return shownFilesAvoidCredentials(read, cwd, top, remaining);
@@ -766,10 +678,8 @@ export class GitCredentialHistory {
       const tips = await currentTips(top);
       const previous = entry.history;
       if (previous && sameSet(previous.tips, tips)) return previous;
-      // undefined = 还没扫；null = 凭证类路径太多。
       let credentials: Set<string> | null | undefined;
       if (previous) {
-        // 只扫上次之后新增的提交；上次的端点已被清理掉时 git 会报错，改为整个重扫。
         const stdin = [...previous.tips].map((tip) => `^${tip}\n`).join('');
         const added = await scanHistory(top, ['--stdin', '--all', '--reflog'], stdin).catch(() => undefined);
         if (added !== undefined) credentials = added && new Set([...previous.credentials, ...added]);

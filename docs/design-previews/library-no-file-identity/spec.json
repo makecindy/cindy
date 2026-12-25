@@ -1,0 +1,317 @@
+{
+  "meta": {
+    "name": "library-no-file-identity",
+    "pr": 14981,
+    "tier": "interaction",
+    "scope": [
+      "diff:apps/desktop/src/main/cindy-brain/libraryBinding.ts",
+      "diff:apps/desktop/src/renderer/i18n/locales/*/common.json"
+    ],
+    "forms": [
+      "作品库行：收起 / 展开",
+      "换盘报错提示：改前（固定中文） / 改后（跟随界面语言）"
+    ],
+    "summary": {
+      "what": "插件详情页「作品库」换位置时选到不提供文件 ID 的磁盘，报错提示改为跟随界面语言（13 种）；改前固定中文。",
+      "how": "主进程只回错误码，界面按翻译 key settings.ghosts.library.noFileIdentity 显示；顶栏「版本」切改前 / 改后，「语言」切 13 种语言。",
+      "accept": "展开作品库 → 点「更换位置…」→ 顶部出现红叉提示：改前任何语言都是中文，改后与界面语言一致。"
+    }
+  },
+  "matrix": {
+    "platforms": [
+      "desktop"
+    ],
+    "regions": [
+      "cn"
+    ],
+    "systems": [
+      "mac"
+    ],
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "langs": [
+      "zh-CN",
+      "zh-TW",
+      "en",
+      "ja",
+      "ko",
+      "de",
+      "fr",
+      "es",
+      "pt-BR",
+      "pt-PT",
+      "id",
+      "zh-Hans-x-lzh",
+      "zh-Hant-x-lzh"
+    ]
+  },
+  "states": [
+    {
+      "id": "detail",
+      "via": [
+        {
+          "expect": "detail"
+        }
+      ]
+    },
+    {
+      "id": "library-open",
+      "via": [
+        {
+          "click": ".lib-summary"
+        },
+        {
+          "expect": "library-open"
+        }
+      ]
+    },
+    {
+      "id": "toast-before",
+      "via": [
+        {
+          "click": "[data-qa-env=\"ver:before\"]"
+        },
+        {
+          "click": ".lib-summary"
+        },
+        {
+          "expect": "library-open"
+        },
+        {
+          "click": ".change-btn"
+        },
+        {
+          "expect": "toast-before"
+        }
+      ]
+    },
+    {
+      "id": "toast-after",
+      "via": [
+        {
+          "click": "[data-qa-env=\"ver:after\"]"
+        },
+        {
+          "click": ".lib-summary"
+        },
+        {
+          "expect": "library-open"
+        },
+        {
+          "click": ".change-btn"
+        },
+        {
+          "expect": "toast-after"
+        }
+      ]
+    }
+  ],
+  "verify": {
+    "cases": [
+      {
+        "id": "zh-light",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "light",
+          "lang": "zh-CN"
+        }
+      },
+      {
+        "id": "en-dark",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "dark",
+          "lang": "en"
+        }
+      },
+      {
+        "id": "ja-light",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "light",
+          "lang": "ja"
+        }
+      },
+      {
+        "id": "de-dark",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "dark",
+          "lang": "de"
+        }
+      }
+    ],
+    "noClip": [
+      ".lib-title",
+      ".change-btn"
+    ],
+    "persistence": {
+      "via": [
+        {
+          "click": "[data-qa-pref=\"mode:dark\"]"
+        },
+        {
+          "click": "[data-qa-pref=\"lang:en\"]"
+        }
+      ],
+      "expected": {
+        "plat": "desktop",
+        "region": "cn",
+        "os": "mac",
+        "mode": "dark",
+        "lang": "en"
+      },
+      "storageKey": "qa-hifi:library-no-file-identity:prefs",
+      "reloads": 1,
+      "initialState": "detail"
+    }
+  },
+  "bindings": [
+    {
+      "sel": ".lib-title",
+      "prop": "textContent",
+      "truth": "copy.zh-CN.title",
+      "kind": "text",
+      "via": [
+        {
+          "click": "[data-qa-pref=\"lang:zh-CN\"]"
+        }
+      ]
+    },
+    {
+      "sel": ".lib-title",
+      "prop": "textContent",
+      "truth": "copy.en.title",
+      "kind": "text",
+      "via": [
+        {
+          "click": "[data-qa-pref=\"lang:en\"]"
+        }
+      ]
+    },
+    {
+      "sel": ".err-toast .x",
+      "prop": "color",
+      "truth": "color.card-status-error.light",
+      "kind": "color",
+      "via": [
+        {
+          "click": "[data-qa-pref=\"mode:light\"]"
+        },
+        {
+          "click": "[data-qa-env=\"ver:after\"]"
+        },
+        {
+          "click": ".lib-summary"
+        },
+        {
+          "expect": "library-open"
+        },
+        {
+          "click": ".change-btn"
+        },
+        {
+          "expect": "toast-after"
+        }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": "before-fixed-chinese",
+      "from": "diff:apps/desktop/src/main/cindy-brain/libraryBinding.ts",
+      "change": "改前：界面切到英文，在作品库里换到不提供文件 ID 的磁盘，报错仍是固定中文",
+      "entry": "detail",
+      "via": [
+        {
+          "click": "[data-qa-pref=\"lang:en\"]"
+        },
+        {
+          "click": "[data-qa-env=\"ver:before\"]"
+        },
+        {
+          "click": ".lib-summary"
+        },
+        {
+          "expect": "library-open"
+        },
+        {
+          "click": ".change-btn"
+        },
+        {
+          "expect": "toast-before"
+        }
+      ],
+      "see": {
+        "sel": ".err-toast[data-ver=before] .err-toast-text",
+        "text": "该磁盘不提供文件身份信息，作品库无法在这里可靠读写；请选择本机硬盘上的目录（NTFS / APFS）"
+      }
+    },
+    {
+      "id": "after-follows-language",
+      "from": "diff:apps/desktop/src/renderer/i18n/locales/*/common.json",
+      "change": "改后：界面切到英文，同样的操作，报错按英文显示（13 种界面语言都跟随）",
+      "entry": "detail",
+      "via": [
+        {
+          "click": "[data-qa-pref=\"lang:en\"]"
+        },
+        {
+          "click": "[data-qa-env=\"ver:after\"]"
+        },
+        {
+          "click": ".lib-summary"
+        },
+        {
+          "expect": "library-open"
+        },
+        {
+          "click": ".change-btn"
+        },
+        {
+          "expect": "toast-after"
+        }
+      ],
+      "see": {
+        "sel": ".err-toast[data-ver=after] .err-toast-text",
+        "text": "This disk does not provide file IDs, so the library cannot be read or written reliably here. Choose a location on a local drive (NTFS / APFS)."
+      }
+    }
+  ],
+  "forms": [
+    {
+      "part": "作品库行",
+      "look": "收起",
+      "state": "detail",
+      "sel": ".lib-row:not([open]) .lib-summary"
+    },
+    {
+      "part": "作品库行",
+      "look": "展开",
+      "state": "library-open",
+      "sel": ".lib-row[open] .change-btn"
+    },
+    {
+      "part": "换盘报错提示",
+      "look": "改前（固定中文）",
+      "state": "toast-before",
+      "sel": ".err-toast[data-ver=before]"
+    },
+    {
+      "part": "换盘报错提示",
+      "look": "改后（跟随界面语言）",
+      "state": "toast-after",
+      "sel": ".err-toast[data-ver=after]"
+    }
+  ]
+}

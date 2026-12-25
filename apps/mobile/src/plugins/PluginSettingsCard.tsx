@@ -23,10 +23,10 @@ import {
 import { preparePluginSettingsResources } from "./pluginSettingsResources";
 import { settingsInjection } from "./pluginSettingsHtml";
 import { pluginSettingsMediaType } from "./pluginSettingsAssets";
+import { softFocusRingColor } from "./pluginFocusRing";
 
 export interface PluginSettingsCardProps extends PluginSettingsClientOptions {
   active: boolean;
-  /** Captured owner + connection epoch. Changing it tears down the entire document/lease. */
   generation: string | number;
   onError?(
     error: Error,
@@ -40,10 +40,10 @@ export interface PluginSettingsCardProps extends PluginSettingsClientOptions {
   onDirectory?(request: PluginDirectoryRequest): Promise<string | null>;
 }
 
-/** The parent owns the header/banner/native prompts; this card only contains the original settings. */
 export function PluginSettingsCard(props: PluginSettingsCardProps) {
   const { colors, mode } = useTheme();
   const { height: windowHeight } = useWindowDimensions();
+  const focusRingSoft = softFocusRingColor(colors.inputCaret);
   const theme = {
     dark: mode === "dark",
     colors: {
@@ -63,6 +63,7 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
       "error-border": colors.errorBorder,
       "error-fg": colors.statusError,
       "focus-ring": colors.inputCaret,
+      ...(focusRingSoft ? { "focus-ring-soft": focusRingSoft } : {}),
       "msg-scrollbar": colors.border,
       "msg-scrollbar-hover": colors.borderStrong,
       "motion-fast": motionDuration.fast + "ms",
@@ -87,9 +88,11 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
   const webview = useRef<WebView>(null);
   const clientRef = useRef<PluginSettingsClient | undefined>(undefined);
   const documentEpoch = useRef(0);
+  const loadFailureReported = useRef(false);
   const documentChannels = useRef<{
     send(command: PluginSettingsCommand, epoch: number): Promise<unknown>;
     reset(): void;
+    dispose(): void;
   } | undefined>(undefined);
   const pollRef = useRef<(() => void) | undefined>(undefined);
   const covered = useRef(0);
@@ -142,7 +145,6 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
       for (const notice of pending.notices)
         latest.current.onNotice?.(notice.text);
     } catch {
-      /* A replaced owner or connection cannot receive old notices. */
     }
   }, [foreground, authorizing, props.active, notificationScope]);
   const leaseActive = props.active && (foreground || authorizing);
@@ -253,7 +255,6 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
           timer = setTimeout(() => void poll(), 800);
           return;
         }
-        // Host retains the authorization lease; do not consume notices while the browser owns the UI.
         if (!foregroundRef.current || authorizationActive.current) {
           timer = setTimeout(() => void poll(), 800);
           return;
@@ -273,12 +274,10 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
         if (epoch !== documentEpoch.current) {
           for (const event of result.events)
             after = Math.max(after, event.sequence);
-          // Host repeats unanswered prompts; remember these even though A is gone.
           for (const request of [...result.confirms, ...(result.directories ?? [])])
             prompts.add(request.id);
         }
         if (!foregroundRef.current || authorizationActive.current) {
-          // An in-flight poll has already consumed these notices on Host. Keep them across resource reload.
           deferredNotices.current = {
             scope: notificationScope,
             notices: result.notifications,
@@ -340,10 +339,9 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
         check();
         clientRef.current = client;
         documentChannels.current = {
+          dispose,
           send(command, epoch) {
             if (command.kind === "fetch") {
-              // Wait for document activation, but never let a fetch waiting for a native
-              // prompt block navigation from cancelling that same prompt on Host.
               const { path, method, body } = command;
               return channelQueue.then(() => {
                 check();
@@ -354,7 +352,6 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
             const work = channelQueue.then(async () => {
               check();
               if (epoch !== documentEpoch.current) throw new Error("PLUGIN_SETTINGS_CLOSED");
-              // Track before awaiting: a lost acknowledgement can still have subscribed on Host.
               if (command.kind === "subscribe")
                 for (const channel of command.channels) channels.add(channel);
               const result = await client!.send(command);
@@ -366,8 +363,6 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
           },
           reset() {
             const epoch = documentEpoch.current;
-            // Keep the lease/authorization, but release A's channels before B can subscribe.
-            // Host unsubscribe also removes buffered events for those channels.
             channelQueue = channelQueue.then(async () => {
               check();
               if (client!.document.documentIsolation)
@@ -378,6 +373,7 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
               }
             });
             void channelQueue.catch((error) => {
+              if (disposed) return;
               report(error);
               clearTimeout(timer);
               abort.abort();
@@ -392,6 +388,7 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
           abort.signal,
         );
         check();
+        loadFailureReported.current = false;
         setSource({ uri: resource.url });
         pollRef.current = () => {
           pollRef.current = undefined;
@@ -402,9 +399,9 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
         void client?.close().catch(() => {});
         if (!disposed) latest.current.onLoading?.(false);
       }
-      // Resource readiness only mounts the WebView; keep loading until its document loads.
     })();
-    return () => {
+    function dispose() {
+      if (disposed) return;
       disposed = true;
       clearTimeout(timer);
       abort.abort();
@@ -419,8 +416,8 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
       void resource?.close().catch(() => {});
       void client?.close().catch(() => {});
       setSource(undefined);
-    };
-    // Functions are captured by this lease; the owner/connection guard must reject a stale source.
+    }
+    return dispose;
   }, [
     deviceId,
     instanceId,
@@ -447,6 +444,12 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
     } catch {
       return false;
     }
+  };
+  const loadFailed = () => {
+    if (loadFailureReported.current) return;
+    loadFailureReported.current = true;
+    latest.current.onLoading?.(false);
+    latest.current.onError?.(new Error("PLUGIN_SETTINGS_UNAVAILABLE"), "load");
   };
   const openLink = (url: string) => {
     const check = () => {
@@ -482,7 +485,6 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
             "operation",
           );
         } catch {
-          /* The initiating page has gone away. */
         }
       } finally {
         if (openingLink.current === token) {
@@ -512,7 +514,6 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
       }
       openLink(raw);
     } catch {
-      /* Untrusted or obsolete navigation stays inside the settings boundary. */
     }
     return false;
   };
@@ -548,7 +549,6 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
         scrollEnabled={scrollable}
         indicatorStyle={mode === "dark" ? "white" : "black"}
         nestedScrollEnabled={scrollable}
-        // RNW sends whitelist failures to the OS before our navigation callback. Always consume them here.
         originWhitelist={["*"]}
         onShouldStartLoadWithRequest={(request) => navigate(request.url)}
         onOpenWindow={(event) => {
@@ -557,13 +557,14 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
         }}
         mediaCapturePermissionGrantType="deny"
         onFileDownload={() =>
-          latest.current.onError?.(
+          pageCurrent() && latest.current.onError?.(
             new Error("PLUGIN_SETTINGS_DOWNLOAD_BLOCKED"),
             "operation",
           )
         }
         onLoadStart={() => {
           if (!pageCurrent()) return;
+          loadFailureReported.current = false;
           documentEpoch.current++;
           documentChannels.current?.reset();
           latest.current.onLoading?.(true);
@@ -576,13 +577,11 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
           );
           pollRef.current?.();
         }}
-        onError={() => {
+        onError={() => { if (pageCurrent()) loadFailed(); }}
+        onRenderProcessGone={() => {
           if (!pageCurrent()) return;
-          latest.current.onLoading?.(false);
-          latest.current.onError?.(
-            new Error("PLUGIN_SETTINGS_UNAVAILABLE"),
-            "load",
-          );
+          documentChannels.current?.dispose();
+          loadFailed();
         }}
         onMessage={(event) => {
           const client = navigationClient;
@@ -631,7 +630,6 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
             void work
               .then((value) => {
                 client.assertCurrent();
-                // Package navigation keeps the lease but restarts bridge request IDs.
                 if (requestDocument !== documentEpoch.current) return;
                 webview.current?.injectJavaScript(
                   settingsInjection("__cindySettingsReceive", {
@@ -659,7 +657,6 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
                       );
                       reportedToPage = true;
                     } catch {
-                      /* A live native recovery surface remains available if injection fails. */
                     }
                   }
                   latest.current.onError?.(
@@ -679,23 +676,18 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
                     reportedToPage,
                   );
                 } catch {
-                  /* Stale page cannot receive results. */
                 }
               })
               .finally(() => {
                 if (!authorization || !browserBackground.current) return;
                 try {
                   client.assertCurrent();
-                  // Native preview servers stop on background. Reopen from Host facts
-                  // after authorization settles, without copying drafts or replaying writes.
                   browserBackground.current = false;
                   setResourceEpoch((value) => value + 1);
                 } catch {
-                  /* A replaced lease cannot reopen its old page. */
                 }
               });
           } catch {
-            /* Untrusted page messages never reach a general-purpose invoke. */
           }
         }}
       />

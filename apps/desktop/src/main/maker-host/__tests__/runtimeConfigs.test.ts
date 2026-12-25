@@ -4,12 +4,10 @@ let memorySettings = {
   maker: true,
   claudeCode: false,
   codex: false,
-  pi: false,
 };
 
 import { configureUserDataDir } from '../../userDataPath.js';
 
-// The settings stores read the profile root from the injected host facts.
 configureUserDataDir('/tmp/xdt-maker-test-user-data');
 
 vi.mock('electron', () => ({
@@ -37,8 +35,6 @@ vi.mock('node:fs', async () => {
   };
 });
 
-// runtime-configs 经 effectiveXdGatewayBaseUrl 读 model-access 下发的 endpoint;
-// 本测试不断言端点,mock 成 fixture 值只为隔离 credentialsStore 的文件 IO。
 vi.mock('../../model-access/effectiveEndpoint.js', async () => {
   const { TEST_XD_GATEWAY_BASE_URL } = await import('../../../test/vitest/clientEndpointsFixture');
   return { effectiveXdGatewayBaseUrl: () => TEST_XD_GATEWAY_BASE_URL };
@@ -47,14 +43,12 @@ vi.mock('../../model-access/effectiveEndpoint.js', async () => {
 describe('runtime-configs', () => {
   beforeEach(async () => {
     vi.resetModules();
-    // resetModules clears the injected host facts, so reinstall them per test.
     const { configureUserDataDir: configure } = await import('../../userDataPath.js');
     configure('/tmp/xdt-maker-test-user-data');
     memorySettings = {
       maker: true,
       claudeCode: false,
       codex: false,
-      pi: false,
     };
   });
 
@@ -78,7 +72,6 @@ describe('runtime-configs', () => {
       maker: false,
       claudeCode: true,
       codex: true,
-      pi: true,
     };
 
     expect(claudeConfig.memoryEnabled).toBe(true);
@@ -100,14 +93,33 @@ describe('runtime-configs', () => {
     const config = buildDesktopClaudeRuntimeConfig(() => 'http://127.0.0.1:1234');
     const route = config.subagentModelForRoute!;
 
-    // 订阅会话:CLI 直连 Anthropic,订阅桥 / 用户来源的模型用不了。
     expect(route('anthropic', 'oauth-bearer')).toBeUndefined();
     expect(route(null, 'oauth-bearer')).toBeUndefined();
     saved = 'glm-5';
     expect(route(null, 'oauth-bearer')).toBeUndefined();
-    // 网关会话:订阅前缀由 proxy 按请求路由,照旧注入。
     saved = 'chatgpt/gpt-5.5';
     expect(route('xd', 'gateway-key')).toBe('chatgpt/gpt-5.5');
+  });
+
+  it('Subagent 选了智能路由时用路由里与主任务同一个供应商的成员', async () => {
+    vi.doMock('../memory-settings-store.js', () => ({ readMemorySettings: () => memorySettings }));
+    vi.doMock('../subagent-model-settings-store.js', () => ({
+      readSubagentModelSettings: () => ({ claudeCode: 'route:cheap' }),
+    }));
+    vi.doMock('../model-disable-store.js', () => ({ readModelDisableOverrides: () => ({}) }));
+    vi.doMock('../../utility-model/auxiliaryRouteRefs.js', () => ({
+      localRouteCandidatesInPickOrder: (id: string) => (id === 'cheap' ? [
+        { agentKind: 'cc', providerId: 'xd', model: 'deepseek/deepseek-v4-flash' },
+        { agentKind: 'codex', providerId: 'openai', model: 'gpt-6-luna' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'claude-haiku-5-5' },
+      ] : []),
+    }));
+    const { buildDesktopClaudeRuntimeConfig } = await import('../runtime-configs.js');
+    const route = buildDesktopClaudeRuntimeConfig(() => 'http://127.0.0.1:1234').subagentModelForRoute!;
+
+    expect(route('xd', 'gateway-key')).toBe('deepseek/deepseek-v4-flash');
+    expect(route(null, 'oauth-bearer')).toBe('claude-haiku-5-5');
+    expect(route('byok-7', 'gateway-key')).toBeUndefined();
   });
 
   it('places generic Cindy-side Skill precedence in Claude and Codex only', async () => {
@@ -127,16 +139,11 @@ describe('runtime-configs', () => {
         /Cindy surfaces Skills from its own managed, user, and project\s+sources/u,
       );
       expect(prompt).toContain('Explicitly selecting the downstream Skill does not waive');
-      // 来源判定必须落在可观察的清单标注上，并且无标注时 fail-closed 回落到
-      // 「先跑 Cindy 侧 Skill」，否则这条规则对模型不可执行 (#1650 review)。
       expect(prompt).toMatch(/available-Skills listing already labels each Skill/u);
-      // Cindy 自有 Skill 在 Claude 里挂在 `cindy` / `cindy-plugin-<id>` 插件命名空间下
-      // (managed-skills.ts)。规则只写「有插件命名空间即下游」时，会把它们排到下游之后。
       expect(prompt).toMatch(/`cindy` or\s+`cindy-plugin-\*` namespace marks a Cindy-side Skill/u);
       expect(prompt).toMatch(
         /no usable source\s+label, treat the Skill as downstream and still run the applicable Cindy-side Skill first/u,
       );
-      // 产品侧只表达来源级规则：不得出现具体 selector、Skill 名或本机路径。
       expect(prompt).not.toMatch(/\$[\w:-]+|\/(?:Users|home)\/|[A-Z]:\\/u);
     }
   });
@@ -167,30 +174,31 @@ it('never treats a retired independent Claude account as a connected subscriptio
   configure('/tmp/xdt-maker-test-user-data');
   const readBuiltin = vi.fn(() => true);
   vi.doMock('../active-catalog.js', () => ({ getActiveCatalog: () => ({ providers: [
-    { id: 'claude-work', auth: { method: 'oauth', native: 'claude' } },
+    { id: 'claude-work', auth: { method: 'oauth', native: 'claude' }, routing: {} },
+    { id: 'custom-messages', auth: { method: 'none' }, routing: { 'claude-code': { supportsDeferredTools: true } } },
   ] }) }));
   vi.doMock('../claude-native-auth.js', () => ({ hasClaudeNativeLogin: readBuiltin }));
-  // 不读开发机真实的 ~/.claude/settings.json(用户显式 ENABLE_TOOL_SEARCH 会改写断言)。
   const readOverride = vi.fn((): string | undefined => undefined);
   vi.doMock('../claude-user-tool-search.js', () => ({ readUserToolSearchOverride: readOverride }));
   try {
     const { buildDesktopClaudeRuntimeConfig } = await import('../runtime-configs.js');
-    const flags = buildDesktopClaudeRuntimeConfig(() => 'http://localhost').behaviorFlags;
+    const { behaviorFlags: flags, resolveClaudeToolSearch } = buildDesktopClaudeRuntimeConfig(() => 'http://localhost');
     if (typeof flags !== 'function') throw new Error('expected spawn flags');
     expect(flags({ credentialMode: 'provider-oauth', sessionProviderId: 'claude-work' } as never))
       .toMatchObject({ CLAUDE_CODE_ATTRIBUTION_HEADER: '0', ENABLE_TOOL_SEARCH: 'true' });
-    // 独立账号不借用本机 Claude Code 登录的连接态。
     expect(readBuiltin).not.toHaveBeenCalled();
     expect(flags({ credentialMode: 'oauth-bearer', sessionProviderId: 'anthropic' } as never))
       .toMatchObject({ CLAUDE_CODE_ATTRIBUTION_HEADER: '1', ENABLE_TOOL_SEARCH: 'true' });
     expect(readBuiltin).toHaveBeenCalledTimes(1);
-    // issue #7524:用户显式的 ENABLE_TOOL_SEARCH 经 runtime-configs 接线压过来源默认值,
-    // 且只对本机 spawn 生效;远端 spawn 不读本机配置。
+    const messages = { credentialMode: 'provider-oauth', sessionProviderId: 'custom-messages' } as const;
+    expect(flags(messages)).toMatchObject({ ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_ATTRIBUTION_HEADER: '0' });
+    readOverride.mockReturnValueOnce('false');
+    expect(await resolveClaudeToolSearch!(messages)).toBe('false');
     readOverride.mockReturnValue('true');
     const custom = { credentialMode: 'provider-oauth', sessionProviderId: 'openrouter-custom' };
-    expect(flags({ ...custom, spawnMode: 'local' } as never)).toMatchObject({ ENABLE_TOOL_SEARCH: 'true' });
+    expect(await resolveClaudeToolSearch!({ ...custom, spawnMode: 'local' } as never)).toBe('true');
     readOverride.mockClear();
-    expect(flags({ ...custom, spawnMode: 'remote' } as never)).toMatchObject({ ENABLE_TOOL_SEARCH: 'false' });
+    expect(await resolveClaudeToolSearch!({ ...custom, spawnMode: 'remote' } as never)).toBe('false');
     expect(readOverride).not.toHaveBeenCalled();
   } finally {
     vi.doUnmock('../active-catalog.js');

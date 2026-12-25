@@ -1,10 +1,3 @@
-/**
- * MessageNavRailCell — TipsSection 内的 "显示提问导航条" cell row。
- * 纯 Renderer 本地偏好(localStorage,默认开启),切换立即生效,无 IPC。
- * 行内形态与 SilentEncryptedRetryCell 对齐;恢复默认走 DefaultOverrideControls
- * (语义 = 清 override 跟随版本默认,见 useMessageNavRailPreference)。
- */
-
 import { additionalSettings } from './AdditionalSettings.settings-search';
 import { useSettingDefinition } from './useSettingDefinition';
 import { useTranslation } from 'react-i18next';

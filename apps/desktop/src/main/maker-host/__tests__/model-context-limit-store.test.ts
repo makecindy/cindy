@@ -12,7 +12,6 @@ vi.mock('electron', () => ({
   app: { getPath: vi.fn(() => tempRoot) },
 }));
 
-// Budget reconciliation does not exercise native account credential IO.
 vi.mock('../subscription-account-auth.js', () => ({ subscriptionAccountKind: () => null }));
 
 vi.mock('../logger-adapter.js', () => ({
@@ -28,6 +27,7 @@ vi.mock('../../appSessionState.js', () => ({
 
 import {
   __testing,
+  clearRemoteModelContextPrefs,
   isModelContextLimitCustomized,
   modelContextLimitKey,
   readModelContextLimit,
@@ -52,9 +52,7 @@ function writeRawPrefs(value: unknown): void {
 }
 
 describe('model context limit store', () => {
-  // Unit: one model edit must reach every engine, including a later-enabled bridge alias;
-  // the old test only checked an explicit batch of per-harness writes.
-  it('shares one supplier/model policy across harnesses and resets to 90 without reviving old globals', async () => {
+  it('shares one supplier/model policy across harnesses and resets to engine native (null) without reviving old globals', async () => {
     const targets = [{ providerId: 'openai', modelId: 'gpt' }];
     const routes = [
       ['codex', 'gpt'], ['pi', 'gpt'], ['claude-code', 'chatgpt/gpt'],
@@ -63,7 +61,7 @@ describe('model context limit store', () => {
     fs.writeFileSync(path.join(path.dirname(PREFS), 'pi-compaction-settings.json'), JSON.stringify({ piAutoCompactPct: 85 }));
     writeRawPrefs({ limits: { 'codex:openai:gpt': 272_000 } });
     for (const [agent, model] of routes)
-      expect(resolveModelCompactionPct(BUNDLED_CATALOG, agent, 'openai', model)).toBe(90);
+      expect(resolveModelCompactionPct(BUNDLED_CATALOG, agent, 'openai', model)).toBeNull();
     expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
     await writeModelCompactionWithRefresh(targets, 80, async () => {}, async () => {});
     __testing.invalidate();
@@ -76,10 +74,40 @@ describe('model context limit store', () => {
     expect(readModelCompactionPct('openai', 'gpt')).toBe(80);
     await writeModelCompactionWithRefresh(targets, null, async () => {}, async () => {});
     for (const [agent, model] of routes)
-      expect(resolveModelCompactionPct(BUNDLED_CATALOG, agent, 'openai', model)).toBe(90);
+      expect(resolveModelCompactionPct(BUNDLED_CATALOG, agent, 'openai', model)).toBeNull();
     expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
     expect(readModelContextLimit('codex', 'openai', 'gpt')).toBe(272_000);
   });
+  it('accepts the full 50–95 ratio range and drops out-of-range stored values', async () => {
+    const targets = [{ providerId: 'openai', modelId: 'gpt' }];
+    await writeModelCompactionWithRefresh(targets, 95, async () => {}, async () => {});
+    expect(readModelCompactionPct('openai', 'gpt')).toBe(95);
+    for (const invalid of [49, 96, 80.5]) {
+      await expect(
+        writeModelCompactionWithRefresh(targets, invalid, async () => {}, async () => {}),
+      ).rejects.toThrow('invalid compaction percentage');
+    }
+    writeRawPrefs({ limits: {}, compactionPcts: { '["openai","gpt"]': 96, '["openai","other"]': 73 } });
+    expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
+    expect(readModelCompactionPct('openai', 'other')).toBe(73);
+  });
+
+  it('persists explicit 90% as a custom override and clears only on null', async () => {
+    const targets = [{ providerId: 'openai', modelId: 'gpt' }];
+    await writeModelCompactionWithRefresh(targets, 73, async () => {}, async () => {});
+    expect(readModelCompactionPct('openai', 'gpt')).toBe(73);
+    await writeModelCompactionWithRefresh(targets, 90, async () => {}, async () => {});
+    expect(readModelCompactionPct('openai', 'gpt')).toBe(90);
+    await writeModelCompactionWithRefresh(targets, null, async () => {}, async () => {});
+    expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
+    const stored = fs.existsSync(PREFS)
+      ? JSON.parse(fs.readFileSync(PREFS, 'utf8')).compactionPcts
+      : undefined;
+    expect(stored?.['["openai","gpt"]']).toBeUndefined();
+    writeRawPrefs({ limits: {}, compactionPcts: { '["openai","gpt"]': 90 } });
+    expect(readModelCompactionPct('openai', 'gpt')).toBe(90);
+  });
+
   beforeEach(() => {
     ownerId = 'test-owner';
     fs.mkdirSync(path.dirname(PREFS), { recursive: true });
@@ -87,10 +115,6 @@ describe('model context limit store', () => {
     __testing.invalidate();
   });
 
-  // PR #7460 deletion P1, unit: existing write/reset tests did not cover removing
-  // every model of one connection, including off-catalog models and rollback.
-  // Windows CI #7300: successive atomic writes can share an mtime. Keep real
-  // disk writes but fix their timestamps to expose stale deletion/rollback caches.
   it('clears only the exact provider compaction policies and restores after deletion failure', async () => {
     const rename = fs.renameSync;
     const timestamp = new Date('2026-01-01T00:00:00Z');
@@ -237,7 +261,6 @@ describe('model context limit store', () => {
     writeModelContextLimit('codex', 'xd', 'gpt-5.6-sol', 272_000);
     expect(writeModelContextLimit('codex', 'xd', 'gpt-5.6-sol', null)).toBeNull();
     expect(isModelContextLimitCustomized('codex', 'xd', 'gpt-5.6-sol')).toBe(false);
-    // 最后一个条目被删掉后整份 override 文件应当消失（= 完全跟随默认）。
     expect(fs.existsSync(PREFS)).toBe(false);
   });
 
@@ -265,7 +288,6 @@ describe('model context limit store', () => {
   });
 
   it('不 clamp 到模型窗口：路由配错时用户能强行往上填', () => {
-    // 上游窗口 272K，用户填 1M —— 必须原样存下来（UI 侧给警示，不在这里拦）。
     writeModelContextLimit('codex', 'xd', 'gpt-5.6-sol', 1_024_000);
     expect(readModelContextLimit('codex', 'xd', 'gpt-5.6-sol')).toBe(1_024_000);
   });
@@ -340,9 +362,42 @@ describe('atomic context edits', () => {
     expect(Object.keys(readModelContextLimits())).toHaveLength(1);
     expect(readModelContextLimit('pi', 'other', 'gpt-6')).toBe(200_000);
   });
+
+  it('isolates remote-scoped shared provider limits and compaction from local prefs and clears per share', async () => {
+    resetModelContextLimits();
+    writeModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7', 400_000);
+    writeModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7', 1_000_000, 'share:alpha');
+    writeModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7', 700_000, 'share:beta');
+    await writeModelCompactionWithRefresh(
+      [{ providerId: 'anthropic', modelId: 'claude-opus-4-7', agentDeviceId: 'share:alpha' }],
+      85,
+      async () => {},
+      async () => {},
+    );
+    await writeModelCompactionWithRefresh(
+      [{ providerId: 'anthropic', modelId: 'claude-opus-4-7', agentDeviceId: 'share:beta' }],
+      75,
+      async () => {},
+      async () => {},
+    );
+
+    expect(readModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7')).toBe(400_000);
+    expect(readModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7', 'share:alpha')).toBe(1_000_000);
+    expect(readModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7', 'share:beta')).toBe(700_000);
+    expect(readModelContextLimits()).toEqual({ 'claude-code:anthropic:claude-opus-4-7': 400_000 });
+    expect(readModelCompactionPct('anthropic', 'claude-opus-4-7')).toBeNull();
+    expect(readModelCompactionPct('anthropic', 'claude-opus-4-7', 'share:alpha')).toBe(85);
+    expect(readModelCompactionPct('anthropic', 'claude-opus-4-7', 'share:beta')).toBe(75);
+
+    clearRemoteModelContextPrefs('share:alpha');
+    expect(readModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7', 'share:alpha')).toBeNull();
+    expect(readModelCompactionPct('anthropic', 'claude-opus-4-7', 'share:alpha')).toBeNull();
+    expect(readModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7', 'share:beta')).toBe(700_000);
+    expect(readModelCompactionPct('anthropic', 'claude-opus-4-7', 'share:beta')).toBe(75);
+    expect(readModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7')).toBe(400_000);
+  });
 });
 
-// Preserve the existing test owner/path contract after storage ports were extracted.
 vi.mock('../../ownerContext.js', () => ({
   activeDataOwnerId: () => ownerId,
   ownerGeneration: () => 1,

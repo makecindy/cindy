@@ -1,17 +1,6 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：expandBotModelGroups → nextBotModelRoute（伙伴故障接替的下一个来源），
- *   botModelGroupsSignature（伙伴套用判断的配置键里的组配置）。组展开成此刻生效的组、原组的来源与存下的模型；
- *   出错时先在这一段里往后、再绕回前面，都试过才走备用链；改组的选法 / 例外会让伙伴重新选。
- * - 规则依据：model-groups.md §6.2；用户反馈 2026-11-20「模型组设置好，伙伴还是不能用」；PR #11683 评审
- *   （改选法不生效、时段例外改走的组没有接替、组用不了没有回到存下的模型）。
- * - 现有覆盖缺口：botModelChain.test.ts 只覆盖普通链；接替会把链截到 5 项。
- * - 最小失败输入：[组(a,b,c), 备用 d]，当前在 c → 期望 a，再到 d；组 g 在当前时段改走 n → 先试 n 的来源。
- * - tier：unit（纯函数）。
- */
 import { describe, expect, it } from 'vitest';
 
-import { nextBotModelRoute, botModelRouteRuntimeKey, type BotModelRoute } from '../../../shared/botModelChain';
+import { normalizeBotModelChain, selectBotFallbackRoute, nextBotModelRoute, botModelRouteRuntimeKey, type BotModelRoute } from '../../../shared/botModelChain';
 import type { ModelGroupRoute, ModelGroupsConfig } from '../../../shared/modelGroups';
 import { botModelGroupsSignature, expandBotModelGroups } from '../botRoutes';
 
@@ -29,7 +18,6 @@ const group: ModelGroupRoute = {
 };
 const night: ModelGroupRoute = { id: 'n', name: 'Night', strategy: 'order', candidates: [{ agentKind: 'pi', providerId: 'xd', model: 'n1' }] };
 const config: ModelGroupsConfig = { routes: [group] };
-// Local 10:00; the hours exception below covers it.
 const NOW = new Date(2026, 10, 20, 10).getTime();
 
 const view = (chain: BotModelRoute[]) => chain.map((route) => [route.model, route.agentDeviceId ?? null, route.modelGroup ?? null, route.effort]);
@@ -47,7 +35,6 @@ describe('model groups in a companion model chain', () => {
 
   it.each([
     { from: 'b', visited: [], next: 'c' },
-    // The group's pick may start anywhere: the rest of the group, wrapping round, before the backups.
     { from: 'c', visited: [], next: 'z' },
     { from: 'z', visited: [], next: 'a' },
     { from: 'c', visited: ['a', 'b', 'z'], next: 'd' },
@@ -58,13 +45,36 @@ describe('model groups in a companion model chain', () => {
     expect(nextBotModelRoute(expanded, current, keys)?.model ?? null).toBe(next);
   });
 
+  it('skips a merged local source within one smart route and keeps sources with their own accounts', () => {
+    const current = plain('opus', { harness: 'claude', providerId: 'anthropic', modelGroup: 'g' });
+    const primary = { agentKind: 'cc', providerId: 'anthropic', model: 'opus' } as const;
+    const alias = { ...primary, providerId: 'subscription-a' };
+    const backup = { agentKind: 'codex', providerId: 'openai', model: 'gpt' } as const;
+    const select = (sources: ModelGroupRoute['candidates'], merged = true) => {
+      const smartRoute = { ...group, strategy: 'order' as const, candidates: [primary, ...sources] };
+      const routes = expandBotModelGroups(normalizeBotModelChain([current]), { routes: [smartRoute] }, NOW);
+      return selectBotFallbackRoute(routes, current, [], null,
+        id => merged && id === alias.providerId ? 'account-a' : undefined);
+    };
+    expect(select([alias, backup]).route?.providerId).toBe('openai');
+    expect(select([alias])).toEqual({ route: null, routeLocked: true });
+    expect(select([alias, backup], false).route?.providerId).toBe('subscription-a');
+    expect(select([{ ...alias, agentDeviceId: 'mac-2' }, backup]).route?.agentDeviceId).toBe('mac-2');
+  });
+
+  it('keeps scheduled eligibility and requires the current route to belong to the chain', () => {
+    const usable = (candidate: BotModelRoute) => candidate.model === 'c';
+    const select = (current: BotModelRoute) => selectBotFallbackRoute(expanded, current, [], null, () => undefined, usable);
+    expect(select(expanded[0]!).route?.model).toBe('c');
+    expect(select(plain('outside'))).toEqual({ route: null, routeLocked: undefined });
+  });
+
   it('tries the group a time-of-day exception switched to first, then the original group', () => {
     const withHours: ModelGroupsConfig = { routes: [{ ...group, exceptions: [{ when: { type: 'hours', from: 9, to: 12 }, use: { type: 'route', routeId: 'n' } }] }, night] };
     expect(view(expandBotModelGroups([plain('z', { modelGroup: 'g' })], withHours, NOW)).map(([model]) => model))
       .toEqual(['n1', 'a', 'b', 'c', 'z']);
   });
 
-  // PR #11683 Codex review: the pick may have come from the exception's group in a window that has since ended.
   it('still tries the rest of a group a time-of-day exception can switch to after the window ends', () => {
     const g1: ModelGroupRoute = { id: 'g1', name: 'G1', strategy: 'order', candidates: [{ agentKind: 'pi', providerId: 'xd', model: 'A' }],
       exceptions: [{ when: { type: 'hours', from: 9, to: 12 }, use: { type: 'route', routeId: 'g2' } }] };
@@ -96,7 +106,19 @@ describe('model groups in a companion model chain', () => {
     const linked: ModelGroupsConfig = { routes: [{ ...group, exceptions: [{ when: { type: 'hours', from: 22, to: 6 }, use: { type: 'route', routeId: 'n' } }] }, night] };
     expect(botModelGroupsSignature(chain, { routes: [linked.routes[0]!, { ...night, strategy: 'rotate' }] }))
       .not.toBe(botModelGroupsSignature(chain, linked));
-    // Unrelated groups do not re-pick this companion.
     expect(botModelGroupsSignature(chain, { routes: [group, { ...night, id: 'other' }] })).toBe(before);
+  });
+
+  it('changes the companion routing key when the referenced provider changes strategy', () => {
+    const chain = [plain('z', { modelGroup: 'g' })];
+    const candidate = group.candidates[0]!;
+    const parent = { id: 'combined', name: 'Combined', model: candidate.model };
+    const child = { ...group, id: 'child', parent, strategy: 'order' as const };
+    const before: ModelGroupsConfig = {
+      sourceRoutes: [{ ...parent, strategy: 'order', sources: [{ providerId: candidate.providerId }] }],
+      routes: [{ ...group, candidates: [{ ...candidate, merged: { id: parent.id, model: parent.model } }] }, child],
+    };
+    expect(botModelGroupsSignature(chain, { ...before, routes: [before.routes[0]!, { ...child, strategy: 'rotate' }] }))
+      .not.toBe(botModelGroupsSignature(chain, before));
   });
 });

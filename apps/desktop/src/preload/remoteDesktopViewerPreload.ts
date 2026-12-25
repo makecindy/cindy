@@ -1,6 +1,4 @@
-/** Remote viewer: window chrome, appearance and peer-bound desktop operations only. */
-
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 import type { AppearanceSettings } from '../shared/appearanceSettings';
 import type { LocalThemesResult } from '../shared/local-themes';
@@ -38,6 +36,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   preferredSystemLocale: readPreferredSystemLocale(),
   windowMinimize: (): void => ipcRenderer.send('window-minimize'),
   windowMaximize: (): void => ipcRenderer.send('window-maximize'),
+  onWindowMaximizedChange: (cb: (isMaximized: boolean) => void): (() => void) =>
+    onPayload('window-maximized-change', cb),
+  getWindowMaximizedState: (): Promise<boolean> =>
+    ipcRenderer.invoke('get-window-maximized-state'),
   windowClose: (): void => ipcRenderer.send('window-close'),
   logToMain: (
     level: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal',
@@ -71,20 +73,28 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.send('theme:apply-vibrancy', { familyId, isDark });
     },
   },
-  // macOS 原生全屏时红绿灯会隐藏；资源窗口自己的标题栏据此撤销左侧让位。
   onFullscreenChange: fanOutFullscreenChange,
   getFullscreenState: (): Promise<boolean> => ipcRenderer.invoke('get-fullscreen-state'),
-  // 资源监视器是独立 renderer，localStorage 默认是空的。没有这条主进程线索时，
-  // 首启亮色门会把已登录用户的暗色主题锁成浅色。
   authHasPersistedSessionHintSync: (): boolean =>
     ipcRenderer.sendSync('auth:has-persisted-session-hint-sync') === true,
   remoteDesktopViewer: {
     state: () => ipcRenderer.invoke(REMOTE_VIEWER.STATE),
     request: (generation, request, attempt) =>
       ipcRenderer.invoke(REMOTE_VIEWER.REQUEST, generation, request, attempt),
-    ice: (generation, attempt) => ipcRenderer.invoke(REMOTE_VIEWER.ICE, generation, attempt),
-    clipboard: (generation, action) =>
-      ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD, generation, action),
+    ice: (generation, attempt, direct) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.ICE, generation, attempt, direct),
+    linkDirect: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.LINK, generation),
+    files: (generation, action) => ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD, generation, {
+      kind: 'files',
+      value: typeof action === 'string' ? action : {
+        paths: Array.from(action.files, file => webUtils.getPathForFile(file)),
+        point: action.point,
+      },
+    }),
+    clipboard: (generation, action) => {
+      if (action !== 'copy' && action !== 'paste') throw new Error('INVALID_REQUEST');
+      return ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD, generation, action);
+    },
     close: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.CLOSE, generation),
     fullscreen: () => ipcRenderer.invoke(REMOTE_VIEWER.FULLSCREEN),
     resize: (generation, width, height) =>
@@ -95,12 +105,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onLocale: (cb) => onPayload(REMOTE_VIEWER.LOCALE, cb),
     onCloseRequested: (cb) => onPayload(REMOTE_VIEWER.CLOSE_REQUESTED, cb),
     onHidden: (cb) => onPayload(REMOTE_VIEWER.HIDDEN, cb),
+    onSystemKey: (cb) => onPayload(REMOTE_VIEWER.SYSTEM_KEY, cb),
+    openShortcutPermission: () => ipcRenderer.invoke(REMOTE_VIEWER.SHORTCUT_PERMISSION),
     inputFocus: (generation, focused) =>
       ipcRenderer.invoke(REMOTE_VIEWER.INPUT_FOCUS, generation, focused),
     preferences: (generation, patch) =>
       ipcRenderer.invoke(REMOTE_VIEWER.PREFERENCES, generation, patch),
     safety: (generation, retry) => ipcRenderer.invoke(REMOTE_VIEWER.SAFETY, generation, retry),
-    clipboardSync: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD_SYNC, generation),
+    clipboardSync: (generation, intent) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD_SYNC, generation, intent),
     resolution: (generation, displayId, value) =>
       ipcRenderer.invoke(REMOTE_VIEWER.RESOLUTION, generation, displayId, value),
     onChannelRequest: (cb) => onPayload(REMOTE_VIEWER.CHANNEL_REQUEST, cb),
@@ -108,5 +121,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(REMOTE_VIEWER.CHANNEL_REPLY, generation, id, outcome),
     credential: (generation, action, enabled) =>
       ipcRenderer.invoke(REMOTE_VIEWER.CREDENTIAL, generation, action, enabled),
+    openDisplay: (generation, displayId, position) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, {
+        generation,
+        displayId,
+        ...(position ? { screenX: position.screenX, screenY: position.screenY } : {}),
+      }),
+    mergeDisplay: (generation, displayId) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, { generation, action: 'merge', displayId }),
+    mergeAllDisplays: (generation) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, { generation, action: 'mergeAll' }),
+    dragDisplayHover: (generation, position) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, {
+        generation,
+        action: position ? 'dragHover' : 'dragClear',
+        ...(position ? { screenX: position.screenX, screenY: position.screenY } : {}),
+      }),
   } satisfies RemoteDesktopViewerApi,
 });

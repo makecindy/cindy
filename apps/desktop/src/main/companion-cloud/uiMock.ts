@@ -1,4 +1,3 @@
-/** Optional service fixture for the real Desktop --mock companion route. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
@@ -27,7 +26,6 @@ function enabled() {
     && getActiveAppSession().dataOwnerId === LOCAL_DATA_OWNER_ID;
 }
 
-/** Only the Chat Server transport is synthetic; profile validation, backup and restoration are real. */
 function createFixture(file: string, soul: string, failHistoryOnce: boolean, currentHome: boolean) {
   const log = createLogger('companion-ui-mock');
   const actors: CompanionRuntimeActor[] = [{ id: ACTOR, kind: 'bot', externalId: BOT_ID, name: '资料恢复验收', homeDeviceId: SELF }];
@@ -66,8 +64,6 @@ function createFixture(file: string, soul: string, failHistoryOnce: boolean, cur
     deliverToCanonical: async () => ({ ok: true }), listDevices: async () => [], selfDeviceId: () => SELF,
     rebuildContext: async () => 'rebuilt', log,
     ensureCanonicalSession: async botId => {
-      // A synthetic existing task, like the ordinary --mock tasks: no model/account connection.
-      // The normal canonical reader and the real restore/history writers still run below.
       if (!enabled() || botId !== BOT_ID) throw new Error('OWNER_CHANGED');
       const db = getDbClient().drizzle;
       const [link] = await db.select({ id: botSessionLinks.id }).from(botSessionLinks)
@@ -101,7 +97,6 @@ function createFixture(file: string, soul: string, failHistoryOnce: boolean, cur
       await local.createProfile({ id: BOT_ID, name: '资料恢复验收', description: '', identitySource: '', userContextSource: '', avatar: null }, fence);
       await local.ensureCanonicalSession(BOT_ID, fence);
       fence.assertCurrent();
-      // Simulate an existing home whose owner edited SOUL.md past the accepted limit.
       await writeBotProfileFolder(ownerScopedUserDataPath(), BOT_ID, { identitySource: soul });
     }
     runtime.reconcile([{ id: BOT_ID, status: 'active' }]);
@@ -130,7 +125,6 @@ function createFixture(file: string, soul: string, failHistoryOnce: boolean, cur
   };
 }
 
-/** Missing fixture is the ordinary mock mode. Only the isolated, local-owner sandbox can opt in. */
 export function companionProfileUiMock() {
   if (!enabled()) return undefined;
   if (fixture) return fixture;

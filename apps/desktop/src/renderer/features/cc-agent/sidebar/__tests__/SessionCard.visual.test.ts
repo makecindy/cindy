@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 
-import { createElement, type ReactNode } from 'react';
+import { createElement, type ReactElement, type ReactNode } from 'react';
 import { createInstance } from 'i18next';
 import {
   act,
   cleanup,
   createEvent,
   fireEvent,
-  render,
+  render as renderDom,
   screen,
   within,
 } from '@testing-library/react';
@@ -24,14 +24,34 @@ import {
   applyRemoteSessionActivity,
   clearRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
+import { SessionStatusIcon } from '../SessionStatusIcon';
+import {
+  queueOfflineInboxComplete,
+  queueOfflineSessionArchive,
+  resetOfflineInboxIntents,
+} from '@/features/device-link/offlineInboxIntentsStore';
 
-import { TASK_INFO_KEY } from '../../hooks/helpers/sidebarFilterCore';
+import { TASK_INFO_KEY, type TaskInfoField } from '../../hooks/helpers/sidebarFilterCore';
+import { applyLocalProjectInfoSnapshot } from '../../hooks/useProjectInfo';
 import { SessionCard } from '../SessionCard';
 import type { Session } from '@/lib/ccAgent.types';
-import { SessionItem } from '../SessionItem';
+import { isNestedSessionRowAction, SessionItem } from '../SessionItem';
+import { useMarkActiveTaskUnpinned } from '../../lib/scrollIntoNearestView';
 import { sessionCardVisualCases } from '../__fixtures__/sessionCardVisualCases';
 import { SPLIT_GROUP_SESSION_MIME } from '../../splitGroupDnd';
 import { sharedTaskHostPeer } from '@cindy/device-link';
+
+import { Tooltip } from '@/components/ui/tooltip';
+
+function render(element: ReactElement) {
+  return renderDom(element, { wrapper: Tooltip.Provider });
+}
+
+async function flushScheduledFrame(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  });
+}
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -41,6 +61,7 @@ const mocks = vi.hoisted(() => ({
   runningDetailBySession: new Map<string, string>(),
   pendingPluginSetupSessionIds: new Set<string>(),
   attentionKindBySession: new Map<string, 'done' | 'awaiting' | 'error'>(),
+  queuedInputSessionIds: new Set<string>(),
   ensureInitialMessages: vi.fn(),
   translate: undefined as ((key: string, options?: Record<string, unknown>) => string) | undefined,
 }));
@@ -92,14 +113,9 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-vi.mock('@/components/ui/tooltip', () => ({
+vi.mock('@/components/ui/tooltip', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/components/ui/tooltip')>(),
   Tip: ({ children }: { children: ReactNode }) => children,
-  Tooltip: {
-    Provider: ({ children }: { children: ReactNode }) => children,
-    Root: ({ children }: { children: ReactNode }) => children,
-    Trigger: ({ children }: { children: ReactNode }) => children,
-    Content: () => null,
-  },
 }));
 
 vi.mock('@/components/ui/dropdown-menu', () => ({
@@ -113,6 +129,8 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenuItem: ({ children, disabled, onSelect }: { children: ReactNode; disabled?: boolean; onSelect?: () => void }) =>
     createElement('div', { role: 'menuitem', 'aria-disabled': disabled || undefined, onClick: disabled ? undefined : onSelect }, children),
   DropdownMenuSeparator: () => null,
+  DropdownMenuShortcut: ({ children }: { children: ReactNode }) =>
+    createElement('span', { 'aria-hidden': true }, children),
   DropdownMenuSub: ({ children }: { children: ReactNode }) => children,
   DropdownMenuSubContent: () => null,
   DropdownMenuSubTrigger: ({ children }: { children: ReactNode }) => children,
@@ -157,6 +175,7 @@ vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
     ensureInitialMessages: mocks.ensureInitialMessages,
     subscribeAll: () => () => {},
+    hasQueuedInput: (sessionId: string) => mocks.queuedInputSessionIds.has(sessionId),
     hasPendingIssueConfirm: () => false,
     getRunningSnapshot: () =>
       new Map(
@@ -177,9 +196,12 @@ vi.mock('@/hooks/useSessionPausedQueue', () => ({
 }));
 
 vi.mock('@/lib/sessionAttentionStore', () => ({
+  getSessionAttentionKind: (sessionId: string) => mocks.attentionKindBySession.get(sessionId),
   useSessionAttentionKind: (sessionId: string) => mocks.attentionKindBySession.get(sessionId),
   getSessionAttentionKinds: () => mocks.attentionKindBySession,
   subscribeSessionAttention: () => () => undefined,
+  markSessionUnread: vi.fn(() => true),
+  releaseManualUnreadHold: vi.fn(),
 }));
 
 vi.mock('@/lib/toast', () => ({
@@ -212,7 +234,10 @@ function scheduleForCase(id: string, status: 'active' | 'paused') {
   };
 }
 
-function renderCase(caseId: string, overrides: Record<string, unknown> = {}) {
+function renderCase(
+  caseId: string,
+  { variant, ...overrides }: Record<string, unknown> & { variant?: 'list' | 'text' | 'card' } = {},
+) {
   const visualCase = sessionCardVisualCases.find((item) => item.id === caseId);
   if (!visualCase) throw new Error(`Missing visual case: ${caseId}`);
   if (visualCase.boundSchedule) {
@@ -221,29 +246,42 @@ function renderCase(caseId: string, overrides: Record<string, unknown> = {}) {
     ]);
   }
 
-  return render(
-    createElement(
-      'div',
-      { 'data-testid': 'visual-case', style: { width: 118 } },
-      createElement(SessionCard, {
-        session: visualCase.session,
-        isActive: visualCase.isActive ?? false,
-        isRunning: visualCase.isRunning ?? false,
-        isAttached: visualCase.isAttached ?? false,
-        hasAttentionNotification: visualCase.hasAttentionNotification ?? false,
-        isSelected: visualCase.isSelected ?? false,
-        onClick: vi.fn(),
-        onAction: vi.fn(),
-        onRename: vi.fn(),
-        onTogglePin: vi.fn(),
-        projectOptions: [],
-        ...overrides,
-      }),
-    ),
-  );
+  const props = {
+    session: visualCase.session,
+    isActive: visualCase.isActive ?? false,
+    isRunning: visualCase.isRunning ?? false,
+    isAttached: visualCase.isAttached ?? false,
+    hasAttentionNotification: visualCase.hasAttentionNotification ?? false,
+    isSelected: visualCase.isSelected ?? false,
+    onClick: vi.fn(),
+    onAction: vi.fn(),
+    onRename: vi.fn(),
+    onTogglePin: vi.fn(),
+    projectOptions: [],
+    ...overrides,
+  };
+  return render(createElement(
+    'div',
+    { 'data-testid': 'visual-case', style: { width: 118 } },
+    variant === 'text'
+      ? createElement(SessionItem, props)
+      : createElement(SessionCard, { ...props, variant }),
+  ));
 }
 
-/** 取本次渲染的行根元素(带 data-sidebar-session-row 标记)。 */
+function withTaskInfoFields(fields: readonly TaskInfoField[], fn: () => void): void {
+  const previous = localStorage.getItem(TASK_INFO_KEY);
+  try {
+    localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 4, fields }));
+    act(() => window.dispatchEvent(new StorageEvent('storage', { key: TASK_INFO_KEY })));
+    fn();
+  } finally {
+    if (previous === null) localStorage.removeItem(TASK_INFO_KEY);
+    else localStorage.setItem(TASK_INFO_KEY, previous);
+    act(() => window.dispatchEvent(new StorageEvent('storage', { key: TASK_INFO_KEY })));
+  }
+}
+
 function sessionRowEl(): HTMLElement {
   const el = screen
     .getByTestId('visual-case')
@@ -268,6 +306,7 @@ describe('SessionCard visual cases', () => {
     mocks.runningDetailBySession.clear();
     mocks.pendingPluginSetupSessionIds.clear();
     mocks.attentionKindBySession.clear();
+    mocks.queuedInputSessionIds.clear();
     mocks.ensureInitialMessages.mockReset();
     mocks.translate = undefined;
   });
@@ -279,6 +318,24 @@ describe('SessionCard visual cases', () => {
       Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView);
     } else {
       delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    }
+  });
+
+  it('distinguishes row content and buttons from elements outside the row', () => {
+    const { container } = render(createElement('div', { role: 'button' },
+      createElement('span', null, 'Task title'),
+      createElement('button', null, createElement('span', null, 'Task action')),
+    ));
+    const row = container.firstElementChild!;
+    const outside = document.createElement('div');
+    document.body.append(outside);
+    try {
+      expect(isNestedSessionRowAction(row, row)).toBe(false);
+      expect(isNestedSessionRowAction(screen.getByText('Task title'), row)).toBe(false);
+      expect(isNestedSessionRowAction(screen.getByText('Task action'), row)).toBe(true);
+      expect(isNestedSessionRowAction(outside, row)).toBe(true);
+    } finally {
+      outside.remove();
     }
   });
 
@@ -301,7 +358,58 @@ describe('SessionCard visual cases', () => {
     },
   );
 
-  it('scrolls a text row into nearest view only when it becomes active', () => {
+  it.each(['list', 'text'] as const)(
+    'shows archivedAt only for archived rows in inbox mode (%s row)',
+    (variant) => {
+      const archivedSession: Session = {
+        ...sessionCardVisualCases[0].session,
+        status: 'archived',
+        workspaceKind: 'dialogue',
+        workingDir: null,
+        projectDir: null,
+        lastActivityAt: '2026-11-20T08:00:00.000Z',
+        archivedAt: '2026-11-27T10:00:00.000Z',
+      };
+      const renderRow = (session: Session, inboxMode: boolean) => {
+        const props = {
+          session,
+          inboxMode,
+          isActive: false,
+          isRunning: false,
+          hasAttentionNotification: false,
+          onClick: vi.fn(),
+          onAction: vi.fn(),
+          onRename: vi.fn(),
+          onTogglePin: vi.fn(),
+        };
+        return render(
+          variant === 'list'
+            ? createElement(SessionCard, { ...props, variant: 'list', projectOptions: [] })
+            : createElement(SessionItem, props),
+        );
+      };
+
+      const inboxArchived = renderRow(archivedSession, true);
+      expect(inboxArchived.container.querySelector('time')?.getAttribute('dateTime')).toBe(
+        archivedSession.archivedAt,
+      );
+      inboxArchived.unmount();
+
+      const inboxLegacy = renderRow({ ...archivedSession, archivedAt: null }, true);
+      expect(inboxLegacy.container.querySelector('time')?.getAttribute('dateTime')).toBe(
+        archivedSession.lastActivityAt,
+      );
+      inboxLegacy.unmount();
+
+      const regularArchived = renderRow(archivedSession, false);
+      expect(regularArchived.container.querySelector('time')?.getAttribute('dateTime')).toBe(
+        archivedSession.lastActivityAt,
+      );
+      regularArchived.unmount();
+    },
+  );
+
+  it('scrolls a text row into nearest view only when it becomes active', async () => {
     const props = {
       session: sessionCardVisualCases[0].session,
       isActive: false,
@@ -318,9 +426,8 @@ describe('SessionCard visual cases', () => {
     expect(row).toBeTruthy();
     expect(scrollIntoView).not.toHaveBeenCalled();
 
-    // The old source guard never exercised this transition. Keep the real
-    // SessionItem effect and helper in this unit regression; only stub native DOM.
     view.rerender(createElement(SessionItem, { ...props, isActive: true }));
+    await flushScheduledFrame();
     expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', behavior: 'smooth' });
     expect(scrollIntoView.mock.contexts).toEqual([row]);
 
@@ -328,6 +435,55 @@ describe('SessionCard visual cases', () => {
     view.rerender(createElement(SessionItem, { ...props, session: updatedSession, isActive: true }));
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
     view.rerender(createElement(SessionItem, { ...props, session: updatedSession, isActive: false }));
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the sidebar still when the open task is unpinned, but reveals it when pinned', async () => {
+    const props = {
+      session: sessionCardVisualCases[0].session,
+      isActive: true,
+      isRunning: false,
+      hasAttentionNotification: false,
+      onClick: vi.fn(),
+      onAction: vi.fn(),
+      onRename: vi.fn(),
+      onTogglePin: vi.fn(),
+    };
+    type Place = 'pinned' | 'pinnedProject' | 'main' | 'none';
+    function Sidebar({ pinned, place }: { pinned: boolean; place: Place }) {
+      useMarkActiveTaskUnpinned(props.session.id, pinned);
+      const row = (at: Place) => (place === at ? createElement(SessionItem, props) : null);
+      return createElement(
+        'div',
+        null,
+        createElement('div', { 'data-sortable-scope': 'pinned' }, row('pinned'), createElement('div', null, row('pinnedProject'))),
+        createElement('div', null, row('main')),
+      );
+    }
+    const sidebar = (pinned: boolean, place: Place) => createElement(Sidebar, { pinned, place });
+    const scrollIntoView = vi.mocked(HTMLElement.prototype.scrollIntoView);
+    const view = render(sidebar(true, 'pinned'));
+    await flushScheduledFrame();
+    scrollIntoView.mockClear();
+
+    view.rerender(sidebar(false, 'main'));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    view.rerender(sidebar(true, 'pinned'));
+    await flushScheduledFrame();
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+    scrollIntoView.mockClear();
+    view.rerender(sidebar(false, 'pinnedProject'));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    view.rerender(sidebar(true, 'none'));
+    view.rerender(sidebar(false, 'main'));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    view.rerender(sidebar(false, 'none'));
+    view.rerender(sidebar(false, 'main'));
+    await flushScheduledFrame();
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
@@ -363,6 +519,33 @@ describe('SessionCard visual cases', () => {
     expect(onTogglePin).not.toHaveBeenCalled();
   });
 
+  it.each(['list', 'text', 'card'] as const)('keeps the %s row tooltip out of the open task menu', async (variant) => {
+    vi.useFakeTimers();
+    try {
+      const view = renderCase('short-idle-cc', { variant });
+      const row = sessionRowEl();
+      fireEvent.pointerOver(row);
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(screen.getByRole('tooltip')).toBeTruthy();
+
+      await act(async () => { fireEvent.contextMenu(row, { button: 2 }); });
+      expect(screen.getByRole('menu')).toBeTruthy();
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      expect(sessionRowEl()).toBe(row);
+
+      view.unmount();
+      renderCase('short-idle-cc', { variant });
+      const nextRow = sessionRowEl();
+      fireEvent.pointerOver(nextRow);
+      fireEvent.contextMenu(nextRow, { button: 2 });
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(screen.getByRole('menu')).toBeTruthy();
+      expect(screen.queryByRole('tooltip')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('uses ordinary running and awaiting preview text in shared navigation rows', () => {
     const visualCase = sessionCardVisualCases.find(item => item.id === 'short-idle-cc')!;
     mocks.runningDetailBySession.set(visualCase.session.id, 'Reading shared files');
@@ -375,10 +558,6 @@ describe('SessionCard visual cases', () => {
     expect(screen.getByText('等待插件设置')).toBeTruthy();
   });
 
-  // Regression: remote-supplier tasks have local messages, but agentDeviceId hid export.
-  // The existing shared-task menu cases cover guests, not owner tasks using a remote agent.
-  // Unit tier: render the production rows and inspect the menu opened by a context click.
-  // Standalone file: 5.28s on Windows; existing imports take 3.50s, test bodies 0.76s.
   it.each(['list', 'text'] as const)('offers history export for a remote supplier in the %s row', async (variant) => {
     const session = { ...sessionCardVisualCases[0].session, agentDeviceId: 'remote-device' };
     const props = {
@@ -484,7 +663,6 @@ describe('SessionCard visual cases', () => {
           }
         }
       }
-      // A task created in another UI language must still get its original creation time.
       await i18n.changeLanguage('en');
       renderCase(visualCase.id, {
         session: {
@@ -521,13 +699,10 @@ describe('SessionCard visual cases', () => {
         isRunning: false,
         session: { ...visualCase.session, source: 'cindy-make' },
       });
-      expect(sessionRowEl().querySelector('.session-status-breathing')).not.toBeNull();
+      expect(
+        sessionRowEl().querySelector('[data-sidebar-right-status="running"]'),
+      ).not.toBeNull();
       expect(screen.getByText('cindyMake.code.phases.dependencies')).toBeTruthy();
-      if (variant === 'list') {
-        expect(
-          sessionRowEl().querySelector('[data-sidebar-right-status="running"]'),
-        ).not.toBeNull();
-      }
 
       cleanup();
       mocks.pendingPluginSetupSessionIds.add(visualCase.session.id);
@@ -560,14 +735,9 @@ describe('SessionCard visual cases', () => {
     ]);
   });
 
-  // 2026-08-12 用户反馈:列表模式下选中会改变行高,把上下行推移、列表跳动。
-  // 根因是 active 态加了真实 border 而未选中时没有——列表行高由内容撑开,
-  // 1px 边框直接把该行加高 2px。改用 inset shadow(画在盒内、不参与布局),
-  // 与 SessionItem(文字模式)当年的修法一致。
   it('列表模式:选中态不引入改变盒模型的 border(行高与未选中一致)', () => {
     renderCase('short-idle-cc', { variant: 'list', isActive: true });
     const activeRow = sessionRowEl();
-    // 描边走 inset shadow,不是 border —— 后者会撑高行。
     expect(activeRow.className).toContain(
       'shadow-[inset_0_0_0_1px_var(--sidebar-item-active-border)]',
     );
@@ -577,7 +747,6 @@ describe('SessionCard visual cases', () => {
     cleanup();
     renderCase('short-idle-cc', { variant: 'list', isActive: false });
     const idleRow = sessionRowEl();
-    // 未选中同样没有 border —— 两态盒模型一致,切换不产生高度差。
     expect(idleRow.className).not.toMatch(/(^|\s)border(\s|$)/);
   });
 
@@ -720,8 +889,6 @@ describe('SessionCard visual cases', () => {
     },
   );
 
-  // 2026-11-08 用户定稿:置顶卡片统一高度(标题 1 行 + 正文固定 2 行位 + meta 行)。
-  // 旧版无正文时不渲染正文区、summary 正文放宽到 3 行,同列卡片高度不一、两列底边错开。
   it('keeps pinned cards on one height budget whether the body is empty, short or a long summary', () => {
     const shortCase = sessionCardVisualCases.find((item) => item.id === 'short-idle-cc')!;
     const summaryCase = sessionCardVisualCases.find((item) => item.id === 'summary-long-body')!;
@@ -752,7 +919,6 @@ describe('SessionCard visual cases', () => {
     expect(new Set(budgets.map((item) => item.bodyBox)).size).toBe(1);
   });
 
-  // 2026-11-09 用户定:置顶卡片标题单行但不能只截断,悬停卡片时与列表行一样用跑马灯带过全名。
   it('plays the shared title marquee when hovering a pinned card with an overflowing title', () => {
     const widths = [
       vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
@@ -790,125 +956,90 @@ describe('SessionCard visual cases', () => {
     expect(screen.getByText('等待插件设置')).toBeTruthy();
   });
 
-  it('uses the unified Timer for automation cases without a bound schedule', () => {
-    renderCase('automation-timer');
-    expect(screen.getByRole('button', { name: '查看自动化任务' }).getAttribute('title')).toBeNull();
-    expect(
-      screen.getByRole('button', { name: '查看自动化任务' }).querySelector('.lucide-timer'),
-    ).not.toBeNull();
+  it('uses the unified Timer for automation cases without a bound schedule when automation field is enabled', () => {
+    withTaskInfoFields(['time', 'project', 'automation'], () => {
+      renderCase('automation-timer');
+      expect(screen.getByRole('button', { name: '查看自动化任务' }).getAttribute('title')).toBeNull();
+      expect(
+        screen.getByRole('button', { name: '查看自动化任务' }).querySelector('.lucide-timer'),
+      ).not.toBeNull();
+    });
   });
 
   it('stops keyboard activation on the automation title action from opening the card', () => {
-    const visualCase = sessionCardVisualCases.find((item) => item.id === 'automation-timer');
-    if (!visualCase) throw new Error('Missing automation visual case');
-    const onClick = vi.fn();
+    withTaskInfoFields(['time', 'project', 'automation'], () => {
+      const visualCase = sessionCardVisualCases.find((item) => item.id === 'automation-timer');
+      if (!visualCase) throw new Error('Missing automation visual case');
+      const onClick = vi.fn();
 
-    render(
-      createElement(SessionCard, {
-        session: visualCase.session,
-        isActive: false,
-        isRunning: false,
-        isAttached: false,
-        hasAttentionNotification: false,
-        isSelected: false,
-        onClick,
-        onAction: vi.fn(),
-        onRename: vi.fn(),
-        onTogglePin: vi.fn(),
-        projectOptions: [],
-      }),
-    );
+      render(
+        createElement(SessionCard, {
+          session: visualCase.session,
+          isActive: false,
+          isRunning: false,
+          isAttached: false,
+          hasAttentionNotification: false,
+          isSelected: false,
+          onClick,
+          onAction: vi.fn(),
+          onRename: vi.fn(),
+          onTogglePin: vi.fn(),
+          projectOptions: [],
+        }),
+      );
 
-    fireEvent.keyDown(screen.getByRole('button', { name: '查看自动化任务' }), { key: 'Enter' });
-    expect(onClick).not.toHaveBeenCalled();
+      fireEvent.keyDown(screen.getByRole('button', { name: '查看自动化任务' }), { key: 'Enter' });
+      expect(onClick).not.toHaveBeenCalled();
+    });
   });
 
   it('stops keyboard activation on the schedule badge from opening the card', () => {
-    const visualCase = sessionCardVisualCases.find((item) => item.id === 'schedule-bound-active');
-    if (!visualCase) throw new Error('Missing schedule visual case');
-    mocks.boundSchedulesBySession.set(visualCase.session.id, [
-      scheduleForCase(visualCase.session.id, 'active'),
-    ]);
-    const onClick = vi.fn();
+    withTaskInfoFields(['time', 'project', 'automation'], () => {
+      const visualCase = sessionCardVisualCases.find((item) => item.id === 'schedule-bound-active');
+      if (!visualCase) throw new Error('Missing schedule visual case');
+      mocks.boundSchedulesBySession.set(visualCase.session.id, [
+        scheduleForCase(visualCase.session.id, 'active'),
+      ]);
+      const onClick = vi.fn();
 
-    render(
-      createElement(SessionCard, {
-        session: visualCase.session,
-        isActive: false,
-        isRunning: false,
-        isAttached: false,
-        hasAttentionNotification: false,
-        isSelected: false,
-        onClick,
-        onAction: vi.fn(),
-        onRename: vi.fn(),
-        onTogglePin: vi.fn(),
-        projectOptions: [],
-      }),
-    );
+      render(
+        createElement(SessionCard, {
+          session: visualCase.session,
+          isActive: false,
+          isRunning: false,
+          isAttached: false,
+          hasAttentionNotification: false,
+          isSelected: false,
+          onClick,
+          onAction: vi.fn(),
+          onRename: vi.fn(),
+          onTogglePin: vi.fn(),
+          projectOptions: [],
+        }),
+      );
 
-    fireEvent.keyDown(screen.getByRole('button', { name: '查看自动化任务' }), { key: 'Enter' });
-    expect(onClick).not.toHaveBeenCalled();
+      fireEvent.keyDown(screen.getByRole('button', { name: '查看自动化任务' }), { key: 'Enter' });
+      expect(onClick).not.toHaveBeenCalled();
+    });
   });
 
   it('uses the same Timer while bound schedules provide the binding metadata', () => {
-    renderCase('schedule-bound-active');
-    const root = screen.getByTestId('visual-case');
-    const automationButton = within(root).getByRole('button', { name: '查看自动化任务' });
-    expect(automationButton.getAttribute('title')).not.toBe('由自动化创建');
-    expect(automationButton.querySelector('.lucide-timer')).not.toBeNull();
+    withTaskInfoFields(['time', 'project', 'automation'], () => {
+      renderCase('schedule-bound-active');
+      const root = screen.getByTestId('visual-case');
+      const automationButton = within(root).getByRole('button', { name: '查看自动化任务' });
+      expect(automationButton.getAttribute('title')).not.toBe('由自动化创建');
+      expect(automationButton.querySelector('.lucide-timer')).not.toBeNull();
+    });
   });
 
   it('moves the automation action to the card meta row while list keeps it in the title prefix', () => {
-    const visualCase = sessionCardVisualCases.find((item) => item.id === 'automation-timer');
-    if (!visualCase) throw new Error('Missing automation visual case');
+    withTaskInfoFields(['time', 'project', 'automation'], () => {
+      const visualCase = sessionCardVisualCases.find((item) => item.id === 'automation-timer');
+      if (!visualCase) throw new Error('Missing automation visual case');
 
-    const commonProps = {
-      session: visualCase.session,
-      isActive: false,
-      isRunning: false,
-      isAttached: false,
-      hasAttentionNotification: false,
-      isSelected: false,
-      onClick: vi.fn(),
-      onAction: vi.fn(),
-      onRename: vi.fn(),
-      onTogglePin: vi.fn(),
-      projectOptions: [],
-    };
-
-    // card 变体(评审定稿):标题纯文字,自动化标志下沉到底部 meta 行。
-    const { container: cardContainer } = render(createElement(SessionCard, commonProps));
-    const cardTitle = cardContainer.querySelector('.sidebar-title-marquee');
-    expect(cardTitle?.textContent).toContain('自动化日报巡检');
-    // 标题里不再有自动化图标……
-    expect(cardTitle?.querySelector('[aria-label="查看自动化任务"]')).toBeNull();
-    // ……但它仍在卡片内(底部 meta 行)。
-    expect(cardContainer.querySelector('[aria-label="查看自动化任务"]')).not.toBeNull();
-    cleanup();
-
-    // list 变体保持原有标题前缀契约不变:自动化图标仍在标题里。
-    const { container: listContainer } = render(
-      createElement(SessionCard, { ...commonProps, variant: 'list' }),
-    );
-    const listTitleRow = Array.from(listContainer.querySelectorAll<HTMLElement>('div')).find(
-      (node) =>
-        node.className.includes('h-[22px]') &&
-        node.textContent?.includes('自动化日报巡检') &&
-        node.querySelector('[aria-label="查看自动化任务"]'),
-    );
-    expect(listTitleRow?.textContent).toContain('自动化日报巡检');
-    expect(listTitleRow?.querySelector('[aria-label="查看自动化任务"]')).not.toBeNull();
-  });
-
-  it('keeps the list title row height stable while the rename editor overlays it', () => {
-    const visualCase = sessionCardVisualCases.find((item) => item.id === 'short-idle-cc');
-    if (!visualCase) throw new Error('Missing idle visual case');
-
-    const { container } = render(
-      createElement(SessionCard, {
+      const commonProps = {
         session: visualCase.session,
-        variant: 'list',
         isActive: false,
         isRunning: false,
         isAttached: false,
@@ -919,33 +1050,76 @@ describe('SessionCard visual cases', () => {
         onRename: vi.fn(),
         onTogglePin: vi.fn(),
         projectOptions: [],
-      }),
-    );
+      };
 
-    const card = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
-    const titleRow = Array.from(card.querySelectorAll<HTMLElement>('div')).find(
-      (node) =>
-        node.className.includes('h-[22px]') && node.textContent?.includes(visualCase.session.title),
-    );
-    expect(titleRow).toBeTruthy();
-    const statusIconSlot = Array.from(titleRow!.querySelectorAll<HTMLElement>('span')).find(
-      (node) => node.className.includes('w-3') && node.querySelector('svg'),
-    );
-    expect(statusIconSlot).toBeTruthy();
+      const { container: cardContainer } = render(createElement(SessionCard, commonProps));
+      const cardTitle = cardContainer.querySelector('.sidebar-title-marquee');
+      expect(cardTitle?.textContent).toContain('自动化日报巡检');
+      expect(cardTitle?.querySelector('[aria-label="查看自动化任务"]')).toBeNull();
+      expect(cardContainer.querySelector('[aria-label="查看自动化任务"]')).not.toBeNull();
+      cleanup();
 
-    fireEvent.doubleClick(card);
+      const { container: listContainer } = render(
+        createElement(SessionCard, { ...commonProps, variant: 'list' }),
+      );
+      const listTitleRow = Array.from(listContainer.querySelectorAll<HTMLElement>('div')).find(
+        (node) =>
+          node.className.includes('h-[22px]') &&
+          node.textContent?.includes('自动化日报巡检') &&
+          node.querySelector('[aria-label="查看自动化任务"]'),
+      );
+      expect(listTitleRow?.textContent).toContain('自动化日报巡检');
+      expect(listTitleRow?.querySelector('[aria-label="查看自动化任务"]')).not.toBeNull();
+    });
+  });
 
-    const input = card.querySelector<HTMLInputElement>('input')!;
-    const editor = input.parentElement!;
-    expect(editor.parentElement).toBe(titleRow);
-    expect(editor.classList.contains('relative')).toBe(true);
-    expect(editor.classList.contains('self-stretch')).toBe(true);
-    expect(input.classList.contains('absolute')).toBe(true);
-    expect(input.classList.contains('inset-x-0')).toBe(true);
-    expect(input.classList.contains('top-1/2')).toBe(true);
-    expect(input.classList.contains('-translate-y-1/2')).toBe(true);
-    expect(input.classList.contains('h-6')).toBe(true);
-    expect(titleRow!.contains(statusIconSlot!)).toBe(true);
+  it('keeps the list title row height stable while the rename editor overlays it', () => {
+    withTaskInfoFields(['time', 'harness', 'project'], () => {
+      const visualCase = sessionCardVisualCases.find((item) => item.id === 'short-idle-cc');
+      if (!visualCase) throw new Error('Missing idle visual case');
+
+      const { container } = render(
+        createElement(SessionCard, {
+          session: visualCase.session,
+          variant: 'list',
+          isActive: false,
+          isRunning: false,
+          isAttached: false,
+          hasAttentionNotification: false,
+          isSelected: false,
+          onClick: vi.fn(),
+          onAction: vi.fn(),
+          onRename: vi.fn(),
+          onTogglePin: vi.fn(),
+          projectOptions: [],
+        }),
+      );
+
+      const card = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+      const titleRow = Array.from(card.querySelectorAll<HTMLElement>('div')).find(
+        (node) =>
+          node.className.includes('h-[22px]') && node.textContent?.includes(visualCase.session.title),
+      );
+      expect(titleRow).toBeTruthy();
+      const statusIconSlot = Array.from(titleRow!.querySelectorAll<HTMLElement>('span')).find(
+        (node) => node.className.includes('w-3') && node.querySelector('svg'),
+      );
+      expect(statusIconSlot).toBeTruthy();
+
+      fireEvent.doubleClick(card);
+
+      const input = card.querySelector<HTMLInputElement>('input')!;
+      const editor = input.parentElement!;
+      expect(editor.parentElement).toBe(titleRow);
+      expect(editor.classList.contains('relative')).toBe(true);
+      expect(editor.classList.contains('self-stretch')).toBe(true);
+      expect(input.classList.contains('absolute')).toBe(true);
+      expect(input.classList.contains('inset-x-0')).toBe(true);
+      expect(input.classList.contains('top-1/2')).toBe(true);
+      expect(input.classList.contains('-translate-y-1/2')).toBe(true);
+      expect(input.classList.contains('h-6')).toBe(true);
+      expect(titleRow!.contains(statusIconSlot!)).toBe(true);
+    });
   });
 
   it('keeps the card title flow box mounted while the rename editor overlays it without a duplicate status icon', () => {
@@ -979,7 +1153,6 @@ describe('SessionCard visual cases', () => {
     const titleSlot = title.parentElement!;
     expect(card.contains(title)).toBe(true);
     expect(title.classList.contains('invisible')).toBe(true);
-    // 编辑时不渲染跑马灯轨道:轨道自带 visibility:visible,会穿透 invisible 从透明输入框下透出旧标题。
     expect(title.querySelector('.sidebar-title-marquee__track')).toBeNull();
     expect(titleSlot).toBe(overlay.parentElement);
     expect(titleSlot.classList.contains('relative')).toBe(true);
@@ -1036,8 +1209,6 @@ describe('SessionCard visual cases', () => {
       expect(action.className).not.toContain('border-sidebar-border');
       expect(action.querySelector('svg')?.getAttribute('width')).toBe('14');
     }
-    // C 期起 time 包在 SessionInfoMeta 的 span 里;最近的 div 祖先才是让位容器。
-    // 信息层与操作占位叠在同一格,槽根仍是 group/slot,中间多一层 max-content grid。
     const listTimeFade = listContainer.querySelector('time')?.closest('div');
     expect(listTimeFade?.className).toContain('group-focus-within/slot:opacity-0');
     expect(listTimeFade?.closest('[class*="group/slot"]')?.className).toContain('group/slot');
@@ -1098,7 +1269,6 @@ describe('SessionCard visual cases', () => {
       expect(confirmPill.className).toContain('var(--surface-elevated)');
       expect(confirmPill.className).not.toContain('[--button-face-bg:transparent]');
       if (variant === 'list') {
-        // 让位容器是 time 最近的 div 祖先(time 嵌在 SessionInfoMeta span 内)。
         expect(container.querySelector('time')?.closest('div')?.className).toContain('invisible');
         const confirmReserve = Array.from(container.querySelectorAll<HTMLElement>('button[aria-hidden="true"]')).find(
           (node) =>
@@ -1107,7 +1277,6 @@ describe('SessionCard visual cases', () => {
             node.textContent === '归档',
         );
         expect(confirmReserve).toBeTruthy();
-        // The reserved width must use the same primitive geometry as the visible pill.
         for (const className of ['cindy-button', 'h-[22px]', 'px-3', 'text-13', 'font-medium', 'border', 'whitespace-nowrap', 'w-max', 'min-w-14']) {
           expect(confirmReserve?.classList.contains(className)).toBe(true);
           expect(confirmPill.classList.contains(className)).toBe(true);
@@ -1119,12 +1288,29 @@ describe('SessionCard visual cases', () => {
     },
   );
 
+  it.each(['list', 'card'] as const)('shows and clears the remote Worker running indicator in %s form', variant => {
+    const base = sessionCardVisualCases.find(item => item.id === 'short-idle-cc')!;
+    const session = { ...base.session, id: 'remote-worker', orcaRole: 'worker' as const, orcaLeadSessionId: 'lead',
+      deviceLinkDeviceId: 'host', deviceLinkConnectionStatus: 'connected' as const };
+    const view = renderCase(base.id, { variant, session });
+    try {
+      expect(view.container.querySelector('[data-sidebar-right-status="running"]')).toBeNull();
+      act(() => applyRemoteSessionActivity('host', { sessionId: session.id, phase: 'running', compactDetail: '', attention: false }));
+      expect(view.container.querySelector('[data-sidebar-right-status="running"]')).not.toBeNull();
+      act(() => applyRemoteSessionActivity('host', { sessionId: session.id, phase: 'completed', compactDetail: '', attention: false }));
+      expect(view.container.querySelector('[data-sidebar-right-status="running"]')).toBeNull();
+    } finally {
+      act(() => clearRemoteSessionActivity());
+      view.unmount();
+    }
+  });
+
   it('shows a single running indicator with Harness hidden in pinned cards and list rows', () => {
     const previous = localStorage.getItem(TASK_INFO_KEY);
     try {
       localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 2, fields: [] }));
       act(() => window.dispatchEvent(new StorageEvent('storage', { key: TASK_INFO_KEY })));
-      for (const variant of ['card', 'list']) {
+      for (const variant of ['card', 'list'] as const) {
         for (const isRunning of [true, false]) {
           const view = renderCase('running-loading', { variant, isRunning });
           expect(view.container.querySelectorAll('[data-sidebar-right-status="running"]'))
@@ -1294,7 +1480,7 @@ describe('SessionCard visual cases', () => {
     expect(container.querySelector('[data-sidebar-right-status="done"]')).toBeNull();
   });
 
-  it('keeps the attention dot on the status icon in card mode', () => {
+  it('moves the attention dot from the status icon to the pinned card bottom bar', () => {
     const visualCase = sessionCardVisualCases.find((item) => item.id === 'attention-dot');
     if (!visualCase) throw new Error('Missing attention visual case');
     mocks.attentionKindBySession.set(visualCase.session.id, 'done');
@@ -1315,13 +1501,61 @@ describe('SessionCard visual cases', () => {
       }),
     );
 
-    expect(container.querySelector('[data-sidebar-right-status]')).toBeNull();
+    const indicator = container.querySelector('[data-sidebar-right-status="done"]');
+    expect(indicator).not.toBeNull();
+    expect((indicator?.parentElement?.className ?? '')).toContain('mt-1.5 flex items-center');
+    expect((indicator?.firstElementChild as HTMLElement | null)?.style.backgroundColor).toBe(
+      'var(--card-status-done)',
+    );
     expect(
       Array.from(container.querySelectorAll('span')).some((node) =>
         node.className.includes('bg-[var(--card-status-done)]'),
       ),
-    ).toBe(true);
+    ).toBe(false);
   });
+  it.each(['list', 'text'] as const)('shows a %s row being continued after restart as waiting, never red', async (variant) => {
+    const i18n = createInstance();
+    await i18n.init({
+      lng: 'zh-CN',
+      fallbackLng: false,
+      defaultNS: 'common',
+      resources: { 'zh-CN': { common: zhCN } },
+    });
+    mocks.translate = (key, options) => i18n.t(key, options);
+    const waiting: Session = {
+      ...sessionCardVisualCases[0].session,
+      id: `auto-continue-${variant}`,
+      status: 'active',
+      activeTurnStartedAt: 1000,
+      lastTurnEndedAt: 500,
+      interruptedTurnStartedAt: null,
+      autoContinuePending: true,
+    };
+    const renderRow = (session: Session) => {
+      const props = {
+        session, isActive: false, isRunning: false, hasAttentionNotification: false,
+        onClick: vi.fn(), onRename: vi.fn(), onAction: vi.fn(), onTogglePin: vi.fn(),
+      };
+      return render(variant === 'list'
+        ? createElement(SessionCard, { ...props, variant: 'list', projectOptions: [] })
+        : createElement(SessionItem, props));
+    };
+    const statusOf = (container: HTMLElement) =>
+      container.querySelector('[data-sidebar-right-status]')?.getAttribute('data-sidebar-right-status') ?? null;
+
+    const view = renderRow(waiting);
+    const indicator = view.container.querySelector('[data-sidebar-right-status="auto-continue"]');
+    expect(indicator?.getAttribute('aria-label')).toBe('等待自动继续');
+    view.unmount();
+
+    const accepted = renderRow({ ...waiting, lastTurnEndedAt: 2000 });
+    expect(statusOf(accepted.container)).toBeNull();
+    accepted.unmount();
+
+    const released = renderRow({ ...waiting, autoContinuePending: false, interruptedTurnStartedAt: 1000 });
+    expect(statusOf(released.container)).toBe('error');
+  });
+
   it.each(['card', 'list'] as const)('keeps %s status scoped to the task origin', (variant) => {
     const base = sessionCardVisualCases[0];
     const session = { ...base.session, id: 'origin-regression', deviceLinkDeviceId: undefined };
@@ -1332,10 +1566,9 @@ describe('SessionCard visual cases', () => {
       isRunning: false,
       hasAttentionNotification: false,
     });
-    expect(sessionRowEl().querySelector('.session-status-breathing')).toBeNull();
+    expect(sessionRowEl().querySelector('[data-sidebar-right-status="running"]')).toBeNull();
     view.unmount();
 
-    // The remote row must not fall back to a same-ID local activity either.
     mocks.runningDetailBySession.set(session.id, 'local turn is running');
     renderCase(base.id, {
       session: { ...session, deviceLinkDeviceId: 'target' },
@@ -1343,9 +1576,9 @@ describe('SessionCard visual cases', () => {
       isRunning: false,
       hasAttentionNotification: false,
     });
-    expect(sessionRowEl().querySelector('.session-status-breathing')).toBeNull();
+    expect(sessionRowEl().querySelector('[data-sidebar-right-status="running"]')).toBeNull();
     act(() => applyRemoteSessionActivity('target', { sessionId: session.id, phase: 'running' }));
-    expect(sessionRowEl().querySelector('.session-status-breathing')).not.toBeNull();
+    expect(sessionRowEl().querySelector('[data-sidebar-right-status="running"]')).not.toBeNull();
     act(() =>
       applyRemoteSessionActivity('other', {
         sessionId: session.id,
@@ -1353,7 +1586,7 @@ describe('SessionCard visual cases', () => {
         attention: false,
       }),
     );
-    expect(sessionRowEl().querySelector('.session-status-breathing')).not.toBeNull();
+    expect(sessionRowEl().querySelector('[data-sidebar-right-status="running"]')).not.toBeNull();
     act(() =>
       applyRemoteSessionActivity('target', {
         sessionId: session.id,
@@ -1361,7 +1594,7 @@ describe('SessionCard visual cases', () => {
         attention: false,
       }),
     );
-    expect(sessionRowEl().querySelector('.session-status-breathing')).toBeNull();
+    expect(sessionRowEl().querySelector('[data-sidebar-right-status="running"]')).toBeNull();
   });
 
   describe('任务标签紧跟标题常显', () => {
@@ -1401,7 +1634,6 @@ describe('SessionCard visual cases', () => {
       const dots = dotsFor(container);
       expect(dots).not.toBeNull();
       expect(dots!.querySelectorAll('[aria-label="Red tag"], [aria-label="Blue tag"]')).toHaveLength(2);
-      // 文档顺序:标题在前、色球紧随其后;右侧信息槽(ml-auto)内不含色球。
       const title = titleNode(container);
       expect(title.compareDocumentPosition(dots!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       const infoSlot = container.querySelector<HTMLElement>('.ml-auto');
@@ -1418,7 +1650,6 @@ describe('SessionCard visual cases', () => {
       const { container } = renderVariant(variant, { ...baseSession, tags });
       const row = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]');
       expect(row).not.toBeNull();
-      // CINDY 的 hover 底是半透明叠加色,用作外圈会透出色球本色、描边消失。
       expect(row!.className).not.toMatch(/--task-tag-ring-bg:hsl\(var\(--sidebar-item-hover\)\)/);
     });
 
@@ -1426,7 +1657,6 @@ describe('SessionCard visual cases', () => {
       const { container } = renderVariant('card', { ...baseSession, tags });
       const titleRow = dotsFor(container)!.closest<HTMLElement>('.items-start')!;
       expect(titleRow.className).toContain('group-hover/card:pr-14');
-      // 让位与操作钮显隐同源:按操作钮自身 focus-within,而非整张卡片获得焦点。
       expect(titleRow.className).toContain('peer-focus-within/card-actions:pr-14');
       expect(titleRow.className).not.toContain('group-focus-within/card:pr-14');
       const actions = container.querySelector<HTMLElement>('.peer\\/card-actions')!;
@@ -1434,7 +1664,6 @@ describe('SessionCard visual cases', () => {
       expect(actions.compareDocumentPosition(titleRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(actions.parentElement).toBe(titleRow.parentElement);
       cleanup();
-      // 无标签时同样让位:悬停跑马灯要在操作钮左侧带完全名(2026-11-09)。
       const { container: untagged } = renderVariant('card', { ...baseSession, tags: [] });
       expect(untagged.querySelector('[class*="group-hover/card:pr-14"]')).not.toBeNull();
     });
@@ -1454,8 +1683,6 @@ describe('SessionCard visual cases', () => {
         expect(pill.className).toContain(cls);
         expect(spacer!.className).toContain(cls);
       }
-      // 占位与色球同在标题行,位于色球之后;确认态不再叠加固定 pr-14。
-      // 占位外包零高度容器:只贡献宽度,不撑高单行标题(卡片高度与瀑布流不动)。
       const titleRow = dotsFor(container)!.closest<HTMLElement>('.items-start')!;
       const spacerBox = spacer!.parentElement!;
       expect(spacerBox.parentElement).toBe(titleRow);
@@ -1464,6 +1691,825 @@ describe('SessionCard visual cases', () => {
       expect(spacerBox.className).toContain('shrink-0');
       expect(titleRow.className).not.toMatch(/(?:^|\s)pr-14(?:\s|$)/);
       expect(titleRow.className).not.toContain('group-hover/card:pr-14');
+    });
+  });
+
+  describe('收件箱模式下的置顶项显示规则', () => {
+    let electronApiDescriptor: PropertyDescriptor | undefined;
+    beforeEach(() => {
+      electronApiDescriptor = Object.getOwnPropertyDescriptor(window, 'electronAPI');
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        value: {
+          localDb: {
+            projectAliases: {
+              snapshot: vi.fn().mockResolvedValue({
+                aliases: [],
+                icons: {},
+                platform: 'darwin',
+                settingsVersion: 3,
+              }),
+              onChanged: vi.fn(() => () => {}),
+            },
+          },
+        },
+      });
+    });
+    afterEach(() => {
+      if (electronApiDescriptor) {
+        Object.defineProperty(window, 'electronAPI', electronApiDescriptor);
+      } else {
+        Reflect.deleteProperty(window, 'electronAPI');
+      }
+    });
+
+    const baseSession = sessionCardVisualCases.find((item) => item.id === 'short-idle-cc')!.session;
+    const pinnedProjectTask: Session = {
+      ...baseSession,
+      id: 'pinned-inbox-task',
+      title: '置顶项目任务',
+      pinnedAt: '2026-11-26T00:00:00.000Z',
+      workspaceKind: 'project',
+      workingDir: '/workspace/Cindy',
+      source: 'scheduler',
+    };
+    const baseProps = {
+      isActive: false,
+      isRunning: false,
+      isAttached: false,
+      hasAttentionNotification: false,
+      isSelected: false,
+      sourceLabel: 'Cindy',
+      onClick: vi.fn(),
+      onAction: vi.fn(),
+      onRename: vi.fn(),
+      onTogglePin: vi.fn(),
+      projectOptions: [],
+    };
+    const renderVariant = (
+      variant: 'text' | 'list' | 'card',
+      overrides: Record<string, unknown> = {},
+    ) =>
+      render(
+        variant === 'text'
+          ? createElement(SessionItem, { ...baseProps, session: pinnedProjectTask, ...overrides })
+          : createElement(SessionCard, { ...baseProps, session: pinnedProjectTask, variant, ...overrides }),
+      );
+
+    it.each(['text', 'list', 'card'] as const)(
+      '%s: hovering project settings opened from the task menu does not show the row tooltip',
+      async (variant) => {
+        const { container } = renderVariant(variant);
+        act(() => applyLocalProjectInfoSnapshot({
+          aliases: [],
+          icons: {},
+          platform: 'darwin',
+          settingsVersion: 6,
+          ownerStamp: { dataOwnerId: null, ownerGeneration: 0 },
+        }));
+        const row = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+        fireEvent.pointerOver(row);
+        expect(screen.getByRole('tooltip').textContent).toContain('Cindy');
+
+        fireEvent.contextMenu(row);
+        await act(async () => {
+          fireEvent.click(screen.getByRole('menuitem', { name: 'projectSettings.title' }));
+        });
+        const dialog = screen.getByRole('dialog', { name: 'projectSettings.title' });
+        expect(row.contains(dialog)).toBe(false);
+
+        fireEvent.pointerOver(dialog);
+        expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull();
+        fireEvent.pointerOver(within(dialog).getByRole('textbox', { name: 'projectSettings.name' }));
+        fireEvent.pointerOver(dialog);
+        expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull();
+      },
+    );
+
+    it.each(['text', 'list', 'card'] as const)(
+      '%s: 收件箱置顶行默认显示项目图标、无项目名与自动化标识，且不显示稍后处理／完成按钮',
+      (variant) => {
+        mocks.boundSchedulesBySession.set(pinnedProjectTask.id, [
+          scheduleForCase(pinnedProjectTask.id, 'active'),
+        ]);
+        const { container } = renderVariant(variant, { inboxMode: true, hideInboxActions: true, pinnedRow: true });
+
+        expect(container.querySelector('[data-project-monogram]')).not.toBeNull();
+        expect(container.querySelector('[data-project-source]')).toBeNull();
+        expect(container.querySelector('.lucide-timer')).toBeNull();
+        expect(screen.queryByRole('button', { name: '查看自动化任务' })).toBeNull();
+        expect(screen.queryByRole('button', { name: '绑定自动化任务' })).toBeNull();
+
+        expect(container.querySelectorAll('button')).toHaveLength(0);
+        if (variant === 'card') {
+          expect(container.querySelector('.peer\\/card-actions')).toBeNull();
+          expect(container.querySelector('[class*="group-hover/card:pr-"]')).toBeNull();
+        } else {
+          const infoSlot = container.querySelector<HTMLElement>('.group\\/slot')!;
+          expect(infoSlot.querySelector('[class*="group-hover:opacity-0"]')).toBeNull();
+          expect(infoSlot.querySelector('[class*="group-hover/card:opacity-0"]')).toBeNull();
+        }
+
+        const row = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+        fireEvent.contextMenu(row);
+        const menu = screen.getByRole('menu');
+        expect(within(menu).getByRole('menuitem', { name: '取消置顶' })).toBeTruthy();
+        expect(within(menu).queryByText('ccAgent.sidebar.inbox.snooze')).toBeNull();
+      },
+    );
+
+    it.each(['text', 'list', 'card'] as const)(
+      '%s: 在「任务标识」里勾选项目图标后，收件箱置顶项行首 / 卡片底栏显示项目图标',
+      (variant) => {
+        withTaskInfoFields(['time', 'project'], () => {
+          const { container, unmount } = renderVariant(variant, { inboxMode: true, hideInboxActions: true });
+          expect(container.querySelector('[data-project-monogram]')).not.toBeNull();
+          expect(container.querySelector('[data-project-source]')).toBeNull();
+          unmount();
+        });
+      },
+    );
+
+    it.each(['text', 'list', 'card'] as const)(
+      '%s: 已归档置顶项在收件箱模式下保留取消归档按钮',
+      (variant) => {
+        const archivedPinned: Session = { ...pinnedProjectTask, status: 'archived' };
+        const { container } = renderVariant(variant, {
+          session: archivedPinned,
+          inboxMode: true,
+          hideInboxActions: true,
+        });
+        expect(within(container).getByRole('button', { name: '取消归档' })).toBeTruthy();
+        expect(within(container).queryByRole('button', { name: 'ccAgent.sidebar.inbox.complete' })).toBeNull();
+        expect(within(container).queryByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' })).toBeNull();
+        expect(within(container).queryByRole('button', { name: 'ccAgent.sidebar.sessionMenu.moreActions' })).toBeNull();
+      },
+    );
+
+    describe('收件箱模式下的断线远端任务操作入口', () => {
+      afterEach(() => {
+        resetOfflineInboxIntents();
+      });
+
+      const disconnectedRemoteTask: Session = {
+        ...baseSession,
+        id: 'offline-inbox-task',
+        title: '断线远端任务',
+        pinnedAt: null,
+        deviceLinkDeviceId: 'device-offline',
+        deviceLinkConnectionStatus: 'disconnected',
+      };
+
+      it.each(['text', 'list', 'card'] as const)(
+        '%s: 普通已归档任务悬停显示离线归档待同步提示',
+        async (variant) => {
+          await queueOfflineSessionArchive('device-offline', disconnectedRemoteTask.id, disconnectedRemoteTask);
+          const { container } = renderVariant(variant, {
+            session: { ...disconnectedRemoteTask, status: 'archived' },
+          });
+          const row = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+          fireEvent.pointerOver(row);
+          expect((await screen.findByRole('tooltip')).textContent).toBe('ccAgent.sidebar.inbox.pendingArchiveSync');
+        },
+      );
+
+      it.each(['text', 'list', 'card'] as const)(
+        '%s: 收件箱断线任务右键显示稍后处理与归档、悬停保留完成，其余写操作仍禁用',
+        (variant) => {
+          const onAction = vi.fn();
+          const { container } = renderVariant(variant, {
+            session: disconnectedRemoteTask,
+            inboxMode: true,
+            onAction,
+          });
+
+          const completeBtn = within(container).getByRole('button', {
+            name: 'ccAgent.sidebar.inbox.complete',
+          });
+          fireEvent.click(completeBtn);
+          expect(onAction).toHaveBeenCalledWith(disconnectedRemoteTask.id, 'complete');
+
+          const row = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+          fireEvent.contextMenu(row);
+          const menu = screen.getByRole('menu');
+          expect(within(menu).getByText('ccAgent.sidebar.inbox.snooze')).toBeTruthy();
+          for (const label of ['置顶', '重命名', '删除']) {
+            expect(within(menu).getByRole('menuitem', { name: label }).getAttribute('aria-disabled')).toBe('true');
+          }
+          const archiveItem = within(menu).getByRole('menuitem', { name: '归档' });
+          expect(archiveItem.getAttribute('aria-disabled')).toBeNull();
+          fireEvent.click(archiveItem);
+          expect(onAction).toHaveBeenCalledWith(disconnectedRemoteTask.id, 'archive');
+        },
+      );
+
+      it.each(['text', 'list', 'card'] as const)(
+        '%s: 置顶区与普通任务列表中的断线任务不开放右键稍后处理',
+        (variant) => {
+          const { container, unmount } = renderVariant(variant, {
+            session: disconnectedRemoteTask,
+            inboxMode: true,
+            hideInboxActions: true,
+          });
+          fireEvent.contextMenu(container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!);
+          expect(within(screen.getByRole('menu')).queryByText('ccAgent.sidebar.inbox.snooze')).toBeNull();
+          unmount();
+
+          const normal = renderVariant(variant, {
+            session: disconnectedRemoteTask,
+            inboxMode: false,
+          });
+          fireEvent.contextMenu(normal.container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!);
+          expect(within(screen.getByRole('menu')).queryByText('ccAgent.sidebar.inbox.snooze')).toBeNull();
+        },
+      );
+
+      it.each(['text', 'list', 'card'] as const)(
+        '%s: 离线完成进入已处理的断线任务，悬停与右键均允许取消归档',
+        async (variant) => {
+          await act(async () => {
+            await queueOfflineInboxComplete('device-offline', disconnectedRemoteTask.id, disconnectedRemoteTask);
+          });
+          const onAction = vi.fn();
+          const offlineArchived: Session = {
+            ...disconnectedRemoteTask,
+            status: 'archived',
+            archivedAt: '2026-12-02T08:00:00.000Z',
+          };
+          const { container } = renderVariant(variant, {
+            session: offlineArchived,
+            inboxMode: true,
+            onAction,
+          });
+
+          expect(within(container).getByRole('button', { name: '取消归档' })).toBeTruthy();
+
+          const row = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+          fireEvent.contextMenu(row);
+          const menu = screen.getByRole('menu');
+          const unarchiveItem = within(menu).getByRole('menuitem', { name: '取消归档' });
+          expect(unarchiveItem.getAttribute('aria-disabled')).not.toBe('true');
+          expect(within(menu).getByRole('menuitem', { name: '删除' }).getAttribute('aria-disabled')).toBe('true');
+          fireEvent.click(unarchiveItem);
+          expect(onAction).toHaveBeenCalledWith(offlineArchived.id, 'unarchive');
+        },
+      );
+    });
+
+    it.each(['text', 'list'] as const)(
+      '%s: 协同任务图标等同于 Harness 图标，且项目分组内仍遵循项目图标开关',
+      (variant) => {
+        const orcaProjectTask: Session = {
+          ...pinnedProjectTask,
+          id: 'orca-lead-task',
+          title: '多智能体协同任务',
+          source: 'desktop',
+          orcaRole: 'lead',
+        };
+        const { container, unmount } = renderVariant(variant, {
+          session: orcaProjectTask,
+          sourceLabel: undefined,
+          inboxMode: false,
+        });
+        expect(container.querySelector('[data-project-monogram]')).toBeNull();
+        expect(container.querySelector('.lucide-users-round')).toBeNull();
+        unmount();
+
+        withTaskInfoFields(['time', 'project'], () => {
+          const projectView = renderVariant(variant, {
+            session: orcaProjectTask,
+            sourceLabel: undefined,
+            inboxMode: false,
+          });
+          expect(projectView.container.querySelector('[data-project-monogram]')).not.toBeNull();
+          expect(projectView.container.querySelector('.lucide-users-round')).toBeNull();
+          projectView.unmount();
+        });
+
+        withTaskInfoFields(['time', 'harness'], () => {
+          const harnessView = renderVariant(variant, {
+            session: orcaProjectTask,
+            sourceLabel: undefined,
+            inboxMode: false,
+          });
+          expect(harnessView.container.querySelector('.lucide-users-round')).not.toBeNull();
+          harnessView.unmount();
+        });
+      },
+    );
+
+    it.each(['text', 'list', 'card'] as const)(
+      '%s: 显示项目图标时，任务运行中直接在项目图标外呈现素雅细环，卡片模式不再并排重复转圈',
+      (variant) => {
+        const defaultRunningView = renderVariant(variant, {
+          session: pinnedProjectTask,
+          sourceLabel: 'Cindy',
+          inboxMode: false,
+          isRunning: true,
+          pinnedRow: true,
+        });
+        expect(defaultRunningView.container.querySelector('[data-project-icon-running="true"]')).not.toBeNull();
+        expect(defaultRunningView.container.querySelectorAll('[data-sidebar-right-status="running"]')).toHaveLength(1);
+        defaultRunningView.unmount();
+
+        withTaskInfoFields(['time', 'project'], () => {
+          const runningView = renderVariant(variant, {
+            session: pinnedProjectTask,
+            sourceLabel: 'Cindy',
+            inboxMode: false,
+            isRunning: true,
+          });
+          const ring = runningView.container.querySelector('[data-project-icon-running="true"]');
+          expect(ring).not.toBeNull();
+          expect(ring?.getAttribute('data-size')).toBe(variant === 'card' ? 'sm' : null);
+          expect(runningView.container.querySelectorAll('[data-sidebar-right-status="running"]')).toHaveLength(1);
+          if (variant === 'card') {
+            const rightStatus = runningView.container.querySelector('[data-sidebar-right-status="running"]');
+            expect(rightStatus?.querySelector('.lucide-loader-circle')).not.toBeNull();
+            expect(runningView.container.querySelector('.lucide-loader-circle')?.closest('[data-sidebar-right-status="running"]'))
+              .toBe(rightStatus);
+            expect(ring?.getAttribute('data-sidebar-right-status')).toBeNull();
+          }
+          runningView.unmount();
+
+          const idleView = renderVariant(variant, {
+            session: pinnedProjectTask,
+            sourceLabel: 'Cindy',
+            inboxMode: false,
+            isRunning: false,
+          });
+          expect(idleView.container.querySelector('[data-project-icon-running="true"]')).toBeNull();
+          idleView.unmount();
+
+          const dialogueTask: Session = {
+            ...pinnedProjectTask,
+            id: 'pinned-dialogue-running',
+            workspaceKind: 'dialogue',
+            workingDir: '',
+          };
+          const dialogueView = renderVariant(variant, {
+            session: dialogueTask,
+            sourceLabel: undefined,
+            inboxMode: true,
+            isRunning: true,
+          });
+          expect(dialogueView.container.querySelector('[data-project-icon-running="true"]')).toBeNull();
+          expect(dialogueView.container.querySelector('.session-status-breathing')).not.toBeNull();
+          dialogueView.unmount();
+        });
+      },
+    );
+
+    it.each(['text', 'list'] as const)(
+      '%s: emphasizes title while running or unread and drops emphasis once read and idle',
+      (variant) => {
+        const readTitleClass = (overrides: Record<string, unknown>, attentionKind?: 'done' | 'awaiting' | 'error') => {
+          mocks.attentionKindBySession.clear();
+          if (attentionKind) mocks.attentionKindBySession.set(pinnedProjectTask.id, attentionKind);
+          const view = renderVariant(variant, overrides);
+          const ellipsis = view.container.querySelector<HTMLElement>('.sidebar-title-marquee__ellipsis')!;
+          const track = view.container.querySelector<HTMLElement>('.sidebar-title-marquee__track')!;
+          const classes = { ellipsis: ellipsis.className, track: track.className };
+          view.unmount();
+          return classes;
+        };
+
+        const runningInactive = readTitleClass({ isActive: false, isRunning: true, hasAttentionNotification: false });
+        expect(runningInactive.ellipsis).toContain('font-semibold');
+        expect(runningInactive.track).toContain('font-semibold');
+
+        const runningActive = readTitleClass({ isActive: true, isRunning: true, hasAttentionNotification: false });
+        expect(runningActive.ellipsis).toContain('font-semibold');
+        expect(runningActive.track).toContain('font-semibold');
+
+        for (const kind of ['done', 'awaiting', 'error'] as const) {
+          const unread = readTitleClass({ isActive: false, isRunning: false, hasAttentionNotification: true }, kind);
+          expect(unread.ellipsis).toContain('font-semibold');
+          expect(unread.track).toContain('font-semibold');
+        }
+
+        const readActive = readTitleClass({ isActive: true, isRunning: false, hasAttentionNotification: false });
+        expect(readActive.ellipsis).not.toContain('font-semibold');
+        expect(readActive.track).not.toContain('font-semibold');
+
+        const readInactive = readTitleClass({ isActive: false, isRunning: false, hasAttentionNotification: false });
+        expect(readInactive.ellipsis).not.toContain('font-semibold');
+        expect(readInactive.track).not.toContain('font-semibold');
+      },
+    );
+  });
+});
+
+describe('pinned card attention dot accessible name', () => {
+  const base = sessionCardVisualCases.find((item) => item.id === 'attention-dot')!.session;
+  const pinned: Session = { ...base, pinnedAt: '2026-01-01T00:00:00.000Z' };
+  const names = {
+    done: 'ccAgent.sidebar.status.done',
+    awaiting: 'ccAgent.sidebar.status.needsAttention',
+    error: 'ccAgent.sidebar.status.error',
+  } as const;
+  const kinds = ['done', 'awaiting', 'error'] as const;
+  const draw = (variant: 'list' | 'card', session: Session, attention: boolean, isRunning = false) =>
+    render(createElement(SessionCard, {
+      session, variant, isActive: false, isRunning, isAttached: false,
+      hasAttentionNotification: attention, isSelected: false,
+      onClick: vi.fn(), onAction: vi.fn(), onRename: vi.fn(), onTogglePin: vi.fn(), projectOptions: [],
+    }));
+  const exposedNames = () => kinds.flatMap((kind) => [
+    ...screen.queryAllByText(names[kind]).filter((node) => !node.closest('[aria-hidden="true"]')),
+    ...screen.queryAllByLabelText(names[kind]),
+  ].map(() => kind));
+
+  beforeEach(() => { mocks.attentionKindBySession.clear(); mocks.translate = undefined; });
+  afterEach(cleanup);
+
+  it.each(kinds)('names the %s dot once, matching the list row', (kind) => {
+    mocks.attentionKindBySession.set(pinned.id, kind);
+    draw('list', pinned, true);
+    expect(exposedNames()).toEqual([kind]);
+    cleanup();
+    draw('card', pinned, true);
+    expect(exposedNames()).toEqual([kind]);
+    expect(screen.queryAllByRole('button', { name: new RegExp(names[kind].replace(/\./g, '\\.')) })).toHaveLength(1);
+  });
+
+  it('shows only the running state while the pinned task is running and unread-done', () => {
+    mocks.attentionKindBySession.set(pinned.id, 'done');
+    const card = draw('card', pinned, true, true);
+    expect(exposedNames()).toEqual([]);
+    const running = card.container.querySelectorAll('[data-sidebar-right-status="running"]');
+    expect(running).toHaveLength(1);
+    expect(running[0]?.getAttribute('aria-label')).toBe('ccAgent.sidebar.status.running');
+    expect(screen.queryByLabelText(names.done)).toBeNull();
+  });
+
+  it('shows an interrupted pinned task as failed rather than completed', () => {
+    mocks.attentionKindBySession.set(pinned.id, 'done');
+    const session: Session = {
+      ...pinned, status: 'active', activeTurnStartedAt: 1000, lastTurnEndedAt: 500, interruptedTurnStartedAt: 1000,
+    };
+    const card = draw('card', session, true);
+    expect(exposedNames()).toEqual(['error']);
+    const indicator = card.container.querySelector('[data-sidebar-right-status="error"]');
+    expect(indicator).not.toBeNull();
+    expect((indicator?.firstElementChild as HTMLElement | null)?.style.backgroundColor).toBe(
+      'var(--card-status-error)',
+    );
+    expect(card.container.querySelector('[data-sidebar-right-status="done"]')).toBeNull();
+  });
+
+  it('adds no state name to a pinned card without a dot', () => {
+    draw('card', pinned, false);
+    expect(exposedNames()).toEqual([]);
+  });
+
+  const page = (phase: 'running' | 'needs-interaction' | 'completed' | 'error'): Session => ({
+    ...pinned, source: 'plugin-page', pluginPageActivityPhase: phase,
+  });
+  const awaitingRows = (count: number) => screen.queryAllByRole('button', {
+    name: (name) => name.split(names.awaiting).length - 1 === count,
+  });
+
+  it.each(kinds)('shows and announces the current plugin page wait once when the unread kind is %s', (kind) => {
+    mocks.attentionKindBySession.set(pinned.id, kind);
+    const card = draw('card', page('needs-interaction'), true);
+    const indicators = card.container.querySelectorAll('[data-sidebar-right-status]');
+    expect(indicators).toHaveLength(1);
+    expect(indicators[0]?.getAttribute('data-sidebar-right-status')).toBe('awaiting');
+    expect(indicators[0]?.getAttribute('aria-hidden')).toBe('true');
+    expect((indicators[0]?.firstElementChild as HTMLElement | null)?.style.backgroundColor).toBe(
+      'var(--card-status-awaiting)',
+    );
+    expect(exposedNames()).toEqual(['awaiting']);
+    expect(awaitingRows(1)).toHaveLength(1);
+    expect(screen.getByText(names.awaiting).closest('.sr-only')).toBeNull();
+  });
+
+  it('shows only the running indicator when a pinned plugin page retries after an unread error', () => {
+    mocks.attentionKindBySession.set(pinned.id, 'error');
+    const card = draw('card', page('running'), true);
+    const indicators = card.container.querySelectorAll('[data-sidebar-right-status]');
+    expect(indicators).toHaveLength(1);
+    expect(indicators[0]?.getAttribute('data-sidebar-right-status')).toBe('running');
+    expect(indicators[0]?.getAttribute('aria-label')).toBe('ccAgent.sidebar.status.running');
+    expect(exposedNames()).toEqual([]);
+  });
+
+  it('keeps the dot name beside a specific plugin page wait', () => {
+    mocks.attentionKindBySession.set(pinned.id, 'awaiting');
+    mocks.pendingPluginSetupSessionIds.add(pinned.id);
+    draw('card', page('needs-interaction'), true);
+    expect(screen.getByText('等待插件设置')).toBeTruthy();
+    expect(exposedNames()).toEqual(['awaiting']);
+    expect(screen.getByLabelText(names.awaiting)).toBeTruthy();
+  });
+
+  it.each([['completed', 'done'], ['error', 'error']] as const)(
+    'keeps the %s plugin page dot name',
+    (phase, kind) => {
+      mocks.attentionKindBySession.set(pinned.id, kind);
+      draw('card', page(phase), true);
+      expect(exposedNames()).toEqual([kind]);
+    },
+  );
+
+  it.each(kinds)('names the %s dot only in the pinned section for an unpinned child', (kind) => {
+    mocks.attentionKindBySession.set(base.id, kind);
+    const session = { ...base, pinnedAt: null };
+    for (const pinnedRow of [false, true]) {
+      const card = renderCase('attention-dot', { variant: 'card', session, pinnedRow });
+      if (pinnedRow) {
+        const indicator = card.container.querySelector(`[data-sidebar-right-status="${kind}"]`);
+        expect(indicator).not.toBeNull();
+        expect((indicator?.firstElementChild as HTMLElement | null)?.style.backgroundColor).toBe(
+          `var(--card-status-${kind})`,
+        );
+        expect(card.container.querySelector(`[class*="bg-[var(--card-status-${kind})]"]`)).toBeNull();
+      } else {
+        expect(card.container.querySelector(`[class*="bg-[var(--card-status-${kind})]"]`)).not.toBeNull();
+        expect(card.container.querySelector('[data-sidebar-right-status]')).toBeNull();
+      }
+      expect(exposedNames()).toEqual(pinnedRow ? [kind] : []);
+      expect(screen.queryAllByRole('button', { name: (name) => name.includes(names[kind]) })).toHaveLength(pinnedRow ? 1 : 0);
+      cleanup();
+    }
+  });
+
+  it('shows interruption over a stale completion as failed for the pinned project child', () => {
+    const session: Session = {
+      ...base, pinnedAt: null, status: 'active', activeTurnStartedAt: 1000, lastTurnEndedAt: 500, interruptedTurnStartedAt: 1000,
+    };
+    const props = { variant: 'card' as const, session, pinnedRow: true };
+    const first = renderCase('attention-dot', { ...props, hasAttentionNotification: false });
+    const firstIndicator = first.container.querySelector('[data-sidebar-right-status="error"]');
+    expect(firstIndicator).not.toBeNull();
+    expect((firstIndicator?.firstElementChild as HTMLElement | null)?.style.backgroundColor).toBe(
+      'var(--card-status-error)',
+    );
+    expect(exposedNames()).toEqual(['error']);
+    cleanup();
+    mocks.attentionKindBySession.set(base.id, 'done');
+    const card = renderCase('attention-dot', props);
+    const indicator = card.container.querySelector('[data-sidebar-right-status="error"]');
+    expect(indicator).not.toBeNull();
+    expect((indicator?.firstElementChild as HTMLElement | null)?.style.backgroundColor).toBe(
+      'var(--card-status-error)',
+    );
+    expect(card.container.querySelector('[data-sidebar-right-status="done"]')).toBeNull();
+    expect(exposedNames()).toEqual(['error']);
+  });
+
+  it('leaves unpinned cards and the shared rail icon unchanged', () => {
+    mocks.attentionKindBySession.set(base.id, 'error');
+    draw('card', { ...base, pinnedAt: null }, true);
+    expect(exposedNames()).toEqual([]);
+    cleanup();
+    render(createElement(SessionStatusIcon, {
+      session: pinned, isRunning: false, isAttached: false, hasAttentionNotification: true, isActive: false,
+    }));
+    expect(exposedNames()).toEqual([]);
+  });
+});
+
+describe('pinned card bottom-bar status indicator', () => {
+  const base = sessionCardVisualCases.find((item) => item.id === 'attention-dot')!.session;
+  const statuses = ['done', 'awaiting', 'error', 'running', 'queued', 'auto-continue'] as const;
+  type StatusKind = (typeof statuses)[number];
+  const labels: Record<StatusKind, string> = {
+    done: 'ccAgent.sidebar.status.done',
+    awaiting: 'ccAgent.sidebar.status.needsAttention',
+    error: 'ccAgent.sidebar.status.error',
+    running: 'ccAgent.sidebar.status.running',
+    queued: 'newChat.pendingQueue.queued',
+    'auto-continue': 'ccAgent.sidebar.status.autoContinuePending',
+  };
+  const dotColors: Partial<Record<StatusKind, string>> = {
+    done: 'var(--card-status-done)',
+    awaiting: 'var(--card-status-awaiting)',
+    error: 'var(--card-status-error)',
+  };
+
+  const renderPinnedStatus = (
+    kind: StatusKind,
+    { isActive = false, isSelected = false, theme = 'light' as 'light' | 'dark' } = {},
+  ) => {
+    mocks.attentionKindBySession.clear();
+    mocks.queuedInputSessionIds.clear();
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    document.documentElement.dataset.theme = theme;
+    const session: Session = {
+      ...base,
+      id: `pinned-status-${kind}`,
+      title: `置顶状态 ${kind}`,
+      pinnedAt: '2026-01-01T00:00:00.000Z',
+    };
+    let hasAttentionNotification = false;
+    let isRunning = false;
+    if (kind === 'done' || kind === 'awaiting' || kind === 'error') {
+      mocks.attentionKindBySession.set(session.id, kind);
+      hasAttentionNotification = true;
+    } else if (kind === 'running') {
+      isRunning = true;
+    } else if (kind === 'queued') {
+      mocks.queuedInputSessionIds.add(session.id);
+    } else {
+      Object.assign(session, {
+        status: 'active' as const,
+        autoContinuePending: true,
+        activeTurnStartedAt: 1000,
+        lastTurnEndedAt: 500,
+        interruptedTurnStartedAt: null,
+      });
+    }
+    return render(
+      createElement(SessionCard, {
+        variant: 'card',
+        session,
+        isActive,
+        isSelected,
+        isRunning,
+        isAttached: false,
+        hasAttentionNotification,
+        onClick: vi.fn(),
+        onAction: vi.fn(),
+        onRename: vi.fn(),
+        onTogglePin: vi.fn(),
+        projectOptions: [],
+      }),
+    );
+  };
+
+  const originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+  beforeEach(() => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: vi.fn(),
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    mocks.attentionKindBySession.clear();
+    mocks.queuedInputSessionIds.clear();
+    document.documentElement.classList.remove('dark');
+    delete document.documentElement.dataset.theme;
+    if (originalScrollIntoView) {
+      Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView);
+    } else {
+      delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    }
+  });
+
+  it.each(statuses.flatMap((kind) => (['light', 'dark'] as const).map((theme) => [kind, theme] as const)))(
+    'keeps the %s status in the bottom bar in %s theme, with no duplicate dot on the left icon',
+    (kind, theme) => {
+      for (const state of [
+        { isActive: false, isSelected: false },
+        { isActive: true, isSelected: true },
+      ]) {
+        const view = renderPinnedStatus(kind, { theme, ...state });
+        const card = view.container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+        const indicator = card.querySelector<HTMLElement>(`[data-sidebar-right-status="${kind}"]`);
+        expect(indicator).not.toBeNull();
+        expect(indicator!.getAttribute('role')).toBe('img');
+        expect(indicator!.getAttribute('aria-label')).toBe(labels[kind]);
+        if (state.isSelected) {
+          expect(card.className).toContain('ring-1');
+        }
+
+        const bottomRow = indicator!.parentElement as HTMLElement;
+        expect(bottomRow.className).toContain('mt-1.5 flex items-center');
+        expect(bottomRow.lastElementChild).toBe(indicator);
+        expect(indicator!.closest('.peer\\/card-actions')).toBeNull();
+        expect(indicator!.className).toContain('shrink-0');
+        if (state.isActive) {
+          expect(bottomRow.className).toContain('text-sidebar-item-active-foreground');
+        }
+
+        const time = card.querySelector('time');
+        if (time) {
+          const meta = time.closest<HTMLElement>('[class*="ml-auto"]')!;
+          expect(meta.parentElement).toBe(bottomRow);
+          expect(indicator!.previousElementSibling).toBe(meta);
+        }
+
+        const leftIconSlot = bottomRow.firstElementChild as HTMLElement;
+        expect(leftIconSlot.querySelector('[data-sidebar-right-status]')).toBeNull();
+        const dotColor = dotColors[kind];
+        if (dotColor) {
+          expect(leftIconSlot.querySelector(`[class*="bg-[var(${dotColor})]"]`)).toBeNull();
+          expect(indicator!.querySelector(`[class*="bg-[var(${dotColor})]"]`)).toBeNull();
+          const dot = indicator!.firstElementChild as HTMLElement;
+          expect(dot.style.backgroundColor).toBe(dotColor);
+        } else {
+          const glyph = kind === 'running' ? indicator! : indicator!.querySelector('svg');
+          expect(glyph?.getAttribute('class')).toContain(
+            state.isActive ? 'text-sidebar-item-active-foreground' : 'text-sidebar-action-icon',
+          );
+          expect(card.querySelectorAll(`[data-sidebar-right-status="${kind}"]`)).toHaveLength(1);
+        }
+        view.unmount();
+      }
+    },
+  );
+
+  it('keeps the status visible when time is hidden or many task info fields are checked, and lets meta truncate', () => {
+    withTaskInfoFields([], () => {
+      const view = renderPinnedStatus('done');
+      const card = view.container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+      const indicator = card.querySelector<HTMLElement>('[data-sidebar-right-status="done"]');
+      expect(indicator).not.toBeNull();
+      expect(card.querySelector('time')).toBeNull();
+      expect(indicator!.className).toContain('ml-auto');
+      expect(indicator!.className).toContain('shrink-0');
+      view.unmount();
+    });
+
+    withTaskInfoFields(
+      ['time', 'tokens', 'cost', 'pr', 'worktree', 'project', 'projectName', 'harness', 'automation', 'teammate', 'remote'],
+      () => {
+        const view = renderPinnedStatus('awaiting');
+        const card = view.container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+        const indicator = card.querySelector<HTMLElement>('[data-sidebar-right-status="awaiting"]');
+        expect(indicator).not.toBeNull();
+        const meta = card.querySelector('time')!.closest<HTMLElement>('[class*="ml-auto"]')!;
+        expect(meta).not.toBeNull();
+        expect(meta.className).toContain('min-w-0');
+        expect(meta.className).not.toContain('shrink-0');
+        expect(meta.parentElement).toBe(indicator!.parentElement);
+        expect(meta.nextElementSibling).toBe(indicator);
+        expect(indicator!.className).toContain('shrink-0');
+        expect(indicator!.className).not.toContain('ml-auto');
+        view.unmount();
+      },
+    );
+  });
+
+  it('keeps the bottom bar on one fixed height budget for idle and every status so mixed rows align', () => {
+    withTaskInfoFields([], () => {
+      const kinds = ['idle', ...statuses] as const;
+      const budgets = kinds.map((kind) => {
+        mocks.attentionKindBySession.clear();
+        mocks.queuedInputSessionIds.clear();
+        const session: Session = {
+          ...base,
+          id: `pinned-height-${kind}`,
+          title: '同一长度标题',
+          pinnedAt: '2026-01-01T00:00:00.000Z',
+        };
+        let hasAttentionNotification = false;
+        let isRunning = false;
+        if (kind === 'done' || kind === 'awaiting' || kind === 'error') {
+          mocks.attentionKindBySession.set(session.id, kind);
+          hasAttentionNotification = true;
+        } else if (kind === 'running') {
+          isRunning = true;
+        } else if (kind === 'queued') {
+          mocks.queuedInputSessionIds.add(session.id);
+        } else if (kind === 'auto-continue') {
+          Object.assign(session, {
+            status: 'active' as const,
+            autoContinuePending: true,
+            activeTurnStartedAt: 1000,
+            lastTurnEndedAt: 500,
+            interruptedTurnStartedAt: null,
+          });
+        }
+        const view = render(
+          createElement(SessionCard, {
+            variant: 'card',
+            session,
+            pinnedRow: true,
+            isActive: false,
+            isSelected: false,
+            isRunning,
+            isAttached: false,
+            hasAttentionNotification,
+            onClick: vi.fn(),
+            onAction: vi.fn(),
+            onRename: vi.fn(),
+            onTogglePin: vi.fn(),
+            projectOptions: [],
+          }),
+        );
+        const card = view.container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+        const preview = card.querySelector('p')!;
+        const bottomBar = preview.nextElementSibling as HTMLElement;
+        const indicator = bottomBar.querySelector<HTMLElement>('[data-sidebar-right-status]');
+        expect(indicator === null).toBe(kind === 'idle');
+        const budget = {
+          preview: `${preview.className}|${preview.getAttribute('style') ?? ''}`,
+          bottomBar: bottomBar.className,
+          fixedHeight: /(?:^|\s)h-4(?:\s|$)/.test(bottomBar.className),
+        };
+        view.unmount();
+        return { kind, budget };
+      });
+
+      for (const { kind, budget } of budgets) {
+        expect(budget.preview, kind).toBe(budgets[0].budget.preview);
+        expect(budget.bottomBar, kind).toBe(budgets[0].budget.bottomBar);
+        expect(budget.fixedHeight, kind).toBe(true);
+      }
     });
   });
 });

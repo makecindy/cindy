@@ -4,7 +4,6 @@ import {
   type SettingsSearchModule,
 } from './settingsSearchTypes';
 
-/** Small settings rows share these definitions with the static search catalog. */
 export const additionalSettings = defineSettings({
   lsp: {
     id: 'general.lsp',
@@ -20,6 +19,12 @@ export const additionalSettings = defineSettings({
     targetId: 'settings-beta-channel',
     titleKey: 'settings.betaChannel.title',
     descriptionKey: 'settings.betaChannel.description',
+    keywordKeys: [
+      'settings.betaChannel.recovery.switchTitle',
+      'settings.betaChannel.recovery.switchDescription',
+      'settings.betaChannel.recovery.preview',
+      'settings.betaChannel.recovery.recover',
+    ],
     sectionKey: 'settings.sections.experimental',
     aliases: ['测试版', '体验版', 'beta channel'],
     isVisible: ({
@@ -109,6 +114,16 @@ export const additionalSettings = defineSettings({
     sectionKey: 'settings.tabs.storage',
     aliases: ['工作目录', 'working directory'],
   },
+  buddyWorkspaceDirectory: {
+    id: 'storage.buddyWorkspaceDirectory',
+    tab: 'storage',
+    targetId: 'settings-buddy-workspace-directory',
+    fallbackTargetId: 'settings-panel-storage',
+    titleKey: 'settings.about.storage.buddyWorkspaceDirectoryTitle',
+    descriptionKey: 'settings.about.storage.buddyWorkspaceDirectoryDescription',
+    sectionKey: 'settings.tabs.storage',
+    aliases: ['伙伴工作区', '伙伴目录', 'buddy workspace', 'bot workspace'],
+  },
   botReplyTarget: {
     id: 'general.botReplyTarget',
     tab: 'general',
@@ -116,6 +131,27 @@ export const additionalSettings = defineSettings({
     titleKey: 'bots.globalSettings.showReplyTarget',
     descriptionKey: 'bots.globalSettings.showReplyTargetHint',
     sectionKey: 'settings.sections.bots',
+  },
+  botPendingTaskOpenTarget: {
+    id: 'general.botPendingTaskOpenTarget',
+    tab: 'general',
+    targetId: 'settings-bot-pending-task-open-target',
+    titleKey: 'bots.globalSettings.pendingTaskOpenTarget.label',
+    descriptionKey: 'bots.globalSettings.pendingTaskOpenTarget.hint',
+    sectionKey: 'settings.sections.bots',
+    options: [
+      { value: 'split', labelKey: 'bots.globalSettings.pendingTaskOpenTarget.options.split' },
+      { value: 'main', labelKey: 'bots.globalSettings.pendingTaskOpenTarget.options.main' },
+    ],
+    aliases: [
+      '待处理任务',
+      '分栏打开',
+      '主区打开',
+      '右侧分栏',
+      'pending task',
+      'open in main',
+      'split panel',
+    ],
   },
 });
 

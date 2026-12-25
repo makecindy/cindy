@@ -13,6 +13,10 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
@@ -22,12 +26,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import java.util.Locale
 
-/**
- * A widget's settings, shown when it is added and from the launcher's reconfigure action. Every
- * widget picks its computer, or "automatic" (the one that answered the app last). The quota widget
- * also places accounts first and hides accounts, like the iOS edit sheet and the Mac menu bar's
- * settings; every other account, including ones added later, follows in the computer's order.
- */
 class ComputerConfigActivity : Activity() {
   private var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
   private val locale: Locale get() = Locale.getDefault()
@@ -42,15 +40,14 @@ class ComputerConfigActivity : Activity() {
     val store = WidgetStore.load(this)
     val computers = store?.computers ?: emptyList()
     if (computers.isEmpty()) {
-      // Nothing to choose from yet: stay on "automatic" and let the widget say what is missing.
       return done(WidgetStore.AUTO)
     }
     if (kindOf(AppWidgetManager.getInstance(this), appWidgetId) == WidgetKind.Quota) {
-      QuotaSettings(this, computers).show()
+      QuotaSettings(this, computers, automaticLabel(store)).show()
       return
     }
     val ids = listOf(WidgetStore.AUTO) + computers.map { it.id }
-    val names = listOf(text("sourceAuto")) + computers.map { it.name }
+    val names = listOf(automaticLabel(store)) + computers.map { it.name }
     val current = ids.indexOf(WidgetStore.computerOf(this, appWidgetId)).coerceAtLeast(0)
     AlertDialog.Builder(this, dialogTheme())
       .setTitle(text("sourceTitle"))
@@ -70,6 +67,17 @@ class ComputerConfigActivity : Activity() {
     finish()
   }
 
+  private fun automaticLabel(store: WidgetStore?): CharSequence {
+    val title = listOfNotNull(text("sourceAuto"), store?.automaticName).joinToString(" · ")
+    val hint = store?.automaticStandsInFor?.let { text("sourceAway").replace("{{name}}", it) } ?: text("sourceAutoHint")
+    return SpannableStringBuilder(title).append("\n").apply {
+      val start = length
+      append(hint)
+      setSpan(RelativeSizeSpan(0.8f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+      setSpan(ForegroundColorSpan(WidgetPalette(night).ink3), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+  }
+
   private fun text(key: String) = WidgetText.text(this, key, locale)
 
   private val night: Boolean
@@ -81,15 +89,12 @@ class ComputerConfigActivity : Activity() {
   private fun kindOf(manager: AppWidgetManager, id: Int): WidgetKind =
     if (manager.getAppWidgetInfo(id)?.provider?.className == UsageWidgetProvider::class.java.name) WidgetKind.Usage else WidgetKind.Quota
 
-  /**
-   * The quota widget's settings: the computer, the accounts placed first (in order, up to what the
-   * large size shows) and the hidden accounts. The lists offer the chosen computer's accounts;
-   * choices that name another computer's account stay and find it again by logo and name.
-   */
-  private inner class QuotaSettings(context: Context, private val computers: List<WidgetStore.Computer>) {
+  private inner class QuotaSettings(
+    context: Context,
+    private val computers: List<WidgetStore.Computer>,
+    private val automaticLabel: CharSequence,
+  ) {
     private val ui = ContextThemeWrapper(context, dialogTheme())
-    // A computer that is gone (removed, remote control off, another account) shows as "automatic", so that is
-    // also what Done saves; otherwise the widget would keep the missing id and stay empty.
     private var computer = WidgetStore.computerOf(context, appWidgetId)
       .takeIf { id -> id == WidgetStore.AUTO || computers.any { it.id == id } } ?: WidgetStore.AUTO
     private val pinned = WidgetStore.pinnedOf(context, appWidgetId).toMutableList()
@@ -120,7 +125,6 @@ class ComputerConfigActivity : Activity() {
         .setOnCancelListener { finish() }
         .create()
       dialog.setOnShowListener {
-        // The widget's own surface and ink, so the settings look like what they configure.
         dialog.window?.setBackgroundDrawable(shape(pal.background, pal.line, 28, 1))
         for (which in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE)) {
           dialog.getButton(which)?.apply {
@@ -132,17 +136,15 @@ class ComputerConfigActivity : Activity() {
       dialog.show()
     }
 
-    /** A rounded surface; `stroke` of 0 is no border. */
     private fun shape(fill: Int, stroke: Int, radius: Int, strokeDp: Int = 1) = GradientDrawable().apply {
       setColor(fill)
       cornerRadius = dp(radius).toFloat()
       if (strokeDp > 0) setStroke(dp(strokeDp), stroke)
     }
 
-    /** One choice per row: a tile that takes the teal outline and a check when chosen. */
     private fun computerChoice(): View {
       val ids = listOf(WidgetStore.AUTO) + computers.map { it.id }
-      val names = listOf(text("sourceAuto")) + computers.map { it.name }
+      val names = listOf(automaticLabel) + computers.map { it.name }
       val box = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL }
       fun render() {
         box.removeAllViews()
@@ -157,6 +159,7 @@ class ComputerConfigActivity : Activity() {
             addView(TextView(ui).apply {
               text = names[index]
               textSize = 15f
+              setPadding(0, dp(6), 0, dp(6))
               setTextColor(pal.ink)
             }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             if (chosen) addView(TextView(ui).apply {
@@ -179,17 +182,19 @@ class ComputerConfigActivity : Activity() {
       return box
     }
 
-    /** The chosen computer's accounts, in its order (hidden ones on the computer are not sent). */
-    private fun sources(): List<WidgetSource> =
-      WidgetStore.loadState(ui, computer).snapshotOrNull?.sources ?: emptyList()
+    private fun snapshot(): WidgetSnapshot? = WidgetStore.loadState(ui, computer).snapshotOrNull
 
     private fun renderAccounts() {
       accountsBox.removeAllViews()
-      val sources = sources()
+      val snapshot = snapshot()
+      val sources = snapshot?.pickerSources() ?: emptyList()
+      val accounts = snapshot?.sources ?: emptyList()
       accountsBox.addView(header(text("configPinned")))
       pinned.forEachIndexed { index, encoded ->
         val key = AccountKey.decode(encoded)
-        accountsBox.addView(row(key.logo, key.name) {
+        val logo = AccountKey.matching(listOf(encoded), sources, accounts).firstOrNull()?.displayLogo
+          ?: widgetDisplayLogo(key.id, key.name, key.logo)
+        accountsBox.addView(row(logo, AccountKey.entry(encoded, sources, accounts)?.name ?: key.name) {
           addView(glyphButton("↑", text("configMoveUp"), index > 0) { move(index, -1) })
           addView(glyphButton("↓", text("configMoveDown"), index < pinned.size - 1) { move(index, 1) })
           addView(glyphButton("✕", text("configRemove"), true) {
@@ -198,7 +203,8 @@ class ComputerConfigActivity : Activity() {
           })
         })
       }
-      val addable = sources.filter { AccountKey.matching(pinned, listOf(it)).isEmpty() }
+      val pinnedIds = AccountKey.matching(pinned, sources, accounts).map { it.id }.toSet()
+      val addable = sources.filter { it.id !in pinnedIds }
       if (pinned.size < MAX_PINNED && addable.isNotEmpty()) {
         accountsBox.addView(TextView(ui).apply {
           text = "+  " + text("configAdd")
@@ -207,16 +213,17 @@ class ComputerConfigActivity : Activity() {
           typeface = WidgetPainter.systemFace(Weight.Medium)
           gravity = Gravity.CENTER
           background = shape(Color.TRANSPARENT, withAlpha(pal.plenty, 0.5f), 14, 1)
-          setOnClickListener { pickPinned(addable) }
+          setOnClickListener { pickPinned(addable, accounts) }
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply { topMargin = dp(8) })
       }
       accountsBox.addView(hint(text("configPinnedHint")))
 
       accountsBox.addView(header(text("configHidden")))
       if (sources.isEmpty()) accountsBox.addView(hint(text("noSources")))
+      val hiddenIds = AccountKey.hidden(hidden, sources, accounts)
       for (source in sources) {
         val switch = Switch(ui).apply {
-          isChecked = AccountKey.matching(hidden, listOf(source)).isNotEmpty()
+          isChecked = source.id in hiddenIds
           thumbTintList = ColorStateList(
             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(pal.plenty, pal.ink3),
           )
@@ -224,12 +231,11 @@ class ComputerConfigActivity : Activity() {
             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(withAlpha(pal.plenty, 0.35f), pal.ink4),
           )
           setOnCheckedChangeListener { _, checked ->
-            // Unchecking also drops the same account saved from another computer.
-            hidden.removeAll { AccountKey.matching(listOf(it), listOf(source)).isNotEmpty() }
-            if (checked) hidden.add(AccountKey(source).encoded)
+            AccountKey.unhide(hidden, source, sources, accounts)
+            if (checked) hidden.add(AccountKey.of(source, accounts).encoded)
           }
         }
-        accountsBox.addView(row(source.logo, source.name) { addView(switch) })
+        accountsBox.addView(row(source.displayLogo, source.name, source.pickerSubtitle) { addView(switch) })
       }
     }
 
@@ -240,25 +246,30 @@ class ComputerConfigActivity : Activity() {
       renderAccounts()
     }
 
-    private fun pickPinned(addable: List<WidgetSource>) {
+    private fun pickPinned(addable: List<WidgetSource>, accounts: List<WidgetSource>) {
       AlertDialog.Builder(ui)
         .setTitle(text("configPinned"))
-        .setItems(addable.map { it.name }.toTypedArray()) { _, which ->
-          pinned.add(AccountKey(addable[which]).encoded)
+        .setItems(addable.map { source -> listOfNotNull(source.name, source.pickerSubtitle).joinToString("\n") }.toTypedArray()) { _, which ->
+          pinned.add(AccountKey.of(addable[which], accounts).encoded)
           renderAccounts()
         }
         .show()
     }
 
-    /** An account as a tile: its mark and name, then whatever `actions` adds on the right. */
-    private fun row(logo: String?, name: String, actions: LinearLayout.() -> Unit) = LinearLayout(ui).apply {
+    private fun row(logo: String?, name: String, subtitle: String? = null, actions: LinearLayout.() -> Unit) = LinearLayout(ui).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
       minimumHeight = dp(46)
       setPadding(dp(14), 0, dp(8), 0)
       background = shape(pal.tile, pal.line, 14, 1)
       addView(TextView(ui).apply {
-        text = name
+        text = if (subtitle == null) name else SpannableStringBuilder(name).append("\n").apply {
+          val start = length
+          append(subtitle)
+          setSpan(RelativeSizeSpan(0.8f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+          setSpan(ForegroundColorSpan(pal.ink3), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        setPadding(0, dp(6), 0, dp(6))
         textSize = 15f
         setTextColor(pal.ink)
         setCompoundDrawablesRelativeWithIntrinsicBounds(logo(logo, name.take(1).uppercase()), null, null, null)
@@ -296,7 +307,6 @@ class ComputerConfigActivity : Activity() {
       setPadding(dp(2), dp(8), 0, dp(0))
     }
 
-    /** The account's mark, drawn like on the widget, in the dialog's secondary text color. */
     private fun logo(logo: String?, monogram: String): BitmapDrawable {
       val density = ui.resources.displayMetrics.density
       val size = 20f
@@ -310,7 +320,6 @@ class ComputerConfigActivity : Activity() {
   }
 
   companion object {
-    /** As many as the large layout shows. */
     private const val MAX_PINNED = 7
   }
 }

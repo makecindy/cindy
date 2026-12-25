@@ -8,13 +8,14 @@ ipcRenderer.on('window-hidden-change', (_event, hidden: boolean) => { windowHidd
 const bridge: QuotaTrayBridge = {
   ready: () => ipcRenderer.send(TRAY_EVENT, 'ready'),
   painted: () => ipcRenderer.send(TRAY_EVENT, 'painted'),
+  setPinned: pinned => ipcRenderer.send(TRAY_EVENT, 'set-pinned', pinned),
   refresh: () => ipcRenderer.send(TRAY_EVENT, 'refresh'),
   openApp: () => ipcRenderer.send(TRAY_EVENT, 'open-app'),
   openSession: id => ipcRenderer.send(TRAY_EVENT, 'open-session', id),
   detailAction: id => ipcRenderer.send(TRAY_EVENT, 'detail-action', id),
   updateSettings: patch => ipcRenderer.send(TRAY_EVENT, 'settings', patch),
   openProviderSettings: () => ipcRenderer.send(TRAY_EVENT, 'open-provider-settings'),
-  openRemoteControlSettings: () => ipcRenderer.send(TRAY_EVENT, 'open-remote-control-settings'),
+  openDeviceManagement: () => ipcRenderer.send(TRAY_EVENT, 'open-device-management'),
   resize: height => ipcRenderer.send(TRAY_EVENT, 'resize', height),
   onWindowHiddenChange(listener) {
     const receive = (_: unknown, hidden: boolean) => listener(hidden);
@@ -23,7 +24,7 @@ const bridge: QuotaTrayBridge = {
     return () => ipcRenderer.removeListener('window-hidden-change', receive);
   },
   subscribe(listener) {
-    const receive = (_: unknown, view: MenubarView | null) => listener(view);
+    const receive = (_: unknown, view: MenubarView | null, pinned?: boolean) => listener(view, pinned);
     ipcRenderer.on(TRAY_VIEW, receive);
     return () => ipcRenderer.removeListener(TRAY_VIEW, receive);
   },

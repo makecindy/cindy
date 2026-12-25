@@ -9,6 +9,7 @@ const native = vi.hoisted(() => ({
   hide: vi.fn<() => Promise<void>>(),
   expand: vi.fn<() => Promise<void>>(),
   mode: "light",
+  optionPress: new Map<string, () => void>(),
 }));
 vi.mock("@expo/ui/jetpack-compose", () => ({
   Host: ({ children, colorScheme }: any) => (
@@ -29,6 +30,25 @@ vi.mock("@expo/ui/jetpack-compose", () => ({
   },
 }));
 vi.mock("react-native", () => ({
+  Platform: { OS: "android" },
+  View: ({ children, testID, importantForAccessibility, pointerEvents }: {
+    children?: React.ReactNode;
+    testID?: string;
+    importantForAccessibility?: string;
+    pointerEvents?: string;
+  }) => (
+    <div data-testid={testID} aria-hidden={importantForAccessibility === "no-hide-descendants" || undefined}
+      data-pointer-events={pointerEvents}>{children}</div>
+  ),
+  Pressable: ({ children, disabled, onPress, testID }: {
+    children?: React.ReactNode;
+    disabled?: boolean;
+    onPress?(): void;
+    testID?: string;
+  }) => {
+    if (testID && onPress) native.optionPress.set(testID, onPress);
+    return <button data-testid={testID} disabled={disabled} onClick={onPress}>{children}</button>;
+  },
   ScrollView: ({ children, nestedScrollEnabled }: any) => (
     <div data-nested-scroll={nestedScrollEnabled ? "true" : "false"}>{children}</div>
   ),
@@ -42,6 +62,9 @@ vi.mock("@/platform/AdaptiveWindowContext", () => ({
   PaneViewportProvider: ({ children }: any) => children,
 }));
 vi.mock("@/theme", () => ({
+  iconSize: { action: 20, lg: 16 },
+  iconStroke: { regular: 2 },
+  useThemedStyles: (makeStyles: (colors: object) => unknown) => makeStyles({}),
   useTheme: () => ({
     mode: native.mode,
     colors: {
@@ -52,6 +75,13 @@ vi.mock("@/theme", () => ({
   }),
 }));
 
+vi.mock("@/session/SessionActionSheetFrame", () => import("@/session/SessionActionSheetFrame.android"));
+vi.mock("@/components/AppText", () => ({ Text: ({ children }: { children?: React.ReactNode }) => <span>{children}</span> }));
+vi.mock("lucide-react-native", () => ({ Check: () => null }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+
+import { HomeSectionOptionsSheet } from "@/session/HomeSectionOptionsSheet";
+import { PinnedOptionsSheet } from "@/session/PinnedOptionsSheet";
 import { SessionActionSheetFrame } from "@/session/SessionActionSheetFrame.android";
 import { NativeBottomSheet } from "@/session/NativeBottomSheet.android";
 
@@ -77,11 +107,9 @@ beforeEach(() => {
   native.hide.mockReset().mockResolvedValue();
   native.expand.mockReset().mockResolvedValue();
   native.mode = "light";
-  // Codex review #9634: hostProps / props 是 hoisted 单例,只在 RNHostView /
-  // ModalBottomSheet 渲染时写入。上一个用例渲染过、本用例还没渲染(或渲染没挂上)
-  // 时断言会读到陈旧值 —— 用例假过。每个用例从空值开始,断言只认本次渲染的值。
   native.hostProps = null;
   native.props = null;
+  native.optionPress.clear();
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -221,9 +249,6 @@ describe.each([SessionActionSheetFrame, NativeBottomSheet])(
   },
 );
 
-// #9612: Expo UI 58 measures both axes when `matchContents` is true, so the
-// sheet's RN content collapsed to the width of its widest child. The width must
-// stay the sheet's; only the height follows the content.
 it.each([SessionActionSheetFrame, NativeBottomSheet])(
   "keeps the bottom-sheet width and only matches the content height (%s)",
   (Frame) => {
@@ -247,4 +272,160 @@ it("enables nested scrolling for the native action-sheet content", () => {
     ),
   );
   expect(container.querySelector('[data-nested-scroll="true"]')).not.toBeNull();
+});
+
+describe("home section menu actions during Android bottom-sheet exit", () => {
+  function mountOptions(closesOnSelect = true) {
+    let finishHide!: () => void;
+    native.hide.mockImplementation(() => new Promise(resolve => { finishHide = resolve; }));
+    const requested = vi.fn();
+    const dismiss = vi.fn();
+    const inline = vi.fn();
+    const completed = vi.fn();
+    let open!: (next: boolean) => void;
+    function Presenter() {
+      const [visible, setVisible] = useState(true);
+      open = setVisible;
+      const choose = (id: string) => {
+        requested(id);
+        setVisible(false);
+      };
+      return <HomeSectionOptionsSheet visible={visible} title="Home options" testID="home.testOptions" closesOnSelect={closesOnSelect}
+        sections={[{ id: "navigation", items: [
+          { id: "history", title: "Show hidden groups", testID: "home.testOptions.history", closesOnSelect: true, onPress: () => choose("history") },
+          { id: "refresh", title: "Refresh list", testID: "home.testOptions.refresh", onPress: () => choose("refresh") },
+          { id: "display", title: "Display mode", testID: "home.testOptions.display", closesOnSelect: false, onPress: inline },
+        ] }]}
+        onClose={() => { dismiss(); setVisible(false); }}
+        onClosed={completed}
+      />;
+    }
+    act(() => root.render(<Presenter />));
+    return {
+      requested, dismiss, completed, inline,
+      option: (id: string) => container.querySelector<HTMLButtonElement>('[data-testid="home.testOptions.' + id + '"]')!,
+      card: () => container.querySelector('[data-testid="home.testOptions"]'),
+      reopen: () => act(() => open(true)),
+      finish: async () => {
+        await act(async () => finishHide());
+        flushFrames();
+      },
+    };
+  }
+
+  it("makes retained options inert as soon as Android Back or drag starts the exit", async () => {
+    const menu = mountOptions();
+    const earlierPress = native.optionPress.get("home.testOptions.refresh")!;
+    act(() => {
+      native.props.onDismissRequest();
+      earlierPress();
+      native.props.onDismissRequest();
+    });
+    expect(menu.card()).not.toBeNull();
+    expect(menu.completed).not.toHaveBeenCalled();
+    act(() => {
+      menu.option("history").click();
+      earlierPress();
+    });
+    expect(menu.requested).not.toHaveBeenCalled();
+    expect(menu.dismiss).toHaveBeenCalledOnce();
+    expect(menu.option("history").disabled).toBe(true);
+    expect(menu.card()?.getAttribute("aria-hidden")).toBe("true");
+    expect(menu.card()?.getAttribute("data-pointer-events")).toBe("none");
+    await menu.finish();
+    expect(menu.card()).toBeNull();
+    expect(menu.completed).toHaveBeenCalledOnce();
+  });
+
+  it("preserves the first chosen action while the native sheet is still dismissing", async () => {
+    const menu = mountOptions();
+    const earlierPress = native.optionPress.get("home.testOptions.refresh")!;
+    act(() => menu.option("history").click());
+    expect(menu.requested).toHaveBeenCalledExactlyOnceWith("history");
+    expect(menu.completed).not.toHaveBeenCalled();
+    act(earlierPress);
+    expect(menu.requested).toHaveBeenCalledExactlyOnceWith("history");
+    await menu.finish();
+    expect(menu.completed).toHaveBeenCalledOnce();
+  });
+
+  it("consumes the first closing action before either selection can commit", async () => {
+    const menu = mountOptions();
+    const refresh = native.optionPress.get("home.testOptions.refresh")!;
+    const history = native.optionPress.get("home.testOptions.history")!;
+    act(() => {
+      refresh();
+      history();
+      native.props.onDismissRequest();
+    });
+    expect(menu.requested).toHaveBeenCalledExactlyOnceWith("refresh");
+    expect(menu.dismiss).not.toHaveBeenCalled();
+    expect(native.hide).toHaveBeenCalledOnce();
+    await menu.finish();
+    expect(menu.completed).toHaveBeenCalledOnce();
+  });
+
+  it("permits an inline row until an opt-in row starts closing the mixed menu", async () => {
+    const menu = mountOptions(false);
+    const display = native.optionPress.get("home.testOptions.display")!;
+    const history = native.optionPress.get("home.testOptions.history")!;
+    act(() => {
+      display();
+      display();
+      history();
+      display();
+    });
+    expect(menu.inline).toHaveBeenCalledTimes(2);
+    expect(menu.requested).toHaveBeenCalledExactlyOnceWith("history");
+    expect(native.hide).toHaveBeenCalledOnce();
+    await menu.finish();
+  });
+
+  it("lets the actual pinned options change both view and sort without closing", () => {
+    const view = vi.fn();
+    const sort = vi.fn();
+    act(() => root.render(<PinnedOptionsSheet visible pinnedView="text" pinnedSort="manual"
+      onChangeView={view} onChangeSort={sort} onClose={vi.fn()} />));
+    act(() => {
+      native.optionPress.get("home.pinnedOptions.view.card")?.();
+      native.optionPress.get("home.pinnedOptions.sort.activity")?.();
+    });
+    expect(view).toHaveBeenCalledExactlyOnceWith("card");
+    expect(sort).toHaveBeenCalledExactlyOnceWith("activity");
+    expect(native.hide).not.toHaveBeenCalled();
+  });
+
+  it("does not reuse the previous menu token when its target is explicitly replaced", () => {
+    const selected = vi.fn();
+    const show = (target: { title: string }) => act(() => root.render(
+      <HomeSectionOptionsSheet visible title={target.title} presentationKey={target} onClose={vi.fn()}
+        sections={[{ id: "project", items: [{
+          id: "open", title: "Open", testID: "open", onPress: () => selected(target.title),
+        }] }]} />,
+    ));
+    show({ title: "Previous" });
+    const oldPress = native.optionPress.get("open")!;
+    show({ title: "Current" });
+    act(() => {
+      oldPress();
+      native.optionPress.get("open")!();
+    });
+    expect(selected).toHaveBeenCalledExactlyOnceWith("Current");
+  });
+
+  it("accepts a newly opened menu action but not queued activation from the old presentation", async () => {
+    const menu = mountOptions();
+    const oldPress = native.optionPress.get("home.testOptions.history")!;
+    act(() => native.props.onDismissRequest());
+    menu.reopen();
+    await menu.finish();
+    expect(menu.completed).not.toHaveBeenCalled();
+    expect(menu.option("refresh").disabled).toBe(false);
+    act(oldPress);
+    expect(menu.requested).not.toHaveBeenCalled();
+    act(() => menu.option("refresh").click());
+    expect(menu.requested).toHaveBeenCalledExactlyOnceWith("refresh");
+    await menu.finish();
+    expect(menu.completed).toHaveBeenCalledOnce();
+  });
 });

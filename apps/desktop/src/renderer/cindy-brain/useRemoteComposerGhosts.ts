@@ -19,22 +19,72 @@ import {
 
 const EMPTY: GhostComposerEntry[] = [];
 
-/**
- * The remote catalog used to carry every plugin icon inline (~1 MB) on every read.
- * New hosts tag each icon (`iconRef`) and skip the icons this controller reports
- * holding, so after the first read a catalog is a few KB; old hosts ignore the
- * request option and keep sending icons inline, which are used as before.
- * Icons are content-tagged, so a cached copy never goes stale.
- */
 const MAX_CACHED_ICONS = 256;
+let iconOwnerId: string | null = null;
 const iconsByRef = new Map<string, string>();
-/** Icon tags each host's latest catalog referenced; reported back as already held. */
 const iconRefsByDevice = new Map<string, string[]>();
+const persistedIconRefsByDevice = new Map<string, Set<string>>();
+const hydratedIconDevices = new Set<string>();
+const hydratingIconDevices = new Map<string, Promise<void>>();
+
+function ensureIconOwnerScope(ownerId: string | null): void {
+  if (iconOwnerId === ownerId) return;
+  iconOwnerId = ownerId;
+  iconsByRef.clear();
+  iconRefsByDevice.clear();
+  persistedIconRefsByDevice.clear();
+  hydratedIconDevices.clear();
+  hydratingIconDevices.clear();
+}
 
 function rememberIcon(ref: string, dataUrl: string): void {
   iconsByRef.delete(ref);
   iconsByRef.set(ref, dataUrl);
   while (iconsByRef.size > MAX_CACHED_ICONS) iconsByRef.delete(iconsByRef.keys().next().value!);
+}
+
+async function hydratePersistedIcons(deviceId: string): Promise<void> {
+  const owner = getDataOwnerGeneration();
+  ensureIconOwnerScope(owner.dataOwnerId);
+  if (hydratedIconDevices.has(deviceId)) return;
+  const getter = window.electronAPI?.deviceLink?.mirrorCache?.getPluginIcons;
+  if (typeof getter !== 'function') {
+    hydratedIconDevices.add(deviceId);
+    return;
+  }
+  const existing = hydratingIconDevices.get(deviceId);
+  if (existing) return existing;
+  const task = Promise.resolve(getter(deviceId))
+    .then((saved) => {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      ensureIconOwnerScope(owner.dataOwnerId);
+      if (saved && typeof saved === 'object') {
+        const savedIcons = saved.icons && typeof saved.icons === 'object' ? saved.icons : {};
+        for (const [ref, dataUrl] of Object.entries(savedIcons)) {
+          if (typeof dataUrl === 'string' && dataUrl) rememberIcon(ref, dataUrl);
+        }
+        if (Array.isArray(saved.refs) && saved.refs.length > 0) {
+          const validSavedRefs = saved.refs.filter(
+            (ref): ref is string => typeof ref === 'string' && iconsByRef.has(ref),
+          );
+          if (!iconRefsByDevice.has(deviceId)) {
+            iconRefsByDevice.set(deviceId, validSavedRefs);
+          }
+          const persisted = persistedIconRefsByDevice.get(deviceId) ?? new Set<string>();
+          for (const ref of validSavedRefs) persisted.add(ref);
+          persistedIconRefsByDevice.set(deviceId, persisted);
+        }
+      }
+      hydratedIconDevices.add(deviceId);
+    })
+    .catch(() => {
+      if (isDataOwnerGenerationCurrent(owner)) hydratedIconDevices.add(deviceId);
+    })
+    .finally(() => {
+      if (hydratingIconDevices.get(deviceId) === task) hydratingIconDevices.delete(deviceId);
+    });
+  hydratingIconDevices.set(deviceId, task);
+  return task;
 }
 
 function catalogOptions(deviceId: string): GhostComposerListOptions {
@@ -44,47 +94,61 @@ function catalogOptions(deviceId: string): GhostComposerListOptions {
   return { iconRefs: 1, ...(knownIcons.length ? { knownIcons } : {}) };
 }
 
-/** Fills omitted icons from the cache; an icon the host could not fit stays generic. */
 function resolveCatalogIcons(deviceId: string, ghosts: GhostComposerEntry[]): GhostComposerEntry[] {
   const refs: string[] = [];
+  const newlyReceived: Record<string, string> = {};
   const resolved = ghosts.map((entry) => {
     if (!entry.iconRef) return entry;
     refs.push(entry.iconRef);
     if (entry.iconDataUrl) {
       rememberIcon(entry.iconRef, entry.iconDataUrl);
+      newlyReceived[entry.iconRef] = entry.iconDataUrl;
       return entry;
     }
     const cached = iconsByRef.get(entry.iconRef);
     return cached ? { ...entry, iconDataUrl: cached } : entry;
   });
-  iconRefsByDevice.set(deviceId, [...new Set(refs)]);
+  const uniqueRefs = [...new Set(refs)];
+  iconRefsByDevice.set(deviceId, uniqueRefs);
+  const putter = window.electronAPI?.deviceLink?.mirrorCache?.putPluginIcons;
+  const persisted = persistedIconRefsByDevice.get(deviceId);
+  const hasNewIcons = Object.keys(newlyReceived).length > 0;
+  const hasUnpersistedRef = uniqueRefs.some((ref) => !persisted?.has(ref));
+  if (typeof putter === 'function' && (hasNewIcons || hasUnpersistedRef)) {
+    const nextPersisted = persisted ?? new Set<string>();
+    const newlyTracked = uniqueRefs.filter((ref) => !nextPersisted.has(ref));
+    for (const ref of newlyTracked) nextPersisted.add(ref);
+    persistedIconRefsByDevice.set(deviceId, nextPersisted);
+    void Promise.resolve(putter(deviceId, uniqueRefs, newlyReceived)).catch(() => {
+      for (const ref of newlyTracked) nextPersisted.delete(ref);
+    });
+  }
   return resolved;
 }
 
-/**
- * Every remote composer mount used to read the catalog again (twice: the mount and
- * its first "connected" epoch).
- * Composers share one copy per device and directory. Mounting reuses a copy younger
- * than CATALOG_REUSE_MS; opening the menu or reconnecting re-reads one older than
- * CATALOG_SOFT_REFRESH_MS; a host plugin change ("plugins" push) or a retry always
- * re-reads.
- */
+export function __resetRemoteComposerGhostsCacheForTests(): void {
+  iconOwnerId = null;
+  iconsByRef.clear();
+  iconRefsByDevice.clear();
+  persistedIconRefsByDevice.clear();
+  hydratedIconDevices.clear();
+  hydratingIconDevices.clear();
+  catalogs.clear();
+  inflight.clear();
+  deviceGenerations.clear();
+}
+
 const CATALOG_REUSE_MS = 5 * 60_000;
 const CATALOG_SOFT_REFRESH_MS = 60_000;
 const MAX_CACHED_CATALOGS = 8;
 
 const catalogs = new Map<string, { ghosts: GhostComposerEntry[]; at: number }>();
 const inflight = new Map<string, { generation: number; request: Promise<GhostComposerEntry[]> }>();
-/** Bumped by a host plugin change; reads started before it neither return nor cache. */
 const deviceGenerations = new Map<string, number>();
 const invalidationListeners = new Set<(deviceId: string) => void>();
 let invalidationInstalled = false;
 const STALE_CATALOG = new Error('Stale remote plugin catalog');
 
-/**
- * One listener for the cache's lifetime, not per composer: a copy kept after its
- * composer unmounted must still be dropped when that computer's plugins change.
- */
 function ensureInvalidationListener(): void {
   if (invalidationInstalled) return;
   const subscribe = window.electronAPI.deviceLink.onRemotePush;
@@ -98,7 +162,6 @@ function ensureInvalidationListener(): void {
     )
       return;
     deviceGenerations.set(push.deviceId, (deviceGenerations.get(push.deviceId) ?? 0) + 1);
-    // Every directory's copy for this device is stale.
     for (const cachedKey of [...catalogs.keys()]) {
       if ((JSON.parse(cachedKey) as unknown[])[2] === push.deviceId) catalogs.delete(cachedKey);
     }
@@ -111,14 +174,29 @@ function loadCatalog(key: string, deviceId: string, workingDir: string | null | 
   const pending = inflight.get(key);
   if (pending?.generation === generation) return pending.request;
   const capturedOwner = getDataOwnerGeneration();
-  const request = window.electronAPI.deviceLink
-    .invoke(deviceId, GHOST_COMPOSER_LIST_CHANNEL, [workingDir ?? '', catalogOptions(deviceId)])
+  ensureIconOwnerScope(capturedOwner.dataOwnerId);
+  const invokeCatalog = () =>
+    window.electronAPI.deviceLink.invoke(deviceId, GHOST_COMPOSER_LIST_CHANNEL, [
+      workingDir ?? '',
+      catalogOptions(deviceId),
+    ]);
+  const hasPersistedGetter =
+    typeof window.electronAPI?.deviceLink?.mirrorCache?.getPluginIcons === 'function' &&
+    !hydratedIconDevices.has(deviceId);
+  const rawPromise = hasPersistedGetter
+    ? hydratePersistedIcons(deviceId).then(() => {
+        if (!isDataOwnerGenerationCurrent(capturedOwner)) return [];
+        if ((deviceGenerations.get(deviceId) ?? 0) !== generation) throw STALE_CATALOG;
+        return invokeCatalog();
+      })
+    : invokeCatalog();
+  const request = rawPromise
     .then((raw) => {
       const result = ghostComposerListSchema.safeParse(raw);
       if (!result.success) throw new Error('Invalid remote plugin catalog');
-      // A plugin change after this read started: a newer read replaces it.
       if ((deviceGenerations.get(deviceId) ?? 0) !== generation) throw STALE_CATALOG;
       if (!isDataOwnerGenerationCurrent(capturedOwner)) return result.data;
+      ensureIconOwnerScope(capturedOwner.dataOwnerId);
       const ghosts = resolveCatalogIcons(deviceId, result.data);
       catalogs.delete(key);
       catalogs.set(key, { ghosts, at: Date.now() });
@@ -132,7 +210,6 @@ function loadCatalog(key: string, deviceId: string, workingDir: string | null | 
   return request;
 }
 
-/** Async device/workdir-scoped catalog; opening the menu never awaits this read. */
 export function useRemoteComposerGhosts(
   deviceId: string | null | undefined,
   workingDir: string | null | undefined,
@@ -148,8 +225,6 @@ export function useRemoteComposerGhosts(
     ghosts: GhostComposerEntry[];
     failed: boolean;
   }>();
-  // `force` re-reads regardless of age (retry, host plugin change); otherwise a menu
-  // open only re-reads a copy older than CATALOG_SOFT_REFRESH_MS.
   const [refresh, setRefresh] = useState({ count: 0, force: false });
   const reload = useCallback(() => setRefresh((value) => ({ count: value.count + 1, force: true })), []);
 
@@ -195,9 +270,7 @@ export function useRemoteComposerGhosts(
         if (current()) setSnapshot({ key, ghosts, failed: false });
       })
       .catch((error: unknown) => {
-        // The plugin change that made it stale already started a fresh read.
         if (error === STALE_CATALOG) return;
-        // Old hosts may reject the channel. Never substitute the controller's catalog.
         if (current()) setSnapshot({ key, ghosts: EMPTY, failed: true });
       });
     return () => {

@@ -1,8 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { pickMobileMailAttachment } from '../plugins/mobileMailAttachment';
 
-// This native picker/upload handoff is separate from the card component: test
-// cancellation, size admission and cleanup without loading a renderer or Expo.
 const h = vi.hoisted(() => ({ pick: vi.fn(), info: vi.fn(), remove: vi.fn(), upload: vi.fn(), discard: vi.fn() }));
 vi.mock('expo-document-picker', () => ({ getDocumentAsync: h.pick }));
 vi.mock('expo-file-system/legacy', () => ({ getInfoAsync: h.info, deleteAsync: h.remove }));

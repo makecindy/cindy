@@ -1,4 +1,5 @@
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
+import { resolveProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -6,11 +7,13 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
-import { describe, expect, it, vi } from 'vitest';
-import { getMobileAuthOwner } from '../auth/authOwnerGeneration';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getMobileAuthOwner, setMobileAuthOwner } from '../auth/authOwnerGeneration';
+import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
+import { setActiveSelfHostedRelay } from '../device-link/selfHostedRelayRouting';
+import { captureSideChatsCacheScope, getCachedSideChats, putCachedSideChats, sideChatsCache } from '../session/sideChatsCache';
 import { useSideChatCount } from '../session/useSideChatCount';
-import { summarizeSessionOverview } from '../session/sessionOverview';
-import { projectMobileSessionActions } from '../session/sessionActionProjection';
+import { shortcutTestId } from '../session/taskShortcuts';
 import { sessionNavigationTitleMaxWidth } from '../platform/chrome/navigationTitleWidth';
 import type { RemoteSession } from '../session/types';
 
@@ -34,9 +37,6 @@ vi.mock('expo-router', () => ({ useFocusEffect: (callback: () => (() => void) | 
   React.useEffect(() => focused ? callback() : undefined, [focused, callback]);
 } }));
 
-// Unit: new picker lifecycle. A native close callback arrives after visible=false;
-// selection must survive that render, but not a reopen or a different task's load.
-// Execute production hooks; only native presentation and theme are substituted.
 const source = ts.createSourceFile('SideChatsSheet.tsx', readFileSync(resolve(process.cwd(), 'src/session/SideChatsSheet.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const component = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'SideChatsSheet');
 if (!component) throw new Error('SideChatsSheet production component is missing');
@@ -44,9 +44,14 @@ const sheet = { props: null as any };
 const native = ({ children }: any) => <div>{children}</div>;
 const translate = (key: string) => key;
 const bindings = {
+  sideChatsCache, useLayoutEffect: React.useLayoutEffect,
   React, useCallback: React.useCallback, useEffect: React.useEffect, useMemo: React.useMemo,
   useRef: React.useRef, useState: React.useState, useTranslation: () => ({ t: translate }),
   View: native, Text: native, ActivityIndicator: () => null, Platform: { OS: 'android' },
+  Pressable: ({ children, testID, disabled, onPress, accessibilityLabel }: any) => (
+    <button data-testid={testID} aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>{children}</button>
+  ),
+  X: () => null, iconSize: { sm: 16 }, iconStroke: { regular: 1.5 }, radius: { container: 12 },
   useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}), makeStyles: () => ({}),
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }), useWindowDimensions: () => ({ height: 800 }),
   computeContextSheetSnapHeights: () => ({}), SheetSurface: native,
@@ -61,23 +66,13 @@ const Picker = new Function(...Object.keys(bindings), compiled)(...Object.values
 const main = { id: 'main', status: 'active' };
 const child = { id: 'child', source: 'side-chat', parentSessionId: main.id, status: 'active' };
 
-// PR #6529 CI regression: the old guard required an exact Worker-only predicate,
-// so adding side chats failed CI even though the header behaved correctly.
-// Existing picker tests do not render the header. Unit tier: execute the real
-// action projection, header and buttons; substitute platform/title rendering. The minimal
-// matrix is an ordinary task, a Worker and a side chat with a working directory.
-// Both native-title branches must receive detailsOnly; Android must hide the
-// desktop/files buttons while keeping the details action usable.
 const headerSource = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const headerFunctions = ['SessionHeaderBar', 'SessionHeaderIconButton', 'sessionHeaderActionIcon'];
+const headerFunctions = ['SessionHeaderBar', 'SessionHeaderIconButton'];
 const headerCode = headerFunctions.map(name => {
   const node = headerSource.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
   if (!node) throw new Error(`Missing production component: ${name}`);
   return node.getText(headerSource);
 }).join('\n');
-const actionIds = headerSource.statements.find(node => ts.isVariableStatement(node)
-  && node.declarationList.declarations.some(declaration => declaration.name.getText(headerSource) === 'SESSION_ACTION_TEST_IDS'));
-if (!actionIds) throw new Error('Missing header action IDs');
 const headerPlatform = { OS: 'android' };
 const icon = () => null;
 const nativeActions = vi.fn((_props: unknown) => null);
@@ -85,16 +80,17 @@ const nativeTitle = vi.fn((_props: unknown) => null);
 const toolbar = Object.assign(native, { View: native });
 const headerBindings = {
   sessionNavigationTitleMaxWidth,
-  ...bindings, isSharedTaskPeer: () => false, useRemoteProjectAliases: () => new Map(), projectDirectoryName: (s: string) => s.split("/").pop(), deviceDisplayName: () => "PC", ProjectSettingsSheet: icon, sessionProjectDirectory, ProjectPickerIcon: icon, MessagesSquare: icon, summarizeSessionOverview, projectMobileSessionActions, Platform: headerPlatform,
+  resolveProjectNotificationsMuted,
+  ...bindings, isSharedTaskPeer: () => false, useRemoteProjectAliases: () => new Map(), projectDirectoryName: (s: string) => s.split("/").pop(), deviceDisplayName: () => "PC", ProjectSettingsSheet: icon, sessionProjectDirectory, ProjectPickerIcon: icon, MessagesSquare: icon, shortcutTestId, taskShortcutIcon: () => icon, Platform: headerPlatform,
   Pressable: native,
   useAdaptiveWindow: () => ({ width: 400, height: 800, insets: { top: 0, bottom: 0, left: 0, right: 0 } }),
   Stack: { Screen: () => null, Toolbar: toolbar },
   compactSessionHeaderNotice: () => null, useDoubleTap: () => undefined,
   useSystemNavigationBack: () => false, ScreenBackButton: () => null,
   SystemNavigationBack: () => null, SessionHeaderNativeBack: () => null,
+  SessionSidebarToggleButton: ({ collapsed, onPress, testID }: any) =>
+    <button data-testid={testID} data-collapsed={String(collapsed)} onClick={onPress} />,
   SessionHeaderNativeTitle: nativeTitle, SessionHeaderNativeActions: nativeActions,
-  // The extracted system header is exercised with the real iOS controls in
-  // SessionStackHeader.test.tsx; here the page's projection is the boundary.
   SessionStackHeader: (props: unknown) => { nativeTitle(props); return nativeActions(props); },
   TaskTagDots: () => null, QuietSyncIndicator: () => null,
   Monitor: icon, Folder: icon, List: icon, Search: icon, Ellipsis: icon,
@@ -102,21 +98,19 @@ const headerBindings = {
   RouteActionButton: ({ children, testID, onPress, disabled }: any) =>
     <button data-testid={testID} onClick={onPress} disabled={disabled}>{children}</button>,
 };
-const compiledHeader = ts.transpileModule(`${actionIds.getText(headerSource)}\n${headerCode}\nreturn SessionHeaderBar;`, {
+const compiledHeader = ts.transpileModule(`${headerCode}\nreturn SessionHeaderBar;`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
 }).outputText;
 const Header = new Function(...Object.keys(headerBindings), compiledHeader)(...Object.values(headerBindings));
 
 describe('Worker and side-chat task headers', () => {
-  // Replaces the old source-count assertion for title tags: both page branches
-  // must forward live tags/settings and remove tags after access is revoked.
   it.each([false, true])('keeps tags and their action current (system header: %s)', horizontalSystemHeader => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     headerPlatform.OS = 'ios';
     const root = createRoot(document.createElement('div'));
     const tags = [{ id: 'tag', name: 'Tag', color: 'red' }];
     const onOpenSettings = vi.fn();
-    const props = { horizontalSystemHeader, onOpenSettings, title: 'Task', messageCount: 1,
+    const props = { horizontalSystemHeader, onOpenSettings, title: 'Task', shortcuts: [],
       currentSession: { id: 'task', status: 'active', workingDir: '/repo', tags } };
     try {
       act(() => root.render(<Header {...props} />));
@@ -133,7 +127,7 @@ describe('Worker and side-chat task headers', () => {
     const host = document.createElement('div'), root = createRoot(host);
     const onOpenSettings = vi.fn();
     const props = { horizontalSystemHeader, onOpenSettings, title: 'Task', noticeOverride: '',
-      onOpenFiles: vi.fn(), onOpenRemoteDesktop: vi.fn(), messageCount: 1, pendingCount: 0, queueCount: 0 };
+      shortcuts: [{ id: 'desktop', icon: 'desktop', onPress: vi.fn() }, { id: 'files', icon: 'files', onPress: vi.fn() }], pendingCount: 0, queueCount: 0 };
     try {
       for (const kind of ['task', 'worker', 'side-chat'] as const) {
         const currentSession = { id: kind, status: 'active', workingDir: '/repo',
@@ -157,9 +151,136 @@ describe('Worker and side-chat task headers', () => {
 });
 
 describe('side chat picker', () => {
-  // Unit, PR #6529: generic task menus can archive a side chat. Previous picker
-  // cases only had active rows; an archived child must remain selectable while
-  // deleted/foreign children remain absent, including after the native close.
+  beforeEach(() => {
+    setMobileAuthOwner('picker');
+    sideChatsCache.clear();
+    return () => {
+      revokedDevicesStore.clearAll();
+      setActiveSelfHostedRelay(null);
+      setMobileAuthOwner(null);
+    };
+  });
+
+  function mountCachedPicker() {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement('div'), root = createRoot(host);
+    const maker = { listSideChats: vi.fn().mockResolvedValue([child]), getSession: vi.fn().mockResolvedValue(child) };
+    const readPending = vi.fn().mockResolvedValue([]);
+    const render = async (visible: boolean, remoteAvailable: boolean, device = 'pc', id = main.id) => act(async () => {
+      root.render(<Picker visible={visible} session={{ ...main, id, deviceLinkDeviceId: device }} maker={maker}
+        remoteAvailable={remoteAvailable} readPending={readPending} onClose={() => {}} onSelect={() => {}}
+        onCloseSideChat={async () => 'closed'} onCreate={async () => null} />);
+    });
+    const entries = () => Array.from(host.querySelectorAll('[data-testid^="session.sideChat.open."]'),
+      button => button.getAttribute('data-testid')!.slice('session.sideChat.open.'.length));
+    return { host, maker, readPending, render, entries, close: () => act(() => root.unmount()) };
+  }
+
+  it('keeps the last host rows when reopened offline until a successful empty refresh', async () => {
+    const ui = mountCachedPicker();
+    try {
+      await ui.render(true, true);
+      expect(ui.entries()).toEqual(['child']);
+      expect(ui.readPending).toHaveBeenLastCalledWith(expect.objectContaining({ id: main.id }), new Set(['child']));
+      await ui.render(false, true);
+      await ui.render(true, false);
+      expect(ui.entries()).toEqual(['child']);
+      expect(ui.host.textContent).toContain('session.sideChat.loadFailed');
+      expect(ui.host.querySelector('[data-testid="session.sideChat.close.child"]')).toBeNull();
+      expect(ui.maker.listSideChats).toHaveBeenCalledTimes(1);
+      expect(ui.maker.getSession).toHaveBeenCalledTimes(1);
+      expect(ui.readPending).toHaveBeenLastCalledWith(expect.anything(), new Set());
+      ui.maker.listSideChats.mockResolvedValue([]);
+      await ui.render(true, true);
+      expect(ui.entries()).toEqual([]);
+      expect(ui.host.textContent).toContain('session.sideChat.empty');
+      expect(getCachedSideChats('pc', main.id)?.rows).toEqual([]);
+      await ui.render(true, false);
+      expect(ui.entries()).toEqual([]);
+    } finally { ui.close(); }
+  });
+
+  it('merges live drafts while refreshing and after failure without confirming cached IDs or reviving discarded drafts', async () => {
+    const ui = mountCachedPicker();
+    const draft = { ...child, pendingLocalCreation: true };
+    try {
+      ui.readPending.mockResolvedValue([{ ...draft, id: 'discarded' }]);
+      await ui.render(true, true);
+      await ui.render(false, true);
+      ui.readPending.mockClear().mockResolvedValue([draft, { ...draft, id: 'live' }]);
+      let reject!: (error: Error) => void;
+      ui.maker.listSideChats.mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
+      await ui.render(true, true);
+      expect(ui.entries()).toEqual(['child', 'live']);
+      await act(async () => reject(new Error('TIMEOUT')));
+      expect(ui.host.textContent).toContain('session.sideChat.loadFailed');
+      expect(ui.entries()).toEqual(['child', 'live']);
+      await ui.render(true, false);
+      expect(ui.entries()).toEqual(['child', 'live']);
+      expect(ui.host.querySelector('[data-testid="session.sideChat.close.live"]')).not.toBeNull();
+      expect(ui.readPending.mock.calls.every(([, ids]) => ids.size === 0)).toBe(true);
+    } finally { ui.close(); }
+  });
+
+  it('keeps a draft confirmed in the device store but drops it after a successful empty count refresh', async () => {
+    const ui = mountCachedPicker();
+    const scope = captureSideChatsCacheScope('pc');
+    const ready = { ...child, deviceLinkDeviceId: 'pc' };
+    putCachedSideChats(scope, 'pc', main.id, { rows: [{ ...ready, pendingLocalCreation: true } as RemoteSession] });
+    summaryStore.rows = [ready];
+    try {
+      await ui.render(true, false);
+      expect(ui.entries()).toEqual(['child']);
+      expect(ui.host.querySelector('[data-testid="session.sideChat.close.child"]')).toBeNull();
+      await ui.render(false, false);
+      putCachedSideChats(scope, 'pc', main.id, { confirmedHostIds: [], count: 0 });
+      await ui.render(true, false);
+      expect(ui.entries()).toEqual([]);
+    } finally { summaryStore.rows = []; ui.close(); }
+  });
+
+  it('does not restore a row closed while its host refresh was in flight', async () => {
+    const ui = mountCachedPicker();
+    try {
+      await ui.render(true, true);
+      await ui.render(false, true);
+      let finish!: (rows: typeof child[]) => void;
+      ui.maker.listSideChats.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await ui.render(true, true);
+      await act(async () => ui.host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.close.child"]')!.click());
+      await act(async () => finish([child]));
+      expect(ui.entries()).toEqual([]);
+      expect(getCachedSideChats('pc', main.id)?.rows).toEqual([]);
+    } finally { ui.close(); }
+  });
+
+  it.each(['device', 'parent', 'account', 'relay', 'revocation'])('drops displayed and late rows after a change of %s', async change => {
+    const ui = mountCachedPicker();
+    try {
+      await ui.render(true, true);
+      let finish!: (rows: unknown[]) => void;
+      ui.readPending.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await ui.render(true, false);
+      expect(ui.entries()).toEqual(['child']);
+      if (change === 'device') await ui.render(true, false, 'other-pc');
+      if (change === 'parent') await ui.render(true, false, 'pc', 'other');
+      if (change === 'account') act(() => setMobileAuthOwner('other'));
+      if (change === 'relay') act(() => setActiveSelfHostedRelay({
+        relayId: 'new', name: 'new', baseUrl: 'https://relay.example', credential: null, signing: null,
+      }));
+      if (change === 'revocation') act(() => revokedDevicesStore.markRevoked('pc'));
+      expect(ui.entries()).toEqual([]);
+      await act(async () => finish([{ ...child, id: 'late', pendingLocalCreation: true }]));
+      expect(ui.entries()).toEqual([]);
+      if (change === 'revocation') {
+        act(() => revokedDevicesStore.clearRevoked('pc'));
+        await ui.render(false, false);
+        await ui.render(true, false);
+        expect(ui.entries()).toEqual([]);
+      }
+    } finally { ui.close(); }
+  });
+
   it('keeps archived children selectable and labels their status', async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const archived = { ...child, id: 'archived', status: 'archived' };
@@ -175,13 +296,49 @@ describe('side chat picker', () => {
       await render(true);
       const entry = host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.open.archived"]');
       expect(entry).not.toBeNull();
-      expect(entry?.textContent).toContain('session.menu.chipArchived');
+      expect(entry?.textContent).toContain(' \u00b7 session.menu.chipArchived');
       expect(host.querySelector('[data-testid="session.sideChat.open.deleted"]')).toBeNull();
       expect(host.querySelector('[data-testid="session.sideChat.open.other-parent"]')).toBeNull();
       act(() => entry!.click());
       await render(false);
       act(() => sheet.props.onClosed());
       expect(onSelect).toHaveBeenCalledExactlyOnceWith(archived);
+    } finally { act(() => root.unmount()); }
+  });
+
+  it.each([
+    { entry: 'offline parent', session: main, cachedParent: null, remoteAvailable: false, canRecover: true },
+    { entry: 'offline child with cached parent', session: child, cachedParent: main, remoteAvailable: false, canRecover: true },
+    { entry: 'offline child without cached parent', session: child, cachedParent: null, remoteAvailable: false, canRecover: false },
+    { entry: 'online child after host failure', session: child, cachedParent: main, remoteAvailable: true, canRecover: true },
+  ])('opens the picker from $entry without depending on a host reply', async ({ session, cachedParent, remoteAvailable, canRecover }) => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement('div'), root = createRoot(host);
+    const maker = {
+      listSideChats: vi.fn().mockRejectedValue(new Error('OFFLINE')),
+      getSession: vi.fn().mockRejectedValue(new Error('OFFLINE')),
+    };
+    const draft = { ...child, id: 'saved-draft', pendingLocalCreation: true };
+    const readPending = vi.fn(async () => [draft]);
+    const onClose = vi.fn(), onSelect = vi.fn();
+    try {
+      await act(async () => root.render(<Picker visible session={session} cachedParent={cachedParent}
+        maker={maker} remoteAvailable={remoteAvailable} onClose={onClose} onSelect={onSelect}
+        onCreate={async () => null} readPending={readPending} />));
+      const draftEntry = host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.open.saved-draft"]');
+      if (canRecover) {
+        expect(readPending).toHaveBeenCalledExactlyOnceWith(main, new Set());
+        act(() => draftEntry!.click());
+        expect(onClose).toHaveBeenCalledOnce();
+        act(() => sheet.props.onClosed());
+        expect(onSelect).toHaveBeenCalledExactlyOnceWith(draft);
+      } else {
+        expect(draftEntry).toBeNull();
+        expect(host.querySelector('[data-testid="session.sideChat.create"]')).toBeNull();
+        expect(readPending).not.toHaveBeenCalled();
+      }
+      expect(maker.listSideChats).toHaveBeenCalledTimes(remoteAvailable ? 1 : 0);
+      expect(maker.getSession).toHaveBeenCalledTimes(remoteAvailable ? 1 : 0);
     } finally { act(() => root.unmount()); }
   });
 
@@ -207,6 +364,24 @@ describe('side chat picker', () => {
     } finally { act(() => root.unmount()); }
   });
 
+  it('opens the new child while the existing follow-ups are still loading', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement('div'), root = createRoot(host);
+    let finish!: (rows: typeof child[]) => void;
+    const maker = { listSideChats: () => new Promise<typeof child[]>(resolve => { finish = resolve; }), getSession: vi.fn() };
+    const onCreate = vi.fn(async () => child), onSelect = vi.fn(), onClose = vi.fn();
+    try {
+      await act(async () => root.render(<Picker visible session={main} maker={maker} onClose={onClose} onSelect={onSelect} onCreate={onCreate} />));
+      const button = host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.create"]')!;
+      await act(async () => { button.click(); button.click(); });
+      expect(onCreate).toHaveBeenCalledExactlyOnceWith(main);
+      expect(onClose).toHaveBeenCalledOnce();
+      act(() => sheet.props.onClosed());
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith(child);
+      await act(async () => finish([]));
+    } finally { act(() => root.unmount()); }
+  });
+
   it('ignores a previous task list that completes after switching tasks', async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const host = document.createElement('div'), root = createRoot(host);
@@ -220,22 +395,457 @@ describe('side chat picker', () => {
       expect(host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.create"]')?.disabled).toBe(false);
     } finally { act(() => root.unmount()); }
   });
+
+  it('closes a non-current follow-up row in place and keeps the picker open', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const second = { ...child, id: 'child-2' };
+    const maker = {
+      listSideChats: vi.fn(async () => [child, second]),
+      getSession: vi.fn(async (id: string) => id === main.id ? main : id === child.id ? child : second),
+    };
+    const onClose = vi.fn();
+    const onCloseSideChat = vi.fn(async () => 'closed' as const);
+    const host = document.createElement('div'), root = createRoot(host);
+    try {
+      await act(async () => root.render(
+        <Picker visible session={main} maker={maker} onClose={onClose} onSelect={() => {}} onCreate={async () => null} onCloseSideChat={onCloseSideChat} />,
+      ));
+      expect(host.querySelector('[data-testid="session.sideChat.close.child"]')).not.toBeNull();
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.close.child"]')!.click());
+      expect(onCloseSideChat).toHaveBeenCalledExactlyOnceWith(child, undefined);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).toBeNull();
+      expect(host.querySelector('[data-testid="session.sideChat.open.child-2"]')).not.toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('lists only follow-ups to switch to when opened inside a side chat', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const maker = {
+      listSideChats: vi.fn(async () => [child]),
+      getSession: vi.fn(async (id: string) => id === main.id ? main : child),
+    };
+    const host = document.createElement('div'), root = createRoot(host);
+    const render = async (session: typeof main) => act(async () => root.render(
+      <Picker key={session.id} visible session={session} maker={maker} onClose={() => {}} onSelect={() => {}} onCreate={async () => null} />,
+    ));
+    const actionIds = () => [...host.querySelectorAll('[data-testid^="session.sideChat."]')]
+      .map(node => node.getAttribute('data-testid')).filter(id => id !== 'session.sideChat.sheet');
+    try {
+      await render(child);
+      expect(actionIds()).toEqual(['session.sideChat.open.child']);
+      await render(main);
+      expect(actionIds()).toEqual(['session.sideChat.create', 'session.sideChat.open.child']);
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('defers store removal until onClosed when closing the currently open side chat from the picker', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const maker = {
+      listSideChats: vi.fn(async () => [child]),
+      getSession: vi.fn(async (id: string) => id === main.id ? main : child),
+    };
+    const onClose = vi.fn();
+    const commitRemoval = vi.fn();
+    const onCloseSideChat = vi.fn(async (_row: unknown, opts?: { deferCommit?: (fn: () => void) => void }) => {
+      opts?.deferCommit?.(commitRemoval);
+      return 'closed' as const;
+    });
+    const host = document.createElement('div'), root = createRoot(host);
+    try {
+      await act(async () => root.render(
+        <Picker visible session={child} maker={maker} onClose={onClose} onSelect={() => {}} onCreate={async () => null} onCloseSideChat={onCloseSideChat} />,
+      ));
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')?.textContent)
+        .toContain(' \u00b7 session.sideChat.current');
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.close.child"]')!.click());
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(commitRemoval).not.toHaveBeenCalled();
+      act(() => sheet.props.onClosed());
+      expect(commitRemoval).toHaveBeenCalledOnce();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('keeps the row and shows closeFailed when closing a follow-up fails', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const maker = {
+      listSideChats: vi.fn(async () => [child]),
+      getSession: vi.fn(async (id: string) => id === main.id ? main : child),
+    };
+    const onCloseSideChat = vi.fn(async () => { throw new Error('NETWORK'); });
+    const host = document.createElement('div'), root = createRoot(host);
+    try {
+      await act(async () => root.render(
+        <Picker visible session={main} maker={maker} onClose={() => {}} onSelect={() => {}} onCreate={async () => null} onCloseSideChat={onCloseSideChat} />,
+      ));
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.close.child"]')!.click());
+      expect(host.textContent).toContain('session.sideChat.closeFailed');
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).not.toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('allows closing an offline pending draft directly from the picker', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const draft = { ...child, id: 'offline-draft', pendingLocalCreation: true };
+    const maker = {
+      listSideChats: vi.fn(),
+      getSession: vi.fn(),
+    };
+    const onCloseSideChat = vi.fn(async () => 'closed' as const);
+    const host = document.createElement('div'), root = createRoot(host);
+    try {
+      await act(async () => root.render(
+        <Picker visible session={main} maker={maker} remoteAvailable={false} readPending={async () => [draft]}
+          onClose={() => {}} onSelect={() => {}} onCreate={async () => null} onCloseSideChat={onCloseSideChat} />,
+      ));
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.close.offline-draft"]')!.click());
+      expect(onCloseSideChat).toHaveBeenCalledExactlyOnceWith(draft, undefined);
+      expect(host.querySelector('[data-testid="session.sideChat.open.offline-draft"]')).toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
+  it('preserves cached follow-ups when reopened offline and clears them once host confirms empty online', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    setMobileAuthOwner('acct-side-offline-cache', 'global');
+    sideChatsCache.clear();
+    const deviceMain = { ...main, deviceLinkDeviceId: 'device', canonicalDeviceId: 'device' };
+    const deviceChild = { ...child, deviceLinkDeviceId: 'device', canonicalDeviceId: 'device' };
+    const maker = {
+      listSideChats: vi.fn(async () => [deviceChild]),
+      getSession: vi.fn(async (id: string) => (id === deviceMain.id ? deviceMain : deviceChild)),
+    };
+    const readPending = vi.fn(async (): Promise<RemoteSession[]> => []);
+    const onCloseSideChat = vi.fn(async () => 'closed' as const);
+    const host = document.createElement('div');
+    let root = createRoot(host);
+    const renderSheet = async (visible: boolean, remoteAvailable: boolean) => act(async () => {
+      root.render(
+        <Picker
+          visible={visible}
+          session={deviceMain}
+          maker={maker}
+          remoteAvailable={remoteAvailable}
+          readPending={readPending}
+          onClose={() => {}}
+          onSelect={() => {}}
+          onCreate={async () => null}
+          onCloseSideChat={onCloseSideChat}
+        />,
+      );
+    });
+    try {
+      await renderSheet(true, true);
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).not.toBeNull();
+      expect(getCachedSideChats('device', 'main')?.rows.map(row => row.id)).toEqual(['child']);
+
+      await renderSheet(false, true);
+      await renderSheet(true, false);
+      expect(host.textContent).toContain('session.sideChat.loadFailed');
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="session.sideChat.close.child"]')).toBeNull();
+      expect(maker.listSideChats).toHaveBeenCalledTimes(1);
+
+      act(() => root.unmount());
+      root = createRoot(host);
+      await renderSheet(true, false);
+      expect(host.textContent).toContain('session.sideChat.loadFailed');
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).not.toBeNull();
+      expect(maker.listSideChats).toHaveBeenCalledTimes(1);
+
+      maker.listSideChats.mockResolvedValue([]);
+      await renderSheet(true, true);
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).toBeNull();
+      expect(getCachedSideChats('device', 'main')?.rows).toEqual([]);
+    } finally {
+      sideChatsCache.clear();
+      setMobileAuthOwner(null);
+      act(() => root.unmount());
+    }
+  });
+
+  it('merges cached host rows with offline pending drafts and drops discarded drafts on offline or failed reload', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    setMobileAuthOwner('acct-side-offline-merge', 'global');
+    sideChatsCache.clear();
+    const deviceMain = { ...main, deviceLinkDeviceId: 'device', canonicalDeviceId: 'device' };
+    const deviceChild = { ...child, deviceLinkDeviceId: 'device', canonicalDeviceId: 'device' };
+    const draft = { ...deviceChild, id: 'saved-draft', pendingLocalCreation: true };
+    const duplicateOfHost = { ...deviceChild, pendingLocalCreation: true };
+    putCachedSideChats(captureSideChatsCacheScope(), 'device', 'main', {
+      rows: [deviceChild as unknown as RemoteSession],
+      parent: deviceMain as unknown as RemoteSession,
+      count: 1,
+    });
+    const maker = {
+      listSideChats: vi.fn().mockRejectedValue(new Error('OFFLINE')),
+      getSession: vi.fn().mockRejectedValue(new Error('OFFLINE')),
+    };
+    const readPending = vi.fn(async () => [duplicateOfHost, draft]);
+    const onCloseSideChat = vi.fn(async () => 'closed' as const);
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    const renderSheet = async (visible: boolean, remoteAvailable: boolean) => act(async () => {
+      root.render(
+        <Picker
+          visible={visible}
+          session={deviceMain}
+          maker={maker}
+          remoteAvailable={remoteAvailable}
+          readPending={readPending}
+          onClose={() => {}}
+          onSelect={() => {}}
+          onCreate={async () => null}
+          onCloseSideChat={onCloseSideChat}
+        />,
+      );
+    });
+    try {
+      await renderSheet(true, false);
+      expect(host.querySelectorAll('[data-testid="session.sideChat.open.child"]')).toHaveLength(1);
+      expect(host.querySelector('[data-testid="session.sideChat.close.child"]')).toBeNull();
+      expect(host.querySelector('[data-testid="session.sideChat.open.saved-draft"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="session.sideChat.close.saved-draft"]')).not.toBeNull();
+      expect(readPending).toHaveBeenLastCalledWith(deviceMain, new Set());
+
+      readPending.mockResolvedValue([]);
+      await renderSheet(false, false);
+      await renderSheet(true, false);
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="session.sideChat.open.saved-draft"]')).toBeNull();
+
+      readPending.mockResolvedValue([draft]);
+      await renderSheet(true, true);
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="session.sideChat.open.saved-draft"]')).not.toBeNull();
+      expect(maker.listSideChats).toHaveBeenCalledTimes(1);
+    } finally {
+      sideChatsCache.clear();
+      setMobileAuthOwner(null);
+      act(() => root.unmount());
+    }
+  });
+
+  it('keeps an optimistically created side chat confirmed via confirmedHostIds when reopened offline or on list failure', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    setMobileAuthOwner('acct-side-optimistic-confirmed', 'global');
+    sideChatsCache.clear();
+    const deviceMain = { ...main, deviceLinkDeviceId: 'device', canonicalDeviceId: 'device' };
+    const optimisticPreview = { ...child, id: 'opt-child', deviceLinkDeviceId: 'device', canonicalDeviceId: 'device', pendingLocalCreation: true };
+    putCachedSideChats(captureSideChatsCacheScope(), 'device', 'main', {
+      rows: [optimisticPreview as unknown as RemoteSession],
+      parent: deviceMain as unknown as RemoteSession,
+      confirmedHostIds: ['opt-child'],
+      count: 1,
+    });
+    const maker = {
+      listSideChats: vi.fn().mockRejectedValue(new Error('OFFLINE')),
+      getSession: vi.fn().mockRejectedValue(new Error('OFFLINE')),
+    };
+    const readPending = vi.fn(async (): Promise<RemoteSession[]> => []);
+    const onCloseSideChat = vi.fn(async () => 'closed' as const);
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    const renderSheet = async (remoteAvailable: boolean) => act(async () => {
+      root.render(
+        <Picker
+          visible
+          session={deviceMain}
+          maker={maker}
+          remoteAvailable={remoteAvailable}
+          readPending={readPending}
+          onClose={() => {}}
+          onSelect={() => {}}
+          onCreate={async () => null}
+          onCloseSideChat={onCloseSideChat}
+        />,
+      );
+    });
+    try {
+      await renderSheet(false);
+      expect(host.querySelector('[data-testid="session.sideChat.open.opt-child"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="session.sideChat.close.opt-child"]')).toBeNull();
+
+      await renderSheet(true);
+      expect(host.querySelector('[data-testid="session.sideChat.open.opt-child"]')).not.toBeNull();
+      expect(maker.listSideChats).toHaveBeenCalledTimes(1);
+    } finally {
+      sideChatsCache.clear();
+      setMobileAuthOwner(null);
+      act(() => root.unmount());
+    }
+  });
+
+  it('reconciles live cache confirmations completed during a failing reload before pruning pending rows', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    setMobileAuthOwner('acct-side-midflight-confirm', 'global');
+    sideChatsCache.clear();
+    const deviceMain = { ...main, deviceLinkDeviceId: 'device', canonicalDeviceId: 'device' };
+    const optimisticPreview = { ...child, id: 'opt-race', deviceLinkDeviceId: 'device', canonicalDeviceId: 'device', pendingLocalCreation: true };
+    const confirmedRow = { ...child, id: 'opt-race', deviceLinkDeviceId: 'device', canonicalDeviceId: 'device' };
+    const scope = captureSideChatsCacheScope();
+    putCachedSideChats(scope, 'device', 'main', {
+      rows: [optimisticPreview as unknown as RemoteSession],
+      parent: deviceMain as unknown as RemoteSession,
+      count: 1,
+    });
+    let rejectList!: (err: Error) => void;
+    const maker = {
+      listSideChats: vi.fn(() => new Promise<Array<{ id: string }>>((_resolve, reject) => { rejectList = reject; })),
+      getSession: vi.fn(async () => deviceMain),
+    };
+    const readPending = vi.fn(async (): Promise<RemoteSession[]> => []);
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(
+          <Picker
+            visible
+            session={deviceMain}
+            maker={maker}
+            remoteAvailable
+            readPending={readPending}
+            onClose={() => {}}
+            onSelect={() => {}}
+            onCreate={async () => null}
+          />,
+        );
+      });
+      sideChatsCache.upsertRow('device', 'main', confirmedRow as unknown as RemoteSession, scope);
+      await act(async () => {
+        rejectList(new Error('TIMEOUT'));
+      });
+      expect(host.querySelector('[data-testid="session.sideChat.open.opt-race"]')).not.toBeNull();
+    } finally {
+      sideChatsCache.clear();
+      setMobileAuthOwner(null);
+      act(() => root.unmount());
+    }
+  });
+
+  it('does not resurrect a row closed mid-flight when the background reload fails', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    setMobileAuthOwner('acct-side-midflight-close', 'global');
+    sideChatsCache.clear();
+    const deviceMain = { ...main, deviceLinkDeviceId: 'device', canonicalDeviceId: 'device' };
+    const first = { ...child, id: 'child-1', deviceLinkDeviceId: 'device', canonicalDeviceId: 'device' };
+    const second = { ...child, id: 'child-2', deviceLinkDeviceId: 'device', canonicalDeviceId: 'device' };
+    putCachedSideChats(captureSideChatsCacheScope(), 'device', 'main', {
+      rows: [first as unknown as RemoteSession, second as unknown as RemoteSession],
+      parent: deviceMain as unknown as RemoteSession,
+      confirmedHostIds: ['child-1', 'child-2'],
+      count: 2,
+    });
+    let rejectList!: (err: Error) => void;
+    const maker = {
+      listSideChats: vi.fn(() => new Promise<Array<{ id: string }>>((_resolve, reject) => { rejectList = reject; })),
+      getSession: vi.fn(async () => deviceMain),
+    };
+    const onCloseSideChat = vi.fn(async () => 'closed' as const);
+    const readPending = vi.fn(async (): Promise<RemoteSession[]> => []);
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(
+          <Picker
+            visible
+            session={deviceMain}
+            maker={maker}
+            remoteAvailable
+            readPending={readPending}
+            onClose={() => {}}
+            onSelect={() => {}}
+            onCreate={async () => null}
+            onCloseSideChat={onCloseSideChat}
+          />,
+        );
+      });
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.close.child-1"]')!.click());
+      expect(host.querySelector('[data-testid="session.sideChat.open.child-1"]')).toBeNull();
+      expect(host.querySelector('[data-testid="session.sideChat.open.child-2"]')).not.toBeNull();
+
+      await act(async () => {
+        rejectList(new Error('TIMEOUT'));
+      });
+      expect(host.querySelector('[data-testid="session.sideChat.open.child-1"]')).toBeNull();
+      expect(host.querySelector('[data-testid="session.sideChat.open.child-2"]')).not.toBeNull();
+    } finally {
+      sideChatsCache.clear();
+      setMobileAuthOwner(null);
+      act(() => root.unmount());
+    }
+  });
+
+  it('ignores stale reload reconciliation after an auth owner switch mid-flight', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    setMobileAuthOwner('acct-side-owner-a', 'global');
+    sideChatsCache.clear();
+    const deviceMain = { ...main, deviceLinkDeviceId: 'device', canonicalDeviceId: 'device' };
+    const ownerARow = { ...child, id: 'owner-a-child', deviceLinkDeviceId: 'device', canonicalDeviceId: 'device' };
+    const ownerBRow = { ...child, id: 'owner-b-child', deviceLinkDeviceId: 'device', canonicalDeviceId: 'device' };
+    putCachedSideChats(captureSideChatsCacheScope(), 'device', 'main', {
+      rows: [ownerARow as unknown as RemoteSession],
+      parent: deviceMain as unknown as RemoteSession,
+      confirmedHostIds: ['owner-a-child'],
+      count: 1,
+    });
+    let rejectList!: (err: Error) => void;
+    const maker = {
+      listSideChats: vi.fn(() => new Promise<Array<{ id: string }>>((_resolve, reject) => { rejectList = reject; })),
+      getSession: vi.fn(async () => deviceMain),
+    };
+    const readPending = vi.fn(async (): Promise<RemoteSession[]> => []);
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(
+          <Picker
+            visible
+            session={deviceMain}
+            maker={maker}
+            remoteAvailable
+            readPending={readPending}
+            onClose={() => {}}
+            onSelect={() => {}}
+            onCreate={async () => null}
+          />,
+        );
+      });
+      setMobileAuthOwner('acct-side-owner-b', 'global');
+      putCachedSideChats(captureSideChatsCacheScope(), 'device', 'main', {
+        rows: [ownerBRow as unknown as RemoteSession],
+        parent: deviceMain as unknown as RemoteSession,
+        confirmedHostIds: ['owner-b-child'],
+        count: 1,
+      });
+      await act(async () => {
+        rejectList(new Error('DISCONNECTED'));
+      });
+      expect(host.querySelector('[data-testid="session.sideChat.open.owner-b-child"]')).toBeNull();
+    } finally {
+      sideChatsCache.clear();
+      setMobileAuthOwner(null);
+      act(() => root.unmount());
+    }
+  });
 });
 
-// Unit: the low-frequency summary must reflect the host list (including unseen
-// children), disappear after the last deletion, and never leak a late count to
-// a different task. Picker-only coverage above does not exercise this query.
 describe('side chat summary count', () => {
-  function mount(maker: Parameters<typeof useSideChatCount>[0]['maker']) {
+  function mount(
+    maker: Parameters<typeof useSideChatCount>[0]['maker'],
+    readPendingIds?: Parameters<typeof useSideChatCount>[0]['readPendingIds'],
+    subscribePending?: Parameters<typeof useSideChatCount>[0]['subscribePending'],
+  ) {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     summaryStore.rows = [];
     const host = document.createElement('div'), root = createRoot(host);
-    const Probe = (props: { sessionId: string; enabled: boolean; refreshKey: string }) =>
-      <output>{useSideChatCount({ ...props, deviceId: 'device', maker, owner: getMobileAuthOwner() })}</output>;
+    const Probe = (props: { sessionId: string; enabled: boolean; remoteAvailable: boolean; refreshKey: string }) =>
+      <output>{useSideChatCount({ ...props, deviceId: 'device', maker, owner: getMobileAuthOwner(), readPendingIds, subscribePending })}</output>;
     return {
       count: () => Number(host.textContent),
-      render: async ({ sessionId = 'main', enabled = true, focused = true, refreshKey = '' } = {}) => act(async () => {
-        root.render(<Focus.Provider value={focused}><Probe sessionId={sessionId} enabled={enabled} refreshKey={refreshKey} /></Focus.Provider>);
+      render: async ({ sessionId = 'main', enabled = true, remoteAvailable = true, focused = true, refreshKey = '' } = {}) => act(async () => {
+        root.render(<Focus.Provider value={focused}><Probe sessionId={sessionId} enabled={enabled} remoteAvailable={remoteAvailable} refreshKey={refreshKey} /></Focus.Provider>);
       }),
       close: () => act(() => root.unmount()),
     };
@@ -256,6 +866,20 @@ describe('side chat summary count', () => {
     } finally { ui.close(); }
   });
 
+  it('prepares unseen rows in the background so entering needs no extra wait', async () => {
+    const previousOwner = getMobileAuthOwner().accountKey;
+    setMobileAuthOwner('prefetch-user');
+    const getSession = vi.fn(async () => child as unknown as RemoteSession);
+    const ui = mount({ listSideChats: vi.fn(async () => [{ id: 'child' }]), getSession });
+    try {
+      await ui.render();
+      expect(getSession).toHaveBeenCalledExactlyOnceWith('child');
+      expect(getCachedSideChats('device', 'main')?.rows.map(row => row.id)).toEqual(['child']);
+      await ui.render({ refreshKey: 'again' });
+      expect(getSession).toHaveBeenCalledOnce(); expect(ui.count()).toBe(1);
+    } finally { ui.close(); sideChatsCache.clear(); setMobileAuthOwner(previousOwner); }
+  });
+
   it('updates on child membership changes, but does not query on unrelated store notifications', async () => {
     const listSideChats = vi.fn(async () => [] as { id: string }[]);
     const ui = mount({ listSideChats });
@@ -269,8 +893,6 @@ describe('side chat summary count', () => {
       listSideChats.mockResolvedValue([child]);
       await notify([{ ...child, deviceLinkDeviceId: 'device' }]);
       expect(ui.count()).toBe(1);
-      // Archiving keeps the child discoverable; deleting that archived child
-      // must still refresh membership without requiring a screen refocus.
       await notify([{ ...child, status: 'archived', deviceLinkDeviceId: 'device' }]);
       expect(ui.count()).toBe(1);
       listSideChats.mockResolvedValue([]);
@@ -280,9 +902,6 @@ describe('side chat summary count', () => {
     expect(summaryStore.listeners.size).toBe(0);
   });
 
-  // Regression: sessions:created carries only an id, and side chats are excluded
-  // from the ordinary list. The existing membership tests cannot see this event.
-  // remoteSessionStore.test.ts covers push -> per-device reseed dispatch.
   it('refreshes unseen children from a device reseed while the parent stays focused', async () => {
     const listSideChats = vi.fn(async () => [] as { id: string }[]);
     const ui = mount({ listSideChats });
@@ -322,5 +941,146 @@ describe('side chat summary count', () => {
   it('leaves the optional entry absent on an older host without list support', async () => {
     const ui = mount({ listSideChats: async () => { throw new Error('CHANNEL_NOT_ALLOWED'); } });
     try { await ui.render(); expect(ui.count()).toBe(0); } finally { ui.close(); }
+  });
+
+  it('counts persisted pending drafts, deduplicates host IDs, and skips stale draft reads', async () => {
+    const pending: Array<(rows: { id: string }[]) => void> = [];
+    const readPendingIds = vi.fn(async (hostIds?: ReadonlySet<string>) =>
+      ['draft-only', child.id].filter(id => !hostIds?.has(id)));
+    const ui = mount({ listSideChats: () => new Promise(resolve => pending.push(resolve)) }, readPendingIds);
+    try {
+      await ui.render();
+      await act(async () => pending[0]!([]));
+      expect(ui.count()).toBe(2);
+      await ui.render({ refreshKey: 'confirmed' });
+      await act(async () => pending[1]!([child]));
+      expect(ui.count()).toBe(2);
+      readPendingIds.mockClear();
+      await ui.render({ sessionId: 'other' });
+      await ui.render({ sessionId: 'other', refreshKey: 'newer' });
+      await act(async () => pending[2]!([]));
+      expect(readPendingIds).not.toHaveBeenCalled();
+    } finally { ui.close(); }
+  });
+
+  it.each([false, true])('shows saved drafts without confirmed host IDs (remoteAvailable=%s)', async remoteAvailable => {
+    const listSideChats = vi.fn().mockRejectedValue(new Error('OFFLINE'));
+    const readPendingIds = vi.fn(async () => ['draft-only']);
+    const ui = mount({ listSideChats }, readPendingIds);
+    try {
+      await ui.render({ remoteAvailable });
+      expect(ui.count()).toBe(1);
+      expect(listSideChats).toHaveBeenCalledTimes(remoteAvailable ? 1 : 0);
+      expect(readPendingIds).toHaveBeenCalledExactlyOnceWith(undefined);
+      listSideChats.mockResolvedValue([child]);
+      await ui.render({ refreshKey: 'reconnected' });
+      expect(ui.count()).toBe(2);
+    } finally { ui.close(); }
+  });
+
+  it('keeps the cached host count when the refresh fails before any host IDs are confirmed', async () => {
+    setMobileAuthOwner('acct-side-count', 'global');
+    putCachedSideChats(captureSideChatsCacheScope(), 'device', 'main', { rows: [], count: 3 });
+    const listSideChats = vi.fn().mockRejectedValue(new Error('OFFLINE'));
+    const ui = mount({ listSideChats }, vi.fn(async (): Promise<string[]> => []));
+    try {
+      await ui.render();
+      expect(ui.count()).toBe(3);
+      await ui.render({ refreshKey: 'retry' });
+      expect(ui.count()).toBe(3);
+      expect(getCachedSideChats('device', 'main')?.count).toBe(3);
+    } finally { ui.close(); }
+  });
+
+  it('does not shadow store-hydrated rows with an empty entry when the host refresh fails and no cache exists', async () => {
+    setMobileAuthOwner('acct-side-hydrate', 'global');
+    const stored = { ...child, id: 'stored-child', parentSessionId: 'main', deviceLinkDeviceId: 'device', canonicalDeviceId: 'device' };
+    summaryStore.rows = [stored];
+    const listSideChats = vi.fn().mockRejectedValue(new Error('OFFLINE'));
+    const ui = mount({ listSideChats }, vi.fn(async (): Promise<string[]> => []));
+    summaryStore.rows = [stored];
+    try {
+      await ui.render();
+      expect(getCachedSideChats('device', 'main')?.rows.map(row => row.id)).toEqual(['stored-child']);
+    } finally { summaryStore.rows = []; ui.close(); }
+  });
+
+  it('counts the union of cached rows and pending drafts when host IDs are unavailable', async () => {
+    setMobileAuthOwner('acct-side-union', 'global');
+    const rows = ['r1', 'r2', 'r3'].map(id => ({ ...child, id }));
+    putCachedSideChats(captureSideChatsCacheScope(), 'device', 'main', { rows: rows as unknown as RemoteSession[] });
+    const listSideChats = vi.fn().mockRejectedValue(new Error('OFFLINE'));
+    const ui = mount({ listSideChats }, vi.fn(async (): Promise<string[]> => ['draft-1', 'draft-2']));
+    try {
+      await ui.render();
+      expect(ui.count()).toBe(5);
+    } finally { ui.close(); }
+  });
+
+  it('keeps known follow-ups on refresh failure until the host confirms an empty list', async () => {
+    const listSideChats = vi.fn().mockResolvedValue([child]);
+    const readPendingIds = vi.fn(async (): Promise<string[]> => []);
+    const ui = mount({ listSideChats }, readPendingIds);
+    try {
+      await ui.render();
+      expect(ui.count()).toBe(1);
+
+      listSideChats.mockRejectedValue(new Error('TIMEOUT'));
+      await ui.render({ refreshKey: 'timeout' });
+      expect(ui.count()).toBe(1);
+      expect(readPendingIds).toHaveBeenLastCalledWith(undefined);
+
+      readPendingIds.mockResolvedValue([child.id, 'local-draft']);
+      await ui.render({ remoteAvailable: false });
+      expect(ui.count()).toBe(2);
+      expect(listSideChats).toHaveBeenCalledTimes(2);
+
+      readPendingIds.mockResolvedValue([]);
+      listSideChats.mockResolvedValue([]);
+      await ui.render({ refreshKey: 'reconnected' });
+      expect(ui.count()).toBe(0);
+      expect(readPendingIds).toHaveBeenLastCalledWith(new Set());
+    } finally { ui.close(); }
+  });
+
+  it('matches side-chat membership and pending drafts on a re-linked stale shard via canonicalDeviceId', async () => {
+    const listSideChats = vi.fn(async () => [] as { id: string }[]);
+    const ui = mount({ listSideChats });
+    const notify = async (rows: any[]) => act(async () => {
+      summaryStore.rows = rows; summaryStore.listeners.forEach(listener => listener());
+    });
+    try {
+      await ui.render();
+      expect(ui.count()).toBe(0);
+      await notify([{
+        ...child,
+        id: 'pending-relinked',
+        pendingLocalCreation: true,
+        deviceLinkDeviceId: 'old-device',
+        canonicalDeviceId: 'device',
+      }]);
+      expect(listSideChats).toHaveBeenCalledTimes(2);
+      expect(ui.count()).toBe(1);
+    } finally {
+      summaryStore.rows = [];
+      ui.close();
+    }
+  });
+
+  it('refreshes offline draft counts immediately when subscribePending fires', async () => {
+    let pendingIds = ['offline-draft'];
+    const listeners = new Set<() => void>();
+    const ui = mount(
+      { listSideChats: vi.fn() },
+      vi.fn(async () => pendingIds),
+      (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    );
+    try {
+      await ui.render({ remoteAvailable: false });
+      expect(ui.count()).toBe(1);
+      pendingIds = [];
+      await act(async () => { listeners.forEach((listener) => listener()); });
+      expect(ui.count()).toBe(0);
+    } finally { ui.close(); }
   });
 });

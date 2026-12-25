@@ -1,12 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * UpdateBanner「查看更新公告」文字链 —— 方案 A。
- *
- * 覆盖入口的四条判定:CDN 有公告才显示、点击带的是待装版本号、confirming 中断警告期
- * 让位、superseding 态不给入口(那时的 version 指向上一个已就绪补丁,不是正在下的新版)。
- */
-
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -43,8 +36,6 @@ const NOTES = { version: '1.4.2', date: '2026-07-28', contributors: [], sections
 
 const LINK = 'update.banner.viewNotes';
 
-// 入口按钮现在先查阻断探针再决定「直接重启 vs 进中断警告态」,所以这个文件也需要
-// 一个 electronAPI 桩;默认没有任务在跑(本文件只关心文字链,不关心重启)。
 const { anyActivityBlockingRelaunch, relaunchToUpdate } = vi.hoisted(() => ({
   anyActivityBlockingRelaunch: vi.fn<() => Promise<boolean>>(),
   relaunchToUpdate: vi.fn(),
@@ -93,7 +84,6 @@ describe('UpdateBanner release-notes link', () => {
   });
 
   it('hides the link while the busy-turn interruption warning is showing', async () => {
-    // 自动弹出探针先给 idle,让完整横幅出来;点入口再报 busy,才进中断警告。
     anyActivityBlockingRelaunch.mockResolvedValueOnce(false);
     anyActivityBlockingRelaunch.mockResolvedValue(true);
     render(<UpdateBanner isCollapsed={false} onOpenVersionNotice={vi.fn()} />);
@@ -117,7 +107,6 @@ describe('UpdateBanner release-notes link', () => {
   it('does not probe at all while the sidebar is collapsed / rail', async () => {
     render(<UpdateBanner isCollapsed onOpenVersionNotice={vi.fn()} />);
 
-    // 收起态压根不渲染文字链,那就不该为它打一次 CDN 请求。
     await screen.findByRole('button');
     expect(fetchReleaseNotes).not.toHaveBeenCalled();
     expect(screen.queryByText(LINK)).toBeNull();
@@ -133,14 +122,11 @@ describe('UpdateBanner release-notes link', () => {
     await screen.findByText(LINK);
     expect(fetchReleaseNotes).toHaveBeenCalledTimes(1);
 
-    // useUpdateNotice 的回调带 `open` 依赖,弹窗开关会换掉它的 identity;探测不该跟着重跑。
     rerender(<UpdateBanner isCollapsed={false} onOpenVersionNotice={vi.fn()} />);
     rerender(<UpdateBanner isCollapsed={false} onOpenVersionNotice={vi.fn()} />);
     expect(fetchReleaseNotes).toHaveBeenCalledTimes(1);
   });
 
-  // 同版本补丁只会是 Rosetta 下的 Intel 包换装 Apple 芯片包：标题不能说「已更新到当前版本」，
-  // 也没有新的更新公告可看。
   it('describes a same-version patch as the Apple silicon switch without probing notes', async () => {
     Object.assign(window.electronAPI, { appVersion: '1.4.2' });
     render(<UpdateBanner isCollapsed={false} onOpenVersionNotice={vi.fn()} />);

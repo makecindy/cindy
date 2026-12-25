@@ -40,6 +40,8 @@ vi.mock('../../main/authManager.js', () => ({
   getDeviceId: () => 'guest-device',
 }));
 vi.mock('../../main/appSessionState.js', () => ({
+  activeOwnerScopeKey: () => 'recipient:1',
+  getDataOwnerLifetime: () => 0,
   isAppSessionBoundaryPending: () => false,
   getActiveDataOwnerPushStamp: () => ownerStamp,
 }));
@@ -94,11 +96,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Unit tier, with the process boundary bridged in memory. The 0.1.141 incident
-// requires a real HTTP error → Main snapshot → Renderer cleanup/visibility path;
-// isolated store tests cannot show whether a failed list also disables live consent.
-// Minimal input: one trusted share and one favorite, interrupted by one response.
-it('suspends availability through a denial or missing row and cleans only on confirmed termination', async () => {
+it('keeps trust while a share is unavailable and clears it on explicit leave', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-share-flow-'));
   const prefs = path.join(dir, 'prefs.json');
   let local: { status: number; shares: ProviderShareReceived[]; authorityIncomplete?: true } = { status: 200, shares: [shared] };
@@ -106,7 +104,7 @@ it('suspends availability through a denial or missing row and cleans only on con
   server.fetch.mockImplementation(async (input) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith('/leave')) {
-      local = { status: 503, shares: [] }; // Receipt alone must be enough.
+      local = { status: 503, shares: [] };
       return Response.json({ status: 'left', memberId: shared.memberId });
     }
     if (url.hostname === 'peer.example') return Response.json({}, { status: 429 });
@@ -160,7 +158,7 @@ it('suspends availability through a denial or missing row and cleans only on con
       expect(() => resolveRemoteAgentTarget(device)).toThrow();
       expect(findReceivedShareForExecution(shared.shareId)).toBeNull();
       if (status === 503) expect(findReceivedShare(shared.shareId, { existingLease: true })).toEqual(shared);
-      expect(needsConsent()).toBe(true);
+      expect(needsConsent()).toBe(false);
       expect(view.result.current.items).toEqual([]);
       expect(await savedTrust(shared.shareId)).toBe(true);
       expect(savedFavorites()).toEqual(stored);
@@ -168,11 +166,9 @@ it('suspends availability through a denial or missing row and cleans only on con
       expect(needsConsent()).toBe(false);
       expect(view.result.current.items).toEqual([visible]);
     }
-    // While the list is 401, the owner removes and reapproves the same guest.
-    // The server preserves the member identity; the received API omits the new
-    // approval epoch. The recovered response is intentionally indistinguishable.
     await poll(401, []);
-    expect(needsConsent()).toBe(true);
+    expect(findReceivedShareForExecution(shared.shareId)).toBeNull();
+    expect(needsConsent()).toBe(false);
     const reapproved = { ...shared };
     await poll(200, [reapproved]);
     expect(await savedTrust(reapproved.shareId)).toBe(true);
@@ -180,18 +176,20 @@ it('suspends availability through a denial or missing row and cleans only on con
     expect(view.result.current.items).toEqual([visible]);
 
     await poll(200, []);
-    expect(await savedTrust(shared.shareId)).toBe(false);
+    expect(findReceivedShareForExecution(shared.shareId)).toBeNull();
+    expect(await savedTrust(shared.shareId)).toBe(true);
     expect(savedFavorites()).toEqual(stored);
     expect(view.result.current.items).toEqual([]);
 
     await poll(200, [shared]);
-    expect(needsConsent()).toBe(true);
+    expect(needsConsent()).toBe(false);
     expect(view.result.current.items).toEqual([visible]);
-    await setProviderShareCredentialConsent(shared.shareId, 'cn', true);
     const unavailableStorage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage unavailable'); });
     try {
       await act(() => leaveProviderShare(shared.memberId));
       expect(getReceivedSharesSnapshot().leftMemberIds).toEqual([shared.memberId]);
+      expect(await savedTrust(shared.shareId)).toBe(false);
+      expect(needsConsent()).toBe(true);
       expect(savedFavorites()).toEqual(stored);
       await act(async () => {
         stopProviderShareGuest();
@@ -212,12 +210,57 @@ it('suspends availability through a denial or missing row and cleans only on con
     expect(view.result.current.items).toEqual([expect.objectContaining(favorite)]);
     await setProviderShareCredentialConsent(shared.shareId, 'cn', true);
     await poll(200, [{ ...shared, memberId: 'replacement' }]);
-    expect(await savedTrust(shared.shareId)).toBe(false);
-    expect(needsConsent()).toBe(true);
+    expect(await savedTrust(shared.shareId)).toBe(true);
+    expect(needsConsent()).toBe(false);
     expect(view.result.current.items).toEqual([]);
     expect(savedFavorites()).toEqual([stored[0]]);
     expect(await savedTrust(peer.shareId)).toBe(true);
     expect(getReceivedSharesSnapshot().confirmedRegions).not.toContain('global');
+  } finally {
+    stopProviderShareGuest();
+    await flushProviderShareGuestPrefs();
+    resetProviderShareGuestPrefsForTests();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('keeps trust saved under the owner region when the peer region confirms before the local list', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-share-restart-'));
+  const prefs = path.join(dir, 'prefs.json');
+  const agentNet = { ...peer, shareId: 'agent-net', memberId: 'agent-net-member' };
+  await fs.writeFile(prefs, JSON.stringify({
+    version: 1, shares: { [agentNet.shareId]: { region: 'global', skipCredentialConsent: true } },
+  }));
+  let releaseLocal!: () => void;
+  const localHeld = new Promise<void>((resolve) => { releaseLocal = resolve; });
+  let localShares: ProviderShareReceived[] = [agentNet];
+  server.fetch.mockImplementation(async (input) => {
+    if (new URL(String(input)).hostname === 'peer.example') {
+      return Response.json({ credential: null, expiresAt: null, shares: [] });
+    }
+    await localHeld;
+    return Response.json({ shares: localShares });
+  });
+  configureProviderShareGuestPrefs({ resolvePath: () => prefs });
+  const savedTrust = async () => JSON.parse(await fs.readFile(prefs, 'utf8')).shares[agentNet.shareId]?.skipCredentialConsent === true;
+  try {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+    await refreshProviderShareCrossRegion('global');
+    await flushProviderShareGuestPrefs();
+    expect(getReceivedSharesSnapshot().confirmedRegions).toEqual(['global']);
+    expect(await savedTrust()).toBe(true);
+
+    releaseLocal();
+    await refreshReceivedShares('start');
+    await flushProviderShareGuestPrefs();
+    expect(await savedTrust()).toBe(true);
+    expect(skipsReceivedShareCredentialConsent(`share:${agentNet.shareId}`)).toBe(true);
+
+    localShares = [];
+    await refreshReceivedShares('poll');
+    await flushProviderShareGuestPrefs();
+    expect(findReceivedShareForExecution(agentNet.shareId)).toBeNull();
+    expect(await savedTrust()).toBe(true);
   } finally {
     stopProviderShareGuest();
     await flushProviderShareGuestPrefs();

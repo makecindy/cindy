@@ -1,5 +1,3 @@
-/** User-selected bubble appearance. Runtime color derivation; no platform/theme dependencies. */
-/** 按色相排列;id 是持久化值,只增不改,显示名走各端 i18n。 */
 export const USER_BUBBLE_PRESETS = [
   "default",
   "peach",
@@ -18,7 +16,6 @@ const presetHues = {
   sage: 135,
   blue: 210,
   lavender: 275,
-  // 品牌红 #DF0C27 的色相;气泡只取柔化后的浅红调,不直接使用品牌红本身。
   red: 352,
 };
 
@@ -33,7 +30,6 @@ export function parseUserBubblePreference(
     : "default";
 }
 
-/** Hues are color-picker input; output roles are generated for the current mode. */
 export function bubbleHueColor(hue: number): string {
   const h = (((hue % 360) + 360) % 360) / 60;
   const x = 1 - Math.abs((h % 2) - 1);
@@ -68,13 +64,6 @@ export function userBubbleSeed(
     : bubbleHueColor(presetHues[preference as keyof typeof presetHues]);
 }
 
-/**
- * Presets stay soft; custom colors are tinted more so the chosen hue reads clearly.
- * The derived foreground keeps >= 7:1. Callers pass the theme text colors that are
- * actually drawn inside the bubble (body, secondary, inline code...); the tint is
- * reduced until every one of them keeps >= 4.5:1. Zero tint is the theme-neutral
- * surface, which those roles already satisfy.
- */
 const tint = {
   preset: { light: 0.16, dark: 0.13 },
   custom: { light: 0.3, dark: 0.18 },
@@ -114,7 +103,6 @@ export function resolveUserBubbleColors(
     );
   let strength = tint[preference.startsWith("#") ? "custom" : "preset"][mode];
   if (!readable(mix(strength))) {
-    // Luminance moves monotonically with strength, so the largest readable tint is a bisection.
     let low = 0;
     let high = strength;
     for (let i = 0; i < 16; i += 1) {

@@ -19,22 +19,58 @@ const h = vi.hoisted(() => ({
   resourceChanged: vi.fn(() => () => {}),
   focused: true,
   remoteGroup: null as BotGroupRemoteChatData | null,
+  elapsed: 'Working',
+  elapsedCalls: [] as Array<{ running: boolean; startedAtMs?: number }>,
 }));
 
 vi.mock('react-native', () => ({
-  View: ({ children, testID, accessibilityLabel }: any) => el('div', { 'data-testid': testID, 'aria-label': accessibilityLabel }, children),
+  View: ({ children, testID, accessibilityLabel, style }: any) => {
+    const flat = Object.assign({}, ...[style].flat());
+    const picked: Record<string, unknown> = {};
+    for (const key of ['flexDirection', 'justifyContent', 'alignItems', 'flexShrink', 'marginLeft', 'minWidth', 'flex']) {
+      if (flat[key] !== undefined) picked[key] = flat[key];
+    }
+    return el('div', {
+      'data-testid': testID,
+      'aria-label': accessibilityLabel,
+      style: picked,
+    }, children);
+  },
   ScrollView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
-  Pressable: ({ children, testID, onPress, accessibilityLabel, accessibilityState, disabled }: any) => el('button', {
-    'data-testid': testID, 'aria-label': accessibilityLabel, 'aria-expanded': accessibilityState?.expanded, onClick: onPress, disabled,
-  }, children),
+  Pressable: ({ children, testID, onPress, accessibilityLabel, accessibilityState, disabled, style }: any) => {
+    const resolved = typeof style === 'function' ? style({ pressed: false }) : style;
+    const flat = Object.assign({}, ...[resolved].flat());
+    return el('button', {
+      'data-testid': testID,
+      'aria-label': accessibilityLabel,
+      'aria-expanded': accessibilityState?.expanded,
+      onClick: onPress,
+      disabled,
+      style: {
+        flexShrink: flat.flexShrink,
+        alignSelf: flat.alignSelf,
+      },
+    }, children);
+  },
+  AccessibilityInfo: { isScreenReaderEnabled: vi.fn(async () => false), addEventListener: () => ({ remove() {} }) },
+  Platform: { OS: 'ios', select: (value: Record<string, unknown>) => value.ios ?? value.default },
   useWindowDimensions: () => ({ width: 390, height: 844 }),
   StyleSheet: { create: (value: unknown) => value },
 }));
 vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: ({ action }: any) => el('button', { onClick: action.onPress }, action.label) }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push }), useFocusEffect: (effect: () => void) => useEffect(() => h.focused ? effect() : undefined, [effect, h.focused]) }));
-vi.mock('lucide-react-native', () => ({ CircleAlert: () => null, Sparkles: () => null, ChevronDown: () => null, ChevronUp: () => null }));
-vi.mock('@/theme', () => ({ useThemedStyles: () => ({}), useTheme: () => ({ colors: {} }), iconStroke: { regular: 1.5 } }));
-vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => el('span', null, children) }));
+vi.mock('lucide-react-native', () => ({ CircleAlert: () => null, Sparkles: () => null, ChevronDown: () => null, ChevronUp: () => null, Square: () => null }));
+vi.mock('@/theme', () => ({ useThemedStyles: (factory: (colors: object) => unknown) => factory({}), useTheme: () => ({ colors: {} }), iconStroke: { regular: 1.5 } }));
+vi.mock('@/components/AppText', () => ({
+  Text: ({ children, style, numberOfLines, ellipsizeMode }: any) => {
+    const flat = Object.assign({}, ...[style].flat());
+    return el('span', {
+      'data-lines': numberOfLines,
+      'data-ellipsis': ellipsizeMode,
+      style: { flexShrink: flat.flexShrink, minWidth: flat.minWidth },
+    }, children);
+  },
+}));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.invoke, subscribe: h.subscribe, unsubscribe: h.unsubscribe,
   openLink: h.openLink, getPresenceAvailability: h.availability, onRemoteResourceChanged: h.resourceChanged }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
@@ -49,16 +85,26 @@ vi.mock('@/session/remoteSessionStore', async (importOriginal) => {
     ...actual.remoteSessionStore,
     subscribe: () => () => {},
     getSessionLiveActivity: (sessionId: string) => h.live[sessionId] ?? null,
-    setPendingInteractions: h.setPending,
+    setPendingInteractions: h.setPending.mockImplementation(actual.remoteSessionStore.setPendingInteractions),
   },
   useSessionPendingInteractions: (sessionId: string) => h.pending[sessionId] ?? [],
 }; });
 vi.mock('@/session/useCompanionGenerationCopy', () => ({
   useCompanionGenerationCopy: (input: { phase: string | null; active: boolean }) => { h.copy(input); return input.active ? `copy:${input.phase}` : null; },
 }));
-vi.mock('@/session/TeammateProcess', () => ({ useTeammateElapsedTitle: () => 'Working', TeammateWorkSegment: ({ title, children }: any) => el('div', null, title, children), TeammateProcessLink: ({ title, onPress }: any) => el('button', { onClick: onPress }, title), TeammateProcess: ({ title, children }: any) => el('section', null, el('span', { 'data-testid': 'status' }, title), children) }));
-// Native viewers and media transport are outside this speaker/normalization
-// test. Keep the real process component, matching the other group adapters.
+vi.mock('@/session/TeammateProcess', () => ({
+  useTeammateElapsedTitle: (running: boolean, startedAtMs?: number) => {
+    h.elapsedCalls.push({ running, startedAtMs });
+    return h.elapsed;
+  },
+  TeammateWorkSegment: ({ title, children }: any) => el('div', null, title, children),
+  TeammateProcessLink: ({ title, onPress }: any) => el('button', { onClick: onPress }, title),
+  TeammateProcess: ({ title, titleContent, titleAccessory, children }: any) => el('section', { 'data-testid': 'process' },
+    el('span', { 'data-testid': 'status' }, title),
+    titleContent != null ? el('span', { 'data-testid': 'title-content' }, titleContent) : null,
+    titleAccessory != null ? el('span', { 'data-testid': 'title-accessory' }, titleAccessory) : null,
+    children),
+}));
 vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
 vi.mock('@/session/useBotGroupRemoteMedia', () => ({ useBotGroupRemoteMedia: () => async (media: any) => ({ url: media.url }) }));
 vi.mock('@/session/MessageRenderer', () => ({ WorkToolActivityRow: ({ activity }: any) => el('p', null, activity.message.normalized.label, activity.toolResult) }));
@@ -67,6 +113,7 @@ vi.mock('@/session/WorkingStatusText', () => ({ WorkingStatusText: ({ text }: an
 
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: () => null }));
+vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('@/session/BotGroupMenu', () => ({ BotGroupMenu: ({ children }: any) => children(() => {}) }));
 vi.mock('@/session/ThinkingDots', () => ({ ThinkingDots: () => null }));
 import { BotGroupSpeakerRow } from '@/session/BotGroupSpeakerRow';
@@ -86,6 +133,8 @@ beforeEach(async () => {
   vi.clearAllMocks(); h.pending = {}; h.live = {}; h.panel = null;
   h.focused = true;
   h.remoteGroup = null;
+  h.elapsed = 'Working';
+  h.elapsedCalls = [];
   remoteSessionStore.clear();
   h.invoke.mockResolvedValue([{ request: { requestId: 'r1' } }]);
   node = document.createElement('div'); root = createRoot(node);
@@ -97,11 +146,26 @@ it('follows the speaking lane while focused and seeds its pending prompts', asyn
   expect(h.subscribe).toHaveBeenCalledWith(expect.stringMatching(/^bot-group-speaker:s1:focus:/), 'mac', ['session:s1']);
   expect(h.invoke).toHaveBeenCalledWith('mac', 'maker:get-pending-interactions', ['s1']);
   expect(h.setPending).toHaveBeenCalledWith('s1', [{ request: { requestId: 'r1' } }], { deviceId: 'mac' });
-  // No observed phase must not falsely claim thinking.
   expect(node.textContent).toContain('Working');
   await act(async () => root.unmount());
   expect(h.unsubscribe).toHaveBeenCalledWith(expect.stringMatching(/^bot-group-speaker:s1:focus:/), 'mac', ['session:s1']);
   root = createRoot(node);
+});
+
+it('keeps a new speaker question and does not restore another one dismissed during the read', async () => {
+  const first = { request: { kind: 'ask_user_question', requestId: 'first' } };
+  const second = { request: { kind: 'ask_user_question', requestId: 'second' } };
+  const read = Promise.withResolvers<typeof first[]>();
+  h.invoke.mockReturnValueOnce(read.promise);
+  await render({});
+  expect(h.invoke).toHaveBeenCalledOnce();
+  for (const item of [first, second]) {
+    remoteSessionStore.applyRemotePush('mac', 'maker:interaction-request', { sessionId: 's1', ...item });
+  }
+  remoteSessionStore.applyRemotePush('mac', 'maker:interaction-dismissed', { sessionId: 's1', requestId: 'first' });
+  await act(async () => read.resolve([first]));
+  expect(h.setPending).toHaveBeenCalledOnce();
+  expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toEqual([second]);
 });
 
 it('uses the live phase, and plain copy while planning or before a step reports one', async () => {
@@ -126,7 +190,7 @@ it('shows the teammate’s pending prompt inline instead of the working line', a
 it('says it is waiting when the host reports a prompt the phone cannot show yet', async () => {
   h.live.s1 = { sessionId: 's1', phase: 'needs-interaction', compactDetail: '' };
   await render({});
-  expect(node.querySelector('[data-testid="status"]')?.textContent).toContain(i18n.t('groupChat.waitingConfirm', { name: '' }));
+  expect(node.querySelector('[data-testid="status"]')?.textContent).toContain(i18n.t('groupChat.waitingConfirm', { name: '' }).trim());
   expect(h.panel).toBeNull();
 });
 
@@ -137,7 +201,6 @@ it('does not subscribe without a lane or while the computer is offline', async (
   expect(h.invoke).not.toHaveBeenCalled();
 });
 
-// Product decision: hide the whole-task shortcut; keep the execution's stop footer usable.
 it('hides original-task navigation while keeping the group stop action available', async () => {
   const stop = vi.fn();
   await render({ sessionId: 'group-lane', deviceId: 'studio', online: false,
@@ -150,10 +213,6 @@ it('hides original-task navigation while keeping the group stop action available
   expect(h.invoke).not.toHaveBeenCalled();
 });
 
-// Unit regression for PR #7233 / discussion_r4384096621: render a queued execution
-// through the real i18n hook/catalog. The previous key-only mock hid missing keys;
-// this minimal queued row must show localized copy instead of a resource path.
-// PR #8088: cover all 12 catalogs so queued work never claims it has started.
 it.each([
   ['en', 'Queued'],
   ['zh-CN', '排队中'],
@@ -173,12 +232,6 @@ it.each([
   expect(node.querySelector('[data-testid="status"]')?.textContent).toContain(expected);
 });
 
-// 测试价值：真实 BotGroupWorkArea + BotGroupSpeakerRow 的收起、展开与交互到达。
-// Bug：2026-10-30 用户视频中离线伙伴的「正在开始」长期挤占群消息区域。
-// 缺口：原用例只挂载单个始终可见的 SpeakerRow，没有经过工作区收起入口。
-// 最小输入：两位伙伴，排队/运行各一条；收起后收到自己的待确认交互。
-// tier：unit，原生宿主和远端读取用内存 fake，不连接网络。
-// 复验：保留主干消息工作租约回归；工作区用例覆盖离线、折叠与待确认恢复。
 function workGroup(): BotGroupRemoteChatData {
   return { id: 'group', supportsOwnedStop: true, members: [{ botId: 'abu', name: '阿布', isOwned: true }, { botId: 'other', name: '其他伙伴', isOwned: false }],
     round: { status: 'running', speakers: [
@@ -186,11 +239,9 @@ function workGroup(): BotGroupRemoteChatData {
       { botId: 'other', sessionId: 's2', executionId: 'e2', isSelfRequested: false, executionStatus: 'running', activity: 'reply' },
     ] } } as BotGroupRemoteChatData;
 }
-async function renderWork(group: BotGroupRemoteChatData, online = true, controls: { onStop?: () => Promise<void>; stopping?: boolean } = {}) {
+async function renderWork(group: BotGroupRemoteChatData, online = true, controls: { onStop?: () => Promise<void>; stopping?: boolean; onMentionMember?: (botId: string) => void } = {}) {
   await act(async () => root.render(el(BotGroupWorkArea, { group, deviceId: 'mac', online, identityFor: (botId, name) => ({ botId, name }), onError: vi.fn(), ...controls })));
 }
-// Unit / #11488: a late-opening phone must read the exact persisted input,
-// including epoch and chat-only queue IDs; older hosts retain the legacy fallback.
 it.each([undefined, 'bot-group:group:e1:3:abu', 'chat-only-queue'].flatMap(inputClientId => [false, true].map(remote => ({ inputClientId, remote }))))('loads existing process history with host input $inputClientId (remote=$remote)', async ({ inputClientId, remote }) => {
   const group = workGroup();
   group.round.speakers = [{ ...group.round.speakers[0], executionStatus: 'running', inputClientId }];
@@ -210,7 +261,6 @@ it.each([undefined, 'bot-group:group:e1:3:abu', 'chat-only-queue'].flatMap(input
   expect(h.invoke).toHaveBeenCalledWith(remote ? 'executor' : 'mac', 'local-db:messages:around-client-id', ['s1', anchor, { radius: 80 }]);
   expect(node.textContent).toContain('Saved stage before opening');
 });
-// Unit regression: two people request the same Cindy; queued and running rows retain distinct attribution.
 it('names each requester on concurrent Cindy progress rows', async () => {
   await i18n.changeLanguage('en');
   const group = workGroup();
@@ -221,13 +271,79 @@ it('names each requester on concurrent Cindy progress rows', async () => {
   ];
   await renderWork(group, false);
   const rows = node.querySelectorAll('[data-testid="botGroup.speaking"]');
-  expect(rows[0]?.textContent).toContain('Cindy · for Ann');
-  expect(rows[1]?.textContent).toContain('Cindy · for Chris');
-  expect(rows[0]?.getAttribute('aria-label')).toContain('Cindy · for Ann');
+  expect(rows[0]?.querySelector('[data-testid="botGroup.speaking.header"]')?.textContent).toBe('Cindy');
+  expect(rows[1]?.querySelector('[data-testid="botGroup.speaking.header"]')?.textContent).toBe('Cindy');
+  expect(rows[0]?.textContent).not.toContain('·');
+  expect(rows[1]?.textContent).not.toContain('·');
+  expect(rows[0]?.textContent).not.toContain('for Ann');
+  expect(rows[1]?.textContent).not.toContain('for Chris');
+  expect(rows[0]?.querySelector('[data-testid="title-content"]')?.textContent).toBe('Reply to Ann');
+  expect(rows[0]?.querySelector('[data-testid="title-accessory"]')?.textContent).toBe('Queued');
+  expect(rows[1]?.querySelector('[data-testid="status"]')?.textContent).toBe('Replying to Chris');
+  expect(rows[1]?.querySelector('[data-testid="title-accessory"]')).toBeNull();
+  expect(rows[0]?.getAttribute('aria-label')).toContain('Cindy');
+  expect(rows[0]?.getAttribute('aria-label')).toContain('Reply to Ann');
+  expect(rows[0]?.getAttribute('aria-label')).not.toContain('·');
+  expect(rows[1]?.getAttribute('aria-label')).toContain('Replying to Chris');
+  expect(rows[1]?.getAttribute('aria-label')).not.toContain('·');
 });
-// 测试价值：生产工作区必须逐 execution 连续可读（群聊 §5）；旧覆盖只验证按 Bot 收起。
-// 最小失败输入：同一 Bot 排队 + 运行、另一位等待；两个自有 lane 的确认不在过程折叠内。
-// tier: unit，沿用本文件内存远端与真实工作区入口。
+
+it('separates requester and state on subtitle across waiting, stopping, and elapsed states and falls back when unrequested', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const group = workGroup();
+  group.members[0]!.name = 'Cindy';
+  group.round.speakers = [
+    { ...group.round.speakers[0]!, executionId: 'e-run', requesterName: 'Ann', executionStatus: 'running' },
+    { ...group.round.speakers[0]!, executionId: 'e-wait', requesterName: 'Ann', executionStatus: 'needs_input' },
+    { ...group.round.speakers[0]!, executionId: 'e-stop', requesterName: 'Ann', stopping: true, executionStatus: 'stopping' },
+    { ...group.round.speakers[0]!, executionId: 'e-plain', executionStatus: 'running' },
+    { ...group.round.speakers[0]!, executionId: 'e-time', requesterName: 'Ann', executionStatus: 'running', startedAt: 1_000 },
+  ];
+  h.elapsed = '已处理 12 秒';
+  await renderWork(group, false);
+  const rows = node.querySelectorAll('[data-testid="botGroup.speaking"]');
+  expect(rows[0]?.querySelector('[data-testid="title-content"]')?.textContent).toBe('正在回复 Ann');
+  expect(rows[0]?.querySelector('[data-testid="title-accessory"]')).toBeNull();
+  expect(rows[0]?.textContent).not.toContain('已处理 12 秒');
+  expect(rows[1]?.querySelector('[data-testid="title-content"]')?.textContent).toBe('回复 Ann');
+  expect(rows[1]?.querySelector('[data-testid="title-accessory"]')?.textContent).toBe(i18n.t('groupChat.waitingConfirm', { name: '' }).trim());
+  expect(rows[2]?.querySelector('[data-testid="title-content"]')?.textContent).toBe('回复 Ann');
+  expect(rows[2]?.querySelector('[data-testid="title-accessory"]')?.textContent).toBe(i18n.t('groupChat.speaking.stopping'));
+  expect(rows[3]?.querySelector('[data-testid="status"]')?.textContent).toBe('已处理 12 秒');
+  expect(rows[3]?.textContent).not.toContain('回复');
+  expect(rows[3]?.textContent).not.toContain('正在回复');
+  expect(rows[4]?.querySelector('[data-testid="title-content"]')?.textContent).toBe('回复 Ann');
+  expect(rows[4]?.querySelector('[data-testid="title-accessory"]')?.textContent).toBe('已处理 12 秒');
+});
+
+it('places the stop button at the trailing end of the nickname header row without shrinking', async () => {
+  await i18n.changeLanguage('en');
+  const group = workGroup();
+  const longName = 'A very long assistant nickname that should truncate cleanly';
+  group.members[0] = { ...group.members[0]!, name: longName, status: 'active' } as any;
+  group.round.speakers = [
+    { ...group.round.speakers[0]!, requesterName: 'Ann', executionStatus: 'running' },
+  ];
+  const onStop = vi.fn(async () => undefined);
+  const onMentionMember = vi.fn();
+  await renderWork(group, true, { onStop, onMentionMember });
+  const row = node.querySelector('[data-testid="botGroup.speaking"]')!;
+  const header = row.querySelector<HTMLElement>('[data-testid="botGroup.speaking.header"]')!;
+  const process = row.querySelector<HTMLElement>('[data-testid="process"]')!;
+  const name = header.querySelector<HTMLElement>('[data-lines="1"]')!;
+  const stop = header.querySelector<HTMLButtonElement>('[data-testid="botGroup.work.stop"]')!;
+  expect(name.textContent).toBe(longName);
+  expect(name.dataset.ellipsis).toBe('tail');
+  expect(name.style.flexShrink).toBe('1');
+  expect(stop).not.toBeNull();
+  expect(process.contains(stop)).toBe(false);
+  expect(header.compareDocumentPosition(process) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(name.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(stop.parentElement?.style.flexShrink).toBe('0');
+  expect(stop.parentElement?.style.marginLeft).toBe('auto');
+  expect(stop.style.flexShrink).toBe('0');
+  expect(row.querySelector('[data-testid="botGroup.avatarMention.abu"]')?.getAttribute('aria-label')).toBe(longName);
+});
 it('shows every execution directly, including two executions for the same teammate offline', async () => {
   const group = workGroup();
   group.round.speakers.push({ ...group.round.speakers[0], executionId: 'e3', sessionId: 's3', executionStatus: 'running' });
@@ -265,8 +381,6 @@ it('removes live process entries when the round finishes', async () => {
   expect(node.textContent).toBe('');
 });
 
-// Unit regression: real store refuses new text after task-detail blur unless
-// the focused group owns a message lease. Previous row tests mocked this store.
 it('keeps new stage text visible after returning from the task and releases it on blur', async () => {
   h.invoke.mockResolvedValue([]);
   const stop = vi.fn(async () => undefined);
@@ -291,8 +405,6 @@ it('keeps new stage text visible after returning from the task and releases it o
   expect(remoteSessionStore.getMessages('s1').some(message => message.content === 'Late text after leaving')).toBe(false);
 });
 
-// Integration regression: folding must retain the group stop without duplicating
-// it per execution; one stopping speaker cannot disable other active work.
 it('preserves exactly one group stop across disclosure and pending snapshots', async () => {
   const group = workGroup();
   group.round.speakers[1].executionStatus = 'stopping';
@@ -312,18 +424,15 @@ it('preserves exactly one group stop across disclosure and pending snapshots', a
   expect(node.querySelector('[data-testid="botGroup.work.stop"]')).toBeNull();
 });
 
-// Native acceptance found a waiting row still ending in a running placeholder.
-// Unit: the real process projection must settle its pending stage outside the waiting card.
 it('does not claim it is still thinking or processing while a confirmation is pending', async () => {
   h.invoke.mockResolvedValue([]);
   h.pending.s1 = [{ request: { requestId: 'permission', kind: 'permission' } }];
   await render({ groupId: 'g', executionId: 'e', startedAt: 1 });
-  expect(node.textContent).toContain(i18n.t('groupChat.waitingConfirm', { name: '' }));
+  expect(node.textContent).toContain(i18n.t('groupChat.waitingConfirm', { name: '' }).trim());
   expect(node.textContent).not.toContain(i18n.t('chat.teammateProcess.processing'));
   expect(node.textContent).not.toContain(i18n.t('chat.teammateProcess.thinking'));
 });
 
-// Unit: same-bot executions must not borrow the current step's task text (§8.2).
 it.each([true, false])('labels only an unambiguous current step execution (identity supplied: %s)', async identified => {
   const group = workGroup();
   group.plans = [{ id: 'p', kind: 'work', status: 'running', currentStep: 0, steps: [
@@ -355,7 +464,6 @@ it('lets me stop my companion without exposing another requester?s pending confi
 
 
 
-// Unit regression: hide only the unauthorized control, never the public execution rows.
 it('keeps all work visible without offering an unauthorized stop', async () => {
   const group = workGroup();
   group.round.canStop = false;
@@ -364,7 +472,6 @@ it('keeps all work visible without offering an unauthorized stop', async () => {
   expect(node.querySelector('[data-testid="botGroup.work.stop"]')).toBeNull();
 });
 
-// Without enqueue time, receipt/source order still selects the latest own stop row.
 it('places the stop on the latest own source when execution receipts arrive reversed', async () => {
   const group = workGroup();
   group.messages = [{ id: 'early', createdAt: 10 }, { id: 'later', createdAt: 30 }] as any;
@@ -379,7 +486,6 @@ it('places the stop on the latest own source when execution receipts arrive reve
   expect(rows[1]?.querySelector('[data-testid="botGroup.work.stop"]')).not.toBeNull();
 });
 
-// Review #4581739972: arranging is a status row; only an execution hosts the group control.
 it.each([
   { serverBacked: true, own: true, admin: false },
   { serverBacked: false, own: true, admin: false },

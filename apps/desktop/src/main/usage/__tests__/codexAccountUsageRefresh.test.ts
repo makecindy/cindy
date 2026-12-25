@@ -18,7 +18,6 @@ function makeSnapshot(source: string, accountId: string | null = 'account-id'): 
 
 describe('createCodexAccountUsageSnapshotReader', () => {
   it('fresh reads wait out a pre-reset request and bypass the UI throttle', async () => {
-    // Reset recovery needs a post-reset response, not the 100% request already in flight.
     let cached = { ...makeSnapshot('openai-web'), secondary: { usedPercent: 100 } };
     const oldRequest = deferred<RateLimitSnapshot | null>();
     const fresh = { ...cached, secondary: { usedPercent: 0 } };
@@ -293,17 +292,29 @@ describe('createCodexAccountUsageSnapshotReader', () => {
       accountId: 'account-b',
     }));
 
-    accountADeferred.resolve(makeSnapshot('openai-web-a', 'account-a'));
-    await accountADeferred.promise;
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(recordSnapshot).not.toHaveBeenCalledWith(makeSnapshot('openai-web-a', 'account-a'));
-
     accountBDeferred.resolve(makeSnapshot('openai-web-b', 'account-b'));
     await accountBDeferred.promise;
     await vi.waitFor(() =>
       expect(recordSnapshot).toHaveBeenCalledWith(makeSnapshot('openai-web-b', 'account-b')),
     );
+    accountADeferred.resolve(makeSnapshot('openai-web-a', 'account-a'));
+    await accountADeferred.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(recordSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates a nested web identity that conflicts with the active account', async () => {
+    const reconcileCapacityAccount = vi.fn(() => true);
+    const clearSnapshot = vi.fn(async () => {});
+    const reader = createCodexAccountUsageSnapshotReader({
+      readCredentials: async () => ({ accessToken: 'fixture', accountId: 'account-a' }),
+      readCachedSnapshot: async () => ({ ...makeSnapshot('codex-app-server', null), webSnapshot: makeSnapshot('openai-web', 'account-b') }),
+      fetchWebUsageSnapshot: async () => null, recordSnapshot: async () => {},
+      reconcileCapacityAccount, clearSnapshot, now: () => 10_000, onRefreshError: vi.fn(),
+    });
+    await expect(reader()).resolves.toBeNull();
+    expect(reconcileCapacityAccount).toHaveBeenCalledWith('account-a', 'account-b');
+    expect(clearSnapshot).toHaveBeenCalledOnce();
   });
 
   it('clears cached usage when the background refresh reports unauthorized', async () => {
@@ -324,5 +335,161 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     await expect(reader()).resolves.toEqual(makeSnapshot('cached'));
     await vi.waitFor(() => expect(clearSnapshot).toHaveBeenCalledTimes(1));
     expect(onRefreshError).not.toHaveBeenCalled();
+  });
+
+  it('throttles idle polls for 30m, shortens to 5m after turn activity, and rechecks once across reset boundary', async () => {
+    let now = 1_000_000;
+    const resetSec = Math.floor((now + 10 * 60_000) / 1000);
+    let cached: RateLimitSnapshot = {
+      ...makeSnapshot('cached'),
+      primary: { usedPercent: 50, resetsAt: resetSec },
+    };
+    const fetchWebUsageSnapshot = vi.fn(async () => ({
+      ...makeSnapshot('openai-web'),
+      primary: { usedPercent: 50, resetsAt: resetSec },
+    }));
+    const reader = createCodexAccountUsageSnapshotReader({
+      readCredentials: async () => ({ accessToken: 'token', accountId: 'account-id' }),
+      fetchWebUsageSnapshot,
+      recordSnapshot: async (snap) => { cached = snap; },
+      clearSnapshot: async () => {},
+      readCachedSnapshot: async () => cached,
+      now: () => now,
+      onRefreshError: vi.fn(),
+    });
+
+    await reader();
+    await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1));
+
+    now += 8 * 60_000;
+    await reader();
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1);
+
+    now += 2 * 60_000;
+    await reader();
+    await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(2));
+
+    now += 6 * 60_000;
+    await reader();
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(2);
+
+    await reader({ activity: true });
+    await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(3));
+
+    now += 4 * 60_000;
+    await reader({ activity: true });
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(3);
+    now += 60_000;
+    await reader();
+    await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(4));
+
+    now += 29 * 60_000;
+    await reader();
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(4);
+    now += 60_000;
+    await reader();
+    await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(5));
+  });
+
+  it('backs off exponentially on transient failures while fresh reads still bypass backoff', async () => {
+    let now = 1_000_000;
+    let cached = makeSnapshot('cached');
+    const onRefreshError = vi.fn();
+    const fetchWebUsageSnapshot = vi.fn()
+      .mockRejectedValueOnce(new Error('503'))
+      .mockRejectedValueOnce(new Error('503'))
+      .mockResolvedValue(makeSnapshot('recovered'));
+    const reader = createCodexAccountUsageSnapshotReader({
+      readCredentials: async () => ({ accessToken: 'token', accountId: 'account-id' }),
+      fetchWebUsageSnapshot,
+      recordSnapshot: async (snap) => { cached = snap; },
+      clearSnapshot: async () => {},
+      readCachedSnapshot: async () => cached,
+      now: () => now,
+      onRefreshError,
+    });
+
+    await reader({ activity: true });
+    await vi.waitFor(() => expect(onRefreshError).toHaveBeenCalledTimes(1));
+
+    now += 4 * 60_000;
+    await reader({ activity: true });
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1);
+
+    now += 60_000;
+    await reader({ activity: true });
+    await vi.waitFor(() => expect(onRefreshError).toHaveBeenCalledTimes(2));
+
+    now += 9 * 60_000;
+    await reader({ activity: true });
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(2);
+
+    await expect(reader({ fresh: true })).resolves.toEqual(makeSnapshot('recovered'));
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(3);
+  });
+
+  it('recovers when the wall clock jumps backwards past the last refresh timestamp', async () => {
+    let now = 10_000_000;
+    const fetchWebUsageSnapshot = vi.fn().mockResolvedValue(makeSnapshot('openai-web'));
+    const reader = createCodexAccountUsageSnapshotReader({
+      readCredentials: async () => ({ accessToken: 'token', accountId: 'account-id' }),
+      fetchWebUsageSnapshot,
+      recordSnapshot: async () => {},
+      clearSnapshot: async () => {},
+      readCachedSnapshot: async () => makeSnapshot('cached'),
+      now: () => now,
+      onRefreshError: vi.fn(),
+    });
+
+    await reader();
+    await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1));
+
+    now -= 30_000;
+    await reader();
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1);
+
+    now -= 120_000;
+    await reader();
+    await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(2));
+  });
+
+  it('allows manual refresh after 15s cooldown and retries once a post-success failure backoff expires', async () => {
+    let now = 1_000_000;
+    let cached = makeSnapshot('cached');
+    const onRefreshError = vi.fn();
+    const fetchWebUsageSnapshot = vi.fn()
+      .mockResolvedValueOnce(makeSnapshot('initial'))
+      .mockRejectedValueOnce(new Error('503'))
+      .mockResolvedValueOnce(makeSnapshot('recovered'));
+    const reader = createCodexAccountUsageSnapshotReader({
+      readCredentials: async () => ({ accessToken: 'token', accountId: 'account-id' }),
+      fetchWebUsageSnapshot,
+      recordSnapshot: async (snap) => { cached = snap; },
+      clearSnapshot: async () => {},
+      readCachedSnapshot: async () => cached,
+      now: () => now,
+      onRefreshError,
+    });
+
+    await reader();
+    await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1));
+
+    now += 10_000;
+    await reader({ manual: true });
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1);
+
+    now += 50_000;
+    await reader({ manual: true });
+    await vi.waitFor(() => expect(onRefreshError).toHaveBeenCalledTimes(1));
+
+    now += 4 * 60_000;
+    await reader();
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(2);
+    now += 60_000;
+    await reader();
+    await vi.waitFor(() => {
+      expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(3);
+      expect(cached).toEqual(makeSnapshot('recovered'));
+    });
   });
 });

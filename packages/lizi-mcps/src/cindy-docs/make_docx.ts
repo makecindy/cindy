@@ -1,10 +1,3 @@
-/**
- * cindy-docs/make_docx.ts —— Markdown → Word(.docx)。
- *
- * 结构化生成(marked lexer → docx 对象树),不是「打印成 PDF 再改名」:出来的
- * 是真 Word 文档,标题进导航窗格、表格能选中、列表能续编号,用户可以接着改。
- */
-
 import { z } from 'zod';
 
 import type { DocsToolRegistry } from '../cindy_docsToolRegistry.js';
@@ -17,7 +10,7 @@ import {
   resolveSessionRoot,
 } from './_paths.js';
 import { artifactMetadata, errorPayload, okPayload } from './_payload.js';
-import { markdownToDocxBuffer } from './markdownToDocx.js';
+import { markdownToDocxBuffer } from './loadMarkdownToDocx.js';
 import type { DocsMcpSessionCtx, WriteDocsOutputFn } from './types.js';
 
 export const DOCX_MAX_MARKDOWN_BYTES = 4 * 1024 * 1024;

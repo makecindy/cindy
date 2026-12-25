@@ -1,8 +1,3 @@
-/** Synthetic filesystem benchmark, separate from unit tests.
- * Run from the repository root: node apps/desktop/scripts/benchmark-main-stalls.mjs [baseline-ref]
- * Bundles the actual baseline/current production modules without changing the
- * checkout. Host-only services are stubbed; fixture data never uses a real home.
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,7 +21,10 @@ const hostStubs = {
   electron: 'export const app = { getPath: () => globalThis.__stallsUserData }; export const utilityProcess = undefined;',
   '@cindy/maker-core': 'export class CodexResumePreparationBlockedError extends Error {} export function isOversizedLiveTailStats() { throw Error("unused"); } export function measureRolloutLiveTailStats() { throw Error("unused"); }',
   logger: 'export const createLogger = () => ({debug(){},info(){},warn(){},error(){}}); export const maskPath = x => x; export const getLogLevel = () => "error";',
-  db: 'export function getDbClient() { throw Error("benchmark must not access the app database"); }',
+  db: `
+    export function getCurrentDbClientSnapshot() { return null; }
+    export function getDbClient() { throw Error("benchmark must not access the app database"); }
+  `,
   sqlite: 'export function createBetterSqliteDatabase() { throw Error("fixture has no state database"); }',
 };
 
@@ -117,7 +115,6 @@ try {
   const prepared = await modules.after.prepareBuiltInSkills(skillOptions);
   assert.equal(prepared.projectionSafe, true, prepared.warnings.join('\n'));
   const rows = [];
-  // Alternate order; setup/build/warmup are excluded from timings.
   for (const label of ['before', 'after']) {
     const m = modules[label];
     await (m.readCodexThreadStorageForArchiveAsync ?? m.readCodexThreadStorageForArchive)(targetId);
@@ -157,9 +154,11 @@ try {
     assert.equal(sent, 12);
     const skills = await measure(() => (m.builtInSkillDescriptorsAsync ?? m.builtInSkillDescriptors)(
       skillOptions.userDataDir, skillOptions.appDataDir));
-    assert.equal(skills.result.length, 3);
+    assert.deepEqual(skills.result.map(skill => skill.name).sort(), [
+      'cindy-plugin-creator', 'cindy-skill-creator', 'cindy-theme-creator', 'learn',
+    ]);
     rows.push({ label, history: { ...lookup, result: undefined, unrelatedStats }, paths: { ...paths, result: undefined },
-      plugins: { ...plugins, result: undefined, scans, sent }, skills: { ...skills, result: undefined, verified: 3 } });
+      plugins: { ...plugins, result: undefined, scans, sent }, skills: { ...skills, result: undefined, verified: skills.result.length } });
   }
   console.log(JSON.stringify({ baseline, platform: process.platform, node: process.version,
     fixture: { rollouts: 6000, files: 10000, hrefs: 300, plugins: 30, notifications: 12, extraSkillFiles: 600 }, rows }, null, 2));

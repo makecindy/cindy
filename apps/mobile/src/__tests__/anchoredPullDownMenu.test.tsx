@@ -3,6 +3,10 @@ import { act, createElement, forwardRef, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+let windowSize = { width: 400, height: 800 };
+const measure = vi.fn((callback: (x: number, y: number, width: number, height: number) => void) =>
+  callback(300, 80, 40, 40));
+
 type AnyProps = Record<string, any>;
 const styleOf = (style: unknown, state = { pressed: false }): AnyProps => {
   const value = typeof style === "function" ? style(state) : style;
@@ -12,7 +16,7 @@ const styleOf = (style: unknown, state = { pressed: false }): AnyProps => {
 };
 
 vi.mock("react-native", async () => {
-  const { createElement: el } = await import("react");
+  const { createElement: el, useImperativeHandle } = await import("react");
   const Pressable = forwardRef<any, AnyProps>(
     (
       {
@@ -29,13 +33,7 @@ vi.mock("react-native", async () => {
       },
       ref,
     ) => {
-      if (ref && typeof ref === "object") {
-        (ref as { current: unknown }).current = {
-          measureInWindow: (
-            cb: (x: number, y: number, w: number, h: number) => void,
-          ) => cb(300, 80, 40, 40),
-        };
-      }
+      useImperativeHandle(ref, () => ({ measureInWindow: measure }));
       return el(
         "button",
         {
@@ -65,13 +63,14 @@ vi.mock("react-native", async () => {
       );
     },
   );
-  const View = ({
+  const View = forwardRef<any, AnyProps>(({
     children,
     pointerEvents,
     importantForAccessibility,
     testID,
-  }: AnyProps) =>
-    el(
+  }, ref) => {
+    useImperativeHandle(ref, () => ({ measureInWindow: measure }));
+    return el(
       "div",
       {
         "data-testid": testID,
@@ -80,6 +79,7 @@ vi.mock("react-native", async () => {
       },
       children,
     );
+  });
   const Modal = ({ children, visible }: AnyProps) =>
     visible ? el("section", { "data-modal": "true" }, children) : null;
   class AnimatedValue {
@@ -103,7 +103,8 @@ vi.mock("react-native", async () => {
     ScrollView: ({ children }: AnyProps) => el("div", null, children),
     StyleSheet: { create: <T,>(s: T) => s, absoluteFill: {}, hairlineWidth: 1 },
     View,
-    useWindowDimensions: () => ({ width: 400, height: 800 }),
+    Dimensions: { get: () => windowSize },
+    useWindowDimensions: () => windowSize,
   };
 });
 vi.mock("react-native-safe-area-context", () => ({
@@ -149,11 +150,14 @@ vi.mock("@/theme", () => ({
 
 import { AnchoredPullDownMenu } from "@/platform/chrome/AnchoredPullDownMenu";
 import type { NativePullDownAction } from "@/platform/chrome/NativePullDownMenu";
+import { hasActiveNativeModal } from "@/session/nativeModalPresentation";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let container: HTMLDivElement;
 beforeEach(() => {
+  windowSize = { width: 400, height: 800 };
+  measure.mockClear();
   container = document.createElement("div");
   root = createRoot(container);
 });
@@ -193,7 +197,6 @@ const actions: NativePullDownAction[] = [
     title: "More",
     subactions: [{ id: "more.rename", title: "Rename" }],
   },
-  // 排队菜单的图标在缺少 iOS 原生菜单的兼容包中也要显示(unit,最小一个图标动作)。
   { id: "delete", title: "Delete", destructive: true,
     icon: forwardRef(() => <i data-icon="delete" />) },
   { id: "locked", title: "Locked", disabled: true },
@@ -221,6 +224,50 @@ function render(
 }
 
 describe("Android anchored pull-down menu", () => {
+  it.each([{ width: 600, height: 800 }, { width: 400, height: 600 }])(
+    "dismisses and remeasures the menu after resizing to %o",
+    (size) => {
+      render();
+      click('[data-testid="trigger"]');
+      render();
+      expect(q("[data-modal]")).not.toBeNull();
+      windowSize = size;
+      render();
+      expect(q("[data-modal]")).toBeNull();
+      expect(q('[data-testid="trigger"]')?.getAttribute("data-expanded")).toBe("false");
+      click('[data-testid="trigger"]');
+      expect(measure).toHaveBeenCalledTimes(2);
+      expect(q("[data-modal]")).not.toBeNull();
+    },
+  );
+
+  it("dismisses a controlled menu when its measurement arrives after resize", () => {
+    const onOpenChange = vi.fn();
+    let finish!: () => void;
+    measure.mockImplementationOnce((callback) => { finish = () => callback(300, 740, 40, 40); });
+    act(() => root.render(createElement(AnchoredPullDownMenu, {
+      actions, onAction: vi.fn(), open: true, onOpenChange, trackPresentation: true, children: "Avatar",
+    })));
+    windowSize = { width: 400, height: 600 };
+    act(() => finish());
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(q("[data-modal]")).toBeNull();
+    expect(hasActiveNativeModal()).toBe(false);
+  });
+
+  it("tracks an opted-in fallback overlay until dismissal", () => {
+    expect(hasActiveNativeModal()).toBe(false);
+    act(() => root.render(createElement(AnchoredPullDownMenu, {
+      actions, onAction: vi.fn(), testID: "trigger", trackPresentation: true, children: "Open",
+    })));
+    click('[data-testid="trigger"]');
+    expect(q("[data-modal]")).not.toBeNull();
+    expect(hasActiveNativeModal()).toBe(true);
+    click('[data-testid="trigger.menu.backdrop"]');
+    expect(q("[data-modal]")).toBeNull();
+    expect(hasActiveNativeModal()).toBe(false);
+  });
+
   it("makes the trigger one accessible button and opens the menu from it", () => {
     render();
     const trigger = q('[data-testid="trigger"]')!;
@@ -326,5 +373,33 @@ describe("Android anchored pull-down menu", () => {
     click('[data-testid="trigger.menu.backdrop"]');
     expect(q("[data-modal]")).toBeNull();
     expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("keeps an expanded keepPresented menu open while disabled toggles on and ignores clicks until re-enabled", () => {
+    const onAction = vi.fn();
+    const draw = (disabled: boolean) =>
+      act(() => {
+        root.render(
+          createElement(AnchoredPullDownMenu, {
+            actions,
+            disabled,
+            onAction,
+            testID: "trigger",
+            children: createElement("span", { accessibilityLabel: "Quick" }, "Quick"),
+          }),
+        );
+      });
+    draw(false);
+    click('[data-testid="trigger"]');
+    expect(q("[data-modal]")).not.toBeNull();
+    click('[data-testid="pullDownMenu.item.project.a"]');
+    expect(onAction).toHaveBeenCalledTimes(1);
+    draw(true);
+    expect(q("[data-modal]")).not.toBeNull();
+    click('[data-testid="pullDownMenu.item.project.a"]');
+    expect(onAction).toHaveBeenCalledTimes(1);
+    draw(false);
+    click('[data-testid="pullDownMenu.item.project.a"]');
+    expect(onAction).toHaveBeenCalledTimes(2);
   });
 });

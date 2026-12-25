@@ -84,7 +84,7 @@ setTimeout(() => {
     expect(JSON.parse(await fs.readFile(file, 'utf8')).jobs[0].enabled).toBe(true);
   } finally {
     owns = false;
-    for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch { /* Already terminated. */ } }
+    for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch { } }
     await result;
   }
 });

@@ -49,13 +49,12 @@ vi.mock('@/lib/logger', () => ({
 vi.mock('@/lib/appShortcutStore', () => ({
   getAppShortcutCombos: () => [],
   getAppShortcutGlobalFailures: () => [],
+  getVoiceShortcutCombos: () => [],
   getAppShortcutOverrides: () => ({}),
   getAppShortcutPlatform: () => 'darwin',
+  getAppShortcutLinuxX11: () => false,
+  getWaylandGlobalShortcutsStatus: () => ({ isWayland: false, portalAvailable: false, triggers: {} }),
   subscribeAppShortcuts: () => () => {},
-}));
-
-vi.mock('@/hooks/useVoiceInputSettings', () => ({
-  getVoiceInputSettings: () => ({ shortcut: null }),
 }));
 
 vi.mock('@/features/skillhub/hooks/useSkillhub', () => ({
@@ -171,8 +170,6 @@ describe('KeyboardShortcutsSection accessories', () => {
     expect(screen.getByRole('button', { name: GAMEPAD_OPEN.generic })).toBeTruthy();
   });
 
-  // Unit regression: opening a device from Accessories replaces two parent pages in one viewport.
-  // Visibility-only tests miss the return offsets after scrolling each page independently.
   it.each(['button', 'Escape'])('returns to the scrolled positions of Accessories and the shortcuts list using %s', (action) => {
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
     const scrollRef = createRef<HTMLDivElement>();

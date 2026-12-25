@@ -1,7 +1,3 @@
-/**
- * What each controller declares on the wire. Values are the production constants;
- * the lists mirror the controller code cited next to each field.
- */
 import {
   CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
@@ -27,21 +23,16 @@ export interface ControllerProfile {
   deviceName: string;
   platform: 'ios' | 'darwin';
   helloCapabilities: string[];
-  /** link-open and device-link:subscribe capability list (the client appends transport ones). */
   controllerCapabilities: string[];
   remoteControlEnabled: boolean;
   peerFailurePolicy: DeviceLinkClientOptions['peerFailurePolicy'];
   peerResetReadRetry: boolean;
   timing: Partial<DeviceLinkTiming>;
-  /** `capabilities` is the profile's list after capability switches (switches.ts). */
   subscribeArgs(topics: string[], capabilities: readonly string[]): unknown;
-  /** Open-view `local-db:messages:view` options (before is dropped by JSON when undefined). */
   historyViewOptions(before?: string): Record<string, unknown>;
-  /** Sidebar read-ahead `local-db:messages:view` options. */
   prefetchViewOptions(): Record<string, unknown>;
 }
 
-/** apps/mobile/src/device-link/DeviceLinkContext.tsx:301-317 (CONTROLLER_CAPABILITIES). */
 const MOBILE_CONTROLLER_CAPABILITIES = [
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   SHARED_TASK_CAPABILITY,
@@ -54,7 +45,6 @@ const MOBILE_CONTROLLER_CAPABILITIES = [
   CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
 ];
 
-/** apps/desktop/src/main/device-link/index.ts:623-645 (CONTROLLER_CAPABILITIES). */
 const DESKTOP_CONTROLLER_CAPABILITIES = [
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   SHARED_TASK_CAPABILITY,
@@ -73,19 +63,14 @@ export const PHONE: ControllerProfile = {
   deviceId: 'baseline-phone',
   deviceName: 'Baseline phone',
   platform: 'ios',
-  // DeviceLinkContext.tsx:1172-1179
   helloCapabilities: [SHARED_TASK_CAPABILITY],
   controllerCapabilities: MOBILE_CONTROLLER_CAPABILITIES,
   remoteControlEnabled: false,
-  // DeviceLinkContext.tsx connectionOptions
   peerFailurePolicy: 'isolate-peer',
   peerResetReadRetry: false,
   timing: { pingIntervalMs: 10_000, pongMissLimit: 1, getTokenTimeoutMs: 10_000, handshakeTimeoutMs: 12_000, requestTimeoutMs: 15_000 },
-  // DeviceLinkContext.tsx:2714-2721
   subscribeArgs: (topics, capabilities) => ({ topics, controllerName: 'Baseline phone', capabilities: [...capabilities] }),
-  // mobileMakerTransport.ts:1268-1270
   historyViewOptions: (before) => ({ before, lazyDetails: true, workLines: true }),
-  // remoteHistoryPrefetch.ts reads through readHistoryView (same options)
   prefetchViewOptions: () => ({ lazyDetails: true, workLines: true }),
 };
 
@@ -94,20 +79,61 @@ export const DESKTOP: ControllerProfile = {
   deviceId: 'baseline-desktop',
   deviceName: 'Baseline desktop',
   platform: 'darwin',
-  // index.ts:916-917 (provider-share-availability-v1 from providerShareAvailability.ts:24)
   helloCapabilities: [SHARED_TASK_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY, 'provider-share-availability-v1'],
   controllerCapabilities: DESKTOP_CONTROLLER_CAPABILITIES,
   remoteControlEnabled: false,
   peerFailurePolicy: 'legacy',
-  // index.ts connectionOptions
   peerResetReadRetry: true,
   timing: { pingIntervalMs: 15_000 },
-  // index.ts:2553-2561
   subscribeArgs: (topics, capabilities) => ({ topics, controllerName: 'Baseline desktop', capabilities: [...capabilities] }),
-  // makerChatStore.ts:12294
   historyViewOptions: (before) => ({ before, lazyDetails: true, workLines: true }),
-  // makerChatStore.ts:12468-12469
   prefetchViewOptions: () => ({ lazyDetails: true }),
 };
 
 export const PROFILES: readonly ControllerProfile[] = [PHONE, DESKTOP];
+
+export type NetworkProfileId = 'loopback' | 'inflight-weak';
+
+export interface NetworkProfile {
+  id: NetworkProfileId;
+  label: string;
+  rttMs: number;
+  oneWayDelayMs: number;
+  jitterMs: number;
+  bandwidthBytesPerSec: number | null;
+  defaultTimeScale: number;
+  transportRetryIntervalMs: number;
+}
+
+export const LOOPBACK_NETWORK: NetworkProfile = {
+  id: 'loopback',
+  label: 'Unshaped loopback',
+  rttMs: 0,
+  oneWayDelayMs: 0,
+  jitterMs: 0,
+  bandwidthBytesPerSec: null,
+  defaultTimeScale: 1,
+  transportRetryIntervalMs: 2_000,
+};
+
+export const INFLIGHT_WEAK_NETWORK: NetworkProfile = {
+  id: 'inflight-weak',
+  label: 'In-flight Wi-Fi weak network (~1000 ms RTT, 28 KiB/s)',
+  rttMs: 1_000,
+  oneWayDelayMs: 500,
+  jitterMs: 100,
+  bandwidthBytesPerSec: 28 * 1024,
+  defaultTimeScale: 0.02,
+  transportRetryIntervalMs: 2_000,
+};
+
+export const NETWORK_PROFILES: readonly NetworkProfile[] = [LOOPBACK_NETWORK, INFLIGHT_WEAK_NETWORK];
+
+export function resolveNetworkProfile(id: string | undefined): NetworkProfile {
+  if (!id) return LOOPBACK_NETWORK;
+  const found = NETWORK_PROFILES.find((profile) => profile.id === id);
+  if (!found) {
+    throw new Error(`Unknown network profile "${id}"; expected one of: ${NETWORK_PROFILES.map((p) => p.id).join(', ')}`);
+  }
+  return found;
+}

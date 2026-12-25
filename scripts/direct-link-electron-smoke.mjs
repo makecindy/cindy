@@ -1,5 +1,3 @@
-// Two real Electron clients, production isolated renderer/preload/main adapter,
-// loopback WS fixture. No account, app installation or developer data is used.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
@@ -105,7 +103,6 @@ try {
     const done = new Promise((resolve, reject) => {
       child.on('error', reject); child.on('exit', code => code === 0 ? resolve() : reject(new Error(`${name}: ${code}\n${stderr.slice(-5000)}\n${stdout}`)));
     });
-    // Attach a rejection handler immediately even while waiting for HOST_READY.
     void done.catch(() => {});
     const stopped = new Promise(resolve => child.once('exit', resolve));
     return { child, done, stopped, output: () => stdout, errors: () => stderr };
@@ -125,8 +122,6 @@ try {
   assert.ok(traffic['device-link'].sent > 0);
   assert.ok(traffic['device-link'].received >= 1_040_000);
   assert.deepEqual(traffic['agent-net'], { sent: 0, received: 0 });
-  // Closing before its ACK can replay the second request with its original sequence.
-  // The fixture's result=3 proves that this copy did not execute the command twice.
   assert.ok(relayReplays <= 1, 'only the interrupted request may replay through relay');
   assert.equal(physical.filter(e => e.kind === 'invoke-result').length, 1, 'only the interrupted result should fall back to relay');
   const finalDeadline = Date.now() + 5000;
@@ -136,8 +131,6 @@ try {
   }
   const hostTraffic = JSON.parse(host.output().match(/^FINAL_HOST_TRAFFIC (.+)$/m)[1]);
   assert.ok(hostTraffic['device-link'].sent >= 1_040_000);
-  // All assertions and the host's quit-time checkpoint finished. Stop the isolated fixture before
-  // its DeviceLinkClient attempts to reconnect to the viewer which just exited.
   assert.equal(host.child.exitCode, null);
   host.child.kill();
   await host.stopped;
@@ -147,7 +140,6 @@ try {
   for (const child of children) if (child.exitCode === null) child.kill();
   for (const socket of server.clients) socket.terminate();
   await new Promise(resolve => server.close(resolve));
-  // Only the unique directory created above is recursively removed.
   if (path.dirname(path.resolve(temp)) === path.resolve(os.tmpdir()) && path.basename(temp).startsWith('cindy-direct-electron-'))
     await rm(temp, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
 }

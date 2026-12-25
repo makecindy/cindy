@@ -1,9 +1,3 @@
-/**
- * 同账号其他电脑这一侧：经 `provider-group:remote` 问组所在电脑(docs/product-rules/provider-groups.md §4–§6)。
- *
- * 组所在电脑是旧版本(`CHANNEL_NOT_ALLOWED`)或这个供应商已经没有组时，`pick` 返回 `none`，调用方照常
- * 直接在组所在电脑上运行；其他失败原样抛出，由调用方决定(分配阶段按连不上组所在电脑处理)。
- */
 import { MAX_FRAME_BYTES, MAX_TRANSPORT_MESSAGE_BYTES, PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
 
 import {
@@ -22,7 +16,6 @@ import {
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from './cooling.js';
 
-/** 留出 invoke 路由头的空间，同时适配可靠传输和旧端普通帧；预算按 JSON 的 UTF-8 字节数计。 */
 export const PROVIDER_GROUP_USAGE_REQUEST_MAX_BYTES = Math.min(MAX_FRAME_BYTES, MAX_TRANSPORT_MESSAGE_BYTES) - 64 * 1024;
 
 export type ProviderGroupRemoteInvoke = (
@@ -33,6 +26,7 @@ export type ProviderGroupRemoteInvoke = (
 ) => Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
 
 export interface ProviderGroupRemoteClient {
+  boundReserve(ownerDeviceId: string, providerId: string, sessionId: string, model: string, reservePercent: number): Promise<boolean | undefined>;
   pick(ownerDeviceId: string, input: {
     sessionId: string;
     providerId: string;
@@ -40,7 +34,7 @@ export interface ProviderGroupRemoteClient {
     model: string;
     exclude: readonly string[];
     quotaRebalance?: string;
-    /** Existing tasks must keep the owner's live answer; new tasks may use a prepared context. */
+    reservePercent?: number;
     allowOffline?: boolean;
   }): Promise<ProviderGroupRemotePick>;
   cool(ownerDeviceId: string, input: {
@@ -51,12 +45,10 @@ export interface ProviderGroupRemoteClient {
     model?: string;
   }): Promise<void>;
   leases(ownerDeviceId: string, seq: number, entries: readonly ProviderGroupRemoteLease[]): Promise<void>;
-  view(ownerDeviceId: string, providerId: string, modelOrOptions?: string | { model?: string; agentKind?: 'claude-code' | 'codex' | 'pi'; includeGuestSupport?: boolean; display?: ProviderGroupDisplayRead }): Promise<ProviderGroupView>;
-  /** 报告经组、在组里别的电脑上运行的用量；组所在电脑是旧版本时抛 ProviderGroupRemoteUnsupportedError。 */
+  view(ownerDeviceId: string, providerId: string, modelOrOptions?: string | { model?: string; agentKind?: 'claude-code' | 'codex' | 'pi'; includeGuestSupport?: boolean; display?: ProviderGroupDisplayRead; reservePercent?: number }): Promise<ProviderGroupView>;
   usage(ownerDeviceId: string, report: { seq: number; sinceDay: string | null; rows: readonly ProviderGroupRemoteUsageRow[] }, beforeSend?: () => void): Promise<void>;
 }
 
-/** 组所在电脑没有这个通道(旧版本)：当作没有组。 */
 export class ProviderGroupRemoteUnsupportedError extends Error {
   constructor() {
     super('[UNSUPPORTED_CAPABILITY] the computer with the provider group does not support it');
@@ -64,7 +56,6 @@ export class ProviderGroupRemoteUnsupportedError extends Error {
   }
 }
 
-/** Start recovery before catalog probes without delaying the owner's group snapshot. */
 export function recoverProviderGroupViewShares(
   view: ProviderGroupView,
   recoverShares?: (agentDeviceIds: readonly string[]) => Promise<void>,
@@ -72,12 +63,10 @@ export function recoverProviderGroupViewShares(
   const usable = new Set(view.members.filter((member) => member.state === 'available' || member.state === 'full').map((member) => member.key));
   const shares = view.config?.members.filter((member) => member.kind === 'share' && usable.has(member.key))
     .flatMap((member) => member.agentDeviceId ? [member.agentDeviceId] : []) ?? [];
-  // Catalog resolution waits within the settings page's existing per-member deadline.
   void recoverShares?.(shares).catch(() => undefined);
 }
 
 export function createProviderGroupRemoteClient(invoke: ProviderGroupRemoteInvoke, options: {
-  /** Capture the account before the request; only verified same-account group responses can restore shares. */
   captureShareRecovery?(): (agentDeviceIds: readonly string[]) => Promise<void>;
 } = {}): ProviderGroupRemoteClient {
   async function call(ownerDeviceId: string, request: Record<string, unknown>, preSend?: () => void): Promise<unknown> {
@@ -93,6 +82,13 @@ export function createProviderGroupRemoteClient(invoke: ProviderGroupRemoteInvok
   }
 
   return {
+    async boundReserve(ownerDeviceId, providerId, sessionId, model, reservePercent) {
+      const result = await call(ownerDeviceId, { action: 'bound-reserve', providerId, sessionId, model, reservePercent });
+      if (result && typeof result === 'object' && 'belowReserve' in result && typeof result.belowReserve === 'boolean') {
+        return result.belowReserve;
+      }
+      return undefined;
+    },
     async pick(ownerDeviceId, input) {
       const recoverShares = options.captureShareRecovery?.();
       try {
@@ -104,17 +100,21 @@ export function createProviderGroupRemoteClient(invoke: ProviderGroupRemoteInvok
           model: input.model,
           exclude: [...input.exclude],
           ...(input.quotaRebalance ? { quotaRebalance: input.quotaRebalance } : {}),
+          ...(input.reservePercent ? { reservePercent: input.reservePercent } : {}),
         });
-        // 旧组所在电脑可能忽略这个可选约束：只有明确执行并回显的结果才用于主动换号。
         if (input.quotaRebalance && (!raw || typeof raw !== 'object'
           || (raw as { quotaRebalance?: unknown }).quotaRebalance !== true)) return { kind: 'none' };
+        if (input.reservePercent && (!raw || typeof raw !== 'object'
+          || (raw as { reserveApplied?: unknown }).reserveApplied !== true)) return { kind: 'unavailable' };
         const pick = parseProviderGroupRemotePick(raw, input.providerId);
         if (pick.kind === 'member' && pick.member.kind === 'share' && pick.member.agentDeviceId) {
           await recoverShares?.([pick.member.agentDeviceId]);
         }
         return pick;
       } catch (error) {
-        if (error instanceof ProviderGroupRemoteUnsupportedError) return { kind: 'none' };
+        if (error instanceof ProviderGroupRemoteUnsupportedError) {
+          return input.reservePercent ? { kind: 'unavailable' } : { kind: 'none' };
+        }
         throw error;
       }
     },
@@ -132,7 +132,6 @@ export function createProviderGroupRemoteClient(invoke: ProviderGroupRemoteInvok
       try {
         await call(ownerDeviceId, request);
       } catch (error) {
-        // Old owners reject unknown actions. A short legacy cooldown must not carry the model's weekly reset.
         if (!scoped || !(error instanceof Error) || !/unknown provider group action/.test(error.message)) throw error;
         await call(ownerDeviceId, { ...request, action: 'cool', model: undefined,
           resetAt: Date.now() + PROVIDER_GROUP_FAILURE_COOLDOWN_MS });
@@ -153,6 +152,7 @@ export function createProviderGroupRemoteClient(invoke: ProviderGroupRemoteInvok
         providerId,
         ...(model ? { model } : {}),
         ...(agentKind ? { agentKind } : {}),
+        ...(typeof modelOrOptions === 'object' && modelOrOptions.reservePercent ? { reservePercent: modelOrOptions.reservePercent } : {}),
         ...(typeof modelOrOptions === 'object' && modelOrOptions.display ? { display: modelOrOptions.display } : {}),
         ...(includeGuestSupport ? { includeGuestSupport: true } : {}),
       }), providerId);
@@ -166,7 +166,6 @@ export function createProviderGroupRemoteClient(invoke: ProviderGroupRemoteInvok
           throwIpcError('INVALID_PARAMS', 'provider group usage report exceeds ledger limit');
         }
         const rows = providerGroupUsageRowsForWire(report.rows);
-        // 每行只序列化一次，包含转义字符的实际开销；避免按字符数低估，也避免反复序列化整批。
         const rowBytes = rows.map((row) => Buffer.byteLength(JSON.stringify(row), 'utf8'));
         const request = { action: 'usage', seq: report.seq, sinceDay: report.sinceDay, rows: [] as unknown[][] };
         const singleBytes = Buffer.byteLength(JSON.stringify(request), 'utf8')
@@ -200,7 +199,6 @@ export function createProviderGroupRemoteClient(invoke: ProviderGroupRemoteInvok
           offset = end;
         }
       } catch (error) {
-        // 有组、但还不认识用量报告的旧版本：按不支持处理(调用方之后再试)。
         if (error instanceof Error && /unknown provider group action/.test(error.message)) {
           throw new ProviderGroupRemoteUnsupportedError();
         }

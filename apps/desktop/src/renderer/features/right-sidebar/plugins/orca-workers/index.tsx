@@ -1,11 +1,3 @@
-/**
- * orca-workers plugin —— 右侧栏「协同」tab。
- *
- * 协同 tab 不出现在 AddTabDropdown;只由 reveal / ensure 入口自动创建。
- * 关闭 tab 等价于结束协同,由 TabBody 注册 close interceptor 弹确认并执行
- * disableOrca；body 未挂载时 onBeforeClose fail-closed,拒绝误关协同。
- */
-
 import { lazy, Suspense } from 'react';
 import { UsersRound } from 'lucide-react';
 import type { TFunction } from 'i18next';

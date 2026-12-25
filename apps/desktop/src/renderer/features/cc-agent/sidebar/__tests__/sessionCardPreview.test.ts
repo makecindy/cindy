@@ -1,6 +1,56 @@
 import { describe, expect, it } from 'vitest';
 
 import { resolveSessionCardBody } from '../sessionCardPreview';
+import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
+import { projectSidebarSessionActivity, resolveSidebarRightStatus } from '../sidebarRightStatus';
+
+it('prioritizes the current plugin page phase over a stale unread error', () => {
+  const page = (pluginPageActivityPhase: 'running' | 'needs-interaction' | 'error', preview: string) => ({
+    id: 'page',
+    source: 'plugin-page' as const,
+    pluginPageActivityPhase,
+    preview,
+  });
+  const staleError = { sessionId: 'page', phase: 'error' as const, attention: true, compactDetail: '' };
+  const resolveStatus = (
+    currentPage: ReturnType<typeof page>,
+    liveActivity: typeof staleError,
+    options: { hasAttentionNotification?: boolean; attentionKind?: 'error' | 'awaiting' } = {},
+  ) => resolveSidebarRightStatus(projectSidebarSessionActivity({
+    sessionId: currentPage.id,
+    liveActivity: resolvePluginPageListActivity(currentPage, liveActivity),
+    hasAttentionNotification: options.hasAttentionNotification ?? false,
+    isRunning: false,
+    isUrgentFromContext: false,
+    attentionKind: options.attentionKind,
+  }));
+
+  expect(resolveStatus(page('error', 'Step failed'), staleError)).toBe('error');
+  expect(resolveStatus(page('running', 'Running: retry'), staleError)).toBe('running');
+  expect(resolveStatus(page('running', 'Running: retry'), staleError, {
+    hasAttentionNotification: true,
+    attentionKind: 'error',
+  })).toBe('running');
+  expect(resolveStatus(page('needs-interaction', 'Approve next step'), staleError, {
+    hasAttentionNotification: true,
+    attentionKind: 'error',
+  })).toBe('awaiting');
+  expect(resolveStatus(page('error', 'Step failed again'), staleError, {
+    hasAttentionNotification: true,
+    attentionKind: 'error',
+  })).toBe('error');
+
+  const ordinaryStatus = projectSidebarSessionActivity({
+    sessionId: 'ordinary',
+    liveActivity: { phase: 'running', attention: false, compactDetail: '' },
+    hasAttentionNotification: true,
+    isRunning: false,
+    isUrgentFromContext: false,
+    attentionKind: 'error',
+  });
+  expect(resolveSidebarRightStatus(ordinaryStatus)).toBe('error');
+  expect(resolvePluginPageListActivity({ ...page('running', 'Working'), source: 'desktop' }, null)).toBeNull();
+});
 
 describe('resolveSessionCardBody', () => {
   it('list 模式只用最近消息,即使有摘要', () => {

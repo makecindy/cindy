@@ -33,10 +33,8 @@ function readCodexAuthStateSubscriber(): CodexAuthStateSubscriber | undefined {
   }).electronAPI?.maker?.auth?.onStateChanged;
 }
 
-// A stalled read must not leave the recovery button disabled indefinitely.
 const CODEX_RATE_LIMIT_READ_TIMEOUT_MS = 15_000;
 
-/** Never expose raw account RPC errors; older preloads remain a silent fallback. */
 export async function readCodexRateLimitsSafely(
   reader: CodexRateLimitsReader | undefined,
   providerId?: string,
@@ -68,13 +66,9 @@ interface CodexRateLimitsReadState {
 }
 
 export interface CodexRateLimitsState extends CodexRateLimitsReadState {
-  /** Best-effort authoritative refetch, used when the tooltip is opened again. */
   refresh: () => void;
 }
 
-/** Display cache shared by settings and task details, scoped to one owner/connection.
- * Memory only: reset offers are never persisted, and Main still validates actions.
- */
 interface CachedRateLimits {
   state: CodexRateLimitsReadState;
   version: number;
@@ -98,8 +92,6 @@ function publish(entry: CachedRateLimits, patch: Partial<CodexRateLimitsReadStat
 }
 
 function refreshEntry(entry: CachedRateLimits): void {
-  // A manual/hover refresh can still read the old auth.json during re-login.
-  // Wait for the main-process post-commit signal before allowing any read.
   if (entry.awaitingAuthCompletion) return;
   entry.queuedRefreshes.clear();
   const version = ++entry.version;
@@ -108,7 +100,6 @@ function refreshEntry(entry: CachedRateLimits): void {
   let failed = false;
   void readCodexRateLimitsSafely(readCodexRateLimitsReader(), entry.providerId, () => { failed = true; }).then(next => {
     if (entry.version !== version || !isDataOwnerGenerationCurrent(entry.owner)) return;
-    // An unavailable read is not a logout. Explicit identity clears come by push.
     publish(entry, { ...(next !== null ? { snapshot: next } : {}), failed, refreshing: false });
   }).finally(() => {
     entry.pendingReads--;
@@ -140,12 +131,8 @@ function cachedRateLimits(providerId: string): CachedRateLimits {
     entry.version++;
     publish(entry, EMPTY_STATE);
   };
-  // Stay subscribed while panels are unmounted, so a replaced account cannot
-  // seed the next panel with the previous identity's cached quota.
   const usageUnsubscribe = window.electronAPI?.maker?.usage?.onCodexAccountChanged?.(payload => {
     if (payload === null) clear();
-    // The authoritative read itself emits a usage push. Suppress those echoes
-    // while any read is pending rather than scheduling a recursive refresh.
     else if (!entry.awaitingAuthCompletion && entry.listeners.size > 0 && entry.pendingReads === 0
       && isDataOwnerGenerationCurrent(entry.owner)) refreshEntry(entry);
   }, providerId);
@@ -166,7 +153,6 @@ function cachedRateLimits(providerId: string): CachedRateLimits {
     }, providerId);
     if (authStartedUnsubscribe) entry.unsubscribe.push(authStartedUnsubscribe);
     const authReadyUnsubscribe = window.electronAPI?.maker?.usage?.onCodexAccountAuthReady?.(() => {
-      // Main emits this only when the explicit account replacement has settled.
       entry.awaitingAuthCompletion = false;
       if (entry.listeners.size > 0) refreshEntry(entry);
     }, providerId);
@@ -183,7 +169,6 @@ function cachedRateLimits(providerId: string): CachedRateLimits {
   return entry;
 }
 
-/** Visible group cards share in-flight native reads with the local settings card. */
 export function requestCodexRateLimitsRefresh(providerId = 'openai'): void {
   const entry = cachedRateLimits(providerId);
   if (entry.pendingReads === 0) refreshEntry(entry);
@@ -210,8 +195,6 @@ export function useCodexRateLimits(
       refreshEntry(entry);
       return;
     }
-    // Reset completion needs a read started after older requests settle. Reuse
-    // the live-card queue, keeping one manual request independent of its unmount tokens.
     if (![...entry.queuedRefreshes].some(request => request.manual && request.version === entry.version)) {
       entry.queuedRefreshes.add({ version: entry.version, manual: true });
     }
@@ -219,10 +202,6 @@ export function useCodexRateLimits(
   }, [enabled, entry]);
   useEffect(() => {
     if (!enabled) return;
-    // First expansion shares an ordinary consumer's pending read. A card that
-    // resumes, or reopens after the last live observer left, queues one reread.
-    // Keep the gap on the entry because collapse discards the card's hook/ref,
-    // while an ordinary details/spend consumer may still keep the RPC alive.
     const resumed = live && (lastLiveEntry.current === entry ||
       (entry.hasLiveObservation && entry.liveObservers === 0));
     if (live) {

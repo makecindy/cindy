@@ -1,18 +1,18 @@
 // @vitest-environment jsdom
 import { transferableAbortController } from 'node:util';
+import { useContext, useEffect } from 'react';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider, useParams } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BotGroupSummary } from '../../../../shared/botGroupChat';
 import { BotsFeatureLayout } from '../BotsFeatureLayout';
 import { BotsListView } from '../BotsListView';
-import { refreshBotGroups, resetBotGroupStoreForTests } from '../botGroupStore';
+import { BotGroupRouteDetailContext } from '../botGroupRouteDetail';
+import { refreshBotGroups, resetBotGroupStoreForTests, useBotGroupSummary } from '../botGroupStore';
 
-// React Router uses Node's Request, so its signal must come from the same realm.
 const NativeAbortController = transferableAbortController().constructor;
 
 vi.mock('../botStore', () => ({ useBotProfiles: () => [] }));
-// The layout registers the shared task sidebar (with the teammates section); not under test here.
 vi.mock('../../cc-agent/useRegisterCCAgentSidebar', () => ({ useRegisterCCAgentSidebar: vi.fn() }));
 vi.mock('../BotSettingsDrawer', () => ({ BotSettingsDrawer: () => null }));
 vi.mock('../BotGroupSettingsDrawer', () => ({ BotGroupSettingsDrawer: () => null }));
@@ -43,10 +43,20 @@ afterEach(() => {
 async function refresh() {
   await act(async () => { refreshBotGroups(); });
 }
-async function mount(path = '/bots/groups/room') {
+function SelectedGroup({ publishDetail }: { publishDetail: boolean }) {
+  const { groupId } = useParams();
+  const group = useBotGroupSummary(groupId ?? null);
+  const publish = useContext(BotGroupRouteDetailContext);
+  useEffect(() => {
+    if (publishDetail && group) publish?.({ group, confirmed: true });
+  }, [group, publish, publishDetail]);
+  return <main data-testid="group-content">Selected group</main>;
+}
+
+async function mount(path = '/bots/groups/room', publishDetail = true) {
   const router = createMemoryRouter([{ path: '/bots', element: <BotsFeatureLayout />, children: [
     { path: 'list', element: <BotsListView /> },
-    { path: 'groups/:groupId', element: <main data-testid="group-content">Selected group</main> },
+    { path: 'groups/:groupId', element: <SelectedGroup publishDetail={publishDetail} /> },
     { path: ':botId', element: <main data-testid="private-chat">Private chat</main> },
   ] }], { initialEntries: ['/bots/one', path], initialIndex: 1 });
   render(<RouterProvider router={router} />);
@@ -64,11 +74,17 @@ it.each(['/bots/groups/room', '/bots/groups/room?groupSettings=1'])(
     expect(router.state.location.search).toBe('');
     expect(screen.queryByTestId('group-content')).toBeNull();
     expect(screen.queryByTestId('private-chat')).toBeNull();
-    // Back must not reopen the group just removed from the selection.
     await act(async () => { await router.navigate(-1); });
     expect(router.state.location.pathname).toBe('/bots/one');
   },
 );
+
+it('keeps history open when the archived list arrives before the first detail', async () => {
+  const router = await mount('/bots/groups/room?groupSettings=1', false);
+  groups = [group('room', true)];
+  await refresh();
+  expect(router.state.location.pathname + router.state.location.search).toBe('/bots/groups/room?groupSettings=1');
+});
 
 it('keeps the current chat when another group is archived', async () => {
   groups = [group(), group('other')];

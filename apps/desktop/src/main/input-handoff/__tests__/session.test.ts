@@ -30,13 +30,307 @@ function harness(driver: HandoffDriver, extra: Partial<ConstructorParameters<typ
 const field = (step: InputHandoffSnapshot) => step.controls.find((control) => control.kind === 'text')!;
 
 describe('InputHandoffSession', () => {
+  type PayLayout = 'focus' | 'insert' | 'trap' | 'frame' | 'fragment' | 'twoSteps' | 'sameFp' | 'twinFrames' | 'twinDrop' |
+    'twinSwap' | 'twinDropOther' | 'twinIds' | 'splitCode' | 'dupId' | 'dupIdDrop' | 'dupIdLate';
+  function payPage(options: { layout?: PayLayout; staleOnce?: boolean; stalePhone?: boolean; rejects?: boolean; errorAbove?: boolean; noIds?: boolean } = {}) {
+    const layout = options.layout ?? 'focus';
+    const state = { focus: 'code', phoneTyped: false, stale: !!options.staleOnce, secondStep: false, rejected: false, lateTwin: false, paid: false, phoneStatic: false, stalePhone: !!options.stalePhone };
+    const acts: Array<{ kind: string; ref?: string }> = [];
+    const chrome = { pid: 20, app: 'Google Chrome', bundleId: 'com.google.Chrome' };
+    const n = (ref: string, role: string, extra: Record<string, unknown> = {}) =>
+      ({ ref, role, depth: 1, fp: `${role}|${(extra.title as string) ?? ''}`, enabled: true, ...extra });
+    const nodes = () => {
+      const out = [n('0', 'AXWebArea', { url: 'https://secure.example.test/pay', frame: [0, 60, 1200, 840] })];
+      let i = 0;
+      const next = () => `0.${++i}`;
+      if (state.secondStep) {
+        out.push(n(next(), 'AXTextField', { title: 'Password', secure: true, frame: [460, 300, 260, 30], focused: state.focus === 'password' }));
+        out.push(n(next(), 'AXTextField', { domId: 'sms-code', frame: [460, 440, 1, 1] }));
+        out.push(n(next(), 'AXButton', { title: '确定', frame: [460, 500, 290, 36] }));
+        return out;
+      }
+      if (layout === 'dupId') {
+      } else if (layout === 'splitCode') {
+        out.push(n(next(), 'AXTextField', { title: 'Code 1', frame: [460, 300, 40, 30], focused: state.focus === 'phone' }));
+      } else if (layout === 'sameFp') {
+        out.push(n(next(), 'AXStaticText', { value: 'Phone', frame: [460, 280, 60, 16] }));
+        out.push(n(next(), 'AXTextField', { frame: [460, 300, 260, 30], focused: state.focus === 'phone' }));
+      } else if (state.phoneStatic) out.push(n(next(), 'AXStaticText', { value: '186****0000', frame: [460, 300, 260, 30] }));
+      else out.push(n(next(), 'AXTextField', { title: 'Phone', frame: [460, 300, 260, 30], focused: state.focus === 'phone' }));
+      const note = layout === 'trap' ? !state.phoneTyped : ['insert', 'frame'].includes(layout) && state.phoneTyped;
+      if (note) out.push(n(next(), 'AXStaticText', { value: 'Check the phone number', frame: [460, 340, 200, 16] }));
+      out.push(n(next(), 'AXStaticText', { value: '验证码已发送至186****0000', frame: [460, 410, 260, 18] }));
+      const code = { ...(options.noIds ? {} : { domId: 'sms-code' }), frame: [460, 440, 1, 1], focused: state.focus === 'code', ...(layout === 'splitCode' ? { title: 'Code 2' } : {}) };
+      if (state.rejected) out.push(n(next(), 'AXStaticText', { value: '验证码错误', frame: [460, options.errorAbove ? 425 : 470, 200, 12] }));
+      const twins = ['twinFrames', 'twinDrop', 'twinSwap', 'twinDropOther', 'twinIds'].includes(layout);
+      if (layout === 'frame' || layout === 'fragment' || twins) {
+        const address = layout === 'fragment' && state.phoneTyped ? 'https://secure.example.test/sms#sent' : 'https://secure.example.test/sms';
+        const named = twins && layout !== 'twinFrames';
+        const frameA = () => {
+          const frameRef = next();
+          out.push(n(frameRef, 'AXWebArea', { url: address, frame: [440, 400, 320, 120] }));
+          if (named) out.push(n(`${frameRef}.0`, 'AXStaticText', { value: '验证码', frame: [460, 420, 60, 16] }));
+          out.push(n(`${frameRef}.1`, 'AXTextField', code));
+        };
+        const frameB = () => {
+          if (!twins) return;
+          const twin = next();
+          out.push(n(twin, 'AXWebArea', { url: options.noIds && layout === 'twinDrop' ? 'https://secure.example.test/sms-b' : address, frame: [440, 600, 320, 120] }));
+          if (named) out.push(n(`${twin}.0`, 'AXStaticText', { value: '验证码', frame: [460, 620, 60, 16] }));
+          out.push(n(`${twin}.1`, 'AXTextField', { ...(options.noIds ? {} : { domId: layout === 'twinIds' ? 'sms-code-b' : 'sms-code' }), frame: [460, 640, 1, 1] }));
+        };
+        if (layout === 'twinSwap' && state.phoneTyped) {
+          frameB();
+          frameA();
+        } else {
+          if (!(layout === 'twinDrop' && state.phoneTyped)) frameA();
+          if (!(layout === 'twinDropOther' && state.focus !== 'code') && !(layout === 'twinIds' && state.rejected)) frameB();
+        }
+      } else if (state.paid) {
+        out.push(n(next(), 'AXStaticText', { value: 'Payment complete', frame: [460, 440, 200, 16] }));
+        out.push(n(next(), 'AXTextField', { domId: 'bot-trap', frame: [460, 460, 1, 1] }));
+      } else if (!(['dupIdDrop', 'dupIdLate'].includes(layout) && state.phoneTyped)) out.push(n(next(), 'AXTextField', code));
+      if (layout === 'trap') out.push(n(next(), 'AXTextField', { domId: 'bot-trap', frame: [460, 460, 1, 1] }));
+      if (layout === 'dupId' || layout === 'dupIdDrop' || (layout === 'dupIdLate' && state.lateTwin)) {
+        out.push(n(next(), 'AXTextField', { domId: 'sms-code', frame: [460, 460, 1, 1] }));
+      }
+      out.push(n(next(), 'AXButton', { title: '确定', frame: [460, 500, 290, 36] }));
+      return out;
+    };
+    const driver: HandoffDriver = {
+      permission: async () => 'granted',
+      requestPermission: async () => undefined,
+      windows: async () => ({ frontmost: 20, apps: [{ ...chrome, windows: [{ index: 0, title: 'Pay', frame: [0, 0, 1200, 900], focused: true, minimized: false }] }] }),
+      snapshot: async () => ({ ...chrome, frontmost: true, window: { index: 0, title: 'Pay', frame: [0, 0, 1200, 900] }, nodes: nodes() }),
+      commandLine: async () => '',
+      act: async (request) => {
+        const ref = (request as { ref?: string }).ref;
+        acts.push({ kind: request.kind, ref });
+        if (request.kind === 'text') {
+          if (state.secondStep) state.focus = 'password';
+          else if (ref === '0.1' && state.stalePhone) { state.stalePhone = false; state.lateTwin = true; return { error: 'stale' }; }
+          else if (ref === '0.1') { state.focus = 'phone'; state.phoneTyped = true; } else if (state.stale) { state.stale = false; return { error: 'stale' }; } else state.focus = 'code';
+        } else if (layout === 'twoSteps' && !state.secondStep) {
+          state.secondStep = true;
+          state.focus = 'none';
+        } else if (options.rejects) {
+          state.rejected = true;
+          state.focus = 'none';
+        }
+        return { ok: true };
+      },
+    };
+    return { driver, state, acts };
+  }
+
+  it.each([
+    { name: 'focus moves', layout: 'focus' as const, typed: ['0.1', '0.3'] },
+    { name: 'the page inserts a line and tree positions shift', layout: 'insert' as const, typed: ['0.1', '0.4'] },
+    { name: 'another hidden field takes its old place', layout: 'trap' as const, typed: ['0.1', '0.3'] },
+    { name: 'its frame moves down the tree', layout: 'frame' as const, typed: ['0.1', '0.4.1'] },
+    { name: 'the fill finds it stale once', layout: 'focus' as const, staleOnce: true, typed: ['0.1', '0.3', '0.3'] },
+    { name: 'its frame rewrites the address fragment', layout: 'fragment' as const, typed: ['0.1', '0.3.1'] },
+    { name: 'the phone shares its fingerprint', layout: 'sameFp' as const, typed: ['0.2', '0.4'] },
+  ])('types a hidden code field found focused after an earlier field ($name)', async ({ layout, staleOnce, typed }) => {
+    const page = payPage({ layout, staleOnce });
+    const { session, latest } = harness(page.driver, { target: { app: 'Google Chrome', windowTitle: 'Pay' } });
+    await session.start();
+    const step = latest();
+    const texts = step.controls.filter((control) => control.kind === 'text');
+    expect(texts).toHaveLength(2);
+    const values = Object.fromEntries(texts.map((control, i) => [control.id, i === 0 ? '18600000000' : '123456']));
+    await session.submit({ expectedRevision: step.revision, values, action: { kind: 'submit' } });
+    expect(page.acts.filter((act) => act.kind === 'text').map((act) => act.ref)).toEqual(typed);
+    expect(['press', 'key']).toContain(page.acts.at(-1)?.kind);
+    session.cancel();
+  });
+
+  it('does not carry a hidden code field over to the next form on the same address', async () => {
+    const page = payPage({ layout: 'twoSteps' });
+    const { session, latest } = harness(page.driver, { target: { app: 'Google Chrome', windowTitle: 'Pay' } });
+    await session.start();
+    const first = latest();
+    const texts = first.controls.filter((control) => control.kind === 'text');
+    const values = Object.fromEntries(texts.map((control, i) => [control.id, i === 0 ? '18600000000' : '123456']));
+    await session.submit({ expectedRevision: first.revision, values, action: { kind: 'submit' } });
+    expect(page.state.secondStep).toBe(true);
+    const second = latest();
+    expect(second.controls.filter((control) => control.kind === 'text').map((control) => control.kind === 'text' && control.contentType)).toEqual(['password']);
+    session.cancel();
+  });
+
+  it.each(['focus', 'sameFp', 'twinDropOther'] as const)('keeps waiting when the owner moves the focus off a hidden code field on the window (%s)', async (layout) => {
+    const page = payPage({ layout });
+    const { session, latest, finished } = harness(page.driver, { target: { app: 'Google Chrome', windowTitle: 'Pay' }, windowWatchMs: 2 });
+    await session.start();
+    expect(latest().controls.filter((control) => control.kind === 'text')).toHaveLength(2);
+    page.state.focus = 'phone';
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(finished).toEqual([]);
+    expect(latest().controls.filter((control) => control.kind === 'text')).toHaveLength(2);
+    session.cancel();
+  });
+
+  it.each([
+    { layout: 'twinFrames' as const, noIds: false },
+    { layout: 'twinDrop' as const, noIds: false },
+    { layout: 'twinDrop' as const, noIds: true },
+    { layout: 'twinSwap' as const, noIds: false },
+    { layout: 'twinSwap' as const, noIds: true },
+    { layout: 'dupIdDrop' as const, noIds: false },
+  ])('does not hand a hidden code field over to another frame once its own moves or goes away (%o)', async ({ layout, noIds }) => {
+    const page = payPage({ layout, noIds });
+    const { session, latest } = harness(page.driver, { target: { app: 'Google Chrome', windowTitle: 'Pay' } });
+    await session.start();
+    const step = latest();
+    const texts = step.controls.filter((control) => control.kind === 'text');
+    expect(texts).toHaveLength(2);
+    const values = Object.fromEntries(texts.map((control, i) => [control.id, i === 0 ? '18600000000' : '123456']));
+    await session.submit({ expectedRevision: step.revision, values, action: { kind: 'submit' } });
+    expect(page.acts.map((act) => act.ref ?? act.kind)).toEqual(['0.1']);
+    session.cancel();
+  });
+
+  it('types a hidden code field when another field reads with the same cut-off id', async () => {
+    const page = payPage({ layout: 'dupId' });
+    const { session, latest } = harness(page.driver, { target: { app: 'Google Chrome', windowTitle: 'Pay' } });
+    await session.start();
+    const step = latest();
+    const texts = step.controls.filter((control) => control.kind === 'text');
+    expect(texts).toHaveLength(1);
+    await session.submit({ expectedRevision: step.revision, values: { [texts[0].id]: '123456' }, action: { kind: 'submit' } });
+    expect(page.acts.filter((act) => act.kind === 'text').map((act) => act.ref)).toEqual(['0.2']);
+    expect(['press', 'key']).toContain(page.acts.at(-1)?.kind);
+    session.cancel();
+  });
+
+  it('keeps a hidden code field a field plan joined with another box when the page rejects the code', async () => {
+    const page = payPage({ layout: 'splitCode', rejects: true });
+    const { session, latest, finished } = harness(page.driver, {
+      target: { app: 'Google Chrome', windowTitle: 'Pay' },
+      fields: [{ label: 'Code', contentType: 'one-time-code', targets: [{ label: 'Code 1', length: 3 }, { label: 'Code 2', length: 3 }] }],
+    });
+    await session.start();
+    const step = latest();
+    const texts = step.controls.filter((control) => control.kind === 'text');
+    expect(texts).toHaveLength(1);
+    await session.submit({ expectedRevision: step.revision, values: { [texts[0].id]: '123456' }, action: { kind: 'submit' } });
+    expect(page.acts.filter((act) => act.kind === 'text').map((act) => act.ref)).toEqual(['0.1', '0.3']);
+    expect(page.state.rejected).toBe(true);
+    expect(finished).toEqual([]);
+    expect(latest().phase).toBe('ready');
+    expect(latest().controls.filter((control) => control.kind === 'text').map((control) => control.label)).toEqual(['Code']);
+    session.cancel();
+  });
+
+  it('drops a hidden code key that turned ambiguous before the fill', async () => {
+    const page = payPage({ layout: 'dupIdLate' });
+    const { session, latest } = harness(page.driver, { target: { app: 'Google Chrome', windowTitle: 'Pay' } });
+    await session.start();
+    const step = latest();
+    const texts = step.controls.filter((control) => control.kind === 'text');
+    expect(texts).toHaveLength(2);
+    page.state.lateTwin = true;
+    const values = Object.fromEntries(texts.map((control, i) => [control.id, i === 0 ? '18600000000' : '123456']));
+    await session.submit({ expectedRevision: step.revision, values, action: { kind: 'submit' } });
+    expect(page.acts.map((act) => act.ref ?? act.kind)).toEqual(['0.1']);
+    session.cancel();
+  });
+
+  it('drops a hidden code key that the stale retry found ambiguous', async () => {
+    const page = payPage({ layout: 'dupIdLate', stalePhone: true });
+    const { session, latest } = harness(page.driver, { target: { app: 'Google Chrome', windowTitle: 'Pay' } });
+    await session.start();
+    const step = latest();
+    const texts = step.controls.filter((control) => control.kind === 'text');
+    expect(texts).toHaveLength(2);
+    const values = Object.fromEntries(texts.map((control, i) => [control.id, i === 0 ? '18600000000' : '123456']));
+    await session.submit({ expectedRevision: step.revision, values, action: { kind: 'submit' } });
+    expect(page.acts.map((act) => act.ref ?? act.kind)).toEqual(['0.1', '0.1']);
+    session.cancel();
+  });
+
+  it('shows the code alone once the page turns the field before it into text', async () => {
+    const page = payPage();
+    const { session, latest, finished } = harness(page.driver, { target: { app: 'Google Chrome', windowTitle: 'Pay' }, windowWatchMs: 2 });
+    await session.start();
+    expect(latest().controls.filter((control) => control.kind === 'text')).toHaveLength(2);
+    page.state.phoneStatic = true;
+    await vi.waitFor(() => expect(latest().controls.filter((control) => control.kind === 'text')).toHaveLength(1));
+    expect(finished).toEqual([]);
+    session.cancel();
+  });
+
+  it('hands back on the agent\'s completion text even while a hidden field remains', async () => {
+    const page = payPage();
+    const { session, finished } = harness(page.driver, {
+      target: { app: 'Google Chrome', windowTitle: 'Pay' }, windowWatchMs: 2, completeWhen: { textAppears: 'Payment complete' },
+    });
+    await session.start();
+    page.state.focus = 'phone';
+    page.state.paid = true;
+    await vi.waitFor(() => expect(finished).toHaveLength(1));
+    expect(finished[0]).toMatchObject({ status: 'succeeded' });
+  });
+
+  it('stays on the card when a rejected code also removes another frame at its address', async () => {
+    const page = payPage({ layout: 'twinIds', rejects: true });
+    const { session, latest, finished } = harness(page.driver, { target: { app: 'Google Chrome', windowTitle: 'Pay' } });
+    await session.start();
+    const step = latest();
+    const texts = step.controls.filter((control) => control.kind === 'text');
+    expect(texts).toHaveLength(2);
+    const values = Object.fromEntries(texts.map((control, i) => [control.id, i === 0 ? '18600000000' : '123456']));
+    await session.submit({ expectedRevision: step.revision, values, action: { kind: 'submit' } });
+    expect(page.acts.filter((act) => act.kind === 'text').map((act) => act.ref)).toEqual(['0.1', '0.3.1']);
+    expect(page.state.rejected).toBe(true);
+    expect(finished).toEqual([]);
+    expect(latest().phase).toBe('ready');
+    expect(latest().controls.filter((control) => control.kind === 'text')).toHaveLength(2);
+    session.cancel();
+  });
+
+  it('shows the next form the owner reached on the window even when it lays out a hidden field', async () => {
+    const page = payPage({ layout: 'twoSteps' });
+    const { session, latest, finished } = harness(page.driver, { target: { app: 'Google Chrome', windowTitle: 'Pay' }, windowWatchMs: 2 });
+    await session.start();
+    expect(latest().controls.filter((control) => control.kind === 'text')).toHaveLength(2);
+    page.state.secondStep = true;
+    page.state.focus = 'password';
+    await vi.waitFor(() => expect(latest().controls.filter((control) => control.kind === 'text')
+      .map((control) => control.kind === 'text' && control.contentType)).toEqual(['password']));
+    expect(finished).toEqual([]);
+    session.cancel();
+  });
+
+  it.each([{ errorAbove: false }, { errorAbove: true }])('stays on the card when the page rejects a hidden code field whose tree place moved (%o)', async ({ errorAbove }) => {
+    const page = payPage({ layout: 'insert', rejects: true, errorAbove });
+    const { session, latest, finished } = harness(page.driver, { target: { app: 'Google Chrome', windowTitle: 'Pay' } });
+    await session.start();
+    const step = latest();
+    const texts = step.controls.filter((control) => control.kind === 'text');
+    const values = Object.fromEntries(texts.map((control, i) => [control.id, i === 0 ? '18600000000' : '123456']));
+    await session.submit({ expectedRevision: step.revision, values, action: { kind: 'submit' } });
+    expect(page.state.rejected).toBe(true);
+    expect(finished).toEqual([]);
+    expect(latest().phase).toBe('ready');
+    expect(latest().controls.filter((control) => control.kind === 'text')).toHaveLength(2);
+    session.cancel();
+  });
+
   it('asks only for the fields to type, confirms with the page button and follows the flow across apps', async () => {
     const desktop = fakeDesktop();
+    const windows = desktop.driver.windows;
+    desktop.driver.windows = async () => {
+      const list = await windows();
+      return { ...list, apps: list.apps.map((app) => ({
+        ...app, windows: app.windows.map((window) => ({ ...window, windowId: 900 + app.pid })),
+      })) };
+    };
     const { session, finished, latest } = harness(desktop.driver);
     await session.start();
     let step = latest();
     expect(step.phase).toBe('ready');
-    // Only the field: the page's Next button is Cindy's to press.
     expect(step.controls).toEqual([{ id: expect.any(String), kind: 'text', label: 'Email', contentType: 'email' }]);
     expect(await session.submit({ expectedRevision: step.revision, values: { [field(step).id]: 'owner@example.test' }, action: { kind: 'submit' } })).toBe(true);
     expect(desktop.acts.map((act) => act.kind)).toEqual(['text', 'press']);
@@ -47,24 +341,118 @@ describe('InputHandoffSession', () => {
     expect(step.controls.map((control) => control.kind)).toEqual(['text']);
     await session.submit({ expectedRevision: step.revision, values: { [field(step).id]: 'synthetic-secret' }, action: { kind: 'submit' } });
 
-    // The consent page has only buttons: nothing left for the owner, so it is handed back.
     expect(latest().phase).toBe('finishing');
     await vi.waitFor(() => expect(finished).toHaveLength(1));
     expect(finished[0]).toMatchObject({ status: 'succeeded', reason: 'detected', steps: 2, finalApp: 'Google Chrome' });
     expect(desktop.stage()).toBe('consent');
+    expect(desktop.acts.map((act) => act.window.windowId)).toEqual([910, 910, 920, 920]);
     expect(latest()).toMatchObject({ phase: 'succeeded', terminal: true });
     expect(JSON.stringify([finished, latest()])).not.toMatch(/owner@example|synthetic-secret/);
   });
 
-  it('stays on a form that still asks when the owner switches to an app they already had open', async () => {
+  it.each([true, false])('updates a submitted flow only when the next reused window is identified (%s)', async (identified) => {
+    const desktop = fakeDesktop();
+    const identity = () => desktop.stage() === 'account' ? 71 : 99;
+    const driver: HandoffDriver = {
+      ...desktop.driver,
+      windows: async () => {
+        const list = await desktop.driver.windows();
+        list.frontmost = 10;
+        list.apps = list.apps.filter((app) => app.pid === 10).map((app) => ({
+          ...app, windows: app.windows.map((window) => ({
+            ...window, ...(identified || desktop.stage() === 'account' ? { windowId: identity() } : {}),
+          })),
+        }));
+        return list;
+      },
+      snapshot: async (pid, window) => {
+        if (pid !== 10 || (window?.windowId !== undefined && window.windowId !== identity())) return { error: 'target_gone' };
+        const raw = await desktop.driver.snapshot(desktop.stage() === 'account' ? 10 : 20);
+        return 'error' in raw ? raw : {
+          ...raw, pid: 10, app: 'Example', bundleId: 'com.example.app',
+          window: { ...raw.window, title: 'Sign in', windowId: identity() },
+        };
+      },
+    };
+    const { session, finished, latest } = harness(driver);
+    try {
+      await session.start();
+      const step = latest();
+      expect(await session.submit({ expectedRevision: step.revision, values: { [field(step).id]: 'owner@example.test' }, action: { kind: 'submit' } })).toBe(true);
+      expect(latest()).toMatchObject({ phase: 'ready', stepNumber: identified ? 2 : 1 });
+      if (identified) expect(field(latest())).toMatchObject({ contentType: 'password' });
+      else expect(latest().controls).toEqual([]);
+      expect(finished).toEqual([]);
+      expect(desktop.acts.map((act) => act.window.windowId)).toEqual([71, 71]);
+    } finally {
+      session.cancel();
+    }
+  });
+
+  it('does not read a pre-existing focused window after the submitted target loses its ID', async () => {
     const desktop = fakeDesktop({ rejects: true });
+    const windows = desktop.driver.windows;
+    const snapshot = desktop.driver.snapshot;
+    const act = desktop.driver.act;
+    let submitted = false;
+    let readOtherWindow = false;
+    desktop.driver.windows = async (options) => {
+      const list = await windows(options);
+      const app = list.apps.find((entry) => entry.pid === 10)!;
+      const original = app.windows[0];
+      app.windows = [
+        { ...original, focused: !submitted, windowId: submitted ? undefined : 71 },
+        { ...original, title: 'Unrelated', index: 1, focused: submitted, windowId: 72 },
+      ];
+      return list;
+    };
+    desktop.driver.snapshot = async (pid, window) => {
+      if (window?.windowId === 72) readOtherWindow = true;
+      if (submitted && window?.windowId === 71) return { error: 'target_gone' };
+      const raw = await snapshot(pid, window);
+      return 'error' in raw ? raw : { ...raw, window: { ...raw.window, windowId: 71 } };
+    };
+    desktop.driver.act = async (request) => {
+      const result = await act(request);
+      if (request.kind === 'press') submitted = true;
+      return result;
+    };
+    const { session, finished, latest } = harness(desktop.driver, { target: { app: 'Example', windowTitle: 'Sign in' } });
+    try {
+      await session.start();
+      const step = latest();
+      await session.submit({ expectedRevision: step.revision, values: { [field(step).id]: 'owner@example.test' }, action: { kind: 'submit' } });
+      expect(submitted).toBe(true);
+      expect(readOtherWindow).toBe(false);
+      expect(finished).toEqual([]);
+      expect(latest()).toMatchObject({ phase: 'ready', stepNumber: 1 });
+    } finally {
+      session.cancel();
+    }
+  });
+
+  it.each([true, false])('stays on a form when the owner switches to an unchanged app (previous identity known: %s)', async (knownBefore) => {
+    const desktop = fakeDesktop({ rejects: true });
+    let switched = false;
+    const windows = desktop.driver.windows;
+    desktop.driver.windows = async () => {
+      const list = await windows();
+      return { ...list, apps: list.apps.map((app) => ({
+        ...app, windows: app.windows.map((window) => ({
+          ...window, ...(app.pid === 10 || knownBefore || switched ? { windowId: 900 + app.pid } : {}),
+        })),
+      })) };
+    };
     const { session, finished, latest } = harness(desktop.driver);
     await session.start();
     const step = latest();
     const press = desktop.driver.act;
     desktop.driver.act = async (request) => {
       const result = await press(request);
-      if (request.kind === 'press') desktop.switchToBrowser();
+      if (request.kind === 'press') {
+        switched = true;
+        desktop.switchToBrowser();
+      }
       return result;
     };
     await session.submit({ expectedRevision: step.revision, values: { [field(step).id]: 'owner@example.test' }, action: { kind: 'submit' } });
@@ -74,7 +462,6 @@ describe('InputHandoffSession', () => {
   });
 
   it('never types for a request that ended while it waited for the desktop', async () => {
-    // The first handoff holds the desktop; the second queues behind it and is cancelled meanwhile.
     const first = fakeDesktop();
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
@@ -99,7 +486,6 @@ describe('InputHandoffSession', () => {
     await Promise.all([runningA, queuedB]);
     expect(second.acts).toEqual([]);
     expect(b.finished[0]).toMatchObject({ status: 'cancelled' });
-    // The values of the ended request are dropped, not kept for later.
     expect(values).toEqual({});
   });
 
@@ -133,7 +519,6 @@ describe('InputHandoffSession', () => {
     const { session, finished, published } = harness(desktop.driver);
     await session.start();
     expect(finished[0]).toMatchObject({ status: 'cancelled', reason: 'detected', failure: 'nothing_to_fill', steps: 0 });
-    // The radio buttons and Continue never reached the owner.
     expect(published.every((snapshot) => snapshot.controls.length === 0)).toBe(true);
     expect(desktop.acts).toEqual([]);
   });
@@ -161,7 +546,6 @@ describe('InputHandoffSession', () => {
     const submit = { kind: 'submit' } as const;
     expect(await session.submit({ expectedRevision: step.revision - 1, values: {}, action: submit })).toBe(false);
     expect(await session.submit({ expectedRevision: step.revision, values: { nope: 'x' }, action: submit })).toBe(false);
-    // Typing without confirming belongs to screenshot steps only.
     expect(await session.submit({ expectedRevision: step.revision, values: { [field(step).id]: 'x' }, action: { kind: 'fill' } })).toBe(false);
   });
 
@@ -179,8 +563,6 @@ describe('InputHandoffSession', () => {
     expect(await session.decide({ kind: 'input_handoff', action: 'cancel', expectedRevision: latest().revision })).toBe(false);
   });
 
-  // 2026-11-14: once a key was accepted, a settings form whose fields all had content must not become the next step;
-  // the field the agent pointed at keeps its card even with content in it, so the owner can replace it or leave it.
   it('asks for a field with content on the page it was asked about, and hands back on a filled form after it', async () => {
     let saved = false;
     const field = (ref: string, title: string) => ({ ref, role: 'AXTextField', depth: 1, fp: `f|${title}`, title, hasValue: true, frame: [10, 10, 200, 30] });
@@ -212,9 +594,6 @@ describe('InputHandoffSession', () => {
     expect(finished).toHaveLength(0);
   });
 
-  // PR #10497 P1: controls inserted before an existing filled key change its generated id.
-  // The old tests only replaced the entire form. Exercise both submit and window-watch through
-  // the public session API; a filled key must remain available for replacement (unit, fake time).
   it.each(['submit', 'watch'] as const)('keeps the same filled key when navigation loads during %s', async (route) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     let navigation = false;

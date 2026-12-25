@@ -35,7 +35,6 @@ describe('default working directory setting', () => {
       screen.getByRole('button', { name: 'settings.defaultNewTaskWorkingDir.choose' }),
     );
     await waitFor(() => expect(choose).toHaveBeenCalledOnce());
-    // A canceled dialog must finish releasing busy state before the next click.
     cancel();
     await waitFor(() =>
       expect(

@@ -9,16 +9,12 @@ type AssetState = {
   url: string | null;
   status: 'loading' | 'ready' | 'failed';
   loaded: number;
-  /** Set while Main is waiting to retry this transfer; explains a bar that restarted. */
   retryReason?: DownloadRetryReason;
 };
 
-/** Only selected media is requested. Main owns durable caching and cross-window deduplication. */
 export function useWallpaperAsset(id: WallpaperId, kind: 'image' | 'video', enabled: boolean) {
   const key = `${id}:${kind}`;
   const [state, setState] = useState<AssetState | null>(null);
-  // Keep resolved URLs across selections. Only decoded images enter this cache;
-  // main remains responsible for durable files and validation on first use.
   const readyUrls = useRef(new Map<string, string>());
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
@@ -97,13 +93,11 @@ export function useWallpaperAsset(id: WallpaperId, kind: 'image' | 'video', enab
       clearTimeout(timer);
       unsubscribe?.();
       window.removeEventListener('online', retryAutomatically);
-      // Small transfers can finish into the shared cache; never cancel another window's request.
     };
   }, [active, id, key, kind, attempt, url, total]);
 
   return {
     url,
-    // Report progress on the selection's first render, before the effect starts.
     loading: active && !url && !failed && canEnsure,
     failed,
     loaded: active ? (url ? total : state?.key === key ? state.loaded : 0) : 0,

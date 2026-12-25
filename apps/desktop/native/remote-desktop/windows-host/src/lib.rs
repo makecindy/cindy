@@ -1,6 +1,5 @@
-//! Main-only Node-API transport: the OS sees the actual Cindy PID opening the
-//! pipe. A child process or a self-reported parent PID is never authorization.
 mod capture_protocol;
+mod gpu_capture;
 mod naming;
 mod pipe;
 mod win;
@@ -28,11 +27,6 @@ impl DesktopConnection {
     #[napi(factory)]
     pub async fn open(binary: String, init: String) -> napi::Result<Self> {
         tokio::task::spawn_blocking(move || {
-            // `binary` is the helper shipped inside this installation. The
-            // service runs the protected copy of it, so the pipe name is
-            // derived from the installation rather than taken from a caller
-            // supplied service name. The service itself checks the client PID
-            // and the elevated setup flow checks the protected image.
             let bundled = PathBuf::from(binary)
                 .canonicalize()
                 .map_err(|e| failure(("bundled", e)))?;

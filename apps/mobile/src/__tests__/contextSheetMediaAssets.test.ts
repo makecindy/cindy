@@ -4,33 +4,61 @@ const platform = vi.hoisted(() => ({ os: 'android' }));
 const mediaLibrary = vi.hoisted(() => ({
   getAlbumAsync: vi.fn(),
   getAssetInfoAsync: vi.fn(),
-  getAssetsAsync: vi.fn(),
   getPermissionsAsync: vi.fn(),
+}));
+const photoQuery = vi.hoisted(() => ({
+  contains: vi.fn(),
+  eq: vi.fn(),
+  exeForMetadata: vi.fn(),
+  limit: vi.fn(),
+  orderBy: vi.fn(),
 }));
 const imageManipulator = vi.hoisted(() => ({
   manipulate: vi.fn(),
+}));
+const fileSystem = vi.hoisted(() => ({
+  getInfoAsync: vi.fn(),
+  deleteAsync: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
   Linking: { openSettings: vi.fn() },
   Platform: { get OS() { return platform.os; } },
 }));
+vi.mock('expo-media-library', () => ({
+  AssetField: { CREATION_TIME: 'creationTime', MEDIA_SUBTYPES: 'mediaSubtypes', MEDIA_TYPE: 'mediaType' },
+  MediaSubtype: { SCREENSHOT: 'screenshot' },
+  MediaType: { IMAGE: 'image' },
+  Query: class {
+    contains(...args: unknown[]) { photoQuery.contains(...args); return this; }
+    eq(...args: unknown[]) { photoQuery.eq(...args); return this; }
+    limit(...args: unknown[]) { photoQuery.limit(...args); return this; }
+    orderBy(...args: unknown[]) { photoQuery.orderBy(...args); return this; }
+    exeForMetadata() { return photoQuery.exeForMetadata(); }
+  },
+}));
 vi.mock('expo-media-library/legacy', () => ({
   getAlbumAsync: mediaLibrary.getAlbumAsync,
   getAssetInfoAsync: mediaLibrary.getAssetInfoAsync,
-  getAssetsAsync: mediaLibrary.getAssetsAsync,
   getPermissionsAsync: mediaLibrary.getPermissionsAsync,
-  MediaType: { photo: 'photo' },
-  SortBy: { creationTime: 'creationTime' },
 }));
 vi.mock('expo-image-manipulator', () => ({
   ImageManipulator: { manipulate: imageManipulator.manipulate },
   SaveFormat: { JPEG: 'jpeg' },
 }));
+vi.mock('expo-file-system/legacy', () => ({
+  getInfoAsync: fileSystem.getInfoAsync,
+  deleteAsync: fileSystem.deleteAsync,
+}));
 vi.mock('@/i18n', () => ({
   i18n: { t: (key: string) => key },
 }));
 
+import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
+import {
+  MOBILE_IMAGE_PREPROCESS_MAX_BYTES,
+  MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE,
+} from '@/session/mobileImagePreprocess';
 import {
   prefetchContextSheetMediaAssets,
   resolveContextSheetMediaAssetForUpload,
@@ -52,9 +80,13 @@ beforeEach(() => {
   platform.os = 'android';
   mediaLibrary.getAlbumAsync.mockReset();
   mediaLibrary.getAssetInfoAsync.mockReset();
-  mediaLibrary.getAssetsAsync.mockReset();
+  for (const call of Object.values(photoQuery)) call.mockReset();
   mediaLibrary.getPermissionsAsync.mockReset();
   imageManipulator.manipulate.mockReset();
+  fileSystem.getInfoAsync.mockReset();
+  fileSystem.getInfoAsync.mockResolvedValue({ exists: true, size: 1_000_000 });
+  fileSystem.deleteAsync.mockReset();
+  fileSystem.deleteAsync.mockResolvedValue(undefined);
 });
 
 describe('prefetchContextSheetMediaAssets', () => {
@@ -64,7 +96,7 @@ describe('prefetchContextSheetMediaAssets', () => {
     await prefetchContextSheetMediaAssets('recent');
 
     expect(mediaLibrary.getPermissionsAsync).not.toHaveBeenCalled();
-    expect(mediaLibrary.getAssetsAsync).not.toHaveBeenCalled();
+    expect(photoQuery.exeForMetadata).not.toHaveBeenCalled();
   });
 
   it('iOS 受限照片权限不在页面预取时读取资产,避免每次冷启动弹系统提醒', async () => {
@@ -77,23 +109,27 @@ describe('prefetchContextSheetMediaAssets', () => {
     await prefetchContextSheetMediaAssets('recent');
 
     expect(mediaLibrary.getPermissionsAsync).toHaveBeenCalledWith(false, ['photo']);
-    expect(mediaLibrary.getAssetsAsync).not.toHaveBeenCalled();
+    expect(photoQuery.exeForMetadata).not.toHaveBeenCalled();
   });
 
-  it('iOS 完全照片权限仍可静默预取资产', async () => {
+  it.each([
+    ['recent', 24],
+    ['screenshots', 60],
+  ] as const)('iOS 完全照片权限静默预取 %s 时把 %i 张的上限交给系统查询', async (kind, limit) => {
     platform.os = 'ios';
     mediaLibrary.getPermissionsAsync.mockResolvedValue({
       accessPrivileges: 'all',
       granted: true,
     });
-    mediaLibrary.getAssetsAsync.mockResolvedValue({ assets: [] });
+    photoQuery.exeForMetadata.mockResolvedValue([]);
 
-    await prefetchContextSheetMediaAssets('screenshots');
+    await prefetchContextSheetMediaAssets(kind);
 
-    expect(mediaLibrary.getAssetsAsync).toHaveBeenCalledWith(expect.objectContaining({
-      first: 60,
-      mediaSubtypes: ['screenshot'],
-    }));
+    expect(photoQuery.eq).toHaveBeenCalledWith('mediaType', 'image');
+    expect(photoQuery.orderBy).toHaveBeenCalledWith({ key: 'creationTime', ascending: false });
+    expect(photoQuery.limit).toHaveBeenCalledWith(limit);
+    expect(photoQuery.contains.mock.calls).toEqual(kind === 'screenshots' ? [['mediaSubtypes', 'screenshot']] : []);
+    expect(photoQuery.exeForMetadata).toHaveBeenCalledOnce();
   });
 });
 
@@ -146,5 +182,187 @@ describe('resolveContextSheetMediaAssetForUpload', () => {
     await expect(resolveContextSheetMediaAssetForUpload(asset({
       uri: 'ph://asset-1',
     }))).rejects.toBe(failure);
+  });
+});
+
+describe('contextSheetMediaUploadCandidates', () => {
+  function mockManipulatorResult(savedUri: string, savedSize = { width: 2048, height: 1536 }) {
+    const resize = vi.fn();
+    const releaseImage = vi.fn();
+    const releaseContext = vi.fn();
+    const saveAsync = vi.fn().mockResolvedValue({ uri: savedUri, ...savedSize });
+    const renderAsync = vi.fn().mockResolvedValue({ saveAsync, release: releaseImage });
+    const context = { resize, renderAsync, release: releaseContext };
+    imageManipulator.manipulate.mockReturnValue(context);
+    return { resize, saveAsync, releaseImage, releaseContext };
+  }
+
+  it.each([
+    ['超长边 DNG 一次转 JPEG 并按宽缩边', 'RAW_001.dng', 'RAW_001.jpg', 4032, 3024, { width: MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE }],
+    ['未超长边 TIFF 转 JPEG 且不放大', 'scan.tiff', 'scan.jpg', 1200, 900, null],
+    ['AVIF 转 JPEG', 'photo.avif', 'photo.jpg', 800, 600, null],
+  ] as const)('非白名单非 HEIC 图片经 candidate.resolve 转成 JPEG(%s)', async (_label, filename, expectedName, width, height, expectedResize) => {
+    const localUri = `file:///photos/${filename}`;
+    mediaLibrary.getAssetInfoAsync.mockResolvedValue({ localUri, width, height });
+    const mock = mockManipulatorResult('file:///cache/converted.jpg');
+
+    const [candidate] = contextSheetMediaUploadCandidates([
+      asset({ filename, uri: `ph://${filename}`, width, height }),
+    ]);
+    await expect(candidate.resolve!()).resolves.toEqual({
+      uri: 'file:///cache/converted.jpg',
+      name: expectedName,
+      mimeType: 'image/jpeg',
+      size: 0,
+      skipPreprocess: true,
+    });
+
+    expect(imageManipulator.manipulate).toHaveBeenCalledTimes(1);
+    expect(imageManipulator.manipulate).toHaveBeenCalledWith(localUri);
+    if (expectedResize) {
+      expect(mock.resize).toHaveBeenCalledWith(expectedResize);
+    } else {
+      expect(mock.resize).not.toHaveBeenCalled();
+    }
+    expect(mock.releaseImage).toHaveBeenCalledTimes(1);
+    expect(mock.releaseContext).toHaveBeenCalledTimes(1);
+  });
+
+  it('Android 最近照片 HEIC 渲染失败释放上下文，下一张继续转换', async () => {
+    vi.stubEnv('EXPO_OS', 'android');
+    try {
+      mediaLibrary.getAssetInfoAsync.mockImplementation(async (id: string) => ({ localUri: `file:///photos/${id}.heic` }));
+      const release = vi.fn();
+      let fail!: (error: Error) => void;
+      const rendering = new Promise<never>((_, reject) => { fail = reject; });
+      imageManipulator.manipulate.mockReturnValueOnce({
+        release, resize: vi.fn(), renderAsync: () => rendering,
+      });
+      mockManipulatorResult('file:///cache/next.jpg');
+      const [first, second] = contextSheetMediaUploadCandidates([
+        asset({ id: 'first', filename: 'first.heic' }), asset({ id: 'second', filename: 'second.heic' }),
+      ]);
+      const firstResult = first.resolve!();
+      await vi.waitFor(() => expect(imageManipulator.manipulate).toHaveBeenCalledOnce());
+      const settled = Promise.allSettled([firstResult, second.resolve!()]);
+      await vi.waitFor(() => expect(fileSystem.getInfoAsync).toHaveBeenCalledTimes(2));
+      expect(imageManipulator.manipulate).toHaveBeenCalledOnce();
+      fail(new Error('decode'));
+      const results = await settled;
+      expect(results[0]).toMatchObject({ status: 'rejected', reason: new Error('decode') });
+      expect(release).toHaveBeenCalledOnce();
+      expect(results[1]).toMatchObject({ status: 'fulfilled', value: { uri: 'file:///cache/next.jpg', skipPreprocess: true } });
+      expect(release.mock.invocationCallOrder[0]).toBeLessThan(imageManipulator.manipulate.mock.invocationCallOrder[1]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('HEIC 已在资产解析阶段转码后不再二次转换,白名单 PNG 直接放行', async () => {
+    mediaLibrary.getAssetInfoAsync
+      .mockResolvedValueOnce({ localUri: 'file:///photos/IMG_001.HEIC', width: 4032, height: 3024 })
+      .mockResolvedValueOnce({ localUri: 'file:///photos/Screenshot.png', width: 1080, height: 2400 });
+    mockManipulatorResult('file:///cache/heic-once.jpg', { width: 2048, height: 1536 });
+
+    const [heicCandidate, pngCandidate] = contextSheetMediaUploadCandidates([
+      asset({ id: 'heic-1', filename: 'IMG_001.HEIC', uri: 'ph://heic-1', width: 4032, height: 3024 }),
+      asset({ id: 'png-1', filename: 'Screenshot.png', uri: 'ph://png-1', width: 1080, height: 2400 }),
+    ]);
+
+    await expect(heicCandidate.resolve!()).resolves.toEqual({
+      uri: 'file:///cache/heic-once.jpg',
+      name: 'IMG_001.jpg',
+      mimeType: 'image/jpeg',
+      width: 2048,
+      height: 1536,
+      skipPreprocess: true,
+    });
+    expect(imageManipulator.manipulate).toHaveBeenCalledTimes(1);
+
+    await expect(pngCandidate.resolve!()).resolves.toEqual({
+      uri: 'file:///photos/Screenshot.png',
+      name: 'Screenshot.png',
+      mimeType: 'image/png',
+      width: 1080,
+      height: 2400,
+      skipPreprocess: false,
+    });
+    expect(imageManipulator.manipulate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['超大 RAW/DNG', 'RAW_HUGE.dng'],
+    ['超大 HEIC', 'IMG_HUGE.HEIC'],
+  ] as const)('超过 30 MiB 整图解码上限时跳过 ImageManipulator 转码(%s)', async (_label, filename) => {
+    const oversizedBytes = MOBILE_IMAGE_PREPROCESS_MAX_BYTES + 1;
+    const localUri = `file:///photos/${filename}`;
+    mediaLibrary.getAssetInfoAsync.mockResolvedValue({ localUri, width: 8064, height: 6048 });
+    fileSystem.getInfoAsync.mockResolvedValue({ exists: true, size: oversizedBytes });
+
+    const [candidate] = contextSheetMediaUploadCandidates([
+      asset({ filename, uri: `ph://${filename}`, width: 8064, height: 6048 }),
+    ]);
+    await expect(candidate.resolve!()).resolves.toEqual({
+      uri: localUri,
+      name: filename,
+      mimeType: 'application/octet-stream',
+      size: oversizedBytes,
+      width: 8064,
+      height: 6048,
+      skipPreprocess: true,
+    });
+    expect(imageManipulator.manipulate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['DNG 缺失 size 字段', 'RAW_UNKNOWN.dng', () => fileSystem.getInfoAsync.mockResolvedValue({ exists: true })],
+    ['HEIC stat 抛错', 'IMG_UNKNOWN.HEIC', () => fileSystem.getInfoAsync.mockRejectedValue(new Error('stat failed'))],
+  ] as const)('无法确认文件体积时按不安全 fail-closed 跳过 ImageManipulator(%s)', async (_label, filename, setupStat) => {
+    const localUri = `file:///photos/${filename}`;
+    mediaLibrary.getAssetInfoAsync.mockResolvedValue({ localUri, width: 4032, height: 3024 });
+    setupStat();
+
+    const [candidate] = contextSheetMediaUploadCandidates([
+      asset({ filename, uri: `ph://${filename}`, width: 4032, height: 3024 }),
+    ]);
+    await expect(candidate.resolve!()).resolves.toEqual({
+      uri: localUri,
+      name: filename,
+      mimeType: 'application/octet-stream',
+      size: 0,
+      width: 4032,
+      height: 3024,
+      skipPreprocess: true,
+    });
+    expect(imageManipulator.manipulate).not.toHaveBeenCalled();
+    expect(fileSystem.getInfoAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('cleanupLocalUris 仅清理转码生成的缓存 JPEG,绝不删除相册原图', async () => {
+    mediaLibrary.getAssetInfoAsync
+      .mockResolvedValueOnce({ localUri: 'file:///photos/RAW_001.dng', width: 4032, height: 3024 })
+      .mockResolvedValueOnce({ localUri: 'file:///photos/IMG_001.HEIC', width: 4032, height: 3024 })
+      .mockResolvedValueOnce({ localUri: 'file:///photos/Screenshot.png', width: 1080, height: 2400 });
+    mockManipulatorResult('file:///cache/converted-dng.jpg');
+
+    const [dngCandidate, heicCandidate, pngCandidate] = contextSheetMediaUploadCandidates([
+      asset({ id: 'dng-1', filename: 'RAW_001.dng', uri: 'ph://dng-1', width: 4032, height: 3024 }),
+      asset({ id: 'heic-1', filename: 'IMG_001.HEIC', uri: 'ph://heic-1', width: 4032, height: 3024 }),
+      asset({ id: 'png-1', filename: 'Screenshot.png', uri: 'file:///photos/Screenshot.png', width: 1080, height: 2400 }),
+    ]);
+
+    await dngCandidate.resolve!();
+    mockManipulatorResult('file:///cache/converted-heic.jpg', { width: 2048, height: 1536 });
+    await heicCandidate.resolve!();
+    await pngCandidate.resolve!();
+
+    await dngCandidate.cleanupLocalUris!(['ph://dng-1', 'file:///photos/RAW_001.dng', 'file:///cache/converted-dng.jpg']);
+    await heicCandidate.cleanupLocalUris!(['ph://heic-1', 'file:///photos/IMG_001.HEIC', 'file:///cache/converted-heic.jpg']);
+    await pngCandidate.cleanupLocalUris!(['file:///photos/Screenshot.png']);
+    await dngCandidate.cleanupLocalUris!(['file:///cache/converted-dng.jpg']);
+
+    expect(fileSystem.deleteAsync).toHaveBeenCalledTimes(2);
+    expect(fileSystem.deleteAsync).toHaveBeenNthCalledWith(1, 'file:///cache/converted-dng.jpg', { idempotent: true });
+    expect(fileSystem.deleteAsync).toHaveBeenNthCalledWith(2, 'file:///cache/converted-heic.jpg', { idempotent: true });
   });
 });

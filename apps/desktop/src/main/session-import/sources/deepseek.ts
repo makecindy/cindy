@@ -1,14 +1,3 @@
-/**
- * DeepSeek Harness（dsh）来源适配器（换引擎续做）。
- *
- * - 根目录：`$DSH_HOME`，缺省 `~/.dsh`；会话在 `sessions/`（早期版本 `storages/`）下：
- *   `--<目录键>--/<会话编号>/session.vN.jsonl[.zstd]`，同一会话可能留着多代文件，读版本号最高的；
- * - 首行是会话头（id / createdAt / cwd / isSeeded / origin），其后每行一个事件
- *   （type / seq / time / data）；`origin: "subagent"` 的是子 Agent，只计数；
- * - 分叉出来的会话（isSeeded）开头一段是从父会话复制来的，到最后一个 `session/end-seed`
- *   为止，跳过这段（父会话自己会单独导入）。
- */
-
 import path from 'node:path';
 
 import { parseJsonLine, readFirstLine, readLines } from '../lineReader.js';
@@ -43,7 +32,6 @@ function imagesOf(content: unknown): NormalizedImage[] {
   return out;
 }
 
-/** 一个 dsh 事件 → 统一消息。seenCalls 用来避免助手消息里的 tool-call 与单独的 tool/call 事件重复。 */
 export function parseDeepSeekEvent(ev: Record<string, unknown>, index: number, seenCalls: Set<string>): NormalizedMessage[] {
   const type = str(ev.type);
   const data = isRecord(ev.data) ? ev.data : {};
@@ -99,7 +87,6 @@ function titleOf(data: unknown): string {
 
 async function list(ctx: ScanContext): Promise<SourceListResult> {
   const home = envDir('DSH_HOME', ctx.homeDir) ?? path.join(ctx.homeDir, '.dsh');
-  // 每个会话目录只取版本号最高的那代文件。
   const best = new Map<string, { file: string; version: number; size: number; mtimeMs: number }>();
   for (const sub of ['sessions', 'storages']) {
     const files = await walkFiles(path.join(home, sub), (name) => SESSION_FILE.test(name), { maxDepth: 3 });
@@ -115,7 +102,7 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
   let unreadableCount = 0;
   for (const f of best.values()) {
     try {
-      const header = parseJsonLine((await readFirstLine(f.file)) ?? '');
+      const header = parseJsonLine((await readFirstLine(f.file, undefined, { concatenatedZstd: true })) ?? '');
       if (!header || str(header.type) !== 'session') {
         unreadableCount += 1;
         continue;
@@ -127,17 +114,17 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
       let title = '';
       let firstUser = '';
       let lastAt = 0;
-      for await (const line of readLines(f.file, { maxBytes: 512 * 1024 })) {
+      for await (const line of readLines(f.file, { maxBytes: 512 * 1024, concatenatedZstd: true })) {
         const ev = parseJsonLine(line);
         if (!ev) continue;
         lastAt = Math.max(lastAt, toMs(ev.time));
         if (str(ev.type) === 'session/title') title = titleOf(ev.data) || title;
         if (!firstUser && str(ev.type) === 'user/message') {
           const m = parseDeepSeekEvent(ev, 0, new Set()).find((x) => x.role === 'user');
-          if (m && typeof m.content === 'string') firstUser = m.content;
+          if (m && typeof m.content === 'string') firstUser = makeTitle(m.content, '');
         }
       }
-      const shown = makeTitle(title || firstUser, '');
+      const shown = makeTitle(title, '') || firstUser;
       if (!shown) continue;
       sessions.push({
         source: 'deepseek',
@@ -163,7 +150,7 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
   const events: Record<string, unknown>[] = [];
   let header: Record<string, unknown> | null = null;
   let seedEnd = -1;
-  for await (const line of readLines(file, { signal: ctx.signal, onBytes: ctx.onBytes })) {
+  for await (const line of readLines(file, { signal: ctx.signal, onBytes: ctx.onBytes, concatenatedZstd: true })) {
     const ev = parseJsonLine(line);
     if (!ev) continue;
     if (!header) {
@@ -181,4 +168,10 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
   }
 }
 
-export const deepseekAdapter: SourceAdapter = { id: 'deepseek', label: 'DeepSeek Harness', list, read };
+export const deepseekAdapter: SourceAdapter = {
+  id: 'deepseek',
+  label: 'DeepSeek Harness',
+  preferredPluginEngine: 'deepseek',
+  list,
+  read,
+};

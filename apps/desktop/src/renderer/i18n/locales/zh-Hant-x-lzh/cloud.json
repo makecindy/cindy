@@ -90,12 +90,6 @@
     "authTrial": "此乃互動示範，不啟第三方網站，亦不繫真實名籍。",
     "authConnected": "已連",
     "authDisconnected": "未連",
-    "cliDetect": {
-      "groupLabel": "察得雲端 Cindy 上之 CLI",
-      "action": "用其名籍",
-      "hintLoggedIn": "察得 {{cli}} 已登門，可用其名籍連之",
-      "hintInstalled": "察得已裝 {{cli}}"
-    },
     "mcpCredentials": "授權之設",
     "mcpCredentialsAfterSave": "存後可於「授權之設」中填憑證。",
     "mcpClearCredentialsBeforeUrl": "欲易位址，須先除已存之 Token 與請求標頭。",
@@ -222,7 +216,8 @@
       "offeredScheduledOnly": "今為 {{version}}。將於更新時段內自動更新。",
       "badgeScheduled": "已排定",
       "sleepAfterUpdate": "更新畢乃可休眠",
-      "wakeAfterUpdate": "更新畢乃可喚醒"
+      "wakeAfterUpdate": "更新畢乃可喚醒",
+      "retiredBadge": "已停頒"
     },
     "onboarding": {
       "subtitle": "領取、掌理君之雲端 Cindy",
@@ -271,6 +266,22 @@
       "CLOUD_SETTINGS_QUOTA_EXCEEDED": "此帳號之雲端 Cindy 數已達上限，請告管理員調整。",
       "CLOUD_SETTINGS_INSTANCE_TRANSFERRED": "此雲端 Cindy 已轉交他人，不可復喚醒。如仍需之，請告管理員。",
       "CLOUD_SETTINGS_TRANSFER_IN_PROGRESS": "轉交之檔案正在複製，數分鐘後復可用。"
+    },
+    "piKernel": {
+      "title": "Pi 版本管理",
+      "selectionInvalid": "所選 Pi 版本不可用，請安裝一版以復原。",
+      "current": "今版本：{{version}}",
+      "notInstalled": "尚未裝 Pi 版本",
+      "restartRequired": "裝後請重啟 Cindy 後臺服務。",
+      "refresh": "刷新",
+      "source": "來源",
+      "official": "官方",
+      "upstream": "上游",
+      "version": "版本",
+      "versionPlaceholder": "如 0.1.2",
+      "install": "安裝",
+      "error": "不能讀取 Pi 版本管理。",
+      "installFailed": "安裝失敗。"
     }
   }
 }

@@ -191,10 +191,6 @@ describe("responses reasoning summary channel rewrite", () => {
         expect(rewrite("not json")).toBe("not json");
         expect(rewrite("[1,2]")).toBe("[1,2]");
     });
-    // `encrypted_content` is opaque, state-bearing provider data, so preserve the complete item
-    // shape defensively when the client replays it. This rewrite's round-trip was verified against
-    // DeepSeek, which is stateless and issues no blob; providers that do issue one joined later
-    // through `preserveReasoningContentModels`.
     describe("items carrying encrypted_content", () => {
         const blobItem = {
             type: "reasoning",
@@ -221,8 +217,6 @@ describe("responses reasoning summary channel rewrite", () => {
             const json = JSON.stringify(doc);
             expect(rewriteReasoningSummaryInJsonString(json)).toBe(json);
         });
-        // Only the stored item is protected: the live trace Codex renders comes from the delta events,
-        // which carry no blob and are still routed to the summary channel.
         test("do not disable the delta rewrite that renders the live trace", () => {
             expect(apply({
                 type: "response.reasoning_text.delta",

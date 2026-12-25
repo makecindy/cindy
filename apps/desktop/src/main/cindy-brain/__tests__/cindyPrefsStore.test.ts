@@ -1,9 +1,3 @@
-/**
- * cindyPrefsStore.test.ts — cindy 槽隐藏配置(在途并发上限)的 normalize 单测。
- * 旧 `overrides` 只为一次性迁移保留快问快答钉值;迁移读写链路见
- * pluginModelPrefsMigration.test.ts。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/never-used-here' } }));

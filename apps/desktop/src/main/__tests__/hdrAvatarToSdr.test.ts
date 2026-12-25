@@ -1,9 +1,3 @@
-/**
- * hdrAvatarToSdr 单测:用 macOS ImageIO 真实编码的 HDR 夹具(PQ / HLG PNG、PQ JPEG、
- * ISO 21496-1 增益图 JPEG,来源见 fixtures/hdr-avatar/make-hdr-avatar-fixtures.swift)
- * 跑真实 sharp 转换,并对输出字节逐项断言:不再携带 HDR 信号,且像素确为 SDR 色调映射
- * 结果。夹具场景为线性光水平渐变 0 → 8×SDR 白(x / 255 × 8),上半中性、下半暖色。
- */
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -34,7 +28,6 @@ function pngChunk(type: string, data: Buffer): Buffer {
   out.writeUInt32BE((crc ^ 0xffffffff) >>> 0, body.length + 4);
   return out;
 }
-/** 在 IHDR 之后插入块(IHDR 固定占 8 + 25 字节)。 */
 function insertAfterIhdr(png: Buffer, ...chunks: Buffer[]): Buffer {
   return Buffer.concat([png.subarray(0, 33), ...chunks, png.subarray(33)]);
 }
@@ -58,7 +51,6 @@ const PQ = (nits: number) => {
   return Math.pow((c1 + c2 * y) / (1 + c3 * y), m2);
 };
 
-/** 16-bit RGBA PQ(BT.709 原色)PNG,仅靠 cICP 块声明 HDR,不带 ICC。 */
 async function syntheticPqPng(
   pixels: Array<{ nits: [number, number, number]; alpha: number }>,
   options: { cicp?: [number, number, number, number]; cllNits?: number; orientation?: number } = {},
@@ -81,7 +73,6 @@ async function syntheticPqPng(
   return insertAfterIhdr(png, ...extra);
 }
 
-/** 仿 Apple HDR gain map 的字节:SDR 主图后追加一张带 hdrgainmap XMP 的辅助图(无 libvips 可解析的增益图结构)。 */
 async function appleGainMapJpeg(width: number, height: number): Promise<Buffer> {
   const primary = await sharp({
     create: { width, height, channels: 3, background: { r: 90, g: 90, b: 90 } },
@@ -113,7 +104,6 @@ async function rgbaAt(buffer: Buffer, xs: number[], y = 0) {
   return xs.map((x) => [...data.subarray((y * info.width + x) * 4, (y * info.width + x) * 4 + 4)]);
 }
 
-/** 输出必须是 8-bit、无 HDR 信号(ICC cicp / PNG cICP / 增益图签名)的普通 SDR 图。 */
 async function expectNoHdrSignal(buffer: Buffer) {
   const metadata = await sharp(buffer).metadata();
   expect(metadata.depth).toBe('uchar');
@@ -126,7 +116,6 @@ async function expectNoHdrSignal(buffer: Buffer) {
   return metadata;
 }
 
-// 夹具渐变上的采样列与其场景线性值:0, 0.25, 0.5, 1.0(SDR 白), 4.0, 8.0。
 const RAMP_XS = [0, 8, 16, 32, 128, 255];
 
 describe('toSdrAvatarImage — PQ / HLG', () => {
@@ -146,8 +135,6 @@ describe('toSdrAvatarImage — PQ / HLG', () => {
     expect([metadata.width, metadata.height]).toEqual([inputMetadata.width, inputMetadata.height]);
 
     const neutral = (await rgbaAt(output.buffer, RAMP_XS, 10)).map(([r]) => r!);
-    // 中间调与 macOS 自身 SDR 渲染(sdr-display-p3.png:0.25 → 137, 0.5 → 188)一致;
-    // SDR 白保持接近白而不是被整体压暗;高光平滑滚降到 255 而非按 PQ 码值显示成灰色。
     expect(neutral[0]).toBeLessThanOrEqual(2);
     expect(Math.abs(neutral[1]! - 137)).toBeLessThanOrEqual(3);
     expect(Math.abs(neutral[2]! - 188)).toBeLessThanOrEqual(3);
@@ -157,7 +144,6 @@ describe('toSdrAvatarImage — PQ / HLG', () => {
     for (let index = 1; index < neutral.length; index++) {
       expect(neutral[index]).toBeGreaterThanOrEqual(neutral[index - 1]! - 1);
     }
-    // 暖色行在 SDR 白处保持 R > G > B 的色相(线性 1 : 0.6 : 0.3)。
     const [, , , [r, g, b]] = await rgbaAt(output.buffer, RAMP_XS, 100);
     expect(r).toBeGreaterThan(g!);
     expect(g).toBeGreaterThan(b!);
@@ -182,7 +168,6 @@ describe('toSdrAvatarImage — PQ / HLG', () => {
     expect(white![0]).toBeGreaterThanOrEqual(238);
     expect(bright![0]).toBeGreaterThan(white![0]!);
 
-    // 声明的内容峰值更高时,同样 600 nit 会被压得更多(更暗)。
     const brighterMaster = await toSdrAvatarImage({
       buffer: await syntheticPqPng(pixels, { cllNits: 4000 }),
       mimeType: 'image/png',
@@ -207,7 +192,6 @@ describe('toSdrAvatarImage — PQ / HLG', () => {
       await rgbaAt(output.buffer, [0], 0),
       await rgbaAt(output.buffer, [0], 1),
     ];
-    // Orientation 6 = 顺时针 90°:原来最左的红色像素到顶部。
     expect(top![0]).toBeGreaterThan(200);
     expect(bottom![2]).toBeGreaterThan(200);
   });
@@ -248,7 +232,6 @@ describe('toSdrAvatarImage — PQ / HLG', () => {
         [0, 1],
       );
     const [[dciNeutral, dciRed], [, p3d65Red]] = [await convert(11), await convert(12)];
-    // 色适应后 DCI 白仍映射为中性色;饱和色则因白点不同而与 P3-D65 结果不同。
     expect(
       Math.max(...dciNeutral!.slice(0, 3)) - Math.min(...dciNeutral!.slice(0, 3)),
     ).toBeLessThanOrEqual(1);
@@ -273,13 +256,11 @@ describe('toSdrAvatarImage — PQ / HLG', () => {
     const results = new Map<number, number[][]>();
     for (const code of [1, 2, 4, 5, 6, 7, 8, 9, 11, 12, 22]) {
       const [neutral, green] = await convert(code);
-      // 各自白点（含光源 C）适应到 D65 后中性色仍为中性。
       expect(
         Math.max(...neutral!.slice(0, 3)) - Math.min(...neutral!.slice(0, 3)),
       ).toBeLessThanOrEqual(1);
       results.set(code, [neutral!.slice(0, 3), green!.slice(0, 3)]);
     }
-    // 未指定(2)按 BT.2020;显式声明的其它原色不再被当作 BT.2020。
     expect(results.get(2)).toEqual(results.get(9));
     for (const code of [5, 6, 22]) expect(results.get(code)![1]).not.toEqual(results.get(9)![1]);
     expect(results.get(6)).toEqual(results.get(7));
@@ -310,7 +291,6 @@ describe('toSdrAvatarImage — PQ / HLG', () => {
 
   it('rejects HDR sources whose declared dimensions exceed the limit before decoding', async () => {
     const png = await syntheticPqPng([{ nits: [203, 203, 203], alpha: 65535 }]);
-    // 改写 IHDR 宽高(1 亿 / 4 亿像素),文件仍只有几百字节;后者超过 sharp 默认像素上限。
     for (const side of [10_000, 20_000]) {
       const ihdr = Buffer.from(png.subarray(16, 29));
       ihdr.writeUInt32BE(side, 0);
@@ -361,7 +341,6 @@ describe('toSdrAvatarImage — PQ / HLG', () => {
       await rm(dir, { recursive: true, force: true });
     }
 
-    // APNG:acTL 声明 2 帧;libvips 只解码默认图像,转换会丢掉其余帧。
     const acTL = pngChunk('acTL', Buffer.from([0, 0, 0, 2, 0, 0, 0, 0]));
     const hdrApng = insertAfterIhdr(
       await syntheticPqPng([{ nits: [203, 203, 203], alpha: 65535 }]),
@@ -386,7 +365,6 @@ describe('toSdrAvatarImage — gain maps', () => {
     const output = await toSdrAvatarImage({ buffer: input, mimeType: 'image/jpeg' });
     expect(output.mimeType).toBe('image/jpeg');
     const metadata = await expectNoHdrSignal(output.buffer);
-    // 主图的 Display P3 ICC 原样保留,SDR 颜色不被改写。
     expect(metadata.icc?.equals(inputMetadata.icc!)).toBe(true);
     expect([metadata.width, metadata.height]).toEqual([inputMetadata.width, inputMetadata.height]);
     const before = await rgbaAt(input, RAMP_XS, 100);
@@ -412,11 +390,8 @@ describe('toSdrAvatarImage — gain maps', () => {
     const withSegment = (marker: number, text: string) =>
       Buffer.concat([sdr.subarray(0, 2), segment(marker, text), sdr.subarray(2)]);
     for (const buffer of [
-      // XMP 里声明了 Ultra HDR 命名空间,但没有增益图。
       withSegment(0xffe1, '<x:xmpmeta xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/"/>'),
-      // JPEG 注释里出现 ISO 21496-1 URN。
       withSegment(0xfffe, 'urn:iso:std:iso:ts:21496:-1'),
-      // 末尾附带 Apple 辅助图 XMP,但没有 libvips 可解析的增益图结构。
       await appleGainMapJpeg(8, 8),
     ]) {
       expect((await sharp(buffer).metadata()).gainMap).toBeUndefined();
@@ -429,7 +404,6 @@ describe('toSdrAvatarImage — gain maps', () => {
 describe('toSdrAvatarImage — SDR passthrough', () => {
   it('returns SDR inputs byte-for-byte, including wide-gamut and 16-bit PNG', async () => {
     const sdrP3 = fixture('sdr-display-p3.png');
-    // ImageIO 自身的 SDR 渲染:16-bit、Display P3、cICP 声明 sRGB 传递函数(13)。
     expect(readPngHdrChunks(sdrP3).cicp).toMatchObject({ primaries: 12, transfer: 13 });
     const oriented = await sharp(Buffer.alloc(4 * 2 * 3, 120), {
       raw: { width: 4, height: 2, channels: 3 },
@@ -453,7 +427,6 @@ describe('toSdrAvatarImage — SDR passthrough', () => {
   });
 
   it('rejects unparseable headers only when the bytes themselves carry an HDR signal', async () => {
-    // IHDR 宽度为 0(CRC 合法):sharp 读不出头部,但 cICP 块仍可直接从字节读到。
     const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#888' } })
       .png()
       .toBuffer();
@@ -472,7 +445,6 @@ describe('toSdrAvatarImage — SDR passthrough', () => {
         /INVALID_PARAMS/,
       );
     }
-    // 增益图只认解析出的结构;读不出头部的 JPEG 即使带增益图字符串也按既有行为放行。
     const xmp = Buffer.from('<x:xmpmeta hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/"/>', 'latin1');
     const app1 = Buffer.alloc(4);
     app1.writeUInt16BE(0xffe1, 0);

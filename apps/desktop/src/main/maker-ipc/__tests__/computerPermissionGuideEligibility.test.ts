@@ -11,8 +11,6 @@ describe('getComputerPermissionGuideMode', () => {
     })).toBe('drag');
   });
 
-  // The 27.3 picker cannot complete a copy drag. Pausing the driver here
-  // strands a real installation even after the user enables access in Settings.
   it.each([['27.2.1', 'drag'], ['27.3', 'settings'], ['27.10.0', 'settings'], ['28.0', 'settings']])(
     'selects the working authorization flow on macOS %s', (systemVersion, expected) => {
       expect(getComputerPermissionGuideMode({

@@ -6,6 +6,8 @@ import { act, renderHook } from '@testing-library/react';
 import {
   AGENT_ISLAND_SOUND_OPTIONS,
   DEFAULT_AGENT_ISLAND_SOUND_SETTINGS,
+  cloneAgentIslandSoundSettings,
+  normalizeAgentIslandSoundSettings,
 } from '../../shared/agentIsland';
 import {
   getAgentIslandDisplayTarget,
@@ -19,6 +21,7 @@ import {
   isAgentIslandSupported,
   loadAgentIslandDisplayOptions,
   resetAgentIslandSoundSettings,
+  setAgentIslandSoundSettings,
   setAgentIslandDisplayTarget,
   setAgentIslandEnabled,
   syncAgentIslandEnabledToMain,
@@ -51,8 +54,6 @@ describe('agent island settings', () => {
     vi.restoreAllMocks();
   });
 
-  // Unit: new local preference; existing tests do not cover its persistence or
-  // bootstrap delivery. A saved true value must reach main before the island opens.
   it('persists subtle reminders only after main accepts them and restores them before enabling', async () => {
     const setSubtleReminders = vi.fn(async () => ({ ok: true as const }));
     const setEnabled = vi.fn(async () => ({ ok: true as const }));
@@ -79,8 +80,6 @@ describe('agent island settings', () => {
     expect(localStorage.getItem('notifications.agentIslandEnabled')).toBe('true');
   });
 
-  // Unit, configuration contract §4 / review #8848: resetting must remove the
-  // override, not pin false. Existing switch coverage only tested saved booleans.
   it.each([true, false])('clears a subtle reminder override (%s) and updates mounted settings', async (override) => {
     const setSubtleReminders = vi.fn(async () => ({ ok: true as const }));
     installElectronApi({ setSubtleReminders });
@@ -150,6 +149,7 @@ describe('agent island settings', () => {
     });
     const soundSettings = {
       enabled: false,
+      volume: 0.42,
       sounds: {
         start: { type: 'builtin', id: 'none' },
         attention: { type: 'custom', path: '/tmp/attention.wav', name: 'attention.wav' },
@@ -178,6 +178,70 @@ describe('agent island settings', () => {
     expect(getAgentIslandMascotSkin()).toBe('cindy');
     localStorage.setItem('notifications.agentIslandMascotSkin', 'pululu');
     expect(getAgentIslandMascotSkin()).toBe('pululu');
+  });
+
+  it('keeps sound volume defaults, cloned values and bounds', () => {
+    expect(DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume).toBe(0.58);
+    expect(cloneAgentIslandSoundSettings({ ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS, volume: 0.25 }).volume).toBe(0.25);
+    expect(cloneAgentIslandSoundSettings({ ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS, volume: 0 }).volume).toBe(0);
+    expect(normalizeAgentIslandSoundSettings(null).volume).toBe(0.58);
+    expect(normalizeAgentIslandSoundSettings({ enabled: true, sounds: {} }).volume).toBe(0.58);
+    for (const volume of [-0.01, 1.01, Number.NaN, Number.POSITIVE_INFINITY, '0.4', null]) {
+      expect(normalizeAgentIslandSoundSettings({ volume }).volume).toBe(0.58);
+    }
+    expect(normalizeAgentIslandSoundSettings({ volume: 0 }).volume).toBe(0);
+    expect(normalizeAgentIslandSoundSettings({ volume: 1 }).volume).toBe(1);
+    expect(normalizeAgentIslandSoundSettings({ volume: 0.3 }).volume).toBe(0.3);
+  });
+
+  it('loads saved sound volume and falls back to 0.58 for old settings', () => {
+    expect(getAgentIslandSoundSettings().volume).toBe(0.58);
+    localStorage.setItem('notifications.agentIslandSoundSettings', JSON.stringify({
+      enabled: true,
+      volume: 0.25,
+      sounds: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
+    }));
+    expect(getAgentIslandSoundSettings().volume).toBe(0.25);
+    localStorage.setItem('notifications.agentIslandSoundSettings', JSON.stringify({
+      enabled: true,
+      sounds: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
+    }));
+    expect(getAgentIslandSoundSettings().volume).toBe(0.58);
+  });
+
+  it('persists sound volume after main accepts it and clears it on reset', async () => {
+    const setSoundSettings = vi.fn(async () => ({ ok: true as const }));
+    installElectronApi({ setSoundSettings });
+    const { result, unmount } = renderHook(() => useAgentIslandSettings());
+    expect(result.current.soundSettings.volume).toBe(0.58);
+
+    await act(async () => {
+      result.current.setSoundVolume(0.3);
+      await vi.waitFor(() => expect(setSoundSettings).toHaveBeenCalled());
+    });
+    expect(setSoundSettings).toHaveBeenLastCalledWith(expect.objectContaining({ volume: 0.3 }));
+    expect(getAgentIslandSoundSettings().volume).toBe(0.3);
+    expect(result.current.soundSettings.volume).toBe(0.3);
+    expect(isAgentIslandSoundSettingsCustomized()).toBe(true);
+
+    await act(async () => {
+      await expect(result.current.resetSoundSettings()).resolves.toBe(true);
+    });
+    expect(setSoundSettings).toHaveBeenLastCalledWith(DEFAULT_AGENT_ISLAND_SOUND_SETTINGS);
+    expect(localStorage.getItem('notifications.agentIslandSoundSettings')).toBeNull();
+    expect(getAgentIslandSoundSettings().volume).toBe(0.58);
+    expect(result.current.soundSettings.volume).toBe(0.58);
+    expect(isAgentIslandSoundSettingsCustomized()).toBe(false);
+    unmount();
+  });
+
+  it('does not persist sound volume when main rejects it', async () => {
+    const setSoundSettings = vi.fn(async () => ({ ok: true as const }));
+    installElectronApi({ setSoundSettings });
+    setSoundSettings.mockRejectedValueOnce(new Error('unavailable'));
+    await expect(setAgentIslandSoundSettings({ ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS, volume: 0.3 })).resolves.toBe(false);
+    expect(localStorage.getItem('notifications.agentIslandSoundSettings')).toBeNull();
+    expect(getAgentIslandSoundSettings().volume).toBe(0.58);
   });
 
   it('keeps built-in Agent Island sounds enabled by default', () => {

@@ -1,13 +1,12 @@
 import path from 'node:path';
-import { matchDeepLinkPrefix } from '../../shared/deepLinkSchemes.js';
+import { matchLaunchDeepLinkPrefix } from '../../shared/deepLinkSchemes.js';
 
-/** Only existing product entry arguments may cross a version handoff; no Node/debug/profile flags. */
 export function versionEntryArguments(argv: readonly string[]): string[] {
   const result: string[] = [];
   for (let i = 0; i < argv.length && result.length < 16; i++) {
     const value = argv[i];
     if (value.length > 16_384) continue;
-    if (matchDeepLinkPrefix(value)) result.push(value);
+    if (matchLaunchDeepLinkPrefix(value)) result.push(value);
     else if (
       ['--open-folder', '--open-share-file'].includes(value) &&
       path.isAbsolute(argv[i + 1] ?? '')

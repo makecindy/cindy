@@ -15,7 +15,6 @@ export function setSessionRuntimeFallbackEnabled(next: boolean): void {
   try {
     localStorage.setItem(STORAGE_KEY, next ? 'true' : 'false');
   } catch {
-    // Main remains authoritative; this mirror only keeps open windows in sync.
   }
   subscribers.forEach((subscriber) => subscriber(next));
 }

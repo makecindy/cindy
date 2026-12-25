@@ -1,46 +1,51 @@
-import { isSharedTaskPeer, isProviderSharePeer, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL } from '@cindy/device-link';
+import { isSharedTaskPeer, isProviderSharePeer, REMOTE_RESOURCE_INVOKE_CHANNEL,
+  REMOTE_RESOURCE_MANIFEST_CHANNEL } from '@cindy/device-link';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { isRemoteResourcesUnsupported } from '@/device-link/remoteResources';
+import { isRemoteResourcesUnsupported } from '@/device-link/remoteResourcesUnsupported';
 import {
   isBoundedPluginResponse, marketItemMatchesPlugin, parsePluginManagementDetail,
   parsePluginManagementReceipt, parsePluginManagementSnapshot, parsePluginUiConsent, pluginApprovalToken,
   type ManagedMarketDetail, type ManagedPlugin,
 } from './pluginManagementTypes';
+import { parsePluginMarketPage, pluginMarketQueryInput, type PluginMarketPage, type PluginMarketQuery } from './pluginMarketCatalog';
 
-/** Use DeviceLinkContext.invoke directly; preserve its final, synchronous queue fence. */
 export type PluginManagementInvoke = <T = unknown>(deviceId: string, channel: string, args?: unknown[],
-  options?: { preSend?: () => void; background?: boolean }) => Promise<T>;
+  options?: { preSend?: () => void; background?: boolean; onRequestWritten?: () => void; onNotSent?: () => void }) => Promise<T>;
 export interface PluginManagementClientOptions {
   invoke: PluginManagementInvoke;
   deviceId: string;
-  /** Target/view/connection fence, in addition to the built-in account-owner fence. */
   isCurrent?: () => boolean;
+  captureOwner?: () => () => boolean;
 }
 export interface PluginManagementCapabilities { snapshot: boolean; uiConsent: boolean }
+export type MobileMarketInstallEntry = 'market_list' | 'market_search' | 'market_detail';
 export type PluginManagementBegin = { operationId: string; uiConsentVersion?: 1 } & (
-  | { kind: 'install'; detail: ManagedMarketDetail; installed?: ManagedPlugin }
+  | { kind: 'install'; detail: ManagedMarketDetail; installed?: ManagedPlugin; installSource?: MobileMarketInstallEntry }
   | { kind: 'uninstall' | 'enable' | 'disable' | 'approve-ui' | 'defer-ui'; installed: ManagedPlugin }
 );
 export class PluginManagementRequestError extends Error {
   constructor(message: string, readonly outcomeUnknown = false) { super(message); }
 }
 export function pluginManagementErrorCode(error: unknown): string {
-  if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') return error.code;
-  return error instanceof Error ? error.message : 'REQUEST_FAILED';
+  if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code !== 'IPC_ERROR') return error.code;
+  const message = error instanceof Error ? error.message : '';
+  return /^(?:Error invoking remote method '[^']+': Error: )?\[([A-Z0-9_]+)\]/.exec(message)?.[1] ?? (message || 'REQUEST_FAILED');
 }
 const descriptor = { protocolVersion: 1, primitives: ['status', 'markdown', 'action', 'form', 'list'] };
 const validId = (id: string, max = 128) => typeof id === 'string' && id.length > 0 && id.length <= max && !id.includes('\0');
 const localError = (code: string): never => { throw new PluginManagementRequestError(code); };
-/** Input budget is UTF-8 bytes, matching the existing Host resource invoke contract. */
 function utf8Bytes(value: string): number {
   let bytes = 0;
   for (const char of value) { const code = char.codePointAt(0)!; bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4; }
   return bytes;
 }
 export function createPluginManagementClient(options: PluginManagementClientOptions) {
-  const owner = getMobileAuthOwner();
+  const isOwnerCurrent = options.captureOwner?.() ?? (() => {
+    const owner = getMobileAuthOwner();
+    return () => !owner.switching && isMobileAuthOwnerCurrent(owner);
+  })();
   let uiCapabilityApproval = false;
-  const isOwnerCurrent = () => !owner.switching && isMobileAuthOwnerCurrent(owner);
+  let installSourceSupported = false;
   const isCurrent = () => isOwnerCurrent() && (options.isCurrent?.() ?? true);
   async function call<T>(channel: string, payload: unknown, parse: (value: unknown) => T, mutation = false, guard?: () => boolean, cleanup = false): Promise<T> {
     const requestCurrent = () => (cleanup ? isOwnerCurrent() : isCurrent()) && (!guard || guard());
@@ -48,9 +53,21 @@ export function createPluginManagementClient(options: PluginManagementClientOpti
       if (isSharedTaskPeer(options.deviceId) || isProviderSharePeer(options.deviceId)) localError('PLUGIN_MANAGEMENT_OWNER_ONLY');
       if (!requestCurrent()) localError('PLUGIN_MANAGEMENT_STALE'); };
     assertRequestCurrent();
+    let written = false, refused = false;
+    const onRequestWritten = () => { written = true; };
+    const onNotSent = () => { if (!written) refused = true; };
+    const preSend = () => { try { assertRequestCurrent(); } catch (error) { onNotSent(); throw error; } };
+    let response: unknown;
     try {
-      const response = await options.invoke(options.deviceId, channel, [payload], { preSend: assertRequestCurrent });
-      if (!requestCurrent()) throw new PluginManagementRequestError('PLUGIN_MANAGEMENT_STALE', mutation);
+      response = await options.invoke(options.deviceId, channel, [payload], { preSend, onRequestWritten, onNotSent });
+    } catch (error) {
+      const notWritten = !written && refused;
+      if (error instanceof PluginManagementRequestError && (!mutation || notWritten)) throw error;
+      throw new PluginManagementRequestError(pluginManagementErrorCode(error), mutation && !notWritten);
+    }
+    try {
+      if (!(mutation ? (cleanup ? isOwnerCurrent() : isCurrent()) : requestCurrent()))
+        throw new PluginManagementRequestError('PLUGIN_MANAGEMENT_STALE', mutation);
       if (!isBoundedPluginResponse(response)) throw new Error('INVALID_RESPONSE');
       return parse(response);
     } catch (error) {
@@ -76,7 +93,7 @@ export function createPluginManagementClient(options: PluginManagementClientOpti
   return {
     deviceId: options.deviceId,
     isCurrent,
-    async capabilities(): Promise<PluginManagementCapabilities> {
+    async capabilities(ticket?: () => boolean): Promise<PluginManagementCapabilities> {
       try {
         return await call(REMOTE_RESOURCE_MANIFEST_CHANNEL, { client: descriptor }, (value) => {
           if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('INVALID_RESPONSE');
@@ -87,28 +104,45 @@ export function createPluginManagementClient(options: PluginManagementClientOpti
           const actions = plugins?.actions ?? [];
           return { snapshot: actions.some((a) => a.id === 'management:snapshot' && !a.disabled),
             uiConsent: actions.some((a) => a.id === 'management:ui-consent' && !a.disabled) };
-        });
+        }, false, ticket);
       } catch (error) {
         if (isRemoteResourcesUnsupported(error)) return { snapshot: false, uiConsent: false };
         throw error;
       }
     },
-    async capability(): Promise<'supported' | 'unsupported'> {
-      return (await this.capabilities()).snapshot ? 'supported' : 'unsupported';
+    async capability(ticket?: () => boolean): Promise<'supported' | 'unsupported'> {
+      return (await this.capabilities(ticket)).snapshot ? 'supported' : 'unsupported';
     },
     uiConsent: () => action('ui-consent', {}, parsePluginUiConsent),
-    snapshot: () => action('snapshot', {}, (value) => {
+    snapshot: (read?: 'installed') => action('snapshot', read ? { read } : {}, (value) => {
       const snapshot = parsePluginManagementSnapshot(value);
       uiCapabilityApproval = snapshot.uiCapabilityApproval === true;
+      installSourceSupported = snapshot.installSource === true;
       return snapshot;
     }),
-    async detail(pluginId: string) {
+    async catalogPaging(ticket?: () => boolean): Promise<boolean> {
+      try {
+        return await action('snapshot', { read: 'capabilities' }, (value) => {
+          if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('INVALID_RESPONSE');
+          return (value as { catalogPaging?: unknown }).catalogPaging === true;
+        }, undefined, false, ticket);
+      } catch (error) {
+        if (error instanceof PluginManagementRequestError && error.message === 'INVALID_PARAMS') return false;
+        throw error;
+      }
+    },
+    catalog(query: PluginMarketQuery, ticket?: () => boolean): Promise<PluginMarketPage> {
+      let input: Record<string, unknown>;
+      try { input = pluginMarketQueryInput(query); } catch { return Promise.reject(new PluginManagementRequestError('INVALID_INPUT')); }
+      return action('snapshot', { read: 'catalog', query: input }, parsePluginMarketPage, undefined, false, ticket);
+    },
+    async detail(pluginId: string, ticket?: () => boolean) {
       if (!validId(pluginId, 1024)) return localError('INVALID_INPUT');
       return action('market-detail', { pluginId }, (v) => {
         const detail = parsePluginManagementDetail(v);
         if (detail.pluginId !== pluginId) throw new Error('INVALID_RESPONSE');
         return detail;
-      });
+      }, undefined, false, ticket);
     },
     begin(request: PluginManagementBegin, guard?: () => boolean) {
       if (!validId(request.operationId)) return localError('INVALID_INPUT');
@@ -125,17 +159,17 @@ export function createPluginManagementClient(options: PluginManagementClientOpti
           || (!installed && detail.installState !== 'not-installed')) return localError('PLUGIN_INSTALL_CHANGED');
         input.pluginId = detail.pluginId;
         input.expectedReleaseId = detail.releaseId;
+        if (installSourceSupported && request.installSource && detail.sourceType === 'server') input.installSource = request.installSource;
         if (detail.sourceType !== 'server') input.expectedManifest = detail.manifest;
       }
       return action('begin', input, (v) => parsePluginManagementReceipt(v, request.operationId), installed?.instanceKey, true, guard);
     },
     operation: (id: string) => receiptAction('operation', id),
-    answer(id: string, requestId: string, confirmed: boolean, guard?: () => boolean) {
+    answer(id: string, requestId: string, confirmed: boolean, guard?: () => boolean, interruptEngineTurns?: boolean) {
       if (!validId(requestId) || typeof confirmed !== 'boolean') return localError('INVALID_INPUT');
-      return receiptAction('answer', id, { requestId, confirmed }, true, guard);
+      return receiptAction('answer', id, { requestId, confirmed, ...(confirmed && interruptEngineTurns ? { interruptEngineTurns: true } : {}) }, true, guard, false);
     },
     cancel: (id: string, guard?: () => boolean) => receiptAction('cancel', id, {}, true, guard),
-    /** Controller teardown only: cancel the original Host operation after its view is gone. Owner fencing remains mandatory. */
     async cancelForCleanup(id: string) { return receiptAction('cancel', id, {}, true, undefined, true); },
   };
 }

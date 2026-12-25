@@ -70,7 +70,6 @@ describe('agent capabilities shared model', () => {
       200_000,
       200_000,
     ]);
-    // 已知档 id 在 normalize 单点换成中文词表名(被控端给的英文 displayName 被覆盖)。
     expect(capabilities?.effortLevels.map((item) => item.label)).toEqual([
       '低',
       '中',
@@ -94,6 +93,16 @@ describe('agent capabilities shared model', () => {
       ...desktopCapabilitiesPayload,
       supportsModelWindowSwitchGuard: true,
     })?.supportsModelWindowSwitchGuard).toBe(true);
+  });
+
+  it.each([undefined, false, true, 'true', 1])('requires a real true for Worker project support: %s', capability => {
+    expect(normalizeMobileAgentCapabilities({ ...desktopCapabilitiesPayload, supportsOrcaWorkerProject: capability })
+      ?.supportsOrcaWorkerProject).toBe(capability === true);
+  });
+
+  it.each([undefined, false, true, 'true', 1])('requires a real true for Worker dialogue support: %s', capability => {
+    expect(normalizeMobileAgentCapabilities({ ...desktopCapabilitiesPayload, supportsOrcaWorkerDialogue: capability })
+      ?.supportsOrcaWorkerDialogue).toBe(capability === true);
   });
 
   describe('legacy host model-window guard', () => {
@@ -176,7 +185,6 @@ describe('agent capabilities shared model', () => {
 
     expect(runtime.modelOptions.map((item) => item.label)).toContain('Claude Sonnet 4.6');
     expect(runtime.currentModel?.id).toBe('claude-sonnet-4-6');
-    // 模型级 effortDisplayNames 覆盖(xhigh → 'Extra High')仍最优先;其余走中文词表。
     expect(runtime.effortOptions.map((item) => [item.id, item.label])).toEqual([
       ['low', '低'],
       ['medium', '中'],
@@ -192,7 +200,6 @@ describe('agent capabilities shared model', () => {
   });
 
   it('surfaces Codex max/ultra efforts with localized labels (issue #352 GPT-5.6 Sol via remote control)', () => {
-    // 模拟被控端经 device-link 透传的 capabilities:GPT-5.6 Sol 声明支持到 ultra。
     const capabilities = normalizeMobileAgentCapabilities({
       ...desktopCapabilitiesPayload,
       availableModels: [
@@ -223,7 +230,6 @@ describe('agent capabilities shared model', () => {
       ['max', '最高'],
       ['ultra', '极致'],
     ]);
-    // 反向:该模型声明支持 ultra,显式选中不被降级(不做全局硬塞也不错误剔除)。
     expect(reconcileRuntimeDraftWithCapabilities({
       model: 'codex/gpt-5.6-sol',
       effort: 'ultra',
@@ -317,17 +323,13 @@ describe('agent capabilities shared model', () => {
   });
 
   it('categorizeMobileModel:折扣路由判在 gpt 之前,命名空间形态与裸 id 同等对待', () => {
-    // codex/gpt-5.5 的尾段是 gpt-5.5;判定顺序反了会把「GPT 折扣」读成「GPT」,
-    // 而这个分类名会原样出现在切换确认框的标题与说明里。
     expect(categorizeMobileModel('codex/gpt-5.5')).toBe('gpt-budget');
     expect(categorizeMobileModel('codex/gpt-5.6-sol')).toBe('gpt-budget');
     expect(categorizeMobileModel('openai-codex/gpt-6.1-sol')).toBe('gpt-budget');
     expect(categorizeMobileModel('gpt-5.5')).toBe('gpt');
-    // 目录下发的 id 带命名空间,尾段也要认,否则整批模型掉进兜底分类。
     expect(categorizeMobileModel('anthropic/claude-opus-5')).toBe('anthropic');
     expect(categorizeMobileModel('openai/gpt-5.5')).toBe('gpt');
     expect(categorizeMobileModel('google/gemini-3.5-flash')).toBe('google');
-    // 认不出厂商就落中性组,不猜产地(手机端这条链拿不到目录 group)。
     expect(categorizeMobileModel('qwen/qwen3.7-max')).toBe('ungrouped');
     expect(categorizeMobileModel('mistral-large-latest')).toBe('ungrouped');
   });

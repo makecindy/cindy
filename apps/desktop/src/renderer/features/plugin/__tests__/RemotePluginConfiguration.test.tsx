@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemotePluginConfiguration } from '../RemotePluginConfiguration';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../../shared/ghost';
@@ -18,9 +18,6 @@ vi.mock('react-i18next', () => ({
 vi.mock('../remotePluginManagementClient', async (original) => ({
   ...(await original<typeof import('../remotePluginManagementClient')>()),
   invokePluginManagement: invoke,
-}));
-vi.mock('../GhostPluginDetailView', () => ({
-  DetailSectionHeader: ({ title }: { title: string }) => <h2>{title}</h2>,
 }));
 vi.mock('@/cindy-brain/PluginTaskPrefs', () => ({
   PluginTaskPrefs: ({
@@ -62,19 +59,19 @@ vi.mock('@/cindy-brain/PluginTaskPrefs', () => ({
     </>
   ),
 }));
-vi.mock('@/cindy-brain/GhostSettingsWebview', () => ({
-  GhostSettingsWebview: ({
-    ghost,
-    remoteDeviceId,
-  }: {
-    ghost: InstalledGhost;
-    remoteDeviceId: string;
-  }) => (
-    <div data-testid="original-settings">
-      {remoteDeviceId}:{ghost.manifest.settingsHtml}
-    </div>
-  ),
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({ mode: 'cloud', dataOwnerId: 'config-owner' }),
 }));
+vi.mock('@/components/new-chat/AddRemoteProjectDialog', () => ({
+  AddRemoteProjectDialog: () => null,
+}));
+const openPage = vi.fn();
+const closePage = vi.fn(async () => {});
+const page = {
+  id: 'target-view',
+  partition: 'remote-plugin-settings:target-view',
+  src: 'cindy-ghost://generic-plugin/custom/settings.html',
+};
 const ghost = (cindy?: InstalledGhost['manifest']['cindy']): InstalledGhost => ({
   manifest: {
     schemaVersion: 3,
@@ -114,18 +111,24 @@ const props = {
 };
 beforeEach(() => {
   vi.clearAllMocks();
+  openPage.mockResolvedValue(page);
   setDataOwnerGeneration('config-owner');
   window.electronAPI = {
     ghosts: {
       errandPrefsSync: local,
       setErrandConfig: local,
+      openRemoteSettings: openPage,
+      closeRemoteSettings: closePage,
+      onRemoteSettingsDirectory: () => () => {},
+      onRemoteSettingsStatus: () => () => {},
     },
   } as never;
   invoke.mockResolvedValue({ revision: 'a'.repeat(64) });
 });
+afterEach(() => {
+  vi.useRealTimers();
+});
 describe('remote original settings and target Host controls', () => {
-  // Mixed-version protocol: only a Host advertising remoteRoutes understands an explicit
-  // null location. Older Hosts must receive the unchanged model payload. tier: unit.
   it.each([false, true])('persists the target model with remoteRoutes=%s without local preferences', async (remoteRoutes) => {
     const installed = ghost({ image: ['generate'], text: ['oneshot'] });
     let saved = preferences();
@@ -170,11 +173,16 @@ describe('remote original settings and target Host controls', () => {
   it('embeds the installed plugin settings page without reconstructing its fields', async () => {
     const installed = ghost();
     installed.manifest.settingsHtml = 'custom/settings.html';
-    render(<RemotePluginConfiguration {...props} ghost={installed} />);
-    expect(await screen.findByTestId('original-settings')).toHaveProperty(
-      'textContent',
-      'target-b:custom/settings.html',
+    const ui = render(<RemotePluginConfiguration {...props} ghost={installed} />);
+    await waitFor(() =>
+      expect(ui.container.querySelector('webview')?.getAttribute('src')).toBe(page.src),
     );
+    expect(openPage).toHaveBeenCalledExactlyOnceWith({
+      deviceId: 'target-b',
+      instanceId: installed.instanceKey,
+      expectedInstalledApproval: ghostInstallApprovalToken(installed.approval),
+    });
+    expect(invoke).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'settings.ghosts.remote.configure' })).toBeNull();
     expect(local).not.toHaveBeenCalled();
   });
@@ -182,11 +190,67 @@ describe('remote original settings and target Host controls', () => {
     const installed = ghost();
     installed.manifest.settingsHtml = 'settings.html';
     const ui = render(<RemotePluginConfiguration {...props} ghost={installed} />);
-    expect(await screen.findByTestId('original-settings')).toBeTruthy();
+    await waitFor(() => expect(ui.container.querySelector('webview')).not.toBeNull());
     ui.rerender(<RemotePluginConfiguration {...props} ghost={installed} online={false} />);
-    expect(screen.queryByTestId('original-settings')).toBeNull();
+    expect(ui.container.querySelector('webview')).toBeNull();
+    expect(closePage).toHaveBeenCalledWith(page.id);
     ui.rerender(<RemotePluginConfiguration {...props} ghost={installed} />);
-    expect(await screen.findByTestId('original-settings')).toBeTruthy();
+    await waitFor(() => expect(ui.container.querySelector('webview')).not.toBeNull());
+    expect(openPage).toHaveBeenCalledTimes(2);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('refreshes only the failed page with model controls=%s', async (models) => {
+    vi.useFakeTimers();
+    const installed = ghost(models ? { text: ['oneshot'] } : undefined);
+    installed.manifest.settingsHtml = 'custom/settings.html';
+    invoke.mockRejectedValue(new Error('TIMEOUT'));
+    openPage.mockRejectedValue(new Error('TIMEOUT'));
+    const ui = render(<RemotePluginConfiguration {...props} ghost={installed} />);
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    for (const delay of [0, 1000, 3000, 10000]) await advance(delay);
+    expect(openPage).toHaveBeenCalledTimes(4);
+    expect(ui.container.querySelector('webview')).toBeNull();
+    const refresh = screen.getByRole('button', {
+      name: 'settings.ghosts.remote.refreshConfiguration',
+    });
+    expect(invoke).toHaveBeenCalledTimes(models ? 1 : 0);
+    if (!models) expect(screen.getAllByRole('button')).toHaveLength(1);
+    openPage.mockResolvedValue(page);
+    fireEvent.click(refresh);
+    await advance(0);
+    expect(openPage).toHaveBeenCalledTimes(5);
+    expect(openPage).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: 'target-b' }));
+    expect(ui.container.querySelector('webview')?.getAttribute('partition')).toBe(page.partition);
+    expect(invoke).toHaveBeenCalledTimes(models ? 1 : 0);
+    if (models) {
+      expect(screen.getByText('settings.ghosts.detail.errandPrefs.title')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'settings.ghosts.remote.retry' })).toBeTruthy();
+    } else {
+      expect(screen.queryByText('settings.ghosts.remote.configurationReadFailed')).toBeNull();
+    }
+  });
+  it('retries just the failed sidebar preference without replacing an open page', async () => {
+    const installed = ghost();
+    installed.manifest.settingsHtml = 'custom/settings.html';
+    installed.manifest.mainView = { html: 'index.html', title: 'Example' };
+    invoke.mockRejectedValueOnce(new Error('TIMEOUT')).mockResolvedValue({
+      revision: 'a'.repeat(64),
+      sidebarVisible: true,
+    });
+    const ui = render(<RemotePluginConfiguration {...props} ghost={installed} />);
+    const retry = await screen.findByRole('button', { name: 'settings.ghosts.remote.retry' });
+    expect(screen.getByText('settings.ghosts.detail.sidebarEntryTitle')).toBeTruthy();
+    const webview = ui.container.querySelector('webview');
+    expect(webview).not.toBeNull();
+    fireEvent.click(retry);
+    await screen.findByRole('switch', { name: 'settings.ghosts.detail.showInSidebar' });
+    expect(invoke.mock.calls.map((call) => call[1])).toEqual(['preferences', 'preferences']);
+    expect(ui.container.querySelector('webview')).toBe(webview);
+    expect(openPage).toHaveBeenCalledTimes(1);
+    expect(closePage).not.toHaveBeenCalled();
   });
   it('does not offer an empty Configure flow for plugins without configuration', async () => {
     render(<RemotePluginConfiguration {...props} ghost={ghost()} />);
@@ -194,6 +258,7 @@ describe('remote original settings and target Host controls', () => {
       expect(screen.queryByText('settings.ghosts.remote.configurationLoading')).toBeNull(),
     );
     expect(screen.queryByText('settings.ghosts.detail.configurationTitle')).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
   });
   it('uses target task preferences and patches them without a controller working directory', async () => {
     const installed = ghost();
@@ -254,7 +319,7 @@ describe('remote original settings and target Host controls', () => {
       />,
     );
     expect(await screen.findByText('settings.ghosts.remote.settingsPageUnavailable')).toBeTruthy();
-    expect(screen.queryByTestId('original-settings')).toBeNull();
+    expect(openPage).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'settings.ghosts.remote.configure' })).toBeNull();
     expect(invoke).not.toHaveBeenCalled();
   });

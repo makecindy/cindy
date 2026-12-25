@@ -21,8 +21,6 @@ describe('localizeAgentStatus', () => {
     expect(statusAgentLocation(null, 'remote', true)).toBeNull();
     expect(statusAgentLocation('remote', null, true)).toBe('remote');
   });
-  // Regression: a remote turn with no response looked identical to local thinking.
-  // Production status selector + localizer; unit tier, no transport or timer changes.
   it('distinguishes remote response waiting without changing local or terminal states', () => {
     const status = (device: string | null, running = true, raw = 'Thinking...') =>
       localizeAgentStatus(remoteResponsePendingStatus(raw, device, running, []), i18n.t);
@@ -43,14 +41,11 @@ describe('localizeAgentStatus', () => {
       expect(hasTurnResponse([message, steer])).toBe(true);
       expect(hasTurnResponse([message, steer], 'steer')).toBe(true);
       const nextInput = { ...steer, clientId: 'next', delivery: undefined };
-      // #11113 / unit: send is marked before its user row echoes from main.
-      // Old transcript activity must not absorb the newly submitted input.
       expect(hasTurnResponse([message], 'next')).toBe(false);
       expect(hasTurnResponse([message, nextInput], 'next')).toBe(false);
       expect(hasTurnResponse([message, nextInput, message], 'next')).toBe(true);
       expect(remoteResponsePendingStatus('Thinking...', 'remote', true, [message, nextInput])).toBe('Waiting for remote response');
       expect(hasTurnResponse([message, nextInput])).toBe(false);
-      // A previous turn's background child can continue after the new user boundary.
       const background = { ...message, parentToolUseId: 'toolu_previous_background' };
       expect(hasTurnResponse([nextInput, background, steer])).toBe(false);
       expect(remoteResponsePendingStatus('Thinking...', 'remote', true, [nextInput, background])).toBe('Waiting for remote response');
@@ -69,6 +64,8 @@ describe('localizeAgentStatus', () => {
 
   it('keeps the command or tool name while localizing the running suffix', () => {
     expect(localizeAgentStatus('powershell running...', i18n.t)).toBe('powershell 运行中…');
+    expect(localizeAgentStatus('Running bash…', i18n.t)).toBe('bash 运行中…');
+    expect(localizeAgentStatus('Running cindy_subagent…', i18n.t)).toBe('cindy_subagent 运行中…');
     expect(localizeAgentStatus('mcp__cindy__tool running…', i18n.t)).toBe(
       'mcp__cindy__tool 运行中…',
     );
@@ -81,6 +78,16 @@ describe('localizeAgentStatus', () => {
     expect(localizeAgentStatus('Alice,试试 /issue 给我们提反馈或建议', i18n.t)).toBe(
       'Alice，试试用 /issue 给我们提反馈或建议',
     );
+  });
+
+  it('localizes background tool waiting statuses while preserving the tool label and count', () => {
+    expect(localizeAgentStatus('Waiting for background tool: grep -rn "foo"…', i18n.t)).toBe(
+      '等待后台工具：grep -rn "foo"…',
+    );
+    expect(localizeAgentStatus('Waiting for 2 background tools: npm test', i18n.t)).toBe(
+      '等待 2 个后台工具：npm test',
+    );
+    expect(localizeAgentStatus('Waiting for background tool', i18n.t)).toBe('等待后台工具完成…');
   });
 
   it('preserves arbitrary vendor status text verbatim', () => {

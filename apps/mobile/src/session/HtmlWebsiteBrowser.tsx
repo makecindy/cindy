@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Platform, Share, StyleSheet, View } from 'react-native';
 import { WebView, type WebViewNavigation } from 'react-native-webview';
+import { useWebViewLifetime } from './useWebViewLifetime';
 import * as Clipboard from 'expo-clipboard';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
@@ -14,14 +15,12 @@ import { browserViewportScrollScript, type BrowserInsets } from './htmlBrowserVi
 
 export interface WebsiteVisit { url: string; snapshotClosed: Promise<void> }
 
-/** 「已复制网址」提示停留时长,与文件预览 / 文件浏览的复制提示一致。 */
 const COPY_NOTICE_DISMISS_MS = 2500;
 
-/** Separate native lifetime and ephemeral cookie store from the file preview. */
 export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
   visit: WebsiteVisit;
   insets: BrowserInsets;
-  chrome: Pick<HtmlBrowserChromeProps, 'top' | 'bottom' | 'left' | 'right' | 'standalone' | 'onClose'>;
+  chrome: Pick<HtmlBrowserChromeProps, 'top' | 'bottom' | 'left' | 'right' | 'bottomRight' | 'standalone' | 'onClose'>;
   onReturn(): void;
 }) {
   const { t } = useTranslation();
@@ -32,7 +31,7 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
   const [navigation, setNavigation] = useState<WebViewNavigation | null>(null);
   const [source, setSource] = useState({ uri: visit.url });
   const [rendererEpoch, setRendererEpoch] = useState(0);
-  // WKWebView paints white until its first load ends; each renderer starts hidden over the themed page.
+  const renderer = useWebViewLifetime(rendererEpoch);
   const [paintedEpoch, setPaintedEpoch] = useState<number | null>(null);
   const rendererGone = useRef(false);
   const pendingAddress = useRef<{ url: string; previous: string[] } | null>(null);
@@ -58,12 +57,18 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
   const navigate = (input: string) => {
     const url = normalizeBrowserAddress(input);
     if (!url) { Alert.alert(t('files.preview.browserInvalidAddress')); return false; }
+    if (!ready && failed && !rendererGone.current) return false;
+    if (url === address && ready && !rendererGone.current) {
+      setFailed(false);
+      setNavigation(current => current && { ...current, loading: true });
+      webView.current?.reload();
+      return true;
+    }
     pendingAddress.current = { url, previous: [address, source.uri] };
     setNavigation(null);
     setFailed(false);
     setSource({ uri: url });
-    if (rendererGone.current) { rendererGone.current = false; setRendererEpoch(value => value + 1); }
-    else if (url === address && ready) webView.current?.reload();
+    if (rendererGone.current) { rendererGone.current = false; setReady(true); setRendererEpoch(value => value + 1); }
     return true;
   };
   return <View style={[styles.fill, { backgroundColor: colors.surface }]}>
@@ -87,30 +92,35 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
           injectedJavaScriptBeforeContentLoaded={script}
           injectedJavaScript={script}
           onLoadStart={event => {
-            if (!live.current) return;
+            if (!renderer.isCurrent()) return;
             if (event.nativeEvent.url === pendingAddress.current?.url) pendingAddress.current = null;
             setFailed(false);
           }}
           onLoadEnd={() => {
-            if (!live.current) return;
+            if (!renderer.isCurrent()) return;
             setPaintedEpoch(rendererEpoch);
             if (script) webView.current?.injectJavaScript(script);
           }}
           onScroll={({ nativeEvent: { contentOffset } }: { nativeEvent: { contentOffset: { x: number; y: number } } }) => {
-            if (live.current) webView.current?.injectJavaScript(browserViewportScrollScript(contentOffset.x, contentOffset.y));
+            if (renderer.isCurrent()) webView.current?.injectJavaScript(browserViewportScrollScript(contentOffset.x, contentOffset.y));
           }}
           onNavigationStateChange={state => {
-            if (!live.current || !allowWebsiteNavigation(state.url)) return;
+            if (!renderer.isCurrent() || !allowWebsiteNavigation(state.url)) return;
             const pending = pendingAddress.current;
             if (pending && state.url !== pending.url && pending.previous.includes(state.url)) return;
             pendingAddress.current = null;
             setNavigation(state);
-            // Both native platforms skip loading when this is already the WebView's URL.
             setSource(old => old.uri === state.url ? old : { uri: state.url });
           }}
-          onError={() => { if (live.current) setFailed(true); }}
+          onError={() => { if (renderer.isCurrent()) setFailed(true); }}
           onContentProcessDidTerminate={() => { if (live.current) { rendererGone.current = true; setFailed(true); } }}
-          onRenderProcessGone={() => { if (live.current) { rendererGone.current = true; setFailed(true); } }}
+          onRenderProcessGone={() => {
+            if (!renderer.finish()) return;
+            rendererGone.current = true;
+            setNavigation(null);
+            setReady(false);
+            setFailed(true);
+          }}
           style={[styles.fill, { backgroundColor: colors.surface }, paintedEpoch !== rendererEpoch && styles.unpainted]}
         />}
         {!ready && !failed && <View style={styles.center}><ActivityIndicator color={colors.textSecondary} /></View>}
@@ -127,7 +137,7 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
       onBack={() => navigation?.canGoBack ? webView.current?.goBack() : onReturn()}
       onForward={() => webView.current?.goForward()}
       onReload={() => {
-        if (rendererGone.current) { rendererGone.current = false; setFailed(false); setRendererEpoch(value => value + 1); }
+        if (rendererGone.current) { rendererGone.current = false; setReady(true); setFailed(false); setRendererEpoch(value => value + 1); }
         else webView.current?.reload();
       }}
       onToggleSource={onReturn}
@@ -143,6 +153,5 @@ const styles = StyleSheet.create({
   viewport: { flex: 1, overflow: 'hidden' },
   unpainted: { opacity: 0 },
   center: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
-  // 报错说明(成句的话):footnote 13/18 400;字色 errorText 在调用处按主题注入。
   failedText: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
 });

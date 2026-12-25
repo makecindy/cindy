@@ -1,16 +1,40 @@
 {
   "files": [
     {
-      "path": "docs/dev-rules/server-channel-review.md",
-      "description": "服务器通道调用的重点审查规则：用途、共享容量、累计压力、安全可靠性，以及 P0/P1/P2 缺陷的证据要求。"
+      "path": "AGENTS.md",
+      "description": "Core product direction, verification commands, mechanical guards, and repository ground rules."
     },
     {
-      "path": "docs/dev-rules/rule-index.md",
-      "description": "规则索引：每份工程／产品／设计规则的读取时机与适用路径。按 diff 改到的路径在「适用路径」表里找出适用规则，判定为「主题」的规则按读取时机判断。"
+      "path": "docs/product-rules/core-product-principles.md",
+      "description": "Authoritative Cindy product philosophy: simplicity for everyday users, product absorbs complexity, upstream GUI non-degradation, agent-user parity, and Core/Skill/Plugin/Teammate boundaries."
     },
     {
       "path": "REVIEW.md",
-      "description": "仓库自动 reviewer 的既有严重度映射；不要将 reviewer 的 P2 真实缺陷与可选优化混为一谈。"
+      "description": "High-signal PR review focus areas and merge blockers."
+    },
+    {
+      "path": "docs/dev-rules/repo-map.md",
+      "description": "One-page map of apps/*, packages/*, and key cross-cutting entry points."
+    },
+    {
+      "path": "docs/dev-rules/architecture-invariants.md",
+      "description": "Layout tree, dual-launcher Desktop/Host wiring, subsystem state truth table, and custom React.memo rules."
+    },
+    {
+      "path": "docs/design-rules/DESIGN.md",
+      "description": "Irreducible Light/Dark semantic token, surface hierarchy, gradient exception, and copy rules."
+    },
+    {
+      "path": "docs/dev-rules/engineering-conventions.md",
+      "description": "IPC error style, deterministic unit testing, caching/polling discipline, and i18n conventions."
+    },
+    {
+      "path": "docs/dev-rules/electron-security-and-process-boundaries.md",
+      "description": "Electron process boundaries, preload bridge contracts, and local security invariants."
+    },
+    {
+      "path": "docs/dev-rules/database-and-migrations.md",
+      "description": "SQLite Drizzle migration rules and backward-compatibility requirements."
     }
   ]
 }

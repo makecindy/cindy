@@ -7,7 +7,6 @@ import { Button } from '@/components/ui/button';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { McpSetupRequest } from '../../../shared/mcpSetup';
 
-/** Only public request metadata lives here; form values stay in McpServerDialog. */
 export function useMcpSetupRequest(sessionId: string | null, enabled: boolean): McpSetupRequest | null {
   const [state, setState] = useState<{ sessionId: string; request: McpSetupRequest | null; owner: DataOwnerGeneration } | null>(null);
   useEffect(() => {
@@ -55,7 +54,6 @@ export function McpSetupPrompt({ request, teammate }: { request: McpSetupRequest
       await window.electronAPI.maker.resolveInteraction(request.requestId, {
         kind: 'mcp_setup', status: serverId ? 'saved' : 'cancelled', ...(serverId ? { serverId } : {}),
       });
-      // A rejected/expired request is also terminal; never recreate the saved MCP.
       setFinished(true);
     } catch {
       setFailedResult({ serverId });

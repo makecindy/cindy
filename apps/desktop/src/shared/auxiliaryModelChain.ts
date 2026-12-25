@@ -8,17 +8,8 @@ import {
   type UtilityModelProviderKind,
 } from './utilityModelProfiles.js';
 
-/** User-custom chain length. Empty list means follow the built-in automatic chain. */
 export const AUXILIARY_MODEL_CHAIN_MAX = 3;
 
-/**
- * Frozen automatic chain. Highest priority first.
- *
- * Keep this as a literal list. Do not rank it from the live catalog. The first
- * three routes are Cindy AI models present in both the CN and Global public
- * catalogs, so an account-scoped catalog can safely skip any route it does not
- * expose and continue through the same cross-tenant order.
- */
 export const AUTO_AUXILIARY_MODEL_CHAIN = [
   encodeCatalogModelPin({
     providerId: 'xd',
@@ -51,11 +42,22 @@ export function parseAuxiliaryModelRef(value: string): ParsedAuxiliaryModelRef |
   return route ? { kind: 'catalog', route } : null;
 }
 
-export function isAuxiliaryModelRef(value: string): boolean {
-  return parseAuxiliaryModelRef(value) !== null;
+export const AUXILIARY_ROUTE_REF_PREFIX = 'route:';
+
+export function auxiliaryRouteRefId(value: string): string | null {
+  if (!value.startsWith(AUXILIARY_ROUTE_REF_PREFIX)) return null;
+  const id = value.slice(AUXILIARY_ROUTE_REF_PREFIX.length);
+  return id.length > 0 && id.trim() === id ? id : null;
 }
 
-/** Stable i18n suffixes for the frozen automatic chain, in the same order. */
+export function encodeAuxiliaryRouteRef(routeId: string): string {
+  return `${AUXILIARY_ROUTE_REF_PREFIX}${routeId}`;
+}
+
+export function isAuxiliaryModelRef(value: string): boolean {
+  return parseAuxiliaryModelRef(value) !== null || auxiliaryRouteRefId(value) !== null;
+}
+
 export const AUTO_AUXILIARY_MODEL_CHAIN_I18N_KEYS = [
   'cindyDeepseekV4Flash',
   'cindyHy3',

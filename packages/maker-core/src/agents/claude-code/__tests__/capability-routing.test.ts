@@ -228,8 +228,6 @@ describe('Claude disabled built-in surfaces', () => {
     expect(buildClaudeDeniedMcpServers(undefined)).toEqual([]);
   });
 
-  // A user-mcp route names the user's own registration on purpose (cua-driver →
-  // cindy_computer); it is applied only as a denied server, never narrowed.
   it('applies a user-mcp route only as a disabled server', () => {
     const userRoute = (invocation: 'disabled' | 'explicit-only' | 'auto') => ({
       overrides: [{

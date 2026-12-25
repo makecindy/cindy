@@ -1,4 +1,9 @@
 import { expect, it, vi } from 'vitest';
+import {
+  mergeClaudeSubscriptionUsageSnapshot,
+  parseClaudeOAuthUsageResponse,
+  parseClaudeSdkRateLimitInfo,
+} from '../../../shared/claudeSubscriptionUsage.js';
 import { readSessionQuota, type SessionQuotaPorts } from '../sessionQuota.js';
 
 const route = { providerId: 'anthropic', deviceId: null, nativeSessionId: 'sdk', remoteHostId: null };
@@ -20,8 +25,6 @@ function ports(overrides: Partial<SessionQuotaPorts> = {}): SessionQuotaPorts {
   };
 }
 
-// #11274: the same provider can run on two computers. Only the actual executor
-// receives the lookup; account identifiers from its native response stay private.
 it.each(['local', 'device'] as const)('projects the bound account on %s', async source => {
   const deviceId = source === 'device' ? 'other-computer' : null;
   const deps = ports({ readRoute: async () => ({ ...route, deviceId }) });
@@ -82,4 +85,49 @@ it('does not read anonymous share windows for an account- or model-bound task', 
   expect(await readSessionQuota('task', ports({ readRoute, readShare }), () => undefined))
     .toEqual({ status: 'unavailable' });
   expect(readShare).not.toHaveBeenCalled();
+});
+
+it('preserves Claude endpoint freshness across partial header events while keeping header-only accounts stale', async () => {
+  const observedAt = Date.now() - 30_000;
+  const reset5h = Math.floor((observedAt + 3_600_000) / 1000);
+  const reset7d = Math.floor((observedAt + 86_400_000) / 1000);
+  const endpoint = parseClaudeOAuthUsageResponse({
+    five_hour: { utilization: 25, resets_at: reset5h },
+    seven_day: { utilization: 40, resets_at: reset7d },
+  }, observedAt)!;
+  const merged = mergeClaudeSubscriptionUsageSnapshot(endpoint, parseClaudeSdkRateLimitInfo({
+    status: 'allowed', rateLimitType: 'five_hour', utilization: 0.3, resetsAt: reset5h,
+  }, observedAt + 15_000)!);
+
+  const mergedResult = await readSessionQuota('task', ports({
+    readLocal: async () => ({
+      ...account,
+      account: { ...account.account, usage: { claude: merged } },
+    }),
+  }), () => undefined);
+  expect(mergedResult).toMatchObject({
+    source: 'local',
+    status: 'available',
+    updatedAt: observedAt,
+    windows: [
+      { kind: 'five_hour', usedPercent: 25, updatedAt: observedAt },
+      { kind: 'seven_day', usedPercent: 40, updatedAt: observedAt },
+    ],
+  });
+
+  const headersOnly = parseClaudeSdkRateLimitInfo({
+    status: 'allowed', rateLimitType: 'five_hour', utilization: 0.3, resetsAt: reset5h,
+  }, observedAt + 15_000)!;
+  const headerOnlyResult = await readSessionQuota('task', ports({
+    readLocal: async () => ({
+      ...account,
+      account: { ...account.account, usage: { claude: headersOnly } },
+    }),
+  }), () => undefined);
+  expect(headerOnlyResult).toMatchObject({
+    source: 'local',
+    status: 'stale',
+    updatedAt: null,
+    windows: [{ kind: 'five_hour', usedPercent: 30, updatedAt: null }],
+  });
 });

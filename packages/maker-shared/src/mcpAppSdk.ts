@@ -4,7 +4,6 @@ const moduleName = '@modelcontextprotocol/ext-apps';
 const addonNames = ['@cindy/ext-apps', '@cindy/ext-apps/react', '@cindy/ext-apps/composer-attachment'] as const;
 const htmlNamespace = 'http://www.w3.org/1999/xhtml';
 function environmentPlan(html: string) {
-  // A byte-order mark is an encoding marker, not text before the doctype.
   const offset = html.startsWith('\ufeff') ? 1 : 0;
   const document = parse(html.slice(offset), { sourceCodeLocationInfo: true });
   let insertion = offset;
@@ -38,7 +37,7 @@ function environmentPlan(html: string) {
                 location?.startTag && location.endTag) {
               authoredMap = { start: location.startTag.endOffset + offset, end: location.endTag.startOffset + offset, value: map };
             }
-          } catch { /* Invalid authored maps remain the browser's responsibility. */ }
+          } catch { }
         }
       }
     }
@@ -48,8 +47,6 @@ function environmentPlan(html: string) {
   return { insertion, headEnd: headEnd ?? insertion, authoredMap, authored };
 }
 
-// The default form action is always disabled by CSP. Cancel it before Chromium
-// navigates to a CSP error document; page handlers still run before this fallback.
 const runtime = `<script data-cindy-runtime>
 (()=>{
  // method=dialog only closes its dialog: no navigation, so no CSP error document.
@@ -82,7 +79,6 @@ const runtime = `<script data-cindy-runtime>
 })();
 </script>`;
 
-/** Prepare the App environment outside the chat contract's startup dependency graph. */
 export function withHostAppSdk(
   html: string, sdkUrl: string, addons?: { coreUrl: string; reactUrl: string; composerUrl?: string }, headEndMarker?: string,
 ): string {
@@ -108,8 +104,6 @@ export function withHostAppSdk(
       prefix += '<script type="importmap">' + JSON.stringify({ imports }) + '</script>';
     }
   }
-  // The marker travels with the prepared document; callers replace it without
-  // parsing again. Insert before the SDK prefix so equal offsets retain its order.
   if (headEndMarker) html = html.slice(0, markerInsertion) + headEndMarker + html.slice(markerInsertion);
   return html.slice(0, insertion) + prefix + html.slice(insertion);
 }

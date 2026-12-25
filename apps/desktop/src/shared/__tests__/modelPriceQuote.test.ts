@@ -3,9 +3,12 @@ import { BUNDLED_CATALOG, type ModelRegistry } from '@cindy/model-providers';
 
 import type { ModelAccessGatewayModel } from '../modelAccess.js';
 import {
+  catalogReferenceModelKey,
   gatewayPricingCatalog,
+  getModelPriceQuote,
   providerReferencePriceQuote,
   registryPricingCatalog,
+  resolveCatalogModelReferencePrice,
 } from '../modelPriceQuote.js';
 
 function model(
@@ -22,9 +25,6 @@ function model(
 
 describe('gatewayPricingCatalog', () => {
   it('rejects the whole catalog when the Gateway declares mixed currencies', () => {
-    // 混币目录已被 resolveGatewayAccountCurrency 判定不可信(账本随之回退构建币种)。
-    // 若这里继续产出混币 catalog，非账本币种的那部分模型金额会被账本写入守卫选择性
-    // 丢弃，形成"按模型漏记账"——比整份没有报价更难发现。
     expect(
       gatewayPricingCatalog(
         [model('a', { currency: 'CNY' }), model('b', { currency: 'USD' }), model('c')],
@@ -34,8 +34,6 @@ describe('gatewayPricingCatalog', () => {
   });
 
   it('lets a single declared currency cover the models that omit it', () => {
-    // 同一账号的目录币种是统一的:省略 currency 的条目跟随同目录已声明的币种，
-    // 而不是各自回落账本币种(那会产出跨币种目录)。
     const catalog = gatewayPricingCatalog(
       [model('a', { currency: 'USD' }), model('b')],
       'CNY',
@@ -45,15 +43,12 @@ describe('gatewayPricingCatalog', () => {
       'USD',
       'USD',
     ]);
-    // 目录声明了币种,不是猜的 —— 下游金额仍按精确账单记。
     expect(
       Object.values(catalog.xd ?? {}).every((quote) => quote.currencyInferred === undefined),
     ).toBe(true);
   });
 
   it('falls back to the ledger currency and marks it inferred when no model declares one', () => {
-    // 服务端漏发 currency 时只能回落账本币种,但必须留下"这是猜的"的痕迹:报价数值来自
-    // 服务端、币种由本地推断,猜错就是把一个口径的数字盖上另一个口径的戳。
     const catalog = gatewayPricingCatalog([model('a'), model('b')], 'USD');
     expect(Object.values(catalog.xd ?? {}).map((quote) => quote.currency)).toEqual([
       'USD',
@@ -65,8 +60,6 @@ describe('gatewayPricingCatalog', () => {
   });
 
   it('never guesses the currency by build region', () => {
-    // 回归护栏:此前整份目录没声明 currency 时按构建区域猜 CNY,把 USD 口径的报价数值
-    // 盖上 CNY 戳,产生 6.7 倍量级的错账。回落值只能来自调用方给的账本币种。
     const catalog = gatewayPricingCatalog([model('a')], 'USD');
     expect(catalog.xd?.a?.currency).toBe('USD');
   });
@@ -141,9 +134,6 @@ describe('registryPricingCatalog', () => {
     expect(gateway.xd['openai/gpt-5.6-luna'].cacheCreatePerMtok).toBeUndefined();
   });
 
-  // Regression (2026-11-12): turns recorded as claude-fable-5-2 found no reference price in the bundled
-  // registry, so their subscription value could not be estimated. The tariff is dated from the vendor's
-  // launch day and must stay unknown before it instead of borrowing a later price.
   it('prices Fable 5.2 turns from its launch day, including the Fast tariff', () => {
     const quote = (at: string) => providerReferencePriceQuote(
       'anthropic', 'claude-fable-5-2', BUNDLED_CATALOG.modelRegistry!, { agent: 'claude-code', at, officialOnly: true },
@@ -154,6 +144,35 @@ describe('registryPricingCatalog', () => {
       priority: { inputPerMtok: 16, outputPerMtok: 80, cacheReadPerMtok: 0.4, cacheCreatePerMtok: 20 },
     });
     expect(quote('2026-11-08')).toBeUndefined();
+  });
+
+  it('prices Opus 5.6 and Sonnet 5.6 turns from their launch day', () => {
+    const registry = BUNDLED_CATALOG.modelRegistry!;
+    const opus = (at: string, variant?: 'standard' | 'batch') => providerReferencePriceQuote(
+      'anthropic', 'claude-opus-5-6', registry, { agent: 'claude-code', at, officialOnly: true, variant },
+    );
+    expect(opus('2026-12-21')).toMatchObject({
+      currency: 'USD', inputPerMtok: 4, outputPerMtok: 20,
+      cacheReadPerMtok: 0.2, cacheCreatePerMtok: 5, cacheCreate1hPerMtok: 8,
+    });
+    expect(opus('2026-12-21')?.priority).toBeUndefined();
+    expect(opus('2026-12-21', 'batch')).toMatchObject({
+      currency: 'USD', inputPerMtok: 2, outputPerMtok: 10,
+    });
+    expect(opus('2026-12-20')).toBeUndefined();
+
+    const sonnet = (at: string, variant?: 'standard' | 'batch') => providerReferencePriceQuote(
+      'anthropic', 'claude-sonnet-5-6', registry, { agent: 'claude-code', at, officialOnly: true, variant },
+    );
+    expect(sonnet('2026-12-21')).toMatchObject({
+      currency: 'USD', inputPerMtok: 2, outputPerMtok: 10,
+      cacheReadPerMtok: 0.1, cacheCreatePerMtok: 2.5, cacheCreate1hPerMtok: 4,
+    });
+    expect(sonnet('2026-12-21')?.priority).toBeUndefined();
+    expect(sonnet('2026-12-21', 'batch')).toMatchObject({
+      currency: 'USD', inputPerMtok: 1, outputPerMtok: 5,
+    });
+    expect(sonnet('2026-12-20')).toBeUndefined();
   });
 
   it.each(['fast', 'priority'] as const)('projects declared %s prices without inventing unavailable tariffs', (variant) => {
@@ -298,8 +317,6 @@ describe('registryPricingCatalog', () => {
   });
 });
 
-// Unit: real Desktop quotes must carry PDF Batch caches and retain unknown legacy
-// cache prices without borrowing standard. The prior snapshot had neither behavior.
 it('quotes explicit Anthropic Batch caches and preserves the standard tariff', () => {
   const registry = BUNDLED_CATALOG.modelRegistry!;
   const batch = providerReferencePriceQuote('anthropic', 'claude-opus-5-5', registry, {
@@ -322,4 +339,43 @@ it('quotes explicit Anthropic Batch caches and preserves the standard tariff', (
     .toBeUndefined();
   expect(providerReferencePriceQuote('anthropic', 'claude-opus-5-5', registry, { at: '2026-10-22', variant: 'batch' }))
     .toMatchObject({ currency: 'USD', inputPerMtok: 2, outputPerMtok: 10 });
+});
+
+describe('vendor prefix resolution for gateway quotes and catalog reference prices', () => {
+  it('keeps xd gateway SKU lookups exact without aliasing codex budget or x-ai tiers', () => {
+    const pricing = gatewayPricingCatalog(
+      [
+        model('openai/gpt-6.2-sol', { currency: 'CNY', inputCostPerToken: 0.000014, outputCostPerToken: 0.00007, costDiscount: 0.4 }),
+        model('x-ai-grok/grok-4.7', { currency: 'CNY', inputCostPerToken: 0.000014, outputCostPerToken: 0.000042, costDiscount: 0.9 }),
+      ],
+      'CNY',
+    );
+    expect(getModelPriceQuote(pricing, 'xd', 'openai/gpt-6.2-sol')?.modelId).toBe('openai/gpt-6.2-sol');
+    expect(getModelPriceQuote(pricing, 'xd', 'openai-codex/gpt-6.2-sol')).toBeUndefined();
+    expect(getModelPriceQuote(pricing, 'xd', 'x-ai-grok/grok-4.7')?.costDiscount).toBe(0.9);
+    expect(getModelPriceQuote(pricing, 'xd', 'x-ai/grok-4.7')).toBeUndefined();
+  });
+
+  it('normalizes vendor prefixes for catalog reference lookup and leaves banded input above the base tier unpriced', () => {
+    const registry = BUNDLED_CATALOG.modelRegistry!;
+    const at = new Date('2026-12-10T00:00:00Z');
+    expect(catalogReferenceModelKey('openai-codex/gpt-6.2-sol', registry)).toBe('openai/gpt-6.2-sol');
+    expect(catalogReferenceModelKey('byok-openai-codex/gpt-6.2-sol', registry)).toBe('openai/gpt-6.2-sol');
+    expect(catalogReferenceModelKey('x-ai-grok/grok-4.7', registry)).toBe('xai/grok-4.7');
+    expect(catalogReferenceModelKey('x-ai/grok-4.7', registry)).toBe('xai/grok-4.7');
+    expect(catalogReferenceModelKey('anthropic-claude/claude-opus-5-5', registry)).toBe('anthropic/claude-opus-5-5');
+    expect(catalogReferenceModelKey('anthropic-claude/claude-opus-5-6', registry)).toBe('anthropic/claude-opus-5-6');
+    expect(catalogReferenceModelKey('anthropic-claude/claude-sonnet-5-6', registry)).toBe('anthropic/claude-sonnet-5-6');
+
+    expect(resolveCatalogModelReferencePrice('openai-codex/gpt-6.2-sol', registry, {
+      at, aggregateInputTokens: 100_000,
+    })).toMatchObject({ currency: 'USD', inputPerMtok: 2, outputPerMtok: 10 });
+    expect(resolveCatalogModelReferencePrice('openai-codex/gpt-6.2-sol', registry, {
+      at, aggregateInputTokens: 300_000,
+    })).toBeUndefined();
+    expect(catalogReferenceModelKey('deepseek-ai/gpt-6.2-sol', registry)).toBe('deepseek-ai/gpt-6.2-sol');
+    expect(resolveCatalogModelReferencePrice('gemini-3.1-pro-preview', registry, {
+      at, aggregateInputTokens: 250_000,
+    })).toBeUndefined();
+  });
 });

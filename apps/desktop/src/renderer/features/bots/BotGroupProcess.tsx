@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { isScopedPeer, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import { projectBotGroupProcess, readBotGroupProcessMessages, type BotGroupProcessRef, type BotGroupProcessMessage, type BotGroupMemberView } from '../../../shared/botGroupChat';
 import { WorkGroupBlock, TeammateWorkSegment, type WorkGroupChild } from '@/components/chat/WorkGroupBlock';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
@@ -13,9 +14,12 @@ import { useBotProfiles } from './botStore';
 import { companionRunsHere } from './companionCloudPresentation';
 import { useCompanionCloud } from './companionCloudStore';
 
-export function BotGroupProcess({ process, member }: { process: BotGroupProcessRef; member?: BotGroupMemberView }) {
-  const cloud = useCompanionCloud();
-  const profiles = useBotProfiles();
+export function resolveOwnedBotGroupProcessOrigin(
+  process: BotGroupProcessRef,
+  member: BotGroupMemberView | undefined,
+  cloud: ReturnType<typeof useCompanionCloud>,
+  profiles: ReturnType<typeof useBotProfiles>,
+): { deviceId: string | undefined } | null {
   const actor = cloud.actors.find(actor => actor.id === member?.botId || actor.externalId === member?.botId);
   if (!member || member.isOwned === false || (!actor && member.isOwned !== true)) return null;
   const runsHere = companionRunsHere(cloud, profiles.map(bot => bot.id), actor?.externalId ?? member.botId);
@@ -23,7 +27,29 @@ export function BotGroupProcess({ process, member }: { process: BotGroupProcessR
     ? process.deviceId === cloud.selfDeviceId ? undefined : process.deviceId
     : runsHere ? undefined : actor?.homeDeviceId ?? member.homeDeviceId ?? undefined;
   if (!process.deviceId && !runsHere && !deviceId) return null;
-  return <BotGroupProcessHistory key={`${deviceId ?? 'local'}:${process.sessionId}:${process.clientId}:${process.executionId}`} process={process} deviceId={deviceId} />;
+  return { deviceId };
+}
+
+export function resolveOpenableBotGroupProcessOrigin(
+  process: BotGroupProcessRef,
+  member: BotGroupMemberView | undefined,
+  cloud: ReturnType<typeof useCompanionCloud>,
+  profiles: ReturnType<typeof useBotProfiles>,
+): { deviceId: string | undefined } | null {
+  const owned = resolveOwnedBotGroupProcessOrigin(process, member, cloud, profiles);
+  if (owned) return owned;
+  if (process.deviceId && cloud.selfDeviceId && process.deviceId === cloud.selfDeviceId) {
+    return { deviceId: undefined };
+  }
+  return null;
+}
+
+export function BotGroupProcess({ process, member }: { process: BotGroupProcessRef; member?: BotGroupMemberView }) {
+  const cloud = useCompanionCloud();
+  const profiles = useBotProfiles();
+  const origin = resolveOwnedBotGroupProcessOrigin(process, member, cloud, profiles);
+  if (!origin) return null;
+  return <BotGroupProcessHistory key={`${origin.deviceId ?? 'local'}:${process.sessionId}:${process.clientId}:${process.executionId}`} process={process} deviceId={origin.deviceId} />;
 }
 function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProcessRef; deviceId?: string }) {
   const { t } = useTranslation();
@@ -31,12 +57,20 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
   const [attempt, retry] = useState(0);
   const [subscriptionFailed, setSubscriptionFailed] = useState(false);
   const [loading, setLoading] = useState(true);
+  const revoked = useSyncExternalStore(revokedDevicesStore.subscribe,
+    () => !!deviceId && !isScopedPeer(deviceId) && revokedDevicesStore.has(deviceId));
   useEffect(() => {
+    if (revoked) {
+      setResult({ messages: [], failed: true });
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setSubscriptionFailed(false);
     const owner = getDataOwnerGeneration();
-    const current = () => !cancelled && isDataOwnerGenerationCurrent(owner);
+    const current = () => !cancelled && isDataOwnerGenerationCurrent(owner)
+      && (!deviceId || isScopedPeer(deviceId) || !revokedDevicesStore.has(deviceId));
     const read = (clientId: string) => deviceId
       ? window.electronAPI.deviceLink.invoke(deviceId, 'local-db:messages:around-client-id', [process.sessionId, clientId, { radius: 80 }], { background: true }) as Promise<BotGroupProcessMessage[]>
       : window.electronAPI.localDb.messages.aroundClientId(process.sessionId, clientId, { radius: 80 });
@@ -66,9 +100,7 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
     };
     const changed = (sessionId: unknown) => {
       if (!current() || closed || sessionId !== process.sessionId) return;
-      // Keep one read in flight; changes during it become one trailing read.
       if (reading) { refreshPending = true; return; }
-      // A persisted tool batch can contain several records. Read once after it settles.
       clearTimeout(timer);
       timer = setTimeout(refresh, 50);
     };
@@ -82,12 +114,8 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
       : window.electronAPI.localDb.messages.onCreated(({ sessionId }, stamp) => {
         if (isDataOwnerPushCurrent(stamp)) changed(sessionId);
       });
-    // Replayed subscriptions restore future pushes, not records whose push was
-    // lost during a disconnect. Reconcile this bounded turn on peer recovery.
     const recover = () => {
       if (!current() || closed) return;
-      // Failed first subscriptions leave Main no topic to replay. Share an
-      // existing ACK or reacquire it before recovering the bounded snapshot.
       void subscription?.subscribe({ reuse: true }).then(() => {
         if (current() && !closed) setSubscriptionFailed(false);
         changed(process.sessionId);
@@ -118,7 +146,6 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
         if (p.status === 'online' || p.directDataDeviceIds?.includes(deviceId)) recover();
       }),
     ] : [];
-    // A readable snapshot does not prove that subsequent pushes are subscribed.
     void subscription?.subscribe().then(() => {
       if (current() && !closed) peerAvailable ??= true;
     }).catch(() => {
@@ -129,10 +156,9 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
       cancelled = true;
       stopUpdates();
     };
-  }, [process.sessionId, process.clientId, deviceId, attempt]);
+  }, [process.sessionId, process.clientId, deviceId, attempt, revoked]);
   const projection = projectBotGroupProcess(result?.messages ?? [], false);
   const failed = result?.failed || subscriptionFailed;
-  // Resolve availability before advertising a disclosure, just like private chat.
   if (!result) return null;
   return <WorkGroupBlock pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} blockId={`group-process:${process.executionId}`} journal durationMs={process.durationMs ?? projection.durationMs}
     childItems={[{ kind: 'rendered', key: process.executionId, renderNode: () => <>
@@ -147,7 +173,6 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
     </> }]} />;
 }
 
-/** The same segment component as private chat; records never enter group messages. */
 export function BotGroupProcessEntries({ messages, id, running = false }: { messages: readonly BotGroupProcessMessage[]; id: string; running?: boolean }) {
   const projection = projectBotGroupProcess(messages, running);
   return <div data-testid="bot-group-process-notes" className="flex min-w-0 flex-col gap-3">
@@ -156,6 +181,7 @@ export function BotGroupProcessEntries({ messages, id, running = false }: { mess
       : <TeammateWorkSegment pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} key={segment.key} blockId={`${id}:${segment.key}`} active={running && index === projection.segments.length - 1}
           childItems={segment.items.map(item => item.kind === 'thinking'
             ? { kind: 'thinking', key: item.key, message: { clientId: item.key, role: 'thinking', content: '' } }
-            : { kind: 'tools', key: item.key, toolCalls: (item.toolCalls ?? []).map(message => ({ ...message, role: 'tool_use' as const })), resultMap: item.resultMap ?? new Map(), settledIds: item.settledIds ?? new Set() }) as WorkGroupChild[]} />)}
+            : { kind: 'tools', key: item.key, toolCalls: (item.toolCalls ?? []).map(message => ({ ...message, role: 'tool_use' as const })), resultMap: item.resultMap ?? new Map(),
+              resultIsErrorMap: item.resultIsErrorMap ?? new Map(), settledIds: item.settledIds ?? new Set() }) as WorkGroupChild[]} />)}
   </div>;
 }

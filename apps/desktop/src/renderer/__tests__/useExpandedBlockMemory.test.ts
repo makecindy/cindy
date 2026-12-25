@@ -1,11 +1,3 @@
-/**
- * useExpandedBlockMemory.test.ts
- * ---------------------------------------------------------------------------
- * Unit tests for the in-memory per-block expand state. State is intentionally
- * NOT persisted across reloads — these tests just verify the module-level
- * Set behaves correctly through `__test_internals`.
- */
-
 import { describe, it, expect, beforeEach } from 'vitest';
 
 import { __test_internals } from '../hooks/useExpandedBlockMemory';

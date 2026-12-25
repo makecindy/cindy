@@ -1,7 +1,3 @@
-/**
- * Alipay brand mark (Simple Icons, CC0). Rendered with currentColor so it
- * follows the surrounding text token in both Light and Dark modes.
- */
 export function AlipayIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">

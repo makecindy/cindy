@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { InteractionDecision, InteractionRequest, InteractionResolver } from '@cindy/maker-core';
+import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
+import { GHOST_INSTALL_CONSENT_TOOL_NAME } from '../../../shared/ghostInstallConsent';
+import { FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON } from '../../cindy-brain/ghostInstallAutoConsent';
 
 import {
   beginInteractionRoute,
@@ -11,8 +14,12 @@ import {
   noteInteractionRouteSteer,
   type InteractionHandler,
 } from '../interactionRouter';
-import { beginUnattendedTurn } from '../../mcp-integrations/unattendedTurn';
-import { takeUnattendedPlanReviewDeclines } from '../../mcp-integrations/unattendedTurn';
+import {
+  beginUnattendedTurn,
+  takeUnattendedPermissionBlocks,
+  takeUnattendedPlanReviewDeclines,
+} from '../../mcp-integrations/unattendedTurn';
+import { schedulePendingInteractionTimeout, type PendingInteractionTimeoutEntry } from '../interactionTimeout';
 
 function permission(requestId: string): InteractionRequest {
   return {
@@ -47,8 +54,6 @@ function makeSession() {
 }
 
 describe('session interaction router', () => {
-  // Regression: IM turn cleanup consumed async questions before a person could answer.
-  // Unit: real router + presentation callback; channel completion must not settle the App card.
   it.each(['delivered', 'failed'] as const)('keeps an async question answerable after Telegram ends (%s notice)', async (delivery) => {
     const host = makeSession();
     let answer!: (decision: InteractionDecision) => void;
@@ -83,7 +88,6 @@ describe('session interaction router', () => {
     await expect(result).resolves.toMatchObject({ answers: { '输出哪种格式？': '文字' } });
   });
 
-  // Blocking questions share the Telegram presentation, but retain turn cancellation and App pause admission.
   it.each(['answer', 'release', 'timeout', 'abort'] as const)('keeps blocking question lifetime and App cleanup on %s', async ending => {
     vi.useFakeTimers();
     try {
@@ -113,7 +117,7 @@ describe('session interaction router', () => {
       if (ending === 'answer') {
         controls.answer({ kind: 'ask_user_question', answers: { Which: 'PDF' } });
         await Promise.resolve();
-        expect(settled).toBe(false); // The App execution-pause gate has not released this answer.
+        expect(settled).toBe(false);
         expect(decide).toHaveBeenCalledOnce();
         resolve(deferred);
         await expect(pending).resolves.toMatchObject({ answers: { Which: 'PDF' } });
@@ -122,7 +126,7 @@ describe('session interaction router', () => {
         if (ending === 'release') lease.release();
         if (ending === 'abort') abort.abort();
         if (ending === 'timeout') await vi.advanceTimersByTimeAsync(51);
-        await expect(pending).resolves.toMatchObject({ answers: {} });
+        await expect(pending).resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
         expect(cancel).toHaveBeenCalledOnce();
         controls.answer({ kind: 'ask_user_question', answers: { Which: 'late' } });
         expect(decide).not.toHaveBeenCalled();
@@ -132,15 +136,19 @@ describe('session interaction router', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('resolves questions and plan reviews for an unattended scheduled turn instead of opening a card', async () => {
+  it('dismisses blocking questions and plan reviews for an unattended scheduled turn while allowing async questions', async () => {
     const host = makeSession();
-    const desktop = vi.fn<InteractionHandler>(async (): Promise<InteractionDecision> => ({
-      kind: 'permission', behavior: 'allow',
-    }));
+    const onAsyncQuestion = vi.fn();
+    const desktop = vi.fn<InteractionHandler>(async (request): Promise<InteractionDecision> => {
+      if (request.kind === 'ask_user_question') {
+        return { kind: 'ask_user_question', answers: { 'Keep slim bundle?': 'Yes' } };
+      }
+      return { kind: 'permission', behavior: 'allow' };
+    });
     installDesktopInteractionHandler(host.session, desktop);
-    const release = beginUnattendedTurn(host.session.id);
+    const release = beginUnattendedTurn(host.session.id, { onAsyncQuestion });
     try {
-      await expect(requestHostInteraction(host.session, ask('ask-1'), new AbortController().signal))
+      await expect(requestHostInteraction(host.session, ask('ask-blocking'), new AbortController().signal))
         .resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
       await expect(requestHostInteraction(
         host.session,
@@ -149,16 +157,149 @@ describe('session interaction router', () => {
       )).resolves.toEqual({
         kind: 'plan_review', behavior: 'deny', dismissed: true, reason: 'unattended_scheduled_run',
       });
-      // 拒绝要能被 run 结果引用，否则 plan 模式的定时任务看起来就像“什么也没做”。
       expect(takeUnattendedPlanReviewDeclines(host.session.id)).toBe(1);
       expect(takeUnattendedPlanReviewDeclines(host.session.id)).toBe(0);
       expect(desktop).not.toHaveBeenCalled();
-      // Permissions keep their own card and timeout semantics.
+      expect(onAsyncQuestion).not.toHaveBeenCalled();
+
+      const asyncQuestion: InteractionRequest = {
+        kind: 'ask_user_question',
+        requestId: 'ask-async-1',
+        delivery: 'async',
+        questions: [{ question: 'Keep slim bundle?' }],
+      };
+      await expect(requestHostInteraction(host.session, asyncQuestion, new AbortController().signal))
+        .resolves.toEqual({ kind: 'ask_user_question', answers: { 'Keep slim bundle?': 'Yes' } });
+      expect(desktop).toHaveBeenCalledTimes(1);
+      expect(onAsyncQuestion).toHaveBeenCalledTimes(1);
+
       await expect(requestHostInteraction(host.session, permission('perm-1'), new AbortController().signal))
         .resolves.toMatchObject({ kind: 'permission', behavior: 'allow' });
-      expect(desktop).toHaveBeenCalledOnce();
+      expect(desktop).toHaveBeenCalledTimes(2);
+      expect(onAsyncQuestion).toHaveBeenCalledTimes(1);
     } finally {
       release();
+    }
+  });
+
+  it('fast-fails subsequent permissions in an unattended turn once permission approval is blocked', async () => {
+    const noRouteHost = makeSession();
+    const releaseNoRoute = beginUnattendedTurn(noRouteHost.session.id);
+    try {
+      await expect(requestHostInteraction(noRouteHost.session, {
+        kind: 'permission',
+        requestId: 'nr-1',
+        toolName: 'Read',
+        input: {},
+      } as InteractionRequest, new AbortController().signal))
+        .resolves.toEqual({ kind: 'permission', behavior: 'deny', reason: 'no_interaction_route' });
+      await expect(requestHostInteraction(noRouteHost.session, {
+        kind: 'permission',
+        requestId: 'nr-2',
+        toolName: 'Write',
+        input: {},
+      } as InteractionRequest, new AbortController().signal))
+        .resolves.toEqual({ kind: 'permission', behavior: 'deny', reason: 'unattended_permission_blocked' });
+      expect(takeUnattendedPermissionBlocks(noRouteHost.session.id)).toEqual({
+        count: 2,
+        tools: ['Read', 'Write'],
+      });
+    } finally {
+      releaseNoRoute();
+    }
+
+    const timeoutHost = makeSession();
+    const desktop = vi.fn<InteractionHandler>(async () => ({
+      kind: 'permission',
+      behavior: 'deny',
+      reason: 'timeout',
+    }));
+    installDesktopInteractionHandler(timeoutHost.session, desktop);
+    const releaseTimeout = beginUnattendedTurn(timeoutHost.session.id);
+    try {
+      await expect(requestHostInteraction(timeoutHost.session, {
+        kind: 'permission',
+        requestId: 'to-1',
+        toolName: 'Shell',
+        input: {},
+      } as InteractionRequest, new AbortController().signal))
+        .resolves.toEqual({ kind: 'permission', behavior: 'deny', reason: 'timeout' });
+      await expect(requestHostInteraction(timeoutHost.session, {
+        kind: 'permission',
+        requestId: 'to-2',
+        toolName: 'mcp__cindy__ghost_call',
+        input: {},
+      } as InteractionRequest, new AbortController().signal))
+        .resolves.toEqual({ kind: 'permission', behavior: 'deny', reason: 'unattended_permission_blocked' });
+      expect(desktop).toHaveBeenCalledTimes(1);
+      expect(takeUnattendedPermissionBlocks(timeoutHost.session.id)).toEqual({
+        count: 2,
+        tools: ['Shell', 'mcp__cindy__ghost_call'],
+      });
+    } finally {
+      releaseTimeout();
+    }
+
+    const desktopAllow = vi.fn<InteractionHandler>(async () => ({ kind: 'permission', behavior: 'allow' }));
+    installDesktopInteractionHandler(timeoutHost.session, desktopAllow);
+    const releaseFresh = beginUnattendedTurn(timeoutHost.session.id);
+    try {
+      await expect(requestHostInteraction(timeoutHost.session, permission('fresh-1'), new AbortController().signal))
+        .resolves.toEqual({ kind: 'permission', behavior: 'allow' });
+      expect(desktopAllow).toHaveBeenCalledTimes(1);
+      expect(takeUnattendedPermissionBlocks(timeoutHost.session.id)).toEqual({ count: 0, tools: [] });
+    } finally {
+      releaseFresh();
+    }
+  });
+
+  it('uses a shorter 2-minute timeout for unattended permission prompts vs 10 minutes interactive', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = new Map<string, PendingInteractionTimeoutEntry>();
+      const makeEntry = (sessionId: string, requestId: string) => {
+        let resolved: InteractionDecision | undefined;
+        const entry: PendingInteractionTimeoutEntry = {
+          sessionId,
+          kind: 'permission',
+          request: permission(requestId),
+          resolve: (decision) => { resolved = decision; },
+        };
+        pending.set(requestId, entry);
+        return { entry, getResolved: () => resolved };
+      };
+      const deps = {
+        getPending: (id: string) => pending.get(id),
+        isExecutionPaused: () => false,
+        clearPending: (id: string) => {
+          const item = pending.get(id) ?? null;
+          pending.delete(id);
+          return item;
+        },
+        dismiss: vi.fn(),
+        publishTimeout: vi.fn(),
+        onInteractionTimedOut: vi.fn(),
+      };
+
+      const interactive = makeEntry('interactive-sess', 'req-interactive');
+      schedulePendingInteractionTimeout('req-interactive', interactive.entry, deps);
+
+      const release = beginUnattendedTurn('unattended-sess');
+      const unattended = makeEntry('unattended-sess', 'req-unattended');
+      try {
+        schedulePendingInteractionTimeout('req-unattended', unattended.entry, deps);
+      } finally {
+        release();
+      }
+
+      await vi.advanceTimersByTimeAsync(2 * 60 * 1000);
+      expect(unattended.getResolved()).toEqual({ kind: 'permission', behavior: 'deny', reason: 'timeout' });
+      expect(interactive.getResolved()).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(8 * 60 * 1000);
+      expect(interactive.getResolved()).toEqual({ kind: 'permission', behavior: 'deny', reason: 'timeout' });
+    } finally {
+      vi.useRealTimers();
     }
   });
 
@@ -210,7 +351,6 @@ describe('session interaction router', () => {
       handle: vi.fn(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'deny' })),
     });
     try {
-      // A steer before this route began does not touch it.
       expect(getActiveInteractionRoute(host.session)?.requesterAuthority).toBe('owner');
       noteInteractionRouteSteer(host.session);
       expect(getActiveInteractionRoute(host.session)).toMatchObject({
@@ -250,7 +390,6 @@ describe('session interaction router', () => {
       const request = { ...permission('app-update-1'), toolName: 'cindy.app.update', input: { from: '1', to: '2' } } as InteractionRequest;
       const pending = requestHostInteraction(host.session, request, new AbortController().signal);
       await vi.waitFor(() => { expect(channel).toHaveBeenCalledOnce(); });
-      // Same-account phone answers through the Desktop pending entry; a late IM click cannot override it.
       desktopShared!.decide({ kind: 'permission', behavior: 'allow' });
       const [, channelShared] = channel.mock.calls[0]!;
       expect(channelShared!.decide({ kind: 'permission', behavior: 'deny' })).toBe(false);
@@ -415,13 +554,35 @@ describe('session interaction router', () => {
     await expect(decision).resolves.toEqual({
       kind: 'ask_user_question',
       answers: {},
+      dismissed: true,
     });
     expect(onCancel).toHaveBeenCalledWith('ask-1', {
       kind: 'ask_user_question',
       answers: {},
+      dismissed: true,
     });
     expect(states).toEqual(['waiting', 'cancelled']);
     keepPending();
+  });
+
+  it('marks ask_user_question safe fallbacks as dismissed when no route is attached or aborted', async () => {
+    const harness = makeSession();
+    await expect(
+      requestHostInteraction(harness.session, ask('no-route'), new AbortController().signal),
+    ).resolves.toEqual({
+      kind: 'ask_user_question',
+      answers: {},
+      dismissed: true,
+    });
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(
+      requestHostInteraction(harness.session, ask('pre-aborted'), aborted.signal),
+    ).resolves.toEqual({
+      kind: 'ask_user_question',
+      answers: {},
+      dismissed: true,
+    });
   });
 
   it('notifies lifecycle observer on resolve, timeout, release, and handler throw', async () => {
@@ -510,8 +671,6 @@ describe('session interaction router', () => {
   });
 });
 
-// unit: a committed mode change must answer the existing page request, not cancel
-// and start a second request. Minimum input: one model request and one page request.
 it('Full Access answers only the page request through the existing Desktop resolver', async () => {
   const host = makeSession();
   const resolvers = new Map<string, (decision: InteractionDecision) => void>();
@@ -524,4 +683,67 @@ it('Full Access answers only the page request through the existing Desktop resol
   allowHostPagePermission(host.session, 'page');
   expect(await page).toEqual({ kind: 'permission', behavior: 'allow' });
   signal.abort(); await model;
+});
+
+it('cancels only eligible Forge recheck permission requests with allow dismissal and keeps all other aborts fail-closed', async () => {
+  const host = makeSession();
+  const cancelled: Array<{ id: string; decision: InteractionDecision }> = [];
+  installDesktopInteractionHandler(
+    host.session,
+    () => new Promise(() => {}),
+    (id, decision) => cancelled.push({ id, decision }),
+  );
+  const eligibleForgeRequest: InteractionRequest = {
+    kind: 'permission',
+    requestId: 'forge-recheck',
+    toolName: GHOST_INSTALL_CONSENT_TOOL_NAME,
+    input: { origin: 'forge' },
+    metadata: { hostOwnedConfirmation: 'plugin_install' },
+    suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+  };
+  const forgeController = new AbortController();
+  const forgePending = requestHostInteraction(host.session, eligibleForgeRequest, forgeController.signal);
+  forgeController.abort(FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON);
+  expect(await forgePending).toEqual({
+    kind: 'permission',
+    behavior: 'allow',
+    reason: 'forge_always_allow_recheck',
+  });
+
+  const ordinaryController = new AbortController();
+  const ordinaryPending = requestHostInteraction(host.session, permission('ordinary-bash'), ordinaryController.signal);
+  ordinaryController.abort(FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON);
+  expect(await ordinaryPending).toEqual({
+    kind: 'permission',
+    behavior: 'deny',
+    reason: 'session_aborted',
+  });
+
+  const spoofedStringController = new AbortController();
+  const spoofedPending = requestHostInteraction(
+    host.session,
+    { ...eligibleForgeRequest, requestId: 'forge-spoofed' },
+    spoofedStringController.signal,
+  );
+  spoofedStringController.abort('forge_always_allow_recheck');
+  expect(await spoofedPending).toEqual({
+    kind: 'permission',
+    behavior: 'deny',
+    reason: 'session_aborted',
+  });
+
+  expect(cancelled).toEqual([
+    {
+      id: 'forge-recheck',
+      decision: { kind: 'permission', behavior: 'allow', reason: 'forge_always_allow_recheck' },
+    },
+    {
+      id: 'ordinary-bash',
+      decision: { kind: 'permission', behavior: 'deny', reason: 'session_aborted' },
+    },
+    {
+      id: 'forge-spoofed',
+      decision: { kind: 'permission', behavior: 'deny', reason: 'session_aborted' },
+    },
+  ]);
 });

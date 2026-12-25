@@ -1,4 +1,3 @@
-/** Device-local microphone ownership shared with dictation, including its global shortcut. */
 let owner: string | null = null;
 export function hasVoiceConversationLease(): boolean {
   return owner !== null;

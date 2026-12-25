@@ -1,17 +1,9 @@
-/**
- * Claude 计划模式（planMode 一级开关）单测。
- *
- * 覆盖:
- *  - startSession planMode → SDK query 以 permissionMode='plan' 启动, 底层权限档保留
- *  - setPlanMode 开/关 → q.setPermissionMode 在 plan 与底层档之间切换
- *  - 计划模式期间 setPermissionMode 只记账不 push SDK, 退出时落到最新底层档
- *  - ExitPlanMode 批准 → 自动退出计划模式 (plan_mode_changed 事件 + SDK 切回底层档)
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 import { PINNED_SKILL_INVOCATION } from '../../base-agent.js';
 import type { AgentDeps, RemoteClaudeRoute } from '../../base-agent.js';
@@ -28,11 +20,14 @@ const sdkMock = vi.hoisted(() => ({
 }));
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
+  createSdkMcpServer: (config: unknown) => config,
+  tool: (name: string, description: string, schema: unknown, invoke: () => unknown) => ({ name, description, schema, invoke }),
   forkSession: sdkMock.forkSession,
   query: sdkMock.query,
 }));
 
 import { ClaudeCodeAgent, setClaudeRateLimitInfoListener, toClaudeSdkContent } from '../index.js';
+import { readOnlyOmittedAttachmentsNotice } from '../../shared/review-read-scope.js';
 
 const tempDirs: string[] = [];
 const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
@@ -75,7 +70,6 @@ function createDeps(overrides: Partial<AgentDeps> = {}): AgentDeps {
   };
 }
 
-/** 最小可用的 SDK Query 假实现: 消息流永远挂起, 控制方法全部记录调用。 */
 function createFakeQuery(initMcpServerNames: readonly string[] = []) {
   let initEmitted = false;
   return {
@@ -198,15 +192,11 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent plan mode', () => {
-  // #11491: startSession -> getContextUsage must not label inline MCP tools as
-  // deferred. Existing spawn tests only check ENABLE_TOOL_SEARCH, not the result
-  // seen by Desktop/Mobile. Minimal failure: isLoaded=false with a used MCP row.
-  // Unit tier: SDK boundary fake; no process or network. Keep all token math intact.
   it.each([
     { mode: 'false', deferred: false, shape: 'legacy' },
     { mode: 'true', deferred: true, shape: 'legacy' },
-    { mode: 'true', deferred: false, shape: 'legacy' }, // Model/endpoint can disable search.
-    { mode: 'auto', deferred: false, shape: 'legacy' }, // Below the threshold, schemas are inline.
+    { mode: 'true', deferred: false, shape: 'legacy' },
+    { mode: 'auto', deferred: false, shape: 'legacy' },
     { mode: 'auto:1', deferred: true, shape: 'legacy' },
     { mode: undefined, deferred: false, shape: 'unknown' },
     { mode: 'auto', deferred: true, shape: 'modern' },
@@ -275,6 +265,22 @@ describe('ClaudeCodeAgent plan mode', () => {
         data: originalBase64,
       },
     }]);
+    expect(validateBuffer).toHaveBeenCalledOnce();
+  });
+
+  it('explains a rejected image without creating a native file mention or losing user text', async () => {
+    const workingDir = await makeTempDir();
+    const imagePath = path.join(workingDir, '@broken.png');
+    await fs.writeFile(imagePath, Buffer.from('89504e470d0a1a0a', 'hex'));
+    const validateBuffer = vi.fn(async () => false);
+    const content = await toClaudeSdkContent([
+      { type: 'text', text: 'FIRST_TEXT keep this request' },
+      { type: 'image', path: imagePath, mimeType: 'image/png' },
+    ], { process: async input => input, validateBuffer });
+    expect(content).toEqual(expect.stringContaining('FIRST_TEXT keep this request'));
+    expect(content).toEqual(expect.stringContaining('failed image validation'));
+    expect(content).not.toContain('@');
+    expect(content).not.toContain(workingDir);
     expect(validateBuffer).toHaveBeenCalledOnce();
   });
 
@@ -420,6 +426,298 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
+  it('confines the project query to reads and an explicit host checkout request', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const projectDir = await makeTempDir();
+    const file = path.join(projectDir, 'test.ts');
+    await fs.writeFile(file, 'export const name = "test";');
+    const imProjectQuery = { requested: false };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const cindyProvider = {
+      name: 'cindy',
+      isEnabled: () => true,
+      toClaudeSdkConfig: () => ({ type: 'sdk' as const, name: 'cindy', instance: {} }),
+    };
+    const handle = await new ClaudeCodeAgent(createDeps({ mcpProviders: [cindyProvider] })).startSession({
+      sessionId: 'session-im-project', workingDir, projectDir, extraDirs: [projectDir],
+      model: 'claude-opus-4-6', permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
+    });
+    try {
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      expect(options.strictMcpConfig).toBe(true);
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      const use = (tool_name: string, tool_input: Record<string, unknown> = { file_path: file }) => check({
+        hook_event_name: 'PreToolUse', tool_name, tool_input,
+      });
+      await expect(use('Read')).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow' } });
+      for (const tool of ['Write', 'Edit', 'Bash', 'mcp__other__cindy_request_worktree']) {
+        await expect(use(tool)).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+      }
+      await expect(use('mcp__cindy__ghost_info', { ghost_id: 'cindy-github' })).resolves.toEqual({
+        continue: true,
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          updatedInput: { ghost_id: 'cindy-github', namespace: null },
+        },
+      });
+      await expect(use('mcp__cindy__ghost_info', { ghost_id: 'cindy-contacts' })).resolves.toEqual({
+        continue: true,
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          updatedInput: { ghost_id: 'cindy-contacts', namespace: null },
+        },
+      });
+      await expect(use('mcp__cindy__ghost_info', { ghost_id: 'cindy-github', namespace: 'local' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
+      await expect(use('mcp__cindy_project__cindy_request_worktree')).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'allow' },
+      });
+      expect(imProjectQuery.requested).toBe(false);
+      const tool = options.mcpServers.cindy_project.tools[0];
+      expect(tool.name).toBe('cindy_request_worktree');
+      await tool.invoke();
+      expect(imProjectQuery.requested).toBe(true);
+      await expect(use('Write')).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('omits ungranted group history MCP and applies IM lazy-worktree remote plugin and web policies', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const projectDir = await makeTempDir();
+    const imProjectQuery = { requested: false, allowGroupHistory: false, imLazyWorktree: true };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const makeProvider = (name: string) => ({
+      name,
+      isEnabled: () => true,
+      toClaudeSdkConfig: () => ({ type: 'sdk' as const, name, instance: {} }),
+    });
+    const handle = await new ClaudeCodeAgent(createDeps({
+      mcpProviders: [makeProvider('cindy'), makeProvider('cindy_memory'), makeProvider('cindy_group_history')],
+    })).startSession({
+      sessionId: 'session-im-lazy', workingDir, projectDir, extraDirs: [projectDir],
+      model: 'claude-opus-4-6', permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
+    });
+    try {
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      expect(Object.keys(options.mcpServers)).toContain('cindy');
+      expect(Object.keys(options.mcpServers)).not.toContain('cindy_group_history');
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      const use = (tool_name: string, tool_input: Record<string, unknown> = {}) => check({
+        hook_event_name: 'PreToolUse', tool_name, tool_input,
+      });
+      await expect(use('mcp__cindy_group_history__search', { query: 'admin' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
+      await expect(use('WebFetch', { url: 'https://github.com/makecindy/cindy/pull/17675' })).resolves.toEqual({
+        continue: true,
+      });
+      await expect(use('Agent', { subagent_type: 'web-fetch', prompt: 'read PR' })).resolves.toEqual({
+        continue: true,
+      });
+      await expect(use('Agent', { subagent_type: 'general-purpose', prompt: 'edit files' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
+      await expect(use('mcp__cindy__ghost_manual', { ghost_id: 'cindy-github', query: 'pr' })).resolves.toEqual({
+        continue: true,
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          updatedInput: { ghost_id: 'cindy-github', namespace: null, query: 'pr' },
+        },
+      });
+      await expect(use('mcp__cindy__ghost_call', {
+        ghost_id: 'xd-xds', namespace: 'xd', tool: 'query', args: { metric: 'dau' },
+      })).resolves.toEqual({ continue: true });
+      await expect(use('mcp__cindy__ghost_call', {
+        ghost_id: 'xd-xds', namespace: 'local', tool: 'query', args: {},
+      })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+      await expect(use('Bash', { command: 'gh pr view 17675' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.each([
+    { input: {}, approval: {}, action: 'this task' },
+    { input: { purpose: 'task' }, approval: {}, action: 'this task' },
+    { input: { purpose: 'external_read' }, approval: { purpose: 'external_read' }, action: 'the external query' },
+  ])('routes the snapshot request to the expected permission card for %j', async ({ input, approval, action }) => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(), activate: vi.fn(), isOwnerTurn: () => true };
+    const query = { requested: false, invoke: vi.fn(), snapshot };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'snapshot-purpose', workingDir: await makeTempDir(), model: 'claude-opus-4-6',
+      readOnlyTools: true, imProjectQuery: query,
+    });
+    try {
+      const resolver = vi.fn(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'deny' }));
+      handle.setInteractionResolver(resolver);
+      await handle.send({ type: 'user', content: 'Continue in an isolated copy' });
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      const blocked = await check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: {} });
+      expect(blocked.hookSpecificOutput.permissionDecision).toBe('deny');
+      const tool = options.mcpServers.cindy_project.tools[1];
+      const schema = z.object(tool.schema);
+      expect(schema.safeParse({ purpose: 'task' }).success).toBe(true);
+      expect(schema.safeParse({ purpose: 'unknown' }).success).toBe(false);
+      expect(z.toJSONSchema(schema)).toMatchObject({ properties: { purpose: { enum: ['task', 'external_read'] } } });
+      expect(tool.description).toContain('cindy_request_worktree with {}');
+      expect(blocked.hookSpecificOutput.permissionDecisionReason).toContain('cindy_request_worktree with {}');
+      await tool.invoke(schema.parse(input));
+      expect(resolver).toHaveBeenCalledWith(expect.objectContaining({
+        toolName: 'cindy_request_worktree', input: approval,
+        description: 'Check out an isolated project copy to continue ' + action + '. This does not approve any command or network access.',
+      }));
+      expect(query.requested).toBe(false);
+    } finally { await handle.close(); }
+  });
+
+  it.each((['allow', 'deny', 'guest', 'cancel', 'revoked', 'changed'] as const).flatMap(outcome => [
+    { outcome, emptyFirst: true }, { outcome, emptyFirst: false },
+  ]))('confirms snapshot checkout ($outcome, empty first: $emptyFirst)', async ({ outcome, emptyFirst }) => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    let owner = outcome !== 'guest';
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(), activate: vi.fn(), isOwnerTurn: () => owner };
+    const query = { requested: false, invoke: vi.fn(), snapshot };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'snapshot-external', workingDir: await makeTempDir(), model: 'claude-opus-4-6',
+      readOnlyTools: true, imProjectQuery: query,
+    });
+    try {
+      const resolver = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: outcome === 'deny' ? 'deny' : 'allow',
+        ...(outcome === 'changed' ? { updatedInput: { purpose: 'changed' } } : {}),
+      }));
+      handle.setInteractionResolver(resolver);
+      await handle.setPermissionMode!('auto');
+      await handle.send({ type: 'user', content: 'Read the public repository using gh repo view' });
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      for (const tool_name of emptyFirst ? [] : ['WebFetch', 'WebSearch', 'Bash', 'Edit']) {
+        const result = await check({ hook_event_name: 'PreToolUse', tool_name, tool_input: {} });
+        expect(result.hookSpecificOutput.permissionDecision).toBe('deny');
+        if (tool_name !== 'Edit') expect(result.hookSpecificOutput.permissionDecisionReason).toContain('cindy_request_worktree');
+      }
+      expect(query.requested).toBe(false);
+      const tool = options.mcpServers.cindy_project.tools[1];
+      expect(tool.description).toContain('external_read');
+      const requests = [tool.invoke(emptyFirst ? {} : { purpose: 'external_read' }), tool.invoke({ purpose: 'external_read' })];
+      expect(query.requested).toBe(false);
+      if (outcome === 'cancel') await handle.abort();
+      if (outcome === 'revoked') owner = false;
+      await Promise.all(requests);
+      await expect(tool.invoke({})).resolves.toMatchObject({ isError: true });
+      expect(resolver).toHaveBeenCalledTimes(outcome === 'guest' ? 0 : 1);
+      expect(query.requested).toBe(outcome === 'allow');
+      expect(snapshot.activate).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
+
+  it('uses a pinned snapshot for ordinary sessions without granting file access to a sibling directory', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const file = path.join(await makeTempDir(), 'test.ts');
+    await fs.writeFile(file, 'uncommitted');
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn() };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'session-ordinary-project', workingDir, model: 'claude-opus-4-6', readOnlyTools: true,
+      imProjectQuery: { requested: false, invoke: vi.fn(), snapshot },
+    });
+    try {
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      await expect(check({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: file } }))
+        .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+      const tool = options.mcpServers.cindy_project.tools[0];
+      expect(tool.name).toBe('cindy_project_query');
+      await expect(tool.invoke({ operation: 'github_info', arguments_json: '{}' }))
+        .resolves.toMatchObject({ isError: true, content: [{ text: expect.stringContaining('cindy-github') }] });
+      await expect(tool.invoke({ operation: 'snapshot_read', arguments_json: '{"path":"test.ts"}' }))
+        .resolves.toMatchObject({ isError: false, content: [{ text: 'pinned' }] });
+      for (const operation of ['snapshot_log', 'snapshot_show', 'snapshot_branches']) {
+        await expect(tool.invoke({ operation, arguments_json: JSON.stringify({ sha: snapshot.commit }) }))
+          .resolves.toMatchObject({ isError: false, content: [{ text: 'pinned' }] });
+        expect(snapshot.read).toHaveBeenCalledWith(operation, { sha: snapshot.commit });
+      }
+      expect(snapshot.activate).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
+
+  it('gives read-only group sessions the same credential deny rules as Review', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'session-read-only-group',
+      model: 'claude-opus-4-6',
+      workingDir,
+      permissionMode: 'ask',
+      readOnlyTools: true,
+    });
+    const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options as
+      | { allowedTools?: string[]; settings?: Record<string, unknown> }
+      | undefined;
+    expect(options?.allowedTools).toContain('Grep');
+    expect(options?.settings).toMatchObject({
+      permissions: {
+        deny: expect.arrayContaining(['Read(**/.env.*)', 'Read(**/credentials.json)', 'Read(**/*.pem)']),
+      },
+    });
+    await handle.close();
+  });
+
+  it('answers a read-only group turn that carries Host media and drops attachments outside its scope', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const mediaRoot = await makeTempDir();
+    const hash = '12'.repeat(32);
+    const blob = path.join(mediaRoot, hash.slice(0, 2), `${hash}.png`);
+    const ownerFile = path.join(mediaRoot, 'owner-private.txt');
+    await fs.mkdir(path.dirname(blob));
+    await fs.writeFile(
+      blob,
+      Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+    );
+    await fs.writeFile(ownerFile, 'private');
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'session-read-only-group-media',
+      model: 'claude-opus-4-6',
+      workingDir,
+      permissionMode: 'ask',
+      readOnlyTools: true,
+    });
+    try {
+      const queryPrompt = sdkMock.query.mock.calls.at(-1)?.[0]?.prompt as AsyncIterable<{ message?: { content?: unknown } }>;
+      const nextInput = queryPrompt[Symbol.asyncIterator]().next();
+      await handle.send({
+        type: 'user',
+        content: [
+          { type: 'text', text: 'What does this screenshot show?' },
+          { type: 'image', path: blob, managedUrl: `cindy-media://blobs/${hash}.png`, mimeType: 'image/png', pathOrigin: 'desktop-host' },
+          { type: 'file', path: ownerFile },
+        ],
+      });
+      const content = (await nextInput).value?.message?.content as Array<{ type: string; text?: string }>;
+      expect(content.filter((block) => block.type === 'image')).toHaveLength(1);
+      const text = content.filter((block) => block.type === 'text').map((block) => block.text).join('\n');
+      expect(text).toContain(readOnlyOmittedAttachmentsNotice(1));
+      expect(text).not.toContain(ownerFile);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('locks Review sessions to fresh read-only SDK settings and ignores later widening', async () => {
     const getGhostRosterPrompt = vi.fn(() => 'PRIVATE ROSTER');
     const downstreamHook = vi.fn(async () => ({ continue: true }));
@@ -521,7 +819,21 @@ describe('ClaudeCodeAgent plan mode', () => {
         updatedInput: { path: await fs.realpath(workingDir), pattern: 'value', glob: '**/*.ts' },
       },
     });
-    for (const glob of ['**/*.pem', '**/.env*', '../../outside/**', '{src/**,/etc/**}']) {
+    await expect(reviewHook({
+      hook_event_name: 'PreToolUse',
+      tool_name: 'Grep',
+      tool_input: { path: workingDir, pattern: 'value', glob: '!**/{Library,Temp,obj,bin,node_modules}/**' },
+    })).resolves.toMatchObject({
+      hookSpecificOutput: {
+        permissionDecision: 'allow',
+        updatedInput: {
+          path: await fs.realpath(workingDir),
+          pattern: 'value',
+          glob: '!**/{Library,Temp,obj,bin,node_modules}/**',
+        },
+      },
+    });
+    for (const glob of ['**/*.pem', '**/.env*', '../../outside/**', '{src/**,/etc/**}', '!../../outside/**', '!**/node_modules/** **/.env']) {
       await expect(reviewHook({
         hook_event_name: 'PreToolUse',
         tool_name: 'Grep',
@@ -680,8 +992,9 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
-  it('keeps a truncated image as a path reference instead of native inline data', async () => {
+  it('explains a truncated image without sending a path for native hydration', async () => {
     const { handle, queryPrompt, workingDir } = await startPlanSession(false);
+    const iterator = handle.events()[Symbol.asyncIterator]();
     const imagePath = path.join(workingDir, 'truncated.png');
     await fs.writeFile(
       imagePath,
@@ -698,7 +1011,15 @@ describe('ClaudeCodeAgent plan mode', () => {
     });
 
     const sdkInput = (await nextInput).value;
-    expect(sdkInput?.message?.content).toBe(`@"${imagePath}" Inspect this image.`);
+    expect(sdkInput?.message?.content).toContain('Inspect this image.');
+    expect(sdkInput?.message?.content).toContain('failed image validation');
+    expect(sdkInput?.message?.content).not.toContain('@');
+    expect(sdkInput?.message?.content).not.toContain(imagePath);
+    const events = [await nextEvent(iterator), await nextEvent(iterator)];
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'error',
+      data: { message: expect.stringContaining('was omitted because its data is invalid'), isTerminal: false },
+    }));
     await handle.close();
   });
 
@@ -882,7 +1203,6 @@ describe('ClaudeCodeAgent plan mode', () => {
         expect(auth.getState).toHaveBeenLastCalledWith({ credentialMode: 'provider-oauth', providerId });
         expect(auth.getAuthEnv).toHaveBeenLastCalledWith({ credentialMode: 'provider-oauth', providerId });
       }
-      // Refresh A after B has started: a global/current account fallback would select B here.
       for (let i = 0; i < accounts.length; i += 1) {
         const options = sdkMock.query.mock.calls[i][0].options;
         expect(options.env.CLAUDE_CODE_OAUTH_TOKEN).toBe(`test-token-${accounts[i]}`);
@@ -967,7 +1287,6 @@ describe('ClaudeCodeAgent plan mode', () => {
       expect(gatewayEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:1');
       expect(gatewayEnv.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST).toBe('1');
       expect(gatewayEnv.ANTHROPIC_API_KEY).toBe('sk-must-not-reach-anthropic');
-      // Gateway sessions go through the local proxy; their rate_limit_event is not the subscription quota.
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(seen).toEqual([rateLimitInfo]);
     } finally {
@@ -1000,7 +1319,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     })).rejects.toThrow('[CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE]');
     expect(sdkMock.query).not.toHaveBeenCalled();
 
-    // Gateway sessions stay host-managed (the CLI drops workspace provider keys there): unaffected.
     const handle = await agent.startSession({
       sessionId: 'session-gateway-same-dir', model: 'claude-opus-4-6', providerId: 'xd',
       workingDir, permissionMode: 'acceptEdits',
@@ -1038,15 +1356,12 @@ describe('ClaudeCodeAgent plan mode', () => {
       const iterator = handles[0]!.events()[Symbol.asyncIterator]();
       await expect(configChange!({ hook_event_name: 'ConfigChange', source: 'project_settings', file_path: file }))
         .resolves.toMatchObject({ decision: 'block', reason: expect.stringContaining('[CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE]') });
-      // The blocked file stays on disk and any later full reload would read it: the session ends instead.
       await expect(nextEvent(iterator)).resolves.toMatchObject({
         type: 'error',
         data: expect.objectContaining({ isTerminal: true, reason: 'claude_subscription_workspace_override' }),
       });
-      // Unrelated settings sources re-check the whole workspace too.
       await expect(configChange!({ hook_event_name: 'ConfigChange', source: 'user_settings' }))
         .resolves.toMatchObject({ decision: 'block' });
-      // EnterWorktree would move the CLI project root to unchecked settings.
       const preToolUse = hooks.PreToolUse?.find((matcher) => (matcher as { matcher?: string }).matcher === 'EnterWorktree');
       await expect(preToolUse!.hooks[0]!({ hook_event_name: 'PreToolUse', tool_name: 'EnterWorktree', tool_input: {} }))
         .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
@@ -1069,7 +1384,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     process.env.CLAUDE_CONFIG_DIR = configDir;
     const workingDir = await makeTempDir();
     const fakeQuery = createFakeQuery();
-    // buildQuery wraps applyFlagSettings on the query object; keep the original spy.
     const baseApply = fakeQuery.applyFlagSettings;
     sdkMock.query.mockReturnValue(fakeQuery);
     const auth: AuthAdapter = {
@@ -1185,7 +1499,6 @@ describe('ClaudeCodeAgent plan mode', () => {
       ENABLE_TOOL_SEARCH: ctx.sessionProviderId === 'custom-provider' ? 'false' : 'auto',
     }));
     const agent = new ClaudeCodeAgent(createDeps({
-      // Empty gateway endpoint would fail the old remote gateway guard; routed sessions must not depend on it.
       runtimeConfig: { remoteEndpoint: '', behaviorFlags },
       remoteCcQueryFactory,
       resolveRemoteClaudeRoute,
@@ -1313,9 +1626,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
-  // 凭证形态回落不变量: 远端 route 为 null(网关路径)时必须按 gateway-key 构建 env,
-  // 不能让 getAuthEnv 的本地 fallback(订阅 token)与网关 endpoint 并存 —— 否则订阅
-  // token 会被发往网关(泄漏)。resolver 未注入(旧 host)同理。
   function createGatewayAwareAuth(): AuthAdapter {
     return {
       async getState() {
@@ -1328,7 +1638,7 @@ describe('ClaudeCodeAgent plan mode', () => {
       async getAuthEnv(options): Promise<Record<string, string>> {
         return options?.credentialMode === 'gateway-key'
           ? { ANTHROPIC_API_KEY: 'gw-key' }
-          : { CLAUDE_CODE_OAUTH_TOKEN: 'tok-sub' }; // 本地 fallback: 订阅已连
+          : { CLAUDE_CODE_OAUTH_TOKEN: 'tok-sub' };
       },
     };
   }
@@ -1383,9 +1693,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
-  // 远端订阅 token 续命:route env 带 CLAUDE_CODE_OAUTH_TOKEN 且 host 实现强刷时,
-  // remoteCcQueryFactory 必须拿到 onOAuthRefresh;回调返回新 token 并把 remoteEnv
-  // 原地写新(单一事实源,重连 fresh-start 直接用新 token 起跑)。网关路径绝不接线。
   it('wires onOAuthRefresh for native-OAuth remote routes and refreshes the env in place', async () => {
     const configDir = await makeTempDir();
     process.env.CLAUDE_CONFIG_DIR = configDir;
@@ -1489,12 +1796,9 @@ describe('ClaudeCodeAgent plan mode', () => {
     const { handle, fakeQuery } = await startPlanSession(true);
 
     await handle.setPermissionMode?.('auto');
-    // 计划模式期间只记账底层档, 不 push SDK (SDK 停留在 plan)。
     expect(fakeQuery.setPermissionMode).not.toHaveBeenCalled();
 
     await handle.setPlanMode?.(false);
-    // 退出计划模式落到最新的底层档。Cindy 档 'auto'(Auto-review)映射到 SDK 'default'
-    // —— 不再透传 'auto' 给 CC(canUseTool 才会触发,由 Cindy 策略审查),见 toSdkPermissionMode。
     expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('default');
     await handle.close();
   });
@@ -1515,7 +1819,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     expect(result.behavior).toBe('allow');
     expect(seen[0]).toMatchObject({ kind: 'plan_review', plan: '1. do X' });
     expect(handle.getPlanMode?.()).toBe(false);
-    // fire-and-forget 的 SDK 切档 — 等一个 tick。
     await vi.waitFor(() => {
       expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('acceptEdits');
     });
@@ -1649,14 +1952,11 @@ describe('ClaudeCodeAgent plan mode', () => {
   it('defers the SDK switch when armed mid-turn, and pushes plan at the next send boundary', async () => {
     const { handle, fakeQuery } = await startPlanSession(false);
 
-    // turn 流式中(send 后 fake query 永不结束)从菜单勾计划模式 → 只记账,不动
-    // in-flight turn 的 SDK 权限档。
     await handle.send({ type: 'user', content: 'first message' });
     await handle.setPlanMode?.(true);
     expect(handle.getPlanMode?.()).toBe(true);
     expect(fakeQuery.setPermissionMode).not.toHaveBeenCalled();
 
-    // 下一条消息消耗武装态 → 此刻补推 plan 档。
     await handle.send({ type: 'user', content: 'plan this' });
     expect(fakeQuery.setPermissionMode).toHaveBeenCalledWith('plan');
     expect(fakeQuery.setPermissionMode).toHaveBeenCalledTimes(1);
@@ -1667,7 +1967,6 @@ describe('ClaudeCodeAgent plan mode', () => {
   it('honors the per-send plan intent snapshot over the current armed state', async () => {
     const { handle, fakeQuery } = await startPlanSession(false);
 
-    // 排队行快照 true + 当前未武装 → SDK 补推 plan 档执行本 turn。
     await handle.send({ type: 'user', content: 'queued plan request' }, { planMode: true });
     expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('plan');
     await handle.close();
@@ -1676,8 +1975,6 @@ describe('ClaudeCodeAgent plan mode', () => {
   it('explicit normal send keeps the armed selection for a future message', async () => {
     const { handle, fakeQuery } = await startPlanSession(false);
 
-    // idle 武装(SDK 已推 plan)后, 排队普通消息(快照 false)派发 → SDK 降回底层档
-    // 执行本 turn, 武装态保留。
     await handle.setPlanMode?.(true);
     expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('plan');
     await handle.send({ type: 'user', content: 'queued normal message' }, { planMode: false });
@@ -1692,8 +1989,6 @@ describe('ClaudeCodeAgent plan mode', () => {
 
     await handle.send({ type: 'user', content: 'make a plan' });
 
-    // 勾选被消耗 + plan_mode_changed(false) 广播; SDK 不在此时切档
-    // (本轮 plan turn 继续, 收尾在批准分支 / onTurnEnd)。
     expect(handle.getPlanMode?.()).toBe(false);
     expect(fakeQuery.setPermissionMode).not.toHaveBeenCalled();
     let sawPlanModeChanged = false;
@@ -1751,15 +2046,13 @@ describe('ClaudeCodeAgent plan mode', () => {
       permissionMode: 'auto',
     });
 
-    // 同一路由(native OAuth)→ 放行,SDK setModel 被调。
     await handle.setModel?.('claude-sonnet-5');
     expect(fakeQuery.setModel).toHaveBeenCalled();
 
-    // 路由变化(native OAuth → 网关 null)→ 拒绝,不更新模型。
     await expect(handle.setModel?.('deepseek/deepseek-v4-flash')).rejects.toThrow(
       /REMOTE_MODEL_SWITCH_ROUTE_CHANGE/,
     );
-    expect(resolveRemoteClaudeRoute).toHaveBeenCalledTimes(3); // startSession + 两次 setModel
+    expect(resolveRemoteClaudeRoute).toHaveBeenCalledTimes(3);
     await handle.close();
   });
 
@@ -1770,8 +2063,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     const fakeQuery = createFakeQuery();
     const remoteCcQueryFactory: NonNullable<AgentDeps['remoteCcQueryFactory']> = async () =>
       fakeQuery as never;
-    // 后台刷新后 nextRoute.env 是新 token,但 remoteEnv(远端 daemon)还是旧值 ——
-    // token 值轮换不算路由变化,同路由放行(codex P2 三轮)。
     let callCount = 0;
     const resolveRemoteClaudeRoute = vi.fn(async (): Promise<RemoteClaudeRoute> => {
       callCount += 1;
@@ -1793,7 +2084,6 @@ describe('ClaudeCodeAgent plan mode', () => {
       permissionMode: 'auto',
     });
 
-    // token 值不同(轮换)但 endpoint + token 存在性一致 → 放行。
     await handle.setModel?.('claude-sonnet-5');
     expect(fakeQuery.setModel).toHaveBeenCalled();
     await handle.close();
@@ -1806,8 +2096,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     const fakeQuery = createFakeQuery();
     const remoteCcQueryFactory: NonNullable<AgentDeps['remoteCcQueryFactory']> = async () =>
       fakeQuery as never;
-    // 登录后 backfill 补齐 subscriptionType/rateLimitTier(用户零操作)—— 与 token 同组
-    // 按存在性比对,不按值,不误拒(Fable 5 评估 B1)。
     let callCount = 0;
     const resolveRemoteClaudeRoute = vi.fn(async (): Promise<RemoteClaudeRoute> => {
       callCount += 1;
@@ -1848,8 +2136,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     const fakeQuery = createFakeQuery();
     const remoteCcQueryFactory: NonNullable<AgentDeps['remoteCcQueryFactory']> = async () =>
       fakeQuery as never;
-    // 自定义供应商 ANTHROPIC_API_KEY 无 oauth/refresh 通道:用户在设置里改 key 后,
-    // 远端 daemon 仍带旧 key,持续 401 —— 必须拒绝(Greptile 六轮)。
     let callCount = 0;
     const resolveRemoteClaudeRoute = vi.fn(async () => {
       callCount += 1;
@@ -1885,8 +2171,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     const fakeQuery = createFakeQuery();
     const remoteCcQueryFactory: NonNullable<AgentDeps['remoteCcQueryFactory']> = async () =>
       fakeQuery as never;
-    // 初次解析带 x-tenant 定制头;切模时目标路由把它删了 —— 远端 daemon 仍烤着旧头,
-    // 必须拒绝(Greptile review #1035:只取 nextRoute 的 key 会把删除误判成一致)。
     let callCount = 0;
     const resolveRemoteClaudeRoute = vi.fn(async (): Promise<RemoteClaudeRoute> => {
       callCount += 1;

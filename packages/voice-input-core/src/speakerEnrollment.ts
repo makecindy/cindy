@@ -1,8 +1,6 @@
 import { cosineSimilarity, SPEAKER_GATE_SAMPLE_RATE } from './SpeakerGate';
 
-/** Inference needed to enroll a voiceprint. */
 export interface SpeakerEnrollmentEngine {
-  /** Speech-only samples of a clip (VAD segments joined, silence removed). */
   extractSpeech(samples: Float32Array): Promise<Float32Array>;
   embed(samples: Float32Array): Promise<Float32Array | null>;
 }
@@ -13,33 +11,22 @@ export type SpeakerEnrollmentResult =
   | {
       ok: true;
       embedding: Float32Array;
-      /** Lowest similarity between one clip and the mean of the other clips. */
       selfScore: number;
       speechSec: number;
     }
   | {
       ok: false;
       reason: SpeakerEnrollmentFailure;
-      /** Index of the clip that failed, when one clip is to blame. */
       clipIndex?: number;
       speechSec?: number;
       selfScore?: number;
     };
 
 export const SPEAKER_ENROLLMENT_CLIP_COUNT = 3;
-/** Recording may finish earlier when the user has read the passage. */
 export const SPEAKER_ENROLLMENT_MAX_CLIP_SEC = 30;
 export const SPEAKER_ENROLLMENT_MIN_CLIP_SPEECH_SEC = 2;
-// Own-voice windows scored 0.77–0.88 in validation; clips of one person that
-// disagree this much usually mean a second voice or heavy noise in a clip.
 export const SPEAKER_ENROLLMENT_MIN_SELF_SCORE = 0.6;
 
-/**
- * Builds a voiceprint from a few read-aloud clips: the mean of each clip's
- * normalized embedding, normalized again — the same recipe the validation
- * used. Each clip must carry enough speech and agree with the other clips,
- * without its own embedding inflating the consistency score.
- */
 export async function buildSpeakerEnrollment(
   engine: SpeakerEnrollmentEngine,
   clips: Float32Array[],

@@ -3,7 +3,7 @@
   "version": 1,
   "agentBackend": "codex",
   "agentBinaryPath": "/opt/cindy-headless/bin/codex",
-  "agentBinaryVersion": "0.159.2",
+  "agentBinaryVersion": "0.174.0",
   "supportedModelIds": ["gpt-5.4-mini"],
   "model": {
     "provider": "openai",
@@ -13,7 +13,7 @@
   },
   "permissionMode": "bypassPermissions",
   "systemPromptFile": "prompt.md",
-  "expectedSystemPromptDigest": "8dec43651fda9723991e261d154f5f9c474a30f79c7957b37880a0151aa08bfb",
+  "expectedSystemPromptDigest": "25a6e25b6b54afd8f9219f303e4a4fe79637d8ebaa0c5924ce74968bef3c988f",
   "makerMemory": true,
   "nativeMemory": false,
   "projectContext": true,

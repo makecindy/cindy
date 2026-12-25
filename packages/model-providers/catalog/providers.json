@@ -359,7 +359,7 @@
             "contextWindow": 1000000,
             "maxOutput": 30000,
             "efforts": ["low", "medium", "high"],
-            "defaultEffort": "medium",
+            "defaultEffort": "high",
             "status": "active",
             "supportsImageInput": true,
             "cost": {
@@ -378,7 +378,7 @@
             "contextWindow": 500000,
             "maxOutput": 500000,
             "efforts": ["low", "medium", "high"],
-            "defaultEffort": "medium",
+            "defaultEffort": "high",
             "status": "active",
             "supportsImageInput": true,
             "cost": {
@@ -432,6 +432,233 @@
   ],
   "presets": [
     {
+      "id": "tencent-tokenhub",
+      "name": "腾讯云 TokenHub",
+      "docsUrl": "https://cloud.tencent.com/document/product/1823",
+      "regionHint": "cn",
+      "models": [
+        {
+          "id": "hy4-flash",
+          "name": "Hy4 flash",
+          "contextWindow": 1024000,
+          "supportsImageInput": false,
+          "engineOverrides": {
+            "pi": {
+              "piApi": "openai-completions",
+              "reasoning": true,
+              "reasoningEfforts": [
+                "low",
+                "medium",
+                "high"
+              ],
+              "reasoningDefaultEffort": "medium"
+            }
+          },
+          "maxOutputTokens": 64000
+        },
+        {
+          "id": "deepseek-v4.1-flash",
+          "name": "DeepSeek-V4.1-Flash",
+          "contextWindow": 1024000,
+          "supportsImageInput": false,
+          "engineOverrides": {
+            "pi": {
+              "piApi": "openai-completions",
+              "reasoning": true,
+              "reasoningEfforts": [
+                "low",
+                "medium",
+                "high"
+              ],
+              "reasoningDefaultEffort": "medium"
+            }
+          },
+          "maxOutputTokens": 348000
+        }
+      ],
+      "runtimes": {
+        "pi": {
+          "baseUrl": "https://tokenhub.tencentmaas.com/v1",
+          "modelsUrl": "https://tokenhub.tencentmaas.com/v1/models",
+          "wireProtocol": "openai-chat",
+          "media": {
+            "protocol": "tencent-tokenhub",
+            "models": [
+              {
+                "id": "seedream-image-v5.5",
+                "name": "Seedream-Image-v5.5",
+                "mode": "image_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "image"
+                  ]
+                }
+              },
+              {
+                "id": "minimax-image-h3-highspeed",
+                "name": "Minimax-Image-H3-Highspeed",
+                "mode": "image_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "image"
+                  ]
+                }
+              },
+              {
+                "id": "custom-model-gn-v4",
+                "name": "Google 生图 v4",
+                "mode": "image_generation",
+                "modalities": {
+                  "input": [
+                    "text"
+                  ],
+                  "output": [
+                    "image"
+                  ]
+                }
+              },
+              {
+                "id": "custom-model-gn-v3.0",
+                "name": "Google 生图 v3.0",
+                "mode": "image_generation",
+                "modalities": {
+                  "input": [
+                    "text"
+                  ],
+                  "output": [
+                    "image"
+                  ]
+                }
+              },
+              {
+                "id": "custom-model-og-v2.6-s",
+                "name": "OpenAI 生图 v2.6",
+                "mode": "image_generation",
+                "modalities": {
+                  "input": [
+                    "text"
+                  ],
+                  "output": [
+                    "image"
+                  ]
+                }
+              },
+              {
+                "id": "minimax-video-h3-max",
+                "name": "MiniMax-Video-H3-Max",
+                "mode": "video_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "video"
+                  ]
+                }
+              },
+              {
+                "id": "wand-vega-video-1.0-lite",
+                "name": "WAND-Vega-Video-1.0-Lite",
+                "mode": "video_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "video"
+                  ]
+                }
+              },
+              {
+                "id": "wand-vega-video-1.5-lite",
+                "name": "WAND-Vega-Video-1.5-Lite",
+                "mode": "video_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "video"
+                  ]
+                }
+              },
+              {
+                "id": "wand-vega-video-1.0-pro",
+                "name": "WAND-Vega-Video-1.0-Pro",
+                "mode": "video_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "video"
+                  ]
+                }
+              },
+              {
+                "id": "wand-vega-video-1.5-pro",
+                "name": "WAND-Vega-Video-1.5-Pro",
+                "mode": "video_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "video"
+                  ]
+                }
+              },
+              {
+                "id": "wand-vega-video-1.0-rtc",
+                "name": "WAND-Vega-Video-1.0-RTC",
+                "mode": "video_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "video"
+                  ]
+                }
+              },
+              {
+                "id": "minimax-speech-2.8-hd",
+                "name": "MiniMax-Speech-2.8-HD",
+                "mode": "audio_speech",
+                "modalities": {
+                  "input": [
+                    "text"
+                  ],
+                  "output": [
+                    "audio"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "codex": {
+          "baseUrl": "https://tokenhub.tencentmaas.com/v1",
+          "modelsUrl": "https://tokenhub.tencentmaas.com/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
       "id": "sub2api",
       "name": "Sub2API",
       "docsUrl": "https://github.com/Wei-Shaw/sub2api",
@@ -440,20 +667,17 @@
         "claude-code": {
           "baseUrl": "https://{endpoint}/v1",
           "baseUrlEditable": true,
-          "wireProtocol": "openai-responses",
-          "modelsUrl": "https://{endpoint}/v1/models?client_version=0.147.0"
+          "wireProtocol": "openai-responses"
         },
         "codex": {
           "baseUrl": "https://{endpoint}/v1",
           "baseUrlEditable": true,
-          "wireProtocol": "openai-responses",
-          "modelsUrl": "https://{endpoint}/v1/models?client_version=0.147.0"
+          "wireProtocol": "openai-responses"
         },
         "pi": {
           "baseUrl": "https://{endpoint}/v1",
           "baseUrlEditable": true,
-          "wireProtocol": "openai-responses",
-          "modelsUrl": "https://{endpoint}/v1/models?client_version=0.147.0"
+          "wireProtocol": "openai-responses"
         }
       }
     },
@@ -463,6 +687,16 @@
       "docsUrl": "https://openrouter.ai/docs/cookbook/coding-agents/claude-code-integration",
       "regionHint": "global",
       "models": [
+        {
+          "id": "z-ai/glm-5.4",
+          "name": "GLM-5.4",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": true,
+          "engines": [
+            "pi"
+          ]
+        },
         {
           "id": "z-ai/glm-5.2",
           "name": "GLM-5.2",
@@ -521,6 +755,19 @@
       "docsUrl": "https://api-docs.deepseek.com/guides/anthropic_api",
       "models": [
         {
+          "id": "deepseek-v4-pro",
+          "name": "DeepSeek-V4-Pro",
+          "contextWindow": 1048576,
+          "supportsImageInput": false,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": ["high", "max"],
+              "reasoningDefaultEffort": "high"
+            }
+          }
+        },
+        {
           "id": "deepseek-flash",
           "name": "DeepSeek V4.1 Flash",
           "contextWindow": 1048576,
@@ -533,19 +780,6 @@
             },
             "codex": {
               "supportsImageInput": false
-            }
-          }
-        },
-        {
-          "id": "deepseek-v4-pro",
-          "name": "DeepSeek-V4-Pro",
-          "contextWindow": 1048576,
-          "supportsImageInput": false,
-          "engineOverrides": {
-            "pi": {
-              "reasoning": true,
-              "reasoningEfforts": ["high", "max"],
-              "reasoningDefaultEffort": "high"
             }
           }
         }
@@ -577,6 +811,12 @@
       "regionHint": "cn",
       "models": [
         {
+          "id": "glm-5.3",
+          "name": "GLM-5.3",
+          "contextWindow": 1000000,
+          "supportsImageInput": false
+        },
+        {
           "id": "glm-5.3-flash",
           "name": "GLM-5.3-Flash",
           "contextWindow": 1000000,
@@ -586,12 +826,6 @@
               "supportsImageInput": false
             }
           }
-        },
-        {
-          "id": "glm-5.3",
-          "name": "GLM-5.3",
-          "contextWindow": 1000000,
-          "supportsImageInput": false
         },
         {
           "id": "glm-5.2",
@@ -623,6 +857,12 @@
       "regionHint": "global",
       "models": [
         {
+          "id": "glm-5.3",
+          "name": "GLM-5.3",
+          "contextWindow": 1000000,
+          "supportsImageInput": false
+        },
+        {
           "id": "glm-5.3-flash",
           "name": "GLM-5.3-Flash",
           "contextWindow": 1000000,
@@ -632,12 +872,6 @@
               "supportsImageInput": false
             }
           }
-        },
-        {
-          "id": "glm-5.3",
-          "name": "GLM-5.3",
-          "contextWindow": 1000000,
-          "supportsImageInput": false
         },
         {
           "id": "glm-5.2",
@@ -836,6 +1070,19 @@
       "docsUrl": "https://www.kimi.com/zh-cn/help/kimi-code/third-party-agents",
       "models": [
         {
+          "id": "k3.2-flash",
+          "name": "Kimi K3.2 Flash",
+          "contextWindow": 1048576,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": ["low", "high", "max"],
+              "reasoningDefaultEffort": "high"
+            }
+          }
+        },
+        {
           "id": "k3.1-pro",
           "name": "Kimi K3.1 Pro",
           "contextWindow": 262144,
@@ -932,6 +1179,20 @@
       "regionHint": "cn",
       "models": [
         {
+          "id": "MiniMax-M4",
+          "name": "MiniMax M4",
+          "contextWindow": 1000000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
+              "reasoningDefaultEffort": "max",
+              "maxOutputTokens": 262144
+            }
+          }
+        },
+        {
           "id": "MiniMax-M3.1-Flash",
           "name": "MiniMax M3.1 Flash",
           "contextWindow": 1000000,
@@ -940,7 +1201,7 @@
             "pi": {
               "reasoning": true,
               "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
-              "reasoningDefaultEffort": "medium"
+              "reasoningDefaultEffort": "high"
             }
           }
         },
@@ -1014,6 +1275,19 @@
       "regionHint": "global",
       "models": [
         {
+          "id": "MiniMax-M4",
+          "name": "MiniMax M4",
+          "contextWindow": 1000000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
+              "reasoningDefaultEffort": "max"
+            }
+          }
+        },
+        {
           "id": "MiniMax-M3.1-Flash",
           "name": "MiniMax M3.1 Flash",
           "contextWindow": 1000000,
@@ -1022,7 +1296,7 @@
             "pi": {
               "reasoning": true,
               "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
-              "reasoningDefaultEffort": "medium"
+              "reasoningDefaultEffort": "high"
             }
           }
         },
@@ -1219,6 +1493,14 @@
           "contextWindow": 1000000,
           "supportsImageInput": true,
           "engineOverrides": {
+            "claude-code": {
+              "route": {
+                "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "wireProtocol": "openai-chat"
+              },
+              "efforts": ["low", "high", "max"],
+              "defaultEffort": "high"
+            },
             "codex": {
               "supportsImageInput": false
             }
@@ -1236,6 +1518,12 @@
               "reasoningDefaultEffort": "high"
             }
           }
+        },
+        {
+          "id": "glm-5.4",
+          "name": "GLM-5.4",
+          "defaultEnabled": false,
+          "supportsImageInput": true
         },
         {
           "id": "glm-5.3",
@@ -1339,6 +1627,14 @@
           "contextWindow": 1000000,
           "supportsImageInput": true,
           "engineOverrides": {
+            "claude-code": {
+              "route": {
+                "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "wireProtocol": "openai-chat"
+              },
+              "efforts": ["low", "high", "max"],
+              "defaultEffort": "high"
+            },
             "codex": {
               "supportsImageInput": false
             }
@@ -1369,6 +1665,12 @@
               "reasoningDefaultEffort": "high"
             }
           }
+        },
+        {
+          "id": "kimi-k3.1-pro",
+          "name": "Kimi K3.1 Pro",
+          "defaultEnabled": false,
+          "supportsImageInput": true
         },
         {
           "id": "kimi-k2.7-code",
@@ -1402,6 +1704,12 @@
               "supportsImageInput": false
             }
           }
+        },
+        {
+          "id": "glm-5.4",
+          "name": "GLM-5.4",
+          "defaultEnabled": false,
+          "supportsImageInput": true
         },
         {
           "id": "glm-5.3",
@@ -1492,12 +1800,20 @@
         {
           "id": "gemini-4-argon",
           "name": "Gemini 4 Argon",
-          "contextWindow": 1048576
+          "contextWindow": 1048576,
+          "defaultEnabled": false
+        },
+        {
+          "id": "gemini-helium",
+          "name": "Gemini Helium",
+          "contextWindow": 1048576,
+          "api": "google-generative-ai"
         },
         {
           "id": "gemini-4-hydrogen",
           "name": "Gemini 4 Hydrogen",
-          "contextWindow": 1048576
+          "contextWindow": 1048576,
+          "defaultEnabled": false
         },
         {
           "id": "gemini-3.8-flash",
@@ -1620,9 +1936,16 @@
       "docsUrl": "https://longcat.chat/platform/docs/zh/",
       "models": [
         {
+          "id": "LongCat-2.5",
+          "name": "LongCat 2.5",
+          "contextWindow": 1000000,
+          "supportsImageInput": true
+        },
+        {
           "id": "LongCat-2.0",
           "name": "LongCat 2.0",
-          "contextWindow": 1000000
+          "contextWindow": 1000000,
+          "defaultEnabled": false
         }
       ],
       "runtimes": {
@@ -1984,6 +2307,105 @@
         {
           "id": "ark-code-latest",
           "name": "Ark Code Latest"
+        },
+        {
+          "id": "doubao-seed-2.0-mini",
+          "name": "Doubao Seed 2.0 Mini",
+          "defaultEnabled": false,
+          "contextWindow": 262144,
+          "supportsImageInput": true
+        },
+        {
+          "id": "doubao-seed-2.1-lite",
+          "name": "Doubao Seed 2.1 Lite",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
+        },
+        {
+          "id": "deepseek-v4-flash",
+          "name": "DeepSeek V4 Flash",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": false
+        },
+        {
+          "id": "glm-5.3-flash",
+          "name": "GLM-5.3 Flash",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
+        },
+        {
+          "id": "doubao-seed-2.1-pro",
+          "name": "Doubao Seed 2.1 Pro",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
+        },
+        {
+          "id": "doubao-seed-evolving",
+          "name": "Doubao Seed Evolving",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
+        },
+        {
+          "id": "glm-5.4",
+          "name": "GLM-5.4",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
+        },
+        {
+          "id": "glm-5.3",
+          "name": "GLM-5.3",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": false
+        },
+        {
+          "id": "kimi-k2.8-preview",
+          "name": "Kimi K2.8 Preview",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
+        },
+        {
+          "id": "deepseek-v4-pro",
+          "name": "DeepSeek V4 Pro",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": false
+        },
+        {
+          "id": "kimi-k3.1-pro",
+          "name": "Kimi K3.1 Pro",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
+        },
+        {
+          "id": "deepseek-v4.1-flash",
+          "name": "DeepSeek V4.1 Flash",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
+        },
+        {
+          "id": "minimax-m4",
+          "name": "MiniMax M4",
+          "defaultEnabled": false,
+          "contextWindow": 1049000,
+          "maxOutputTokens": 256000,
+          "supportsImageInput": true
+        },
+        {
+          "id": "deepseek-v4.1-flash-economy",
+          "name": "DeepSeek V4.1 Flash Economy",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
         }
       ],
       "runtimes": {
@@ -2040,7 +2462,8 @@
         },
         {
           "id": "glm-5",
-          "name": "GLM-5"
+          "name": "GLM-5",
+          "defaultEnabled": false
         }
       ],
       "runtimes": {
@@ -2058,13 +2481,300 @@
       }
     },
     {
+      "id": "opencode",
+      "name": "OpenCode Zen",
+      "docsUrl": "https://opencode.ai/docs/zen/",
+      "regionHint": "global",
+      "models": [
+        {
+          "id": "amazon-ergo-1.0",
+          "contextWindowMax": 1048576,
+          "supportsToolCalls": true,
+          "name": "Amazon Ergo 1.0",
+          "defaultEnabled": true,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": false,
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "gpt-6.3-astra",
+          "contextWindowMax": 1050000,
+          "supportsToolCalls": true,
+          "name": "GPT-6.3 Astra",
+          "defaultEnabled": false,
+          "contextWindow": 1050000,
+          "maxOutputTokens": 128000,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
+        {
+          "id": "deepseek-v4.1-flash-ultra-fast",
+          "contextWindowMax": 1000000,
+          "supportsToolCalls": true,
+          "name": "DeepSeek V4.1 Flash Ultra Fast",
+          "defaultEnabled": false,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 384000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "deepseek-v4.1-flash-fast",
+          "contextWindowMax": 1000000,
+          "supportsToolCalls": true,
+          "name": "DeepSeek V4.1 Flash Fast",
+          "defaultEnabled": false,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 384000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "tinsel-alpha-free",
+          "name": "Tinsel Alpha Free",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 524288,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
+        {
+          "id": "muse-ember-1.1-free",
+          "contextWindowMax": 1048576,
+          "supportsToolCalls": true,
+          "name": "Muse Ember 1.1 Free",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 270000,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
+        {
+          "id": "subq-savant-1.4-free",
+          "contextWindowMax": 4194304,
+          "supportsToolCalls": true,
+          "name": "SubQ Savant 1.4 Free",
+          "defaultEnabled": false,
+          "contextWindow": 4194304,
+          "maxOutputTokens": 4194304,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
+        {
+          "id": "gemini-helium",
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "contextWindow": 1048576,
+          "maxOutputTokens": 65536,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
+          "name": "Gemini Helium",
+          "api": "google-generative-ai",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/google/v1beta"
+          }
+        },
+        {
+          "id": "muse-ember-1.1",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 270000,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
+          "name": "Muse Ember 1.1",
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
+        {
+          "id": "glm-5.3-fast",
+          "contextWindow": 1000000,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": false,
+          "supportsToolCalls": true,
+          "name": "GLM-5.3 Fast",
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "kimi-k3.1-pro-fast",
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "contextWindow": 1048576,
+          "maxOutputTokens": 1048576,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
+          "name": "Kimi K3.1 Pro Fast",
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        }
+      ],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://opencode.ai/zen/v1",
+          "wireProtocol": "openai-chat",
+          "modelsUrl": "https://opencode.ai/zen/v1/models"
+        },
+        "codex": {
+          "baseUrl": "https://opencode.ai/zen/v1",
+          "wireProtocol": "openai-chat",
+          "modelsUrl": "https://opencode.ai/zen/v1/models"
+        },
+        "pi": {
+          "baseUrl": "https://opencode.ai/zen/v1",
+          "wireProtocol": "openai-chat",
+          "modelsUrl": "https://opencode.ai/zen/v1/models"
+        }
+      }
+    },
+    {
       "id": "opencode-go",
       "name": "OpenCode Go",
       "docsUrl": "https://opencode.ai/docs/go/",
       "regionHint": "global",
       "models": [
         {
+          "id": "glm-5.4",
+          "contextWindowMax": 1000000,
+          "supportsToolCalls": true,
+          "name": "GLM-5.4",
+          "defaultEnabled": true,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "minimax-m4",
+          "contextWindowMax": 1000000,
+          "supportsToolCalls": true,
+          "name": "MiniMax M4",
+          "defaultEnabled": true,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 262144,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "beam-contributor",
+          "contextWindowMax": 1048576,
+          "supportsToolCalls": true,
+          "name": "Beam Contributor",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": false,
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "muse-ember-1.1-free",
+          "name": "Muse Ember 1.1 Free",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 270000,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
+        {
+          "id": "subq-savant-1.4-free",
+          "contextWindowMax": 4194304,
+          "supportsToolCalls": true,
+          "name": "SubQ Savant 1.4 Free",
+          "defaultEnabled": false,
+          "contextWindow": 4194304,
+          "maxOutputTokens": 4194304,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
+        {
           "id": "minimax-m3",
+          "contextWindow": 1000000,
+          "contextWindowMax": 1000000,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
           "name": "MiniMax M3",
           "engines": ["claude-code", "pi"],
           "engineOverrides": {
@@ -2121,6 +2831,11 @@
         },
         {
           "id": "qwen3.7-plus",
+          "contextWindow": 1000000,
+          "contextWindowMax": 1000000,
+          "maxOutputTokens": 65536,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
           "name": "Qwen3.7 Plus",
           "engines": ["claude-code", "pi"],
           "engineOverrides": {
@@ -2169,8 +2884,18 @@
         },
         {
           "id": "kimi-k3",
+          "contextWindow": 1048576,
+          "contextWindowMax": 1048576,
+          "maxOutputTokens": 1048576,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
           "name": "Kimi K3",
-          "engines": ["codex", "pi"]
+          "engines": ["codex", "pi"],
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          }
         },
         {
           "id": "kimi-k2.7-code",
@@ -2184,6 +2909,9 @@
         },
         {
           "id": "mimo-v2.6-pro",
+          "contextWindowMax": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsToolCalls": true,
           "name": "MiMo-V2.6-Pro",
           "contextWindow": 1048576,
           "supportsImageInput": true,
@@ -2196,6 +2924,9 @@
         },
         {
           "id": "mimo-v2.6-flash",
+          "contextWindowMax": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsToolCalls": true,
           "name": "MiMo-V2.6-Flash",
           "contextWindow": 1048576,
           "supportsImageInput": true,
@@ -2208,6 +2939,11 @@
         },
         {
           "id": "deepseek-v4-pro",
+          "contextWindow": 1000000,
+          "contextWindowMax": 1000000,
+          "maxOutputTokens": 384000,
+          "supportsImageInput": false,
+          "supportsToolCalls": true,
           "name": "DeepSeek V4 Pro",
           "engines": ["codex", "pi"]
         },
@@ -2220,6 +2956,52 @@
           "id": "hy3",
           "name": "Hy3",
           "engines": ["codex", "pi"]
+        },
+        {
+          "id": "kimi-k3.2-flash",
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "contextWindow": 1048576,
+          "maxOutputTokens": 1048576,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
+          "name": "Kimi K3.2 Flash",
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "subq-savant-1.4",
+          "contextWindow": 4194304,
+          "maxOutputTokens": 4194304,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
+          "name": "SubQ Savant 1.4",
+          "defaultEnabled": false,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
+        {
+          "id": "subq-savant-1.5",
+          "contextWindow": 4194304,
+          "maxOutputTokens": 4194304,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
+          "name": "SubQ Savant 1.5",
+          "defaultEnabled": false,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
         }
       ],
       "runtimes": {
@@ -2247,10 +3029,20 @@
       "models": [
         {
           "id": "anthropic/claude-sonnet-4.6",
+          "contextWindow": 1000000,
+          "contextWindowMax": 1000000,
+          "maxOutputTokens": 128000,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
           "name": "Claude Sonnet 4.6 (Vercel)"
         },
         {
           "id": "openai/gpt-5.4",
+          "contextWindow": 1050000,
+          "contextWindowMax": 1050000,
+          "maxOutputTokens": 128000,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
           "name": "GPT-5.4 (Vercel)"
         },
         {
@@ -2275,6 +3067,82 @@
       }
     },
     {
+      "id": "stepfun",
+      "name": "阶跃星辰",
+      "nameEn": "StepFun",
+      "docsUrl": "https://platform.stepfun.com/docs/zh/quickstart/overview",
+      "regionHint": "cn",
+      "models": [
+        {
+          "id": "step-5",
+          "name": "Step 5",
+          "contextWindow": 1000000,
+          "maxOutput": 64000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        }
+      ],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.stepfun.com",
+          "modelsUrl": "https://api.stepfun.com/v1/models"
+        },
+        "pi": {
+          "baseUrl": "https://api.stepfun.com",
+          "modelsUrl": "https://api.stepfun.com/v1/models",
+          "wireProtocol": "anthropic-messages"
+        }
+      }
+    },
+    {
+      "id": "stepfun-plan-cn",
+      "name": "阶跃星辰 Step Plan",
+      "nameEn": "StepFun Step Plan",
+      "docsUrl": "https://platform.stepfun.com/docs/zh/step-plan/quick-start",
+      "regionHint": "cn",
+      "models": [
+        {
+          "id": "step-5",
+          "name": "Step 5",
+          "contextWindow": 1000000,
+          "maxOutput": 64000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        }
+      ],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.stepfun.com/step_plan"
+        },
+        "pi": {
+          "baseUrl": "https://api.stepfun.com/step_plan",
+          "wireProtocol": "anthropic-messages"
+        }
+      }
+    },
+    {
       "id": "agnes",
       "name": "Agnes AI",
       "docsUrl": "https://wiki.agnes-ai.com/en/docs/overview",
@@ -2295,7 +3163,7 @@
                 "medium",
                 "high"
               ],
-              "reasoningDefaultEffort": "medium"
+              "reasoningDefaultEffort": "high"
             }
           }
         },
@@ -2314,7 +3182,7 @@
                 "medium",
                 "high"
               ],
-              "reasoningDefaultEffort": "medium"
+              "reasoningDefaultEffort": "high"
             }
           }
         },
@@ -2333,7 +3201,7 @@
                 "medium",
                 "high"
               ],
-              "reasoningDefaultEffort": "medium"
+              "reasoningDefaultEffort": "high"
             }
           }
         },
@@ -2352,7 +3220,7 @@
                 "medium",
                 "high"
               ],
-              "reasoningDefaultEffort": "medium"
+              "reasoningDefaultEffort": "high"
             }
           }
         }
@@ -2381,6 +3249,15 @@
       "docsUrl": "https://openhubs.zhidemai.com/docs",
       "models": [
         {
+          "id": "kimi-k3.1-pro",
+          "name": "Kimi K3.1 Pro",
+          "engineOverrides": {
+            "pi": {
+              "piApi": "openai-completions"
+            }
+          }
+        },
+        {
           "id": "deepseek-v4-flash",
           "name": "DeepSeek V4 Flash",
           "engineOverrides": {
@@ -2390,15 +3267,6 @@
           },
           "contextWindow": 1048576,
           "maxOutput": 384000
-        },
-        {
-          "id": "kimi-k3.1-pro",
-          "name": "Kimi K3.1 Pro",
-          "engineOverrides": {
-            "pi": {
-              "piApi": "openai-completions"
-            }
-          }
         },
         {
           "id": "glm-5.3",
@@ -2500,6 +3368,18 @@
         {
           "id": "spark-x2.6",
           "name": "Spark X2.6"
+        },
+        {
+          "id": "spark-x2.6-preview",
+          "name": "Spark X2.6 Preview",
+          "defaultEnabled": false,
+          "contextWindow": 262144
+        },
+        {
+          "id": "xop3qwencodernext",
+          "name": "Qwen3-Coder-Next-FP8",
+          "defaultEnabled": false,
+          "contextWindow": 262144
         }
       ],
       "runtimes": {
@@ -2527,6 +3407,29 @@
         "pi": {
           "baseUrl": "https://amr-link.open-design.ai/v1",
           "modelsUrl": "https://amr-link.open-design.ai/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
+      "id": "command-code",
+      "name": "Command Code",
+      "docsUrl": "https://commandcode.ai/docs/provider",
+      "models": [],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.commandcode.ai/provider",
+          "modelsUrl": "https://api.commandcode.ai/provider/v1/models",
+          "wireProtocol": "anthropic-messages"
+        },
+        "codex": {
+          "baseUrl": "https://api.commandcode.ai/provider/v1",
+          "modelsUrl": "https://api.commandcode.ai/provider/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "pi": {
+          "baseUrl": "https://api.commandcode.ai/provider/v1",
+          "modelsUrl": "https://api.commandcode.ai/provider/v1/models",
           "wireProtocol": "openai-chat"
         }
       }

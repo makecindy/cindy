@@ -1,20 +1,7 @@
-/**
- * chatFile.test.ts — 聊天文件远程取回编排(chat-file.ts)契约。
- * ---------------------------------------------------------------------------
- * 锁四件事:
- *  1. toWorkdirRel 的 POSIX / Windows 两风格换算与 `..` 逃逸拒绝;
- *  2. ssh:workdir 内走 stat + fetchBigFile,workdir 外 OUTSIDE_WORKDIR;
- *  3. device:workdir 内走 deviceStat + fetchBigFile,workdir 外走 media:fetch
- *     任意绝对路径通道落缓存;
- *  4. 失败语义:stat 失败 → NOT_FOUND;取回失败 → stale 兜底命中回历史副本
- *     (stale:true),miss 回 FETCH_FAILED。
- */
 import os from 'node:os';
 
 import { describe, expect, it, vi } from 'vitest';
 
-// chat-file 经 ssh-media 传递依赖 electron / SSH pool 的模块链,单测全走注入,
-// 这里把生产默认依赖链切断(同 sshMedia.test.ts)。
 vi.mock('electron', () => ({
   protocol: { handle: vi.fn(), registerSchemesAsPrivileged: vi.fn() },
   app: { getPath: () => os.tmpdir(), getAppPath: () => os.tmpdir() },
@@ -29,6 +16,7 @@ import {
   buildDevicePathUrl,
   chatFileProgressRequestId,
   fetchChatFile,
+  resolveChatHomePath,
   statChatFile,
   toWorkdirRel,
   type ChatFileDeps,
@@ -37,8 +25,15 @@ import {
 function makeDeps(overrides: Partial<ChatFileDeps> = {}): ChatFileDeps {
   return {
     sshStat: vi.fn().mockResolvedValue({ type: 'file', size: 10, mtimeMs: 1000 }),
+    sshStatAbs: vi.fn().mockImplementation(async (_host: string, absPath: string) => ({
+      absPath,
+      type: 'file' as const,
+      size: 12,
+      mtimeMs: 2000,
+    })),
     deviceStat: vi.fn().mockResolvedValue({ type: 'file', size: 10, mtimeMs: 1000 }),
     fetchBigFile: vi.fn().mockResolvedValue('/cache/copy.bin'),
+    fetchSshAbsFile: vi.fn().mockResolvedValue('/cache/abs-copy.bin'),
     deviceMediaFetch: vi.fn().mockResolvedValue({ ossKey: 'k1', size: 20 }),
     downloadToFile: vi.fn().mockResolvedValue(undefined),
     removeRemote: vi.fn(),
@@ -71,7 +66,6 @@ describe('toWorkdirRel', () => {
     expect(toWorkdirRel('/w/proj', '/w/other/a.txt')).toBeNull();
     expect(toWorkdirRel('/w/proj', '/w/proj/../up.txt')).toBeNull();
     expect(toWorkdirRel('/w/proj', '/w/proj')).toBeNull();
-    // 前缀相似但不同目录不误判
     expect(toWorkdirRel('/w/proj', '/w/proj2/a.txt')).toBeNull();
   });
 
@@ -95,7 +89,6 @@ describe('toWorkdirRel', () => {
     expect(toWorkdirRel('c:/users/me/proj', 'C:\\USERS\\ME\\PROJ\\a.txt')).toBe('a.txt');
     expect(toWorkdirRel('C:\\w', 'D:\\w\\a.txt')).toBeNull();
     expect(toWorkdirRel('C:\\w', 'C:\\w\\..\\a.txt')).toBeNull();
-    // 风格不匹配(POSIX workdir + Windows 路径)→ null
     expect(toWorkdirRel('/w', 'C:\\w\\a.txt')).toBeNull();
   });
 });
@@ -115,12 +108,57 @@ describe('fetchChatFile — ssh 来源', () => {
     );
   });
 
-  it('workdir 外 → OUTSIDE_WORKDIR,不发任何远端请求', async () => {
+  it('workdir 外:走 statAbs + fetchSshAbsFile 只读拉取;命中黑名单 → FORBIDDEN', async () => {
     const deps = makeDeps();
-    const res = await fetchChatFile({ origin, workdir: '/w', absPath: '/etc/hosts' }, noop, deps);
-    expect(res).toEqual({ ok: false, code: 'OUTSIDE_WORKDIR' });
+    const res = await fetchChatFile({ origin, workdir: '/w', absPath: '/tmp/report.md' }, noop, deps);
+    expect(res).toEqual({ ok: true, cachePath: '/cache/abs-copy.bin', stale: false, size: 12 });
     expect(deps.sshStat).not.toHaveBeenCalled();
-    expect(deps.fetchBigFile).not.toHaveBeenCalled();
+    expect(deps.sshStatAbs).toHaveBeenCalledWith('h1', '/tmp/report.md');
+    expect(deps.fetchSshAbsFile).toHaveBeenCalledWith(
+      { remoteHostId: 'h1', absPath: '/tmp/report.md', size: 12, mtimeMs: 2000 },
+      noop,
+      undefined,
+    );
+
+    const blockedDeps = makeDeps({
+      sshStatAbs: vi.fn().mockRejectedValue(Object.assign(new Error('FORBIDDEN: blocked'), { code: 'FORBIDDEN' })),
+    });
+    const denied = await fetchChatFile({ origin, workdir: '/w', absPath: '/etc/shadow' }, noop, blockedDeps);
+    expect(denied).toMatchObject({ ok: false, code: 'FORBIDDEN' });
+    expect(blockedDeps.fetchSshAbsFile).not.toHaveBeenCalled();
+  });
+
+  it('workdir 内 symlink 指向 workdir 外合法目标 → 回落 statAbs + fetchSshAbsFile', async () => {
+    const deps = makeDeps({
+      sshStat: vi.fn().mockRejectedValue(new Error('PATH_OUTSIDE_WORKDIR: symlink escapes workdir')),
+    });
+    const res = await fetchChatFile({ origin, workdir: '/w', absPath: '/w/ext-link.md' }, noop, deps);
+    expect(res).toEqual({ ok: true, cachePath: '/cache/abs-copy.bin', stale: false, size: 12 });
+    expect(deps.sshStatAbs).toHaveBeenCalledWith('h1', '/w/ext-link.md');
+  });
+
+  it('resolveChatHomePath 经 statAbs 展开 ~/,黑名单/不存在返回 none,传输失败抛出', async () => {
+    const deps = makeDeps({
+      sshStatAbs: vi.fn().mockResolvedValue({ absPath: '/home/ubuntu/note.md', type: 'file', size: 5, mtimeMs: 1 }),
+    });
+    expect(await resolveChatHomePath({ origin, href: '~/note.md' }, deps)).toEqual({
+      status: 'unique',
+      candidates: ['/home/ubuntu/note.md'],
+      kind: 'file',
+    });
+
+    const denied = makeDeps({
+      sshStatAbs: vi.fn().mockRejectedValue(Object.assign(new Error('FORBIDDEN'), { code: 'FORBIDDEN' })),
+    });
+    expect(await resolveChatHomePath({ origin, href: '~/.ssh/id_rsa' }, denied)).toEqual({
+      status: 'none',
+      candidates: [],
+    });
+
+    const offline = makeDeps({
+      sshStatAbs: vi.fn().mockRejectedValue(new Error('CHANNEL_CLOSED')),
+    });
+    await expect(resolveChatHomePath({ origin, href: '~/note.md' }, offline)).rejects.toThrow('CHANNEL_CLOSED');
   });
 
   it('stat 真 ENOENT / 目录 → NOT_FOUND(不走 stale)', async () => {
@@ -230,7 +268,6 @@ describe('fetchChatFile — device 来源', () => {
       expect.any(Function),
       undefined,
     );
-    // 用后删 OSS 对象
     expect(deps.removeRemote).toHaveBeenCalledWith('k1');
     expect(deps.deviceStat).not.toHaveBeenCalled();
   });
@@ -242,7 +279,6 @@ describe('fetchChatFile — device 来源', () => {
     const hit = makeDeps({ deviceStat: linkDown, findStale: vi.fn().mockResolvedValue('/cache/old.png') });
     const res = await fetchChatFile({ origin, workdir: '/w', absPath: '/w/x/b.png' }, noop, hit);
     expect(res).toEqual({ ok: true, cachePath: '/cache/old.png', stale: true, size: -1 });
-    // 真 ENOENT 仍是 NOT_FOUND,不走 stale
     const enoent = makeDeps({
       deviceStat: vi.fn().mockRejectedValue(new Error('ENOENT: no such file or directory')),
       findStale: vi.fn().mockResolvedValue('/cache/old.png'),
@@ -252,25 +288,21 @@ describe('fetchChatFile — device 来源', () => {
   });
 
   it('workdir 外缓存命中(executor 被跳过):仍必须删掉本次上传的 OSS 对象', async () => {
-    // fetchToCache 模拟命中:不调 executor 直接回缓存路径。
     const deps = makeDeps({
       fetchToCache: vi.fn(async () => '/cache/hit.pdf') as unknown as ChatFileDeps['fetchToCache'],
     });
     const res = await fetchChatFile({ origin, workdir: '/w', absPath: '/other/c.pdf' }, noop, deps);
     expect(res).toEqual({ ok: true, cachePath: '/cache/hit.pdf', stale: false, size: 20 });
     expect(deps.downloadToFile).not.toHaveBeenCalled();
-    // 命中路径没有消费 ossKey,必须补删,否则每次命中泄漏一个对象。
     expect(deps.removeRemote).toHaveBeenCalledWith('k1');
   });
 
   it('workdir 外:fetchToCache 在 executor 执行前抛错 → 补删已上传的 OSS 对象(泄漏回归)', async () => {
     const deps = makeDeps({
-      // executor 从未被调用就拒绝(缓存目录准备失败 / 并发去重 promise 被拒等)
       fetchToCache: vi.fn().mockRejectedValue(new Error('disk full')) as unknown as ChatFileDeps['fetchToCache'],
     });
     const res = await fetchChatFile({ origin, workdir: '/w', absPath: '/other/c.pdf' }, noop, deps);
     expect(res).toMatchObject({ ok: false, code: 'FETCH_FAILED' });
-    // media:fetch 已让被控端上传 k1,catch 路径必须 best-effort 补删
     expect(deps.removeRemote).toHaveBeenCalledWith('k1');
   });
 
@@ -307,6 +339,7 @@ describe('fetchChatFile — device 来源', () => {
       expect.any(Function),
       noop,
       abort.signal,
+      undefined,
     );
   });
 
@@ -322,6 +355,47 @@ describe('fetchChatFile — device 来源', () => {
     const miss = makeDeps({ deviceMediaFetch: fail });
     const res2 = await fetchChatFile({ origin, workdir: '/w', absPath: '/other/c.pdf' }, noop, miss);
     expect(res2).toMatchObject({ ok: false, code: 'FETCH_FAILED' });
+  });
+
+  it('device + ssh 二跳 workdir 外:URL 附带 ssh 上下文,[PERMISSION_DENIED]→FORBIDDEN,[MEDIA_SOURCE_MISSING]→NOT_FOUND', async () => {
+    const twoHopOrigin = {
+      kind: 'device' as const,
+      deviceId: 'd1',
+      ssh: { sessionId: 's1', remoteHostId: 'h1' },
+    };
+    const deps = makeDeps();
+    await fetchChatFile({ origin: twoHopOrigin, workdir: '/w', absPath: '/tmp/out.md' }, noop, deps);
+    expect(deps.deviceMediaFetch).toHaveBeenCalledWith(
+      'd1',
+      buildDevicePathUrl('/tmp/out.md', { sessionId: 's1', remoteHostId: 'h1', workdir: '/w' }),
+      undefined,
+      noop,
+    );
+    const otherOrigin = { ...twoHopOrigin, ssh: { ...twoHopOrigin.ssh, remoteHostId: 'h2' } };
+    await fetchChatFile({ origin: otherOrigin, workdir: '/w', absPath: '/tmp/out.md' }, noop, deps);
+    const [first, second] = vi.mocked(deps.fetchToCache).mock.calls;
+    expect(first[0].endpointId).not.toBe(second[0].endpointId);
+    expect(first[0].transport).toBe('device-ssh');
+    expect(first[4]).toEqual({ revalidate: true });
+    const offline = makeDeps({ deviceMediaFetch: vi.fn().mockRejectedValue(new Error('offline')) });
+    await fetchChatFile({ origin: otherOrigin, workdir: '/w', absPath: '/tmp/out.md' }, noop, offline);
+    expect(offline.findStale).toHaveBeenCalledWith(expect.objectContaining({
+      transport: second[0].transport, endpointId: second[0].endpointId, relPath: '/tmp/out.md',
+    }));
+
+    const forbidden = makeDeps({
+      deviceMediaFetch: vi.fn().mockRejectedValue(new Error('[PERMISSION_DENIED] blocked')),
+    });
+    expect(
+      await fetchChatFile({ origin: twoHopOrigin, workdir: '/w', absPath: '/etc/passwd' }, noop, forbidden),
+    ).toMatchObject({ ok: false, code: 'FORBIDDEN' });
+
+    const missing = makeDeps({
+      deviceMediaFetch: vi.fn().mockRejectedValue(new Error('[MEDIA_SOURCE_MISSING] not found')),
+    });
+    expect(
+      await fetchChatFile({ origin: twoHopOrigin, workdir: '/w', absPath: '/tmp/missing.md' }, noop, missing),
+    ).toMatchObject({ ok: false, code: 'NOT_FOUND' });
   });
 });
 
@@ -374,11 +448,18 @@ describe('statChatFile — chip 点亮预检', () => {
     expect(await statChatFile({ origin: ssh, workdir: '/w', absPath: '/w/x.txt' }, linkDown)).toBe('unknown');
   });
 
-  it('ssh workdir 外 → nonfile(点了也是 OUTSIDE_WORKDIR);device workdir 外 → unknown(无 stat 通道)', async () => {
+  it('ssh workdir 外走 statAbs(合法→file/directory,黑名单→forbidden);device workdir 外 → unknown', async () => {
     const deps = makeDeps();
-    expect(await statChatFile({ origin: ssh, workdir: '/w', absPath: '/etc/hosts' }, deps)).toBe('nonfile');
-    expect(await statChatFile({ origin: dev, workdir: '/w', absPath: '/etc/hosts' }, deps)).toBe('unknown');
+    expect(await statChatFile({ origin: ssh, workdir: '/w', absPath: '/tmp/report.md' }, deps)).toBe('file');
+    expect(deps.sshStatAbs).toHaveBeenCalledWith('h1', '/tmp/report.md');
     expect(deps.sshStat).not.toHaveBeenCalled();
+
+    const blocked = makeDeps({
+      sshStatAbs: vi.fn().mockRejectedValue(Object.assign(new Error('FORBIDDEN'), { code: 'FORBIDDEN' })),
+    });
+    expect(await statChatFile({ origin: ssh, workdir: '/w', absPath: '/etc/hosts' }, blocked)).toBe('forbidden');
+
+    expect(await statChatFile({ origin: dev, workdir: '/w', absPath: '/etc/hosts' }, deps)).toBe('unknown');
     expect(deps.deviceStat).not.toHaveBeenCalled();
   });
 });

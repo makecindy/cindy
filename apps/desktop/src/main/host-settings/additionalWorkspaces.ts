@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { getHostWorkspacePrefsStore, commitHostWorkspacePrefs, SHARED_PREFS_CHANNEL, type WorkspacePrefsEntry } from '../hook-control/workspacePrefsStore.js';
 import { getHostHookPreferencesContext } from '../hook-control/ipc.js';
-import { getWorkspaceProviderSource } from '../hook-control/workspaceProviderSourceStore.js';
+import { getWorkspaceProviderSource, setWorkspaceProviderSource } from '../hook-control/workspaceProviderSourceStore.js';
 import { readSettingsModelCatalog } from './catalog.js';
 import { captureSettingsModelGuard } from './additionalModels.js';
 import { isModelSelectableForNewRoute, isModelVisible } from '@cindy/model-providers';
@@ -12,11 +12,14 @@ import { HostSettingsError } from './operations.js';
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../shared/hookControlIpc.js';
 type Key = Pick<WorkspacePrefsEntry, 'channel' | 'teamId' | 'workspace'>;
 const idFor = (row: Key) => createHash('sha256').update(JSON.stringify([row.channel, row.teamId, row.workspace])).digest('base64url');
-// Official bots share one set of project settings; per-channel rows only mirror it to each server.
 const meaningful = (row: WorkspacePrefsEntry) => row.channel === SHARED_PREFS_CHANNEL && ['agentKind', 'model', 'effort', 'permissionMode'].some(key => row[key as keyof WorkspacePrefsEntry] !== null);
 function project(state: ReturnType<ReturnType<typeof getHostWorkspacePrefsStore>['inspect']>) {
   if (state.status !== 'ready') return state;
-  const entries = state.value.entries.filter(meaningful).map(row => ({ workspaceId: idFor(row), harness: row.agentKind === 'cc' ? 'claude-code' : row.agentKind, modelId: row.model, effort: row.effort, permissionMode: row.permissionMode }));
+  const rows = state.value.entries.filter(meaningful);
+  if (rows.some((row) => row.agentKind === 'acp')) {
+    return { status: 'unavailable' as const, revision: null };
+  }
+  const entries = rows.map(row => ({ workspaceId: idFor(row), harness: row.agentKind === 'cc' ? 'claude-code' : row.agentKind, modelId: row.model, effort: row.effort, permissionMode: row.permissionMode }));
   const value = additionalSettingsSchemas.imWorkspaces.parse({ entries });
   return { status: 'ready' as const, revision: state.revision, value, defaults: { entries: [] }, customizedKeys: entries.length ? ['entries'] : [], isCustomized: entries.length > 0 };
 }
@@ -77,6 +80,14 @@ export const nativeWorkspaceSettings = {
     }
     const result = project(await commitHostWorkspacePrefs(updates, { ...options, assertCurrent }));
     if (result.status !== 'ready') throw new HostSettingsError('UNREADABLE');
+    for (const update of updates) {
+      if (update.patch.agentKind !== undefined || update.patch.model !== undefined) {
+        const providerId = getWorkspaceProviderSource(update.channel, update.teamId, update.workspace);
+        if (providerId) {
+          setWorkspaceProviderSource(update.channel, update.teamId, update.workspace, providerId, null, null);
+        }
+      }
+    }
     let applicationFailed = false;
     try { options.assertCurrent?.(); getHostHookPreferencesContext()?.preferencesChanged(); } catch { applicationFailed = true; }
     return { ...result, applicationFailed };

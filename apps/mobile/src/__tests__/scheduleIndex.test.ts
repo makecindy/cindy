@@ -1,22 +1,31 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
-import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import type { MobileMakerTransport, RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import {
+  clearConfirmedScheduleRunReads,
   getScheduleIndexInvalidationVersion,
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
   invalidateScheduleIndexForDevice,
   invalidateScheduleIndexesAfterLinkRecovery,
+  loadDeviceSessionScheduleIndex,
   loadLightweightSessionScheduleIndex,
   loadSessionScheduleIndex,
   loadSharedSessionScheduleIndex,
   loadSessionScheduleIndexThrottled,
+  noteScheduleEventInIndexCache,
   replaceSessionScheduleIndexEntries,
+  restoreSessionScheduleIndexEntries,
   resetScheduleIndexThrottleForTesting,
+  SCHEDULE_DEFINITIONS_MAX_AGE_MS,
+  SCHEDULE_DEFINITIONS_MAX_REREADS,
+  SCHEDULE_INDEX_EVENT_COALESCE_MS,
   SCHEDULE_INDEX_FAILURE_TTL_MS,
+  SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS,
   SCHEDULE_INDEX_THROTTLE_TTL_MS,
 } from '@/session/scheduleIndex';
+import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
 import { resolveMobileSessionRightStatus } from '@/session/sessionRightStatus';
 import { markSessionScheduleRunsRead } from '@/session/scheduleRunRead';
@@ -36,6 +45,161 @@ function makerWithSchedules(
 }
 
 describe('scheduleIndex', () => {
+  it.each([false, true])('refreshes a stale history index at recovery before the event window ends (queued=%s)', async (queued) => {
+    vi.useFakeTimers();
+    resetScheduleIndexThrottleForTesting();
+    try {
+      const deviceId = 'recover-event-invalidated-history';
+      const listSidebarIndexRuns = vi.fn(async () => ({ runs: [] }));
+      const maker = { schedule: { list: async () => [], listSidebarIndexRuns } } as unknown as Pick<MobileMakerTransport, 'schedule'>;
+      const load = () => loadSharedSessionScheduleIndex(deviceId, maker, undefined, { includeHistory: true });
+      await load();
+      await vi.advanceTimersByTimeAsync(1_000);
+      noteScheduleEventInIndexCache(deviceId, { invalidate: true, sessionId: 'task', scheduleListChanged: false });
+      const pending = queued ? load() : undefined;
+      expect(listSidebarIndexRuns).toHaveBeenCalledTimes(1);
+      const beforeRecovery = getScheduleIndexInvalidationVersion(deviceId, true);
+      invalidateScheduleIndexesAfterLinkRecovery(queued ? deviceId : undefined);
+      const refreshed = await load();
+      if (pending) expect(await pending).toBe(refreshed);
+      expect(getScheduleIndexInvalidationVersion(deviceId, true)).toBe(beforeRecovery + 1);
+      expect(listSidebarIndexRuns.mock.calls).toEqual([[], []]);
+      await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+      expect(listSidebarIndexRuns).toHaveBeenCalledTimes(2);
+    } finally {
+      resetScheduleIndexThrottleForTesting();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('clears transient recovery only for its own index (compact failed=%s)', async (compactFailed) => {
+    resetScheduleIndexThrottleForTesting();
+    const deviceId = 'split-recovery';
+    const transientMode = { includeHistory: !compactFailed };
+    const offlineMode = { includeHistory: compactFailed };
+    const transient = vi.fn().mockRejectedValueOnce(new DeviceLinkError('NOT_CONNECTED', 'reconnect'))
+      .mockResolvedValue(new Map());
+    const offline = vi.fn().mockRejectedValue(new DeviceLinkError('DEVICE_OFFLINE', 'offline'));
+    const loadTransient = () => loadSessionScheduleIndexThrottled(deviceId, transient, transientMode);
+    const loadOffline = () => loadSessionScheduleIndexThrottled(deviceId, offline, offlineMode);
+    await expect(loadTransient()).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    await expect(loadOffline()).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+    invalidateScheduleIndexesAfterLinkRecovery(deviceId);
+    await expect(loadTransient()).resolves.toEqual(new Map());
+    await expect(loadOffline()).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+    expect(transient).toHaveBeenCalledTimes(2);
+    expect(offline).toHaveBeenCalledTimes(1);
+    expect(getScheduleIndexInvalidationVersion(deviceId, offlineMode.includeHistory)).toBe(0);
+  });
+
+  it('keeps a warmed history index in cooldown while a transient compact failure recovers', async () => {
+    resetScheduleIndexThrottleForTesting();
+    const deviceId = 'recovery-cooldown-history';
+    let clock = 1_000;
+    const now = () => clock;
+    const history = vi.fn(async () => new Map());
+    const compact = vi.fn().mockRejectedValueOnce(new DeviceLinkError('LINK_NOT_OPEN', 'reconnect'))
+      .mockResolvedValue(new Map());
+    const loadHistory = () => loadSessionScheduleIndexThrottled(deviceId, history, { now, includeHistory: true });
+    const loadCompact = () => loadSessionScheduleIndexThrottled(deviceId, compact, { now });
+    await loadHistory();
+    invalidateScheduleIndexesAfterLinkRecovery(deviceId, now);
+    const warmed = await loadHistory();
+    await expect(loadCompact()).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    clock += 1_000;
+    invalidateScheduleIndexesAfterLinkRecovery(deviceId, now);
+    await loadCompact();
+    expect(await loadHistory()).toBe(warmed);
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(compact).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares one trailing history read across waiting and in-flight event refreshes', async () => {
+    vi.useFakeTimers();
+    resetScheduleIndexThrottleForTesting();
+    try {
+      let finishFirst!: (value: { runs: unknown[] }) => void;
+      const first = new Promise<{ runs: unknown[] }>(resolve => { finishFirst = resolve; });
+      const listSidebarIndexRuns = vi.fn().mockReturnValueOnce(first).mockResolvedValue({ runs: [] });
+      const list = vi.fn(async () => []);
+      const maker = { schedule: { list, listSidebarIndexRuns } } as unknown as Pick<MobileMakerTransport, 'schedule'>;
+      const deviceId = 'history-events';
+      const loadHistory = (canStart?: () => boolean) => loadSharedSessionScheduleIndex(deviceId, maker, canStart, { includeHistory: true });
+      const event = () => noteScheduleEventInIndexCache(deviceId, { invalidate: true, sessionId: 'task', scheduleListChanged: false });
+      const initial = loadHistory();
+      const joined = loadHistory();
+      await vi.advanceTimersByTimeAsync(1_000);
+      event();
+      const firstEvent = loadHistory();
+      finishFirst({ runs: [] });
+      await initial;
+      await vi.advanceTimersByTimeAsync(5_000);
+      event();
+      const secondEvent = loadHistory();
+      expect(listSidebarIndexRuns.mock.calls).toEqual([[]]);
+      await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS - 6_000);
+      await Promise.all([joined, firstEvent, secondEvent]);
+      expect(listSidebarIndexRuns.mock.calls).toEqual([[], []]);
+      expect(list).toHaveBeenCalledTimes(1);
+
+      let focused = true;
+      event();
+      const abandoned = expect(loadHistory(() => focused)).rejects.toThrow('consumer inactive');
+      focused = false;
+      await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+      await abandoned;
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(listSidebarIndexRuns).toHaveBeenCalledTimes(2);
+    } finally {
+      resetScheduleIndexThrottleForTesting();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the all-runs history index separate from the compact sidebar index', async () => {
+    const schedule = { id: 'history-schedule', name: 'Review', status: 'active' };
+    const archivedRun = {
+      runId: 'old-run', scheduleId: schedule.id, scheduleName: schedule.name,
+      sessionId: 'old-archive', status: 'success', firedAt: 1, readAt: 2,
+    };
+    const listSidebarIndexRuns = vi.fn(async (options?: { compact?: boolean }) => ({
+      runs: options?.compact ? [] : [archivedRun],
+    }));
+    const maker = { schedule: { list: async () => [schedule], listSidebarIndexRuns } } as unknown as Pick<MobileMakerTransport, 'schedule'>;
+    const device = 'history-index-device';
+    const loadHistory = () => loadSharedSessionScheduleIndex(device, maker, undefined, { includeHistory: true });
+
+    expect((await loadSharedSessionScheduleIndex(device, maker)).has('old-archive')).toBe(false);
+    const [history, duplicate] = await Promise.all([loadHistory(), loadHistory()]);
+    expect(history.get('old-archive')?.scheduleId).toBe(schedule.id);
+    expect(duplicate).toBe(history);
+    expect(await loadHistory()).toBe(history);
+    expect((await loadSharedSessionScheduleIndex(device, maker)).has('old-archive')).toBe(false);
+    expect(listSidebarIndexRuns.mock.calls).toEqual([[{ compact: true }], []]);
+
+    invalidateScheduleIndexForDevice(device);
+    await loadHistory();
+    expect(listSidebarIndexRuns).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the failure dot only while an unconfirmed failed run remains unread', async () => {
+    const index = await loadLightweightSessionScheduleIndex('device', vi.fn().mockResolvedValue({ runs: [
+      { runId: 'success', scheduleId: 'sched-1', scheduleName: 'Check', sessionId: 'task', status: 'success', firedAt: 1 },
+      { runId: 'failure', scheduleId: 'sched-1', scheduleName: 'Check', sessionId: 'task', status: 'failed', firedAt: 2 },
+      { runId: 'other-failure', scheduleId: 'sched-2', scheduleName: 'Other check', sessionId: 'task', status: 'failed', firedAt: 3 },
+    ] }));
+    expect(clearConfirmedScheduleRunReads(index, 'task', [])).toBe(index);
+    const partial = clearConfirmedScheduleRunReads(index, 'task', ['success']);
+    expect(partial.get('task')).toMatchObject({ unreadRunIds: ['failure', 'other-failure'], unreadCount: 2, hasUnreadFailedRun: true });
+    expect(clearConfirmedScheduleRunReads(partial, 'task', ['success'])).toBe(partial);
+    const oneFailureLeft = clearConfirmedScheduleRunReads(index, 'task', ['other-failure']);
+    expect(oneFailureLeft.get('task')).toMatchObject({ unreadRunIds: ['success', 'failure'], unreadCount: 2, hasUnreadFailedRun: true });
+    const successLeft = clearConfirmedScheduleRunReads(oneFailureLeft, 'task', ['failure']);
+    expect(successLeft.get('task')).toMatchObject({ unreadRunIds: ['success'], unreadCount: 1, hasUnreadFailedRun: false, latestFailedRun: { runId: 'other-failure' } });
+    expect(clearConfirmedScheduleRunReads(successLeft, 'task', ['success']).get('task'))
+      .toMatchObject({ unreadRunIds: [], unreadCount: 0, hasUnreadFailedRun: false });
+  });
+
   it.each(['lightweight', 'legacy'] as const)('reconciles recovered failure dots with task details through %s reads', async (source) => {
     const failure = { id: 'failure', runId: 'failure', scheduleId: 'sched-1', scheduleName: 'Check',
       scheduleStatus: 'active', sessionId: 'task', status: 'failed', firedAt: 1, errorMsg: 'provider mismatch' };
@@ -54,7 +218,6 @@ describe('scheduleIndex', () => {
     expect(dot(recovered)).toBe('done');
     expect(recovered.unreadRunIds).toEqual(['success']);
 
-    // A fresh failure must still be visible both in the task and on its row.
     rows.push({ ...failure, id: 'new-failure', runId: 'new-failure', firedAt: 3 });
     const failed = (await load()).get('task')!;
     expect(failed.latestFailedRun).toMatchObject({ runId: 'new-failure', errorMsg: 'provider mismatch' });
@@ -107,15 +270,12 @@ describe('scheduleIndex', () => {
     expect(index.has('must-not-restore')).toBe(false);
     expect(index.size).toBe(1);
     expect(listRuns).not.toHaveBeenCalled();
-    // A policy can disappear as a run settles; never invent a missing binding.
     snapshot.inflightPolicies = [];
     const withoutPolicies = await loadSessionScheduleIndex(maker);
     expect(withoutPolicies.get('task')?.running).toBe(false);
-    // Explicit row ownership wins, even when policy metadata disagrees.
     snapshot.runs[1] = { ...snapshot.runs[1], sessionId: 'task' };
     snapshot.inflightPolicies = [{ runId: 'old', sessionId: 'other', silenced: false }];
     expect((await loadSessionScheduleIndex(maker)).get('task')?.running).toBe(true);
-    // Rebinding remains authoritative over both stored and recovered ownership.
     schedules[0].targetSessionId = 'rebound';
     expect((await loadSessionScheduleIndex(maker)).has('task')).toBe(false);
   });
@@ -427,6 +587,7 @@ describe('scheduleIndex', () => {
     expect(next.get('session-1')).toEqual({
       ...current.get('session-1'),
       running: false,
+      runningBeforeOffline: true,
     });
     expect(next.get('session-2')).toBe(current.get('session-2'));
     expect(next.get('other-device-session')).toBe(current.get('other-device-session'));
@@ -602,14 +763,10 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
     let at = 1000;
     const now = () => at;
     await expect(loadSessionScheduleIndexThrottled('dev-1', load, { now })).rejects.toThrow('boom');
-    // 失败时间戳写入是微任务,先让它落地。
     await Promise.resolve();
-    // 失败 TTL 内的被动触发直接吃负缓存(同一个 rejected promise),不再压请求上管道:
-    // 旧的「失败即清坑」+ 多触发源交叠,是被控端无响应时反复全量重放的放大器。
     at += SCHEDULE_INDEX_FAILURE_TTL_MS - 1;
     await expect(loadSessionScheduleIndexThrottled('dev-1', load, { now })).rejects.toThrow('boom');
     expect(load).toHaveBeenCalledTimes(1);
-    // 负缓存过期后正常重试
     at += 1;
     await expect(loadSessionScheduleIndexThrottled('dev-1', load, { now })).resolves.toBeInstanceOf(Map);
     expect(load).toHaveBeenCalledTimes(2);
@@ -630,8 +787,6 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
   it.each(['NOT_CONNECTED', 'BACKPRESSURE'])(
     '瞬态失败(%s)的负缓存在重连失效钩子后立即重拉(review P1)',
     async (code) => {
-    // 普通断线的负缓存若挺过重连,30s 内 reseed 会吃旧 rejected promise,
-    // 详情页替换成空索引且无人补拉;rehydrate 开始时调用失效钩子解决。
     resetScheduleIndexThrottleForTesting();
     const load = vi.fn()
       .mockRejectedValueOnce(Object.assign(new Error('not connected'), { code }))
@@ -641,12 +796,10 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
       code,
     });
     await Promise.resolve();
-    // 失效前:TTL 内复用负缓存
     await expect(loadSessionScheduleIndexThrottled('dev-n', load, { now })).rejects.toMatchObject({
       code,
     });
     expect(load).toHaveBeenCalledTimes(1);
-    // 重连(rehydrate 开始)→ 瞬态负缓存失效 → 立即重拉
     invalidateScheduleIndexesAfterLinkRecovery();
     await expect(loadSessionScheduleIndexThrottled('dev-n', load, { now })).resolves.toBeInstanceOf(Map);
     expect(load).toHaveBeenCalledTimes(2);
@@ -681,8 +834,6 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
   });
 
   it('DEVICE_OFFLINE 负缓存:仅该设备 presence 恢复时失效,全局重连钩子不碰(review P1)', async () => {
-    // DEVICE_OFFLINE 是逐设备状态:若挂在全局重连钩子上,B 设备的任何 rehydrate
-    // 都会反复清掉仍离线的 A 设备的 30s 负缓存,请求风暴止损失效。
     resetScheduleIndexThrottleForTesting();
     const load = vi.fn()
       .mockRejectedValueOnce(Object.assign(new Error('device offline'), { code: 'DEVICE_OFFLINE' }))
@@ -692,19 +843,16 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
       code: 'DEVICE_OFFLINE',
     });
     await Promise.resolve();
-    // 全局重连钩子保留逐设备的 DEVICE_OFFLINE 负缓存
     invalidateScheduleIndexesAfterLinkRecovery();
     await expect(loadSessionScheduleIndexThrottled('dev-o', load, { now })).rejects.toMatchObject({
       code: 'DEVICE_OFFLINE',
     });
     expect(load).toHaveBeenCalledTimes(1);
-    // 别的设备 presence 恢复也不清
     invalidateOfflineScheduleIndexFailureFor('dev-other');
     await expect(loadSessionScheduleIndexThrottled('dev-o', load, { now })).rejects.toMatchObject({
       code: 'DEVICE_OFFLINE',
     });
     expect(load).toHaveBeenCalledTimes(1);
-    // 该设备 presence 恢复:立即失效、重拉
     invalidateOfflineScheduleIndexFailureFor('dev-o');
     await expect(loadSessionScheduleIndexThrottled('dev-o', load, { now })).resolves.toBeInstanceOf(Map);
     expect(load).toHaveBeenCalledTimes(2);
@@ -724,8 +872,6 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
   });
 
   it('末项竞态的 INVOKE_TIMEOUT 失败:熔断 open 时同样按未响应记负缓存,恢复即旁路', async () => {
-    // 末项竞态抛的是原始 INVOKE_TIMEOUT(非快速失败码);节流层补查 store
-    // (key 即 deviceId)才能让这类失败同样享受「恢复即旁路」。
     resetScheduleIndexThrottleForTesting();
     const load = vi.fn()
       .mockRejectedValueOnce(Object.assign(new Error('invoke timed out'), { code: 'INVOKE_TIMEOUT' }))
@@ -746,9 +892,6 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
   });
 
   it('DEVICE_UNRESPONSIVE 负缓存:熔断仍 open 时复用,恢复后立即旁路重拉(review P1)', async () => {
-    // 熔断关闭触发的 reseed/重载若在失败 TTL 内吃到同一个 rejected promise,
-    // 索引会被 catch 路径替换成空集,且无定时器在 TTL 过期后补拉——徽标要等
-    // 无关触发源才回来。恢复(设备移出 unresponsive 集合)必须使负缓存失效。
     resetScheduleIndexThrottleForTesting();
     const unresponsiveError = Object.assign(
       new Error('target device dev-1 is unresponsive (circuit open)'),
@@ -764,14 +907,11 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
         code: 'DEVICE_UNRESPONSIVE',
       });
       await Promise.resolve();
-      // Relay 恢复不代表目标设备响应恢复,仍复用熔断负缓存。
       invalidateScheduleIndexesAfterLinkRecovery();
-      // 熔断仍 open:失败 TTL 内复用负缓存,不压请求
       await expect(loadSessionScheduleIndexThrottled('dev-1', load, { now })).rejects.toMatchObject({
         code: 'DEVICE_UNRESPONSIVE',
       });
       expect(load).toHaveBeenCalledTimes(1);
-      // 设备恢复(探测成功关熔断):TTL 未过也立即旁路重拉
       unresponsiveDevicesStore.clearUnresponsive('dev-1');
       await expect(loadSessionScheduleIndexThrottled('dev-1', load, { now })).resolves.toBeInstanceOf(Map);
       expect(load).toHaveBeenCalledTimes(2);
@@ -797,19 +937,13 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
         listRuns,
       },
     } as unknown as Pick<MobileMakerTransport, 'schedule'>;
-    // 上抛而不是截断成功(review P1):部分索引若被当成功提交,会进入 30s 正
-    // 缓存,首页/详情页拿着不完整徽标还以为是新鲜数据;上抛让节流层走失败负
-    // 缓存,熔断恢复后重拉全量。
     await expect(loadSessionScheduleIndex(maker)).rejects.toMatchObject({
       code: 'DEVICE_UNRESPONSIVE',
     });
-    // 熔断快速失败会在每个 listRuns 上重复出现:第一个命中后立即止损
     expect(listRuns).toHaveBeenCalledTimes(1);
   });
 
   it('末项竞态:最后一个 listRuns 的超时恰好开熔断时同样上抛,不产出部分索引(review P1)', async () => {
-    // 该超时是凑满阈值的第 3 条:settle 开了熔断,但本次在途请求抛出的仍是
-    // 原始 INVOKE_TIMEOUT 而非快速失败码——必须查实时熔断状态兜住。
     let calls = 0;
     const maker = {
       schedule: {
@@ -874,4 +1008,436 @@ it('publishes a follow-up binding change even when the latest run metadata is un
   const updated = replaceSessionScheduleIndexEntries(current, ['task'], next);
   expect(updated).not.toBe(current);
   expect(updated.get('task')?.hasActiveFollowUp).toBe(false);
+});
+
+it('restores saved entries without replacing loaded ones and forgets the remembered run on refresh', () => {
+  const saved: RemoteSessionScheduleInfo = { scheduleId: 'watch', scheduleName: 'Saved', running: false,
+    runningBeforeOffline: true, latestRunAt: 1, unreadCount: 0, unreadRunIds: [], hasActiveFollowUp: true };
+  const loaded = { ...saved, scheduleName: 'Loaded', runningBeforeOffline: undefined };
+  const current = new Map([['loaded', loaded]]);
+
+  const restored = restoreSessionScheduleIndexEntries(current, { loaded: saved, missing: saved });
+  expect([...restored]).toEqual([['loaded', loaded], ['missing', saved]]);
+  expect(restoreSessionScheduleIndexEntries(restored, { missing: saved })).toBe(restored);
+
+  const { runningBeforeOffline: _ended, ...refreshed } = saved;
+  const updated = replaceSessionScheduleIndexEntries(restored, ['missing'], new Map([['missing', refreshed]]));
+  expect(updated.get('missing')).toEqual(refreshed);
+});
+
+it('detects latestFailedRun.scheduleStatus changes when updating session schedule entries', () => {
+  const info: RemoteSessionScheduleInfo = {
+    scheduleId: 'other', scheduleName: 'Other', scheduleStatus: 'active',
+    running: false, latestRunAt: 20, unreadCount: 0, unreadRunIds: [],
+    latestFailedRun: { runId: 'r1', firedAt: 10, finishedAt: 11, scheduleId: 'one-shot', scheduleStatus: 'active' },
+  };
+  const current = new Map([['task', info]]);
+  const next = new Map([['task', { ...info, latestFailedRun: { ...info.latestFailedRun!, scheduleStatus: 'expired' as const } }]]);
+  const updated = replaceSessionScheduleIndexEntries(current, ['task'], next);
+  expect(updated).not.toBe(current);
+  expect(updated.get('task')?.latestFailedRun?.scheduleStatus).toBe('expired');
+});
+
+it('requests summaryOnly schedules and compact sidebar index runs when building the schedule index', async () => {
+  resetScheduleIndexThrottleForTesting();
+  const invoke = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'maker:schedule:list') return [{ id: 's1', name: 'Heartbeat', status: 'active', targetSessionId: 'task-1' }];
+    if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+    throw new Error(channel);
+  });
+  await loadDeviceSessionScheduleIndex('dev-summary', invoke as unknown as RemoteInvoke);
+  expect(invoke).toHaveBeenCalledWith('dev-summary', 'maker:schedule:list', [null, { summaryOnly: true }]);
+  expect(invoke).toHaveBeenCalledWith('dev-summary', 'maker:schedule:list-sidebar-index-runs', [{ compact: true }]);
+
+  const lightInvoke = vi.fn(async () => ({ runs: [] }));
+  await loadLightweightSessionScheduleIndex('dev-light', lightInvoke as unknown as RemoteInvoke);
+  expect(lightInvoke).toHaveBeenCalledWith('dev-light', 'maker:schedule:list-sidebar-index-runs', [{ compact: true }]);
+});
+
+it('coalesces rapid event-invalidated schedule index refreshes over the 15s window while keeping force immediate', async () => {
+  vi.useFakeTimers();
+  try {
+    resetScheduleIndexThrottleForTesting();
+    expect(SCHEDULE_INDEX_EVENT_COALESCE_MS).toBe(15_000);
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [{ id: 's1', name: 'Heartbeat', status: 'active', targetSessionId: 'task-1' }];
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+      throw new Error(channel);
+    });
+    await loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    noteScheduleEventInIndexCache('dev-burst', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
+    const p1 = loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
+    await vi.advanceTimersByTimeAsync(5_000);
+    noteScheduleEventInIndexCache('dev-burst', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
+    const p2 = loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
+    await vi.advanceTimersByTimeAsync(5_000);
+    noteScheduleEventInIndexCache('dev-burst', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
+    const p3 = loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS - 10_000);
+    await Promise.all([p1, p2, p3]);
+    expect(invoke.mock.calls.map(call => call[1])).toEqual([
+      'maker:schedule:list', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:list-sidebar-index-runs',
+    ]);
+
+    const forcedLoad = vi.fn(async () => new Map<string, RemoteSessionScheduleInfo>());
+    await loadSessionScheduleIndexThrottled('dev-burst', forcedLoad, { force: true });
+    expect(forcedLoad).toHaveBeenCalledTimes(1);
+  } finally {
+    resetScheduleIndexThrottleForTesting();
+    vi.useRealTimers();
+  }
+});
+
+describe('reusing the schedule list while only runs change', () => {
+  const device = 'dev-definitions';
+  const setup = () => {
+    let schedules = [{ id: 's1', name: 'Follow PR', status: 'active', targetSessionId: 'task-1', nextFireAt: 1_000 }];
+    let runs: Record<string, unknown>[] = [];
+    const get = vi.fn(async (id: unknown): Promise<unknown> => {
+      const schedule = schedules.find(item => item.id === id);
+      return schedule ? { ...schedule, prompt: 'Review the pull request', preRunHook: { command: 'check' } } : null;
+    });
+    const invoke = vi.fn(async (_device: string, channel: string, args: unknown[] = []) => (
+      channel === 'maker:schedule:list' ? schedules
+        : channel === 'maker:schedule:get' ? get(args[0]) : { runs }
+    ));
+    return {
+      get,
+      reads: () => ({
+        lists: invoke.mock.calls.filter(call => call[1] === 'maker:schedule:list').length,
+        single: invoke.mock.calls.filter(call => call[1] === 'maker:schedule:get').map(call => call[2]?.[0]),
+      }),
+      load: () => loadDeviceSessionScheduleIndex(device, invoke as unknown as RemoteInvoke),
+      count: (channel: string) => invoke.mock.calls.filter(call => call[1] === channel).length,
+      setSchedules: (next: typeof schedules) => { schedules = next; },
+      setRuns: (next: typeof runs) => { runs = next; },
+    };
+  };
+  const event = async (payload: Record<string, unknown>) => {
+    remoteScheduleEventStore.apply(device, payload);
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetScheduleIndexThrottleForTesting();
+    remoteScheduleEventStore.clearDevice(device);
+  });
+  afterEach(() => {
+    resetScheduleIndexThrottleForTesting();
+    remoteScheduleEventStore.clearDevice(device);
+    vi.useRealTimers();
+  });
+
+  it('reads only run status for fired, completed and skipped runs and keeps the shown state fresh', async () => {
+    const host = setup();
+    await host.load();
+    await event({ type: 'fired', scheduleId: 's1', runId: 'r1' });
+    host.setRuns([{
+      runId: 'r1', scheduleId: 's1', scheduleName: 'Follow PR', scheduleStatus: 'active',
+      sessionId: 'task-1', status: 'running', firedAt: 900, nextFireAt: 2_000,
+    }]);
+    expect((await host.load()).get('task-1')).toMatchObject({ running: true, nextFireAt: 2_000 });
+    await event({ type: 'completed', scheduleId: 's1', runId: 'r1', sessionId: 'task-1' });
+    host.setRuns([{
+      runId: 'r1', scheduleId: 's1', scheduleName: 'Follow PR', scheduleStatus: 'expired',
+      sessionId: 'task-1', status: 'success', firedAt: 900,
+    }]);
+    const finished = (await host.load()).get('task-1');
+    expect(finished).toMatchObject({ running: false, scheduleStatus: 'expired', allSchedulesStopped: true });
+    expect(finished).not.toHaveProperty('nextFireAt');
+    expect(host.count('maker:schedule:list')).toBe(1);
+    expect(host.count('maker:schedule:list-sidebar-index-runs')).toBe(3);
+  });
+
+  it('keeps the list and the session list when a script-only run without a session completes', async () => {
+    const host = setup();
+    await host.load();
+    const { sessionListVersion } = remoteScheduleEventStore.getSnapshot(device);
+    await event({ type: 'fired', scheduleId: 's1', runId: 'r1' });
+    await event({ type: 'completed', scheduleId: 's1', runId: 'r1', sessionId: '' });
+    await host.load();
+    expect(host.reads()).toEqual({ lists: 1, single: [] });
+    expect(remoteScheduleEventStore.getSnapshot(device).sessionListVersion).toBe(sessionListVersion);
+  });
+
+  it('uses the time carried by a skipped run when no run row describes the schedule', async () => {
+    const host = setup();
+    await host.load();
+    await event({ type: 'fired', scheduleId: 's1', runId: 'r1' });
+    await event({ type: 'skipped', scheduleId: 's1', runId: 'r1', sessionId: '', nextFireAt: 5_000 });
+    await event({ type: 'changed', scheduleId: 's1', skippedRunId: 'r1' });
+    expect((await host.load()).get('task-1')?.nextFireAt).toBe(5_000);
+    expect(host.count('maker:schedule:list')).toBe(1);
+  });
+
+  it('reads only the changed schedule when the skipped run itself never arrived', async () => {
+    const host = setup();
+    await host.load();
+    host.setSchedules([{ id: 's1', name: 'Follow PR', status: 'active', targetSessionId: 'task-1', nextFireAt: 7_000 }]);
+    await event({ type: 'changed', scheduleId: 's1', skippedRunId: 'lost' });
+    expect((await host.load()).get('task-1')?.nextFireAt).toBe(7_000);
+    expect(host.reads()).toEqual({ lists: 1, single: ['s1'] });
+  });
+
+  it('reads only the schedules that were edited, deleted or created', async () => {
+    const host = setup();
+    const schedule = (id: string, name: string, targetSessionId: string) => (
+      { id, name, status: 'active', targetSessionId, nextFireAt: 1_000 }
+    );
+    host.setSchedules([schedule('s1', 'Kept', 'task-1'), schedule('s2', 'Old name', 'task-2'), schedule('s3', 'Deleted', 'task-3')]);
+    await host.load();
+    host.setSchedules([schedule('s1', 'Kept', 'task-1'), schedule('s2', 'New name', 'task-9'), schedule('s4', 'Created', 'task-4')]);
+    for (const scheduleId of ['s2', 's3', 's4', 's2']) remoteScheduleEventStore.apply(device, { type: 'changed', scheduleId });
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    const names = (index: Awaited<ReturnType<typeof host.load>>) => (
+      Object.fromEntries([...index].map(([sessionId, info]) => [sessionId, info.scheduleName]))
+    );
+    const expected = { 'task-1': 'Kept', 'task-9': 'New name', 'task-4': 'Created' };
+    expect(names(await host.load())).toEqual(expected);
+    await event({ type: 'fired', scheduleId: 's1', runId: 'r1' });
+    expect(names(await host.load())).toEqual(expected);
+    expect(host.reads()).toEqual({ lists: 1, single: ['s2', 's3', 's4'] });
+  });
+
+  it('reads a schedule again when it changes while it is being read', async () => {
+    const host = setup();
+    await host.load();
+    let finish: (value: unknown) => void = () => undefined;
+    host.get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await event({ type: 'changed', scheduleId: 's1' });
+    const loading = host.load();
+    await vi.advanceTimersByTimeAsync(0);
+    host.setSchedules([{ id: 's1', name: 'Newest', status: 'active', targetSessionId: 'task-2', nextFireAt: 1_000 }]);
+    remoteScheduleEventStore.apply(device, { type: 'changed', scheduleId: 's1' });
+    finish({ id: 's1', name: 'Older', status: 'active', targetSessionId: 'task-1' });
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    await loading;
+    expect((await host.load()).get('task-2')?.scheduleName).toBe('Newest');
+    expect(host.reads()).toEqual({ lists: 1, single: ['s1', 's1'] });
+  });
+
+  it('keeps a skipped run time that arrives while the schedule is being read', async () => {
+    const host = setup();
+    await host.load();
+    let finish: (value: unknown) => void = () => undefined;
+    host.get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await event({ type: 'changed', scheduleId: 's1' });
+    const loading = host.load();
+    await vi.advanceTimersByTimeAsync(0);
+    host.setSchedules([{ id: 's1', name: 'Follow PR', status: 'active', targetSessionId: 'task-1', nextFireAt: 9_000 }]);
+    remoteScheduleEventStore.apply(device, { type: 'skipped', scheduleId: 's1', runId: 'r1', sessionId: '', nextFireAt: 9_000 });
+    remoteScheduleEventStore.apply(device, { type: 'changed', scheduleId: 's1', skippedRunId: 'r1' });
+    finish({ id: 's1', name: 'Follow PR', status: 'active', targetSessionId: 'task-1', nextFireAt: 1_000 });
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    await loading;
+    expect((await host.load()).get('task-1')?.nextFireAt).toBe(9_000);
+    expect(host.reads().lists).toBe(1);
+  });
+
+  it.each([
+    ['the computer does not offer the single read', new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'CHANNEL_NOT_ALLOWED')],
+    ['the single read keeps timing out', new DeviceLinkError('INVOKE_TIMEOUT', 'INVOKE_TIMEOUT')],
+    ['the reply is not that schedule', { id: 'other', name: 'Other', status: 'active' }],
+  ])('downloads the whole list once when %s', async (_name, reply) => {
+    const host = setup();
+    await host.load();
+    host.get.mockImplementation(async () => { if (reply instanceof Error) throw reply; return reply; });
+    await event({ type: 'changed', scheduleId: 's1' });
+    host.setSchedules([{ id: 's1', name: 'Renamed', status: 'active', targetSessionId: 'task-2', nextFireAt: 1_000 }]);
+    const loading = host.load();
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    expect((await loading).get('task-2')?.scheduleName).toBe('Renamed');
+    expect(host.reads()).toEqual({ lists: 2, single: ['s1'] });
+  });
+
+  it.each([
+    [SCHEDULE_DEFINITIONS_MAX_REREADS, { lists: 1, singles: SCHEDULE_DEFINITIONS_MAX_REREADS }],
+    [SCHEDULE_DEFINITIONS_MAX_REREADS + 1, { lists: 2, singles: 0 }],
+  ])('chooses the smaller download when %i schedules change together', async (changes, expected) => {
+    const host = setup();
+    const schedules = Array.from({ length: changes }, (_, i) => (
+      { id: `s${i}`, name: 'Old', status: 'active', targetSessionId: `task-${i}`, nextFireAt: 1_000 }
+    ));
+    host.setSchedules(schedules);
+    await host.load();
+    host.setSchedules(schedules.map(schedule => ({ ...schedule, name: 'New' })));
+    for (const { id } of schedules) remoteScheduleEventStore.apply(device, { type: 'changed', scheduleId: id });
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    const index = await host.load();
+    expect([...index.values()].every(info => info.scheduleName === 'New')).toBe(true);
+    expect({ lists: host.reads().lists, singles: host.reads().single.length }).toEqual(expected);
+  });
+
+  it.each([
+    ['an unrecognised event', () => remoteScheduleEventStore.apply(device, { type: 'later-version' })],
+    ['a restarted scheduler', () => remoteScheduleEventStore.apply(device, { type: 'ready' })],
+    ['a recovered link', () => invalidateScheduleIndexesAfterLinkRecovery(device)],
+    ['an expired copy', () => vi.advanceTimersByTime(SCHEDULE_DEFINITIONS_MAX_AGE_MS)],
+  ])('downloads the list again after %s', async (_name, change) => {
+    const host = setup();
+    await host.load();
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    host.setSchedules([{ id: 's1', name: 'Renamed', status: 'paused', targetSessionId: 'task-2', nextFireAt: 0 }]);
+    change();
+    const index = await host.load();
+    expect(index.has('task-1')).toBe(false);
+    expect(index.get('task-2')).toMatchObject({ scheduleName: 'Renamed', scheduleStatus: 'paused' });
+    expect(host.reads()).toEqual({ lists: 2, single: [] });
+  });
+
+  it.each([
+    ['the computer was offline', new DeviceLinkError('DEVICE_OFFLINE', 'device offline'), () => invalidateOfflineScheduleIndexFailureFor(device)],
+    ['the index load failed', new Error('boom'), () => invalidateScheduleIndexesAfterLinkRecovery(device)],
+  ])('downloads the list again after reconnecting when %s', async (_name, error, recover) => {
+    const host = setup();
+    await host.load();
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    await expect(loadSessionScheduleIndexThrottled(device, async () => { throw error; }, { force: true })).rejects.toBe(error);
+    await Promise.resolve();
+    host.setSchedules([{ id: 's1', name: 'Renamed', status: 'paused', targetSessionId: 'task-2', nextFireAt: 0 }]);
+    recover();
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_FAILURE_TTL_MS);
+    const index = await host.load();
+    expect(index.get('task-2')).toMatchObject({ scheduleName: 'Renamed', scheduleStatus: 'paused' });
+    expect(host.reads().lists).toBe(2);
+  });
+
+  it('corrects a schedule that changed while the list was downloading', async () => {
+    const list = vi.fn();
+    let finish: (value: unknown) => void = () => undefined;
+    list.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const invoke = async (_device: string, channel: string) => (
+      channel === 'maker:schedule:list' ? list()
+        : channel === 'maker:schedule:get' ? { id: 's1', name: 'New', status: 'active', targetSessionId: 'task-2' } : { runs: [] }
+    );
+    const load = () => loadDeviceSessionScheduleIndex(device, invoke as unknown as RemoteInvoke);
+    const first = load();
+    await vi.advanceTimersByTimeAsync(0);
+    remoteScheduleEventStore.apply(device, { type: 'changed', scheduleId: 's1' });
+    finish([{ id: 's1', name: 'Old', status: 'active', targetSessionId: 'task-1' }]);
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    await first;
+    expect([...(await load()).keys()]).toEqual(['task-2']);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('throttles repeated link-recovery invalidations within the cooldown while preserving real reconnects and transient-failure recovery', async () => {
+  resetScheduleIndexThrottleForTesting();
+  expect(SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS).toBe(15_000);
+  let clock = 1_000;
+  const now = () => clock;
+  const load = vi.fn()
+    .mockResolvedValueOnce(new Map<string, RemoteSessionScheduleInfo>([['s1', {
+      scheduleId: 'a', scheduleName: 'A', unreadRunIds: [], unreadCount: 0, running: false, latestRunAt: 1,
+    }]]))
+    .mockResolvedValueOnce(new Map<string, RemoteSessionScheduleInfo>([['s1', {
+      scheduleId: 'a', scheduleName: 'A', unreadRunIds: ['r1'], unreadCount: 1, running: false, latestRunAt: 2,
+    }]]))
+    .mockResolvedValueOnce(new Map<string, RemoteSessionScheduleInfo>([['s1', {
+      scheduleId: 'a', scheduleName: 'A', unreadRunIds: ['r2'], unreadCount: 1, running: false, latestRunAt: 3,
+    }]]));
+
+  await loadSessionScheduleIndexThrottled('dev-flap', load, { now });
+  expect(load).toHaveBeenCalledTimes(1);
+
+  invalidateScheduleIndexesAfterLinkRecovery('dev-flap', now);
+  const afterFirstRecovery = await loadSessionScheduleIndexThrottled('dev-flap', load, { now });
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(afterFirstRecovery.get('s1')?.unreadRunIds).toEqual(['r1']);
+
+  clock += 4_000;
+  invalidateScheduleIndexesAfterLinkRecovery('dev-flap', now);
+  invalidateScheduleIndexesAfterLinkRecovery(undefined, now);
+  const duringChurn = await loadSessionScheduleIndexThrottled('dev-flap', load, { now });
+  expect(duringChurn).toBe(afterFirstRecovery);
+  expect(load).toHaveBeenCalledTimes(2);
+
+  clock += SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS - 4_000;
+  invalidateScheduleIndexesAfterLinkRecovery('dev-flap', now);
+  const afterCooldown = await loadSessionScheduleIndexThrottled('dev-flap', load, { now });
+  expect(load).toHaveBeenCalledTimes(3);
+  expect(afterCooldown.get('s1')?.unreadRunIds).toEqual(['r2']);
+
+  const transientLoad = vi.fn()
+    .mockRejectedValueOnce(Object.assign(new Error('offline'), { code: 'NOT_CONNECTED' }))
+    .mockResolvedValueOnce(new Map<string, RemoteSessionScheduleInfo>());
+  await expect(loadSessionScheduleIndexThrottled('dev-flap', transientLoad, { force: true, now })).rejects.toMatchObject({
+    code: 'NOT_CONNECTED',
+  });
+  await Promise.resolve();
+  clock += 1_000;
+  invalidateScheduleIndexesAfterLinkRecovery('dev-flap', now);
+  await expect(loadSessionScheduleIndexThrottled('dev-flap', transientLoad, { now })).resolves.toBeInstanceOf(Map);
+  expect(transientLoad).toHaveBeenCalledTimes(2);
+});
+
+it('preserves running, unread, and failure-notice semantics from compact sidebar index snapshots', async () => {
+  const schedules = [{ id: 's1', name: 'PR Check', status: 'active', nextFireAt: 5_000 }];
+  const compactSnapshot = {
+    runs: [
+      { runId: 'r-unread', scheduleId: 's1', scheduleName: 'PR Check', scheduleStatus: 'active', nextFireAt: 5_000, sessionId: 'sess-a', status: 'success', firedAt: 10 },
+      { runId: 'r-running-older', scheduleId: 's1', scheduleName: 'PR Check', scheduleStatus: 'active', nextFireAt: 5_000, status: 'running', firedAt: 15 },
+      {
+        runId: 'r-failed',
+        scheduleId: 's1',
+        scheduleName: 'PR Check',
+        scheduleStatus: 'active',
+        nextFireAt: 5_000,
+        sessionId: 'sess-b',
+        status: 'failed',
+        firedAt: 20,
+        finishedAt: 25,
+        failureKind: 'precheck',
+        preRunBlocked: true,
+        precheckContext: { script: 'check.mjs', failures: 2 },
+        errorMsg: 'pre-run hook failed',
+        prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 9_000 },
+        missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
+      },
+      { runId: 'r-recovered', scheduleId: 's1', scheduleName: 'PR Check', scheduleStatus: 'active', nextFireAt: 5_000, sessionId: 'sess-c', status: 'failed', firedAt: 5, failureRecovered: true },
+    ],
+    inflightRunIds: [],
+    inflightPolicies: [{ runId: 'r-running-older', sessionId: 'sess-a', silenced: false }],
+  };
+  const listSidebarIndexRuns = vi.fn(async () => compactSnapshot);
+  const maker = {
+    schedule: {
+      list: async () => schedules,
+      listSidebarIndexRuns,
+      listRuns: vi.fn(),
+    },
+  } as unknown as Pick<MobileMakerTransport, 'schedule'>;
+
+  const index = await loadSessionScheduleIndex(maker);
+  expect(listSidebarIndexRuns).toHaveBeenCalledWith({ compact: true });
+  expect(index.get('sess-a')).toMatchObject({
+    running: true,
+    unreadCount: 1,
+    unreadRunIds: ['r-unread'],
+    nextFireAt: 5_000,
+  });
+  expect(index.get('sess-b')).toMatchObject({
+    running: false,
+    unreadCount: 1,
+    hasUnreadFailedRun: true,
+    latestFailedRun: {
+      runId: 'r-failed',
+      preRunBlocked: true,
+      scheduleName: 'PR Check',
+      precheckContext: { script: 'check.mjs', failures: 2 },
+      failureKind: 'precheck',
+      errorMsg: 'pre-run hook failed',
+      prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 9_000 },
+      missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
+    },
+  });
+  expect(index.get('sess-c')).toMatchObject({
+    unreadCount: 0,
+    hasUnreadFailedRun: false,
+    latestFailedRun: undefined,
+  });
 });

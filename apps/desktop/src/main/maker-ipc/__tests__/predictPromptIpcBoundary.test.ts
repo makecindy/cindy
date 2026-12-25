@@ -1,10 +1,3 @@
-/**
- * `maker:predict-prompt` 的授权边界、payload 校验与 DB 防御纵深。
- *
- * 该 handler 会触发一次付费模型调用,属于新增特权入口:
- * 按 docs/dev-rules/electron-security-and-process-boundaries.md §5,执行副作用前
- * 必须做 sender 断言 + 运行期结构/长度/枚举校验(TS 类型不等于运行期校验)。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 
@@ -17,7 +10,6 @@ const h = vi.hoisted(() => ({
     return '下一步做什么';
   }),
   drainPersistQueue: vi.fn<() => Promise<void>>(async () => undefined),
-  /** 模拟 DB 读出的最近 user/assistant 素材(来源:latestMessageText.regenerateTitleMaterial)。 */
   regenerateMaterial: vi.fn(
     async (
       _sessionId: string,
@@ -36,10 +28,10 @@ const h = vi.hoisted(() => ({
       };
     },
   ),
-  /** 模拟 DB 返回的 session row */
   sessionRow: {
     remoteHostId: null,
     agentKind: null,
+    scheduledModelBaseline: null,
     updatedAt: 1,
     activeTurnStartedAt: 1,
     lastTurnEndedAt: 2,
@@ -48,27 +40,33 @@ const h = vi.hoisted(() => ({
         remoteHostId: string | null;
         source?: string | null;
         agentKind: string | null;
+        providerId?: string | null;
+        scheduledModelBaseline?: string | null;
         workingDir?: string | null;
         status?: string | null;
         updatedAt?: number;
+        userSendAt?: number | null;
+        clearedAt?: number | null;
         activeTurnStartedAt?: number | null;
         lastTurnEndedAt?: number | null;
       }
     | undefined,
-  /** 模拟 DB 第二次读取(排空落盘队列之后)返回的 session row;用于「drain 期间被删除」竞态测试。 */
   sessionRowAfterDrain: undefined as
     | {
         remoteHostId: string | null;
         source?: string | null;
         agentKind: string | null;
+        providerId?: string | null;
+        scheduledModelBaseline?: string | null;
         workingDir?: string | null;
         status?: string | null;
         updatedAt?: number;
+        userSendAt?: number | null;
+        clearedAt?: number | null;
         activeTurnStartedAt?: number | null;
         lastTurnEndedAt?: number | null;
       }
     | undefined,
-  /** DB 读取次数计数(区分 drain 前后的两次读取)。 */
   dbReads: 0,
 }));
 
@@ -274,10 +272,6 @@ vi.mock('../../localDb/client/current.js', () => ({
 vi.mock('../promptPrediction.js', () => ({
   generatePromptPrediction: h.predict,
 }));
-// `maker-ipc/title.ts` statically imports the auxiliary title router, whose
-// production default dependency reads the Maker facade. Keep this boundary
-// test's existing lightweight module graph instead of evaluating the full
-// maker-host assembly during collection.
 vi.mock('../../maker-host/index.js', () => ({
   getMaker: vi.fn(() => ({})),
 }));
@@ -311,7 +305,6 @@ function invokePredict(request: unknown): Promise<unknown> {
   return Promise.resolve(handler(EVENT, request));
 }
 
-/** 合法 payload：完成 revision 由 renderer live ledger 提供，素材由 main 从 DB 读取。 */
 const VALID_REQUEST = {
   sessionId: 'session-1',
   agentKind: 'claude-code',
@@ -321,6 +314,9 @@ const VALID_REQUEST = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  h.predict.mockReset();
+  h.drainPersistQueue.mockReset();
+  h.drainPersistQueue.mockResolvedValue(undefined);
   h.handlers.clear();
   h.trusted = true;
   h.ownerScope = 'owner-a';
@@ -341,7 +337,7 @@ beforeEach(() => {
 
 describe('maker:predict-prompt — sender 断言', () => {
   it.each(['win32', 'darwin', 'ios', 'android'])('trusted %s controllers can request host predictions', async (controllerPlatform) => {
-    h.trusted = false; // Tunnel dispatch has no local Renderer sender.
+    h.trusted = false;
     const result = await runDeviceLinkInvokeContext({
       controllerDeviceId: 'controller-a', controllerPlatform, channel: 'maker:predict-prompt',
     }, () => invokePredict(VALID_REQUEST));
@@ -428,7 +424,6 @@ describe('maker:predict-prompt — payload 运行期校验', () => {
     await invokePredict({
       ...VALID_REQUEST,
       agentKind: 'pi',
-      // 受信 renderer 或 stale UI 可能上报其它会话转写 / 伪造 workdir,应被忽略
       messages: [{ role: 'user', content: '外部注入的伪造内容' }],
       workingDir: '/spoofed/path',
     });
@@ -437,12 +432,10 @@ describe('maker:predict-prompt — payload 运行期校验', () => {
       messages: Array<{ role: string; content: string }>;
       workingDir?: string;
     };
-    // 消息来自 DB(mock 的 regenerateTitleMaterial),不是 renderer payload
     expect(forwarded.messages).toEqual([
       { role: 'user', content: '帮我写一个函数' },
       { role: 'assistant', content: '好的，这是一个函数...' },
     ]);
-    // workingDir 来自 sessionRow,不是 renderer 上报的 /spoofed/path
     expect(forwarded.workingDir).toBe('/db/workdir');
     expect(h.predict).toHaveBeenCalledTimes(1);
   });
@@ -508,7 +501,6 @@ describe('maker:predict-prompt — DB 防御纵深(远程会话拒绝)', () => {
   });
 
   it('agentKind 不匹配时静默返回 null,不触发付费调用', async () => {
-    // renderer 上报 claude-code,DB 存的是 codex
     h.sessionRow = { remoteHostId: null, agentKind: 'codex', updatedAt: 1 };
 
     await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
@@ -523,8 +515,6 @@ describe('maker:predict-prompt — DB 防御纵深(远程会话拒绝)', () => {
   });
 
   it('drain 等待期间 session 被软删除时,排空后重新校验并静默返回 null', async () => {
-    // 第一次读取(drain 前)返回合法本地 session;排空落盘队列后第二次读取返回已删除状态,
-    // 覆盖 TOCTOU 竞态:drain 前的 status 检查过期后,必须在素材物化/调用 provider 前重新校验。
     h.sessionRow = { remoteHostId: null, agentKind: 'cc', updatedAt: 1 };
     h.sessionRowAfterDrain = {
       remoteHostId: null,
@@ -538,21 +528,259 @@ describe('maker:predict-prompt — DB 防御纵深(远程会话拒绝)', () => {
   });
 
   it('drain 等待期间 session 被切换 agent 时,排空后重新校验 agentKind 并静默返回 null', async () => {
-    // 第一次读取(drain 前)返回 agentKind='cc'(claude-code);排空落盘队列后第二次读取返回
-    // agentKind='codex'。sessionAgentSwitchHandler 会在会话切换时提交 agentKind 变更,因此
-    // drain 前的 agentKind 校验已过期:必须在调用 provider 前用 drain 后的 DB agentKind 复核,
-    // 与 renderer 上报(claude-code)不一致时拒绝,避免把转写路由到切换前的 provider/账号。
     h.sessionRow = { remoteHostId: null, agentKind: 'cc', updatedAt: 1 };
     h.sessionRowAfterDrain = { remoteHostId: null, agentKind: 'codex', updatedAt: 1 };
 
     await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
     expect(h.predict).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      label: 'claude-code 基线 + acp DB',
+      dbAgentKind: 'acp',
+      baselineAgentKind: 'claude-code',
+      baselineProviderId: 'anthropic',
+      rendererAgentKind: 'claude-code',
+      staleDbAgentKind: 'acp',
+    },
+    {
+      label: 'acp 基线 + cc DB',
+      dbAgentKind: 'cc',
+      baselineAgentKind: 'acp',
+      baselineProviderId: 'acp-plugin:dsh-acp:dsh',
+      rendererAgentKind: 'acp',
+      staleDbAgentKind: 'claude-code',
+    },
+    {
+      label: 'codex 基线 + acp DB',
+      dbAgentKind: 'acp',
+      baselineAgentKind: 'codex',
+      baselineProviderId: 'openai',
+      rendererAgentKind: 'codex',
+      staleDbAgentKind: 'acp',
+    },
+    {
+      label: 'pi 基线 + cc DB',
+      dbAgentKind: 'cc',
+      baselineAgentKind: 'pi',
+      baselineProviderId: 'openrouter',
+      rendererAgentKind: 'pi',
+      staleDbAgentKind: 'claude-code',
+    },
+  ])(
+    '存在 scheduledModelBaseline（$label）时按投影引擎放行，拒绝原始 DB 引擎请求',
+    async ({ dbAgentKind, baselineAgentKind, baselineProviderId, rendererAgentKind, staleDbAgentKind }) => {
+      const scheduledModelBaseline = JSON.stringify({
+        scopeId: 'sched-1',
+        agentKind: baselineAgentKind,
+        model: 'model-base',
+        providerId: baselineProviderId,
+        effort: null,
+        fastMode: false,
+      });
+      h.sessionRow = {
+        remoteHostId: null,
+        agentKind: dbAgentKind,
+        scheduledModelBaseline,
+        updatedAt: 1,
+      };
+
+      await expect(
+        invokePredict({ ...VALID_REQUEST, agentKind: staleDbAgentKind }),
+      ).resolves.toEqual({ prompt: null });
+      expect(h.predict).not.toHaveBeenCalled();
+
+      await expect(
+        invokePredict({ ...VALID_REQUEST, agentKind: rendererAgentKind }),
+      ).resolves.toEqual({ prompt: '下一步做什么' });
+      expect(h.predict).toHaveBeenCalledTimes(1);
+      expect(h.predict).toHaveBeenCalledWith(
+        expect.objectContaining({ agentKind: rendererAgentKind }),
+      );
+    },
+  );
+
+  it('损坏的 scheduledModelBaseline 或 plugin-page 来源回落到原始 DB agentKind 校验', async () => {
+    h.sessionRow = {
+      remoteHostId: null,
+      agentKind: 'acp',
+      scheduledModelBaseline: '{broken-json',
+      updatedAt: 1,
+    };
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
+    await expect(invokePredict({ ...VALID_REQUEST, agentKind: 'acp' })).resolves.toEqual({
+      prompt: '下一步做什么',
+    });
+
+    _resetPromptPredictionCacheForTests();
+    h.predict.mockClear();
+    h.sessionRow = {
+      remoteHostId: null,
+      source: 'plugin-page',
+      agentKind: 'acp',
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-1',
+        agentKind: 'claude-code',
+        model: 'claude-sonnet',
+        providerId: 'anthropic',
+        effort: null,
+        fastMode: false,
+      }),
+      updatedAt: 1,
+    };
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
+    expect(h.predict).not.toHaveBeenCalled();
+  });
+
+  it('drain 期间清除 scheduledModelBaseline 使投影引擎变更时拒绝发起预测', async () => {
+    const baseline = JSON.stringify({
+      scopeId: 'sched-1',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet',
+      providerId: 'anthropic',
+      effort: null,
+      fastMode: false,
+    });
+    h.sessionRow = {
+      remoteHostId: null,
+      agentKind: 'acp',
+      scheduledModelBaseline: baseline,
+      updatedAt: 1,
+    };
+    h.sessionRowAfterDrain = {
+      remoteHostId: null,
+      agentKind: 'acp',
+      scheduledModelBaseline: null,
+      updatedAt: 1,
+    };
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
+    expect(h.predict).not.toHaveBeenCalled();
+  });
+
+  it('预测在途期间清除 scheduledModelBaseline 使投影引擎变更时拒绝交付旧结果', async () => {
+    const baseline = JSON.stringify({
+      scopeId: 'sched-1',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet',
+      providerId: 'anthropic',
+      effort: null,
+      fastMode: false,
+    });
+    h.sessionRow = {
+      remoteHostId: null,
+      agentKind: 'acp',
+      scheduledModelBaseline: baseline,
+      updatedAt: 1,
+    };
+    let resolveInFlight!: (value: string) => void;
+    h.predict.mockImplementationOnce(
+      () => new Promise<string>((resolve) => { resolveInFlight = resolve; }),
+    );
+    const inFlight = invokePredict(VALID_REQUEST);
+    await vi.waitFor(() => expect(h.predict).toHaveBeenCalledTimes(1));
+    h.sessionRow = {
+      remoteHostId: null,
+      agentKind: 'acp',
+      scheduledModelBaseline: null,
+      updatedAt: 1,
+    };
+    resolveInFlight('过期的基线建议');
+    await expect(inFlight).resolves.toEqual({ prompt: null });
+  });
+
+  it('drain 期间 scheduledModelBaseline 仅改模型且投影引擎不变、updatedAt 变化时保留重试', async () => {
+    const baselineA = JSON.stringify({
+      scopeId: 'sched-1',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet',
+      providerId: 'anthropic',
+      effort: null,
+      fastMode: false,
+    });
+    const baselineB = JSON.stringify({
+      scopeId: 'sched-1',
+      agentKind: 'claude-code',
+      model: 'claude-opus',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+    });
+    h.sessionRow = {
+      remoteHostId: null,
+      agentKind: 'acp',
+      scheduledModelBaseline: baselineA,
+      updatedAt: 1,
+    };
+    h.drainPersistQueue.mockImplementationOnce(async () => {
+      h.sessionRow = { ...h.sessionRow!, scheduledModelBaseline: baselineB, updatedAt: 2 };
+    });
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null, retryable: true });
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: '下一步做什么' });
+    expect(h.predict).toHaveBeenCalledTimes(1);
+  });
+
+  it('drain 期间 scheduledModelBaseline 未变仅 updatedAt 变化时保留重试', async () => {
+    const baselineA = JSON.stringify({
+      scopeId: 'sched-1',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet',
+      providerId: 'anthropic',
+      effort: null,
+      fastMode: false,
+    });
+    h.sessionRow = {
+      remoteHostId: null,
+      agentKind: 'acp',
+      scheduledModelBaseline: baselineA,
+      updatedAt: 1,
+    };
+    h.drainPersistQueue.mockImplementationOnce(async () => {
+      h.sessionRow = { ...h.sessionRow!, updatedAt: 2 };
+    });
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null, retryable: true });
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: '下一步做什么' });
+    expect(h.predict).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('maker:predict-prompt — 多窗口同轮幂等', () => {
-  // Unit regression: early completion and late remote responses were both collapsed
-  // into final results. Drive the real IPC with a pending boundary / changed host turn.
+  it.each(['desktop', 'bot'])('%s 同轮落盘期间更新时间变化，稳定后只生成一次建议', async source => {
+    const request = { ...VALID_REQUEST, agentKind: 'codex' };
+    h.sessionRow = { ...h.sessionRow!, source, agentKind: 'codex' };
+    h.drainPersistQueue.mockImplementationOnce(async () => {
+      h.sessionRow = { ...h.sessionRow!, updatedAt: 3 };
+    });
+
+    const pending = await invokePredict(request);
+    expect(h.regenerateMaterial).not.toHaveBeenCalled();
+    expect(h.predict).not.toHaveBeenCalled();
+    const retries = await Promise.all([invokePredict(request), invokePredict(request)]);
+    expect(retries).toEqual([{ prompt: '下一步做什么' }, { prompt: '下一步做什么' }]);
+    expect(pending).toEqual({ prompt: null, retryable: true });
+    expect(h.predict).toHaveBeenCalledTimes(1);
+    expect(h.predict).toHaveBeenCalledWith(expect.objectContaining({ materialDrainUpdatedAt: 3 }));
+  });
+
+  it.each([
+    { userSendAt: 3 }, { clearedAt: 3 }, { activeTurnStartedAt: 3 }, { lastTurnEndedAt: 4 },
+    { workingDir: '/other' }, { agentKind: 'codex' }, { providerId: 'other' }, { status: 'deleted' },
+  ])('落盘期间会话发生变更 %j 时不重试旧轮', async change => {
+    h.drainPersistQueue.mockImplementationOnce(async () => {
+      h.sessionRow = { ...h.sessionRow!, ...change, updatedAt: 3 };
+    });
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
+    expect(h.predict).not.toHaveBeenCalled();
+  });
+
+  it('等待同轮落盘重试时关闭建议，迟到的重试不会发起预测', async () => {
+    h.sessionRowAfterDrain = { ...h.sessionRow!, updatedAt: 3 };
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null, retryable: true });
+    await invokePredict({ sessionId: 'session-1', completionRevision: 2, cancel: true });
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
+    expect(h.predict).not.toHaveBeenCalled();
+  });
+
   it.each(['before-read', 'during-drain'])('reports an unsealed host completion as retryable: %s', async phase => {
     let pending = phase === 'before-read';
     registerMakerTitleIpc({ isSessionTurnPendingCompletion: () => pending });
@@ -597,6 +825,26 @@ describe('maker:predict-prompt — 多窗口同轮幂等', () => {
     h.sessionRow = { ...h.sessionRow!, activeTurnStartedAt: 3 };
     await expect(invokePredict({ ...VALID_REQUEST, cacheOnly: true })).resolves.toEqual({ prompt: null });
     expect(h.predict).toHaveBeenCalledTimes(1);
+  });
+
+  it('cold desktop and mobile opens share one generation and reopen from the same host cache', async () => {
+    const open = (controllerPlatform: string) => runDeviceLinkInvokeContext({
+      controllerDeviceId: controllerPlatform, controllerPlatform, channel: 'maker:predict-prompt',
+    }, () => invokePredict({ ...VALID_REQUEST, cacheOnly: false }));
+    const expected = [{ prompt: '下一步做什么' }, { prompt: '下一步做什么' }];
+    await expect(Promise.all([open('darwin'), open('ios')])).resolves.toEqual(expected);
+    expect(h.predict).toHaveBeenCalledTimes(1);
+    await expect(Promise.all([open('ios'), open('darwin')])).resolves.toEqual(expected);
+    expect(h.predict).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects recovery after a new user message has landed in the durable transcript', async () => {
+    h.regenerateMaterial.mockResolvedValueOnce({
+      opening: { text: '', createdAt: null, rowid: null },
+      recent: [{ role: 'user', text: 'new message', createdAt: 3, rowid: 3 }],
+    });
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
+    expect(h.predict).not.toHaveBeenCalled();
   });
 
   it('同一 session 同一 completion revision 并发时共享 Promise 和结果', async () => {

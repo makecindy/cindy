@@ -3,8 +3,6 @@ import type { AgentNetClient } from '@cindy/agent-net-relay/client';
 
 let policy: ((request: DelegationRequest) => Promise<boolean>) | null = null;
 let prepare: ((client: AgentNetClient) => void) | null = null;
-/** The device-link owner installs its existing business authority. A relay's
- * directory hint alone is never enough to make Main issue a transport grant. */
 export function installAgentNetSharingPolicy(next: (request: DelegationRequest) => Promise<boolean>, onPrimary?: (client: AgentNetClient) => void): () => void {
   policy = next;
   prepare = onPrimary ?? null;

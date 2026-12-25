@@ -1,12 +1,8 @@
+import { Badge } from '@/components/ui/badge';
 import { ErrorNotice } from '@/components/ui/error-notice';
+import { SearchInput } from '@/components/ui/search-input';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-/**
- * ReviewTabBody — unified workspace and recorded-message review panel.
- *
- * A persisted descriptor selects the data source. The toolbar remains shared;
- * source capabilities decide which actions are available.
- */
 
 import {
   useCallback,
@@ -35,6 +31,7 @@ import {
   FoldVertical,
   Folder,
   FolderOpen,
+  FolderTree,
   GitBranch,
   Image,
   ImageOff,
@@ -42,7 +39,6 @@ import {
   MoreHorizontal,
   Plus,
   RefreshCw,
-  Search,
   SlidersHorizontal,
   SquareSplitHorizontal,
   Undo2,
@@ -73,11 +69,16 @@ import type {
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
 
 import { gitReviewApiFor, isReviewRemoteOversizeError } from '@/lib/gitReviewTransport';
+import { clearComposerVoiceDictation, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import {
+  buildBranchConflictResolvePrompt,
+  formatConflictFilesSummary,
+} from '@/lib/branchConflictPrompt';
+import { composerDraftKeyForRightSidebarSession } from '@/features/cc-agent/newMakerDraftRightSidebar';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { extractIpcError } from '@/utils/ipcError';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import {
   COMPOSER_MENU_ROW,
   MenuHighlightLayer,
@@ -99,8 +100,15 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
+import { toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
+import { openFileInSidebarFileBrowser } from '../../lib/openInSidebarFileBrowser';
+import { toWorkdirRel } from '../../../../../shared/workdirPath';
 import { buildCappedDiffData } from '../../../../../shared/gitReviewCapped';
 import { capabilitiesFor, type ReviewSourceDescriptor } from '../../../../../shared/reviewSource';
+import {
+  hasTurnChangeCaptureFailure,
+  type TurnChangeIncompleteReason,
+} from '../../../../../shared/turnChangeSet';
 import type { TabKindHostContext } from '../../types';
 import type { ReviewState } from './index';
 import { getReviewDiffsExpanded, setReviewDiffsExpanded } from './diffExpansionPreference';
@@ -132,10 +140,13 @@ import { getGitApplyCopyAvailability } from './gitApplyCommand';
 import { getRichMarkdownPreviewEligibility } from './markdownPreview';
 import { REVIEW_TURN_LOCAL_ONLY_ERROR, useReviewSource } from './useReviewSource';
 import { useReviewCommits, useReviewFileDiff } from './useReviewGitState';
+import { reviewGitErrorText } from './reviewGitErrorCopy';
 
 interface ReviewTabBodyProps {
   state: ReviewState;
   ctx: TabKindHostContext;
+  active?: boolean;
+  shellVisible?: boolean;
 }
 
 type ReviewToggleAction = Extract<ReviewStageAction, 'stage' | 'unstage'>;
@@ -147,15 +158,25 @@ interface ReviewFileJumpRequest {
   nonce: number;
 }
 
+type GetLocateFileAction = (diff: FileDiff) => (() => void) | undefined;
+
+async function canonicalReviewDirectory(workdir: string): Promise<string | null> {
+  try {
+    const stat = await window.electronAPI.fileBrowser.stat({
+      workdir, relPath: '', canonicalDirectory: true,
+    });
+    return stat.type === 'directory' ? stat.resolvedPath ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
 type LoadImagePreview = (diff: FileDiff) => Promise<ReviewImagePreviewData>;
 type LoadMarkdownPreview = (diff: FileDiff) => Promise<ReviewMarkdownPreviewData>;
 
 const SECTION_ACTION_REVEAL_CLASS =
   'invisible opacity-0 transition-opacity group-hover/section:visible group-hover/section:opacity-100 group-focus-within/section:visible group-focus-within/section:opacity-100';
 
-// 断点按四语言最长文案(ja/ko 明显长于 zh/en)和 A/B 后 900px 窗口的
-// 240px 实际 RSB 宽校准:240px 只能容纳 source + 统计 + 主操作 / 跳转 / More
-// 三个图标;420px 起可放回次级图标;560px 起恢复分支信息、文本主按钮和独立 Push 文案。
 export const REVIEW_TOOLBAR_MINIMAL_MAX_WIDTH_PX = 419;
 export const REVIEW_TOOLBAR_COMPACT_MAX_WIDTH_PX = 559;
 export const REVIEW_BATCH_ICON_ONLY_MAX_WIDTH_PX = 419;
@@ -438,8 +459,6 @@ export function reviewSourceStatePatch(descriptor: ReviewSourceDescriptor) {
   return {
     descriptor,
     jumpTarget: null,
-    // A partial state merge cannot delete the deprecated field. Null prevents
-    // legacy migration from reviving the previous historical source.
     turnTarget: null,
   };
 }
@@ -453,12 +472,10 @@ export function descriptorForReviewSource(
   return { kind: source };
 }
 
-export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
+export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }: ReviewTabBodyProps) {
+  const reviewVisible = active && shellVisible;
   const { t } = useTranslation();
-  const { confirm } = useConfirmDialog();
-  // device-link 远程会话:session 行在被控设备的 DB 里,只读查询经 gitReviewTransport
-  // 隧道到被控端执行(被控端以它自己的 session 记录解析 workdir);写操作与本机
-  // 文件打开在控制端禁用(readOnly 经 writeDisabledReasons 的 remote-device 档)。
+  const { confirm, confirmThree } = useConfirmDialog();
   const deviceLinkDeviceId = ctx.deviceLinkDeviceId ?? null;
   const sessionId = ctx.sessionId || null;
   const hideWhitespace = state.hideWhitespace ?? false;
@@ -501,18 +518,24 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
     deviceLinkDeviceId: ctx.deviceLinkDeviceId,
     remoteHostId: ctx.remoteHostId,
     workdir: ctx.workdir,
+    enabled: reviewVisible,
   });
   const data = sourceState.reviewData;
+  const svn = data?.scope.vcs === 'svn';
+  useEffect(() => {
+    if (svn && descriptor.kind !== 'unstaged') setSource('unstaged');
+  }, [descriptor.kind, setSource, svn]);
   const loading = sourceState.loading;
   const error = sourceState.error;
   const errorCode = sourceState.gitErrorCode;
   const refresh = sourceState.refreshGit;
   const setReviewData = sourceState.setReviewData;
   const commitsState = useReviewCommits(
-    capabilities.canSwitchSource ? sessionId : null,
+    !svn && capabilities.canSwitchSource ? sessionId : null,
     branchBaseRef,
     deviceLinkDeviceId,
     ctx.workdir,
+    reviewVisible,
   );
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
@@ -522,18 +545,13 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
   const [jumpRequest, setJumpRequest] = useState<ReviewFileJumpRequest | null>(null);
   const [selectedCappedFileId, setSelectedCappedFileId] = useState<string | null>(null);
   const [reviewWriteVersion, setReviewWriteVersion] = useState(0);
-  // header 元素用 state 而不是 ref 持有:首帧常走"无会话 / 加载中"早退分支,
-  // <header> 尚不存在;空依赖 effect 只跑一次会永远挂不上 ResizeObserver,
-  // headerWidth 恒 0 → 工具栏收纳档位永远判 wide(实测踩过)。元素出现 /
-  // 消失时 setState 触发 effect 重挂,才能覆盖所有渲染分支切换。
   const [headerEl, setHeaderEl] = useState<HTMLElement | null>(null);
   const [headerWidth, setHeaderWidth] = useState(0);
-  const runningSnapshot = useSyncExternalStore(
-    makerChatStore.subscribeAll,
-    makerChatStore.getRunningSnapshot,
-    makerChatStore.getRunningSnapshot,
+  const getOwnRunning = useCallback(
+    () => (sessionId ? makerChatStore.getRunningSnapshot().get(sessionId)?.isRunning === true : false),
+    [sessionId],
   );
-  const agentRunning = sessionId ? runningSnapshot.get(sessionId)?.isRunning === true : false;
+  const agentRunning = useSyncExternalStore(makerChatStore.subscribeAll, getOwnRunning, getOwnRunning);
 
   const diffViewMode: DiffViewMode = state.diffViewMode ?? 'unified';
   const fileTreeVisible = state.fileTreeVisible ?? false;
@@ -622,6 +640,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
     reviewWriteVersion,
     deviceLinkDeviceId,
     ctx.workdir,
+    reviewVisible,
   );
   const cappedFileDiffData = cappedFileDiffState.data;
   const maybeCappedLoadedDiff = cappedFileDiffData?.diff ?? null;
@@ -629,7 +648,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
     maybeCappedLoadedDiff?.id === selectedCappedSummaryDiff?.id ? maybeCappedLoadedDiff : null;
   const lastTurnHydrating =
     source === 'last-turn' && sourceState.loading && sourceState.diffs.length === 0;
-  const lastTurnHydrationError = source === 'last-turn' ? sourceState.error : null;
+  const incompleteEmpty = source === 'last-turn' && sourceState.isPartial && visibleDiffs.length === 0;
   const expansionAction = useMemo(
     () =>
       getReviewDiffExpansionAction(
@@ -639,14 +658,11 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
     [diffsExpanded, expansionDiffs],
   );
   const gitApplyAvailability = useMemo(
-    () => getGitApplyCopyAvailability(visibleDiffs, hideWhitespace, platform),
-    [hideWhitespace, platform, visibleDiffs],
+    (): ReturnType<typeof getGitApplyCopyAvailability> => svn
+      ? { canCopy: false, reason: 'empty' }
+      : getGitApplyCopyAvailability(visibleDiffs, hideWhitespace, platform),
+    [hideWhitespace, platform, svn, visibleDiffs],
   );
-  /**
-   * device-link 预览请求只发送被控端实际读取的轻量 diff 字段，裁剪 hunks / hunksPlain
-   * 等大字段以节省帧预算。markdownReader 额外读取 kind/size/status/isTooLarge/isBinary,
-   * imageReader 读取 kind。本地调用仍传完整 diff 保持兼容。
-   */
   const trimPreviewDiff = useCallback(
     (diff: FileDiff): FileDiff =>
       ({
@@ -732,12 +748,68 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
     },
     [sessionId, t],
   );
-  // device-link 与 SSH 工作区都没有可由控制端 shell 打开的本机文件。
   const openFileHandler =
-    capabilities.canOpenFile && shouldOfferReviewOpenFile(ctx.remoteHostId, deviceLinkDeviceId)
+    !svn && capabilities.canOpenFile && shouldOfferReviewOpenFile(ctx.remoteHostId, deviceLinkDeviceId)
       ? openReviewFile
       : undefined;
-  // 次级视图(提交 / 分支 / 单文件)错误串的 OVERSIZE 标记 → 可读文案;其余原样。
+  const locateRoots = useMemo(() => {
+    const roots = new Set<string>(sourceState.turnFileRoots?.values());
+    if (data?.scope.repoRoot) roots.add(data.scope.repoRoot);
+    roots.delete(ctx.workdir);
+    return ctx.workdir && roots.size > 0 ? [ctx.workdir, ...roots] : [];
+  }, [ctx.workdir, data?.scope.repoRoot, sourceState.turnFileRoots]);
+  const [resolvedLocateRoots, setResolvedLocateRoots] = useState<{
+    roots: string[];
+    paths: ReadonlyMap<string, string | null>;
+  } | null>(null);
+  useEffect(() => {
+    if (!reviewVisible || !sessionId || !shouldOfferReviewOpenFile(ctx.remoteHostId, deviceLinkDeviceId) || locateRoots.length === 0)
+      return;
+    let cancelled = false;
+    void Promise.all(locateRoots.map(async (root) => [root, await canonicalReviewDirectory(root)] as const))
+      .then((paths) => {
+        if (!cancelled) setResolvedLocateRoots({ roots: locateRoots, paths: new Map(paths) });
+      });
+    return () => { cancelled = true; };
+  }, [ctx.remoteHostId, deviceLinkDeviceId, locateRoots, reviewVisible, sessionId]);
+  const canonicalLocateRoots = resolvedLocateRoots?.roots === locateRoots
+    ? resolvedLocateRoots.paths
+    : undefined;
+  const getLocateFileAction = useCallback<GetLocateFileAction>(
+    (diff) => {
+      if (!sessionId || !shouldOfferReviewOpenFile(ctx.remoteHostId, deviceLinkDeviceId)) return;
+      if (diff.status === 'deleted' || diff.isSubmodule) return;
+      const root = diff.source === 'turn'
+        ? sourceState.turnFileRoots?.get(diff.id)
+        : data?.scope.repoRoot;
+      if (!root) return;
+      const sameRoot = root === ctx.workdir;
+      const browserRoot = sameRoot ? ctx.workdir : canonicalLocateRoots?.get(ctx.workdir);
+      const sourceRoot = sameRoot ? root : canonicalLocateRoots?.get(root);
+      if (!browserRoot || !sourceRoot) return;
+      const relPath = toWorkdirRel(browserRoot, toOsAbsolutePath(sourceRoot, diff.path));
+      if (!relPath) return;
+      return () => {
+        void (async () => {
+          try {
+            if (!sameRoot) {
+              const [currentBrowserRoot, currentSourceRoot] = await Promise.all([
+                canonicalReviewDirectory(ctx.workdir), canonicalReviewDirectory(root),
+              ]);
+              if (currentBrowserRoot !== browserRoot || currentSourceRoot !== sourceRoot)
+                throw new Error('Workspace directory changed');
+            }
+            const stat = await window.electronAPI.fileBrowser.stat({ workdir: ctx.workdir, relPath });
+            if (stat.type !== 'file') throw new Error('Path is not a file');
+            await openFileInSidebarFileBrowser(sessionId, relPath);
+          } catch {
+            toast.error(t('chat.markdownRenderer.openInSidebarFileBrowserFailed'));
+          }
+        })();
+      };
+    },
+    [canonicalLocateRoots, ctx.remoteHostId, ctx.workdir, data?.scope.repoRoot, deviceLinkDeviceId, sessionId, sourceState.turnFileRoots, t],
+  );
   const localizeReviewError = useCallback(
     <T extends string | null>(message: T): T | string => {
       if (message && isReviewRemoteOversizeError(message))
@@ -750,7 +822,6 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
   const effectiveWriteDisabledReasons = useMemo(() => {
     const reasons = [...writeDisabledReasons];
     if (!capabilities.canCommit || !capabilities.canPush) reasons.push('historical-snapshot');
-    // device-link 首期只读:被控端 handler 也不实现写 op,这里是同一契约的 UI 面。
     if (deviceLinkDeviceId) reasons.push('remote-device');
     if (agentRunning) reasons.push('agent-running');
     return Array.from(new Set(reasons));
@@ -771,7 +842,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
   const commitOrPushPending =
     pendingKey === 'commit' || pendingKey === 'commit-push' || pendingKey === 'push';
   const pushPending = pendingKey === 'push' || pendingKey === 'commit-push';
-  const writeDisabledReasonText = effectiveWriteDisabledReasons
+  const writeDisabledReasonText = svn ? '' : effectiveWriteDisabledReasons
     .map((reason) =>
       t(`rightSidebar.review.writeDisabledReasons.${reason}`, { defaultValue: reason }),
     )
@@ -822,7 +893,6 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
     [t],
   );
 
-  // 写操作共用的 pending/错误/收尾样板:失败时保留当前视图并触发 refresh。
   const runWrite = useCallback(
     async (
       key: string,
@@ -985,36 +1055,129 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
       return;
     }
 
-    const ok = await confirm({
-      title: t('rightSidebar.review.push.forceTitle'),
-      description: t('rightSidebar.review.push.forceDesc', {
-        count: result.behind,
-        remoteRef: result.remoteRef,
-      }),
-      confirmText: t('rightSidebar.review.push.forceConfirm'),
-      cancelText: t('rightSidebar.review.push.forceCancel'),
-    });
-    if (!ok) return;
+    const runForcePush = async (
+      needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
+    ) => {
+      const forceResult = applyPushResult(
+        await window.electronAPI.gitReview.push({
+          sessionId,
+          confirmForce: {
+            remoteRef: needsForce.remoteRef,
+            expectedOid: needsForce.remoteOid,
+          },
+        }),
+      );
+      if (forceResult.kind === 'needs-force') {
+        throw new Error(t('rightSidebar.review.push.forceStillRejected'));
+      }
+      toast.success(t('rightSidebar.review.push.successToast'));
+    };
 
-    const forceResult = applyPushResult(
-      await window.electronAPI.gitReview.push({
-        sessionId,
-        confirmForce: {
-          remoteRef: result.remoteRef,
-          expectedOid: result.remoteOid,
-        },
-      }),
-    );
-    if (forceResult.kind === 'needs-force') {
-      throw new Error(t('rightSidebar.review.push.forceStillRejected'));
+    const askAgentToResolve = (
+      needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
+    ) => {
+      const draftKey = composerDraftKeyForRightSidebarSession(sessionId);
+      const branchName =
+        needsForce.branch ??
+        needsForce.data.scope.branch ??
+        needsForce.remoteRef.replace(/^refs\/heads\//, '');
+      const remoteDisplay =
+        needsForce.upstream ??
+        `${needsForce.remote}/${needsForce.remoteRef.replace(/^refs\/heads\//, '')}`;
+      const prompt = buildBranchConflictResolvePrompt(t, {
+        branch: branchName,
+        remoteRef: remoteDisplay,
+        ahead: needsForce.ahead,
+        behind: needsForce.behind,
+        dirtyFiles: needsForce.dirty ? needsForce.data.summary.totalFiles : 0,
+        conflictFiles: needsForce.conflictFiles,
+        pushAfterSync: true,
+      });
+      const existing = getDraft(draftKey);
+      clearComposerVoiceDictation(draftKey);
+      saveDraft(draftKey, {
+        ...existing,
+        text: plainTextToTiptapDoc(prompt),
+        attachments: existing?.attachments ?? [],
+      });
+      toast.info(t('rightSidebar.review.push.agentPromptFilled'));
+    };
+
+    const promptConflictOptions = async (
+      needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
+    ) => {
+      const remoteDisplay =
+        needsForce.upstream ??
+        `${needsForce.remote}/${needsForce.remoteRef.replace(/^refs\/heads\//, '')}`;
+      const description =
+        needsForce.conflictFiles && needsForce.conflictFiles.length > 0
+          ? t('rightSidebar.review.push.divergedConflictDesc', {
+              count: needsForce.behind,
+              remoteRef: remoteDisplay,
+              files: formatConflictFilesSummary(needsForce.conflictFiles),
+            })
+          : needsForce.dirty
+            ? t('rightSidebar.review.push.divergedDirtyDesc', {
+                count: needsForce.behind,
+                remoteRef: remoteDisplay,
+              })
+            : t('rightSidebar.review.push.divergedGeneralDesc', {
+                count: needsForce.behind,
+                remoteRef: remoteDisplay,
+              });
+      const choice = await confirmThree({
+        title: t('rightSidebar.review.push.divergedTitle'),
+        description,
+        confirmText: t('rightSidebar.review.push.askAgentSyncConfirm'),
+        tertiaryText: t('rightSidebar.review.push.forceConfirm'),
+        cancelText: t('rightSidebar.review.push.forceCancel'),
+        maxWidth: 440,
+        autoFocusConfirm: true,
+      });
+      if (choice === 'confirm') {
+        askAgentToResolve(needsForce);
+      } else if (choice === 'tertiary') {
+        await runForcePush(needsForce);
+      }
+    };
+
+    if (result.canSyncCleanly) {
+      const remoteDisplay =
+        result.upstream ?? `${result.remote}/${result.remoteRef.replace(/^refs\/heads\//, '')}`;
+      const choice = await confirmThree({
+        title: t('rightSidebar.review.push.divergedTitle'),
+        description: t('rightSidebar.review.push.syncCleanDesc', {
+          count: result.behind,
+          remoteRef: remoteDisplay,
+        }),
+        confirmText: t('rightSidebar.review.push.syncAndPushConfirm'),
+        tertiaryText: t('rightSidebar.review.push.forceConfirm'),
+        cancelText: t('rightSidebar.review.push.forceCancel'),
+        autoFocusConfirm: true,
+      });
+      if (choice === 'confirm') {
+        const syncedResult = applyPushResult(
+          await window.electronAPI.gitReview.push({
+            sessionId,
+            syncBeforePush: true,
+          }),
+        );
+        if (syncedResult.kind === 'needs-force') {
+          await promptConflictOptions(syncedResult);
+          return;
+        }
+        toast.success(t('rightSidebar.review.push.syncedAndPushedToast'));
+      } else if (choice === 'tertiary') {
+        await runForcePush(result);
+      }
+      return;
     }
-    toast.success(t('rightSidebar.review.push.successToast'));
-  }, [applyPushResult, confirm, sessionId, t]);
+
+    await promptConflictOptions(result);
+  }, [applyPushResult, confirmThree, sessionId, t]);
 
   const decoratePushError = useCallback(
     (message: string, err: unknown) => {
-      // lease/no-remote 已是完整本地化文案;其余(hook 拒绝/凭证/网络)保留 raw 细节,
-      // 但补一行本地化主文案,OperationNotice 会把首行做主展示。
       const code = extractIpcError(err)?.code;
       if (code === 'PUSH_LEASE_EXPIRED' || code === 'PUSH_NO_REMOTE' || code === 'SESSION_RUNNING')
         return message;
@@ -1072,7 +1235,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
 
   useEffect(() => {
     if (
-      shouldFallbackFromMissingSelectedCommit(
+      !svn && shouldFallbackFromMissingSelectedCommit(
         source,
         selectedCommitOid,
         commits,
@@ -1082,7 +1245,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
     ) {
       setSource('branch');
     }
-  }, [commits, commitsState.data, commitsState.loading, selectedCommitOid, setSource, source]);
+  }, [commits, commitsState.data, commitsState.loading, selectedCommitOid, setSource, source, svn]);
 
   const togglePath = useCallback(
     (id: string) => {
@@ -1186,8 +1349,6 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
   }, [cappedSummaryDiffs, currentCapped, expandedSet, selectedCappedFileId]);
 
   useEffect(() => {
-    // 切 source 后 DiffList 重挂载、nonce 去重 ref 归零;残留的
-    // jumpRequest 会在切回同 source 时被重放成一次意外跳转,这里清掉。
     setJumpRequest(null);
   }, [source]);
 
@@ -1228,8 +1389,6 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
   }
 
   if (source !== 'turn' && sourceState.gitError && !data) {
-    // device-link 远程会话的两类确定性失败给专属占位:老被控端无 remote-op
-    // channel(升级即解决,刷新无用),以及响应超设备互联帧预算。
     if (deviceLinkDeviceId && errorCode === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {
       return (
         <CenteredState
@@ -1254,7 +1413,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
       <CenteredState
         icon={<AlertTriangle size={24} />}
         title={t('rightSidebar.review.errorTitle')}
-        desc={sourceState.gitError}
+        desc={reviewGitErrorText(t, errorCode, sourceState.gitError)}
         actionLabel={t('rightSidebar.review.refresh')}
         onAction={refresh}
       />
@@ -1291,7 +1450,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
     cappedFileDiffState.loading;
   const toolbarLayout = getReviewToolbarLayout(headerWidth);
   const toolbarMinimal = toolbarLayout === 'minimal';
-  const toolbarShowBranch = toolbarLayout === 'wide' && capabilities.showBranchInfo;
+  const toolbarShowBranch = !svn && toolbarLayout === 'wide' && capabilities.showBranchInfo;
   const toolbarShowSecondaryActions = toolbarLayout !== 'minimal';
   const toolbarFileTreeVisibility = getReviewFileTreeVisibility({
     userVisible: fileTreeVisible,
@@ -1307,6 +1466,11 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
           : t('rightSidebar.review.moreMenu.copyGitApplyDisabledEmpty')
         : undefined;
 
+  const partialNotice =
+    !loading && !error && sourceState.isPartial && !incompleteEmpty
+      ? getTurnReviewPartialNotice(source, sourceState.partialReasons)
+      : null;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--panel-bg)]">
       <header
@@ -1319,7 +1483,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
         <div
           className={cn('flex min-h-8 min-w-0 items-center', toolbarMinimal ? 'gap-1' : 'gap-1.5')}
         >
-          <SourceDropdown
+          {svn ? <span className="shrink-0 text-12 font-medium">SVN</span> : <SourceDropdown
             source={source}
             messageSnapshotAvailable={messageSnapshot !== null}
             counts={{
@@ -1343,11 +1507,11 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
             onSelectMessageSnapshot={selectMessageSnapshot}
             onSelectCommit={selectCommitSource}
             onRefreshCommits={commitsState.refresh}
-          />
-          <span className="shrink-0 whitespace-nowrap font-mono text-11 tabular-nums">
+          />}
+          {!(svn && currentCapped) && <span className="shrink-0 whitespace-nowrap text-11 tabular-nums">
             <span className="text-[var(--diff-add-fg)]">+{totalAdd}</span>{' '}
             <span className="text-[var(--diff-del-fg)]">-{totalDel}</span>
-          </span>
+          </span>}
           {toolbarShowBranch && (
             <>
               <div className="mx-0.5 h-4 w-px shrink-0 bg-[var(--border-default)]" />
@@ -1394,7 +1558,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
                       onToggle: () => setFileTreeVisible(!fileTreeVisible),
                     }
               }
-              canCopyGitApply={descriptor.kind !== 'turn-set' && gitApplyAvailability.canCopy}
+              canCopyGitApply={svn ? undefined : descriptor.kind !== 'turn-set' && gitApplyAvailability.canCopy}
               copyGitApplyDisabledTooltip={copyGitApplyDisabledTooltip}
               onWordWrapChange={setWordWrap}
               onWordDiffChange={setWordDiff}
@@ -1415,7 +1579,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
                 />
               </>
             )}
-            <CommitOrPushDropdown
+            {!svn && <CommitOrPushDropdown
               branchLabel={branchLabel}
               totalAdd={totalAdd}
               totalDel={totalDel}
@@ -1437,10 +1601,10 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
               iconOnly={toolbarLayout !== 'wide'}
               platform={platform}
               onCommit={commitChanges}
-            />
+            />}
           </div>
         </div>
-        {effectiveWriteDisabledReasons.length > 0 && (
+        {!svn && effectiveWriteDisabledReasons.length > 0 && (
           <div className="mt-2 flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-2.5 py-2 text-11 leading-relaxed text-[var(--text-secondary)]">
             <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
             <span>
@@ -1455,10 +1619,17 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
         )}
       </header>
 
-      {!loading && !error && sourceState.isPartial && (
-        <div className="flex shrink-0 items-start gap-2 border-b border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-3 py-2 text-11 leading-relaxed text-[var(--text-secondary)]">
-          <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
-          <span>{t('rightSidebar.review.turn.partialNotice')}</span>
+      {partialNotice && (
+        <div
+          className={cn(
+            'flex shrink-0 items-start gap-2 border-b border-[var(--border-default)] px-3 py-2 text-11 leading-relaxed text-[var(--text-secondary)]',
+            partialNotice.isWarning ? 'bg-[var(--warning-bg-soft)]' : 'bg-[var(--surface)]',
+          )}
+        >
+          {partialNotice.isWarning && (
+            <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
+          )}
+          <span>{t(partialNotice.key)}</span>
         </div>
       )}
 
@@ -1505,10 +1676,12 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
             loadMarkdownPreview={unavailableHistoricalPreview}
             richMarkdownPreview={false}
             richMarkdownPreviewDisabledReason={t('rightSidebar.review.turn.previewUnavailable')}
+            getLocateFileAction={getLocateFileAction}
           />
         )
       ) : currentCapped ? (
         <CappedSourceView
+          lineCountsKnown={!svn}
           capped={currentCapped}
           summaryDiffs={cappedSummaryDiffs}
           selectedSummaryDiff={selectedCappedSummaryDiff}
@@ -1534,18 +1707,19 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
           }
           viewMode={diffViewMode}
           onViewModeChange={setDiffViewMode}
-          onRichMarkdownPreviewChange={setRichMarkdownPreview}
+          onRichMarkdownPreviewChange={svn ? undefined : setRichMarkdownPreview}
           wordWrap={wordWrap}
           wordDiff={wordDiff}
           expandedSet={expandedSet}
           onToggleDiff={togglePath}
           fileTreeVisible
-          loadImagePreview={loadImagePreview}
+          loadImagePreview={svn ? undefined : loadImagePreview}
           loadMarkdownPreview={loadMarkdownPreview}
-          richMarkdownPreview={capabilities.canRichPreview && richMarkdownPreview}
+          richMarkdownPreview={!svn && capabilities.canRichPreview && richMarkdownPreview}
           onOpenFile={openFileHandler}
+          getLocateFileAction={getLocateFileAction}
           writeAction={
-            source === 'unstaged'
+            !svn && source === 'unstaged'
               ? {
                   canWrite,
                   pendingKey,
@@ -1604,6 +1778,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
           loadMarkdownPreview={loadMarkdownPreview}
           richMarkdownPreview={capabilities.canRichPreview && richMarkdownPreview}
           onOpenFile={openFileHandler}
+          getLocateFileAction={getLocateFileAction}
         />
       ) : source === 'branch' ? (
         <BranchSourceView
@@ -1631,6 +1806,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
           loadMarkdownPreview={loadMarkdownPreview}
           richMarkdownPreview={capabilities.canRichPreview && richMarkdownPreview}
           onOpenFile={openFileHandler}
+          getLocateFileAction={getLocateFileAction}
         />
       ) : source === 'staged' ? (
         <StagedSourceView
@@ -1661,6 +1837,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
           loadMarkdownPreview={loadMarkdownPreview}
           richMarkdownPreview={capabilities.canRichPreview && richMarkdownPreview}
           onOpenFile={openFileHandler}
+          getLocateFileAction={getLocateFileAction}
           hunkActionsEnabled={canUsePatchBasedReviewActions(hideWhitespace)}
         />
       ) : source === 'last-turn' && lastTurnHydrating ? (
@@ -1669,27 +1846,21 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
           title={t('rightSidebar.review.loadingTitle')}
           desc={t('rightSidebar.review.loadingDesc')}
         />
-      ) : source === 'last-turn' && lastTurnHydrationError ? (
-        <CenteredState
-          icon={<AlertTriangle size={24} />}
-          title={t('rightSidebar.review.errorTitle')}
-          desc={localizeReviewError(lastTurnHydrationError)}
-          actionLabel={t('rightSidebar.review.refresh')}
-          onAction={refreshAll}
-        />
-      ) : source === 'last-turn' && sourceState.rawDiffCount === 0 ? (
-        <CenteredState
-          icon={<FileDiffIcon size={24} />}
-          title={t('rightSidebar.review.lastTurnEmpty.title')}
-          desc={t('rightSidebar.review.lastTurnEmpty.desc')}
-          actionLabel={t('rightSidebar.review.lastTurnEmpty.action')}
-          onAction={() => setSource('branch')}
+      ) : source === 'last-turn' && (error || incompleteEmpty || sourceState.rawDiffCount === 0) ? (
+        <LastTurnEmptyState
+          error={localizeReviewError(error)}
+          partial={sourceState.isPartial}
+          outsideWorkspace={sourceState.lastTurnOutsideWorkspace}
+          onRefresh={refreshAll}
+          onBranch={() => setSource('branch')}
         />
       ) : !hasAnyDiff ? (
         <CenteredState
           icon={<FileDiffIcon size={24} />}
           title={t('rightSidebar.review.emptyTitle')}
-          desc={t('rightSidebar.review.emptyDescGit')}
+          desc={svn ? t('rightSidebar.review.emptyDescSvn') : t('rightSidebar.review.emptyDescGit')}
+          actionLabel={svn ? t('rightSidebar.review.refresh') : undefined}
+          onAction={refreshAll}
         />
       ) : visibleDiffs.length === 0 ? (
         <CenteredState
@@ -1706,17 +1877,18 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
           refreshPending={reviewRefreshPending}
           viewMode={diffViewMode}
           onViewModeChange={setDiffViewMode}
-          onRichMarkdownPreviewChange={setRichMarkdownPreview}
+          onRichMarkdownPreviewChange={svn ? undefined : setRichMarkdownPreview}
           wordWrap={wordWrap}
           wordDiff={wordDiff}
           fileTreeVisible={fileTreeVisible}
           jumpRequest={resolvedJumpRequest}
-          loadImagePreview={loadImagePreview}
+          loadImagePreview={svn ? undefined : loadImagePreview}
           loadMarkdownPreview={loadMarkdownPreview}
-          richMarkdownPreview={capabilities.canRichPreview && richMarkdownPreview}
+          richMarkdownPreview={!svn && capabilities.canRichPreview && richMarkdownPreview}
           onOpenFile={openFileHandler}
+          getLocateFileAction={getLocateFileAction}
           writeAction={
-            source === 'last-turn'
+            svn || source === 'last-turn'
               ? undefined
               : {
                   canWrite,
@@ -1771,12 +1943,9 @@ function AheadBehindPill({
   const label = t('rightSidebar.review.aheadBehindTooltip', { ahead, behind, upstream });
   return (
     <Tip text={label}>
-      <span
-        className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 font-mono text-10 text-[var(--text-secondary)]"
-        aria-label={label}
-      >
+      <Badge size="xs" mono aria-label={label}>
         ↑{ahead} ↓{behind}
-      </span>
+      </Badge>
     </Tip>
   );
 }
@@ -1803,7 +1972,6 @@ function getPushControlState({
   t,
 }: Omit<PushControlProps, 'onPush'> & { t: ReturnType<typeof useTranslation>['t'] }) {
   const synced = Boolean(upstream) && ahead === 0 && behind === 0;
-  // 纯落后(本地无新提交)时禁推:此时强推只会把远端回退,几乎必然是误操作。
   const strictlyBehind = Boolean(upstream) && ahead === 0 && behind > 0;
   const disabledReason = !branch
     ? t('rightSidebar.review.push.disabledNoBranch')
@@ -1988,7 +2156,7 @@ function CommitOrPushDropdown({
           <span className="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">
             {branchLabel}
           </span>
-          <span className="shrink-0 whitespace-nowrap font-mono text-11 tabular-nums">
+          <span className="shrink-0 whitespace-nowrap text-11 tabular-nums">
             <span className="text-[var(--diff-add-fg)]">+{totalAdd}</span>{' '}
             <span className="text-[var(--diff-del-fg)]">-{totalDel}</span>
           </span>
@@ -2014,7 +2182,6 @@ function CommitOrPushDropdown({
           }}
           className="mt-1 gap-2"
         >
-          {/* 共享 Checkbox 只作显示，勾选由菜单项本身承担。 */}
           <Checkbox checked={includeUnstaged} readOnly tabIndex={-1} aria-hidden className="pointer-events-none" />
           <span className="min-w-0 flex-1 truncate">
             {t('rightSidebar.review.commit.includeUnstaged')}
@@ -2048,9 +2215,9 @@ function CommitOrPushDropdown({
           }}
         >
           {push.ahead > 0 && (
-            <span className="rounded-full bg-[var(--surface-chip)] px-1 font-mono text-10 text-[var(--text-secondary)]">
+            <Badge size="xs" mono>
               ↑{push.ahead}
-            </span>
+            </Badge>
           )}
         </CommitDropdownAction>
       </DropdownMenuContent>
@@ -2110,7 +2277,7 @@ function CommitDropdownAction({
   );
 }
 
-function FileJumpPopover({
+export function FileJumpPopover({
   diffs,
   onSelectFile,
 }: {
@@ -2157,6 +2324,7 @@ function FileJumpPopover({
   );
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'ArrowDown') {
         event.preventDefault();
         setSelectedIndex((current) => moveReviewFileJumpSelection(current, 1, results.length));
@@ -2207,6 +2375,9 @@ function FileJumpPopover({
       <PopoverContent
         align="end"
         sideOffset={6}
+        onEscapeKeyDown={(event) => {
+          if (event.isComposing || event.keyCode === 229) event.preventDefault();
+        }}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           requestAnimationFrame(() => inputRef.current?.focus());
@@ -2214,20 +2385,14 @@ function FileJumpPopover({
         className="w-[280px] rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-2 shadow-[shadow:var(--shadow-menu)]"
       >
         <div onKeyDown={handleKeyDown}>
-          <label className="relative block">
-            <Search
-              size={12}
-              className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[var(--text-tertiary)]"
-            />
-            <input
-              ref={inputRef}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={t('rightSidebar.review.fileJump.placeholder')}
-              aria-label={t('rightSidebar.review.fileJump.placeholder')}
-              className="h-7 w-full rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] pl-7 pr-2 text-12 text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none focus:ring-2 focus:ring-[var(--focus-ring-soft)]"
-            />
-          </label>
+          <SearchInput
+            surface="panel"
+            inputRef={inputRef}
+            value={query}
+            onChange={setQuery}
+            placeholder={t('rightSidebar.review.fileJump.placeholder')}
+            aria-label={t('rightSidebar.review.fileJump.placeholder')}
+          />
           <div
             role="listbox"
             aria-label={t('rightSidebar.review.fileJump.tooltip')}
@@ -2369,7 +2534,7 @@ export function ReviewMoreMenu({
   hideWhitespace: boolean;
   diffExpansionOverflow: DiffExpansionOverflowProps | null;
   fileTreeOverflow: FileTreeOverflowProps | null;
-  canCopyGitApply: boolean;
+  canCopyGitApply?: boolean;
   copyGitApplyDisabledTooltip?: string;
   onWordWrapChange: (wordWrap: boolean) => void;
   onWordDiffChange: (wordDiff: boolean) => void;
@@ -2488,7 +2653,7 @@ export function ReviewMoreMenu({
           </span>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        {canCopyGitApply || !copyGitApplyDisabledTooltip ? (
+        {canCopyGitApply === undefined ? null : canCopyGitApply || !copyGitApplyDisabledTooltip ? (
           copyItem
         ) : (
           <Tip text={copyGitApplyDisabledTooltip}>
@@ -2583,9 +2748,7 @@ export function SourceDropdown({
   onSelectCommit,
   onRefreshCommits,
 }: {
-  /** `'turn'` is the selected label for a persisted turn-set descriptor. */
   source: ReviewSource | 'turn';
-  /** Whether the exact message snapshot remains available after selecting a Git source. */
   messageSnapshotAvailable?: boolean;
   counts: { unstaged?: number; staged?: number; branch?: number; lastTurn?: number };
   commits?: ReviewCommit[];
@@ -2602,7 +2765,6 @@ export function SourceDropdown({
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  // 消息快照独立于当前来源保存；切到 Git 来源后仍可精确返回原消息的变更。
   const turnOption: SourceDropdownOption | null =
     source === 'turn' || messageSnapshotAvailable
       ? { source: 'turn', label: t('rightSidebar.review.turn.title') }
@@ -2994,6 +3156,7 @@ export function DiffList({
   richMarkdownPreview,
   richMarkdownPreviewDisabledReason,
   onOpenFile,
+  getLocateFileAction,
   writeAction,
 }: {
   diffs: FileDiff[];
@@ -3005,16 +3168,17 @@ export function DiffList({
   topNotice?: ReactNode;
   viewMode: DiffViewMode;
   onViewModeChange: (mode: DiffViewMode) => void;
-  onRichMarkdownPreviewChange: (richMarkdownPreview: boolean) => void;
+  onRichMarkdownPreviewChange?: (richMarkdownPreview: boolean) => void;
   wordWrap: boolean;
   wordDiff: boolean;
   fileTreeVisible: boolean;
   jumpRequest: ReviewFileJumpRequest | null;
-  loadImagePreview: LoadImagePreview;
+  loadImagePreview?: LoadImagePreview;
   loadMarkdownPreview: LoadMarkdownPreview;
   richMarkdownPreview: boolean;
   richMarkdownPreviewDisabledReason?: string;
   onOpenFile?: (diff: FileDiff) => void;
+  getLocateFileAction?: GetLocateFileAction;
   writeAction?: WriteActionProps;
 }) {
   const parentRef = useRef<HTMLDivElement | null>(null);
@@ -3213,9 +3377,6 @@ export function DiffList({
     if (diff) scrollToFile(diff);
   }, [diffs, jumpRequest, scrollToFile]);
 
-  // 不要恢复成 fileVirtualizer.measure(): 那会清空全部已测行高且不回填,整列退回
-  // estimateSize(45/360),卡片互相压叠。异步内容变高由 item wrapper 的
-  // ResizeObserver 兜住。
   const handleImagePreviewLoad = useCallback(() => undefined, []);
 
   const renderFileRow = (diff: FileDiff) => (
@@ -3236,6 +3397,7 @@ export function DiffList({
       richMarkdownPreview={richMarkdownPreview}
       onImagePreviewLoad={handleImagePreviewLoad}
       onOpenFile={onOpenFile}
+      getLocateFileAction={getLocateFileAction}
     />
   );
   return (
@@ -3434,19 +3596,12 @@ export function ReviewFileTreeSidebar({
       style={{ width: REVIEW_FILE_TREE_WIDTH_PX }}
     >
       <div className="shrink-0 border-b border-[var(--border-default)] p-2">
-        <label className="relative block">
-          <Search
-            size={12}
-            className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[var(--text-tertiary)]"
-          />
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={t('rightSidebar.review.fileTree.filterPlaceholder')}
-            aria-label={t('rightSidebar.review.fileTree.filterPlaceholder')}
-            className="h-7 w-full rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] pl-7 pr-2 text-12 text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none focus:ring-2 focus:ring-[var(--focus-ring-soft)]"
-          />
-        </label>
+        <SearchInput
+          value={query}
+          onChange={setQuery}
+          placeholder={t('rightSidebar.review.fileTree.filterPlaceholder')}
+          aria-label={t('rightSidebar.review.fileTree.filterPlaceholder')}
+        />
       </div>
       {flatNodes.length === 0 ? (
         <div className="px-3 py-4 text-11 leading-relaxed text-[var(--text-tertiary)]">
@@ -3621,7 +3776,7 @@ export function ReviewDiffListHeader({
   onViewModeChange: (mode: DiffViewMode) => void;
   richMarkdownPreview: boolean;
   richMarkdownPreviewDisabledReason?: string;
-  onRichMarkdownPreviewChange: (richMarkdownPreview: boolean) => void;
+  onRichMarkdownPreviewChange?: (richMarkdownPreview: boolean) => void;
 }) {
   const { t } = useTranslation();
   const [rowEl, setRowEl] = useState<HTMLDivElement | null>(null);
@@ -3677,11 +3832,11 @@ export function ReviewDiffListHeader({
         className="ml-auto flex shrink-0 items-center gap-1"
       >
         <ReviewRefreshButton pending={refreshPending} onRefresh={onRefresh} />
-        <RichMarkdownPreviewToggleButton
+        {onRichMarkdownPreviewChange && <RichMarkdownPreviewToggleButton
           enabled={richMarkdownPreview}
           disabledReason={richMarkdownPreviewDisabledReason}
           onToggle={() => onRichMarkdownPreviewChange(!richMarkdownPreview)}
-        />
+        />}
         <DiffViewModeToggle mode={viewMode} onChange={onViewModeChange} />
       </div>
     </div>
@@ -3766,8 +3921,7 @@ function DiffViewModeToggle({
       aria-label={t('rightSidebar.review.viewMode.aria')}
       value={mode}
       onValueChange={onChange}
-      height={24}
-      optionHeight={18}
+      density="xs"
       optionClassName="px-2 text-10"
       className="shrink-0"
       prefix={
@@ -3785,6 +3939,7 @@ function DiffViewModeToggle({
 export function CappedSourceView({
   capped,
   summaryDiffs,
+  lineCountsKnown = true,
   selectedSummaryDiff,
   loadedDiff,
   loading,
@@ -3806,10 +3961,12 @@ export function CappedSourceView({
   loadMarkdownPreview,
   richMarkdownPreview,
   onOpenFile,
+  getLocateFileAction,
   writeAction,
 }: {
   capped: ReviewCappedDiffData;
   summaryDiffs: FileDiff[];
+  lineCountsKnown?: boolean;
   selectedSummaryDiff: FileDiff | null;
   loadedDiff: FileDiff | null;
   loading: boolean;
@@ -3821,16 +3978,17 @@ export function CappedSourceView({
   topNotice?: ReactNode;
   viewMode: DiffViewMode;
   onViewModeChange: (mode: DiffViewMode) => void;
-  onRichMarkdownPreviewChange: (richMarkdownPreview: boolean) => void;
+  onRichMarkdownPreviewChange?: (richMarkdownPreview: boolean) => void;
   wordWrap: boolean;
   wordDiff: boolean;
   expandedSet: Set<string>;
   onToggleDiff: (id: string) => void;
   fileTreeVisible: boolean;
-  loadImagePreview: LoadImagePreview;
+  loadImagePreview?: LoadImagePreview;
   loadMarkdownPreview: LoadMarkdownPreview;
   richMarkdownPreview: boolean;
   onOpenFile?: (diff: FileDiff) => void;
+  getLocateFileAction?: GetLocateFileAction;
   writeAction?: WriteActionProps;
 }) {
   const { t } = useTranslation();
@@ -3864,10 +4022,10 @@ export function CappedSourceView({
     <div className="space-y-1">
       {topNotice && <div>{topNotice}</div>}
       <div>
-        {t('rightSidebar.review.capped.notice', {
+        {lineCountsKnown ? t('rightSidebar.review.capped.notice', {
           count: capped.stats.fileCount,
           lines: capped.stats.totalChangedLines,
-        })}
+        }) : t('rightSidebar.review.svnSelectFile')}
       </div>
     </div>
   );
@@ -3927,6 +4085,7 @@ export function CappedSourceView({
                 richMarkdownPreview={richMarkdownPreview}
                 onImagePreviewLoad={handleImagePreviewLoad}
                 onOpenFile={onOpenFile}
+                getLocateFileAction={getLocateFileAction}
               />
             ) : (
               <CappedFileState
@@ -3983,6 +4142,7 @@ function CommitSourceView({
   loadMarkdownPreview,
   richMarkdownPreview,
   onOpenFile,
+  getLocateFileAction,
 }: {
   selectedCommitOid: string | null;
   diffs: FileDiff[];
@@ -3996,15 +4156,16 @@ function CommitSourceView({
   onToggleDiff: (id: string) => void;
   viewMode: DiffViewMode;
   onViewModeChange: (mode: DiffViewMode) => void;
-  onRichMarkdownPreviewChange: (richMarkdownPreview: boolean) => void;
+  onRichMarkdownPreviewChange?: (richMarkdownPreview: boolean) => void;
   wordWrap: boolean;
   wordDiff: boolean;
   fileTreeVisible: boolean;
   jumpRequest: ReviewFileJumpRequest | null;
-  loadImagePreview: LoadImagePreview;
+  loadImagePreview?: LoadImagePreview;
   loadMarkdownPreview: LoadMarkdownPreview;
   richMarkdownPreview: boolean;
   onOpenFile?: (diff: FileDiff) => void;
+  getLocateFileAction?: GetLocateFileAction;
 }) {
   const { t } = useTranslation();
 
@@ -4064,6 +4225,7 @@ function CommitSourceView({
           loadMarkdownPreview={loadMarkdownPreview}
           richMarkdownPreview={richMarkdownPreview}
           onOpenFile={onOpenFile}
+          getLocateFileAction={getLocateFileAction}
         />
       )}
     </div>
@@ -4095,6 +4257,7 @@ function BranchSourceView({
   loadMarkdownPreview,
   richMarkdownPreview,
   onOpenFile,
+  getLocateFileAction,
 }: {
   candidates: ReviewBranchBaseCandidate[];
   selectedBaseRef: string | null;
@@ -4111,15 +4274,16 @@ function BranchSourceView({
   onToggleDiff: (id: string) => void;
   viewMode: DiffViewMode;
   onViewModeChange: (mode: DiffViewMode) => void;
-  onRichMarkdownPreviewChange: (richMarkdownPreview: boolean) => void;
+  onRichMarkdownPreviewChange?: (richMarkdownPreview: boolean) => void;
   wordWrap: boolean;
   wordDiff: boolean;
   fileTreeVisible: boolean;
   jumpRequest: ReviewFileJumpRequest | null;
-  loadImagePreview: LoadImagePreview;
+  loadImagePreview?: LoadImagePreview;
   loadMarkdownPreview: LoadMarkdownPreview;
   richMarkdownPreview: boolean;
   onOpenFile?: (diff: FileDiff) => void;
+  getLocateFileAction?: GetLocateFileAction;
 }) {
   const { t } = useTranslation();
   const blockingWarning = warning && warning.code !== 'base-missing' ? warning : null;
@@ -4199,6 +4363,7 @@ function BranchSourceView({
           loadMarkdownPreview={loadMarkdownPreview}
           richMarkdownPreview={richMarkdownPreview}
           onOpenFile={onOpenFile}
+          getLocateFileAction={getLocateFileAction}
         />
       )}
     </div>
@@ -4288,9 +4453,9 @@ export function BranchBaseDropdown({
           inputRef.current?.focus();
         }}
       >
-        <Input
+        <SearchInput
+          surface="panel"
           inputRef={inputRef}
-          size="sm"
           className="m-1 shrink-0"
           role="combobox"
           aria-expanded={open}
@@ -4398,6 +4563,56 @@ function branchWarningText(
     default:
       return warning.message;
   }
+}
+
+export function getTurnReviewPartialNotice(
+  source: ReviewSource | 'turn',
+  reasons: readonly TurnChangeIncompleteReason[],
+): {
+  key: 'chat.turnChanges.partial' | 'chat.turnChanges.outsideWorkingDirectory' | 'rightSidebar.review.turn.partialNotice';
+  isWarning: boolean;
+} {
+  if (source === 'last-turn') {
+    return { key: 'chat.turnChanges.partial', isWarning: true };
+  }
+  const isWarning = hasTurnChangeCaptureFailure(reasons);
+  if (reasons.includes('opaque-tool')) {
+    return { key: 'rightSidebar.review.turn.partialNotice', isWarning };
+  }
+  if (reasons.includes('outside-workspace') && !isWarning) {
+    return { key: 'chat.turnChanges.outsideWorkingDirectory', isWarning: false };
+  }
+  return { key: 'chat.turnChanges.partial', isWarning };
+}
+
+export function LastTurnEmptyState({
+  error, partial, outsideWorkspace = false, onRefresh, onBranch,
+}: {
+  error: string | null;
+  partial: boolean;
+  outsideWorkspace?: boolean;
+  onRefresh: () => void;
+  onBranch: () => void;
+}) {
+  const { t } = useTranslation();
+  const retry = Boolean(error) || partial;
+  return (
+    <CenteredState
+      icon={retry ? <AlertTriangle size={24} /> : <FileDiffIcon size={24} />}
+      title={t(retry ? 'rightSidebar.review.source.lastTurn' : 'rightSidebar.review.lastTurnEmpty.title')}
+      desc={
+        error || t(
+          partial
+            ? 'rightSidebar.review.errorTitle'
+            : outsideWorkspace
+              ? 'chat.turnChanges.outsideWorkingDirectory'
+              : 'rightSidebar.review.lastTurnEmpty.desc',
+        )
+      }
+      actionLabel={t(retry ? 'rightSidebar.review.refresh' : 'rightSidebar.review.lastTurnEmpty.action')}
+      onAction={retry ? onRefresh : onBranch}
+    />
+  );
 }
 
 function CenteredState({
@@ -4528,6 +4743,7 @@ function StagedSourceView({
   richMarkdownPreview,
   hunkActionsEnabled,
   onOpenFile,
+  getLocateFileAction,
 }: {
   diffs: FileDiff[];
   stagedCount: number;
@@ -4543,16 +4759,17 @@ function StagedSourceView({
   onSectionAction: () => void;
   viewMode: DiffViewMode;
   onViewModeChange: (mode: DiffViewMode) => void;
-  onRichMarkdownPreviewChange: (richMarkdownPreview: boolean) => void;
+  onRichMarkdownPreviewChange?: (richMarkdownPreview: boolean) => void;
   wordWrap: boolean;
   wordDiff: boolean;
   fileTreeVisible: boolean;
   jumpRequest: ReviewFileJumpRequest | null;
-  loadImagePreview: LoadImagePreview;
+  loadImagePreview?: LoadImagePreview;
   loadMarkdownPreview: LoadMarkdownPreview;
   richMarkdownPreview: boolean;
   hunkActionsEnabled: boolean;
   onOpenFile?: (diff: FileDiff) => void;
+  getLocateFileAction?: GetLocateFileAction;
 }) {
   const { t } = useTranslation();
   const filteredEmpty = diffs.length === 0 && stagedCount > 0;
@@ -4588,6 +4805,7 @@ function StagedSourceView({
           loadMarkdownPreview={loadMarkdownPreview}
           richMarkdownPreview={richMarkdownPreview}
           onOpenFile={onOpenFile}
+          getLocateFileAction={getLocateFileAction}
           writeAction={{
             canWrite,
             pendingKey,
@@ -4619,6 +4837,7 @@ function FileRow({
   richMarkdownPreview,
   onImagePreviewLoad,
   onOpenFile,
+  getLocateFileAction,
 }: {
   diff: FileDiff;
   expanded: boolean;
@@ -4627,14 +4846,16 @@ function FileRow({
   viewMode: DiffViewMode;
   wordWrap: boolean;
   wordDiff: boolean;
-  loadImagePreview: LoadImagePreview;
+  loadImagePreview?: LoadImagePreview;
   loadMarkdownPreview: LoadMarkdownPreview;
   richMarkdownPreview: boolean;
   onImagePreviewLoad: () => void;
   onOpenFile?: (diff: FileDiff) => void;
+  getLocateFileAction?: GetLocateFileAction;
 }) {
   const { t } = useTranslation();
   const fileName = basename(diff.path);
+  const locateFile = getLocateFileAction?.(diff);
   const action = writeAction?.actionForDiff(diff) ?? null;
   const canDiscard = writeAction?.discardForDiff?.(diff) ?? false;
   const filePending = action ? writeAction?.pendingKey === `${action}:file:${diff.id}` : false;
@@ -4742,19 +4963,29 @@ function FileRow({
           </span>
         </button>
         {changeChip && (
-          <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-10 text-[var(--text-secondary)]">
+          <Badge size="xs">
             {changeChip}
-          </span>
+          </Badge>
         )}
         {diff.kind !== 'text' && (
-          <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-10 text-[var(--text-secondary)]">
+          <Badge size="xs">
             {t(`rightSidebar.review.status.${diff.kind}`, { defaultValue: diff.kind })}
-          </span>
+          </Badge>
         )}
-        <span className="shrink-0 font-mono text-11 tabular-nums">
+        <span className="shrink-0 text-11 tabular-nums">
           <span className="text-[var(--diff-add-fg)]">+{diff.additions}</span>{' '}
           <span className="text-[var(--diff-del-fg)]">-{diff.deletions}</span>
         </span>
+        {locateFile && (
+          <ActionButton
+            label={t('chat.markdownRenderer.openInSidebarFileBrowser')}
+            icon={<FolderTree size={12} />}
+            pending={false}
+            disabled={false}
+            onClick={locateFile}
+            iconOnly
+          />
+        )}
         {hasFileActions && (
           <span
             data-review-action-reveal="file"

@@ -19,7 +19,6 @@ describe('macOS available memory', () => {
   });
 });
 
-// /bin/sh differs across systems: macOS's rejected a nested-quote form that worked on Linux, which lost the disk reading.
 describe.skipIf(process.platform === 'win32')('SSH status command', () => {
   it('reads every fact when run by the real shell', () => {
     const parsed = parseSshStatus(execFileSync('/bin/sh', ['-c', SSH_STATUS_COMMAND], { encoding: 'utf8' }));

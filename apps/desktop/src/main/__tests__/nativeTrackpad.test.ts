@@ -3,7 +3,6 @@ import { expect, test, vi } from 'vitest';
 import type { WebContents, BrowserWindow } from 'electron';
 import { installNativeTrackpad } from '../nativeTrackpad';
 
-// Unit tier: production input entry with native/CDP endpoints. No OS I/O or sleeps.
 const settle = async () => {
   for (let i = 0; i < 30; i++) await Promise.resolve();
 };
@@ -150,10 +149,6 @@ test('requires an opted-in focused surface and leaves another debugger alone', a
   expect(h.native.start).toHaveBeenCalledOnce();
 });
 
-// User regression: a portrait sidebar compressed translation to its narrow
-// width. Through the production entry, verify useful travel in both axes while
-// retaining pair geometry (pinch ratio/rotation) and a stationary finger.
-// Unit tier; previous independent-motion cases did not test portrait gain.
 test('portrait mapping uses the long edge without changing pinch ratio or rotation', async () => {
   const h = setup();
   await h.arm();
@@ -224,9 +219,6 @@ test('maps independent contacts without scale hysteresis, including iframe offse
   });
 });
 
-// Review regression: a cached contacts element can be replaced without mouse
-// movement or navigation. Its failed delivery must cancel and re-hit-test;
-// existing tests covered navigation, not same-document element replacement.
 test('invalid contacts targets cancel and rearm without requiring another pointer event', async () => {
   for (const phase of ['begin', 'change']) {
     const h = setup({ contacts: true });
@@ -322,8 +314,6 @@ test('malformed native contacts and mouse clicks release input', async () => {
   expect(h.inputs().at(-1)).toEqual({ type: 'touchCancel', touchPoints: [] });
 });
 
-// Regression: Chromium split one native begin into 1/2 contacts and held moves
-// for input ACK. A contacts surface gets an atomic pair in its own frame space.
 test('atomic contacts preserve the pair and cancel before releasing their frame object', async () => {
   const h = setup({ iframe: true, contacts: true });
   await h.arm();
@@ -416,8 +406,6 @@ test('same-document route updates cancel old contacts and rearm the opted-in sur
   expect(h.debug.sendCommand.mock.calls).toHaveLength(before);
 });
 
-// A route update or initial focus change can precede the async opt-in reply.
-// It must not disable this document forever; a real navigation must reject it.
 test('pending document opt-in survives input teardown but never a document replacement', async () => {
   for (const replacement of [false, true]) {
     const h = setup({ contacts: true });
@@ -486,9 +474,6 @@ test('blur invalidates an outstanding embedded pointer conversion', async () => 
   expect(h.native.start).not.toHaveBeenCalled();
 });
 
-// Unit regression: Electron emits Target.detachedFromTarget while destroying
-// WebContents, before isDestroyed becomes true. Promise microtasks still run
-// inside that native stack; CDP cleanup there caused a main-process SIGBUS.
 test.each([false, true])(
   'target teardown never reenters CDP (active contacts: %s)',
   async (active) => {
@@ -502,7 +487,7 @@ test.each([false, true])(
       }
       h.debug.sendCommand.mockClear();
       h.debug.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child-session' });
-      h.emit('change'); // queued native samples must also be invalidated immediately
+      h.emit('change');
       await settle();
       expect(h.native.stop).toHaveBeenCalledWith(1);
       expect(h.debug.sendCommand).not.toHaveBeenCalled();

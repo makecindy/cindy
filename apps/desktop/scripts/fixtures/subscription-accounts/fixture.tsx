@@ -13,7 +13,6 @@ import type {
   SubscriptionPoolView,
 } from '../../../src/shared/subscriptionAccounts';
 
-// The isolated HTTP fixture lacks secure-context UUIDs; these only correlate mock logins.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -44,7 +43,6 @@ const claude = (
           },
         ],
 });
-// Every account carries its own quota, including the login in the official CLI directory.
 const defaultSnapshot = claude(2, 92, 16, [3.6, 76]);
 const usage = (snapshot: ClaudeSubscriptionUsageSnapshot): SubscriptionAccountUsage => ({
   claude: snapshot,
@@ -64,7 +62,7 @@ const codex = (primary: number, secondary: number): SubscriptionAccountUsage => 
   },
 });
 
-/** A plugin engine provider with accounts (plugin engine accounts, 2026-11-23). */
+const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
 const PLUGIN_PROVIDER = 'acp-plugin:zcode-plugin:zcode';
 const pluginUsage = (fiveHour: number, weekly: number): SubscriptionAccountUsage => ({
   plugin: { updatedAt: now, windows: [
@@ -73,7 +71,6 @@ const pluginUsage = (fiveHour: number, weekly: number): SubscriptionAccountUsage
   ] },
 });
 
-/** Mirrors ProvidersSection: the old provider card is only an unavailable-endpoint fallback. */
 function Section({ codexPool, signedOut, plugin }: { codexPool: boolean; signedOut: boolean; plugin: boolean }) {
   const { t } = useTranslation();
   if (plugin) return <SubscriptionAccountsSection providerId={PLUGIN_PROVIDER} providerName="ZCode" />;
@@ -81,7 +78,6 @@ function Section({ codexPool, signedOut, plugin }: { codexPool: boolean; signedO
   return (
     <SubscriptionAccountsSection
       providerId="anthropic"
-      // Signed out, the provider has no usage card to hand over.
       defaultUsage={
         signedOut ? undefined : (
           <QuotaHoverCard
@@ -102,7 +98,7 @@ void mountPage({
     let view: SubscriptionPoolView = {
       providerId: isCodex ? 'openai' : 'anthropic',
       configured: true,
-      strategy: isCodex ? 'weight' : 'least',
+      strategy: isCodex ? 'weighted' : 'expiring',
       accounts: [
         {
           id: 'default',
@@ -153,11 +149,14 @@ void mountPage({
       };
     }
     if (ctx.case.startsWith('codex-no-usage')) view.accounts[1].usage = undefined;
+    if (ctx.case === 'codex-login-unconfirmed') {
+      view.accounts = [{ ...view.accounts[1], status: 'signed-out', usage: undefined }];
+    }
     if (ctx.case.startsWith('plugin-engine'))
       view = {
         providerId: PLUGIN_PROVIDER,
         configured: true,
-        strategy: 'least',
+        strategy: 'expiring',
         pluginEngine: {
           engineKey: 'zcode-plugin:zcode',
           methods: [
@@ -173,14 +172,60 @@ void mountPage({
             status: 'limited', running: 0, limit: 2, limitSet: true, weight: 1, paused: false, usage: pluginUsage(0, 44) },
         ],
       };
+    if (ctx.case === 'plugin-engine-mismatch') {
+      view.providerId = AGY_PROVIDER;
+      view.pluginEngine = {
+        engineKey: '_root__cindy-antigravity-acp:agy',
+        methods: [{ id: 'oauth-personal', label: 'Google', kind: 'browser' }],
+      };
+      view.accounts = [{ ...view.accounts[0], identity: 'work@example.test', plan: undefined, usage: undefined,
+        status: 'signed-out', authIssue: 'account-mismatch', signedInIdentity: 'studio@example.test', running: 0 }];
+    }
+    let retryCount = 0;
+    if (ctx.case.startsWith('plugin-engine-capacity')) {
+      view.accounts = [{
+        ...view.accounts[0], running: 0, usage: pluginUsage(100, 77),
+        capacity: [{
+          poolKey: 'weekly', windowMinutes: 10_080, status: 'ready',
+          fullUsd: 53, fullTokens: 142_000_000, remainingPercent: 77, remainingUsd: 40.81, remainingTokens: 109_340_000,
+          currentWindowUsd: 12.19, currentWindowTokens: 32_660_000, cacheReadRatio: null,
+          sampleCount: 4, observedDeltaPercent: 23, requiredDeltaPercent: 10, updatedAtMs: now,
+        }],
+      }];
+    }
+    if (ctx.case === 'plugin-engine-quota-timeout') {
+      view.pluginEngine!.canRefreshUsage = true;
+      view.accounts[0].identity = 'studio@example.test';
+      view.accounts[1] = { ...view.accounts[1], identity: 'work@example.test', status: 'ready', usageRefreshTimedOut: true,
+        usage: { plugin: { updatedAt: now - 23 * 60_000, windows: [
+          { label: 'GLM · 5h', remainingPercent: 92, windowMinutes: 300, resetsAt: now + 9_000_000 },
+          { label: 'GLM · Weekly', remainingPercent: 98, windowMinutes: 10_080, resetsAt: now + 4 * 86_400_000 },
+        ] } } };
+    }
+    if (ctx.case === 'plugin-engine-retry' || ctx.case === 'plugin-engine-read-only') {
+      view.accounts = [{ ...view.accounts[0], status: 'unavailable', running: 0, usage: undefined }];
+      view.pluginEngine!.methods = [];
+      if (ctx.case === 'plugin-engine-read-only') view.pluginEngine!.statusReadOnly = true;
+    }
+    if (ctx.case.startsWith('plugin-engine-verification'))
+      view.accounts[1] = { ...view.accounts[1], identity: 'new.account@example.com', plan: undefined, usage: undefined,
+        status: 'unavailable', authIssue: 'verification-required', verificationUrl: 'https://accounts.example.test/verify' };
     if (ctx.case === 'expiry-past')
       view.accounts[1].loginExpiresAt = new Date(now - 86_400_000).toISOString();
-    // Nothing signed in yet: the host lists only the unbound CLI default slot.
+    if (ctx.case.startsWith('long-lived-token')) {
+      view.accounts[0].longLivedToken = {
+        expiresAt: new Date(now + 300 * 86_400_000).toISOString(), storedLogin: true, verification: 'verified',
+      };
+      view.accounts[1].loginExpiresAt = undefined;
+      view.accounts[1].longLivedToken = {
+        expiresAt: new Date(now + 20 * 86_400_000).toISOString(), storedLogin: false, verification: 'pending',
+      };
+    }
     if (ctx.case === 'empty')
       view = {
         providerId: 'anthropic',
         configured: false,
-        strategy: 'least',
+        strategy: 'expiring',
         accounts: [
           {
             id: 'default',
@@ -195,7 +240,6 @@ void mountPage({
       };
     return {
       openPath: async () => ({ success: true }),
-      // Providers an account may move to; none of the same kind in these cases.
       maker: { listProviders: async () => ({ providers: [] }), usage: {
         getCodexRateLimits: async (providerId = 'openai'): Promise<MobileCodexRateLimitsResult> => ({
           providerId, account: { email: 'ac***@example.com', accountId: '…account', planType: 'pro' },
@@ -208,9 +252,21 @@ void mountPage({
       } },
       subscriptionAccounts: {
         onChanged: subscription('subscriptionAccounts'),
+        existingLogins: async () => ({ computer: 'Mac mini', candidates: ctx.case.startsWith('existing-login')
+          ? [{ identity: 'studio@example.com', plan: 'Pro', directory: '~/.claude-person', receipt: 'fixture' }] : [] }),
         command: async (command: SubscriptionAccountCommand) => {
+          if (command.action === 'add' && command.methodId === 'zai-browser') {
+            if (ctx.case === 'plugin-engine-login-failed') throw new Error('[SUBSCRIPTION_ACCOUNT_FAILED] plugin_login_failed');
+            if (ctx.case === 'plugin-engine-login-unconfirmed') throw new Error('[SUBSCRIPTION_ACCOUNT_FAILED] plugin_login_unconfirmed');
+          }
+          if (ctx.case === 'plugin-engine-invalid-key' && command.action === 'add')
+            throw new Error('[SUBSCRIPTION_ACCOUNT_FAILED] login_invalid_secret');
+          if (ctx.case === 'plugin-engine-retry' && command.action === 'read' && command.retryStatus === 'default') {
+            if (++retryCount === 2) view = { ...view, accounts: [{ ...view.accounts[0], status: 'ready' }] };
+          }
           if (ctx.case === 'error') throw new Error('Fixture read failure');
-          // The first read never lands, so the placeholder stays for the capture.
+          if (ctx.case === 'plugin-engine-quota-timeout' && command.action === 'read' && command.refreshUsageAccountId)
+            return new Promise<never>(() => {});
           if (ctx.case === 'loading' && command.action === 'read') return new Promise<never>(() => {});
           if (ctx.case === 'provider-auth-preview' && command.action === 'preview')
             return {
@@ -229,6 +285,8 @@ void mountPage({
             throw new Error(
               '[SUBSCRIPTION_CODEX_PROVIDER_AUTH] The active Codex provider does not expose a ChatGPT account',
             );
+          if (ctx.case === 'codex-login-unconfirmed' && command.action === 'login')
+            throw new Error('[SUBSCRIPTION_ACCOUNT_FAILED] codex_login_unconfirmed');
           if (ctx.case === 'identity-unknown' && command.action === 'login')
             throw new Error('[SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN] Account identity is unknown');
           if (command.action === 'configure')
@@ -244,6 +302,8 @@ void mountPage({
           else if (command.action === 'login') {
             view = { ...view, accounts: view.accounts.map(account => account.id === command.accountId
               ? { ...account, loginExpiresAt: new Date(now + 30 * 86_400_000).toISOString() } : account) };
+          } else if (command.action === 'reorder') {
+            view = { ...view, accounts: command.accountIds.map(id => view.accounts.find(account => account.id === id)!) };
           } else if (command.action !== 'read')
             throw new Error('Fixture does not authenticate real accounts');
           return view;
@@ -264,6 +324,7 @@ void mountPage({
           onCancel={() => undefined}
         />
       ) : (
+        ctx.case === 'plugin-engine-mismatch' ? <SubscriptionAccountsSection providerId={AGY_PROVIDER} providerName="Antigravity" /> :
         <Section
           codexPool={ctx.case.startsWith('codex') || ctx.case === 'narrow-weight' || ctx.case === 'provider-auth'}
           signedOut={ctx.case === 'empty'}

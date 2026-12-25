@@ -23,15 +23,12 @@ def log(*args) -> None:
 
 
 def main() -> None:
-    # 首次 RPC 前想拿上下文,可显式握手(call/emit_complete 也会自动握手)
     maker_client._client._ensure_started()
     ctx = maker_client._client.context
     log(f"schedule={ctx.get('scheduleName')} run={ctx.get('runId')} cwd={ctx.get('workingDir')}")
 
     summary: list[str] = []
 
-    # 能力按任务勾选授予,默认全拒。先自省(免授权)拿 granted,按需分支——
-    # 比盲调撞 CAPABILITY_DENIED 更清晰。
     granted = set(maker_client.host_capabilities()["granted"])
     log(f"granted={sorted(granted)}")
 
@@ -47,7 +44,6 @@ def main() -> None:
     else:
         summary.append("feishu skipped (not granted)")
 
-    # 结果文本会显示在自动化的运行历史里(截断保留 8KB)
     maker_client.emit_complete("; ".join(summary))
 
 

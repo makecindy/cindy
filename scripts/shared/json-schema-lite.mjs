@@ -1,22 +1,3 @@
-/**
- * JSON Schema draft-07 的**受限子集**校验器,零依赖。
- *
- * 为什么不用 ajv:本仓 scripts/ 一贯只用 node 内置模块(唯一例外是 ws)。ajv 目前能在
- * 根 node_modules 里解析到,但它只是别的包提升上来的传递依赖——把 CI 阻断门禁架在
- * 「碰巧被提升」的包上,lockfile 一变就会静默失效。
- *
- * 安全前提:**遇到不认识的关键字立即抛错**(compile 阶段),而不是忽略。
- * 子集校验器最危险的失败模式是「schema 写了约束、校验器看不懂、于是默默放行」——
- * 那正是本模块要解决的问题本身。宁可让加新关键字的人被迫来这里补实现。
- */
-
-/**
- * 本模块实现的关键字。不在此列的一律报错,详见文件头。
- *
- * 其中 $schema / $id / title / description 是纯注解,不产生约束;definitions 只被
- * $ref 解引用时用到。它们列在这里是为了让 assertSupported 放行,校验逻辑本身
- * 不需要看它们。
- */
 const SUPPORTED = new Set([
   '$schema',
   '$id',
@@ -36,14 +17,6 @@ const SUPPORTED = new Set([
   'definitions',
 ]);
 
-/**
- * 每个关键字的值必须是什么形状。
- *
- * 只查「关键字名认不认得」是不够的:形状写错时,校验器会以自己那套(而非 JSON Schema 的)
- * 方式去解释它,约束就变成了别的意思——这恰恰违背本模块「不静默忽略」的安全前提。
- * 典型的是 `type: ["string", "null"]`(draft-07 合法),本实现只支持字符串形态,
- * 拿数组去比对会永远不等,于是那条 type 约束在「看似生效」的外表下彻底失效。
- */
 const KEYWORD_SHAPE = {
   type: 'string',
   pattern: 'string',
@@ -61,13 +34,6 @@ const KEYWORD_SHAPE = {
   definitions: 'object',
 };
 
-/**
- * 值本身是一个 schema 的关键字。
- *
- * 这些位置允许 boolean schema(draft-07 里 `true` 恒通过、`false` 恒失败),
- * 所以不能按 'object' 死判——那会把合法的 `items: false` 误判成 schema 写错。
- * 其余关键字(type / required / …)仍按 KEYWORD_SHAPE 严格校验。
- */
 const SCHEMA_VALUED = new Set(['items', 'additionalProperties']);
 
 function shapeOf(value) {
@@ -76,7 +42,6 @@ function shapeOf(value) {
   return typeof value;
 }
 
-/** 递归检查 schema 自身只用了已实现的关键字,且每个关键字的值形状也在支持范围内。 */
 function assertSupported(node, path = '#') {
   if (node === true || node === false) return;
   if (typeof node !== 'object' || node === null) {
@@ -128,23 +93,12 @@ function typeOf(value) {
 }
 
 function matchesType(value, expected) {
-  // integer / number 单独判:typeOf 把整数报成 'integer',直接比对会让 `type: "number"`
-  // 拒掉整数值。
   if (expected === 'integer') return Number.isInteger(value);
   if (expected === 'number') return typeof value === 'number';
   return typeOf(value) === expected;
 }
 
-/**
- * 校验 value 是否符合 schema,返回错误信息数组(空数组＝通过)。
- * root 用于解析 `$ref`,只支持 `#/definitions/X` 这一种形态——够用,且不引入
- * 远程引用这类需要网络的能力。
- */
 function validateNode(value, schema, root, path, errors) {
-  // boolean schema 是合法 draft-07:true 恒通过,false 恒失败。
-  // assertSupported 已经放行它们,这里若不处理,`schema.$ref`/`schema.type` 全是 undefined,
-  // false 就被当成「无约束对象」——`items: false` 变成不检查,`oneOf` 里的 false 分支
-  // 甚至能算作唯一通过的分支,把本意「禁止一切」的约束翻转成「允许一切」。
   if (schema === true) return;
   if (schema === false) {
     errors.push(`${path}: schema 为 false,此处不允许任何值`);
@@ -171,9 +125,6 @@ function validateNode(value, schema, root, path, errors) {
 
   if (typeof value === 'string') {
     if (schema.pattern) {
-      // schema 里的 pattern 写坏时,new RegExp 会抛出去、整个校验流程中断,调用方拿不到
-      // 带 path 的可读错误(check-i18n-glossary 会直接崩栈而不是走 fail())。
-      // 转成普通校验错误,并明确指向是 schema 自身的问题而非数据的问题。
       let re;
       try {
         re = new RegExp(schema.pattern);
@@ -194,8 +145,6 @@ function validateNode(value, schema, root, path, errors) {
     if (schema.minItems !== undefined && value.length < schema.minItems) {
       errors.push(`${path}: 至少需要 ${schema.minItems} 项`);
     }
-    // 必须判 !== undefined:`items: false` 是合法 draft-07(禁止任何元素),
-    // 但它是 falsy,写 `if (schema.items)` 会把这条约束整个跳过。
     if (schema.items !== undefined) {
       value.forEach((item, i) => validateNode(item, schema.items, root, `${path}[${i}]`, errors));
     }
@@ -232,7 +181,6 @@ function validateNode(value, schema, root, path, errors) {
   }
 }
 
-/** 校验 data 是否符合 schema。返回人读错误信息数组,空数组＝通过。 */
 export function validateAgainstSchema(data, schema) {
   assertSupported(schema);
   const errors = [];

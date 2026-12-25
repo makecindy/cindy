@@ -42,7 +42,8 @@ export function Task({ sessionIdProp, compactToolbar }: { sessionIdProp?: string
   return <main className={`flex-1 h-full ${ctx.data.splitWidth ? 'min-w-0' : 'min-w-[400px]'}`} data-task-pane>
     <div ref={width.containerRef} className={`relative h-full w-full${width.isCompact ? ' chat-rail-compact' : ''}`} data-task-width>
       <MessageStream workingDir="" historyLoaded simplifiedBotConversation={Boolean(ctx.data.companion)} messages={messages.map(message => message.clientId === 'answer'
-        ? { ...message, content: ctx.data.textOnly ? textContent : ctx.data.shortTable ? `${content}\n\n${shortTable}` : content,
+        ? { ...message, content: typeof ctx.data.longWord === 'string' ? ctx.data.longWord
+            : ctx.data.textOnly ? textContent : ctx.data.shortTable ? `${content}\n\n${shortTable}` : content,
           ...(ctx.data.streaming ? { isStreaming: true, turnCompleted: false } : {}) }
         : message)} contentWidth={width.messageWidth}
         getContentWidth={width.getMessageWidth} bottomPadding={220} />
@@ -59,8 +60,6 @@ export function Task({ sessionIdProp, compactToolbar }: { sessionIdProp?: string
   </main>;
 }
 
-// The real layout engine owns the divider and pane widths. Only the unrelated
-// right-panel contents and sidebar navigation use synthetic read-only data.
 function ReferencePanel() {
   const width = usePanelWidth('right-tabs');
   return <aside style={{ width: width ?? '50%' }} className="h-full min-w-0 shrink-0 overflow-hidden border-l border-border bg-content-area" data-width-reference>

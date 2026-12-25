@@ -1,13 +1,3 @@
-// Verifies the toolbar screenshot IPC handler (`capture-screenshot`):
-//  - happy path: capturePage → clipboard.writeImage → {ok:true}
-//  - unknown / dead tab → [NOT_FOUND]
-//  - webview not hosted by the sender → [INVALID_PARAMS](防跨 renderer 抓图)
-//  - capturePage throws → [INTERNAL]
-//  - empty capture → [INTERNAL](不写空图进剪贴板)
-// And the browser-comment variant (`capture-screenshot-data`):
-//  - happy path: capturePage → toPNG bytes 返回、不碰剪贴板
-//  - 与 capture-screenshot 共用的安全门 / 空图错误路径
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => {
@@ -33,7 +23,6 @@ import {
 import { registerRsbBrowserBridgeIpc, _resetRsbBrowserBridgeIpcForTests } from '../ipc.js';
 import type { TabRegistry } from '../registry.js';
 
-/** 只实现 capture 路径会碰到的 registry 面;其余方法不会被调用。 */
 function fakeRegistry(overrides: { getWebContentsByTabId?: (tabId: string) => unknown }) {
   return {
     getWebContentsByTabId: overrides.getWebContentsByTabId ?? (() => null),
@@ -71,11 +60,12 @@ function getHandler(channel: string = RSB_BROWSER_BRIDGE_CAPTURE_SCREENSHOT_CHAN
   return fn;
 }
 
-function register(registry: TabRegistry) {
+function register(registry: TabRegistry, extra?: { captureTimeoutMs?: number }) {
   registerRsbBrowserBridgeIpc({
     registry,
     getHostWebContents: () => null,
     logger: logger(),
+    ...extra,
   });
 }
 
@@ -166,6 +156,55 @@ describe('capture-screenshot handler', () => {
     await expect(getHandler()(senderEvent, { tabId: 42 })).rejects.toThrow(
       /\[INVALID_PARAMS\]/,
     );
+  });
+
+  it('rejects with INTERNAL timeout when capturePage hangs', async () => {
+    vi.useFakeTimers();
+    try {
+      register(
+        fakeRegistry({
+          getWebContentsByTabId: () =>
+            fakeGuestWc({
+              hostId: 7,
+              capture: () => new Promise<FakeImage>(() => {}),
+            }),
+        }),
+        { captureTimeoutMs: 1000 },
+      );
+
+      const pending = Promise.resolve(getHandler()(senderEvent, { tabId: 't1' }));
+      const rejection = expect(pending).rejects.toThrow(/\[INTERNAL\] capturePage timed out/);
+      await vi.advanceTimersByTimeAsync(1000);
+      await rejection;
+      expect(clipboard.writeImage).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects immediately when target webContents is destroyed while capturePage is pending', async () => {
+    const listeners = new Map<string, Array<() => void>>();
+    const guest = {
+      hostWebContents: { id: 7 },
+      isDestroyed: () => false,
+      capturePage: () => new Promise<FakeImage>(() => {}),
+      once: (event: string, fn: () => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(fn);
+        listeners.set(event, list);
+      },
+      removeListener: (event: string, fn: () => void) => {
+        const list = listeners.get(event);
+        if (list) listeners.set(event, list.filter((f) => f !== fn));
+      },
+    };
+    register(fakeRegistry({ getWebContentsByTabId: () => guest }), { captureTimeoutMs: 60_000 });
+
+    const pending = Promise.resolve(getHandler()(senderEvent, { tabId: 't1' }));
+    const rejection = expect(pending).rejects.toThrow(/\[INTERNAL\] capturePage failed/);
+    for (const fn of listeners.get('destroyed') ?? []) fn();
+    await rejection;
+    expect(clipboard.writeImage).not.toHaveBeenCalled();
   });
 });
 

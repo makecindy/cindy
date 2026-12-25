@@ -4,7 +4,7 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult } from '../types.js';
 import { errorPayload, okPayload } from './_payload.js';
 import { stringArrayParam } from './_array-param.js';
-import type { QueuedMessageControlErrorCode } from './update_queued_message.js';
+import { REMOTE_WORKER_QUEUE_LIMIT, type QueuedMessageControlErrorCode } from './update_queued_message.js';
 import type { WorkerQueuedMessageEntry } from './get_worker_queue_status.js';
 
 export interface MergeQueuedMessagesDeps {
@@ -39,7 +39,7 @@ export function registerMergeQueuedMessagesTool(
   registry.register({
     name: 'merge_queued_messages',
     category: 'control',
-    description: DESCRIPTION,
+    description: DESCRIPTION + REMOTE_WORKER_QUEUE_LIMIT,
     inputShape: {
       worker_id: z
         .string()

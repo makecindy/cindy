@@ -1,18 +1,28 @@
 import type { Maker } from '@cindy/maker-core';
 import {
+  createBotBoundIdleReleaseCheck,
   createClaudeIdleReleaseWatcher,
   createIdleReleaseRuntimeClose,
   createOrdinaryIdleReleaseTaskCheck,
   DEFAULT_CODEX_IDLE_RELEASE_MINUTES,
+  DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES,
   ORDINARY_CLAUDE_TASK_SQL,
   ORDINARY_CODEX_TASK_SQL,
+  ORDINARY_PLUGIN_ENGINE_TASK_SQL,
+  type ClaudeIdleReleaseDeps,
 } from '../../../desktop/src/main/maker-ipc/claudeIdleReleaseWatcher.ts';
+import { hasPendingImSessionInput } from '../../../desktop/src/main/im/shared/orchestrator.ts';
 import {
   createPiIdleReleaseCandidateQueries,
   createPiIdleReleaseClose,
   createPiIdleReleaseWatcher,
   DEFAULT_PI_IDLE_RELEASE_MINUTES,
 } from '../../../desktop/src/main/maker-ipc/piIdleReleaseWatcher.ts';
+import {
+  createOrcaIdleReleaseWatcher,
+  createOrcaIdleReleaseWorkerStore,
+  createOrcaIdleRuntimeClose,
+} from '../../../desktop/src/main/maker-ipc/orcaIdleReleaseWatcher.ts';
 import {
   hasIdleReleaseQueuedWork,
   hasPendingIdleReleaseInput,
@@ -27,16 +37,6 @@ import { createLogger } from '../../../desktop/src/main/logger.ts';
 
 const log = createLogger('host-idle-release');
 
-/**
- * The desktop's idle-runtime release (register.ts: the Claude, Codex and Pi watchers) for one
- * owner's input runtime: ordinary local tasks idle for 30 minutes (Claude: the
- * claude-idle-release.json override in the profile root) release their runtime, and the next send
- * resumes the native session. Same watchers, same gates and the same send lock as the desktop.
- *
- * The desktop's facts arrive as ports: whether the turn is still settling (the desktop's
- * isSessionTurnPendingCompletion; the Host executor's running turn), whether an Agent interaction
- * is pending, and whether a credential switch waits for the task's turn to end.
- */
 export function createHostIdleRelease(deps: {
   coordinator: IdleReleaseInputCoordinator;
   getMaker(): Maker | null | undefined;
@@ -44,11 +44,14 @@ export function createHostIdleRelease(deps: {
   hasPendingInteraction(sessionId: string): boolean;
   hasPendingCredentialSwitch?(sessionId: string): boolean;
   readClaudeMinutes(): number;
-  /** Tests only: the clocks the watchers read (the desktop's performance.now and Date.now). */
+  automaticMemoryPressure?: ClaudeIdleReleaseDeps['memoryPressure'];
+  readOrcaWorkerIdleMinutes(): number | Promise<number>;
+  hasPendingOrcaWorkerReport(sessionId: string): boolean;
+  assertOrcaWriteAllowed(): void;
+  publishOrcaWorkerChanged(leadSessionId: string): void;
   clock?: { monotonic(): number; wall(): number };
 }) {
   const { coordinator } = deps;
-  const monotonic = deps.clock ? () => deps.clock!.monotonic() : () => performance.now();
   const wall = deps.clock ? () => deps.clock!.wall() : Date.now;
   const maker = () => {
     const current = deps.getMaker();
@@ -63,20 +66,26 @@ export function createHostIdleRelease(deps: {
   const hasPendingInput = (id: string) => hasPendingIdleReleaseInput(coordinator, id);
   const pendingCredentialSwitch = (id: string) => deps.hasPendingCredentialSwitch?.(id) === true;
   const close = createIdleReleaseRuntimeClose(makerPorts, withRehydrateCloseSuppressed);
+  const isHostBusyWithClaudeActivity = (id: string) => deps.isTurnPendingCompletion(id)
+    || deps.hasPendingInteraction(id)
+    || Boolean(getClaudeSessionBackgroundActivity(id))
+    || hasIdleReleaseQueuedWork(coordinator, id)
+    || pendingCredentialSwitch(id);
 
+  const isOrdinaryTask = (sql: string) => createOrdinaryIdleReleaseTaskCheck(getDbClient, sql);
+  const isBotBound = createBotBoundIdleReleaseCheck(getDbClient);
+  const hasInFlightBotInput = (id: string) => hasPendingImSessionInput(id);
   const claude = createClaudeIdleReleaseWatcher({
     listSessions, getSession,
     readMinutes: deps.readClaudeMinutes,
-    isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_CLAUDE_TASK_SQL),
+    isOrdinaryTask: isOrdinaryTask(ORDINARY_CLAUDE_TASK_SQL),
+    isBotBound,
     hasPendingInput,
-    isHostBusy: (id) => deps.isTurnPendingCompletion(id)
-      || deps.hasPendingInteraction(id)
-      || Boolean(getClaudeSessionBackgroundActivity(id))
-      || hasIdleReleaseQueuedWork(coordinator, id)
-      || pendingCredentialSwitch(id),
+    hasInFlightBotInput,
+    isHostBusy: isHostBusyWithClaudeActivity,
     withLock: withSendToSessionLock,
     close,
-    now: monotonic,
+    now: wall,
     released: (sessionId, idleMs) => log.info('claudeIdleWatcher: released idle runtime', { sessionId, idleMs }),
     warn: (message) => log.warn(message),
   });
@@ -84,16 +93,38 @@ export function createHostIdleRelease(deps: {
     agentKind: 'codex',
     listSessions, getSession,
     readMinutes: () => DEFAULT_CODEX_IDLE_RELEASE_MINUTES,
-    isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_CODEX_TASK_SQL),
+    memoryPressure: deps.automaticMemoryPressure,
+    isOrdinaryTask: isOrdinaryTask(ORDINARY_CODEX_TASK_SQL),
+    isBotBound,
     hasPendingInput,
+    hasInFlightBotInput,
     isHostBusy: (id) => deps.isTurnPendingCompletion(id)
       || deps.hasPendingInteraction(id)
       || hasIdleReleaseQueuedWork(coordinator, id)
       || pendingCredentialSwitch(id),
     withLock: withSendToSessionLock,
     close,
-    now: monotonic,
+    now: wall,
     released: (sessionId, idleMs) => log.info('codexIdleWatcher: released idle runtime', { sessionId, idleMs }),
+    warn: (message) => log.warn(message),
+  });
+  const pluginEngine = createClaudeIdleReleaseWatcher({
+    agentKind: 'acp',
+    listSessions, getSession,
+    readMinutes: () => DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES,
+    memoryPressure: deps.automaticMemoryPressure,
+    isOrdinaryTask: isOrdinaryTask(ORDINARY_PLUGIN_ENGINE_TASK_SQL),
+    isBotBound,
+    hasPendingInput,
+    hasInFlightBotInput,
+    isHostBusy: (id) => deps.isTurnPendingCompletion(id)
+      || deps.hasPendingInteraction(id)
+      || hasIdleReleaseQueuedWork(coordinator, id)
+      || pendingCredentialSwitch(id),
+    withLock: withSendToSessionLock,
+    close,
+    now: wall,
+    released: (sessionId, idleMs) => log.info('pluginEngineIdleWatcher: released idle runtime', { sessionId, idleMs }),
     warn: (message) => log.warn(message),
   });
   const pi = createPiIdleReleaseWatcher({
@@ -109,12 +140,42 @@ export function createHostIdleRelease(deps: {
     log,
   });
 
+  const orcaWorkerStore = createOrcaIdleReleaseWorkerStore(getDbClient);
+  const closeOrcaWorkerRuntime = createOrcaIdleRuntimeClose({
+    getSession: (id) => maker().getSession(id),
+    closeSessionIfCurrent: makerPorts.closeSessionIfCurrent,
+  }, withRehydrateCloseSuppressed);
+  const orca = createOrcaIdleReleaseWatcher({
+    readIdleReleaseMinutes: deps.readOrcaWorkerIdleMinutes,
+    listCandidates: orcaWorkerStore.listCandidates,
+    readCandidate: orcaWorkerStore.readCandidate,
+    getSession: (sessionId) => getSession(sessionId) ?? null,
+    withSessionLock: withSendToSessionLock,
+    hasPendingInput,
+    isHostBusy: (id) => isHostBusyWithClaudeActivity(id) || deps.hasPendingOrcaWorkerReport(id),
+    markReleased: async (candidate, releasedAt) => {
+      deps.assertOrcaWriteAllowed();
+      return await orcaWorkerStore.markReleased(candidate, releasedAt);
+    },
+    touchWorker: async (candidate, updatedAt) => {
+      deps.assertOrcaWriteAllowed();
+      await orcaWorkerStore.touchWorker(candidate, updatedAt);
+    },
+    closeSession: async (sessionId) => {
+      deps.assertOrcaWriteAllowed();
+      return await closeOrcaWorkerRuntime(sessionId);
+    },
+    broadcastWorkerChanged: deps.publishOrcaWorkerChanged,
+    now: wall,
+    timer: { setInterval, clearInterval },
+    log,
+  });
+
   return {
-    /** Starts the three watchers once this owner's agent runtime is ready. */
-    start() { pi.start(); claude.start(); codex.start(); },
-    /** Stops them before the owner's runtime is disposed (shutdown, sign-out, account switch). */
-    stop() { claude.stop(); codex.stop(); pi.stop(); },
-    /** One scan of each watcher, for tests. */
-    async scanNow() { await claude.scanNow(); await codex.scanNow(); await pi.scanNow(); },
+    start() { pi.start(); claude.start(); codex.start(); pluginEngine.start(); orca.start(); },
+    stop() { claude.stop(); codex.stop(); pluginEngine.stop(); pi.stop(); orca.stop(); },
+    async scanNow() {
+      await claude.scanNow(); await codex.scanNow(); await pluginEngine.scanNow(); await pi.scanNow(); await orca.scanNow();
+    },
   };
 }

@@ -12,6 +12,7 @@ const ipc = vi.hoisted(() => ({
   setLifecycleAnnouncement: vi.fn(),
   setSlackCommunications: vi.fn(),
   providerBindStart: vi.fn(),
+  setProviderEnabled: vi.fn(),
   providerBindCancel: vi.fn(),
   providerBindRevoke: vi.fn(),
   providerBindSelect: vi.fn(),
@@ -27,6 +28,12 @@ const ipc = vi.hoisted(() => ({
   setXCompanion: vi.fn(),
   imDefaultSettingsGet: vi.fn(),
   imDefaultSettingsReset: vi.fn(),
+  pluginMarketLookup: vi.fn(),
+}));
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock('react-router-dom', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-router-dom')>()),
+  useNavigate: () => navigate,
 }));
 const dialog = vi.hoisted(() => ({ confirm: vi.fn() }));
 const workspacePrefsEditor = vi.hoisted(() => ({ render: vi.fn() }));
@@ -38,7 +45,6 @@ vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => authUser.c
 const installedGhosts = vi.hoisted(() => ({ current: [] as unknown[] }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => installedGhosts.current }));
 
-/** Keep translation keys observable; unwrap the transport label so its actual status is testable. */
 const tCalls: Array<{ key: string; vars?: Record<string, unknown> }> = [];
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -97,7 +103,7 @@ vi.mock('../HookWorkspacePrefsEditor', () => ({
     imDefaults: null,
     applyPatch: vi.fn(),
   }),
-  WorkspacePrefsEditor: (props: { alias: string; maxVisibleModelRows?: number }) => {
+  WorkspacePrefsEditor: (props: { alias: string }) => {
     workspacePrefsEditor.render(props);
     return null;
   },
@@ -120,10 +126,11 @@ vi.mock('../TelegramBehaviorSettings', () => ({
 
 import { HookConnectionsSection } from '../HookConnectionsSection';
 import { SettingsSearchNavigationContext } from '../SettingsSearchNavigation';
+import { SettingsTargetProvider, type SettingsTargetApi } from '../settingsTarget';
+import { clearOrgImConnectIntent, requestOrgImConnect } from '../orgImConnectIntent';
 import { resolveSettingsSearchEntry } from '../settingsSearchCatalog';
 import { resetXUsageNoticeMemoryState } from '@/state/xUsageNotice';
 
-/** 渠道卡收起时内容卸载(Collapse), 交互前先点开对应卡的头部行。 */
 async function expandChannelCard(titleKey: RegExp) {
   fireEvent.click(await screen.findByRole('button', { name: titleKey }));
 }
@@ -132,6 +139,8 @@ const TELEGRAM_CARD = /settings\.tina\.prefs\.providerTelegram/;
 const X_CARD = /settings\.tina\.prefs\.providerX/;
 const FEISHU_CARD = /settings\.tina\.prefs\.providerFeishu/;
 const DISCORD_CARD = /settings\.tina\.prefs\.providerDiscord/;
+const WECOM_CARD = /settings\.tina\.prefs\.providerWecom/;
+const DINGTALK_CARD = /settings\.tina\.prefs\.providerDingtalk/;
 
 const BASE_HOOK: SlackHookView = {
   enabled: false,
@@ -184,14 +193,29 @@ const BASE_HOOK: SlackHookView = {
     defaultWorkspace: null,
     binding: null,
   },
+  wecom: {
+    enabled: false,
+    url: '',
+    status: 'disabled',
+    lastError: null,
+    available: false,
+    capabilityPending: false,
+    defaultWorkspace: null,
+    binding: null,
+  },
+  dingtalk: {
+    enabled: false,
+    url: '',
+    status: 'disabled',
+    lastError: null,
+    available: false,
+    capabilityPending: false,
+    defaultWorkspace: null,
+    binding: null,
+  },
 };
 
-// 原名 'HookConnectionsSection Telegram binding actions' —— 本 suite 现在同时覆盖
-// Telegram 绑定动作与 X 的用法告知/确认门, 名字得跟上, 否则失败用例的定位会误导人。
 describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () => {
-  // Unit regression: a live server socket is not a linked IM account. Exercise the
-  // real card through status pushes; existing action tests never revoked a live
-  // binding while leaving its transport connected.
   it.each(['telegram', 'x', 'feishu'] as const)('shows the %s account lifecycle without a false connected badge', async (provider) => {
     let pushStatus!: (view: SlackHookView) => void;
     ipc.onStatusChanged.mockImplementation((listener) => { pushStatus = listener; return () => {}; });
@@ -240,13 +264,13 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     );
   });
 
-  // Unit regression (#8481): resolve each rendered provider switch through the
-  // production catalog to its own card, rather than accepting the parent group.
-  it.each(['telegram', 'x', 'feishu', 'discord'])('binds the %s switch to its provider search target', async (provider) => {
+  it.each(['telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'])('binds the %s switch to its provider search target', async (provider) => {
     ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK,
       x: { ...BASE_HOOK.x, url: 'wss://x.example.test' },
       feishu: { ...BASE_HOOK.feishu, url: 'wss://feishu.example.test' },
       discord: { ...BASE_HOOK.discord, url: 'wss://telegram-hook.example.test/discord' },
+      wecom: { ...BASE_HOOK.wecom, url: 'wss://feishu-hook.example.test/wecom' },
+      dingtalk: { ...BASE_HOOK.dingtalk, url: 'wss://feishu-hook.example.test/dingtalk' },
     } });
     render(<HookConnectionsSection />);
     const toggle = await screen.findByRole('switch', { name: `settings.remoteControl.hook.${provider}.toggleAria` });
@@ -256,8 +280,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
   });
   beforeEach(() => {
     vi.clearAllMocks();
-    // X 用法确认门按 principalId 记账在 localStorage 里, 而 jsdom 的 localStorage
-    // 跨用例保留 —— 不清就会被前一条用例的记账吃掉, 后面的用例白绿。
     localStorage.clear();
     prefsReload.mockClear();
     tCalls.length = 0;
@@ -272,7 +294,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     ipc.cancelPendingBind.mockResolvedValue({ hook: BASE_HOOK });
     ipc.revokeTeam.mockResolvedValue({ hook: BASE_HOOK });
     ipc.openProviderAction.mockResolvedValue(undefined);
-    // 默认: 没有存量 global override(绝大多数设备) —— 收尾入口一次都不该露出来
     ipc.imDefaultSettingsGet.mockResolvedValue({ isCustomized: false, customizedKeys: [] });
     ipc.imDefaultSettingsReset.mockResolvedValue({ isCustomized: false, customizedKeys: [] });
     dialog.confirm.mockResolvedValue(true);
@@ -284,6 +305,7 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
         setLifecycleAnnouncement: ipc.setLifecycleAnnouncement,
         setSlackCommunications: ipc.setSlackCommunications,
         providerBindStart: ipc.providerBindStart,
+        setProviderEnabled: ipc.setProviderEnabled,
         providerBindCancel: ipc.providerBindCancel,
         providerBindRevoke: ipc.providerBindRevoke,
         providerBindSelect: ipc.providerBindSelect,
@@ -302,13 +324,12 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
       },
       openExternal: ipc.openExternal,
       showOpenDirectoryDialog: ipc.showOpenDirectoryDialog,
+      pluginMarket: { lookup: ipc.pluginMarketLookup },
     };
   });
 
   afterEach(() => cleanup());
 
-  // The real settings component must assign/revoke with the previously observed
-  // owner, and cancellation must not write (new companion entry, unit DOM).
   it('assigns and removes X without disconnecting the account', async () => {
     const unbound = { ...BASE_HOOK, x: { ...BASE_HOOK.x, url: 'wss://x.example.test' } };
     const bound = { ...unbound, x: { ...unbound.x, companionBotId: 'bot-fixture' } };
@@ -343,9 +364,23 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(ipc.setXCompanion).not.toHaveBeenCalled();
   });
 
-  // 规则: 所有官方机器人共用一套「项目与模型」, 不再每个机器人各配一遍。
-  // 生产入口: 设置页。可观察结果: 开了几个机器人, 项目区块都只出现一次(每个项目一个编辑行),
-  // 且不必展开任何一张渠道卡就能看到。最小失败输入: 同时开着两个渠道。tier: unit(jsdom)。
+  it('never leaks shared projects or pointer into companion mode even when official bots are enabled', async () => {
+    ipc.get.mockResolvedValue({
+      hook: {
+        ...BASE_HOOK,
+        enabled: true,
+        status: 'connected',
+        workspaces: { cindy: '/code/cindy' },
+        feishu: { ...BASE_HOOK.feishu, enabled: true, status: 'connected' },
+        x: { ...BASE_HOOK.x, url: 'wss://x.example.test', enabled: true, status: 'connected', companionBotId: null },
+      },
+    });
+    render(<HookConnectionsSection companion={{ id: 'bot-fixture', name: 'Fixture' }} />);
+    await screen.findByRole('button', { name: 'bots.channels.officialX.bind' });
+    expect(screen.queryByText('settings.remoteControl.hook.form.workspacesCardTitle')).toBeNull();
+    expect(screen.queryByText('settings.remoteControl.hook.form.sharedSettingsPointer')).toBeNull();
+  });
+
   it('项目与模型区块整页只有一处, 不随开启的机器人数量重复', async () => {
     ipc.get.mockResolvedValue({
       hook: {
@@ -370,9 +405,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect([...aliases].sort()).toEqual(['chat', 'cindy']);
   });
 
-  // User report 2026-11-17: an IM plugin already ran on these shared settings, but with no official
-  // bot turned on the block was hidden and nothing could be changed. Existing cases always had a bot
-  // on. Minimal inputs: no bot, then a declared but disabled plugin, then an enabled one. Unit (jsdom).
   it.each([
     ['no IM plugin', null, false],
     ['a disabled IM plugin', false, false],
@@ -420,9 +452,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     const row = { teamId: 'T1', teamName: 'Workspace', slackUserId: 'U1', slackUserName: 'tester', displaced: true, communicationsEnabled: enabled };
     const view: SlackHookView = { ...BASE_HOOK, enabled: true, status: 'connected', serverMultiTeam: true, serverSlackCommunications: true, bindings: [row] };
     ipc.get.mockResolvedValue({ hook: view });
-    // Unit regression (PR #8470 CI): an immediate IPC mock hid the interval
-    // between dispatch and completion. Exercise real controls while pending
-    // and after completion so the second action cannot race the first.
     let finishCommunications!: (result: { hook: SlackHookView }) => void;
     ipc.setSlackCommunications.mockReturnValue(new Promise<{ hook: SlackHookView }>((resolve) => {
       finishCommunications = resolve;
@@ -430,8 +459,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     render(<HookConnectionsSection />);
     await expandChannelCard(SLACK_CARD);
     const toggle = await screen.findByRole('switch', { name: 'settings.remoteControl.hook.multi.localCommunications' });
-    // Unit regression (#8481): a bound Slack workspace is absent from the
-    // provider-switch fixture above; its search binding must resolve to Slack.
     const entry = resolveSettingsSearchEntry('im-bot', toggle.getAttribute('data-setting-id'));
     expect(entry?.id).toBe('imBot.cindy.slack');
     expect(document.getElementById(entry!.targetId)?.contains(toggle)).toBe(true);
@@ -594,9 +621,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
   });
 
   it('hides the X and Feishu cards entirely while the endpoint manifest leaves their URLs empty', async () => {
-    // BASE_HOOK 的 x.url / feishu.url 为空且未启用/不可用 —— 端点清单缺失即灰度关闭,
-    // 设置页不得出现入口(providerCardState.visible 语义)。
-    // 这一条必须用空 url 的 BASE_HOOK 本体, 不能换成 xUnboundHook()。
     ipc.get.mockResolvedValue({ hook: BASE_HOOK });
 
     render(<HookConnectionsSection />);
@@ -606,8 +630,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(screen.queryByRole('button', { name: FEISHU_CARD })).toBeNull();
   });
 
-  // Store-app requirement: the ordinary link action stays available after binding;
-  // per-row actions carry that account's binding ID, including during another authorization.
   it('links through the existing action and targets each store account independently', async () => {
     const first: NonNullable<SlackHookView['feishu']['binding']> = {
       provider: 'feishu', state: 'confirmed', attemptId: null, bindingId: 'alice-binding',
@@ -655,17 +677,15 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(screen.getAllByText('settings.remoteControl.hook.feishu.status.failed').length).toBeGreaterThan(0);
   });
 
-  // Unit / owner request: known current computers hide the switch action, and
-  // server pushes update names/actions without a renderer-side fetch.
   it('shows the working computer per account and hides selection on this computer', async () => {
     const first: NonNullable<SlackHookView['feishu']['binding']> = {
       provider: 'feishu', state: 'confirmed', attemptId: null, bindingId: 'first', principalId: 'alice', principalName: 'Alice',
-      scopeId: 'cli_app', scopeName: 'Cindy', connectUrl: null, bindCode: null, expiresAt: null, reason: null, remediationUrl: null,
+      scopeId: 'cli_a000000000000001', scopeName: 'Cindy', connectUrl: null, bindCode: null, expiresAt: null, reason: null, remediationUrl: null,
       actions: ['select_device', 'revoke'], workingDevice: { name: 'My Mac', isCurrent: true },
     };
     const second = { ...first, bindingId: 'second', principalId: 'bob', principalName: 'Bob', workingDevice: { name: 'Office PC', isCurrent: false } };
     const hook: SlackHookView = { ...BASE_HOOK, feishu: { ...BASE_HOOK.feishu, enabled: true, available: true, status: 'connected', multiBindAvailable: true,
-      applications: [{ appId: 'cli_app', brand: 'feishu', appType: 'store', botName: 'Cindy', organization: null }], binding: first, bindings: [first, second] } };
+      applications: [{ appId: 'cli_a000000000000001', brand: 'feishu', appType: 'store', botName: 'Cindy', organization: null }], binding: first, bindings: [first, second] } };
     ipc.get.mockResolvedValue({ hook }); ipc.providerBindSelect.mockResolvedValue({ hook });
     const entry = resolveSettingsSearchEntry('im-bot', 'imBot.cindy.feishu.workingDevice');
     render(<SettingsSearchNavigationContext.Provider value={{ entry, activation: 1 }}><HookConnectionsSection /></SettingsSearchNavigationContext.Provider>);
@@ -688,7 +708,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(ipc.get).toHaveBeenCalledTimes(1);
   });
 
-  // Two configured bots need distinct authorization/open targets, with one shared editor.
   it('shows both bot names and sends link/open actions to the chosen application', async () => {
     authUser.current = { membershipKind: 'org', orgSlug: 'org-acme', orgName: 'Cindy organization' };
     const account: NonNullable<SlackHookView['feishu']['binding']> = {
@@ -708,8 +727,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     const entry = resolveSettingsSearchEntry('im-bot', 'imBot.cindy.feishu.workingDevice');
     render(<SettingsSearchNavigationContext.Provider value={{ entry, activation: 1 }}><HookConnectionsSection /></SettingsSearchNavigationContext.Provider>);
     await screen.findByText('Cindy Official'); expect(screen.getByText('Acme bot')).toBeTruthy();
-    // Regression / unit: render the real card with the server's organization slug.
-    // Existing fixtures used display names here and missed the internal ID leak.
     expect(screen.getByText('settings.remoteControl.hook.feishu.appType.self_built · Feishu Acme')).toBeTruthy();
     expect(screen.queryByText(/org-acme/)).toBeNull();
     expect(screen.queryByText(/Cindy organization/)).toBeNull();
@@ -748,9 +765,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(screen.queryByText(/Cindy organization/)).toBeNull();
   });
 
-  // Production UI / unit: the server allowlist is the only bot chooser source.
-  // Gap: old coverage had two bots with one already linked; this starts with two
-  // unlinked enterprise bots and no published store bot, then exposes the store.
   it('offers only allowed bots and keeps every first-link action scoped to its bot', async () => {
     const apps = [
       { appId: 'cli_org_a', brand: 'feishu' as const, appType: 'self_built' as const, botName: 'Acme bot', organization: 'Acme' },
@@ -779,7 +793,7 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     const hook: SlackHookView = { ...BASE_HOOK, feishu: { ...BASE_HOOK.feishu,
       enabled: true, available: true, status: 'connected', url: 'wss://feishu.example.test',
       binding: { provider: 'feishu', state: 'confirmed', attemptId: null, bindingId: 'local-feishu',
-        principalId: 'ou_user', principalName: 'Alice', scopeId: 'cli_app', scopeName: 'Cindy',
+        principalId: 'ou_user', principalName: 'Alice', scopeId: 'cli_a000000000000001', scopeName: 'Cindy',
         connectUrl: null, bindCode: null, expiresAt: null, reason: null, remediationUrl: null,
         actions: outcome === 'old-server' ? ['revoke'] : ['revoke', 'select_device'] },
     } };
@@ -837,10 +851,10 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
           bindingId: null,
           principalId: null,
           principalName: null,
-          scopeId: 'cli_app',
+          scopeId: 'cli_a000000000000001',
           scopeName: 'Cindy',
           connectUrl:
-            'https://accounts.feishu.cn/open-apis/authen/v1/authorize?client_id=cli_app&redirect_uri=https%3A%2F%2Fexample.test%2Fcb&state=st',
+            'https://accounts.feishu.cn/open-apis/authen/v1/authorize?client_id=cli_a000000000000001&redirect_uri=https%3A%2F%2Fexample.test%2Fcb&state=st',
           bindCode: '7KQ4-M2XD',
           expiresAt: Date.now() + 60_000,
           reason: null,
@@ -872,10 +886,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     await waitFor(() => expect(ipc.openProviderAction).toHaveBeenCalledWith('feishu', 'connect'));
   });
 
-  // 官方 Discord 只能靠关联码关联(私信给机器人或 /bind), 「添加到 Discord」只是添加应用。
-  // 生产入口: 真实 HookConnectionsSection + 状态推送; 可观察结果: 关联码与复制按钮排在动作行之前,
-  // 复制给出 Discord 自己的提示; 关联后收起行显示 Discord 账号, 动作按 binding.actions 渲染。
-  // 端点未下发时整张卡不出现(灰度开关)。tier: unit(jsdom)。
   it('Discord: 端点下发前不显示; 关联中醒目显示关联码, 关联后显示账号与动作', async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
@@ -918,10 +928,8 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     const card = within(document.getElementById('cindy-im-discord')!);
     const addApp = await card.findByRole('button', { name: 'settings.remoteControl.hook.discord.openApp' });
     const code = card.getByText('K7Q4-M2XD');
-    // 关联码是主路径: 排在「添加到 Discord」等动作之前。
     expect(code.compareDocumentPosition(addApp) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(card.getByText('settings.remoteControl.hook.discord.bindCode.hint')).toBeTruthy();
-    // 收起行摘要与展开区都给出「把关联码发给机器人」的引导。
     expect(card.getAllByText('settings.remoteControl.hook.discord.status.pending')).toHaveLength(2);
     fireEvent.click(card.getByRole('button', { name: 'settings.remoteControl.hook.discord.bindCode.copy' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('K7Q4-M2XD'));
@@ -943,8 +951,367 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(card.getByRole('button', { name: 'settings.remoteControl.hook.discord.unlink' })).toBeTruthy();
   });
 
+  it('企业微信(组织): 端点下发前不显示; 关联中只给关联码, 不出现任何链接按钮; 关联后只能解绑', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    let pushStatus!: (view: SlackHookView) => void;
+    ipc.onStatusChanged.mockImplementation((listener) => { pushStatus = listener; return () => {}; });
+    ipc.get.mockResolvedValue({ hook: BASE_HOOK });
+    render(<HookConnectionsSection />);
+    await screen.findByRole('switch', { name: 'settings.remoteControl.hook.telegram.toggleAria' });
+    expect(document.getElementById('cindy-im-wecom')).toBeNull();
+
+    const pendingBinding = {
+      provider: 'wecom' as const,
+      state: 'pending' as const,
+      attemptId: 'attempt-w1',
+      bindingId: null,
+      principalId: null,
+      principalName: null,
+      scopeId: 'aib-bot-1',
+      scopeName: 'Org',
+      connectUrl: null,
+      bindCode: 'K7Q4-M2XD',
+      expiresAt: Date.now() + 60_000,
+      reason: null,
+      remediationUrl: null,
+      actions: ['copy_bind_code', 'cancel'],
+    };
+    const wecomView = {
+      enabled: true,
+      url: 'wss://feishu-hook.example.test/wecom',
+      status: 'connected' as const,
+      lastError: null,
+      available: true,
+      capabilityPending: false,
+      defaultWorkspace: null,
+      binding: pendingBinding,
+    };
+    ipc.providerBindCancel.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: { ...wecomView, binding: null } } });
+    await act(async () => pushStatus({ ...BASE_HOOK, wecom: wecomView }));
+    await expandChannelCard(WECOM_CARD);
+    const card = within(document.getElementById('cindy-im-wecom')!);
+    const copyCode = await card.findByRole('button', { name: 'settings.remoteControl.hook.wecom.bindCode.copy' });
+    expect(card.getByText('K7Q4-M2XD')).toBeTruthy();
+    expect(card.getByText('settings.remoteControl.hook.wecom.bindCode.hint')).toBeTruthy();
+    expect(card.getAllByText('settings.remoteControl.hook.wecom.status.pending')).toHaveLength(2);
+    expect(card.queryByRole('button', { name: 'settings.remoteControl.hook.binding.copyLink' })).toBeNull();
+    expect(tCalls.some((call) => call.key.startsWith('settings.remoteControl.hook.wecom.openApp'))).toBe(false);
+    fireEvent.click(copyCode);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('K7Q4-M2XD'));
+    expect(toast.success).toHaveBeenCalledWith('settings.remoteControl.hook.wecom.bindCode.copied');
+    fireEvent.click(card.getByRole('button', { name: 'settings.remoteControl.hook.wecom.cancel' }));
+    await waitFor(() => expect(ipc.providerBindCancel).toHaveBeenCalledWith('wecom'));
+
+    await act(async () => pushStatus({ ...BASE_HOOK, wecom: { ...wecomView, binding: {
+      ...pendingBinding, state: 'confirmed', attemptId: null, bindingId: 'binding-w1',
+      principalId: 'member-1', principalName: null, bindCode: null, expiresAt: null, actions: ['revoke'],
+    } } }));
+    expect(card.queryByText('K7Q4-M2XD')).toBeNull();
+    expect(tCalls).toContainEqual({ key: 'settings.remoteControl.hook.wecom.status.confirmed', vars: { user: 'member-1', bot: 'Org' } });
+    expect(card.queryByRole('button', { name: 'settings.remoteControl.hook.wecom.openBot' })).toBeNull();
+    expect(card.queryByRole('button', { name: 'settings.remoteControl.hook.wecom.addToGroup' })).toBeNull();
+    fireEvent.click(card.getByRole('button', { name: 'settings.remoteControl.hook.wecom.unlink' }));
+    await waitFor(() => expect(ipc.providerBindRevoke).toHaveBeenCalledWith('wecom'));
+    expect(ipc.openProviderAction).not.toHaveBeenCalled();
+  });
+
   it.each([
-    // 组织成员找管理员配置; 个人账号没有组织管理员可找(PR #8947 review)。
+    ['org', 'org' as const, 'status.botNotConfigured'],
+    ['personal', 'personal' as const, 'status.personalAccount'],
+  ])('企业微信(组织): wecom_bot_not_configured 对 %s 账号给出可执行的说明', async (_label, membershipKind, statusKey) => {
+    authUser.current = { membershipKind };
+    ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: {
+      ...BASE_HOOK.wecom, enabled: true, url: 'wss://feishu-hook.example.test/wecom', status: 'connected', available: true,
+      binding: {
+        provider: 'wecom', state: 'failed', attemptId: null, bindingId: null, principalId: null, principalName: null,
+        scopeId: null, scopeName: null, connectUrl: null, bindCode: null, expiresAt: null,
+        reason: 'wecom_bot_not_configured', remediationUrl: null, actions: ['retry'],
+      },
+    } } });
+    render(<HookConnectionsSection />);
+    await expandChannelCard(WECOM_CARD);
+    const card = within(document.getElementById('cindy-im-wecom')!);
+    expect(await card.findByRole('button', { name: 'settings.remoteControl.hook.wecom.retry' })).toBeTruthy();
+    expect(card.getAllByText(`settings.remoteControl.hook.wecom.${statusKey}`)).toHaveLength(2);
+    expect(card.queryByText('settings.remoteControl.hook.wecom.status.failed')).toBeNull();
+  });
+
+  const officialWecomGhost = {
+    enabled: true,
+    dir: '/plugins/wecom',
+    namespace: null,
+    namespaceState: 'confirmed',
+    approval: { state: 'approved', revision: 'r1' },
+    publishingSource: { kind: 'public-market', pluginId: 'c7235187250e6de49ee15fda2' },
+    manifest: { id: 'wecom', name: 'WeCom', version: '1.1.0', settingsHtml: 'settings.html' },
+  };
+  const wecomOrgHook = { ...BASE_HOOK, wecom: { ...BASE_HOOK.wecom, url: 'wss://feishu-hook.example.test/wecom' } };
+
+  it('企业微信(组织): 卡片里一行打开已安装的官方企业微信插件设置页', async () => {
+    installedGhosts.current = [officialWecomGhost];
+    try {
+      ipc.get.mockResolvedValue({ hook: wecomOrgHook });
+      render(<HookConnectionsSection />);
+      await expandChannelCard(WECOM_CARD);
+      const card = within(document.getElementById('cindy-im-wecom')!);
+      expect(card.getByText('settings.remoteControl.hook.wecom.pluginLabel')).toBeTruthy();
+      fireEvent.click(await card.findByRole('button', { name: 'settings.remoteControl.hook.wecom.pluginOpen' }));
+      expect(navigate).toHaveBeenCalledWith('/plugins?ghost=wecom&section=settings&device=local');
+      expect(ipc.pluginMarketLookup).not.toHaveBeenCalled();
+    } finally { installedGhosts.current = []; }
+  });
+
+  it.each([
+    ['nothing installed', []],
+    ['only a local copy with the same id', [{ ...officialWecomGhost, namespace: 'local', publishingSource: { kind: 'local', source: 'manual' } }]],
+    ['an unrelated public plugin', [{ ...officialWecomGhost, manifest: { ...officialWecomGhost.manifest, id: 'wecom-helper' } }]],
+  ])('企业微信(组织): %s 时插件行打开官方企业微信插件的市场详情', async (_label, ghosts) => {
+    installedGhosts.current = ghosts;
+    ipc.pluginMarketLookup.mockResolvedValue({
+      items: [
+        { pluginId: 'git-copy', ghostId: 'wecom', namespace: null, scope: 'public', sourceType: 'git-market' },
+        { pluginId: 'c7235187250e6de49ee15fda2', ghostId: 'wecom', namespace: null, scope: 'public', sourceType: 'server' },
+      ],
+      unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
+    });
+    try {
+      ipc.get.mockResolvedValue({ hook: wecomOrgHook });
+      render(<HookConnectionsSection />);
+      await expandChannelCard(WECOM_CARD);
+      const card = within(document.getElementById('cindy-im-wecom')!);
+      fireEvent.click(await card.findByRole('button', { name: 'settings.remoteControl.hook.wecom.pluginOpen' }));
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/plugins?market=c7235187250e6de49ee15fda2'));
+      expect(ipc.pluginMarketLookup).toHaveBeenCalledWith(['wecom']);
+    } finally { installedGhosts.current = []; }
+  });
+
+  it('企业微信(组织): 远程电脑的设置页不显示本机插件行', async () => {
+    installedGhosts.current = [officialWecomGhost];
+    try {
+      ipc.get.mockResolvedValue({ hook: wecomOrgHook });
+      render(
+        <SettingsTargetProvider target={{ deviceId: 'remote-device', api: {
+          hookControl: window.electronAPI.hookControl,
+          telegramBot: {} as SettingsTargetApi['telegramBot'],
+          imDefaultSettingsGet: ipc.imDefaultSettingsGet,
+          showOpenDirectoryDialog: ipc.showOpenDirectoryDialog,
+        } }}>
+          <HookConnectionsSection />
+        </SettingsTargetProvider>,
+      );
+      await expandChannelCard(WECOM_CARD);
+      const card = within(document.getElementById('cindy-im-wecom')!);
+      expect(await card.findByRole('switch', { name: 'settings.remoteControl.hook.wecom.toggleAria' })).toBeTruthy();
+      expect(card.queryByText('settings.remoteControl.hook.wecom.pluginLabel')).toBeNull();
+      expect(card.queryByRole('button', { name: 'settings.remoteControl.hook.wecom.pluginOpen' })).toBeNull();
+    } finally { installedGhosts.current = []; }
+  });
+
+  describe('企业微信(组织): 从官方插件点「关联企业微信」跳来', () => {
+    const unlinked = {
+      ...wecomOrgHook.wecom,
+      enabled: true,
+      status: 'connected' as const,
+      available: true,
+      capabilityPending: false,
+      binding: null,
+    };
+    const pendingBinding = {
+      provider: 'wecom' as const, state: 'pending' as const, attemptId: 'attempt-w2', bindingId: null,
+      principalId: null, principalName: null, scopeId: 'aib-bot-1', scopeName: 'Org', connectUrl: null,
+      bindCode: 'Q4M2-XD7K', expiresAt: Date.now() + 60_000, reason: null, remediationUrl: null,
+      actions: ['copy_bind_code', 'cancel'],
+    };
+    const confirmedBinding = {
+      ...pendingBinding, state: 'confirmed' as const, attemptId: null, bindingId: 'binding-w2',
+      principalId: 'member-2', bindCode: null, expiresAt: null, actions: ['revoke'],
+    };
+    let writeText: ReturnType<typeof vi.fn>;
+    let pushStatus: (view: SlackHookView) => void;
+
+    beforeEach(() => {
+      writeText = vi.fn(async () => {});
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      ipc.onStatusChanged.mockImplementation((listener) => { pushStatus = listener; return () => {}; });
+    });
+    afterEach(() => clearOrgImConnectIntent('wecom'));
+
+    it('未关联: 自动生成关联码并复制, 只做一次', async () => {
+      ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: unlinked } });
+      ipc.providerBindStart.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: { ...unlinked, binding: pendingBinding } } });
+      requestOrgImConnect('wecom');
+      render(<HookConnectionsSection />);
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('Q4M2-XD7K'));
+      expect(ipc.providerBindStart).toHaveBeenCalledExactlyOnceWith('wecom');
+      expect(toast.success).toHaveBeenCalledWith('settings.remoteControl.hook.wecom.bindCode.copied');
+      expect(await screen.findByText('Q4M2-XD7K')).toBeTruthy();
+      await act(async () => pushStatus({ ...BASE_HOOK, wecom: unlinked }));
+      expect(ipc.providerBindStart).toHaveBeenCalledOnce();
+      expect(writeText).toHaveBeenCalledOnce();
+    });
+
+    it('开关关着: 先打开开关, 连上后再生成关联码', async () => {
+      const off = { ...unlinked, enabled: false, status: 'disabled' as const, available: false };
+      ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: off } });
+      ipc.setProviderEnabled.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: { ...off, enabled: true, status: 'connecting' } } });
+      ipc.providerBindStart.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: { ...unlinked, binding: pendingBinding } } });
+      requestOrgImConnect('wecom');
+      render(<HookConnectionsSection />);
+      await waitFor(() => expect(ipc.setProviderEnabled).toHaveBeenCalledWith('wecom', true));
+      expect(ipc.providerBindStart).not.toHaveBeenCalled();
+      await act(async () => pushStatus({ ...BASE_HOOK, wecom: unlinked }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('Q4M2-XD7K'));
+      expect(ipc.providerBindStart).toHaveBeenCalledExactlyOnceWith('wecom');
+    });
+
+    it('已关联: 不生成新关联码, 也不复制', async () => {
+      ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: { ...unlinked, binding: confirmedBinding } } });
+      requestOrgImConnect('wecom');
+      render(<HookConnectionsSection />);
+      expect(await screen.findByRole('switch', { name: 'settings.remoteControl.hook.wecom.toggleAria' })).toBeTruthy();
+      await act(async () => pushStatus({ ...BASE_HOOK, wecom: unlinked }));
+      expect(ipc.providerBindStart).not.toHaveBeenCalled();
+      expect(writeText).not.toHaveBeenCalled();
+    });
+
+    it('没有跳转意图时打开卡片不会自动生成关联码', async () => {
+      ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: unlinked } });
+      render(<HookConnectionsSection />);
+      expect(await screen.findByRole('switch', { name: 'settings.remoteControl.hook.wecom.toggleAria' })).toBeTruthy();
+      expect(ipc.providerBindStart).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('钉钉(组织)', () => {
+    const dingtalkOrgHook = { ...BASE_HOOK, dingtalk: { ...BASE_HOOK.dingtalk, url: 'wss://feishu-hook.example.test/dingtalk' } };
+    const unlinked = {
+      ...dingtalkOrgHook.dingtalk,
+      enabled: true,
+      status: 'connected' as const,
+      available: true,
+      capabilityPending: false,
+      binding: null,
+    };
+    const pendingBinding = {
+      provider: 'dingtalk' as const, state: 'pending' as const, attemptId: 'attempt-d1', bindingId: null,
+      principalId: null, principalName: null, scopeId: 'dingrobot1', scopeName: 'Org Robot', connectUrl: null,
+      bindCode: 'H3KD7QXA', expiresAt: Date.now() + 60_000, reason: null, remediationUrl: null,
+      actions: ['copy_bind_code', 'cancel'],
+    };
+    let writeText: ReturnType<typeof vi.fn>;
+    let pushStatus: (view: SlackHookView) => void;
+
+    beforeEach(() => {
+      writeText = vi.fn(async () => {});
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      ipc.onStatusChanged.mockImplementation((listener) => { pushStatus = listener; return () => {}; });
+    });
+    afterEach(() => {
+      clearOrgImConnectIntent('dingtalk');
+      installedGhosts.current = [];
+    });
+
+    it('端点下发前不显示; 关联中只给关联码, 不出现链接按钮; 关联后只能解绑', async () => {
+      ipc.get.mockResolvedValue({ hook: BASE_HOOK });
+      render(<HookConnectionsSection />);
+      await screen.findByRole('switch', { name: 'settings.remoteControl.hook.telegram.toggleAria' });
+      expect(document.getElementById('cindy-im-dingtalk')).toBeNull();
+
+      await act(async () => pushStatus({ ...BASE_HOOK, dingtalk: { ...unlinked, binding: pendingBinding } }));
+      await expandChannelCard(DINGTALK_CARD);
+      const card = within(document.getElementById('cindy-im-dingtalk')!);
+      const copyCode = await card.findByRole('button', { name: 'settings.remoteControl.hook.dingtalk.bindCode.copy' });
+      expect(card.getByText('H3KD7QXA')).toBeTruthy();
+      expect(card.getByText('settings.remoteControl.hook.dingtalk.bindCode.hint')).toBeTruthy();
+      expect(card.queryByRole('button', { name: 'settings.remoteControl.hook.binding.copyLink' })).toBeNull();
+      fireEvent.click(copyCode);
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('H3KD7QXA'));
+      expect(toast.success).toHaveBeenCalledWith('settings.remoteControl.hook.dingtalk.bindCode.copied');
+
+      await act(async () => pushStatus({ ...BASE_HOOK, dingtalk: { ...unlinked, binding: {
+        ...pendingBinding, state: 'confirmed', attemptId: null, bindingId: 'binding-d1',
+        principalId: 'staff-1', principalName: null, bindCode: null, expiresAt: null, actions: ['revoke'],
+      } } }));
+      expect(card.queryByText('H3KD7QXA')).toBeNull();
+      expect(tCalls).toContainEqual({ key: 'settings.remoteControl.hook.dingtalk.status.confirmed', vars: { user: 'staff-1', bot: 'Org Robot' } });
+      fireEvent.click(card.getByRole('button', { name: 'settings.remoteControl.hook.dingtalk.unlink' }));
+      await waitFor(() => expect(ipc.providerBindRevoke).toHaveBeenCalledWith('dingtalk'));
+      expect(ipc.openProviderAction).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['org', 'org' as const, 'status.botNotConfigured'],
+      ['personal', 'personal' as const, 'status.personalAccount'],
+    ])('dingtalk_bot_not_configured 对 %s 账号给出可执行的说明', async (_label, membershipKind, statusKey) => {
+      authUser.current = { membershipKind };
+      ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK, dingtalk: { ...unlinked, binding: {
+        ...pendingBinding, state: 'failed', attemptId: null, scopeId: null, scopeName: null, bindCode: null,
+        expiresAt: null, reason: 'dingtalk_bot_not_configured', actions: ['retry'],
+      } } } });
+      render(<HookConnectionsSection />);
+      await expandChannelCard(DINGTALK_CARD);
+      const card = within(document.getElementById('cindy-im-dingtalk')!);
+      expect(await card.findByRole('button', { name: 'settings.remoteControl.hook.dingtalk.retry' })).toBeTruthy();
+      expect(card.getAllByText(`settings.remoteControl.hook.dingtalk.${statusKey}`)).toHaveLength(2);
+      expect(card.queryByText('settings.remoteControl.hook.dingtalk.status.failed')).toBeNull();
+    });
+
+    it('卡片里一行打开官方钉钉插件, 未安装时去市场详情', async () => {
+      ipc.pluginMarketLookup.mockResolvedValue({
+        items: [
+          { pluginId: 'wecom-listing', ghostId: 'wecom', namespace: null, scope: 'public', sourceType: 'server' },
+          { pluginId: 'dingtalk-listing', ghostId: 'dingtalk', namespace: null, scope: 'public', sourceType: 'server' },
+        ],
+        unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
+      });
+      ipc.get.mockResolvedValue({ hook: dingtalkOrgHook });
+      render(<HookConnectionsSection />);
+      await expandChannelCard(DINGTALK_CARD);
+      const card = within(document.getElementById('cindy-im-dingtalk')!);
+      expect(card.getByText('settings.remoteControl.hook.dingtalk.pluginLabel')).toBeTruthy();
+      fireEvent.click(await card.findByRole('button', { name: 'settings.remoteControl.hook.dingtalk.pluginOpen' }));
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/plugins?market=dingtalk-listing'));
+      expect(ipc.pluginMarketLookup).toHaveBeenCalledWith(['dingtalk']);
+    });
+
+    it('从官方钉钉插件跳来且未关联: 先开开关, 连上后生成关联码并复制, 只做一次', async () => {
+      const off = { ...unlinked, enabled: false, status: 'disabled' as const, available: false };
+      ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK, dingtalk: off } });
+      ipc.setProviderEnabled.mockResolvedValue({ hook: { ...BASE_HOOK, dingtalk: { ...off, enabled: true, status: 'connecting' } } });
+      ipc.providerBindStart.mockResolvedValue({ hook: { ...BASE_HOOK, dingtalk: { ...unlinked, binding: pendingBinding } } });
+      requestOrgImConnect('dingtalk');
+      render(<HookConnectionsSection />);
+      await waitFor(() => expect(ipc.setProviderEnabled).toHaveBeenCalledWith('dingtalk', true));
+      expect(ipc.providerBindStart).not.toHaveBeenCalled();
+      await act(async () => pushStatus({ ...BASE_HOOK, dingtalk: unlinked }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('H3KD7QXA'));
+      expect(ipc.providerBindStart).toHaveBeenCalledExactlyOnceWith('dingtalk');
+      expect(toast.success).toHaveBeenCalledWith('settings.remoteControl.hook.dingtalk.bindCode.copied');
+      await act(async () => pushStatus({ ...BASE_HOOK, dingtalk: unlinked }));
+      expect(ipc.providerBindStart).toHaveBeenCalledOnce();
+      expect(ipc.setProviderEnabled).not.toHaveBeenCalledWith('wecom', true);
+    });
+
+    it('旧版 Host 的快照没有 dingtalk 字段时不渲染钉钉(组织)卡片', async () => {
+      const legacy: Partial<SlackHookView> = { ...BASE_HOOK };
+      delete legacy.dingtalk;
+      ipc.get.mockResolvedValue({ hook: legacy as SlackHookView });
+      render(<HookConnectionsSection />);
+      await screen.findByRole('switch', { name: 'settings.remoteControl.hook.telegram.toggleAria' });
+      expect(document.getElementById('cindy-im-dingtalk')).toBeNull();
+    });
+  });
+
+  it('旧版 Host 的快照没有 wecom 字段时不渲染企业微信(组织)卡片, 其余渠道照常', async () => {
+    const { wecom: _omitted, ...legacy } = BASE_HOOK;
+    ipc.get.mockResolvedValue({ hook: legacy as SlackHookView });
+    render(<HookConnectionsSection />);
+    await screen.findByRole('switch', { name: 'settings.remoteControl.hook.telegram.toggleAria' });
+    expect(document.getElementById('cindy-im-wecom')).toBeNull();
+  });
+
+  it.each([
     ['org', 'org' as const, 'unavailableHint', 'status.unavailable'],
     ['personal', 'personal' as const, 'unavailableHintPersonal', 'status.unavailablePersonal'],
   ])('explains why the Feishu bot is unavailable to a %s account when the server lacks provider:feishu', async (_label, membershipKind, hintKey, badgeKey) => {
@@ -1011,7 +1378,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(
       await screen.findByRole('button', { name: 'settings.remoteControl.hook.feishu.retry' }),
     ).toBeTruthy();
-    // 收起行摘要与展开区的结果行都说「机器人已更换」, 不出现「已关联到另一台设备」。
     expect(screen.getAllByText('settings.remoteControl.hook.feishu.status.appChanged')).toHaveLength(2);
     expect(screen.queryByText('settings.remoteControl.hook.feishu.status.superseded')).toBeNull();
   });
@@ -1104,7 +1470,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     );
     await waitFor(() => expect(ipc.openProviderAction).toHaveBeenCalledWith('x', 'provider'));
 
-    // X 无群概念: server 不会下发 add_to_group, 按钮为数据驱动, 不得凭空渲染。
     expect(
       screen.queryByRole('button', { name: 'settings.remoteControl.hook.x.addToGroup' }),
     ).toBeNull();
@@ -1423,7 +1788,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(ipc.setEnabled).toHaveBeenCalledTimes(1);
     expect(button).toHaveProperty('disabled', true);
     expect(button.getAttribute('aria-busy')).toBe('true');
-    // The button is disabled while the action is in flight, so it must not be focusable.
     button.focus();
     expect(document.activeElement).not.toBe(button);
     await act(async () => {
@@ -1628,8 +1992,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(ipc.setEnabled).not.toHaveBeenCalled();
   });
 
-  // The server may include the collided teamId in an add failure; that identity
-  // describes the conflict, not a request to pin the next OAuth flow to that team.
   it('re-runs the add flow instead of rebinding when an add attempt fails as already-bound', async () => {
     const alreadyBound = {
       state: 'failed' as const,
@@ -1678,9 +2040,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(ipc.setEnabled).not.toHaveBeenCalled();
   });
 
-  // An add attempt that ends denied/expired/failed also carries the collided
-  // teamId from the server reply; the retry must stay in the add flow so the
-  // user can pick a different workspace, not pin the OAuth page to that team.
   it('keeps the retry in the add flow when a terminal add state echoes a teamId', async () => {
     const deniedWithTeam = {
       state: 'denied' as const,
@@ -2049,7 +2408,7 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(ipc.providerBindRevoke).not.toHaveBeenCalled();
   });
 
-  it('官方 Telegram 卡不再有「新对话配置」, 行为与群设置在绑定后出现', async () => {
+  it('官方 Telegram 卡不再有「新对话配置」, 绑定后回应与引用设置收在「更多设置」里，隐藏群参与模式', async () => {
     ipc.get.mockResolvedValue({
       hook: {
         ...BASE_HOOK,
@@ -2078,15 +2437,13 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
 
     render(<HookConnectionsSection />);
     await expandChannelCard(TELEGRAM_CARD);
+    expect(screen.queryByTestId('telegram-behavior')).toBeNull();
+    fireEvent.click(screen.getByText('settings.imBot.sections.more').closest('button')!);
     expect(screen.getByTestId('telegram-behavior').getAttribute('data-binding-id')).toBe(
       'binding-settings',
     );
-    // 它与目录行的 agent/model/effort 是同一份配置的两个入口, 画成平级两套只会
-    // 让人以为可以分别设 —— global scope 仍是目录行的兜底, 只是不再有 UI 入口。
     expect(screen.queryByTestId('im-defaults-global')).toBeNull();
-    expect(screen.getByTestId('telegram-groups').getAttribute('data-binding-id')).toBe(
-      'binding-settings',
-    );
+    expect(screen.queryByTestId('telegram-groups')).toBeNull();
   });
 
   it('老服务端(无 behavior 能力)时不渲染行为/群设置, 也不回退出「新对话配置」', async () => {
@@ -2118,7 +2475,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
 
     render(<HookConnectionsSection />);
     await expandChannelCard(TELEGRAM_CARD);
-    // 卡确实展开了(目录区渲染出来了), 只是没有行为/群设置那两块
     expect(await screen.findAllByRole('radio')).not.toHaveLength(0);
     expect(screen.queryByTestId('telegram-behavior')).toBeNull();
     expect(screen.queryByTestId('telegram-groups')).toBeNull();
@@ -2223,9 +2579,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     }
   });
 
-  // 规则: 默认项目所有官方机器人共用一个(Telegram / 飞书 / X 都按它落任务)。
-  // 生产入口: 设置页的项目区块。可观察结果: 只有一组单选, 选中项就是共用的默认项目,
-  // 点另一行只发一次写入。tier: unit(jsdom)。
   it('默认项目是项目区块里唯一的一组单选, 各渠道卡里不再各有一个', async () => {
     const lane = {
       enabled: true,
@@ -2246,7 +2599,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     ipc.get.mockResolvedValue({ hook });
 
     render(<HookConnectionsSection />);
-    // 「对话」+ 一个真实项目
     const radios = await screen.findAllByRole('radio');
     expect(radios).toHaveLength(2);
     expect(radios[0].getAttribute('aria-checked')).toBe('true');
@@ -2260,7 +2612,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(ipc.setProviderDefaultWorkspace.mock.calls[0][1]).toBe('cindy');
   });
 
-  /** 目录清单 + 两条 provider lane 的 hook 视图(默认目录相关用例共用)。 */
   function hookWithWorkdirs(
     telegramDefault: string | null,
     opts: { telegramEnabled?: boolean } = {},
@@ -2284,26 +2635,19 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
   }
 
   it('方向键能在目录之间切换默认工作目录(roving tabIndex 之外还要能换项)', async () => {
-    // 只给 roving tabIndex 的话, 键盘用户 Tab 进组后其余项都是 tabIndex=-1,
-    // 没有方向键处理就再也切不动 —— 这一条锁住 WAI-ARIA radio group 的换项行为。
     ipc.get.mockResolvedValue({ hook: hookWithWorkdirs(null) });
     render(<HookConnectionsSection />);
     await expandChannelCard(TELEGRAM_CARD);
 
     const radios = await screen.findAllByRole('radio');
-    expect(radios).toHaveLength(3); // 对话 + cindy + blog
+    expect(radios).toHaveLength(3);
     radios[0].focus();
-    // 从 radio 自身派发(真实路径: 焦点在 radio 上按键), 事件冒泡到组容器。
     fireEvent.keyDown(radios[0], { key: 'ArrowDown' });
     await waitFor(() => expect(ipc.setProviderDefaultWorkspace).toHaveBeenCalledTimes(1));
     expect(ipc.setProviderDefaultWorkspace.mock.calls[0][1]).toBe('cindy');
-    // 焦点也要跟过去, 否则连按方向键只会在原处反复触发同一项
     expect(document.activeElement).toBe(radios[1]);
   });
 
-  // 规则(2026-11-13): 机器人可选的项目就是侧栏的本机项目, 设置页不再有单独的目录映射。
-  // 生产入口: 渠道卡里的项目区块。可观察结果: 列出的是项目名与目录(不可在此改名 / 删除),
-  // 「添加项目」把选中的文件夹交给 main 登记, 并用返回的清单刷新页面。
   it('项目区块列出侧栏项目且不可在此改名; 添加项目走 addProject 并刷新清单', async () => {
     ipc.get.mockResolvedValue({ hook: hookWithWorkdirs('cindy') });
     ipc.showOpenDirectoryDialog.mockResolvedValue({ canceled: false, path: '/code/new-project' });
@@ -2325,9 +2669,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(screen.queryByText('blog')).toBeNull();
   });
 
-  // 规则(2026-11-13): 旧版「新对话配置」留下的全局默认在升级时由 main 直接清掉, 设置页不再有
-  // 让用户自己「恢复默认」的提示。可观察结果: 即使读到的全局默认仍是改过的, 页面也不出现那条
-  // 提示与恢复按钮, 更不会代用户发起重置。最小失败输入: 读到一份改过的全局默认。tier: unit(jsdom)。
   it('设置页不再提示旧版全局默认, 也不从界面发起重置', async () => {
     ipc.get.mockResolvedValue({ hook: hookWithWorkdirs(null) });
     ipc.imDefaultSettingsGet.mockResolvedValue({
@@ -2343,13 +2684,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(ipc.imDefaultSettingsReset).not.toHaveBeenCalled();
   });
 
-  /**
-   * 「服务端已开放端点、但用户还没打开开关」的 X 卡 —— 评估阶段的真实形态。
-   *
-   * 不能直接用 BASE_HOOK: 它的 x.url 是空串, 而空端点会让整张卡不渲染
-   * (见上面「hides the X card entirely while the endpoint manifest leaves
-   * xHookWsUrl empty」那条), 于是用法与风险小节根本没有宿主。
-   */
   function xUnboundHook(): SlackHookView {
     return {
       ...BASE_HOOK,
@@ -2357,7 +2691,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     };
   }
 
-  /** confirmed 态的 X binding, 只有 principalId 不同(确认门按它记账)。 */
   function xConfirmedHook(principalId: string): SlackHookView {
     return {
       ...BASE_HOOK,
@@ -2390,8 +2723,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
   }
 
   it('用法与风险小节只出现在 X 卡: Telegram 是私密通道, 没有这条性质差异', async () => {
-    // X 的回复是一条**公开推文**, Slack / Telegram 不是 —— 这一节的存在理由就是
-    // 这个差异, 所以它不该跟着渲染进别的渠道卡。
     ipc.get.mockResolvedValue({ hook: xUnboundHook() });
     render(<HookConnectionsSection />);
     await expandChannelCard(X_CARD);
@@ -2407,15 +2738,10 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
   });
 
   it('说明区可选可复制: 弹窗根节点带 select-none, 不覆盖就复制不了 @askmycindy', async () => {
-    // 本组件也渲染进 ConfirmDialog, 而它的 Content 根节点带 select-none
-    // (confirm-dialog.tsx)。DESIGN.md §14.1 的判据是「用户会不会想复制它」——
-    // `@askmycindy` 与 `/delete` 是用户要**打进 X** 的字符串, 当然会
-    // (#1347 review 由 codex 指出 P2)。
     ipc.get.mockResolvedValue({ hook: xUnboundHook() });
     render(<HookConnectionsSection />);
     await expandChannelCard(X_CARD);
     const body = await screen.findByText('settings.remoteControl.hook.x.guide.usageBody');
-    // 三组共同的祖先就是 XUsageGuide 的根
     const root = body.closest('.select-text');
     expect(root, 'XUsageGuide 根节点必须带 select-text 覆盖弹窗的 select-none').not.toBeNull();
     expect(root?.textContent?.includes('settings.remoteControl.hook.x.guide.withdrawBody')).toBe(
@@ -2424,13 +2750,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
   });
 
   it('说明区没有任何小于 12px 的字号: 这是逐句阅读的正文, 不是辅助标签', async () => {
-    // DESIGN.md §3 把 Small(12px)定为 sans 的最小字号, 并对 Micro Label(10–13px)写明
-    // 「Auxiliary / non-reading labels only … Never used for body text or anything the
-    // user reads sentence-by-sentence」。这一节的正文既要逐句读、还要照着往 X 里打字
-    // (@askmycindy / delete 命令), 是正文而非标签(#1347 review 由 codex 指出 P2)。
-    //
-    // 刻意钉整个子树而不是单个 className: 初版只有 GuideBody 一处踩线, 但下一处新增的
-    // 说明同样会想「顺手用 text-11」—— 钉子树才拦得住第二次。
     ipc.get.mockResolvedValue({ hook: xUnboundHook() });
     render(<HookConnectionsSection />);
     await expandChannelCard(X_CARD);
@@ -2442,7 +2761,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     const tooSmall: string[] = [];
     for (const el of [root!, ...Array.from(root!.querySelectorAll('*'))]) {
       for (const cls of Array.from(el.classList)) {
-        // 本仓的字号既有 `text-11` 这种自定义档, 也有 `text-[11px]` 这种字面量
         const px = /^text-(\d+)$/.exec(cls)?.[1] ?? /^text-\[(\d+)px\]$/.exec(cls)?.[1];
         if (px !== undefined && Number(px) < 12) tooSmall.push(cls);
       }
@@ -2451,9 +2769,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
   });
 
   it('三组都在场, 且「默认工作目录」那条风险必须写出来', async () => {
-    // 「X 任务都落在默认工作目录、agent 能读写其中文件、结论会公开回帖」是
-    // 「回帖公开」的直接后果, 也是用户判断该不该把默认目录指到工作仓库的唯一依据
-    // (Dash 2026-08-02 明确要求写出来) —— 少了它这一节就等于没说清风险。
     ipc.get.mockResolvedValue({ hook: xUnboundHook() });
     render(<HookConnectionsSection />);
     await expandChannelCard(X_CARD);
@@ -2471,8 +2786,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
   });
 
   it('X 未启用、未绑定时小节照样显示: 评估阶段最需要看到风险', async () => {
-    // BASE_HOOK 的 x 是 enabled:false / available:false / binding:null。这一节刻意不跟
-    // 开关门控 —— 决定要不要打开的人才最需要读它。
     ipc.get.mockResolvedValue({ hook: xUnboundHook() });
     render(<HookConnectionsSection />);
     await expandChannelCard(X_CARD);
@@ -2489,7 +2802,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(dialog.confirm.mock.calls[0][0]).toMatchObject({
       title: 'settings.remoteControl.hook.x.guide.ackTitle',
       confirmText: 'settings.remoteControl.hook.x.guide.ackConfirm',
-      // 告知不该有「取消」这个出口 —— 它不是一个可选操作
       showCancel: false,
     });
   });
@@ -2504,7 +2816,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     ipc.get.mockResolvedValue({ hook: xConfirmedHook('x-user-1') });
     render(<HookConnectionsSection />);
     await expandChannelCard(X_CARD);
-    // 给 effect 一个真实的机会跑完再断言"没弹"
     await waitFor(() =>
       expect(screen.queryByText('settings.remoteControl.hook.x.guide.usageBody')).toBeTruthy(),
     );
@@ -2524,8 +2835,6 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
   });
 
   it('Esc / 点遮罩关掉不算已知晓: 下次仍然弹', async () => {
-    // confirm-dialog 在 Esc / 遮罩点击时 resolve 成 cancel(ok=false)。那种情况下
-    // 用户并没有读到告知, 记账就等于把风险悄悄咽掉了。
     dialog.confirm.mockResolvedValue(false);
     ipc.get.mockResolvedValue({ hook: xConfirmedHook('x-user-1') });
     render(<HookConnectionsSection />);

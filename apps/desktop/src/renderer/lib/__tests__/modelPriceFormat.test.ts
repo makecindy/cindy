@@ -105,7 +105,6 @@ describe('modelPriceFormat', () => {
       original: standard,
       discount: 0.5,
     });
-    // 缓存价也参与折算,所以明细四行都能给出划线原价。
     expect(
       presentation?.kind === 'priced'
         ? modelPriceDetailRows(presentation.current, presentation.original)

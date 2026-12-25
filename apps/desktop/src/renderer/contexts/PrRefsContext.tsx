@@ -1,32 +1,23 @@
-import { remotePrStatuses, prStatusQuery, redactSensitiveText } from '@cindy/maker-shared';
-/**
- * PrRefsContext — sidebar 会话列表的 PR 引用 / 状态共享缓存(session-git-pr-context)。
- *
- * 设计对标 WorktreeContext:provider 挂 App 顶层,mount 时一次 listAllPrRefs
- * 拉全表建 sessionId → refs 映射(只有出现过 PR 链接的会话才有行,体量小),
- * 之后靠 git-context:pr-refs-changed 推送对单个 session 增量刷新。
- * SessionItem 据此零 IPC 判断"这行有没有 PR"——没有的行不挂任何浮层。
- *
- * ⚠️ 订阅粒度(2026-08-13 review P1 重构;性能不变量,对齐 sessionAttentionStore):
- * context 只传**稳定的 store 引用**,数据变化经 listeners 通知、消费方用
- * useSyncExternalStore 按需取快照——refs 按 sessionId、状态按 prStatusKey,
- * 快照未变(引用/值相等)就不重渲染。此前把整张 Map 当 context value,任何一个
- * 会话的 refs/状态更新都会广播重渲染所有行(SessionItem 的 memo 挡不住 context),
- * 正是 SessionItem 头注明令禁止的"整张表订阅"。
- *   - usePrRefsForSession(sessionId):按会话精准订阅,bulk 加载时逐会话做
- *     内容比对保引用稳定,没变的行不醒。
- *   - usePrStatus(sessionId, key):单个 PR 徽标按会话+PR 键订阅。
- *   - usePrStatuses(sessionId):该会话的状态快照。状态按会话隔离,本机与
- *     device-link 不再抢同一把 PR 键。
- *
- * PR 状态(open/merged/...)是远端易变数据,不在启动期预取;main 侧本就有
- * 60s TTL + in-flight 去重;远程状态在相邻两次周期刷新之间合并重复触发。
- *
- * 引用补齐不变量:已注册消费者的会话,refs 不能只靠 listAllPrRefs 的 2000 行
- * 启动缓存。远程走 device-link list;本机 / SSH 走 listPrRefs(sessionId)。
- * 注册、周期刷新、聚焦刷新共用 refreshConsumer。空结果记 TTL,失败可重试。
- * 全表 merge 必须保住已按会话补到的本机 / SSH 结果,不能只 keep 远程簿记。
- */
+import {
+  isDeterministicRemoteRefusalError,
+  isScopedPeer,
+  isTransientPeerUnreachableError,
+  PR_REFS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+} from '@cindy/device-link';
+import {
+  parsePrRefsChangedPayload,
+  parsePushedPrStatusResult,
+  remotePrStatuses,
+  prStatusQuery,
+  orderSessionPrs,
+  redactSensitiveText,
+  type PrIdentity,
+} from '@cindy/maker-shared';
+import {
+  isDeviceUnresponsiveRemoteError,
+  isTransientRemoteError,
+} from '@cindy/maker-shared/device-link-contract';
 
 import {
   createContext,
@@ -43,6 +34,7 @@ import {
 import type { PrStatusResult, SessionPrRef } from '@/lib/gitContext.types';
 import {
   areAllTaskPrsMerged,
+  CHAT_LINK_HOVER_SESSION_BUCKET,
   prStatusKey,
   MAX_STATUS_BATCH,
   MAX_STATUS_QUERIES,
@@ -50,17 +42,68 @@ import {
   PR_STATUS_REFRESH_INTERVAL_MS,
 } from '@/lib/prStatus';
 import { useAuth } from '@/contexts/AuthContext';
+import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { isRemoteDeviceMarkedDisconnected } from '@/features/device-link/remoteProjectsStore';
+import { createRemotePrReadGate, isGitPermissionDenied, REMOTE_PR_REFS_CHANNEL } from '@/lib/remotePrReadGate';
 import { createDeviceLanes } from '@/lib/deviceLane';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
+import { getNativeWindowHidden, isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { createLogger } from '@/lib/logger';
+import { useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
+import { extractRemoteOptionalReadMiss } from '@/utils/ipcError';
+import {
+  computeExponentialBackoffMs,
+  createLocalPrRefsScheduler,
+  isDbWorkerQueueOverloadedError,
+  LOCAL_LIST_ALL_RETRY_BASE_MS,
+  LOCAL_LIST_ALL_RETRY_MAX_MS,
+} from './localPrRefsScheduler';
 
 const log = createLogger('PrRefsContext');
+const PR_REMOTE_FAILURE_BACKOFF_MAX_MS = 15 * 60_000;
+const MAX_REMOTE_BACKOFF_ENTRIES = 256;
+type RemotePeriodicOp = 'refs' | 'statuses';
+const REMOTE_PERIODIC_OPS: readonly RemotePeriodicOp[] = ['refs', 'statuses'];
+
+function remoteBackoffKey(scopeId: string, op: RemotePeriodicOp): string {
+  return `${scopeId}\0${op}`;
+}
+
+function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, limit = MAX_REMOTE_BACKOFF_ENTRIES): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function isDeviceLevelRemoteFailure(error: unknown): boolean {
+  if (
+    isTransientRemoteError(error) ||
+    isDeviceUnresponsiveRemoteError(error) ||
+    isDeterministicRemoteRefusalError(error) ||
+    isTransientPeerUnreachableError(error)
+  ) {
+    return true;
+  }
+  const text = error instanceof Error ? error.message : String(error ?? '');
+  return text.includes('PEER_RESET') || text.includes('RATE_LIMITED');
+}
+
+function logRemoteReadFailure(message: string, error: unknown, channel: string): void {
+  if (extractRemoteOptionalReadMiss(error, channel, { allowMissingHandler: false })) {
+    log.debug(message, 'channel unsupported by peer', channel);
+    return;
+  }
+  log.warn(message, redactSensitiveText(String(error)));
+}
 
 const EMPTY_REFS: SessionPrRef[] = [];
 const EMPTY_STATUSES: ReadonlyMap<string, PrStatusResult> = new Map();
 
-/** 同一会话的引用列表内容未变 → 复用旧数组引用(逐行订阅的快照比较基石)。 */
 function sameRefList(
   a: SessionPrRef[] | undefined,
   b: readonly SessionPrRef[],
@@ -78,46 +121,139 @@ function sameRefList(
   return true;
 }
 
-/** 同一 PR 的状态结果未变 → 保留旧对象引用(徽标按 key 订阅不醒)。
- *  小对象、量有界(可见徽标数),序列化比较足够便宜且对 shape 演进稳健。 */
 function sameStatus(a: PrStatusResult | undefined, b: PrStatusResult): boolean {
   return a !== undefined && JSON.stringify(a) === JSON.stringify(b);
 }
 
-/**
- * Provider 内部的可变缓存 + 订阅簇。listeners 在任何写入后统一通知,粒度由
- * 各 hook 的 getSnapshot 决定(useSyncExternalStore 按快照相等性裁剪重渲染)。
- */
 interface PrCacheStore {
   subscribe: (listener: () => void) => () => void;
   getRefs: (sessionId: string) => SessionPrRef[];
+  getRawRefs: (sessionId: string) => readonly SessionPrRef[];
   getStatus: (sessionId: string, key: string) => PrStatusResult | undefined;
-  /** 单会话状态快照(该会话未变时引用稳定)。 */
   getStatusesForSession: (sessionId: string) => ReadonlyMap<string, PrStatusResult>;
   getSuccessfulStatusesForSession: (sessionId: string) => ReadonlyMap<string, PrStatusResult>;
-  /** 本地全量加载:整表替换,但保住 keep 判定为真的既有条目(远程先到的)与未变引用。 */
+  getLocalAuthAlertSummary: (localSessionIds: ReadonlySet<string>) => {
+    github?: { reason: 'gh-missing' | 'gh-not-logged-in'; affectedPrCount: number };
+    gitlab?: {
+      reason: 'glab-not-logged-in';
+      affectedPrCount: number;
+      host?: string;
+      hosts?: string[];
+    };
+  };
   mergeLocalRefs: (
     grouped: Map<string, SessionPrRef[]>,
     keep: (sessionId: string) => boolean,
   ) => void;
-  /** 单会话 refs 覆盖(空列表 = 删除)。内容未变不通知。 */
   setSessionRefs: (sessionId: string, refs: readonly SessionPrRef[]) => void;
-  /** 批量落入指定会话的状态。同会话后写覆盖前写;跨会话互不干扰。 */
-  applyStatuses: (sessionId: string, results: readonly PrStatusResult[]) => void;
+  applyStatuses: (
+    sessionId: string,
+    results: readonly PrStatusResult[],
+    asOfPushSeq?: number | readonly number[],
+  ) => void;
+  getPushSeq: () => number;
+  applyPushedStatus: (
+    result: PrStatusResult,
+    matchesSession: (sessionId: string) => boolean,
+    includeHover?: boolean,
+  ) => void;
   hasRefreshError: (sessionId: string, channel?: 'refs' | 'statuses') => boolean;
   setRefreshError: (sessionId: string, channel: 'refs' | 'statuses', failed: boolean) => void;
   clearAll: () => void;
 }
 
+function taskStatusCandidates(store: PrCacheStore, sessionId: string): SessionPrRef[] {
+  const confirmed = store.getSuccessfulStatusesForSession(sessionId);
+  return store.getRefs(sessionId).filter((ref) => {
+    const status = confirmed.get(prStatusKey(ref));
+    return !(status?.ok && status.status === 'merged');
+  }).slice(0, MAX_TASK_STATUS_QUERIES);
+}
+
 function createPrCacheStore(): PrCacheStore {
   const refsBySession = new Map<string, SessionPrRef[]>();
+  const orderedSnapshots = new WeakMap<SessionPrRef[], {
+    statuses: ReadonlyMap<string, PrStatusResult>;
+    ordered: SessionPrRef[];
+  }>();
   const statusesBySession = new Map<string, Map<string, PrStatusResult>>();
   const statusSnapshots = new Map<string, ReadonlyMap<string, PrStatusResult>>();
   const successfulStatusSnapshots = new Map<string, ReadonlyMap<string, PrStatusResult>>();
   const refreshErrors = new Map<string, Set<'refs' | 'statuses'>>();
+  const lastPushSeq = new Map<string, number>();
+  const lastPushObservedAt = new Map<string, number>();
+  let pushSeq = 0;
   const listeners = new Set<() => void>();
   const notify = () => {
     for (const listener of listeners) listener();
+  };
+  const applyToSession = (
+    sessionId: string,
+    results: readonly PrStatusResult[],
+    opts?: { fromPush?: boolean; asOfPushSeq?: number | readonly number[] },
+  ): boolean => {
+    let map = statusesBySession.get(sessionId);
+    if (!map) {
+      map = new Map();
+      statusesBySession.set(sessionId, map);
+    }
+    let changed = false;
+    const applied: PrStatusResult[] = [];
+    for (let i = 0; i < results.length; i += 1) {
+      const result = results[i];
+      const key = prStatusKey(result);
+      const seqKey = `${sessionId}\0${key}`;
+      const prev = map.get(key);
+      if (opts?.fromPush) {
+        const prevPushObservedAt = lastPushObservedAt.get(seqKey);
+        if (
+          result.ok &&
+          typeof result.observedAt === 'number' &&
+          prevPushObservedAt !== undefined &&
+          result.observedAt < prevPushObservedAt
+        ) {
+          continue;
+        }
+        pushSeq += 1;
+        lastPushSeq.set(seqKey, pushSeq);
+        if (result.ok && typeof result.observedAt === 'number') {
+          lastPushObservedAt.set(seqKey, result.observedAt);
+        }
+      } else {
+        const readSeq =
+          typeof opts?.asOfPushSeq === 'number'
+            ? opts.asOfPushSeq
+            : opts?.asOfPushSeq?.[i];
+        if (readSeq !== undefined && (lastPushSeq.get(seqKey) ?? 0) > readSeq) continue;
+        if (
+          prev?.ok &&
+          result.ok &&
+          typeof prev.observedAt === 'number' &&
+          typeof result.observedAt === 'number' &&
+          result.observedAt < prev.observedAt
+        ) {
+          continue;
+        }
+      }
+      if (sameStatus(prev, result)) continue;
+      map.set(key, result);
+      applied.push(result);
+      changed = true;
+    }
+    if (!changed) return false;
+    const snapshot = new Map(map);
+    for (const [key, value] of map) {
+      if (key.startsWith('github:github.com/'))
+        snapshot.set(key.slice('github:github.com/'.length), value);
+    }
+    statusSnapshots.set(sessionId, snapshot);
+    const successful = new Map(successfulStatusSnapshots.get(sessionId));
+    for (const result of applied) {
+      if (result.ok) successful.set(prStatusKey(result), result);
+      else if (result.reason === 'not-found') successful.delete(prStatusKey(result));
+    }
+    successfulStatusSnapshots.set(sessionId, successful);
+    return true;
   };
   return {
     subscribe(listener) {
@@ -127,6 +263,19 @@ function createPrCacheStore(): PrCacheStore {
       };
     },
     getRefs(sessionId) {
+      const refs = refsBySession.get(sessionId);
+      if (!refs) return EMPTY_REFS;
+      const statuses = successfulStatusSnapshots.get(sessionId) ?? EMPTY_STATUSES;
+      const cached = orderedSnapshots.get(refs);
+      if (cached?.statuses === statuses) return cached.ordered;
+      const next = orderSessionPrs(refs, (ref) => ref, (ref) => statuses.get(prStatusKey(ref)));
+      const ordered = cached && next.every((ref, index) => cached.ordered[index] === ref)
+        ? cached.ordered
+        : next;
+      orderedSnapshots.set(refs, { statuses, ordered });
+      return ordered;
+    },
+    getRawRefs(sessionId) {
       return refsBySession.get(sessionId) ?? EMPTY_REFS;
     },
     getStatus(sessionId, key) {
@@ -140,16 +289,52 @@ function createPrCacheStore(): PrCacheStore {
     getSuccessfulStatusesForSession(sessionId) {
       return successfulStatusSnapshots.get(sessionId) ?? EMPTY_STATUSES;
     },
+    getLocalAuthAlertSummary(localSessionIds) {
+      const githubKeys = new Set<string>();
+      let githubReason: 'gh-missing' | 'gh-not-logged-in' | undefined;
+      const gitlabKeys = new Set<string>();
+      const gitlabHosts = new Set<string>();
+      for (const [sessionId, map] of statusesBySession) {
+        if (sessionId === CHAT_LINK_HOVER_SESSION_BUCKET) continue;
+        if (!localSessionIds.has(sessionId)) continue;
+        for (const [key, result] of map) {
+          if (result.ok) continue;
+          if (result.reason === 'gh-missing' || result.reason === 'gh-not-logged-in') {
+            githubKeys.add(key);
+            if (!githubReason || result.reason === 'gh-missing') githubReason = result.reason;
+          } else if (result.provider === 'gitlab' && result.authExpired === true) {
+            gitlabKeys.add(key);
+            const host = result.host?.trim().toLowerCase();
+            if (host) gitlabHosts.add(host);
+          }
+        }
+      }
+      const sortedGitlabHosts = [...gitlabHosts].sort();
+      return {
+        ...(githubReason && githubKeys.size > 0
+          ? { github: { reason: githubReason, affectedPrCount: githubKeys.size } }
+          : {}),
+        ...(gitlabKeys.size > 0
+          ? {
+              gitlab: {
+                reason: 'glab-not-logged-in' as const,
+                affectedPrCount: gitlabKeys.size,
+                ...(sortedGitlabHosts.length > 0
+                  ? { host: sortedGitlabHosts[0], hosts: sortedGitlabHosts }
+                  : {}),
+              },
+            }
+          : {}),
+      };
+    },
     mergeLocalRefs(grouped, keep) {
       let changed = false;
-      // 覆盖/新增本地条目(内容未变时保旧引用)。
       for (const [sessionId, refs] of grouped) {
         const prev = refsBySession.get(sessionId);
         if (sameRefList(prev, refs)) continue;
         refsBySession.set(sessionId, refs);
         changed = true;
       }
-      // 清掉既不在本次全量、也不该保留(非远程簿记)的旧条目。
       for (const sessionId of [...refsBySession.keys()]) {
         if (grouped.has(sessionId) || keep(sessionId)) continue;
         refsBySession.delete(sessionId);
@@ -168,37 +353,28 @@ function createPrCacheStore(): PrCacheStore {
       refsBySession.set(sessionId, [...refs]);
       notify();
     },
-    applyStatuses(sessionId, results) {
-      let map = statusesBySession.get(sessionId);
-      if (!map) {
-        map = new Map();
-        statusesBySession.set(sessionId, map);
+    applyStatuses(sessionId, results, asOfPushSeq) {
+      if (applyToSession(sessionId, results, { asOfPushSeq })) notify();
+    },
+    getPushSeq() {
+      return pushSeq;
+    },
+    applyPushedStatus(result, matchesSession, includeHover = true) {
+      const key = prStatusKey(result);
+      let anyChanged = false;
+      for (const [sessionId, refs] of refsBySession) {
+        if (!matchesSession(sessionId)) continue;
+        if (!refs.some((ref) => prStatusKey(ref) === key)) continue;
+        if (applyToSession(sessionId, [result], { fromPush: true })) anyChanged = true;
       }
-      let changed = false;
-      for (const result of results) {
-        const key = prStatusKey(result);
-        const prev = map.get(key);
-        if (sameStatus(prev, result)) continue;
-        map.set(key, result);
-        changed = true;
+      if (
+        includeHover &&
+        statusesBySession.get(CHAT_LINK_HOVER_SESSION_BUCKET)?.has(key) &&
+        applyToSession(CHAT_LINK_HOVER_SESSION_BUCKET, [result], { fromPush: true })
+      ) {
+        anyChanged = true;
       }
-      if (!changed) return;
-      const snapshot = new Map(map);
-      // Published GitHub card slots use owner/repo#N. Keep that read alias; MR keys never alias.
-      for (const [key, value] of map) {
-        if (key.startsWith('github:github.com/'))
-          snapshot.set(key.slice('github:github.com/'.length), value);
-      }
-      statusSnapshots.set(sessionId, snapshot);
-      const successful = new Map(successfulStatusSnapshots.get(sessionId));
-      for (const result of results) {
-        if (result.ok) successful.set(prStatusKey(result), result);
-        // A definitive missing/inaccessible PR invalidates its previous success,
-        // including after consumer remount or a later transient failure.
-        else if (result.reason === 'not-found') successful.delete(prStatusKey(result));
-      }
-      successfulStatusSnapshots.set(sessionId, successful);
-      notify();
+      if (anyChanged) notify();
     },
     hasRefreshError(sessionId, channel) {
       const errors = refreshErrors.get(sessionId);
@@ -214,9 +390,17 @@ function createPrCacheStore(): PrCacheStore {
       notify();
     },
     clearAll() {
-      if (refsBySession.size === 0 && statusesBySession.size === 0 && refreshErrors.size === 0)
+      if (
+        refsBySession.size === 0 &&
+        statusesBySession.size === 0 &&
+        refreshErrors.size === 0 &&
+        lastPushSeq.size === 0 &&
+        lastPushObservedAt.size === 0
+      )
         return;
       refreshErrors.clear();
+      lastPushSeq.clear();
+      lastPushObservedAt.clear();
       refsBySession.clear();
       statusesBySession.clear();
       statusSnapshots.clear();
@@ -226,41 +410,31 @@ function createPrCacheStore(): PrCacheStore {
   };
 }
 
-/** Provider 外(测试等)兜底:惰性 store,永远空、永远不通知。 */
 const INERT_STORE = createPrCacheStore();
 const PrStoreContext = createContext<PrCacheStore>(INERT_STORE);
 
-/**
- * 行级动作 context——value 恒定(回调身份稳定,无状态字段),SessionItem /
- * SessionCard 可以安全订阅而不被 statuses 更新连带重渲染(文件头性能边界)。
- * device-link 远程会话的 PR 引用不在本地 db(listAllPrRefs 看不见它们),
- * 由渲染中的行按需经远程通道补拉,落进同一张 refs 缓存。
- */
+export type PrStatusSource = Pick<PrCacheStore, 'getRawRefs' | 'getSuccessfulStatusesForSession' | 'subscribe'>;
+
 interface PrActionsContextValue {
-  /**
-   * 行级注册:声明「这一行正在展示 PR 信息」(SessionItem / SessionCard 在
-   * 勾选 pr 且行渲染时调用,返回注销函数挂 effect cleanup)。注册即触发一次
-   * 拉取,此后 Provider 以与聊天顶栏同一节拍(PR_STATUS_REFRESH_INTERVAL_MS)
-   * + 窗口聚焦统一刷新全部已注册会话——首查失败(device-link 慢/断、gh 限流、
-   * token 未就绪)由下个周期自愈,对齐顶栏行为,不再"拉一次定终身"。
-   *
-   * 远程(device-link)会话:引用经白名单通道 git-context:pr-refs:list 补拉
-   * (成功后不重复;失败随周期重试),并登记 sessionId→deviceId,状态查询自动
-   * 走 git-context:pr-status 远程路由。注册数被列表 collapse 上限约束,main /
-   * 被控端各有 60s TTL,周期刷新的实际开销有界。
-   */
+  statusSource: PrStatusSource;
+  trackScopedSession: (sessionId: string) => () => void;
   registerPrConsumer: (sessionId: string, deviceId?: string) => () => void;
-  /** tip 打开时按需拉该会话前几条 PR 的状态(共享缓存,重复调用便宜)。 */
   fetchStatusesForSession: (sessionId: string) => void;
-  /** A task update invalidates only its remote association list, including an in-flight read. */
+  ensurePrStatus: (sessionId: string, ref: PrIdentity, deviceId?: string) => () => void;
   invalidateRemotePrRefs: (sessionId: string) => void;
 }
 
 const PrActionsContext = createContext<PrActionsContextValue>({
+  statusSource: INERT_STORE,
+  trackScopedSession: () => () => undefined,
   registerPrConsumer: () => () => undefined,
   fetchStatusesForSession: () => undefined,
+  ensurePrStatus: () => () => undefined,
   invalidateRemotePrRefs: () => undefined,
 });
+
+const HOVER_STATUS_TTL_MS = 60_000;
+const MAX_REMOTE_DEVICE_STATUS_CACHE = 500;
 
 function groupBySession(rows: SessionPrRef[]): Map<string, SessionPrRef[]> {
   const map = new Map<string, SessionPrRef[]>();
@@ -269,117 +443,323 @@ function groupBySession(rows: SessionPrRef[]): Map<string, SessionPrRef[]> {
     if (list) list.push(row);
     else map.set(row.sessionId, [row]);
   }
-  return map; // listAllPrRefs 已按 lastSeenAt 降序,组内顺序天然正确
+  return map;
 }
 
 export function PrRefsProvider({ children }: { children: ReactNode }) {
-  // 同进程切换 data owner → 另一份本地 db。云账号和本地模式都以 owner id
-  // 为 key 重跑，先清旧缓存，再从新 owner 的库重新全量加载。
   const { dataOwnerId } = useAuth();
+  const waitingForAssignment = useIsSecondaryWindowWaitingForAssignment();
   const storeRef = useRef<PrCacheStore | null>(null);
   if (storeRef.current === null) storeRef.current = createPrCacheStore();
   const store = storeRef.current;
-  // owner 代数:owner 切换时自增。异步闭包(远程隧道 / GitHub 查询)在发起时
-  // 捕获当时代数,回来后对不上就整体丢弃——否则旧账号的响应会回写进新账号的
-  // 共享缓存(2026-08-13 review P1:此前只清 Map,不隔离在飞请求)。
   const ownerGenRef = useRef(0);
-  // 在飞去重表:sessionId → 发起时代数(main 侧有 60s 缓存,这里不做 TTL)。
-  // 记代数而非裸集合(2026-08-13 复核 P1):只有**同代**在飞才挡新请求——旧代
-  // 请求可能要等到超时(远程默认 ~30s)才 settle,裸集合会让新 owner 的首查被
-  // 旧 owner 的尸体挡住;finally 释放也按代数身份匹配,旧请求 settle 不误删新
-  // 请求刚登记的标记。
   const inFlightSessions = useRef(new Map<string, number>());
-  // 远程会话引用拉取:在飞去重(同上,带代数)+ 上次**成功**时间戳(TTL 门)。
-  // 空结果不是终态——远端没有 pr-refs-changed 推送,被控端后来新增的 PR 只能靠
-  // 周期重查发现;失败不写时间戳,下一次触发(interval / 聚焦 / 行重挂载)立即重试。
-  // (2026-08-12 实机教训:此前用"已拉取过"永久集合兼任在飞守卫,一次空结果或
-  // 时序竞态就让该会话永远静默,置顶重挂载也救不回来。)
   const remoteRefsInFlight = useRef(new Map<string, number>());
   const remoteRefsFetchedAt = useRef(new Map<string, number>());
   const remoteRefsInvalidated = useRef(new Set<string>());
-  // 本机 / SSH 引用按会话回退:listAllPrRefs 有 2000 行上限,截断后的会话
-  // 不会出现在启动缓存里。已注册消费者必须能走 listPrRefs(sessionId) 补齐,
-  // 与远程 fetchRefsForRemoteSession 对称(2026-08-13 review P1)。
-  const localRefsInFlight = useRef(new Map<string, number>());
-  const localRefsFetchedAt = useRef(new Map<string, number>());
-  // 只保留本轮的确定结果，供聚焦、悬停与短时间重挂载复用。定时刷新先清除记录，
-  // 所以慢请求不会推迟下一轮；同一轮仍按账号代数、目标电脑和 PR 键隔离。
+  const remoteDevicePeriodicBackoff = useRef(
+    new Map<string, { failures: number; retryAt: number }>(),
+  );
+  const remoteSessionPeriodicBackoff = useRef(
+    new Map<string, { failures: number; retryAt: number }>(),
+  );
+  const remotePeriodicProbeCursor = useRef(
+    new Map<string, { offset: number; lastTick: number }>(),
+  );
+  const periodicTickRef = useRef(0);
+  const isProviderMountedRef = useRef(true);
+  const waitingForAssignmentRef = useRef(waitingForAssignment);
+  waitingForAssignmentRef.current = waitingForAssignment;
+  const nativeWindowHiddenRef = useRef<boolean | undefined>(getNativeWindowHidden());
+  const listAllControlRef = useRef<{ pause: () => void; resume: () => void } | null>(null);
+  const fetchStatusesForRefsRef = useRef<
+    (sessionId: string, periodic?: boolean) => void
+  >(() => undefined);
+  const hoverStatusInFlight = useRef(new Map<string, number>());
+  const hoverStatusFetchedAt = useRef(new Map<string, number>());
+  const hoverWatchers = useRef(new Map<string, number>());
   const remoteStatusesFetched = useRef(
     new Map<string, { gen: number; deviceId: string; startedAt: number; keys: ReadonlySet<string> }>(),
   );
+  const remotePushSeqRef = useRef(0);
+  const remotePushSeqByKeyRef = useRef(new Map<string, number>());
+  const remotePushObservedAtByKeyRef = useRef(new Map<string, number>());
+  const remoteDeviceStatusCache = useRef(
+    new Map<
+      string,
+      Map<
+        string,
+        {
+          gen: number;
+          startedAt: number;
+          pushSeq: number;
+          storePushSeq: number;
+          sourceSessionId: string;
+          result: PrStatusResult;
+        }
+      >
+    >(),
+  );
   const remoteDeviceBySession = useRef(new Map<string, string>());
-  // Background PR reads to one remote computer run one at a time (see deviceLane).
-  // Recheck owner and consumers inside each queued callback, including provider subreads.
+  const [gate] = useState(createRemotePrReadGate);
   const [remoteLanes] = useState(createDeviceLanes);
-  // 正在展示 PR 信息的会话(sessionId → {deviceId?, count})。顶栏(打开的会话)
-  // 与侧栏行(勾选 pr)都注册到这里;引用计数支持同一会话多处并存。refs 异步
-  // 到位(全量加载 / 远程补拉 / 引用变化推送)后,对注册中的会话立即补状态查询。
   const prConsumers = useRef(new Map<string, { deviceId?: string; count: number }>());
 
-  // owner 边界判定:首挂载**不清**——React 子 effect 先于父 effect 运行,行组件的
-  // 注册与远程簿记(remoteDeviceBySession 等)此时已写入,首挂载清空会把它们连同
-  // 全量加载的合并保护一起打掉(实测:状态查询错落到本地路径)。只有 owner 真正
-  // 切换(上一个值存在且不同)才需要丢弃上一账号的缓存。
+  const isWindowCurrentlyHidden = useRef(() => {
+    if (
+      typeof document !== 'undefined' &&
+      (document.hidden || document.visibilityState === 'hidden')
+    ) {
+      return true;
+    }
+    return Boolean(nativeWindowHiddenRef.current ?? isWindowHidden());
+  }).current;
+
+  const [localRefsScheduler] = useState(() =>
+    createLocalPrRefsScheduler({
+      getOwnerGen: () => ownerGenRef.current,
+      isActive: () => isProviderMountedRef.current && !waitingForAssignmentRef.current,
+      isWindowHidden: () => isWindowCurrentlyHidden(),
+      isWindowFocused: () => typeof document === 'undefined' || document.hasFocus(),
+      isScoped: (sessionId) => gate.isScoped(sessionId),
+      hasLocalConsumer: (sessionId) => {
+        const consumer = prConsumers.current.get(sessionId);
+        return Boolean(consumer && !consumer.deviceId);
+      },
+      hasCachedRefs: (sessionId) => store.getRefs(sessionId).length > 0,
+      hasRefreshError: (sessionId) => store.hasRefreshError(sessionId, 'refs'),
+      listPrRefs: (sessionId) => window.electronAPI.gitContext.listPrRefs(sessionId),
+      onSuccess: (sessionId, refs, periodic) => {
+        store.setRefreshError(sessionId, 'refs', false);
+        store.setSessionRefs(sessionId, refs);
+        if (refs.length > 0 && prConsumers.current.has(sessionId)) {
+          fetchStatusesForRefsRef.current(sessionId, periodic);
+        }
+      },
+      onError: (sessionId, err, fromPush) => {
+        store.setRefreshError(sessionId, 'refs', true);
+        log.warn(fromPush ? 'pr refs refresh failed' : 'local pr refs fetch failed', String(err));
+      },
+    }),
+  );
+
+  useEffect(() => {
+    isProviderMountedRef.current = true;
+    return () => {
+      isProviderMountedRef.current = false;
+      localRefsScheduler.dispose();
+    };
+  }, [localRefsScheduler]);
+
+  const canRunRemoteRead = useRef((periodic: boolean) => {
+    if (!isProviderMountedRef.current || waitingForAssignmentRef.current) return false;
+    if (isWindowCurrentlyHidden()) return false;
+    if (periodic && typeof document !== 'undefined' && !document.hasFocus()) return false;
+    return true;
+  }).current;
+
+  const isRemotePeriodicBackedOff = useRef(
+    (deviceId: string, sessionId: string, op: RemotePeriodicOp) => {
+      const now = Date.now();
+      const deviceEntry = remoteDevicePeriodicBackoff.current.get(remoteBackoffKey(deviceId, op));
+      if (deviceEntry !== undefined && now < deviceEntry.retryAt) return true;
+      const sessionEntry = remoteSessionPeriodicBackoff.current.get(
+        remoteBackoffKey(sessionId, op),
+      );
+      return sessionEntry !== undefined && now < sessionEntry.retryAt;
+    },
+  ).current;
+
+  const clearRemotePeriodicBackoffForOp = useRef(
+    (deviceId: string, sessionId: string, op: RemotePeriodicOp) => {
+      remoteDevicePeriodicBackoff.current.delete(remoteBackoffKey(deviceId, op));
+      remoteSessionPeriodicBackoff.current.delete(remoteBackoffKey(sessionId, op));
+    },
+  ).current;
+
+  const clearRemotePeriodicBackoffForDevice = useRef((deviceId: string) => {
+    let cleared = false;
+    for (const op of REMOTE_PERIODIC_OPS) {
+      if (remoteDevicePeriodicBackoff.current.delete(remoteBackoffKey(deviceId, op))) {
+        cleared = true;
+      }
+    }
+    return cleared;
+  }).current;
+
+  const clearRemotePeriodicBackoffForSession = useRef((sessionId: string) => {
+    let cleared = false;
+    for (const op of REMOTE_PERIODIC_OPS) {
+      if (remoteSessionPeriodicBackoff.current.delete(remoteBackoffKey(sessionId, op))) {
+        cleared = true;
+      }
+    }
+    return cleared;
+  }).current;
+
+  const recordRemotePeriodicFailure = useRef(
+    (deviceId: string, sessionId: string, op: RemotePeriodicOp, error: unknown) => {
+      if (isGitPermissionDenied(error)) return;
+      const isDeviceFailure = isDeviceLevelRemoteFailure(error);
+      const targetMap = isDeviceFailure
+        ? remoteDevicePeriodicBackoff.current
+        : remoteSessionPeriodicBackoff.current;
+      const targetKey = remoteBackoffKey(isDeviceFailure ? deviceId : sessionId, op);
+      const prev = targetMap.get(targetKey);
+      const failures = (prev?.failures ?? 0) + 1;
+      const delayMs = Math.min(
+        PR_REMOTE_FAILURE_BACKOFF_MAX_MS,
+        PR_STATUS_REFRESH_INTERVAL_MS * 2 ** Math.min(failures, 4),
+      );
+      setBoundedMapEntry(targetMap, targetKey, {
+        failures,
+        retryAt: Date.now() + delayMs,
+      });
+      if (isDeviceFailure) {
+        const tick = periodicTickRef.current;
+        const currentCursor = remotePeriodicProbeCursor.current.get(deviceId);
+        if (!currentCursor || currentCursor.lastTick !== tick) {
+          setBoundedMapEntry(remotePeriodicProbeCursor.current, deviceId, {
+            offset: (currentCursor?.offset ?? 0) + 1,
+            lastTick: tick,
+          });
+        }
+      }
+    },
+  ).current;
+
   const prevOwnerRef = useRef<string | null | undefined>(undefined);
 
   useEffect(() => {
     const prevOwner = prevOwnerRef.current;
     prevOwnerRef.current = dataOwnerId;
     if (prevOwner !== undefined && prevOwner !== dataOwnerId) {
-      // owner 切换边界:作废在飞请求(代数自增——两张在飞表记着代数,旧代条目
-      // 既不挡新代首查、settle 时也只能删自己的标记,无需在这里清)、清缓存与
-      // 远程簿记(prConsumers 保留——行组件仍挂着,新 owner 下由周期刷新按注册
-      // 表重建缓存)。
       ownerGenRef.current += 1;
+      gate.clear();
       store.clearAll();
       remoteRefsFetchedAt.current.clear();
       remoteRefsInvalidated.current.clear();
-      localRefsFetchedAt.current.clear();
+      remoteDevicePeriodicBackoff.current.clear();
+      remoteSessionPeriodicBackoff.current.clear();
+      remotePeriodicProbeCursor.current.clear();
+      localRefsScheduler.resetForOwnerChange();
+      hoverStatusFetchedAt.current.clear();
       remoteStatusesFetched.current.clear();
+      remoteDeviceStatusCache.current.clear();
+      remotePushSeqByKeyRef.current.clear();
+      remotePushObservedAtByKeyRef.current.clear();
       remoteDeviceBySession.current.clear();
     }
-    if (dataOwnerId === null) return;
+    if (dataOwnerId === null || waitingForAssignment) return;
 
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    // Provider 挂 App 顶层,首次加载通常早于登录后的 db ensureReady——
-    // main 返回 null(未就绪)或抛错时定时重试,直到拿到数据为止。
-    const RETRY_MS = 2_000;
+    let loadFailures = 0;
+    let listAllRetryDeferred = false;
+    let listAllNextRetryAt = 0;
+    let bulkLoadInFlight = false;
+    const dirtyDuringBulkLoad = new Set<string>();
+
+    const scheduleTimerFor = (delayMs: number) => {
+      if (cancelled || retryTimer !== null) return;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (cancelled) return;
+        if (isWindowCurrentlyHidden()) {
+          listAllRetryDeferred = true;
+          return;
+        }
+        void load();
+      }, Math.max(1, delayMs));
+    };
+
     const scheduleRetry = () => {
       if (cancelled) return;
-      retryTimer = setTimeout(() => void load(), RETRY_MS);
+      loadFailures += 1;
+      const delayMs = computeExponentialBackoffMs(
+        loadFailures,
+        LOCAL_LIST_ALL_RETRY_BASE_MS,
+        LOCAL_LIST_ALL_RETRY_MAX_MS,
+      );
+      listAllNextRetryAt = Date.now() + delayMs;
+      if (isWindowCurrentlyHidden()) {
+        listAllRetryDeferred = true;
+        return;
+      }
+      scheduleTimerFor(delayMs);
     };
+
+    listAllControlRef.current = {
+      pause: () => {
+        if (retryTimer !== null) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+          listAllRetryDeferred = true;
+        }
+      },
+      resume: () => {
+        if (cancelled || !listAllRetryDeferred || bulkLoadInFlight || retryTimer !== null) return;
+        listAllRetryDeferred = false;
+        const remainingMs = listAllNextRetryAt - Date.now();
+        if (remainingMs > 0) {
+          scheduleTimerFor(remainingMs);
+          return;
+        }
+        void load();
+      },
+    };
+
     const load = async () => {
+      bulkLoadInFlight = true;
+      dirtyDuringBulkLoad.clear();
+      const loadStartEpoch = localRefsScheduler.getOverloadEpoch();
       try {
         const rows = await window.electronAPI.gitContext.listAllPrRefs();
+        bulkLoadInFlight = false;
         if (cancelled) return;
         if (rows === null) {
           scheduleRetry();
           return;
         }
-        // 合并而非整体替换:listAllPrRefs 只覆盖本地会话;远程(device-link)会话
-        // 的条目可能已先一步拉到,整体替换会把它们冲掉(启动时序竞态)。
-        // 本机 / SSH 按会话回退同样可能先于全表返回——keep 也要保住这些已注册
-        // 消费者,否则截断会话的补拉结果会被清掉,TTL 再压 85s(2026-08-13 P1)。
+        const dirty = new Set(dirtyDuringBulkLoad);
+        dirtyDuringBulkLoad.clear();
+        loadFailures = 0;
+        listAllNextRetryAt = 0;
+        localRefsScheduler.onBulkRecovered(loadStartEpoch);
         const grouped = groupBySession(rows);
+        for (const sid of dirty) {
+          grouped.delete(sid);
+        }
         store.mergeLocalRefs(
           grouped,
           (sid) =>
+            dirty.has(sid) ||
             remoteDeviceBySession.current.has(sid) ||
             (prConsumers.current.has(sid) && !grouped.has(sid)),
         );
-        // 已注册消费者(顶栏/侧栏正在展示的会话)拿到引用后立即补状态,
-        // 不等 90s 周期——覆盖「先注册、后加载完成」的启动时序。
-        for (const [sid, entry] of prConsumers.current) {
-          const refs = grouped.get(sid);
-          if (refs) {
-            fetchStatusesForRefs(sid, refs);
+        for (const sid of grouped.keys()) {
+          if (dirty.has(sid) || remoteDeviceBySession.current.has(sid) || gate.isScoped(sid)) {
             continue;
           }
-          // 全表截断 / 本就没有行:已注册的本机消费者按会话补拉。
+          store.setRefreshError(sid, 'refs', false);
+          localRefsScheduler.markSessionCoveredByBulk(sid);
+        }
+        for (const [sid, entry] of prConsumers.current) {
+          if (dirty.has(sid)) continue;
+          const refs = grouped.get(sid);
+          if (refs) {
+            fetchStatusesForRefs(sid);
+            continue;
+          }
           if (!entry.deviceId) fetchRefsForLocalSession(sid);
         }
+        localRefsScheduler.drain();
       } catch (err) {
+        bulkLoadInFlight = false;
+        if (cancelled) return;
+        if (isDbWorkerQueueOverloadedError(err)) {
+          localRefsScheduler.recordBulkOverload();
+        }
         log.warn('pr refs load failed, will retry', String(err));
         scheduleRetry();
       }
@@ -387,49 +767,185 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     void load();
 
     const unsubscribe = window.electronAPI.gitContext.onPrRefsChanged((data) => {
-      void (async () => {
-        try {
-          const refs = await window.electronAPI.gitContext.listPrRefs(data.sessionId);
-          if (cancelled) return;
-          store.setSessionRefs(data.sessionId, refs);
-          store.setRefreshError(data.sessionId, 'refs', false);
-          // 该会话有消费者在展示(顶栏/侧栏徽标)→ 引用变化后立即刷状态,
-          // 不等 90s 周期(对齐顶栏旧行为:引用变化即时补状态)。
-          if (refs.length > 0 && prConsumers.current.has(data.sessionId)) {
-            fetchStatusesForRefs(data.sessionId, refs);
-          }
-        } catch (err) {
-          if (!cancelled) store.setRefreshError(data.sessionId, 'refs', true);
-          log.warn('pr refs refresh failed', String(err));
-        }
-      })();
+      if (cancelled || gate.isScoped(data.sessionId)) return;
+      if (bulkLoadInFlight) {
+        dirtyDuringBulkLoad.add(data.sessionId);
+      }
+      localRefsScheduler.enqueuePush(data.sessionId);
     });
+
+    const unsubscribeStatus = window.electronAPI.gitContext.onPrStatusChanged?.(
+      (status, ownerStamp) => {
+        if (cancelled || !isDataOwnerPushCurrent(ownerStamp)) return;
+        store.applyPushedStatus(
+          status,
+          (sessionId) =>
+            !remoteDeviceBySession.current.has(sessionId) &&
+            !prConsumers.current.get(sessionId)?.deviceId,
+        );
+      },
+    );
+
+    const unsubscribeRemotePush = window.electronAPI.deviceLink?.onRemotePush?.(
+      (push, localOwnerStamp) => {
+        if (cancelled || isScopedPeer(push.deviceId) || !isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) {
+          return;
+        }
+        if (push.channel === PR_STATUS_CHANGED_CHANNEL) {
+          const status = parsePushedPrStatusResult(push.payload);
+          if (!status) return;
+          const key = prStatusKey(status);
+          const remotePushKey = `${push.deviceId}\0${key}`;
+          const prevPushObservedAt = remotePushObservedAtByKeyRef.current.get(remotePushKey);
+          if (
+            status.ok &&
+            typeof status.observedAt === 'number' &&
+            prevPushObservedAt !== undefined &&
+            status.observedAt < prevPushObservedAt
+          ) {
+            return;
+          }
+          const now = Date.now();
+          let bucket = remoteDeviceStatusCache.current.get(push.deviceId);
+          if (!bucket) {
+            bucket = new Map();
+            remoteDeviceStatusCache.current.set(push.deviceId, bucket);
+          }
+          remotePushSeqRef.current += 1;
+          const nextRemotePushSeq = remotePushSeqRef.current;
+          remotePushSeqByKeyRef.current.delete(remotePushKey);
+          remotePushSeqByKeyRef.current.set(remotePushKey, nextRemotePushSeq);
+          while (remotePushSeqByKeyRef.current.size > MAX_REMOTE_DEVICE_STATUS_CACHE * 4) {
+            const oldest = remotePushSeqByKeyRef.current.keys().next().value;
+            if (oldest === undefined) break;
+            remotePushSeqByKeyRef.current.delete(oldest);
+          }
+          if (status.ok && typeof status.observedAt === 'number') {
+            remotePushObservedAtByKeyRef.current.delete(remotePushKey);
+            remotePushObservedAtByKeyRef.current.set(remotePushKey, status.observedAt);
+            while (remotePushObservedAtByKeyRef.current.size > MAX_REMOTE_DEVICE_STATUS_CACHE * 4) {
+              const oldest = remotePushObservedAtByKeyRef.current.keys().next().value;
+              if (oldest === undefined) break;
+              remotePushObservedAtByKeyRef.current.delete(oldest);
+            }
+          }
+          store.applyPushedStatus(
+            status,
+            (sessionId) =>
+              (remoteDeviceBySession.current.get(sessionId) ?? prConsumers.current.get(sessionId)?.deviceId) === push.deviceId,
+            false,
+          );
+          bucket.delete(key);
+          bucket.set(key, {
+            gen: ownerGenRef.current,
+            startedAt: now,
+            pushSeq: nextRemotePushSeq,
+            storePushSeq: store.getPushSeq(),
+            sourceSessionId: '',
+            result: status,
+          });
+          while (bucket.size > MAX_REMOTE_DEVICE_STATUS_CACHE) {
+            const oldest = bucket.keys().next().value;
+            if (oldest === undefined) break;
+            bucket.delete(oldest);
+          }
+          return;
+        }
+        if (push.channel === PR_REFS_CHANGED_CHANNEL) {
+          const parsed = parsePrRefsChangedPayload(push.payload);
+          if (!parsed) return;
+          const targetDeviceId =
+            remoteDeviceBySession.current.get(parsed.sessionId) ??
+            prConsumers.current.get(parsed.sessionId)?.deviceId;
+          if (targetDeviceId === push.deviceId) {
+            invalidateRemotePrRefs(parsed.sessionId);
+          }
+        }
+      },
+    );
 
     return () => {
       cancelled = true;
+      listAllControlRef.current = null;
       if (retryTimer) clearTimeout(retryTimer);
       unsubscribe();
+      unsubscribeStatus?.();
+      unsubscribeRemotePush?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- store / fetchStatusesForRefs 均为稳定引用
-  }, [dataOwnerId]);
+  }, [dataOwnerId, waitingForAssignment]);
 
-  // 回调身份稳定(空闭包依赖):refs 显式传入或经 store 读,状态写回也走 store。
-  // 远程会话(remoteDeviceBySession 命中)状态改走 device-link 通道
-  // ——被控端持有 gh token,且 main 侧按该会话已提取的引用过滤查询
-  // (git-context/ipc.ts 的 fail-closed 逻辑),与聊天顶栏同一条安全路径。
-  const fetchStatusesForRefs = useRef((sessionId: string, refsInput: readonly SessionPrRef[]) => {
-    const refs = refsInput.slice(0, MAX_TASK_STATUS_QUERIES);
-    if (refs.length === 0) return;
+  const fetchStatusesForRefs = useRef((sessionId: string, periodic = false) => {
+    const rawSnapshot = store.getRawRefs(sessionId);
+    const snapshot = taskStatusCandidates(store, sessionId);
     const gen = ownerGenRef.current;
-    // 同代在飞才挡;旧代尸体(等超时中)不能挡新 owner 的首查,直接覆盖标记。
     if (inFlightSessions.current.get(sessionId) === gen) return;
-    // 远程路由的 deviceId 兜底顺序:簿记表 → 消费者注册表(owner 切换清簿记后,
-    // 注册表仍保有 deviceId,避免远程会话错落到本机查询)。
     const deviceId =
       remoteDeviceBySession.current.get(sessionId) ??
       prConsumers.current.get(sessionId)?.deviceId;
-    const requestedKeys = new Set(refs.map(prStatusKey));
+    if (gate.isScoped(sessionId, deviceId)) return;
+    if (snapshot.length === 0) {
+      if (rawSnapshot.length > 0 && !rawSnapshot.some(ref => deviceId && gate.statusDenied(deviceId, sessionId, ref))) {
+        store.setRefreshError(sessionId, 'statuses', false);
+      }
+      return;
+    }
+    const hasDeniedStatus = () =>
+      Boolean(deviceId && snapshot.some(ref => gate.statusDenied(deviceId, sessionId, ref)));
+    let refsToFetch = deviceId ? snapshot.filter(ref => !gate.statusDenied(deviceId, sessionId, ref)) : snapshot;
+    if (!refsToFetch.length) return;
+    const requestedKeys = new Set(refsToFetch.map(prStatusKey));
+    const snapshotKeys = refsToFetch.length === snapshot.length ? requestedKeys : new Set(snapshot.map(prStatusKey));
     const startedAt = Date.now();
+    const recordDeviceStatus = (
+      targetDeviceId: string,
+      result: PrStatusResult,
+      observedAt: number,
+      readPushSeq: number,
+      readStorePushSeq: number,
+    ) => {
+      if (!result.ok && result.reason !== 'not-found') return;
+      const key = prStatusKey(result);
+      const lastKeyPushSeq = remotePushSeqByKeyRef.current.get(`${targetDeviceId}\0${key}`) ?? 0;
+      if (lastKeyPushSeq > readPushSeq) return;
+      let bucket = remoteDeviceStatusCache.current.get(targetDeviceId);
+      if (!bucket) {
+        bucket = new Map();
+        remoteDeviceStatusCache.current.set(targetDeviceId, bucket);
+      }
+      const existing = bucket.get(key);
+      if (
+        existing &&
+        existing.gen === gen &&
+        ((existing.result.ok &&
+          result.ok &&
+          typeof existing.result.observedAt === 'number' &&
+          typeof result.observedAt === 'number' &&
+          result.observedAt < existing.result.observedAt) ||
+          (existing.sourceSessionId === '' && existing.pushSeq > readPushSeq))
+      ) {
+        return;
+      }
+      bucket.delete(key);
+      bucket.set(key, {
+        gen,
+        startedAt: observedAt,
+        pushSeq: readPushSeq,
+        storePushSeq: readStorePushSeq,
+        sourceSessionId: sessionId,
+        result,
+      });
+      while (bucket.size > MAX_REMOTE_DEVICE_STATUS_CACHE) {
+        const oldest = bucket.keys().next().value;
+        if (oldest === undefined) break;
+        bucket.delete(oldest);
+      }
+    };
+    const cachedRemoteResults: PrStatusResult[] = [];
+    const cachedRemoteStorePushSeqs: number[] = [];
+    const cachedRemotePushSeqs: number[] = [];
+    const cachedRemoteKeys = new Set<string>();
+    let oldestCachedAt = startedAt;
     if (deviceId) {
       const last = remoteStatusesFetched.current.get(sessionId);
       if (
@@ -440,89 +956,231 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       ) {
         return;
       }
+      const deviceBucket = remoteDeviceStatusCache.current.get(deviceId);
+      if (deviceBucket && deviceBucket.size > 0) {
+        const remaining: SessionPrRef[] = [];
+        for (const ref of refsToFetch) {
+          const key = prStatusKey(ref);
+          const hit = deviceBucket.get(key);
+          if (
+            hit &&
+            hit.gen === gen &&
+            hit.sourceSessionId !== sessionId &&
+            startedAt - hit.startedAt < PR_STATUS_REFRESH_INTERVAL_MS
+          ) {
+            cachedRemoteResults.push(hit.result);
+            cachedRemoteStorePushSeqs.push(hit.storePushSeq);
+            cachedRemotePushSeqs.push(hit.pushSeq);
+            cachedRemoteKeys.add(key);
+            if (hit.startedAt < oldestCachedAt) oldestCachedAt = hit.startedAt;
+          } else {
+            remaining.push(ref);
+          }
+        }
+        refsToFetch = remaining;
+      }
+    }
+    if (deviceId && refsToFetch.length === 0 && cachedRemoteResults.length > 0) {
+      store.applyStatuses(sessionId, cachedRemoteResults, cachedRemoteStorePushSeqs);
+      store.setRefreshError(sessionId, 'statuses', hasDeniedStatus());
+      clearRemotePeriodicBackoffForOp(deviceId, sessionId, 'statuses');
+      remoteStatusesFetched.current.set(sessionId, {
+        gen,
+        deviceId,
+        startedAt: oldestCachedAt,
+        keys: cachedRemoteKeys,
+      });
+      return;
     }
     inFlightSessions.current.set(sessionId, gen);
     void (async () => {
       try {
-        const queries = refs.map(prStatusQuery);
-        // 设备明确断线时不发注定失败的隧道调用(fail-open:shard 缺失照常尝试)。
-        // 不写任何状态,重连后的下一个触发点(周期 / 聚焦 / 引用到位)自然恢复。
+        const queries = refsToFetch.map(prStatusQuery);
+        if (deviceId && !canRunRemoteRead(periodic)) return;
         if (deviceId && isRemoteDeviceMarkedDisconnected(deviceId)) return;
         if (deviceId && unresponsiveDevicesStore.has(deviceId)) return;
+        if (deviceId && periodic && isRemotePeriodicBackedOff(deviceId, sessionId, 'statuses')) return;
         if (deviceId) remoteStatusesFetched.current.delete(sessionId);
-        const results: PrStatusResult[] = [];
+        const results: PrStatusResult[] = [...cachedRemoteResults];
+        const resultReadSeqs: number[] = [...cachedRemoteStorePushSeqs];
+        const resultRemotePushSeqs: number[] = [...cachedRemotePushSeqs];
+        let batchMrStatusFailure: unknown = null;
         for (let i = 0; i < queries.length; i += MAX_STATUS_BATCH) {
           const batch = queries.slice(i, i + MAX_STATUS_BATCH);
+          const batchStartSeq = store.getPushSeq();
+          const batchRemotePushSeq = remotePushSeqRef.current;
           const part = deviceId
             ? await remoteLanes.run(deviceId, async () => {
-                if (gen !== ownerGenRef.current || !prConsumers.current.has(sessionId)) return;
-                return remotePrStatuses(
-                  batch,
+                if (
+                  gen !== ownerGenRef.current ||
+                  prConsumers.current.get(sessionId)?.deviceId !== deviceId ||
+                  gate.isScoped(sessionId, deviceId) ||
+                  !canRunRemoteRead(periodic) ||
+                  isRemoteDeviceMarkedDisconnected(deviceId) ||
+                  unresponsiveDevicesStore.has(deviceId) ||
+                  (periodic && isRemotePeriodicBackedOff(deviceId, sessionId, 'statuses'))
+                ) {
+                  return;
+                }
+                const laneNow = Date.now();
+                const laneBucket = remoteDeviceStatusCache.current.get(deviceId);
+                const laneHits: Array<{ result: PrStatusResult; storePushSeq: number; remotePushSeq: number }> = [];
+                const laneMisses: typeof batch = [];
+                for (const query of batch) {
+                  const key = prStatusKey(query);
+                  const hit = laneBucket?.get(key);
+                  if (
+                    hit &&
+                    hit.gen === gen &&
+                    hit.sourceSessionId !== sessionId &&
+                    laneNow - hit.startedAt < PR_STATUS_REFRESH_INTERVAL_MS
+                  ) {
+                    laneHits.push({ result: hit.result, storePushSeq: hit.storePushSeq, remotePushSeq: hit.pushSeq });
+                    cachedRemoteKeys.add(key);
+                    if (hit.startedAt < oldestCachedAt) oldestCachedAt = hit.startedAt;
+                  } else {
+                    laneMisses.push(query);
+                  }
+                }
+                const allowed = laneMisses.filter(ref => !gate.statusDenied(deviceId, sessionId, ref));
+                if (!allowed.length) return laneHits;
+                let laneAborted = false;
+                let mrStatusFailure: unknown = null;
+                const fetched = await remotePrStatuses(
+                  allowed,
                   sessionId,
-                  (channel, args) =>
-                    gen === ownerGenRef.current && prConsumers.current.has(sessionId)
-                      ? window.electronAPI.deviceLink.invoke(deviceId, channel, args)
-                      : Promise.resolve([]),
-                  (error) =>
-                    log.warn('remote MR statuses fetch failed', redactSensitiveText(String(error))),
+                  (channel, args) => {
+                    if (
+                      gen !== ownerGenRef.current ||
+                      prConsumers.current.get(sessionId)?.deviceId !== deviceId ||
+                      gate.isScoped(sessionId, deviceId) ||
+                      !canRunRemoteRead(periodic) ||
+                      isRemoteDeviceMarkedDisconnected(deviceId) ||
+                      unresponsiveDevicesStore.has(deviceId)
+                    ) {
+                      laneAborted = true;
+                      return Promise.resolve([]);
+                    }
+                    return gate.invoke(deviceId, sessionId, channel, args);
+                  },
+                  (error) => {
+                    if (
+                      !extractRemoteOptionalReadMiss(error, 'git-context:mr-status', {
+                        allowMissingHandler: false,
+                      })
+                    ) {
+                      mrStatusFailure = error;
+                    }
+                    logRemoteReadFailure('remote MR statuses fetch failed', error, 'git-context:mr-status');
+                  },
                 );
+                if (laneAborted) return undefined;
+                if (mrStatusFailure !== null) batchMrStatusFailure = mrStatusFailure;
+                if (gen === ownerGenRef.current && Array.isArray(fetched)) {
+                  for (const item of fetched) {
+                    recordDeviceStatus(deviceId, item, laneNow, batchRemotePushSeq, batchStartSeq);
+                  }
+                }
+                return [
+                  ...laneHits,
+                  ...(Array.isArray(fetched)
+                    ? fetched.map((result) => ({
+                        result,
+                        storePushSeq: batchStartSeq,
+                        remotePushSeq: batchRemotePushSeq,
+                      }))
+                    : []),
+                ];
               })
-            : await window.electronAPI.gitContext.getPrStatuses(batch);
+            : (await window.electronAPI.gitContext.getPrStatuses(batch))?.map((result) => ({
+                result,
+                storePushSeq: batchStartSeq,
+                remotePushSeq: batchRemotePushSeq,
+              }));
           if (!Array.isArray(part)) return;
-          results.push(...part);
+          for (const item of part) {
+            results.push(item.result);
+            resultReadSeqs.push(item.storePushSeq);
+            resultRemotePushSeqs.push(item.remotePushSeq);
+          }
         }
-        if (gen !== ownerGenRef.current) return; // owner 已切换:旧账号结果整体丢弃
-        store.applyStatuses(sessionId, results);
-        store.setRefreshError(sessionId, 'statuses', false);
+        if (gen !== ownerGenRef.current || gate.isScoped(sessionId)) return;
+        store.applyStatuses(sessionId, results, resultReadSeqs);
+        store.setRefreshError(sessionId, 'statuses', hasDeniedStatus());
         if (deviceId) {
-          // 只记确定的结果:单个 PR 查失败(无 token、网络等)下一次触发照常重查。
+          if (batchMrStatusFailure !== null) {
+            recordRemotePeriodicFailure(deviceId, sessionId, 'statuses', batchMrStatusFailure);
+          } else {
+            clearRemotePeriodicBackoffForOp(deviceId, sessionId, 'statuses');
+          }
+          for (let i = 0; i < results.length; i += 1) {
+            const result = results[i];
+            if (!cachedRemoteKeys.has(prStatusKey(result))) {
+              recordDeviceStatus(
+                deviceId,
+                result,
+                startedAt,
+                resultRemotePushSeqs[i] ?? remotePushSeqRef.current,
+                resultReadSeqs[i] ?? store.getPushSeq(),
+              );
+            }
+          }
           const settled = new Set(
             results
               .filter((result) => result.ok || result.reason === 'not-found')
               .map((result) => prStatusKey(result)),
           );
           if (settled.size > 0) {
-            remoteStatusesFetched.current.set(sessionId, { gen, deviceId, startedAt, keys: settled });
+            remoteStatusesFetched.current.set(sessionId, {
+              gen,
+              deviceId,
+              startedAt: cachedRemoteKeys.size > 0 ? oldestCachedAt : startedAt,
+              keys: settled,
+            });
           }
         }
       } catch (err) {
-        if (gen === ownerGenRef.current) store.setRefreshError(sessionId, 'statuses', true);
-        log.warn('pr statuses fetch failed', String(err));
+        if (gen === ownerGenRef.current) {
+          store.setRefreshError(sessionId, 'statuses', true);
+          if (
+            deviceId &&
+            !extractRemoteOptionalReadMiss(err, 'git-context:pr-status', {
+              allowMissingHandler: false,
+            })
+          ) {
+            recordRemotePeriodicFailure(deviceId, sessionId, 'statuses', err);
+          }
+        }
+        logRemoteReadFailure('pr statuses fetch failed', err, 'git-context:pr-status');
       } finally {
-        // 身份匹配释放:标记可能已被新代请求覆盖,旧请求 settle 不得误删。
         if (inFlightSessions.current.get(sessionId) === gen) {
           inFlightSessions.current.delete(sessionId);
-          if (gen === ownerGenRef.current && prConsumers.current.has(sessionId)) {
-            const latest = store.getRefs(sessionId).slice(0, MAX_TASK_STATUS_QUERIES);
-            if (latest.some((ref) => !requestedKeys.has(prStatusKey(ref)))) {
-              fetchStatusesForRefs(sessionId, latest);
+          if (gen === ownerGenRef.current && prConsumers.current.has(sessionId) &&
+              rawSnapshot !== store.getRawRefs(sessionId)) {
+            const latest = taskStatusCandidates(store, sessionId);
+            if (latest.some(ref => !snapshotKeys.has(prStatusKey(ref)))) {
+              fetchStatusesForRefs(sessionId);
             }
           }
         }
       }
     })();
   }).current;
+  fetchStatusesForRefsRef.current = fetchStatusesForRefs;
 
   const fetchStatusesForSession = useRef((sessionId: string) => {
-    fetchStatusesForRefs(sessionId, store.getRefs(sessionId));
+    fetchStatusesForRefs(sessionId);
   }).current;
 
-  // 远程会话 PR 引用按需拉取(回调身份稳定)。结果进共享 refs 缓存,渲染路径
-  // (usePrRefsForSession)对本地/远程一视同仁。空结果同样写入 TTL 时间戳,
-  // 但**不是终态**:下个周期重查(远端新增 PR / 短暂竞态都靠这条自愈)。
-  const fetchRefsForRemoteSession = useRef((sessionId: string, deviceId: string) => {
+  const fetchRefsForRemoteSession = useRef((sessionId: string, deviceId: string, periodic = false) => {
     remoteDeviceBySession.current.set(sessionId, deviceId);
-    // 设备明确断线 → 跳过(簿记保留,供状态查询路由)。此前失败路径刻意不写时间戳
-    // 以便瞬断立即重试,但长离线下就成了每个周期一轮注定失败的隧道调用 + 告警日志;
-    // 断线判定本地同步可得,先看一眼再发(2026-08-13 用户裁决)。fail-open:
-    // shard 缺失(尚未建立 / 设备已移除)照常尝试,语义见 isRemoteDeviceMarkedDisconnected。
+    if (gate.blocksRefs(sessionId, deviceId)) return;
+    if (!canRunRemoteRead(periodic)) return;
     if (isRemoteDeviceMarkedDisconnected(deviceId)) return;
     if (unresponsiveDevicesStore.has(deviceId)) return;
+    if (periodic && isRemotePeriodicBackedOff(deviceId, sessionId, 'refs')) return;
     const gen = ownerGenRef.current;
-    // 同代在飞才挡(见 inFlightSessions 注释)。
     if (remoteRefsInFlight.current.get(sessionId) === gen) return;
-    // TTL 门:距上次成功不足一个刷新周期就跳过(interval / 聚焦 / 行重挂载都会
-    // 频繁触发,靠它避免风暴);失败路径不写时间戳,天然立即可重试。
     const fetchedAt = remoteRefsFetchedAt.current.get(sessionId);
     if (fetchedAt !== undefined && Date.now() - fetchedAt < PR_STATUS_REFRESH_INTERVAL_MS - 5_000)
       return;
@@ -531,32 +1189,45 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     void (async () => {
       try {
         const refs = (await remoteLanes.run(deviceId, async () => {
-          if (gen !== ownerGenRef.current || !prConsumers.current.has(sessionId)) return;
-          return window.electronAPI.deviceLink.invoke(deviceId, 'git-context:pr-refs:list', [
-            sessionId,
-          ]);
+          if (
+            gen !== ownerGenRef.current ||
+            prConsumers.current.get(sessionId)?.deviceId !== deviceId ||
+            gate.blocksRefs(sessionId, deviceId) ||
+            !canRunRemoteRead(periodic) ||
+            isRemoteDeviceMarkedDisconnected(deviceId) ||
+            unresponsiveDevicesStore.has(deviceId) ||
+            (periodic && isRemotePeriodicBackedOff(deviceId, sessionId, 'refs'))
+          ) {
+            return;
+          }
+          return gate.invoke(deviceId, sessionId, REMOTE_PR_REFS_CHANNEL, [sessionId]);
         })) as SessionPrRef[] | undefined;
-        if (!refs) return;
-        // owner 已切换:结果与簿记(时间戳会抑制新 owner 的重查)都不能落。
+        if (!refs || gate.isScoped(sessionId) || remoteDeviceBySession.current.get(sessionId) !== deviceId) return;
         if (gen !== ownerGenRef.current) return;
         if (remoteRefsInvalidated.current.has(sessionId)) return;
+        clearRemotePeriodicBackoffForOp(deviceId, sessionId, 'refs');
         remoteRefsFetchedAt.current.set(sessionId, Date.now());
         store.setRefreshError(sessionId, 'refs', false);
         log.debug('remote pr refs fetched', { sessionId, count: refs.length });
+        const knownKeys = new Set(taskStatusCandidates(store, sessionId).map(prStatusKey));
         store.setSessionRefs(sessionId, refs);
-        // 该会话仍有消费者在展示 → 引用到位后立即补状态,不等 90s 周期
-        // (顶栏没有徽标挂载 effect,只读缓存,必须由这里主动触发)。
+        const hasNewRef = taskStatusCandidates(store, sessionId).some(ref => !knownKeys.has(prStatusKey(ref)));
         if (refs.length > 0 && prConsumers.current.has(sessionId)) {
-          fetchStatusesForRefs(sessionId, refs);
+          fetchStatusesForRefs(sessionId, periodic && !hasNewRef);
         }
       } catch (err) {
-        // 断链/超时:不写时间戳,下个刷新周期(或行重挂载)立即重试。
         if (gen === ownerGenRef.current && !remoteRefsInvalidated.current.has(sessionId)) {
           store.setRefreshError(sessionId, 'refs', true);
+          if (
+            !extractRemoteOptionalReadMiss(err, REMOTE_PR_REFS_CHANNEL, {
+              allowMissingHandler: false,
+            })
+          ) {
+            recordRemotePeriodicFailure(deviceId, sessionId, 'refs', err);
+          }
         }
-        log.warn('remote pr refs fetch failed', String(err));
+        logRemoteReadFailure('remote pr refs fetch failed', err, REMOTE_PR_REFS_CHANNEL);
       } finally {
-        // 身份匹配释放(同 inFlightSessions):旧代请求 settle 不得误删新代标记。
         if (remoteRefsInFlight.current.get(sessionId) === gen) {
           remoteRefsInFlight.current.delete(sessionId);
           if (gen === ownerGenRef.current && remoteRefsInvalidated.current.delete(sessionId)) {
@@ -569,66 +1240,147 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   }).current;
 
   const invalidateRemotePrRefs = useRef((sessionId: string) => {
-    remoteRefsFetchedAt.current.delete(sessionId);
     const deviceId = prConsumers.current.get(sessionId)?.deviceId;
+    if (gate.blocksRefs(sessionId, deviceId)) return;
+    remoteRefsFetchedAt.current.delete(sessionId);
+    remoteSessionPeriodicBackoff.current.delete(remoteBackoffKey(sessionId, 'refs'));
     if (!deviceId) {
-      // A late read must not restore the invalidated TTL after the last consumer
-      // leaves. Its existing finally path consumes this marker without refetching.
       if (remoteRefsInFlight.current.get(sessionId) === ownerGenRef.current) {
         remoteRefsInvalidated.current.add(sessionId);
       }
       return;
     }
+    remoteDevicePeriodicBackoff.current.delete(remoteBackoffKey(deviceId, 'refs'));
     remoteRefsInvalidated.current.add(sessionId);
     fetchRefsForRemoteSession(sessionId, deviceId);
   }).current;
 
-  const fetchRefsForLocalSession = useRef((sessionId: string) => {
-    // 已有成功引用不重复读取；缺席或上次刷新失败时沿原有节拍补查。
-    const refsFailed = store.hasRefreshError(sessionId, 'refs');
-    if (store.getRefs(sessionId).length > 0 && !refsFailed) return;
-    const gen = ownerGenRef.current;
-    if (localRefsInFlight.current.get(sessionId) === gen) return;
-    const fetchedAt = localRefsFetchedAt.current.get(sessionId);
+  const fetchRefsForLocalSession = useRef((sessionId: string, periodic = false) => {
+    localRefsScheduler.enqueueSession(sessionId, periodic);
+  }).current;
+
+  const refreshConsumer = useRef((sessionId: string, deviceId?: string, periodic = false) => {
+    if (gate.isScoped(sessionId, deviceId)) return;
+    if (deviceId) fetchRefsForRemoteSession(sessionId, deviceId, periodic);
+    else fetchRefsForLocalSession(sessionId, periodic);
+    fetchStatusesForRefs(sessionId, periodic);
+  }).current;
+
+  const ensurePrStatus = useRef((sessionId: string, ref: PrIdentity, deviceId?: string) => {
+    const key = prStatusKey(ref);
+    const targetDeviceId =
+      deviceId ??
+      remoteDeviceBySession.current.get(sessionId) ??
+      prConsumers.current.get(sessionId)?.deviceId;
+    const blocked = () =>
+      gate.isScoped(sessionId, targetDeviceId) ||
+      (targetDeviceId && gate.statusDenied(targetDeviceId, sessionId, ref));
+    if (blocked()) return () => undefined;
+    const cacheKey = `${sessionId}\0${key}`;
+    const watchers = hoverWatchers.current;
+    watchers.set(cacheKey, (watchers.get(cacheKey) ?? 0) + 1);
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      const count = watchers.get(cacheKey) ?? 0;
+      if (count <= 1) watchers.delete(cacheKey);
+      else watchers.set(cacheKey, count - 1);
+    };
+
+    const confirmed = store.getSuccessfulStatusesForSession(sessionId).get(key);
+    if (confirmed?.ok && confirmed.status === 'merged') return release;
+    const existing = store.getStatus(sessionId, key);
+    const existingSettled =
+      existing !== undefined && (existing.ok || existing.reason === 'not-found');
     if (
-      !refsFailed &&
-      fetchedAt !== undefined &&
-      Date.now() - fetchedAt < PR_STATUS_REFRESH_INTERVAL_MS - 5_000
+      existingSettled &&
+      prConsumers.current.has(sessionId) &&
+      taskStatusCandidates(store, sessionId).some((item) => prStatusKey(item) === key)
     ) {
-      return;
+      return release;
     }
-    localRefsInFlight.current.set(sessionId, gen);
+    const fetchedAt = hoverStatusFetchedAt.current.get(cacheKey);
+    if (existingSettled && fetchedAt !== undefined && Date.now() - fetchedAt < HOVER_STATUS_TTL_MS) {
+      return release;
+    }
+    const gen = ownerGenRef.current;
+    if (hoverStatusInFlight.current.get(cacheKey) === gen) return release;
+    if (targetDeviceId) {
+      if (sessionId === CHAT_LINK_HOVER_SESSION_BUCKET) return release;
+      if (!canRunRemoteRead(false)) return release;
+      if (isRemoteDeviceMarkedDisconnected(targetDeviceId)) return release;
+      if (unresponsiveDevicesStore.has(targetDeviceId)) return release;
+      const sessionOwnsRef = store.getRefs(sessionId).some((item) => prStatusKey(item) === key);
+      const cached = sessionOwnsRef
+        ? remoteDeviceStatusCache.current.get(targetDeviceId)?.get(key)
+        : undefined;
+      if (cached && cached.gen === gen && Date.now() - cached.startedAt < HOVER_STATUS_TTL_MS) {
+        hoverStatusFetchedAt.current.set(cacheKey, cached.startedAt);
+        store.applyStatuses(sessionId, [cached.result], cached.storePushSeq);
+        return release;
+      }
+    }
+    hoverStatusInFlight.current.set(cacheKey, gen);
     void (async () => {
       try {
-        const refs = await window.electronAPI.gitContext.listPrRefs(sessionId);
-        if (gen !== ownerGenRef.current) return;
-        localRefsFetchedAt.current.set(sessionId, Date.now());
-        store.setRefreshError(sessionId, 'refs', false);
-        store.setSessionRefs(sessionId, refs);
-        if (refs.length > 0 && prConsumers.current.has(sessionId)) {
-          fetchStatusesForRefs(sessionId, refs);
+        const query = prStatusQuery(ref);
+        const startSeq = store.getPushSeq();
+        const results = targetDeviceId
+          ? await remoteLanes.run(targetDeviceId, async () => {
+              if (
+                gen !== ownerGenRef.current ||
+                !watchers.has(cacheKey) ||
+                blocked() ||
+                !canRunRemoteRead(false) ||
+                isRemoteDeviceMarkedDisconnected(targetDeviceId) ||
+                unresponsiveDevicesStore.has(targetDeviceId)
+              ) {
+                return undefined;
+              }
+              let laneAborted = false;
+              const fetched = await remotePrStatuses(
+                [query],
+                sessionId,
+                (channel, args) => {
+                  if (
+                    gen !== ownerGenRef.current ||
+                    !watchers.has(cacheKey) ||
+                    !canRunRemoteRead(false) ||
+                    isRemoteDeviceMarkedDisconnected(targetDeviceId) ||
+                    unresponsiveDevicesStore.has(targetDeviceId)
+                  ) {
+                    laneAborted = true;
+                    return Promise.resolve([]);
+                  }
+                  return gate.invoke(targetDeviceId, sessionId, channel, args);
+                },
+                (error) =>
+                  logRemoteReadFailure('remote hover MR status fetch failed', error, 'git-context:mr-status'),
+              );
+              return laneAborted ? undefined : fetched;
+            })
+          : await window.electronAPI.gitContext.getPrStatuses([query]);
+        if (gen !== ownerGenRef.current || gate.isScoped(sessionId) || !Array.isArray(results)) return;
+        if (results.some((result) => result.ok || result.reason === 'not-found')) {
+          hoverStatusFetchedAt.current.set(cacheKey, Date.now());
+        } else {
+          hoverStatusFetchedAt.current.delete(cacheKey);
         }
+        if (results.length > 0) store.applyStatuses(sessionId, results, startSeq);
       } catch (err) {
-        if (gen === ownerGenRef.current) store.setRefreshError(sessionId, 'refs', true);
-        log.warn('local pr refs fetch failed', String(err));
+        logRemoteReadFailure('hover pr status fetch failed', err, 'git-context:pr-status');
       } finally {
-        if (localRefsInFlight.current.get(sessionId) === gen) {
-          localRefsInFlight.current.delete(sessionId);
+        if (hoverStatusInFlight.current.get(cacheKey) === gen) {
+          hoverStatusInFlight.current.delete(cacheKey);
         }
       }
     })();
-  }).current;
-
-  const refreshConsumer = useRef((sessionId: string, deviceId?: string) => {
-    // 远程行:引用可能还没拉到(或上次失败)——先补引用,再查状态。
-    // 本机 / SSH:全表缓存截断后同样先按会话补引用。两边成功后幂等,
-    // fetchStatusesForSession 无引用时早退。
-    if (deviceId) fetchRefsForRemoteSession(sessionId, deviceId);
-    else fetchRefsForLocalSession(sessionId);
-    fetchStatusesForSession(sessionId);
+    return release;
   }).current;
 
   const registerPrConsumer = useRef((sessionId: string, deviceId?: string) => {
+    if (isScopedPeer(deviceId)) return gate.trackScopedSession(sessionId);
     const map = prConsumers.current;
     const entry = map.get(sessionId);
     if (entry) {
@@ -641,49 +1393,212 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     return () => {
       const cur = map.get(sessionId);
       if (!cur) return;
-      if (cur.count <= 1) map.delete(sessionId);
-      else cur.count -= 1;
+      if (cur.count <= 1) {
+        const releasedDeviceId = cur.deviceId;
+        map.delete(sessionId);
+        localRefsScheduler.releaseConsumer(sessionId);
+        clearRemotePeriodicBackoffForSession(sessionId);
+        if (releasedDeviceId) {
+          let deviceStillUsed = false;
+          for (const remaining of map.values()) {
+            if (remaining.deviceId === releasedDeviceId) {
+              deviceStillUsed = true;
+              break;
+            }
+          }
+          if (!deviceStillUsed) {
+            clearRemotePeriodicBackoffForDevice(releasedDeviceId);
+            remotePeriodicProbeCursor.current.delete(releasedDeviceId);
+          }
+        }
+      } else {
+        cur.count -= 1;
+      }
     };
   }).current;
 
-  // 与聊天顶栏同一节拍的兜底刷新:周期 + 窗口聚焦。首查失败自愈;merged/closed
-  // 等远端状态变化也随节拍收敛(main / 被控端各有 60s TTL,重复查询便宜)。
   useEffect(() => {
+    if (waitingForAssignment) return;
+    nativeWindowHiddenRef.current = getNativeWindowHidden();
+    let lastRelayStatus: 'stopped' | 'connecting' | 'online' | null = null;
+    const presenceOnlineByDevice = new Map<string, boolean>();
+    const unresponsiveByDevice = new Set<string>();
+    const isForegroundVisible = () =>
+      !(typeof document !== 'undefined' && (document.hidden || !document.hasFocus())) &&
+      !(nativeWindowHiddenRef.current ?? isWindowHidden());
     const unsubscribe = window.electronAPI.gitContext.onGithubConnected?.(() => {
-      // Discard pre-login responses, including requests still in flight. Both
-      // sidebar and header consumers immediately read the new identity.
+      localRefsScheduler.resetForReconnect();
       ownerGenRef.current += 1;
+      hoverStatusFetchedAt.current.clear();
       remoteStatusesFetched.current.clear();
+      remoteDeviceStatusCache.current.clear();
+      remotePushSeqByKeyRef.current.clear();
+      remotePushObservedAtByKeyRef.current.clear();
+      remoteDevicePeriodicBackoff.current.clear();
+      remoteSessionPeriodicBackoff.current.clear();
+      remotePeriodicProbeCursor.current.clear();
+      localRefsScheduler.drain();
       for (const [sessionId, entry] of prConsumers.current) {
         refreshConsumer(sessionId, entry.deviceId);
       }
     });
-    const refreshAll = () => {
-      // 失焦/隐藏时跳过周期刷新:没人在看,后台空转的查询(GitHub 配额 +
-      // device-link 隧道)纯属浪费;下面的 focus 监听会在回到前台的瞬间全量补一次,
-      // 数据不会停留在过期态(2026-08-13 用户裁决)。focus 事件触发的调用天然
-      // 通过本判断(事件发生时已聚焦)。
+    const refreshAll = (periodic = false) => {
       if (typeof document !== 'undefined' && (document.hidden || !document.hasFocus())) return;
+      if (nativeWindowHiddenRef.current ?? isWindowHidden()) return;
+      if (periodic) {
+        periodicTickRef.current += 1;
+        remoteStatusesFetched.current.clear();
+        remoteDeviceStatusCache.current.clear();
+        const remoteByDevice = new Map<string, string[]>();
+        for (const [sessionId, entry] of prConsumers.current) {
+          if (entry.deviceId) {
+            const list = remoteByDevice.get(entry.deviceId);
+            if (list) list.push(sessionId);
+            else remoteByDevice.set(entry.deviceId, [sessionId]);
+          } else {
+            refreshConsumer(sessionId, undefined, true);
+          }
+        }
+        for (const [deviceId, sessions] of remoteByDevice) {
+          const offset = (remotePeriodicProbeCursor.current.get(deviceId)?.offset ?? 0) % sessions.length;
+          for (let i = 0; i < sessions.length; i += 1) {
+            refreshConsumer(sessions[(offset + i) % sessions.length], deviceId, true);
+          }
+        }
+        return;
+      }
       for (const [sessionId, entry] of prConsumers.current) {
-        refreshConsumer(sessionId, entry.deviceId);
+        refreshConsumer(sessionId, entry.deviceId, false);
       }
     };
-    const interval = setInterval(() => {
-      // 隐藏窗口也回收上一轮记录；真正的读取仍受可见性和聚焦限制。
-      remoteStatusesFetched.current.clear();
+    const recoverDevice = (deviceId?: string, linkReopened = false) => {
+      if (isScopedPeer(deviceId)) return;
+      if (deviceId) {
+        const hadRefusal = linkReopened && gate.reopen(deviceId);
+        const hadDeviceBackoff = clearRemotePeriodicBackoffForDevice(deviceId);
+        let hadSessionBackoff = false;
+        for (const [sessionId, entry] of prConsumers.current) {
+          if (entry.deviceId === deviceId && clearRemotePeriodicBackoffForSession(sessionId)) {
+            hadSessionBackoff = true;
+          }
+        }
+        if (!hadRefusal && !hadDeviceBackoff && !hadSessionBackoff) return;
+        if (!isForegroundVisible()) return;
+        for (const [sessionId, entry] of prConsumers.current) {
+          if (entry.deviceId === deviceId) refreshConsumer(sessionId, entry.deviceId);
+        }
+        return;
+      }
+      if (
+        remoteDevicePeriodicBackoff.current.size === 0 &&
+        remoteSessionPeriodicBackoff.current.size === 0
+      ) {
+        return;
+      }
+      remoteDevicePeriodicBackoff.current.clear();
+      remoteSessionPeriodicBackoff.current.clear();
+      if (!isForegroundVisible()) return;
+      for (const [sessionId, entry] of prConsumers.current) {
+        if (entry.deviceId) refreshConsumer(sessionId, entry.deviceId);
+      }
+    };
+    const resumeLocalReadsIfVisible = () => {
+      if (isWindowCurrentlyHidden()) return;
+      listAllControlRef.current?.resume();
+      localRefsScheduler.onWindowShown();
+    };
+    const pauseLocalReads = () => {
+      listAllControlRef.current?.pause();
+      localRefsScheduler.onWindowHidden();
+    };
+    const onFocus = () => {
+      resumeLocalReadsIfVisible();
       refreshAll();
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        pauseLocalReads();
+        return;
+      }
+      resumeLocalReadsIfVisible();
+      refreshAll();
+    };
+    const offHidden = window.electronAPI?.onWindowHiddenChange?.((hidden) => {
+      nativeWindowHiddenRef.current = hidden;
+      if (hidden) {
+        pauseLocalReads();
+      } else {
+        resumeLocalReadsIfVisible();
+        refreshAll();
+      }
+    });
+    const link = window.electronAPI?.deviceLink;
+    const offPresence = link?.onPresenceChanged?.((snapshot) => {
+      if (isScopedPeer(snapshot.deviceId)) return;
+      const online = snapshot.online && snapshot.remoteControlEnabled !== false;
+      const wasOnline = presenceOnlineByDevice.get(snapshot.deviceId);
+      setBoundedMapEntry(presenceOnlineByDevice, snapshot.deviceId, online);
+      if (online && wasOnline === false) {
+        recoverDevice(snapshot.deviceId);
+      }
+    });
+    const offStatus = link?.onStatusChanged?.((payload) => {
+      const previousStatus = lastRelayStatus;
+      lastRelayStatus = payload.status;
+      if (payload.dataPathChangedDeviceId) {
+        recoverDevice(payload.dataPathChangedDeviceId);
+      } else if (payload.status === 'online' && previousStatus !== null && previousStatus !== 'online') {
+        recoverDevice();
+      }
+    });
+    const offReopened = link?.onPeerLinkReopened?.((event) => {
+      recoverDevice(event.deviceId, true);
+    });
+    const offReset = link?.onPeerLinkReset?.((event) => {
+      if (event.offline !== true) {
+        recoverDevice(event.deviceId, true);
+      }
+    });
+    const offResponsiveness = link?.onResponsivenessChanged?.((event) => {
+      if (isScopedPeer(event.deviceId)) return;
+      if (event.unresponsive) {
+        unresponsiveByDevice.add(event.deviceId);
+        return;
+      }
+      const wasUnresponsive = unresponsiveByDevice.delete(event.deviceId);
+      if (event.recovered === true || (wasUnresponsive && event.recovered !== false)) {
+        recoverDevice(event.deviceId);
+      }
+    });
+    const interval = setInterval(() => {
+      refreshAll(true);
     }, PR_STATUS_REFRESH_INTERVAL_MS);
-    window.addEventListener('focus', refreshAll);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       unsubscribe?.();
+      offHidden?.();
+      offPresence?.();
+      offStatus?.();
+      offReopened?.();
+      offReset?.();
+      offResponsiveness?.();
       clearInterval(interval);
-      window.removeEventListener('focus', refreshAll);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [refreshConsumer]);
+  }, [gate, localRefsScheduler, refreshConsumer, waitingForAssignment]);
 
   const actionsValue = useMemo(
-    () => ({ registerPrConsumer, fetchStatusesForSession, invalidateRemotePrRefs }),
-    [registerPrConsumer, fetchStatusesForSession, invalidateRemotePrRefs],
+    () => ({
+      statusSource: store,
+      trackScopedSession: gate.trackScopedSession,
+      registerPrConsumer,
+      fetchStatusesForSession,
+      ensurePrStatus,
+      invalidateRemotePrRefs,
+    }),
+    [store, gate, registerPrConsumer, fetchStatusesForSession, ensurePrStatus, invalidateRemotePrRefs],
   );
 
   return (
@@ -693,7 +1608,6 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   );
 }
 
-/** 某会话的 PR 引用(无则空数组,内容未变时引用稳定)。其它会话的更新不触发重渲染。 */
 export function usePrRefsForSession(sessionId: string): SessionPrRef[] {
   const store = useContext(PrStoreContext);
   return useSyncExternalStore(
@@ -703,7 +1617,6 @@ export function usePrRefsForSession(sessionId: string): SessionPrRef[] {
   );
 }
 
-/** Bounded multi-task views reuse the same refs cache; unrelated changes keep the snapshot stable. */
 export function usePrRefsForSessions(sessionIds: readonly string[]): SessionPrRef[] {
   const store = useContext(PrStoreContext);
   const previous = useRef<SessionPrRef[]>([]);
@@ -715,7 +1628,6 @@ export function usePrRefsForSessions(sessionIds: readonly string[]): SessionPrRe
   return useSyncExternalStore(store.subscribe, read, read);
 }
 
-/** 单个 PR 的状态(按会话 + prStatusKey 订阅;结果未变时引用稳定)。列表行徽标专用。 */
 export function usePrStatus(sessionId: string, key: string): PrStatusResult | undefined {
   const store = useContext(PrStoreContext);
   return useSyncExternalStore(
@@ -727,14 +1639,11 @@ export function usePrStatus(sessionId: string, key: string): PrStatusResult | un
 
 interface PrStatusesContextValue {
   refreshError: boolean;
-  /** prStatusKey(ref) → 该会话的状态查询结果。 */
   statuses: ReadonlyMap<string, PrStatusResult>;
-  /** Last confirmed values survive consumer unmounts; raw failures remain in statuses. */
   successfulStatuses: ReadonlyMap<string, PrStatusResult>;
   fetchStatusesForSession: (sessionId: string) => void;
 }
 
-/** 单会话状态消费:打开中的 tooltip、顶栏单会话视图。列表行用 usePrStatus。 */
 export function usePrStatuses(sessionId: string): PrStatusesContextValue {
   const store = useContext(PrStoreContext);
   const { fetchStatusesForSession } = useContext(PrActionsContext);
@@ -759,14 +1668,10 @@ export function usePrStatuses(sessionId: string): PrStatusesContextValue {
   );
 }
 
-/** 行级动作(value 恒定,订阅不会因 refs/statuses 更新而重渲染)。 */
 export function usePrActions(): PrActionsContextValue {
   return useContext(PrActionsContext);
 }
 
-/** The same task-wide decision drives card hints and the final archive preflight.
- * Read from the store again after asynchronous checks, not from a render snapshot.
- */
 export function useTaskPrArchiveEligibility(sessionId: string): { eligible: boolean; checkEligibility: () => boolean } {
   const store = useContext(PrStoreContext);
   const checkEligibility = useCallback(() => areAllTaskPrsMerged(
@@ -774,4 +1679,33 @@ export function useTaskPrArchiveEligibility(sessionId: string): { eligible: bool
   ), [store, sessionId]);
   const eligible = useSyncExternalStore(store.subscribe, checkEligibility, checkEligibility);
   return { eligible, checkEligibility };
+}
+
+export interface LocalPrAuthAlertSummary {
+  github?: { reason: 'gh-missing' | 'gh-not-logged-in'; affectedPrCount: number };
+  gitlab?: {
+    reason: 'glab-not-logged-in';
+    affectedPrCount: number;
+    host?: string;
+    hosts?: string[];
+  };
+}
+
+export function useLocalPrAuthAlerts(
+  localSessionIds: ReadonlySet<string>,
+): LocalPrAuthAlertSummary {
+  const store = useContext(PrStoreContext);
+  const previous = useRef<{ key: string; value: LocalPrAuthAlertSummary }>({
+    key: '{}',
+    value: {},
+  });
+  const read = () => {
+    const next = store.getLocalAuthAlertSummary(localSessionIds);
+    const nextKey = JSON.stringify(next);
+    if (nextKey !== previous.current.key) {
+      previous.current = { key: nextKey, value: next };
+    }
+    return previous.current.value;
+  };
+  return useSyncExternalStore(store.subscribe, read, read);
 }

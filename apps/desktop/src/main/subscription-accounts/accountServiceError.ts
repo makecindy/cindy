@@ -1,13 +1,49 @@
-/**
- * The official CLI answered an account request but could not reach its account service (DNS,
- * proxy, TLS or a stalled request). The login on disk may be fine (2026-11-18: a router returned
- * a wrong address for chatgpt.com, so reads timed out and the account looked signed out).
- * Callers report it as a connection problem, never as a sign-out. Carries no CLI text.
- */
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { CodexAccountReadRetryIdentity } from '@cindy/maker-core';
+export type { CodexAccountReadRetryIdentity } from '@cindy/maker-core';
+
+export const codexAccountReadRetryIdentities = new WeakMap<object, CodexAccountReadRetryIdentity>();
+export const codexAccountReadRetryAttempt = new AsyncLocalStorage<{ identity?: CodexAccountReadRetryIdentity } | undefined>();
+
+export function runCodexAccountReadRetry<T>(identity: CodexAccountReadRetryIdentity | undefined, send: () => Promise<T>): Promise<T> {
+  if (!identity) return codexAccountReadRetryAttempt.run(undefined, send);
+  const attempt: { identity?: CodexAccountReadRetryIdentity } = { identity };
+  return codexAccountReadRetryAttempt.run(attempt, async () => {
+    try {
+      return await send();
+    } finally {
+      attempt.identity = undefined;
+    }
+  });
+}
+
+export function codexAccountReadRetryIdentityChanged(): Error {
+  return new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The original Codex account requires login');
+}
+
+export class PluginAccountLoginError extends Error {
+  constructor(readonly stage: 'login' | 'confirmation') {
+    super('login_failed');
+  }
+}
+
 export class AccountServiceUnreachableError extends Error {
   override name = 'AccountServiceUnreachableError';
 }
 
 export function isAccountServiceUnreachable(error: unknown): error is AccountServiceUnreachableError {
   return error instanceof AccountServiceUnreachableError;
+}
+
+export class CodexAccountReadClosedError extends AccountServiceUnreachableError {
+  override name = 'CodexAccountReadClosedError';
+}
+
+export class CodexAccountReadDeferred extends Error {
+  constructor(
+    readonly retryAt: number | undefined,
+    readonly identity?: CodexAccountReadRetryIdentity,
+  ) {
+    super('[CODEX_ACCOUNT_SERVICE_UNREACHABLE] The Codex account service is temporarily unreachable');
+  }
 }

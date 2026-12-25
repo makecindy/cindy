@@ -1,5 +1,6 @@
 import { assertSafeBaseUrl, fetchWithSafeRedirect } from '@cindy/gitlab-client';
 import { isPrHost, sessionPrUrl, type PrChecksSummary } from '@cindy/maker-shared';
+import type { GitlabAuthHeader } from './glabCliTokenSource';
 import type { PrRemoteState, PrStatusQuery } from './prStatusService';
 
 export const GITLAB_MR_QUERY = `query MrStatus($path: ID!, $iid: String!) {
@@ -79,10 +80,11 @@ export async function fetchGitlabMr(
   q: PrStatusQuery,
   fetchImpl: typeof fetch,
   signal?: AbortSignal,
+  authHeader: GitlabAuthHeader = 'Authorization',
 ): Promise<PrRemoteState> {
   if (q.provider !== 'gitlab' || !isPrHost(q.host)) throw new Error('INVALID_GITLAB_IDENTITY');
   const origin = `https://${q.host.toLowerCase()}`;
-  const response = await gitlabRequest(origin, '/api/graphql', token, fetchImpl, {
+  const response = await gitlabRequest(origin, '/api/graphql', token, fetchImpl, authHeader, {
     method: 'POST',
     signal,
     body: JSON.stringify({
@@ -126,6 +128,7 @@ async function gitlabRequest(
   path: string,
   token: string,
   fetchImpl: typeof fetch,
+  authHeader: GitlabAuthHeader,
   init: RequestInit = {},
 ) {
   assertSafeBaseUrl(origin);
@@ -133,12 +136,14 @@ async function gitlabRequest(
     origin + path,
     {
       ...init,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: {
+        [authHeader]: authHeader === 'Authorization' ? `Bearer ${token}` : token,
+        'Content-Type': 'application/json',
+      },
       signal: init.signal ?? AbortSignal.timeout(15_000),
     },
     undefined,
     async (input, init) => {
-      // Enforce exact HTTPS origin on every hop, including same-host downgrades.
       const target = new URL(
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
       );
@@ -146,30 +151,28 @@ async function gitlabRequest(
       return fetchImpl(input, init);
     },
   );
-  // Never propagate server bodies or headers into errors/logs.
   if (!response.ok)
     throw Object.assign(new Error('GITLAB_QUERY_FAILED'), { status: response.status });
   return response;
 }
 
-/** REST is supported by self-managed instances even when their GraphQL schema lacks a summary field. */
 export async function fetchGitlabMrStatus(
   token: string,
   q: PrStatusQuery,
   fetchImpl: typeof fetch,
+  authHeader: GitlabAuthHeader = 'Authorization',
 ): Promise<PrRemoteState> {
   if (q.provider !== 'gitlab' || !isPrHost(q.host)) throw new Error('INVALID_GITLAB_IDENTITY');
   const project = encodeURIComponent(`${q.owner}/${q.repo}`);
-  // Leave room in the mobile RPC's 15-second window for credential lookup and transport.
-  // The optional summary must finish within the same window, even on older or slow instances.
   const rest = gitlabRequest(
     `https://${q.host.toLowerCase()}`,
     `/api/v4/projects/${project}/merge_requests/${q.prNumber}`,
     token,
     fetchImpl,
+    authHeader,
     { signal: AbortSignal.timeout(10_000) },
   ).then(response => response.json());
-  const summary = fetchGitlabMr(token, q, fetchImpl, AbortSignal.timeout(3_000)).catch(() => null);
+  const summary = fetchGitlabMr(token, q, fetchImpl, AbortSignal.timeout(3_000), authHeader).catch(() => null);
   const [mr, extra] = await Promise.all([rest, summary]);
   if (
     mr?.iid !== q.prNumber ||
@@ -190,6 +193,8 @@ export async function fetchGitlabMrStatus(
     base_branch: mr.target_branch,
     conflicts: typeof mr.has_conflicts === 'boolean' ? mr.has_conflicts : null,
     unresolved_count: sameHead ? extra?.unresolved_count : null,
+    comment_count:
+      Number.isSafeInteger(mr.user_notes_count) && mr.user_notes_count >= 0 ? mr.user_notes_count : null,
     checks: sameHead ? extra?.checks : null,
     metadata: {
       merged_at: mr.merged_at,

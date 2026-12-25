@@ -1,4 +1,15 @@
-import { prepareNewProject, projectCreationRoot } from './projectCreation.js';
+import {
+  inspectProjectFolder,
+  prepareNewProject,
+  projectCreationRootDetails,
+  reserveNewProject,
+} from './projectCreation.js';
+import {
+  captureAuthorizedImportDirectories,
+  getProjectImportRetryDetails,
+  startAsyncProjectImport,
+  verifyProjectImportRetryAuthorization,
+} from './projectImportCore.js';
 import {
   validateLocalProjectDirectory,
   validateExistingLocalProjectDirectory,
@@ -9,11 +20,21 @@ import {
   removeRecentWorkdir,
 } from './localDb/ipc/recentWorkdirsCore.js';
 import { restoreLocalProjectVisibility } from './sidebarSettingsStoreCore.js';
-import { readProjectDirectories, setProjectDirectories } from './projectDirectoryStore.js';
+import { captureProjectRoot } from '@cindy/maker-core/at-resources';
+import {
+  forgetProjectRootIdentity,
+  hasStaleProjectRoot,
+  readProjectDirectoryIdentities,
+  readProjectDirectories,
+  refreshProjectRoot,
+  setProjectDirectories,
+} from './projectDirectoryStore.js';
 import {
   projectAliasComparisonKey,
   parseProjectDirectories,
+  parseProjectRepository,
   resolveProjectDirectories,
+  type ProjectDirectory,
 } from '@cindy/maker-shared/project-alias-sync';
 import {
   requireCanonicalProjectDirectory,
@@ -32,9 +53,15 @@ import {
   resolveProjectIcon,
 } from '@cindy/maker-shared/project-alias-sync';
 import { readProjectIcons, setProjectIcon } from './projectIconStore.js';
+import {
+  isProjectKeyMutedSync,
+  readMutedProjects,
+  setProjectNotificationsMuted,
+} from './projectNotificationMuteStore.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from './appSessionState.js';
 import { normalizeProjectKey } from '../shared/projectKeys.js';
 import {
+  HOST_PROJECT_SETTINGS_VERSION,
   validProjectIcon,
   type HostProjectAliasesSnapshot,
 } from '@cindy/maker-shared/project-alias-sync';
@@ -47,12 +74,13 @@ import {
   type ProjectInfoAuthorization,
 } from './projectInfoAuthorization.js';
 
-export async function readProjectInfo(): Promise<HostProjectAliasesSnapshot> {
+export async function readProjectInfo(previewName?: unknown): Promise<HostProjectAliasesSnapshot> {
   const ownerStamp = getActiveDataOwnerPushStamp();
   if (!ownerStamp.dataOwnerId || isAppSessionBoundaryPending())
     throwIpcError('PRECONDITION_FAILED', 'No active account');
   const aliases = await core.listProjectAliases();
-  const creationRoot = await projectCreationRoot();
+  const { path: creationRoot, source: creationRootSource } = await projectCreationRootDetails();
+  const folderAvailability = previewName === undefined ? undefined : await inspectProjectFolder(previewName, creationRoot);
   const current = getActiveDataOwnerPushStamp();
   if (
     isAppSessionBoundaryPending() ||
@@ -60,6 +88,7 @@ export async function readProjectInfo(): Promise<HostProjectAliasesSnapshot> {
     current.ownerGeneration !== ownerStamp.ownerGeneration
   )
     throwIpcError('PRECONDITION_FAILED', 'Project account changed');
+  const mutedProjects = readMutedProjects();
   return {
     aliases: aliases
       .filter((row) => !row.projectKey.startsWith('device:'))
@@ -68,12 +97,21 @@ export async function readProjectInfo(): Promise<HostProjectAliasesSnapshot> {
       Object.entries(readProjectIcons()).filter(([key]) => !key.startsWith('device:')),
     ),
     settingsSupported: true,
-    settingsVersion: 7,
+    settingsVersion: HOST_PROJECT_SETTINGS_VERSION,
     creationRoot,
+    creationRootSource,
+    ...(folderAvailability && { folderAvailability }),
     directories: readProjectDirectories(),
+    ...(mutedProjects.length > 0 ? { mutedProjects } : {}),
     platform: process.platform,
     ownerStamp,
   };
+}
+
+interface ProjectInfoWriteOptions {
+  authorizedCreation?: string;
+  onCommitted?: (createdProjectKey: string) => void;
+  onPreserveDirectory?: () => void;
 }
 
 export async function updateProjectInfo(
@@ -88,6 +126,39 @@ async function writeProjectInfo(
   authorization?: ProjectInfoAuthorization,
   authorizedCreation?: string,
 ): Promise<HostProjectAliasesSnapshot> {
+  const result = await writeProjectInfoCore(input, authorization, { authorizedCreation }, true);
+  return result.snapshot!;
+}
+
+async function commitAsyncProjectImportInfo(
+  input: unknown,
+  authorization: ProjectInfoAuthorization,
+  authorizedCreation: string,
+  callbacks?: {
+    onCommitted?: (createdProjectKey: string) => void;
+    onPreserveDirectory?: () => void;
+  },
+): Promise<{ createdProjectKey?: string }> {
+  const result = await writeProjectInfoCore(
+    input,
+    authorization,
+    {
+      authorizedCreation,
+      onCommitted: callbacks?.onCommitted,
+      onPreserveDirectory: callbacks?.onPreserveDirectory,
+    },
+    false,
+  );
+  return { createdProjectKey: result.createdProjectKey };
+}
+
+async function writeProjectInfoCore(
+  input: unknown,
+  authorization?: ProjectInfoAuthorization,
+  options: ProjectInfoWriteOptions = {},
+  includeSnapshot = true,
+): Promise<{ createdProjectKey?: string; snapshot?: HostProjectAliasesSnapshot }> {
+  const { authorizedCreation, onCommitted, onPreserveDirectory } = options;
   const body = requireObject(input, 'input');
   const owner = getActiveDataOwnerPushStamp();
   const assertCurrent = () => {
@@ -101,6 +172,8 @@ async function writeProjectInfo(
     )
       throwIpcError('PRECONDITION_FAILED', 'Project account changed');
   };
+  const preSend = authorization?.kind === 'host' ? authorization.preSend : undefined;
+  const dispatchGuard: [preSend?: () => void] = preSend ? [preSend] : [];
   assertCurrent();
   const automaticCreation =
     body.create === true && (body.projectKey === 'local:' || !!body.repositoryUrl);
@@ -112,10 +185,6 @@ async function writeProjectInfo(
       : null;
   if (!projectKey || (!projectKey.startsWith('local:') && !projectKey.startsWith('remote:')))
     throwIpcError('INVALID_PARAMS', 'Invalid host project identity');
-  // The recursive creation hand-off carries the allocator's native path (Windows
-  // uses `\`), while `projectKey` above is normalized. Compare the identity this
-  // request already authorized in the same spelling, otherwise Main's own new
-  // directory re-enters picker authorization and is rejected (#11632).
   const authorizedProjectKey = authorizedCreation
     ? normalizeProjectKey(authorizedCreation)
     : null;
@@ -126,12 +195,22 @@ async function writeProjectInfo(
         ? { icon: body.value }
         : body.field === 'name'
           ? { name: body.value }
-          : null;
+          : body.field === 'notificationsMuted'
+            ? { notificationsMuted: body.value }
+            : null;
   if (
     !changes ||
-    Object.keys(changes).some((key) => key !== 'name' && key !== 'icon' && key !== 'directories')
+    Object.keys(changes).some(
+      (key) =>
+        key !== 'name' &&
+        key !== 'icon' &&
+        key !== 'directories' &&
+        key !== 'notificationsMuted',
+    )
   )
     throwIpcError('INVALID_PARAMS', 'Invalid project setting');
+  if ('notificationsMuted' in changes && typeof changes.notificationsMuted !== 'boolean')
+    throwIpcError('INVALID_PARAMS', 'Invalid project notificationsMuted');
   if ('name' in changes && (typeof changes.name !== 'string' || changes.name.trim().length > 80))
     throwIpcError('INVALID_PARAMS', 'Invalid project name');
   if (
@@ -153,6 +232,23 @@ async function writeProjectInfo(
     (typeof body.repositoryUrl !== 'string' || body.repositoryUrl.length > 4096 || !body.create)
   )
     throwIpcError('INVALID_PARAMS', 'Invalid repository URL');
+  const selectedParent = body.importParent;
+  if (selectedParent !== undefined && (typeof selectedParent !== 'string' || !selectedParent ||
+      selectedParent.length > 4096 || !automaticCreation || !body.repositoryUrl || projectKey !== 'local:'))
+    throwIpcError('INVALID_PARAMS', 'Invalid repository parent directory');
+  const previewPath = body.previewPath;
+  if (previewPath !== undefined && (typeof previewPath !== 'string' || !previewPath ||
+      previewPath.length > 4096 || !body.repositoryUrl || projectKey !== 'local:'))
+    throwIpcError('INVALID_PARAMS', 'Invalid repository preview');
+  if (body.asyncImport !== undefined && typeof body.asyncImport !== 'boolean')
+    throwIpcError('INVALID_PARAMS', 'Invalid async import mode');
+  if (body.shallow !== undefined && typeof body.shallow !== 'boolean')
+    throwIpcError('INVALID_PARAMS', 'Invalid shallow clone mode');
+  if (
+    body.replaceImportId !== undefined &&
+    (typeof body.replaceImportId !== 'string' || body.replaceImportId.length > 128)
+  )
+    throwIpcError('INVALID_PARAMS', 'Invalid replace import identifier');
   const requestedDirectories =
     'directories' in changes ? parseProjectDirectories(changes.directories) : undefined;
   if (requestedDirectories === null) throwIpcError('INVALID_PARAMS', 'Invalid project directories');
@@ -178,20 +274,62 @@ async function writeProjectInfo(
     requireCanonicalProjectDirectory(lexical.workingDir, physical.workingDir);
   }
   if (automaticCreation) {
-    const checkSelection = (checkOnly: boolean) =>
-      authorizeProjectDirectoryChanges({
+    const replaceImportId =
+      body.asyncImport === true &&
+      typeof body.replaceImportId === 'string' &&
+      body.replaceImportId.trim()
+        ? body.replaceImportId.trim()
+        : undefined;
+    const parsedRepository =
+      typeof body.repositoryUrl === 'string'
+        ? parseProjectRepository(body.repositoryUrl)
+        : null;
+    const retry = replaceImportId && parsedRepository
+      ? getProjectImportRetryDetails({ importId: replaceImportId, owner, repositoryUrl: parsedRepository.url })
+      : null;
+    if (replaceImportId && authorization?.kind === 'renderer' && !retry)
+      throwIpcError('PRECONDITION_FAILED', 'The failed import is no longer available');
+    const importParent = selectedParent ?? (projectKey === 'local:' ? retry?.importParent : undefined);
+    const requestedSelection: ProjectDirectory[] = [
+      ...(importParent ? [{ path: importParent, access: 'write' as const }] : []),
+      ...(projectKey !== 'local:'
+        ? [{ path: projectKey.slice(6), access: 'write' as const }]
+        : []),
+      ...(directories ?? []),
+    ];
+    let usedRetryAuthorization = false;
+    const checkSelection = async (checkOnly: boolean) => {
+      if (
+        replaceImportId &&
+        parsedRepository &&
+        authorization?.kind === 'renderer' &&
+        requestedSelection.length > 0
+      ) {
+        const retryAuthorized = await verifyProjectImportRetryAuthorization({
+          importId: replaceImportId,
+          owner,
+          repositoryUrl: parsedRepository.url,
+          importParent,
+          requested: requestedSelection,
+          projectPaths: [
+            ...(projectKey === 'local:' ? [] : [projectKey.slice(6)]),
+            ...requestedSelection.map((item) => item.path),
+          ],
+        });
+        if (retryAuthorized) {
+          usedRetryAuthorization = true;
+          return;
+        }
+      }
+      usedRetryAuthorization = false;
+      await authorizeProjectDirectoryChanges({
         projectKey,
         authorization,
         previous: [],
         checkOnly,
-        requested: [
-          ...(projectKey !== 'local:'
-            ? [{ path: projectKey.slice(6), access: 'write' as const }]
-            : []),
-          ...(directories ?? []),
-        ],
+        requested: requestedSelection,
       });
-    // Preserve the selected folders if the user cancels the import and edits the draft.
+    };
     const confirmImport =
       authorization?.kind === 'renderer' && body.repositoryUrl
         ? async (url: string, directory: string) => {
@@ -203,13 +341,124 @@ async function writeProjectInfo(
         : undefined;
     await checkSelection(!!confirmImport);
     assertCurrent();
+    if (body.asyncImport === true && body.repositoryUrl) {
+      const explicitDirectory = projectKey.slice(6) || undefined;
+      const reserved = await reserveNewProject(
+        {
+          directory: projectKey.slice(6),
+          importParent,
+          previewPath,
+          confirmImport,
+          directories,
+          name: changes.name as string | undefined,
+          repositoryUrl: body.repositoryUrl as string,
+        },
+        assertCurrent,
+      );
+      let authorizedDirectories;
+      try {
+        assertCurrent();
+        if (directories?.length)
+          await validateProjectDirectories(`local:${reserved.directory}`, directories);
+        authorizedDirectories =
+          requestedSelection.length > 0
+            ? await captureAuthorizedImportDirectories(requestedSelection)
+            : [];
+      } catch (error) {
+        await reserved.cleanup();
+        throw error;
+      }
+      const {
+        repositoryUrl: _url,
+        importParent: _parent,
+        previewPath: _preview,
+        asyncImport: _asyncImport,
+        shallow: _shallow,
+        replaceImportId: _replaceImportId,
+        ...rest
+      } = body;
+      const backgroundAssert =
+        authorization?.kind === 'host'
+          ? authorization.assertCurrent
+          : authorization?.assertBackgroundCurrent;
+      const backgroundAuth: ProjectInfoAuthorization = {
+        kind: 'host',
+        ...(backgroundAssert ? { assertCurrent: backgroundAssert } : {}),
+        ...(preSend ? { preSend } : {}),
+      };
+      const uploadedIconDraft =
+        'icon' in changes && isProjectImageDraft(changes.icon)
+          ? changes.icon
+          : !('icon' in changes)
+            ? retry?.pendingIconDraft ?? null
+            : null;
+      const finalizeRest =
+        uploadedIconDraft && !('icon' in changes) && body.field === 'profile'
+          ? {
+              ...rest,
+              value: {
+                ...(rest.value as Record<string, unknown>),
+                icon: uploadedIconDraft,
+              },
+            }
+          : rest;
+      let importJob;
+      try {
+        importJob = startAsyncProjectImport({
+          owner,
+          reserved,
+          name: changes.name as string | undefined,
+          icon:
+            'icon' in changes &&
+            typeof changes.icon === 'string' &&
+            !isProjectImageDraft(changes.icon)
+              ? changes.icon
+              : null,
+          pendingIconDraft: uploadedIconDraft,
+          explicitDirectory,
+          importParent,
+          directories,
+          authorizedDirectories,
+          notificationsMuted:
+            'notificationsMuted' in changes && typeof changes.notificationsMuted === 'boolean'
+              ? changes.notificationsMuted
+              : undefined,
+          shallow: body.shallow === true,
+          replaceImportId,
+          requireReplaceFailed: usedRetryAuthorization,
+          assertBackgroundCurrent: () => {
+            backgroundAssert?.();
+          },
+          finalize: (callbacks) =>
+            commitAsyncProjectImportInfo(
+              { ...finalizeRest, projectKey: `local:${reserved.directory}` },
+              backgroundAuth,
+              `local:${reserved.directory}`,
+              callbacks,
+            ),
+        });
+      } catch (error) {
+        await reserved.cleanup().catch(() => {});
+        throw error;
+      }
+      assertCurrent();
+      return {
+        snapshot: {
+          ...(await readProjectInfo()),
+          importJob,
+        },
+      };
+    }
     const prepared = await prepareNewProject(
       {
         directory: projectKey.slice(6),
+        importParent,
+        previewPath,
         confirmImport,
         directories,
         name: changes.name as string | undefined,
         repositoryUrl: body.repositoryUrl as string | undefined,
+        shallow: body.shallow === true,
       },
       assertCurrent,
     );
@@ -221,12 +470,20 @@ async function writeProjectInfo(
       await prepared.cleanup();
       throw error;
     }
-    // A metadata failure can have an uncertain commit. Preserve the completed folder for recovery.
-    const { repositoryUrl: _url, ...rest } = body;
-    return writeProjectInfo(
+    const {
+      repositoryUrl: _url,
+      importParent: _parent,
+      previewPath: _preview,
+      asyncImport: _asyncImport,
+      shallow: _shallow,
+      replaceImportId: _replaceImportId,
+      ...rest
+    } = body;
+    return writeProjectInfoCore(
       { ...rest, projectKey: `local:${prepared.directory}` },
       authorization,
-      `local:${prepared.directory}`,
+      { authorizedCreation: `local:${prepared.directory}`, onCommitted, onPreserveDirectory },
+      includeSnapshot,
     );
   }
   const currentDirectories = () =>
@@ -234,7 +491,6 @@ async function writeProjectInfo(
       { aliases: [], platform: process.platform, directories: readProjectDirectories() },
       projectKey,
     );
-  // The user's native sheet may stay open indefinitely. Do not hold the store lock while waiting.
   let confirmedSsh: typeof directories;
   if (remoteRenderer && directories) {
     confirmedSsh = newProjectDirectoryAccess(directories, currentDirectories() ?? [], true);
@@ -258,13 +514,17 @@ async function writeProjectInfo(
       if (!status.held) throwIpcError('INTERNAL', 'Project settings are busy');
       assertCurrent();
       const previousDirectories = currentDirectories();
+      const previousIdentities = directories && readProjectDirectoryIdentities(projectKey);
       const previouslyRegistered = body.create ? await hasRecentWorkdir(projectKey.slice(6)) : true;
+      const staleProjectRoot = body.create && previouslyRegistered && projectKey.startsWith('local:')
+        ? await hasStaleProjectRoot(projectKey.slice(6))
+        : false;
       if (authorizedProjectKey !== projectKey) {
         await authorizeProjectDirectoryChanges({
           projectKey,
           authorization,
           requested: [
-            ...(body.create && !previouslyRegistered
+            ...(body.create && (!previouslyRegistered || staleProjectRoot)
               ? [{ path: projectKey.slice(6), access: 'write' as const }]
               : []),
             ...(directories ?? []),
@@ -285,7 +545,7 @@ async function writeProjectInfo(
           'Upload a project image instead of referring to another image',
         );
       if (isProjectImageDraft(icon))
-        icon = await importProjectIcon(icon, projectKey, assertCurrent);
+        icon = await importProjectIcon(icon, projectKey, assertCurrent, ...dispatchGuard);
       assertCurrent();
       const previousAliases = body.create ? await core.listProjectAliases() : [];
       const previousName =
@@ -295,17 +555,24 @@ async function writeProjectInfo(
             projectAliasComparisonKey(projectKey, process.platform),
         )?.alias ?? '';
       assertCurrent();
+      const previousMuted = isProjectKeyMutedSync(projectKey);
       let nameWritten = false;
-      let registered = false;
+      let registrationCommitted = false;
+      let projectRootRefreshed = false;
+      let previousProjectRoot: Awaited<ReturnType<typeof refreshProjectRoot>> = null;
       let directoriesWritten = false;
       let iconWritten = false;
+      let mutedWritten = false;
       try {
         if ('icon' in changes) {
           await setProjectIcon(projectKey, icon, assertCurrent);
           iconWritten = true;
         }
+        if ('notificationsMuted' in changes) {
+          await setProjectNotificationsMuted(projectKey, changes.notificationsMuted, assertCurrent);
+          mutedWritten = true;
+        }
         if (directories) {
-          // A directory or ancestor may have changed during a picker, sheet or lock wait.
           const current = await validateProjectDirectories(
             projectKey,
             requestedDirectories!,
@@ -322,50 +589,80 @@ async function writeProjectInfo(
           await core.upsertProjectAlias(projectKey, changes.name, process.platform, {
             client: getDbClient(),
             assertCurrent,
+            ...(preSend && { preSend }),
           });
           nameWritten = true;
         }
         assertCurrent();
         if (body.create) {
+          if (staleProjectRoot) {
+            const refreshedIdentity = await captureProjectRoot(projectKey.slice(6)).catch(() => {
+              throwIpcError('INVALID_PARAMS', 'Could not register project directory');
+            });
+            assertCurrent();
+            previousProjectRoot = await refreshProjectRoot(refreshedIdentity, assertCurrent);
+            projectRootRefreshed = true;
+          }
           if (
             !(await upsertRecentWorkdir(
               projectKey.slice(6),
               Date.now(),
               process.platform,
               getDbClient(),
+              ...dispatchGuard,
             ))
           )
             throwIpcError('INVALID_PARAMS', 'Could not register project directory');
-          registered = true;
+          registrationCommitted = true;
           assertCurrent();
-          await restoreLocalProjectVisibility(projectKey.slice(6), owner);
+          await restoreLocalProjectVisibility(projectKey.slice(6), owner, assertCurrent);
         }
       } catch (error) {
-        assertCurrent();
-        if (body.create && nameWritten)
-          await core.upsertProjectAlias(projectKey, previousName, process.platform, {
-            client: getDbClient(),
-            assertCurrent,
-          });
-        if (registered && !previouslyRegistered) await removeRecentWorkdir(projectKey.slice(6));
-        if (directoriesWritten)
-          await setProjectDirectories(projectKey, previousDirectories, assertCurrent);
-        if (iconWritten) await setProjectIcon(projectKey, previousIcon, assertCurrent);
-        if ('icon' in changes)
-          await releasePreviousProjectImages(projectKey, previousIcon, assertCurrent).catch(
-            () => {},
-          );
+        try {
+          assertCurrent();
+          if (body.create && nameWritten)
+            await core.upsertProjectAlias(projectKey, previousName, process.platform, {
+              client: getDbClient(),
+              assertCurrent,
+              ...(preSend && { preSend }),
+            });
+          if (registrationCommitted && !previouslyRegistered) {
+            await removeRecentWorkdir(projectKey.slice(6), process.platform, ...dispatchGuard);
+            registrationCommitted = false;
+          }
+          if (projectRootRefreshed) {
+            if (previousProjectRoot) await refreshProjectRoot(previousProjectRoot, assertCurrent);
+            else await forgetProjectRootIdentity(projectKey.slice(6), assertCurrent);
+            projectRootRefreshed = false;
+          }
+          if (directoriesWritten)
+            await setProjectDirectories(projectKey, previousDirectories, assertCurrent, previousIdentities);
+          if (iconWritten) await setProjectIcon(projectKey, previousIcon, assertCurrent);
+          if (mutedWritten) await setProjectNotificationsMuted(projectKey, previousMuted, assertCurrent);
+          if ('icon' in changes)
+            await releasePreviousProjectImages(projectKey, previousIcon, assertCurrent, ...dispatchGuard).catch(
+              () => {},
+            );
+        } finally {
+          if (registrationCommitted) onPreserveDirectory?.();
+        }
         throw error;
       }
-      // Reference cleanup is best effort: a committed profile must not appear to have failed.
+      if (registrationCommitted) onCommitted?.(projectKey);
       if ('icon' in changes)
-        await releasePreviousProjectImages(projectKey, icon, assertCurrent).catch(() => {});
+        await releasePreviousProjectImages(projectKey, icon, assertCurrent, ...dispatchGuard).catch(() => {});
     },
   );
+  if (!includeSnapshot) {
+    return { ...(body.create ? { createdProjectKey: projectKey } : {}) };
+  }
   assertCurrent();
   return {
-    ...(await readProjectInfo()),
     ...(body.create ? { createdProjectKey: projectKey } : {}),
+    snapshot: {
+      ...(await readProjectInfo()),
+      ...(body.create ? { createdProjectKey: projectKey } : {}),
+    },
   };
 }
 

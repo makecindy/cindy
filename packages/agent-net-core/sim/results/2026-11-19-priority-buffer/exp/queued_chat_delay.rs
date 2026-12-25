@@ -1,6 +1,3 @@
-// 交互消息在应用里排队（写不进发送缓冲的部分留着下一步再写）时，从想发到对端读到的真实耗时。
-// 用 sim/tests/streams.rs 里的 Pair、drain、upgraded：接到那个文件末尾，`cargo test --profile sim -p agent-net-sim --test streams queued_chat -- --ignored --nocapture`，跑完删掉。
-
 #[test]
 #[ignore]
 fn queued_chat_delay() {

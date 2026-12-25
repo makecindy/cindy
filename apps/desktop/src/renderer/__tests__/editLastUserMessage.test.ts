@@ -1,19 +1,6 @@
-/**
- * editLastUserMessage.test.ts
- * ---------------------------------------------------------------------------
- * edit-last-message 提交编排(commitEditAndResend)的契约测试。
- *
- * 编辑最后一条 user 消息 = rewindCommit(后端软删 + 文件回滚)→ sidebar patch
- * → 内存裁剪 → 立即重发。步骤顺序与参数透传是这里唯一的业务逻辑,全部经
- * DI 假件断言;真实 IPC / store 行为分别由 rewind IPC 测试与 store 测试覆盖。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 
-// commitEditAndResend 的默认 deps 会拉起 sessionService / makerChatStore 的
-// 模块链(window.electronAPI 依赖)。测试全部走显式 deps,模块 mock 只为让
-// import 不炸。
 vi.mock('@/lib/sessionService', () => ({
   rewindCommit: vi.fn(),
 }));
@@ -30,8 +17,6 @@ vi.mock('@/lib/composerDraftStore', () => ({
   saveDraft: vi.fn(),
   plainTextToTiptapDoc: vi.fn((s: string) => ({ type: 'doc', text: s })),
 }));
-// httpClient 顶层 import '@/i18n'(初始化重、依赖 window),mock 成等价的
-// ApiError 壳 —— lib 与本测试拿到同一个 class,instanceof 判定保持成立。
 vi.mock('@/lib/httpClient', () => ({
   ApiError: class ApiError extends Error {
     code: string;
@@ -136,13 +121,12 @@ describe('commitEditAndResend', () => {
     const sendArgs = (deps.sendMessage as unknown as Mock).mock.calls[0];
     expect(sendArgs[0]).toBe(SESSION_ID);
     expect(sendArgs[1]).toBe('edited text');
-    expect(sendArgs[2]).toBe('claude-sonnet-4-6'); // model
-    expect(sendArgs[3]).toBe('high'); // effort
-    expect(sendArgs[4]).toBe('default'); // permissionMode
-    expect(sendArgs[5]).toBe('/repo/from-session'); // workingDir 来自 session 行
-    expect(sendArgs[6]).toBeUndefined(); // 无附件
+    expect(sendArgs[2]).toBe('claude-sonnet-4-6');
+    expect(sendArgs[3]).toBe('high');
+    expect(sendArgs[4]).toBe('default');
+    expect(sendArgs[5]).toBe('/repo/from-session');
+    expect(sendArgs[6]).toBeUndefined();
 
-    // sidebar patch:token 归零 + sdkSessionId 透传
     const patchArgs = (deps.emitPatch as unknown as Mock).mock.calls[0];
     expect(patchArgs[0]).toBe(SESSION_ID);
     expect(patchArgs[1]).toMatchObject({
@@ -377,9 +361,6 @@ describe('commitEditAndResend', () => {
   });
 
   it('排队消息非空:在 rewindCommit 之前拦下(EDIT_QUEUE_NOT_EMPTY),整体未发生', async () => {
-    // 回归 P1:paused 队列非空时重发会追加到陈旧消息之后,Continue 后重放
-    // 顺序反转;必须在回退历史之前整体拒绝,而不是裁完历史再把编辑内容
-    // 塞进队尾。
     const { deps } = makeDeps();
     (deps.hasPendingQueue as unknown as Mock).mockReturnValue(true);
     await expect(
@@ -394,8 +375,6 @@ describe('commitEditAndResend', () => {
   });
 
   it('DB 真值校验:目标不是最新 user 消息时拦下(EDIT_NOT_LAST_MESSAGE),不 rewind', async () => {
-    // 回归 bot review(实为数据丢弃级):搜索/深链的中间窗口期,切片最后一条
-    // 可能不是会话真实最后一条,若不拦,rewind 会把窗口外更新的轮次一并软删。
     const { deps } = makeDeps();
     (deps.fetchLatestUserMessageClientId as unknown as Mock).mockResolvedValue('msg-newer-99');
     await expect(
@@ -404,6 +383,33 @@ describe('commitEditAndResend', () => {
         deps,
       ),
     ).rejects.toMatchObject({ code: 'EDIT_NOT_LAST_MESSAGE' });
+    expect(deps.rewindCommit).not.toHaveBeenCalled();
+    expect(deps.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('目标消息仍处于乐观未落库态(isPendingPersist)时抛 EDIT_MESSAGE_NOT_PERSISTED,不误报 EDIT_NOT_LAST_MESSAGE', async () => {
+    const { deps } = makeDeps();
+    deps.isMessagePendingPersist = vi.fn(() => true);
+    await expect(
+      commitEditAndResend(
+        { sessionId: SESSION_ID, clientId: CLIENT_ID, text: 'edited', fallbackWorkingDir: '/repo' },
+        deps,
+      ),
+    ).rejects.toMatchObject({ code: 'EDIT_MESSAGE_NOT_PERSISTED' });
+    expect(deps.fetchLatestUserMessageClientId).not.toHaveBeenCalled();
+    expect(deps.rewindCommit).not.toHaveBeenCalled();
+    expect(deps.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('DB 无任何已落库 user 消息(返回 null)时抛 EDIT_MESSAGE_NOT_PERSISTED,不误报「已有更新的消息」', async () => {
+    const { deps } = makeDeps();
+    (deps.fetchLatestUserMessageClientId as unknown as Mock).mockResolvedValue(null);
+    await expect(
+      commitEditAndResend(
+        { sessionId: SESSION_ID, clientId: CLIENT_ID, text: 'edited', fallbackWorkingDir: '/repo' },
+        deps,
+      ),
+    ).rejects.toMatchObject({ code: 'EDIT_MESSAGE_NOT_PERSISTED' });
     expect(deps.rewindCommit).not.toHaveBeenCalled();
     expect(deps.sendMessage).not.toHaveBeenCalled();
   });
@@ -437,19 +443,46 @@ describe('fetchLatestUserMessageClientIdViaDb', () => {
   });
 
   it('工具密集长 turn:最新一页全是非 user 行时向老页翻页,不误判(bot review 回归)', async () => {
-    // 第一页:50 行 tool(工具密集 turn 的尾部);第二页才出现真实最后一条 user。
     const page1 = Array.from({ length: 50 }, (_, i) => tool(`t${i}`, 1000 - i));
     const page2 = [tool('t99', 900), user('u-latest', 890), user('u-old', 880)];
     listMock.mockResolvedValueOnce(page1).mockResolvedValueOnce(page2);
     await expect(fetchLatestUserMessageClientIdViaDb('s')).resolves.toBe('u-latest');
-    // 第二次调用带 before 游标(第一页最旧行的 id)
     expect(listMock.mock.calls[1][1]).toMatchObject({ before: 'row-t49' });
   });
 
   it('翻尽所有页都没有 user 行 → null(调用方 fail-closed)', async () => {
     listMock.mockResolvedValueOnce(Array.from({ length: 50 }, (_, i) => tool(`a${i}`, 500 - i)));
-    listMock.mockResolvedValueOnce([tool('b1', 10)]); // 不足一页 → 到底了
+    listMock.mockResolvedValueOnce([tool('b1', 10)]);
     await expect(fetchLatestUserMessageClientIdViaDb('s')).resolves.toBeNull();
+  });
+
+  it.each([
+    ['[UI_ACTION_TRIGGER] plain text', { id: 'row-syn', clientId: 'syn-1', role: 'user', createdAt: 300, content: '[UI_ACTION_TRIGGER] Continue.' }],
+    ['[UI_ACTION_TRIGGER] object content', { id: 'row-syn-obj', clientId: 'syn-2', role: 'user', createdAt: 300, content: { text: '[UI_ACTION_TRIGGER] Continue.' } }],
+    ['[UI_ACTION_TRIGGER] JSON string', { id: 'row-syn-json', clientId: 'syn-3', role: 'user', createdAt: 300, content: JSON.stringify({ text: '[UI_ACTION_TRIGGER] Continue.' }) }],
+    ['silent-stop autoResume row', { id: 'row-auto', clientId: 'auto-1', role: 'user', createdAt: 300, content: '继续', agentMeta: { autoResume: true } }],
+    ['answered async question row', { id: 'row-qa', clientId: 'question-reply:answered:q1', role: 'user', createdAt: 300, content: 'answer' }],
+    ['subagent internal user row', { id: 'row-sub', clientId: 'sub-1', role: 'user', createdAt: 300, content: 'sub prompt', agentMeta: { parentUuid: 'toolu_01ABCDEF' } }],
+  ] as const)('跳过隐藏的 %s，仍返回最后一条真实可见 user 消息', async (_label, hiddenRow) => {
+    listMock.mockResolvedValueOnce([hiddenRow, user('u-visible', 200)]);
+    await expect(fetchLatestUserMessageClientIdViaDb('s')).resolves.toBe('u-visible');
+  });
+
+  it('最新一页只有隐藏续跑 user 行时继续向老页翻页，并仍能识别更新的真实可见 user 行', async () => {
+    const hiddenPage = Array.from({ length: 50 }, (_, i) => ({
+      id: `row-h${i}`,
+      clientId: `syn-${i}`,
+      role: 'user',
+      createdAt: 1000 - i,
+      content: { text: '[UI_ACTION_TRIGGER] Continue.' },
+    }));
+    const olderPage = [
+      user('u-visible-newer', 890),
+      user('u-visible-older', 880),
+    ];
+    listMock.mockResolvedValueOnce(hiddenPage).mockResolvedValueOnce(olderPage);
+    await expect(fetchLatestUserMessageClientIdViaDb('s')).resolves.toBe('u-visible-newer');
+    expect(listMock.mock.calls[1][1]).toMatchObject({ before: 'row-h49' });
   });
 });
 
@@ -457,13 +490,14 @@ describe('commitEditAndResendWithRunningRetry', () => {
   const OPTS = { sessionId: SESSION_ID, clientId: CLIENT_ID, text: 'x', fallbackWorkingDir: '/repo' };
   const running = () => new ApiError('SESSION_RUNNING', 0, 'turn in flight');
 
-  it('SESSION_RUNNING 重试后成功(stop 尾差场景),sleep 走注入假时钟', async () => {
+  it('SESSION_RUNNING 重试后成功(stop 尾差场景),sleep 走注入假时钟且首次撞到时触发一次 onSessionRunning', async () => {
     const { deps } = makeDeps();
     (deps.rewindCommit as unknown as Mock)
       .mockRejectedValueOnce(running())
       .mockRejectedValueOnce(running());
     const sleeps: number[] = [];
-    await commitEditAndResendWithRunningRetry(OPTS, deps, {
+    const onSessionRunning = vi.fn();
+    await commitEditAndResendWithRunningRetry({ ...OPTS, onSessionRunning }, deps, {
       attempts: 4,
       delayMs: 250,
       sleep: async (ms) => {
@@ -471,6 +505,7 @@ describe('commitEditAndResendWithRunningRetry', () => {
       },
     });
     expect(deps.rewindCommit).toHaveBeenCalledTimes(3);
+    expect(onSessionRunning).toHaveBeenCalledTimes(1);
     expect(sleeps).toEqual([250, 250]);
     expect(deps.sendMessage).toHaveBeenCalledTimes(1);
   });
@@ -481,7 +516,7 @@ describe('commitEditAndResendWithRunningRetry', () => {
     await expect(
       commitEditAndResendWithRunningRetry(OPTS, deps, { attempts: 2, sleep: async () => {} }),
     ).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
-    expect(deps.rewindCommit).toHaveBeenCalledTimes(3); // 首次 + 2 次重试
+    expect(deps.rewindCommit).toHaveBeenCalledTimes(3);
     expect(deps.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -514,7 +549,6 @@ describe('意识发送期展开(ghost-summon-card:编辑重发不叠双份指令
 
     const sendArgs = (deps.sendMessage as unknown as Mock).mock.calls[0];
     expect(sendArgs[1]).toBe('$画图 一只猫\n\n[意识指令] fake-directive');
-    // 派发失败 → 草稿兜底必须是未展开原文(草稿重发经 ChatInput 再展开)
     const draftArgs = (deps.saveDraftFallback as unknown as Mock).mock.calls[0];
     expect(draftArgs[1]).toEqual({ type: 'doc', text: '$画图 一只猫' });
   });

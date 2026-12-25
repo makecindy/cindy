@@ -115,7 +115,7 @@ const layoutPreviewLease = createLayoutPreviewLease((active) => {
 
 function syncHost(): void {
   if (disposed) return;
-  if (process.platform !== 'darwin' && process.platform !== 'win32') {
+  if (process.platform !== 'darwin' && process.platform !== 'win32' && process.platform !== 'linux') {
     controller.markUnavailable();
     return;
   }
@@ -182,7 +182,7 @@ export function registerXboxGamepadSettingsIpc(): void {
   for (const family of GAMEPAD_FAMILIES) {
     controller.applySettings(family, readXboxGamepadSettings(family));
   }
-  if (process.platform === 'darwin' || process.platform === 'win32') {
+  if (process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux') {
     syncHost();
   } else {
     controller.markUnavailable();

@@ -26,14 +26,11 @@ export async function getMobileVoiceInputHistoryForHost(
       text, id: `desktop-${index}-${fnv1a(text)}`, createdAt: 1,
     })));
     const snapshot = JSON.stringify(desktopEntries.map((entry) => entry.text));
-    // Remember the imported snapshot separately from the legacy history array.
-    // Otherwise each dictation reimports entries removed by the last compaction.
     if (state.desktopSnapshot !== snapshot) {
       const localEntries = state.entries.filter((entry) => !entry.id.startsWith('desktop-'));
       const priorDesktopEntries = state.entries.filter((entry) => entry.id.startsWith('desktop-'));
       state.entries = normalizeHistoryEntries([...localEntries, ...desktopEntries, ...priorDesktopEntries]);
       state.desktopSnapshot = snapshot;
-      // History is advisory; unavailable secure storage must not block recording.
       await writeMobileVoiceHistory(hostDeviceId, state).catch(() => undefined);
     }
   }
@@ -113,8 +110,6 @@ async function readMobileVoiceHistory(hostDeviceId: string): Promise<StoredMobil
       entries: normalizeHistoryEntries(parsed),
       desktopSnapshot: snapshot ?? undefined,
     };
-    // Recover development builds that wrote an object; the next write restores
-    // the array understood by installed bundles and OTA rollback versions.
     if (!parsed || typeof parsed !== 'object') return { entries: [] };
     const state = parsed as Partial<StoredMobileVoiceHistory>;
     return {
@@ -138,8 +133,6 @@ async function writeMobileVoiceHistory(hostDeviceId: string, state: StoredMobile
   const normalizedHost = normalizeHostDeviceId(hostDeviceId);
   const entries = normalizeHistoryEntries(state.entries);
   await addHostToHistoryIndex(normalizedHost);
-  // Always keep this v1 value readable by older bundles. Commit history before
-  // its advisory marker so a failed history write cannot suppress a later import.
   await setSecureItem(storageKeyForHostDevice(normalizedHost), JSON.stringify(entries));
   if (state.desktopSnapshot) {
     await setSecureItem(snapshotKeyForHostDevice(normalizedHost), state.desktopSnapshot);
@@ -197,11 +190,6 @@ async function addHostToHistoryIndex(hostDeviceId: string): Promise<void> {
   await writeHistoryHostIndex([...hosts, hostDeviceId]);
 }
 
-/**
- * 供凭据存量清理复用:用过语音输入的 host 一定同步过穿透凭据,这个索引是
- * SecureStore 无法枚举键时的第二个 host 推导来源(见
- * mobileVoiceCredentialStore.clearAllMobileVoiceCredentials)。
- */
 export async function listMobileVoiceHistoryHosts(): Promise<string[]> {
   return readHistoryHostIndex();
 }

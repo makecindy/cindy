@@ -1,8 +1,3 @@
-/**
- * Contract tests for Plugin list/detail adapters over the shared Ghost model.
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
-
 import { describe, expect, it } from 'vitest';
 
 import type { GhostManifest, InstalledGhost } from '../../../shared/ghost';
@@ -161,49 +156,64 @@ describe('ghostPluginViewModel', () => {
   });
 
   describe('sortInstalledForDisplay', () => {
-    const items = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }];
+    it('sorts purely by max(updatedAt, installedAt) descending', () => {
+      const items = [
+        { id: 'old-install', name: 'Old', installedAt: 100 },
+        { id: 'updated-latest', name: 'Updated', installedAt: 150, updatedAt: 500 },
+        { id: 'installed-newer-than-update', name: 'Reinstalled', installedAt: 400, updatedAt: 200 },
+        { id: 'update-only', name: 'Update Only', updatedAt: 300 },
+        { id: 'missing-time', name: 'Missing' },
+      ];
 
-    it('surfaces unread notifications first, newest badge on top', () => {
-      expect(
-        sortInstalledForDisplay(items, {
-          recentIds: [],
-          unreadAtById: new Map([
-            ['c', 100],
-            ['a', 300],
-          ]),
-        }).map((item) => item.id),
-      ).toEqual(['a', 'c', 'b', 'd']);
+      expect(sortInstalledForDisplay(items, { locale: 'en' }).map((item) => item.id)).toEqual([
+        'updated-latest',
+        'installed-newer-than-update',
+        'update-only',
+        'old-install',
+        'missing-time',
+      ]);
     });
 
-    it('ranks unread above recently-used, then recent, then base order', () => {
-      // b is unread (top); d & a are recently used (d newest); c falls to base tail.
-      expect(
-        sortInstalledForDisplay(items, {
-          recentIds: ['d', 'a'],
-          unreadAtById: new Map([['b', 5]]),
-        }).map((item) => item.id),
-      ).toEqual(['b', 'd', 'a', 'c']);
+    it('ignores status flags such as retirement, disabled, approval, and oauth state', () => {
+      const items = [
+        {
+          id: 'retired-unread',
+          name: 'A',
+          installedAt: 100,
+          retirement: { featureId: 'ios-simulator' as const, unread: true },
+        },
+        { id: 'normal-newer', name: 'Z', installedAt: 300 },
+        { id: 'disabled-mid', name: 'M', installedAt: 200 },
+      ];
+
+      expect(sortInstalledForDisplay(items, { locale: 'en' }).map((item) => item.id)).toEqual([
+        'normal-newer',
+        'disabled-mid',
+        'retired-unread',
+      ]);
     });
 
-    it('keeps base order stable when no signal applies and ignores marketUpdate entirely', () => {
-      // No unread / no recent → untouched. marketUpdate is not an input, so it cannot reorder.
-      expect(
-        sortInstalledForDisplay(items, { recentIds: [], unreadAtById: new Map() }).map(
-          (item) => item.id,
-        ),
-      ).toEqual(['a', 'b', 'c', 'd']);
+    it('breaks equal or missing timestamps by localized display name, origin, then stable order', () => {
+      const items = [
+        { id: 'invalid-nan', name: 'Zeta', installedAt: Number.NaN, updatedAt: -10 },
+        { id: 'public-helper', name: 'Helper', origin: 'public' as const, installedAt: 0 },
+        { id: 'local-helper', name: 'Helper', origin: 'local' as const },
+        { id: 'org-helper', name: 'Helper', origin: 'organization' as const },
+        { id: 'alpha', name: 'Alpha' },
+      ];
+
+      expect(sortInstalledForDisplay(items, { locale: 'en' }).map((item) => item.id)).toEqual([
+        'alpha',
+        'local-helper',
+        'org-helper',
+        'public-helper',
+        'invalid-nan',
+      ]);
     });
 
-    it('breaks unread ties on the same badge time by stable base order', () => {
-      expect(
-        sortInstalledForDisplay(items, {
-          recentIds: [],
-          unreadAtById: new Map([
-            ['d', 7],
-            ['b', 7],
-          ]),
-        }).map((item) => item.id),
-      ).toEqual(['b', 'd', 'a', 'c']);
+    it('keeps original order for minimal items without names or timestamps', () => {
+      const items = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }];
+      expect(sortInstalledForDisplay(items).map((item) => item.id)).toEqual(['a', 'b', 'c', 'd']);
     });
   });
 
@@ -217,7 +227,6 @@ describe('ghostPluginViewModel', () => {
 
     it('expands the window to cover every unread plugin beyond the cap', () => {
       const unread = new Map(Array.from({ length: 10 }, (_, i) => [`p-${i}`, i]));
-      // 10 unread > cap 8 → window grows to 10 so no unread plugin is folded.
       expect(installedVisibleCount(items, unread, 8)).toBe(10);
     });
 
@@ -238,6 +247,15 @@ describe('ghostPluginViewModel', () => {
       id: '_ns__acme__helper',
       ghostId: 'helper',
     });
+  });
+
+  it('carries the organization-added mark only for a verified public market installation', () => {
+    const adopted = installed({ publishingSource: { kind: 'public-market', pluginId: `c${'a'.repeat(24)}` }, organizationAdopted: true });
+    expect(toGhostPluginListItem(adopted)).toMatchObject({ origin: 'public', organizationAdopted: true });
+    expect(toGhostPluginListItem(installed({ publishingSource: { kind: 'public-market', pluginId: `c${'a'.repeat(24)}` } })))
+      .not.toHaveProperty('organizationAdopted');
+    expect(toGhostPluginListItem(installed({ publishingSource: { kind: 'local', source: 'manual' }, organizationAdopted: true })))
+      .not.toHaveProperty('organizationAdopted');
   });
 
   it('maps install-record facts onto the list item', () => {
@@ -308,7 +326,6 @@ describe('ghostPluginViewModel', () => {
     expect(toGhostPluginListItem(ghost, presentation)).not.toHaveProperty('iconDataUrl');
   });
 
-  // 已装版本也会采用市场 URL；旧占位 PNG 必须与缺图走同一显示分支。Tier: unit。
   it('treats the historical scaffold icon hash as an absent installed market icon', () => {
     const ghost = installed({ iconDataUrl: 'data:image/png;base64,LOCAL' });
     const item = marketItem();
@@ -322,12 +339,12 @@ describe('ghostPluginViewModel', () => {
     expect(toGhostPluginDetail(ghost, presentation)).not.toHaveProperty('iconDataUrl');
   });
 
-  it('uses the installed package icon for an exact Git market mapping', () => {
+  it.each(['git-market', 'local-market'] as const)('uses the installed package icon for an exact %s mapping', (sourceType) => {
     const ghost = installed({ iconDataUrl: 'data:image/png;base64,LOCAL' });
     const presentation = marketPresentationForInstalledGhost(
       ghost,
       marketItem({
-        sourceType: 'git-market',
+        sourceType,
         sourceMarketName: 'community-plugins',
         icon: null,
       }),
@@ -443,10 +460,7 @@ describe('plugin webview owner isolation', () => {
     const cloudB = ghostWebviewOwnerKey('cloud', 'owner-b');
     const local = ghostWebviewOwnerKey('local', null);
 
-    // 账号 A 与 B 即便装了同 id / 同版本 / 同入口的插件,宿主 key 也必须不同——
-    // 否则 React 复用同一 webview 实例,A 的 DOM 与内存态会留在 B 面前。
     expect(new Set([cloudA, cloudB, local]).size).toBe(3);
-    // 同一身份内稳定,不会无谓重挂面板。
     expect(ghostWebviewOwnerKey('cloud', 'owner-a')).toBe(cloudA);
   });
 
@@ -454,13 +468,10 @@ describe('plugin webview owner isolation', () => {
     const a = ghostWebviewOwnerKey('cloud', 'owner-a');
     const b = ghostWebviewOwnerKey('cloud', 'owner-b');
 
-    // A 打开着面板 → 切到 B:必须关掉,不许因为 B 也装了同 id 的插件就留着。
     expect(nextOpenPanelIdForOwner(a, b, 'ghost-shared')).toBeNull();
-    // 云 → 本地同样算换身份。
     expect(
       nextOpenPanelIdForOwner(a, ghostWebviewOwnerKey('local', null), 'ghost-shared'),
     ).toBeNull();
-    // 身份没变则原样保留(别把用户正在用的面板关掉)。
     expect(nextOpenPanelIdForOwner(a, a, 'ghost-shared')).toBe('ghost-shared');
     expect(nextOpenPanelIdForOwner(a, a, null)).toBeNull();
   });

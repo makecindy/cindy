@@ -17,7 +17,6 @@ import type { PluginManagementController, PluginManagementState } from "@/plugin
 import type { HostedRemoteCollectionItem } from "@/device-link/remoteResources";
 import { spacing, useTheme } from "@/theme";
 
-/** Stable order for QA Next; all data/receipts are synthetic and never sent to a Host. */
 export const PLUGIN_NOTICE_SCENARIOS = [
   "ready", "disabled", "loading", "setupRequired", "setupRequiredFallback", "setupExpired", "setupUnknown", "crashed",
   "offline", "loadFailed", "retired", "approvalRequired", "builtinRecovery", "fused",

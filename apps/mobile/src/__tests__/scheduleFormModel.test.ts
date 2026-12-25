@@ -9,6 +9,7 @@ import {
   localizeScheduleDraftValidation,
   localizeTemplateParamValidation,
   MOBILE_SCHEDULE_PENDING_SESSION_ID,
+  resolveSystemTimezone,
   updateDraftAgentKind,
   updateDraftBoundSessionId,
   updateDraftSessionMode,
@@ -54,7 +55,7 @@ describe('mobile schedule form model', () => {
       prompt: '每天检查 PR 状态',
       kind: 'cron',
       cronExpr: '*/15 * * * *',
-      timezone: 'Asia/Shanghai',
+      timezone: resolveSystemTimezone(),
       recurring: true,
       manual: false,
       intervalMs: 900_000,
@@ -89,7 +90,6 @@ describe('mobile schedule form model', () => {
 
   it('keeps codex fast mode explicit and clears it when switching back to Claude', () => {
     const draft = updateDraftAgentKind(createMobileScheduleDraft(null), 'codex');
-    // 不写死默认模型:留空交给运行电脑按新建任务口径解析,序列化时省略。
     expect(draft.model).toBe('');
     const input = buildMobileScheduleInput({ ...draft, name: 'Codex', prompt: 'run', fastMode: true });
     expect(input).toMatchObject({ agentKind: 'codex', fastMode: true });
@@ -295,5 +295,20 @@ describe('mobile schedule form model', () => {
     });
     expect(() => applyMobileTemplateParams('Run {{project}}', {}, template.parameters))
       .toThrow('Missing required template parameter');
+  });
+
+  it('keeps the reuse and silent choices while script mode submits them as off', () => {
+    const draft = createMobileScheduleDraft(schedule({
+      workspaceKind: 'project',
+      workingDir: '/repo/example',
+      persistentSession: true,
+      silentWhenIdle: true,
+    }));
+    const script = { ...draft, executionMode: 'script' as const };
+
+    expect(buildMobileScheduleInput(script)).toMatchObject({ persistentSession: false, silentWhenIdle: false });
+    expect(script).toMatchObject({ persistentSession: true, silentWhenIdle: true });
+    expect(buildMobileScheduleInput({ ...script, executionMode: 'agent' }))
+      .toMatchObject({ persistentSession: true, silentWhenIdle: true });
   });
 });

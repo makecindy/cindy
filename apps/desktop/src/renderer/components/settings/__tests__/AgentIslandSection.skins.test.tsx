@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Character picker is a disclosure (owner request, 2026-11-07): the card shows only the
-// current character until opened, but a settings search that lands on a character must
-// never leave the list hidden. Unit tier: real component, settings hook mocked.
 
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -26,12 +23,13 @@ vi.mock('@/hooks/useAgentIslandSettings', () => ({
     liveActivitySupported: true,
     setLiveActivity: vi.fn(),
     resetLiveActivity: vi.fn(),
-    soundSettings: { enabled: false, sounds: {} },
+    soundSettings: { enabled: false, volume: 0.58, sounds: {} },
     soundCustomized: false,
     mascotSkin: 'cindy',
     displayTarget: { mode: 'all' },
     displayOptions: [],
     setSoundEnabled: vi.fn(),
+    setSoundVolume: vi.fn(),
     setSound: vi.fn(),
     resetSoundSettings: vi.fn(),
     setMascotSkin: vi.fn(),

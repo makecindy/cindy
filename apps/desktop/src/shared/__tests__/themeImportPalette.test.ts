@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import { colorRegistry } from '../../renderer/themes/color-registry';
-// import 触发整表 registerColor（照 themes/__tests__/tokenRegistry.test.ts 的做法）。
 import '../../renderer/themes/colors';
 import { atomOneLight } from '../../renderer/themes/builtin/atom-one-light';
 import { githubDark } from '../../renderer/themes/builtin/github-dark';
@@ -15,26 +14,13 @@ import {
   type Rgb,
 } from '../theme-import/color';
 import {
+  allowKbdContrast,
   buildThemeColorsFromPalette,
+  deriveAllowKbd,
   TEMPLATE_TOKEN_IDS,
   type ThemePalette,
 } from '../theme-import/palette';
 import { isProtectedToken } from '../theme-import/protected-tokens';
-
-/**
- * 模板 golden 对照。
- *
- * `palette.ts` 的模板是从 7 个人工移植的 builtin 社区主题里抽出来的,所以正确性
- * 就该用那些主题本身来证:把某个主题头部的手写色板常量喂进模板,输出必须重现该
- * 主题的 colors。
- *
- * 一处必要的放宽:`-hsl` 类 token 在手写主题里是**人工近似值**(实测
- * one-dark-pro 的 ELEVATED_BG_HSL 写 `220 13% 15%`,而 #21252b 精确换算是
- * `216 13% 15%`;github-dark 的 SURFACE_BG_HSL 更是从 one-dark-pro 复制后只改了
- * L)。转换器必须走精确换算(否则 hex 与 HSL 两种形态会表示不同颜色),因此 HSL
- * token 不与手写值比,而是断言"等于对应色板角色的精确换算"——这验证的是模板把
- * 正确的角色接到了正确的 token 上,强度不降。
- */
 
 function rgb(hex: string): Rgb {
   const parsed = parseCssColor(hex);
@@ -44,7 +30,6 @@ function rgb(hex: string): Rgb {
 
 const SWITCH_DERIVATION_TARGET = 3.2;
 
-/** one-dark-pro.ts 头部的手写色板（dark 代表）。 */
 const ONE_DARK_PRO_PALETTE: ThemePalette = {
   surface: rgb('#282c34'),
   elevated: rgb('#21252b'),
@@ -61,7 +46,6 @@ const ONE_DARK_PRO_PALETTE: ThemePalette = {
   accentDeep: rgb('#3d7ec8'),
 };
 
-/** atom-one-light.ts 头部的手写色板（light 代表）。 */
 const ATOM_ONE_LIGHT_PALETTE: ThemePalette = {
   surface: rgb('#FAFAFA'),
   elevated: rgb('#FFFFFF'),
@@ -74,12 +58,10 @@ const ATOM_ONE_LIGHT_PALETTE: ThemePalette = {
   textTertiary: rgb('#A0A1A7'),
   textDisabled: rgb('#C8C8C9'),
   accentPrimary: rgb('#4078F2'),
-  // atom-one-light 只声明了 PRIMARY 与 DEEP，soft 槽位用的也是 DEEP。
   accentSoft: rgb('#2050c0'),
   accentDeep: rgb('#2050c0'),
 };
 
-/** solarized-light.ts 头部的手写色板（light 第二例）。 */
 const SOLARIZED_LIGHT_PALETTE: ThemePalette = {
   surface: rgb('#fdf6e3'),
   elevated: rgb('#eee8d5'),
@@ -94,11 +76,9 @@ const SOLARIZED_LIGHT_PALETTE: ThemePalette = {
   accentPrimary: rgb('#859900'),
   accentSoft: rgb('#5e6a00'),
   accentDeep: rgb('#5e6a00'),
-  // Solarized 惯例：卡片 / 输入框用 base2 压暗一档（solarized-light.ts 头部注释）。
   inputBg: rgb('#eee8d5'),
 };
 
-/** 值为 HSL 三元组的 token → 它应当换算自哪个色板角色（仅必填角色，可选的 inputBg 不在此列）。 */
 type RequiredPaletteRole = {
   [K in keyof ThemePalette]-?: undefined extends ThemePalette[K] ? never : K;
 }[keyof ThemePalette];
@@ -124,7 +104,6 @@ const HSL_TOKEN_ROLE: Record<string, RequiredPaletteRole> = {
   'titlebar-icon': 'textSecondary',
 };
 
-/** light / dark 取值不同、且 light 侧是固定字面量的 HSL token。 */
 const HSL_TOKEN_ROLE_BY_TYPE: Record<string, { dark: RequiredPaletteRole; light: RequiredPaletteRole }> = {
   'primary-foreground': { dark: 'surface', light: 'surface' },
   secondary: { dark: 'elevated', light: 'chip' },
@@ -136,9 +115,6 @@ function normalize(value: string): string {
 
 describe('theme-import 模板 · key 集合与既有 builtin 主题一致', () => {
   it('TEMPLATE_TOKEN_IDS 覆盖 github-dark，并仅追加导入主题专用的 Switch token', () => {
-    // switch-track-on 是移植主题文件专属 override:模板刻意不产出,导入主题回落
-    // registry 默认以保持升级前后外观不变(规则见 DESIGN.md 主题导入节,守卫见
-    // switchThemeContrast.test.ts)。
     const builtinIds = Object.keys(githubDark.colors).filter((id) => id !== 'switch-track-on');
     expect(builtinIds.filter((id) => !TEMPLATE_TOKEN_IDS.includes(id))).toEqual([]);
     expect(TEMPLATE_TOKEN_IDS.filter((id) => !builtinIds.includes(id)).sort()).toEqual([
@@ -292,5 +268,50 @@ describe('theme-import 模板 · Markdown token 只在源主题提供时才产�
     expect(out['md-h3-fg']).toBe('#61afef');
     expect(out['md-h4-fg']).toBeUndefined();
     expect(out['md-strong-fg']).toBe('#d19a66');
+  });
+});
+
+function overlayOf(value: string): { color: Rgb; alpha: number } {
+  const m = value.match(/^rgba\((\d+), (\d+), (\d+), ([\d.]+)\)$/);
+  if (!m) throw new Error(`not an rgba overlay: ${value}`);
+  return { color: { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]) }, alpha: Number(m[4]) };
+}
+
+describe.each([
+  ['dark · 亮黄 accent', 'dark' as const, '#ffd866'],
+  ['dark · 青绿 accent', 'dark' as const, '#0cd2a5'],
+  ['dark · 浅蓝 accent', 'dark' as const, '#61afef'],
+  ['light · 草绿 accent', 'light' as const, '#859900'],
+  ['light · 中蓝 accent', 'light' as const, '#4078f2'],
+  ['light · 橙色 accent', 'light' as const, '#e8710a'],
+])('theme-import 模板 · 允许键帽 %s', (_name, type, accent) => {
+  it('键帽文字对键帽底 ≥ 4:1，描边与底同色且更深一档', () => {
+    const base = type === 'dark' ? ONE_DARK_PRO_PALETTE : ATOM_ONE_LIGHT_PALETTE;
+    const out = buildThemeColorsFromPalette({ ...base, accentPrimary: rgb(accent) }, type);
+    const bg = overlayOf(out['perm-allow-kbd-bg']);
+    const border = overlayOf(out['perm-allow-kbd-border']);
+    const ratio = allowKbdContrast(rgb(out['perm-allow-btn-bg']), rgb(out['perm-allow-btn-text']), bg.color, bg.alpha);
+
+    expect(ratio).toBeGreaterThanOrEqual(4);
+    expect(border.color).toEqual(bg.color);
+    expect(border.alpha).toBeGreaterThan(bg.alpha);
+  });
+});
+
+describe('theme-import 模板 · 允许键帽到不了 4:1 时兜底', () => {
+  it('字和按钮几乎同色时不报错，取所有候选里对比度最高的一档', () => {
+    const button = rgb('#202020');
+    const text = rgb('#262626');
+    const result = deriveAllowKbd(button, text);
+    const picked = overlayOf(result.bg);
+    const pickedRatio = allowKbdContrast(button, text, picked.color, picked.alpha);
+
+    const candidates = [
+      allowKbdContrast(button, text, rgb('#ffffff'), 0.16),
+      ...Array.from({ length: 10 }, (_, i) => allowKbdContrast(button, text, rgb('#000000'), (i + 1) / 10)),
+    ];
+    expect(Math.max(...candidates)).toBeLessThan(4);
+    expect(pickedRatio).toBeCloseTo(Math.max(...candidates), 10);
+    expect(overlayOf(result.border).alpha).toBeLessThanOrEqual(1);
   });
 });

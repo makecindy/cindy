@@ -1,4 +1,9 @@
-import type { AsrEvent, AsrProvider } from '@cindy/voice-input-core';
+import {
+  buildOpenAiTranscriptionPrompt,
+  type AsrEvent,
+  type AsrProvider,
+  type AsrRecognitionHints,
+} from '@cindy/voice-input-core';
 
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { reportCindyGatewayKeyRejected } from '../model-access/gatewayKeyRejection.js';
@@ -9,6 +14,7 @@ type LiteLlmTranscriptionProviderOptions = {
   baseUrl: string;
   model?: string;
   sourceLanguage?: string;
+  recognitionHints?: AsrRecognitionHints;
 };
 
 export type LiteLlmAudioFileTranscriptionInput = {
@@ -16,24 +22,19 @@ export type LiteLlmAudioFileTranscriptionInput = {
   baseUrl: string;
   model?: string;
   sourceLanguage?: string;
+  prompt?: string;
+  recognitionHints?: AsrRecognitionHints;
   bytes: Buffer | Uint8Array;
   mimeType?: string;
   fileName?: string;
 };
 
-/**
- * LiteLLM/XD Gateway transcription provider.
- *
- * The current gateway exposes OpenAI-compatible batch transcription at
- * /v1/audio/transcriptions, not ElevenLabs realtime websocket. This provider
- * keeps credentials and network IO in main and emits the final transcript as a
- * stable ASR event when the user clicks Stop.
- */
 export class LiteLlmTranscriptionProvider implements AsrProvider {
   private readonly proxyApiKey: string;
   private readonly baseUrl: string;
   private readonly model: string;
   private readonly sourceLanguage: string;
+  private readonly recognitionHints?: AsrRecognitionHints;
   private chunks: Buffer[] = [];
   private callback: (event: AsrEvent) => void = () => {};
   private started = false;
@@ -43,6 +44,7 @@ export class LiteLlmTranscriptionProvider implements AsrProvider {
     this.baseUrl = options.baseUrl;
     this.model = options.model ?? 'elevenlabs/scribe_v2';
     this.sourceLanguage = options.sourceLanguage ?? 'auto';
+    this.recognitionHints = options.recognitionHints;
   }
 
   onEvent(callback: (event: AsrEvent) => void): void {
@@ -73,6 +75,7 @@ export class LiteLlmTranscriptionProvider implements AsrProvider {
       baseUrl: this.baseUrl,
       model: this.model,
       sourceLanguage: this.sourceLanguage,
+      recognitionHints: this.recognitionHints,
       bytes: wav,
       mimeType: 'audio/wav',
       fileName: 'dictation.wav',
@@ -105,6 +108,8 @@ export async function transcribeLiteLlmAudioFile(input: LiteLlmAudioFileTranscri
   form.set('model', input.model ?? 'elevenlabs/scribe_v2');
   const language = elevenLabsLanguageCode(input.sourceLanguage ?? 'auto');
   if (language) form.set('language', language);
+  const prompt = input.prompt?.trim() || buildOpenAiTranscriptionPrompt(input.recognitionHints);
+  if (prompt) form.set('prompt', prompt);
   form.set('file', new Blob([exact], { type: mimeType }), fileName);
 
   const response = await outboundFetch(joinProxyPath(input.baseUrl, '/v1/audio/transcriptions'), {
@@ -115,8 +120,6 @@ export async function transcribeLiteLlmAudioFile(input: LiteLlmAudioFileTranscri
     body: form,
   });
 
-  // proxyApiKey is the Cindy AI key sent to the Cindy gateway. Report on the status
-  // before reading the body so an interrupted body read cannot drop the report.
   if (response.status === 401) reportCindyGatewayKeyRejected(input.proxyApiKey);
   const text = await response.text();
   let parsed: unknown;
@@ -139,7 +142,7 @@ function joinProxyPath(baseUrl: string, endpointPath: string): string {
   return `${baseUrl.trim().replace(/\/+$/, '')}/${endpointPath.trim().replace(/^\/+/, '')}`;
 }
 
-function fileNameForMimeType(mimeType: string | undefined): string {
+export function fileNameForMimeType(mimeType: string | undefined): string {
   if (mimeType === 'audio/wav' || mimeType === 'audio/wave' || mimeType === 'audio/x-wav') return 'dictation.wav';
   if (mimeType === 'audio/mp4' || mimeType === 'audio/m4a' || mimeType === 'audio/x-m4a') return 'dictation.m4a';
   if (mimeType === 'audio/mpeg') return 'dictation.mp3';
@@ -148,7 +151,7 @@ function fileNameForMimeType(mimeType: string | undefined): string {
   return 'dictation.bin';
 }
 
-function makePcm16Wav(pcm: Buffer, sampleRate: number): Buffer {
+export function makePcm16Wav(pcm: Buffer, sampleRate: number): Buffer {
   const channels = 1;
   const bitsPerSample = 16;
   const byteRate = sampleRate * channels * (bitsPerSample / 8);
@@ -172,7 +175,7 @@ function makePcm16Wav(pcm: Buffer, sampleRate: number): Buffer {
   return Buffer.concat([header, pcm]);
 }
 
-function transcriptionErrorMessage(parsed: unknown, raw: string, status: number): string {
+export function transcriptionErrorMessage(parsed: unknown, raw: string, status: number): string {
   if (isRecord(parsed)) {
     const detail = parsed.detail;
     if (typeof detail === 'string') return detail;
@@ -183,6 +186,6 @@ function transcriptionErrorMessage(parsed: unknown, raw: string, status: number)
   return raw.trim() || `Transcription failed with HTTP ${status}`;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }

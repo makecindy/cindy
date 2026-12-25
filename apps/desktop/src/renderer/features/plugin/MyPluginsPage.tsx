@@ -1,23 +1,39 @@
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { PluginPublisherBadge } from './PluginPublisherBadge';
-import { PluginSharedUsage } from './PluginSharedUsage';
-import { ChevronRight, Plus, RotateCw } from 'lucide-react';
+import { PluginDetailHero } from './PluginDetailHero';
+import { PluginShareButton } from './PluginShareButton';
+import { PluginAuthorOverview, type AuthorPreferences } from './PluginAuthorOverview';
+import { Building2, ChevronRight, Globe, Info, Package, Plus, RotateCw, Store } from 'lucide-react';
 import { Select } from '@/components/ui/select';
 import { Tip } from '@/components/ui/tooltip';
 import type { GhostPluginListItem } from './lib/ghostPluginViewModel';
 import type { PluginMarketDetail } from '../../../shared/pluginMarket';
 import { AccountSwitcherDialog } from '@/components/sidebar/AccountSwitcherDialog';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useWindowShown } from '@/hooks/useWindowVisible';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { useTranslation } from 'react-i18next';
+import { Trans, useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { PluginVersionFacts } from './PluginVersionFacts';
+import { SearchInput } from '@/components/ui/search-input';
+import { SETTINGS_PAGE_TITLE_CLASS } from '@/components/ui/settings-rows';
+import { cn } from '@/lib/utils';
+import {
+  buildPluginVersionRows,
+  pluginSubmissionDate,
+  pluginSubmissionStatus,
+  PluginPublishVersions,
+  releaseKey,
+  restorePluginVersionSelection,
+  versionEventSnapshot,
+  versionSnapshotEvent,
+  VersionStatusIcon,
+} from './PluginPublishVersions';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
+import { useTeamPublishProgress } from '@/contexts/TeamPublishProgressContext';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
-import { contributionErrorKey, useContributionPreview } from './lib/useContributionPreview';
+import { contributionBlockerText, contributionErrorKey, useContributionPreview } from './lib/useContributionPreview';
 export { contributionErrorKey } from './lib/useContributionPreview';
 import type {
   PluginContributionsApi,
@@ -32,14 +48,129 @@ import type {
 import { PluginDetailTopBar, usePluginDetailScrolled } from './PluginDetailTopBar';
 import { PLUGIN_MANAGEMENT_FRAME_CLASS, PluginManagementPage } from './PluginManagementLayout';
 import { GhostPluginIcon } from './GhostPluginIcon';
-import { PluginPublishDialog, type PluginPublishDialogRequest, type PluginSubmitOptions } from './PluginPublishDialog';
+import { PluginPublishDialog, type PluginPublishDialogRequest, type PluginSubmitOptions, type TeamPublishingOption } from './PluginPublishDialog';
+import { TeamPluginDetail } from './team/TeamPluginDetail';
+import { TeamPluginRows } from './team/TeamPluginRows';
+import { TeamPublishResults } from './team/TeamPublishResults';
+import { matchesTeamFilter, matchesTeamQuery } from './team/teamPluginModel';
+import { useTeamPlugins } from './team/useTeamPlugins';
+import { useRecoverWhenShown } from './team/useRecoverWhenShown';
+import { ORGANIZATION_REVIEW_ID_PREFIX } from '../../../shared/pluginAuthor';
 export type { PluginSubmitOptions } from './PluginPublishDialog';
 import { usePluginMarketForegroundRefresh } from './lib/usePluginMarketForegroundRefresh';
-import { permissionItemDetail } from '../../../shared/ghostPermissionDetail';
+import './plugin-detail-layout.css';
+import './plugin-publish-list.css';
 
 const copy = 'settings.ghosts.contribution';
-const releaseKey = (release: ContributionReleaseView) =>
-  JSON.stringify([release.releaseId, release.revision, release.sha256, release.submissionId]);
+const REUSE_SIGNED_ICON_MAX_AGE_MS = 4 * 60_000;
+const SIGNED_ICON_SEEN_LIMIT = 512;
+const signedContributionIconSeenAt = new Map<string, number>();
+
+function isContributionIconFresh(url: string, queriedAt?: string): boolean {
+  const now = Date.now();
+  const parsedQueriedAt = queriedAt ? Date.parse(queriedAt) : Number.NaN;
+  const knownSeenAt = signedContributionIconSeenAt.get(url);
+  let firstSeenAt = knownSeenAt ?? (Number.isFinite(parsedQueriedAt) ? parsedQueriedAt : now);
+  if (Number.isFinite(parsedQueriedAt) && parsedQueriedAt < firstSeenAt) {
+    firstSeenAt = parsedQueriedAt;
+  }
+  if (knownSeenAt === undefined || firstSeenAt < knownSeenAt) {
+    signedContributionIconSeenAt.delete(url);
+    signedContributionIconSeenAt.set(url, firstSeenAt);
+    if (signedContributionIconSeenAt.size > SIGNED_ICON_SEEN_LIMIT) {
+      signedContributionIconSeenAt.delete(signedContributionIconSeenAt.keys().next().value!);
+    }
+  }
+  return now - firstSeenAt < REUSE_SIGNED_ICON_MAX_AGE_MS;
+}
+
+function isSameContributionRevision(
+  previous: MyPluginView | null | undefined,
+  next: MyPluginView,
+): boolean {
+  if (!previous) return false;
+  return (
+    previous.updatedAt === next.updatedAt &&
+    previous.market.releaseId === next.market.releaseId &&
+    previous.latestSubmission?.releaseId === next.latestSubmission?.releaseId
+  );
+}
+
+function reuseContributionIconUrl(
+  previous: MyPluginView | null | undefined,
+  next: MyPluginView,
+  previousQueriedAt?: string,
+): MyPluginView {
+  if (!previous || !isSameContributionRevision(previous, next)) return next;
+  const reusableTopIcon =
+    previous.iconUrl && next.iconUrl && isContributionIconFresh(previous.iconUrl, previousQueriedAt)
+      ? previous.iconUrl
+      : next.iconUrl;
+  const nextSubContent = next.latestSubmission?.content;
+  const candidateSubIcon =
+    previous.latestSubmission?.content?.iconUrl ??
+    (nextSubContent?.iconUrl && nextSubContent.iconUrl === next.iconUrl ? previous.iconUrl : null);
+  const reusableSubIcon =
+    nextSubContent?.iconUrl &&
+    candidateSubIcon &&
+    isContributionIconFresh(candidateSubIcon, previousQueriedAt)
+      ? candidateSubIcon
+      : nextSubContent?.iconUrl;
+  const iconChanged = reusableTopIcon !== next.iconUrl;
+  const subIconChanged = Boolean(nextSubContent && reusableSubIcon !== nextSubContent.iconUrl);
+  if (!iconChanged && !subIconChanged) return next;
+  return {
+    ...next,
+    iconUrl: reusableTopIcon,
+    ...(subIconChanged && next.latestSubmission && nextSubContent
+      ? {
+          latestSubmission: {
+            ...next.latestSubmission,
+            content: { ...nextSubContent, iconUrl: reusableSubIcon ?? null },
+          },
+        }
+      : {}),
+  };
+}
+
+function mergeMyPluginPage(
+  previous: MyPluginPageView | null,
+  next: MyPluginPageView,
+  previousDetail?: MyPluginDetailView | null,
+): MyPluginPageView {
+  const byId = new Map((previous?.plugins ?? []).map((item) => [item.pluginId, item]));
+  if (!byId.size && !previousDetail?.plugin) return next;
+  let reused = false;
+  const plugins = next.plugins.map((item) => {
+    const previousItem = byId.get(item.pluginId);
+    const merged = isSameContributionRevision(previousItem, item)
+      ? reuseContributionIconUrl(previousItem, item, previous?.queriedAt)
+      : previousDetail?.plugin.pluginId === item.pluginId
+        ? reuseContributionIconUrl(previousDetail.plugin, item, previousDetail.queriedAt)
+        : item;
+    if (merged !== item) reused = true;
+    return merged;
+  });
+  return reused ? { ...next, plugins } : next;
+}
+
+function MyPluginRowIcon({
+  entry,
+  localIconDataUrl,
+}: {
+  entry: Pick<MyPluginView, 'pluginId' | 'name' | 'iconUrl'>;
+  localIconDataUrl?: string;
+}) {
+  return (
+    <GhostPluginIcon
+      iconDataUrl={entry.iconUrl ?? undefined}
+      placeholderIconDataUrl={localIconDataUrl}
+      iconAbsent={!entry.iconUrl && !localIconDataUrl}
+      iconId={entry.pluginId}
+      iconName={entry.name}
+    />
+  );
+}
 
 export interface MyPluginsPageCache {
   ownerKey?: string;
@@ -47,37 +178,52 @@ export interface MyPluginsPageCache {
   filter?: MyPluginFilter;
   page?: MyPluginPageView | null;
   detail?: MyPluginDetailView | null;
-  /** In-memory binding of this cached detail to the last Main association read. */
   installationRevision?: string;
   scroll?: number;
+  preferences?: AuthorPreferences;
   selectedRelease?: { pluginId: string; key: string };
+  collapsed?: string;
+  versionPage?: MyPluginReleasePageView & { pluginId: string };
 }
 
-/** Kept independent of transport DTOs; the Host supplies an owner-fenced read projection. */
+function TeamDetailScrollFrame({ children }: { children: (scrolled: boolean) => ReactNode }) {
+  const { scrolled, onScroll } = usePluginDetailScrolled();
+  return (
+    <main data-testid="team-detail-scroll" onScroll={onScroll}
+      className="app-wallpaper-surface plugin-publish-detail min-h-0 flex-1 overflow-y-auto bg-[var(--surface)]">
+      {children(scrolled)}
+    </main>
+  );
+}
+
 export function MyPluginsPage({
   reader,
   localPlugins,
+  teamPublishing,
   installedPluginCount,
   onSubmitUpdate,
   onPrepare,
   onViewLocal,
   cache,
-  renderVersionFacts,
-  onInstallPublished,
   onReadPublished,
+  onViewPlugin,
+  onBackToPlugin,
+  frameRef,
   submitBusy = false,
   submissionRevision = 0,
   installedRevision,
 }: {
   reader: PluginContributionsApi;
   localPlugins: readonly GhostPluginListItem[];
+  teamPublishing?: TeamPublishingOption;
   installedPluginCount: number;
   cache: MyPluginsPageCache;
   onSubmitUpdate: (instanceId: string, options?: PluginSubmitOptions) => Promise<boolean>;
   onPrepare?: (instanceId: string) => Promise<PreparedPluginContribution>;
-  renderVersionFacts?: (plugin: MyPluginView) => ReactNode;
-  onInstallPublished?: (pluginId: string) => Promise<void>;
-  onReadPublished?: (pluginId: string) => Promise<PluginMarketDetail>;
+  onViewPlugin?: (pluginId: string, instanceId?: string, tab?: 'reviews') => void;
+  onBackToPlugin?: () => void;
+  frameRef?: RefObject<HTMLDivElement | null>;
+  onReadPublished?: (pluginId: string, options?: { includeUpdates: boolean }) => Promise<PluginMarketDetail>;
   submitBusy?: boolean;
   submissionRevision?: number;
   installedRevision?: string;
@@ -99,16 +245,14 @@ export function MyPluginsPage({
   const { confirm } = useConfirmDialog();
   const reviewUpdates = usePluginReviewUpdates();
   const [cancelBusy, setCancelBusy] = useState(false);
-  const [installBusy, setInstallBusy] = useState(false);
   const [publishedContent, setPublishedContent] = useState<{
     key: string; value: PluginMarketDetail | null; loading: boolean;
   } | null>(null);
   const publishedRequest = useRef(0);
-  const [historyOpenKey, setHistoryOpenKey] = useState<string | null>(null);
   const [cancelResult, setCancelResult] = useState<{
     owner: string;
     pluginId: string;
-    releaseId: string;
+    version: string;
     cancelled: boolean;
   } | null>(null);
   const cancelling = useRef<symbol | null>(null);
@@ -122,10 +266,10 @@ export function MyPluginsPage({
   const [storedSnapshotLoading, setSnapshotLoading] = useState<string | null>(null);
   const [params, setParams] = useSearchParams();
   const selectedId = params.get('contribution');
+  const [collapsed, setCollapsed] = useState(saved.selectedRelease?.pluginId === selectedId ? saved.collapsed : undefined);
   const [selectedRelease, setSelectedRelease] = useState(saved.selectedRelease);
-  const [versionPage, setVersionPage] = useState<
-    (MyPluginReleasePageView & { pluginId: string }) | null
-  >(null);
+  const [versionPage, setVersionPage] = useState(saved.versionPage?.pluginId === selectedId ? saved.versionPage : null);
+  const returningPlugin = useRef(saved.detail?.plugin.pluginId);
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [versionFailure, setVersionFailure] = useState<string | null>(null);
   const versionRequest = useRef(0);
@@ -139,14 +283,11 @@ export function MyPluginsPage({
   const [storedDetail, setDetail] = useState<MyPluginDetailView | null>(saved.detail ?? null);
   const [storedFailure, setFailure] = useState<string | null>(null);
   const [storedLoading, setLoading] = useState(false);
-  // Cached history remains readable; write controls require a successful current
-  // detail read in this mount/owner/install generation, never a cached grant.
   const [writeRead, setWriteRead] = useState<string | null>(null);
   const [localRead, setLocalRead] = useState<string | null>(null);
   const writeKey = JSON.stringify([ownerKey, selectedId, installedRevision]);
   const currentWriteKey = useRef(writeKey);
   currentWriteKey.current = writeKey;
-  const historyOpen = historyOpenKey === JSON.stringify([ownerKey, selectedId]);
   const writeReady = writeRead === writeKey && navigator.onLine;
   const snapshots = ownerMatches ? storedSnapshots : {};
   const snapshotLoading = ownerMatches ? storedSnapshotLoading : null;
@@ -156,6 +297,12 @@ export function MyPluginsPage({
   const detail = ownerMatches ? storedDetail : null;
   const failure = ownerMatches ? storedFailure : null;
   const loading = ownerMatches && storedLoading;
+  const publicListPage = useRef(page);
+  publicListPage.current = page;
+  const latestDetail = useRef(detail);
+  latestDetail.current = detail;
+  const publicListLoading = useRef(loading);
+  publicListLoading.current = loading;
   const request = useRef(0);
   const mounted = useRef(true);
   const currentOwner = useRef(ownerKey);
@@ -170,7 +317,47 @@ export function MyPluginsPage({
     setPicker({ id: ++pickerSequence.current, owner: ownerKey, open: true });
   };
 
+  const isOrg = contributor && user?.membershipKind === 'org';
+  const teamPluginId = isOrg ? params.get('teamPlugin') : null;
+  const [teamRefresh, setTeamRefresh] = useState(0);
+  const teamReviewSignal = reviewUpdates.updates
+    .filter((item) => item.pluginId.startsWith(ORGANIZATION_REVIEW_ID_PREFIX)).map((item) => item.key).join('|');
+  const { publishedSignal: teamPublishedSignal } = useTeamPublishProgress();
+  const windowShown = useWindowShown();
+  const teamSignal = JSON.stringify([teamReviewSignal, reviewUpdates.teamChangeToken, teamPublishedSignal]);
+  const shownTeamSignal = useRef(teamSignal);
+  if (windowShown) shownTeamSignal.current = teamSignal;
+  const teamDetailReturns = useRef(0);
+  const lastTeamPluginId = useRef(teamPluginId);
+  if (lastTeamPluginId.current !== teamPluginId) {
+    if (lastTeamPluginId.current && !teamPluginId) teamDetailReturns.current += 1;
+    lastTeamPluginId.current = teamPluginId;
+  }
+  const team = useTeamPlugins(Boolean(isOrg) && ownerMatches && !teamPluginId && !selectedId, ownerKey,
+    JSON.stringify([teamRefresh, shownTeamSignal.current, teamDetailReturns.current]));
+  useRecoverWhenShown(Boolean(isOrg) && ownerMatches && !teamPluginId && !selectedId && team.status === 'failed',
+    windowShown, () => setTeamRefresh((value) => value + 1));
+  const publicListHidden = Boolean(teamPluginId) && !selectedId;
+  const publicListHiddenRef = useRef(publicListHidden);
+  publicListHiddenRef.current = publicListHidden;
+  const publicListSkipped = useRef(false);
+  const publicListWasHidden = useRef(false);
+  const teamLocalPlugins = teamPublishing?.plugins ?? [];
+  const openTeamDetail = (pluginId: string) => {
+    if (scrollFrame.current) listScroll.current = scrollFrame.current.scrollTop;
+    cache.scroll = listScroll.current;
+    const next = new URLSearchParams(params);
+    next.set('teamPlugin', pluginId);
+    setParams(next);
+  };
+  const closeTeamDetail = () => {
+    const next = new URLSearchParams(params);
+    next.delete('teamPlugin');
+    setParams(next, { replace: true });
+  };
+
   useEffect(() => { setPicker(null); }, [selectedId]);
+  useEffect(() => { setCancelResult(null); }, [selectedId, submissionRevision]);
 
   useEffect(() => {
     mounted.current = true;
@@ -191,10 +378,10 @@ export function MyPluginsPage({
       setFailure(null);
       setPicker(null);
       setPublishedContent(null);
-      setHistoryOpenKey(null);
       setSnapshots({});
       setVersionPage(null);
       setSelectedRelease(undefined);
+      setCollapsed(undefined);
       setVersionsLoading(false);
       setVersionFailure(null);
       cancelling.current = null;
@@ -214,7 +401,10 @@ export function MyPluginsPage({
         detail: null,
         installationRevision: undefined,
         scroll: 0,
+        preferences: undefined,
         selectedRelease: undefined,
+        collapsed: undefined,
+        versionPage: undefined,
       });
     }
     cache.ownerKey = ownerKey;
@@ -231,12 +421,18 @@ export function MyPluginsPage({
           ? installationRead.revision : undefined,
         scroll: listScroll.current,
         selectedRelease,
+        collapsed,
+        versionPage: versionPage ?? undefined,
       });
-  }, [cache, ownerKey, ownerMatches, query, filter, page, detail, selectedRelease, installationRead]);
+  }, [cache, ownerKey, ownerMatches, query, filter, page, detail, selectedRelease, collapsed, versionPage, installationRead]);
 
   const refresh = useCallback(
-    async (cursor?: string) => {
+    async (cursor?: string, keepHistory = false) => {
       if (!contributor || !ownerMatches) return;
+      if (!selectedId && publicListHiddenRef.current) {
+        publicListSkipped.current = true;
+        return;
+      }
       const id = ++request.current;
       const owner = ownerKey;
       setLoading(true);
@@ -248,17 +444,28 @@ export function MyPluginsPage({
           setInstallationRead({ owner, pluginId: selectedId, revision: installedRevision });
           setWriteRead(JSON.stringify([owner, selectedId, installedRevision]));
           setLocalRead(JSON.stringify([owner, selectedId, installedRevision]));
-          setDetail((previous) =>
-            cursor && previous?.plugin.pluginId === selectedId
-              ? {
-                  ...result,
-                  history: [...previous.history, ...result.history].filter(
-                    (item, index, all) =>
-                      all.findIndex((entry) => entry.eventId === item.eventId) === index,
-                  ),
-                }
-              : result,
-          );
+          setDetail((previous) => {
+            const listedMatch = publicListPage.current?.plugins.find((entry) => entry.pluginId === selectedId);
+            const fallbackPrevious =
+              previous?.plugin.pluginId === selectedId ? previous.plugin : listedMatch;
+            const fallbackQueriedAt =
+              previous?.plugin.pluginId === selectedId ? previous.queriedAt : publicListPage.current?.queriedAt;
+            const pluginWithReusedIcon = reuseContributionIconUrl(
+              fallbackPrevious,
+              result.plugin,
+              fallbackQueriedAt,
+            );
+            const nextResult =
+              pluginWithReusedIcon === result.plugin ? result : { ...result, plugin: pluginWithReusedIcon };
+            if (previous?.plugin.pluginId !== selectedId || (!cursor && !(keepHistory && nextResult.nextCursor)))
+              return nextResult;
+            const history = cursor ? [...previous.history, ...nextResult.history] : [...nextResult.history, ...previous.history];
+            return {
+              ...nextResult,
+              nextCursor: cursor ? nextResult.nextCursor : previous.nextCursor,
+              history: history.filter((item, index) => history.findIndex(entry => entry.eventId === item.eventId) === index),
+            };
+          });
         } else {
           const result = await reader.list({ query, filter, ...(cursor ? { cursor } : {}) });
           if (!mounted.current || request.current !== id || currentOwner.current !== owner) return;
@@ -272,7 +479,7 @@ export function MyPluginsPage({
                       all.findIndex((entry) => entry.pluginId === item.pluginId) === index,
                   ),
                 }
-              : result,
+              : mergeMyPluginPage(previous, result, latestDetail.current),
           );
         }
         lastRefresh.current = Date.now();
@@ -293,8 +500,6 @@ export function MyPluginsPage({
   );
 
   useEffect(() => {
-    // Invalidate old requests immediately when the search changes; do not show a
-    // previous query as if it were the result of the new server-side filter.
     request.current++;
     const nextKey = JSON.stringify([query, filter]);
     if (pageKey.current !== nextKey) {
@@ -303,16 +508,29 @@ export function MyPluginsPage({
       pageKey.current = nextKey;
     }
     if (!selectedId) {
-      /* Retain this account's list while returning from a detail. */
     } else setDetail((current) => (current?.plugin.pluginId === selectedId ? current : null));
-    const timer = window.setTimeout(() => void refresh(), query ? 200 : 0);
+    const invalidate = () => { request.current++; };
+    if (publicListHidden) {
+      if (publicListWasHidden.current || publicListLoading.current || !publicListPage.current)
+        publicListSkipped.current = true;
+      publicListWasHidden.current = true;
+      return invalidate;
+    }
+    const returning = publicListWasHidden.current;
+    publicListWasHidden.current = false;
+    if (returning && !publicListSkipped.current) return invalidate;
+    publicListSkipped.current = false;
+    const timer = window.setTimeout(() => {
+      void refresh(undefined, returningPlugin.current === selectedId);
+      returningPlugin.current = undefined;
+    }, query ? 200 : 0);
     return () => {
       window.clearTimeout(timer);
-      request.current++;
+      invalidate();
     };
-  }, [refresh, selectedId, query, filter, submissionRevision]);
+  }, [refresh, selectedId, query, filter, submissionRevision, publicListHidden]);
   const loadVersions = useCallback(
-    async (cursor?: string) => {
+    async (cursor?: string, keepHistory = false) => {
       if (!selectedId || !contributor || !ownerMatches) return;
       const sequence = ++versionRequest.current,
         owner = ownerKey,
@@ -327,17 +545,19 @@ export function MyPluginsPage({
           versionRequest.current !== sequence
         )
           return;
-        setVersionPage((previous) => ({
-          ...result,
-          pluginId,
-          releases: (cursor && previous?.pluginId === pluginId
-            ? [...previous.releases, ...result.releases]
-            : result.releases
-          ).filter(
-            (release, index, all) =>
-              all.findIndex((candidate) => releaseKey(candidate) === releaseKey(release)) === index,
-          ),
-        }));
+        setVersionPage((previous) => {
+          const saved = previous?.pluginId === pluginId ? previous : null;
+          const keep = saved && keepHistory && result.nextCursor;
+          const releases = cursor && saved ? [...saved.releases, ...result.releases]
+            : keep ? [...result.releases, ...saved.releases] : result.releases;
+          return {
+            ...result,
+            pluginId,
+            nextCursor: keep ? saved.nextCursor : result.nextCursor,
+            releases: releases.filter((release, index) =>
+              releases.findIndex(candidate => releaseKey(candidate) === releaseKey(release)) === index),
+          };
+        });
         setVersionFailure(null);
       } catch (error) {
         if (
@@ -361,27 +581,26 @@ export function MyPluginsPage({
   useEffect(() => {
     setVersionFailure(null);
     setSnapshotLoading(null);
-    void loadVersions();
+    void loadVersions(undefined, returningPlugin.current === selectedId);
     return () => {
       versionRequest.current++;
       snapshotRequest.current++;
     };
   }, [loadVersions, submissionRevision]);
-  const refreshAll = useCallback(async () => {
-    await Promise.all([refresh(), loadVersions()]);
+  const refreshAll = useCallback(async (keepHistory = false) => {
+    await Promise.all([refresh(undefined, keepHistory), loadVersions(undefined, keepHistory)]);
   }, [refresh, loadVersions]);
   const refreshAllRef = useRef(refreshAll);
   refreshAllRef.current = refreshAll;
-  const reviewSignature = reviewUpdates.updates.map(item => item.key).sort().join('|');
-  const lastReviewRefresh = useRef('');
+  const reviewSignature = reviewUpdates.updates
+    .filter(item => !item.pluginId.startsWith(ORGANIZATION_REVIEW_ID_PREFIX)).map(item => item.key).sort().join('|');
+  const lastReviewRefresh = useRef(`${ownerKey}:${reviewSignature}`);
   useEffect(() => {
     const signature = `${ownerKey}:${reviewSignature}`;
     if (!reviewSignature || lastReviewRefresh.current === signature) return;
     lastReviewRefresh.current = signature;
-    void refreshAll();
+    void refreshAll(true);
   }, [ownerKey, reviewSignature, refreshAll]);
-  useEffect(() => { setInstallBusy(false); }, [ownerKey, selectedId]);
-  useEffect(() => { setHistoryOpenKey(null); }, [ownerKey, selectedId]);
   usePluginMarketForegroundRefresh(refreshAll, lastRefresh);
   useEffect(() => {
     const online = () => {
@@ -392,10 +611,15 @@ export function MyPluginsPage({
     window.addEventListener('offline', offline);
     return () => { window.removeEventListener('online', online); window.removeEventListener('offline', offline); };
   }, [refreshAll]);
+  const scrollRestoredView = useRef<string | null>(null);
   useLayoutEffect(() => {
+    const viewKey = selectedId ? `detail:${selectedId}` : teamPluginId ? `team:${teamPluginId}` : 'list';
+    if (!selectedId && !teamPluginId && !page) return;
+    if (scrollRestoredView.current === viewKey) return;
+    scrollRestoredView.current = viewKey;
     if (scrollFrame.current)
       scrollFrame.current.scrollTop = selectedId ? 0 : listScroll.current;
-  }, [selectedId, page]);
+  }, [selectedId, page, teamPluginId]);
 
   const loadSnapshot = useCallback(
     async (submissionId: string) => {
@@ -454,88 +678,40 @@ export function MyPluginsPage({
     value
       ? new Date(value).toLocaleString(i18n.resolvedLanguage ?? i18n.language)
       : t(`${copy}.timeUnavailable`);
-  const status = (release: ContributionReleaseView, plugin?: MyPluginView) =>
-    t(
-      `${copy}.review.${
-        release.reviewStatus === 'approved' &&
-        plugin?.market.state === 'available' &&
-        plugin.market.releaseId === release.releaseId
-          ? 'published'
-          : (release.reviewStatus ?? release.revisionState)
-      }`,
-    );
-
-  const releaseContent = (release: ContributionReleaseView) => (
-    <>
-      {release.content ? (
-        <div className="space-y-3 text-14 leading-6 text-[var(--text-primary)]">
-          <div className="flex items-center gap-3">
-            <GhostPluginIcon
-              iconDataUrl={release.content.iconUrl ?? undefined}
-              iconId={release.releaseId}
-              iconName={release.content.name}
-            />
-            <p className="font-medium">{release.content.name}</p>
-          </div>
-          <p className="whitespace-pre-wrap break-words">{release.content.description}</p>
-          {release.content.permissions.length > 0 ? (
-            <ul className="list-inside list-disc">
-              {release.content.permissions.map((permission) => (
-                <li key={permission.key}>
-                  {t(`settings.ghosts.perm.${permission.labelKey}`, permission.labelArgs)}
-                  {permission.detailKey ? (
-                    <p className="text-13 text-[var(--text-secondary)]">
-                      {permissionItemDetail(permission, t)}
-                    </p>
-                  ) : null}
-                  {permission.detail ? (
-                    <p className="whitespace-pre-wrap text-13 text-[var(--text-secondary)]">
-                      {permission.detail}
-                    </p>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      ) : (
-        <p className="text-13 text-[var(--text-secondary)]">{t(`${copy}.snapshotUnavailable`)}</p>
-      )}
-      <p className="mt-3 text-12 text-[var(--text-secondary)]">
-        {formatDate(release.submittedAt)}
-        {release.source
-          ? ` · ${t(`${copy}.source.${release.source}`, { defaultValue: t(`${copy}.source.unknown`) })}`
-          : ''}
-      </p>
-      <details className="mt-3 text-12 text-[var(--text-secondary)]">
-        <summary className="cursor-pointer select-none">{t(`${copy}.technicalDetails`)}</summary>
-        <dl className="mt-2 space-y-1 break-all">
-          <dt>{t(`${copy}.releaseSha`)}</dt>
-          <dd>{release.sha256}</dd>
-          {release.uploadedSha256 ? (
-            <>
-              <dt>{t(`${copy}.uploadedSha`)}</dt>
-              <dd>{release.uploadedSha256}</dd>
-            </>
-          ) : null}
-          <dt>{t(`${copy}.releaseId`)}</dt>
-          <dd>{release.releaseId}</dd>
-          <dt>{t(`${copy}.revision`)}</dt>
-          <dd>{release.revision}</dd>
-        </dl>
-        {release.content ? (
-          <pre className="mt-3 whitespace-pre-wrap break-words">
-            {JSON.stringify(release.content.manifestView, null, 2)}
-          </pre>
-        ) : null}
-      </details>
-    </>
-  );
+  const formatDetailDate = (value: string) => new Date(value).toLocaleString(i18n.resolvedLanguage ?? i18n.language, {
+    year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+  const detailTime = (value: string | null) => value
+    ? <time dateTime={value} title={formatDate(value)}>{formatDetailDate(value)}</time>
+    : t(`${copy}.timeUnavailable`);
+  const locale = i18n.resolvedLanguage ?? i18n.language;
+  const shortDate = useMemo(() => new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }), [locale]);
 
   const currentDetail = detail?.plugin.pluginId === selectedId ? detail : null;
   const plugin = currentDetail?.plugin;
-  // A cached author detail must not select a replacement installation before Main
-  // has rechecked its exact source and approval in this installation generation.
+  const localIconByInstanceId = useMemo(
+    () =>
+      new Map(
+        localPlugins
+          .filter((item) => Boolean(item.iconDataUrl))
+          .map((item) => [item.id, item.iconDataUrl!] as const),
+      ),
+    [localPlugins],
+  );
+  const detailLocalIconDataUrl = plugin?.localInstanceId
+    ? localIconByInstanceId.get(plugin.localInstanceId)
+    : undefined;
+  const sortedPublicPlugins = useMemo(
+    () =>
+      page?.plugins.length
+        ? [...page.plugins].sort(
+            (a, b) =>
+              Number(b.latestSubmission?.reviewStatus === 'rejected') -
+              Number(a.latestSubmission?.reviewStatus === 'rejected'),
+          )
+        : [],
+    [page?.plugins],
+  );
   const installationIsCurrent = installedRevision === undefined ||
     (installationRead?.owner === ownerKey && installationRead.pluginId === selectedId &&
       installationRead.revision === installedRevision);
@@ -556,7 +732,7 @@ export function MyPluginsPage({
     }
     const key = publishedKey, expected = plugin.market, pluginId = plugin.pluginId, requestKey = writeKey;
     setPublishedContent(previous => ({ key, value: previous?.key === key ? previous.value : null, loading: true }));
-    void onReadPublished(pluginId).then(value => {
+    void onReadPublished(pluginId, { includeUpdates: true }).then(value => {
       if (!mounted.current || publishedRequest.current !== sequence || currentWriteKey.current !== requestKey) return;
       const exact = value.pluginId === pluginId && value.releaseId === expected.releaseId &&
         value.version === expected.version && value.sourceType === 'server' && value.scope === 'public';
@@ -572,47 +748,48 @@ export function MyPluginsPage({
   const latest = plugin?.latestSubmission ? [plugin.latestSubmission] : [];
   const unreadReview = reviewUpdates.updates.find(item => item.pluginId === selectedId && item.unread);
   const unreadMarket = unreadReview && unreadReview.status !== 'approved' && unreadReview.status !== 'rejected' ? unreadReview : null;
-  const unreadRelease = unreadReview && [...latest, ...candidates].find(item =>
-    item.releaseId === unreadReview.releaseId && item.sha256 === unreadReview.sha256 && item.revision === unreadReview.revision);
   const detailIsNewer =
     !versionPage || Date.parse(currentDetail?.queriedAt ?? '') >= Date.parse(versionPage.queriedAt);
   const releases = (detailIsNewer ? [...latest, ...candidates] : [...candidates, ...latest]).filter(
     (release, index, all) =>
       all.findIndex((entry) => releaseKey(entry) === releaseKey(release)) === index,
   );
-  const selectedSummary =
-    (selectedRelease?.pluginId === selectedId
-      ? releases.find((release) => releaseKey(release) === selectedRelease.key)
-      : null) ??
-    unreadRelease ??
-    releases.find(
-      (release) =>
-        plugin?.latestSubmission && releaseKey(release) === releaseKey(plugin.latestSubmission),
-    ) ??
-    releases[0];
-  const snapshot = selectedSummary?.submissionId ? snapshots[selectedSummary.submissionId] : null;
-  const shownRelease =
-    selectedSummary && snapshot && releaseKey(snapshot) === releaseKey(selectedSummary)
-      ? { ...selectedSummary, content: snapshot.content }
-      : selectedSummary &&
-          plugin?.latestSubmission &&
-          releaseKey(plugin.latestSubmission) === releaseKey(selectedSummary)
-        ? { ...selectedSummary, content: plugin.latestSubmission.content }
-        : selectedSummary;
-  const selectedKey = selectedSummary ? releaseKey(selectedSummary) : null;
-  const snapshotId = selectedSummary?.submissionId;
-  const hasContent = Boolean(shownRelease?.content);
-  const visibleRelease = historyOpen ? shownRelease : plugin?.latestSubmission;
-  const visibleReview = unreadReview && visibleRelease && currentDetail &&
-    visibleRelease.releaseId === unreadReview.releaseId && visibleRelease.sha256 === unreadReview.sha256 &&
-    visibleRelease.revision === unreadReview.revision && visibleRelease.reviewStatus === unreadReview.status &&
-    visibleRelease.reviewedAt === unreadReview.decidedAt ? unreadReview : null;
+  const unreadRelease = unreadReview && releases.find(item =>
+    item.releaseId === unreadReview.releaseId && item.sha256 === unreadReview.sha256 && item.revision === unreadReview.revision);
+  const versions = buildPluginVersionRows(plugin, releases, currentDetail?.history ?? [], installedLocal);
+  const latestKey = plugin?.latestSubmission ? releaseKey(plugin.latestSubmission) : undefined;
+  const savedVersionKey = selectedRelease?.pluginId === selectedId ? selectedRelease?.key : undefined;
+  const unreadVersionKey = unreadRelease ? releaseKey(unreadRelease) : undefined;
+  const manualVersion = restorePluginVersionSelection(versions, savedVersionKey);
+  const selectedVersion = currentDetail
+    ? manualVersion ??
+      versions.rows.find(row => row.kind === 'submission' &&
+        row.release.reviewStatus === 'pending' && row.release.revisionState === 'current') ??
+      versions.rows.find(row => row.key === unreadVersionKey) ??
+      versions.rows.find(row => row.key === latestKey) ??
+      versions.rows.find(row => row.kind === 'submission') ??
+      versions.localRow ?? versions.publishedRow ?? versions.rows[0]
+    : undefined;
+  const selectedSummary = selectedVersion?.kind === 'submission' ? selectedVersion.release : undefined;
+  const selectedEvent = versionSnapshotEvent(selectedVersion);
+  const primarySubmissionId = selectedSummary?.submissionId ?? selectedEvent?.submissionId;
+  const selectedSnapshot = primarySubmissionId ? snapshots[primarySubmissionId] : undefined;
+  const latestSnapshot = plugin?.latestSubmission?.submissionId ? snapshots[plugin.latestSubmission.submissionId] : undefined;
+  const currentSubmission = plugin?.latestSubmission && latestSnapshot && releaseKey(latestSnapshot) === latestKey
+    ? { ...plugin.latestSubmission, content: latestSnapshot.content ?? plugin.latestSubmission.content } : plugin?.latestSubmission;
+  const shownRelease = selectedSummary ? {
+    ...selectedSummary,
+    content: (selectedSnapshot && releaseKey(selectedSnapshot) === selectedVersion?.key ? selectedSnapshot.content : null) ??
+      (selectedVersion?.key === latestKey ? currentSubmission?.content : null) ?? selectedSummary.content,
+  } : selectedEvent ? versionEventSnapshot(selectedEvent, snapshots) : undefined;
+  const exactUnreadResult = unreadReview && unreadRelease && unreadRelease.reviewStatus === unreadReview.status &&
+    unreadRelease.reviewedAt === unreadReview.decidedAt;
+  const visibleReview = exactUnreadResult && collapsed !== unreadVersionKey && selectedVersion?.key === unreadVersionKey ? unreadReview : null;
   const visibleReviewKey = visibleReview?.key;
   const visibleReviewPlugin = visibleReview?.pluginId;
-  const visibleReleaseKey = visibleRelease ? releaseKey(visibleRelease) : null;
+  const visibleReleaseKey = visibleReview ? unreadVersionKey : undefined;
   useEffect(() => {
     if (!visibleReviewKey || !visibleReviewPlugin || !visibleReleaseKey || document.visibilityState !== 'visible') return;
-    // Keep the exact result selected after acknowledging it; do not jump to a newer pending version.
     setSelectedRelease(previous => previous?.pluginId === visibleReviewPlugin && previous.key === visibleReleaseKey
       ? previous : { pluginId: visibleReviewPlugin, key: visibleReleaseKey });
     void reviewUpdates.markRead(visibleReviewPlugin, visibleReviewKey);
@@ -648,7 +825,6 @@ export function MyPluginsPage({
           setVersionPage({ ...result, pluginId: target.pluginId, releases: collected });
           if (match) {
             setSelectedRelease({ pluginId: target.pluginId, key: releaseKey(match) });
-            setHistoryOpenKey(JSON.stringify([owner, target.pluginId]));
             setVersionFailure(null);
           } else setVersionFailure(`${copy}.loadFailed`);
           return;
@@ -663,24 +839,22 @@ export function MyPluginsPage({
         setVersionsLoading(false);
     }
   };
-  const latestSnapshot = plugin?.latestSubmission?.submissionId ? snapshots[plugin.latestSubmission.submissionId] : null;
-  const currentSubmission = plugin?.latestSubmission && latestSnapshot && releaseKey(latestSnapshot) === releaseKey(plugin.latestSubmission)
-    ? { ...plugin.latestSubmission, content: latestSnapshot.content } : plugin?.latestSubmission;
-  const visibleSnapshotId = historyOpen ? snapshotId : currentSubmission?.submissionId;
-  const visibleHasContent = historyOpen ? hasContent : Boolean(currentSubmission?.content);
+  const selectedKey = selectedVersion?.key;
+  const visibleHasContent = Boolean(shownRelease?.content);
+  const waitingForSelection = !manualVersion && versionPage?.pluginId !== selectedId && !versionFailure &&
+    Boolean(savedVersionKey || unreadReview && !unreadMarket && !unreadRelease || selectedVersion?.kind === 'history');
+  const snapshotToRead = waitingForSelection ? undefined : primarySubmissionId;
   useEffect(() => {
     snapshotRequest.current++;
     setSnapshotLoading(null);
-    if (visibleSnapshotId && !visibleHasContent) void loadSnapshot(visibleSnapshotId);
-  }, [selectedKey, visibleSnapshotId, visibleHasContent, loadSnapshot, historyOpen]);
+    if (snapshotToRead && !visibleHasContent) void loadSnapshot(snapshotToRead);
+  }, [selectedKey, snapshotToRead, visibleHasContent, loadSnapshot]);
   const isDetail = Boolean(selectedId);
-  const listEmpty = page?.plugins.length === 0;
-  const rowAction = (
-    <span className="my-plugins-chevron inline-flex items-center justify-end gap-1 text-13 text-[var(--text-secondary)]">
-      {t(`${copy}.versionManagement`)}
-      <ChevronRight size={16} className="shrink-0" aria-hidden="true" />
-    </span>
-  );
+  const teamPlugins = team.status === 'unsupported' ? null : team.plugins;
+  const visibleTeamPlugins = teamPlugins?.filter((entry) => matchesTeamFilter(entry, filter) && matchesTeamQuery(entry, query)) ?? null;
+  const showTeamGroup = Boolean(isOrg) && team.status !== 'unsupported';
+  const publicEmpty = page?.plugins.length === 0;
+  const listEmpty = publicEmpty && (!showTeamGroup || (team.status === 'ready' && visibleTeamPlugins?.length === 0 && !team.nextCursor));
   const cancelReview = async (plugin: MyPluginView, release: ContributionReleaseView) => {
     if (cancelling.current || !writeReady || !plugin.actions.submitUpdate || !release.canCancelReview || !navigator.onLine) return;
     const owner = ownerKey;
@@ -707,13 +881,12 @@ export function MyPluginsPage({
         revision: release.revision,
       });
       if (!mounted.current || currentOwner.current !== owner) return;
-      setCancelResult({
+      if (selectedPlugin.current === plugin.pluginId) setCancelResult({
         owner,
         pluginId: plugin.pluginId,
-        releaseId: result.releaseId,
+        version: result.version,
         cancelled: result.reviewStatus === 'cancelled',
       });
-      // Keep the selected version; the subsequent read supplies its actual final decision.
       setVersionPage((previous) =>
         previous?.pluginId === plugin.pluginId
           ? {
@@ -726,7 +899,7 @@ export function MyPluginsPage({
             }
           : previous,
       );
-      await refreshAllRef.current();
+      await refreshAllRef.current(selectedPlugin.current === plugin.pluginId);
     } catch (error) {
       if (mounted.current && currentOwner.current === owner)
         setFailure(contributionErrorKey(error));
@@ -737,32 +910,15 @@ export function MyPluginsPage({
       }
     }
   };
-  const chooseRelease = (key: string) => {
-    if (!selectedId) return;
-    const release = releases.find((entry) => releaseKey(entry) === key);
-    if (!release) return;
-    setSelectedRelease({ pluginId: selectedId, key });
+  const chooseRelease = (key: string, reveal = false) => {
+    setCollapsed(!reveal && selectedVersion?.key === key && !recordCollapsed ? key : undefined);
+    if (reveal) requestAnimationFrame(() => {
+      const target = scrollFrame.current?.querySelector<HTMLButtonElement>('.plugin-publish-version-row[aria-current="true"]');
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: 'start' });
+    });
+    if (selectedId) setSelectedRelease({ pluginId: selectedId, key });
   };
-  const reviewTimes = (release: ContributionReleaseView) => (
-    <dl className="flex flex-wrap gap-x-6 gap-y-2 text-12 leading-5 text-[var(--text-tertiary)]">
-      <div className="flex flex-wrap gap-x-2">
-        <dt>{t(`${copy}.submittedAt`)}</dt>
-        <dd>{formatDate(release.submittedAt)}</dd>
-      </div>
-      {release.reviewStatus === 'approved' ? (
-        <div className="flex flex-wrap gap-x-2">
-          <dt>{t(`${copy}.approvedAt`)}</dt>
-          <dd>{release.approvedAt ? formatDate(release.approvedAt) : t(`${copy}.timeUnavailable`)}</dd>
-        </div>
-      ) : null}
-      {release.cancelledAt ? (
-        <div className="flex flex-wrap gap-x-2">
-          <dt>{t(`${copy}.cancelledAt`)}</dt>
-          <dd>{formatDate(release.cancelledAt)}</dd>
-        </div>
-      ) : null}
-    </dl>
-  );
   const refreshButton = (
     <Tip text={t(`${copy}.${isDetail ? 'refreshDetail' : 'refreshList'}`)}>
       <Button
@@ -773,25 +929,23 @@ export function MyPluginsPage({
         aria-label={t(`${copy}.${isDetail ? 'refreshDetail' : 'refreshList'}`)}
         loading={loading || versionsLoading}
         disabled={!contributor}
-        onClick={() => void refreshAll()}
+        onClick={() => {
+          if (isOrg && !isDetail) setTeamRefresh((value) => value + 1);
+          void refreshAll();
+        }}
       >
         <RotateCw size={16} />
       </Button>
     </Tip>
   );
-  const notes = shownRelease?.content?.manifestView.releaseNotes;
-
-  const factsPlugin = plugin ? { ...plugin, localInstallation: localInstallation ?? { state: 'unavailable' as const } } : null;
-  const versions = factsPlugin ? renderVersionFacts?.(factsPlugin) ?? <PluginVersionFacts plugin={factsPlugin} /> : null;
   const knownPublishBlocker = installedLocal && (
     plugin?.latestSubmission?.reviewStatus === 'pending' && plugin.latestSubmission.revisionState === 'current'
       ? 'PLUGIN_PENDING_RELEASE_EXISTS'
       : releases.some(release => release.version === installedLocal.version) ? 'VERSION_ALREADY_SUBMITTED' : null
   );
   const localCanSubmit = installedLocal && localPlugins.some(item => item.id === installedLocal.instanceId && item.version === installedLocal.version);
-  const updateUnavailable = plugin?.publisherKind === 'official' ? t(`${copy}.unavailable.officialGithubRequired`)
-    : knownPublishBlocker ? t(`${copy}.errors.${knownPublishBlocker}`) : undefined;
-  const canPrepareUpdate = Boolean(installedLocal && localCanSubmit && plugin?.actions.submitUpdate && writeReady && !updateUnavailable);
+  const canOfferUpdate = localCanSubmit && plugin?.actions.submitUpdate && writeReady && plugin.publisherKind !== 'official';
+  const canPrepareUpdate = Boolean(canOfferUpdate && !knownPublishBlocker);
   const updateInstanceId = installedLocal?.instanceId;
   const updateVersion = installedLocal?.version;
   const updateKey = JSON.stringify([ownerKey, location.key, selectedId, installedRevision, submissionRevision,
@@ -800,308 +954,208 @@ export function MyPluginsPage({
   if (updateContext.current.key !== updateKey) updateContext.current = { key: updateKey, token: {} };
   const currentUpdateDraft = useContributionPreview(updateKey,
     canPrepareUpdate ? updateInstanceId : undefined, updateVersion, preparePreview, reader.discard);
-  const updateBlocker = currentUpdateDraft?.prepared?.preflight?.blockers[0];
+  const updatePreflight = currentUpdateDraft?.prepared?.preflight;
+  const updateBlocker = updatePreflight?.blockers[0];
+  const updateBlocked = Boolean(updateBlocker) || updatePreflight?.actions.canSubmit === false;
+  const versionAlreadySubmitted = (knownPublishBlocker ?? updateBlocker?.code) === 'VERSION_ALREADY_SUBMITTED';
+  const updateReason = updateBlocked ? contributionBlockerText(t, updateBlocker?.code)
+    : knownPublishBlocker && plugin?.publisherKind !== 'official' ? t(`${copy}.errors.${knownPublishBlocker}`) : undefined;
+  const preparedUpdate = canPrepareUpdate && updatePreflight?.actions.canSubmit && !updateBlocker
+    ? currentUpdateDraft?.prepared : undefined;
   const published = publishedContent?.key === publishedKey ? publishedContent : null;
   const listedDetail = plugin?.market.state === 'available' ? published?.value : null;
-  const currentNotes = currentSubmission?.content?.manifestView.releaseNotes;
-  const publishingContent = currentDetail && plugin ? (
-    <div className="space-y-6 pb-8">
-      <section aria-label={t(`${copy}.localVersion`)} className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1">
-            <h2 className="text-16 font-medium leading-6 text-[var(--text-primary)]">{t(`${copy}.localVersion`)}</h2>
-            <p className="text-14 leading-6 text-[var(--text-secondary)]">
-              {installedLocal ? `${installedLocal.version} · ${t(`settings.ghosts.page.origin.${installedLocal.origin}`)} · ${t(`${copy}.${installedLocal.enabled ? 'localEnabled' : 'localDisabled'}`)}`
-                : localCandidates.length > 1 ? t(`${copy}.chooseVersion`) : t(`${copy}.localState.${localInstallation?.state ?? 'unavailable'}`)}
-            </p>
-          </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {localCandidates.length > 1 ? (
-              <Select label={t(`${copy}.localVersion`)} value={installedLocal?.instanceId ?? ''}
-                options={localCandidates.map(candidate => ({ value: candidate.instanceId,
-                  label: `${candidate.version} · ${t(`settings.ghosts.page.origin.${candidate.origin}`)}` }))}
-                onValueChange={instanceId => setSelectedInstallation({ context: installationSelectionContext, instanceId })}
-                className="w-full min-w-0 sm:w-64" />
-            ) : null}
-            {installedLocal && canPrepareUpdate && currentUpdateDraft?.prepared?.preflight?.actions.canSubmit && !updateBlocker ? (
-              <Button variant="cta" size="sm" loading={submitBusy} disabled={submitBusy}
-                onClick={() => {
-                  const token = updateContext.current.token;
-                  void onSubmitUpdate(installedLocal.instanceId, {
-                    prepared: currentUpdateDraft.prepared,
-                    isCurrent: () => mounted.current && updateContext.current.token === token,
-                  }).catch(error => {
-                    if (mounted.current && updateContext.current.token === token) setFailure(contributionErrorKey(error));
-                  }).finally(() => {
-                    if (mounted.current && updateContext.current.token === token) setUpdateRefresh(value => value + 1);
-                  });
-                }}>{t(`${copy}.submitVersion`, { version: installedLocal.version })}</Button>
-            ) : null}
-            {localInstallation?.state === 'missing' && plugin.market.state === 'available' && onInstallPublished && writeReady ? (
-              <Button variant="secondary" size="sm" loading={installBusy} disabled={installBusy}
-                onClick={() => {
-                  const key = writeKey, owner = ownerKey, pluginId = plugin.pluginId;
-                  setInstallBusy(true);
-                  void onInstallPublished(plugin.pluginId).then(() => {
-                    if (mounted.current && currentOwner.current === owner && selectedPlugin.current === pluginId) void refreshAllRef.current();
-                  }).catch(error => {
-                    if (mounted.current && currentWriteKey.current === key) setFailure(contributionErrorKey(error));
-                  }).finally(() => {
-                    if (mounted.current && currentOwner.current === owner && selectedPlugin.current === pluginId) setInstallBusy(false);
-                  });
-                }}>{t(`${copy}.installPublished`)}</Button>
-            ) : null}
-          </div>
-        </div>
-        {updateUnavailable && (installedLocal || plugin.publisherKind === 'official') ? <p role="status" className="text-12 leading-5 text-[var(--text-tertiary)]">{updateUnavailable}</p> : null}
-        {canPrepareUpdate ? currentUpdateDraft?.prepared ? <>
-          <p className="text-13 font-medium leading-5 text-[var(--text-primary)]">{currentUpdateDraft.prepared.name} · {currentUpdateDraft.prepared.version}</p>
-          <p className="select-text whitespace-pre-wrap break-words text-14 leading-6 text-[var(--text-secondary)]">{currentUpdateDraft.prepared.description}</p>
-          {currentUpdateDraft.prepared.releaseNotes?.trim() ? <>
-            <h3 className="text-13 font-medium leading-5 text-[var(--text-secondary)]">{t(`${copy}.releaseNotes`)}</h3>
-            <p className="select-text whitespace-pre-wrap break-words text-14 leading-6 text-[var(--text-primary)]">{currentUpdateDraft.prepared.releaseNotes}</p>
-          </> : null}
-          {updateBlocker ? <p role="status" className="text-13 leading-5 text-[var(--text-secondary)]">{t(`${copy}.errors.${updateBlocker.code}`, { defaultValue: t(`${copy}.errors.PRECONDITION_FAILED`) })}</p> : null}
-        </> : <p role={currentUpdateDraft?.error ? 'alert' : 'status'} className="text-13 leading-5 text-[var(--text-secondary)]">{t(currentUpdateDraft?.error ?? `${copy}.preparing`)}</p> : null}
-      </section>
-      <section aria-label={t(`${copy}.listedVersion`)} className="space-y-3 border-t border-[var(--border-default)] pt-5">
-        <h2 className="text-16 font-medium leading-6 text-[var(--text-primary)]">
-          {t(`${copy}.listedVersion`)}{plugin.market.state === 'available' ? ` · ${plugin.market.version}` : ''}
-        </h2>
-        {plugin.market.state !== 'available' ? <p className="text-14 leading-6 text-[var(--text-secondary)]">{t(`${copy}.market.${plugin.market.state}`)}</p>
-          : published?.value ? <>
-            <p className="select-text whitespace-pre-wrap break-words text-14 leading-6 text-[var(--text-primary)]">{published.value.description || published.value.manifest.description}</p>
-            {published.value.manifest.releaseNotes?.trim() ? <>
-              <h3 className="text-13 font-medium leading-5 text-[var(--text-secondary)]">{t(`${copy}.releaseNotes`)}</h3>
-              <p className="select-text whitespace-pre-wrap break-words text-14 leading-6 text-[var(--text-primary)]">{published.value.manifest.releaseNotes}</p>
-            </> : null}
-          </> : <p role="status" className="text-14 leading-6 text-[var(--text-secondary)]">{t(`${copy}.${published?.loading ? 'loading' : 'publishedContentUnavailable'}`)}</p>}
-        {plugin.market.reason ? <p className="select-text whitespace-pre-wrap break-words text-14 leading-6 text-[var(--text-secondary)]">{plugin.market.reason}</p> : null}
-      </section>
-      <section aria-label={t(`${copy}.currentSubmission`)} className="space-y-3 border-t border-[var(--border-default)] pt-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-16 font-medium leading-6 text-[var(--text-primary)]">{t(`${copy}.currentSubmission`)}</h2>
-          {currentSubmission?.canCancelReview && plugin.actions.submitUpdate && writeReady ? (
-            <Button variant="secondary" size="sm" loading={cancelBusy} disabled={cancelBusy}
-              onClick={() => void cancelReview(plugin, currentSubmission)}>{t(`${copy}.cancelReview`)}</Button>
-          ) : null}
-        </div>
-        {currentSubmission ? <>
-          <p className="flex flex-wrap gap-x-2 text-14 leading-6 text-[var(--text-primary)]"><span>{currentSubmission.version}</span><span aria-hidden="true">·</span><span>{status(currentSubmission, plugin)}</span></p>
-          {reviewTimes(currentSubmission)}
-          {cancelResult?.owner === ownerKey && cancelResult.pluginId === plugin.pluginId && cancelResult.releaseId === currentSubmission.releaseId ? (
-            <p role="status" className="text-13 leading-5 text-[var(--text-secondary)]">{t(`${copy}.${cancelResult.cancelled ? 'cancelReviewCompleted' : 'cancelReviewAlreadyFinal'}`)}</p>
-          ) : null}
-          {currentSubmission.reason ? <p className="select-text whitespace-pre-wrap break-words text-14 leading-6 text-[var(--text-primary)]">{currentSubmission.reason}</p> : null}
-          <h3 className="text-13 font-medium leading-5 text-[var(--text-secondary)]">{t('settings.ghosts.detail.infoDescription')}</h3>
-          <p className="select-text whitespace-pre-wrap break-words text-14 leading-6 text-[var(--text-primary)]">
-            {currentSubmission.content ? currentSubmission.content.description : t(`${copy}.snapshotUnavailable`)}
-          </p>
-          {typeof currentNotes === 'string' && currentNotes.trim() ? <>
-            <h3 className="text-13 font-medium leading-5 text-[var(--text-secondary)]">{t(`${copy}.releaseNotes`)}</h3>
-            <p className="select-text whitespace-pre-wrap break-words text-14 leading-6 text-[var(--text-primary)]">{currentNotes}</p>
-          </> : null}
-          <details className="group/current">
-            <summary className="flex cursor-pointer list-none items-center gap-2 text-13 font-medium leading-5 text-[var(--text-secondary)] [&::-webkit-details-marker]:hidden">
-              <ChevronRight size={14} aria-hidden="true" className="shrink-0 group-open/current:rotate-90" />{t(`${copy}.submittedContent`)}
-            </summary>
-            <div className="pt-3">{releaseContent(currentSubmission)}</div>
-          </details>
-        </> : <p className="text-14 leading-6 text-[var(--text-secondary)]">{t(`${copy}.noSubmission`)}</p>}
-      </section>
-      {unreadReview && !visibleReview && !visibleMarket ? (
-        <Button variant="secondary" size="sm" loading={versionsLoading}
-          disabled={versionsLoading || !navigator.onLine} onClick={() => void openUnreadResult()}>
-          <AttentionDot tone={unreadReview.status === 'approved' || unreadReview.status === 'enabled' ? 'done' : 'error'} />
-          {unreadMarket ? t(`${copy}.viewMarketResult`) : t(`${copy}.viewReviewResult`, { version: unreadReview.version })}
-        </Button>
-      ) : null}
-      {versionFailure ? (
-        <p role="alert" className="text-13 text-[var(--text-secondary)]">
-          {t(versionFailure, { defaultValue: t(`${copy}.loadFailed`) })}
-        </p>
-      ) : null}
-      <details key={JSON.stringify([ownerKey, selectedId])} open={historyOpen}
-        onToggle={event => setHistoryOpenKey(event.currentTarget.open ? JSON.stringify([ownerKey, selectedId]) : null)}
-        className="group/history border-t border-[var(--border-default)] pt-4">
-        <summary className="flex cursor-pointer list-none items-center gap-2 text-13 font-medium leading-5 text-[var(--text-secondary)] [&::-webkit-details-marker]:hidden">
-          <ChevronRight size={14} aria-hidden="true" className="shrink-0 group-open/history:rotate-90" />
-          {t(`${copy}.history`)}
-        </summary>
-        {historyOpen ? <div className="space-y-4 pt-4">
-      {shownRelease ? (
-        <section className="space-y-4" aria-label={t(`${copy}.versionContent`)}>
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-3">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="text-14 text-[var(--text-primary)]">
-                {t(`${copy}.version`)}
-              </span>
-              {releases.length > 1 ? (
-                <Select
-                  label={t(`${copy}.chooseVersion`)}
-                  value={releaseKey(shownRelease)}
-                  options={releases.map((release) => ({
-                    value: releaseKey(release),
-                    label: release.version,
-                    title: release.version,
-                    endAdornment: (
-                      <span className="text-12 text-[var(--text-tertiary)]">
-                        {status(release, plugin)}
-                      </span>
-                    ),
-                  }))}
-                  onValueChange={chooseRelease}
-                  truncateOptions
-                  className="h-8 w-28 min-w-0 gap-3 font-normal"
-                  contentClassName="min-w-[240px] max-w-[calc(100vw-16px)]"
-                  aria-describedby="my-plugin-version-status"
-                />
-              ) : (
-                <span className="min-w-0 break-words text-14 text-[var(--text-primary)]">
-                  {shownRelease.version}
-                </span>
-              )}
-              <span
-                id="my-plugin-version-status"
-                className="rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-12 text-[var(--text-primary)]"
-              >
-                {status(shownRelease, plugin)}
-              </span>
-            </div>
-          </div>
-          {reviewTimes(shownRelease)}
-          {shownRelease.reason ? (
-            <section className="space-y-2">
-              <h3 className="text-13 font-medium text-[var(--text-primary)]">
-                {t(`${copy}.reason`)}
-              </h3>
-              <p className="select-text whitespace-pre-wrap break-words text-14 leading-6 text-[var(--text-primary)]">
-                {shownRelease.reason}
-              </p>
-            </section>
-          ) : null}
-          {snapshotLoading === shownRelease.submissionId && snapshotLoading && !shownRelease.content ? (
-            <p role="status" className="text-13 text-[var(--text-tertiary)]">
-              {t(`${copy}.loading`)}
-            </p>
-          ) : (
-            <>
-              <section className="space-y-3 pt-2">
-                <div className="space-y-1">
-                  <h3 className="text-14 font-medium leading-5 text-[var(--text-primary)]">
-                    {t('settings.ghosts.detail.infoDescription')}
-                  </h3>
-                </div>
-                <p className="select-text whitespace-pre-wrap break-words text-14 leading-6 text-[var(--text-primary)]">
-                  {shownRelease.content ? shownRelease.content.description : t(`${copy}.snapshotUnavailable`)}
-                </p>
-                {typeof notes === 'string' && notes.trim() ? <>
-                  <h3 className="text-14 font-medium leading-5 text-[var(--text-primary)]">{t(`${copy}.releaseNotes`)}</h3>
-                  <p className="select-text whitespace-pre-wrap break-words text-14 leading-6 text-[var(--text-primary)]">{notes}</p>
-                </> : null}
-              </section>
-              <details className="group/version border-t border-[var(--border-default)] pt-4">
-                <summary className="flex cursor-pointer list-none items-center gap-2 text-13 font-medium leading-5 text-[var(--text-secondary)] [&::-webkit-details-marker]:hidden">
-                  <ChevronRight size={14} aria-hidden="true" className="shrink-0 group-open/version:rotate-90" />
-                  {t(`${copy}.versionContent`)}
-                </summary>
-                <div className="pt-4">{releaseContent(shownRelease)}</div>
-              </details>
-            </>
-          )}
-        </section>
-      ) : (
-        <p className="text-14 text-[var(--text-tertiary)]">
-          {t(`${copy}.noSubmission`)}
-        </p>
-      )}
-      {versionPage?.pluginId === selectedId && versionPage.nextCursor ? (
-        <Button
-          variant="secondary"
-          size="sm"
-          compact
-          loading={versionsLoading}
-          onClick={() => void loadVersions(versionPage.nextCursor!)}
-        >
-          {t(`${copy}.loadMoreVersions`)}
-        </Button>
-      ) : null}
-          {currentDetail.history.map((event) => (
-            <article
-              key={event.eventId}
-              className="space-y-2 border-b border-[var(--border-default)] pb-4"
-            >
-              <p className="break-words text-14 text-[var(--text-primary)]">
-                {event.version ? `${event.version} · ` : ''}
-                {t(`${copy}.event.${event.pluginStatus === 'archived' ? 'archived' : event.type}`)}
-              </p>
-              <p className="text-12 text-[var(--text-tertiary)]">
-                {formatDate(event.at)}
-              </p>
-              {event.reason ? (
-                <p className="select-text whitespace-pre-wrap break-words text-14 leading-6 text-[var(--text-primary)]">
-                  {event.reason}
-                </p>
-              ) : null}
-              {event.submissionId ? (
-                <div>
-                  {!snapshots[event.submissionId] ? (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      compact
-                      loading={snapshotLoading === event.submissionId}
-                      onClick={() => void loadSnapshot(event.submissionId!)}
-                    >
-                      {t(`${copy}.submittedContent`)}
-                    </Button>
-                  ) : null}
-                  {snapshots[event.submissionId] ? (
-                    <div className="mt-3">
-                      {releaseContent(snapshots[event.submissionId])}
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-              {event.revision ? (
-                <details className="text-12 text-[var(--text-tertiary)]">
-                  <summary className="cursor-pointer select-none">
-                    {t(`${copy}.technicalDetails`)}
-                  </summary>
-                  <p className="mt-2 break-all">
-                    {event.revision.releaseId}
-                    <br />
-                    {event.revision.sha256}
-                    <br />
-                    {event.revision.displayUpdatedAt}
-                  </p>
-                </details>
-              ) : null}
-            </article>
-          ))}
-          {currentDetail.nextCursor ? (
-            <Button
-              variant="secondary"
-              loading={loading}
-              onClick={() => void refresh(currentDetail.nextCursor!)}
-            >
-              {t(`${copy}.loadMoreHistory`)}
-            </Button>
-          ) : null}
-        </div> : null}
-      </details>
-    </div>
+  const listedVersion = plugin?.market.state === 'available' ? plugin.market.version : null;
+  const submitVersionAction = installedLocal && canOfferUpdate && (updateReason || currentUpdateDraft?.error || preparedUpdate) ? (
+    <Button variant="cta" size="lg" loading={submitBusy} disabled={submitBusy}
+      onClick={() => {
+        if (!preparedUpdate) {
+          void confirm({
+            title: `${t(`${copy}.localVersion`)} · v${installedLocal.version}`,
+            description: updateReason ?? t(currentUpdateDraft?.error ?? `${copy}.errors.PRECONDITION_FAILED`),
+            confirmText: t('common.dismiss'),
+            showCancel: false,
+          });
+          return;
+        }
+        const token = updateContext.current.token;
+        void onSubmitUpdate(installedLocal.instanceId, {
+          prepared: preparedUpdate,
+          isCurrent: () => mounted.current && updateContext.current.token === token,
+        }).catch(error => {
+          if (mounted.current && updateContext.current.token === token) setFailure(contributionErrorKey(error));
+        }).finally(() => {
+          if (mounted.current && updateContext.current.token === token) setUpdateRefresh(value => value + 1);
+        });
+      }}>{preparedUpdate ? t(`${copy}.submitVersion`, { version: installedLocal.version }) : t(`${copy}.submitUpdate`)}</Button>
   ) : null;
-  const publishing = <section aria-label={t(`${copy}.versionManagement`)}>
-    {versions ? <div className="mb-6">{versions}</div> : null}
-    {publishingContent}
-  </section>;
+  const listedContentLoading = plugin?.market.state === 'available' && !listedDetail &&
+    (published?.loading === true || (!published && Boolean(onReadPublished && plugin.market.releaseId)));
+  const versionCursor = versionPage?.pluginId === selectedId ? versionPage?.nextCursor : null;
+  const historyCursor = currentDetail?.nextCursor;
+  const loadMoreVersions = async () => {
+    const expectedSequence = versionRequest.current + (versionCursor ? 1 : 0);
+    if (versionCursor) await loadVersions(versionCursor);
+    if (historyCursor && mounted.current && currentWriteKey.current === writeKey &&
+      versionRequest.current === expectedSequence)
+      await refresh(historyCursor);
+  };
+  const localVersionPicker = localCandidates.length > 1 ? (
+    <Select label={t(`${copy}.localVersion`)} value={installedLocal?.instanceId ?? ''}
+      options={localCandidates.map(candidate => ({ value: candidate.instanceId,
+        label: `${candidate.version} · ${t(`settings.ghosts.page.origin.${candidate.origin}`)}` }))}
+      onValueChange={instanceId => setSelectedInstallation({ context: installationSelectionContext, instanceId })}
+      size="compact" className="plugin-publish-version-picker" />
+  ) : null;
+  const unreadTone = unreadReview?.status === 'approved' || unreadReview?.status === 'enabled' ? 'done' : 'error';
+  const unreadAction = unreadReview && (unreadMarket ? !visibleMarket : !exactUnreadResult) ? (
+    <Button variant="secondary" size="sm" className="plugin-publish-version-unread"
+      loading={versionsLoading} disabled={versionsLoading || !navigator.onLine} onClick={() => void openUnreadResult()}>
+      <AttentionDot tone={unreadTone} />
+      {unreadMarket ? t(`${copy}.viewMarketResult`) : t(`${copy}.viewReviewResult`, { version: unreadReview.version })}
+    </Button>
+  ) : null;
+  const pending = releases.find(release => release.reviewStatus === 'pending' && release.revisionState === 'current');
+  const attention = pending ?? (currentSubmission?.reviewStatus === 'rejected' && currentSubmission.revisionState === 'current'
+    ? currentSubmission : undefined);
+  const cancelAction = pending?.canCancelReview && plugin?.actions.submitUpdate && writeReady ? (
+    <Button variant="secondary" size="sm" compact loading={cancelBusy} disabled={cancelBusy}
+      className="ms-auto h-auto min-h-7 max-w-full whitespace-normal py-1" onClick={() => void cancelReview(plugin, pending)}>
+      {t(`${copy}.cancelReview`)}
+    </Button>
+  ) : null;
+  const recordCollapsed = collapsed === selectedVersion?.key ||
+    Boolean(listedDetail && !manualVersion && !unreadReview && !versionFailure);
+  const publishing = plugin ? (
+    <PluginPublishVersions
+      key={JSON.stringify([ownerKey, plugin.pluginId])}
+      plugin={plugin}
+      rows={versions.rows}
+      selected={selectedVersion}
+      collapsed={recordCollapsed}
+      installed={installedLocal}
+      installedKey={versions.installedKey}
+      installationState={!installedLocal ? (localInstallation?.state === 'missing' ? 'missing' : 'unavailable') : undefined}
+      installationPicker={localVersionPicker}
+      unreadKey={unreadVersionKey}
+      unreadTone={unreadTone}
+      unreadAction={unreadAction}
+      versionFailure={versionFailure}
+      rowRelease={shownRelease}
+      primarySubmissionId={primarySubmissionId}
+      draft={{
+        prepared: currentUpdateDraft?.prepared ?? undefined,
+        preparing: canPrepareUpdate && !currentUpdateDraft?.prepared && !currentUpdateDraft?.error,
+        versionAlreadySubmitted,
+        error: currentUpdateDraft?.error ?? undefined,
+        blocker: updateReason,
+      }}
+      published={listedDetail ?? null}
+      publishedLoading={listedContentLoading}
+      loadMore={versionCursor || historyCursor ? () => void loadMoreVersions() : undefined}
+      loadingMore={versionsLoading || loading}
+      onSelect={chooseRelease}
+      snapshots={snapshots}
+      snapshotLoading={waitingForSelection ? primarySubmissionId ?? null : snapshotLoading}
+      loadSnapshot={submissionId => void loadSnapshot(submissionId)}
+      detailTime={detailTime}
+    />
+  ) : null;
+
+  const market = plugin?.market;
+  const marketStatus = market ? t(market.state === 'available' ? `${copy}.listedVersion` : `${copy}.market.${market.state}`) : null;
+  const marketReasons = [...new Set([market?.reason, versions.noticeEvent?.reason]
+    .map(reason => reason?.trim()).filter((reason): reason is string => Boolean(reason)))];
+  const showMarketNotice = market && (marketReasons.length > 0 ||
+    (market.state === 'not_listed' ? Boolean(versions.noticeEvent?.at) : market.state !== 'available'));
+  const viewInstallation = installationIsCurrent && installedRevision !== undefined
+    ? plugin?.localInstallation : localInstallation;
+  const viewCandidates = viewInstallation?.state === 'installed' ? [viewInstallation] : viewInstallation?.candidates ?? [];
+  const viewInstance = installedLocal ?? viewCandidates.find(item => item.origin === 'public')
+    ?? (viewCandidates.length === 1 ? viewCandidates[0] : undefined);
+  const canPreview = plugin?.actions.viewMarket && market?.state === 'available';
+  const releaseKeys = new Map<string, string>();
+  for (const row of versions.rows) {
+    if (row.kind === 'published' || (row.kind === 'submission' && row.release.reviewStatus === 'approved' &&
+      row.release.revisionState === 'current')) releaseKeys.set(row.version, row.key);
+  }
+  const publishedTime = canPreview && listedDetail?.publishedAt && new Date(listedDetail.publishedAt);
+  const headerActions = plugin ? <>
+    {onViewPlugin && (viewInstance || canPreview) ? (
+      <Button variant="secondary" size="lg" onClick={() => onViewPlugin(plugin.pluginId, viewInstance?.instanceId)}>
+        {viewInstance ? <Package size={15} aria-hidden /> : <Store size={15} aria-hidden />}
+        {t(`${copy}.${viewInstance ? 'viewPlugin' : 'previewMarket'}`)}
+      </Button>
+    ) : null}
+    {canPreview ? <PluginShareButton pluginId={plugin.pluginId} label={t('sharing.title')} /> : null}
+  </> : null;
+  const notice = attention || submitVersionAction ? (
+    <section className="mt-7 flex flex-wrap items-center gap-3 rounded-xl bg-[var(--surface-chip)] px-5 py-4">
+      {attention ? <>
+        <VersionStatusIcon status={attention.reviewStatus!} size={18} className="mt-1 self-start" />
+        <div className="min-w-0 flex-1 basis-56">
+          <h2 className="text-16 font-medium [overflow-wrap:anywhere]">
+            v{attention.version} {t(`${copy}.review.${attention.reviewStatus}`)}
+          </h2>
+          {attention.reason ? <p className="mt-1 line-clamp-3 select-text whitespace-pre-wrap text-14 leading-relaxed text-[var(--text-secondary)] [overflow-wrap:anywhere]">{attention.reason}</p> : null}
+        </div>
+        {cancelAction ?? <Button variant="secondary" size="lg" onClick={() => chooseRelease(releaseKey(attention), true)}>
+          {t(`${copy}.viewSubmission`)}<ChevronRight size={14} />
+        </Button>}
+      </> : <h2 className="min-w-0 flex-1 text-16 font-medium">{t(`${copy}.localVersion`)} · v{installedLocal?.version}</h2>}
+      {submitVersionAction}
+    </section>
+  ) : null;
+  const marketNotice = showMarketNotice ? (
+    <section className="mt-7 grid grid-cols-[16px_minmax(0,1fr)] gap-x-2.5 rounded-xl bg-[var(--surface-chip)] px-4 py-3.5">
+      <Info size={16} className="mt-0.5 text-[var(--text-secondary)]" aria-hidden="true" />
+      <div className="min-w-0">
+        <h2 className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-14 font-medium leading-normal text-[var(--text-primary)]">
+          {marketStatus}
+          {versions.noticeEvent ? <span className="text-12 font-normal tabular-nums text-[var(--text-tertiary)]">{detailTime(versions.noticeEvent.at)}</span> : null}
+        </h2>
+        {marketReasons.map(reason => <p key={reason} className="mt-1 select-text whitespace-pre-wrap text-14 leading-[1.6] text-[var(--text-secondary-mid)] [overflow-wrap:anywhere]">{reason}</p>)}
+      </div>
+    </section>
+  ) : null;
+
+  if (teamPluginId) {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <TeamDetailScrollFrame key={JSON.stringify([ownerKey, teamPluginId])}>{(detailScrolled) => (
+          <TeamPluginDetail
+            key={JSON.stringify([ownerKey, teamPluginId])}
+            pluginId={teamPluginId}
+            memberId={user?.id ?? null}
+            orgName={teamPublishing?.orgName || user?.orgName || user?.orgSlug || ''}
+            localPlugins={teamLocalPlugins}
+            onStartPublish={teamPublishing?.onStart ?? (async () => false)}
+            refreshSignal={shownTeamSignal.current}
+            renderHeaderAction={(refreshTeam, teamLoading) => (
+              <Tip text={t(`${copy}.refreshDetail`)}>
+                <Button variant="secondary" tone="quiet" size="sm" className="size-7 p-0"
+                  aria-label={t(`${copy}.refreshDetail`)} loading={teamLoading} onClick={refreshTeam}>
+                  <RotateCw size={16} />
+                </Button>
+              </Tip>
+            )}
+            renderFrame={(headerAction, body) => <>
+              <PluginDetailTopBar label={t(`${copy}.backToPublish`)} onBack={closeTeamDetail} scrolled={detailScrolled}
+                actions={headerAction}
+                frameClassName={`${PLUGIN_MANAGEMENT_FRAME_CLASS} plugin-publish-detail-frame`} />
+              <PluginManagementPage className="plugin-publish-detail-frame pt-6">{body}</PluginManagementPage>
+            </>}
+          />
+        )}</TeamDetailScrollFrame>
+      </div>
+    );
+  }
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={frameRef} className="flex h-full min-h-0 flex-col">
       <main
+        key="list"
         ref={scrollFrame}
-        className="app-wallpaper-surface min-h-0 flex-1 overflow-y-auto bg-[var(--surface)]"
+        className={`app-wallpaper-surface min-h-0 flex-1 overflow-y-auto bg-[var(--surface)] ${isDetail ? 'plugin-publish-detail' : 'plugin-publish-list'}`}
         onScroll={(event) => {
           onScroll(event);
           if (!isDetail) listScroll.current = event.currentTarget.scrollTop;
@@ -1109,61 +1163,76 @@ export function MyPluginsPage({
         }}
       >
         <PluginDetailTopBar
-          label={isDetail ? t(`${copy}.myPlugins`) : t('settings.ghosts.title')}
-          onBack={back}
+          label={onBackToPlugin ? t('settings.back') : isDetail ? t(`${copy}.backToPublish`) : t('settings.ghosts.title')}
+          onBack={onBackToPlugin ?? back}
           scrolled={scrolled}
-          frameClassName={PLUGIN_MANAGEMENT_FRAME_CLASS}
-        />
-        <PluginManagementPage className={isDetail ? 'pt-6' : undefined}>
-          <header className={`flex min-w-0 flex-wrap justify-between gap-4 ${isDetail ? 'mb-6 items-start' : 'mb-5 items-center'}`}>
-            <div className={`flex min-w-0 flex-1 gap-4 ${isDetail ? 'items-start' : 'items-center'}`}>
-              {isDetail && plugin ? (
-                <GhostPluginIcon
-                  iconDataUrl={plugin?.iconUrl ?? undefined}
-                  iconId={plugin.pluginId}
-                  iconName={plugin.name}
-                  size="detail"
-                />
-              ) : null}
-              <div className="min-w-0">
-                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
-                  <h1 className={`min-w-0 break-words font-medium text-[var(--text-primary)] [overflow-wrap:anywhere] ${isDetail ? 'text-20 leading-7' : 'text-24 leading-8'}`}>
-                    {isDetail
-                      ? (plugin?.name ?? t(`${copy}.myPlugins`))
-                      : t(`${copy}.myPlugins`)}
-                  </h1>
-                </div>
-                {isDetail && plugin?.publisherKind === 'official' ? <div className="mt-1"><PluginPublisherBadge kind={plugin.publisherKind} /></div> : null}
-                {isDetail && (plugin?.displayAuthor || listedDetail) ? (
-                  <div className="plugin-detail-metadata mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-13 leading-5 text-[var(--text-tertiary)]">
-                    {plugin?.displayAuthor ? <span className="min-w-0 break-words">{plugin.displayAuthor}</span> : null}
-                    {listedDetail ? <>
-                      {plugin?.displayAuthor ? <span aria-hidden="true">·</span> : null}
-                      <span>v{listedDetail.version}</span>
-                      <PluginSharedUsage detail={listedDetail} />
-                    </> : null}
-                  </div>
-                ) : null}
-                {!isDetail ? (
-                  <p className="mt-1 text-14 leading-6 text-[var(--text-tertiary)]">
-                    {t(`${copy}.intro`)}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-            {!isDetail ? (
-              <Button
-                variant="cta"
-                disabled={!contributor || !ownerMatches}
-                onClick={openPicker}
-              >
-                <Plus size={16} />
+          actions={<>
+            {contributor ? refreshButton : null}
+            {!isDetail && (!listEmpty || query || filter !== 'all') ? (
+              <Button variant="cta" size="lg" disabled={!contributor || !ownerMatches} onClick={openPicker}>
+                <Plus size={16} aria-hidden="true" />
                 {t(`${copy}.publishPlugin`)}
               </Button>
-            ) : (
-              refreshButton
-            )}
-          </header>
+            ) : null}
+          </>}
+          frameClassName={isDetail ? `${PLUGIN_MANAGEMENT_FRAME_CLASS} plugin-publish-detail-frame` : PLUGIN_MANAGEMENT_FRAME_CLASS}
+        />
+        <PluginManagementPage className={isDetail ? 'plugin-publish-detail-frame pt-6' : undefined}>
+          {isDetail ? (
+            <header className="plugin-author-header">
+              {plugin ? (
+                <PluginDetailHero id={plugin.pluginId} name={plugin.name}
+                  iconDataUrl={plugin.iconUrl ?? undefined}
+                  placeholderIconDataUrl={detailLocalIconDataUrl}
+                  versionLabel="listed" actions={headerActions}
+                  status={<span className="inline-flex flex-wrap items-center gap-1.5 text-14">
+                    {listedVersion ? <><VersionStatusIcon status="published" size={15} />
+                      <span>{listedVersion.startsWith('v') ? listedVersion : `v${listedVersion}`}</span></> : null}
+                    <span>{marketStatus}</span>
+                    {publishedTime && Number.isFinite(publishedTime.getTime()) ? (
+                      <span className="text-[var(--text-tertiary)]"> · {t(`${copy}.updatedOn`, {
+                        date: publishedTime.toLocaleDateString(i18n.language, { month: 'short', day: 'numeric' }),
+                      })}</span>
+                    ) : null}
+                  </span>} />
+              ) : <h1 className={SETTINGS_PAGE_TITLE_CLASS}>{t(`${copy}.myPlugins`)}</h1>}
+              {cancelResult?.owner === ownerKey && cancelResult.pluginId === plugin?.pluginId ? (
+                <p role="status" className="mt-5 text-14 leading-normal text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                  {t(`${copy}.${cancelResult.cancelled ? 'cancelReviewCompleted' : 'cancelReviewAlreadyFinal'}`, { version: cancelResult.version })}
+                </p>
+              ) : null}
+              {market?.state === 'available' && !listedDetail ? (
+                <p role="status" className="mt-5 max-w-[680px] text-12 leading-normal text-[var(--text-tertiary)]">
+                  {t(`${copy}.${listedContentLoading ? 'loading' : 'publishedContentUnavailable'}`)}
+                </p>
+              ) : null}
+              {plugin?.publisherKind === 'official' ? (
+                <p role="status" className="mt-3 max-w-[680px] text-12 leading-normal text-[var(--text-tertiary)]">{t(`${copy}.unavailable.officialGithubRequired`)}</p>
+              ) : null}
+            </header>
+          ) : (
+            <header className="mb-5 flex min-w-0 flex-wrap items-center justify-between gap-4">
+              <div className="flex min-w-0 flex-1 items-center gap-4">
+                <div className="min-w-0">
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+                    <h1 className={cn('min-w-0 [overflow-wrap:anywhere]', SETTINGS_PAGE_TITLE_CLASS)}>{t(`${copy}.myPlugins`)}</h1>
+                  </div>
+                </div>
+              </div>
+              {contributor && (!listEmpty || query || filter !== 'all') ? (
+                <div className="flex min-w-0 max-w-full items-center gap-2 max-[540px]:basis-full">
+                  <Select label={t(`${copy}.filterLabel`)} value={filter} size="compact" width="xs"
+                    truncateOptions options={(['all', 'pending', 'needs_action', 'published'] as const).map(value => ({
+                      value, label: t(`${copy}.filter.${value}`),
+                    }))}
+                    onValueChange={value => setFilter(value as MyPluginFilter)} />
+                  <SearchInput value={query} onChange={setQuery} className="min-w-0 max-[540px]:ml-auto"
+                    placeholder={t(`${copy}.search`)} aria-label={t(`${copy}.search`)} />
+                </div>
+              ) : null}
+            </header>
+          )}
+          {!isDetail && contributor ? <TeamPublishResults /> : null}
           {!contributor ? (
             <div className="space-y-4">
               <p role="status" className="text-14 leading-6 text-[var(--text-secondary)]">
@@ -1200,34 +1269,6 @@ export function MyPluginsPage({
               ) : null}
               {!isDetail ? (
                 <>
-                  {!listEmpty || query || filter !== 'all' ? (
-                    <div className="mb-5 flex flex-wrap items-center gap-3">
-                      <Input
-                        size="sm"
-                        value={query}
-                        onChange={setQuery}
-                        placeholder={t(`${copy}.search`)}
-                        aria-label={t(`${copy}.search`)}
-                        className="min-w-0 max-w-xs"
-                      />
-                      <div className="flex flex-wrap gap-1" aria-label={t(`${copy}.filterLabel`)}>
-                        {(['all', 'pending', 'needs_action', 'published'] as const).map((value) => (
-                          <Button
-                            key={value}
-                            variant={filter === value ? 'primary' : 'secondary'}
-                            tone={filter === value ? 'default' : 'quiet'}
-                            size="sm"
-                            compact
-                            aria-pressed={filter === value}
-                            onClick={() => setFilter(value)}
-                          >
-                            {t(`${copy}.filter.${value}`)}
-                          </Button>
-                        ))}
-                      </div>
-                      <span className="ml-auto">{refreshButton}</span>
-                    </div>
-                  ) : null}
                   {loading && !page ? (
                     <p role="status" className="text-14 text-[var(--text-secondary)]">
                       {t(`${copy}.loading`)}
@@ -1237,86 +1278,145 @@ export function MyPluginsPage({
                     <div className="flex min-h-72 flex-col items-center justify-center gap-4 py-8 text-center text-14 leading-6 text-[var(--text-tertiary)]">
                       <p>{t(`${copy}.${query || filter !== 'all' ? 'noMatches' : 'empty'}`)}</p>
                       {!query && filter === 'all' ? (
-                        <Button variant="secondary" onClick={openPicker} disabled={!ownerMatches}>
+                        <Button variant="cta" size="lg" onClick={openPicker} disabled={!ownerMatches}>
                           {t(`${copy}.goPublish`)}
                         </Button>
                       ) : null}
                     </div>
                   ) : null}
-                  {page?.plugins.length ? (
-                    <div className="my-plugins-table">
-                      <div
-                        className="my-plugins-columns border-b border-[var(--border-default)] pb-3 text-12 text-[var(--text-tertiary)]"
-                        aria-hidden="true"
-                      >
-                        <span>{t(`${copy}.pluginColumn`)}</span>
-                        <span>{t(`${copy}.localVersion`)}</span>
-                        <span>{t(`${copy}.currentMarket`)}</span>
-                        <span>{t(`${copy}.latestState`)}</span>
-                        <span />
-                      </div>
-                      {page?.plugins.map((entry) => {
+                  {showTeamGroup && !listEmpty && page ? (
+                    <GroupHeading icon={<Globe size={16} aria-hidden="true" />} label={t(`${copy}.target.public`)}
+                      count={page.plugins.length} more={Boolean(page.nextCursor)} first />
+                  ) : null}
+                  {showTeamGroup && !listEmpty && publicEmpty ? (
+                    <p className="pb-2 text-14 leading-[1.714] text-[var(--text-tertiary)]">{t(`${copy}.${query || filter !== 'all' ? 'noMatches' : 'empty'}`)}</p>
+                  ) : null}
+                  {sortedPublicPlugins.length ? (
+                    <ul className="-mx-3 grid gap-0.5">
+                      {sortedPublicPlugins.map((entry) => {
                         const local = listInstallationRead === JSON.stringify([ownerKey, installedRevision]) && navigator.onLine
                           ? entry.localInstallation : undefined;
                         const review = reviewUpdates.updates.find(item => item.pluginId === entry.pluginId && item.unread);
+                        const release = entry.latestSubmission;
+                        const status = release ? pluginSubmissionStatus(release, entry.market) : null;
+                        const rejected = status === 'rejected';
+                        const reason = rejected ? release?.reason?.trim() : null;
+                        const description = reason || entry.description?.trim();
+                        const marketFact = status === 'published' ? null
+                          : entry.market.state !== 'available' ? t(`${copy}.market.${entry.market.state}`)
+                            : entry.market.version ? t(`${copy}.marketVersion`, { version: entry.market.version })
+                              : t(`${copy}.listedVersion`);
+                        const localFact = local?.state === 'installed'
+                          ? t(`${copy}.localState.installed`, { version: local.version })
+                          : t(`${copy}.localState.${local?.state ?? 'unavailable'}`);
+                        const date = release?.reviewStatus && status ? pluginSubmissionDate(release, status) : null;
+                        const time = date ? new Date(date) : null;
                         return (
-                          <button
-                            type="button"
-                            key={entry.pluginId}
-                            className="my-plugins-row w-full border-b border-[var(--border-default)] py-5 text-left hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
-                            onClick={() => openDetail(entry.pluginId)}
-                          >
-                            <span className="my-plugins-identity flex min-w-0 items-center gap-3">
-                              <GhostPluginIcon
-                                iconDataUrl={entry.iconUrl ?? undefined}
-                                iconId={entry.pluginId}
-                                iconName={entry.name}
-                              />
-                              <span className="min-w-0">
-                                <span className="block break-words text-16 font-medium leading-6 text-[var(--text-primary)]">{entry.name}</span>
-                                <PluginPublisherBadge kind={entry.publisherKind} />
-                                {entry.displayAuthor ? <span className="block break-words text-13 leading-5 text-[var(--text-tertiary)]">{entry.displayAuthor}</span> : null}
+                          <li key={entry.pluginId}>
+                            <button type="button"
+                              className="plugin-publish-list-row grid w-full min-w-0 items-center rounded-xl px-3 py-3.5 text-left transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-hover-soft)] active:bg-[var(--surface-chip)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+                              onClick={() => openDetail(entry.pluginId)}
+                            >
+                              <span className="plugin-publish-list-icon flex">
+                                <MyPluginRowIcon
+                                  entry={entry}
+                                  localIconDataUrl={
+                                    entry.localInstanceId
+                                      ? localIconByInstanceId.get(entry.localInstanceId)
+                                      : undefined
+                                  }
+                                />
                               </span>
-                              {review ? <span role="img" className="inline-flex" aria-label={t(`${copy}.unreadReview`)}><AttentionDot tone={review.status === 'approved' || review.status === 'enabled' ? 'done' : 'error'} /></span> : null}
-                            </span>
-                            <span className="my-plugins-local min-w-0 break-words text-13 leading-5 text-[var(--text-primary)]">
-                              <span className="my-plugins-mobile-label">{t(`${copy}.localVersion`)} ·{' '}</span>
-                              {local?.state === 'installed' ? local.version : t(`${copy}.localState.${local?.state ?? 'unavailable'}`)}
-                            </span>
-                            <span className="my-plugins-market min-w-0 break-words text-13 leading-5 text-[var(--text-tertiary)]">
-                              <span className="my-plugins-mobile-label">
-                                {t(`${copy}.currentMarket`)} ·{' '}
+                              <span className="plugin-publish-list-info grid min-w-0 gap-px">
+                                <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-15 font-medium leading-[1.4] text-[var(--text-primary)]">
+                                  <span className="min-w-0 [overflow-wrap:anywhere]">{entry.name}</span>
+                                  <PluginPublisherBadge kind={entry.publisherKind} />
+                                  {review ? <span role="img" className="inline-flex" aria-label={t(`${copy}.unreadReview`)}><AttentionDot tone={review.status === 'approved' || review.status === 'enabled' ? 'done' : 'error'} /></span> : null}
+                                </span>
+                                {description ? (
+                                  <span className="truncate text-13 leading-[1.54] text-[var(--text-secondary)]">
+                                    {reason ? (
+                                      <Trans i18nKey={`${copy}.rejectionReasonLine`} components={{
+                                        reasonLabel: <span className="text-[var(--text-primary)]" />,
+                                        reasonText: <span>{reason}</span>,
+                                      }} />
+                                    ) : description}
+                                  </span>
+                                ) : null}
+                                <span className="text-12 leading-normal tabular-nums text-[var(--text-tertiary)] [overflow-wrap:anywhere]">
+                                  {[marketFact, localFact, entry.displayAuthor].filter(Boolean).join(' · ')}
+                                </span>
                               </span>
-                              {entry.market.state === 'available'
-                                ? entry.market.version
-                                : t(`${copy}.market.${entry.market.state}`)}
-                            </span>
-                            <span className="my-plugins-latest min-w-0 break-words text-13 leading-5 text-[var(--text-primary)]">
-                              <span className="my-plugins-mobile-label">
-                                {t(`${copy}.latestState`)} ·{' '}
+                              <span className="plugin-publish-list-revision grid min-w-0 gap-y-0.5 [overflow-wrap:anywhere]">
+                                <span className={`flex min-w-0 items-center gap-1.5 text-13 leading-[1.54] ${rejected ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}>
+                                  {status ? <VersionStatusIcon status={status} size={16} className={rejected ? undefined : 'text-[var(--text-tertiary)]'} /> : null}
+                                  <span className="min-w-0">{t(status ? `${copy}.review.${status}` : `${copy}.noSubmission`)}</span>
+                                </span>
+                                {release ? (
+                                  <span className="plugin-publish-list-revision-meta min-w-0 text-12 leading-normal tabular-nums text-[var(--text-tertiary)]">
+                                    {release.version}
+                                    {date && time && Number.isFinite(time.getTime()) ? (
+                                      <> · <time dateTime={date} title={formatDate(date)}>{shortDate.format(time)}</time></>
+                                    ) : null}
+                                  </span>
+                                ) : null}
                               </span>
-                              {entry.latestSubmission
-                                ? `${entry.latestSubmission.version} · ${status(entry.latestSubmission, entry)}`
-                                : t(`${copy}.noSubmission`)}
-                            </span>
-                            {rowAction}
-                          </button>
+                              <ChevronRight size={16} aria-hidden="true" className="plugin-publish-list-chevron justify-self-end text-[var(--text-tertiary)]" />
+                            </button>
+                          </li>
                         );
                       })}
-                    </div>
+                    </ul>
                   ) : null}
                   {page?.nextCursor ? (
                     <Button
                       variant="secondary"
+                      size="sm"
+                      compact
+                      className="self-start"
                       loading={loading}
                       onClick={() => void refresh(page.nextCursor!)}
                     >
                       {t(`${copy}.loadMore`)}
                     </Button>
                   ) : null}
+                  {showTeamGroup && !listEmpty ? (
+                    <section aria-label={t('settings.ghosts.page.origin.organization')}>
+                      <GroupHeading icon={<Building2 size={16} aria-hidden="true" />} label={t('settings.ghosts.page.origin.organization')}
+                        count={visibleTeamPlugins?.length ?? null}
+                        more={'nextCursor' in team && Boolean(team.nextCursor)} />
+                      {team.status === 'failed' ? (
+                        <p role="alert" className="pb-3 text-14 leading-[1.714] text-[var(--text-secondary)]">
+                          {t(team.errorKey, { defaultValue: t(`${copy}.loadFailed`) })}
+                        </p>
+                      ) : null}
+                      {visibleTeamPlugins === null ? (
+                        team.status === 'loading' ? <p role="status" className="text-14 text-[var(--text-secondary)]">{t(`${copy}.loading`)}</p> : null
+                      ) : visibleTeamPlugins.length ? (
+                        <TeamPluginRows plugins={visibleTeamPlugins} localPlugins={teamLocalPlugins}
+                          reviewUpdates={reviewUpdates.updates} onOpen={openTeamDetail} />
+                      ) : (
+                        <p className="text-14 leading-[1.714] text-[var(--text-tertiary)]">{t(`${copy}.${query || filter !== 'all' ? 'noMatches' : 'empty'}`)}</p>
+                      )}
+                      {'nextCursor' in team && team.nextCursor ? (
+                        <Button variant="secondary" size="sm" compact className="mt-3" loading={team.status === 'loading'}
+                          disabled={team.status === 'loading'} onClick={team.loadMore}>
+                          {t(`${copy}.loadMore`)}
+                        </Button>
+                      ) : null}
+                    </section>
+                  ) : null}
                 </>
               ) : currentDetail && plugin ? (
                 <>
+                  {marketNotice}
+                  {notice}
+                  {canPreview && listedVersion ? <PluginAuthorOverview key={JSON.stringify(['overview', ownerKey, plugin.pluginId])}
+                    pluginId={plugin.pluginId} publishedAt={listedDetail?.publishedAt} version={listedVersion}
+                    refresh={currentDetail.queriedAt} preferences={saved.preferences}
+                    onChange={next => { cache.preferences = next; }}
+                    onViewReviews={onViewPlugin && (() => onViewPlugin(plugin.pluginId, viewInstance?.instanceId, 'reviews'))}
+                    versionKeys={releaseKeys} onVersion={key => chooseRelease(key, true)} /> : null}
                   {publishing}
                 </>
               ) : loading ? (
@@ -1325,15 +1425,15 @@ export function MyPluginsPage({
                 </p>
               ) : null}
               <footer
-                className="mt-6 flex items-center justify-between gap-3 pb-4 text-12 text-[var(--text-tertiary)]"
+                className={`flex items-center justify-between gap-3 pb-4 text-12 text-[var(--text-tertiary)] ${isDetail ? 'mt-10 tabular-nums' : 'mt-6'}`}
                 aria-live="polite"
               >
                 <span>
                   {timestamp
-                    ? t(`${copy}.lastRefreshed`, { time: formatDate(timestamp) })
+                    ? isDetail ? <span title={formatDate(timestamp)}>{t(`${copy}.lastRefreshed`, { time: formatDetailDate(timestamp) })}</span>
+                      : t(`${copy}.lastRefreshed`, { time: formatDate(timestamp) })
                     : ''}
                 </span>
-                {!isDetail && listEmpty && !query && filter === 'all' ? refreshButton : null}
               </footer>
             </>
           )}
@@ -1346,6 +1446,8 @@ export function MyPluginsPage({
           ownerKey={ownerKey}
           reader={reader}
           localPlugins={localPlugins}
+          team={teamPublishing}
+          teamPlugins={teamPlugins}
           installedPluginCount={installedPluginCount}
           onPrepare={onPrepare}
           onSubmitUpdate={onSubmitUpdate}
@@ -1357,5 +1459,17 @@ export function MyPluginsPage({
         />
       ) : null}
     </div>
+  );
+}
+
+function GroupHeading({ icon, label, count, more = false, first = false }: {
+  icon: ReactNode; label: string; count: number | null; more?: boolean; first?: boolean;
+}) {
+  return (
+    <h2 className={cn('mb-2 flex items-center gap-2 text-14 font-medium leading-normal text-[var(--text-primary)]', first ? 'mt-1' : 'mt-9')}>
+      <span className="text-[var(--text-tertiary)]">{icon}</span>
+      <span>{label}</span>
+      {count !== null ? <span className="font-normal tabular-nums text-[var(--text-tertiary)]">{count}{more ? '+' : ''}</span> : null}
+    </h2>
   );
 }

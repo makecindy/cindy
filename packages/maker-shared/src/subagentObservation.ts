@@ -1,24 +1,10 @@
-/**
- * Harness-neutral lifecycle marker for Cindy's durable Subagent workspace.
- *
- * This marker is deliberately nested on the existing live `agent_task_update`
- * event. The live card may still represent provider control calls, background
- * shell tasks, or workflows; only updates carrying a valid marker are durable
- * Subagent observations.
- */
-
 export type SubagentObservationKind = 'spawn' | 'progress' | 'terminal';
 
 export interface SubagentObservation {
-  /** Only spawn observations may create a durable run or add provider ids. */
   kind: SubagentObservationKind;
-  /** Stable Cindy identity for one delegated unit of work. */
   logicalSubagentId: string;
-  /** Parent task tool call that launched this delegated work, when known. */
   parentToolUseId?: string;
-  /** Additional stable card/task aliases, never filesystem paths. */
   identityAliases?: string[];
-  /** Opaque native child session/thread ids, supplied by spawn observations only. */
   providerRunIds?: string[];
 }
 
@@ -46,7 +32,6 @@ function normalizedIds(value: unknown, max: number): string[] | undefined {
   return [...ids];
 }
 
-/** Validate an untrusted event marker. Invalid markers fail closed. */
 export function normalizeSubagentObservation(value: unknown): SubagentObservation | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;

@@ -1,11 +1,3 @@
-/**
- * 改写词条与降级回收。
- *
- * 回收是这套设计里唯一「拿文件反推变更」的路径,也是最容易把词典搞成指数膨胀的
- * 地方。这里除了功能正确性,重点钉住两件事:回收之后再同步不放大,以及被上限挤
- * 出物化的词条不会被误判成用户删除。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -104,7 +96,6 @@ describe('dictionary sync — 改写词条', () => {
     a.clock = renamed.clock;
 
     expect(keysOf(a.state)).toEqual(['orca team']);
-    // 改名不是拒绝:抑制集合必须干净,否则新写法日后被自动学习到会被自己挡住。
     expect(materializeDictionary(a.state).suppressedTexts).toEqual([]);
     learn(a, 'Orca', 3_000);
     expect(keysOf(a.state).sort()).toEqual(['orca', 'orca team']);
@@ -127,7 +118,6 @@ describe('dictionary sync — 改写词条', () => {
 
 describe('dictionary sync — 首次迁移保留频次', () => {
   it('存量词典的频次与候选证据数被原样接管,不会被清零', () => {
-    // 首次迁移:状态是空的,文件里的数字全是本机长期积累的,原样接管才对。
     const result = reconcileFromLocalSnapshot(createEmptySyncState(), createHlcClock('a', 1_000), {
       snapshot: {
         entries: [
@@ -215,7 +205,6 @@ describe('dictionary sync — 首次迁移保留频次', () => {
     });
     expect(materializeDictionary(bumped.state).entries[0].aliases[0].count).toBe(3);
 
-    // 两台各自迁移同一份词典再合并:别名取并集,计数不会因合并翻倍。
     const b = migrate('b');
     const merged = mergeSyncStates(bumped.state, b.state);
     const aliases = materializeDictionary(merged).entries[0].aliases;
@@ -249,7 +238,6 @@ describe('dictionary sync — 首次迁移保留频次', () => {
     a.state = mergeSyncStates(a.state, b.state);
     expect(materializeDictionary(a.state).entries[0].frequency).toBe(5);
 
-    // 文件里写着 5(上次物化的结果)。即使把它当成「新增」喂回来,也不能再记一遍。
     const result = reconcileFromLocalSnapshot(a.state, a.clock, {
       snapshot: {
         entries: [{ text: 'Cindy', source: 'automatic', frequency: 5 }],
@@ -274,7 +262,6 @@ describe('dictionary sync — 首次迁移保留频次', () => {
     learn(a, 'Cindy', 3_000);
     expect(materializeDictionary(a.state).entries[0].frequency).toBe(5);
 
-    // 另一台设备各自迁移了同一份词典再学一次:两边各记各的桶,合并后求和。
     const migratedB = reconcileFromLocalSnapshot(createEmptySyncState(), createHlcClock('b', 1_000), {
       snapshot: {
         entries: [{ text: 'Cindy', source: 'automatic', frequency: 4 }],
@@ -285,7 +272,6 @@ describe('dictionary sync — 首次迁移保留频次', () => {
     });
     const merged = mergeSyncStates(a.state, migratedB.state);
     expect(materializeDictionary(merged).entries[0].frequency).toBe(9);
-    // 反复合并不再增长。
     expect(
       materializeDictionary(mergeSyncStates(merged, migratedB.state)).entries[0].frequency,
     ).toBe(9);
@@ -298,7 +284,6 @@ describe('dictionary sync — 降级回收', () => {
     learn(a, 'Cindy', 1_000);
     const lastKeys = keysOf(a.state);
 
-    // 旧版本在文件里加了两条:一条手动、一条自动学习。
     const result = reconcileFromLocalSnapshot(a.state, a.clock, {
       snapshot: {
         entries: [
@@ -343,7 +328,6 @@ describe('dictionary sync — 降级回收', () => {
 
     expect(keysOf(a.state)).toEqual(['cindy']);
     expect(materializeDictionary(a.state).suppressedTexts).toEqual(['Orca']);
-    // 抑制生效:后台学习不会把它加回来。
     learn(a, 'Orca', 3_000);
     expect(keysOf(a.state)).toEqual(['cindy']);
   });
@@ -357,8 +341,6 @@ describe('dictionary sync — 降级回收', () => {
     const visible = materializeDictionary(a.state, limits);
     expect(visible.entries).toHaveLength(2);
 
-    // 文件里只有物化出去的那两条 —— 回收必须以「上次物化的主键」为准,
-    // 否则被截断的另外两条会被当成删除,墓碑一广播就是全网批量误删。
     const result = reconcileFromLocalSnapshot(a.state, a.clock, {
       snapshot: {
         entries: visible.entries.map((entry) => ({ text: entry.text, source: entry.source })),
@@ -395,7 +377,6 @@ describe('dictionary sync — 降级回收', () => {
     b.state = mergeSyncStates(b.state, a.state);
     for (let index = 0; index < 2; index += 1) learn(b, 'Cindy', 6_000 + index);
 
-    // A 合并了 B 的状态并物化(此时文件里的频次是 5),随后跑一次回收。
     a.state = mergeSyncStates(a.state, b.state);
     expect(materializeDictionary(a.state).entries[0].frequency).toBe(5);
 
@@ -407,7 +388,6 @@ describe('dictionary sync — 降级回收', () => {
     a.state = result.state;
     a.clock = result.clock;
 
-    // 合并进来的远端计数不能被当成本地增量再记一遍。
     expect(materializeDictionary(a.state).entries[0].frequency).toBe(5);
     for (let round = 0; round < 5; round += 1) {
       a.state = mergeSyncStates(a.state, b.state);

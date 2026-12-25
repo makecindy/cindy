@@ -1,9 +1,21 @@
 import { z } from 'zod';
-import type { ProviderShareBudgetStatus } from './providerShareBudget';
+import type {
+  ProviderShareBudgetStatus,
+  ProviderShareMemberTokenLimitStatus,
+} from './providerShareBudget';
 import type { ProviderUsageDayView } from './providerShare';
 
 export const PROVIDER_SHARE_INSIGHTS_CHANNEL = 'provider-share:insights:v1';
 export const MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS = 512;
+export const PROVIDER_SHARE_CAPACITY_TIER = /^[a-z0-9-]{1,32}$/;
+
+export function isOpenAiQuotaShare(providerId: string): boolean {
+  return providerId === 'openai' || /^openai-(?:sub-|[0-9a-f]{8}$)/.test(providerId);
+}
+
+export function isClaudeQuotaShare(providerId: string): boolean {
+  return /^anthropic(?:-(?:sub-)?[0-9a-f]{8})?$/.test(providerId);
+}
 
 export interface ProviderShareVisibility {
   quota: boolean;
@@ -13,12 +25,15 @@ export interface ProviderShareVisibility {
 export interface ProviderShareQuotaAccount {
   state: 'ready' | 'unsupported' | 'unavailable' | 'offline' | 'needs-update' | 'unlimited';
   updatedAt: number | null;
+  capacityTier?: string;
+  routing?: { models: string[]; coolingScopes: Record<string, number> };
   windows: Array<{
     kind: 'session' | 'week' | 'scoped';
     label: string | null;
     remainingPercent: number;
     resetsAt: number | null;
     windowMinutes: number | null;
+    models?: string[];
   }>;
   balance: {
     remaining: number;
@@ -33,7 +48,6 @@ export interface ProviderShareQuotaAccount {
   } | null;
 }
 
-/** Member computers also list each pooled subscription account; older ones send one account. */
 export type ProviderShareQuotaAccountResult = ProviderShareQuotaAccount & {
   accounts?: ProviderShareQuotaAccount[];
 };
@@ -58,6 +72,7 @@ export interface ProviderShareUsageDetails {
 export interface ProviderShareInsights {
   version: 1;
   memberBudget?: ProviderShareBudgetStatus | null;
+  memberTokenLimit?: ProviderShareMemberTokenLimitStatus | null;
   capabilities: ProviderShareVisibility;
   status: {
     quota: 'disabled' | 'ready' | 'unavailable';
@@ -67,14 +82,18 @@ export interface ProviderShareInsights {
   usage: ProviderShareUsageDetails | null;
 }
 
-// 对端返回值只保留展示字段；未知版本或缺字段不当成零额度。
 const number = z.number().finite();
-// 有限数仍可能超出 Date 范围；拒绝会使接收端日期格式化抛错的时间戳。
 const timestamp = number.refine((value) => Number.isFinite(new Date(value).getTime()));
 const money = z.object({ amount: number, currency: z.enum(['USD', 'CNY']) });
 const quotaAccount = z.object({
   state: z.enum(['ready', 'unsupported', 'unavailable', 'offline', 'needs-update', 'unlimited']),
   updatedAt: timestamp.nullable(),
+  capacityTier: z.string().regex(PROVIDER_SHARE_CAPACITY_TIER).optional().catch(undefined),
+  routing: z.object({
+    models: z.array(z.string().min(1).max(256)).max(200),
+    coolingScopes: z.record(z.string().max(262), timestamp)
+      .refine(scopes => Object.keys(scopes).length <= 64),
+  }).optional().catch(undefined),
   windows: z
     .array(
       z.object({
@@ -83,6 +102,7 @@ const quotaAccount = z.object({
         remainingPercent: number.min(0).max(100),
         resetsAt: timestamp.nullable(),
         windowMinutes: number.nullable(),
+        models: z.array(z.string().min(1).max(256)).max(200).optional(),
       }),
     )
     .max(32),
@@ -117,6 +137,17 @@ const schema = z.object({
       tokens: number.min(0).nullable(), usedPercent: number.min(0).max(100).nullable(),
       limitPercent: number.positive().max(100), wouldBlock: z.boolean(), blocked: z.boolean(),
     })).max(32),
+  }).nullable().optional(),
+  memberTokenLimit: z.object({
+    state: z.enum(['recorded', 'empty', 'unavailable']),
+    enabled: z.boolean(),
+    windowStart: z.iso.date(),
+    windowEnd: z.iso.date(),
+    nextWindowAt: timestamp,
+    usedTokens: number.min(0).nullable(),
+    limitTokens: number.positive().nullable(),
+    wouldBlock: z.boolean(),
+    blocked: z.boolean(),
   }).nullable().optional(),
   capabilities: z.object({ quota: z.boolean(), usage: z.boolean() }),
   status: z.object({
@@ -168,7 +199,6 @@ export function parseProviderShareInsights(raw: unknown): ProviderShareInsights 
   const parsed = schema.safeParse(raw);
   if (!parsed.success) return null;
   const value = parsed.data;
-  // 权限关闭时即使对端错误地附带数据，也不能让它进入本机展示缓存。
   for (const key of ['quota', 'usage'] as const) {
     if (!value.capabilities[key]) {
       value[key] = null;

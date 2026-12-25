@@ -1,34 +1,57 @@
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import type { GhostUiPromptSummary } from './ghostRuntimeQueriesCore.js';
 
-// A refusal is a preference, never an approval receipt or executable authority.
-const store = createOverrideSettingsFile<Record<string, string>>({
-  filePath: () => ownerScopedUserDataPath('plugin-ui-prompts.json'),
-  defaults: {},
-  normalize: (raw) =>
-    Object.fromEntries(
-      Object.entries(raw && typeof raw === 'object' ? raw : {}).filter(
-        ([key, value]) => key !== '__proto__' && typeof value === 'string',
+export const GHOST_UI_PROMPTS_CHANGED = 'ghosts:ui-prompts-changed';
+const MAX_DECLINE_GROWTH_BYTES = 64 * 1024;
+
+export function createPluginUiPromptPreferences(filePath: () => string) {
+  const store = createOverrideSettingsFile<Record<string, string>>({
+    filePath,
+    defaults: {},
+    normalize: (raw) =>
+      Object.fromEntries(
+        Object.entries(raw && typeof raw === 'object' ? raw : {}).filter(
+          ([key, value]) => key !== '__proto__' && typeof value === 'string',
+        ),
       ),
-    ),
-  log: desktopMakerLogger.child('plugin-ui-prompts'),
-  label: 'plugin-ui-prompts',
-  preserveUnreadableFile: true,
-});
-const deferred = new Set<string>();
-const key = (instance: string, version: string) =>
-  JSON.stringify([ownerScopedUserDataPath('plugin-ui-prompts.json'), instance, version]);
-export function pluginUiPromptSuppressed(instance: string, version: string): boolean {
-  return deferred.has(key(instance, version)) || pluginUiPromptDeclined(instance, version);
+    log: desktopMakerLogger.child('plugin-ui-prompts'),
+    label: 'plugin-ui-prompts',
+    preserveUnreadableFile: true,
+  });
+  const deferred = new Set<string>();
+  const key = (id: string, version: string) => JSON.stringify([filePath(), id, version]);
+  const isDeferred = (id: string, version: string) => deferred.has(key(id, version));
+  const readDeclined = () => {
+    store.invalidateIfChanged();
+    return store.read();
+  };
+  return {
+    isDeferred,
+    isDeclined: (id: string, version: string) => readDeclined()[id] === version,
+    readDeclined,
+    defer(id: string, version: string): void {
+      deferred.add(key(id, version));
+    },
+    async decline(id: string, version: string, assertCurrent?: () => void): Promise<void> {
+      await store.commitAtomic({ set: { [id]: version } }, { assertCurrent, maxGrowthBytes: MAX_DECLINE_GROWTH_BYTES });
+    },
+    filterDeferred(prompts: readonly GhostUiPromptSummary[]): GhostUiPromptSummary[] {
+      return prompts.filter(({ id, version }) => !isDeferred(id, version));
+    },
+  };
 }
-export function pluginUiPromptDeclined(instance: string, version: string): boolean {
-  store.invalidateIfChanged();
-  return store.read()[instance] === version;
-}
-export function deferPluginUiPrompt(instance: string, version: string): void {
-  deferred.add(key(instance, version));
-}
-export function declinePluginUiPrompt(instance: string, version: string): void {
-  store.writePatch({ [instance]: version });
+
+const preferences = createPluginUiPromptPreferences(() => ownerScopedUserDataPath('plugin-ui-prompts.json'));
+export const {
+  isDeclined: pluginUiPromptDeclined,
+  readDeclined: readDeclinedPluginUiPrompts,
+  defer: deferPluginUiPrompt,
+  decline: declinePluginUiPrompt,
+  filterDeferred: filterDeferredPluginUiPrompts,
+} = preferences;
+
+export function pluginUiPromptSuppressed(id: string, version: string): boolean {
+  return preferences.isDeferred(id, version) || pluginUiPromptDeclined(id, version);
 }

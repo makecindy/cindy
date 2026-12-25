@@ -2,19 +2,22 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VoiceInputRendererEvent } from '@cindy/voice-input-core';
+import type { PcmChunk } from '../WebMicAudioEngine';
 
 const mocks = vi.hoisted(() => ({
   t: (key: string) => key,
   prompt: () => false,
   settings: { language: 'auto', refinementEnabled: false, refinementInstructions: '', dictionaryEntries: [], muteSystemAudio: true, fastActivationEnabled: false, playInteractionSound: false, shortcut: '' },
   capture: vi.fn(),
+  logDebug: vi.fn(),
+  logInfo: vi.fn(),
+  logWarn: vi.fn(),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t, i18n: { language: 'en-US' } }) }));
-vi.mock('@/lib/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }) }));
+vi.mock('@/lib/logger', () => ({ createLogger: () => ({ debug: mocks.logDebug, info: mocks.logInfo, warn: mocks.logWarn }) }));
 vi.mock('@/hooks/useCodexSessionExpiredPrompt', () => ({ useCodexSessionExpiredPrompt: () => mocks.prompt, isCodexSessionExpiredError: () => false }));
 vi.mock('@/hooks/useCodexAuth', () => ({ useCodexAuth: () => ({ state: { kind: 'disconnected' } }), isChatGptConnectionConnected: () => false }));
 vi.mock('@/hooks/useVoiceInputSettings', () => ({ getVoiceInputSettings: () => mocks.settings, subscribeVoiceInputSettings: () => () => {}, adviseAndRecordVoiceInputDictionaryLearning: vi.fn() }));
-vi.mock('@/hooks/useVoiceInputHistory', () => ({ recordVoiceInputHistory: () => null, updateVoiceInputHistoryEntry: vi.fn() }));
 vi.mock('@/hooks/useVoiceInputUsageStats', () => ({ recordVoiceInputUsage: vi.fn(), recordVoiceInputRefinementUsage: vi.fn() }));
 vi.mock('../workletUrl', () => ({ getVoiceInputWorkletUrl: () => '' }));
 vi.mock('../audioContextPool', () => ({ prewarmVoiceInputAudio: vi.fn().mockResolvedValue(undefined) }));
@@ -39,21 +42,23 @@ function draft(runId: string, text: string): VoiceInputRendererEvent {
   } };
 }
 
-function mount() {
+function mount(options?: { platform?: string; supportsGlobalShortcut?: boolean; soundOnStart?: boolean }) {
   let command!: (value: { type: 'start' | 'submit' | 'cancel' }) => void;
   let receive!: (value: VoiceInputRendererEvent) => void;
   const engines: Array<{ stop: ReturnType<typeof vi.fn>; drainBufferedAudio: ReturnType<typeof vi.fn> }> = [];
-  mocks.capture.mockImplementation(async (options) => {
+  const captures: any[] = [];
+  mocks.capture.mockImplementation(async (captureOptions) => {
+    captures.push(captureOptions);
     const engine = { stop: vi.fn().mockResolvedValue(undefined), drainBufferedAudio: vi.fn().mockResolvedValue(undefined) };
     engines.push(engine);
-    options.setEngine(engine);
-    // Model retained PCM so the real start-cue gate releases this recording's mute.
-    options.onCaptureReady?.();
-    options.onSoundDetected();
+    captureOptions.setEngine(engine);
+    captureOptions.onCaptureReady?.();
+    if (options?.soundOnStart !== false) captureOptions.onSoundDetected();
     return { ok: true, drainPendingChunks: vi.fn() };
   });
   let run = 0;
   const api = {
+    supportsGlobalShortcut: options?.supportsGlobalShortcut ?? true,
     onGlobalOverlayCommand: vi.fn((listener) => { command = listener; return () => {}; }),
     onEvent: vi.fn((listener) => { receive = listener; return () => {}; }),
     onDictionaryLearningEvidence: vi.fn(() => () => {}),
@@ -65,19 +70,63 @@ function mount() {
     muteSystemAudio: vi.fn().mockResolvedValue({ ok: true }), restoreSystemAudio: vi.fn().mockResolvedValue({ ok: true }),
     appendAudio: vi.fn(), drainAudioQueue: vi.fn().mockResolvedValue({ ok: true }),
     pasteIntoFocusedTarget: vi.fn().mockResolvedValue({ ok: true }),
+    recordOverlayHistory: vi.fn().mockResolvedValue(null),
+    updateOverlayHistory: vi.fn().mockResolvedValue(undefined),
   };
-  vi.stubGlobal('electronAPI', { platform: 'darwin', voiceInput: api });
+  vi.stubGlobal('electronAPI', { platform: options?.platform ?? 'darwin', voiceInput: api });
   const view = render(<VoiceInputOverlay />);
-  return { ...view, api, engines, command: (type: 'start' | 'submit' | 'cancel') => command({ type }), receive: (event: VoiceInputRendererEvent) => receive(event) };
+  return { ...view, api, engines, captures, command: (type: 'start' | 'submit' | 'cancel') => command({ type }), receive: (event: VoiceInputRendererEvent) => receive(event) };
 }
 
-beforeEach(() => { vi.useFakeTimers(); mocks.capture.mockReset(); });
+async function flushAsync(rounds = 20): Promise<void> {
+  for (let i = 0; i < rounds; i += 1) await Promise.resolve();
+}
+
+function frame(index: number, options?: { startCueEchoWindow?: boolean }): PcmChunk {
+  return {
+    pcm16k: new Int16Array(640).buffer,
+    trace: {
+      capturedAt: index * 40,
+      convertedAt: index * 40,
+      chunkIndex: index,
+      sampleRate: 16_000,
+      durationMs: 40,
+      ...(options?.startCueEchoWindow ? { startCueEchoWindow: true } : {}),
+    },
+  };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  mocks.capture.mockReset();
+  mocks.logDebug.mockClear();
+  mocks.logInfo.mockClear();
+  mocks.logWarn.mockClear();
+});
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('cached global overlay cancellation (#6656 / discussion_r4526952168)', () => {
-  // Unit: the real overlay's native command/Escape/event entry points. Existing
-  // source guards never render the cached window or delay provider replies.
-  // Hardware capture/ASR are simulated; no Electron or OS audio claim is made.
+  it('updates the history selected by Main even when refinement arrives before the record receipt', async () => {
+    const h = mount();
+    const record = deferred<{ id: string; ownerGeneration: number }>();
+    h.api.recordOverlayHistory.mockReturnValueOnce(record.promise);
+    await act(async () => h.command('start'));
+    const segment = { id: 'segment-1', source: 'mic' as const, updatedAt: 0 };
+    await act(async () => {
+      h.receive({ type: 'submitted', runId: 'run-1', text: 'raw', segment: { ...segment, status: 'submitted', text: 'raw' } });
+      h.receive({
+        type: 'refined', runId: 'run-1', text: 'refined',
+        segment: { ...segment, status: 'refined', text: 'refined', basedOnText: 'raw' },
+        range: { id: 'range-1', segmentIds: [segment.id], startOffset: 0, endOffset: 3, userTouched: false },
+      });
+    });
+    expect(h.api.recordOverlayHistory).toHaveBeenCalledExactlyOnceWith('raw');
+    expect(h.api.updateOverlayHistory).not.toHaveBeenCalled();
+    const receipt = { id: 'existing-row', ownerGeneration: 4 };
+    await act(async () => record.resolve(receipt));
+    expect(h.api.updateOverlayHistory).toHaveBeenCalledExactlyOnceWith(receipt, 'refined', 'raw');
+  });
+
   it('hides on Escape before a queued provider stop/cancel settles', async () => {
     const h = mount();
     const stop = deferred<{ ok: true }>();
@@ -158,8 +207,6 @@ describe('cached global overlay cancellation (#6656 / discussion_r4526952168)', 
     expect(h.api.start).toHaveBeenCalledTimes(2);
   });
 
-  // A cached window can reopen while its old show acknowledgement is pending.
-  // Advancing fake time exposes an obsolete error-close timer without real waits.
   it('does not close a new recording when an old startup failure show acknowledges late', async () => {
     const h = mount();
     const shown = deferred<{ ok: true }>();
@@ -174,5 +221,270 @@ describe('cached global overlay cancellation (#6656 / discussion_r4526952168)', 
     await act(async () => { shown.resolve({ ok: true }); });
     await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
     expect(h.api.closeGlobalOverlay).toHaveBeenCalledOnce();
+  });
+
+  it('cancels a late-resolving ASR run immediately after cancel while microphone capture is still pending', async () => {
+    const h = mount();
+    const capture = deferred<{ ok: true; drainPendingChunks: () => void }>();
+    const start = deferred<{ ok: true; runId: string }>();
+    mocks.capture.mockImplementationOnce((options) => {
+      const engine = { stop: vi.fn().mockResolvedValue(undefined), drainBufferedAudio: vi.fn().mockResolvedValue(undefined) };
+      h.engines.push(engine);
+      options.setEngine(engine);
+      return capture.promise;
+    });
+    h.api.start.mockReturnValueOnce(start.promise);
+
+    await act(async () => h.command('start'));
+    await act(async () => h.command('cancel'));
+    h.api.cancel.mockClear();
+
+    await act(async () => { start.resolve({ ok: true, runId: 'overlay-late-run' }); });
+    expect(h.api.cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'overlay-late-run' });
+
+    await act(async () => { capture.resolve({ ok: true, drainPendingChunks: vi.fn() }); });
+    expect(h.api.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the clipboard-copied Ctrl+V prompt and auto-closes on Wayland clipboard fallback', async () => {
+    const h = mount();
+    h.api.pasteIntoFocusedTarget.mockResolvedValueOnce({
+      ok: false,
+      errorCode: 'copiedToClipboard',
+      error: 'Copied to clipboard. Press Ctrl+V to paste.',
+    });
+    await act(async () => h.command('start'));
+    await act(async () => {
+      h.receive(draft('run-1', 'hello wayland'));
+    });
+    const submitPromise = act(async () => {
+      h.command('submit');
+      h.receive({ type: 'state', runId: 'run-1', state: 'done' });
+    });
+    await submitPromise;
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.api.showGlobalOverlay).toHaveBeenCalledOnce();
+    expect(h.getByText('voiceInputOverlay.status.copiedToClipboard')).toBeTruthy();
+    expect(h.getByText('voiceInputOverlay.pasteErrors.copiedToClipboard')).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(h.api.closeGlobalOverlay).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps Linux Wayland overlay open before paste so Electron fallback has focus, and leaves text with Copy button when clipboard is unconfirmed', async () => {
+    const callOrder: string[] = [];
+    const h = mount({ platform: 'linux', supportsGlobalShortcut: false });
+    h.api.closeGlobalOverlay.mockImplementation(async (opts?: unknown) => {
+      callOrder.push(`close:${JSON.stringify(opts ?? null)}`);
+      return { ok: true };
+    });
+    h.api.pasteIntoFocusedTarget.mockImplementation(async () => {
+      callOrder.push('paste');
+      return {
+        ok: false,
+        errorCode: 'clipboardUnconfirmed',
+        error: 'Could not confirm clipboard copy.',
+      };
+    });
+    await act(async () => h.command('start'));
+    await act(async () => {
+      h.receive(draft('run-1', 'hello gnome'));
+    });
+    await act(async () => {
+      h.command('submit');
+      h.receive({ type: 'state', runId: 'run-1', state: 'done' });
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(callOrder).toEqual(['paste']);
+    expect(h.getByText('voiceInputOverlay.status.clipboardUnconfirmed')).toBeTruthy();
+    expect(h.getByText('voiceInputOverlay.pasteErrors.clipboardUnconfirmed')).toBeTruthy();
+    expect(h.queryByText('voiceInputOverlay.status.copiedToClipboard')).toBeNull();
+    expect(h.getByText('hello gnome')).toBeTruthy();
+    expect(h.getByText('voiceInputOverlay.copy')).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(callOrder).toEqual(['paste']);
+  });
+});
+
+describe('global overlay capture diagnostics', () => {
+  it('logs stalled and ended capture events at warn with controlled fields and still shows the error', async () => {
+    const h = mount();
+    await act(async () => h.command('start'));
+    const capture = h.captures.at(-1);
+    act(() => {
+      capture.onStateChange?.('audio_frame_stalled', {
+        elapsedMs: 1600,
+        contextState: 'suspended',
+        tracks: [
+          { label: 'Studio Display Microphone', enabled: true, muted: false, readyState: 'live', settings: { groupId: 'secret' } },
+        ],
+        error: 'raw error',
+      });
+    });
+    expect(mocks.logWarn).toHaveBeenCalledWith('global microphone capture failed', {
+      event: 'audio_frame_stalled',
+      elapsedMs: 1600,
+      contextState: 'suspended',
+      tracks: [{ enabled: true, muted: false, readyState: 'live' }],
+    });
+    expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toMatch(/Studio Display Microphone|secret|raw error/);
+    act(() => {
+      capture.onStateChange?.('track_ended', {
+        label: 'Studio Display Microphone',
+        enabled: true,
+        muted: false,
+        readyState: 'ended',
+      });
+    });
+    expect(mocks.logWarn).toHaveBeenLastCalledWith('global microphone capture failed', {
+      event: 'track_ended',
+      track: { enabled: true, muted: false, readyState: 'ended' },
+    });
+    expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('Studio Display Microphone');
+    await act(async () => {
+      capture.onInterrupted?.('Microphone input stopped unexpectedly. Please try again.');
+      await flushAsync();
+    });
+    expect(h.getByRole('alert').textContent).toContain('Microphone input stopped unexpectedly. Please try again.');
+  });
+});
+
+describe('global overlay silent recording prompt', () => {
+  it('warns and shows the check-microphone prompt before closing after 3 seconds of silent frames', async () => {
+    const h = mount({ soundOnStart: false });
+    await act(async () => h.command('start'));
+    const capture = h.captures.at(-1);
+    act(() => {
+      for (let i = 0; i < 10; i += 1) capture.appendAudioChunk(frame(i, { startCueEchoWindow: true }));
+      for (let i = 0; i < 75; i += 1) capture.appendAudioChunk(frame(10 + i));
+    });
+    await act(async () => {
+      h.command('submit');
+      await flushAsync();
+    });
+    expect(mocks.logWarn).toHaveBeenCalledWith('global voice input stopped after long silence without recognition', {
+      stage: 'stop',
+      reason: 'long_silent_recording',
+      silentAudioMs: 3000,
+      promptShown: true,
+    });
+    expect(h.getByText('voiceInputOverlay.noSoundDetectedCheckMicrophone')).toBeTruthy();
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'run-1' });
+    expect(h.api.restoreSystemAudio).toHaveBeenCalled();
+    expect(h.api.closeGlobalOverlay).not.toHaveBeenCalled();
+    expect(h.api.pasteIntoFocusedTarget).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8000);
+    });
+    expect(h.api.closeGlobalOverlay).toHaveBeenCalledOnce();
+  });
+
+  it('does not prompt after a short press and excludes start cue echo frames', async () => {
+    const h = mount({ soundOnStart: false });
+    await act(async () => h.command('start'));
+    const capture = h.captures.at(-1);
+    act(() => {
+      for (let i = 0; i < 40; i += 1) capture.appendAudioChunk(frame(i));
+      for (let i = 0; i < 100; i += 1) capture.appendAudioChunk(frame(40 + i, { startCueEchoWindow: true }));
+    });
+    await act(async () => {
+      h.command('submit');
+      await flushAsync();
+    });
+    expect(mocks.logWarn).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ reason: 'long_silent_recording' }));
+    expect(mocks.logInfo).toHaveBeenCalledWith(expect.any(String), {
+      stage: 'stop',
+      reason: 'silent_recording',
+      silentAudioMs: 1600,
+      promptShown: false,
+    });
+    expect(h.queryByText('voiceInputOverlay.noSoundDetectedCheckMicrophone')).toBeNull();
+    expect(h.api.closeGlobalOverlay).toHaveBeenCalledOnce();
+  });
+
+  it('does not prompt when stopped before any frame arrives', async () => {
+    const h = mount({ soundOnStart: false });
+    await act(async () => h.command('start'));
+    await act(async () => {
+      h.command('submit');
+      await flushAsync();
+    });
+    expect(mocks.logInfo).toHaveBeenCalledWith(expect.any(String), {
+      stage: 'stop',
+      reason: 'silent_recording',
+      silentAudioMs: 0,
+      promptShown: false,
+    });
+    expect(h.queryByText('voiceInputOverlay.noSoundDetectedCheckMicrophone')).toBeNull();
+    expect(h.api.closeGlobalOverlay).toHaveBeenCalledOnce();
+  });
+
+  it('does not prompt when cancelled after long silence', async () => {
+    const h = mount({ soundOnStart: false });
+    await act(async () => h.command('start'));
+    const capture = h.captures.at(-1);
+    act(() => {
+      for (let i = 0; i < 75; i += 1) capture.appendAudioChunk(frame(i));
+    });
+    await act(async () => {
+      h.command('cancel');
+      await flushAsync();
+    });
+    expect(mocks.logWarn).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ reason: 'long_silent_recording' }));
+    expect(h.queryByText('voiceInputOverlay.noSoundDetectedCheckMicrophone')).toBeNull();
+    expect(h.api.closeGlobalOverlay).toHaveBeenCalledOnce();
+  });
+
+  it('does not prompt when sound arrives after long silence', async () => {
+    const h = mount({ soundOnStart: false });
+    await act(async () => h.command('start'));
+    const capture = h.captures.at(-1);
+    act(() => {
+      for (let i = 0; i < 75; i += 1) capture.appendAudioChunk(frame(i));
+      capture.onSoundDetected();
+    });
+    await act(async () => {
+      h.command('submit');
+      await flushAsync();
+    });
+    await act(async () => {
+      h.receive({ type: 'state', runId: 'run-1', state: 'done' });
+      await flushAsync();
+    });
+    expect(mocks.logWarn).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ reason: 'long_silent_recording' }));
+    expect(h.queryByText('voiceInputOverlay.noSoundDetectedCheckMicrophone')).toBeNull();
+    expect(h.api.stop).toHaveBeenCalledOnce();
+  });
+
+  it('does not prompt when recognition text arrives after long silence', async () => {
+    const h = mount({ soundOnStart: false });
+    await act(async () => h.command('start'));
+    const capture = h.captures.at(-1);
+    act(() => {
+      for (let i = 0; i < 75; i += 1) capture.appendAudioChunk(frame(i));
+      h.receive(draft('run-1', 'late words'));
+    });
+    await act(async () => {
+      h.command('submit');
+      await flushAsync();
+    });
+    await act(async () => {
+      h.receive({ type: 'state', runId: 'run-1', state: 'done' });
+      await flushAsync();
+    });
+    expect(mocks.logWarn).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ reason: 'long_silent_recording' }));
+    expect(h.queryByText('voiceInputOverlay.noSoundDetectedCheckMicrophone')).toBeNull();
+    expect(h.api.pasteIntoFocusedTarget).toHaveBeenCalledOnce();
   });
 });

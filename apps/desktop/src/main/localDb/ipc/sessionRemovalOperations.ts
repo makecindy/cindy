@@ -4,11 +4,6 @@ export interface SessionRemovalOperationDeps {
   closeSession(sessionId: string): Promise<void>;
 }
 
-/**
- * Quiesce worktree writers while the session route lock is held. Eligibility
- * is checked again after Agent close because a user may restore the task
- * while its runtime is stopping.
- */
 export async function quiesceSessionBeforeWorktreeRecycle(
   sessionId: string,
   deps: SessionRemovalOperationDeps,

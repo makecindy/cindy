@@ -2,8 +2,6 @@ import type { HostConnectionApi, HostConnectionState } from '@cindy/maker-shared
 
 export type HostRecoveryView = HostConnectionState & { restoring: boolean; failed: boolean };
 
-/** Connection-scoped snapshot recovery. Only reads are retried; task mutations
- * remain owned by the user's original action and the existing input queue. */
 export function observeHostRecovery(input: {
   api: HostConnectionApi;
   recover: (isCurrent: () => boolean) => Promise<void>;

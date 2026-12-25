@@ -1,3 +1,4 @@
+import { isSearchableSession } from '@cindy/maker-shared/session-identity';
 import type {
   ConversationSearchRequest,
   ConversationSearchResponse,
@@ -19,7 +20,7 @@ import {
 } from './conversationSearchFanout';
 import type { ConversationSearchResultItem } from '../../shared/conversationSearch';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
-import { remoteConversationSearchRequest } from '@cindy/maker-shared/conversation-search';
+import { conversationSearchStatusScope, enforceExplicitConversationSearchResponse, remoteConversationSearchRequest } from '@cindy/maker-shared/conversation-search';
 
 function wrap<T>(p: Promise<T>): Promise<T> {
   return p.catch((err: unknown) => {
@@ -39,6 +40,7 @@ export interface ConversationSearchFanoutDeps {
   searchLocal: (request: ConversationSearchRequest) => Promise<ConversationSearchResponse>;
   invokeRemote: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
   listCachedRemoteSessions: (deviceId: string) => Session[];
+  listKnownRemoteSessions?: (deviceId: string) => readonly Session[];
 }
 
 export async function searchConversationsAcrossOrigins(
@@ -74,14 +76,34 @@ export async function searchConversationsAcrossOrigins(
   if (present.length === 0) {
     throw new ApiError('UNKNOWN', 0, 'conversation search failed');
   }
+  const knownByDevice = new Map<string, Map<string, Session>>();
+  const status = conversationSearchStatusScope(request);
+  const visiblePages = present.map(page => ({
+    ...page,
+    results: page.results.filter(item => {
+      const deviceId = item.session.deviceLinkDeviceId;
+      if (!deviceId) return isSearchableSession(item.session, status);
+      let known = knownByDevice.get(deviceId);
+      if (!known) {
+        known = new Map((deps.listKnownRemoteSessions?.(deviceId) ?? deps.listCachedRemoteSessions(deviceId)).map(row => [row.id, row]));
+        knownByDevice.set(deviceId, known);
+      }
+      const cached = known.get(item.session.id);
+      return isSearchableSession(cached ? {
+        status: item.session.status,
+        orcaRole: cached.orcaRole ?? item.session.orcaRole,
+        orcaRemoteLead: cached.orcaRemoteLead,
+      } : item.session, status);
+    }),
+  }));
   const merged = mergeConversationSearchFanout(
-    present,
+    visiblePages,
     request.limit ?? 24,
     request.sortBy ?? 'relevance',
   );
   return {
     ...merged,
-    remoteResults: remoteResultsFromFanoutPages(present),
+    remoteResults: remoteResultsFromFanoutPages(visiblePages),
   };
 }
 
@@ -99,41 +121,52 @@ async function searchOneOrigin(
     }
   }
 
+  const searchMirror = () => searchCachedSessionsByTitle(
+    deps.listCachedRemoteSessions(origin.deviceId),
+    originRequest,
+    origin.projectTasksOnly,
+  );
   if (!origin.connected) {
     return finalizeRemoteResponse(
-      searchCachedSessionsByTitle(deps.listCachedRemoteSessions(origin.deviceId), originRequest),
+      searchMirror(),
       origin,
       originRequest,
     );
   }
 
   try {
-    const response = await searchRemoteIndexed(origin.deviceId, originRequest, deps.invokeRemote);
+    const remoteRequest = remoteConversationSearchRequest(originRequest);
+    const response = await searchRemoteIndexed(origin.deviceId, remoteRequest, deps.invokeRemote);
     if (remoteIndexedSearchIgnoredWorkingDirs(response, origin.workingDirs)) {
       return finalizeRemoteResponse(
-        await searchRemoteLegacyByTitle(origin.deviceId, originRequest, deps),
+        await searchRemoteLegacyByTitle(origin, originRequest, deps),
         origin,
         originRequest,
       );
     }
-    return finalizeRemoteResponse(response, origin, originRequest);
+    const page = finalizeRemoteResponse(response, origin, originRequest);
+    if (origin.projectTasksOnly && response.results.length >= (remoteRequest.limit ?? 24)
+        && page.results.length < response.results.length) {
+      return { ...page, poolCapped: true };
+    }
+    return page;
   } catch (error) {
     if (isDeviceLinkNotConnected(error)) {
       return finalizeRemoteResponse(
-        searchCachedSessionsByTitle(deps.listCachedRemoteSessions(origin.deviceId), originRequest),
+        searchMirror(),
         origin,
         originRequest,
       );
     }
     if (isChannelNotAllowed(error)) {
       return finalizeRemoteResponse(
-        await searchRemoteLegacyByTitle(origin.deviceId, originRequest, deps),
+        await searchRemoteLegacyByTitle(origin, originRequest, deps),
         origin,
         originRequest,
       );
     }
     return finalizeRemoteResponse(
-      searchCachedSessionsByTitle(deps.listCachedRemoteSessions(origin.deviceId), originRequest),
+      searchMirror(),
       origin,
       originRequest,
     );
@@ -145,20 +178,20 @@ async function searchRemoteIndexed(
   request: ConversationSearchRequest,
   invokeRemote: ConversationSearchFanoutDeps['invokeRemote'],
 ): Promise<ConversationSearchResponse> {
-  const response = await invokeRemote(deviceId, 'local-db:conversations:search', [remoteConversationSearchRequest(request)]);
-  return response as ConversationSearchResponse;
+  const response = await invokeRemote(deviceId, 'local-db:conversations:search', [request]);
+  return enforceExplicitConversationSearchResponse(response as ConversationSearchResponse, request);
 }
 
 async function searchRemoteLegacyByTitle(
-  deviceId: string,
+  origin: Extract<ConversationSearchOrigin, { kind: 'remote' }>,
   request: ConversationSearchRequest,
   deps: ConversationSearchFanoutDeps,
 ): Promise<ConversationSearchResponse> {
   try {
-    const sessions = await listRemoteSessions(deviceId, request, deps.invokeRemote);
-    return searchCachedSessionsByTitle(sessions, request);
+    const sessions = await listRemoteSessions(origin.deviceId, request, deps.invokeRemote);
+    return searchCachedSessionsByTitle(sessions, request, origin.projectTasksOnly);
   } catch {
-    return searchCachedSessionsByTitle(deps.listCachedRemoteSessions(deviceId), request);
+    return searchCachedSessionsByTitle(deps.listCachedRemoteSessions(origin.deviceId), request, origin.projectTasksOnly);
   }
 }
 
@@ -188,6 +221,7 @@ function finalizeRemoteResponse(
       deviceName: origin.deviceName,
     }),
     originRequest,
+    origin.projectTasksOnly,
   );
 }
 
@@ -221,6 +255,7 @@ export function searchConversations(
     searchLocal: (next) => wrap(window.electronAPI.localDb.conversations.search(next)),
     invokeRemote: (deviceId, channel, args) =>
       window.electronAPI.deviceLink.invoke(deviceId, channel, args),
+    listKnownRemoteSessions: deviceId => remoteProjectsStore.getDeviceSessions(deviceId),
     listCachedRemoteSessions: (deviceId) =>
       remoteProjectsStore
         .getVisibleMergedRemoteSessions()

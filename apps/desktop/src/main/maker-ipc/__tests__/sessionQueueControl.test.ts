@@ -32,6 +32,8 @@ function queued(clientId = 'queued-1'): AgentInputQueuedMessage {
 const noReorder = {
   steerQueuedMessage: vi.fn(async () => ({ kind: 'gone' as const })),
   moveQueuedMessage: vi.fn(() => null),
+  holdQueuedMessage: vi.fn(),
+  releaseQueueHold: vi.fn(),
 };
 
 describe('session queue control service', () => {
@@ -76,7 +78,6 @@ describe('session queue control service', () => {
       remove: vi.fn(),
     };
     const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
-    // The adapter is shared by the Lead-side and Worker-side queue controls (orcaQueueHostDeps).
     const start = source.indexOf('    removeQueuedMessage:', source.indexOf('  const orcaQueueHostDeps ='));
     const adapter = source.slice(start, source.indexOf('    mergeQueuedMessages:', start));
     const mutations = new Function('inputCoordinator', ts.transpileModule(`return ({${adapter}});`, {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText)(inputCoordinator);
@@ -161,6 +162,8 @@ describe('session queue control service', () => {
       removeQueuedMessage: vi.fn(),
       steerQueuedMessage,
       moveQueuedMessage,
+      holdQueuedMessage: vi.fn(),
+      releaseQueueHold: vi.fn(),
     });
     const params = { sessionId: 's', queuedMessageId: item.clientId, authorize: () => ({ ok: true as const }) };
     await expect(service.steer(params)).resolves.toEqual({
@@ -182,6 +185,117 @@ describe('session queue control service', () => {
       .resolves.toMatchObject({ ok: false, errorCode: 'NOT_AUTHORIZED' });
     expect(steerQueuedMessage).toHaveBeenCalledOnce();
   });
+
+  it('loads the target queue before resuming paused messages', async () => {
+    let restored = false;
+    const releaseQueueHold = vi.fn(() => {
+      if (!restored) throw new Error('queue is not in memory yet');
+    });
+    const service = createSessionQueueControlService({
+      getSnapshot: vi.fn(async () => {
+        restored = true;
+        return { pendingQueue: [{ ...queued(), held: true as const }], consumingClientIds: [] };
+      }),
+      replaceQueuedMessage: vi.fn(),
+      removeQueuedMessage: vi.fn(),
+      ...noReorder,
+      releaseQueueHold,
+    });
+
+    await expect(service.releaseHold({ sessionId: 's' })).resolves.toEqual({ ok: true, released: true });
+    expect(restored).toBe(true);
+    expect(releaseQueueHold).toHaveBeenCalledWith('s', { assertAuthorized: undefined });
+  });
+
+  it('resumes a single paused message and reports one that already left the queue', async () => {
+    const item = { ...queued(), held: true as const };
+    const releaseQueueHold = vi.fn();
+    const service = createSessionQueueControlService({
+      getSnapshot: async () => ({ pendingQueue: [item], consumingClientIds: ['sending'] }),
+      replaceQueuedMessage: vi.fn(),
+      removeQueuedMessage: vi.fn(),
+      ...noReorder,
+      releaseQueueHold,
+    });
+
+    await expect(service.releaseHold({ sessionId: 's', queuedMessageId: item.clientId }))
+      .resolves.toEqual({ ok: true, released: true });
+    expect(releaseQueueHold).toHaveBeenCalledWith('s', { assertAuthorized: undefined }, item.clientId);
+    await expect(service.releaseHold({ sessionId: 's', queuedMessageId: 'sending' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'MESSAGE_CONSUMING' });
+    await expect(service.releaseHold({ sessionId: 's', queuedMessageId: 'gone' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'QUEUED_MESSAGE_NOT_FOUND' });
+    expect(releaseQueueHold).toHaveBeenCalledOnce();
+  });
+
+  it('waits for an asynchronous release to settle before reporting success', async () => {
+    let settled = false;
+    const service = createSessionQueueControlService({
+      getSnapshot: async () => ({ pendingQueue: [{ ...queued(), held: true as const }], consumingClientIds: [] }),
+      replaceQueuedMessage: vi.fn(),
+      removeQueuedMessage: vi.fn(),
+      ...noReorder,
+      releaseQueueHold: async () => {
+        await Promise.resolve();
+        settled = true;
+      },
+    });
+
+    await expect(service.releaseHold({ sessionId: 's' })).resolves.toEqual({ ok: true, released: true });
+    expect(settled).toBe(true);
+  });
+
+  it('pauses and resumes through the same authorize boundary', async () => {
+    let item = queued();
+    const holdQueuedMessage = vi.fn(() => {
+      item = { ...item, held: true };
+    });
+    const releaseQueueHold = vi.fn();
+    const service = createSessionQueueControlService({
+      getSnapshot: async () => ({ pendingQueue: [item], consumingClientIds: [] }),
+      replaceQueuedMessage: vi.fn(),
+      removeQueuedMessage: vi.fn(),
+      ...noReorder,
+      holdQueuedMessage,
+      releaseQueueHold,
+    });
+    const params = { sessionId: 's', queuedMessageId: item.clientId, authorize: () => ({ ok: true as const }) };
+    await expect(service.hold(params)).resolves.toEqual({ ok: true, queuedMessageId: item.clientId });
+    await expect(service.releaseHold({ sessionId: 's' })).resolves.toEqual({ ok: true, released: true });
+    expect(releaseQueueHold).toHaveBeenCalledWith('s', { assertAuthorized: undefined });
+
+    const gate = { assertAuthorized: vi.fn() };
+    await expect(service.hold({ ...params, beforeMutation: gate.assertAuthorized }))
+      .resolves.toEqual({ ok: true, queuedMessageId: item.clientId });
+    expect(holdQueuedMessage).toHaveBeenCalledWith('s', item.clientId, { assertAuthorized: gate.assertAuthorized });
+    await expect(service.releaseHold({ sessionId: 's', beforeMutation: gate.assertAuthorized }))
+      .resolves.toEqual({ ok: true, released: true });
+    expect(releaseQueueHold).toHaveBeenLastCalledWith('s', { assertAuthorized: gate.assertAuthorized });
+
+    const stuck = createSessionQueueControlService({
+      getSnapshot: async () => ({ pendingQueue: [queued()], consumingClientIds: [] }),
+      replaceQueuedMessage: vi.fn(),
+      removeQueuedMessage: vi.fn(),
+      ...noReorder,
+    });
+    await expect(stuck.hold(params)).resolves.toMatchObject({ ok: false, errorCode: 'MESSAGE_CONSUMING' });
+    await expect(stuck.hold({ ...params, authorize: () => ({ ok: false, message: 'no' }) }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'NOT_AUTHORIZED' });
+
+    const hiddenId = 'question-reply:answered:q1';
+    const hidden = createSessionQueueControlService({
+      getSnapshot: async () => ({ pendingQueue: [queued(hiddenId)], consumingClientIds: [] }),
+      replaceQueuedMessage: vi.fn(),
+      removeQueuedMessage: vi.fn(),
+      ...noReorder,
+      holdQueuedMessage,
+    });
+    await expect(hidden.hold({ ...params, queuedMessageId: hiddenId })).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'INVALID_ARGS',
+    });
+    expect(holdQueuedMessage).not.toHaveBeenCalledWith('s', hiddenId);
+  });
 });
 
 describe('queue reorder adapter', () => {
@@ -192,11 +306,11 @@ describe('queue reorder adapter', () => {
     const steering: string[] = [];
     const coordinator: QueueReorderCoordinator = {
       steerControlInput: vi.fn(async () => 'steered' as const),
+      retryStaleQueueBoundary: vi.fn(),
       isQueuePaused: () => paused,
       getQueueControlSnapshot: () => ({ pendingQueue: queue }),
       getProjection: () => ({ queueEditLocks: editLocks, steeringQueueClientIds: steering }),
       move: vi.fn((_sessionId: string, clientId: string, targetIndex: number) => {
-        // Mirrors AgentInputCoordinator.move: insert before original index targetIndex.
         const from = queue.findIndex((entry) => entry.clientId === clientId);
         const next = [...queue];
         const [entry] = next.splice(from, 1);

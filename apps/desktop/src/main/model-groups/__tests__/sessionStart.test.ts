@@ -1,17 +1,10 @@
-/**
- * 模式跟着任务走(model-groups.md §6.3 原则，2026-11-22 用户裁决)：入口新建任务前按模式选来源，任务层在这个任务
- * 第一轮派发时提交选路、记下绑定(之后的接替按它走)并在那条消息下面写说明。
- *
- * 测试价值
- * - 生产入口与可观察结果：createModelGroupSessionStart 给入口的来源与凭据，以及派发后对提交、绑定、说明的调用。
- * - 现有覆盖缺口：此前每个入口各写一份选路与记账(定时任务的 schedulePick)，没有任务层的公共一份。
- * - 最小失败输入：选了就提交(没建成任务也推进轮流)；凭据没挂到任务上就结算；说明挂到别的消息下面；
- *   同一个任务第二轮又结算一次；模式已删除仍写说明；只在本机运行的入口选到别的电脑。
- * - tier：unit(注入端口，不碰数据库与解析器)。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ModelGroupResolveRequest, ModelGroupResolveResult } from '../../../shared/modelGroups';
+import { modelGroupSwitchOfferModelLabel } from '../../../shared/modelGroupRouteNoteText';
+
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
+
 import { createModelGroupSessionStart, type ModelGroupSessionStartPorts } from '../sessionStart';
 
 const routed = (agentDeviceId?: string): ModelGroupResolveResult => ({
@@ -38,6 +31,26 @@ function ports(result: ModelGroupResolveResult) {
 }
 
 describe('a mode picks the first source of a new task and is settled when its first turn is dispatched', () => {
+  it('creates the task on its saved model when routing itself fails', async () => {
+    const { value } = ports(routed());
+    const start = createModelGroupSessionStart({ ...value, resolve: async () => { throw new Error('catalog read failed'); } });
+    await expect(start.prepare('daily', { keptModelName: 'gpt-saved' })).resolves.toBeNull();
+    await expect(start.prepare('daily', { keptModelName: 'gpt-saved', throwOnResolveError: true })).rejects.toThrow('catalog read failed');
+  });
+
+  it('uses the start resolver for a new task and the plain resolver for previews', async () => {
+    const { value, calls } = ports(routed());
+    const resolveForStart = vi.fn(async () => routed('desk-2'));
+    const start = createModelGroupSessionStart({ ...value, resolveForStart });
+    const prepared = await start.prepare('daily', { keptModelName: 'gpt-saved' });
+    expect(prepared?.route?.agentDeviceId).toBe('desk-2');
+    expect(resolveForStart).toHaveBeenCalledExactlyOnceWith({ selection: { type: 'route', id: 'daily' } });
+    expect(calls.resolve).toEqual([]);
+    await expect(start.canRoute('daily')).resolves.toBe(true);
+    expect(calls.resolve).toHaveLength(1);
+    expect(resolveForStart).toHaveBeenCalledOnce();
+  });
+
   it('gives the entry the picked source and settles only at dispatch, under that message, once', async () => {
     const { value, calls } = ports(routed('desk-2'));
     const start = createModelGroupSessionStart(value);
@@ -50,7 +63,6 @@ describe('a mode picks the first source of a new task and is settled when its fi
     start.dispatched('task-1', 'msg-1');
     expect(calls.commit).not.toHaveBeenCalled();
     start.attach('task-1', prepared!.token);
-    // The record exists before the first turn is sent, so a first-turn failure can be taken over (§6).
     expect(calls.bind).toHaveBeenCalledWith('task-1', { type: 'route', id: 'daily' }, 'codex\u0000openai-work\u0000gpt-astra\u0000desk-2');
     expect(calls.commit).not.toHaveBeenCalled();
     start.dispatched('task-1', 'msg-1');
@@ -64,11 +76,43 @@ describe('a mode picks the first source of a new task and is settled when its fi
     expect(calls.writeNote).toHaveBeenCalledOnce();
   });
 
+  it('binds the requested task effort even when this source resolved it to another tier', async () => {
+    const { value, calls } = ports(routed('desk-2'));
+    const start = createModelGroupSessionStart(value);
+    const context = { effort: 'xhigh', taskEffort: true as const };
+    const prepared = await start.prepare('daily', { keptModelName: 'gpt-saved', context });
+    expect(prepared?.route?.effort).toBe('high');
+    expect(calls.resolve).toEqual([{ selection: { type: 'route', id: 'daily' }, context }]);
+    start.attach('task-1', prepared!.token);
+    expect(calls.bind).toHaveBeenCalledExactlyOnceWith(
+      'task-1', { type: 'route', id: 'daily' }, 'codex\u0000openai-work\u0000gpt-astra\u0000desk-2',
+      { taskEffort: true, taskEffortLevel: 'xhigh' },
+    );
+  });
+
+  it('names the computer or account the inner group or pool assigned, only for a local source', async () => {
+    const run = async (result: ModelGroupResolveResult, innerChoice: ModelGroupSessionStartPorts['innerChoice']) => {
+      const { value, calls } = ports(result);
+      const start = createModelGroupSessionStart({ ...value, innerChoice });
+      start.attach('task-1', (await start.prepare('daily', { keptModelName: 'gpt-saved' }))!.token);
+      start.dispatched('task-1', 'msg-1');
+      await vi.waitFor(() => expect(calls.writeNote).toHaveBeenCalledOnce());
+      return calls.writeNote.mock.calls[0]![1].modelName as string;
+    };
+    const asked = vi.fn(async () => 'work@example.com');
+    expect(await run(routed(), asked)).toMatch(/ · work@example\.com$/);
+    expect(asked).toHaveBeenCalledWith('task-1', { providerId: 'openai-work', model: 'gpt-astra' });
+    expect(await run(routed(), async () => null)).not.toContain('work@example.com');
+    const remote = vi.fn(async () => 'never');
+    expect(await run(routed('desk-2'), remote)).not.toContain('never');
+    expect(remote).not.toHaveBeenCalled();
+  });
+
   it('keeps the saved model when nothing is usable and says so; a deleted mode changes nothing', async () => {
     const kept = ports({ outcome: 'unavailable', groupName: 'Daily mode', trace: [] });
     const start = createModelGroupSessionStart(kept.value);
     const prepared = await start.prepare('daily', { keptModelName: 'gpt-saved' });
-    expect(prepared).toEqual({ token: 'tok-1' });
+    expect(prepared).toEqual({ token: 'tok-1', unavailable: { outcome: 'unavailable', groupName: 'Daily mode', trace: [] } });
     start.attach('task-1', prepared!.token);
     start.dispatched('task-1', 'msg-1');
     expect(kept.calls.bind).not.toHaveBeenCalled();
@@ -87,5 +131,219 @@ describe('a mode picks the first source of a new task and is settled when its fi
     expect(calls.resolve[1]).toEqual({ selection: { type: 'route', id: 'daily' }, dryRun: true });
     expect(await start.exists('daily')).toBe(true);
     expect(await createModelGroupSessionStart(ports({ outcome: 'missing', groupName: 'Gone', trace: [] }).value).exists('gone')).toBe(false);
+  });
+
+  it('pins the picked local accountId on attach and skips innerChoice when already flattened', async () => {
+    const pinned: Array<{ sessionId: string; route: { providerId: string; accountId?: string } }> = [];
+    const innerChoice = vi.fn(async () => 'should-not-run');
+    const base = ports({
+      outcome: 'routed',
+      decisionId: 'dec-flat',
+      groupName: 'OpenAI',
+      route: { agentKind: 'codex', providerId: 'openai', accountId: 'second', model: 'gpt-6.2' },
+      modelName: 'GPT-6.2',
+      sourceName: 'OpenAI · second@example.com',
+      why: 'expiring',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      pinLocalSource: (sessionId, route) => { pinned.push({ sessionId, route }); },
+      innerChoice,
+    });
+    const prepared = await start.prepare('src:openai-gpt', { keptModelName: 'gpt-saved' });
+    expect(prepared?.route).toMatchObject({ providerId: 'openai', accountId: 'second' });
+    start.attach('s-flat', prepared!.token);
+    expect(pinned).toEqual([{ sessionId: 's-flat', route: { providerId: 'openai', accountId: 'second' } }]);
+    expect(base.calls.bind.mock.calls[0]?.[2]).toContain('acct:second');
+    start.dispatched('s-flat', 'user-1');
+    expect(innerChoice).not.toHaveBeenCalled();
+    expect(base.calls.writeNote.mock.calls[0]?.[1]?.modelName).toBe('GPT-6.2 · OpenAI · second@example.com · Codex');
+  });
+
+  it('formats switch-offer labels with the remote computer or share location name', () => {
+    const t = (key: string, values?: Record<string, unknown>) =>
+      key === 'newChat.modelSelector.unified.railRemoteProvider'
+        ? `${values?.provider} · ${values?.device}`
+        : key;
+    const locationName = (id: string) => (id === 'share:s1' ? '来自 Dash 的分享' : 'Mac mini');
+    expect(modelGroupSwitchOfferModelLabel(
+      { modelName: 'Fable 5.2', sourceName: 'Anthropic · sub2@huang.co' },
+      locationName,
+      t,
+    )).toBe('Fable 5.2 · Anthropic · sub2@huang.co');
+    expect(modelGroupSwitchOfferModelLabel(
+      { modelName: 'Fable 5.2', sourceName: 'Anthropic', agentDeviceId: 'dev-mini' },
+      locationName,
+      t,
+    )).toBe('Fable 5.2 · Anthropic · Mac mini');
+    expect(modelGroupSwitchOfferModelLabel(
+      { modelName: 'Fable 5.2', sourceName: 'Anthropic', agentDeviceId: 'share:s1' },
+      locationName,
+      t,
+    )).toBe('Fable 5.2 · Anthropic · 来自 Dash 的分享');
+    expect(modelGroupSwitchOfferModelLabel(
+      { modelName: 'Gemini 4 Neon', sourceName: 'Google Gemini', agentDeviceId: 'share:remote-1' },
+      () => 'Google Gemini · Bob',
+      t,
+    )).toBe('Gemini 4 Neon · Google Gemini · Bob');
+  });
+
+  it('retries the next healthy candidate via retryNext after attach and preserves binding on unavailable fallbackRoute', async () => {
+    const first: ModelGroupResolveResult = {
+      outcome: 'routed',
+      decisionId: 'd-first',
+      groupName: 'Sol',
+      modelName: 'Sol',
+      sourceName: 'Local',
+      route: { agentKind: 'codex', providerId: 'openai', accountId: 'a1', model: 'gpt-6.2-sol' },
+      why: 'order',
+      quota: null,
+      trace: [],
+    };
+    const second: ModelGroupResolveResult = {
+      outcome: 'routed',
+      decisionId: 'd-second',
+      groupName: 'Sol',
+      modelName: 'Sol',
+      sourceName: 'Company Studio',
+      route: { agentKind: 'codex', providerId: 'openai', agentDeviceId: 'studio', model: 'gpt-6.2-sol' },
+      why: 'order',
+      quota: null,
+      trace: [],
+    };
+    const discardDecision = vi.fn();
+    const recordFailure = vi.fn();
+    const bind = vi.fn();
+    let resolveCount = 0;
+    const base = ports(first);
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      bind,
+      discardDecision,
+      recordFailure,
+      resolve: async (_req, limits) => {
+        resolveCount += 1;
+        if (resolveCount === 1) return first;
+        expect(limits?.autoSwitchCandidate?.({
+          agentKind: 'codex', providerId: 'openai', accountId: 'a2', model: 'gpt-6.2-sol',
+        })).toBe(false);
+        expect(limits?.autoSwitchCandidate?.(second.route)).toBe(true);
+        return second;
+      },
+    });
+    const prepared = await start.prepare('sol-group', { keptModelName: 'gpt-saved', scheduled: true });
+    expect(prepared?.route).toMatchObject({ providerId: 'openai', accountId: 'a1', agentDeviceId: null });
+    start.attach('sched-1', prepared!.token);
+    expect(bind).toHaveBeenCalledTimes(1);
+
+    const retried = await start.retryNext(prepared!.token, new Set(), {
+      accountUnavailable: true,
+      connectionUnreachable: true,
+    });
+    expect(retried?.route).toMatchObject({ providerId: 'openai', agentDeviceId: 'studio', model: 'gpt-6.2-sol' });
+    expect(discardDecision).toHaveBeenCalledWith('d-first');
+    expect(recordFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: 'openai', accountId: 'a1', agentDeviceId: null }),
+      expect.objectContaining({ accountUnavailable: true, connectionUnreachable: true }),
+    );
+    expect(bind).toHaveBeenCalledTimes(2);
+    expect(bind).toHaveBeenLastCalledWith(
+      'sched-1',
+      { type: 'route', id: 'sol-group' },
+      'codex\u0000openai\u0000gpt-6.2-sol\u0000studio',
+    );
+    start.dispatched('sched-1', 'msg-1');
+    expect(base.calls.commit).toHaveBeenCalledWith('d-second');
+
+    const unavailableBind = vi.fn();
+    const unavailableStart = createModelGroupSessionStart({
+      ...ports({ outcome: 'unavailable', groupName: 'Sol', trace: [] }).value,
+      bind: unavailableBind,
+    });
+    const unavailablePrepared = await unavailableStart.prepare('sol-group', { keptModelName: 'gpt-saved' });
+    unavailableStart.attach('sched-2', unavailablePrepared!.token, {
+      agentKind: 'codex',
+      providerId: 'openai',
+      model: 'gpt-saved',
+      agentDeviceId: null,
+    });
+    expect(unavailableBind).toHaveBeenCalledWith(
+      'sched-2',
+      { type: 'route', id: 'sol-group' },
+      'codex\u0000openai\u0000gpt-saved',
+    );
+  });
+
+  const guarded = async (result: ModelGroupResolveResult, options: { guard?: boolean; revision?: string } = {}) => {
+    const { value, calls } = ports(result);
+    const discardDecision = vi.fn();
+    const state = { revision: options.revision };
+    const start = createModelGroupSessionStart({ ...value, discardDecision, bindingRevision: () => state.revision });
+    const { token } = (await start.prepare('daily', { keptModelName: 'gpt-saved' }))!;
+    start.attach('task-1', token);
+    if (options.guard !== false) start.settleOnlyWhileBound('task-1', token);
+    return { start, state, calls, discardDecision };
+  };
+
+  it.each([['changed', 'r2'], ['missing', undefined]])('drops a guarded pick when its binding is %s', async (_label, next) => {
+    const { start, state, calls, discardDecision } = await guarded(routed(), { revision: 'r1' });
+    state.revision = next;
+    start.dispatched('task-1', 'msg-1');
+    state.revision = 'r1';
+    start.dispatched('task-1', 'msg-2');
+    expect(discardDecision).toHaveBeenCalledExactlyOnceWith('d1');
+    expect(calls.commit).not.toHaveBeenCalled();
+    expect(calls.writeNote).not.toHaveBeenCalled();
+  });
+
+  it('settles a guarded pick once while its binding is unchanged', async () => {
+    const { start, calls, discardDecision } = await guarded(routed(), { revision: 'r1' });
+    start.dispatched('task-1', 'msg-1');
+    expect(calls.commit).toHaveBeenCalledExactlyOnceWith('d1');
+    expect(calls.writeNote).toHaveBeenCalledOnce();
+    expect(discardDecision).not.toHaveBeenCalled();
+  });
+
+  it('drops a guarded pick whose binding was never saved, but still explains a kept model', async () => {
+    const unsaved = await guarded(routed());
+    unsaved.start.dispatched('task-1', 'msg-1');
+    expect(unsaved.calls.commit).not.toHaveBeenCalled();
+    const kept = await guarded({ outcome: 'unavailable', groupName: 'Daily mode', trace: [] });
+    kept.start.dispatched('task-1', 'msg-1');
+    expect(kept.calls.writeNote.mock.calls[0]![1]).toMatchObject({ outcome: 'kept', modelName: 'gpt-saved' });
+  });
+
+  it('leaves tasks that did not ask for the guard unchanged', async () => {
+    const { start, state, calls } = await guarded(routed(), { guard: false, revision: 'r1' });
+    state.revision = 'r2';
+    start.dispatched('task-1', 'msg-1');
+    expect(calls.commit).toHaveBeenCalledExactlyOnceWith('d1');
+    expect(calls.writeNote).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an attached decision committable when finally calls discard(token) after attach', async () => {
+    const discardDecision = vi.fn();
+    const base = ports({
+      outcome: 'routed',
+      groupName: 'Ordered',
+      decisionId: 'd-attached',
+      route: { agentKind: 'acp', model: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy', agentDeviceId: 'share:B' },
+      modelName: 'Neon',
+      sourceName: 'ACP',
+      why: 'order',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({ ...base.value, discardDecision });
+    const prepared = await start.prepare('ordered', { keptModelName: 'gemini-4-neon' });
+    start.attach('sess-attached', prepared!.token);
+    start.discard(prepared!.token);
+    expect(discardDecision).not.toHaveBeenCalled();
+
+    start.dispatched('sess-attached', 'msg-attached');
+    expect(base.calls.commit).toHaveBeenCalledTimes(1);
+    expect(base.calls.commit).toHaveBeenCalledWith('d-attached');
   });
 });

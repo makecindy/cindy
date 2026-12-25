@@ -9,9 +9,7 @@ export type DateSessionSortBy = 'recency' | 'time' | 'manual';
 
 export interface DateSessionGroup {
   kind: DateSessionGroupKind;
-  /** Local day key for concrete date groups, formatted as YYYY-MM-DD. */
   dayKey: string;
-  /** Representative date for labels; omitted for the Older bucket. */
   date: Date | null;
   sessions: Session[];
 }
@@ -27,7 +25,6 @@ export function sessionCreatedMs(session: Session): number {
 }
 
 export function sessionActivityMs(session: Session): number {
-  // 日期分组与组内排序共用换手时钟，旧端或旧数据保留真人发送时间回退。
   return toMs(getSessionListActivityAt(session));
 }
 
@@ -49,7 +46,6 @@ function localDayOrdinal(date: Date): number {
 function classifyActivityDate(activity: Date, now: Date): Pick<DateSessionGroup, 'kind' | 'dayKey' | 'date'> {
   const todayStart = startOfLocalDay(now);
   const activityStart = startOfLocalDay(activity);
-  // 日历日差不能除以本地午夜的真实毫秒长度；DST 开始日只有 23 小时。
   const diffDays = localDayOrdinal(now) - localDayOrdinal(activity);
 
   if (diffDays <= 0) {
@@ -64,11 +60,6 @@ function classifyActivityDate(activity: Date, now: Date): Pick<DateSessionGroup,
   return { kind: 'older', dayKey: 'older', date: null };
 }
 
-/**
- * Group sidebar sessions by recent local activity date.
- *
- * Sessions are sorted by sessionActivityMs（lastActivityAt ?? userSendAt ?? updatedAt）。
- */
 export function groupSessionsByActivityDate(
   sessions: readonly Session[],
   now: Date = new Date(),

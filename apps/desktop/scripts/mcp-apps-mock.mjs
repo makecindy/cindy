@@ -1,4 +1,3 @@
-/** Offline MCP Apps fixture. No account, production API or real message delivery. */
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
@@ -70,7 +69,6 @@ export function mockAppHtml() {
   return htmlPromise;
 }
 
-/** Browser integration fixture: official SDK parses initialization before the first render. */
 export async function viewStateAppHtml() {
   const bundle = await build({
     bundle: true,
@@ -168,7 +166,6 @@ export function createMockAppServer({ instructions } = {}) {
   return server;
 }
 
-/** Both HTTP and legacy SSE, allocated loopback port, independently disposable. */
 export async function startMockAppServer({ createServer = createMockAppServer } = {}) {
   const transports = new Map();
   const servers = new Set();
@@ -252,14 +249,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     ? (await import('./mcp-apps-raw-fixture.mjs')).createRawAppServer
     : createMockAppServer;
   const instance = await startMockAppServer({ createServer });
-  console.log('MCP Apps mock HTTP: ' + instance.url + '\nMCP Apps mock SSE: ' + instance.sseUrl);
+  console.log('Interactive view mock HTTP: ' + instance.url + '\nInteractive view mock SSE: ' + instance.sseUrl);
   for (const signal of ['SIGINT', 'SIGTERM'])
     process.once(signal, () => {
       void instance.close().then(() => process.exit(0));
     });
 }
 
-/** E2E: page-authored React instance, actual built-in modules and official SDK. */
 export async function viewStateHelperHtml(kind) {
   const react = kind === 'react';
   const bundle = await build({ bundle: true, write: false, format: 'esm', minify: true,

@@ -9,11 +9,6 @@ import { useTheme, useThemedStyles } from "@/theme";
 import { makeInputHandoffStyles } from "./inputHandoffStyles";
 import { inputHandoffTextFields, nativeTextInputProps } from "./inputHandoffNative";
 
-/**
- * Only the fields the owner types into, in screen order, plus what the page
- * says is wrong with them. The keyboard's Next moves on; Go on the last field
- * answers like the sheet's Continue, and the computer confirms on the page.
- */
 export function InputHandoffStepFields({
   snapshot,
   draft,
@@ -70,7 +65,6 @@ export function InputHandoffStepFields({
               spellCheck={false}
               editable={!disabled}
               multiline={control.multiline === true}
-              // Return always moves on, even in a multi-line field (pasted lines are kept).
               returnKeyType={next ? "next" : "go"}
               submitBehavior={next ? "submit" : "blurAndSubmit"}
               onSubmitEditing={() => (next ? inputs.current.get(next.id)?.focus() : !disabled && onSubmit())}

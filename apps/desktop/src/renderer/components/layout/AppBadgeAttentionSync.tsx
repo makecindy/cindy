@@ -1,18 +1,29 @@
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 
 import { makerChatStore } from '@/lib/makerChatStore';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { usePublishedAutomationScheduleSessionIndex } from '@/features/cc-agent/hooks/useAutomationScheduleSessionIndex';
-import { useSessionAttentionKinds } from '@/lib/sessionAttentionStore';
+import { useSessionAttentionKinds, type AttentionKind } from '@/lib/sessionAttentionStore';
 import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { createLogger } from '@/lib/logger';
-import { countAppAttention } from '@/features/cc-agent/lib/appAttentionCount';
+import {
+  collectAppAttentionStatuses,
+  type AppAttentionStatus,
+} from '@/features/cc-agent/lib/appAttentionCount';
+import { useSidebarVisibilityContext } from '@/features/cc-agent/hooks/useSidebarVisibilityContext';
+import {
+  createSidebarVisibilityMatcher,
+  type SidebarVisibilityContext,
+} from '@/features/cc-agent/lib/sidebarTaskFilters';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useAuth } from '@/contexts/AuthContext';
 import { useSessionDisplayRunningState } from '@/features/cc-agent/hooks/useSessionDisplayRunningState';
-import { useOrcaLeadWorkerAttention } from '@/features/cc-agent/lib/orcaLeadWorkerAttention';
+import {
+  mergeOrcaLeadAttentionKind,
+  useOrcaLeadWorkerAttention,
+} from '@/features/cc-agent/lib/orcaLeadWorkerAttention';
 
 import { useBotProfiles, useBotUnreadCounts } from '@/features/bots/botStore';
 import { useBotGroupList } from '@/features/bots/botGroupStore';
@@ -23,14 +34,29 @@ import { isRemoteBotUnread } from '@/features/bots/remoteBotRoster';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { cloudRemoteBots, withoutShadowedBots } from '@/features/bots/companionCloudPresentation';
 import { publishNavigationAttention } from '@/lib/navigationAttentionStore';
+import type { BotGroupSummary, ChatGroupNotificationMode } from '../../../shared/botGroupChat';
 const readRevision = () => JSON.stringify(getBotLastReadAtMap());
 const log = createLogger('AppBadgeAttentionSync');
 
-/** 主窗口常驻：设置/伙伴页也持续更新，独立订阅避免带动布局重渲染。 */
+function isGroupAttentionEligible(group: Pick<BotGroupSummary, 'notificationMode' | 'serverUnread'>): boolean {
+  if (group.notificationMode === 'none') return false;
+  if (group.notificationMode === 'mentions') return group.serverUnread?.mentioned === true;
+  return true;
+}
+
+function isRelaxedNotificationRestore(
+  group: Pick<BotGroupSummary, 'id' | 'notificationMode'>,
+  previousModes: ReadonlyMap<string, ChatGroupNotificationMode | undefined>,
+): boolean {
+  const previousMode = previousModes.get(group.id);
+  if (previousMode === 'none') return true;
+  if (previousMode === 'mentions' && group.notificationMode !== 'mentions') return true;
+  return false;
+}
+
 export function AppBadgeAttentionSync() {
   useAuth();
   const cloud = useCompanionCloud();
-  // Count each companion once, where it runs (same rows as the teammate list).
   const allBots = useBotProfiles();
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
   const unread = useBotUnreadCounts();
@@ -38,14 +64,39 @@ export function AppBadgeAttentionSync() {
   const rosterRemoteBots = useRemoteBots();
   const remoteBots = useMemo(() => cloudRemoteBots(cloud, rosterRemoteBots), [cloud, rosterRemoteBots]);
   useCompanionIslandChats(allBots, bots, unread, remoteBots);
-  useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
-  const localTeammates = bots.filter(bot => bot.status !== 'archived' && bot.status !== 'deleting' && !bot.hiddenAt && (unread[bot.id] ?? 0) > 0).length
-    + groups.filter(group => !group.archived && isBotGroupUnread(group)).length;
-  const teammates = localTeammates + remoteBots.filter(isRemoteBotUnread).length;
+  const groupReadRevision = useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
+  const unreadLocalBots = bots.filter(bot => bot.status !== 'archived' && bot.status !== 'deleting' && !bot.hiddenAt && (unread[bot.id] ?? 0) > 0).length;
+  const unreadAttentionGroups = useMemo(
+    () => groups.filter(group => !group.archived && isBotGroupUnread(group) && isGroupAttentionEligible(group)),
+    [groups, groupReadRevision],
+  );
+  const teammates = unreadLocalBots + unreadAttentionGroups.length + remoteBots.filter(isRemoteBotUnread).length;
+  const platform = window.electronAPI?.platform;
+  const usesTaskbarAttention = platform === 'win32' || platform === 'linux';
   const owner = getDataOwnerGeneration();
+  const previousBadge = useRef<{
+    owner: typeof owner;
+    count: number;
+    sessionIds: string[];
+    groupNotificationModes: Map<string, ChatGroupNotificationMode | undefined>;
+    unreadBadgeGroupIds: Set<string>;
+    unreadLocalBots: number;
+    allTaskAttentionStatuses: Map<string, AppAttentionStatus>;
+    visibleTaskAttentionStatuses: Map<string, AppAttentionStatus>;
+  } | null>(null);
+  const lastSentBadge = useRef<typeof previousBadge.current>(null);
+  const resendOnFocus = useRef(false);
+  const [resendRevision, setResendRevision] = useState(0);
+  useEffect(() => {
+    const onFocus = () => {
+      if (!resendOnFocus.current) return;
+      setResendRevision(revision => revision + 1);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
   const { sessions, isLoading, error } = useCCSessions({ includeArchived: 'active' });
-  // all 桶保留已归档目录 ID 用于通知去重；不能让它的历史上限挤掉 active 桶。
-  const history = useCCSessions({ includeArchived: 'all' });
+  const history = useCCSessions({ includeArchived: 'archived' });
   const remoteSessions = useSyncExternalStore(remoteProjectsStore.subscribe, remoteProjectsStore.getMergedRemoteSessions);
   const allSessions = useMemo(
     () => [...sessions, ...remoteSessions].filter(session => CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source)),
@@ -58,9 +109,47 @@ export function AppBadgeAttentionSync() {
   );
   const localSchedules = usePublishedAutomationScheduleSessionIndex();
   const attentionKinds = useSessionAttentionKinds();
-  // Worker 的投影由下面的 useSessionDisplayRunningState 持有(本机全部活跃 Lead)。
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
   const localActivities = useAgentIslandActivityMap();
+  const creatorSessions = useMemo(
+    () => [...sessions, ...remoteSessions, ...history.sessions],
+    [sessions, remoteSessions, history.sessions],
+  );
+  const { visibilityContext } = useSidebarVisibilityContext(sessions, creatorSessions);
+  const badgeVisibilityContext = useMemo<SidebarVisibilityContext>(() => {
+    if (!visibilityContext.rules.hideTaskCreated) return visibilityContext;
+    const mergedAttentionKinds = new Map<string, AttentionKind>(
+      visibilityContext.attention?.attentionKinds,
+    );
+    for (const [sessionId, kind] of attentionKinds) {
+      if (kind === 'awaiting' || kind === 'error') {
+        mergedAttentionKinds.set(sessionId, kind);
+      }
+    }
+    for (const [sessionId, kind] of orcaLeadWorkerAttention) {
+      const merged = mergeOrcaLeadAttentionKind(mergedAttentionKinds.get(sessionId), kind);
+      if (merged === 'awaiting' || merged === 'error') {
+        mergedAttentionKinds.set(sessionId, merged);
+      }
+    }
+    const mergedLocalActivities = new Map(visibilityContext.attention?.localActivities);
+    for (const [sessionId, activity] of localActivities) {
+      if (
+        activity
+        && (activity.phase === 'needs-interaction' || (activity.phase === 'error' && activity.attention === true))
+      ) {
+        mergedLocalActivities.set(sessionId, activity);
+      }
+    }
+    return {
+      ...visibilityContext,
+      attention: {
+        ...visibilityContext.attention,
+        attentionKinds: mergedAttentionKinds,
+        localActivities: mergedLocalActivities,
+      },
+    };
+  }, [visibilityContext, attentionKinds, orcaLeadWorkerAttention, localActivities]);
   const running = useSyncExternalStore(
     makerChatStore.subscribeAll,
     makerChatStore.getRunningSnapshot,
@@ -74,33 +163,89 @@ export function AppBadgeAttentionSync() {
     allSessions,
     runningSessionIds,
   );
-  // 远程会话只提供目录 ID 做去重，不计入角标（见 countAppAttention）。
-  const count = countAppAttention({
-    sessions: allSessions,
-    localSchedules,
-    attentionKinds,
-    localActivities,
-    runningSessionIds: displayRunningSessionIds,
-    orcaLeadWorkerAttention,
-  });
+  const allTaskAttentionStatuses = useMemo(
+    () => collectAppAttentionStatuses({
+      sessions: allSessions,
+      localSchedules,
+      attentionKinds,
+      localActivities,
+      runningSessionIds: displayRunningSessionIds,
+      orcaLeadWorkerAttention,
+    }),
+    [allSessions, localSchedules, attentionKinds, localActivities, displayRunningSessionIds, orcaLeadWorkerAttention],
+  );
+  const visibleTaskAttentionStatuses = useMemo(
+    () => collectAppAttentionStatuses({
+      sessions: allSessions,
+      localSchedules,
+      attentionKinds,
+      localActivities,
+      runningSessionIds: displayRunningSessionIds,
+      orcaLeadWorkerAttention,
+      isSessionHidden: createSidebarVisibilityMatcher({
+        ...badgeVisibilityContext,
+        now: Date.now(),
+      }),
+    }),
+    [allSessions, localSchedules, attentionKinds, localActivities, displayRunningSessionIds, orcaLeadWorkerAttention, badgeVisibilityContext],
+  );
+  const count = visibleTaskAttentionStatuses.size;
   useEffect(() => {
     publishNavigationAttention({ tasks: count, teammates });
   }, [count, teammates, owner]);
   useEffect(() => {
-    // 历史桶(includeArchived:'all')只用于补齐目录 ID 做去重，它的加载/失败不影响
-    // 本桶的计数；用它 gate 整次推送会让角标永久停在旧值上(投影响应一次永不再发)。
     if (isLoading || error) return;
+    const previous = previousBadge.current?.owner === owner ? previousBadge.current : null;
+    const groupNotificationModes = new Map<string, ChatGroupNotificationMode | undefined>(
+      usesTaskbarAttention ? groups.map(group => [group.id, group.notificationMode]) : [],
+    );
+    const unreadBadgeGroupIds = new Set(unreadAttentionGroups.map(group => group.id));
+    const badgeCount = count + unreadLocalBots + unreadBadgeGroupIds.size;
+    const hasNewTaskAttention = previous
+      ? [...visibleTaskAttentionStatuses].some(([sessionId, status]) => {
+          if (previous.visibleTaskAttentionStatuses.has(sessionId)) return false;
+          const previousStatus = previous.allTaskAttentionStatuses.get(sessionId);
+          if (previousStatus === undefined) return true;
+          return previousStatus === 'done' && (status === 'awaiting' || status === 'error');
+        })
+      : false;
+    const windowsHasNewAttention = usesTaskbarAttention && previous
+      ? hasNewTaskAttention
+        || unreadLocalBots > previous.unreadLocalBots
+        || unreadAttentionGroups.some(
+          group => !previous.unreadBadgeGroupIds.has(group.id)
+            && !isRelaxedNotificationRestore(group, previous.groupNotificationModes),
+        )
+      : undefined;
+    const next = {
+      owner,
+      count: badgeCount,
+      sessionIds: catalogSessionIds,
+      groupNotificationModes,
+      unreadBadgeGroupIds,
+      unreadLocalBots,
+      allTaskAttentionStatuses,
+      visibleTaskAttentionStatuses,
+    };
+    previousBadge.current = next;
+    if (!resendOnFocus.current && previous?.count === badgeCount && previous.sessionIds === catalogSessionIds && !windowsHasNewAttention) return;
+    lastSentBadge.current = next;
+    resendOnFocus.current = false;
     void window.electronAPI
       .notificationSetAppAttentionCount({
-        count: count + localTeammates,
+        count: badgeCount,
         sessionIds: catalogSessionIds,
         dataOwnerId: owner.dataOwnerId,
         ownerGeneration: owner.generation,
+        ...(windowsHasNewAttention !== undefined ? { windowsHasNewAttention } : {}),
       })
       .catch((err: unknown) => {
+        if (lastSentBadge.current === next) {
+          previousBadge.current = previous;
+          resendOnFocus.current = true;
+        }
         log.warn('failed to update app attention count', err);
       });
-    // 卸载/切路由不是已读，不清图标；下次挂载会重新提交完整投影。
-  }, [count, localTeammates, isLoading, error, catalogSessionIds, owner]);
+  }, [count, unreadLocalBots, groups, unreadAttentionGroups, usesTaskbarAttention, isLoading, error, catalogSessionIds, owner, allTaskAttentionStatuses, visibleTaskAttentionStatuses, resendRevision]);
   return null;
 }

@@ -141,8 +141,6 @@ afterEach(async () => {
 });
 
 describe("share image readiness", () => {
-  // Unit regression #8085: cancellation must free the native player/source
-  // before a hung replace/thumbnail promise settles, and discard late frames.
   it.each(["replace", "thumbnail", "render", "save"])("releases a pending native %s on cancel", async (stage) => {
     Object.values(video).forEach((mock) => mock.mockClear());
     let finish!: (value?: any) => void;
@@ -172,8 +170,6 @@ describe("share image readiness", () => {
     else expect(video.save).not.toHaveBeenCalled();
     expect(video.release).toHaveBeenCalledOnce();
   });
-  // Unit regression: video nodes were sent to the image decoder, so exports
-  // lost their cover. Existing image tests cannot exercise native frame leases.
   it.each(["ready", "cancel", "decode-error"])(
     "prepares a video cover only for export and releases native resources (%s)",
     async (outcome) => {
@@ -331,7 +327,6 @@ describe("share image readiness", () => {
       files.add(tempUri);
       return new Promise<undefined>((resolve, reject) => {
         finish = () => {
-          // The native writer can create or finish a partial file after cancellation.
           files.add(tempUri);
           if (outcome === "resolve") resolve(undefined);
           else reject(new Error("late write failed"));

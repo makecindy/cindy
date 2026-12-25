@@ -43,7 +43,6 @@ describe('mobile env', () => {
         EXPO_PUBLIC_CINDY_AUTH_BASE_URL: 'ftp://auth.example.com',
       }).map((issue) => issue.key),
     ).toEqual(['EXPO_PUBLIC_CINDY_AUTH_BASE_URL']);
-    // 文案 key 化(SC-4):issue 只产出 loginMessages key,不携带裸文案
     expect(
       getMobileConfigIssues({
         EXPO_PUBLIC_CINDY_AUTH_BASE_URL: 'ftp://auth.example.com',
@@ -98,9 +97,6 @@ describe('mobile env', () => {
     });
   });
 
-  // Unit: evaluate the actual module with isolated build inputs, preserving the
-  // production parser. A wrong branch must change the public endpoint output;
-  // checking that both require strings exist did not catch that regression.
   it('selects each bundled dev manifest and leaves production loading to startup', () => {
     const compiled = ts.transpileModule(
       readFileSync(resolve(process.cwd(), 'src/config/env.ts'), 'utf8'),

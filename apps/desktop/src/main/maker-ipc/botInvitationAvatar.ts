@@ -4,7 +4,6 @@ import { callCindyMedia } from '../cindy-media/invocationService.js';
 import { resolveSafe, writeBlob } from '../cindy-media/blobStore.desktop.js';
 import { recordBlob, type LedgerDb } from '../cindy-media/ledger.js';
 
-/** Consume Core's executable catalog, without embedding a plugin or a model id. */
 export async function prepareBotInvitationAvatar(assertOwner: () => void): Promise<string | null> {
   const catalog = await callCindyMedia({ action: 'list_models', capability: 'image.generate' });
   assertOwner();
@@ -22,8 +21,6 @@ export async function prepareBotInvitationAvatar(assertOwner: () => void): Promi
   if (!prepared.ok || typeof prepared.invocation_id !== 'string') return null;
   const schema = prepared.input_schema as
     { properties?: Record<string, unknown>; required?: string[] } | undefined;
-  // The simple portrait request is supported only by guides accepting prompt alone.
-  // Never invent vendor parameters or copy an example that requests multiple paid images.
   if (!schema?.properties?.prompt || schema.required?.some((key) => key !== 'prompt')) return null;
   return prepared.invocation_id;
 }
@@ -35,9 +32,6 @@ export async function finishBotInvitationAvatar(
   db: LedgerDb,
 ): Promise<{ url: string; hash: string }> {
   assertOwner();
-  // Core's request operation replays completed results and materializes saved
-  // synchronous responses. Its durable CAS dispatches only a prepared invocation.
-  // Reuse the same id; never create a fresh paid request to recover an unknown result.
   let result = await callCindyMedia({ action: 'request', invocationId, body: { prompt } });
   assertOwner();
   if (!result.ok && result.errorCode === 'INVOCATION_ALREADY_USED') {

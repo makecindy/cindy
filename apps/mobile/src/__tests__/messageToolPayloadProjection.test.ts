@@ -5,6 +5,8 @@ import {
   MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES,
   projectLargeSettledToolInputs,
 } from '@/session/messageToolPayloadProjection';
+import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import type { RemoteMessage } from '@/session/types';
 
 function message(
@@ -39,6 +41,34 @@ function toolPair(
 }
 
 describe('projectLargeSettledToolInputs', () => {
+  it.each(['path', 'absent', 'cleared'])('keeps the ACP edit descriptor after settlement (locations=%s)', state => {
+    const path = '/repo/example.js';
+    const content = { toolName: 'Change file', acpKind: 'edit',
+      ...(state === 'absent' ? {} : { acpLocations: state === 'path' ? [{ path }] : [] }),
+      input: { TargetFile: state === 'path' ? '/repo/ignored.js' : path, replacement: 'x'.repeat(40000) } };
+    const use = message('use', 'tool_use', content, 'edit');
+    const [settled] = projectLargeSettledToolInputs([use, message('result', 'tool_result', 'ok', 'edit')]);
+    expect(settled.mobileToolInputProjection).toBeDefined();
+    expect(JSON.stringify(settled.content)).not.toContain('replacement');
+    for (const row of [use, settled]) {
+      const tool = parseMessageToolUse(row);
+      if (state === 'cleared') expect(tool.acp?.path).toBeNull();
+      expect(describeToolUse(tool.toolName, tool.input, tool)).toMatchObject({
+        kind: 'file', action: 'edit', filePath: path, fileName: 'example.js',
+      });
+    }
+  });
+
+  it('keeps the mounted MCP identity and ghost card fields alongside an opaque title', () => {
+    const mcpToolName = 'mcp:cindy:ghost_call';
+    const rows = [message('use', 'tool_use', { toolName: 'Open plugin', mcpToolName, acpKind: 'edit',
+      input: { ghost_id: 'design', tool: 'open', padding: 'x'.repeat(40000) } }, 'mcp'),
+      message('result', 'tool_result', 'ok', 'mcp')];
+    const [settled] = projectLargeSettledToolInputs(rows);
+    expect(settled.content).toMatchObject({ toolName: 'Open plugin', mcpToolName, input: { ghost_id: 'design', tool: 'open' } });
+    expect(parseMessageToolUse(settled).acp).toBeUndefined();
+  });
+
   it('projects a persisted ordinary tool only after its exact result arrives', () => {
     const input = { payload: 'x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1) };
     const projected = projectLargeSettledToolInputs(toolPair('WebFetch', input));
@@ -96,6 +126,72 @@ describe('projectLargeSettledToolInputs', () => {
       .toBeUndefined();
   });
 
+  it.each([
+    ['mcp__cindy_orca__call_tool', 'create_worker'],
+    ['mcp:cindy_orca:call_tool', 'create_worker'],
+    ['mcp__cindy_orca__call_tool', 'create_workers'],
+    ['mcp:cindy_orca:call_tool', 'create_workers'],
+    ['mcp__cindy_orca__call_tool', 'send_to_worker'],
+    ['mcp:cindy_orca:call_tool', 'send_to_worker'],
+  ])('preserves large strict %s %s payloads', (toolName, innerName) => {
+    const input = {
+      name: innerName,
+      args: { message: 'x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1) },
+    };
+    const [projected] = projectLargeSettledToolInputs(toolPair(toolName, input));
+
+    expect(projected.mobileToolInputProjection).toBeUndefined();
+    expect(projected.content).toMatchObject({ input, toolName, toolUseId: 'toolu-1' });
+  });
+
+  it('preserves large strict cindy_orca call_tool payloads bridged via cindy_mcp_call_tool or mcpToolName', () => {
+    const innerInput = {
+      name: 'send_to_worker',
+      args: { target_session_id: 'worker-1', message: 'x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1) },
+    };
+    const gatewayRows = toolPair('cindy_mcp_call_tool', {
+      server: 'cindy_orca',
+      tool: 'call_tool',
+      args: innerInput,
+    });
+    const [gatewayProjected] = projectLargeSettledToolInputs(gatewayRows);
+    expect(gatewayProjected.mobileToolInputProjection).toBeUndefined();
+
+    const acpRows = [
+      message('tool-use', 'tool_use', {
+        input: innerInput,
+        mcpToolName: 'mcp:cindy_orca:call_tool',
+        toolName: 'Dispatch worker',
+        toolUseId: 'toolu-1',
+      }, 'toolu-1'),
+      message('tool-result', 'tool_result', 'ok', 'toolu-1'),
+    ];
+    const [acpProjected] = projectLargeSettledToolInputs(acpRows);
+    expect(acpProjected.mobileToolInputProjection).toBeUndefined();
+    expect(acpProjected.content).toMatchObject({ input: innerInput });
+  });
+
+  it.each([
+    ['non-protected inner tool', 'mcp__cindy_orca__call_tool', { name: 'list_workers', args: { padding: 'x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1) } }],
+    ['extra envelope key', 'mcp__cindy_orca__call_tool', { name: 'create_worker', args: { label: 'w1' }, extra: 'x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1) }],
+    ['padded inner tool name', 'mcp:cindy_orca:call_tool', { name: ' send_to_worker', args: { message: 'x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1) } }],
+    ['array args', 'mcp__cindy_orca__call_tool', { name: 'create_workers', args: ['x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1)] }],
+    ['string args', 'mcp:cindy_orca:call_tool', { name: 'send_to_worker', args: 'x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1) }],
+    ['other MCP server', 'mcp__other__call_tool', { name: 'create_worker', args: { message: 'x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1) } }],
+  ])('still projects malformed or non-protected call_tool payloads (%s)', (_label, toolName, input) => {
+    const [projected] = projectLargeSettledToolInputs(toolPair(toolName, input));
+
+    expect(projected.mobileToolInputProjection).toMatchObject({
+      projected: true,
+      toolName,
+      toolUseId: 'toolu-1',
+    });
+    expect(projected.content).toMatchObject({
+      input: null,
+      mobilePayloadProjected: true,
+    });
+  });
+
   it('counts UTF-8 bytes instead of UTF-16 code units', () => {
     const input = '界'.repeat(Math.ceil(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES / 3) + 1);
     const projected = projectLargeSettledToolInputs(toolPair('WebFetch', input));
@@ -143,6 +239,20 @@ describe('projectLargeSettledToolInputs', () => {
     const second = projectLargeSettledToolInputs(first);
 
     expect(second[0]).toBe(first[0]);
+  });
+
+  it('reads the current input and metadata when a large source row is reused', () => {
+    const payload = 'x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1);
+    const rows = toolPair('Read', { file_path: 'original', payload });
+    const use = rows[0];
+    expect(projectLargeSettledToolInputs(rows)[0].mobileToolInputProjection?.summary).toContain('original');
+    use.content = { toolName: 'Read', toolUseId: 'toolu-1', input: { file_path: 'revised', payload } };
+    use.rowid = 10;
+    const updated = projectLargeSettledToolInputs(rows)[0];
+    expect(updated.rowid).toBe(10);
+    expect(updated.mobileToolInputProjection?.summary).toContain('revised');
+    use.content = { toolName: 'Read', toolUseId: 'toolu-1', input: { file_path: 'small' } };
+    expect(projectLargeSettledToolInputs(rows)[0]).toBe(use);
   });
 
   it('does not inspect the same settled small input again on later normalizations', () => {

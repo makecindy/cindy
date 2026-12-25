@@ -1,10 +1,7 @@
 import { normalizeTaskTags, type TaskTag, type TaskTagColor } from '@cindy/maker-shared';
 
-// Account/device scoped last-known directories survive panel and page unmounts.
-// A disconnect retains display data; revocation and account changes clear it.
 type Catalog = { tags: TaskTag[]; supportedColors?: readonly TaskTagColor[] };
 const catalogs = new Map<string, Catalog>();
-// Account resets invalidate every request; peer eviction affects only that peer.
 let generation = 0;
 const deviceGenerations = new Map<string, number>();
 const keyFor = (owner: string, device: string) => JSON.stringify([owner, device]);

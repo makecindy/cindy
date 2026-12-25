@@ -1,5 +1,7 @@
+import { openMaintenanceDirectory } from '../../utils/maintenanceDirectory.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { createLogger } from '../../logger.js';
 
 import type {
   DbSlimmingArchiveAge,
@@ -14,20 +16,25 @@ import {
   DB_SLIMMING_ARCHIVE_AGE_OPTIONS,
 } from '../../../shared/localDbMaintenance';
 import { throwIpcError } from '../../utils/ipcValidate';
+import type { DbSlimmingScanRequest, ScanAggregateRow } from '../dbSlimmingProcessProtocol.js';
 import type { DbClient } from '../client/DbClient';
 import {
   dbSlimmingTemporaryBytesRequired,
   dbVolumeFreeBytes,
   estimateDbFilesBytes,
-} from '../dbSlimmingMaintenance';
+} from '../dbSlimmingSpace.js';
+import { cancelDbSlimmingStartupProgress } from '../dbSlimmingStartupState.js';
 import {
   clearDbSlimmingResult,
+  describeDbMaintenanceFileFailure,
   publicDbSlimmingResult,
   readDbSlimmingRequest,
   readDbSlimmingResult,
-  type DbSlimmingResultRecord,
+  type DbSlimmingRequestRecord, type DbSlimmingResultRecord,
   writeDbSlimmingRequest,
 } from '../maintenanceStore';
+
+const log = createLogger('localDb:maintenance');
 
 const GRANT_TTL_MS = 30 * 60 * 1000;
 
@@ -37,6 +44,7 @@ interface OwnerSnapshot {
 }
 
 interface ScanGrant extends DbSlimmingScanResult {
+  database: DatabaseSnapshot;
   ownerId: string;
   scopeKey: string;
   expiresAt: number;
@@ -46,34 +54,41 @@ interface DirectoryGrant {
   ownerId: string;
   scopeKey: string;
   directory: string;
+  directoryIdentity: string;
   expiresAt: number;
 }
 
-interface ScanAggregateRow {
-  activeTaskCount: number | null;
-  deletedTaskCount: number | null;
-  archivedTaskCount: number | null;
-  messageCount: number;
-  estimatedMessageBytes: number | null;
+interface DatabaseSnapshot {
+  path: string;
+  identity: string;
+  client: WeakRef<DbClient>;
+}
+
+function databaseIdentity(path: string): string {
+  const stat = fs.statSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isFile()) throwIpcError('PRECONDITION_FAILED', 'database path is unavailable');
+  return `${stat.dev}:${stat.ino}`;
 }
 
 export interface LocalDbMaintenanceIpcDeps {
   captureOwner(): OwnerSnapshot | null;
   isOwnerCurrent(snapshot: OwnerSnapshot): boolean;
   getDbClient(): DbClient;
+  scanDatabase(input: DbSlimmingScanRequest, reportCorruption: () => void): Promise<ScanAggregateRow>;
   getDbClientOwnerId(): string | null;
   getCurrentDbPath(): string | null;
   getUserDataDir(): string;
   canSchedule(): boolean;
-  selectBackupDirectory(): Promise<string | null>;
+  prepareSchedule?(): Promise<void>;
+  beforeSchedule?(record: DbSlimmingRequestRecord): void;
+  selectBackupDirectory(): Promise<string | { path: string; identity: string } | null>;
   confirmActiveTaskCleanup(input: { backupEnabled: boolean }): Promise<boolean>;
   confirmWithoutBackup(): Promise<boolean>;
   revealFile(filePath: string): Promise<boolean>;
   relaunch(requestId: string): void;
 }
 
-/** Main-owned grants keep Renderer-supplied ids from becoming path or time authorization. */
-export function createLocalDbMaintenanceIpcHandlers(deps: LocalDbMaintenanceIpcDeps) {
+export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
   const scanGrants = new Map<string, ScanGrant>();
   const directoryGrants = new Map<string, DirectoryGrant>();
   const resultCache = new Map<string, DbSlimmingResultRecord>();
@@ -90,6 +105,18 @@ export function createLocalDbMaintenanceIpcHandlers(deps: LocalDbMaintenanceIpcD
   const assertOwnerCurrent = (owner: OwnerSnapshot): void => {
     if (!deps.isOwnerCurrent(owner) || deps.getDbClientOwnerId() !== owner.ownerId) {
       throwIpcError('PRECONDITION_FAILED', 'database owner changed during maintenance request');
+    }
+  };
+
+  let scanning = false;
+
+  const assertDatabaseCurrent = (database: DatabaseSnapshot): void => {
+    const client = deps.getDbClient();
+    if (
+      client !== database.client.deref() || client.corruptionError ||
+      deps.getCurrentDbPath() !== database.path || databaseIdentity(database.path) !== database.identity
+    ) {
+      throwIpcError('PRECONDITION_FAILED', 'database changed during maintenance request');
     }
   };
 
@@ -113,47 +140,40 @@ export function createLocalDbMaintenanceIpcHandlers(deps: LocalDbMaintenanceIpcD
     return stored;
   };
 
+  function cancelForCurrentOwner() {
+    const owner = deps.captureOwner();
+    return !!owner && deps.isOwnerCurrent(owner) && cancelDbSlimmingStartupProgress(owner.ownerId);
+  }
+
   return {
+    cancelStartup() { return { cancelled: cancelForCurrentOwner() }; },
     async scan(input: DbSlimmingScanInput): Promise<DbSlimmingScanResult> {
       const archiveAgeMonths = validateArchiveAge(input?.archiveAgeMonths);
       const includeActiveTasks = validateIncludeActiveTasks(input?.includeActiveTasks);
       const owner = captureReadyOwner();
       const scannedAt = Date.now();
       const archivedBeforeMs = archiveCutoffForAge(scannedAt, archiveAgeMonths);
-      const row = await deps.getDbClient().queryOne<ScanAggregateRow>(
-        `WITH target_sessions AS (
-           SELECT id, status
-             FROM sessions
-            WHERE ((status = 'deleted' AND updated_at <= ?)
-               OR (status = 'archived' AND updated_at <= ?)
-               OR (? = 1 AND status = 'active' AND updated_at <= ?))
-              AND EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)
-         )
-         SELECT
-           (SELECT COUNT(*) FROM target_sessions WHERE status = 'active') AS activeTaskCount,
-           (SELECT COUNT(*) FROM target_sessions WHERE status = 'deleted') AS deletedTaskCount,
-           (SELECT COUNT(*) FROM target_sessions WHERE status = 'archived') AS archivedTaskCount,
-           (SELECT COUNT(*)
-              FROM messages message
-              JOIN target_sessions target ON target.id = message.session_id) AS messageCount,
-           (SELECT COALESCE(SUM(
-                     length(CAST(message.id AS BLOB)) +
-                     length(CAST(message.client_id AS BLOB)) +
-                     length(CAST(message.role AS BLOB)) +
-                     length(CAST(message.content AS BLOB)) +
-                     COALESCE(length(CAST(message.tool_use_id AS BLOB)), 0) +
-                     COALESCE(length(CAST(message.agent_meta AS BLOB)), 0) +
-                     COALESCE(length(CAST(message.agent_kind AS BLOB)), 0)
-                   ), 0)
-              FROM messages message
-              JOIN target_sessions target ON target.id = message.session_id) AS estimatedMessageBytes`,
-        [archivedBeforeMs, archivedBeforeMs, includeActiveTasks ? 1 : 0, archivedBeforeMs],
-      );
-      assertOwnerCurrent(owner);
+      if (scanning) throwIpcError('PRECONDITION_FAILED', 'database scan already in progress');
       const dbFilePath = deps.getCurrentDbPath();
-      if (!dbFilePath || !fs.existsSync(dbFilePath)) {
-        throwIpcError('PRECONDITION_FAILED', 'database path is unavailable');
+      if (!dbFilePath) throwIpcError('PRECONDITION_FAILED', 'database path is unavailable');
+      const client = deps.getDbClient();
+      if (!client.withMaintenanceRead) {
+        throwIpcError('PRECONDITION_FAILED', 'database maintenance is unavailable');
       }
+      const database = {
+        path: dbFilePath, identity: databaseIdentity(dbFilePath), client: new WeakRef(client),
+      };
+      let row: ScanAggregateRow;
+      scanning = true;
+      try {
+        row = await client.withMaintenanceRead(reportCorruption =>
+          deps.scanDatabase({ dbFilePath, archivedBeforeMs, includeActiveTasks }, reportCorruption),
+        );
+      } finally {
+        scanning = false;
+      }
+      assertOwnerCurrent(owner);
+      assertDatabaseCurrent(database);
       const databaseBytes = estimateDbFilesBytes(dbFilePath);
       const scanId = randomUUID();
       const result: DbSlimmingScanResult = {
@@ -162,11 +182,13 @@ export function createLocalDbMaintenanceIpcHandlers(deps: LocalDbMaintenanceIpcD
         includeActiveTasks,
         scannedAt,
         archivedBeforeMs,
-        activeTaskCount: row?.activeTaskCount ?? 0,
-        deletedTaskCount: row?.deletedTaskCount ?? 0,
-        archivedTaskCount: row?.archivedTaskCount ?? 0,
-        messageCount: row?.messageCount ?? 0,
-        estimatedMessageBytes: row?.estimatedMessageBytes ?? 0,
+        activeTaskCount: row.activeTaskCount,
+        deletedTaskCount: row.deletedTaskCount,
+        archivedTaskCount: row.archivedTaskCount,
+        messageCount: row.messageCount,
+        estimatedMessageBytes: row.estimatedMessageBytes,
+        ...(row.auxReclaimableCount ? { auxReclaimableCount: row.auxReclaimableCount } : {}),
+        ...(row.auxReclaimableBytes ? { auxReclaimableBytes: row.auxReclaimableBytes } : {}),
         databaseBytes,
         temporaryBytesRequired: dbSlimmingTemporaryBytesRequired(databaseBytes),
         databaseVolumeFreeBytes: dbVolumeFreeBytes(dbFilePath),
@@ -174,6 +196,7 @@ export function createLocalDbMaintenanceIpcHandlers(deps: LocalDbMaintenanceIpcD
       pruneExpiredGrants();
       scanGrants.set(scanId, {
         ...result,
+        database,
         ownerId: owner.ownerId,
         scopeKey: owner.scopeKey,
         expiresAt: Date.now() + GRANT_TTL_MS,
@@ -183,15 +206,22 @@ export function createLocalDbMaintenanceIpcHandlers(deps: LocalDbMaintenanceIpcD
 
     async chooseBackupDirectory(): Promise<DbSlimmingBackupDirectorySelection> {
       const owner = captureReadyOwner();
-      const directory = await deps.selectBackupDirectory();
-      if (!directory) return { selected: false };
+      const selection = await deps.selectBackupDirectory();
+      if (!selection) return { selected: false };
       assertOwnerCurrent(owner);
       const grantId = randomUUID();
       pruneExpiredGrants();
+      const directory = typeof selection === 'string' ? selection : selection.path;
+      const selected = openMaintenanceDirectory(directory, typeof selection === 'string' ? {} : { expectedIdentity: selection.identity });
+      const directoryIdentity = selected.identity;
+      selected.close();
+      if (typeof selection !== 'string' && selection.identity !== directoryIdentity) {
+        throwIpcError('PRECONDITION_FAILED', 'database backup directory changed');
+      }
       directoryGrants.set(grantId, {
         ownerId: owner.ownerId,
         scopeKey: owner.scopeKey,
-        directory,
+        directory, directoryIdentity,
         expiresAt: Date.now() + GRANT_TTL_MS,
       });
       return { selected: true, grantId, displayPath: directory };
@@ -221,7 +251,8 @@ export function createLocalDbMaintenanceIpcHandlers(deps: LocalDbMaintenanceIpcD
       ) {
         throwIpcError('PRECONDITION_FAILED', 'database maintenance scan expired; scan again');
       }
-      if (scan.messageCount === 0) return { scheduled: false };
+      assertDatabaseCurrent(scan.database);
+      if (scan.messageCount + (scan.auxReclaimableCount ?? 0) === 0) return { scheduled: false };
       if (pendingScheduleIds.has(scan.scanId)) {
         throwIpcError('PRECONDITION_FAILED', 'database maintenance confirmation is already open');
       }
@@ -259,6 +290,11 @@ export function createLocalDbMaintenanceIpcHandlers(deps: LocalDbMaintenanceIpcD
           return { scheduled: false };
         }
 
+        if (deps.prepareSchedule) {
+          assertOwnerCurrent(owner);
+          assertDatabaseCurrent(scan.database);
+          await deps.prepareSchedule();
+        }
         pruneExpiredGrants();
         if (!deps.canSchedule()) {
           throwIpcError(
@@ -279,15 +315,13 @@ export function createLocalDbMaintenanceIpcHandlers(deps: LocalDbMaintenanceIpcD
             'database maintenance authorization expired during confirmation',
           );
         }
-        const dbFilePath = deps.getCurrentDbPath();
-        if (!dbFilePath || !fs.existsSync(dbFilePath)) {
-          throwIpcError('PRECONDITION_FAILED', 'database path is unavailable');
-        }
+        assertDatabaseCurrent(scan.database);
         const userDataDir = deps.getUserDataDir();
         let existingRequest: ReturnType<typeof readDbSlimmingRequest>;
         try {
-          existingRequest = readDbSlimmingRequest(userDataDir);
-        } catch {
+          existingRequest = readDbSlimmingRequest(userDataDir, !deps.beforeSchedule);
+        } catch (error) {
+          log.warn(`database maintenance request marker read failed: ${describeDbMaintenanceFileFailure(error)}`);
           throwIpcError(
             'PRECONDITION_FAILED',
             'database maintenance request marker is unavailable',
@@ -299,9 +333,7 @@ export function createLocalDbMaintenanceIpcHandlers(deps: LocalDbMaintenanceIpcD
             'database maintenance recovery is already pending',
           );
         }
-        clearDbSlimmingResult(userDataDir);
-        resultCache.delete(owner.ownerId);
-        writeDbSlimmingRequest(userDataDir, {
+        const record: DbSlimmingRequestRecord = {
           version: 1,
           id: scan.scanId,
           ownerId: owner.ownerId,
@@ -317,9 +349,14 @@ export function createLocalDbMaintenanceIpcHandlers(deps: LocalDbMaintenanceIpcD
           estimatedMessageBytes: scan.estimatedMessageBytes,
           beforeBytes: scan.databaseBytes,
           backupEnabled: input.backupEnabled,
-          ...(backupDirectory ? { backupDirectory } : {}),
+          ...(directoryGrant ? { backupDirectory, backupDirectoryIdentity: directoryGrant.directoryIdentity } : {}),
           phase: 'scheduled',
-        });
+        };
+        const check = deps.beforeSchedule && (() => deps.beforeSchedule!(record));
+        check?.();
+        clearDbSlimmingResult(userDataDir, check);
+        resultCache.delete(owner.ownerId);
+        writeDbSlimmingRequest(userDataDir, record, check);
         scanGrants.delete(scan.scanId);
         if (input.backupDirectoryGrantId) {
           directoryGrants.delete(input.backupDirectoryGrantId);
@@ -356,7 +393,6 @@ function validateArchiveAge(value: unknown): DbSlimmingArchiveAge {
 }
 
 function validateIncludeActiveTasks(value: unknown): boolean {
-  // Missing means the legacy, safest scope for older callers.
   if (value === undefined) return false;
   if (typeof value !== 'boolean') {
     throwIpcError('INVALID_PARAMS', 'invalid active-task database maintenance option');
@@ -364,7 +400,6 @@ function validateIncludeActiveTasks(value: unknown): boolean {
   return value;
 }
 
-/** Uses an exact seven-day duration or calendar months with month-end clamping. */
 export function archiveCutoffForAge(
   scannedAt: number,
   archiveAge: DbSlimmingArchiveAge,

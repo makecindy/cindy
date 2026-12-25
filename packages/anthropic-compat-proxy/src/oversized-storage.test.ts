@@ -16,8 +16,6 @@ const free = (bytes: number) => ({ bavail: reserve + bytes, bsize: 1 }) as Await
 afterEach(async () => { disk.mockReset(); await closeTestConnections(); });
 const request = (chunks: Buffer[]) => Readable.from(chunks) as IncomingMessage;
 
-// Unit regression: recovery failure formerly lost receivedBytes and reported >0.
-// Existing storage tests asserted status only. Two 100-byte chunks exceed 100.
 it.each([null, Buffer.alloc(101)])('reports received bytes when recovery returns %s', async recovered => {
   disk.mockResolvedValue(free(10000));
   await expect(collectRecoverableBody(request([Buffer.alloc(100), Buffer.alloc(100)]), 100,
@@ -54,7 +52,6 @@ it('stops chunked upload as available temporary storage runs out', async () => {
   const recover = vi.fn();
   await expect(collectRecoverableBody(request([Buffer.alloc(200), Buffer.alloc(200)]), 100, recover, new AbortController().signal)).rejects.toThrow('RECOVERY_STORAGE_EXHAUSTED');
   expect(recover).not.toHaveBeenCalled();
-  // A failed upload releases its reservation for the next attempt.
   disk.mockResolvedValue(free(800));
   expect(await collectRecoverableBody(request([Buffer.alloc(200)]), 100, async () => Buffer.from('{}'), new AbortController().signal)).toEqual(Buffer.from('{}'));
 });

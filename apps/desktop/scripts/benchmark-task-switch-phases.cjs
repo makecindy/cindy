@@ -1,7 +1,3 @@
-/** Manual isolated --mock benchmark. No real account or message sending.
- * node apps/desktop/scripts/benchmark-task-switch-phases.cjs <label> <output-dir> [cdp-port] [profile]
- * Split switching, focusing, typing, selecting and deleting to identify the long task's cause.
- */
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
@@ -72,9 +68,6 @@ async function main() {
         await phase('switch', id, async () => {
           await page.getByText(name, { exact: true }).first().click();
           await page.waitForURL(`**/#/cc-agent/${id}`);
-          // Router location can update before React commits the destination. Wait
-          // for the visible task header as well, otherwise its work is mislabelled
-          // as the following focus/type phase.
           await page
             .locator('main')
             .getByText(name, { exact: true })

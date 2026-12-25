@@ -1,13 +1,10 @@
-/**
- * @cindy/slack-hook-protocol
- * ---------------------------------------------------------------------------
- * hook server <-> desktop 双工任务协议: 类型 + 运行时校验 + 构造器。
- * desktop(hook-control)与 hook server 两端共用, 协议单一来源。
- */
-
 export * from './types';
 export { parseHookMessage, isHookMessageType } from './parse';
 export {
+  makeFeishuCardRequest,
+  makeFeishuCardResult,
+  makeFeishuCardSubmission,
+  makeFeishuCardReceipt,
   makeHello,
   makeWelcome,
   makePing,
@@ -62,3 +59,5 @@ export {
 } from './build';
 
 export * from './channelHistory';
+
+export * from './feishuCards';

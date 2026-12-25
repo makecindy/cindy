@@ -1,18 +1,13 @@
 export interface ComposerSelectionPrefix { textLength: number; atomCount: number }
 
 export type ComposerWebMessage =
-  /**
-   * focus 只代表「编辑器现在有 DOM 焦点」,**不代表用户点了输入框**:WKWebView 在输入区
-   * 展开、拿到 native 焦点后会自己恢复 DOM 焦点并派发它。用户意图类动作(如「点输入框
-   * → 停止语音听写」)不能挂在这里,否则收起态点语音、输入框展开的瞬间就会误触发,把刚
-   * 开始的听写掐断(2026-07 实机日志确认)。
-   */
-  | { type: 'ready' | 'focus' | 'blur' }
+  | { type: 'ready' | 'focus' | 'blur' | 'hardware-submit' }
   | { type: 'pong'; id: number }
   | { type: 'height'; height: number }
   | { type: 'scroll-edge'; atTop: boolean; atBottom: boolean }
-  | { type: 'change'; document: unknown; documentId?: number }
-  | { type: 'snapshot'; requestId: number; documentId: number; document: unknown; pendingPaste: boolean }
+  | { type: 'change'; document: unknown; documentId?: number; editRevision?: number; detachedRequestId?: number }
+  | { type: 'hidden-snapshot'; capturedAt: number; documentId: number; document: unknown; pendingPaste: boolean }
+  | { type: 'snapshot'; requestId: number; documentId: number; document: unknown; pendingPaste: boolean; editRevision?: number; sendDocument?: unknown; sendRevision?: number; detachedRequestId?: number }
   | { type: 'selection'; documentId: number; before: ComposerSelectionPrefix; through: ComposerSelectionPrefix }
   | { type: 'paste-text-request'; requestId: string; text?: string }
   | { type: 'paste-images-start'; requestId: string; count: number }
@@ -36,7 +31,6 @@ const SUPPORTED_PASTED_IMAGE_MIME_TYPE_SET = new Set<string>(
   SUPPORTED_PASTED_IMAGE_MIME_TYPES,
 );
 
-/** Parse the untrusted WebView bridge payload into the small native protocol. */
 export function parseComposerWebMessage(raw: string): ComposerWebMessage | null {
   try {
     const value: unknown = JSON.parse(raw);
@@ -47,6 +41,7 @@ export function parseComposerWebMessage(raw: string): ComposerWebMessage | null 
       message.type === 'ready'
       || message.type === 'focus'
       || message.type === 'blur'
+      || message.type === 'hardware-submit'
     ) return { type: message.type };
     if (message.type === 'height') {
       return typeof message.height === 'number' && Number.isFinite(message.height)
@@ -61,12 +56,22 @@ export function parseComposerWebMessage(raw: string): ComposerWebMessage | null 
     if (message.type === 'change') {
       if (message.documentId !== undefined && !isOffset(message.documentId)) return null;
       return { type: 'change', document: message.document,
+        ...(isOffset(message.detachedRequestId) ? { detachedRequestId: message.detachedRequestId } : {}),
+        ...(isOffset(message.editRevision) ? { editRevision: message.editRevision } : {}),
         ...(message.documentId === undefined ? {} : { documentId: message.documentId as number }) };
+    }
+    if (message.type === 'hidden-snapshot') {
+      if (!isOffset(message.capturedAt) || !isOffset(message.documentId) || typeof message.pendingPaste !== 'boolean') return null;
+      return { type: 'hidden-snapshot', capturedAt: message.capturedAt, documentId: message.documentId,
+        document: message.document, pendingPaste: message.pendingPaste };
     }
     if (message.type === 'snapshot') {
       if (!isOffset(message.requestId) || !isOffset(message.documentId) || typeof message.pendingPaste !== 'boolean') return null;
       return { type: 'snapshot', requestId: message.requestId, documentId: message.documentId,
-        document: message.document, pendingPaste: message.pendingPaste };
+        document: message.document, pendingPaste: message.pendingPaste,
+        ...(isOffset(message.detachedRequestId) ? { detachedRequestId: message.detachedRequestId } : {}),
+        ...(isOffset(message.editRevision) ? { editRevision: message.editRevision } : {}),
+        ...(isOffset(message.sendRevision) ? { sendDocument: message.sendDocument, sendRevision: message.sendRevision } : {}) };
     }
     if (message.type === 'selection') {
       if (!isOffset(message.documentId) || !isPrefix(message.before) || !isPrefix(message.through)) return null;

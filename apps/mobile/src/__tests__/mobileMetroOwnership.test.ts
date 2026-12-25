@@ -11,10 +11,6 @@ const launcher = { pid: 100, parentPid: 1, startedAtMs: 1000 };
 const wrapper = { pid: 200, parentPid: 100, startedAtMs: 1100 };
 const listener = { pid: 300, parentPid: 200, startedAtMs: 1200 };
 
-// PR #7814 discussion_r4409775119: listener discovery coverage did not reach
-// command/cwd/source timeouts. Call the importable whoami receipt entry with
-// injected process I/O (unit): errors must reach its receipt and suppress the
-// start hint, without reading or evaluating production source as text.
 const target = { ports: [8081], expectedPort: 8081, worktreeRoot,
   expectedSource: owner.source, region: 'global', envFingerprint: 'env-1' };
 
@@ -41,9 +37,6 @@ describe('whoami Metro identity probe failures', () => {
     expect(JSON.stringify(result)).not.toContain('private');
   });
 
-  // Preserve the other receipt outcomes while extracting the CLI logic (#7814
-  // discussion_r4409904097); old timeout cases alone could pass if every result
-  // were incorrectly unhealthy or every start hint were disabled.
   it.each([
     ['empty ports', true, false, false, true],
     ['failed discovery', false, false, false, false],
@@ -191,9 +184,6 @@ it('rejects a non-Metro Unix listener before trusting persisted owner metadata',
 });
 
 
-// PR #12199: a stale custom port could survive worktree removal. Existing
-// termination tests start after authorization, so this unit matrix exercises
-// the production sweep and changes one ownership observation at a time.
 describe('reapOrphanMetros', () => {
   it.each([
     ['matching orphan', true],

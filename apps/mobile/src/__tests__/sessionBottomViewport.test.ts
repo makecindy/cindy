@@ -48,8 +48,6 @@ it('clips the input and held card at the selected region while measuring only th
     const input = style(layer, bindings);
     expect(clip).toMatchObject({ position: 'absolute', overflow: 'hidden', top: region.y, left: region.x,
       right: 800 - region.x - region.width, bottom: 800 - region.y - region.height });
-    // Expanded input/attachments remain under a real native clipping ancestor;
-    // the held card can extend above the measured input within that ancestor.
     expect(input.overflow).toBe('visible');
     expect(input.maxHeight).toBe(region.height);
     expect(input.bottom).toBe(-geometry.insets.bottom);
@@ -60,7 +58,11 @@ it('clips the input and held card at the selected region while measuring only th
 });
 
 it('keeps the newest row above the measured phone composer, including expanded input and safe area', async () => {
-  const { mobileMessageListBottomPadding, mobileMessageListEndOffset } = await import('@/session/messageScroll');
+  const {
+    mobileMessageListBottomPadding,
+    mobileMessageListEndOffset,
+    resolveSessionContentBottomInset,
+  } = await import('@/session/messageScroll');
   let inset: ts.Expression | undefined;
   function visit(node: ts.Node) {
     if (ts.isJsxAttribute(node) && node.name.getText(source) === 'contentBottomInset') {
@@ -70,23 +72,60 @@ it('keeps the newest row above the measured phone composer, including expanded i
   }
   visit(source);
   if (!inset) throw new Error('Missing production content bottom inset');
-  // Execute the actual SessionScreen prop and MessageRenderer padding helper.
-  const contentInset = new Function('bottomOverlayHeight', `
-    const companionInlineInteraction = false, shareSelectionActive = false,
-      nativeComposerFrameAvailable = true, sessionOperationLayout = { composerSlot: 'editable' },
-      MOBILE_MESSAGE_LIST_BOTTOM_PADDING = 132;
+  const contentInset = new Function('resolveSessionContentBottomInset', 'bottomOverlayHeight', 'options = {}', `
+    const {
+      companionInlineInteraction = false,
+      inlineFeedbackInteraction = false,
+      shareSelectionActive = false,
+      nativeComposerFrameAvailable = true,
+      composerSlot = 'editable',
+    } = options;
+    const sessionOperationLayout = { composerSlot }, spacing = { md: 12 };
     return (${inset!.getText(source)});
-  `);
+  `).bind(null, resolveSessionContentBottomInset);
   for (const keyboard of [0, 310]) for (const composer of [96, 132, 280]) for (const body of [64, 2400, 3000]) {
     const viewport = 844 - keyboard;
     const padding = mobileMessageListBottomPadding(composer, contentInset(composer));
-    // LegendList alignItemsAtEnd aligns short histories; long histories use the
-    // same end offset that the production tail follower verifies after resize.
     const height = Math.max(viewport, body + padding);
     const offset = mobileMessageListEndOffset({ contentHeight: height, viewportHeight: viewport, offsetY: 0 });
     const newestRowBottom = height - padding - offset;
     expect(newestRowBottom).toBe(viewport - composer);
-    expect(padding).toBe(composer); // No extra gap from a fixed minimum on small inputs.
+    expect(padding).toBe(composer);
   }
-  expect(contentInset(0)).toBe(132); // Only the as-yet unmeasured first layout uses the fallback.
+  expect(contentInset(0)).toBe(132);
+  expect(contentInset(96, { nativeComposerFrameAvailable: false })).toBeUndefined();
+  expect(contentInset(96, { shareSelectionActive: true })).toBeUndefined();
+  expect(contentInset(96, { companionInlineInteraction: true, inlineFeedbackInteraction: true })).toBe(96);
+  expect(contentInset(96, {
+    companionInlineInteraction: true,
+    inlineFeedbackInteraction: true,
+    nativeComposerFrameAvailable: false,
+  })).toBeUndefined();
+
+  for (const nativeComposerFrameAvailable of [true, false]) {
+    for (const composerSlot of ['editable', 'read-only', 'missing-session'] as const) {
+      const inlineWithComposer = {
+        companionInlineInteraction: true,
+        composerSlot,
+        nativeComposerFrameAvailable,
+      };
+      expect(contentInset(0, inlineWithComposer)).toBe(144);
+      expect(contentInset(96, inlineWithComposer)).toBe(108);
+      expect(contentInset(280, inlineWithComposer)).toBe(292);
+      for (const keyboard of [0, 310]) for (const composer of [96, 132, 280]) for (const body of [64, 760, 2400]) {
+        const viewport = 844 - keyboard;
+        const padding = mobileMessageListBottomPadding(composer, contentInset(composer, inlineWithComposer));
+        const height = Math.max(viewport, body + padding);
+        const offset = mobileMessageListEndOffset({ contentHeight: height, viewportHeight: viewport, offsetY: 0 });
+        const cardBottom = height - padding - offset;
+        expect(cardBottom).toBe(viewport - composer - 12);
+        expect(padding).toBe(composer + 12);
+      }
+    }
+    expect(contentInset(96, {
+      companionInlineInteraction: true,
+      composerSlot: 'pending-interaction',
+      nativeComposerFrameAvailable,
+    })).toBe(12);
+  }
 });

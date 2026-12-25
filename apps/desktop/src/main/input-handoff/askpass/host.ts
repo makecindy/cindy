@@ -1,20 +1,11 @@
 import { createHmac, randomBytes } from 'node:crypto';
+import { rmSync } from 'node:fs';
 import { chmod, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { TerminalPromptRequest } from '../service.js';
 import { createSystemProcessProbe, verifyAskpassChain, verifyAskpassRecoveryChain, type ProcessProbe, type VerifiedAsker } from './processChain.js';
-
-/**
- * Terminal password prompts for 代输入. Each local task's shell gets
- * `SUDO_ASKPASS` / `SSH_ASKPASS` / `GIT_ASKPASS` pointing at a tiny helper.
- * When `sudo -A`, `ssh` or git over HTTPS needs a password, the helper asks
- * Cindy over a private Unix socket; Cindy verifies the asking program, shows
- * the owner a one-step card, and returns the answer to that program only.
- *
- * Nothing here logs prompts, commands or answers.
- */
 
 export const INPUT_HANDOFF_ROUTE_ENV = 'CINDY_INPUT_HANDOFF_ROUTE';
 const ROUTE_HEADER = 'x-cindy-route';
@@ -28,21 +19,17 @@ export interface AuthRecoveryRequest {
 }
 
 export interface AskpassHostDeps {
-  /** Optional, metadata-only alternative. Never returns or supplies credentials. */
   getAuthRecovery?(request: AuthRecoveryRequest): Promise<string | null>;
   startTerminalPrompt(request: TerminalPromptRequest): { ok: true; abandon?(): void } | { ok: false };
-  /** Teammate owner switch, current policy. Resolves true when 代输入 is off for the task. */
   isDisabledForSession(sessionId: string): Promise<boolean>;
   probe?: ProcessProbe;
   uid?: number;
   tmpRoot?: string;
   platform?: NodeJS.Platform;
-  /** Values already set by the user win; ours fill only what is absent. */
   baseEnv?: NodeJS.ProcessEnv;
   logger?: { warn(message: string, context?: Record<string, unknown>): void };
 }
 
-/** POSIX sh helper. It holds no secret; the route value comes from the task env. */
 export function askpassHelperScript(socketPath: string): string {
   const quoted = `'${socketPath.replace(/'/g, `'\\''`)}'`;
   return [
@@ -53,8 +40,6 @@ export function askpassHelperScript(socketPath: string): string {
     '[ -n "$route" ] && [ -S "$sock" ] || exit 1',
     'curl=/usr/bin/curl',
     '[ -x "$curl" ] || exit 1',
-    // The preflight returns only host-authored guidance. Its stdout never reaches
-    // the program's credential input; failures retain the original askpass flow.
     'if [ "${CINDY_INPUT_HANDOFF_PREFER_TERMINAL:-}" != "1" ]; then',
     `  recovery=$("$curl" -sf --max-time 25 --unix-socket "$sock" \\`,
     `    -H "${ROUTE_HEADER}: $route" -H "${PID_HEADER}: $$" \\`,
@@ -64,7 +49,6 @@ export function askpassHelperScript(socketPath: string): string {
     '    exit 1',
     '  fi',
     'fi',
-    // exec keeps this pid, so Cindy can check that the asker is this process's parent.
     `exec "$curl" -sS -f --no-buffer --max-time 3700 --unix-socket "$sock" \\`,
     `  -H "${ROUTE_HEADER}: $route" -H "${PID_HEADER}: $$" \\`,
     '  --data-urlencode "prompt=$1" http://cindy/askpass',
@@ -76,11 +60,23 @@ export class AskpassHost {
   private dir: string | null = null;
   private server: http.Server | null = null;
   private preparing: Promise<void> | null = null;
+  private lifecycleGeneration = 0;
+  private exitCleanupRegistered = false;
   private readonly key = randomBytes(32);
   private readonly routes = new Map<string, string>();
   private readonly probe: ProcessProbe;
   private readonly uid: number;
   private readonly platform: NodeJS.Platform;
+  private readonly onProcessExit = () => {
+    this.exitCleanupRegistered = false;
+    const dir = this.dir;
+    this.dir = null;
+    if (!dir) return;
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+    }
+  };
 
   constructor(private readonly deps: AskpassHostDeps) {
     this.platform = deps.platform ?? process.platform;
@@ -100,17 +96,12 @@ export class AskpassHost {
     return this.dir ? path.join(this.dir, 'askpass') : null;
   }
 
-  /** Creates the private directory, helper and socket once; recreates them if the OS cleaned tmp. */
   prepare(): Promise<void> {
     if (!this.supported) return Promise.resolve();
     this.preparing ??= this.doPrepare().finally(() => { this.preparing = null; });
     return this.preparing;
   }
 
-  /**
-   * Variables for the commands of one local task. Deterministic for a task in
-   * this app run, so a respawned agent process gets byte-identical env.
-   */
   envFor(sessionId: string): Record<string, string> {
     const helper = this.helperPath;
     if (!this.supported || !helper || !sessionId) return {};
@@ -129,17 +120,22 @@ export class AskpassHost {
     for (const [name, value] of Object.entries(wanted)) {
       if (name === INPUT_HANDOFF_ROUTE_ENV || !base[name]) out[name] = value;
     }
-    // Without our askpass, forcing it would break the user's own setup.
     if (!out.SSH_ASKPASS) delete out.SSH_ASKPASS_REQUIRE;
     return out;
   }
 
   async close(): Promise<void> {
+    this.lifecycleGeneration += 1;
+    if (this.exitCleanupRegistered) {
+      process.removeListener('exit', this.onProcessExit);
+      this.exitCleanupRegistered = false;
+    }
     const server = this.server;
     this.server = null;
-    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
-    if (this.dir) await rm(this.dir, { recursive: true, force: true }).catch(() => undefined);
+    const dir = this.dir;
     this.dir = null;
+    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 
   private async doPrepare(): Promise<void> {
@@ -149,25 +145,46 @@ export class AskpassHost {
       if (alive) return;
       await this.close();
     }
+    const generation = this.lifecycleGeneration;
     const dir = await mkdtemp(path.join(this.deps.tmpRoot ?? os.tmpdir(), 'cindy-ih-'));
-    await chmod(dir, 0o700);
-    const socket = path.join(dir, 's');
-    await writeFile(path.join(dir, 'askpass'), askpassHelperScript(socket), { mode: 0o700 });
-    const server = http.createServer((req, res) => void this.handle(req, res));
-    // Owners may take minutes to answer; the helper bounds its own wait.
-    server.requestTimeout = 0;
-    server.headersTimeout = 10_000;
-    server.timeout = 0;
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(socket, () => {
-        server.off('error', reject);
-        resolve();
+    let server: http.Server | null = null;
+    try {
+      await chmod(dir, 0o700);
+      const socket = path.join(dir, 's');
+      await writeFile(path.join(dir, 'askpass'), askpassHelperScript(socket), { mode: 0o700 });
+      server = http.createServer((req, res) => void this.handle(req, res));
+      server.requestTimeout = 0;
+      server.headersTimeout = 10_000;
+      server.timeout = 0;
+      const listeningServer = server;
+      await new Promise<void>((resolve, reject) => {
+        listeningServer.once('error', reject);
+        listeningServer.listen(socket, () => {
+          listeningServer.off('error', reject);
+          resolve();
+        });
       });
-    });
-    await chmod(socket, 0o600).catch(() => undefined);
-    this.dir = dir;
-    this.server = server;
+      await chmod(socket, 0o600).catch(() => undefined);
+      if (this.lifecycleGeneration !== generation) {
+        await new Promise<void>((resolve) => listeningServer.close(() => resolve()));
+        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        return;
+      }
+      this.dir = dir;
+      this.server = listeningServer;
+      if (!this.exitCleanupRegistered) {
+        this.exitCleanupRegistered = true;
+        process.once('exit', this.onProcessExit);
+      }
+    } catch (error) {
+      if (server) {
+        await new Promise<void>((resolve) => {
+          try { server!.close(() => resolve()); } catch { resolve(); }
+        });
+      }
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      throw error;
+    }
   }
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -196,7 +213,6 @@ export class AskpassHost {
       res.end(message ?? '');
       return;
     }
-    // The body is consumed, so only the connection tells whether the asker is still waiting.
     if (req.socket.destroyed) return;
 
     let settled = false;

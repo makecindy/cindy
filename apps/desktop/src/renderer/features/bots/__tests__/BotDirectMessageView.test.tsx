@@ -31,6 +31,7 @@ vi.mock('react-router-dom', () => ({
 }));
 vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ isDeviceLinkRemotePushCurrent: () => true }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  subscribeDataOwnerGeneration: () => () => {},
   getDataOwnerGeneration: () => 1,
   isDataOwnerGenerationCurrent: () => true,
   isDataOwnerPushCurrent: () => true,
@@ -115,7 +116,6 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('BotDirectMessageView', () => {
-  // Review 4362888100: this independent chat does not render MessageStream.
   it('sanitizes selection copy through the real private-thread view', async () => {
     render(<TestPage />);
     const message = await screen.findByText('Can you check this?');
@@ -130,7 +130,6 @@ describe('BotDirectMessageView', () => {
     render(<TestPage />, { reactStrictMode: true });
     expect(await screen.findByText('Can you check this?')).toBeTruthy();
     expect(screen.getByText('Checked.')).toBeTruthy();
-    // Messages render as Markdown, never with privileged links.
     expect(screen.getByText('Checked.').getAttribute('data-markdown')).toBe('false');
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.getByText('bots.directMessage.limitReached')).toBeTruthy();
@@ -177,7 +176,7 @@ it('loads a remote private thread and refreshes it after reconnect without using
   const registeredHeader = header.firstElementChild;
   for (let i = 0; i < 20; i += 1) view.rerender(<TestPage />);
   expect(header.firstElementChild).toBe(registeredHeader);
-  expect(invoke).toHaveBeenCalledTimes(2); // StrictMode setup / cleanup / setup.
+  expect(invoke).toHaveBeenCalledTimes(2);
   response.thread.botAName = 'Updated remote name';
   response.thread.messages[0].senderBotName = 'Updated remote name';
   act(() => status({ status: 'online' }));
@@ -235,8 +234,6 @@ it('does not restore a header when a remote read finishes after navigation away'
 });
 
 
-// Unit regression for the reported private-thread screen: transport quotes are
-// removed at render time while the stored/API content and inert-link policy stay intact.
 it('renders historical forwarded paragraphs without JSON string quotes', async () => {
   const result = await mocks.getThread();
   const content = '[来源] 用户原话由宿主从已接收的输入原样保留。\n用户原话："只检查"\nagent补充："第一段\\n\\n保留 `\\\\n`"';

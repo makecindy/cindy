@@ -1,32 +1,15 @@
-/**
- * Host vs desktop: server-side invalidation of the profile's own OpenAI login.
- *
- *   The Host (apps/host/src/agent/codex-invalidation.ts) writes the same marker, in the
- *   same place, as DesktopCodexAuthAdapter.invalidate's instance-isolated branch. Both
- *   directions are checked on real profile files:
- *   - after the Host invalidates, a desktop adapter opening that profile reads the same
- *     state as after the desktop invalidated it itself;
- *   - after the desktop invalidates and then logs in again, the Host reads the
- *     invalidation and then the new login.
- *   HOME is an empty directory (no system Codex login) and must stay empty. Tokens are
- *   synthetic; no CLI or network is used.
- */
 import { configureOwnerContext } from '../../ownerContext.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AuthState } from '@cindy/maker-core';
-// Load the adapter graph (and the real session module it wraps) before this file installs
-// its owner context below, as codexAuthInvalidation.test.ts does.
 import { DesktopCodexAuthAdapter } from '../auth-adapters.js';
 import { getActiveCatalog, setActiveCatalog } from '../active-catalog.js';
 import { readInvalidatedSystemCodexAuthMarker } from '../codex-auth-invalidation.js';
 import { currentCodexCredentialGeneration } from '../codexCredentialRead.js';
 import { bindNativeProviderAuth, isNativeProviderAuthBound, isNativeProviderAuthRevoked } from '../nativeProviderAuthBinding.js';
 
-// Real temporary profiles, auth files and markers, for both sides.
-// An explicit bound instead of the 5 s / 10 s defaults, wide enough for the loaded full desktop pool.
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const h = vi.hoisted(() => ({ userDataDir: '', dataOwnerId: null as string | null }));
@@ -67,12 +50,9 @@ type HostCodexAuth = { getState(opts?: Record<string, unknown>): Promise<AuthSta
 type HostCodexAuthWithAccounts = HostCodexAuth & { logout(): Promise<void>; triggerLogin(): Promise<AuthState> };
 let host: HostInvalidation;
 let createHostCodexAuth: (codexHome: string) => HostCodexAuth;
-/** The Host's Codex adapter with its own account service (provider-config.ts), as Host main builds it. */
 let createHostCodexAuthWithAccounts: (codexHome: string, codexBinary?: string) => HostCodexAuthWithAccounts;
 
 beforeAll(async () => {
-  // A non-literal specifier keeps the Host sources out of the desktop typecheck;
-  // the Host checks them in its own typecheck job.
   const hostInvalidation = '../../../../../host/src/agent/codex-invalidation.ts';
   const hostRuntime = '../../../../../host/src/agent/runtime.ts';
   host = (await import(/* @vite-ignore */ hostInvalidation)) as HostInvalidation;
@@ -93,7 +73,6 @@ beforeAll(async () => {
 const roots: string[] = [];
 const homes: string[] = [];
 
-/** A profile whose explicit Cindy login lives only in its codex-home. */
 function profile(token = 'fixture-token-1') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-codex-invalidation-parity-'));
   roots.push(root);
@@ -116,7 +95,6 @@ function profile(token = 'fixture-token-1') {
   return { root, home, codexHome, authPath, write };
 }
 
-/** What a desktop instance opening the profile sees, minus per-file fingerprint values. */
 async function desktopView(p: ReturnType<typeof profile>) {
   const adapter = new DesktopCodexAuthAdapter();
   const marker = readInvalidatedSystemCodexAuthMarker(p.codexHome);
@@ -128,7 +106,6 @@ async function desktopView(p: ReturnType<typeof profile>) {
       reason: marker.reason,
       credentialScope: marker.credentialScope,
       keys: Object.keys(marker).sort(),
-      // Zero for an isolated marker; the suppressed file's own values for an unattributed one.
       system: [marker.dev, marker.ino, marker.size, marker.mtimeMs].map(value => (value === 0 ? 0 : 'set')),
       unproven: marker.unprovenCredentialAttribution === true,
     },
@@ -176,7 +153,6 @@ describe('Host and desktop invalidate the profile login the same way', () => {
       marker: { reason: 'token_revoked', credentialScope: 'instance-isolated', system: [0, 0, 0, 0] },
       authFile: false, modelsCache: false, bound: false, revoked: false,
     });
-    // Each marker records the credential its own server rejected.
     expect(desktopMarker?.localSha256).toBe(desktopRejected?.sha256);
     expect(hostMarker?.localSha256).toBe(hostRejected?.sha256);
   });
@@ -226,7 +202,6 @@ describe('Host and desktop invalidate the profile login the same way', () => {
     await expect(finishSuccessfulCodexLogin()).resolves.toMatchObject({ authenticated: true });
     await expect(hostAuth.getState({ providerId: 'openai' })).resolves.toMatchObject({ authenticated: true, authSource: 'oauth' });
 
-    // The desktop's account check then settles its recovery prompt; the Host still reads the login.
     await adapter.verifyRecoveryWithAccountRpc(async () => undefined);
     await expect(hostAuth.getState({ providerId: 'openai' })).resolves.toMatchObject({ authenticated: true, authSource: 'oauth' });
   });
@@ -248,24 +223,14 @@ describe('Host and desktop invalidate the profile login the same way', () => {
   });
 });
 
-/**
- * The desktop's checks on the generation the engine captured (auth-adapters.ts invalidate):
- * a different file identity is an outside atomic replacement and an open login cancellation
- * window a login still finalizing its replacement, so the current file is left alone; a rewrite
- * in place is ambiguous and suppresses the current file without the rejected fingerprint. The
- * Host's counterpart of the open window is a login of the native connection in progress
- * (loginInProgress, the account service's isCodexAccountLoginActive).
- */
 describe('a failure reported for a generation the profile login no longer has', () => {
   const token2 = () => JSON.stringify({ account: { email: 'fixture@example.test' }, tokens: { access_token: 'fixture-token-2', account_id: 'fixture-workspace' } });
   const changes = {
-    /** The same file rewritten (a refresh written in place): same inode, new content. */
     inPlace(p: ReturnType<typeof profile>) {
       const before = fs.statSync(p.authPath).ino;
       p.write('fixture-token-2');
       expect(fs.statSync(p.authPath).ino).toBe(before);
     },
-    /** A new file renamed over it (another login): new inode, new content. */
     replaced(p: ReturnType<typeof profile>) {
       const before = fs.statSync(p.authPath).ino;
       const next = `${p.authPath}.next`;
@@ -275,7 +240,6 @@ describe('a failure reported for a generation the profile login no longer has', 
     },
   };
 
-  /** Runs the scenario once per side, each on its own profile, and compares what each leaves. */
   async function bothSides(change: keyof typeof changes, loginOpen: boolean) {
     const sides: Record<string, unknown> = {};
     const hostResults: string[] = [];
@@ -300,7 +264,6 @@ describe('a failure reported for a generation the profile login no longer has', 
       const marker = readInvalidatedSystemCodexAuthMarker(p.codexHome);
       sides[side] = {
         view: await desktopView(p), announced,
-        // The marker's own record of the credential it suppresses.
         suppresses: marker ? (marker.localSha256 === current.sha256 ? 'current' : 'other') : null,
         token: fs.existsSync(p.authPath) ? JSON.parse(fs.readFileSync(p.authPath, 'utf8')).tokens.access_token : null,
       };
@@ -344,12 +307,6 @@ describe('a failure reported for a generation the profile login no longer has', 
   });
 });
 
-/**
- * The desktop's entry check (auth-adapters.ts invalidate): only an independent Codex account is
- * left alone; the gateway or a custom provider reporting a ChatGPT login failure invalidates the
- * native login. The Host's predicate is its account service's (provider-config.ts isProvider,
- * without the native connection, as codex-runtime.ts passes it).
- */
 describe('a failure reported with the provider of the task', () => {
   const ACCOUNT = 'fixture-codex-account';
   const hostIsCodexAccountProvider = (id: string) => id !== 'openai' && getActiveCatalog().providers.some(
@@ -385,12 +342,6 @@ describe('a failure reported with the provider of the task', () => {
 });
 
 
-/**
- * The desktop's logout cleanup stops once the owner that started it is no longer current
- * (isCodexDisconnectCurrent): what is left belongs to the next owner. Here the owner changes while
- * the local Codex host is retired, and the next owner claims the native login right away; its
- * binding must survive, and the models cache stays for it.
- */
 describe('an owner change during the invalidation cleanup', () => {
   it('stops the cleanup at the same step on both, keeping the next owner binding', async () => {
     const { activeOwnerScopeKey } = await import('../../appSessionState.js');
@@ -424,12 +375,6 @@ describe('an owner change during the invalidation cleanup', () => {
   });
 });
 
-/**
- * The desktop announces an invalidation only if it is still the current one when its cleanup
- * ends (oauthInvalidatedReason and scope unchanged). Here a login replaces the rejected
- * credential while the local Codex host is retired: neither side announces the old failure.
- * Without that, both announce once, with the credential's scope.
- */
 describe('an invalidation superseded during its cleanup', () => {
   for (const loginDuringCleanup of [false, true]) {
     it(loginDuringCleanup ? 'is not announced on either side' : 'is announced once on both sides', async () => {
@@ -454,7 +399,6 @@ describe('an invalidation superseded during its cleanup', () => {
         onInvalidated: scope => { hostAnnounced.push(scope); },
         disposeLocalHost: async () => {
           if (!loginDuringCleanup) return;
-          // The Host's login commit (codex-account-auth.ts): a new auth.json renamed into place.
           const next = `${byHost.authPath}.next`;
           fs.writeFileSync(next, JSON.stringify({ account: { email: 'fixture@example.test' },
             tokens: { access_token: 'fixture-token-2', account_id: 'fixture-workspace' } }), { mode: 0o600 });
@@ -468,10 +412,6 @@ describe('an invalidation superseded during its cleanup', () => {
   }
 });
 
-/**
- * The explicit disconnect (DesktopCodexAuthAdapter.logout; the Host's own adapter logout with its
- * own account service): the durable disconnect marker, auth.json kept, no prompt left behind.
- */
 describe('an explicit disconnect', () => {
   const settled = (view: Awaited<ReturnType<typeof desktopView>>) => ({
     authenticated: view.oauthBearer.authenticated, errorReason: view.oauthBearer.errorReason ?? null,
@@ -537,8 +477,6 @@ describe('an explicit disconnect', () => {
     expect(settled(afterHost)).toMatchObject({ authenticated: false, marker: { reason: 'user_disconnected' }, revoked: true });
   });
 
-  // The Host side logs in through a fake Codex CLI that is a sh script; the account service starts
-  // it without a shell, which Windows cannot do for a script. The desktop half needs no CLI.
   it.skipIf(process.platform === 'win32')('then a new login in Cindy: both read the new login, the disconnect marker stays as the suppression sentinel', async () => {
     const byDesktop = profile();
     const adapter = new DesktopCodexAuthAdapter();
@@ -549,8 +487,6 @@ describe('an explicit disconnect', () => {
     await expect(finishSuccessfulCodexLogin()).resolves.toMatchObject({ authenticated: true });
     const afterDesktop = await desktopView(byDesktop);
 
-    // The Host logs in through its account service, with a fake Codex CLI that writes a
-    // synthetic ChatGPT login into the staging CODEX_HOME it is given (no network).
     const byHost = profile();
     const claims = Buffer.from(JSON.stringify({ sub: 'fixture-subject', email: 'fixture@example.test' })).toString('base64url');
     const login = JSON.stringify({ tokens: { access_token: 'fixture-token-2', id_token: `e30.${claims}.sig`, account_id: 'fixture-workspace' } });
@@ -567,11 +503,6 @@ describe('an explicit disconnect', () => {
 });
 
 
-/**
- * The profile's auth.json already gone (an earlier invalidation removed it): the desktop does not
- * skip a late failure, it re-asserts the invalidation with the new reason and announces it, unless
- * a login in progress owns that gap (loginCleanupOwnsMissingCredential).
- */
 describe('a late failure after the profile login is gone', () => {
   for (const loginOpen of [false, true]) {
     it(loginOpen ? 'during a login: nothing changes on either side' : 're-asserts the invalidation on both sides', async () => {

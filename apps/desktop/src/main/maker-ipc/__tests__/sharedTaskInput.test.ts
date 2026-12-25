@@ -51,4 +51,48 @@ describe('sharedTask input uses the task Agent authority', () => {
     expect(() => assertSharedTaskQueueMutation({ ...capture, isCurrent: () => false }, 'task', 'input.edit', owned)).toThrow();
     expect(() => assertSharedTaskQueueMutation(undefined, 'task', 'input.edit', owned)).not.toThrow();
   });
+
+  it('preserves host-owned acp engine configuration on shared task input while stripping guest overrides', () => {
+    const acpTask = {
+      agentKind: 'acp' as const,
+      workingDir: 'host-acp-workdir',
+      model: 'gemini-2.5-pro',
+      providerId: 'acp-plugin:agy:agy',
+      effort: 'high',
+      permissionMode: 'ask',
+      agentDeviceId: 'device-remote-1',
+    };
+    const forgedGuestItem: AgentInputQueuedMessage = {
+      ...item,
+      createOpts: {
+        agentKind: 'claude-code',
+        workingDir: 'forged-dir',
+        model: 'forged-model',
+        providerId: 'forged-provider',
+        permissionMode: 'bypassPermissions',
+        vendorOptions: { extraDirs: ['private'] },
+      },
+      sourceDevice: { deviceId: 'forged', platform: 'mobile' },
+      sourcePlugin: { pluginId: 'forged' },
+    };
+
+    const stamped = stampSharedTaskInput(forgedGuestItem, capture, acpTask);
+    expect(stamped.createOpts).toEqual(acpTask);
+    expect(stamped.workingDir).toBe('host-acp-workdir');
+    expect(stamped.model).toBe('gemini-2.5-pro');
+    expect(stamped.effort).toBe('high');
+    expect(stamped.permissionMode).toBe('ask');
+    expect(stamped.sharedTaskAuthor).toEqual(author);
+    expect(stamped.userName).toBe('Guest');
+    expect(stamped).not.toHaveProperty('vendorOptions');
+    expect(stamped).not.toHaveProperty('sourceDevice');
+    expect(stamped).not.toHaveProperty('sourcePlugin');
+
+    expect(() =>
+      stampSharedTaskInput(forgedGuestItem, { ...capture, isCurrent: () => false }, acpTask),
+    ).toThrow(/PERMISSION_DENIED/);
+    expect(() =>
+      assertSharedTaskQueueMutation({ ...capture, isCurrent: () => false }, 'task', 'input.withdraw', stamped),
+    ).toThrow(/PERMISSION_DENIED/);
+  });
 });

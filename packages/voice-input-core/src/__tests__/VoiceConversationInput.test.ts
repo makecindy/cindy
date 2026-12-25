@@ -35,10 +35,6 @@ describe("continuous speech input", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  // Source: office-noise acceptance report. Successful-settlement diagnostics
-  // cannot explain a send that never happens. Exercise the real input with fake
-  // PCM/ASR and time: unit tier, no microphone, network or wall-clock waits.
-  // Measured: this file's 38 tests take 56ms in the focused core run.
   it("rate-limits blocked diagnostics during sustained noise without changing auto-send timing", async () => {
     const provider = new Provider();
     const emit = vi.fn();
@@ -68,7 +64,6 @@ describe("continuous speech input", () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(blockedDiagnostic).toHaveBeenCalledTimes(2);
     expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "utterance" }));
-    // Once sound actually stops, the same 1.25s acoustic pause still applies.
     input.appendAudio(pcm(0, 900));
     await vi.advanceTimersByTimeAsync(1_149);
     expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "utterance" }));
@@ -175,9 +170,6 @@ describe("continuous speech input", () => {
     await input.stop();
   });
 
-  // Regression: delayed final text used to restart the complete pause timer.
-  // Unit/fake time through the real input: provider audio offsets distinguish
-  // already-captured speech from ASR-only speech with no reliable timing.
   it("settles a delayed corrected final after text stability without restarting acoustic silence", async () => {
     const provider = new Provider();
     const emit = vi.fn();
@@ -205,7 +197,6 @@ describe("continuous speech input", () => {
     input.appendAudio(pcm(0, 900));
     provider.segment({ id: "soft", text: "hello", final: true, audioEndMs: 200 });
     await vi.advanceTimersByTimeAsync(350);
-    // Elapsed wall time alone is not proof the remaining captured audio is quiet.
     expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "utterance" }));
     input.appendAudio(pcm(0, 350));
     await vi.advanceTimersByTimeAsync(1);
@@ -289,7 +280,6 @@ describe("continuous speech input", () => {
     b.segment({ id: "same", text: "new turn", final: true, audioEndMs: 200 });
     a.segment({ id: "same", text: "stale", final: true, audioEndMs: 200 });
     await vi.advanceTimersByTimeAsync(350);
-    // The old provider's 5s of audio cannot satisfy the new provider's pause.
     expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "utterance" }));
     input.appendAudio(pcm(0, 350));
     await vi.advanceTimersByTimeAsync(1);
@@ -310,8 +300,6 @@ describe("continuous speech input", () => {
     provider.segment({ id: "soft", text: "first part", final: true });
     await vi.advanceTimersByTimeAsync(1_200);
     expect(events.some((event) => event.type === "utterance")).toBe(false);
-    // Continue within the thinking pause. Even a provider-finalized first part
-    // must remain in this utterance until the new activity has also settled.
     input.appendAudio(pcm(2000, 200));
     provider.segment({ id: "next", text: "second part", final: true });
     await vi.advanceTimersByTimeAsync(900);
@@ -336,10 +324,6 @@ describe("continuous speech input", () => {
     await input.stop();
   });
 
-  // #5718 review: existing soft-speech cases deliver a final, and timeout
-  // coverage manually finishes input. Unit/fake time through the production
-  // input: a partial without local VAD must time out after quiet, retaining text.
-  // Standalone file validation: 0.40s wall time.
   it("bounds finalization for ASR-only speech and preserves the partial", async () => {
     const provider = new Provider();
     const emit = vi.fn();
@@ -625,10 +609,6 @@ describe("continuous speech input", () => {
   });
 });
 
-// Real input + SpeakerGate, synthetic VAD/embedding only. Prior input tests
-// bypassed speaker verification: a rejected 200ms voice could interrupt or
-// reach ASR. Unit/fake-time cases also protect short onsets and delayed audio
-// from being mistaken for silence; no model downloads or microphone access.
 describe("speaker-filtered conversation input", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
@@ -794,8 +774,6 @@ describe("speaker-filtered conversation input", () => {
     release(pcm(2000, 200));
     provider.segment({ id: "first", text: "first", final: true, ...(timed ? { audioEndMs: 200 } : {}) });
     release(pcm(0, 900));
-    // The gate is still deciding the next voice. Wall-clock quiet alone would
-    // submit "first" while that voice is waiting for its speaker verdict.
     input.appendAudio(pcm(2000, 800));
     await vi.advanceTimersByTimeAsync(1_250);
     expect(emit).not.toHaveBeenCalledWith(

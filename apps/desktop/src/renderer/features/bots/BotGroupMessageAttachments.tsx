@@ -3,38 +3,195 @@ import {
   type AttachmentCollectionItem,
 } from '@/components/chat/AttachmentCollection';
 import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
-import { ImageGalleryContext } from '@/components/chat/ImageGalleryContext';
-/**
- * 群聊消息的附件（docs/product-rules/bot-group-chat.md §3.1），主群时间线与 Thread 共用。
- *
- * 和任务里用户消息的附件同一套呈现：图片是同款附件图（点开看图器，右键复制 / 定位），
- * 文件是同款 chip（文本预览或交系统应用，右键菜单）。服务器附件还没取到这台电脑时，
- * 在原位置显示「正在加载」或「暂时无法加载」，不让附件悄悄消失，也不把它写回正文。
- */
-import { useRef, useState } from 'react';
+import { ImageGalleryContext, type GalleryImage } from '@/components/chat/ImageGalleryContext';
+import { ImageLightbox } from '@/components/chat/ImageLightbox';
+import type { MarkdownInlineAttachmentInfo } from '@/components/chat/MarkdownRenderer';
+import { useChatSessionFile } from '@/components/chat/ChatSessionFileContext';
+import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ChatImageView } from '@/components/chat/ChatImageView';
 import { ImageMissingPlaceholder } from '@/components/chat/ImageMissingPlaceholder';
+import { openHtmlFileByPreference } from '@/components/chat/messageLinkActions';
+import { isBrowserOpenablePath } from '../../../shared/browserOpenableExts';
 import { TextLightbox } from '@/components/chat/lazyPreviewLightboxes';
 import { UserAttachmentChip } from '@/components/chat/UserAttachmentChip';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { Spinner } from '@/components/ui/spinner';
+import { Button } from '@/components/ui/button';
+import { SHARE_EXCLUDE_ATTR } from '@/lib/shareConversationImage';
+import {
+  isSafetyDowngradedAttachment,
+  saveChatAttachmentWithToasts,
+} from '@/lib/chatAttachmentSave';
+import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
+import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import type { BotGroupAttachment } from '../../../shared/botGroupChat';
 import {
   botGroupAttachmentRows,
+  type BotGroupAttachmentRow,
   type BotGroupAttachmentSlot,
   type BotGroupPendingSlot,
 } from './botGroupAttachments';
 
+function buildAttachmentPreviewCollections(
+  rows: readonly BotGroupAttachmentRow[],
+  untitled: string,
+  resolveAttachmentImage?: (attachment: BotGroupAttachment, url: string) => Promise<string>,
+) {
+  const slots = rows.flatMap((row) => (row.kind === 'picture' ? [row.slot] : row.slots));
+  const gallery: GalleryImage[] = slots.flatMap((slot): GalleryImage[] => slot.kind === 'image' ? [{
+    src: slot.url,
+    galleryId: slot.attachment.id,
+    resolveActionSource: resolveAttachmentImage && ((src) => resolveAttachmentImage(slot.attachment, src)),
+  }] : []);
+  const collection: AttachmentCollectionItem[] = slots.flatMap((slot): AttachmentCollectionItem[] =>
+    slot.kind === 'pending'
+      ? []
+      : [
+          {
+            id: slot.attachment.id,
+            name: slot.attachment.name || untitled,
+            source: slot.kind === 'image' ? slot.url : slot.path,
+            kind:
+              slot.kind === 'image'
+                ? 'image'
+                : attachmentPreviewKind(slot.attachment.name || slot.path),
+            media: slot.kind === 'image',
+          },
+        ],
+  );
+  return { slots, gallery, collection };
+}
+
+export function useBotGroupInlineAttachments({
+  attachments,
+  onRetryAttachment,
+  resolveAttachmentPath,
+  resolveAttachmentImage,
+}: {
+  attachments: readonly BotGroupAttachment[];
+  onRetryAttachment?: (attachment: BotGroupAttachment) => void;
+  resolveAttachmentPath?: (attachment: BotGroupAttachment, path: string) => Promise<string>;
+  resolveAttachmentImage?: (attachment: BotGroupAttachment, url: string) => Promise<string>;
+}) {
+  const { t } = useTranslation();
+  const sessionFileCtx = useChatSessionFile();
+  const untitled = t('bots.groupChat.files.untitled');
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const [preview, setPreview] = useState<
+    | { kind: 'image'; src: string; filename: string; attachment: BotGroupAttachment }
+    | { kind: 'text'; path: string; name: string }
+    | null
+  >(null);
+
+  const rows = useMemo(() => botGroupAttachmentRows(attachments), [attachments]);
+  const { slots, gallery, collection } = useMemo(
+    () => buildAttachmentPreviewCollections(rows, untitled, resolveAttachmentImage),
+    [rows, untitled, resolveAttachmentImage],
+  );
+  const slotById = useMemo(
+    () => new Map(slots.map((slot) => [slot.attachment.id, slot])),
+    [slots],
+  );
+
+  const resolveInlineAttachment = useCallback(
+    (attachmentId: string): MarkdownInlineAttachmentInfo | null => {
+      const slot = slotById.get(attachmentId);
+      if (!slot) return null;
+      return {
+        name: slot.attachment.name || untitled,
+        ...(slot.kind === 'pending' ? { state: slot.state } : {}),
+      };
+    },
+    [slotById, untitled],
+  );
+
+  const openInlineAttachment = useCallback(
+    (attachmentId: string, trigger: HTMLElement) => {
+      const slot = slotById.get(attachmentId);
+      if (!slot) return;
+      triggerRef.current = trigger;
+      if (slot.kind === 'pending') {
+        if (slot.state === 'unavailable') onRetryAttachment?.(slot.attachment);
+        return;
+      }
+      const name = slot.attachment.name || untitled;
+      if (slot.kind === 'image') {
+        setPreview({ kind: 'image', src: slot.url, filename: name, attachment: slot.attachment });
+        return;
+      }
+      void (async () => {
+        try {
+          const resolvedPath = resolveAttachmentPath
+            ? await resolveAttachmentPath(slot.attachment, slot.path)
+            : slot.path;
+          if (isSafetyDowngradedAttachment({ name, path: resolvedPath })) {
+            await saveChatAttachmentWithToasts(sessionFileCtx, { name, path: resolvedPath });
+            return;
+          }
+          if (isBrowserOpenablePath(name) && isBrowserOpenablePath(resolvedPath)) {
+            await openHtmlFileByPreference('', resolvedPath, t, undefined, 'external');
+            return;
+          }
+          if (await shouldOpenTextLightboxForOrigin(sessionFileCtx, resolvedPath)) {
+            setPreview({ kind: 'text', path: resolvedPath, name });
+          }
+        } catch {
+          toast.error(t('chat.markdownRenderer.openLinkFailed'));
+        }
+      })();
+    },
+    [onRetryAttachment, resolveAttachmentPath, sessionFileCtx, slotById, t, untitled],
+  );
+
+  const previewNode = preview ? (
+    <AttachmentCollectionContext.Provider value={collection}>
+      <ImageGalleryContext.Provider value={gallery}>
+        {preview.kind === 'image' ? (
+          <ImageLightbox
+            src={preview.src}
+            filename={preview.filename}
+            resolveOpeningSource={resolveAttachmentImage
+              ? () => resolveAttachmentImage(preview.attachment, preview.src)
+              : undefined}
+            enableGallery
+            onClose={() => setPreview(null)}
+          />
+        ) : (
+          <TextLightbox
+            filePath={preview.path}
+            fileName={preview.name}
+            triggerRef={triggerRef}
+            onClose={() => setPreview(null)}
+          />
+        )}
+      </ImageGalleryContext.Provider>
+    </AttachmentCollectionContext.Provider>
+  ) : null;
+
+  return {
+    resolveInlineAttachment: attachments.length > 0 ? resolveInlineAttachment : undefined,
+    openInlineAttachment: attachments.length > 0 ? openInlineAttachment : undefined,
+    previewNode,
+  };
+}
+
 export function BotGroupMessageAttachments({
   attachments,
   align,
+  onRetryAttachment,
+  resolveAttachmentPath,
+  recoverAttachmentImage,
+  resolveAttachmentImage,
 }: {
   attachments: readonly BotGroupAttachment[];
-  /** `end` under the user's own bubble; `start` beside an avatar. */
   align: 'start' | 'end';
+  onRetryAttachment?: (attachment: BotGroupAttachment) => void;
+  resolveAttachmentPath?: (attachment: BotGroupAttachment, path: string) => Promise<string>;
+  recoverAttachmentImage?: (attachment: BotGroupAttachment) => Promise<boolean>;
+  resolveAttachmentImage?: (attachment: BotGroupAttachment, url: string) => Promise<string>;
 }) {
   const { t } = useTranslation();
   const [textPreview, setTextPreview] = useState<{ path: string; name: string } | null>(null);
@@ -42,7 +199,6 @@ export function BotGroupMessageAttachments({
   const rows = botGroupAttachmentRows(attachments);
   if (rows.length === 0) return null;
   const untitled = t('bots.groupChat.files.untitled');
-  // Keyed by attachment id in the sent order: an arriving attachment replaces only its own slot.
   const renderSlot = (slot: BotGroupAttachmentSlot) => {
     const name = slot.attachment.name || untitled;
     if (slot.kind === 'image') {
@@ -52,6 +208,9 @@ export function BotGroupMessageAttachments({
           src={slot.url}
           filename={name}
           variant="user-attached"
+          recoverImage={slot.url.startsWith('xdt-file://local/') && recoverAttachmentImage
+            ? () => recoverAttachmentImage(slot.attachment) : undefined}
+          resolveImage={resolveAttachmentImage && (() => resolveAttachmentImage(slot.attachment, slot.url))}
         />
       );
     }
@@ -61,46 +220,35 @@ export function BotGroupMessageAttachments({
           key={slot.attachment.id}
           filename={name}
           status={slot.state}
+          onRetry={slot.state === 'unavailable' && onRetryAttachment ? () => onRetryAttachment(slot.attachment) : undefined}
           className="w-[280px] max-w-full"
         />
       ) : (
-        <PendingAttachmentChip key={slot.attachment.id} state={slot.state} name={name} />
+        <PendingAttachmentChip
+          key={slot.attachment.id}
+          state={slot.state}
+          name={name}
+          onRetry={slot.state === 'unavailable' && onRetryAttachment ? () => onRetryAttachment(slot.attachment) : undefined}
+        />
       );
     }
     return (
       <UserAttachmentChip
         key={slot.attachment.id}
         file={{ name, path: slot.path }}
-        onOpenTextPreview={(chip) => {
+        resolvePath={resolveAttachmentPath && (() => resolveAttachmentPath(slot.attachment, slot.path))}
+        onOpenTextPreview={(chip, path) => {
+          if (isBrowserOpenablePath(name) && isBrowserOpenablePath(path)) {
+            void openHtmlFileByPreference('', path, t, undefined, 'external');
+            return;
+          }
           chipRef.current = chip;
-          setTextPreview({ path: slot.path, name });
+          setTextPreview({ path, name });
         }}
       />
     );
   };
-  const gallery = rows
-    .flatMap((row) => (row.kind === 'picture' ? [row.slot] : row.slots))
-    .flatMap((slot) =>
-      slot.kind === 'image' ? [{ src: slot.url, galleryId: slot.attachment.id }] : [],
-    );
-  const collection: AttachmentCollectionItem[] = rows
-    .flatMap((row) => (row.kind === 'picture' ? [row.slot] : row.slots))
-    .flatMap((slot): AttachmentCollectionItem[] =>
-      slot.kind === 'pending'
-        ? []
-        : [
-            {
-              id: slot.attachment.id,
-              name: slot.attachment.name || untitled,
-              source: slot.kind === 'image' ? slot.url : slot.path,
-              kind:
-                slot.kind === 'image'
-                  ? 'image'
-                  : attachmentPreviewKind(slot.attachment.name || slot.path),
-              media: slot.kind === 'image',
-            },
-          ],
-    );
+  const { gallery, collection } = buildAttachmentPreviewCollections(rows, untitled, resolveAttachmentImage);
   return (
     <AttachmentCollectionContext.Provider value={collection}>
       <ImageGalleryContext.Provider value={gallery}>
@@ -140,19 +288,22 @@ export function BotGroupMessageAttachments({
   );
 }
 
-/** A file that is not on this computer yet: the same chip shape, not openable, with its state. */
 function PendingAttachmentChip({
   state,
   name,
+  onRetry,
 }: {
   state: BotGroupPendingSlot['state'];
   name: string;
+  onRetry?: () => void;
 }) {
   const { t } = useTranslation();
+  const statusId = useId();
   const loading = state === 'loading';
   const status = t(loading ? 'bots.groupChat.files.loading' : 'bots.groupChat.files.unavailable');
-  return (
+  const chip = (
     <span
+      id={statusId}
       role="status"
       aria-label={`${name}, ${status}`}
       title={`${name}, ${status}`}
@@ -168,11 +319,33 @@ function PendingAttachmentChip({
       ) : (
         <FileTypeIcon name={name} size={14} className="shrink-0" />
       )}
-      {/* 名字先让出宽度；窄气泡里较长的状态译文（西语、法语等）也可省略，完整内容在 title 里。 */}
       <span className="min-w-0 shrink-[3] truncate">{name}</span>
       <span aria-hidden="true" className="min-w-0 truncate font-normal text-[var(--text-tertiary)]">
         {status}
       </span>
+    </span>
+  );
+  if (!onRetry) return chip;
+  return (
+    <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+      {chip}
+      <Button
+        {...{ [SHARE_EXCLUDE_ATTR]: '' }}
+        type="button"
+        variant="secondary"
+        size="sm"
+        aria-describedby={statusId}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+        }}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onRetry();
+        }}
+      >
+        {t('commonUi.retry')}
+      </Button>
     </span>
   );
 }

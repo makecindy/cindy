@@ -2,6 +2,8 @@
 declare module 'js-yaml' {
   const yaml: {
     load(input: string): unknown;
+    loadAll(input: string, iterator: (document: unknown) => void, options?: { schema?: object }): void;
+    JSON_SCHEMA: object;
     dump(obj: unknown): string;
   };
   export default yaml;

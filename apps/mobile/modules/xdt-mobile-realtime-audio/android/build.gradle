@@ -1,0 +1,19 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.xdtmaker.realtimeaudio'
+version = '0.1.0'
+
+android {
+  namespace 'com.xdtmaker.realtimeaudio'
+  defaultConfig {
+    minSdkVersion 24
+  }
+}
+
+dependencies {
+  testImplementation 'junit:junit:4.13.2'
+  testImplementation 'io.mockk:mockk:1.14.9'
+}

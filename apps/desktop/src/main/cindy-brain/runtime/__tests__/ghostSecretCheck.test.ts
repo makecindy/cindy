@@ -22,6 +22,23 @@ describe('settings-only credential check', () => {
     expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ apiKey: value });
     expect(fetch.mock.calls.every(([, init]) => init.redirect === 'manual')).toBe(true);
   });
+  it('injects only the declared headers whose hosts cover the check endpoint', async () => {
+    const multi: GhostSecretDecl = {
+      ...secret,
+      exchange: undefined,
+      inject: [
+        { header: 'Authorization', format: 'Bearer {value}', hosts: ['mcp.example.com'] },
+        { header: 'X-Api-Token', format: '{value}', hosts: ['api.example.com'] },
+        { header: 'X-Any-Host', format: 'key {value}' },
+      ],
+    };
+    const fetch = vi.fn().mockResolvedValueOnce(ok({ status: 'active' }));
+    expect(await checkGhostSecret({ instanceKey: 'isolated-multi', secret: multi, value, isCurrent: () => true, fetch }))
+      .toEqual({ status: 200, body: '{"valid":true}' });
+    expect(fetch.mock.calls[0][1].headers).toEqual({
+      'Content-Type': 'application/json', 'X-Api-Token': value, 'X-Any-Host': `key ${value}`,
+    });
+  });
   it('escapes quotes, slashes and replacement characters in both request bodies', async () => {
     const candidate = 'fake-"\\-$&-key';
     const fetch = vi.fn().mockResolvedValueOnce(ok({ session: 'fake-token' })).mockResolvedValueOnce(ok({ status: 'invalid' }));
@@ -96,8 +113,6 @@ describe('credential check protocol', () => {
     expect(checkSecret).toHaveBeenCalledWith('api_key', value);
     expect(vault.store).not.toHaveBeenCalled(); expect(vault.remove).not.toHaveBeenCalled();
   });
-  // Exercise the HTTP entry and real projection: short credentials can coincide with
-  // locally generated JSON without reflecting any upstream credential field.
   it.each([['true', 'fake-token'], ['fake-key', '2033']])('accepts a valid projection with candidate %s and token %s', async (candidate, token) => {
     const fetch = vi.fn().mockResolvedValueOnce(ok({ session: token }))
       .mockResolvedValueOnce(ok({ status: 'active', expiresAtMs: 2000000000000, private: candidate }));

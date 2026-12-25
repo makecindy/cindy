@@ -37,8 +37,6 @@ describe('imported group runtime notices', () => {
   });
 });
 
-// Unit: host capability notices share the timeline but must not let human cards
-// impersonate a host result or transport unknown/raw diagnostics.
 describe('non-terminal group capability notices', () => {
   const content = [buildBotGroupCapabilityNotice('ATTACHMENTS_UNAVAILABLE', 'public fallback')];
   it('round-trips only a public category from one companion-authored card', () => {

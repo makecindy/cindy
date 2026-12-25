@@ -22,7 +22,6 @@ describe('isQuotaExhaustedErrorMessage', () => {
     expect(isQuotaExhaustedErrorMessage('fetch failed: ECONNREFUSED')).toBe(false);
     expect(isQuotaExhaustedErrorMessage('Selected model is at capacity.')).toBe(false);
     expect(isQuotaExhaustedErrorMessage('401 Unauthorized')).toBe(false);
-    // 402 必须是独立数字,不能被 token 数、耗时之类的数字串误命中。
     expect(isQuotaExhaustedErrorMessage('used 4021 tokens')).toBe(false);
   });
 

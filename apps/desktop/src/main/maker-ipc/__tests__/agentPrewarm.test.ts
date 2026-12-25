@@ -1,22 +1,33 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  AGENT_PREWARM_MAX_WARM,
+  AGENT_PREWARM_MAX_WARM_CAP,
   createAgentPrewarmer,
   isAgentPrewarmEligible,
+  resolveAgentPrewarmMaxWarm,
   type AgentPrewarmDeps,
   type AgentPrewarmSessionRow,
 } from '../agentPrewarm.js';
 
-function harness(maxWarm = 2) {
+const GIB = 1024 * 1024 * 1024;
+
+function harness(opts: { maxWarm?: number; totalMemBytes?: number } = { maxWarm: 2 }) {
   const timers = new Map<number, () => void>();
   let nextTimer = 0;
-  const start = vi.fn<AgentPrewarmDeps['start']>(async () => true);
   const closeIfUnused = vi.fn<AgentPrewarmDeps['closeIfUnused']>(async () => {});
+  const info = vi.fn();
+  const warn = vi.fn();
+  const liveRuntimes = new Set<string>();
   const closedRuntimes = new Set<string>();
+  const start = vi.fn<AgentPrewarmDeps['start']>(async (sessionId) => {
+    liveRuntimes.add(sessionId);
+    return true;
+  });
   const prewarmer = createAgentPrewarmer(
     {
       start,
-      isLive: (sessionId) => !closedRuntimes.has(sessionId),
+      isLive: (sessionId) => liveRuntimes.has(sessionId) && !closedRuntimes.has(sessionId),
       closeIfUnused,
       setTimer: (fn) => {
         const id = ++nextTimer;
@@ -24,31 +35,115 @@ function harness(maxWarm = 2) {
         return id;
       },
       clearTimer: (id) => timers.delete(id as number),
-      log: { info: vi.fn(), warn: vi.fn() },
+      log: { info, warn },
     },
-    { maxWarm, idleMs: 1_000 },
+    { ...opts, idleMs: 1_000 },
   );
   const fireAll = () => {
     const pending = [...timers.values()];
     timers.clear();
     for (const fn of pending) fn();
   };
-  return { prewarmer, start, closeIfUnused, fireAll, timers, closedRuntimes };
+  return { prewarmer, start, closeIfUnused, fireAll, timers, liveRuntimes, closedRuntimes, info, warn };
 }
 
+describe('resolveAgentPrewarmMaxWarm', () => {
+  it.each([
+    { label: '8 GiB laptop', bytes: 8 * GIB, expected: 2 },
+    { label: '16 GiB Windows with iGPU reservation', bytes: 15.2 * GIB, expected: 2 },
+    { label: '16 GiB Mac', bytes: 16 * GIB, expected: 2 },
+    { label: '18 GiB Mac', bytes: 18 * GIB, expected: 2 },
+    { label: '24 GiB Windows with iGPU reservation', bytes: 23.2 * GIB, expected: 3 },
+    { label: '24 GiB Mac', bytes: 24 * GIB, expected: 3 },
+    { label: '32 GiB Windows with iGPU reservation', bytes: 31.4 * GIB, expected: 3 },
+    { label: '32 GiB Mac', bytes: 32 * GIB, expected: 3 },
+    { label: '36 GiB Mac', bytes: 36 * GIB, expected: 3 },
+    { label: '48 GiB Windows with iGPU reservation', bytes: 47 * GIB, expected: 4 },
+    { label: '48 GiB Mac', bytes: 48 * GIB, expected: 4 },
+    { label: '64 GiB workstation', bytes: 64 * GIB, expected: 4 },
+    { label: '128 GiB workstation capped at 4', bytes: 128 * GIB, expected: AGENT_PREWARM_MAX_WARM_CAP },
+  ])('maps $label to maxWarm=$expected', ({ bytes, expected }) => {
+    expect(resolveAgentPrewarmMaxWarm(bytes)).toBe(expected);
+  });
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'falls back to baseline cap for invalid memory %s',
+    (bytes) => {
+      expect(resolveAgentPrewarmMaxWarm(bytes)).toBe(AGENT_PREWARM_MAX_WARM);
+    },
+  );
+});
+
 describe('Agent prewarm lifecycle', () => {
-  it('keeps at most the newest unused runtimes and closes the oldest', async () => {
-    const { prewarmer, closeIfUnused } = harness(2);
+  it('keeps at most the newest unused runtimes and closes the oldest on 16 GiB tier', async () => {
+    const { prewarmer, closeIfUnused, info } = harness({ totalMemBytes: 16 * GIB });
+    expect(prewarmer.maxWarm()).toBe(2);
     for (const id of ['a', 'b', 'c']) await prewarmer.request(id, {});
     expect(prewarmer.warmSessionIds()).toEqual(['b', 'c']);
     expect(closeIfUnused.mock.calls.map(([id]) => id)).toEqual(['a']);
+    expect(info).toHaveBeenCalledWith('agent prewarm started', { sessionId: 'a', warm: 1, maxWarm: 2 });
+  });
+
+  it('scales warm pool to 3 on 24-36 GiB hosts without evicting the 3rd task', async () => {
+    const { prewarmer, closeIfUnused } = harness({ totalMemBytes: 32 * GIB });
+    expect(prewarmer.maxWarm()).toBe(3);
+    for (const id of ['a', 'b', 'c']) await prewarmer.request(id, {});
+    expect(prewarmer.warmSessionIds()).toEqual(['a', 'b', 'c']);
+    expect(closeIfUnused).not.toHaveBeenCalled();
+
+    await prewarmer.request('d', {});
+    expect(prewarmer.warmSessionIds()).toEqual(['b', 'c', 'd']);
+    expect(closeIfUnused.mock.calls.map(([id]) => id)).toEqual(['a']);
+  });
+
+  it('scales warm pool to 4 on >=48 GiB hosts and caps at 4', async () => {
+    const { prewarmer, closeIfUnused } = harness({ totalMemBytes: 64 * GIB });
+    expect(prewarmer.maxWarm()).toBe(4);
+    for (const id of ['a', 'b', 'c', 'd']) await prewarmer.request(id, {});
+    expect(prewarmer.warmSessionIds()).toEqual(['a', 'b', 'c', 'd']);
+    expect(closeIfUnused).not.toHaveBeenCalled();
+
+    await prewarmer.request('e', {});
+    expect(prewarmer.warmSessionIds()).toEqual(['b', 'c', 'd', 'e']);
+    expect(closeIfUnused.mock.calls.map(([id]) => id)).toEqual(['a']);
+  });
+
+  it('promotes a revisited warm session to MRU so the truly oldest session is evicted', async () => {
+    const { prewarmer, closeIfUnused, start } = harness({ totalMemBytes: 32 * GIB });
+    for (const id of ['a', 'b', 'c']) await prewarmer.request(id, {});
+    await expect(prewarmer.request('a', {})).resolves.toBe('warm');
+    expect(start).toHaveBeenCalledTimes(3);
+    expect(prewarmer.warmSessionIds()).toEqual(['b', 'c', 'a']);
+
+    await prewarmer.request('d', {});
+    expect(prewarmer.warmSessionIds()).toEqual(['c', 'a', 'd']);
+    expect(closeIfUnused.mock.calls.map(([id]) => id)).toEqual(['b']);
+  });
+
+  it('frees a warm pool slot when a prewarmed session is taken over by send', async () => {
+    const { prewarmer, closeIfUnused } = harness({ totalMemBytes: 32 * GIB });
+    for (const id of ['a', 'b', 'c']) await prewarmer.request(id, {});
+    prewarmer.markUsed('a');
+    await prewarmer.request('d', {});
+    expect(prewarmer.warmSessionIds()).toEqual(['b', 'c', 'd']);
+    expect(closeIfUnused).not.toHaveBeenCalled();
+  });
+
+  it('does not evict the warm pool for a live session outside the pool', async () => {
+    const { prewarmer, closeIfUnused } = harness({ totalMemBytes: 32 * GIB });
+    for (const id of ['a', 'b', 'c']) await prewarmer.request(id, {});
+    prewarmer.markUsed('a');
+    await prewarmer.request('d', {});
+
+    await expect(prewarmer.request('a', {})).resolves.toBe('warm');
+    expect(prewarmer.warmSessionIds()).toEqual(['b', 'c', 'd']);
+    expect(closeIfUnused).not.toHaveBeenCalled();
   });
 
   it('closes an unused runtime after the idle window but never one a send has used', async () => {
     const { prewarmer, closeIfUnused, fireAll, start } = harness();
     await prewarmer.request('idle', {});
     await prewarmer.request('used', {});
-    // Typing again in a warm task only extends its window; it does not start twice.
     await expect(prewarmer.request('idle', {})).resolves.toBe('warm');
     prewarmer.markUsed('used');
     fireAll();
@@ -61,7 +156,6 @@ describe('Agent prewarm lifecycle', () => {
   it('starts again when the warm runtime was closed by a settings change, without closing anything', async () => {
     const { prewarmer, start, closeIfUnused, closedRuntimes } = harness();
     await prewarmer.request('a', {});
-    // e.g. the user switched model: the runtime switch closed the old runtime.
     closedRuntimes.add('a');
     const next = prewarmer.request('a', { model: 'new' });
     closedRuntimes.delete('a');
@@ -81,6 +175,20 @@ describe('Agent prewarm lifecycle', () => {
     expect(prewarmer.warmSessionIds()).toEqual([]);
     expect(timers.size).toBe(0);
   });
+
+  it('deduplicates concurrent prewarm requests for the same session', async () => {
+    const { prewarmer, start } = harness({ totalMemBytes: 32 * GIB });
+    let finish!: (started: boolean) => void;
+    start.mockImplementationOnce(() => new Promise<boolean>((resolve) => (finish = resolve)));
+    const first = prewarmer.request('same', {});
+    const second = prewarmer.request('same', {});
+    expect(second).toBe(first);
+    expect(start).toHaveBeenCalledTimes(1);
+    finish(true);
+    await expect(first).resolves.toBe('started');
+    expect(prewarmer.warmSessionIds()).toEqual(['same']);
+  });
+
   it('does not hand a runtime to idle reclaim when a send took it over while it was starting', async () => {
     const { prewarmer, closeIfUnused, fireAll, start, timers } = harness();
     let finishStart!: (started: boolean) => void;
@@ -94,23 +202,32 @@ describe('Agent prewarm lifecycle', () => {
     fireAll();
     await Promise.resolve();
     expect(closeIfUnused).not.toHaveBeenCalled();
-    // A later prewarm of the same task starts tracking normally again.
     await prewarmer.request('racing', {});
     expect(prewarmer.warmSessionIds()).toEqual(['racing']);
   });
-  it('counts runtimes that are still starting against the cap', async () => {
-    const { prewarmer, start } = harness(2);
+
+  it('counts runtimes that are still starting against the dynamic cap', async () => {
+    const { prewarmer, start } = harness({ totalMemBytes: 32 * GIB });
     const finish: Array<(started: boolean) => void> = [];
     start.mockImplementation(() => new Promise<boolean>((resolve) => finish.push(resolve)));
-    const outcomes = ['a', 'b', 'c', 'd'].map((id) => prewarmer.request(id, {}));
-    // Only two may be launched at once; the rest are skipped, not queued behind them.
-    expect(start).toHaveBeenCalledTimes(2);
-    await expect(outcomes[2]).resolves.toBe('skipped');
+    const outcomes = ['a', 'b', 'c', 'd', 'e'].map((id) => prewarmer.request(id, {}));
+    expect(start).toHaveBeenCalledTimes(3);
     await expect(outcomes[3]).resolves.toBe('skipped');
+    await expect(outcomes[4]).resolves.toBe('skipped');
     finish.forEach((resolve) => resolve(true));
     await Promise.all(outcomes);
-    expect(prewarmer.warmSessionIds()).toEqual(['a', 'b']);
+    expect(prewarmer.warmSessionIds()).toEqual(['a', 'b', 'c']);
   });
+
+  it('clears all tracked warm timers on reset', async () => {
+    const { prewarmer, timers } = harness({ totalMemBytes: 32 * GIB });
+    for (const id of ['a', 'b', 'c']) await prewarmer.request(id, {});
+    expect(timers.size).toBe(3);
+    prewarmer.reset();
+    expect(prewarmer.warmSessionIds()).toEqual([]);
+    expect(timers.size).toBe(0);
+  });
+
   describe('eligibility', () => {
     const row = (patch: Partial<AgentPrewarmSessionRow> = {}): AgentPrewarmSessionRow => ({
       status: 'active',
@@ -122,13 +239,24 @@ describe('Agent prewarm lifecycle', () => {
       ...patch,
     });
 
-    it('prewarms an ordinary local task whether or not it has been sent in yet', () => {
-      expect(isAgentPrewarmEligible(row())).toBe(true);
+    it.each([
+      { source: 'desktop' },
+      { source: 'user' },
+      { source: 'plugin' },
+      { source: 'side-chat' },
+      { source: null },
+      { orcaRole: 'lead' },
+    ])('prewarms eligible local session %o', (patch) => {
+      expect(isAgentPrewarmEligible(row(patch))).toBe(true);
     });
 
     it.each([
       { status: 'archived' },
+      { status: 'deleted' },
       { source: 'scheduler' },
+      { source: 'bot' },
+      { source: 'review' },
+      { source: 'plugin-page' },
       { workingDir: null },
       { remoteHostId: 'ssh-1' },
       { agentDeviceId: 'other-computer' },
@@ -141,6 +269,7 @@ describe('Agent prewarm lifecycle', () => {
       expect(isAgentPrewarmEligible(undefined)).toBe(false);
     });
   });
+
   it('lets a send that arrives while the close is queued keep the runtime', async () => {
     const { prewarmer, closeIfUnused, fireAll } = harness();
     let stillUnused!: () => boolean;
@@ -150,7 +279,6 @@ describe('Agent prewarm lifecycle', () => {
     await prewarmer.request('racing', {});
     fireAll();
     await Promise.resolve();
-    // The idle close is queued behind the send lock; the send marks the runtime used first.
     expect(stillUnused()).toBe(true);
     prewarmer.markUsed('racing');
     expect(stillUnused()).toBe(false);

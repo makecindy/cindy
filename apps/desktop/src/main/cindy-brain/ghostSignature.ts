@@ -1,15 +1,3 @@
-/**
- * ghostSignature — .cindy 发布者签名与 Cindy 审核签名的纯 Node 验证器。
- *
- * 签名文件位于包根 `cindy-signatures.json`，不参与内容哈希；它里面的 statement
- * 列出其它每个文件的 sha256/字节数。发布者签 statement + 自身显示名/公钥，
- * 审核方再签完整发布者声明，因此任何文件、版本、名称、公钥或签名被改都会验不过。
- *
- * 发布者公钥随包只能证明“这个版本和同一把私钥来自一处”，不能自己证明现实
- * 身份。只有 key 命中 Cindy 下发/随包的信任表才叫“发布者已验证”；Cindy 审核
- * key 命中且审核签名有效才叫“该准确版本已审核”。
- */
-
 import crypto from 'node:crypto';
 
 import JSZip from 'jszip';
@@ -31,7 +19,6 @@ const MAX_SIGNED_CONTENT_BYTES = 256 * 1024 * 1024;
 
 export interface GhostTrustedKey {
   name: string;
-  /** Ed25519 SubjectPublicKeyInfo DER，base64。 */
   publicKey: string;
 }
 
@@ -68,7 +55,6 @@ export type GhostSignatureVerification =
   | { ok: true; trust: GhostTrustInfo; document?: GhostSignatureDocument }
   | { ok: false; reason: string };
 
-/** Deterministic JSON: object keys sorted lexicographically at all depths. */
 function canonicalJson(value: unknown): string {
   return JSON.stringify(value, (_key, v) => {
     if (v && typeof v === 'object' && !Array.isArray(v)) {
@@ -131,7 +117,6 @@ async function buildStatement(
   };
 }
 
-/** 对 zip 条目做流式哈希；超上限立刻停流，不把大文件整体放进内存。 */
 async function hashZipEntry(
   entry: JSZip.JSZipObject,
   remainingBytes: number,
@@ -150,7 +135,6 @@ async function hashZipEntry(
   return { sha256: hash.digest('hex'), bytes };
 }
 
-/** 只用于签名小 JSON；超过 64KB 时立刻停止解压。 */
 async function readSignatureText(entry: JSZip.JSZipObject): Promise<string> {
   const chunks: Buffer[] = [];
   let bytes = 0;
@@ -165,7 +149,6 @@ async function readSignatureText(entry: JSZip.JSZipObject): Promise<string> {
   return Buffer.concat(chunks, bytes).toString('utf8');
 }
 
-/** 把 JSZip 的 Node 流收成 Promise，并在消费回调失败时停止继续处理。 */
 async function consumeZipEntry(
   entry: JSZip.JSZipObject,
   onChunk: (chunk: Buffer, stream: NodeJS.ReadableStream & { destroy(): void }) => void,
@@ -272,7 +255,6 @@ function reviewPayload(doc: GhostSignatureDocument): Buffer {
   );
 }
 
-/** 发布者签名同时锁住显示名和公钥身份，避免只改 UI 名称而文件验签仍通过。 */
 function publisherPayload(
   statement: GhostSignatureStatement,
   publisher: Omit<GhostSignatureDocument['publisher'], 'signature'>,
@@ -280,7 +262,6 @@ function publisherPayload(
   return Buffer.from(canonicalJson({ statement, publisher }));
 }
 
-/** 验证 zip 中的签名；无签名合法但等级为 unverified，坏签名直接拒装。 */
 export async function verifyGhostZipSignatures(
   zip: JSZip,
   prefix: string,
@@ -398,18 +379,12 @@ export interface SignGhostPackageOptions {
   privateKey: crypto.KeyLike;
 }
 
-/**
- * Signing and review regenerate the ZIP central directory. Pin sanitized UNIX
- * modes first so those pipeline steps do not erase Forge/export executable
- * bits or propagate special/file-type bits from an untrusted input package.
- */
 function preserveSafeUnixPermissionsForRepack(zip: JSZip): void {
   for (const entry of Object.values(zip.files)) {
     entry.unixPermissions = unixPermissionsForRepackedEntry(entry.unixPermissions, entry.dir);
   }
 }
 
-/** 发布流水线使用：给一个未签名/重签的 .cindy Buffer 添加 Ed25519 发布者签名。 */
 export async function signGhostPackage(
   packageBuffer: Buffer,
   options: SignGhostPackageOptions,
@@ -455,7 +430,6 @@ export interface ReviewGhostPackageOptions {
   reviewerPrivateKey: crypto.KeyLike;
 }
 
-/** Cindy 审核流水线使用：在发布者签名已存在且有效的准确包上追加审核签名。 */
 export async function reviewGhostPackage(
   packageBuffer: Buffer,
   options: ReviewGhostPackageOptions,

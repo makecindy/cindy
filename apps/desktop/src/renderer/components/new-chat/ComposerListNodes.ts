@@ -1,11 +1,3 @@
-/**
- * Structured list nodes for the chat composer.
- *
- * The composer stores list structure in its ProseMirror document and only
- * turns it back into Markdown at send time. This keeps wrapping, nested
- * items, and inline atoms in one layout tree instead of estimating marker
- * widths with decorations.
- */
 import { InputRule, Node, mergeAttributes, wrappingInputRule, type NodeConfig } from '@tiptap/core';
 import { Fragment, NodeRange, Slice, type Node as PMNode, type NodeType } from '@tiptap/pm/model';
 import { liftListItem, sinkListItem, splitListItem } from '@tiptap/pm/schema-list';
@@ -14,13 +6,11 @@ import { canJoin, ReplaceAroundStep } from '@tiptap/pm/transform';
 import type { EditorView } from '@tiptap/pm/view';
 import type { ComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { applyListContinuation } from '@/lib/composerListContinuation';
+import { composerDocumentContainsList, plainTextToComposerDocument } from '@/lib/composerListDocument';
 import { hasUserVisibleText } from '../../../shared/visibleText';
 
 const BULLET_MARKER_RE = /^([-+*•])([ \t]+)$/;
 const ORDERED_MARKER_RE = /^([1-9]\d{0,8})([.)])([ \t]+)$/;
-// The ideographic comma needs no trailing separator, so the ordinal itself is
-// the only thing telling a list marker from an ID in running text. Ordinals
-// stop at 99; longer digit runs stay editable text.
 const CJK_ORDERED_MARKER_RE = /^([1-9]\d{0,1})(、)$/;
 
 type BulletMarker = '-' | '+' | '*' | '•';
@@ -102,8 +92,6 @@ function plainListParagraphMarker(text: string): PlainListParagraphMarker | null
       attrs: { start: Number(ordered[1]), marker: ordered[2], separator: ordered[3] },
     };
   }
-  // Non-Markdown CJK ordinals are never promoted here: paste, IME and
-  // dictation land here with text the user did not type as a list marker.
   return null;
 }
 
@@ -147,33 +135,23 @@ function hardBreakListInputRule(
       if (paragraphOffsetIsInsideFence(paragraph, markerOffset)) return null;
       if (documentFenceStateBefore(state.doc, $markerStart.before(1))) return null;
 
-      const before = paragraph.content.cut(0, markerOffset - hardBreak.nodeSize);
-      const markerEnd = range.to - paragraphStart;
-      const followingBreak = followingHardBreakOffset(paragraph, markerEnd);
-      const itemContent = paragraph.content.cut(markerEnd, followingBreak);
-      const paragraphType = state.schema.nodes.paragraph;
+      const followingBreak = followingHardBreakOffset(paragraph, range.to - paragraphStart);
       const itemType = state.schema.nodes.listItem;
-      if (!paragraphType || !itemType) return null;
+      if (!itemType) return null;
 
-      const leadingParagraph = paragraph.type.create(paragraph.attrs, before, paragraph.marks);
-      const listParagraph = paragraph.type.create(paragraph.attrs, itemContent, paragraph.marks);
-      const list = type.create(
-        (match.data?.attributes as Record<string, unknown> | undefined) ?? {},
-        itemType.create(null, listParagraph),
-      );
-      const paragraphPosition = $markerStart.before(1);
-      const blocks = [leadingParagraph, list];
+      const tr = state.tr;
       if (followingBreak !== undefined) {
-        const rest = paragraph.content.cut(followingBreak + 1);
-        blocks.push(paragraph.copy(rest));
+        const nextLine = paragraphStart + followingBreak;
+        tr.delete(nextLine, nextLine + 1).split(nextLine);
       }
-      const tr = state.tr.replaceWith(
-        paragraphPosition,
-        paragraphPosition + paragraph.nodeSize,
-        Fragment.fromArray(blocks),
-      );
-      const listPosition = paragraphPosition + leadingParagraph.nodeSize;
-      tr.setSelection(TextSelection.create(tr.doc, listPosition + 3));
+      const breakPosition = range.from - hardBreak.nodeSize;
+      tr.delete(breakPosition, range.to).split(breakPosition);
+      const $item = tr.doc.resolve(breakPosition + 2);
+      tr.wrap(new NodeRange($item, $item, 0), [
+        { type, attrs: match.data?.attributes },
+        { type: itemType },
+      ]);
+      tr.setSelection(TextSelection.create(tr.doc, $item.pos + 2));
     },
   });
 }
@@ -198,7 +176,6 @@ function fenceAwareWrappingInputRule(
           $markerStart.parent,
           props.range.to - paragraphStart,
         );
-        // Wrap only the row containing the marker, even on the paragraph's first row.
         if (followingBreak !== undefined) {
           const position = paragraphStart + followingBreak;
           const tr = props.state.tr.delete(position, position + 1).split(position);
@@ -386,14 +363,6 @@ function selectedListItemIsEmpty(view: EditorView, depth: number): boolean {
   );
 }
 
-/**
- * liftListItem for the composer schema. The composer's listItem is in the
- * `block` group, so prosemirror-schema-list's liftTarget stops at the parent
- * item and leaves a nested item directly inside it — a shape the Markdown
- * serializer skips, dropping the item's text on send. Nested items therefore
- * lift into the outer list explicitly; top-level items keep the library's
- * lift-out-of-list behavior.
- */
 function liftComposerListItem(view: EditorView, itemType: NodeType): boolean {
   const { state } = view;
   const { $from, $to } = state.selection;
@@ -406,14 +375,11 @@ function liftComposerListItem(view: EditorView, itemType: NodeType): boolean {
     return liftListItem(itemType)(state, view.dispatch);
   }
 
-  // Same steps as prosemirror-schema-list's liftToOuterList, with the outer
-  // list (two levels above the nested list) as the explicit target.
   const tr = state.tr;
   const outerListDepth = range.depth - 2;
   const end = range.end;
   const endOfList = range.$to.end(range.depth);
   if (end < endOfList) {
-    // Later siblings become children of the last lifted item.
     tr.step(
       new ReplaceAroundStep(
         end - 1,
@@ -486,12 +452,6 @@ function backspaceAfterStructuredList(view: EditorView): boolean {
   return true;
 }
 
-/**
- * Continue a structured list on the composer's explicit newline shortcuts.
- * An empty item exits the list; a non-empty item becomes two sibling items.
- * Markdown task prefixes remain editable text, with new items reset to
- * unchecked state.
- */
 export function handleStructuredListBreak(view: EditorView): boolean {
   const { state } = view;
   const itemType = state.schema.nodes.listItem;
@@ -516,24 +476,27 @@ export function handleStructuredListBreak(view: EditorView): boolean {
   return split;
 }
 
-/** Handle list editing only for newline keys; leave sending and IME to the caller. */
 export function handleComposerListEnter(
   view: EditorView,
   event: KeyboardEvent,
   preference: ComposerSendShortcutPreference,
+  multiline = false,
 ): boolean {
   if (
     event.key !== 'Enter' ||
     event.metaKey ||
     event.ctrlKey ||
     event.isComposing ||
-    !(event.shiftKey || event.altKey || preference === 'modifier-enter')
+    !(
+      event.shiftKey ||
+      event.altKey ||
+      preference === 'modifier-enter' ||
+      (preference === 'smart' && multiline)
+    )
   ) return false;
 
   const { $from } = view.state.selection;
   if ($from.parent.type.spec.code) return false;
-  // Fenced code remains plain text in the composer. Do not turn a code line
-  // that happens to start with a list marker into a new list item.
   if (
     $from.depth === 1 &&
     scanFenceState(
@@ -553,12 +516,6 @@ function listItemAncestorCount($pos: EditorState['selection']['$from']): number 
   return count;
 }
 
-/**
- * Tab / Shift+Tab change the nesting level of structured list items, like an
- * outliner. While the selection is in a list these keys belong to the list:
- * Tab on the first item and Shift+Tab on a top-level item stay put instead of
- * moving focus away or falling through to the permission-mode shortcut.
- */
 export function handleComposerListTab(view: EditorView, event: KeyboardEvent): boolean {
   if (
     event.key !== 'Tab' ||
@@ -572,8 +529,6 @@ export function handleComposerListTab(view: EditorView, event: KeyboardEvent): b
 
   const { $from, $to } = view.state.selection;
   if (event.shiftKey) {
-    // Lifting a top-level item would move it out of the list; only nested
-    // items move one level up.
     const nested = listItemAncestorCount($from) > 1 && listItemAncestorCount($to) > 1;
     if (nested) liftComposerListItem(view, itemType);
   } else {
@@ -582,7 +537,6 @@ export function handleComposerListTab(view: EditorView, event: KeyboardEvent): b
   return true;
 }
 
-/** Exit an empty structured item with one Backspace, matching plain-list input. */
 export function handleStructuredListBackspace(view: EditorView): boolean {
   const { state } = view;
   if (backspaceAfterStructuredList(view)) return true;
@@ -610,15 +564,6 @@ export function handleStructuredListBackspace(view: EditorView): boolean {
   return liftEmptyStructuredListItem(view, itemType);
 }
 
-/**
- * Upgrade a plain list row appended by paste, IME, dictation, or another
- * direct transaction that does not run input rules.
- *
- * The command is intentionally scoped to the final top-level paragraph and
- * an end-of-document caret. Restored documents and multi-row text are
- * normalized before insertion; this closes the remaining live-editing gap
- * without rescanning or rebuilding the full document after every keystroke.
- */
 function getTrailingPlainListParagraph(view: EditorView): {
   paragraph: PMNode;
   marker: PlainListParagraphMarker;
@@ -672,6 +617,84 @@ export function isTrailingEmptyTopLevelParagraph(view: EditorView): boolean {
     $from.parent.content.size === 0 ||
     ($from.parent.childCount === 1 && $from.parent.firstChild?.type.name === 'hardBreak')
   );
+}
+
+function isClipboardList(node: PMNode | null): boolean {
+  return node?.type.name === 'orderedList' || node?.type.name === 'bulletList';
+}
+
+export function topLevelClipboardContent(slice: Slice): Fragment {
+  let content = slice.content;
+  for (let depth = slice.openStart; depth >= 2; depth -= 2) {
+    const list = content.firstChild;
+    const item = list?.firstChild;
+    if (!list || item?.type.name !== 'listItem' || !isClipboardList(item.firstChild)) {
+      break;
+    }
+
+    let rest = content.cut(list.nodeSize);
+    if (list.childCount > 1) {
+      const attrs =
+        list.type.name === 'orderedList'
+          ? { ...list.attrs, start: Number(list.attrs.start) + 1 }
+          : list.attrs;
+      rest = rest.addToStart(list.type.create(attrs, list.content.cut(item.nodeSize)));
+    }
+    content = item.content.append(rest);
+  }
+  return content;
+}
+
+export function handleComposerTextPaste(
+  view: EditorView,
+  rawText: string,
+  html: string | undefined,
+  slice: Slice,
+): boolean {
+  const { state } = view;
+  const { $from } = state.selection;
+  const text = rawText.replace(/\r\n?/g, '\n');
+  const inList = selectedListItemDepth(view) !== null;
+  const copiedList =
+    html?.includes('data-pm-slice') &&
+    slice.content.childCount === 1 &&
+    isClipboardList(slice.content.firstChild);
+  if (inList && copiedList) return false;
+  const pasteIntoTrailingEmptyLine = isTrailingEmptyTopLevelParagraph(view);
+  let fragment: Fragment | null = null;
+  if (pasteIntoTrailingEmptyLine || isTopLevelBlockSelection(view)) {
+    if (copiedList) {
+      fragment = topLevelClipboardContent(slice);
+    } else {
+      const normalized = plainTextToComposerDocument(text);
+      if (composerDocumentContainsList(normalized)) {
+        fragment = state.schema.nodeFromJSON(normalized).content;
+      }
+    }
+  }
+  if (fragment) {
+    if (pasteIntoTrailingEmptyLine && $from.parent.content.size > 0) {
+      fragment = fragment.addToStart(state.schema.nodes.paragraph.create());
+    }
+    const tr = pasteIntoTrailingEmptyLine
+      ? state.tr.replaceWith($from.before(1), $from.after(1), fragment)
+      : state.tr.replaceSelection(new Slice(fragment, 0, 0));
+    if (pasteIntoTrailingEmptyLine) tr.setSelection(TextSelection.atEnd(tr.doc));
+    view.dispatch(tr.scrollIntoView());
+    return true;
+  }
+  if ((html || inList) && text.includes('\n')) {
+    const nodes: PMNode[] = [];
+    text.split('\n').forEach((line, index) => {
+      if (index > 0) nodes.push(state.schema.nodes.hardBreak.create());
+      if (line) nodes.push(state.schema.text(line));
+    });
+    view.dispatch(state.tr.replaceSelection(new Slice(Fragment.from(nodes), 0, 0)).scrollIntoView());
+    return true;
+  }
+  if (!html) return false;
+  view.dispatch(state.tr.insertText(text));
+  return true;
 }
 
 export function isTopLevelBlockSelection(view: EditorView): boolean {

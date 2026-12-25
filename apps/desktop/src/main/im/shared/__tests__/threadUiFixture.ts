@@ -1,18 +1,8 @@
-/**
- * threadUiFixture.ts — threadScoped 渠道文案包测试样本。
- *
- * 老 SlackIM relay 渠道 2026-07-17 退役后,生产代码已没有 threadScoped 渠道,
- * 但 shared/ 的 thread = session 路由机制(turnRunner / cardActionHandler /
- * controlFlow)保留给未来渠道。本 fixture 保存原 slack uiText 的完整
- * ImUiTextPack,供 thread 路由类测试当自洽样本断言,不进产品包。
- */
-
 import type { IMUnsupportedEntry } from '@cindy/im';
 
 import type { ImUiTextPack } from '../types';
 
 export const ui = {
-  // ── slash command replies ──────────────────────────────────────────────────
   slash: {
     new: '🌱 新存档已开 — 之前的对话清掉了，从头聊~',
     help: `🤖 这里是 thread 玩法：**在顶层发一条消息 = 开一个新会话**，我会在那条消息的 thread 里回复；进 thread 继续聊就是同一个会话。多个 thread 可以同时开打、互不干扰。
@@ -34,7 +24,6 @@ export const ui = {
     notAttached: '🤷 你现在没在接管任何会话，/xdmaker exctr 闲着也没事可干。',
   },
 
-  // ── agent runtime feedback ─────────────────────────────────────────────────
   agent: {
     completedNoText: '✅ 跑完啦（这一轮 agent 没说话）',
     runtimeError: (errMsg: string) => `⚠️ Agent 翻车了：${errMsg.slice(0, 200)}`,
@@ -45,32 +34,25 @@ export const ui = {
       '🖥️ 远程连接还在选择中呢 — 先把 thread 里那张卡片操作完（或点 🚪 退出），再来发别的~',
     credentialBusy:
       '⏳ 本地 agent 正在跑另一轮，暂时不能切换凭证模式。等上一轮结束后再发一次就行。',
-    /** turn 进行中收到新消息 — 入队提示（跑完自动按序派发, 不报错）。 */
     queuedNotice: (position: number) =>
       position <= 1
         ? '⏳ 上一轮还在跑，这条先排队——跑完自动接上。想直接叫停就发 `!stop`'
         : `⏳ 上一轮还在跑，这条排在第 ${position} 位——会按顺序发给 agent。想直接叫停就发 \`!stop\``,
-    /** `!stop` 生效 — 当前任务已中止, 会话保留可继续。 */
     stopDone: (droppedQueued: number) =>
       droppedQueued > 0
         ? `⏹ 已叫停当前任务，排队中的 ${droppedQueued} 条消息也一并撤了。会话还在——想继续随时发新指令~`
         : '⏹ 已叫停当前任务。会话还在——想继续随时发新指令~',
-    /** `!stop` 时没有任务在跑。 */
     stopIdle: '🤷 现在没有正在跑的任务，`!stop` 落了个空。等有活儿要停的时候再喊我~',
-    /** 远程连接时转播自动任务 turn 的卡片头(系统自动发起,非用户)。 */
     scheduledTaskHeader: (name: string | null) =>
       name ? `🤖 自动任务「${name}」` : '🤖 自动任务',
-    /** 用户发的内容**全部**模型都处理不了——单独发，不进 Agent。 */
     unsupportedOnly: (entries: IMUnsupportedEntry[]) =>
       `🙏 这条消息我吞不下：\n${entries.map((e) => `• ${e.label}`).join('\n')}\n\n` +
       `我能消化的: 文本、图片（jpg/png/gif/webp）、PDF、代码与配置类文本文件。`,
-    /** 用户发的内容**部分**能处理——先 ack 提示，再继续把能处理的部分送给 Agent。 */
     unsupportedNotice: (entries: IMUnsupportedEntry[]) =>
       `ℹ️ 以下内容我消化不了，先丢一边了：\n${entries.map((e) => `• ${e.label}`).join('\n')}\n\n` +
       `其它部分收到啦，正在处理~`,
   },
 
-  // ── card text ──────────────────────────────────────────────────────────────
   cards: {
     permission: {
       title: (toolName: string) => `🔧 工具调用：${toolName}`,
@@ -125,7 +107,6 @@ export const ui = {
       title: '🎮 挑个工作区上号',
       emptyBody: '_暂时还没有可接管的工作区~ 在 desktop 端打开/创建一个会话再来_',
       hint: '点工作区往下走；点 🚪 退出 取消这次',
-      /** 接管态下重发 /xdmaker ctr — picker 顶部提示当前接管中的会话, 选新的直接换乘。 */
       attachedSwitchHint: (sessionTitle: string) =>
         `🎮 当前接管中：**${sessionTitle}**\n选个新会话直接换乘；点 🚪 退出则保持现状`,
       btnExit: '🚪 撤了',
@@ -183,7 +164,6 @@ export const ui = {
     },
   },
 
-  // ── thread = session 模型专属文案 ──────────────────────────────────────────
   thread: {
     sessionHeaderCard: {
       title: '🧵 新会话已开启',
@@ -231,5 +211,4 @@ export const ui = {
   },
 } satisfies ImUiTextPack;
 
-/** Slack emoji 名("已收到" ack 回应)。 */
 export const PROCESSING_EMOJI = 'eyes';

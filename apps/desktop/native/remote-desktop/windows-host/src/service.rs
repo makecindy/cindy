@@ -22,12 +22,8 @@ static AUTHORIZED: Mutex<Option<Handle>> = Mutex::new(None);
 static STOP: AtomicBool = AtomicBool::new(false);
 static CLIENTS: AtomicUsize = AtomicUsize::new(0);
 static STATUS: Mutex<usize> = Mutex::new(0);
-/// The installation this running service accepts clients from, taken from the
-/// record in its own protected directory once that directory has been checked.
 static INSTALL: Mutex<Option<InstallRecord>> = Mutex::new(None);
 
-/// The installation the running service serves, or a refusal if it never
-/// finished validating one.
 fn approved_install() -> Result<InstallRecord> {
     match INSTALL.lock().map_err(|_| error())?.as_ref() {
         Some(install) => Ok(install.clone()),
@@ -61,6 +57,14 @@ fn service(manager: &ServiceHandle, name: &str, access: u32) -> Result<ServiceHa
 pub fn pid(name: &str) -> Result<u32> {
     let manager = manager(SC_MANAGER_CONNECT)?;
     let service = service(&manager, name, SERVICE_QUERY_STATUS)?;
+    let status = query_status(&service)?;
+    if status.dwCurrentState != SERVICE_RUNNING || status.dwProcessId == 0 {
+        return denied();
+    }
+    Ok(status.dwProcessId)
+}
+
+fn query_status(service: &ServiceHandle) -> Result<SERVICE_STATUS_PROCESS> {
     let mut status: SERVICE_STATUS_PROCESS = unsafe { mem::zeroed() };
     let mut size = 0;
     if unsafe {
@@ -72,23 +76,50 @@ pub fn pid(name: &str) -> Result<u32> {
             &mut size,
         )
     } == 0
-        || status.dwCurrentState != SERVICE_RUNNING
-        || status.dwProcessId == 0
     {
-        return denied();
+        return Err(error());
     }
-    Ok(status.dwProcessId)
+    Ok(status)
 }
-/// Registers and starts the service for one installation, running the staged
-/// copy rather than the executable inside the installation.
+
+pub fn registration(installation: &Installation) -> Result<&'static str> {
+    let manager = manager(SC_MANAGER_CONNECT)?;
+    let open = |name: &str| match service(&manager, name, SERVICE_QUERY_STATUS) {
+        Ok(handle) => Ok(Some(handle)),
+        Err(e) if e.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => Ok(None),
+        Err(e) => Err(e),
+    };
+    let Some(handle) = open(&installation.service())? else {
+        return Ok(if open(&crate::legacy_service_name()?)?.is_some() {
+            "mismatch"
+        } else {
+            "missing"
+        });
+    };
+    let status = query_status(&handle)?;
+    let bundled = std::env::current_exe()?;
+    for name in [crate::naming::HOST_EXE, crate::naming::INPUT_EXE] {
+        if !crate::security::same_contents(
+            &bundled.with_file_name(name),
+            &installation.staged.join(name),
+        )? {
+            return Ok("mismatch");
+        }
+    }
+    if status.dwCurrentState == SERVICE_STOPPED {
+        return Ok("stopped");
+    }
+    if status.dwCurrentState != SERVICE_RUNNING || status.dwProcessId == 0 {
+        return Ok("unavailable");
+    }
+    Ok("ready")
+}
+
 pub fn install(installation: &Installation) -> Staged<()> {
     let staged = crate::staging::stage(installation)?;
     install_registered(installation, staged)
 }
 
-/// Registers files that were staged by the protected setup bootstrap. The
-/// bootstrap is a separate file, so this path never tries to overwrite the
-/// executable that is currently running.
 pub fn install_staged(installation: &Installation) -> Staged<()> {
     let _handles = crate::security::protected_staging(&installation.staged)?;
     install_registered(installation, installation.host())
@@ -97,10 +128,6 @@ pub fn install_staged(installation: &Installation) -> Staged<()> {
 fn install_registered(installation: &Installation, staged: std::path::PathBuf) -> Staged<()> {
     let manager = manager(SC_MANAGER_CREATE_SERVICE | SC_MANAGER_CONNECT).stage(Step::ScmOpen)?;
     let name = wide(&installation.service());
-    // Service display names are also unique in the SCM namespace. Include the
-    // installation id so Cindy and CindyDev (or two side-by-side installs)
-    // cannot reject each other's registration with
-    // ERROR_DUPLICATE_SERVICE_NAME.
     let display_name = wide(&format!("Cindy Remote Desktop ({})", installation.id));
     let command = wide(&format!("\"{}\" --service", staged.display()));
     let raw = unsafe {
@@ -125,8 +152,6 @@ fn install_registered(installation: &Installation, staged: std::path::PathBuf) -
         if code != ERROR_SERVICE_EXISTS {
             return Err(Failure::new(Step::ServiceCreate, code as i32));
         }
-        // An existing registration may still point at an older staged copy, so
-        // update its command line before starting it.
         let existing = service(
             &manager,
             &installation.service(),
@@ -161,8 +186,6 @@ fn install_registered(installation: &Installation, staged: std::path::PathBuf) -
             return Err(Failure::new(Step::ServiceStart, code as i32));
         }
     }
-    // The service validates its own executable before reporting RUNNING, so a
-    // refusal there shows up here as a start that never completes.
     let deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < deadline {
         if pid(&installation.service()).is_ok() {
@@ -172,8 +195,6 @@ fn install_registered(installation: &Installation, staged: std::path::PathBuf) -
     }
     refuse(Step::ServiceReady)
 }
-/// Stops and deregisters one service by name. The staged files are removed
-/// separately, after the service that runs them has stopped.
 pub fn uninstall(name: &str) -> Staged<()> {
     let manager = manager(SC_MANAGER_CONNECT).stage(Step::ScmOpen)?;
     let service = match service(&manager, name, SERVICE_STOP | DELETE | SERVICE_QUERY_STATUS) {
@@ -186,9 +207,6 @@ pub fn uninstall(name: &str) -> Staged<()> {
             ))
         }
     };
-    // SERVICE_STOPPED is reported by the service entry point immediately
-    // before it returns. Keep a wait handle for the service process so the
-    // staged executable is no longer loaded before its files are replaced.
     let process_handle = {
         let mut process_status: SERVICE_STATUS_PROCESS = unsafe { mem::zeroed() };
         let mut needed = 0;
@@ -242,12 +260,9 @@ pub fn uninstall(name: &str) -> Staged<()> {
     }
     Ok(())
 }
-/// The OS error number of the call that just failed.
 fn last_error() -> i32 {
     unsafe { GetLastError() as i32 }
 }
-/// Quotes a value for a single-quoted PowerShell literal. The complete script
-/// is passed as UTF-16LE base64, so installation paths never become shell code.
 fn powershell_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
@@ -275,10 +290,6 @@ fn powershell_script(
         })
         .collect::<Vec<_>>()
         .join(",");
-    // A failure raised by this bootstrap itself is its own step. The default
-    // exit code 1 would decode as the child's argument check, hiding whether
-    // setup or the arguments were wrong. Every refusal throws, so the code is
-    // written once and no path or hash rewritten after the fact.
     let failed = Step::ElevateBootstrap as u32 + 1;
     let mut script = format!("$ErrorActionPreference='Stop'; trap {{ exit {failed} }}; $source=");
     script.push_str(&powershell_literal(&source.to_string_lossy()));
@@ -320,10 +331,6 @@ fn encode_powershell(script: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// Uses the protected Windows PowerShell binary as the UAC bootstrap. The
-/// user-writable helper is copied as data, then only the copy under Program
-/// Files is started elevated, so an adjacent VCRUNTIME140.dll cannot be
-/// loaded from Cindy's install directory.
 pub fn elevate(
     installation: &Installation,
     child_args: &[String],
@@ -388,8 +395,6 @@ pub fn elevate(
         return Err(Failure::new(Step::ElevateChild, last_error()));
     }
     if code != 0 {
-        // The elevated child runs hidden, so its own failed step only reaches
-        // us through its exit code.
         let (child, os) = match Failure::from_exit_code(code) {
             Some((child, os)) => (Some(child), os),
             None => (None, code as i32),
@@ -456,10 +461,6 @@ unsafe extern "system" fn entry(_argc: u32, _argv: *mut *mut u16) {
         return;
     }
     *STATUS.lock().unwrap() = handle as usize;
-    // Prove this copy is still administrator-owned before acting as SYSTEM,
-    // and only then read which installation it was staged for. The handles
-    // stay held for the service's lifetime so the files cannot be swapped
-    // after the check.
     let Ok(_staged) = crate::security::protected_staging(&copy.dir) else {
         status(SERVICE_STOPPED);
         return;
@@ -512,8 +513,6 @@ unsafe extern "system" fn entry(_argc: u32, _argv: *mut *mut u16) {
             CLIENTS.fetch_sub(1, Ordering::SeqCst);
         });
     }
-    // Existing clients have finite I/O deadlines; service process exit is also
-    // a kernel-enforced job-close boundary for every worker and input child.
     let until = Instant::now() + Duration::from_secs(12);
     while CLIENTS.load(Ordering::SeqCst) > 0 && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(50));
@@ -667,10 +666,6 @@ fn serve(mut client: Pipe) -> Result<()> {
     let init = client.line(1024)?;
     let parsed: serde_json::Value = serde_json::from_slice(&init)?;
     if parsed["mode"] == "authorize" {
-        // Only an elevated run of this same helper build may register a
-        // process. The caller runs from the installation while this service
-        // runs from its protected copy, so their paths differ by design and
-        // identical contents is what proves they are the same build.
         let caller_token = token(caller.0)?;
         let mut elevation: TOKEN_ELEVATION = unsafe { mem::zeroed() };
         let mut needed = 0;
@@ -788,7 +783,6 @@ fn serve(mut client: Pipe) -> Result<()> {
                             worker.line(1024)?;
                             send_sas(&owner)?;
                             client.write(b"ok\n")?;
-                            // Drop this input generation, including all pending batches.
                             return Ok(());
                         }
                         if down {
@@ -846,21 +840,43 @@ impl Drop for Worker {
         }
     }
 }
-struct InputChild(std::process::Child);
+struct InputChild {
+    child: std::process::Child,
+    stdout: io::BufReader<std::process::ChildStdout>,
+}
+impl InputChild {
+    fn spawn(binary: &std::path::Path) -> Result<Self> {
+        use std::os::windows::process::CommandExt;
+        let mut child = std::process::Command::new(binary)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        let stdout = io::BufReader::new(child.stdout.take().ok_or_else(error)?);
+        Ok(Self { child, stdout })
+    }
+    fn read_line(&mut self, line: &mut String) -> Result<usize> {
+        self.stdout.read_line(line)
+    }
+    fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
+        self.child.stdin.as_mut().ok_or_else(error)?.write_all(bytes)
+    }
+}
 impl Drop for InputChild {
     fn drop(&mut self) {
-        if let Some(mut input) = self.0.stdin.take() {
+        if let Some(mut input) = self.child.stdin.take() {
             let _ = input.write_all(b"[{\"kind\":\"release\"}]\n");
         }
         let until = Instant::now() + Duration::from_millis(500);
         while Instant::now() < until {
-            if self.0.try_wait().ok().flatten().is_some() {
+            if self.child.try_wait().ok().flatten().is_some() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 pub fn worker(name: &str) -> Result<()> {
@@ -882,25 +898,16 @@ pub fn worker(name: &str) -> Result<()> {
             if pipe.line(16)? != b"f\n" {
                 return denied();
             }
-            pipe.write_response(&capture.frame()?, &init)?;
+            pipe.write_response(capture.frame()?, &init)?;
         }
     }
     if init["mode"] != "input" {
         return denied();
     }
     let binary = std::env::current_exe()?.with_file_name("cindy-windows-desktop-input.exe");
-    use std::os::windows::process::CommandExt;
-    let mut child = InputChild(
-        std::process::Command::new(binary)
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()?,
-    );
-    let mut reader = io::BufReader::new(child.0.stdout.take().ok_or_else(error)?);
+    let mut child = InputChild::spawn(&binary)?;
     let mut line = String::new();
-    reader.read_line(&mut line)?;
+    child.read_line(&mut line)?;
     if line != "ready\n" {
         return denied();
     }
@@ -911,11 +918,9 @@ pub fn worker(name: &str) -> Result<()> {
         if events.len() > 64 {
             return denied();
         }
-        child.0.stdin.as_mut().ok_or_else(error)?.write_all(&line)?;
-        // A pipe write is not input completion. Do not let Agent input overlap
-        // a remote text batch still being applied by the worker.
+        child.write_all(&line)?;
         let mut acknowledgement = String::new();
-        reader.read_line(&mut acknowledgement)?;
+        child.read_line(&mut acknowledgement)?;
         if acknowledgement != "ok\n" {
             return denied();
         }
@@ -923,9 +928,6 @@ pub fn worker(name: &str) -> Result<()> {
     }
 }
 
-/// Registers the Cindy process this setup run was started for, from the
-/// elevated child. The service must be running as SYSTEM from the staged copy
-/// this installation just wrote.
 pub fn authorize(installation: &Installation, main_pid: u32) -> Staged<()> {
     let mut pipe = Pipe::client(&installation.pipe()).stage(Step::AuthorizeConnect)?;
     let identity = (|| -> Result<bool> {
@@ -979,7 +981,6 @@ fn send_sas(owner: &Handle) -> Result<()> {
         }
     }
     let _revert = Revert;
-    // Windows policy decides whether software SAS is permitted. Never change it.
     unsafe {
         windows_sys::Win32::Security::Authentication::Identity::SendSAS(0);
     }
@@ -991,9 +992,6 @@ mod tests {
     use super::*;
     use std::{path::Path, process::Command};
 
-    /// The UAC bootstrap is security-sensitive generated PowerShell. Parse the
-    /// exact production script through the system PowerShell parser so quoting
-    /// or a syntax regression cannot turn setup into an opaque retry.
     #[test]
     fn elevated_bootstrap_script_parses() {
         let args = vec![
@@ -1034,26 +1032,16 @@ mod tests {
             "generated bootstrap script did not parse: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        // The copy the elevated step starts has to carry an administrator owner,
-        // not the installing account: an owner can rewrite its own entries.
         assert!(script.contains("Set-Acl -LiteralPath $bootstrap -AclObject $fileSecurity"));
-        // A refusal by the bootstrap itself must reach the parent as its own
-        // step instead of the child's argument check.
         assert!(script.contains(&format!(
             "trap {{ exit {} }}",
             Step::ElevateBootstrap as u32 + 1
         )));
-        // Comparing the ACL entries must not depend on resolving principal
-        // names: on a localised Windows the ALL APPLICATION PACKAGES entries of
-        // Program Files do not name-translate back, and setup died on that
-        // lookup instead of checking the entries as SIDs.
         assert!(!script.contains(".Translate("));
         assert!(script.contains(
             "$acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])"
         ));
 
-        // Installation paths are data, not script text: a folder literally named
-        // "exit 1" has to reach the script verbatim.
         let awkward =
             r"C:\Users\dev user\exit 1\resources\tools\remote-desktop\cindy-windows-desktop-host.exe";
         let script = powershell_script(

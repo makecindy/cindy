@@ -7,7 +7,6 @@ import {
   BOT_NOTIFICATION_ITEMS,
 } from '../../../shared/cloudBotNotifications.js';
 
-// The call table fills only on a managed cloud instance.
 vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => ({}) }));
 
 const caller = { key: 'fixture-owner-browser', assertCurrent() {} };
@@ -36,7 +35,6 @@ const byId = async (
 ) => (await listBotNotificationManagement(caller, visible)).find((entry) => entry.id === id);
 
 describe('cloud bot notification management', () => {
-  // Unit: the webhook is write-only; only configured state and the local masked key leave.
   it('offers save-and-test for an unconfigured WeCom webhook without projecting secrets', async () => {
     const calls = wecom({ configured: false, enabled: false });
     const entry = (await byId(BOT_NOTIFICATION_ITEMS.wecomGroup))!;
@@ -62,7 +60,6 @@ describe('cloud bot notification management', () => {
     await entry.actions[1]!.run({}, execution);
     expect(calls.clear).toHaveBeenCalledTimes(1);
   });
-  // Regression guard: a ticket listed for one webhook must not remove a replaced one.
   it('refuses a stale WeCom action after the webhook changed', async () => {
     const state = { configured: true, enabled: true, maskedKey: '••••abcd' };
     const calls = wecom(state);
@@ -110,7 +107,6 @@ describe('cloud bot notification management', () => {
       entry.actions[0]!.run({ lifecycleAnnouncement: 'off' }, execution),
     ).rejects.toThrow('SAVE_FAILED');
   });
-  // Through the management executor: values must match the declared fields and options.
   it('rejects undeclared values and unknown options before calling the service', async () => {
     const set = vi.fn(() => ({ ok: true }));
     registerCloudImCall('discordBot:get-status', () => ({ lifecycleAnnouncement: true }));

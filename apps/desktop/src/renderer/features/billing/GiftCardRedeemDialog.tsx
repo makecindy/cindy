@@ -21,33 +21,18 @@ import { BILLING_CURRENCY, formatBillingAmount as formatMoney } from './money';
 type Step =
   | { kind: 'input' }
   | { kind: 'confirm'; code: string; card: BillingGiftCard }
-  /** credit 为 null 表示这张卡早先已被当前账号领取，本次没有新入账。 */
   | { kind: 'done'; card: BillingGiftCard; credit: BillingGiftCardCredit | null };
 
-/**
- * FAILED 是网络或服务故障；其余是服务端给出的卡片状态。purchased：已知这是用户买的卡——它作废
- * 可能只是退款或拒付还在处理，之后还会恢复，所以只说目前不能领取。
- */
 type Failure = { reason: BillingGiftCardFailure | 'FAILED'; code: string | null; purchased?: boolean };
 
 interface GiftCardRedeemDialogProps {
   open: boolean;
-  /** 从唤起链接带入的兑换码：打开后直接查询，跳过手动输入。 */
   initialCode?: string | null;
   onClose: () => void;
-  /**
-   * 领取成功后调用，带上领取的兑换码（规范写法）：计费页据此刷新余额，并清掉「我买的礼品卡」里
-   * 这张卡缓存的码（已兑换的码不能再被复制出去）。
-   */
   onRedeemed: (code: string) => void;
-  /**
-   * 查询或领取时发现这个码已经不能用了（已是你的、被别人领走、作废或过期）时调用，带上码（规范写法）：
-   * 计费页据此清掉「我买的礼品卡」里缓存的这张卡的码并重读列表，不再复制出用不了的码。
-   */
   onCodeUnusable?: (code: string) => void;
 }
 
-/** 这些结果说明码已经用不了了：缓存它的地方要清掉。 */
 const UNUSABLE_FAILURES = new Set<BillingGiftCardFailure | 'FAILED'>(['ALREADY_CLAIMED', 'EXPIRED', 'VOIDED']);
 
 function cardFailure(card: BillingGiftCard): BillingGiftCardFailure | null {
@@ -74,15 +59,10 @@ export function GiftCardRedeemDialog({
   const [step, setStep] = useState<Step>({ kind: 'input' });
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState(false);
-  // 主按钮会让 Radix 请求关闭；查询与领取期间由这个标记拦住，弹窗留在原地。
   const holdOpenRef = useRef(false);
-  // 关闭或重开后，先前请求的结果不再写回。
   const requestRef = useRef(0);
-  // 查询回调是稳定的（只在打开时调用），回调属性随渲染变化：经 ref 取最新的。
   const onCodeUnusableRef = useRef(onCodeUnusable);
   onCodeUnusableRef.current = onCodeUnusable;
-  // 领取请求在途时不换卡：此时又点开另一张礼品卡链接，若照常重置，这次领取的结果会被
-  // 丢掉，到账提示和余额刷新都不会发生。与手机端一致，新链接在这期间不接手弹窗。
   const redeemingRef = useRef<number | null>(null);
 
   const preview = useCallback(async (input: string) => {
@@ -146,7 +126,6 @@ export function GiftCardRedeemDialog({
       const result = await billingApi.redeemGiftCard(code);
       if (request !== requestRef.current) return;
       if (!result.ok) {
-        // 确认期间卡片状态变了（被别人领走、作废或过期）：回到输入并说明原因。
         setStep({ kind: 'input' });
         setFailure({ reason: result.reason, code, purchased: card.destination === 'PURCHASED' });
         if (UNUSABLE_FAILURES.has(result.reason)) onCodeUnusable?.(code);
@@ -155,7 +134,6 @@ export function GiftCardRedeemDialog({
       setStep({ kind: 'done', card: result.card, credit: result.credit });
       onRedeemed(code);
     } catch {
-      // 结果未知：留在确认步骤。领取是幂等的，再点一次不会重复入账。
       if (request === requestRef.current) {
         setStep({ kind: 'confirm', code, card });
         setFailure({ reason: 'FAILED', code });
@@ -207,7 +185,6 @@ export function GiftCardRedeemDialog({
 
   if (step.kind === 'done') {
     const { card, credit } = step;
-    // 自己买的卡进充值余额、永久有效；后台发的卡进赠送余额、到期失效。
     const purchased = card.destination === 'PURCHASED';
     const description =
       credit === null
@@ -328,10 +305,6 @@ export function GiftCardRedeemDialog({
   );
 }
 
-/**
- * 卡面（金额印在卡上）+ 来源 + 留言：领取前后都以它作为主视觉。
- * 金额印不上卡面时（本版本没有的字符），退回卡面下方的普通文字。
- */
 function GiftCardHero({ card, amount }: { card: BillingGiftCard; amount: string }) {
   const { t } = useTranslation();
   const printed = giftCardFaceShowsAmount(card.faceCode, card.amount, BILLING_CURRENCY, card.face);
@@ -365,7 +338,6 @@ function GiftCardHero({ card, amount }: { card: BillingGiftCard; amount: string 
 
 function GiftCardTerms({ card, locale }: { card: BillingGiftCard; locale: string }) {
   const { t } = useTranslation();
-  // 自己买的卡没有领取截止，进充值余额、永久有效。
   if (card.destination === 'PURCHASED') {
     return (
       <div className="mt-4 divide-y divide-[var(--border-default)] overflow-hidden rounded-xl border border-[var(--border-default)]">

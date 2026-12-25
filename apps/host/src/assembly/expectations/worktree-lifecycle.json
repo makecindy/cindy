@@ -1,0 +1,3 @@
+{
+  "replyChannels": ["worktree:cancel-precreated", "worktree:create", "worktree:discard-precreated"]
+}

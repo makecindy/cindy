@@ -1,86 +1,294 @@
-import { holdError, type ProfileHold } from './agent/profile-hold.js';
-/** Node assembly of the existing Device Link host. Identity, admission, replay,
- * visibility and revocation remain in the same dispatcher as desktop. */
+import { captureTaskCopyReceiver } from './assembly/task-copy-receiver.js';
+import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
+import { SETUP_SNAPSHOT_CHANNEL, COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
+  COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_TARGETS_CHANNEL, CREATE_SESSION_AND_ENQUEUE_CHANNEL, companionCloudCapsVersion, companionCloudReceiveVersion, isInFlightDeviceLinkError, parseCompanionCloudRemoteActionResult, parseCompanionCloudRemoteTargets } from '@cindy/device-link';
+import {
+  createDispatchBackedSessionCreateAndEnqueuePorts,
+  runSessionCreateAndEnqueue,
+} from '../../desktop/src/main/maker-ipc/sessionCreateAndEnqueueCore.js';
+import { createMainI18n } from '../../desktop/src/main/i18n.js';
+import { companionFailureCode, registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
+import type { CompanionSwitchOptions } from '../../desktop/src/shared/companionCloud.js';
+import type { HostOrca } from './agent/orca.js';
+import { completeHostInboxSession, type HostInboxCompletionPorts } from './agent/inbox-completion.js';
+import { resolveInboxCompletionIntent } from '../../desktop/src/main/localDb/completeSessionsCore.js';
+import { controllerHasTopic, getControllersForTopic } from '../../desktop/src/main/device-link/subscriptions.js';
+import type { AccountDeviceDirectory, DeviceDirectoryReadGuard } from './server-api.js';
+import { randomUUID } from 'node:crypto';
+import { statfs } from 'node:fs/promises';
 import os from 'node:os';
+import path from 'node:path';
+import { holdError, type ProfileHold } from './agent/profile-hold.js';
 import { requestPluginOauth, invalidatePluginOauth, supportsRemotePluginOauth } from '../../desktop/src/main/plugin-oauth/runtime.js';
 import WebSocket from 'ws';
-import { CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DeviceLinkClient, RoutedDeviceLinkClient, type DeviceLinkClientOptions, type LinkAcceptPayload } from '@cindy/device-link';
-import { createAgentNetNode, type AgentNetNodePorts } from '../../desktop/src/main/device-link/agentNetNode.js';
+import { AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL } from '../../desktop/src/shared/agentIsland.js';
+import {
+  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
+  CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
+  CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  DL_HISTORY_MESSAGES_CHANNEL, DL_HISTORY_QUERY_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, MACHINE_STATUS_CHANNEL,
+  ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, ORCA_REMOTE_WORKER_CAPS_CHANNEL, ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_WORKER_ROLES_APPLY, ORCA_WORKER_ROLES_GET, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite,
+  ORCA_EXECUTION_DEVICES_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_RELEASE_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL,
+  WOL_WAKE_CHANNEL,
+  readWolPeerLinkIdentity,
+  readInputDeliveryClientIds,
+  type InputDeliveryProjection,
+  REMOTE_AGENT_CHANNEL, REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, SESSION_DELETE_STATUS_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
+  COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_GET_CHANNEL, COMPOSER_DRAFT_LIST_CHANNEL, COMPOSER_DRAFT_MUTATE_CHANNEL,
+  PLUGIN_COLLECTION, PLUGIN_ENGINES_CHANGED_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL,
+  DeviceLinkClient, DeviceLinkError, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
+  PLUGIN_SYNC_CHANNEL,
+  REMOTE_PLUGIN_CALL_INVOKE_CHANNEL, REMOTE_PLUGIN_CATALOG_CHANNEL, REMOTE_PLUGIN_RECEIPT_CHANNEL,
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+  DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1, PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, parseProviderSharePeer,
+  type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkConnectionIssue, type DeviceLinkPeerRouteStateChanged, type DeviceView, type InvokePayload, type InvokeResultPayload, type LinkAcceptPayload, type LinkClosePayload, type LinkOpenPayload, type MachineStatus, type PresenceSnapshot,
+  REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL,
+  SHARED_TASK_CAPABILITY, SHARED_TASK_HOST_CHANNEL,
+  parseRemoteResourceManifestRequest, parseRemoteCollectionListRequest, parseRemoteResourceGetRequest, parseRemoteActionInvokeRequest,
+  botGroupViewTopic,
+} from '@cindy/device-link';
+import type { Maker } from '@cindy/maker-core';
+import { createRemoteAgentHost, type RemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.js';
+import {
+  createRemotePluginCallService,
+  type RemotePluginCallService,
+  type RemotePluginCallServiceDeps,
+} from '../../desktop/src/main/device-link/remotePluginCallService.js';
+import { hostedStartOptions } from '../../desktop/src/main/remote-agent/host/hostedStartOptions.js';
+import type { HostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
+import type { SshAccessTarget } from '../../desktop/src/main/ssh-access/sshAccessTargetCore.js';
+import type { SshTunnelTarget } from '../../desktop/src/main/ssh-access/sshTunnelTarget.js';
+import { localSshAccess, sshSettingsPublisher } from './agent/wave4/sshAccessCore.js';
+import { createHostSshAccessTarget, createHostSshTunnelTarget, runSshAccessCommand, type HostSshAccessMachine } from './ssh-access.js';
+import { attachHostPluginSyncLink, type HostPluginSyncLinkHandle } from './plugins/pluginDeviceSyncAssembly.js';
+import { agentNetNodeSharingView, createAgentNetNode, type AgentNetNodePorts } from '../../desktop/src/main/device-link/agentNetNode.js';
 import { rejoinRemovedDevice } from '../../desktop/src/main/device-link/deviceRejoin.js';
-import { AgentNetSessionLinks, agentNetSessionLane, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
+import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
 import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
+import {
+  PROJECT_IMPORTS_CANCEL_CHANNEL,
+  PROJECT_IMPORTS_CHANGED_CHANNEL,
+  PROJECT_IMPORTS_DISMISS_CHANNEL,
+  PROJECT_IMPORTS_LIST_CHANNEL,
+} from '@cindy/maker-shared/project-alias-sync';
+import {
+  cancelProjectImport,
+  dismissProjectImport,
+  listProjectImports,
+} from '../../desktop/src/main/projectImportCore.js';
 import type { TaskTagRequest } from '@cindy/maker-shared';
+import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
+import { MAKER_MEMORY_REMOTE_ACTION } from '@cindy/maker-shared/maker-memory-remote';
 import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
+import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
+import { registerDeviceGitReview } from './assembly/device-git-review.js';
+import { liveDevicePublication } from './assembly/wave4-contribution-live.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
+import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { toLegacyUsdModelPricing } from '../../desktop/src/main/maker-ipc/usageHandlers.js';
+import { captureMemberWrite, settlePublishedMemberPolicy } from '../../desktop/src/main/device-link/memberWriteFence.js';
 import { createDeviceLinkSettingsStore } from '../../desktop/src/main/device-link/settings-store.js';
+import { createDesktopOwnedSettings, refuseDesktopOwnedSetting, type HostDeviceLinkSettingsAuthority } from './device-link/desktop-owned-settings.ts';
+import { guardHostSettingWrites, type SettingsOwnership } from './device-link/settingsOwnershipCore.ts';
+import {
+  createAcceptedLinks, createGuardedReadFlights, guardedReadFlightPartition, sameAccountReadFlightKey, type GuardedDeviceRead,
+} from './device-link/guarded-read.ts';
+import {
+  adaptReceivedPeerCatalog,
+  captureHostShareRevocation,
+  createReceivedCatalogInboundHandler,
+  createReceivedCatalogOutboundInvoker,
+  type ReceivedCatalogInboundCallback,
+  type ReceivedCatalogOutboundOptions,
+} from './device-link/receivedCatalogTransportCore.ts';
+import { assembleCompanionLiveReader, type CompanionLiveMount } from './assembly/companion-live.js';
+import { catalogSendGuard } from './device-link/receivedCatalogDeliveryCore.js';
+import { createSharePeerPushRouter, type SharePeerPushSource } from './device-link/sharePeerPushCore.ts';
+import { createShareGuestOutboundLink } from './device-link/shareGuestOutboundLinkCore.ts';
+import { attachReceivedCatalogTransport, type ProviderDirectoryServices } from './assembly/wiring/provider-directory.js';
+import type { CatalogInvoke } from '../../desktop/src/main/device-link/providerShareCommandsCore.js';
+import { providerCatalogLinkOpen, type PeerCatalog } from '../../desktop/src/main/device-link/providerShareGuestCore.js';
+import {
+  DeviceLinkRevocationError, deviceLinkRevocationKey, recordAuthenticatedSharePeerClose, shareHostRevocationTarget,
+  type DeviceLinkCloseEpochs, type DeviceLinkReadTarget, type DeviceLinkRevocationCapture, type DeviceLinkRevocationEvidence,
+} from '@cindy/maker-shared/device-link-revocation';
+import {
+  createWolService,
+  isWolProfileProxyAuthorizedForAccount,
+  WOL_OFFICIAL_DIRECTORY_SCOPE,
+} from '../../desktop/src/main/device-link/wolServiceCore.js';
 import { createRemoteControlAccess } from '../../desktop/src/main/device-link/remoteControlAccessCore.js';
+import { createOrcaCatalogAuthority } from '../../desktop/src/main/device-link/orcaCatalogAuthority.js';
 import { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
 import * as botBoundary from '../../desktop/src/main/device-link/remoteBotSessionBoundary.js';
 import * as sharedTasks from '../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { admitSharedTaskFsWatchTopics } from '../../desktop/src/main/device-link/sharedTaskFileAccess.js';
+import { workerChangeOwner } from './agent/orcaWorkerIndex.js';
 import * as broadcastTap from '../../desktop/src/main/device-link/broadcast-tap.js';
-import { withoutPhaseOneUsagePushes } from './agent/usage-push-channels.js';
+import { isExecutionDeviceCandidate } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkers.js';
+import {
+  registerHostUsageAndPluginChannels,
+  type HostComposerPluginsPorts,
+  type HostModelCatalogPorts,
+  type HostModelFavoritesPorts,
+  type HostPluginListPorts,
+  type HostSubscriptionAccountsPorts,
+  type HostUsagePorts,
+} from './device-link-usage-plugins.js';
+import type { HostUsageService } from './agent/usage-service.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../desktop/src/shared/projectArchive.js';
 import { runProjectArchive } from '../../desktop/src/main/localDb/projectArchive.js';
-import { getDbClient } from '../../desktop/src/main/localDb/client/current.js';
+import { getCurrentDbClientSnapshot, getDbClient } from '../../desktop/src/main/localDb/client/current.js';
+import { getSessionRowSnapshotStrict } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { readMessagesAround } from '../../desktop/src/main/localDb/messagesAroundRead.js';
+import { parseNavIndexPageOptions, readSessionNavIndex } from '../../desktop/src/main/localDb/messageNavIndex.js';
+import { readBotDirectMessageThread, requireBotDirectMessageThreadArgs } from '../../desktop/src/main/maker-ipc/botDirectMessageThreadRead.js';
+import { attachRemoteWorkerModelIdentities } from '../../desktop/src/main/localDb/orcaTeamStore.js';
+import { readRemoteSessionDeletionStatus } from '../../desktop/src/main/localDb/remoteSessionDeletionStatus.js';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { TASK_TAG_CHANNEL } from '../../desktop/src/main/localDb/ipc/taskTagService.js';
+import { createDeviceHistoryQuery, type DispatchHistoryQuery } from './agent/deviceHistoryQuery.js';
+import { createRemoteHistoryHandler } from '../../desktop/src/main/localDb/ipc/history.js';
+import { listPluginSessionStatuses } from '../../desktop/src/main/maker-ipc/pluginObserveTasks.js';
+import { parseSessionStatusIds, SESSION_STATUS_PROJECTION } from '../../desktop/src/shared/pluginObserve.js';
+import { listBotDelegationHistory } from '../../desktop/src/main/maker-ipc/botDelegationHistory.js';
+import { projectRemoteBotDelegations } from '../../desktop/src/main/maker-ipc/remoteBotDelegations.js';
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.js';
 import { createInteractionProjection, projectInteractionDismissedForRemote } from '../../desktop/src/main/cindy-brain/interactionProjection.js';
+import { isValidGhostGrantConfirmDecision } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import { RECOVERY_CHECKPOINT_MARKER } from '../../desktop/src/main/maker-ipc/recoveryMarker.js';
 import { checkRemoteWorkingDir, remoteWorkingDirRejectionToIpcError } from '../../desktop/src/main/device-link/remote-workdir-guard.js';
 import { desktopTransferCodec } from '../../desktop/src/main/device-link/transferCodec.js';
-import { clearControllerPlatforms, isDesktopPlatform, setControllerPlatform } from '../../desktop/src/main/device-link/controllerPlatform.js';
+import { clearControllerPlatforms, clearControllerPlatformsExcept, isDesktopPlatform, setControllerPlatform, supportsRemoteGhostGrantPlatform } from '../../desktop/src/main/device-link/controllerPlatform.js';
 import { createHostWebSocketAgent } from './outbound.mjs';
 import { MESSAGE_METADATA_REFRESH } from './events.mjs';
 import { createDnsFallbackLookup } from '../../desktop/src/main/device-link/dnsFallbackLookup.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, getDataOwnerLifetime, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
 import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.js';
-import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, readDeviceLinkInvokeSourceDevice } from '../../desktop/src/main/device-link/invoke-context.js';
+import { readMobileWorktreeBranches } from '../../desktop/src/main/device-link/mobileWorktreeBranches.js';
+import { createSharedTaskContextUsageGuard } from '../../desktop/src/main/maker-ipc/sharedTaskContextUsage.js';
+import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, readDeviceLinkInvokeSourceDevice, runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
 import { explicitPorts } from './agent/explicit-ports.js';
 import { listDir, mkdirP, statPath } from '../../desktop/src/main/fsBrowse/core.js';
 import { requireObject, requireString } from '../../desktop/src/main/utils/ipcValidate.js';
+import { createHostSessionActivityTracker } from './agent/session-status-activity.js';
 import { getHostNewMakerDefaults, getHostNewMakerDefaultsByVendor } from './agent/remote-draft-preferences.js';
 import { applyHostNewMakerDraftPref, applyHostNewMakerWorktreePref } from './agent/remote-draft-preferences.js';
+import {
+  clearHostComposerDraftForLifecycle,
+  getHostComposerDraft,
+  listHostComposerDrafts,
+  mutateHostComposerDraft,
+  publishHostComposerDraftChanges,
+} from './agent/composer-drafts.js';
 import { getNewMakerWorktreeBranchPreference, applyNewMakerWorktreeBranchPreference } from './agent/worktree-branch-preferences.js';
+import { captureHostTaskWriteAdmission } from './agent/provisional-session-commit.js';
 import { readGitSafetySettingsState } from '../../desktop/src/main/maker-host/git-safety-settings-store.js';
 import { stampDirectSendSourceDevice } from '../../desktop/src/main/maker-ipc/mobileClientPromptNote.js';
 import type { MainOwnedInputBoundaryStamp } from '../../desktop/src/main/maker-ipc/mobileClientPromptNote.js';
 import { registerMakerSessionSendHandler } from '../../desktop/src/main/maker-ipc/sessionSendHandler.js';
-import type { HostWorktreeLifecycle } from './agent/worktree-lifecycle.js';
+import { registerStopAgentTaskHandler, type StopAgentTaskHandlerDeps } from '../../desktop/src/main/maker-ipc/stopAgentTaskHandler.js';
+import type { createPiSubagentControl } from '../../desktop/src/main/maker-ipc/piSubagentControlCore.js';
+import { captureHostWorktreeWrite, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.js';
 import { registerNewMakerWorktreeBranchPreferenceHandler } from '../../desktop/src/main/maker-ipc/newMakerWorktreeBranchPreferenceHandler.js';
 import { registerPrecreatedWorktreeDiscardHandler } from '../../desktop/src/main/maker-ipc/precreatedWorktreeDiscardHandler.js';
 import type { IpcHandlerRegistry } from '../../desktop/src/main/maker-ipc/ipcHandlerRegistry.js';
+import { registerSessionHandoffHandlers } from '../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
+import { movedTaskRejection } from '../../desktop/src/main/task-migration/moveFence.js';
+import { verifyTaskActionReceiptRemotely } from '../../desktop/src/main/maker-ipc/remoteTaskActionReceipt.js';
+import { createRemoteWorkerModelsHandler, type OrcaRemoteWorkerHost, type OrcaRemoteWorkerHostDeps } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkerHost.js';
+import type { HostRemoteWorkerRequest } from './agent/orca-remote-worker.js';
+import { DEVICE_LINK_PUSH, type DeviceLinkDeviceView } from '../../desktop/src/shared/deviceLinkIpc.js';
+import { assertBackgroundLinkAccepted, linkOpenCapabilities } from '../../desktop/src/main/device-link/backgroundLink.js';
 import type { CreateWorktreeReq } from '../../desktop/src/main/worktree/types.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
+import type { HostSessionAbort } from './agent/session-stop.js';
+import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import type { MaintenanceDrain } from './maintenance-drain.js';
+import { captureReplyIdentity } from './assembly/reply-scope.js';
+import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
+import { createHostRemotePluginManagement } from './plugins/remote-management.js';
+import type { createHostPluginRuntime } from './plugins/runtime.js';
+import { createHostPackageFilePeer } from './plugins/package-file-peer.js';
+import { createTelegramRemoteControl, type TelegramRemoteSource } from '../../desktop/src/main/device-link/telegramRemoteControl.js';
+import { createTeammatesCollection } from '../../desktop/src/main/localDb/ipc/botRemoteManagementCore.js';
+import { createBotRemoteSettingsHost } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsHost.js';
+import { createBotGroupSettingsOps, createBotImDiscoveryOps, type BotGroupSettingsOpsDeps } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsOps.js';
+import { BOT_SETTINGS_ACTION_ID } from '../../desktop/src/shared/botRemoteSettings.js';
+import type { BotSettingsOpHandler } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsHost.js';
+import type { createHostDiscord } from './discord.js';
+import type { BotImAdoptablePersonalBotsPayload } from '../../desktop/src/shared/botImConnection.js';
+import { readHostDeviceInfo, readHostDeviceName as deviceName } from './platform/machine-status.js';
+import {
+  DEVICE_REMOTE_SETTINGS_VERSION,
+  PEER_APP_UPDATE_VERSION,
+  normalizeAgentNetReportedName,
+  parseDeviceRemoteSettingsRequest,
+  parsePeerAppUpdateRequest,
+} from '@cindy/device-link';
+import { createStorageUsageChannel } from '../../desktop/src/main/instance-runtime/storageUsageChannel.js';
+import { createModelGroupsChannel } from '../../desktop/src/main/instance-runtime/modelGroupsChannel.js';
+import { createDeviceLinkWorkerCollaboration } from './agent/wave4/workerCollaborationCore.js';
+import {
+  createTaskMigrationInboundHandler,
+  createTaskMigrationOutboundInvoker,
+  type InvokeTaskMigration,
+  type TaskMigrationInboundAdmission,
+  type TaskMigrationInboundHandler,
+  type TaskMigrationOutboundOptions,
+  type TaskMigrationTimeoutResolver,
+} from './device-link/taskCopyTransportCore.ts';
+import {
+  TaskCopyPeerDiscardError,
+  TaskCopyPeerUploadError,
+  createHostTaskCopyPeerAttachmentTransport,
+  selectTaskCopyFilePeerRequest,
+  type TaskCopyPeerAttachmentPolicySnapshot,
+  type TaskCopyPeerDiscardReceipt,
+  type TaskMigrationDiscardOptions,
+  type TaskMigrationUploadOptions,
+} from './device-link/taskCopyPeerAttachmentCore.ts';
 
-/**
- * What each port the Host hands the shared inbound dispatch (dispatch.ts InboundDispatchPorts) can do
- * while a desktop uses this profile (coexistence plan A, reviewer 2026-11-17):
- * - `read`: reads, or changes only this process's memory (controller access generations, the broadcast
- *   tap, pending plugin authorizations); nothing in the profile is written.
- * - `service-gate`: reaches the Host service, whose gate refuses writes while held (service.mjs).
- * - `refused-at-entry`: writes without the service, so refused here (refuseWhileHeld below).
- * - `unbound`: not passed; the dispatcher answers NOT_SUPPORTED or skips it (dispatch.ts `unavailable`).
- * A port that is not listed here, or is bound against its entry, stops the Host device link from
- * starting; the list is pinned in device-link.test.mjs.
- */
+export {
+  TaskCopyPeerDiscardError,
+  TaskCopyPeerUploadError,
+};
+export type {
+  InvokeTaskMigration,
+  TaskCopyPeerAttachmentPolicySnapshot,
+  TaskCopyPeerDiscardReceipt,
+  TaskMigrationDiscardOptions,
+  TaskMigrationInboundAdmission,
+  TaskMigrationInboundHandler,
+  TaskMigrationOutboundOptions,
+  TaskMigrationTimeoutResolver,
+  TaskMigrationUploadOptions,
+};
+
 export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
+  captureMemberNotification: 'unbound',
+  captureMemberAccess: 'service-gate',
   sameAccountCapabilities: 'read',
+  allowBotGroupViewTopics: 'read',
+  supportsOwnedWorkerWorktree: 'refused-at-entry',
   readUsageWidgetSnapshot: 'unbound',
   configureStandbyGuestCleanup: 'unbound',
   prepareShareAvailability: 'unbound',
+  readZhipuCodingPlanAccountUsage: 'unbound',
+  isRemoteProviderInvocationAllowed: 'unbound',
+  mobileBoundByok: 'unbound',
   readKimiCodingAccountUsage: 'unbound',
   readOpenCodeGoAccountUsage: 'unbound',
-  // `/api/task-tags/execute`, refused by the service gate while held.
   executeTaskTags: 'service-gate',
   TASK_TAG_CHANNEL: 'read',
-  requestFilePeer: 'unbound',
-  stopFilePeers: 'unbound',
-  requestTaskMigration: 'unbound',
+  requestFilePeer: 'refused-at-entry',
+  stopFilePeers: 'read',
+  requestTaskMigration: 'service-gate',
   delegatedProviderShareGuestAccess: 'unbound',
   locallyProvenProviderShareDelegation: 'unbound',
   delegatedProviderShareLeases: 'unbound',
@@ -88,26 +296,24 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   app: 'read',
   remoteDesktop: 'unbound',
   requestRemoteDesktop: 'unbound',
+  requestAiVirtualDisplay: 'unbound',
   remoteCredentialHost: 'unbound',
   readDeviceLinkSettings: 'read',
-  // remoteControlAccessCore.ts: generation counters and the observed-revocation set, in memory.
   noteControllerAccessAllowed: 'read',
   noteControllerAccessDenied: 'read',
   syncRemoteControlAccessGeneration: 'read',
   requestPluginOauth: 'refused-at-entry',
-  // Cancels pending authorizations in memory only (plugin-oauth/runtime.ts invalidatePluginOauth,
-  // transactions.ts cancelPeer, authentication.ts invalidate); nothing stored is deleted.
   invalidatePluginOauth: 'read',
-  // The invoke registry: contract channels call the service (gated); maker:create-session and
-  // MCP_APPS_INVOKE are refused where they are registered.
+  captureMessageDeleteAccess: 'service-gate',
   dispatchLocalInvoke: 'service-gate',
+  receivedCatalogGuard: 'service-gate',
+  companionLiveGuard: 'service-gate',
   hasLocalChannel: 'read',
   assertRemoteBotInvocationAllowed: 'read',
   projectRemoteSessionResult: 'read',
   projectRemoteBotPush: 'read',
   hasRemoteBotSessionLookup: 'read',
   setRemoteBotSessionLookup: 'read',
-  // No shared-task host is set on the Host (setSharedTaskDispatchHost), so these answer "unavailable".
   captureSharedTaskPeer: 'read',
   captureSharedTaskPush: 'read',
   assertSharedTaskInvoke: 'read',
@@ -119,10 +325,11 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   releaseSharedTaskWatchesOnWorkdirChange: 'read',
   admitSharedTaskFsWatchTopics: 'read',
   transcribeRemoteVoiceInput: 'unbound',
-  readTelegramRemoteStatus: 'unbound',
-  setTelegramRemoteOnline: 'unbound',
+  readTelegramRemoteStatus: 'read',
+  setTelegramRemoteOnline: 'refused-at-entry',
   adviseAndRecordVoiceInputDictionaryLearning: 'unbound',
   buildMobileDictionarySnapshot: 'unbound',
+  mutateMobileDictionary: 'unbound',
   setBroadcastTapListener: 'read',
   broadcastTap: 'read',
   RECOVERY_CHECKPOINT_MARKER: 'read',
@@ -130,6 +337,11 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   projectInteractionDismissedForRemote: 'read',
   projectInteractionRequestForRemote: 'read',
   remoteWorkingDirRejectionToIpcError: 'read',
+  sshAccessTarget: 'refused-at-entry',
+  sshTunnel: 'refused-at-entry',
+  remoteVoiceCall: 'unbound',
+  remoteTerminal: 'unbound',
+  sharedGuestPluginEngineDisplay: 'unbound',
 } as const satisfies Record<keyof InboundDispatchPorts, 'read' | 'service-gate' | 'refused-at-entry' | 'unbound'>);
 type UnboundDispatchPort = { [K in keyof typeof HOST_DISPATCH_PORTS_WHILE_HELD]:
   (typeof HOST_DISPATCH_PORTS_WHILE_HELD)[K] extends 'unbound' ? K : never }[keyof typeof HOST_DISPATCH_PORTS_WHILE_HELD];
@@ -143,62 +355,161 @@ function assertDispatchPortsClassified(ports: object): void {
 import { normalizeDeviceLinkSetModelWireArgs } from '../../desktop/src/main/maker-ipc/setModelWireArgs.js';
 
 type ServiceResult = { status: number; body: any };
-/** How long a connection waits for this Host's stored Agent-Net identity (the signed transport statement) at most. */
 const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
 export interface HostDeviceLinkPorts {
+  sharePeerPush?: () => SharePeerPushSource | null | undefined;
+  providerDirectory?: {
+    services: ProviderDirectoryServices;
+    link: Parameters<typeof attachReceivedCatalogTransport>[1];
+    peerSocket?: DeviceLinkClientOptions['createWebSocket'];
+    realm: 'cn' | 'global';
+  };
+  dispatchHistoryQuery?: DispatchHistoryQuery;
+  settingsAuthority?: HostDeviceLinkSettingsAuthority;
+  revocationEvidence?(): DeviceLinkRevocationEvidence | undefined;
+  desktopSettings?(store: ReturnType<typeof createDeviceLinkSettingsStore>, closeEpochs: () => DeviceLinkCloseEpochs): {
+    store: ReturnType<typeof createDeviceLinkSettingsStore>;
+    settings: Pick<ReturnType<typeof createDesktopOwnedSettings>, 'capture' | 'assertCurrent'>;
+    ownership?: Pick<SettingsOwnership, 'state' | 'assertHostWritable' | 'hostWrite'>;
+  };
+  receivedShareHost?(shareId: string): string | null;
+  getOrca?(): HostOrca | null;
+  remoteWorker?(request: HostRemoteWorkerRequest): OrcaRemoteWorkerHost | null;
+  inputDelivery?(id: string, clientIds?: string[], supportsUnsentInputs?: boolean): Promise<InputDeliveryProjection | undefined>;
+  hasKnownInput?(id: string, clientId: string): Promise<boolean>;
   profileDir: string;
-  /** Assembled by Host startup; Device Link only validates and forwards requests. */
+  piSubagent: ReturnType<typeof createPiSubagentControl> & Pick<StopAgentTaskHandlerDeps, 'getLiveSession'>;
   worktree: HostWorktreeLifecycle;
+  getWorktreeProvisioning?: () => Pick<
+    import('../../desktop/src/main/worktree/handoffProvisioning.js').HandoffProvisioningService,
+    'beginProvisioning' | 'getSnapshot' | 'enforceLockIfBlocked' | 'reconcileForCurrentOwner' | 'retryProvisioning'
+  > | null;
   version: string;
   getWsUrl(): string;
   getToken(): Promise<string | null>;
   canRegister(): boolean;
+  telegram?: {
+    source(): TelegramRemoteSource | null;
+    officialStatus?(): import('../../desktop/src/shared/hookControlIpc.js').OfficialTelegramStatus | undefined;
+    listAdoptable(): Promise<BotImAdoptablePersonalBotsPayload>;
+  };
+  discord?(): Pick<ReturnType<typeof createHostDiscord>, 'readStatus' | 'listChannels' | 'setChannelAccess'> | null;
   refreshToken?(): Promise<void>;
-  invoke(path: string, body?: any, context?: { caller: string }): Promise<ServiceResult>;
+  invoke(path: string, body?: any, context?: { caller?: string; assertCurrent?: () => void }): Promise<ServiceResult>;
+  invokeLearn?(channel: string, args: unknown[], assertAuthorized: () => void): Promise<unknown>;
+  invokeReceivedCatalogs?: ReceivedCatalogInboundCallback;
+  authRealm?(): 'cn' | 'global';
+  receivedCatalogTimeoutMs?: number;
+  schedules?: ReturnType<typeof createScheduleOperations>;
+  botProfiles?: ReturnType<typeof import('./ipc-bindings/bot-profiles.js').createBotProfilesDeviceLinkBindings>;
+  inboxCompletion?: HostInboxCompletionPorts;
+  readDeviceInfo?(): Promise<DeviceInfo>;
+  readMachineStatus?(): Promise<MachineStatus>;
   releaseAuthCaller?(caller: string): void;
   isBusyForProjectArchive(sessionId: string): boolean;
-  sessionInTurn(sessionId: string): boolean;
+  hasPendingQueuedWork?(sessionId: string): boolean;
+  hasQueuedItems?(sessionId: string): boolean;
+  readSessionActivityMeta?(sessionId: string): Promise<{ title: string | null; workingDir: string | null; agentKind: string | null } | null>;
+  getHistoryToolName?(sessionId: string, toolUseId: string): string;
+  sessionInTurn(sessionId: string, options?: { excludeSettling?: boolean }): boolean;
+  hasPendingInteraction(sessionId: string): boolean;
   onProjectTaskStatus(sessionId: string, status: 'active' | 'archived'): void;
   preparePiSkillRuntime(id: string, workingDir: string, route?: { model: string; nextInputChars?: number }): Promise<void>;
-  createRuntimeSession(input: unknown): Promise<unknown>;
+  createRuntimeSession(input: unknown, assertCurrent: () => void): Promise<unknown>;
   closeRuntimeSession(sessionId: string, opts?: unknown): Promise<void>;
-  /** The desktop-compatible maker:send transaction (agent/input-queue.mjs). */
+  deleteMessage?: (sid: string, cid: string, access: { assert(): void; recheck(): Promise<void> }) => Promise<unknown>;
+  atContext: (check: () => void) => Pick<ReturnType<typeof import('./assembly/maker-at-context.js').assembleAtContext>, 'scan' | 'usage'>;
+  abortRuntimeSession: HostSessionAbort;
   send(sessionId: string, message: unknown, createOpts?: unknown, sendOpts?: unknown): Promise<unknown>;
-  /** Captures the current clear boundary and input generation before a direct send. */
+  withInputAttempt?<T>(action: () => Promise<T>): Promise<T>;
+  captureNewInput?: () => () => void;
+  maintenance?: Pick<MaintenanceDrain, 'closed' | 'assertAccepting' | 'invalidate'>;
   assertRemoteInputControlBoundary(sessionId: string, opts: unknown): Promise<MainOwnedInputBoundaryStamp>;
-  /** The desktop-compatible extra-directory grant flow, including validation and rollback. */
+  applySessionModelPreference?: ReturnType<typeof import('../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.js').createSessionPreferenceWriter>;
   setExtraDirs(sessionId: string, dirs: string[]): Promise<string[] | { dirs: string[] } | void>;
-  /** Optional host event hub used to mirror draft and worktree preference changes. */
   publish?(event: any): void;
-  /** A precreated Worktree is claimed as soon as its DB row or live runtime exists. */
   isSessionClaimed(sessionId: string): Promise<boolean>;
-  /** Coexistence plan A: the refusal while a desktop uses this profile, or null. */
+  autoTitle?: {
+    generateTitle(rawRequest: unknown): Promise<{ title: string | null }>;
+    regenerateTitle(rawRequest: unknown): Promise<{ title: string | null }>;
+  };
   profileHold?(): ProfileHold | null;
-  /** The remote plugin OAuth entry; the desktop's plugin-oauth runtime unless a test passes its own. */
+  businessWriteHold?(): ProfileHold | null;
+  profileHoldGeneration?(): number;
   requestPluginOauth?(peer: string, raw: unknown): Promise<unknown>;
-  /** Cancels a peer's (or every) pending plugin authorization in memory; the runtime's unless a test passes its own. */
   invalidatePluginOauth?(peer?: string): void;
+  remotePlugins?: {
+    runtime: Awaited<ReturnType<typeof createHostPluginRuntime>>;
+    transfer?: Pick<Parameters<typeof createHostPackageFilePeer>[0], 'executablePath' | 'iceServers'>;
+    publication?: Parameters<typeof createHostRemotePluginManagement>[0]['publication'];
+  };
   subscribe(listener: (event: any) => void): () => void;
-  // Cloud revocation is required before narrowing a persisted standby grant.
   availabilityPolicy?: ReturnType<typeof createAvailabilityPolicy>;
   disableShareAvailability(shareId: string): Promise<void>;
   createWebSocket?: ConstructorParameters<typeof DeviceLinkClient>[0]['createWebSocket'];
+  sessionHandoff?: (isSelfDeviceId: (id: string) => boolean) =>
+    Omit<Parameters<typeof registerSessionHandoffHandlers>[1], 'validate' | 'captureAccess'> &
+    { readModels: NonNullable<OrcaRemoteWorkerHostDeps['readModels']> };
   mcpApps?: {
     invoke(caller: string, sessionId: string, input: unknown): Promise<unknown>;
+    deviceAnswer?: import('./agent/wave4/plugin43/deviceAnswer.js').DeviceAnswerPort;
+    answerPluginCall?(caller: string, sessionId: string, raw: unknown): Promise<unknown>;
     releaseCaller(caller: string): Promise<void>;
   };
-  /**
-   * Agent-Net (docs/agent-net-session-plan.md 阶段 5): this Host's identity and node on the account's official network.
-   * Its 「Agent-Net (Beta)」 setting lives in the same settings file as the Desktop's and is off by default; while it is off
-   * nothing here changes the Device Link client's behaviour.
-   */
+  usage?: HostUsagePorts;
+  usageService?: HostUsageService;
+  subscriptionAccounts?: HostSubscriptionAccountsPorts;
+  modelCatalog?: HostModelCatalogPorts;
+  modelFavorites?: HostModelFavoritesPorts;
+  composerPlugins?: HostComposerPluginsPorts;
+  pluginList?: HostPluginListPorts;
   agentNet?: Omit<AgentNetNodePorts, 'enabled' | 'current'>;
-  /**
-   * The official Device Link REST with this Host's account token, for 「重新加入」 (`POST /api/device-link/rejoin`, deviceRejoin.ts).
-   * Absent: `cindy-host remote rejoin` reports that this Host cannot rejoin.
-   */
   officialDeviceLinkFetch?(path: string, opts: { method: 'POST'; body: Record<string, never>; timeoutMs: number }): Promise<unknown>;
+  deviceDirectory?(): Promise<readonly string[] | null>;
+  listAccountDeviceViews?(guard?: DeviceDirectoryReadGuard): Promise<AccountDeviceDirectory | null>;
+  sshAccessMachine?: HostSshAccessMachine;
+  remoteAgentPluginEngines?: {
+    getMaker(): Pick<Maker, 'startHostedAgentSession'> | null;
+    isOffered(providerId: string, model?: string): boolean;
+    supportsHostToolsOnly(providerId: string): boolean;
+    onAccessChanged?(listener: () => void): () => void;
+    managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
+  };
+  remoteAgentBuiltinHosting?: HostBuiltinRemoteHosting;
+  companionEntry?: RemoteResourceProvider & {
+    dispose(): void;
+    invokeSettingsAction?: ReturnType<typeof import('./agent/companion-entry.js').createHostCompanionEntry>['invokeSettingsAction'];
+  };
+  groupEntry?: (
+    captureAccess: (peer: string, write: boolean) => () => void,
+    hasViewer: (groupId?: string) => boolean,
+  ) => RemoteResourceProvider & { executionReady?(): boolean; dispose?(): void };
+  piKernel?: RemoteResourceProvider;
+  makerMemory?: RemoteResourceProvider;
+  companionLive?: CompanionLiveMount;
+  companionControl?: {
+    receiveVersion(): number;
+    active(assertAccess: () => void): CompanionCloudControl | null;
+    holdGeneration(): number;
+    directory(): Promise<readonly DeviceView[]>;
+  };
+  groupBotSettings?: BotGroupSettingsOpsDeps & {
+    isBotVisible(botId: string): Promise<boolean>;
+  };
+  requestTaskMigration?: TaskMigrationInboundHandler;
+  taskMigrationTimeoutMs?: TaskMigrationTimeoutResolver;
+  remotePluginCalls?: () => {
+    listLocalReadyPluginSnapshots: RemotePluginCallServiceDeps['listLocalReadyPlugins'];
+    readRemoteGhostManual: RemotePluginCallServiceDeps['readRemoteGhostManual'];
+    executeRemoteGhostCall: RemotePluginCallServiceDeps['executeRemoteGhostCall'];
+  } | null;
 }
+
+export interface RemotePushChange {
+  providerId?: 'anthropic' | 'openai';
+  change?: 'usage' | 'load';
+}
+export type RemotePushChannelListener = (deviceId: string, channel: string, change?: RemotePushChange) => void;
 
 function readGitSafetyWire() {
   const state = readGitSafetySettingsState();
@@ -212,14 +523,32 @@ function readGitSafetyWire() {
   };
 }
 
-const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
+const SESSION_BATCH_CHANNEL = 'local-db:sessions:get-many';
+const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'inboxHandled', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
 
 export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const log = createLogger('host-device-link');
   const policy = deps.availabilityPolicy ?? createAvailabilityPolicy(deps.disableShareAvailability);
-  const settings = createDeviceLinkSettingsStore({ getUserDataDir: () => deps.profileDir, ...policy });
+  const desktopOwnsSettings = deps.settingsAuthority === 'desktop';
+  const settingsStore = createDeviceLinkSettingsStore({ getUserDataDir: () => deps.profileDir, ...policy, preserveUnreadable: desktopOwnsSettings });
+  let sharePeerCloseEpochs: DeviceLinkCloseEpochs = new Map();
+  const observedSettings = deps.desktopSettings?.(settingsStore, () => sharePeerCloseEpochs);
+  const ownership = desktopOwnsSettings ? undefined : observedSettings?.ownership;
+  const observedCommitted = observedSettings && { store: observedSettings.store, ...observedSettings.settings };
+  const fixedSettings = !desktopOwnsSettings ? null : observedCommitted ?? createDesktopOwnedSettings(settingsStore, {
+    profileDir: deps.profileDir, ownerId: () => (isAppSessionBoundaryPending() ? null : activeOwnerScopeKey()),
+    evidence: () => deps.revocationEvidence?.(), closeEpochs: () => sharePeerCloseEpochs,
+  });
+  const hostOwnsSettings = () => !desktopOwnsSettings && (!ownership || ownership.state() === 'host');
+  const committedSettings = () => fixedSettings ?? (hostOwnsSettings() ? null : observedCommitted ?? null);
+  const settings = fixedSettings?.store ?? (ownership ? guardHostSettingWrites(settingsStore, ownership) : settingsStore);
+  const refuseHostSettingWrite = () => {
+    if (desktopOwnsSettings) refuseDesktopOwnedSetting();
+    ownership?.assertHostWritable();
+  };
   const access = createRemoteControlAccess(settings);
   const registry = createInvokeRegistry();
+  const resources = new RemoteResourceRegistry();
   const pending = new Set<Promise<unknown>>();
   const appCallers = new Set<string>();
   function releaseApps(ids: Iterable<string> = appCallers) {
@@ -230,45 +559,393 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }));
   }
   function releaseAppsInBackground(ids?: Iterable<string>) {
-    const work = releaseApps(ids).catch(() => { log.warn('MCP App controller cleanup failed'); });
+    const targets = [...(ids ?? appCallers)];
+    if (!targets.length) return;
+    const work = releaseApps(targets).catch(() => { log.warn('Interactive view controller cleanup failed'); });
     pending.add(work); void work.finally(() => pending.delete(work));
   }
   let closed = false;
+  let stopSettled = false;
+  let outboundInvokesInFlight = 0;
   let issue: string | null = null;
+  let currentConnectionIssue: DeviceLinkConnectionIssue | { kind: 'agent-net-relay-down'; at: number } | null = null;
+  let daemonConnectionIssue: DeviceLinkConnectionIssue | { kind: 'agent-net-relay-down'; at: number } | null = null;
   const owner = activeOwnerScopeKey();
+  const runtimeOwner = getActiveDataOwnerPushStamp();
+  const trackOutboundInvoke = <T>(work: () => Promise<T>): Promise<T> => {
+    outboundInvokesInFlight += 1;
+    return work().finally(() => { outboundInvokesInFlight -= 1; });
+  };
   const current = () => !closed && activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending();
   const assertCurrent = () => { if (!current()) throw new Error('[NOT_FOUND] Host account changed'); };
-  const call = async (path: string, body?: any) => {
+  const controllerAllowed = (peer: string) => current() && deps.canRegister() && !isScopedPeer(peer)
+    && settings.readDeviceLinkSettings().remoteControlEnabled && access.isControllerAccessAllowed(peer);
+  const call = async (path: string, body?: any, extraContext?: { assertCurrent?: () => void }) => {
     assertCurrent();
     const source = getDeviceLinkInvokeContext();
-    // The dispatcher has already admitted the channel. Authentication mutations
-    // remain owner-only and use the actual controller, never a payload identity.
-    const context = source && !source.sharedTask ? { caller: `device:${source.controllerDeviceId}` } : undefined;
-    if (context) appCallers.add(source!.controllerDeviceId);
+    const baseContext = source && !source.sharedTask ? { caller: `device:${source.controllerDeviceId}` } : undefined;
+    if (baseContext) appCallers.add(source!.controllerDeviceId);
+    const context = extraContext ? { ...baseContext, ...extraContext } : baseContext;
     const result = await deps.invoke(path, body, context);
     assertCurrent();
     if (result.status >= 400) throw new Error(result.body?.message ?? result.body?.error ?? 'Host operation failed');
     return result.body;
   };
+  const remoteResourceContext = (channel: string) => {
+    assertCurrent();
+    const source = getDeviceLinkInvokeContext();
+    if (!source || source.channel !== channel || source.sharedTask || isScopedPeer(source.controllerDeviceId))
+      throwIpcError('PERMISSION_DENIED', 'An authorized same-account device link is required');
+    assertResourceAccess(source.controllerDeviceId);
+    return { controllerDeviceId: source.controllerDeviceId };
+  };
+  const resourceResult = async <T>(run: () => Promise<T>): Promise<T> => {
+    let result: T;
+    try { result = await run(); }
+    catch (error) {
+      if (isIpcError(error) && (error.code === 'PERMISSION_DENIED' || error.code === 'PRECONDITION_FAILED')) throw error;
+      if (error instanceof RemoteResourceRegistryError && error.code !== 'INTERNAL')
+        throwIpcError(error.code, error.message);
+      log.warn('remote resource provider failed', { error: error instanceof Error ? error.name : typeof error });
+      throwIpcError('INTERNAL', 'Remote resource is unavailable');
+    }
+    assertCurrent();
+    return result;
+  };
+  const companionControl = deps.companionControl;
+  if (companionControl) registerCompanionCloudControl({
+    handle(channel, handler) {
+      registry.register(channel, args => {
+        remoteResourceContext(channel);
+        return handler(undefined, ...args);
+      });
+    },
+  }, {
+    caps: () => ({
+      companionCloud: COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION,
+      companionCloudReceive: companionControl.receiveVersion(),
+    }),
+    control: () => {
+      const source = getDeviceLinkInvokeContext();
+      if (!source) return null;
+      const write = source.channel === COMPANION_CLOUD_HAND_OVER_CHANNEL || source.channel === COMPANION_CLOUD_FLUSH_CHANNEL;
+      const access = captureResourceAccess(source.controllerDeviceId, write);
+      const generation = companionControl.holdGeneration();
+      const assertAccess = () => {
+        access();
+        if (write && generation !== companionControl.holdGeneration())
+          throwIpcError('PRECONDITION_FAILED', 'Companion profile ownership changed');
+      };
+      assertAccess();
+      return companionControl.active(assertAccess);
+    },
+    inactiveFailure: { ok: false, code: 'FAILED', handOverFailure: 'HOME_NOT_READY' },
+  });
+  registry.register(REMOTE_RESOURCE_MANIFEST_CHANNEL, ([raw]) => {
+    const context = remoteResourceContext(REMOTE_RESOURCE_MANIFEST_CHANNEL);
+    const request = parseRemoteResourceManifestRequest(raw);
+    if (!request) throwIpcError('INVALID_PARAMS', 'Invalid remote resource manifest request');
+    const manifest = resources.manifest(context, request);
+    const groupSupported = request.client.primitives.includes(BOT_GROUP_READ_ONLY_PRIMITIVE)
+      || (request.client.primitives.includes(BOT_GROUP_EXECUTION_PRIMITIVE) && groupEntry?.executionReady?.());
+    return groupEntry && !groupSupported
+      ? { ...manifest, collections: manifest.collections.filter(item => item.id !== BOT_GROUP_REMOTE_COLLECTION_ID) }
+      : manifest;
+  });
+  registry.register(REMOTE_RESOURCE_LIST_CHANNEL, ([raw]) => {
+    const context = remoteResourceContext(REMOTE_RESOURCE_LIST_CHANNEL);
+    const request = parseRemoteCollectionListRequest(raw);
+    if (!request) throwIpcError('INVALID_PARAMS', 'Invalid remote resource list request');
+    return resourceResult(() => resources.list(context, request));
+  });
+  registry.register(REMOTE_RESOURCE_GET_CHANNEL, ([raw]) => {
+    const context = remoteResourceContext(REMOTE_RESOURCE_GET_CHANNEL);
+    const request = parseRemoteResourceGetRequest(raw);
+    if (!request) throwIpcError('INVALID_PARAMS', 'Invalid remote resource get request');
+    return resourceResult(() => resources.get(context, request));
+  });
+  registry.register(REMOTE_RESOURCE_INVOKE_CHANNEL, ([raw]) => {
+    const context = remoteResourceContext(REMOTE_RESOURCE_INVOKE_CHANNEL);
+    const request = parseRemoteActionInvokeRequest(raw);
+    if (!request) throwIpcError('INVALID_PARAMS', 'Invalid remote resource action request');
+    return resourceResult(() => resources.invoke(context, request));
+  });
+  const invokeLearn = deps.invokeLearn;
+  if (invokeLearn) {
+    for (const entry of HOST_IPC_FAMILIES.learn) {
+      registry.register(entry.channel, async args => {
+        const { controllerDeviceId } = remoteResourceContext(entry.channel);
+        const assertAuthorized = captureResourceAccess(controllerDeviceId, false);
+        assertAuthorized();
+        const result = await invokeLearn(entry.channel, args, assertAuthorized);
+        assertAuthorized();
+        return result;
+      });
+    }
+  }
+  const receivedCatalogStops = new Set<() => void>();
+  const shareOutboundStops = new Set<() => void>();
+  const sharePeerCloseListeners = new Set<(wirePeer: string) => void>();
+  const readReceivedCatalogRegionScope = () => `${catalog.authRealm?.() ?? ''}\0${deps.getWsUrl()}`;
+  const directory = deps.providerDirectory;
+  const catalog = directory
+    ? attachReceivedCatalogTransport(directory.services, directory.link, directory.realm, deps.version, directory.peerSocket)
+    : deps;
+  const invokeReceivedCatalogs = catalog.invokeReceivedCatalogs;
+  if (invokeReceivedCatalogs) {
+    registry.register(PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, createReceivedCatalogInboundHandler({
+      invoke: invokeReceivedCatalogs,
+      scrubPending: () => client.scrubUnauthorizedPending(),
+      remoteResourceContext: () => remoteResourceContext(PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL),
+      captureResourceAccess: peer => captureResourceAccess(peer, false),
+      isOffline: peer => offlineControllers.has(peer),
+      connectionIdentity: peer => {
+        const connection = client.connectionFor(peer);
+        return {
+          connection,
+          connectionEpoch: connection.getConnectionEpoch(),
+          peerLinkGeneration: client.getPeerLinkGeneration(peer),
+          inboundLinkEpoch: dispatch.remoteInvokeEpoch(peer),
+          closeEpoch: remoteLinkCloseEpochs.get(peer) ?? 0,
+        };
+      },
+      readRegionScope: readReceivedCatalogRegionScope,
+      onAccessChanged: listener => access.onRemoteControlAccessChanged(listener),
+      onInboundPeerReleased: listener => client.onInboundPeerReleased(listener),
+      onLinkClosed: listener => {
+        remoteLinkCloseListeners.add(listener);
+        return () => { remoteLinkCloseListeners.delete(listener); };
+      },
+      onPeerRouteOffline: listener => client.onPeerRouteStateChanged(change => {
+        if (change.state === 'offline') listener(change.deviceId);
+      }),
+      onStatusNotOnline: listener => client.onStatusChange(status => {
+        if (status !== 'online') listener();
+      }),
+      registerStop: abort => {
+        receivedCatalogStops.add(abort);
+        return () => { receivedCatalogStops.delete(abort); };
+      },
+      timeoutMs: deps.receivedCatalogTimeoutMs,
+    }));
+  }
+  const interactions = createInteractionProjection(supportsRemotePluginOauth);
   for (const contract of HOST_CONTRACT_CHANNELS) {
+    if (contract.hostPath.startsWith('/api/auth/accounts/')) continue;
     registry.register(contract.desktopChannel, async args => {
-      const result = await call(contract.hostPath, contract.body?.(args) ?? {});
-      return contract.map ? contract.map(result) : result;
+      const invoke = async () => {
+        if (contract.desktopChannel === MAKER_INVOKE.RESOLVE_INTERACTION) {
+          const caller = getDeviceLinkInvokeContext();
+          if (typeof args[0] === 'string' && args[0].startsWith('ghost-grant-')) {
+            if (caller?.sharedTask) {
+              throwIpcError('PERMISSION_DENIED', 'Host file-access confirmations are owner-only');
+            }
+            if (!isValidGhostGrantConfirmDecision(args[1])) {
+              throwIpcError('INVALID_PARAMS', 'invalid ghost grant confirmation decision');
+            }
+          }
+        }
+        const result = await call(contract.hostPath, contract.body?.(args) ?? {});
+        if (contract.desktopChannel === MAKER_INVOKE.GET_PENDING_INTERACTIONS && Array.isArray(result)) {
+          const context = getDeviceLinkInvokeContext();
+          const sharedTask = Boolean(context?.sharedTask);
+          const filtered = result.filter((entry): entry is Record<string, unknown> & { request: unknown } => {
+            if (!entry || typeof entry !== 'object' || !('request' in entry)) return false;
+            const kind = ((entry as { request?: unknown }).request as { kind?: unknown } | null)?.kind;
+            return !(sharedTask && (kind === 'input_handoff' || kind === 'issue_confirm' || kind === 'ghost_grant_confirm'));
+          });
+          return interactions.projectPendingInteractionsForRemote(filtered, true, {
+            includeGhostGrantPreviews: supportsRemoteGhostGrantPlatform(
+              context?.controllerPlatform,
+            ),
+          });
+        }
+        return contract.map ? contract.map(result) : result;
+      };
+      const enqueue = contract.desktopChannel === MAKER_INVOKE.INPUT_ENQUEUE;
+      const options = args[2] as { durableDelivery?: unknown; unsentInput?: unknown } | undefined;
+      const retainedMutation = contract.desktopChannel === MAKER_INVOKE.INPUT_REMOVE && options?.unsentInput !== undefined;
+      const durableCancel = contract.desktopChannel === MAKER_INVOKE.INPUT_REMOVE && options?.durableDelivery === true;
+      if (!enqueue && !durableCancel && !retainedMutation) return invoke();
+      const workerAssignment = enqueue && (args[1] as { origin?: { kind?: unknown } } | undefined)?.origin?.kind === 'orca';
+      const caller = getDeviceLinkInvokeContext();
+      if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId)) {
+        if (workerAssignment || durableCancel || retainedMutation) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+        return invoke();
+      }
+      const assertInputDeliveryAccess = workerAssignment
+        ? captureControllerAccess(caller.controllerDeviceId, true)
+        : captureResourceAccess(caller.controllerDeviceId, true);
+      assertInputDeliveryAccess();
+      return runDeviceLinkInvokeContext({ ...caller, assertInputDeliveryAccess,
+        ...(workerAssignment ? { assertWorkerAssignmentAccess: assertInputDeliveryAccess } : {}),
+      }, invoke);
     });
   }
-  // The desktop answers `maker:usage:model-pricing` (device-link v1) with the flat USD projection and
-  // `-v2` with the native quotes (usageHandlers.ts). Both contract entries share one Host path, which
-  // answers v2 for the renderer; v2 is not on the device-link allowlist, so v1 is projected here.
+  registry.register('maker:input:update-text', ([sessionId, clientId, newText, , , opts]) =>
+    call('/api/input/update-text', { sessionId, clientId, newText, opts }));
+  registry.register('maker:input:set-edit-lock', ([sessionId, clientId, locked, opts]) => {
+    if (typeof locked !== 'boolean') throwIpcError('INVALID_PARAMS', 'locked must be a boolean');
+    return call('/api/input/set-edit-lock', { sessionId, clientId, locked, opts });
+  });
+  const readMachineStatus = deps.readMachineStatus;
+  if (readMachineStatus) registry.register(MACHINE_STATUS_CHANNEL, () => {
+    if (getDeviceLinkInvokeContext()?.sharedTask) throwIpcError('PERMISSION_DENIED', 'not available to shared task guests');
+    return readMachineStatus();
+  });
+  const assertSameAccountHistoryAccess = () => {
+    const context = getDeviceLinkInvokeContext();
+    if (!context || context.sharedTask || isScopedPeer(context.controllerDeviceId)) {
+      throwIpcError('PERMISSION_DENIED', 'An authorized device link is required');
+    }
+    if (!botBoundary.hasRemoteBotSessionLookup()) {
+      throwIpcError('PRECONDITION_FAILED', 'Task visibility is not ready');
+    }
+    return context;
+  };
+  const withSameAccountHistoryRead = async <Result>(
+    assertVisible: () => Promise<void>, read: (client: ReturnType<typeof getDbClient>) => Promise<Result>,
+  ) => {
+    const { controllerDeviceId } = assertSameAccountHistoryAccess();
+    const assertAccess = captureResourceAccess(controllerDeviceId, false);
+    const snapshot = getCurrentDbClientSnapshot();
+    const assertReadCurrent = () => {
+      assertAccess();
+      if (!snapshot || snapshot !== getCurrentDbClientSnapshot() || snapshot.userId !== getActiveDataOwnerPushStamp().dataOwnerId) {
+        throwIpcError('PRECONDITION_FAILED', 'The session database is not ready');
+      }
+      return snapshot.client;
+    };
+    assertReadCurrent();
+    await assertVisible();
+    const result = await read(assertReadCurrent());
+    assertReadCurrent();
+    await assertVisible();
+    assertReadCurrent();
+    return result;
+  };
+  registry.register('maker:bot-delegations:list', async ([sessionId]) => {
+    const { controllerDeviceId } = remoteResourceContext('maker:bot-delegations:list');
+    const check = captureResourceAccess(controllerDeviceId, false);
+    const database = getCurrentDbClientSnapshot();
+    if (!database) throwIpcError('PRECONDITION_FAILED', 'Companion database is not ready');
+    const assertOwner = () => {
+      check();
+      if (database !== getCurrentDbClientSnapshot() || database.userId !== getActiveDataOwnerPushStamp().dataOwnerId)
+        throwIpcError('OWNER_CHANGED', 'Active account changed');
+    };
+    assertOwner();
+    if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 128) throwIpcError('INVALID_PARAMS', 'parentSessionId required');
+    const visible = async () => {
+      const access = await readRemoteBotSessionAccess(sessionId);
+      assertOwner();
+      if (access !== 'visible') throwIpcError('NOT_FOUND', 'Session unavailable');
+    };
+    await visible();
+    const result = await listBotDelegationHistory(sessionId, database.client);
+    await visible();
+    assertOwner();
+    return projectRemoteBotDelegations(result);
+  });
+  const readRemoteHistory = createRemoteHistoryHandler();
+  registry.register(DL_HISTORY_MESSAGES_CHANNEL, ([request]) => {
+    assertSameAccountHistoryAccess();
+    return readRemoteHistory(request);
+  });
+  registry.register('local-db:messages:around-client-id', ([sessionId, clientId, opts]) => {
+    assertSameAccountHistoryAccess();
+    return call('/api/messages/around-client-id', { sessionId, clientId, opts });
+  });
+  registry.register('local-db:messages:around', ([sessionId, messageId, opts]) => {
+    const sid = requireString(sessionId, 'sessionId');
+    const mid = requireString(messageId, 'messageId');
+    return withSameAccountHistoryRead(async () => {
+      const visibility = await readRemoteBotSessionAccess(sid, 'session');
+      if (visibility === 'missing' || visibility === 'hidden') throwIpcError('NOT_FOUND', 'Session does not exist');
+    }, client => readMessagesAround(client, sid, mid, opts));
+  });
+  registry.register('local-db:messages:nav-index', ([sessionId, opts]) => {
+    const sid = requireString(sessionId, 'sessionId');
+    const parsedOpts = parseNavIndexPageOptions(opts);
+    return withSameAccountHistoryRead(async () => {
+      const visibility = await readRemoteBotSessionAccess(sid, 'session');
+      if (visibility === 'missing' || visibility === 'hidden') throwIpcError('NOT_FOUND', 'Session does not exist');
+    }, client => readSessionNavIndex(sid, parsedOpts, client, { isCurrent: current }));
+  });
+  registry.register('maker:bot-direct-message-thread:get', ([threadId, viewerBotId]) => {
+    const [thread, viewer] = requireBotDirectMessageThreadArgs(threadId, viewerBotId);
+    return withSameAccountHistoryRead(async () => {
+      if (await readRemoteBotSessionAccess(viewer, 'bot') !== 'visible') throwIpcError('NOT_FOUND', 'Resource does not exist');
+    }, client => readBotDirectMessageThread(client.drizzle, thread, viewer, Date.now()));
+  });
+  registry.register(SESSION_BATCH_CHANNEL, async ([request]) => {
+    assertSameAccountHistoryAccess();
+    const ids = parseSessionStatusIds(requireObject(request).ids);
+    if (!ids) throwIpcError('INVALID_PARAMS', 'Invalid session status ids');
+    const sessions = await listPluginSessionStatuses(ids, 'device-link', knownIds => {
+      const sessionIds = [...knownIds];
+      const flags = activityTracker.getSessionActivityMap(sessionIds);
+      for (const id of sessionIds) {
+        const tracked = flags.get(id);
+        if (tracked?.phase === 'needs-interaction' || (tracked?.phase === 'error' && tracked.attention)) continue;
+        if (deps.hasPendingInteraction(id) || deps.getOrca?.()?.pendingConfirmations(id).length) {
+          flags.set(id, { phase: 'needs-interaction', attention: true });
+        } else if (!tracked && deps.sessionInTurn(id, { excludeSettling: true })) {
+          flags.set(id, { phase: 'running', attention: false });
+        }
+      }
+      return flags;
+    });
+    if (!current()) throwIpcError('PERMISSION_DENIED', 'Host account changed');
+    return { sessions };
+  });
   registry.register('maker:usage:model-pricing', async () => toLegacyUsdModelPricing(await call('/api/usage/model-pricing', {})));
-  // Coexistence plan A: while a desktop uses this profile, a new task's runtime and a plugin page's
-  // calls (they write through the plugin) are refused, as the service refuses other writes.
-  const refuseWhileHeld = () => {
-    const held = deps.profileHold?.();
+  const businessWriteHold = deps.businessWriteHold ?? deps.profileHold;
+  const assertWritable = (held: ProfileHold | null | undefined) => {
     if (held) throw holdError(held);
   };
-  // Project-directory browsing uses the same pure helpers as the desktop. The Device Link
-  // allowlist admits these channels only for same-account controllers, and the paths always
-  // refer to this Host's filesystem, never the controller's.
+  const refuseWhileHeld = () => assertWritable(businessWriteHold?.());
+  const refuseControlWhileHeld = () => assertWritable(deps.profileHold?.());
+  const captureDeviceWorktreeWrite = () => captureHostWorktreeWrite({
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+    assertWritable: () => { assertCurrent(); refuseWhileHeld(); },
+  });
+  const withWorktreeReplyIdentity = <A extends unknown[], R>(run: (...args: A) => Promise<R>) =>
+    async (...args: A): Promise<R> => {
+      const owner = getActiveDataOwnerPushStamp();
+      const sameDatabase = captureReplyIdentity(getCurrentDbClientSnapshot);
+      const assertReplyIdentity = () => {
+        if (isAppSessionBoundaryPending() || !matchesHostIpcOwnerStamp(owner, getActiveDataOwnerPushStamp()) || !sameDatabase()) {
+          throwIpcError('OWNER_CHANGED', 'Worktree request belongs to an inactive account');
+        }
+        assertCurrent();
+      };
+      let result: R;
+      try {
+        result = await run(...args);
+      } catch (error) {
+        assertReplyIdentity();
+        throw error;
+      }
+      assertReplyIdentity();
+      return result;
+    };
+  if (deps.schedules) {
+    for (const [channel, handler] of Object.entries(deps.schedules)) {
+      registry.register(channel, async args => {
+        const source = getDeviceLinkInvokeContext();
+        if (!source || source.sharedTask || isScopedPeer(source.controllerDeviceId))
+          throwIpcError('PERMISSION_DENIED', 'An authorized device link is required');
+        assertCurrent();
+        refuseWhileHeld();
+        const result = await Reflect.apply(handler, undefined, args);
+        assertCurrent();
+        return result;
+      });
+    }
+  }
   registry.register('fs:list-dir', async ([arg]) => {
     assertCurrent();
     const obj = requireObject(arg);
@@ -296,15 +973,29 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (typeof sessionId !== 'string' || !sessionId) throwIpcError('INVALID_PARAMS', 'sessionId required');
     return deps.sessionInTurn(sessionId);
   });
-  registry.register(MAKER_INVOKE.INPUT_GET_PROJECTION, async ([sessionId]) => {
+  registry.register(MAKER_INVOKE.INPUT_GET_PROJECTION, async ([sessionId, options]) => {
     assertCurrent();
     if (typeof sessionId !== 'string' || !sessionId) throwIpcError('INVALID_PARAMS', 'sessionId required');
+    let deliveryClientIds: string[] | undefined;
+    let assertDeliveryAccess: (() => void) | undefined;
+    if (deps.inputDelivery) {
+      try { deliveryClientIds = readInputDeliveryClientIds(options); }
+      catch { throwIpcError('INVALID_PARAMS', 'Invalid deliveryClientIds'); }
+      const caller = getDeviceLinkInvokeContext();
+      if (deliveryClientIds) assertSameAccountHistoryAccess();
+      if (caller && !caller.sharedTask && !isScopedPeer(caller.controllerDeviceId) && botBoundary.hasRemoteBotSessionLookup()) {
+        assertDeliveryAccess = captureResourceAccess(caller.controllerDeviceId, false);
+        assertDeliveryAccess();
+      }
+    }
     const projection = await call('/api/input/projection', { sessionId });
+    const delivery = assertDeliveryAccess ? await deps.inputDelivery?.(
+      sessionId, deliveryClientIds, getDeviceLinkInvokeContext()?.supportsUnsentInputs === true,
+    ) : undefined;
     assertCurrent();
-    return projection;
+    assertDeliveryAccess?.();
+    return delivery ? { ...(projection as Record<string, unknown>), ...delivery } : projection;
   });
-  // The remote project/draft flow reads the Host-owned persisted mirror. The getter
-  // hydrates the shared reader on first use after every Host restart.
   registry.register('maker:get-new-maker-defaults', async ([agentKind]) => {
     assertCurrent();
     const kind = requireString(agentKind, 'agentKind');
@@ -314,6 +1005,62 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const defaults = await getHostNewMakerDefaults(kind);
     assertCurrent();
     return defaults;
+  });
+  const assertSameAccountDraftCaller = () => {
+    const caller = getDeviceLinkInvokeContext();
+    if (caller && (caller.sharedTask || isScopedPeer(caller.controllerDeviceId))) {
+      throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+    }
+    return caller;
+  };
+  registry.register(COMPOSER_DRAFT_GET_CHANNEL, async ([sessionKey]) => {
+    assertCurrent();
+    assertSameAccountDraftCaller();
+    const result = await getHostComposerDraft(sessionKey);
+    assertCurrent();
+    return result;
+  });
+  registry.register(COMPOSER_DRAFT_LIST_CHANNEL, async () => {
+    assertCurrent();
+    assertSameAccountDraftCaller();
+    const result = await listHostComposerDrafts();
+    assertCurrent();
+    return result;
+  });
+  registry.register(COMPOSER_DRAFT_MUTATE_CHANNEL, async ([mutation]) => {
+    refuseWhileHeld();
+    assertCurrent();
+    const caller = assertSameAccountDraftCaller();
+    const authorize = caller ? captureControllerAccess(caller.controllerDeviceId, true) : assertCurrent;
+    const result = await mutateHostComposerDraft(mutation, {
+      caller: caller ? 'remote' : 'local',
+      sourceDeviceId: caller?.controllerDeviceId,
+    }, authorize);
+    assertCurrent();
+    return result;
+  });
+  registry.register(PROJECT_IMPORTS_LIST_CHANNEL, async () => {
+    assertCurrent();
+    assertSameAccountDraftCaller();
+    const result = listProjectImports();
+    assertCurrent();
+    return result;
+  });
+  registry.register(PROJECT_IMPORTS_CANCEL_CHANNEL, async ([input]) => {
+    refuseWhileHeld();
+    assertCurrent();
+    assertSameAccountDraftCaller();
+    const result = cancelProjectImport(input);
+    assertCurrent();
+    return result;
+  });
+  registry.register(PROJECT_IMPORTS_DISMISS_CHANNEL, async ([input]) => {
+    refuseWhileHeld();
+    assertCurrent();
+    assertSameAccountDraftCaller();
+    const result = dismissProjectImport(input);
+    assertCurrent();
+    return result;
   });
   const worktrees = deps.worktree;
   registry.register('worktree:detect-cwd', async ([raw]) => {
@@ -330,7 +1077,17 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   registry.register('worktree:list-branches', async ([raw]) => {
     assertCurrent();
     const body = requireObject(raw);
-    const result = await worktrees.listBranches(requireString(body.baseRepo, 'baseRepo'));
+    const baseRepo = requireString(body.baseRepo, 'baseRepo');
+    const result = await worktrees.listBranches(baseRepo);
+    const remote = await readMobileWorktreeBranches(baseRepo);
+    assertCurrent();
+    return { ...result, ...remote };
+  });
+  registry.register('worktree:list-sparse-profiles', async ([raw]) => {
+    assertCurrent();
+    const body = requireObject(raw);
+    const baseRepo = requireString(body.baseRepo, 'baseRepo');
+    const result = await worktrees.listSparseProfiles(baseRepo);
     assertCurrent();
     return result;
   });
@@ -348,9 +1105,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     return result;
   });
-  registry.register('worktree:create', async ([raw]) => {
+  registry.register('worktree:create', withWorktreeReplyIdentity(async ([raw]: unknown[]) => {
     refuseWhileHeld();
     assertCurrent();
+    const scope = captureDeviceWorktreeWrite();
     const body = requireObject(raw);
     const request: CreateWorktreeReq = {
       sessionId: requireString(body.sessionId, 'sessionId'),
@@ -359,24 +1117,564 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       sourceBranch: requireString(body.sourceBranch, 'sourceBranch'),
       ...(body.recoveryKey !== undefined ? { recoveryKey: requireString(body.recoveryKey, 'recoveryKey') } : {}),
       ...(body.ephemeral !== undefined ? { ephemeral: body.ephemeral === true } : {}),
+      ...(body.onDemand === true ? { onDemand: true, agentKind: requireString(body.agentKind, 'agentKind') } : {}),
+      ...(body.sparseProfile !== undefined ? { sparseProfile: requireString(body.sparseProfile, 'sparseProfile') } : {}),
     };
     const context = getDeviceLinkInvokeContext();
     const result = await worktrees.createWorktree(request, {
-      // The controller starts the task in this directory right after the reply; on the Host nothing
-      // else waits for the background checkout, so answer only once the whole tree is written.
       awaitFullCheckout: true,
-      // Experience routing only: mobile/unknown controllers keep using their local ref.
       refreshDefaultSource: !context || isDesktopPlatform(context.controllerPlatform),
-      assertWriteAllowed: () => { refuseWhileHeld(); assertCurrent(); },
+      assertWriteAllowed: scope.assertWriteAllowed,
     });
-    assertCurrent();
+    const refusal = scope.refusal();
+    if (refusal && !result.ok) throw refusal.error;
     return result;
-  });
+  }));
   const ipcRegistry: IpcHandlerRegistry = {
     handle: (channel, handler) => registry.register(channel, args => handler(undefined, ...args)),
   };
-  registerPrecreatedWorktreeDiscardHandler(ipcRegistry, {
+  if (deps.piSubagent) {
+    registry.register(MAKER_INVOKE.CONTROL_PI_SUBAGENT, ([input]) => {
+      refuseWhileHeld();
+      assertCurrent();
+      return deps.piSubagent.control(input);
+    });
+    registerStopAgentTaskHandler({ handle: (channel, handler) => registry.register(channel, args => {
+      refuseWhileHeld();
+      assertCurrent();
+      return handler(undefined, ...args);
+    }) }, {
+      getLiveSession: deps.piSubagent.getLiveSession,
+      stopDetachedTask: deps.piSubagent.stopDetachedTask,
+    });
+  }
+  const acceptedLinks = createAcceptedLinks(peer => ({
+    connection: client.connectionFor(peer), connectionEpoch: client.connectionFor(peer).getConnectionEpoch(),
+    linkGeneration: client.getPeerLinkGeneration(peer),
+  }));
+  async function openBackgroundLink(peer: string, preSend?: () => void): Promise<void> {
+    const share = parseProviderSharePeer(peer);
+    if (share && (share.role !== 'host' || !preSend || catalog.receivedShareHost?.(share.shareId) !== share.deviceId))
+      throwIpcError('PERMISSION_DENIED', 'Approved provider share required');
+    const accepted = await client.openLink(peer, share ? providerCatalogLinkOpen(deps.version) : {
+      controllerName: deviceName(),
+      protocolVersion: 1,
+      appVersion: deps.version,
+      capabilities: linkOpenCapabilities([CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1], false),
+    }, undefined, preSend ? { preSend } : undefined);
+    preSend?.();
+    assertBackgroundLinkAccepted(accepted, {
+      hasOutboundSubscriptions: () => false,
+      closeLink: () => client.closeLink(peer, 'user', 'outbound'),
+    });
+    acceptedLinks.record(peer, accepted.capabilities);
+  }
+
+  const receiptLinks = new Map<string, Promise<void>>();
+  async function openReceiptLink(peer: string): Promise<void> {
+    if (!client.needsLinkRecovery(peer)) return;
+    const opening = receiptLinks.get(peer);
+    if (opening) return opening;
+    const work = openBackgroundLink(peer);
+    receiptLinks.set(peer, work);
+    try { await work; }
+    finally { receiptLinks.delete(peer); }
+  }
+  const guardedReads = createGuardedReadFlights(openBackgroundLink);
+  function readCloseEpoch(peer: string): number {
+    const share = parseProviderSharePeer(peer);
+    if (share?.role !== 'host') return remoteLinkCloseEpochs.get(peer) ?? 0;
+    return sharePeerCloseEpochs.get(deviceLinkRevocationKey(shareHostRevocationTarget({ shareId: share.shareId, hostDeviceId: share.deviceId }))) ?? 0;
+  }
+  async function invokeGuardedDeviceRead(read: GuardedDeviceRead, requireLink?: () => void) {
+    deps.maintenance?.assertAccepting();
+    const check = () => { read.signal.throwIfAborted(); read.assertCurrent(); };
+    const ready = () => { check(); requireLink?.(); };
+    check();
+    if (!client.isLinkReady(read.peer) || client.needsLinkRecovery(read.peer)) {
+      const scope = { owner: activeOwnerScopeKey(), holdGeneration: deps.profileHoldGeneration?.(), closeEpoch: readCloseEpoch(read.peer) };
+      await guardedReads.join(read.peer, guardedReadFlightPartition(scope, read), read.signal, check);
+    }
+    ready();
+    const result = await trackOutboundInvoke(() => client.invoke(read.peer, { channel: read.channel, args: read.args },
+      resolveRemoteInvokeTimeoutMs(read.channel, read.args, 'desktop'), { preSend: ready, background: true, noResultCache: true }));
+    ready();
+    return result;
+  }
+  function sameAccountRevocation(peer: string): { stamp: string; assert(): void } {
+    const committed = committedSettings();
+    if (!committed) {
+      if (!ownership) return { stamp: '', assert() {} };
+      return { stamp: '', assert() { if (committedSettings()) throw new DeviceLinkRevocationError({ state: 'unknown', target: ['device', peer], reason: 'evidence-unavailable' }); } };
+    }
+    const capture = committed.capture(['device', peer]);
+    if (capture.state !== 'current') throw new DeviceLinkRevocationError(capture);
+    return { stamp: capture.stamp, assert: () => committed.assertCurrent(capture) };
+  }
+  async function invokeSameAccountRead(peer: string, channel: string, args: unknown[], guard: DeviceDirectoryReadGuard, requireLink?: () => void) {
+    const revocation = sameAccountRevocation(peer);
+    return invokeGuardedDeviceRead({
+      peer, channel, args, signal: guard.signal, revocationStamp: revocation.stamp,
+      flightKey: sameAccountReadFlightKey(peer, deps.profileHoldGeneration?.(), access.deviceAccessGeneration(peer), remoteLinkCloseEpochs.get(peer)),
+      assertCurrent: () => { guard.assertCurrent(); revocation.assert(); },
+    }, requireLink);
+  }
+  function noteSharePeerClose(src: string, reason: unknown): void {
+    const peer = parseProviderSharePeer(src);
+    if (peer?.role !== 'host' || !acceptedLinks.has(src)) return;
+    if (reason === 'transport-timeout' || catalog.receivedShareHost?.(peer.shareId) !== peer.deviceId) return;
+    acceptedLinks.forget(src);
+    sharePeerCloseEpochs = recordAuthenticatedSharePeerClose(sharePeerCloseEpochs,
+      { shareId: peer.shareId, hostDeviceId: peer.deviceId }, typeof reason === 'string' ? reason : 'unknown');
+    for (const listener of sharePeerCloseListeners) {
+      try { listener(src); } catch { }
+    }
+  }
+
+  function readControlForGuardedRequest() {
+    const inspected = settings.inspectDeviceLinkSettings();
+    if (inspected.status !== 'ready') throwIpcError('PRECONDITION_FAILED', 'Device control settings are unavailable');
+    return inspected.value;
+  }
+
+  function captureSameAccountDeviceAccess(peer: string, forRemoteAgent: boolean, readOnly = false) {
+    const deviceGeneration = access.deviceAccessGeneration(peer);
+    const holdGeneration = deps.profileHoldGeneration?.();
+    const linkCloseEpoch = remoteLinkCloseEpochs.get(peer) ?? 0;
+    const assertOutbound = () => {
+      assertCurrent();
+      if (forRemoteAgent) refuseWhileHeld();
+      if (!deps.canRegister() || !peer || isScopedPeer(peer) || peer === client.getSelfDeviceId() ||
+          (readOnly ? readControlForGuardedRequest() : settings.readDeviceLinkSettings()).disabledControlDeviceIds.includes(peer) ||
+          access.deviceAccessGeneration(peer) !== deviceGeneration ||
+          (readOnly && (remoteLinkCloseEpochs.get(peer) ?? 0) !== linkCloseEpoch) ||
+          (forRemoteAgent && deps.profileHoldGeneration?.() !== holdGeneration))
+        throwIpcError('PERMISSION_DENIED', 'Execution computer authorization changed or is unavailable');
+    };
+    assertOutbound();
+    const controlGeneration = access.remoteControlAccessGeneration();
+    const connection = client.connectionFor(peer);
+    const connectionEpoch = connection.getConnectionEpoch();
+    const peerLinkGeneration = client.getPeerLinkGeneration(peer);
+    const assertDeliveryCurrent = () => {
+      assertCurrent();
+      if (!deps.canRegister() || !peer || isScopedPeer(peer) || peer === client.getSelfDeviceId() ||
+          readControlForGuardedRequest().disabledControlDeviceIds.includes(peer) ||
+          access.remoteControlAccessGeneration() !== controlGeneration ||
+          access.deviceAccessGeneration(peer) !== deviceGeneration || !access.isControllerAccessAllowed(peer) ||
+          (remoteLinkCloseEpochs.get(peer) ?? 0) !== linkCloseEpoch ||
+          client.connectionFor(peer) !== connection || connection.getConnectionEpoch() !== connectionEpoch ||
+          client.getPeerLinkGeneration(peer) !== peerLinkGeneration ||
+          client.isOutboundExplicitlyClosed(peer))
+        throwIpcError('PERMISSION_DENIED', 'Execution computer delivery is no longer authorized');
+    };
+    return Object.assign(assertOutbound, { assertDeliveryCurrent });
+  }
+
+  function invokeSameAccountDevice(...args: Parameters<typeof sendSameAccountRequest>) {
+    return trackOutboundInvoke(() => sendSameAccountRequest(...args));
+  }
+  async function sendSameAccountRequest(
+    peer: string,
+    channel: string,
+    args: unknown[],
+    forRemoteAgent: boolean,
+    assertRequestCurrent?: () => void,
+    noResultCache?: boolean,
+    cancelBeforeWrite?: AbortSignal,
+    beforeDispatch?: () => void,
+    onRequestWritten?: () => void,
+    background = true,
+  ) {
+    deps.maintenance?.assertAccepting();
+    const assertOutbound = captureSameAccountDeviceAccess(peer, forRemoteAgent);
+    const check = () => { assertOutbound(); assertRequestCurrent?.(); };
+    check();
+    if (
+      channel === REMOTE_PLUGIN_CALL_INVOKE_CHANNEL
+      && delegatedToDaemon
+      && activeDaemonInboundBridge?.invokeOutbound
+      && activeDaemonInboundBridge?.openOutboundLink
+    ) {
+      const bridge = activeDaemonInboundBridge;
+      if (cancelBeforeWrite) {
+        cancelBeforeWrite.throwIfAborted();
+        if (!daemonOutboundLinks.has(peer)) {
+          throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready link');
+        }
+      } else if (!daemonOutboundLinks.has(peer)) {
+        const accepted = await bridge.openOutboundLink!(
+          peer,
+          {
+            controllerName: deviceName(),
+            protocolVersion: 1,
+            appVersion: deps.version,
+            capabilities: linkOpenCapabilities([CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1], false),
+          },
+          30_000,
+          { preSend: check },
+        );
+        check();
+        assertBackgroundLinkAccepted(accepted, {
+          hasOutboundSubscriptions: () => false,
+          closeLink: () => { daemonOutboundLinks.delete(peer); },
+        });
+        acceptedLinks.record(peer, accepted.capabilities);
+        daemonOutboundLinks.add(peer);
+      }
+      check();
+      let result: InvokeResultPayload;
+      try {
+        result = await trackOutboundInvoke(() =>
+          bridge.invokeOutbound!(
+            peer,
+            { channel, args },
+            resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+            { preSend: check, onRequestWritten },
+          ),
+        );
+      } catch (err) {
+        if (err instanceof DeviceLinkError && (err.code === 'LINK_NOT_OPEN' || err.code === 'NOT_CONNECTED')) {
+          daemonOutboundLinks.delete(peer);
+        }
+        throw err;
+      }
+      return result;
+    }
+    if (cancelBeforeWrite) {
+      cancelBeforeWrite.throwIfAborted();
+      if (!client.isLinkReady(peer) || client.needsLinkRecovery(peer)) {
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready link');
+      }
+    } else await openReceiptLink(peer);
+    check();
+    const result = await client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+      { preSend: check, background, noResultCache, cancelBeforeWrite, beforeDispatch, onRequestWritten });
+    if (forRemoteAgent && channel === REMOTE_AGENT_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'poll') check();
+    return result;
+  }
+
+  function assertPeerAccess(peer: string) {
+    assertCurrent();
+    if (!controllerAllowed(peer)) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  }
+  function assertResourceAccess(peer: string) {
+    assertCurrent();
+    if (!controllerAllowed(peer)) throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
+  }
+  const invokeCompanionAction: NonNullable<RemoteResourceProvider['invoke']> = (context, request) => {
+    const invoke = deps.companionEntry?.invokeSettingsAction;
+    if (!invoke) throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Unknown buddy action');
+    const assertAccess = captureResourceAccess(context.controllerDeviceId, true);
+    assertAccess();
+    return invoke(context, request, assertAccess);
+  };
+  const telegram = createTelegramRemoteControl(
+    () => current() ? deps.telegram?.source() ?? null : null,
+    () => current() ? deps.telegram?.officialStatus?.() : undefined,
+  );
+  if (deps.telegram || deps.groupBotSettings) {
+    const im = deps.telegram;
+    const requireDiscord = () => {
+      const discord = deps.discord?.();
+      if (!discord) throwIpcError('PRECONDITION_FAILED', 'Discord is unavailable');
+      return discord;
+    };
+    const editDiscordChannels: BotSettingsOpHandler = async call => {
+      const access = call.args.access;
+      if (!access || typeof access !== 'object' || Array.isArray(access))
+        throwIpcError('INVALID_PARAMS', 'Invalid Discord channel access');
+      const assertAccess = captureControllerAccess(call.controllerDeviceId, true);
+      return requireDiscord().setChannelAccess(call.args.connectionId, access, () => {
+        call.assertCurrent();
+        assertAccess();
+      });
+    };
+    const groupOps = deps.groupBotSettings
+      ? createBotGroupSettingsOps(deps.groupBotSettings)
+      : {};
+    const guardedGroupOps: Partial<Record<keyof typeof groupOps, BotSettingsOpHandler>> = {};
+    for (const [op, handler] of Object.entries(groupOps) as Array<[keyof typeof groupOps, BotSettingsOpHandler]>) {
+      const isWrite = op === 'groupSettings.set' || op === 'groupSettings.resumeGuests';
+      guardedGroupOps[op] = async call => {
+        const assertAccess = captureControllerAccess(call.controllerDeviceId, isWrite);
+        assertAccess();
+        return handler({
+          ...call,
+          assertCurrent: () => {
+            call.assertCurrent();
+            assertAccess();
+          },
+        });
+      };
+    }
+    const management = createBotRemoteSettingsHost({
+      owner: () => owner,
+      readOfficialTelegram: im?.officialStatus,
+      isOwnerCurrent: expected => expected === owner && current(),
+      controllerAllowed,
+      botVisible: deps.groupBotSettings ? botId => deps.groupBotSettings!.isBotVisible(botId) : async () => false,
+      ops: {
+        ...(im ? createBotImDiscoveryOps(() => im.listAdoptable()) : {}),
+        ...(im && deps.discord ? {
+          'channels.im.personalDiscord.status': async () => requireDiscord().readStatus(),
+          'channels.im.personalDiscord.listChannels': async call => requireDiscord().listChannels(call.args.connectionId),
+          'channels.im.personalDiscord.setChannelAccess': editDiscordChannels,
+        } : {}),
+        ...guardedGroupOps,
+      },
+    });
+    const collection = createTeammatesCollection({ settings: true,
+      create: deps.companionEntry?.collection.actions?.some(action => action.id === 'open-create') === true });
+    resources.register({
+      collection,
+      list: (context, request) => deps.companionEntry?.list(context, request)
+        ?? Promise.resolve({ collectionId: collection.id, revision: '', items: [] }),
+      ...(deps.companionEntry?.get ? { get: (context, request) => deps.companionEntry!.get!(context, request) } : {}),
+      invoke: (context, request) => request.actionId === BOT_SETTINGS_ACTION_ID
+        ? management.invoke(context, request) : invokeCompanionAction(context, request),
+    });
+  } else if (deps.companionEntry) {
+    resources.register({ ...deps.companionEntry,
+      ...(deps.companionEntry.invokeSettingsAction ? { invoke: invokeCompanionAction } : {}),
+    });
+  }
+
+  function captureControllerAccess(peer: string, write: boolean, assertAccess = assertPeerAccess) {
+    const generation = access.remoteControlAccessGeneration();
+    const deviceGeneration = access.deviceAccessGeneration(peer);
+    return () => {
+      assertAccess(peer);
+      if (write) refuseWhileHeld();
+      if (access.remoteControlAccessGeneration() !== generation || access.deviceAccessGeneration(peer) !== deviceGeneration)
+        throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
+    };
+  }
+  const captureResourceAccess = (peer: string, write: boolean) => captureControllerAccess(peer, write, assertResourceAccess);
+  if (deps.botProfiles) {
+    const profiles = deps.botProfiles;
+    const bindProfile = (channel: keyof typeof profiles, write: boolean) => async (args: unknown[]) => {
+      const { controllerDeviceId } = remoteResourceContext(channel);
+      const check = captureResourceAccess(controllerDeviceId, write);
+      check();
+      const result = await profiles[channel](args, check);
+      check();
+      return result;
+    };
+    registry.register('local-db:bots:get', bindProfile('local-db:bots:get', false));
+    registry.register('local-db:bots:list', bindProfile('local-db:bots:list', false));
+    registry.register('local-db:bots:dm-thread:ensure', bindProfile('local-db:bots:dm-thread:ensure', true));
+    registry.register('local-db:bots:dm-thread:list', bindProfile('local-db:bots:dm-thread:list', false));
+  }
+  const groupEntry = deps.groupEntry?.(captureResourceAccess, groupId => {
+    const topic = botGroupViewTopic(groupId);
+    return getControllersForTopic(topic).some(peer =>
+      controllerHasTopic(peer, topic) && controllerAllowed(peer) && !offlineControllers.has(peer));
+  });
+  if (groupEntry) resources.register({
+    collection: groupEntry.collection,
+    async list(context, request) {
+      const assertAccess = captureResourceAccess(context.controllerDeviceId, false);
+      assertAccess();
+      const result = await groupEntry.list(context, request);
+      assertAccess();
+      return result;
+    },
+    async get(context, request) {
+      const assertAccess = captureResourceAccess(context.controllerDeviceId, false);
+      assertAccess();
+      if (!groupEntry.get) throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Group detail is unavailable');
+      const result = await groupEntry.get(context, request);
+      assertAccess();
+      return result;
+    },
+    async invoke(context, request) {
+      const assertAccess = captureResourceAccess(context.controllerDeviceId, true);
+      assertAccess();
+      if (!groupEntry.invoke) throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Group management is unavailable');
+      const result = await groupEntry.invoke(context, request);
+      assertAccess();
+      return result;
+    },
+  });
+  if (deps.piKernel) {
+    const provider = deps.piKernel;
+    resources.register({
+      collection: provider.collection,
+      async list(context, request) {
+        const assertAccess = captureResourceAccess(context.controllerDeviceId, false); assertAccess();
+        const result = await provider.list(context, request); assertAccess(); return result;
+      },
+      ...(provider.get ? { get: async (context: any, request: any) => {
+        const assertAccess = captureResourceAccess(context.controllerDeviceId, false); assertAccess();
+        const result = await provider.get!(context, request); assertAccess(); return result;
+      } } : {}),
+      ...(provider.invoke ? { invoke: async (context: any, request: any) => {
+        const assertAccess = captureResourceAccess(context.controllerDeviceId, true); assertAccess();
+        const result = await provider.invoke!({ ...context, assertWrite: assertAccess }, request); assertAccess(); return result;
+      } } : {}),
+    });
+  }
+  if (deps.makerMemory) {
+    const provider = deps.makerMemory;
+    resources.register({
+      collection: provider.collection,
+      async list(context, request) {
+        const assertAccess = captureResourceAccess(context.controllerDeviceId, false); assertAccess();
+        const result = await provider.list(context, request); assertAccess(); return result;
+      },
+      ...(provider.invoke ? { invoke: async (context, request) => {
+        const write = request.actionId === MAKER_MEMORY_REMOTE_ACTION.UPDATE
+          || request.actionId === MAKER_MEMORY_REMOTE_ACTION.DELETE;
+        const assertAccess = captureResourceAccess(context.controllerDeviceId, write); assertAccess();
+        const result = await provider.invoke!(write ? { ...context, assertWrite: assertAccess } : context, request);
+        assertAccess();
+        return result;
+      } } : {}),
+    });
+  }
+  const workerCollaboration = createDeviceLinkWorkerCollaboration({
+    profileDir: deps.profileDir,
+    getOrca: () => deps.getOrca?.() ?? null,
+    profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+    held: () => Boolean(deps.profileHold?.() || deps.businessWriteHold?.()),
+    assertCurrent,
+    refuseWhileHeld,
+    captureControllerAccess: (peer, write) => captureControllerAccess(peer, write),
+  });
+  registry.register(ORCA_WORKER_ROLES_GET, args => workerCollaboration.workerRolesGet(args));
+  registry.register(ORCA_WORKER_ROLES_APPLY, args => workerCollaboration.workerRolesApply(args));
+  registry.register('desktop-cmd:run', ([raw]) => workerCollaboration.desktopCmdRun(raw));
+  deps.getOrca?.()?.register({
+    handle(channel, handler) {
+      const project = channel === 'maker:worker:project-context';
+      const readOnly = project || channel === ORCA_EXECUTION_DEVICES_CHANNEL || channel === MAKER_INVOKE.WORKER_LIST || channel.startsWith('local-db:orca-workflows:');
+      registry.register(channel, async args => {
+        const caller = getDeviceLinkInvokeContext();
+        if (!caller || caller.sharedTask) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+        const readPreference = channel === ORCA_WORKER_PERMISSION_PREFERENCE && args.length === 0;
+        const checkPeer = captureControllerAccess(caller.controllerDeviceId, !readOnly && !readPreference);
+        const assertAccess = () => {
+          if (project || isOrcaMemberWrite(channel)) {
+            if (!caller.assertOrcaMemberAccess) throwIpcError('PERMISSION_DENIED', 'Missing controller connection');
+            caller.assertOrcaMemberAccess();
+          }
+          checkPeer();
+        };
+        assertAccess();
+        const orca = deps.getOrca?.();
+        if (!orca) throwIpcError('PRECONDITION_FAILED', 'Collaboration is unavailable');
+        const result = await orca.controllerInvoke(assertAccess, () => handler(undefined, ...args));
+        assertAccess();
+        return result;
+      });
+    },
+  });
+  registry.register(ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, async () => {
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'This execution host does not support remote Worker worktrees');
+  });
+  registry.register(ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, async ([raw]) => {
+    const caller = getDeviceLinkInvokeContext();
+    if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId))
+      throwIpcError('PERMISSION_DENIED', 'Same-account execution device required');
+    const assertAccess = captureControllerAccess(caller.controllerDeviceId, true);
+    assertAccess();
+    const orca = deps.getOrca?.();
+    if (!orca) throwIpcError('PRECONDITION_FAILED', 'Collaboration is unavailable');
+    return orca.controllerInvoke(assertAccess, () => orca.handleRemoteWorkerBridge(raw, {
+      controllerDeviceId: caller.controllerDeviceId,
+    }));
+  });
+  const handoff = deps.sessionHandoff?.(id => id === client.getSelfDeviceId());
+  if (handoff) {
+    registerSessionHandoffHandlers(ipcRegistry, {
+      ...handoff,
+      movedTask: movedTaskRejection,
+      captureAccess: (peer, write = true) => {
+        assertPeerAccess(peer);
+        if (write) refuseWhileHeld();
+        const generation = access.remoteControlAccessGeneration();
+        const deviceGeneration = access.deviceAccessGeneration(peer);
+        return () => {
+          assertPeerAccess(peer);
+          if (generation !== access.remoteControlAccessGeneration() ||
+              deviceGeneration !== access.deviceAccessGeneration(peer)) {
+            throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+          }
+        };
+      },
+      validate: (peer, input, assertAccess, explainSourceControlDisabled) => {
+        const assertValidationAccess = () => {
+          assertAccess?.();
+          if (!input.release) {
+            refuseWhileHeld();
+            deps.maintenance?.assertAccepting();
+          }
+        };
+        assertValidationAccess();
+        return verifyTaskActionReceiptRemotely(async () => {
+          await openReceiptLink(peer);
+          const args = [{ action: 'validate-task-action', ...input }];
+          const response = await trackOutboundInvoke(() => client.invoke(peer, { channel: DL_SESSION_HANDOFF_CHANNEL, args },
+            resolveRemoteInvokeTimeoutMs(DL_SESSION_HANDOFF_CHANNEL, args, 'desktop'),
+            { preSend: assertValidationAccess, background: true }));
+          assertValidationAccess();
+          return response;
+        }, input.release, explainSourceControlDisabled);
+      },
+    });
+    const readWorkerModels: NonNullable<OrcaRemoteWorkerHostDeps['readModels']> = async request => {
+      assertCurrent();
+      const agentDeviceId = request.agentDeviceId === 'local' || request.agentDeviceId === client.getSelfDeviceId()
+        ? null : request.agentDeviceId;
+      if (agentDeviceId) throwIpcError('UNSUPPORTED_CAPABILITY', 'Choose this computer for the Worker Agent');
+      const result = await handoff.readModels({ ...request, agentDeviceId });
+      assertCurrent();
+      return result;
+    };
+    const bindWorker = deps.remoteWorker;
+    if (bindWorker) {
+      const routes = [
+        [ORCA_REMOTE_WORKER_CAPS_CHANNEL, 'caps', false],
+        [ORCA_REMOTE_WORKER_MODELS_CHANNEL, 'models', false],
+        [ORCA_REMOTE_WORKER_OPEN_CHANNEL, 'open', true],
+        [ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, 'archive', true],
+        [ORCA_REMOTE_WORKER_RELEASE_CHANNEL, 'release', true],
+      ] as const;
+      for (const [channel, method, write] of routes) {
+        registry.register(channel, async ([raw]) => {
+          const caller = getDeviceLinkInvokeContext();
+          if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId))
+            throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+          const assertAccess = captureControllerAccess(caller.controllerDeviceId, write);
+          assertAccess();
+          let writeStarted = false;
+          const receiver = bindWorker({
+            caller, assertAccess, onWriteStarted: () => { writeStarted = true; },
+            isSelfDeviceId: id => id === client.getSelfDeviceId(), readModels: readWorkerModels,
+          });
+          if (!receiver) throwIpcError('PRECONDITION_FAILED', 'Worker service is unavailable');
+          try {
+            const result = method === 'caps' ? receiver.caps() : await receiver[method](raw);
+            assertAccess();
+            return result;
+          } catch (error) {
+            if (writeStarted) throw new Error('[DELIVERY_UNKNOWN] Worker update was not confirmed. Check the existing task.');
+            throw error;
+          }
+        });
+      }
+    } else {
+      const models = createRemoteWorkerModelsHandler({ getCaller: getDeviceLinkInvokeContext, readModels: readWorkerModels });
+      registry.register(ORCA_REMOTE_WORKER_MODELS_CHANNEL, ([raw]) => models(raw));
+    }
+  }
+  const worktreeCompensationRegistry: IpcHandlerRegistry = {
+    handle: (channel, handler) => registry.register(channel, withWorktreeReplyIdentity(async (args: unknown[]) => handler(undefined, ...args))),
+  };
+  registerPrecreatedWorktreeDiscardHandler(worktreeCompensationRegistry, {
     assertCaller: () => { refuseWhileHeld(); assertCurrent(); },
+    captureWriteScope: captureDeviceWorktreeWrite,
     withSessionLock: (sessionId, task) => withSendToSessionLock(sessionId, async () => {
       refuseWhileHeld();
       assertCurrent();
@@ -390,8 +1688,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     discard: worktrees.discardPrecreatedWorktree,
     discardByRecoveryKey: worktrees.discardPrecreatedWorktreeByRecoveryKey,
     cancel: worktrees.cancelPrecreatedWorktree,
+    reclaimFailedCreate: worktrees.reclaimFailedCreate,
   });
   registerMakerSessionSendHandler(ipcRegistry, {
+    captureNewInput: deps.captureNewInput,
     sendToAgentAccepted: async (sessionId, message, createOpts, sendOpts) => {
       refuseWhileHeld();
       if (!sessionId) throwIpcError('INVALID_PARAMS', 'sessionId required');
@@ -407,7 +1707,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (typeof sessionId !== 'string' || !sessionId) throwIpcError('INVALID_PARAMS', 'sessionId required');
     if (!Array.isArray(dirs)) throwIpcError('INVALID_PARAMS', 'dirs must be an array');
     const result = await deps.setExtraDirs(sessionId, dirs);
-    // The grant transaction exposes metadata internally; the wire contract is the applied subset.
     const applied = Array.isArray(result) ? result : result?.dirs;
     if (Array.isArray(applied)) {
       dispatch.markRemoteSettingPersistedInsideHandler(applied);
@@ -415,15 +1714,26 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
     return result;
   });
-  registry.register(MAKER_INVOKE.SET_EFFORT, ([sessionId, effort]) => call('/api/sessions/set-effort', { sessionId, effort }));
+  registry.register(MAKER_INVOKE.SET_EFFORT, ([sessionId, effort, options]) =>
+    call('/api/sessions/set-effort', options !== undefined ? { sessionId, effort, options } : { sessionId, effort }));
   registry.register(MAKER_INVOKE.SET_PERMISSION_MODE, ([sessionId, mode]) => call('/api/sessions/set-permission-mode', { sessionId, mode }));
   registry.register(MAKER_INVOKE.SET_PLAN_MODE, ([sessionId, enabled]) => call('/api/sessions/set-plan-mode', { sessionId, enabled }));
-  registry.register(MAKER_INVOKE.SET_FAST_MODE, ([sessionId, enabled]) => call('/api/sessions/set-fast-mode', { sessionId, enabled }));
+  registry.register(MAKER_INVOKE.SET_FAST_MODE, ([sessionId, fastMode]) => call('/api/sessions/set-fast-mode', { sessionId, fastMode }));
   registry.register(MAKER_INVOKE.SET_THINKING_ENABLED, ([sessionId, enabled]) => call('/api/sessions/set-thinking-enabled', { sessionId, enabled }));
-  // Both writes reply and push only after the file is replaced (no synchronous I/O on this event loop).
   const publishDefaults = async () => {
     deps.publish?.({ type: 'new_maker_defaults_changed', defaults: await getHostNewMakerDefaultsByVendor() });
   };
+  registry.register(MAKER_INVOKE.SET_SESSION_MODEL_PREF, async ([pref]) => {
+    refuseWhileHeld();
+    assertCurrent();
+    const caller = assertSameAccountDraftCaller();
+    if (!caller) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+    if (!deps.applySessionModelPreference) throwIpcError('UNSUPPORTED_CAPABILITY', 'Preference writer unavailable');
+    const assertAccess = captureControllerAccess(caller.controllerDeviceId, false);
+    await deps.applySessionModelPreference(pref, {
+      owner: getActiveDataOwnerPushStamp(), signal: AbortSignal.timeout(10_000), assertAccess,
+    });
+  });
   registry.register(MAKER_INVOKE.APPLY_NEW_MAKER_DRAFT_PREF, async ([pref]) => {
     refuseWhileHeld();
     const result = await applyHostNewMakerDraftPref(pref);
@@ -438,6 +1748,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     await publishDefaults();
     return result;
   });
+  const branchPrefOwnerStamps = new WeakMap<object, ReturnType<typeof getActiveDataOwnerPushStamp>>();
   registerNewMakerWorktreeBranchPreferenceHandler(ipcRegistry, {
     isDeviceLinkInvoke,
     assertTrustedCaller: () => throwIpcError('PERMISSION_DENIED', 'Trusted Cindy caller required'),
@@ -448,13 +1759,29 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return preference;
     },
     applyPreference: async input => {
-      refuseWhileHeld();
+      const ownerStamp = getActiveDataOwnerPushStamp();
+      const admission = captureHostTaskWriteAdmission({
+        readOwnerStamp: getActiveDataOwnerPushStamp,
+        isOwnerBoundaryPending: isAppSessionBoundaryPending,
+        profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+        assertWritable: () => { assertCurrent(); refuseWhileHeld(); },
+      }, { owner: ownerStamp });
+      admission();
+      const snapshot = await applyNewMakerWorktreeBranchPreference(input, admission);
+      admission();
       assertCurrent();
-      const snapshot = await applyNewMakerWorktreeBranchPreference(input);
-      assertCurrent();
+      branchPrefOwnerStamps.set(snapshot, ownerStamp);
       return snapshot;
     },
-    broadcast: (_channel, snapshot) => deps.publish?.({ type: 'new_maker_worktree_branch_changed', snapshot }),
+    broadcast: (_channel, snapshot) => {
+      const ownerStamp = branchPrefOwnerStamps.get(snapshot);
+      branchPrefOwnerStamps.delete(snapshot);
+      deps.publish?.({
+        type: 'new_maker_worktree_branch_changed',
+        snapshot,
+        ...(ownerStamp ? { ownerStamp } : {}),
+      });
+    },
   });
   registry.register(MAKER_INVOKE.GIT_SAFETY_GET, () => {
     assertCurrent();
@@ -463,20 +1790,70 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   registry.register('maker:create-session', async ([input]) => {
     const body = requireObject(input);
     const requestedId = typeof body.id === 'string' && body.id ? body.id : null;
+    const scope = captureDeviceWorktreeWrite();
     const create = async () => {
-      refuseWhileHeld();
-      assertCurrent();
-      const result = await deps.createRuntimeSession(input) as { sessionId?: unknown };
+      scope.assertWriteAllowed();
+      const result = await deps.createRuntimeSession(input, scope.assertWriteAllowed) as { sessionId?: unknown };
       if (typeof result?.sessionId === 'string') {
-        try { await worktrees.backfillWorktreePath(result.sessionId); }
+        try { await worktrees.backfillWorktreePath(result.sessionId, scope.assertWriteAllowed); }
         catch (error) { log.warn('Worktree path backfill failed', error); }
       }
       assertCurrent();
       return result;
     };
-    // The precreated flow supplies its id up front. Serialize the DB/runtime
-    // claim and path backfill with discard/cancel's final ownership check.
     return requestedId ? withSendToSessionLock(requestedId, create) : create();
+  });
+  const routeI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+  registry.register(CREATE_SESSION_AND_ENQUEUE_CHANNEL, async ([rawRequest]) => {
+    const scope = captureDeviceWorktreeWrite();
+    return runSessionCreateAndEnqueue(
+      rawRequest,
+      createDispatchBackedSessionCreateAndEnqueuePorts({
+        modelGroupNoteText: {
+          t: key => routeI18n.t(key),
+          locale: () => routeI18n.getResolvedMainLocale(),
+          locationName: id => dispatch.getControllerDisplayName(id) || routeI18n.t('bots.cloud.unknownDevice'),
+        },
+        assertOwnerCurrent: () => {
+          assertCurrent();
+          scope.assertWriteAllowed();
+        },
+        getExistingSession: async (sessionId) => {
+          const snapshot = await getSessionRowSnapshotStrict(sessionId);
+          if (!snapshot) return null;
+          if (snapshot.status === 'deleted') {
+            return { id: sessionId, status: 'deleted' };
+          }
+          const detail = await registry.dispatch('local-db:sessions:get', [sessionId]).catch(async (error) => {
+            assertCurrent();
+            const recheck = await getSessionRowSnapshotStrict(sessionId);
+            if (!recheck) return null;
+            if (recheck.status === 'deleted') return { id: sessionId, status: 'deleted' };
+            throw error;
+          });
+          return detail && typeof detail === 'object' && !Array.isArray(detail)
+            ? (detail as Record<string, unknown> & { id: string })
+            : null;
+        },
+        dispatchLocal: (channel, args) => registry.dispatch(channel, args),
+        getWorktreeBranchPref: async (baseRepo) =>
+          (await getNewMakerWorktreeBranchPreference(baseRepo)) as Record<string, unknown> | null,
+        getWorktreeProvisioning: () => deps.getWorktreeProvisioning?.() ?? null,
+        hasAcceptedInput: async (sessionId, clientId) => {
+          if (!deps.hasKnownInput) {
+            throwIpcError(
+              'INTERNAL',
+              'REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE: input queue state unavailable',
+            );
+          }
+          return deps.hasKnownInput(sessionId, clientId);
+        },
+        hasLiveSessionInput: (sessionId) =>
+          deps.sessionInTurn(sessionId) ||
+          deps.hasPendingQueuedWork?.(sessionId) === true ||
+          deps.hasQueuedItems?.(sessionId) === true,
+      }),
+    );
   });
   registry.register(MAKER_INVOKE.CLOSE_SESSION, async ([sessionId, opts]) => {
     assertCurrent();
@@ -485,10 +1862,75 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     await deps.closeRuntimeSession(sessionId, opts);
     assertCurrent();
   });
+  registry.register(MAKER_INVOKE.SCAN_AT_RESOURCES, ([kind, input]) => {
+    const { controllerDeviceId } = remoteResourceContext(MAKER_INVOKE.SCAN_AT_RESOURCES);
+    return deps.atContext(captureResourceAccess(controllerDeviceId, false)).scan(kind, input);
+  });
+  registry.register(MAKER_INVOKE.GET_CONTEXT_USAGE, ([id, options]) => {
+    const source = getDeviceLinkInvokeContext();
+    if (!source) throwIpcError('PERMISSION_DENIED', 'Device link required');
+    const check = source.sharedTask
+      ? createSharedTaskContextUsageGuard(source.sharedTask, requireString(id, 'sessionId')).assertCurrent
+      : captureControllerAccess(source.controllerDeviceId, true);
+    return deps.atContext(() => { assertCurrent(); check(); }).usage(id, !!source.sharedTask || options != null);
+  });
+  if (deps.deleteMessage) registry.register(MAKER_INVOKE.DELETE_MESSAGE, async ([sid, cid]) => {
+    const caller = getDeviceLinkInvokeContext();
+    if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId)) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+    if (typeof sid !== 'string' || !sid || typeof cid !== 'string' || !cid) throwIpcError('INVALID_PARAMS', 'Invalid message');
+    const assert = caller.assertMessageDeleteAccess;
+    if (!assert) throwIpcError('PERMISSION_DENIED', 'Missing message delete admission');
+    const recheck = async () => {
+      assert();
+      const visibility = await readRemoteBotSessionAccess(sid, 'session');
+      if (visibility !== 'ordinary' && visibility !== 'visible') throwIpcError('NOT_FOUND', 'Session does not exist');
+      assert();
+    };
+    await recheck();
+    return deps.deleteMessage!(sid, cid, { assert, recheck });
+  });
+  registry.register(MAKER_INVOKE.ABORT_SESSION, ([sessionId]) => deps.abortRuntimeSession(sessionId));
+  registry.register(SESSION_DELETE_STATUS_CHANNEL, async args => {
+    assertCurrent();
+    const result = await readRemoteSessionDeletionStatus(args);
+    assertCurrent();
+    return result;
+  });
   registry.register('local-db:sessions:patch-meta', async ([id, rawPatch]) => {
     assertCurrent();
     const sessionId = requireString(id, 'id');
     const raw = requireObject(rawPatch, 'patch');
+    const completion = resolveInboxCompletionIntent(raw, getDeviceLinkInvokeContext(), deps.inboxCompletion);
+    if (completion) {
+      const assertController = captureControllerAccess(completion.controllerDeviceId, true, peer => {
+        if (!current()) throwIpcError('OWNER_CHANGED', 'Host account changed');
+        if (!controllerAllowed(peer)) throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
+      });
+      const holdGeneration = deps.profileHoldGeneration?.();
+      const result = await completeHostInboxSession(sessionId, {
+        ...completion.complete,
+        assertAccess: () => {
+          assertController();
+          if (deps.profileHoldGeneration?.() !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile hold changed');
+        },
+        isBusyForArchive: deps.isBusyForProjectArchive,
+        acknowledgeAttention: taskId => activityTracker.acknowledgeRead(
+          taskId,
+          'explicit',
+          undefined,
+          { allowUnversionedManualUnread: true },
+        ),
+        publish: event => deps.publish?.(event),
+        schedules: deps.schedules,
+      });
+      if (!result.ok && result.errorCode === 'OWNER_CHANGED') {
+        throwIpcError('OWNER_CHANGED', 'Host account changed before inbox completion');
+      }
+      if (!result.ok && result.errorCode === 'REMOTE_RESULT_UNKNOWN') {
+        throwIpcError('REMOTE_RESULT_UNKNOWN', 'Inbox completion result cannot be confirmed');
+      }
+      return result;
+    }
     for (const key of Object.keys(raw)) {
       if (!REMOTE_EDITABLE_META.has(key)) throwIpcError('INVALID_PARAMS', `field not allowed in patch-meta: ${key}`);
     }
@@ -515,11 +1957,16 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (patch.title !== undefined && typeof patch.title !== 'string') {
       throwIpcError('INVALID_PARAMS', 'title must be a string');
     }
-    return call('/api/sessions/update', { sessionId, patch, ...(deleteTarget ? { deleteTarget } : {}) });
+    const update = () => call('/api/sessions/update', { sessionId, patch, ...(deleteTarget ? { deleteTarget } : {}) });
+    if (patch.status !== 'deleted') return update();
+    const caller = getDeviceLinkInvokeContext();
+    if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId))
+      throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+    const assertSessionDeleteAccess = captureControllerAccess(caller.controllerDeviceId, true);
+    assertSessionDeleteAccess();
+    return runDeviceLinkInvokeContext({ ...caller, assertSessionDeleteAccess }, update);
   });
   registry.register(PROJECT_ARCHIVE_CHANNEL, ([input]) => {
-    // The preview is a read. Like project-info writes at the service boundary,
-    // apply is refused on entry and rechecked at the write boundary after waiting.
     if ((input as { operation?: unknown } | null)?.operation === 'apply') refuseWhileHeld();
     return runProjectArchive(input, true, {
       withLock: withSendToSessionLock,
@@ -539,6 +1986,23 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       },
     });
   });
+  if (deps.autoTitle) {
+    const autoTitle = deps.autoTitle;
+    registry.register(MAKER_INVOKE.GENERATE_TITLE, async ([rawRequest]) => {
+      assertCurrent();
+      refuseWhileHeld();
+      const result = await autoTitle.generateTitle(rawRequest);
+      assertCurrent();
+      return result;
+    });
+    registry.register(MAKER_INVOKE.REGENERATE_TITLE, async ([rawRequest]) => {
+      assertCurrent();
+      refuseWhileHeld();
+      const result = await autoTitle.regenerateTitle(rawRequest);
+      assertCurrent();
+      return result;
+    });
+  }
   registry.register(MAKER_INVOKE.SET_MODEL, async ([sessionId, model, wireProviderId, revision, wireSelection]) => {
     const { providerId, selection } = normalizeDeviceLinkSetModelWireArgs(true,
       deviceLinkInvokeControllerSupports(CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1),
@@ -546,13 +2010,17 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (selection && typeof selection === 'object' && 'confirmedContextWindow' in selection) {
       throw new Error('[PRECONDITION_FAILED] remote model-window confirmation is unsupported');
     }
-    if (readDeviceLinkModelSelectionOrigin() !== 'owner') {
+    const context = getDeviceLinkInvokeContext();
+    if (!context || readDeviceLinkModelSelectionOrigin() !== 'owner') {
       throw new Error('[PRECONDITION_FAILED] remote model selection requires an owner controller');
     }
     if (typeof model !== 'string' || (providerId !== undefined && providerId !== null && typeof providerId !== 'string')) {
       throw new Error('[INVALID_PARAMS] invalid model or provider');
     }
-    const result = await call('/api/sessions/set-model', { sessionId, model, providerId, revision, selection });
+    const assertSessionModelSelectionAccess = captureControllerAccess(context.controllerDeviceId, true);
+    assertSessionModelSelectionAccess();
+    const result = await runDeviceLinkInvokeContext({ ...context, assertSessionModelSelectionAccess }, () =>
+      call('/api/sessions/set-model', { sessionId, model, providerId, revision, selection }));
     if (result && typeof result === 'object') dispatch.markRemoteSettingPersistedInsideHandler(result);
     return result;
   });
@@ -573,8 +2041,22 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return call('/api/sessions/switch-agent', { sessionId, targetAgentKind, model, providerId, effort, fastMode,
       options, thinking });
   });
-  registry.register(MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT, ([sessionId]) =>
-    call('/api/sessions/agent-switch-intent', { sessionId }));
+  registry.register(MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT, async ([sessionId]) => {
+    const intent = await call('/api/sessions/agent-switch-intent', { sessionId });
+    if (intent && typeof intent === 'object'
+      && (intent as { targetAgentKind?: unknown }).targetAgentKind === 'acp'
+      && !deviceLinkInvokeControllerSupports(CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1)) {
+      return null;
+    }
+    return intent;
+  });
+  registry.register('model-groups:route-note', ([raw]) => {
+    refuseWhileHeld();
+    if (readDeviceLinkModelSelectionOrigin() !== 'owner') {
+      throwIpcError('PRECONDITION_FAILED', 'model group route notes require an owner controller');
+    }
+    return call('/api/model-groups/route-note', raw ?? {});
+  });
   registry.register('maker:session:prewarm', async ([id, input]) => {
     assertCurrent();
     if (readDeviceLinkModelSelectionOrigin() !== 'owner') throw new Error('[PRECONDITION_FAILED] Task owner required');
@@ -614,7 +2096,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   });
   const invoke = async (channel: string, args: unknown[]) => {
     assertCurrent();
-    const work = registry.dispatch(channel, args);
+    deps.maintenance?.assertAccepting();
+    const run = () => registry.dispatch(channel, args);
+    const work = deps.withInputAttempt ? deps.withInputAttempt(run) : run();
     pending.add(work);
     try { const result = await work; assertCurrent(); return result; }
     finally { pending.delete(work); }
@@ -622,28 +2106,84 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const cancelPluginOauth = deps.invalidatePluginOauth ?? invalidatePluginOauth;
   const tags = { executeTaskTags: (request: TaskTagRequest) =>
     call('/api/task-tags/execute', { request }) };
-  /** This Host runs on Agent-Net right now (set once the node exists, below). */
   let agentNetActive = (): boolean => false;
   const unboundPorts = Object.fromEntries(Object.entries(HOST_DISPATCH_PORTS_WHILE_HELD)
     .filter(([, kind]) => kind === 'unbound').map(([name]) => [name, undefined]));
-  const interactions = createInteractionProjection(supportsRemotePluginOauth);
+  let sshAccess: SshAccessTarget | null = null;
+  let sshTunnel: SshTunnelTarget | null = null;
+  const onlinePeers = new Map<string, string | null>();
+  const presenceDisabledPeers = new Set<string>();
+  const remotePlugins = deps.remotePlugins;
+  let pluginManagement: ReturnType<typeof createHostRemotePluginManagement> | undefined;
+  let packagePeer: ReturnType<typeof createHostPackageFilePeer> | undefined;
+  let taskCopyPeerAttachments: ReturnType<typeof createHostTaskCopyPeerAttachmentTransport> | null = null;
+  let taskCopyInbound: ReturnType<typeof createTaskMigrationInboundHandler> | null = null;
+  const taskMigrationActivity = new Set<object>();
   const dispatchPorts = explicitPorts<InboundDispatchPorts>({
+    allowBotGroupViewTopics: !!groupEntry,
+    supportsOwnedWorkerWorktree: false,
     ...(unboundPorts as Record<UnboundDispatchPort, undefined>),
-    // Platform capabilities are added only when their backing services are wired. Background links need none: this
-    // dispatch already keeps a link that declares no subscriptions out of the controlled state. Without it a desktop
-    // closes every background link it opens here (backgroundLink.ts) and opens the next one for its next read; on
-    // Agent-Net that is a session link reopened per read. Only while Agent-Net is on: off, the Host answers as before.
-    sameAccountCapabilities: () => (agentNetActive() ? [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1] : []),
+    captureMemberAccess: (peer, write) => {
+      const generation = deps.getOrca?.();
+      const check = captureControllerAccess(peer, write);
+      const hold = write ? deps.profileHoldGeneration?.() : undefined;
+      const assertAccess = () => {
+        check();
+        if (!generation || deps.getOrca?.() !== generation || (write && deps.profileHoldGeneration?.() !== hold))
+          throwIpcError('PRECONDITION_FAILED', 'Member operation ownership changed');
+      };
+      return write ? captureMemberWrite(peer, assertAccess, settings.readDeviceLinkSettings) : assertAccess;
+    },
+    sameAccountCapabilities: () => [
+      ...(deps.getOrca?.() ? [ORCA_MEMBER_WRITE_V1] : []),
+      DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+      ...(readMachineStatus || agentNetActive() ? [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1] : []),
+      CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
+      DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1,
+    ],
     app: { getVersion: () => deps.version },
     ...tags, TASK_TAG_CHANNEL,
-    readDeviceLinkSettings: () => ({ ...settings.readDeviceLinkSettings(), remoteControlEnabled: current() && settings.readDeviceLinkSettings().remoteControlEnabled }),
+    readDeviceLinkSettings: (...args: Parameters<typeof settings.readDeviceLinkSettings>) => {
+      const snapshot = settings.readDeviceLinkSettings(...args);
+      return { ...snapshot, remoteControlEnabled: current() && snapshot.remoteControlEnabled };
+    },
     noteControllerAccessAllowed: access.noteControllerAccessAllowed,
     noteControllerAccessDenied: access.noteControllerAccessDenied,
+    readTelegramRemoteStatus: telegram.readTelegramRemoteStatus,
+    setTelegramRemoteOnline: async (request, controllerDeviceId) => {
+      refuseWhileHeld();
+      assertCurrent();
+      deps.maintenance?.assertAccepting();
+      const work = telegram.setTelegramRemoteOnline(request, () => {
+        refuseWhileHeld();
+        assertPeerAccess(controllerDeviceId);
+      });
+      pending.add(work);
+      try { return await work; }
+      finally { pending.delete(work); }
+    },
     syncRemoteControlAccessGeneration: access.syncRemoteControlAccessGeneration,
+    captureMessageDeleteAccess(peer) {
+      const controllerCurrent = captureControllerAccess(peer, true);
+      const hold = deps.profileHoldGeneration?.();
+      const sameDatabase = captureReplyIdentity(getCurrentDbClientSnapshot);
+      const check = () => {
+        controllerCurrent();
+        if (hold !== deps.profileHoldGeneration?.() || !sameDatabase())
+          throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed');
+      };
+      check();
+      return check;
+    },
+    receivedCatalogGuard: catalogSendGuard,
+    companionLiveGuard: (peer, result) => companionLive?.sendGuard(peer, result),
     dispatchLocalInvoke: invoke,
-    // Registration above is synchronous, before either link starts. A retiring owner
-    // leaves the verdict unknown, including for a late request after stop clears the registry.
-    hasLocalChannel: channel => current() ? registry.has(channel) : undefined,
+    hasLocalChannel: (channel, args) => {
+      if (!current()) return undefined;
+      if (channel !== SESSION_BATCH_CHANNEL) return registry.has(channel);
+      const request = args?.[0];
+      return !!request && typeof request === 'object' && 'projection' in request && request.projection === SESSION_STATUS_PROJECTION;
+    },
     assertRemoteBotInvocationAllowed: botBoundary.assertRemoteBotInvocationAllowed,
     projectRemoteSessionResult: botBoundary.projectRemoteSessionResult,
     projectRemoteBotPush: botBoundary.projectRemoteBotPush,
@@ -658,42 +2198,522 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     refreshSharedTaskPeer: sharedTasks.refreshSharedTaskPeer,
     releaseSharedTaskWatchesOnWorkdirChange: sharedTasks.releaseSharedTaskWatchesOnWorkdirChange,
     admitSharedTaskFsWatchTopics,
-    // Phase 1: the usage pushes are not forwarded to remote devices (agent/usage-push-channels.ts).
-    setBroadcastTapListener: (listener: Parameters<typeof broadcastTap.setBroadcastTapListener>[0]) =>
-      broadcastTap.setBroadcastTapListener(withoutPhaseOneUsagePushes(listener)),
+    setBroadcastTapListener: broadcastTap.setBroadcastTapListener,
     broadcastTap,
-    // A remote plugin authorization writes the plugin's sign-in on this computer: refused while a
-    // desktop uses this profile, as the service refuses other writes (the dispatcher handles this
-    // channel itself, PLUGIN_OAUTH_CHANNEL, so the service gate does not see it).
     requestPluginOauth: async (peer: string, raw: unknown) => {
       refuseWhileHeld();
+      deps.maintenance?.assertAccepting();
       return (deps.requestPluginOauth ?? requestPluginOauth)(peer, raw);
     },
     invalidatePluginOauth: cancelPluginOauth,
+    requestFilePeer: (peer, request) => {
+      refuseWhileHeld();
+      const action = request && typeof request === 'object' ? (request as { action?: unknown }).action : undefined;
+      if (action !== 'close') deps.maintenance?.assertAccepting();
+      const taskRequest = taskCopyPeerAttachments
+        ? selectTaskCopyFilePeerRequest(request, connection => taskCopyPeerAttachments?.ownsConnection(connection) === true)
+        : null;
+      if (!taskRequest && !packagePeer) throw new Error('FILE_PEER_UNAVAILABLE');
+      const work = taskRequest ? taskCopyPeerAttachments!.request(peer, taskRequest) : packagePeer!.request(peer, request);
+      pending.add(work);
+      void work.then(() => pending.delete(work), () => pending.delete(work));
+      return work;
+    },
+    stopFilePeers: peer => {
+      packagePeer?.stop(peer);
+      taskCopyPeerAttachments?.stop(peer);
+      if (pluginManagement) queueMicrotask(() => pluginManagement?.invalidate());
+    },
+    requestTaskMigration: (raw, check) => {
+      if (!taskCopyInbound) throw new Error('MIGRATION_HOST_NOT_READY');
+      return taskCopyInbound.handle(raw, check);
+    },
     sanitizeBotAuthorizationMetaForRemote: interactions.sanitizeBotAuthorizationMetaForRemote,
     projectInteractionRequestForRemote: interactions.projectInteractionRequestForRemote,
     projectInteractionDismissedForRemote,
     RECOVERY_CHECKPOINT_MARKER, remoteWorkingDirRejectionToIpcError,
+    sshAccessTarget: () => (current() ? sshAccess : null),
+    sshTunnel: () => {
+      if (!current() || deps.profileHold?.() || !sshTunnel) return null;
+      const target = sshTunnel;
+      if (!deps.maintenance) return target;
+      const maintenance = deps.maintenance;
+      return {
+        ...target,
+        handle: (controller, raw) => {
+          const action = raw && typeof raw === 'object' ? (raw as { action?: unknown }).action : undefined;
+          if (action === 'open') maintenance.assertAccepting();
+          return target.handle(controller, raw);
+        },
+      };
+    },
   });
   assertDispatchPortsClassified(dispatchPorts);
   const dispatch = createInboundDispatch(dispatchPorts);
+  const inboundDispatchPort = Object.freeze({
+    captureInboundController: dispatch.captureInboundController,
+    remoteInvokeEpoch: dispatch.remoteInvokeEpoch,
+  });
+  const capturePluginReceipt = (peer: string) => {
+    const all = access.remoteControlAccessGeneration();
+    const device = access.deviceAccessGeneration(peer);
+    const invokeEpoch = dispatch.remoteInvokeEpoch(peer);
+    return () => {
+      try { assertPeerAccess(peer); } catch { return false; }
+      return access.remoteControlAccessGeneration() === all &&
+        access.deviceAccessGeneration(peer) === device && dispatch.remoteInvokeEpoch(peer) === invokeEpoch;
+    };
+  };
+  const capturePluginLink = (peer: string) => {
+    const visible = capturePluginReceipt(peer);
+    const link = dispatch.captureInboundController(peer);
+    return () => visible() && link();
+  };
+  if (remotePlugins) {
+    const captureMutation = (peer: string) => {
+      const link = capturePluginLink(peer);
+      let available: () => void;
+      try {
+        refuseWhileHeld();
+        available = remotePlugins.runtime.captureManagementMutation();
+      } catch { return () => false; }
+      return () => {
+        if (!link()) return false;
+        try { refuseWhileHeld(); available(); return true; }
+        catch { return false; }
+      };
+    };
+    if (remotePlugins.transfer) packagePeer = createHostPackageFilePeer({
+      ...remotePlugins.transfer,
+      capture: captureMutation,
+      captureReceipt: capturePluginReceipt,
+      captureOwner: () => ({ root: ownerScopedUserDataPath('plugin-package-inbox'), current }),
+    });
+    pluginManagement = createHostRemotePluginManagement({
+      runtime: remotePlugins.runtime,
+      capture: captureMutation,
+      captureLink: capturePluginLink,
+      captureReceipt: capturePluginReceipt,
+      takePackage: packagePeer?.take,
+      publication: remotePlugins.publication ?? liveDevicePublication,
+    });
+    resources.register(pluginManagement.provider);
+  }
+  const offPluginAccess = access.onRemoteControlAccessChanged(scope => {
+    packagePeer?.stop(scope === 'all' ? undefined : scope.deviceId);
+    pluginManagement?.invalidate();
+  });
+  dispatch.setHistoryToolNameReader(deps.getHistoryToolName ?? (() => ''));
+  const hostRemoteSettingsRuntimeId = randomUUID();
+  const currentHostOwnerStamp = () => {
+    if (!current()) return null;
+    const stamp = broadcastTap.getSafeDataOwnerPushStamp();
+    if (!stamp?.dataOwnerId) return null;
+    return { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration };
+  };
+  const hostWolService = createWolService({
+    getUserDataDir: () => deps.profileDir,
+    getAccountScope: () => {
+      const owner = currentHostOwnerStamp();
+      return owner ? owner.dataOwnerId : null;
+    },
+    getSelfDeviceId: () => client.getSelfDeviceId() ?? null,
+    listAccountDevices: async () => {
+      if (!deps.canRegister() || !deps.listAccountDeviceViews) {
+        return { devices: [], authoritative: false };
+      }
+      const result = await deps.listAccountDeviceViews();
+      if (!result || !Array.isArray(result.devices)) {
+        return { devices: [], authoritative: false };
+      }
+      const disabled = new Set(settings.readDeviceLinkSettings().disabledControlDeviceIds);
+      const selfId = client.getSelfDeviceId();
+      const rowAuthoritative = result.partial !== true;
+      const accountAuthoritative =
+        rowAuthoritative
+        && result.encryptedOnly !== true
+        && result.accountDirectory !== false;
+      const directoryScope = result.accountDirectory !== false ? WOL_OFFICIAL_DIRECTORY_SCOPE : undefined;
+      return {
+        authoritative: accountAuthoritative,
+        ...(directoryScope ? { directoryScope } : {}),
+        pruneAuthoritative: accountAuthoritative,
+        devices: result.devices.map((device) => ({
+          deviceId: device.deviceId,
+          online: device.online === true,
+          platform: device.platform ?? null,
+          ...(rowAuthoritative ? { appVersion: device.appVersion ?? null } : {}),
+          remoteControlEnabled: device.remoteControlEnabled === true,
+          remoteControlExplicitlyDisabled: rowAuthoritative && device.online === true && device.remoteControlEnabled === false,
+          controlEnabled: !disabled.has(device.deviceId),
+          isSelf: device.deviceId === selfId,
+        })),
+      };
+    },
+    isRemotePowerControlEnabled: () => settings.readDeviceLinkSettings().remotePowerControlEnabled === true,
+    isControllerAuthorized: (controllerDeviceId) =>
+      !closed
+      && current()
+      && settings.readDeviceLinkSettings().remoteControlEnabled
+      && access.isControllerAccessAllowed(controllerDeviceId),
+    isProfileProxyAuthorized: (controllerDeviceId) => {
+      if (closed || !current()) return false;
+      const currentSettings = settings.readDeviceLinkSettings();
+      return isWolProfileProxyAuthorizedForAccount({
+        remoteControlEnabled: currentSettings.remoteControlEnabled,
+        isControllerAllowed: access.isControllerAccessAllowed(controllerDeviceId),
+        trustedByAccount: currentSettings.wolTrustedProxyDeviceIdsByAccount,
+        accountScope: currentHostOwnerStamp()?.dataOwnerId ?? null,
+        controllerDeviceId,
+      });
+    },
+    invokePeerWol: async (peer, request) => {
+      const background = request.op === 'profile' || request.op === 'probe';
+      const res = await invokeSameAccountDevice(
+        peer,
+        WOL_WAKE_CHANNEL,
+        [request],
+        true,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        background,
+      );
+      if (res.ok) return res.result;
+      throw Object.assign(new Error(res.error.message || res.error.code), { code: res.error.code });
+    },
+    readPeerLinkIdentity: (peer) => readWolPeerLinkIdentity(client, peer),
+  });
+  const syncHostWolPeers = () => {
+    if (closed || !current() || !deps.canRegister() || !deps.listAccountDeviceViews || !client.getSelfDeviceId()) return;
+    void hostWolService.syncOnlinePeers().catch(() => undefined);
+  };
+  const offWolAccess = access.onRemoteControlAccessChanged((scope) => {
+    hostWolService.cancelPendingPowerActions(scope === 'all' ? undefined : { controllerDeviceId: scope.deviceId });
+  });
+  dispatch.setWolRemoteHandler({
+    handle: (raw, controllerDeviceId, context) => {
+      assertCurrent();
+      deps.maintenance?.assertAccepting();
+      return hostWolService.handleRemoteRequest(raw, controllerDeviceId, context);
+    },
+  });
+  dispatch.setDeviceRemoteSettingsRemoteHandler({
+    async handle(raw, _controllerDeviceId, assertAccessCurrent) {
+      assertAccessCurrent();
+      deps.maintenance?.assertAccepting();
+      const request = parseDeviceRemoteSettingsRequest(raw);
+      if (!request) {
+        throw new Error('[CLOUD_SETTINGS_INVALID_RESPONSE] invalid remote settings request');
+      }
+      const owner = currentHostOwnerStamp();
+      if (!owner) {
+        throw new Error('[CLOUD_SETTINGS_SCOPE_CHANGED] host owner unavailable');
+      }
+      if (request.op === 'open') {
+        return {
+          version: DEVICE_REMOTE_SETTINGS_VERSION,
+          runtimeId: hostRemoteSettingsRuntimeId,
+          ownerGeneration: owner.ownerGeneration,
+          domains: [],
+          managementV1: false,
+          resourceCpuCores: os.cpus().length,
+          runtimeKind: 'host',
+        };
+      }
+      return { ok: false, code: 'UNSUPPORTED_CAPABILITY' };
+    },
+  });
+  dispatch.setPeerAppUpdateRemoteHandler({
+    async handle(raw) {
+      assertCurrent();
+      deps.maintenance?.assertAccepting();
+      const request = parsePeerAppUpdateRequest(raw);
+      if (!request) {
+        throw new Error('[PEER_APP_UPDATE_INVALID] invalid peer app update request');
+      }
+      if (request.action !== 'status') {
+        throw new Error('[PEER_APP_UPDATE_UNSUPPORTED] headless host updates are managed outside the desktop updater');
+      }
+      let timeZone: string | undefined;
+      try {
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (typeof tz === 'string' && tz.trim()) timeZone = tz.trim();
+      } catch {
+      }
+      return {
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'unsupported',
+        currentVersion: deps.version,
+        platform: process.platform,
+        runtimeKind: 'host',
+        unattendedInstallSupported: false,
+        canManageAutoUpdate: false,
+        ...(timeZone ? { timeZone } : {}),
+      };
+    },
+  });
+  dispatch.setCloudPrivateInvokeHandler(
+    createStorageUsageChannel({
+      isInstanceOwner: () => current(),
+      owner: currentHostOwnerStamp,
+      call: async () => {
+        throw new Error('MANAGEMENT_UNAVAILABLE');
+      },
+      async disk() {
+        const volume = await statfs(deps.profileDir);
+        return { totalBytes: volume.blocks * volume.bsize, freeBytes: volume.bavail * volume.bsize };
+      },
+    }),
+  );
+  const emitScoped = (channel: string, payload: unknown) => {
+    if (!current()) return;
+    const scope = broadcastTap.captureDataOwnerBroadcastScope();
+    if (broadcastTap.isDataOwnerBroadcastScopeCurrent(scope)) {
+      broadcastTap.tapWindowBroadcast(channel, payload, scope.ownerStamp);
+    }
+  };
+  dispatch.setCloudPrivateInvokeHandler(
+    createModelGroupsChannel({
+      isInstanceOwner: () => current(),
+      owner: currentHostOwnerStamp,
+      read: async () => {
+        deps.maintenance?.assertAccepting();
+        return (await call('/api/model-groups/settings-read')) ?? null;
+      },
+      async save(update, options) {
+        options.assertCurrent();
+        deps.maintenance?.assertAccepting();
+        const saved = await call(
+          '/api/model-groups/settings-save',
+          { update, revision: options.expectedRevision },
+          { assertCurrent: options.assertCurrent },
+        );
+        options.assertCurrent();
+        return saved;
+      },
+      changed: () => emitScoped(MAKER_PUSH.PROVIDER_CHANGED, {}),
+    }),
+  );
+  const usageAndPlugins = registerHostUsageAndPluginChannels({
+    registry,
+    current,
+    assertCurrent,
+    refuseWhileHeld,
+    isProfileHeld: () => Boolean(businessWriteHold?.()),
+    isControllerAuthorized: controllerAllowed,
+    emitScoped,
+    defaultCatalogLocations: async () => {
+      if (!deps.canRegister() || !deps.listAccountDeviceViews) return { status: 'complete', locations: [] };
+      try {
+        const result = await deps.listAccountDeviceViews();
+        if (!result || !Array.isArray(result.devices)) return { status: 'degraded', locations: [] };
+        const disabled = new Set(settings.readDeviceLinkSettings().disabledControlDeviceIds);
+        const devices: DeviceLinkDeviceView[] = result.devices.map(device => ({
+          ...device,
+          name: device.name?.trim() || device.selfName?.trim() || device.deviceId.slice(0, 8),
+          controlEnabled: !disabled.has(device.deviceId),
+          isSelf: device.deviceId === client.getSelfDeviceId(),
+        }));
+        const locations = devices
+          .filter(isExecutionDeviceCandidate)
+          .map(device => ({ agentDeviceId: device.deviceId, name: device.name || device.deviceId }));
+        return result.partial === true ? { status: 'degraded', locations } : { status: 'complete', locations };
+      } catch {
+        return { status: 'degraded', locations: [] };
+      }
+    },
+    defaultCatalogInvoke: async (peer, channel, invokeArgs, assertOwner) => {
+      assertOwner();
+      deps.maintenance?.assertAccepting();
+      if (!deps.canRegister() || isScopedPeer(peer) || peer === client.getSelfDeviceId()
+        || settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(peer)) {
+        throwIpcError('PERMISSION_DENIED', 'Model source device is unavailable');
+      }
+      await openReceiptLink(peer);
+      assertOwner();
+      return trackOutboundInvoke(() => client.invoke(peer, { channel, args: invokeArgs }, resolveRemoteInvokeTimeoutMs(channel, invokeArgs, 'desktop'), {
+        preSend: assertOwner,
+        background: true,
+      }));
+    },
+    usage: deps.usage,
+    usageService: deps.usageService,
+    subscriptionAccounts: deps.subscriptionAccounts,
+    modelCatalog: deps.modelCatalog,
+    modelFavorites: deps.modelFavorites,
+    composerPlugins: deps.composerPlugins,
+    pluginList: deps.pluginList,
+    answerPluginCall: deps.mcpApps?.answerPluginCall,
+    deviceAnswer: deps.mcpApps && 'deviceAnswer' in deps.mcpApps ? {
+      port: deps.mcpApps.deviceAnswer,
+      client: () => client,
+      captureLink: capturePluginLink,
+      onAccessChanged: access.onRemoteControlAccessChanged,
+      captureAccess: peer => captureSameAccountDeviceAccess(peer, true, true),
+    } : undefined,
+    setRemoteSubscriptionUsageReaders: ({ claude, xai }) => {
+      dispatch.setRemoteClaudeSubscriptionUsageReader(claude);
+      dispatch.setRemoteXaiSubscriptionUsageReader(xai);
+    },
+    setRemoteSubscriptionPoolQuotaReader: reader => {
+      dispatch.setRemoteSubscriptionPoolQuotaReader(reader);
+    },
+  });
+  const readSessionMetaForActivity = async (sessionId: string) => {
+    if (!current()) return null;
+    try {
+      if (deps.readSessionActivityMeta) return await deps.readSessionActivityMeta(sessionId);
+      const row = await call('/api/sessions/get', { sessionId }) as Record<string, unknown> | null;
+      if (!row || typeof row !== 'object') return null;
+      return {
+        title: typeof row.title === 'string' ? row.title : null,
+        workingDir: typeof row.workingDir === 'string' ? row.workingDir : null,
+        agentKind: typeof row.agentKind === 'string' ? row.agentKind : null,
+      };
+    } catch {
+      return null;
+    }
+  };
+  const readSessionForManualUnread = async (sessionId: string) => {
+    if (!current()) return null;
+    try {
+      const row = await call('/api/sessions/get', { sessionId }) as Record<string, unknown> | null;
+      if (row && typeof row === 'object') {
+        return {
+          status: typeof row.status === 'string' ? row.status : null,
+          archivedAt: typeof row.archivedAt === 'number' ? row.archivedAt : null,
+          source: typeof row.source === 'string' ? row.source : null,
+        };
+      }
+      if (deps.readSessionActivityMeta) {
+        const meta = await deps.readSessionActivityMeta(sessionId);
+        return meta ? { status: 'active', archivedAt: null, source: null } : null;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+  const activityTracker = createHostSessionActivityTracker({
+    emit: payload => emitScoped(SESSION_ACTIVITY_CHANNEL, payload),
+    onForegroundActivityChanged: () => {
+      if (!current()) return;
+      deps.publish?.({ type: 'plugin_push', channel: AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL,
+        payload: activityTracker.getSessionActivitySnapshots() });
+      dispatch.publishHostTaskActivity(() => activityTracker.getForegroundTaskActivity(true));
+    },
+    sessionExists: async sessionId => Boolean(await readSessionMetaForActivity(sessionId)),
+    readSessionForManualUnread,
+    manualUnreadStorageScope: () => {
+      const ownerId = isAppSessionBoundaryPending() ? null : activeOwnerScopeKey();
+      return ownerId && deps.profileDir ? { userDataDir: deps.profileDir, ownerId } : null;
+    },
+    readSessionMeta: readSessionMetaForActivity,
+    hasPendingQueuedWork: deps.hasPendingQueuedWork,
+  });
+  const attachActivityToRows = (rows: unknown[]) => {
+    const activityMap = activityTracker.getSessionActivityMap();
+    return rows.map((row) => {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
+      const item = row as Record<string, unknown>;
+      if (typeof item.sessionId !== 'string') return row;
+      if (typeof item.activityPhase === 'string' && typeof item.activityAttention === 'boolean') return row;
+      const activity = activityMap.get(item.sessionId);
+      return {
+        ...item,
+        activityPhase: activity?.phase ?? 'idle',
+        activityAttention: activity?.attention ?? false,
+        ...(activity?.completionToken ? { activityCompletionToken: activity.completionToken } : {}),
+        ...(activity?.lastActivityAtMs !== undefined ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
+        ...(typeof activity?.currentActionSummary === 'string' && activity.currentActionSummary.trim()
+          ? { activityCurrentActionSummary: activity.currentActionSummary.trim() } : {}),
+      };
+    });
+  };
+  registry.register('maker:list-active', async ([options]) => {
+    const raw = await call('/api/runtime/sessions', { options });
+    if (Array.isArray(raw)) return attachActivityToRows(raw);
+    if (raw && typeof raw === 'object' && Array.isArray((raw as { sessions?: unknown }).sessions)) {
+      const snapshot = raw as { format?: unknown; sessions: Array<Record<string, unknown>> };
+      const caller = readDeviceLinkModelSelectionOrigin() === 'owner' ? getDeviceLinkInvokeContext()?.controllerDeviceId : undefined;
+      const sessions = await attachRemoteWorkerModelIdentities(snapshot.sessions, options, caller);
+      assertCurrent();
+      return { ...snapshot, sessions: attachActivityToRows(sessions) };
+    }
+    return raw;
+  });
+  registry.register('local-db:messages:view-intent', ([sessionId, refs]) => {
+    assertCurrent();
+    requireString(sessionId, 'sessionId');
+    if (!Array.isArray(refs) || refs.length > 100) {
+      throwIpcError('INVALID_PARAMS', 'Invalid expanded work groups');
+    }
+    const keys = refs.map((ref) =>
+      requireString((ref as { key?: unknown } | null)?.key, 'key').replace(/^(?:running-)?preview-work-/, 'work-'),
+    );
+    getDeviceLinkInvokeContext()?.historyView?.setExpanded(keys);
+  });
+  registry.register('notification:clear-session-attention', async ([sessionId, intent, expectedCompletionToken]) => {
+    assertCurrent();
+    if (typeof sessionId !== 'string' || !sessionId) return;
+    const token =
+      typeof expectedCompletionToken === 'string' && expectedCompletionToken.length > 0 && expectedCompletionToken.length <= 128
+        ? expectedCompletionToken
+        : undefined;
+    await activityTracker.acknowledgeRead(
+      sessionId,
+      intent === 'explicit' ? 'explicit' : 'passive',
+      token,
+      { fromRemote: true },
+    );
+  });
+  registry.register('notification:mark-session-unread', async ([sessionId]) => {
+    assertCurrent();
+    if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 512) return { marked: false };
+    return activityTracker.markManualUnread(sessionId);
+  });
+  registry.register(TASK_ACTIVITY_SNAPSHOT, () => {
+    assertCurrent();
+    return activityTracker.getForegroundTaskActivity();
+  });
+  dispatch.setSessionsSubscribedListener((controllerDeviceId, sessionId) => {
+    if (!current()) return;
+    dispatch.publishHostTaskActivity(() => activityTracker.getForegroundTaskActivity(), controllerDeviceId);
+    activityTracker.replay((payload) => {
+      dispatch.pushSessionActivityToController(controllerDeviceId, payload);
+    }, sessionId);
+  });
   botBoundary.setRemoteBotSessionLookup(readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch);
   dispatch.setRemoteWorkingDirGuard((dir, context) => {
-    // SSH needs its own endpoint authority and cannot fall through to local IO.
     if (context?.remoteHostId) return { allowed: false, reason: 'unavailable' };
     return checkRemoteWorkingDir(dir);
   });
   const lookup = createDnsFallbackLookup({ log });
+  let deviceInfo: DeviceInfo | undefined;
+  let deviceInfoReady: Promise<void> | undefined;
+  const prepareDeviceInfo = () => deviceInfoReady ??= (deps.readDeviceInfo ?? readHostDeviceInfo)().then(
+    info => { deviceInfo = info; },
+    () => undefined,
+  );
+  const readRelayToken = async (connectionIssue: string | null) => {
+    if (!current() || !deps.canRegister()) return null;
+    if (connectionIssue === 'auth-failed') await deps.refreshToken?.();
+    await prepareDeviceInfo();
+    return current() && deps.canRegister() ? deps.getToken() : null;
+  };
+  let sharedTaskCapabilityActive = false;
+  let sharedTaskHandlerToken: symbol | null = null;
+  let routedClient: RoutedDeviceLinkClient | undefined;
   const relayOptions: DeviceLinkClientOptions = {
     getWsUrl: deps.getWsUrl,
-    getToken: async () => {
-      if (!current() || !deps.canRegister()) return null;
-      if (issue === 'auth-failed') await deps.refreshToken?.();
-      return current() && deps.canRegister() ? deps.getToken() : null;
-    },
-    getHello: () => ({ platform: process.platform, deviceName: process.env.CINDY_HOST_DEVICE_NAME?.trim() || `${os.hostname()} · Cindy Host`,
+    getToken: () => readRelayToken(issue),
+    getHello: () => ({ platform: process.platform, deviceName: normalizeAgentNetReportedName(deviceName()),
       appVersion: deps.version, remoteControlEnabled: current() && settings.readDeviceLinkSettings().remoteControlEnabled,
-      busy: pending.size > 0, capabilities: [] }),
+      remoteDesktopEnabled: false,
+      busy: pending.size > 0, capabilities: sharedTaskCapabilityActive ? [SHARED_TASK_CAPABILITY] : [], deviceInfo }),
     transferCodec: desktopTransferCodec,
     peerResetReadRetry: true,
     timing: { pingIntervalMs: 15_000 },
@@ -705,33 +2725,39 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const agentNet = deps.agentNet ? createAgentNetNode({ ...deps.agentNet, current,
     enabled: () => current() && settings.readDeviceLinkSettings().agentNetEnabled === true }) : null;
   if (agentNet) agentNetActive = () => agentNet.active();
-  /** The main connection is this Host's Agent-Net node right now (set by `agentNetClient`). */
+  const agentNetSharing = agentNet ? agentNetNodeSharingView(agentNet) : null;
+  let canStartOnSession: (peer: string) => boolean = () => false;
   let primaryEncrypted = () => false;
-  /** The compatibility connection's last problem (Agent-Net on): its 401 refreshes the token as the main connection's does. */
   let compatibilityIssue: string | null = null;
   const compatibility: { watch: ((cb: (value: { kind: string } | null) => void) => () => void) | null } = { watch: null };
   const client: PeerLinks = agentNet ? agentNetClient(agentNet) : new DeviceLinkClient(relayOptions);
-  /**
-   * The same assembly as the Desktop (apps/desktop/src/main/device-link/index.ts): while Agent-Net is on, the main
-   * connection is this Host's Agent-Net node and devices that are not on Agent-Net keep reaching it over the Device Link
-   * relay (the legacy route, with the same signed statement of this Host's Agent-Net mode); devices that also run the
-   * session layer reach it on sessions. While it is off, the main connection is the relay exactly as before.
-   */
+  const linkedShareBinding = Object.freeze({
+    onPresenceChanged: (listener: (snap: { deviceId: string; online: boolean }) => void) =>
+      client.onPresenceChanged(snap => listener({ deviceId: snap.deviceId, online: snap.online })),
+    scopedOptions(): Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'> {
+      const options: Partial<DeviceLinkClientOptions> = { ...relayOptions };
+      delete options.getWsUrl;
+      delete options.getToken;
+      return options as Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'>;
+    },
+  });
+  const orcaCatalogAuthority = createOrcaCatalogAuthority({
+    readClient: () => current() ? client : null,
+    targetAllowed: deviceId => deps.canRegister() && deviceId !== client.getSelfDeviceId() &&
+      !settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId),
+  });
   function agentNetClient(node: NonNullable<typeof agentNet>): PeerLinks {
     let encrypted = false;
     primaryEncrypted = () => encrypted;
     const routed = new RoutedDeviceLinkClient({ ...relayOptions,
       reliablePeerTransport: () => encrypted,
-      // Off, the main connection is the relay: once this Host has joined Agent-Net its peers know it and accept a relay
-      // link only with its signed statement that it is off (the Desktop signs on or off alike), so it signs here too.
       transportAttestation: node.transportAttestation,
       verifyTransportAttestation: (peer, requestId, proof) => encrypted || node.verifyTransportAttestation(peer, requestId, proof),
       getToken: async () => {
-        // Bounded: a credential store that hangs (a keyring prompting nobody) must not hold the relay connection; the
-        // statement it reads is for peers that know this Host from Agent-Net, a later connection still signs it.
         await Promise.race([node.prepareTransportStatement(), new Promise<void>((resolve) => {
           setTimeout(resolve, TRANSPORT_STATEMENT_WAIT_MS).unref?.();
         })]);
+        if (current() && deps.canRegister()) await prepareDeviceInfo();
         return node.active() ? (current() && deps.canRegister() ? 'agent-net-local-node' : null) : relayOptions.getToken();
       },
       createWebSocket: async (url, headers) => {
@@ -747,16 +2773,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       primaryCapability: 'agent-net-node-v2',
       prefersPrimary: node.prefersPrimary,
       openOnPrimary: (peer: string, payload: unknown, timeoutMs: number | undefined,
-        primary: () => Promise<LinkAcceptPayload>): Promise<LinkAcceptPayload> => sessionLinks.openAttested(peer, payload, timeoutMs, primary),
+        primary: () => Promise<LinkAcceptPayload>, options?: { preSend?: () => void }): Promise<LinkAcceptPayload> =>
+        sessionLinks.openAttested(peer, payload, timeoutMs, primary, options),
       options: { ...relayOptions, transportCapabilities: () => (node.active() ? ['agent-net-node-v2'] : []),
         transportAttestation: node.transportAttestation, verifyTransportAttestation: node.verifyTransportAttestation,
-        // Its own rejection decides its refresh (`issue` is the main connection's, which runs on the node with no token).
-        getToken: async () => {
-          if (!current() || !deps.canRegister()) return null;
-          if (compatibilityIssue === 'auth-failed') await deps.refreshToken?.();
-          return current() && deps.canRegister() ? deps.getToken() : null;
-        } },
+        getToken: () => readRelayToken(compatibilityIssue) },
     });
+    routedClient = routed;
     compatibility.watch = (cb) => routed.onLegacyConnectionIssue(cb);
     let facade: PeerLinks | null = null;
     const sessionLinks = new AgentNetSessionLinks({
@@ -767,126 +2790,877 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       path: (peer) => node.route(peer).path,
       rttMs: (peer) => node.route(peer).rttMs,
       onRelayStall: (peer) => node.relayStalled(peer),
+      onDirectStall: (peer) => node.directStalled(peer),
       connectedAt: node.connectedAt,
       connect: node.connect,
       agentNetPeer: node.agentNetPeer,
-      // 链路回复带上这台的请求去重记忆是哪一份，控制端断线后据此判断能不能用原请求号再发（packages/agent-net/src/session/sessionLinks.ts）。
       invokeEpoch: (deviceId) => dispatch.remoteInvokeEpoch(deviceId),
       log,
     });
     node.useSessions({ laneFor: agentNetSessionLane, handlers: (peer) => sessionLinks.handlers(peer) });
+    canStartOnSession = peer => !sessionLinks.ownsOutbound(peer) && outboundOnSession(routed, sessionLinks, peer);
     facade = routeSessionPeers(routed, sessionLinks, log);
     return facade;
   }
-  // Turning Agent-Net on or off reconnects the main connection: it is opened on the node or on the relay accordingly.
   let agentNetWasActive = agentNet?.active() ?? false;
-  const unbind = dispatch.wireInboundDispatch(client);
+  let remoteAgentHost: RemoteAgentHost | null = null;
+  let offRemoteAgentAccess: (() => void) | null = null;
+  if (deps.remoteAgentPluginEngines) {
+    const pluginHost = deps.remoteAgentPluginEngines;
+    const isControllerAuthorized = (controller: string): boolean => {
+      if (!current() || isProviderSharePeer(controller)) return false;
+      return settings.readDeviceLinkSettings().remoteControlEnabled && access.isControllerAccessAllowed(controller);
+    };
+    const builtin = deps.remoteAgentBuiltinHosting;
+    remoteAgentHost = createRemoteAgentHost({
+      ...(builtin ? {
+        ...builtin,
+        startHosted: async (input) => {
+          refuseWhileHeld();
+          assertCurrent();
+          return builtin.startHosted(input);
+        },
+        forkHosted: async (kind, options) => {
+          refuseWhileHeld();
+          assertCurrent();
+          return builtin.forkHosted(kind, options);
+        },
+      } : {
+        isAgentAvailable: () => false,
+        startHosted: async () => {
+          throw new Error('[REMOTE_AGENT_UNSUPPORTED] Built-in remote agent hosting is not available on Node Host');
+        },
+      }),
+      pluginEngines: {
+        canUse: (controller) => !isProviderSharePeer(controller) && isControllerAuthorized(controller),
+        supportsHostToolsOnly: providerId => pluginHost.supportsHostToolsOnly(providerId),
+        isOffered: (providerId, controller, model) =>
+          !isProviderSharePeer(controller)
+          && !businessWriteHold?.()
+          && isControllerAuthorized(controller)
+          && pluginHost.isOffered(providerId, model),
+        start: (input) => {
+          refuseWhileHeld();
+          assertCurrent();
+          const maker = pluginHost.getMaker();
+          if (!maker) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Agent runtime is unavailable');
+          return maker.startHostedAgentSession(REMOTE_AGENT_PLUGIN_ENGINE_KIND, hostedStartOptions(input));
+        },
+      },
+      ...(pluginHost.managedSkills ? { managedSkills: pluginHost.managedSkills } : {}),
+      isControllerAuthorized,
+      controllerTrust: (controller) => (isProviderSharePeer(controller) ? 'guest' : 'owner'),
+      captureOwner: () => broadcastTap.captureDataOwnerBroadcastScope(),
+      isOwnerCurrent: (scope) =>
+        current() && broadcastTap.isDataOwnerBroadcastScopeCurrent(scope as ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope>),
+      runsRoot: path.join(deps.profileDir, 'remote-agent'),
+      log,
+    });
+    const host = remoteAgentHost;
+    dispatch.setRemoteAgentHandler({
+      handle: async (controller, raw) => {
+        assertCurrent();
+        const op = raw && typeof raw === 'object' ? (raw as { op?: unknown }).op : undefined;
+        if (op !== 'close' && op !== 'reply') deps.maintenance?.assertAccepting();
+        if (op !== 'caps' && op !== 'poll' && op !== 'close' && op !== 'reply') refuseWhileHeld();
+        return host.handle(controller, raw);
+      },
+      abortAll: (reason) => { void host.abortAll(reason); },
+      abortControllers: (match) => host.abortControllers(match),
+      revalidateModelAccess: () => host.revalidateModelAccess(),
+      activeControllers: () => host.activeControllers(),
+      limitUsage: () => host.limitUsage(),
+      turnRunningControllers: () => host.turnRunningControllers(),
+    });
+    offRemoteAgentAccess = pluginHost.onAccessChanged?.(() => {
+      void host.revalidateModelAccess();
+    }) ?? null;
+  }
+  const captureRemoteAgentAccess = (peer: string, readOnly = false) => captureSameAccountDeviceAccess(peer, true, readOnly);
+  const historyQuery = createDeviceHistoryQuery(client, peer => {
+    const controller = dispatch.captureInboundController(peer);
+    const catalog = orcaCatalogAuthority.capture()(peer);
+    const read = captureRemoteAgentAccess(peer, true);
+    const resource = captureResourceAccess(peer, false);
+    return () => {
+      if (!controller() || !catalog?.() || !botBoundary.hasRemoteBotSessionLookup())
+        throwIpcError('PERMISSION_DENIED', 'History controller changed');
+      resource();
+      read();
+      read.assertDeliveryCurrent();
+    };
+  }, deps.dispatchHistoryQuery);
+  registry.register(DL_HISTORY_QUERY_CHANNEL, ([request]) => {
+    assertSameAccountHistoryAccess();
+    return historyQuery.query(request);
+  });
+  const reviewTransport = registerDeviceGitReview({
+    registry, transport: historyQuery.transport, deps, dispatch, access, controllerAllowed,
+    readDeviceLinkSettings: settings.readDeviceLinkSettings,
+    current: () => current() && botBoundary.hasRemoteBotSessionLookup(),
+  });
+  const unbind = dispatch.wireInboundDispatch(reviewTransport);
+  const offlineControllers = new Map<string, { connection: PeerLinks; connectionEpoch: number; linkGeneration: number }>();
+  const companionLive = deps.companionLive && assembleCompanionLiveReader({
+    registry, captureResourceAccess, connectionFor: peer => client.connectionFor(peer),
+    captureInboundController: dispatch.captureInboundController,
+    inboundEpoch: dispatch.remoteInvokeEpoch,
+    closeEpoch: peer => remoteLinkCloseEpochs.get(peer) ?? 0,
+    isOffline: peer => offlineControllers.has(peer),
+    scrubPending: () => client.scrubUnauthorizedPending(),
+  }, deps.companionLive, activityTracker);
+  function noteControllerOffline(deviceId: string, change?: DeviceLinkPeerRouteStateChanged) {
+    const connection = client.connectionFor(deviceId);
+    const connectionEpoch = connection.getConnectionEpoch();
+    const linkGeneration = connection.getPeerLinkGeneration(deviceId);
+    if (change && (change.connectionEpoch !== connectionEpoch || change.linkGeneration !== linkGeneration)) return;
+    if (current()) offlineControllers.set(deviceId, { connection, connectionEpoch, linkGeneration });
+    onlinePeers.delete(deviceId);
+    presenceDisabledPeers.delete(deviceId);
+    setControllerPlatform(deviceId, null);
+    releaseAppsInBackground([deviceId]);
+    dispatch.handleControllerOffline(deviceId, change);
+    remotePluginCallService.onPeerOffline(deviceId);
+  }
+  dispatch.setDispatchPresenceOfflineCheck(deviceId => {
+    const offline = offlineControllers.get(deviceId);
+    if (!offline || !current()) return false;
+    const connection = client.connectionFor(deviceId);
+    if (offline.connection !== connection || offline.connectionEpoch !== connection.getConnectionEpoch()
+      || offline.linkGeneration !== connection.getPeerLinkGeneration(deviceId)) {
+      offlineControllers.delete(deviceId);
+      return false;
+    }
+    return !client.hasOfflineDirectPath(deviceId);
+  });
+  const offPeerRoute = client.onPeerRouteStateChanged(change => {
+    if (change.state === 'offline') noteControllerOffline(change.deviceId, change);
+  });
+  const remoteLinkCloseEpochs = new Map<string, number>();
+  const remoteLinkCloseListeners = new Set<(deviceId: string) => void>();
+  const pluginSyncRevokedBy = new Set<string>();
+  let pluginSync: HostPluginSyncLinkHandle | null = null;
+  const remotePushListeners = new Set<RemotePushChannelListener>();
+  const notifyRemotePush = (deviceId: string, channel: string, payload?: unknown) => {
+    const raw = channel === 'subscription-accounts:changed' && payload && typeof payload === 'object'
+      ? payload as Record<string, unknown> : null;
+    const change: RemotePushChange | undefined = raw ? {
+      ...(raw.providerId === 'anthropic' || raw.providerId === 'openai' ? { providerId: raw.providerId } : {}),
+      ...(raw.change === 'usage' || raw.change === 'load' ? { change: raw.change } : {}),
+    } : undefined;
+    for (const listener of remotePushListeners) {
+      try { listener(deviceId, channel, change); } catch { }
+    }
+  };
+  const markPeerRevokedByRemote = (peerId: string): void => {
+    daemonOutboundLinks.delete(peerId);
+    revokedByRemote.add(peerId);
+    remotePluginCallService.onPeerRevoked(peerId);
+  };
+  const handleRemotePushFrame = (src: string, channel: string, payload: unknown): void => {
+    if (!src || !current() || isScopedPeer(src)) return;
+    if (channel === REMOTE_PLUGIN_CATALOG_CHANNEL) {
+      remotePluginCallService.handleCatalogPush(src, payload);
+      return;
+    }
+    if (channel === REMOTE_PLUGIN_RECEIPT_CHANNEL) {
+      remotePluginCallService.handleReceiptPush(src, payload);
+      return;
+    }
+    if (channel === DEVICE_LINK_PUSH.ACCESS_REVOKED) {
+      markPeerRevokedByRemote(src);
+    }
+    notifyRemotePush(src, channel, payload);
+  };
+  const sharePeerPush = createSharePeerPushRouter({
+    source: () => deps.sharePeerPush?.(),
+    current,
+    selfDeviceId: () => client.getSelfDeviceId(),
+  });
+  const offControllerFrames = client.onFrame(env => {
+    if (!env.src || !current()) return;
+    if (isScopedPeer(env.src)) {
+      if (env.kind === 'link-close') noteSharePeerClose(env.src, (env.payload as { reason?: unknown } | undefined)?.reason);
+      else if (env.kind === 'push') {
+        sharePeerPush.route({ src: env.src, dst: env.dst, id: env.id, channel: (env.payload as { channel?: unknown } | undefined)?.channel });
+      }
+      return;
+    }
+    if (env.kind === 'link-close') {
+      const reason = (env.payload as { reason?: unknown } | undefined)?.reason;
+      if (reason === 'transport-timeout') return;
+      remoteLinkCloseEpochs.set(env.src, (remoteLinkCloseEpochs.get(env.src) ?? 0) + 1);
+      if (reason === 'revoked') pluginSyncRevokedBy.add(env.src);
+      pluginSync?.peerClosed(env.src);
+      for (const listener of remoteLinkCloseListeners) {
+        try { listener(env.src); } catch { }
+      }
+      if (reason === 'revoked') {
+        markPeerRevokedByRemote(env.src);
+        notifyRemotePush(env.src, DEVICE_LINK_PUSH.ACCESS_REVOKED);
+      }
+    } else if (env.kind === 'push') {
+      const push = env.payload as { channel?: unknown; payload?: unknown } | undefined;
+      if (push?.channel === PLUGIN_SYNC_CHANNEL) pluginSync?.receive(env.src, push.payload);
+      else if (typeof push?.channel === 'string') handleRemotePushFrame(env.src, push.channel, push.payload);
+    }
+  });
+  function publishHostDeviceLinkStatusChanged() {
+    if (!current()) return;
+    const status = delegatedToDaemon
+      ? (daemonEdgeStatus?.connected ? 'online' : 'connecting')
+      : client.getStatus();
+    deps.publish?.({ type: 'plugin_push', channel: 'device-link:status-changed',
+      payload: { status }, ownerStamp: getActiveDataOwnerPushStamp() });
+  }
+  const RENDERER_CONNECTION_ISSUE_KINDS = new Set([
+    'auth-failed', 'device-removed', 'replaced', 'too-many-connections',
+    'version-mismatch', 'unstable', 'agent-net-relay-down',
+  ]);
+  function daemonRendererConnectionIssue(kind: string | null) {
+    if (!kind || !RENDERER_CONNECTION_ISSUE_KINDS.has(kind)) return null;
+    return { kind: kind as DeviceLinkConnectionIssue['kind'] | 'agent-net-relay-down', at: Date.now() };
+  }
+  function effectiveConnectionIssue() {
+    return delegatedToDaemon ? daemonConnectionIssue : currentConnectionIssue;
+  }
+  function publishHostDeviceLinkConnectionIssueIfChanged(
+    previous: ReturnType<typeof effectiveConnectionIssue>,
+  ) {
+    const next = effectiveConnectionIssue();
+    if (previous?.kind === next?.kind && previous?.at === next?.at) return;
+    if (!current()) return;
+    deps.publish?.({ type: 'plugin_push', channel: 'device-link:connection-issue',
+      payload: { issue: next }, ownerStamp: getActiveDataOwnerPushStamp() });
+  }
   const offStatus = client.onStatusChange(status => {
+    if (deps.maintenance?.closed) {
+      deps.maintenance.invalidate();
+    }
     if (status !== 'online') {
-      // Like the Desktop: while Agent-Net is on, controllers carried by another connection (phones and older Desktops on the
-      // Device Link relay, cross-account peers on their own) are outside the main connection's fault; 2026-11-17 review: an
-      // Agent-Net drop logged every phone out of this Host. Off, every controller as before.
       const keepController = agentNet?.active() ? (id: string) => client.connectionFor(id) !== client : undefined;
+      for (const id of onlinePeers.keys()) {
+        if (!keepController?.(id)) {
+          onlinePeers.delete(id);
+          presenceDisabledPeers.delete(id);
+        }
+      }
+      for (const id of offlineControllers.keys()) {
+        if (!keepController?.(id)) offlineControllers.delete(id);
+      }
       releaseAppsInBackground(keepController ? [...appCallers].filter(id => !keepController(id)) : undefined);
       dispatch.deactivateAllControllers('relay-disconnected', 'all', keepController);
-      clearControllerPlatforms();
+      clearControllerPlatformsExcept(keepController);
+      remotePluginCallService.onTransportDisconnected();
     } else {
       dispatch.flushMakerEventBatchesOnReconnect();
       dispatch.flushRemoteInvokeResultOutboxOnReconnect();
+      syncHostWolPeers();
     }
+    pluginSync?.changed();
+    publishHostDeviceLinkStatusChanged();
   });
   let authRecovery: Promise<void> | null = null;
   const offIssue = client.onConnectionIssue(value => {
+    const previousConnectionIssue = effectiveConnectionIssue();
     issue = value?.kind ?? null;
-    // "Removed" from the Agent-Net node is Agent-Net refusing this Host's identity (revoked there), not Device Link's answer: run on
-    // the Device Link relay, which decides by itself (as the Desktop, index.ts).
+    currentConnectionIssue = value;
+    publishHostDeviceLinkConnectionIssueIfChanged(previousConnectionIssue);
     if (value?.kind === 'device-removed' && agentNet && primaryEncrypted()) {
       agentNet.noteIdentityRefused('relay closed 4410');
       setTimeout(() => { client.stop(); client.start(); }, 0);
     }
     if (value?.kind === 'auth-failed' && current() && deps.refreshToken && !authRecovery) {
-      authRecovery = deps.refreshToken().catch(() => { issue = 'auth-failed'; }).finally(() => { authRecovery = null; });
+      if (deps.maintenance?.closed) deps.maintenance.invalidate();
+      authRecovery = deps.refreshToken().catch(() => { issue = 'auth-failed'; currentConnectionIssue = { kind: 'auth-failed', at: Date.now() }; }).finally(() => { authRecovery = null; });
     }
   });
-  // Agent-Net on: the compatibility connection (phones and older Desktops) reports its own problems; a 401 there refreshes the
-  // token too, and `cindy-host remote status` shows it (2026-11-17: neither happened, phones stayed away without a reason).
   const offCompatibilityIssue = compatibility.watch?.((value) => {
     compatibilityIssue = value?.kind ?? null;
     if (value) log.warn(`compatibility connection issue: ${value.kind}`);
     if (value?.kind === 'auth-failed' && current() && deps.refreshToken && !authRecovery) {
+      if (deps.maintenance?.closed) deps.maintenance.invalidate();
       authRecovery = deps.refreshToken().catch(() => undefined).finally(() => { authRecovery = null; });
     }
   });
-  const offPresence = client.onPresenceChanged(value => {
+  const sameAccountPeerOnlineListeners = new Set<(deviceId: string) => void>();
+  const sameAccountPeer = (deviceId: string) => !isScopedPeer(deviceId) && deviceId !== client.getSelfDeviceId();
+  const announceSameAccountPeerOnline = (deviceId: string) => {
+    if (!current() || !sameAccountPeer(deviceId) || settings.readDeviceLinkSettings().revokedControllers.includes(deviceId)) return;
+    for (const listener of [...sameAccountPeerOnlineListeners]) {
+      try { listener(deviceId); } catch { }
+    }
+  };
+  const sameAccountPresence = Object.freeze({
+    isOnline: (deviceId: string) => current() && sameAccountPeer(deviceId)
+      && (onlinePeers.has(deviceId) || client.hasOfflineDirectPath(deviceId)),
+    onPeerOnline(listener: (deviceId: string) => void): () => void {
+      const entry = (deviceId: string) => listener(deviceId);
+      sameAccountPeerOnlineListeners.add(entry);
+      return () => { sameAccountPeerOnlineListeners.delete(entry); };
+    },
+  });
+  const handlePeerPresence = (value: PresenceSnapshot): void => {
+    if (!isScopedPeer(value.deviceId)) {
+      hostWolService.handlePeerPresenceChange(value);
+    }
     if (value.online) {
+      const wasOnline = onlinePeers.has(value.deviceId);
+      const wasPresenceDisabled = presenceDisabledPeers.has(value.deviceId);
+      onlinePeers.set(value.deviceId, value.platform ?? null);
+      offlineControllers.delete(value.deviceId);
       setControllerPlatform(value.deviceId, value.platform ?? null);
       if (value.deviceName) dispatch.setControllerDisplayName(value.deviceId, value.deviceName);
+      if (value.remoteControlEnabled === false) {
+        presenceDisabledPeers.add(value.deviceId);
+        daemonOutboundLinks.delete(value.deviceId);
+        remotePluginCallService.onPeerControlDisabled(value.deviceId);
+      } else {
+        presenceDisabledPeers.delete(value.deviceId);
+      }
+      if (!wasOnline && isDesktopPlatform(value.platform) && !isScopedPeer(value.deviceId)) {
+        sshAccess?.peerOnline(value.deviceId);
+      }
+      if ((!wasOnline || wasPresenceDisabled) && value.remoteControlEnabled !== false && isDesktopPlatform(value.platform) && !isScopedPeer(value.deviceId)) {
+        remotePluginCallService.onPeerOnline(value.deviceId);
+        syncHostWolPeers();
+      }
+      if (!wasOnline) announceSameAccountPeerOnline(value.deviceId);
     } else {
-      setControllerPlatform(value.deviceId, null);
-      releaseAppsInBackground([value.deviceId]);
-      dispatch.handleControllerOffline(value.deviceId);
+      presenceDisabledPeers.delete(value.deviceId);
+      daemonOutboundLinks.delete(value.deviceId);
+      noteControllerOffline(value.deviceId);
+      pluginSync?.peerClosed(value.deviceId);
     }
+  };
+  const offPresence = client.onPresenceChanged(handlePeerPresence);
+  const subscribeTaskCopyPeerOffline = (listener: (peer: string) => void) => {
+    const offRoute = client.onPeerRouteStateChanged(change => {
+      if (change.state === 'offline') listener(change.deviceId);
+    });
+    const offPeerPresence = client.onPresenceChanged(value => {
+      if (!value.online) listener(value.deviceId);
+    });
+    return () => { offRoute(); offPeerPresence(); };
+  };
+  const subscribeTaskCopyRemoteLinkClosed = (listener: (peer: string) => void) => {
+    remoteLinkCloseListeners.add(listener);
+    return () => { remoteLinkCloseListeners.delete(listener); };
+  };
+  const subscribeTaskCopyClientOffline = (listener: () => void) => client.onStatusChange(status => {
+    if (status !== 'online') listener();
+  });
+  const taskCopySettingsReady = () => settings.inspectDeviceLinkSettings().status === 'ready';
+  const captureTaskCopyRevocation = fixedSettings || ownership
+    ? (peer: string) => {
+      const check = sameAccountRevocation(peer);
+      return check.assert;
+    }
+    : undefined;
+  taskCopyInbound = createTaskMigrationInboundHandler({
+    handler: () => deps.requestTaskMigration ?? captureTaskCopyReceiver(runtime),
+    current,
+    canRegister: () => deps.canRegister(),
+    selfDeviceId: () => client.getSelfDeviceId() ?? null,
+    controllerAllowed,
+    settingsReady: taskCopySettingsReady,
+    remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
+    deviceAccessGeneration: peer => access.deviceAccessGeneration(peer),
+    ...(captureTaskCopyRevocation ? { captureRevocation: captureTaskCopyRevocation } : {}),
+    businessWriteHold: () => businessWriteHold?.() ?? null,
+    profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+    isOffline: peer => offlineControllers.has(peer),
+    isConnectionOnline: peer => (delegatedToDaemon
+      ? daemonEdgeStatus?.connected === true
+      : (client.getStatus() === 'online' || client.hasOfflineDirectPath(peer))),
+    captureInboundController: peer => dispatch.captureInboundController(peer),
+    connectionIdentity: peer => {
+      const connection = client.connectionFor(peer);
+      return {
+        connection,
+        connectionEpoch: connection.getConnectionEpoch(),
+        peerLinkGeneration: client.getPeerLinkGeneration(peer),
+        inboundLinkEpoch: dispatch.remoteInvokeEpoch(peer),
+        closeEpoch: remoteLinkCloseEpochs.get(peer) ?? 0,
+      };
+    },
+    onAccessChanged: listener => access.onRemoteControlAccessChanged(listener),
+    onSettingsChanged: listener => settings.onDeviceLinkSettingChanged(listener),
+    onInboundPeerReleased: listener => client.onInboundPeerReleased(listener),
+    onPeerOffline: subscribeTaskCopyPeerOffline,
+    onRemoteLinkClosed: subscribeTaskCopyRemoteLinkClosed,
+    onClientOffline: subscribeTaskCopyClientOffline,
+    ...(deps.taskMigrationTimeoutMs ? { resolveTimeoutMs: deps.taskMigrationTimeoutMs } : {}),
+  });
+  const taskCopyOutbound = createTaskMigrationOutboundInvoker({
+    current,
+    canRegister: () => deps.canRegister(),
+    selfDeviceId: () => client.getSelfDeviceId() ?? null,
+    settingsReady: taskCopySettingsReady,
+    isTargetDisabled: deviceId => settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId),
+    isControllerAllowed: deviceId => access.isControllerAccessAllowed(deviceId),
+    remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
+    deviceAccessGeneration: deviceId => access.deviceAccessGeneration(deviceId),
+    ...(captureTaskCopyRevocation ? { captureRevocation: captureTaskCopyRevocation } : {}),
+    businessWriteHold: () => businessWriteHold?.() ?? null,
+    profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+    isConnectionOnline: deviceId => !delegatedToDaemon && (client.getStatus() === 'online' || client.hasOfflineDirectPath(deviceId)),
+    isLinkReady: deviceId => client.isLinkReady(deviceId),
+    needsLinkRecovery: deviceId => client.needsLinkRecovery(deviceId),
+    isOutboundExplicitlyClosed: deviceId => client.isOutboundExplicitlyClosed(deviceId),
+    connectionIdentity: deviceId => {
+      const connection = client.connectionFor(deviceId);
+      return {
+        connection,
+        connectionEpoch: connection.getConnectionEpoch(),
+        peerLinkGeneration: client.getPeerLinkGeneration(deviceId),
+        closeEpoch: remoteLinkCloseEpochs.get(deviceId) ?? 0,
+      };
+    },
+    openLink: (deviceId, preSend) => openBackgroundLink(deviceId, preSend),
+    invokeRaw: (deviceId, payload, timeoutMs, invokeOptions) => client.invoke(deviceId, payload, timeoutMs, invokeOptions),
+    onAccessChanged: listener => access.onRemoteControlAccessChanged(listener),
+    onSettingsChanged: listener => settings.onDeviceLinkSettingChanged(listener),
+    onPeerOffline: subscribeTaskCopyPeerOffline,
+    onRemoteLinkClosed: subscribeTaskCopyRemoteLinkClosed,
+    onClientOffline: subscribeTaskCopyClientOffline,
+    ...(deps.taskMigrationTimeoutMs ? { resolveTimeoutMs: deps.taskMigrationTimeoutMs } : {}),
+  });
+  taskCopyPeerAttachments = createHostTaskCopyPeerAttachmentTransport({
+    current,
+    canRegister: () => deps.canRegister(),
+    profileDir: deps.profileDir,
+    selfDeviceId: () => client.getSelfDeviceId() ?? null,
+    settingsReady: taskCopySettingsReady,
+    readSettings: () => settings.readDeviceLinkSettings(),
+    isControllerAllowed: peer => access.isControllerAccessAllowed(peer),
+    remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
+    deviceAccessGeneration: peer => access.deviceAccessGeneration(peer),
+    ...(captureTaskCopyRevocation ? { captureRevocation: captureTaskCopyRevocation } : {}),
+    businessWriteHold: () => businessWriteHold?.() ?? null,
+    profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+    isEncryptedPeerTransport: peer =>
+      agentNetActive() && agentNet?.agentNetPeer(peer) === 'online' && !agentNet.shouldUseLegacyPeer(peer),
+    isDirectPeerTransport: peer =>
+      agentNetActive() && agentNet?.agentNetPeer(peer) === 'online' && agentNet.route(peer).path === 'direct',
+    isPeerOffline: peer => offlineControllers.has(peer),
+    isConnectionOnline: peer => !delegatedToDaemon && (client.getStatus() === 'online' || client.hasOfflineDirectPath(peer)),
+    isLinkReady: peer => client.isLinkReady(peer),
+    needsLinkRecovery: peer => client.needsLinkRecovery(peer),
+    isOutboundExplicitlyClosed: peer => client.isOutboundExplicitlyClosed(peer),
+    captureInboundController: peer => dispatch.captureInboundController(peer),
+    connectionIdentity: (peer, inbound) => {
+      const connection = client.connectionFor(peer);
+      return {
+        connection,
+        connectionEpoch: connection.getConnectionEpoch(),
+        peerLinkGeneration: client.getPeerLinkGeneration(peer),
+        ...(inbound ? { inboundLinkEpoch: dispatch.remoteInvokeEpoch(peer) } : {}),
+        closeEpoch: remoteLinkCloseEpochs.get(peer) ?? 0,
+      };
+    },
+    openLink: (peer, preSend) => openBackgroundLink(peer, preSend),
+    invokeRaw: (deviceId, payload, timeoutMs, invokeOptions) => client.invoke(deviceId, payload, timeoutMs, invokeOptions),
+    onAccessChanged: listener => access.onRemoteControlAccessChanged(listener),
+    onSettingsChanged: listener => settings.onDeviceLinkSettingChanged(listener),
+    onInboundPeerReleased: listener => client.onInboundPeerReleased(listener),
+    onPeerOffline: subscribeTaskCopyPeerOffline,
+    onRemoteLinkClosed: subscribeTaskCopyRemoteLinkClosed,
+    onClientOffline: subscribeTaskCopyClientOffline,
   });
   const offEvents = deps.subscribe(event => {
     if (!current()) return;
     const scope = broadcastTap.captureDataOwnerBroadcastScope();
+    if ((event.type === 'session_changed' || event.type === 'message_created') && event.sessionAction === true
+      && (!event.ownerStamp?.dataOwnerId || event.ownerStamp?.dataOwnerId !== scope.ownerStamp?.dataOwnerId
+        || event.ownerStamp?.ownerGeneration !== scope.ownerStamp?.ownerGeneration)) return;
     const emit = (channel: string, payload: unknown) => {
       if (current() && broadcastTap.isDataOwnerBroadcastScopeCurrent(scope))
         broadcastTap.tapWindowBroadcast(channel, payload, scope.ownerStamp);
     };
     const id = event.sessionId;
     switch (event.type) {
+      case 'orca_worker_changed':
+        if (workerChangeOwner(event, scope.ownerStamp)) emit(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId: id });
+        break;
+      case 'companion_roster_changed': emit(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'teammates' }); break;
+      case 'group_resource_changed': emit(REMOTE_RESOURCE_CHANGED_CHANNEL, {
+        collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+        ...(typeof event.groupId === 'string' && event.groupId ? { resourceRefs: [{
+          collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: event.groupId,
+        }] } : {}),
+      }); break;
       case 'task_tags_changed': emit('local-db:task-tags:changed', event.payload); break;
       case 'plugin_push':
-        if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify'].includes(event.channel))
+        if (event.channel === RECENT_WORKDIRS_CHANGED_CHANNEL && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
+          emit(RECENT_WORKDIRS_CHANGED_CHANNEL, {});
+        }
+        if (event.channel === PROJECT_IMPORTS_CHANGED_CHANNEL && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
+          emit(PROJECT_IMPORTS_CHANGED_CHANNEL, event.payload);
+        }
+        if ((event.channel === PR_STATUS_CHANGED_CHANNEL || event.channel === PR_REFS_CHANGED_CHANNEL) && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp) && !businessWriteHold?.()) {
           emit(event.channel, event.payload);
+        }
+        if ((event.channel === MAKER_PUSH.GOAL_STATUS_CHANGED
+          || event.channel === MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED
+          || event.channel === MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED) && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp) && !businessWriteHold?.()) {
+          emit(event.channel, event.payload);
+        }
+        if (event.channel === COMPOSER_DRAFT_CHANGED_CHANNEL && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
+          emit(COMPOSER_DRAFT_CHANGED_CHANNEL, event.payload);
+        }
+        if (event.channel === MAKER_PUSH.NEW_MAKER_WORKTREE_BRANCH_CHANGED && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
+          emit(event.channel, event.payload);
+        }
+        if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify', PLUGIN_ENGINES_CHANGED_CHANNEL].includes(event.channel))
+          emit(event.channel, event.payload);
+        if (pluginManagement && event.channel === 'ghosts:changed')
+          emit(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: PLUGIN_COLLECTION });
         break;
-      case 'interaction_request': emit(MAKER_PUSH.INTERACTION_REQUEST, { sessionId: id, request: event.request }); break;
-      case 'interaction_dismissed': emit(MAKER_PUSH.INTERACTION_DISMISSED, { sessionId: id, requestId: event.requestId, reason: event.reason }); break;
+      case 'interaction_request':
+        emit(MAKER_PUSH.INTERACTION_REQUEST, { sessionId: id, request: event.request });
+        if (event.request?.kind === 'ghost_grant_confirm') return;
+        if (event.request?.kind === 'plugin_setup' && event.request.terminal === true) {
+          activityTracker.handleEvent({ type: 'interaction_dismissed', sessionId: id, requestId: event.request.requestId });
+          return;
+        }
+        break;
+      case 'interaction_dismissed': emit(MAKER_PUSH.INTERACTION_DISMISSED, { sessionId: id, requestId: event.requestId,
+        reason: event.reason, ...(event.resolvedAs ? { resolvedAs: event.resolvedAs } : {}) }); break;
       case 'input_projection': emit(MAKER_PUSH.INPUT_PROJECTION, event.projection); break;
+      case 'schedule_event': emit(MAKER_PUSH.SCHEDULE_EVENT, event.event); break;
       case 'message_created':
-        // Existing user rows can consume a pending reply's position on older controllers.
         if (event[MESSAGE_METADATA_REFRESH] !== true) {
           emit('local-db:messages:created', { sessionId: id, message: event.message });
         }
+        break;
+      case 'session_model_pref_changed':
+        if (scope.ownerStamp && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp))
+          emit(MAKER_PUSH.SESSION_MODEL_PREF_CHANGED, event.pref);
         break;
       case 'new_maker_defaults_changed':
         emit(MAKER_PUSH.NEW_MAKER_DRAFT_CHANGED, event.defaults);
         break;
       case 'new_maker_worktree_branch_changed':
-        emit('maker:new-maker-worktree-branch:changed', event.snapshot);
+        if (!event.ownerStamp || (scope.ownerStamp && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)))
+          emit('maker:new-maker-worktree-branch:changed', event.snapshot);
         break;
       case 'project_aliases_changed':
         emit('local-db:project-aliases:changed', {});
-        if (event.catalogChanged === true) emit('local-db:recent-workdirs:changed', {});
+        if (event.catalogChanged === true) emit(RECENT_WORKDIRS_CHANGED_CHANNEL, {});
+        break;
+      case 'settings_changed':
+        if (event.domain === 'sidebar' && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.projectVisibilityOwner, scope.ownerStamp)) {
+          emit(RECENT_WORKDIRS_CHANGED_CHANNEL, {});
+        }
         break;
       case 'message_deleted': emit('local-db:messages:deleted', event); break;
       case 'error_persisted': emit('local-db:session:error-persisted', { sessionId: id, persistId: event.persistId }); break;
       case 'subagent_runs_changed': emit('local-db:subagent-runs:changed', event); break;
+      case 'session_background_work':
+        break;
       case 'session_created':
       case 'session_changed':
         if (event.session) emit('local-db:sessions:created', event.session);
         else if (event.type === 'session_created' || event.action === 'create') {
           void call('/api/sessions/get', { sessionId: id }).then(row => emit('local-db:sessions:created', row)).catch(() => {});
         } else if (event.patch || event.status || event.action === 'delete' || event.action === 'discard_provisional') {
-          emit('local-db:sessions:patched', { sessionId: id, patch: event.patch ?? { status: event.status ?? 'deleted' } });
+          const patch = event.patch ?? { status: event.status ?? 'deleted' };
+          emit('local-db:sessions:patched', { sessionId: id, patch });
+          if (id && (patch.status === 'deleted' || event.action === 'delete')) {
+            void clearHostComposerDraftForLifecycle(id, 'deleted').catch(() => log.warn('Failed to clear deleted session draft'));
+          }
         }
         break;
       default:
         if (id && event.event) emit(MAKER_PUSH.EVENT, { sessionId: id, event: event.event,
           persistId: event.persistId, resolvedContent: event.resolvedContent });
     }
+    activityTracker.handleEvent(event);
   });
+  sshAccess = deps.sshAccessMachine ? createHostSshAccessTarget({
+    profileDir: deps.profileDir,
+    machine: deps.sshAccessMachine,
+    readSettings: () => {
+      const { remoteControlEnabled, revokedControllers, sshAccessEnabled } = settings.readDeviceLinkSettings();
+      return { remoteControlEnabled, revokedControllers, ...(sshAccessEnabled === undefined ? {} : { sshAccessEnabled }) };
+    },
+    writeEnabledOverride: async (value, check) => {
+      await settings.updateDeviceLinkSetting('sshAccessEnabled', () => {
+        assertCurrent();
+        refuseControlWhileHeld();
+        check?.();
+        return value;
+      }, undefined, sshSettingsPublisher(deps.profileDir, check));
+    },
+    onlineDesktopPeers: () => [...onlinePeers].filter(([deviceId, platform]) => isDesktopPlatform(platform) && !isScopedPeer(deviceId)
+      && deviceId !== client.getSelfDeviceId()).map(([deviceId]) => deviceId),
+    sendAnnounce: (deviceId, payload) => client.sendPush(deviceId, SSH_ACCESS_ANNOUNCE_CHANNEL, payload),
+    revokeDevice: revoke,
+    deviceName: (deviceId) => dispatch.getControllerDisplayName(deviceId),
+    readDeviceDirectory: async () => (current() && deps.deviceDirectory ? deps.deviceDirectory() : null),
+    canWrite: () => current() && !deps.profileHold?.(),
+  }) : null;
+  sshTunnel = sshAccess && deps.sshAccessMachine ? createHostSshTunnelTarget(sshAccess, deps.sshAccessMachine) : null;
+  async function revoke(deviceId: string, check?: () => void) {
+    assertCurrent();
+    refuseHostSettingWrite();
+    if (!deviceId || deviceId.length > 256) throw new Error('Invalid controller device ID');
+    return settlePublishedMemberPolicy(
+      settings.updateDeviceLinkSetting('revokedControllers', ids => {
+        check?.();
+        return [...new Set([...ids, deviceId])];
+      }, deviceId, sshSettingsPublisher(deps.profileDir, check)),
+      () => { access.noteControllerAccessDenied(deviceId); dispatch.purgeRevokedController(deviceId); pluginSync?.peerClosed(deviceId); },
+    );
+  }
+  type HostDaemonBridgePort = Parameters<typeof dispatch.attachDaemonInboundBridge>[0] & {
+    openOutboundLink?: (
+      targetDeviceId: string,
+      payload: LinkOpenPayload,
+      timeoutMs?: number,
+      options?: { preSend?: () => void },
+    ) => Promise<LinkAcceptPayload>;
+    invokeOutbound?: (
+      targetDeviceId: string,
+      payload: InvokePayload,
+      timeoutMs?: number,
+      options?: { preSend?: () => void; onRequestWritten?: () => void },
+    ) => Promise<InvokeResultPayload>;
+    currentPresenceSnapshots?: () => PresenceSnapshot[];
+  };
+  let delegatedToDaemon = false;
+  let daemonInboundBridgeAttached = false;
+  let activeDaemonInboundBridge: HostDaemonBridgePort | null = null;
+  const daemonOutboundLinks = new Set<string>();
+  const revokedByRemote = new Set<string>();
+  let daemonEdgeStatus: { connected: boolean; issue: string | null } | null = null;
+  let lastRemotePluginControlEnabled: boolean | null = null;
+  let lastRemotePluginRevoked = new Set<string>();
+
+  const isRemotePluginPeerBaseEligible = (peerId: string): boolean => {
+    const localSettings = settings.readDeviceLinkSettings();
+    return (
+      current()
+      && !closed
+      && Boolean(deps.remotePluginCalls)
+      && !deps.profileHold?.()
+      && !isScopedPeer(peerId)
+      && peerId !== client.getSelfDeviceId()
+      && onlinePeers.has(peerId)
+      && isDesktopPlatform(onlinePeers.get(peerId) ?? null)
+      && !presenceDisabledPeers.has(peerId)
+      && !localSettings.revokedControllers.includes(peerId)
+      && !localSettings.disabledControlDeviceIds.includes(peerId)
+    );
+  };
+
+  const remotePluginCallService: RemotePluginCallService = createRemotePluginCallService({
+    getSelfDeviceName: () => deviceName() || undefined,
+    getPeerStatus: (peerId) => {
+      if (revokedByRemote.has(peerId)) return 'revoked';
+      const localSettings = settings.readDeviceLinkSettings();
+      if (localSettings.revokedControllers.includes(peerId)) return 'local_revoked';
+      if (localSettings.disabledControlDeviceIds.includes(peerId)) return 'local_disabled';
+      if (
+        !current()
+        || closed
+        || !deps.remotePluginCalls
+        || Boolean(deps.profileHold?.())
+        || isScopedPeer(peerId)
+        || peerId === client.getSelfDeviceId()
+        || !onlinePeers.has(peerId)
+      ) {
+        return 'offline';
+      }
+      if (!isDesktopPlatform(onlinePeers.get(peerId) ?? null)) return 'unsupported_platform';
+      if (presenceDisabledPeers.has(peerId)) return 'control_disabled';
+      return 'eligible';
+    },
+    isPeerEligible: (peerId) =>
+      isRemotePluginPeerBaseEligible(peerId) && !revokedByRemote.has(peerId),
+    canRecoverRevokedPeer: (peerId) =>
+      revokedByRemote.has(peerId) && isRemotePluginPeerBaseEligible(peerId),
+    onPeerRemoteAccessRestored: (peerId) => {
+      revokedByRemote.delete(peerId);
+    },
+    canAcceptInboundFrom: (peerId) => {
+      if (!current() || closed || !deps.remotePluginCalls || !deps.canRegister() || deps.profileHold?.() || isScopedPeer(peerId) || peerId === client.getSelfDeviceId()) return false;
+      const latest = settings.readDeviceLinkSettings();
+      return latest.remoteControlEnabled === true && !latest.revokedControllers.includes(peerId);
+    },
+    listOnlinePeerIds: () => [...onlinePeers.keys()],
+    getPeerDisplayName: (peerId) => dispatch.getControllerDisplayName(peerId) ?? undefined,
+    sendPush: (peerId, channel, payload) => {
+      if (!deps.remotePluginCalls || deps.profileHold?.()) return;
+      if (delegatedToDaemon && activeDaemonInboundBridge) {
+        activeDaemonInboundBridge.sendPush(peerId, channel, payload);
+        return;
+      }
+      client.sendPush(peerId, channel, payload);
+    },
+    invokePeer: async (peerId, channel, args, invokeOptions) => {
+      const reply = await invokeSameAccountDevice(
+        peerId,
+        channel,
+        args,
+        true,
+        invokeOptions?.preSend,
+        true,
+        undefined,
+        undefined,
+        invokeOptions?.onRequestWritten,
+      );
+      if (!reply.ok) {
+        const code = reply.error?.code;
+        const message = reply.error?.message ?? 'Remote plugin invoke failed';
+        if (code && code !== 'IPC_ERROR') {
+          throw new DeviceLinkError(code, message);
+        }
+        throw new Error(message);
+      }
+      return reply.result;
+    },
+    listLocalReadyPlugins: async () => {
+      const gw = deps.remotePluginCalls?.();
+      return gw ? gw.listLocalReadyPluginSnapshots() : [];
+    },
+    readRemoteGhostManual: async (request) => {
+      const gw = deps.remotePluginCalls?.();
+      if (!gw) {
+        return {
+          ok: false,
+          manual: [],
+          content: '',
+          errorCode: 'REMOTE_UNSUPPORTED',
+          message: '目标电脑插件服务尚未就绪。',
+        };
+      }
+      return gw.readRemoteGhostManual(request);
+    },
+    executeRemoteGhostCall: async (request) => {
+      const gw = deps.remotePluginCalls?.();
+      if (!gw) {
+        return {
+          ok: false,
+          errorCode: 'REMOTE_UNSUPPORTED',
+          message: '目标电脑插件服务尚未就绪。',
+        };
+      }
+      return gw.executeRemoteGhostCall(request);
+    },
+  });
+
+  registry.register(REMOTE_PLUGIN_CALL_INVOKE_CHANNEL, async ([rawRequest]) => {
+    const ctx = getDeviceLinkInvokeContext();
+    const callerDeviceId = ctx?.controllerDeviceId;
+    if (!callerDeviceId || ctx?.sharedTask || isScopedPeer(callerDeviceId)) {
+      return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Missing remote caller identity.' };
+    }
+    assertCurrent();
+    refuseWhileHeld();
+    return remotePluginCallService.handleInvoke(callerDeviceId, rawRequest);
+  });
+  const decodeJwtExpMs = (token: string): number | undefined => {
+    const parts = token.split('.');
+    if (parts.length < 2) return undefined;
+    try {
+      const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { exp?: unknown };
+      return typeof claims.exp === 'number' && Number.isFinite(claims.exp) && claims.exp > 0
+        ? claims.exp * 1000
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  let onDaemonSettingsSync: ((patch: { remoteControlEnabled: boolean; remoteDesktopEnabled: boolean; revokedControllers: string[] }) => void) | null = null;
+  const setupWindows = new Map<AbortSignal, {
+    pending: number; peers: Map<string, number>; release(): void;
+  }>();
+  function releaseSetupWindows() {
+    for (const window of setupWindows.values()) window.release();
+  }
+  function holdSetupConnection(signal: AbortSignal, peer: string) {
+    signal.throwIfAborted();
+    const release = () => {
+      signal.removeEventListener('abort', release);
+      setupWindows.delete(signal);
+      if (!setupWindows.size && !closed && !settings.readDeviceLinkSettings().remoteControlEnabled) client.stop();
+    };
+    const window = setupWindows.get(signal) ?? { pending: 0, peers: new Map<string, number>(), release };
+    if (!setupWindows.has(signal)) {
+      setupWindows.set(signal, window);
+      signal.addEventListener('abort', release, { once: true });
+      client.start();
+    }
+    window.pending++;
+    return (receivedReply: boolean) => {
+      if (setupWindows.get(signal) !== window) return;
+      if (receivedReply) window.peers.set(peer, Date.now() + 30 * 60_000);
+      if (--window.pending === 0 && !window.peers.size) window.release();
+    };
+  }
   const sync = () => {
-    if (!current()) return;
+    if (!current()) {
+      releaseSetupWindows();
+      return;
+    }
+    sshAccess?.settingsChanged();
     const value = settings.readDeviceLinkSettings();
     access.syncRemoteControlAccessGeneration();
+    const effectiveRemoteControl = value.remoteControlEnabled && deps.canRegister();
+    const nextRevoked = new Set(value.revokedControllers);
+    if (lastRemotePluginControlEnabled !== null && lastRemotePluginControlEnabled !== effectiveRemoteControl) {
+      remotePluginCallService.onRemoteControlChanged(effectiveRemoteControl);
+    }
+    lastRemotePluginControlEnabled = effectiveRemoteControl;
+    for (const id of nextRevoked) {
+      if (!lastRemotePluginRevoked.has(id)) remotePluginCallService.onPeerRevoked(id);
+    }
+    for (const id of lastRemotePluginRevoked) {
+      if (!nextRevoked.has(id)) remotePluginCallService.onPeerRestored(id);
+    }
+    lastRemotePluginRevoked = nextRevoked;
+    if (delegatedToDaemon || !deps.canRegister() || value.remoteControlEnabled || issue === 'device-removed') releaseSetupWindows();
+    for (const window of setupWindows.values()) {
+      for (const [peer, expires] of window.peers) {
+        if (expires <= Date.now() || value.disabledControlDeviceIds.includes(peer) || value.revokedControllers.includes(peer) ||
+            client.isOutboundExplicitlyClosed(peer)) window.peers.delete(peer);
+      }
+      if (!window.pending && !window.peers.size) window.release();
+    }
     for (const id of value.revokedControllers) {
       dispatch.purgeRevokedController(id);
+      pluginSync?.peerClosed(id);
       if (appCallers.has(id)) releaseAppsInBackground([id]);
     }
+    if (!value.remotePowerControlEnabled || !value.remoteControlEnabled || !deps.canRegister()) {
+      hostWolService.cancelPendingPowerActions();
+    }
+    onDaemonSettingsSync?.({
+      remoteControlEnabled: value.remoteControlEnabled && deps.canRegister(),
+      remoteDesktopEnabled: value.remoteControlEnabled && value.remoteDesktopEnabled && deps.canRegister(),
+      revokedControllers: [...value.revokedControllers],
+    });
+    if (delegatedToDaemon) {
+      if (!daemonInboundBridgeAttached) {
+        dispatch.dropAllControllers(client, 'shutdown');
+      } else if (!value.remoteControlEnabled || !deps.canRegister()) {
+        dispatch.noteDaemonEdgeOffline();
+      }
+      client.stop();
+      return;
+    }
     if (!value.remoteControlEnabled || !deps.canRegister()) {
-      dispatch.dropAllControllers(client, 'toggle-off'); client.stop();
+      dispatch.dropAllControllers(client, 'toggle-off');
+      if (!setupWindows.size) client.stop();
       releaseAppsInBackground();
     } else {
       client.start();
@@ -894,85 +3668,764 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (agentNetActive !== agentNetWasActive) {
         agentNetWasActive = agentNetActive;
         if (!agentNetActive) agentNet?.close();
+        if (deps.maintenance?.closed) deps.maintenance.invalidate();
         client.restartConnection('agent-net-switch');
       }
     }
   };
   const offSettings = settings.onDeviceLinkSettingChanged(sync);
-  // External local edits share the same settings file, just as desktop does.
+  const offComposerDrafts = publishHostComposerDraftChanges(event => deps.publish?.(event));
   const poll = setInterval(sync, 2_000); poll.unref();
   sync();
-  return {
+  function bindSharedTaskHandler(
+    handler: ((peer: string, raw: unknown, assertAuthorized: () => void) => Promise<unknown>) | null,
+  ): () => void {
+    if (!handler || closed) {
+      sharedTaskHandlerToken = null;
+      sharedTaskCapabilityActive = false;
+      registry.remove(SHARED_TASK_HOST_CHANNEL);
+      return () => {};
+    }
+    const token = Symbol();
+    sharedTaskHandlerToken = token;
+    sharedTaskCapabilityActive = true;
+    registry.register(SHARED_TASK_HOST_CHANNEL, async ([raw]) => {
+      const origin = getDeviceLinkInvokeContext();
+      if (!origin || origin.sharedTask || !origin.controllerDeviceId || isScopedPeer(origin.controllerDeviceId)) {
+        throwIpcError('PERMISSION_DENIED', 'Only the sharedTask owner can manage members');
+      }
+      assertCurrent();
+      refuseWhileHeld();
+      const guard = captureRemoteAgentAccess(origin.controllerDeviceId, false);
+      guard();
+      return handler(origin.controllerDeviceId, raw, () => {
+        if (closed || sharedTaskHandlerToken !== token) {
+          throwIpcError('PRECONDITION_FAILED', 'Shared task handler retired');
+        }
+        assertCurrent();
+        guard();
+      });
+    });
+    return () => {
+      if (sharedTaskHandlerToken !== token) return;
+      sharedTaskHandlerToken = null;
+      sharedTaskCapabilityActive = false;
+      registry.remove(SHARED_TASK_HOST_CHANNEL);
+    };
+  }
+  function captureSharedTaskTransport() {
+    if (closed || !current()) return null;
+    return {
+      links: client,
+      routed: routedClient,
+      dispatch,
+      settings,
+      getHello: relayOptions.getHello,
+      deviceId: () => client.getSelfDeviceId() ?? null,
+      generation: () => client.crossAccountConnection().getConnectionEpoch(),
+      hasCapability: (capability: string) => client.crossAccountConnection().hasServerCapability(capability),
+      isOnline: () => client.crossAccountConnection().getStatus() === 'online',
+      networkId: () => (current() && !closed ? agentNet?.currentMember()?.certificate.networkId : undefined),
+      encryptedMember: agentNet ? {
+        active: () => current() && !closed && agentNet.active(),
+        current: () => (current() && !closed ? agentNet.currentMember() : null),
+        resolve: async (guard: () => void) => {
+          guard();
+          assertCurrent();
+          if (closed || !agentNet.active()) {
+            throwIpcError('UNSUPPORTED_CAPABILITY', 'Encrypted sharing member client unavailable');
+          }
+          const resolved = await agentNet.member();
+          guard();
+          assertCurrent();
+          return resolved;
+        },
+      } : undefined,
+      assertCurrent,
+      bindSharedTaskHandler,
+    };
+  }
+  const sshControllerLife = new AbortController();
+  const sshControllerDrains = new Set<() => Promise<void>>();
+  void sshAccess?.activate();
+  const settingsRevocation = fixedSettings ? { capture: fixedSettings.capture, assertCurrent: fixedSettings.assertCurrent } : ownership ? {
+    capture(target: DeviceLinkReadTarget): DeviceLinkRevocationCapture {
+      return committedSettings()?.capture(target) ?? { state: 'unknown', target, reason: 'evidence-unavailable' };
+    },
+    assertCurrent(capture: DeviceLinkRevocationCapture) {
+      const committed = committedSettings();
+      if (!committed) throw new DeviceLinkRevocationError({ state: 'unknown', target: capture.target, reason: 'evidence-unavailable' });
+      committed.assertCurrent(capture);
+    },
+  } : null;
+  const pluginSyncOnline = () => !closed && current() && deps.canRegister() && !delegatedToDaemon
+    && !deps.profileHold?.() && client.getStatus() === 'online';
+  const pluginSyncPeer = (peer: string) => pluginSyncOnline() && !isScopedPeer(peer) && peer !== client.getSelfDeviceId()
+    && isDesktopPlatform(onlinePeers.get(peer)) && !settings.readDeviceLinkSettings().revokedControllers.includes(peer);
+  pluginSync = attachHostPluginSyncLink({
+    self: () => (pluginSyncOnline() ? client.getSelfDeviceId() ?? null : null),
+    online: pluginSyncOnline,
+    peers: () => [...onlinePeers.keys()].filter(pluginSyncPeer),
+    peerName: peer => dispatch.getControllerDisplayName(peer) ?? peer.slice(0, 8),
+    eligible: pluginSyncPeer,
+    revokedByRemote: peer => pluginSyncRevokedBy.has(peer),
+    send: (peer, frame) => {
+      if (!pluginSyncPeer(peer)) throw new Error('device link unavailable');
+      client.sendPush(peer, PLUGIN_SYNC_CHANNEL, frame);
+    },
+  });
+  const runtime = {
+    relay: {
+      online: () => client.getStatus() === 'online',
+      onChanged: (listener: () => void) => client.onStatusChange(() => listener()),
+    },
+    captureLocalSshAccess: localSshAccess(deps.profileDir, sshAccess, () =>
+      hostOwnsSettings() && current() && deps.canRegister()),
+    captureSharedTaskTransport,
+    bindSharedTaskHandler,
+    sshController: {
+      signal: sshControllerLife.signal,
+      onPeerChange(refresh: () => Promise<void>) {
+        const presence = client.onPresenceChanged(() => { void refresh(); });
+        const configuration = settings.onDeviceLinkSettingChanged(() => { void refresh(); });
+        return () => { presence(); configuration(); };
+      },
+      self: () => current() && deps.canRegister() ? client.getSelfDeviceId() : null,
+      changed: (listener: () => void) => client.onStatusChange(listener),
+      onDrain(close: () => Promise<void>) {
+        assertCurrent();
+        sshControllerDrains.add(close);
+        return () => { sshControllerDrains.delete(close); };
+      },
+      peer(id: string) {
+        if (!current() || !deps.canRegister() || !id || isScopedPeer(id) || id === client.getSelfDeviceId() ||
+            !isDesktopPlatform(onlinePeers.get(id)) || presenceDisabledPeers.has(id) || client.isOutboundExplicitlyClosed(id)) return null;
+        return { desktop: true, name: dispatch.getControllerDisplayName(id) ?? undefined };
+      },
+      guard(id: string) {
+        const check = captureSameAccountDeviceAccess(id, true);
+        const closedAt = remoteLinkCloseEpochs.get(id) ?? 0;
+        const control = access.remoteControlAccessGeneration();
+        return () => {
+          check();
+          if ((remoteLinkCloseEpochs.get(id) ?? 0) !== closedAt || access.remoteControlAccessGeneration() !== control)
+            throwIpcError('PERMISSION_DENIED', 'Device SSH authorization retired');
+        };
+      },
+    },
+    sshDeviceControlDisabled: (id: string) => !current() || settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(id),
+    get settingsRevocation() {
+      return ownership && hostOwnsSettings() ? null : settingsRevocation;
+    },
+    readRelaySettings() {
+      if (!current()) return null;
+      const { agentNetEnabled, agentNetOnlyEncrypted, agentNetChangedBy, agentNetRemoved } = settings.readDeviceLinkSettings();
+      return { agentNetEnabled, agentNetOnlyEncrypted, agentNetChangedBy, agentNetRemoved };
+    },
+    async listCompanionDevices() {
+      assertCurrent();
+      if (!companionControl || !deps.canRegister()) return [];
+      const devices = await companionControl.directory();
+      assertCurrent();
+      return devices.filter(device => !isScopedPeer(device.deviceId)).map(device => ({
+        ...device,
+        isSelf: device.deviceId === client.getSelfDeviceId(),
+        controlEnabled: access.isControllerAccessAllowed(device.deviceId),
+      }));
+    },
+    async getCompanionReceiveVersion(peer: string) {
+      deps.maintenance?.assertAccepting();
+      const check = () => { assertPeerAccess(peer); refuseControlWhileHeld(); };
+      check();
+      await openReceiptLink(peer);
+      const response = await trackOutboundInvoke(() => client.invoke(peer, { channel: COMPANION_CLOUD_CAPS_CHANNEL, args: [] },
+        resolveRemoteInvokeTimeoutMs(COMPANION_CLOUD_CAPS_CHANNEL, [], 'desktop'), { preSend: check, background: true }));
+      check();
+      return response.ok ? companionCloudReceiveVersion(response.result) : 0;
+    },
+    companionHomeLink: {
+      async handOver(peer: string, botId: string, target: string, options: CompanionSwitchOptions | undefined,
+        assertWritable: () => void, trackReply: (check: () => void) => void) {
+        const check = captureSameAccountDeviceAccess(peer, false);
+        trackReply(check);
+        const beforeSend = () => { check(); assertWritable(); };
+        const args = options?.whenBusy ? [botId, target, { whenBusy: options.whenBusy }] : [botId, target];
+        let reply;
+        try {
+          reply = await invokeSameAccountDevice(peer, COMPANION_CLOUD_HAND_OVER_CHANNEL, args, false, beforeSend);
+        } catch (error) {
+          check();
+          if (isInFlightDeviceLinkError(error)) return { ok: false as const, code: 'REMOTE_RESULT_UNKNOWN' as const };
+          throw error;
+        }
+        check();
+        if (!reply.ok) return { ok: false as const, code: 'FAILED' as const };
+        const result = parseCompanionCloudRemoteActionResult(reply.result);
+        return result.ok ? result : { ...result, code: companionFailureCode(result.code) };
+      },
+      async version(peer: string) {
+        const check = captureSameAccountDeviceAccess(peer, false);
+        const reply = await invokeSameAccountDevice(peer, COMPANION_CLOUD_CAPS_CHANNEL, [], false, check);
+        check();
+        return reply.ok ? companionCloudCapsVersion(reply.result) : 0;
+      },
+      async targets(peer: string, botId?: string) {
+        const check = captureSameAccountDeviceAccess(peer, false);
+        const reply = await invokeSameAccountDevice(peer, COMPANION_CLOUD_TARGETS_CHANNEL, botId === undefined ? [] : [botId], false, check);
+        check();
+        if (!reply.ok) throwIpcError('PRECONDITION_FAILED', 'Companion home targets are unavailable');
+        return parseCompanionCloudRemoteTargets(reply.result);
+      },
+    },
+    captureOrcaCatalogAuthority: orcaCatalogAuthority.capture,
+    getSelfDeviceId: () => client.getSelfDeviceId(),
+    inboundDispatch: () => (current() ? inboundDispatchPort : null),
+    async listAccountDevices(guard?: DeviceDirectoryReadGuard): Promise<{ devices: DeviceLinkDeviceView[]; accountDirectory?: true }> {
+      assertCurrent();
+      const holdGeneration = deps.profileHoldGeneration?.();
+      const guarded = guard && { signal: guard.signal, assertCurrent() {
+        assertCurrent();
+        guard.signal.throwIfAborted();
+        refuseWhileHeld();
+        if (holdGeneration !== deps.profileHoldGeneration?.() || !deps.canRegister())
+          throwIpcError('PERMISSION_DENIED', 'The device directory request is no longer current');
+        guard.assertCurrent();
+      } };
+      guarded?.assertCurrent();
+      if (!deps.canRegister() || !deps.listAccountDeviceViews)
+        throwIpcError('PRECONDITION_FAILED', 'Device directory is unavailable');
+      const result = await deps.listAccountDeviceViews(guarded);
+      assertCurrent();
+      guarded?.assertCurrent();
+      if (!result || !Array.isArray(result.devices) || result.partial === true ||
+          (guard && (result.encryptedOnly === true || result.accountDirectory === false)))
+        throwIpcError('PRECONDITION_FAILED', 'Device directory is incomplete');
+      const disabled = new Set((guard ? readControlForGuardedRequest() : settings.readDeviceLinkSettings()).disabledControlDeviceIds);
+      return { devices: result.devices.map(device => ({ ...device,
+        name: device.name?.trim() || device.selfName?.trim() || device.deviceId.slice(0, 8),
+        controlEnabled: !disabled.has(device.deviceId),
+        isSelf: device.deviceId === client.getSelfDeviceId(),
+      })), ...(result.encryptedOnly !== true && result.accountDirectory !== false && deps.canRegister()
+        ? { accountDirectory: true as const } : {}) };
+    },
+    async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void,
+      noResultCache?: boolean, setupWindow?: AbortSignal) {
+      if (channel === SETUP_SNAPSHOT_CHANNEL && setupWindow && assertRequestCurrent) {
+        deps.maintenance?.assertAccepting();
+        const generation = access.remoteControlAccessGeneration();
+        const check = () => {
+          setupWindow.throwIfAborted();
+          if (delegatedToDaemon || issue === 'device-removed' || client.isOutboundExplicitlyClosed(peer) ||
+              !access.isControllerAccessAllowed(peer) || access.remoteControlAccessGeneration() !== generation)
+            throwIpcError('PERMISSION_DENIED', 'Migration connection is unavailable');
+          assertRequestCurrent();
+        };
+        check();
+        return trackOutboundInvoke(async () => {
+          const finish = readControlForGuardedRequest().remoteControlEnabled ? undefined : holdSetupConnection(setupWindow, peer);
+          let receivedReply = false;
+          try {
+            if (client.needsLinkRecovery(peer) || (!client.isLinkReady(peer) && !canStartOnSession(peer))) {
+              const connection = client.connectionFor(peer);
+              try {
+                await connection.waitUntilOnline(5_000);
+              } catch (error) {
+                if (error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED') {
+                  setupWindow.throwIfAborted();
+                  throwIpcError('SETUP_LOCAL_CONNECTION_UNAVAILABLE', 'This computer could not connect for migration');
+                }
+                throw error;
+              }
+            }
+            const reply = await sendSameAccountRequest(peer, channel, args, false, check, noResultCache);
+            receivedReply = true;
+            return reply;
+          } finally {
+            finish?.(receivedReply);
+          }
+        });
+      }
+      return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent, noResultCache);
+    },
+    invokeTaskMigration(deviceId: string, channel: string, args: unknown[], options?: TaskMigrationOutboundOptions) {
+      const work = taskCopyOutbound.invoke(deviceId, channel, args, options);
+      pending.add(work);
+      void work.then(() => pending.delete(work), () => pending.delete(work));
+      return work;
+    },
+    uploadTaskMigrationFile(deviceId: string, body: Buffer, options: TaskMigrationUploadOptions) {
+      if (!taskCopyPeerAttachments) return Promise.reject(new Error('MIGRATION_HOST_NOT_READY'));
+      const work = taskCopyPeerAttachments.uploadTaskMigrationFile(deviceId, body, options);
+      pending.add(work);
+      void work.then(() => pending.delete(work), () => pending.delete(work));
+      return work;
+    },
+    discardTaskMigrationFile(deviceId: string, ref: string, options: TaskMigrationDiscardOptions) {
+      if (!taskCopyPeerAttachments) return Promise.reject(new Error('MIGRATION_HOST_NOT_READY'));
+      const work = taskCopyPeerAttachments.discardTaskMigrationFile(deviceId, ref, options);
+      pending.add(work);
+      void work.then(() => pending.delete(work), () => pending.delete(work));
+      return work;
+    },
+    discardTaskMigrationFileVerified(deviceId: string, ref: string, options: TaskMigrationDiscardOptions) {
+      if (!taskCopyPeerAttachments) return Promise.reject(new Error('MIGRATION_HOST_NOT_READY'));
+      const work = taskCopyPeerAttachments.discardTaskMigrationFileVerified(deviceId, ref, options);
+      pending.add(work);
+      void work.then(() => pending.delete(work), () => pending.delete(work));
+      return work;
+    },
+    inspectTaskCopyPeerAttachmentPolicy(peerDeviceId: string | null): TaskCopyPeerAttachmentPolicySnapshot {
+      if (!taskCopyPeerAttachments) {
+        return {
+          allowed: false,
+          blockedReason: 'settings-unavailable',
+          selfHostedRelay: { state: 'unreadable' },
+          agentNetEnabled: false,
+          agentNetOnlyEncrypted: false,
+          encryptedTransportActive: false,
+          directTransportActive: false,
+          peerPathPreference: null,
+        };
+      }
+      return taskCopyPeerAttachments.inspectPolicy(peerDeviceId);
+    },
+    getRemoteLinkCloseEpoch: (deviceId: string) => remoteLinkCloseEpochs.get(deviceId) ?? 0,
+    onRemoteLinkClosed(listener: (deviceId: string) => void): () => void {
+      remoteLinkCloseListeners.add(listener);
+      return () => { remoteLinkCloseListeners.delete(listener); };
+    },
+    onRemotePushChannel(listener: RemotePushChannelListener): () => void {
+      remotePushListeners.add(listener);
+      return () => { remotePushListeners.delete(listener); };
+    },
+    invokePluginManagement(peer: string, args: unknown[], guards: { preSend(): void; beforeDispatch?(): void }) {
+      return invokeSameAccountDevice(peer, REMOTE_RESOURCE_INVOKE_CHANNEL, args, true, guards.preSend,
+        undefined, undefined, guards.beforeDispatch);
+    },
+    remotePluginCallService,
+    notifyRemotePluginCatalogChanged() {
+      remotePluginCallService.scheduleLocalCatalogChange();
+    },
+    captureRemoteAgentAccess,
+    invokeGuardedProviderCatalog(peer: string, args: unknown[], guard: DeviceDirectoryReadGuard) {
+      return invokeSameAccountRead(peer, 'maker:provider:list', args, guard);
+    },
+    async invokeGuardedAgentStatus(peer: string, agentKind: string, guard: DeviceDirectoryReadGuard) {
+      if (!committedSettings()) throw new DeviceLinkRevocationError({ state: 'unknown', target: ['device', peer], reason: 'evidence-unavailable' });
+      return invokeSameAccountRead(peer, 'maker:agent:status', [agentKind, { binaryOnly: true }], guard, () => {
+        if (!acceptedLinks.declares(peer, DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1))
+          throwIpcError('UNSUPPORTED_CAPABILITY', 'Read-only agent status is unknown for this link');
+      });
+    },
+    invokeGuardedDeviceRead: (read: GuardedDeviceRead) => invokeGuardedDeviceRead(read),
+    createReceivedCatalogInvoke: (options?: ReceivedCatalogOutboundOptions): CatalogInvoke =>
+      createReceivedCatalogOutboundInvoker({
+        current,
+        canRegister: () => deps.canRegister(),
+        ownerScopeKey: activeOwnerScopeKey,
+        ownerLifetime: getDataOwnerLifetime,
+        authRealm: () => catalog.authRealm?.(),
+        readRegionScope: readReceivedCatalogRegionScope,
+        profileHoldGeneration: () => deps.profileHoldGeneration?.(),
+        receivedShareHost: shareId => catalog.receivedShareHost?.(shareId) ?? null,
+        isLinkReady: wirePeer => client.isLinkReady(wirePeer),
+        isOutboundExplicitlyClosed: wirePeer => client.isOutboundExplicitlyClosed(wirePeer),
+        connectionIdentity: wirePeer => {
+          const connection = client.connectionFor(wirePeer);
+          return {
+            connection,
+            connectionEpoch: connection.getConnectionEpoch(),
+            peerLinkGeneration: client.getPeerLinkGeneration(wirePeer),
+            closeEpoch: readCloseEpoch(wirePeer),
+          };
+        },
+        readCloseEpoch,
+        captureShareRevocation: (shareId, hostDeviceId, wirePeer) => captureHostShareRevocation({
+          committedSettings: committedSettings(),
+          readDisabledControlDeviceIds: () => settings.readDeviceLinkSettings().disabledControlDeviceIds,
+          remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
+          deviceAccessGeneration: deviceId => access.deviceAccessGeneration(deviceId),
+          readCloseEpoch,
+        }, shareId, hostDeviceId, wirePeer),
+        invokeGuardedDeviceRead,
+        onAccessChanged: listener => access.onRemoteControlAccessChanged(listener),
+        onSharePeerClosed: listener => {
+          sharePeerCloseListeners.add(listener);
+          return () => { sharePeerCloseListeners.delete(listener); };
+        },
+        registerStop: abort => {
+          receivedCatalogStops.add(abort);
+          return () => { receivedCatalogStops.delete(abort); };
+        },
+      }, options),
+    adaptReceivedPeerCatalog: (peer: PeerCatalog | null, options?: ReceivedCatalogOutboundOptions): PeerCatalog | null =>
+      adaptReceivedPeerCatalog(peer, {
+        current,
+        canRegister: () => deps.canRegister(),
+        ownerScopeKey: activeOwnerScopeKey,
+        ownerLifetime: getDataOwnerLifetime,
+        authRealm: () => catalog.authRealm?.(),
+        readRegionScope: readReceivedCatalogRegionScope,
+        profileHoldGeneration: () => deps.profileHoldGeneration?.(),
+        registerStop: abort => {
+          receivedCatalogStops.add(abort);
+          return () => { receivedCatalogStops.delete(abort); };
+        },
+        signal: options?.signal,
+        assertAuthorized: options?.assertAuthorized,
+        timeoutMs: options?.timeoutMs,
+      }),
+    guardedReadPartitions: () => guardedReads.partitions(),
+    async drainGuardedDeviceReads() {
+      await Promise.allSettled(guardedReads.works());
+    },
+    createShareGuestOutboundLink: () => createShareGuestOutboundLink({
+      current,
+      canRegister: () => deps.canRegister(),
+      ownerScopeKey: activeOwnerScopeKey,
+      profileHoldGeneration: () => deps.profileHoldGeneration?.(),
+      assertWritable: () => { deps.maintenance?.assertAccepting(); refuseWhileHeld(); },
+      receivedShareHost: shareId => catalog.receivedShareHost?.(shareId) ?? null,
+      isLinkReady: wirePeer => client.isLinkReady(wirePeer),
+      needsLinkRecovery: wirePeer => client.needsLinkRecovery(wirePeer),
+      isOutboundExplicitlyClosed: wirePeer => client.isOutboundExplicitlyClosed(wirePeer),
+      connectionIdentity: wirePeer => {
+        const connection = client.connectionFor(wirePeer);
+        return {
+          connection,
+          connectionEpoch: connection.getConnectionEpoch(),
+          peerLinkGeneration: client.getPeerLinkGeneration(wirePeer),
+          closeEpoch: readCloseEpoch(wirePeer),
+        };
+      },
+      captureShareRevocation: (shareId, hostDeviceId, wirePeer) => captureHostShareRevocation({
+        committedSettings: committedSettings(),
+        readDisabledControlDeviceIds: () => settings.readDeviceLinkSettings().disabledControlDeviceIds,
+        remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
+        deviceAccessGeneration: deviceId => access.deviceAccessGeneration(deviceId),
+        readCloseEpoch,
+      }, shareId, hostDeviceId, wirePeer),
+      openLink: (wirePeer, preSend) => openBackgroundLink(wirePeer, preSend),
+      invoke: (wirePeer, args, guards) => trackOutboundInvoke(() => client.invoke(wirePeer, { channel: REMOTE_AGENT_CHANNEL, args },
+        resolveRemoteInvokeTimeoutMs(REMOTE_AGENT_CHANNEL, args, 'desktop'), { ...guards, background: true, noResultCache: true })),
+      onAccessChanged: listener => access.onRemoteControlAccessChanged(listener),
+      onSharePeerClosed: listener => {
+        sharePeerCloseListeners.add(listener);
+        return () => { sharePeerCloseListeners.delete(listener); };
+      },
+      onLinkLost: listener => {
+        const offStatus = client.onStatusChange(status => { if (status !== 'online') listener(null); });
+        const offRoute = client.onPeerRouteStateChanged(change => { if (change.state === 'offline') listener(change.deviceId); });
+        return () => { offStatus(); offRoute(); };
+      },
+      registerStop: listener => {
+        shareOutboundStops.add(listener);
+        return () => { shareOutboundStops.delete(listener); };
+      },
+    }),
+    invokeRemoteAgent(peer: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void; noResultCache?: boolean; cancelBeforeWrite?: AbortSignal }) {
+      return invokeSameAccountDevice(peer, channel, args, true, options?.beforeDispatch, options?.noResultCache, options?.cancelBeforeWrite);
+    },
+    async invokeOrcaWorkerBridge(peer: string, args: unknown[]) {
+      deps.maintenance?.assertAccepting();
+      const assertOwner = () => {
+        assertCurrent();
+        if (!deps.canRegister() || isScopedPeer(peer))
+          throwIpcError('PERMISSION_DENIED', 'An authorized Lead device is required');
+      };
+      assertOwner();
+      await openReceiptLink(peer);
+      assertOwner();
+      return trackOutboundInvoke(() => client.invoke(peer, { channel: ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, args },
+        resolveRemoteInvokeTimeoutMs(ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, args, 'desktop'),
+        { preSend: assertOwner, background: true }));
+    },
+    getKnownDeviceName: (id: string) => current() ? dispatch.getControllerDisplayName(id) ?? null : null,
+    getSessionActivityMap: () => (current() ? activityTracker.getSessionActivityMap() : new Map()),
+    getSessionActivitySnapshot: (sessionId: string) => {
+      if (!current()) return null;
+      const snapshot = activityTracker.getSessionActivitySnapshots().find(item => item.sessionId === sessionId);
+      if (!snapshot) return null;
+      return activityTracker.isInboxTurnSilenced(sessionId) ? { ...snapshot, inflightSilenced: true } : snapshot;
+    },
+    acknowledgeSessionRead: (sessionId: string, intent?: 'passive' | 'explicit', expectedCompletionToken?: string) => (
+      current()
+        ? activityTracker.acknowledgeRead(
+            sessionId,
+            intent === 'explicit' ? 'explicit' : 'passive',
+            expectedCompletionToken,
+            { allowUnversionedManualUnread: true },
+          )
+        : Promise.resolve()
+    ),
+    markSessionUnread: (sessionId: string) => (
+      current() ? activityTracker.markManualUnread(sessionId) : Promise.resolve({ marked: false })
+    ),
+    listManualUnreadSessionIds: () => (
+      current() ? activityTracker.listManualUnreadSessionIds() : []
+    ),
+    releaseSilentTurnHold: (sessionId: string) => {
+      if (current()) activityTracker.releaseSilentTurnHold(sessionId);
+    },
+    hasOrcaConfirmationChannel: (id: string) =>
+      current() && getControllersForTopic(`session:${id}`).some(peer => {
+        try { assertPeerAccess(peer); return !offlineControllers.has(peer); }
+        catch { return false; }
+      }),
+    captureControllerWriteAccess: (peer: string) => {
+      if (!current()) return null;
+      const holdGeneration = deps.profileHoldGeneration?.() ?? 0;
+      const check = captureResourceAccess(peer, true);
+      return () => {
+        check();
+        if ((deps.profileHoldGeneration?.() ?? 0) !== holdGeneration) throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
+      };
+    },
     canAuthorize: (peer: string) => current() && client.getStatus() === 'online' && deps.canRegister()
       && settings.readDeviceLinkSettings().remoteControlEnabled && !settings.readDeviceLinkSettings().revokedControllers.includes(peer),
+    desktopState: () => {
+      const s = settings.readDeviceLinkSettings();
+      if (!deps.canRegister()) {
+        return {
+          remoteControlEnabled: false,
+          remoteTerminalEnabled: false,
+          keepAwake: s.keepAwake,
+          ...(s.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
+          linkStatus: 'stopped' as const,
+          connectionIssue: null,
+          standby: false,
+          controlledBy: [],
+          revokedControllers: [] as string[],
+          disabledControlDeviceIds: [] as string[],
+          unresponsiveDeviceIds: [] as string[],
+        };
+      }
+      return {
+        remoteControlEnabled: s.remoteControlEnabled,
+        ...(typeof s.remoteTerminalEnabled === 'boolean' ? { remoteTerminalEnabled: s.remoteTerminalEnabled } : {}),
+        keepAwake: s.keepAwake,
+        ...(s.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
+        linkStatus: delegatedToDaemon
+          ? (daemonEdgeStatus?.connected ? 'online' as const : 'connecting' as const)
+          : client.getStatus(),
+        connectionIssue: effectiveConnectionIssue(),
+        standby: false,
+        controlledBy: dispatch.getActiveControllers(),
+        revokedControllers: s.revokedControllers,
+        disabledControlDeviceIds: s.disabledControlDeviceIds,
+        unresponsiveDeviceIds: [] as string[],
+      };
+    },
     state: () => ({ enabled: settings.readDeviceLinkSettings().remoteControlEnabled,
-      status: client.getStatus(), issue: deps.canRegister() ? issue : 'host-login-required',
-      ...(deps.canRegister() && issue === 'device-removed' && deps.officialDeviceLinkFetch
+      status: delegatedToDaemon
+        ? (daemonEdgeStatus?.connected ? 'online' : 'connecting')
+        : client.getStatus(),
+      issue: delegatedToDaemon
+        ? (deps.canRegister() ? (daemonEdgeStatus?.issue ?? null) : 'host-login-required')
+        : (deps.canRegister() ? issue : 'host-login-required'),
+      ...(deps.canRegister() && (delegatedToDaemon ? daemonEdgeStatus?.issue : issue) === 'device-removed' && deps.officialDeviceLinkFetch
         ? { hint: 'This Host was removed from the account. Run cindy-host remote rejoin to bring it back.' } : {}),
       controllers: dispatch.getActiveControllers(),
       ...(agentNet ? { agentNet: { enabled: settings.readDeviceLinkSettings().agentNetEnabled === true, active: agentNet.active(),
         ...(agentNet.active() && compatibilityIssue ? { compatibilityIssue } : {}) } } : {}) }),
+    dispatchDaemonBusinessInvoke: (src: string, channel: string, args: unknown[]) => {
+      deps.maintenance?.assertAccepting();
+      return dispatch.dispatchDaemonBusinessInvoke(src, channel, args);
+    },
+    sameAccountCapabilities: () => dispatch.sameAccountCapabilities(),
+    agentNetSharingNode: () => agentNetSharing,
+    linkedShareBinding: () => agentNet && current() ? linkedShareBinding : null,
+    sameAccountPresence: () => (current() ? sameAccountPresence : null),
+    handleDaemonInboundLinkAccepted: (link: Parameters<typeof dispatch.noteDaemonInboundLinkAccepted>[0]) => {
+      if (delegatedToDaemon && daemonInboundBridgeAttached) dispatch.noteDaemonInboundLinkAccepted(link);
+    },
+    handleDaemonInboundLinkClosed: (event: {
+      srcDeviceId: string;
+      connectionEpoch: number;
+      linkGeneration: number;
+    }) => {
+      if (delegatedToDaemon && daemonInboundBridgeAttached) {
+        dispatch.noteDaemonInboundLinkClosed(event.srcDeviceId, event.connectionEpoch, event.linkGeneration);
+      }
+    },
+    handleDaemonPeerPresence(snapshot: PresenceSnapshot) {
+      if (delegatedToDaemon && daemonInboundBridgeAttached) {
+        handlePeerPresence(snapshot);
+      }
+    },
+    handleDaemonRemotePush(event: { srcDeviceId: string; channel: string; payload: unknown; id?: string }) {
+      if (!delegatedToDaemon || !daemonInboundBridgeAttached) return;
+      if (event.srcDeviceId && isScopedPeer(event.srcDeviceId)) {
+        sharePeerPush.route({ src: event.srcDeviceId, id: event.id, channel: event.channel });
+        return;
+      }
+      handleRemotePushFrame(event.srcDeviceId, event.channel, event.payload);
+    },
+    handleDaemonRemoteLinkClose(event: { srcDeviceId: string; reason?: LinkClosePayload['reason'] }) {
+      if (!delegatedToDaemon || !daemonInboundBridgeAttached || !event.srcDeviceId || !current()) return;
+      if (isScopedPeer(event.srcDeviceId)) {
+        noteSharePeerClose(event.srcDeviceId, event.reason);
+        return;
+      }
+      if (event.reason !== 'transport-timeout') {
+        daemonOutboundLinks.delete(event.srcDeviceId);
+        remoteLinkCloseEpochs.set(event.srcDeviceId, (remoteLinkCloseEpochs.get(event.srcDeviceId) ?? 0) + 1);
+        for (const listener of remoteLinkCloseListeners) {
+          try { listener(event.srcDeviceId); } catch { }
+        }
+      }
+      if (event.reason === 'revoked') {
+        markPeerRevokedByRemote(event.srcDeviceId);
+        notifyRemotePush(event.srcDeviceId, DEVICE_LINK_PUSH.ACCESS_REVOKED);
+      }
+    },
+    setDelegatedToDaemon(
+      delegated: boolean,
+      settingsSync?: ((patch: { remoteControlEnabled: boolean; remoteDesktopEnabled: boolean; revokedControllers: string[] }) => void) | null,
+      inboundBridge?: HostDaemonBridgePort | null,
+    ) {
+      const previousConnectionIssue = effectiveConnectionIssue();
+      if (deps.maintenance?.closed) deps.maintenance.invalidate();
+      delegatedToDaemon = delegated;
+      pluginSync?.changed();
+      onDaemonSettingsSync = delegated ? (settingsSync ?? null) : null;
+      dispatch.setRemoteDesktopDelegatedCheck(delegated ? () => true : null);
+      if (!delegated || !inboundBridge) {
+        daemonInboundBridgeAttached = false;
+        activeDaemonInboundBridge = null;
+        daemonOutboundLinks.clear();
+        dispatch.attachDaemonInboundBridge(null);
+      }
+      if (!delegated) {
+        daemonEdgeStatus = null;
+        daemonConnectionIssue = null;
+      }
+      publishHostDeviceLinkStatusChanged();
+      publishHostDeviceLinkConnectionIssueIfChanged(previousConnectionIssue);
+      sync();
+      if (delegated && inboundBridge) {
+        daemonOutboundLinks.clear();
+        activeDaemonInboundBridge = inboundBridge;
+        dispatch.attachDaemonInboundBridge(inboundBridge);
+        daemonInboundBridgeAttached = true;
+        for (const snap of inboundBridge.currentPresenceSnapshots?.() ?? []) {
+          handlePeerPresence(snap);
+        }
+      }
+    },
+    setDaemonEdgeStatus(edge: { connected: boolean; issue: string | null }) {
+      const previousConnectionIssue = effectiveConnectionIssue();
+      const wasConnected = daemonEdgeStatus?.connected === true;
+      const previousIssue = daemonEdgeStatus?.issue ?? null;
+      daemonEdgeStatus = edge;
+      if (edge.issue !== previousIssue) daemonConnectionIssue = daemonRendererConnectionIssue(edge.issue);
+      if (deps.maintenance?.closed && wasConnected !== edge.connected) deps.maintenance.invalidate();
+      if (delegatedToDaemon && daemonInboundBridgeAttached && wasConnected && !edge.connected) {
+        daemonOutboundLinks.clear();
+        onlinePeers.clear();
+        presenceDisabledPeers.clear();
+        revokedByRemote.clear();
+        dispatch.noteDaemonEdgeOffline();
+        remotePluginCallService.onTransportDisconnected();
+      }
+      publishHostDeviceLinkStatusChanged();
+      publishHostDeviceLinkConnectionIssueIfChanged(previousConnectionIssue);
+    },
+    async buildRemoteDaemonEdgeConfig() {
+      const renew = daemonEdgeStatus?.issue !== 'device-removed';
+      const canSync = () => current() && deps.canRegister() && (!renew || daemonEdgeStatus?.issue !== 'device-removed');
+      if (!canSync()) return null;
+      const reportedName = normalizeAgentNetReportedName(deviceName());
+      const enrolled = await agentNet?.exportEnrolledIdentity(renew).catch(() => null);
+      if (enrolled && canSync()) {
+        const fallbackToken = await deps.getToken().catch(() => null);
+        if (!canSync()) return null;
+        return {
+          mode: 'agent-net' as const,
+          deviceName: reportedName,
+          relayUrl: enrolled.relayUrl,
+          certificate: enrolled.certificate,
+          rootPublicKey: enrolled.rootPublicKey,
+          signingPrivateKey: enrolled.signingPrivateKey,
+          transportPrivateKey: enrolled.transportPrivateKey,
+          ...(fallbackToken
+            ? {
+                fallbackWsUrl: deps.getWsUrl(),
+                fallbackAuthorizationScheme: 'Bearer' as const,
+                fallbackAccessToken: fallbackToken,
+                fallbackExpiresAt: decodeJwtExpMs(fallbackToken),
+              }
+            : {}),
+        };
+      }
+      const accessToken = await deps.getToken();
+      if (!accessToken || !canSync()) return null;
+      return {
+        mode: 'delegated-relay' as const,
+        deviceName: reportedName,
+        wsUrl: deps.getWsUrl(),
+        accessToken,
+        expiresAt: decodeJwtExpMs(accessToken),
+      };
+    },
     async setEnabled(enabled: boolean) {
       assertCurrent();
-      // Turning remote control on writes the profile's device-link settings outside the service gate, so it
-      // refuses a held profile as setAgentNetEnabled does: at entry and again inside the settings lock.
-      // Turning it off keeps its current path (disable and revoke under a hold are decided separately).
-      if (enabled) refuseWhileHeld();
+      deps.maintenance?.assertAccepting();
+      refuseHostSettingWrite();
+      if (enabled) refuseControlWhileHeld();
       if (enabled && !deps.canRegister()) throw new Error('Sign in with cindy-host login to register an independent Host device.');
-      if (enabled) {
-        await settings.updateDeviceLinkSetting('remoteControlEnabled', () => {
+      const confirmation = await settlePublishedMemberPolicy(
+        settings.updateDeviceLinkSetting('remoteControlEnabled', () => {
           assertCurrent();
-          refuseWhileHeld();
-          return true;
-        });
-      } else await settings.writeDeviceLinkSetting('remoteControlEnabled', false);
-      sync(); return this.state();
+          if (enabled) refuseControlWhileHeld();
+          return enabled;
+        }),
+        sync,
+      );
+      return { ...this.state(), ...(confirmation && { pending: true }) };
     },
-    /** This Host's 「Agent-Net (Beta)」 setting (off by default); the main connection follows it right away. */
     async setAgentNetEnabled(enabled: boolean) {
       assertCurrent();
-      refuseWhileHeld();
+      deps.maintenance?.assertAccepting();
+      refuseHostSettingWrite();
+      refuseControlWhileHeld();
       if (!agentNet) throw new Error('Agent-Net is not available on this Host.');
+      const removed = enabled && settings.readDeviceLinkSettings().agentNetEnabled !== true && await agentNet.removedFromAccount();
+      assertCurrent();
+      const rejoin = removed ? (await this.rejoin({ agentNet: true })).rejoin : undefined;
+      assertCurrent();
       await settings.updateDeviceLinkSetting('agentNetEnabled', () => {
         assertCurrent();
-        refuseWhileHeld();
+        refuseControlWhileHeld();
         return enabled;
       });
-      sync(); return this.state();
+      sync(); return { ...this.state(), ...(rejoin ? { rejoin } : {}) };
     },
-    /**
-     * 「重新加入」 (`cindy-host remote rejoin`): this Host was removed from the account in Cindy and comes back without signing in
-     * again (the user's decision, 2026-11-23), in the Desktop's order (deviceRejoin.ts): the Device Link registration, then
-     * Agent-Net, then only this Host's own connection. Every outcome comes back as `rejoin` with a hint for the command line,
-     * which does not receive thrown messages from the control channel.
-     */
-    async rejoin() {
+    async rejoin(options?: { agentNet?: boolean }) {
       try {
         assertCurrent();
-        refuseWhileHeld();
+        deps.maintenance?.assertAccepting();
+        refuseControlWhileHeld();
         if (!deps.canRegister()) throw new Error('Sign in with cindy-host login to register an independent Host device.');
         const officialFetch = deps.officialDeviceLinkFetch;
         if (!officialFetch) throw new Error('This Host has no official Device Link service to rejoin.');
         const { agentNet: agentNetOutcome } = await rejoinRemovedDevice({
-          // This launcher stays on the account's official service (agentNetNode.ts scope).
           selfHostedRelaySelected: () => false,
           officialFetch: (path, opts) => officialFetch(path, opts),
-          rejoinAgentNet: async () => (agentNet ? agentNet.rejoin() : 'skipped'),
-          // A refused Agent-Net identity always falls back to the Device Link relay on this launcher (agentNetNode.ts `refusedFor`).
+          rejoinAgentNet: async () => (agentNet ? agentNet.rejoin({ force: options?.agentNet === true }) : 'skipped'),
           agentNetRequired: () => false,
-          // Only the main connection stopped itself on 4410; sync starts it again while remote control is on, and leaves
-          // the connections of tasks shared from other accounts running (start is a no-op for those).
           restartConnection: () => sync(),
-          // The Host's account may change while the requests are in flight: stop before touching the next one.
           assertCurrent,
           warn: (message, error) => log.warn(`${message}: ${error instanceof Error ? error.message : String(error)}`),
         });
-        return { ...this.state(), rejoin: { result: 'rejoined' as const, agentNet: agentNetOutcome,
-          ...(agentNetOutcome === 'failed'
-            ? { hint: 'Rejoined on Device Link. Agent-Net could not be restored yet; run cindy-host remote rejoin again later.' } : {}) } };
+        const hint = agentNetOutcome === 'requires-approval'
+          ? 'Rejoined on Device Link. Agent-Net needs approval. Remove this Host from My Devices on another signed-in device, then run cindy-host remote rejoin again.'
+          : agentNetOutcome === 'failed'
+            ? 'Rejoined on Device Link. Agent-Net could not be restored yet; run cindy-host remote rejoin again later.'
+            : undefined;
+        return { ...this.state(), rejoin: { result: 'rejoined' as const, agentNet: agentNetOutcome, ...(hint ? { hint } : {}) } };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        // An older Cindy service has no rejoin endpoint: signing in again is the way back there, as before.
         if (message === 'DEVICE_REJOIN_UNSUPPORTED') {
           return { ...this.state(), rejoin: { result: 'unsupported' as const,
             hint: 'The Cindy service does not support rejoining yet. Sign in again with cindy-host login.' } };
@@ -982,21 +4435,141 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
     },
     async revoke(deviceId: string) {
+      deps.maintenance?.assertAccepting();
+      const confirmation = await revoke(deviceId);
+      return { ...this.state(), ...(confirmation && { pending: true }) };
+    },
+    resolveRemoteAgentClaudeSessionId(sdkSessionId: string): string | null {
+      if (closed) return null;
+      return remoteAgentHost?.resolveClaudeSessionId(sdkSessionId) ?? null;
+    },
+    remoteAgentTurnRunningProviders(): string[] {
+      if (closed) return [];
+      return remoteAgentHost?.turnRunningProviders() ?? [];
+    },
+    async sshAccess(action: string, body: { publicKey?: unknown; label?: unknown; fingerprint?: unknown }) {
       assertCurrent();
-      if (!deviceId || deviceId.length > 256) throw new Error('Invalid controller device ID');
-      await settings.updateDeviceLinkSetting('revokedControllers', ids => [...new Set([...ids, deviceId])]);
-      access.noteControllerAccessDenied(deviceId); dispatch.purgeRevokedController(deviceId);
-      return this.state();
+      if (action !== 'ssh-access-status') deps.maintenance?.assertAccepting();
+      if (action.startsWith('ssh-access-') && action !== 'ssh-access-status') refuseHostSettingWrite();
+      if (!sshAccess) throw new Error('SSH access is not available on this Host');
+      return runSshAccessCommand(sshAccess, action, body);
+    },
+    trackTaskMigrationActivity(admit: boolean): () => void {
+      if (admit) {
+        try {
+          if (closed) throw new Error('closed');
+          deps.maintenance?.assertAccepting();
+        } catch {
+          throw new Error('MIGRATION_HOST_NOT_READY');
+        }
+      }
+      const token = {};
+      taskMigrationActivity.add(token);
+      return () => { taskMigrationActivity.delete(token); };
+    },
+    maintenanceActivity(): { ownerStamp: HostIpcOwnerStamp; count: number | null; settled: boolean } {
+      if (closed) {
+        return stopSettled
+          ? { ownerStamp: runtimeOwner, count: taskMigrationActivity.size, settled: !taskMigrationActivity.size }
+          : { ownerStamp: runtimeOwner, count: null, settled: false };
+      }
+      if (
+        !current()
+        || !matchesHostIpcOwnerStamp(runtimeOwner, getActiveDataOwnerPushStamp())
+        || Boolean(deps.profileHold?.())
+        || Boolean(businessWriteHold?.())
+        || authRecovery !== null
+      ) {
+        return { ownerStamp: runtimeOwner, count: null, settled: false };
+      }
+      const remoteActiveExpected = settings.readDeviceLinkSettings().remoteControlEnabled && deps.canRegister();
+      if (delegatedToDaemon) {
+        if (
+          daemonEdgeStatus?.issue === 'revocation-unresolved'
+          || (remoteActiveExpected && (!daemonInboundBridgeAttached || daemonEdgeStatus?.connected !== true))
+        ) {
+          return { ownerStamp: runtimeOwner, count: null, settled: false };
+        }
+      } else if (remoteActiveExpected) {
+        if (client.getStatus() !== 'online' || (agentNet?.active() ?? false) !== agentNetWasActive) {
+          return { ownerStamp: runtimeOwner, count: null, settled: false };
+        }
+      } else if (client.getStatus() !== 'stopped' && (!setupWindows.size || !deps.canRegister())) {
+        return { ownerStamp: runtimeOwner, count: null, settled: false };
+      }
+      const count = dispatch.maintenanceActiveCount()
+        + pending.size
+        + taskMigrationActivity.size
+        + outboundInvokesInFlight
+        + receiptLinks.size
+        + guardedReads.works().length
+        + receivedCatalogStops.size
+        + (remoteAgentHost?.maintenanceActiveCount() ?? 0)
+        + (sshTunnel?.openCount() ?? 0)
+        + (packagePeer?.activeCount() ?? 0)
+        + (pluginManagement?.activeCount() ?? 0);
+      return { ownerStamp: runtimeOwner, count, settled: false };
+    },
+    async sshAccessSignedOut() {
+      await sshAccess?.signedOut();
     },
     async stop() {
       if (closed) return;
-      closed = true; cancelPluginOauth();
-      clearInterval(poll); offSettings(); offEvents(); offPresence(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
-      dispatch.dropAllControllers(client, 'shutdown'); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();
-      await releaseApps();
-      // Admission is closed before waiting; no handler may write after storage closes.
-      await Promise.allSettled([...pending, dispatch.drainInboundExecutions()]);
+      closed = true;
+      remotePluginCallService.onAccountChanged();
+      sshControllerLife.abort();
+      await Promise.allSettled([...sshControllerDrains].map(close => close()));
+      companionLive?.dispose();
+      sharedTaskHandlerToken = null;
+      sharedTaskCapabilityActive = false;
+      for (const stopRequest of receivedCatalogStops) {
+        try { stopRequest(); } catch { }
+      }
+      receivedCatalogStops.clear();
+      for (const stopShareOutbound of [...shareOutboundStops]) {
+        try { stopShareOutbound(); } catch { }
+      }
+      shareOutboundStops.clear();
+      sharePeerCloseListeners.clear();
+      sameAccountPeerOnlineListeners.clear();
+      cancelPluginOauth(); sshAccess?.deactivate(); sshTunnel?.dispose();
+      usageAndPlugins.dispose();
+      releaseSetupWindows();
+      deps.companionEntry?.dispose();
+      groupEntry?.dispose?.();
+      offPluginAccess();
+      pluginManagement?.invalidate();
+      offRemoteAgentAccess?.(); offRemoteAgentAccess = null;
+      const activeRemoteControllers = (() => {
+        try {
+          return remoteAgentHost?.activeControllers?.() ?? [];
+        } catch {
+          return [];
+        }
+      })();
+      dispatch.setRemoteAgentHandler(null);
+      dispatch.setDeviceRemoteSettingsRemoteHandler(null);
+      offWolAccess();
+      dispatch.setWolRemoteHandler(null);
+      hostWolService.dispose();
+      taskCopyInbound?.dispose();
+      taskCopyOutbound.dispose();
+      taskCopyPeerAttachments?.dispose();
+      dispatch.setPeerAppUpdateRemoteHandler(null);
+      dispatch.setCloudPrivateInvokeHandler(null);
+      clearInterval(poll); pluginSync?.detach(); pluginSync = null; offSettings(); offComposerDrafts(); offEvents(); offPresence(); offPeerRoute(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind(); historyQuery.dispose();
+      offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
+      dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();
+      dispatch.dropAllControllers(client, 'shutdown', activeRemoteControllers); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();
+      await Promise.allSettled([releaseApps(), remoteAgentHost?.dispose()]);
+      remoteAgentHost = null;
+      await Promise.allSettled([
+        ...pending, ...guardedReads.works(),
+        dispatch.drainInboundExecutions(), packagePeer?.drain(), taskCopyPeerAttachments?.drain(), pluginManagement?.drain(),
+      ]);
       botBoundary.setRemoteBotSessionLookup(null);
+      stopSettled = true;
     },
   };
+  return runtime;
 }

@@ -1,4 +1,3 @@
-/** X's durable outbox borrows managed media; the transport ledger never owns bytes. */
 import fs from 'node:fs/promises';
 import { and, eq, lt } from 'drizzle-orm';
 import type { TurnEndPayload } from '@cindy/slack-hook-protocol';
@@ -63,7 +62,6 @@ export function createHookMediaStore(): HookMediaStore {
             throw new Error('hook-media: task changed');
           return refs;
         } catch (error) {
-          // Exact ids and the captured owner survive a worker/account boundary.
           if (refs.length) await withMediaRefCompensation({
             scope: { ...journal, assertStillValid: () => {} }, refIds: refs.map((ref) => ref.refId),
             perform: async () => { for (const ref of refs) await removeRefById(ref.refId, db); },
@@ -91,7 +89,7 @@ export function createHookMediaStore(): HookMediaStore {
             eq(mediaRefs.originSessionId, sessionId), eq(mediaRefs.originId, ORIGIN),
           )).limit(1);
           assertStillValid();
-          if (!rows.length) return null; // Business deletion already released the pin.
+          if (!rows.length) return null;
           const bytes = await fs.readFile(resolveSafe(ref.url).absPath);
           assertStillValid();
           if (bytes.length !== ref.bytes) throw new Error('hook-media: changed blob');
@@ -113,8 +111,6 @@ export function createHookMediaStore(): HookMediaStore {
     async prune() {
       const { db, assertStillValid } = capture();
       assertStillValid();
-      // Also reclaims staged pins left by a crash before the JSON commit. Shared
-      // message references are removed by the existing task-deletion lifecycle.
       await db.delete(mediaRefs).where(and(eq(mediaRefs.refKind, 'message'),
         eq(mediaRefs.originKind, 'integration'), eq(mediaRefs.originId, ORIGIN),
         lt(mediaRefs.createdAt, Date.now() - HOOK_TERMINAL_DELIVERY_TTL_MS))).run();

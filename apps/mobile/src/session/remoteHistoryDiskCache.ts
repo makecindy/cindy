@@ -1,59 +1,252 @@
 import type { HistoryViewItem, HistoryViewSnapshot, HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { getActiveMobileSessionRealm } from '@/config/env';
-import { HistoryDiskStore, HISTORY_DISK_ITEM_BYTES, historyValueBytes } from './historyDiskStore';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import {
+  HistoryDiskStore,
+  HISTORY_DISK_DOCUMENT_BUDGET_BYTES,
+  HISTORY_DISK_ITEM_BYTES,
+  historyExactValueBytes,
+  historyUpperBoundBytes,
+  historyValueBytes,
+} from './historyDiskStore';
 import type { RemoteMessage } from './types';
+import { captureSessionMessageCacheWriteAuthority, retireCoveredSessionMessages } from './mobileSessionMessageCache';
 
 let store: Promise<HistoryDiskStore> | null = null;
+let loadedStore: HistoryDiskStore | null = null;
 let epoch = 0;
+const MAX_TRACKED_EPOCHS = 512;
+const deviceEpochs = new Map<string, number>();
+const sessionEpochs = new Map<string, number>();
 const keyEpochs = new Map<string, number>();
+const chatRoomEpochs = new Map<string, number>();
+function chatRoomEpochKey(realm: string, accountId: string | null | undefined, deviceId: string, sessionId: string): string | null {
+  if (!accountId || deviceId !== 'chat-server') return null;
+  try {
+    const parsed = JSON.parse(sessionId) as unknown;
+    return Array.isArray(parsed) && typeof parsed[0] === 'string' && parsed[0]
+      ? JSON.stringify([realm, accountId, parsed[0]])
+      : null;
+  } catch {
+    return null;
+  }
+}
+function chatRoomEpochForAuthorityKey(key: string): number {
+  try {
+    const [realm, accountId, deviceId, sessionId] = JSON.parse(key) as [string, string, string, string];
+    const roomKey = chatRoomEpochKey(realm, accountId, deviceId, sessionId);
+    return roomKey ? (chatRoomEpochs.get(roomKey) ?? 0) : 0;
+  } catch {
+    return 0;
+  }
+}
+const bumpScopedEpoch = (map: Map<string, number>, key: string) => {
+  const next = (map.get(key) ?? 0) + 1;
+  map.delete(key);
+  map.set(key, next);
+  if (deviceEpochs.size + sessionEpochs.size + keyEpochs.size + chatRoomEpochs.size > MAX_TRACKED_EPOCHS) {
+    epoch++;
+    deviceEpochs.clear();
+    sessionEpochs.clear();
+    keyEpochs.clear();
+    chatRoomEpochs.clear();
+  }
+};
 const disk = () => store ??= import('./historyDiskStoreExpo')
-  .then(({ createHistoryDiskIO }) => new HistoryDiskStore(createHistoryDiskIO()));
+  .then(({ createHistoryDiskIO }) => {
+    let crypto: Promise<typeof import('expo-crypto')> | undefined;
+    loadedStore = new HistoryDiskStore(
+      createHistoryDiskIO('history-views-v1', { storage: 'document' }),
+      async text => {
+        const { CryptoDigestAlgorithm, digestStringAsync } = await (crypto ??= import('expo-crypto'));
+        return digestStringAsync(CryptoDigestAlgorithm.SHA256, text);
+      },
+      HISTORY_DISK_DOCUMENT_BUDGET_BYTES,
+    );
+    return loadedStore;
+  });
 export function historyDiskAuthority(deviceId: string, sessionId: string) {
   const owner = getMobileAuthOwner();
   const realm = getActiveMobileSessionRealm();
   const generation = epoch;
   const key = JSON.stringify([realm, owner.accountId, deviceId, sessionId]);
+  const deviceEpoch = deviceEpochs.get(deviceId) ?? 0;
+  const sessionEpoch = sessionEpochs.get(sessionId) ?? 0;
   const keyEpoch = keyEpochs.get(key) ?? 0;
-  keyEpochs.set(key, keyEpoch);
+  const roomKey = chatRoomEpochKey(realm, owner.accountId, deviceId, sessionId);
+  const roomEpoch = roomKey ? (chatRoomEpochs.get(roomKey) ?? 0) : 0;
   const ownerCurrent = () => !!owner.accountId && isMobileAuthOwnerCurrent(owner) && realm === getActiveMobileSessionRealm();
   return {
     key,
+    deviceId,
+    sessionId,
     ownerCurrent,
+    deviceCurrent: () => !!owner.accountId && !!deviceId
+      && generation === epoch
+      && deviceEpoch === (deviceEpochs.get(deviceId) ?? 0)
+      && ownerCurrent(),
     current: () => !!owner.accountId && !!deviceId && !!sessionId
-      && generation === epoch && keyEpoch === (keyEpochs.get(key) ?? 0)
+      && generation === epoch
+      && deviceEpoch === (deviceEpochs.get(deviceId) ?? 0)
+      && sessionEpoch === (sessionEpochs.get(sessionId) ?? 0)
+      && keyEpoch === (keyEpochs.get(key) ?? 0)
+      && (!roomKey || roomEpoch === (chatRoomEpochs.get(roomKey) ?? 0))
       && ownerCurrent(),
   };
 }
 type Authority = ReturnType<typeof historyDiskAuthority>;
 
-/** Chat Server pages share the same account-scoped disk and logout/delete fences. */
-export async function readConversationDisk<T>(authority: Authority, validate: (value: unknown) => value is T): Promise<T | null> {
+const PARKED_HISTORY_WRITES_MAX = 6;
+type PendingHistoryWrite = { authority: Authority; snapshot: HistoryViewSnapshot<RemoteMessage> };
+const parkedHistoryWrites = new Map<string, PendingHistoryWrite>();
+const overflowWrites = new Map<string, { timer: ReturnType<typeof setTimeout>; pending: PendingHistoryWrite }>();
+function cancelOverflowWrite(key: string) {
+  const overflow = overflowWrites.get(key);
+  if (!overflow) return;
+  clearTimeout(overflow.timer);
+  overflowWrites.delete(key);
+}
+type WrittenSnapshotStamp = {
+  key: string;
+  generation: string;
+  file: string;
+  details: HistoryViewSnapshot<RemoteMessage>['details'];
+  expanded: HistoryViewSnapshot<RemoteMessage>['expanded'];
+  nextCursor: string | null;
+  hasMore: boolean;
+  readReceipt: HistoryViewSnapshot<RemoteMessage>['readReceipt'];
+};
+const writtenHistoryStamps = new WeakMap<readonly HistoryViewItem<RemoteMessage>[], WrittenSnapshotStamp>();
+const diskGeneration = (authority: Authority) =>
+  `${authority.key}\u0000${epoch}\u0000${deviceEpochs.get(authority.deviceId) ?? 0}\u0000${sessionEpochs.get(authority.sessionId) ?? 0}\u0000${keyEpochs.get(authority.key) ?? 0}\u0000${chatRoomEpochForAuthorityKey(authority.key)}`;
+
+export function isHistorySnapshotWritten(
+  authority: Authority,
+  snapshot: HistoryViewSnapshot<RemoteMessage>,
+): boolean {
+  const stamp = writtenHistoryStamps.get(snapshot.items);
+  if (!stamp || stamp.key !== authority.key || stamp.generation !== diskGeneration(authority)) return false;
+  return loadedStore?.isResident(authority.key, stamp.file) === true
+    && stamp.details === snapshot.details
+    && stamp.expanded === snapshot.expanded
+    && stamp.nextCursor === snapshot.nextCursor
+    && stamp.hasMore === snapshot.hasMore
+    && stamp.readReceipt === snapshot.readReceipt;
+}
+
+function recordWrittenSnapshot(
+  authority: Authority,
+  generation: string,
+  snapshot: HistoryViewSnapshot<RemoteMessage>,
+  file: string,
+): void {
+  writtenHistoryStamps.set(snapshot.items, {
+    key: authority.key,
+    generation,
+    file,
+    details: snapshot.details,
+    expanded: snapshot.expanded,
+    nextCursor: snapshot.nextCursor,
+    hasMore: snapshot.hasMore,
+    readReceipt: snapshot.readReceipt,
+  });
+}
+
+export function parkHistoryDiskWrite(authority: Authority, snapshot: HistoryViewSnapshot<RemoteMessage>): void {
+  if (!authority.current() || isHistorySnapshotWritten(authority, snapshot)) return;
+  cancelOverflowWrite(authority.key);
+  parkedHistoryWrites.delete(authority.key);
+  parkedHistoryWrites.set(authority.key, { authority, snapshot });
+  while (parkedHistoryWrites.size > PARKED_HISTORY_WRITES_MAX) {
+    const oldestKey = parkedHistoryWrites.keys().next().value!;
+    const evicted = parkedHistoryWrites.get(oldestKey);
+    parkedHistoryWrites.delete(oldestKey);
+    if (evicted) {
+      const timer = setTimeout(() => {
+        overflowWrites.delete(oldestKey);
+        if (evicted.authority.current()) void writeHistoryDisk(evicted.authority, evicted.snapshot);
+      }, 0);
+      overflowWrites.set(oldestKey, { timer, pending: evicted });
+    }
+  }
+}
+
+export async function flushParkedHistoryDiskWrites(deviceId?: string, sessionId?: string): Promise<void> {
+  const keys = [...parkedHistoryWrites.keys()].filter((key) => {
+    if (deviceId === undefined) return true;
+    try {
+      const [, , device, session] = JSON.parse(key);
+      return device === deviceId && session === sessionId;
+    } catch { return false; }
+  });
+  for (const key of keys) {
+    const parked = parkedHistoryWrites.get(key);
+    if (parked) await writeHistoryDisk(parked.authority, parked.snapshot);
+  }
+}
+
+export type ConversationDiskResidency = {
+  authority: Authority;
+  generation: string;
+  file: string;
+};
+
+export function isConversationDiskResident(residency: ConversationDiskResidency | null | undefined): boolean {
+  if (!residency || !residency.authority.current()) return false;
+  if (residency.generation !== diskGeneration(residency.authority)) return false;
+  return loadedStore?.isResident(residency.authority.key, residency.file) === true;
+}
+
+export async function readConversationDiskWithResidency<T>(
+  authority: Authority,
+  validate: (value: unknown) => value is T,
+): Promise<{ value: T; residency: ConversationDiskResidency } | null> {
   if (!authority.current()) return null;
+  const generation = diskGeneration(authority);
   try {
-    const text = await (await disk()).read(authority.key, authority.current);
-    const value: unknown = text ? JSON.parse(text) : null;
-    return authority.current() && validate(value) ? value : null;
+    const result = await (await disk()).readWithFile(authority.key, authority.current);
+    const value: unknown = result?.text ? JSON.parse(result.text) : null;
+    if (!result || !authority.current() || !validate(value)) return null;
+    return { value, residency: { authority, generation, file: result.file } };
   } catch { return null; }
 }
 
+export async function writeConversationDiskWithResidency(
+  authority: Authority,
+  value: unknown,
+): Promise<ConversationDiskResidency | null> {
+  if (!authority.current()) return null;
+  if (historyValueBytes(value, HISTORY_DISK_ITEM_BYTES) > HISTORY_DISK_ITEM_BYTES) return null;
+  const generation = diskGeneration(authority);
+  try {
+    const file = await (await disk()).writeWithFile(authority.key, JSON.stringify(value), authority.current);
+    if (!file || !authority.current()) return null;
+    return { authority, generation, file };
+  } catch { return null; }
+}
+
+export async function readConversationDisk<T>(authority: Authority, validate: (value: unknown) => value is T): Promise<T | null> {
+  return (await readConversationDiskWithResidency(authority, validate))?.value ?? null;
+}
+
 export async function writeConversationDisk(authority: Authority, value: unknown): Promise<boolean> {
-  if (!authority.current()) return false;
-  if (historyValueBytes(value, HISTORY_DISK_ITEM_BYTES) > HISTORY_DISK_ITEM_BYTES) return false;
-  try { return await (await disk()).write(authority.key, JSON.stringify(value), authority.current); }
-  catch { return false; }
+  return (await writeConversationDiskWithResidency(authority, value)) !== null;
 }
 
 export function clearConversationDisk(roomId: string): Promise<void> {
   const owner = getMobileAuthOwner();
   const realm = getActiveMobileSessionRealm();
+  if (owner.accountId && roomId) {
+    bumpScopedEpoch(chatRoomEpochs, JSON.stringify([realm, owner.accountId, roomId]));
+  }
   const matches = (key: string) => {
     try { const [region, account, device, session] = JSON.parse(key); return region === realm && account === owner.accountId
       && device === 'chat-server' && JSON.parse(session)[0] === roomId; }
     catch { return false; }
   };
   for (const [key, value] of keyEpochs) if (matches(key)) keyEpochs.set(key, value + 1);
-  return disk().then(cache => cache.clear(matches)).catch(() => undefined);
+  return (loadedStore ? loadedStore.clear(matches) : disk().then(cache => cache.clear(matches))).catch(() => undefined);
 }
 
 function validSummary(value: unknown, depth = 0): boolean {
@@ -74,6 +267,66 @@ function validItems(value: unknown, depth = 0): boolean {
         && (!item.children || validItems(item.children, depth + 1))
   ));
 }
+export function prefetchHistoryDiskIndex(): void {
+  void disk().then(cache => cache.warm()).catch(() => undefined);
+}
+
+function pendingHistorySnapshot(authority: Authority): HistoryViewSnapshot<RemoteMessage> | undefined {
+  const pending = parkedHistoryWrites.get(authority.key) ?? overflowWrites.get(authority.key)?.pending;
+  if (!pending?.authority.current()) return undefined;
+  const { snapshot } = pending;
+  return snapshot.ready && !snapshot.loading && !snapshot.error ? snapshot : undefined;
+}
+
+function cachedHistoryFields(snapshot: HistoryViewSnapshot<RemoteMessage>) {
+  const messages = (rows: readonly RemoteMessage[]) => rows.map(row =>
+    row.agentMeta?.isStreaming === true || row.agentMeta?.streaming === true
+      ? { ...row, agentMeta: { ...row.agentMeta,
+        ...(row.agentMeta.isStreaming === true ? { isStreaming: false } : {}),
+        ...(row.agentMeta.streaming === true ? { streaming: false } : {}),
+      } } : row);
+  const summary = (value: HistoryWorkSummary): HistoryWorkSummary => {
+    const { hasRunningTools: _dropRunning, ...rest } = value;
+    return {
+      ...rest,
+      isStreaming: false,
+      ...(value.preview ? { preview: summary(value.preview) } : {}),
+    };
+  };
+  const items = (values: readonly HistoryViewItem<RemoteMessage>[]): HistoryViewItem<RemoteMessage>[] => values.map(item =>
+    item.type === 'messages' ? { ...item, messages: messages(item.messages), ...(item.deferred ? { deferred: summary(item.deferred) } : {}) }
+      : { ...item, summary: summary(item.summary), ...(item.children ? { children: items(item.children) } : {}) });
+  return {
+    items: items(snapshot.items),
+    details: [...snapshot.details].filter(([, detail]) => detail.complete && !detail.loading && !detail.error)
+      .map(([key, detail]) => [key, { ...detail, messages: messages(detail.messages) }] as const),
+  };
+}
+
+export async function readHistoryViewCache(authority: Authority): Promise<HistoryViewSnapshot<RemoteMessage> | null> {
+  if (!authority.current()) return null;
+  const pending = pendingHistorySnapshot(authority);
+  if (!pending) return readHistoryDisk(authority);
+  const { items, details } = cachedHistoryFields(pending);
+  return { ...pending, items, details: new Map(details) };
+}
+
+export function peekHistoryDiskCached(authority: Authority): boolean {
+  if (!authority.current()) return false;
+  if (pendingHistorySnapshot(authority)) return true;
+  return loadedStore?.peek(authority.key) === true;
+}
+
+export async function hasHistoryDisk(authority: Authority): Promise<boolean> {
+  if (!authority.current()) return false;
+  if (pendingHistorySnapshot(authority)) return true;
+  try {
+    return await (await disk()).has(authority.key, authority.current);
+  } catch {
+    return false;
+  }
+}
+
 export async function readHistoryDisk(authority: Authority): Promise<HistoryViewSnapshot<RemoteMessage> | null> {
   if (!authority.current()) return null;
   try {
@@ -97,40 +350,176 @@ export async function readHistoryDisk(authority: Authority): Promise<HistoryView
 export function fitsHistoryDisk(snapshot: HistoryViewSnapshot<RemoteMessage>): boolean {
   return historyValueBytes([snapshot.items, snapshot.details, snapshot.expanded, snapshot.nextCursor], HISTORY_DISK_ITEM_BYTES - 1024) <= HISTORY_DISK_ITEM_BYTES - 1024;
 }
-export async function writeHistoryDisk(authority: Authority, snapshot: HistoryViewSnapshot<RemoteMessage>): Promise<boolean> {
-  if (!authority.current() || !snapshot.ready || snapshot.loading || snapshot.error) return false;
-  if (!fitsHistoryDisk(snapshot)) return false;
+const HISTORY_DISK_SNAPSHOT_LIMIT = HISTORY_DISK_ITEM_BYTES - 1024;
+const HISTORY_DISK_ENVELOPE_OVERHEAD = 512;
+
+function firstItemSourceId(item: HistoryViewItem<RemoteMessage> | undefined): string | null {
+  const id = item?.type === 'work' ? item.summary.firstMessageId : item?.messages[0]?.id;
+  return typeof id === 'string' && id.length > 0 && !id.startsWith('history-live:') ? id : null;
+}
+
+type ShrinkResult =
+  | { snapshot: HistoryViewSnapshot<RemoteMessage>; stage: 'none' | 'drop-collapsed' | 'drop-details' | 'trim-items'; droppedDetails: number }
+  | null;
+
+function shrinkHistorySnapshotForDisk(snapshot: HistoryViewSnapshot<RemoteMessage>): ShrinkResult {
+  const limit = HISTORY_DISK_SNAPSHOT_LIMIT;
+  const fields = [snapshot.items, snapshot.details, snapshot.expanded, snapshot.nextCursor];
+  const full = { snapshot, stage: 'none' as const, droppedDetails: 0 };
+  if (historyUpperBoundBytes(fields, limit) <= limit) return full;
+
+  let itemBytes = 0;
+  let bestStart = -1;
+  for (let i = snapshot.items.length - 1; i >= 0; i -= 1) {
+    const item = snapshot.items[i]!;
+    const remaining = limit - itemBytes - 16;
+    const size = historyExactValueBytes(item, remaining, 2);
+    if (size > remaining) {
+      itemBytes = Infinity;
+      break;
+    }
+    itemBytes += size + 16;
+    if (i > 0) {
+      const cursor = firstItemSourceId(item);
+      const cursorLimit = limit - itemBytes - HISTORY_DISK_ENVELOPE_OVERHEAD;
+      if (cursor && historyExactValueBytes(cursor, cursorLimit) <= cursorLimit) bestStart = i;
+    }
+  }
+  const folded: HistoryViewSnapshot<RemoteMessage> = { ...snapshot, details: new Map(), expanded: new Set() };
+  const metadataLimit = limit - itemBytes;
+  const fitsMetadata = (candidate: HistoryViewSnapshot<RemoteMessage>) =>
+    historyValueBytes([[], candidate.details, candidate.expanded, candidate.nextCursor], metadataLimit) <= metadataLimit;
+  if (metadataLimit > 0) {
+    if (fitsMetadata(snapshot)) return full;
+    if (snapshot.details.size > 0) {
+      const expandedDetails = new Map(
+        [...snapshot.details].filter(([key, detail]) =>
+          snapshot.expanded.has(key) && detail.complete && !detail.loading && !detail.error),
+      );
+      const dropped = snapshot.details.size - expandedDetails.size;
+      const withoutCollapsed = { ...snapshot, details: expandedDetails };
+      if (dropped > 0 && fitsMetadata(withoutCollapsed)) {
+        return { snapshot: withoutCollapsed, stage: 'drop-collapsed', droppedDetails: dropped };
+      }
+    }
+    if (fitsMetadata(folded)) {
+      return { snapshot: folded, stage: 'drop-details', droppedDetails: snapshot.details.size };
+    }
+  }
+  if (bestStart > 0) {
+    const trimmedItems = snapshot.items.slice(bestStart);
+    const cursor = firstItemSourceId(trimmedItems[0])!;
+    const candidate: HistoryViewSnapshot<RemoteMessage> = {
+      ...folded,
+      items: trimmedItems,
+      hasMore: true,
+      nextCursor: cursor,
+    };
+    return { snapshot: candidate, stage: 'trim-items', droppedDetails: snapshot.details.size };
+  }
+  return null;
+}
+
+export function fitHistorySnapshotForDisk(
+  snapshot: HistoryViewSnapshot<RemoteMessage>,
+): HistoryViewSnapshot<RemoteMessage> | null {
+  return shrinkHistorySnapshotForDisk(snapshot)?.snapshot ?? null;
+}
+
+function diagnosticRefs(key: string): { hostRef?: string; sessionRef?: string } {
   try {
-    const messages = (rows: readonly RemoteMessage[]) => rows.map(row =>
-      row.agentMeta?.isStreaming === true || row.agentMeta?.streaming === true
-        ? { ...row, agentMeta: { ...row.agentMeta,
-          ...(row.agentMeta.isStreaming === true ? { isStreaming: false } : {}),
-          ...(row.agentMeta.streaming === true ? { streaming: false } : {}),
-        } } : row);
-    const summary = (value: HistoryWorkSummary): HistoryWorkSummary => ({ ...value, isStreaming: false,
-      ...(value.preview ? { preview: summary(value.preview) } : {}),
+    const [, , device, session] = JSON.parse(key);
+    return {
+      ...(typeof device === 'string' ? { hostRef: device.slice(0, 8) } : {}),
+      ...(typeof session === 'string' ? { sessionRef: session.slice(0, 8) } : {}),
+    };
+  } catch { return {}; }
+}
+
+export async function writeHistoryDisk(
+  authority: Authority,
+  snapshot: HistoryViewSnapshot<RemoteMessage>,
+  options?: { preFitted?: boolean },
+): Promise<boolean> {
+  if (!authority.current() || !snapshot.ready || snapshot.loading || snapshot.error) return false;
+  cancelOverflowWrite(authority.key);
+  parkedHistoryWrites.delete(authority.key);
+  const generation = diskGeneration(authority);
+  if (isHistorySnapshotWritten(authority, snapshot)) return true;
+  const shrunk = options?.preFitted
+    ? { snapshot, stage: 'none' as const, droppedDetails: 0 }
+    : shrinkHistorySnapshotForDisk(snapshot);
+  if (!shrunk) {
+    mobileDebugLog('warn', 'recovery', 'history disk write skipped', {
+      ...diagnosticRefs(authority.key),
+      reason: 'oversized',
+      items: snapshot.items.length,
+      details: snapshot.details.size,
     });
-    const items = (values: readonly HistoryViewItem<RemoteMessage>[]): HistoryViewItem<RemoteMessage>[] => values.map(item =>
-      item.type === 'messages' ? { ...item, messages: messages(item.messages), ...(item.deferred ? { deferred: summary(item.deferred) } : {}) }
-        : { ...item, summary: summary(item.summary), ...(item.children ? { children: items(item.children) } : {}) });
-    const text = JSON.stringify({ version: 1, readReceipt: snapshot.readReceipt, items: items(snapshot.items),
-      details: [...snapshot.details].filter(([, detail]) => detail.complete && !detail.loading && !detail.error)
-        .map(([key, detail]) => [key, { ...detail, messages: messages(detail.messages) }]),
-      expanded: [...snapshot.expanded], nextCursor: snapshot.nextCursor, hasMore: snapshot.hasMore,
+    return false;
+  }
+  const toWrite = shrunk.snapshot;
+  const readReceipt = !toWrite.stale && toWrite.items.length > 0 ? toWrite.readReceipt : undefined;
+  const rawAuthority = readReceipt
+    ? captureSessionMessageCacheWriteAuthority(authority.deviceId, authority.sessionId) : null;
+  if (shrunk.stage !== 'none') {
+    mobileDebugLog('info', 'recovery', 'history disk write shrunk', {
+      ...diagnosticRefs(authority.key),
+      stage: shrunk.stage,
+      beforeItems: snapshot.items.length,
+      afterItems: toWrite.items.length,
+      droppedDetails: shrunk.droppedDetails,
     });
-    return await (await disk()).write(authority.key, text, authority.current);
-  } catch { return false; /* Retain outbox ownership when caching fails. */ }
+  }
+  try {
+    const text = JSON.stringify({ version: 1, readReceipt: toWrite.readReceipt, ...cachedHistoryFields(toWrite),
+      expanded: [...toWrite.expanded], nextCursor: toWrite.nextCursor, hasMore: toWrite.hasMore,
+    });
+    const cache = await disk();
+    const file = await cache.writeWithFile(authority.key, text, authority.current);
+    if (!file) return false;
+    recordWrittenSnapshot(authority, generation, snapshot, file);
+    const committed = () => authority.current() && cache.isResident(authority.key, file);
+    if (rawAuthority && readReceipt) await retireCoveredSessionMessages(rawAuthority, readReceipt, committed);
+    return committed();
+  } catch { return false; }
 }
 
 export function clearHistoryDisk(deviceId?: string, sessionId?: string): Promise<void> {
-  // Fence late reads, pending debounce callbacks and unmount writes synchronously.
   const matches = (key: string) => {
     try {
       const [, , device, session] = JSON.parse(key);
       return (deviceId === undefined || device === deviceId) && (sessionId === undefined || session === sessionId);
     } catch { return true; }
   };
-  if (deviceId === undefined && sessionId === undefined) { epoch++; keyEpochs.clear(); }
-  else for (const [key, value] of keyEpochs) if (matches(key)) keyEpochs.set(key, value + 1);
-  return disk().then(cache => cache.clear(matches)).catch(() => undefined);
+  const isGlobal = deviceId === undefined && sessionId === undefined;
+  if (isGlobal) {
+    epoch++;
+    deviceEpochs.clear();
+    sessionEpochs.clear();
+    keyEpochs.clear();
+    chatRoomEpochs.clear();
+  } else {
+    if (deviceId !== undefined && sessionId !== undefined) {
+      const targetKey = historyDiskAuthority(deviceId, sessionId).key;
+      for (const key of [...keyEpochs.keys()]) {
+        if (key !== targetKey && matches(key)) keyEpochs.delete(key);
+      }
+      bumpScopedEpoch(keyEpochs, targetKey);
+    } else if (deviceId !== undefined) {
+      for (const key of [...keyEpochs.keys()]) {
+        if (matches(key)) keyEpochs.delete(key);
+      }
+      if (deviceId === 'chat-server') chatRoomEpochs.clear();
+      bumpScopedEpoch(deviceEpochs, deviceId);
+    } else if (sessionId !== undefined) {
+      for (const key of [...keyEpochs.keys()]) {
+        if (matches(key)) keyEpochs.delete(key);
+      }
+      bumpScopedEpoch(sessionEpochs, sessionId);
+    }
+  }
+  for (const key of overflowWrites.keys()) if (matches(key)) cancelOverflowWrite(key);
+  for (const key of [...parkedHistoryWrites.keys()]) if (matches(key)) parkedHistoryWrites.delete(key);
+  return disk().then(cache => cache.clear(isGlobal ? undefined : matches)).catch(() => undefined);
 }

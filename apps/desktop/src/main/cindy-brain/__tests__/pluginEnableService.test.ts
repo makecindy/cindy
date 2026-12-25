@@ -2,9 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { setPluginEnabled, type PluginEnableServicePorts } from '../pluginEnableService';
 import type { InstalledGhost } from '../../../shared/ghost';
 
-// Desktop parity: caller cancellation after the durable receipt commits must
-// not skip resident startup or disable-side projections. Unit: one committed
-// write; no process/network/DB. Before-commit cancellation must still reject.
 describe('plugin enable commit boundary', () => {
   it.each([true, false])('finishes effects after persisting enabled=%s despite caller cancellation', async enabled => {
     let canceled = false;

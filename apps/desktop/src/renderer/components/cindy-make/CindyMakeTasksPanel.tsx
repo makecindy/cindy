@@ -1,9 +1,10 @@
+import { isWindowShown, startVisibleInterval } from '@/hooks/useWindowVisible';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { cindyMakeState } from '@/lib/cindyMakeState';
 import { formatCindyMakeTitle } from '@/lib/cindyMakeTitle';
@@ -32,7 +33,6 @@ function statusOf(report: MakeDoctorReport, action?: CindyMakeTaskActionState): 
   return report.task?.executing ? 'running' : (report.task?.integration ?? 'unknown');
 }
 
-/** A bounded master/detail view: only the selected task mounts its preparation details. */
 export function CindyMakeTasksPanel({
   reports,
   taskActions = {},
@@ -70,20 +70,20 @@ export function CindyMakeTasksPanel({
   useEffect(() => {
     let refreshing = false;
     const refresh = async () => {
-      if (refreshing || document.visibilityState === 'hidden') return;
+      if (refreshing || !isWindowShown()) return;
       refreshing = true;
       try {
         await cindyMakeState.refresh();
       } catch {
-        /* Keep the last known snapshot. */
+        return;
       } finally {
         refreshing = false;
       }
     };
-    const timer = window.setInterval(() => void refresh(), 5000);
+    const stopPolling = startVisibleInterval(refresh, 5000, { triggerOnResume: true });
     window.addEventListener('focus', refresh);
     return () => {
-      window.clearInterval(timer);
+      stopPolling();
       window.removeEventListener('focus', refresh);
     };
   }, []);
@@ -121,8 +121,6 @@ export function CindyMakeTasksPanel({
     busy.current = true;
     setPending(true);
     try {
-      // Every deletion, including a retry, has the same explicit confirmation.
-      // The base copy warns about unintegrated work even if the last cell snapshot is stale.
       const accepted = await confirm({
         title: t('settings.cindyMake.tasks.end'),
         description: [
@@ -181,8 +179,7 @@ export function CindyMakeTasksPanel({
         <h3 className="font-medium">
           {t('settings.cindyMake.tasks.title')} · {tasks.length}
         </h3>
-        <Input
-          size="sm"
+        <SearchInput
           value={query}
           onChange={setQuery}
           aria-label={t('settings.cindyMake.tasks.search')}

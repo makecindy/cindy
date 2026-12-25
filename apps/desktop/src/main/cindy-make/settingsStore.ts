@@ -18,9 +18,6 @@ function normalize(raw: unknown): CindyMakeSettings {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ...DEFAULT_CINDY_MAKE_SETTINGS };
   }
-  // Retired 2026-10-01: Sync is the one place the personal version moves to a newer
-  // official version, so a build always uses the source as Sync left it. A stored ON
-  // from an older version is read as off.
   return { syncLatestBeforeBuild: false };
 }
 
@@ -39,7 +36,6 @@ export function readCindyMakeSettings(): CindyMakeSettings {
 export function writeCindyMakeSyncLatestBeforeBuild(
   syncLatestBeforeBuild: boolean,
 ): CindyMakeSettings {
-  // An explicit OFF remains an override if the product default changes later.
   store.writePatch({ syncLatestBeforeBuild }, { preserveDefaults: true });
   log.info('Cindy Make build sync setting written', { syncLatestBeforeBuild });
   return store.read();

@@ -1,11 +1,3 @@
-/**
- * xAI Imagine image channel backed by SuperGrok OAuth or an xAI platform API key.
- *
- * Both credential families use the same OpenAI-compatible Imagine endpoints. Credentials
- * stay in Main; local source images are sent as data URIs and the response is normalized
- * to ImageChannelResult.
- */
-
 import fs from 'node:fs/promises';
 
 import { normalizeImageParameters, type ImageParameters } from '../cindy-media/imageParameters.js';
@@ -27,17 +19,14 @@ interface XaiImageResponse {
 }
 
 export interface CreateXaiImageChannelOptions {
-  /** Alternative API-key source; when present it takes precedence over OAuth. */
   hasApiKey?(): boolean;
   getApiKey?(): string | null | Promise<string | null>;
   hasOAuthLogin(): boolean;
-  /** SuperGrok OAuth 凭证;仅在未提供 API key 源时必填。 */
   getAccessToken?(): Promise<string>;
   getCredentialGeneration(): number;
   getOwnerScopeKey(): string;
   isOwnerBoundaryPending(): boolean;
   fetchImplementation?: typeof fetch;
-  /** 测试/宿主可收紧下载上限，但不能放宽生产硬顶。 */
   maxImageDownloadBytes?: number;
   beforeDispatch?(model: string): void;
   onAuthRejected?(failure: {
@@ -177,7 +166,6 @@ async function readBoundedImageResponse(
       chunks.push(value);
     }
   } finally {
-    // 超限、账号切换或流异常时立即断开上游；正常读完时 cancel 是 no-op。
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
@@ -205,11 +193,7 @@ export function createXaiImageChannel(opts: CreateXaiImageChannelOptions): Image
     if (paths.length > MAX_EDIT_SOURCES) {
       throw new Error(`xAI 图像编辑最多支持 ${MAX_EDIT_SOURCES} 张源图`);
     }
-    // 先在任何凭证刷新或本地文件读取之前拦截已停用模型；后面的二次检查
-    // 继续覆盖准备请求期间发生的配置变化。
     opts.beforeDispatch?.(params.model);
-    // OAuth token 与源图都属于当前数据 owner。任务跨 await 后必须仍在同一稳定
-    // owner scope，不能把 A 的 token 或图片派发进 B 的运行时。
     const ownerScopeKey = captureOwnerScope(opts);
     const credentialGeneration = opts.getCredentialGeneration();
     const assertStillCurrent = (): void =>
@@ -279,9 +263,6 @@ export function createXaiImageChannel(opts: CreateXaiImageChannelOptions): Image
       };
     }
     if (first?.url) {
-      // Imagine URLs are short-lived. Materialize immediately so the shared media
-      // pipeline receives stable bytes instead of persisting an expiring URL. The
-      // initial URL and at most one redirect must both remain trusted x.ai targets.
       const imageResponse = await fetchXaiImageDownload(
         doFetch,
         assertXaiImageUrl(first.url),

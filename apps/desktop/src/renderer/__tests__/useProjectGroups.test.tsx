@@ -42,8 +42,6 @@ it('preserves untouched enriched project nodes through row-only updates', () => 
   expect(result.current.projects[1]).toBe(before[1]);
 });
 
-// Regression: a moved teammate lane (project kind) used to leave its project for a
-// separate avatar group in the task sidebar. Teammate ownership must not affect grouping.
 it('keeps a teammate-owned project task in its directory project', () => {
   registry.bots = [{ id: 'bot-a', name: 'Shiba', avatar: '', avatarColor: '', sessions: [{ id: 'lane', role: 'canonical' }] }];
   const { result } = renderHook(() => useProjectGroups([task('lane', { workingDir: '/workspace/shared' })]));

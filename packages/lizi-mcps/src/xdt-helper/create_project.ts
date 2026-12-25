@@ -4,7 +4,7 @@ import type { ControlResult, LiziMcpSessionContext } from "../types.js";
 import { errorPayload, okPayload } from "./_payload.js";
 
 export type CreateProjectCallback = (params: {
-  callerSessionId: string;
+  callerSessionId?: string;
   workingDir?: string;
   name?: string;
   repositoryUrl?: string;
@@ -81,7 +81,7 @@ export function registerCreateProjectTool(
       directories?: Array<{ path: string; access: 'read' | 'write' }>;
     }) => {
       const context = deps.getSessionContext();
-      if (!context.sessionId)
+      if (!context.sessionId && context.hostCaller?.kind !== "plugin")
         return errorPayload(
           "NO_SESSION_CONTEXT",
           "No Cindy task is bound to this call.",

@@ -1,7 +1,3 @@
-/**
- * git-context/prRefExtractor 单测 — PR URL 确定性提取与去重。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import { extractPrRefs, messageContentToText } from '../git-context/prRefExtractor';
@@ -76,8 +72,6 @@ describe('messageContentToText', () => {
   });
 });
 
-// Unit: provider/host identity and multi-level namespaces are new observable inputs;
-// the old GitHub-only extractor silently dropped these associations.
 it('recognizes HTTPS GitLab MRs without authentication and keeps hosts distinct', () => {
   const refs = extractPrRefs(
     'https://git.example.com/one/two/project/-/merge_requests/7 https://other.example.com/one/two/project/-/merge_requests/7 http://git.example.com/one/project/-/merge_requests/8',

@@ -1,18 +1,24 @@
 import { unifiedModelKeyId } from '@cindy/model-providers';
 
-/** Shares of one member's recorded input + output tokens, excluding cache. */
+export const PROVIDER_SHARE_MEMBER_TOKEN_LIMIT_MAX = 1_000_000_000_000;
+export const MEMBER_TOKEN_LIMIT_UNITS = ['B', 'M', 'K', 'token'] as const;
+export type MemberTokenLimitUnit = typeof MEMBER_TOKEN_LIMIT_UNITS[number];
+
 export interface ProviderShareBudgetRule {
   id: string;
-  /** One model from this provider's catalog. */
   models: string[];
   maxPercent: number;
 }
 export interface ProviderShareMemberBudget {
-  /** Explicit discriminator: never reinterpret an old account-quota estimate as a token ratio. */
   basis: 'member-input-output-7d';
   enabled: boolean;
   recommendedModel: string | null;
   rules: ProviderShareBudgetRule[];
+}
+export interface ProviderShareMemberTokenLimit {
+  basis: 'member-input-output-30d';
+  enabled: boolean;
+  maxTokens: number;
 }
 export type ProviderShareBudgetState = 'recorded' | 'empty' | 'unavailable';
 export interface ProviderShareBudgetStatus {
@@ -20,13 +26,28 @@ export interface ProviderShareBudgetStatus {
   enabled: boolean;
   windowStart: string;
   windowEnd: string;
-  /** Next local midnight changes the window; it does not guarantee recovery. */
   nextWindowAt: number;
   totalTokens: number | null;
-  /** Owner editor only: lets an unsaved rule use the same recorded window. */
   modelUsage?: Array<{ model: string; tokens: number }>;
   rules: Array<{ id: string; models: string[]; tokens: number | null; usedPercent: number | null; limitPercent: number; wouldBlock: boolean; blocked: boolean }>;
   recommendedModel: string | null;
+}
+export interface ProviderShareMemberTokenLimitStatus {
+  state: ProviderShareBudgetState;
+  enabled: boolean;
+  windowStart: string;
+  windowEnd: string;
+  nextWindowAt: number;
+  usedTokens: number | null;
+  limitTokens: number | null;
+  wouldBlock: boolean;
+  blocked: boolean;
+}
+export interface ProviderShareMemberTokenLimitView {
+  version: 1;
+  providerName?: string;
+  tokenLimit: ProviderShareMemberTokenLimit | null;
+  status: ProviderShareMemberTokenLimitStatus;
 }
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
@@ -50,7 +71,51 @@ export function isProviderShareMemberBudget(value: unknown): value is ProviderSh
   }
   return true;
 }
+export function isProviderShareMemberTokenLimit(value: unknown): value is ProviderShareMemberTokenLimit {
+  return record(value)
+    && value.basis === 'member-input-output-30d'
+    && typeof value.enabled === 'boolean'
+    && typeof value.maxTokens === 'number'
+    && Number.isSafeInteger(value.maxTokens)
+    && value.maxTokens >= 1
+    && value.maxTokens <= PROVIDER_SHARE_MEMBER_TOKEN_LIMIT_MAX;
+}
+export function hasActiveMemberBudgetRestriction(rule: {
+  memberBudget?: { enabled: boolean; rules: readonly unknown[] } | null;
+  memberTokenLimit?: { enabled: boolean; maxTokens?: number } | null;
+} | null | undefined): boolean {
+  return !!(rule?.memberBudget?.enabled && rule.memberBudget.rules.length) || !!rule?.memberTokenLimit?.enabled;
+}
 export function isMemberBudgetPaused(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   return message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]');
+}
+export function isMemberTokenLimitPaused(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]');
+}
+const UNIT_DECIMALS: Record<MemberTokenLimitUnit, number> = { token: 0, K: 3, M: 6, B: 9 };
+export function parseMemberTokenLimitInput(raw: string, unit: MemberTokenLimitUnit): number | null {
+  const trimmed = raw.trim();
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(trimmed);
+  if (!match) return null;
+  const decimals = UNIT_DECIMALS[unit];
+  const whole = match[1]!;
+  const fraction = (match[2] ?? '').replace(/0+$/, '');
+  if (fraction.length > decimals) return null;
+  const padded = fraction.padEnd(decimals, '0');
+  const combined = BigInt(whole + padded);
+  if (combined < 1n || combined > BigInt(PROVIDER_SHARE_MEMBER_TOKEN_LIMIT_MAX)) return null;
+  return Number(combined);
+}
+export function formatMemberTokenLimitInput(tokens: number): { value: string; unit: MemberTokenLimitUnit } {
+  const scale = (divisor: number, unit: MemberTokenLimitUnit) => {
+    const scaled = tokens / divisor;
+    const text = Number.isInteger(scaled) ? String(scaled) : scaled.toFixed(2).replace(/\.?0+$/, '');
+    return { value: text, unit };
+  };
+  if (tokens >= 1_000_000_000 && tokens % 10_000_000 === 0) return scale(1_000_000_000, 'B');
+  if (tokens >= 1_000_000 && tokens % 10_000 === 0) return scale(1_000_000, 'M');
+  if (tokens >= 1_000 && tokens % 10 === 0) return scale(1_000, 'K');
+  return { value: String(tokens), unit: 'token' };
 }

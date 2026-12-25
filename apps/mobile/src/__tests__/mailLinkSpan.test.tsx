@@ -28,9 +28,6 @@ function Message({ revision, carrier }: { revision: string; carrier: string }) {
   </MarkdownLinkActivationContext.Provider>;
 }
 
-// #11474: one delayed HTTPS recognition result used to disappear when the
-// native span unmounted at table promotion. Unit, controlled in-memory result;
-// table document tests alone use a stub opener and cannot cover this boundary.
 it.each(['carrier change', 'content revision', 'account change'] as const)(
   'checks delayed mail recognition after a %s', async change => {
     vi.clearAllMocks();

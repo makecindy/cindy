@@ -1,3 +1,4 @@
+import { useIsolatedOutboxRoot } from '../../cindy-media/__tests__/isolatedOutboxRoot.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -30,6 +31,7 @@ vi.mock('../broadcast-tap', () => ({
   isDataOwnerBroadcastScopeCurrent: (generation: number) => generation === state.generation,
 }));
 
+import * as ledger from '../../cindy-media/ledger';
 import * as schema from '../../localDb/schema';
 import { listAllBlobRecords, listCacheBlobsByLru } from '../../cindy-media/ledger';
 import { resolveHashRef } from '../../cindy-media/blobStore.desktop';
@@ -65,6 +67,7 @@ beforeEach(async () => {
   peer.mockReset();
   fetchMedia.mockReset().mockImplementation(async () => new Response(new Uint8Array(png)));
   state.root = await fs.mkdtemp(path.join(os.tmpdir(), 'remote-image-cache-'));
+  useIsolatedOutboxRoot(state.root);
   state.owner = 'alice';
   state.generation = 1;
   reopen();
@@ -77,10 +80,6 @@ beforeEach(async () => {
   migration0071.run(raw);
 });
 
-// Regression: reopening a group/topic/direct chat downloaded every image again because
-// createChatMedia only indexed server media IDs in memory. Existing tests covered device
-// transfers, not Chat Server IDs. Minimum input: one image, then recreate the service and
-// reopen its real SQLite ledger (unit tier with an isolated temporary DB, no real network).
 it('reuses a Chat Server image across service and database restart without downloading its bytes again', async () => {
   const api = vi.fn(async () => ({ name: 'image.png', type: 'image/png', size: png.length,
     url: 'https://download.example.test/first-signature' })) as unknown as ChatApi;
@@ -91,7 +90,7 @@ it('reuses a Chat Server image across service and database restart without downl
   const restored = await createChatMedia(api, () => true, 'https://chat.example.test').download('room', 'media');
   expect(restored).toEqual(first);
   expect(fetchMedia).toHaveBeenCalledTimes(1);
-  expect(api).toHaveBeenCalledTimes(2); // Permission is still checked before local reuse.
+  expect(api).toHaveBeenCalledTimes(2);
   expect(await listCacheBlobsByLru(state.db, 'remote-media')).toHaveLength(1);
 });
 
@@ -107,7 +106,7 @@ it('retains the actual Chat Server upload so reopening its sent image needs no d
   await fs.writeFile(source, Buffer.alloc(png.length));
   raw.close(); state.generation++; reopen();
   expect((await createChatMedia(api, () => true, chatEndpoint).download('room', 'media')).url).toBe(url);
-  expect(fetchMedia).toHaveBeenCalledTimes(1); // PUT only, never GET.
+  expect(fetchMedia).toHaveBeenCalledTimes(1);
   expect(fetchMedia.mock.calls[0][1].method).toBe('PUT');
 });
 
@@ -152,9 +151,6 @@ it('keeps Chat Server images out of automatic file eviction and lets manual imag
   expect(fetchMedia).toHaveBeenCalledTimes(2);
 });
 
-// PR #7442: a lookup started after cleanup's initial invalidation could publish a
-// stale hit or recreate the cleared index. Unit timing regression through the real
-// cleanup handler + downloader; existing cases only started reads before cleanup.
 it.each(['success', 'failure'] as const)('rejects an image lookup started during cleanup after its %s', async outcome => {
   const api = vi.fn(async () => chatMetadata()) as unknown as ChatApi;
   const service = createChatMedia(api, () => true, chatEndpoint);
@@ -184,9 +180,6 @@ it.each(['success', 'failure'] as const)('rejects an image lookup started during
   expect(await listAllBlobRecords(state.db)).toHaveLength(outcome === 'success' ? 0 : 1);
 });
 
-// PR #7442: end-generation invalidation misses writes committed during a multi-blob
-// clear. Unit regression: pause real cleanup after deleting its first file, complete
-// another cleanup, then try both the Chat Server read and the persistent put entry.
 it('fences reads and writes until every overlapping cleanup finishes', async () => {
   const service = createChatMedia(vi.fn(async () => chatMetadata()) as unknown as ChatApi, () => true, chatEndpoint);
   await service.download('room', 'media');
@@ -224,9 +217,6 @@ it('fences reads and writes until every overlapping cleanup finishes', async () 
   expect(fetchMedia).toHaveBeenCalledTimes(2);
 });
 
-// PR #7442 review: ordinary attachments have no persistent image index. Two reads of
-// one PDF must retain the original service-local reuse, including across image cleanup.
-// This unit fixture exercises the real downloader/filesystem; previous cases only used PNG.
 it('reuses ordinary Chat Server files across reads and image cleanup while rechecking access', async () => {
   const pdf = Buffer.from('%PDF-1.4 test');
   fetchMedia.mockImplementation(async () => new Response(new Uint8Array(pdf)));
@@ -286,7 +276,6 @@ it.each(['prepare', 'peer-queue'])('does not recreate the disk index after clear
   });
   peer.mockImplementationOnce(async (device, source, _invoke, _signal, _progress, captured) => {
     if (phase === 'peer-queue') invalidateRemoteMediaPersistentWrites();
-    // The cache adapter is created only after the delayed host reply / queue slot.
     const cache = remoteFileVersionCache(device, source, captured)!;
     await expect(cache.put(png)).rejects.toThrow('REMOTE_MEDIA_CACHE_CLEARED');
     return { ...metadata, path: '/consumer-copy', dispose: async () => {} };
@@ -310,8 +299,6 @@ it('reuses image bytes after closing and reopening the database, across login ge
   expect((await listCacheBlobsByLru(state.db, 'remote-media')).length).toBe(1);
 });
 
-// Existing DB-tier coverage only persisted downloaded images. Sent bytes must populate
-// that same index before any read from the host, and survive process/database restart.
 it.each(['oss', 'peer'] as const)('retains a sent %s image by the final content address across restart', async (transport) => {
   const metadata = { sha256: createHash('sha256').update(png).digest('hex'), size: png.length, mimeType: 'image/png' };
   const ref = transport === 'oss' ? buildAttachmentOssRef({ ...metadata, ossKey: 'uploads/image' })
@@ -406,4 +393,93 @@ it('does not refill a cache that was cleared during its background write', async
   invalidateRemoteMediaPersistentWrites();
   await expect(pending).rejects.toThrow('REMOTE_MEDIA_CACHE_CLEARED');
   expect(await listCacheBlobsByLru(state.db, 'remote-media')).toEqual([]);
+});
+
+it('waits for a persistent hit’s ledger write before allowing a new cleanup to reclaim bytes', async () => {
+  const cache = remoteMediaPersistentCache('computer', url)!;
+  await cache.put(png, 'image/png');
+  const [record] = await listAllBlobRecords(state.db);
+  const opened = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
+  const touch = ledger.touchBlob;
+  const spy = vi.spyOn(ledger, 'touchBlob').mockImplementationOnce(async (...args) => {
+    opened.resolve();
+    await gate.promise;
+    await touch(...args);
+  });
+  const snapshots = vi.fn(async () => []);
+  const clear = vi.fn();
+  const handlers = createStorageIpcHandlers({ db: state.db, getQueueScanTexts: () => [],
+    loadSnapshotPayloads: snapshots, clearRemoteMediaMemory: clear });
+  const params = { scope: 'remote-media' as const, draftUrls: [], zeroRefHashes: [],
+    evictCacheHashes: [record.hash], deadDirNames: [], cleanTmpFiles: false };
+  const hit = cache.get(1024);
+  try {
+    await Promise.race([opened.promise, hit.then(() => { throw Error('hit did not touch ledger'); })]);
+    const cleanup = handlers.cleanup(params);
+    const expected = Promise.all([
+      expect(hit).rejects.toThrow('REMOTE_MEDIA_CACHE_CLEARED'),
+      expect(cleanup).rejects.toThrow(),
+    ]);
+    await expect(remoteMediaPersistentCache('computer', url)!.put(png, 'image/png'))
+      .rejects.toThrow('REMOTE_MEDIA_CACHE_CLEARED');
+    expect(snapshots).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+    gate.resolve();
+    await expected;
+    expect(snapshots).not.toHaveBeenCalled();
+    expect(await listAllBlobRecords(state.db)).toHaveLength(1);
+    await expect(cache.get(1024)).rejects.toThrow('REMOTE_MEDIA_CACHE_CLEARED');
+    expect((await handlers.cleanup(params)).cacheEvicted.deleted).toBe(1);
+    expect(await listAllBlobRecords(state.db)).toEqual([]);
+  } finally {
+    gate.resolve();
+    spy.mockRestore();
+  }
+});
+
+it('holds cleanup until both direct and preview publications have unwound after writing their bytes', async () => {
+  const direct = remoteFileVersionCache('computer', url, {
+    version: 'b'.repeat(64), size: png.length, mimeType: 'image/png',
+  })!;
+  const cache = remoteMediaPersistentCache('another-computer', url)!;
+  const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const write = blobStore.writeBlob;
+  let writes = 0;
+  const spy = vi.spyOn(blobStore, 'writeBlob').mockImplementation(async params => {
+    const result = await write(params);
+    const gate = ++writes === 1 ? first : second;
+    if (writes === 2) entered.resolve();
+    await gate.promise;
+    return result;
+  });
+  const settled = Promise.withResolvers<void>();
+  const publications = [direct.put(png), cache.put(png, 'image/png')];
+  const results = Promise.allSettled(publications);
+  for (const task of publications) void task.then(() => settled.resolve(), () => settled.resolve());
+  try {
+    await Promise.race([entered.promise, settled.promise.then(() => { throw Error('early publication'); })]);
+    const clear = vi.fn();
+    const snapshots = vi.fn(async () => []);
+    const handlers = createStorageIpcHandlers({ db: state.db, getQueueScanTexts: () => [],
+      loadSnapshotPayloads: snapshots, clearRemoteMediaMemory: clear });
+    const cleanup = handlers.cleanup({ scope: 'remote-media', draftUrls: [], zeroRefHashes: [],
+      evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false });
+    const failed = expect(cleanup).rejects.toThrow();
+    first.resolve();
+    await settled.promise;
+    await expect(direct.invalidate()).rejects.toThrow('REMOTE_MEDIA_CACHE_CLEARED');
+    expect(snapshots).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+    second.resolve();
+    await failed;
+    expect((await results).map(item => item.status)).toEqual(['rejected', 'rejected']);
+    expect(await listCacheBlobsByLru(state.db, 'remote-media')).toEqual([]);
+    expect(clear).toHaveBeenCalledOnce();
+  } finally {
+    first.resolve();
+    second.resolve();
+    await results;
+    spy.mockRestore();
+  }
 });

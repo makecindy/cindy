@@ -1,109 +1,212 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { Redirect, useIsFocused } from 'expo-router';
-import { AppState } from 'react-native';
+import { Redirect, useIsFocused, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { useAuth } from '@/auth/AuthContext';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { getRemoteResource } from '@/device-link/remoteResources';
 import { retryRemoteSyncRead } from '@/device-link/remoteSyncTask';
+import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
-import { remoteSessionStore } from './remoteSessionStore';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
+import { isSessionDeniedError, resolveColdStartSessionDevice } from './coldStartSessionDeviceResolver';
+import { getHomeDeviceDirectoryScopeKey } from './mobileHomeListCache';
+import { rememberResolvedCompanionSession } from './companionHomeResolution';
+import { remoteSessionStore, useRemoteSessionDetail } from './remoteSessionStore';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
-import { useNewSessionCreationTask } from './newSessionCreation';
+import { useNewSessionCreationTask, usePendingHostDialogueCreation } from './newSessionCreation';
 import { SessionEntryStatus } from './SessionEntryRecovery';
 import { useCachedCompanionSession } from './useCachedCompanionSession';
+import { forgetCachedSessionHistory, useCachedSessionHistory } from './useCachedSessionHistory';
+import type { RemoteSession } from './types';
 import { forgetRemoteResource } from '@/device-link/remoteResourceCache';
 
 export const SESSION_ENTRY_LOOKUP_TIMEOUT_MS = 20_000;
-type Lookup = { key: string; status: 'loading' | 'failed' | 'missing' | 'timedOut' | 'loaded' };
+type Lookup = { key: string; status: 'loading' | 'failed' | 'missing' | 'timedOut' | 'loaded'; waitingForChange?: string };
 
-/** Use the raw mirror to recognize hidden tasks opened by an old link. */
-export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, children, ownsSessionSubscription = false }: {
+function subscribeForeground(onChange: () => void) {
+  const subscription = subscribeAppForegroundState(onChange);
+  return () => subscription.remove();
+}
+
+export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, children, renderPage, ownsSessionSubscription = false, preserveMountedCompanion = false, onBack }: {
   sessionId: string;
   deviceId?: string;
   children: ReactNode;
-  /** Only the task route owns the pipeline subscription; file routes also use this gate. */
+  renderPage?(session: RemoteSession, deviceId: string): ReactNode;
   ownsSessionSubscription?: boolean;
+  preserveMountedCompanion?: boolean;
+  onBack?: () => void;
 }) {
   const { t } = useTranslation();
   const { user, accountGeneration } = useAuth();
-  const { openLink, connectionEpoch, unsubscribe, status: relayStatus, getPresenceAvailability } = useDeviceLink();
+  const authOwner = getMobileAuthOwner();
+  const homeDeviceDirectoryScopeKey = authOwner.accountKey
+    ? getHomeDeviceDirectoryScopeKey(authOwner.accountKey)
+    : authOwner.accountId;
+  const {
+    openLink,
+    invoke,
+    readDeviceList,
+    connectionEpoch,
+    unsubscribe,
+    status: relayStatus,
+    getPresenceAvailability,
+    availabilityVersion,
+    rosterVersion,
+  } = useDeviceLink();
   const focused = useIsFocused();
-  const [foreground, setForeground] = useState(AppState.currentState === 'active');
-  useEffect(() => {
-    const subscription = AppState.addEventListener('change', state => setForeground(state === 'active'));
-    return () => subscription.remove();
-  }, []);
-  const deviceId = routeDeviceId ?? remoteSessionStore.getSessionDeviceId(sessionId) ?? '';
+  const foreground = useSyncExternalStore(subscribeForeground, getEffectiveAppState) === 'active';
+  const readStoreDeviceId = useCallback(
+    () => routeDeviceId || remoteSessionStore.getSessionDeviceId(sessionId) || '',
+    [routeDeviceId, sessionId],
+  );
+  const deviceId = useSyncExternalStore(remoteSessionStore.subscribe, readStoreDeviceId);
   const cachedCompanion = useCachedCompanionSession(deviceId, sessionId);
   const cachedRef = useRef(cachedCompanion); cachedRef.current = cachedCompanion;
   const maker = useMobileMakerTransport(deviceId);
+  const listed = useRemoteSessionDetail(deviceId, sessionId);
   const presence = getPresenceAvailability(deviceId);
-  // The creation pipeline registers this owner before navigating here. The gate
-  // owns its lifetime even when source lookup keeps the task content unmounted.
   useEffect(() => () => {
     if (!ownsSessionSubscription || !deviceId || !sessionId) return;
     void unsubscribe(`session:${sessionId}`, deviceId, ['sessions', `session:${sessionId}`]).catch(() => undefined);
   }, [deviceId, sessionId, unsubscribe, ownsSessionSubscription]);
-  // Entry only depends on this task's source. A roster refresh or another task's
-  // token update must not rerender the gate or its whole chat subtree.
   const readSource = useCallback(() => remoteSessionStore.getSessions().find(session => session.id === sessionId
-    && (!deviceId || session.deviceLinkDeviceId === deviceId))?.source, [deviceId, sessionId]);
-  const knownSource = useSyncExternalStore(remoteSessionStore.subscribe, readSource);
+    && (!deviceId
+      || session.deviceLinkDeviceId === deviceId
+      || (session.source !== 'plugin-page' && session.canonicalDeviceId === deviceId)))?.source, [deviceId, sessionId]);
+  const cachedSource = useSyncExternalStore(remoteSessionStore.subscribe, readSource);
+  const knownSource = listed?.source === 'plugin-page' ? listed.source : cachedSource;
+  const cachedHistory = useCachedSessionHistory(deviceId, sessionId, ownsSessionSubscription && knownSource === undefined);
   const task = useNewSessionCreationTask(sessionId);
-  const localCreation = task?.sessionId === sessionId && task.deviceId === deviceId
-    && (task.status === 'running' || task.status === 'create-failed') ? task : null;
-  const creationBlocked = localCreation !== null;
+  const pendingDialogueCreation = usePendingHostDialogueCreation(sessionId, deviceId);
+  const localCreation = (task?.sessionId === sessionId && task.deviceId === deviceId
+    && (task.status === 'running' || task.status === 'create-failed')) || pendingDialogueCreation;
+  const creationBlocked = localCreation;
   const [attempt, setAttempt] = useState(0);
+  const [discoveryRetry, setDiscoveryRetry] = useState(0);
+  const unresponsiveDevices = useUnresponsiveDevices();
+  const discoverySignal = deviceId ? '' : JSON.stringify([availabilityVersion ?? 0, rosterVersion ?? 0, ...unresponsiveDevices]);
   const scope = JSON.stringify([sessionId, deviceId, accountGeneration]);
-  const key = JSON.stringify([sessionId, deviceId, accountGeneration, connectionEpoch, relayStatus, presence, focused, foreground, attempt]);
+  const key = JSON.stringify([scope, connectionEpoch, relayStatus, presence, focused, foreground, attempt, discoveryRetry]);
+  const budgetKey = deviceId ? key : JSON.stringify([scope, attempt]);
+  const budgetDeadlineRef = useRef<{ budgetKey: string; deadlineAt: number } | null>(null);
   const [lookup, setLookup] = useState<Lookup | null>(null);
   const [blockedScope, setBlockedScope] = useState<string | null>(null);
-  // Reconnecting must not unmount content whose source was already confirmed for this owner.
-  const [loaded, setLoaded] = useState<{ scope: string; source: string | null } | null>(null);
+  const [loaded, setLoaded] = useState<{ scope: string; source: string | null; page?: RemoteSession } | null>(null);
+  const loadedScopeRef = useRef(loaded?.scope);
+  loadedScopeRef.current = loaded?.scope;
 
   useEffect(() => {
-    if (CINDY_MAKE_ENABLED) return;
+    if (lookup?.key === key && lookup.waitingForChange !== undefined && lookup.waitingForChange !== discoverySignal) {
+      setDiscoveryRetry(value => value + 1);
+    }
+  }, [discoverySignal, key, lookup]);
+
+  useEffect(() => {
+    if (CINDY_MAKE_ENABLED && !renderPage) return;
     if (knownSource !== undefined && blockedScope !== scope) {
-      // A mirror confirmation is as authoritative as a direct lookup. Preserve
-      // the latest source for this scope when reconnecting clears the mirror.
-      setLoaded({ scope, source: knownSource });
+      setLoaded({ scope, source: knownSource, ...(listed?.source === 'plugin-page' ? { page: listed } : {}) });
       return;
     }
-    if (creationBlocked || !focused || !foreground) return;
-    if (!sessionId || !deviceId) {
+    if (creationBlocked || !focused || !foreground) {
+      budgetDeadlineRef.current = null;
+      return;
+    }
+    if (!sessionId) {
       setLookup({ key, status: 'failed' });
       return;
     }
+    const now = Date.now();
+    const existingBudget = budgetDeadlineRef.current;
+    const deadlineAt = existingBudget?.budgetKey === budgetKey
+      ? existingBudget.deadlineAt
+      : now + SESSION_ENTRY_LOOKUP_TIMEOUT_MS;
+    budgetDeadlineRef.current = { budgetKey, deadlineAt };
+    const remainingTimeoutMs = Math.max(0, deadlineAt - now);
+    if (remainingTimeoutMs === 0) {
+      setLookup({ key, status: 'timedOut' });
+      return;
+    }
     const controller = new AbortController();
-    const cancelled = () => controller.signal.aborted;
+    const cancelled = () => controller.signal.aborted || !isMobileAuthOwnerCurrent(authOwner);
+    const forgetHistory = (targetDeviceId = deviceId) => {
+      if (targetDeviceId && authOwner.accountId === (user?.id ?? '')) {
+        forgetCachedSessionHistory(targetDeviceId, sessionId);
+      }
+    };
     setLookup({ key, status: 'loading' });
-    // This deadline only closes this read attempt; it never tears down the shared link.
     const timeout = setTimeout(() => {
       controller.abort();
       setLookup({ key, status: 'timedOut' });
-    }, SESSION_ENTRY_LOOKUP_TIMEOUT_MS);
-    // Login restoration can route a notification before DeviceLinkProvider has
-    // started. Wait for transport evidence, not an arbitrary startup delay.
-    // Presence changes also resume this lookup without a relay reconnect.
-    // Shared-task peers report link readiness instead of host presence: their
-    // first open must still run, or waiting for availability would deadlock.
-    if (relayStatus !== 'online' || (presence === false && !isSharedTaskPeer(deviceId))) {
-      return () => { controller.abort(); clearTimeout(timeout); };
+    }, remainingTimeoutMs);
+    const dispose = () => { controller.abort(); clearTimeout(timeout); };
+    if (relayStatus !== 'online' || (deviceId && presence === false && !isSharedTaskPeer(deviceId))) {
+      return dispose;
+    }
+    if (!deviceId) {
+      void resolveColdStartSessionDevice({
+        sessionId,
+        userId: user?.id ?? '',
+        scopeKey: homeDeviceDirectoryScopeKey,
+        signal: controller.signal,
+        isStale: cancelled,
+        readDeviceList,
+        getPresenceAvailability,
+        openLink,
+        invoke,
+      })
+        .then((result) => {
+          if (cancelled()) return;
+          if (result.status === 'waiting') {
+            setLookup({ key, status: 'loading', waitingForChange: discoverySignal });
+            return;
+          }
+          clearTimeout(timeout);
+          if (result.status !== 'found') {
+            setLookup({ key, status: result.status });
+            return;
+          }
+          if (revokedDevicesStore.has(result.deviceId)) {
+            setLookup({ key, status: 'failed' });
+            return;
+          }
+          const source = result.session.source ?? null;
+          if (!CINDY_MAKE_ENABLED && isCindyMakeSource(source)) {
+            forgetHistory(result.deviceId);
+            setLoaded({ scope, source });
+            return;
+          }
+          remoteSessionStore.upsertDeviceSession(result.deviceId, result.deviceName, { ...result.session, source });
+          if (!remoteSessionStore.getSessionDeviceId(sessionId)) setLookup({ key, status: 'failed' });
+        })
+        .catch(() => {
+          if (cancelled()) return;
+          clearTimeout(timeout);
+          setLookup({ key, status: 'failed' });
+        });
+      return dispose;
     }
     void retryRemoteSyncRead({ signal: controller.signal, isStale: cancelled }, async () => {
       await openLink(deviceId);
-      // Do not issue metadata reads after a late accept for an abandoned route.
       if (cancelled()) return null;
       return maker.getSession(sessionId);
     })
       .then(session => {
         if (cancelled()) return;
-        if (session?.id === sessionId) { setBlockedScope(null); setLoaded({ scope, source: session.source ?? null }); }
-        else if (cachedRef.current) {
+        if (session?.id === sessionId) {
+          if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) forgetHistory();
+          setBlockedScope(null);
+          setLoaded({ scope, source: session.source ?? null, ...(session.source === 'plugin-page' ? { page: session } : {}) });
+        }
+        else if (loadedScopeRef.current !== scope || cachedRef.current) {
           setBlockedScope(scope);
-          if (user?.id) void forgetRemoteResource(user.id, cachedRef.current.ref.id);
+          if (user?.id && cachedRef.current) void forgetRemoteResource(user.id, cachedRef.current.ref.id);
+          forgetHistory();
         }
         setLookup(session?.id === sessionId
           ? { key, status: 'loaded' }
@@ -111,36 +214,31 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
       })
       .catch(error => {
         if (cancelled()) return;
-        const code = (error as { code?: string })?.code;
-        const deniedCodes = ['NOT_FOUND', 'FORBIDDEN', 'PERMISSION_DENIED', 'ACCESS_REVOKED', 'DEVICE_REVOKED'];
-        const denied = deniedCodes.includes(code ?? '') || deniedCodes.some(value => String(error).includes(`[${value}]`));
+        const denied = isSessionDeniedError(error);
         if (denied) {
           setBlockedScope(scope);
           if (user?.id && cachedRef.current) void forgetRemoteResource(user.id, cachedRef.current.ref.id);
+          forgetHistory();
         }
         setLookup({ key, status: denied ? 'missing' : 'failed' });
       })
       .finally(() => clearTimeout(timeout));
-    return () => { controller.abort(); clearTimeout(timeout); };
-  }, [key, scope, sessionId, deviceId, knownSource, maker, openLink, creationBlocked, focused, foreground, relayStatus, presence]);
+    return dispose;
+  }, [key, budgetKey, scope, sessionId, deviceId, authOwner, homeDeviceDirectoryScopeKey, user?.id, knownSource, maker, invoke, readDeviceList, openLink, getPresenceAvailability, creationBlocked, focused, foreground, relayStatus, presence, Boolean(renderPage), listed?.source === 'plugin-page' ? listed : undefined]);
 
   const source = knownSource !== undefined ? knownSource : (
     loaded?.scope === scope ? loaded.source : undefined
   );
   if (!CINDY_MAKE_ENABLED && isCindyMakeSource(source)) return <Redirect href="/" />;
-  // Locally initiated tasks already have an optimistic message/composer. Keep
-  // that screen mounted; it also owns automatic draft recovery after failure.
-  // File routes still require confirmed remote metadata.
   if (localCreation && ownsSessionSubscription) return children;
-  // Notification routes can precede the home/session mirror on a cold launch.
-  // Mount the real chat so its history cache hydrates while metadata is checked.
-  // A raw push resourceId never grants this path: the saved device/session link must match.
-  if (ownsSessionSubscription && cachedCompanion && source === undefined && blockedScope !== scope
+  if (ownsSessionSubscription && (cachedCompanion || cachedHistory || preserveMountedCompanion) && source === undefined && blockedScope !== scope
     && !(lookup?.key === key && lookup.status === 'missing')) return children;
-  if (blockedScope === scope || (!CINDY_MAKE_ENABLED && source === undefined)) {
+  const page = listed?.source === 'plugin-page' ? listed : loaded?.scope === scope ? loaded.page : undefined;
+  if (source === 'plugin-page' && renderPage && blockedScope !== scope) return page ? renderPage(page, deviceId) : null;
+  if (blockedScope === scope || ((!CINDY_MAKE_ENABLED || renderPage) && source === undefined)) {
     const status = blockedScope === scope ? 'missing' : lookup?.key === key ? lookup.status : 'loading';
     return <SessionEntryStatus title={t('session.entry.title')}
-      copy={t(`session.entry.${status}`)} loading={status === 'loading'}>
+      copy={t(`session.entry.${status}`)} loading={status === 'loading'} resetHeader onBack={onBack}>
       {status !== 'loading' ? <MainWindowActionButton action={{
         label: t('session.entry.retry'), testID: 'session.entryRetry',
         onPress: () => setAttempt(value => value + 1),
@@ -148,4 +246,133 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
     </SessionEntryStatus>;
   }
   return children;
+}
+
+export function CompanionHomeEntryResolver({
+  deviceId,
+  deviceName,
+  botId,
+  onResolved,
+  onBack,
+}: {
+  deviceId: string;
+  deviceName: string;
+  botId: string;
+  onResolved: (sessionId: string) => void;
+  onBack?: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const { accountGeneration } = useAuth();
+  const authOwner = getMobileAuthOwner();
+  const { openLink, invoke, connectionEpoch, status: relayStatus, getPresenceAvailability } = useDeviceLink();
+  const focused = useIsFocused();
+  const router = useRouter();
+  const foreground = useSyncExternalStore(subscribeForeground, getEffectiveAppState) === 'active';
+  const cloudHome = useCloudCompanionHome(focused && foreground);
+  const onResolvedRef = useRef(onResolved);
+  onResolvedRef.current = onResolved;
+  const presence = getPresenceAvailability(deviceId);
+  const [attempt, setAttempt] = useState(0);
+  const language = i18n?.language;
+  const key = JSON.stringify([
+    deviceId, botId, accountGeneration, connectionEpoch, relayStatus, presence, focused, foreground, attempt, language ?? '',
+  ]);
+  const [lookup, setLookup] = useState<Lookup>({ key, status: 'loading' });
+
+  useEffect(() => {
+    if (!focused || !foreground) return;
+    if (!deviceId || !botId) {
+      setLookup({ key, status: 'failed' });
+      return;
+    }
+    const controller = new AbortController();
+    const cancelled = () => controller.signal.aborted || !isMobileAuthOwnerCurrent(authOwner);
+    setLookup({ key, status: 'loading' });
+    const timeout = setTimeout(() => {
+      controller.abort();
+      setLookup({ key, status: 'timedOut' });
+    }, SESSION_ENTRY_LOOKUP_TIMEOUT_MS);
+    if (relayStatus !== 'online' || (presence === false && !isSharedTaskPeer(deviceId))) {
+      return () => {
+        controller.abort();
+        clearTimeout(timeout);
+      };
+    }
+    void retryRemoteSyncRead({ signal: controller.signal, isStale: cancelled }, async () => {
+      await openLink(deviceId);
+      if (cancelled()) return null;
+      return getRemoteResource(
+        invoke,
+        { deviceId, deviceName },
+        { collectionId: 'teammates', id: botId, kind: 'bot' },
+        language,
+      );
+    })
+      .then((resource) => {
+        if (cancelled()) return;
+        const stage = (resource?.blocks?.find(
+          (block) => block.id === 'invitation' && block.primitive === 'status',
+        )?.data as { stage?: string } | undefined)?.stage;
+        if (stage && stage !== 'ready') {
+          router.replace({
+            pathname: '/resources/[collectionId]/[resourceId]',
+            params: { collectionId: 'teammates', resourceId: botId, resourceKind: 'bot', deviceId, deviceName },
+          });
+          return;
+        }
+        const target = resource?.links.find((link) => link.rel === 'conversation')?.target;
+        const canonicalSessionId = target?.kind === 'session' && target.sessionId ? target.sessionId : null;
+        if (!canonicalSessionId) {
+          setLookup({ key, status: 'missing' });
+          return;
+        }
+        rememberResolvedCompanionSession(canonicalSessionId, { deviceId, deviceName, botId });
+        onResolvedRef.current(canonicalSessionId);
+      })
+      .catch((error) => {
+        if (cancelled()) return;
+        const code = (error as { code?: string })?.code;
+        const missingCodes = [
+          'CHANNEL_NOT_ALLOWED',
+          'NOT_FOUND',
+          'FORBIDDEN',
+          'PERMISSION_DENIED',
+          'ACCESS_REVOKED',
+          'DEVICE_REVOKED',
+        ];
+        const missing = missingCodes.includes(code ?? '')
+          || missingCodes.some((value) => String(error).includes(`[${value}]`));
+        setLookup({ key, status: missing ? 'missing' : 'failed' });
+      })
+      .finally(() => clearTimeout(timeout));
+    return () => {
+      controller.abort();
+      clearTimeout(timeout);
+    };
+  }, [attempt, authOwner, botId, connectionEpoch, deviceId, deviceName, focused, foreground, invoke, key, language, openLink, presence, relayStatus, router]);
+
+  const status = lookup.key === key ? lookup.status : 'loading';
+  return (
+    <SessionEntryStatus
+      title={t('session.entry.title')}
+      copy={t(`session.entry.${status}`)}
+      loading={status === 'loading'}
+      resetHeader
+      onBack={onBack}
+    >
+      {status !== 'loading' ? (
+        <MainWindowActionButton
+          action={{
+            label: t('session.entry.retry'),
+            testID: 'session.entryRetry',
+            onPress: () => {
+              void cloudHome.refresh();
+              setAttempt((value) => value + 1);
+            },
+          }}
+          numberOfLines={0}
+        />
+      ) : null}
+    </SessionEntryStatus>
+  );
 }

@@ -7,7 +7,8 @@
   "minCindyVersion": "0.1.122-beta",
   "kind": "chip",
   "entry": "main.js",
-  "whenToUse": "用户要查看交互页面、文件或后端能力时，调用 open_showcase；旧卡片由 legacy_cards / image_card 展示。",
+  "description": "在对话里试用表单和文件导入，配置后端后还可向其上传文件。",
+  "whenToUse": "用户想体验交互表单、文件导入与上传、后端连接或旧版聊天卡片示例时",
   "pick": true,
   "library": true,
   "fs": true,
@@ -41,7 +42,7 @@
   "tools": [
     {
       "name": "open_showcase",
-      "description": "打开能力全集页面",
+      "description": "打开交互示例页，展示表单、文件和后端连接演示。查看旧版卡片用 legacy_cards 或 image_card。",
       "parameters": {
         "type": "object",
         "additionalProperties": true
@@ -77,7 +78,7 @@
     },
     {
       "name": "file_action",
-      "description": "文件选择与分片导入",
+      "description": "选择文件或分片导入，写入媒体库或作品库，返回文件引用。",
       "parameters": {
         "type": "object",
         "additionalProperties": true
@@ -85,7 +86,7 @@
     },
     {
       "name": "download_file",
-      "description": "下载附件到作品库",
+      "description": "从 api.example.com 下载示例附件，写入作品库 downloads/backend.txt 并返回摘要。",
       "parameters": {
         "type": "object",
         "additionalProperties": true
@@ -93,7 +94,7 @@
     },
     {
       "name": "upload_file",
-      "description": "上传本地处理结果、图片或所选目录",
+      "description": "将本地生成的文本、图片或所选目录上传到 api.example.com，返回响应摘要。",
       "parameters": {
         "type": "object",
         "additionalProperties": true
@@ -109,7 +110,7 @@
     },
     {
       "name": "write_task",
-      "description": "在任务工作目录写一个演示文件",
+      "description": "将示例文字写入任务工作目录的 tmp/ui-showcase-page.txt，返回写入结果。",
       "parameters": {
         "type": "object",
         "additionalProperties": true
@@ -149,7 +150,7 @@
     },
     {
       "name": "network_probe",
-      "description": "普通联网与 401 对照，仅页面可用",
+      "description": "向 api.example.com 请求示例报告或测试授权失败，返回响应摘要，仅页面可用。",
       "parameters": {
         "type": "object",
         "additionalProperties": true
