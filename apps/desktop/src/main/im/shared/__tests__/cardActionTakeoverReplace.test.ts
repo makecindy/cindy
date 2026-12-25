@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => ({
   isSessionInTurn: vi.fn(() => false),
   cancelPendingAgentSwitchForSession: vi.fn(),
   listPluginEngineViews: vi.fn<() => Array<Record<string, unknown>>>(() => []),
+  listPluginEngineViewsForAdmission: vi.fn<(providerId?: string | null) => Promise<Array<Record<string, unknown>>>>(async () => []),
   withSendToSessionLock: vi.fn(async (_sessionId: string, task: () => Promise<unknown>) => task()),
   userDataDir: process.env.TMPDIR ?? process.env.TEMP ?? '/tmp',
 }));
@@ -134,6 +135,7 @@ bindImRuntimeFixture({
   maker: getMaker,
   getTaskDefaults: register => mocks.getDesktopCcPrefs(register) ?? undefined,
   listPluginEngineViews: mocks.listPluginEngineViews as never,
+  listPluginEngineViewsForAdmission: mocks.listPluginEngineViewsForAdmission as never,
   sessionControl: control,
   resolveLenientSessionRoute: (...args) => resolveLenientSessionRoute(...args),
   resolveNewTaskDefaultModelRoute: (...args) => resolveNewTaskDefaultModelRoute(...args),
@@ -1340,7 +1342,7 @@ describe('ACP 插件引擎 IM 卡片模型准入与权限模式 (PR #12927 P2 �
     });
     const live = { agentKind: 'acp', setModel: vi.fn(async () => {}), setEffort: vi.fn(async () => {}) };
     (turnRunner.getMakerSessionById as ReturnType<typeof vi.fn>).mockReturnValue(live);
-    mocks.listPluginEngineViews.mockReturnValue([
+    mocks.listPluginEngineViewsForAdmission.mockResolvedValue([
       {
         key: '_ns__local__agy-acp:agy',
         providerId: PLUGIN_PROVIDER,
@@ -1376,6 +1378,7 @@ describe('ACP 插件引擎 IM 卡片模型准入与权限模式 (PR #12927 P2 �
       },
     } as unknown as IMCardActionEvent);
 
+    expect(mocks.listPluginEngineViewsForAdmission).toHaveBeenCalledWith(PLUGIN_PROVIDER);
     expect(mocks.updateModelEffort).not.toHaveBeenCalled();
     expect(live.setModel).not.toHaveBeenCalled();
     expect(mocks.markManualOverride).not.toHaveBeenCalled();

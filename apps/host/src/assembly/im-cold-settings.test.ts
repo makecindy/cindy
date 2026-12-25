@@ -18,6 +18,12 @@ import {
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { addBotImConnectionRecord, readBotImConnection, updateBotImConnectionRecord } from '../../../desktop/src/main/im/shared/botImConnectionStore.ts';
 import { companionLaneRouteKey } from '../../../desktop/src/main/im/shared/imBotBindingRoute.ts';
+import type { IMMessageEvent } from '@cindy/im';
+import { imChatSettingsFile, readImChatSettings } from '../../../desktop/src/main/im/shared/chatSettingsStore.ts';
+import { imChatSource, type ImChatSource } from '../../../desktop/src/main/im/shared/chatSources.ts';
+import { createPersonalGuestGate } from '../../../desktop/src/main/im/shared/guestGate.ts';
+import { registerHostImChatSource } from '../agent/imChatSettingsCore.ts';
+import { acquireRegionalImHandoff } from '../agent/wave4/imAccountBoundaryOwners.ts';
 import { readTelegramBehavior, readTelegramPersona } from '../../../desktop/src/main/im/telegram/behaviorStore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
@@ -622,7 +628,7 @@ async function seedTeammateConnectionWithLanes(db: NonNullable<ReturnType<typeof
   return { botId, connection, dmId, groupId, guestId };
 }
 
-test('im-cold-settings manifest and all 8 IPC channels work end-to-end over real HTTP/SSE IPC', async context => {
+test('im-cold-settings manifest and IPC channels work end-to-end over real HTTP/SSE IPC', async context => {
   const f = await createFixture(context, { telegramConnected: true });
 
   const manifestRes = await fetch(`${f.baseUrl}/control/ipc-manifest`, {
@@ -995,4 +1001,224 @@ test('botImConnection:reset-lane enforces real session lock concurrent routing a
   const retiredRes = await resetting;
   assert.equal(retiredRes.body.ok, false);
   assert.equal(f.restartEvents.filter(event => event.step === 'onSessionClosed').length, 0);
+});
+
+const CHAT_ROUTE = { agentKind: 'claude-code', model: 'claude-sonnet-4-6', providerId: null, agentDeviceId: null, effort: 'high' };
+const CHATS = { feishu: 'oc_alpha', telegram: '-100777', discord: '111/222', dingtalk: 'cidAlpha', wecom: 'wrAlpha' } as const;
+type ChatChannel = keyof typeof CHATS;
+
+function chatSource(channel: ChatChannel, extra: Partial<ImChatSource> = {}): ImChatSource {
+  const chatId = CHATS[channel];
+  return {
+    botId: () => `bot_${channel}`,
+    connected: () => true,
+    known: async () => [{ chatId, name: `${channel} group`, avatarUrl: null, kind: channel === 'discord' ? 'channel' : 'group' }],
+    ...extra,
+  };
+}
+
+function fileBytes(channel: ChatChannel): string | null {
+  const file = imChatSettingsFile(channel);
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+}
+
+async function activeRegionalClaim(context: TestContext, profile: string) {
+  const claim = await acquireRegionalImHandoff({
+    profileDir: profile, owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal, drain: async () => {},
+  });
+  claim.markActive();
+  context.after(() => claim.release());
+  return claim;
+}
+
+test('Host lists, saves and reads back chat settings on all five channels and refuses regional ones without a claim', async context => {
+  const f = await createFixture(context);
+  for (const channel of Object.keys(CHATS) as ChatChannel[]) {
+    context.after(registerHostImChatSource(channel, chatSource(channel), () => {}));
+  }
+  for (const channel of ['wecom', 'dingtalk'] as const) {
+    const refused = await f.primaryDoc.call('maker:im-chat-settings:list', [channel, { refresh: false, summary: false }]);
+    assert.equal(refused.body.error?.code, 'PRECONDITION_FAILED');
+    assert.match(refused.body.error?.message ?? '', /IM_REGIONAL_HANDOVER_REQUIRED/);
+    const write = await f.primaryDoc.call('maker:im-chat-settings:set', [channel, CHATS[channel], { members: true }, null]);
+    assert.match(write.body.error?.message ?? '', /IM_REGIONAL_HANDOVER_REQUIRED/);
+    assert.equal(fileBytes(channel), null);
+  }
+  await activeRegionalClaim(context, f.profile);
+  for (const channel of Object.keys(CHATS) as ChatChannel[]) {
+    const chatId = CHATS[channel];
+    const listed = await f.primaryDoc.call('maker:im-chat-settings:list', [channel, { refresh: true, summary: false }]);
+    assert.equal(listed.status, 200, channel);
+    const list = listed.body.result as { channel: string; connected: boolean; chats: Array<{ chatId: string; route: unknown; permissionMode: string | null }> };
+    assert.equal(list.channel, channel);
+    assert.equal(list.connected, true);
+    assert.deepEqual(list.chats.map(chat => chat.chatId), ['@dm', chatId]);
+    const saved = await f.primaryDoc.call('maker:im-chat-settings:set', [channel, chatId, { route: CHAT_ROUTE, permissionMode: 'plan' }, `${channel} name`]);
+    assert.equal(saved.status, 200, channel);
+    assert.deepEqual((saved.body.result as { route: unknown }).route, CHAT_ROUTE);
+    const reread = await f.primaryDoc.call('maker:im-chat-settings:list', [channel, { refresh: false, summary: true }]);
+    const chat = (reread.body.result as typeof list).chats.find(item => item.chatId === chatId)!;
+    assert.deepEqual(chat.route, CHAT_ROUTE);
+    assert.equal(chat.permissionMode, 'plan');
+    assert.equal(readImChatSettings(channel, `bot_${channel}`, chatId)?.permissionMode, 'plan');
+  }
+  const invalid = await f.primaryDoc.call('maker:im-chat-settings:set', ['telegram', 'oc_wrong', {}, null]);
+  assert.equal(invalid.body.error?.code, 'INVALID_PARAMS');
+});
+
+test('Feishu quoted video setting round-trips over Host without changing guest access', async context => {
+  const f = await createFixture(context);
+  context.after(registerHostImChatSource('feishu', chatSource('feishu'), () => {}));
+  const patch = ['feishu', CHATS.feishu, { receiveTopicVideos: true }, null];
+  const refused = await f.primaryDoc.call('maker:im-chat-settings:set', patch);
+  assert.equal(refused.body.error?.code, 'INVALID_PARAMS');
+  const saved = await f.primaryDoc.call('maker:im-chat-settings:set:v2', patch);
+  assert.equal(saved.status, 200);
+  assert.equal((saved.body.result as { receiveTopicVideos: boolean }).receiveTopicVideos, true);
+  const opts = ['feishu', { refresh: false, summary: false }];
+  const oldList = await f.primaryDoc.call('maker:im-chat-settings:list', opts);
+  assert.equal(oldList.status, 200);
+  assert.ok((oldList.body.result as { chats: object[] }).chats.every(chat => !('receiveTopicVideos' in chat)));
+  const oldSet = await f.primaryDoc.call('maker:im-chat-settings:set', ['feishu', CHATS.feishu, { memberLimit: 30 }, null]);
+  const oldResume = await f.primaryDoc.call('maker:im-chat-settings:resume-members', ['feishu', CHATS.feishu, null]);
+  for (const response of [oldSet, oldResume]) {
+    assert.equal(response.status, 200);
+    assert.equal('receiveTopicVideos' in (response.body.result as object), false);
+  }
+  const resumed = await f.primaryDoc.call('maker:im-chat-settings:resume-members:v2', ['feishu', CHATS.feishu, null]);
+  assert.equal((resumed.body.result as { receiveTopicVideos: boolean }).receiveTopicVideos, true);
+  const list = await f.primaryDoc.call('maker:im-chat-settings:list:v2', opts);
+  const group = (list.body.result as { chats: { chatId: string; receiveTopicVideos?: boolean; members: boolean }[] }).chats
+    .find(chat => chat.chatId === CHATS.feishu);
+  assert.equal(group?.receiveTopicVideos, true);
+  assert.equal(group?.members, false);
+});
+
+test('resuming members on Host resets the guest streak counted by the Host guest gate', async context => {
+  const f = await createFixture(context);
+  context.after(registerHostImChatSource('feishu', chatSource('feishu'), () => {}));
+  const members = await f.primaryDoc.call('maker:im-chat-settings:set', ['feishu', CHATS.feishu, { members: true }, null]);
+  assert.equal(members.status, 200);
+  const gate = createPersonalGuestGate('feishu', () => 'paused');
+  const guest = (): IMMessageEvent => ({
+    channelName: 'feishu', senderId: `g/${CHATS.feishu}`, chatId: CHATS.feishu, contextId: 'bot_feishu',
+    messageId: `om_${randomUUID()}`, text: 'question', speaker: { id: 'ou_guest', name: '', isOwner: false },
+    attachments: [], unsupported: [],
+  });
+  const notify = async () => {};
+  for (let i = 0; i < 9; i += 1) assert.equal(await gate.admit(guest(), notify), true);
+  const resumed = await f.primaryDoc.call('maker:im-chat-settings:resume-members', ['feishu', CHATS.feishu, null]);
+  assert.equal(resumed.status, 200);
+  assert.deepEqual([(resumed.body.result as { members: boolean }).members, (resumed.body.result as { membersPaused: boolean }).membersPaused], [true, false]);
+  for (let i = 0; i < 9; i += 1) assert.equal(await gate.admit(guest(), notify), true);
+  assert.equal(readImChatSettings('feishu', 'bot_feishu', CHATS.feishu)?.membersPaused, false);
+  assert.equal(await gate.admit(guest(), notify), true);
+  assert.equal(readImChatSettings('feishu', 'bot_feishu', CHATS.feishu)?.membersPaused, true);
+  const again = await f.primaryDoc.call('maker:im-chat-settings:resume-members', ['feishu', CHATS.feishu, null]);
+  assert.equal((again.body.result as { membersPaused: boolean }).membersPaused, false);
+  assert.equal(readImChatSettings('feishu', 'bot_feishu', CHATS.feishu)?.membersPaused, false);
+
+  const raised = await f.primaryDoc.call('maker:im-chat-settings:set', ['feishu', CHATS.feishu, { memberLimit: 30 }, null]);
+  assert.equal((raised.body.result as { memberLimit: number }).memberLimit, 30);
+  for (let i = 0; i < 30; i += 1) assert.equal(await gate.admit(guest(), notify), true);
+  assert.equal(await gate.admit(guest(), notify), false);
+  const rejected = await f.primaryDoc.call('maker:im-chat-settings:set', ['feishu', CHATS.feishu, { memberLimit: 11 }, null]);
+  assert.equal(rejected.body.error?.code, 'INVALID_PARAMS');
+});
+
+test('a chat settings write refuses when the writer is lost just before the file write and leaves the file untouched', async context => {
+  const f = await createFixture(context);
+  let holdDuringPlatformWrite = false;
+  context.after(registerHostImChatSource('telegram', chatSource('telegram', {
+    members: {
+      get: () => false,
+      set() {
+        if (holdDuringPlatformWrite) f.setHold(true);
+        return true;
+      },
+    },
+  }), () => {}));
+  const seeded = await f.primaryDoc.call('maker:im-chat-settings:set', ['telegram', CHATS.telegram, { permissionMode: 'auto' }, null]);
+  assert.equal(seeded.status, 200);
+  const before = fileBytes('telegram');
+  assert.ok(before);
+  holdDuringPlatformWrite = true;
+  const lost = await f.primaryDoc.call('maker:im-chat-settings:set', ['telegram', CHATS.telegram, { members: true, route: CHAT_ROUTE }, null]);
+  f.setHold(false);
+  holdDuringPlatformWrite = false;
+  assert.equal(lost.body.ok, false);
+  assert.equal(fileBytes('telegram'), before);
+
+  const claim = await activeRegionalClaim(context, f.profile);
+  let botIdCalls = 0;
+  let releaseClaimOnRecheck = false;
+  context.after(registerHostImChatSource('dingtalk', chatSource('dingtalk', {
+    botId() {
+      botIdCalls += 1;
+      if (releaseClaimOnRecheck && botIdCalls === 2) claim.release();
+      return 'bot_dingtalk';
+    },
+  }), () => {}));
+  const dingBefore = fileBytes('dingtalk');
+  releaseClaimOnRecheck = true;
+  const regionalLost = await f.primaryDoc.call('maker:im-chat-settings:set', ['dingtalk', CHATS.dingtalk, { members: true }, null]);
+  assert.match(regionalLost.body.error?.message ?? '', /IM_REGIONAL_HANDOVER_REQUIRED/);
+  assert.equal(botIdCalls, 2);
+  assert.equal(fileBytes('dingtalk'), dingBefore);
+});
+
+test('Host lists existing IM tasks, makes the chosen ones follow the default again, and refuses while held', async context => {
+  const f = await createFixture(context);
+  const db = f.currentOwner.client.drizzle;
+  const now = Date.now();
+  const pickedByHand = JSON.stringify({ v: 1, fp: null, route: null, manual: true });
+  for (const id of ['task-a', 'task-b']) {
+    await db.insert(sessions).values({
+      id, title: id, workingDir: '/tmp/im', workspaceKind: 'dialogue', agentKind: 'claude-code', model: 'claude-sonnet-4-6',
+      status: 'active', source: 'telegram', imDefaultRoute: pickedByHand, createdAt: now, updatedAt: now,
+    });
+  }
+  type View = { tasks: Array<{ sessionId: string; workspace: string | null; followsDefault: boolean }>; changed?: number };
+  const follows = (view: unknown) => Object.fromEntries((view as View).tasks.map(task => [task.sessionId, task.followsDefault]));
+
+  const listed = await f.primaryDoc.call('maker:im-existing-tasks:list', []);
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.deepEqual(follows(listed.body.result), { 'task-a': false, 'task-b': false });
+  assert.deepEqual((listed.body.result as View).tasks.map(task => task.workspace), ['chat', 'chat']);
+
+  f.setHold(true);
+  const held = await f.primaryDoc.call('maker:im-existing-tasks:follow-default', [{ sessionIds: ['task-a'] }]);
+  f.setHold(false);
+  assert.equal(held.body.ok, false);
+  assert.deepEqual(follows((await f.primaryDoc.call('maker:im-existing-tasks:list', [])).body.result), { 'task-a': false, 'task-b': false });
+
+  const followed = await f.primaryDoc.call('maker:im-existing-tasks:follow-default', [{ sessionIds: ['task-a'] }]);
+  assert.equal(followed.status, 200, JSON.stringify(followed.body));
+  assert.equal((followed.body.result as View).changed, 1);
+  assert.deepEqual(follows(followed.body.result), { 'task-a': true, 'task-b': false });
+
+  const invalid = await f.primaryDoc.call('maker:im-existing-tasks:follow-default', [{ sessionIds: [] }]);
+  assert.equal(invalid.body.error?.code, 'INVALID_PARAMS');
+});
+
+test('Host chat sources are withdrawn by reference and a retired source refuses the call', async context => {
+  const f = await createFixture(context);
+  let live = true;
+  const older = registerHostImChatSource('discord', chatSource('discord'), () => { if (!live) throw new Error('retired'); });
+  const before = await f.primaryDoc.call('maker:im-chat-settings:list', ['discord', { refresh: false, summary: true }]);
+  assert.equal(before.status, 200);
+  live = false;
+  const retired = await f.primaryDoc.call('maker:im-chat-settings:set', ['discord', CHATS.discord, { permissionMode: 'plan' }, null]);
+  assert.equal(retired.body.error?.code, 'PRECONDITION_FAILED');
+  assert.equal(fileBytes('discord'), null);
+  const newer = chatSource('discord');
+  const releaseNewer = registerHostImChatSource('discord', newer, () => {});
+  older();
+  assert.equal(imChatSource('discord'), newer);
+  const served = await f.primaryDoc.call('maker:im-chat-settings:set', ['discord', CHATS.discord, { permissionMode: 'plan' }, null]);
+  assert.equal(served.status, 200);
+  releaseNewer();
+  assert.equal(imChatSource('discord'), null);
+  const gone = await f.primaryDoc.call('maker:im-chat-settings:list', ['discord', { refresh: false, summary: true }]);
+  assert.equal(gone.body.error?.code, 'PRECONDITION_FAILED');
 });

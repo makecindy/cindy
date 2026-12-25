@@ -3,10 +3,10 @@ import { PLUGIN_REPLY_NO_REPLY } from '@cindy/maker-shared/message-source';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 
 import { observeHookTurn } from '../hook-control/turnObserver.js';
-import { channelGuestForceConfirmToolCall } from '../im/shared/channelToolPolicy.js';
 import { readImRuntimePorts } from '../im/shared/runtimePorts.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
+import { resolvePeerInboxTurnPermissionPolicy } from '../policy/executionPolicyBridgeCore.js';
 
 const log = createLogger('peer-inbox-turn');
 
@@ -44,13 +44,7 @@ export function bindPeerInboxTurnOutcome(sink: OutcomeSink): () => void {
 }
 
 export function createPeerInboxTurnPermissionPolicy(messageId: string): TurnPermissionPolicy {
-  return {
-    origin: { kind: 'im', channel: 'cindy', taskId: messageId },
-    autoReviewContext: { requesterAuthority: 'guest', source: 'direct' },
-    confirmationSurface: 'desktop',
-    confirmationTimeoutMs: 30 * 60_000,
-    forceConfirmToolCall: channelGuestForceConfirmToolCall,
-  };
+  return resolvePeerInboxTurnPermissionPolicy(messageId);
 }
 
 export function peerInboxOutcomeFromFinalText(final: string): PeerInboxTurnOutcome {

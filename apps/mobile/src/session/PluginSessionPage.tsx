@@ -82,6 +82,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
   const managePlugin = useCallback(() => push('/plugins'), [push]);
   const [ready, setReady] = useState(false);
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
+  const [pageForeground, setPageForeground] = useState(AppState.currentState !== 'background');
   const { status, connectionEpoch, getPresenceAvailability, subscribe, unsubscribe } = useDeviceLink(deviceId);
   const maker = useMobileMakerTransport(deviceId);
   const shared = isSharedTaskPeer(deviceId);
@@ -91,6 +92,13 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
   useSharedTaskAccess(deviceId, session.id, foreground);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => setForeground(state === 'active'));
+    return () => subscription.remove();
+  }, []);
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'inactive') return;
+      setPageForeground(state !== 'background');
+    });
     return () => subscription.remove();
   }, []);
   useEffect(() => {
@@ -175,7 +183,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
       </HomeHeaderGlassButton>
     )} />
     {online
-      ? <McpAppCard pageSession key={connectionEpoch} active={focused && foreground} onPageReady={setReady}
+      ? <McpAppCard pageSession key={connectionEpoch} active={focused && pageForeground} onPageReady={setReady}
           onManagePlugin={shared ? undefined : managePlugin}
           title={session.pluginSession?.name ?? session.title} sessionId={session.id} deviceId={deviceId} clientId="session-page" />
       : <SessionEntryStatus title={session.title} copy={t('mcpApps.sessionOffline')} onBack={back} />}

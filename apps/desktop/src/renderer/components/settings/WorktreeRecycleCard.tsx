@@ -85,6 +85,8 @@ export function WorktreeRecycleCard() {
     customized: false,
   });
   const [overview, setOverview] = useState<WorktreeStorageOverviewResponse | null>(null);
+  const [showsLaterBatch, setShowsLaterBatch] = useState(false);
+  const [overviewFailed, setOverviewFailed] = useState(false);
   const [cleaningRepo, setCleaningRepo] = useState<string | null>(null);
   const overviewBusy = useRef(false);
   const viewRef = useRef<{ id: string; project?: string; cursor?: string } | null>(null);
@@ -124,10 +126,17 @@ export function WorktreeRecycleCard() {
           ? readWorktreeOverview(refreshSizes, false, view.id, view.project, { cursor: nextCursor ?? view.cursor, forceRefresh: refreshSizes }).then((nextOverview) => {
               if (nextOverview && mountedRef.current && viewRef.current === view && isDataOwnerGenerationCurrent(owner)) {
                 if (nextCursor) view.cursor = nextCursor;
-                else worktreeRecycleOverviewCache.set(overviewCacheKey(view.project), { overview: nextOverview }, owner);
+                if (view.cursor === undefined) worktreeRecycleOverviewCache.set(overviewCacheKey(view.project), { overview: nextOverview }, owner);
+                setShowsLaterBatch(view.cursor !== undefined);
                 setOverview(nextOverview);
+                setOverviewFailed(false);
               }
-            }).catch(() => undefined)
+            }).catch(() => {
+              if (!nextCursor && mountedRef.current && viewRef.current === view && isDataOwnerGenerationCurrent(owner)) {
+                setOverview(null);
+                setOverviewFailed(true);
+              }
+            })
           : Promise.resolve();
       await Promise.all([refreshPolicy(), overviewPromise]);
     } finally {
@@ -141,6 +150,8 @@ export function WorktreeRecycleCard() {
   }, [refreshPolicy]);
   useEffect(() => {
     if (!visible || (projectsLoading && !project)) return;
+    setShowsLaterBatch(false);
+    setOverviewFailed(false);
     if (!project && window.electronAPI?.worktreeStorageOverviewV3) {
       setOverview(null);
       void refreshPolicy();
@@ -502,6 +513,11 @@ export function WorktreeRecycleCard() {
   const totalSafeCount = overview ? overview.repos.reduce((sum, r) => sum + r.safeCount, 0) : 0;
   const hasUnavailableWorktrees = (overview?.unavailableCount ?? 0) > 0;
   const scopedOverview = Boolean(project || overview?.repos.some(repo => repo.candidateCount !== undefined));
+  const incompleteScopedOverview = scopedOverview && overview !== null && (
+    showsLaterBatch || overview.probesPending === true || overview.repos.some(repo =>
+      repo.candidateCount === undefined || repo.candidateCount !== repo.activeCount || !!repo.nextCursor || repo.retryLater === true,
+    )
+  );
   const hasGovernanceApi =
     typeof window.electronAPI?.worktreeGetAutoCleanupPolicy === 'function' ||
     typeof window.electronAPI?.worktreeStorageOverview === 'function';
@@ -585,7 +601,7 @@ export function WorktreeRecycleCard() {
                 </div>
                 <p className="mt-1 text-12 leading-[1.4] tabular-nums text-[var(--text-secondary)]">
                   {overview === null
-                    ? t('settings.worktreeStorage.overviewNotScanned')
+                    ? t(overviewFailed ? 'settings.worktreeStorage.overviewIncomplete' : 'settings.worktreeStorage.overviewNotScanned')
                     : totalIdleCount > 0
                       ? t('settings.worktreeStorage.overviewSummary', {
                           count: totalIdleCount,
@@ -595,9 +611,9 @@ export function WorktreeRecycleCard() {
                           safeSize: overview.safeReclaimableBytes > 0 || (!scopedOverview && totalSafeCount === 0)
                             ? formatBytes(overview.safeReclaimableBytes) : t('ccAgent.worktreeStorage.notMeasured'),
                         })
-                      : hasUnavailableWorktrees
+                      : hasUnavailableWorktrees || incompleteScopedOverview
                         ? t('settings.worktreeStorage.overviewIncomplete')
-                        : t(scopedOverview ? 'settings.worktreeStorage.overviewIncomplete' : 'settings.worktreeStorage.overviewEmpty')}
+                        : t('settings.worktreeStorage.overviewEmpty')}
                 </p>
                 {overview?.repos[0]?.retryLater && <p role="status" className="mt-0.5 text-11 text-[var(--text-secondary)]">
                   {t('ccAgent.worktreeStorage.retryScanLater')}

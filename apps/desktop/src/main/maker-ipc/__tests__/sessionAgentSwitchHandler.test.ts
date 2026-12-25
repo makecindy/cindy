@@ -9,6 +9,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   applyPendingAgentSwitchIfIdle,
   applySetModelThenCancelAgentSwitchIntent,
+  capturePendingAgentSwitchForClear,
+  clearPendingAgentSwitchIfUnchanged,
   createPendingAgentSwitchRegistry,
   performSessionAgentSwitch,
   prepareCleanSafetyRebuildForSession,
@@ -20,6 +22,7 @@ import {
   type MakerSessionAgentSwitchHandlerDeps,
   type PendingAgentSwitchIntent,
 } from '../sessionAgentSwitchHandler';
+import { rebuildAndClearPendingSwitch, restartBotRuntime } from '../botRuntimeRestart';
 import { createAgentHandoffPendingRegistry, prependHandoffToUserMessage } from '../agentHandoff';
 import { MAKER_INVOKE } from '../channels';
 import { remoteAgentLinkError } from '../../remote-agent/controller/runClient';
@@ -1727,6 +1730,13 @@ describe('same-engine selection at send', () => {
     return { deps, pending, apply, calls, row: () => row };
   }
 
+  it('returns the pending revision when a same-engine selection is staged', async () => {
+    const h = selectionHarness();
+    const result = await performSessionAgentSwitch(h.deps, { ...validParams, model: 'gpt-5.6-sol' });
+    expect(result).toMatchObject({ switched: false, deferred: true, pendingSwitchRevision: 1 });
+    expect(h.pending.revision?.('s1')).toBe(1);
+  });
+
   function sharedSelectionHarness(sessionId = 's1') {
     const h = selectionHarness();
     let current = true;
@@ -1928,6 +1938,265 @@ describe('same-engine selection at send', () => {
     expect(h.pending.get('s1')).toBeUndefined();
   });
 
+  it('holds a rejected selection after unknown context usage without retrying the same apply', async () => {
+    const h = selectionHarness();
+    h.pending.set('s1', {
+      sameAgentSelection: true, targetAgentKind: 'pi', model: 'a', providerId: 'B',
+    });
+    h.apply.mockRejectedValueOnce(Object.assign(
+      new Error('current context usage is unknown'),
+      { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' },
+    ));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+    expect(h.pending.get('s1')).toMatchObject({
+      requiresModelReselection: true,
+      reselectionFailureCode: 'MODEL_CONTEXT_USAGE_UNKNOWN',
+    });
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+    expect(h.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears a stale failed pending choice during restart so a new selection can apply', async () => {
+    const choices = testModelChoiceStore(() => 'owner-1');
+    const pending = createPendingAgentSwitchRegistry(choices);
+    const h = selectionHarness();
+    const baseGetRow = h.deps.getSessionRow;
+    h.deps.getSessionRow = async (id) => {
+      const currentRow = await baseGetRow(id);
+      return currentRow ? { ...currentRow, agentKind: 'pi', agentDeviceId: null, remoteHostId: null } : null;
+    };
+    h.deps.pendingSwitches = pending;
+    const onPendingCleared = vi.fn();
+    const onClosed = vi.fn();
+    const prepareNativeSessionRecovery = vi.fn(async (_id: string) => {});
+    const restart = () => restartBotRuntime('s1', () => {}, {
+      stopInput: () => {},
+      withSessionLock: (_id, run) => run(),
+      rebuild: (id, assertCurrent) => rebuildAndClearPendingSwitch(id, assertCurrent, {
+        capturePending: (targetId) => capturePendingAgentSwitchForClear(pending, targetId),
+        prepareRebuild: (targetId, assertCanCommit) => {
+          assertCanCommit();
+          return prepareNativeSessionRecovery(targetId);
+        },
+        clearPendingIfUnchanged: (targetId, captured) =>
+          clearPendingAgentSwitchIfUnchanged(pending, targetId, captured),
+        onPendingCleared,
+      }),
+      onClosed,
+    });
+
+    await pending.set('s1', {
+      sameAgentSelection: true,
+      targetAgentKind: 'pi',
+      model: 'small-a',
+      providerId: 'B',
+      targetAgentDeviceId: null,
+      rememberLocalSelection: true,
+    });
+    h.apply.mockRejectedValueOnce(Object.assign(
+      new Error('current context usage is unknown'),
+      { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' },
+    ));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+    expect(pending.get('s1')?.requiresModelReselection).toBe(true);
+    expect((await choices.read('s1'))?.choice.kind).toBe('manual');
+
+    const captured = pending.get('s1');
+    const saved = await choices.read('s1');
+    prepareNativeSessionRecovery.mockRejectedValueOnce(new Error('rebuild failed'));
+    await expect(restart()).rejects.toThrow('rebuild failed');
+    expect(pending.get('s1')).toBe(captured);
+    expect(await choices.read('s1')).toEqual(saved);
+    expect(onPendingCleared).not.toHaveBeenCalled();
+    expect(onClosed).not.toHaveBeenCalled();
+
+    await restart();
+    expect(prepareNativeSessionRecovery).toHaveBeenCalledTimes(2);
+    expect(onPendingCleared).toHaveBeenCalledTimes(1);
+    expect(onPendingCleared).toHaveBeenCalledWith('s1');
+    expect(onClosed).toHaveBeenCalledTimes(1);
+    expect(pending.get('s1')).toBeUndefined();
+    expect(await choices.read('s1')).toBeNull();
+
+    await pending.set('s1', {
+      sameAgentSelection: true,
+      targetAgentKind: 'pi',
+      model: 'small-b',
+      providerId: 'B',
+      targetAgentDeviceId: null,
+      rememberLocalSelection: true,
+    });
+    await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+    expect(h.apply).toHaveBeenCalledTimes(2);
+    expect(h.row()).toMatchObject({ model: 'small-b', providerId: 'B' });
+    expect(pending.get('s1')).toBeUndefined();
+  });
+
+  it('fails restart when clearing a stale persisted choice throws and succeeds once retry clears it', async () => {
+    const baseChoices = testModelChoiceStore(() => 'owner-1');
+    let failClear = true;
+    const choices = {
+      ...baseChoices,
+      clear: vi.fn(async (sessionId: string, expected: string) => {
+        if (failClear) throw new Error('disk write failed');
+        return baseChoices.clear(sessionId, expected);
+      }),
+    };
+    const pending = createPendingAgentSwitchRegistry(choices);
+    const h = selectionHarness();
+    const baseGetRow = h.deps.getSessionRow;
+    h.deps.getSessionRow = async (id) => {
+      const currentRow = await baseGetRow(id);
+      return currentRow ? { ...currentRow, agentKind: 'pi', agentDeviceId: null, remoteHostId: null } : null;
+    };
+    h.deps.pendingSwitches = pending;
+    const onPendingCleared = vi.fn();
+    const onClosed = vi.fn();
+    const prepareNativeSessionRecovery = vi.fn(async (_id: string) => {});
+    const restart = () => restartBotRuntime('s1', () => {}, {
+      stopInput: () => {},
+      withSessionLock: (_id, run) => run(),
+      rebuild: (id, assertCurrent) => rebuildAndClearPendingSwitch(id, assertCurrent, {
+        capturePending: (targetId) => capturePendingAgentSwitchForClear(pending, targetId),
+        prepareRebuild: (targetId, assertCanCommit) => {
+          assertCanCommit();
+          return prepareNativeSessionRecovery(targetId);
+        },
+        clearPendingIfUnchanged: (targetId, captured) =>
+          clearPendingAgentSwitchIfUnchanged(pending, targetId, captured),
+        onPendingCleared,
+      }),
+      onClosed,
+    });
+
+    await pending.set('s1', {
+      sameAgentSelection: true,
+      targetAgentKind: 'pi',
+      model: 'small-a',
+      providerId: 'B',
+      targetAgentDeviceId: null,
+      rememberLocalSelection: true,
+    });
+    h.apply.mockRejectedValueOnce(Object.assign(
+      new Error('current context usage is unknown'),
+      { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' },
+    ));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+    expect(pending.get('s1')?.requiresModelReselection).toBe(true);
+
+    await expect(restart()).rejects.toThrow('disk write failed');
+    expect(prepareNativeSessionRecovery).toHaveBeenCalledTimes(1);
+    expect(onPendingCleared).not.toHaveBeenCalled();
+    expect(onClosed).not.toHaveBeenCalled();
+    expect(pending.get('s1')?.requiresModelReselection).toBe(true);
+    expect((await choices.read('s1'))?.choice.kind).toBe('manual');
+
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+    expect(h.apply).toHaveBeenCalledTimes(1);
+
+    failClear = false;
+    await restart();
+    expect(onPendingCleared).toHaveBeenCalledTimes(1);
+    expect(onClosed).toHaveBeenCalledTimes(1);
+    expect(pending.get('s1')).toBeUndefined();
+    expect(await choices.read('s1')).toBeNull();
+
+    await pending.set('s1', {
+      sameAgentSelection: true,
+      targetAgentKind: 'pi',
+      model: 'small-b',
+      providerId: 'B',
+      targetAgentDeviceId: null,
+      rememberLocalSelection: true,
+    });
+    await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+    expect(h.apply).toHaveBeenCalledTimes(2);
+    expect(h.row()).toMatchObject({ model: 'small-b', providerId: 'B' });
+  });
+
+  it('restores and clears a persisted manual pending choice that was not in memory during restart', async () => {
+    const choices = testModelChoiceStore(() => 'owner-1');
+    const first = createPendingAgentSwitchRegistry(choices);
+    await first.set('s1', {
+      sameAgentSelection: true,
+      targetAgentKind: 'pi',
+      model: 'small-a',
+      providerId: 'B',
+      targetAgentDeviceId: null,
+      rememberLocalSelection: true,
+    });
+    const restarted = createPendingAgentSwitchRegistry(choices);
+    expect(restarted.get('s1')).toBeUndefined();
+    const onPendingCleared = vi.fn();
+    const onClosed = vi.fn();
+
+    await restartBotRuntime('s1', () => {}, {
+      stopInput: () => {},
+      withSessionLock: (_id, run) => run(),
+      rebuild: (id, assertCurrent) => rebuildAndClearPendingSwitch(id, assertCurrent, {
+        capturePending: (targetId) => capturePendingAgentSwitchForClear(restarted, targetId),
+        prepareRebuild: async () => {},
+        clearPendingIfUnchanged: (targetId, captured) =>
+          clearPendingAgentSwitchIfUnchanged(restarted, targetId, captured),
+        onPendingCleared,
+      }),
+      onClosed,
+    });
+    expect(onPendingCleared).toHaveBeenCalledOnce();
+    expect(onClosed).toHaveBeenCalledOnce();
+    expect(restarted.get('s1')).toBeUndefined();
+    expect(await choices.read('s1')).toBeNull();
+  });
+
+  it('does not clear a newer pending selection submitted during restart rebuild', async () => {
+    const choices = testModelChoiceStore(() => 'owner-1');
+    const pending = createPendingAgentSwitchRegistry(choices);
+    await pending.set('s1', {
+      sameAgentSelection: true,
+      targetAgentKind: 'pi',
+      model: 'old-failed',
+      providerId: 'B',
+      targetAgentDeviceId: null,
+      rememberLocalSelection: true,
+    });
+    const onPendingCleared = vi.fn();
+    const onClosed = vi.fn();
+
+    await restartBotRuntime('s1', () => {}, {
+      stopInput: () => {},
+      withSessionLock: (_id, run) => run(),
+      rebuild: (id, assertCurrent) => rebuildAndClearPendingSwitch(id, assertCurrent, {
+        capturePending: (targetId) => capturePendingAgentSwitchForClear(pending, targetId),
+        prepareRebuild: async () => {
+          await pending.set('s1', {
+            sameAgentSelection: true,
+            targetAgentKind: 'pi',
+            model: 'new-choice',
+            providerId: 'B',
+            targetAgentDeviceId: null,
+            rememberLocalSelection: true,
+          });
+        },
+        clearPendingIfUnchanged: (targetId, captured) =>
+          clearPendingAgentSwitchIfUnchanged(pending, targetId, captured),
+        onPendingCleared,
+      }),
+      onClosed,
+    });
+    expect(onPendingCleared).not.toHaveBeenCalled();
+    expect(onClosed).toHaveBeenCalledOnce();
+    expect(pending.get('s1')).toMatchObject({ model: 'new-choice', rememberLocalSelection: true });
+    expect((await choices.read('s1'))?.choice).toMatchObject({
+      kind: 'manual',
+      intent: { model: 'new-choice' },
+    });
+  });
+
   it('keeps a plain INVALID_PARAMS selection retryable until the model returns', async () => {
     const h = selectionHarness();
     h.pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'a', providerId: 'B' });
@@ -1956,6 +2225,22 @@ describe('same-engine selection at send', () => {
     expect(h.pending.get('s1')).toBeUndefined();
     await applyPendingAgentSwitchIfIdle(h.deps, 's1');
     expect(h.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a rejected cross-engine automatic selection once and clears it', async () => {
+    const pending = createPendingAgentSwitchRegistry();
+    const readRow = vi.fn(async () => makeRow());
+    const { deps } = makeDeps({ pendingSwitches: pending, getSessionRow: readRow });
+    await pending.set('s1', {
+      targetAgentKind: 'codex', model: validParams.model, providerId: null, configStaged: true,
+    });
+    readRow.mockRejectedValueOnce(Object.assign(new Error('context usage is unknown'), {
+      code: 'MODEL_CONTEXT_USAGE_UNKNOWN',
+    }));
+    await expect(applyPendingAgentSwitchIfIdle(deps, 's1')).rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+    expect(pending.get('s1')).toBeUndefined();
+    await applyPendingAgentSwitchIfIdle(deps, 's1');
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
   });
 
   it('does not clear a newer config-staged selection after a stale context failure', async () => {
@@ -2878,7 +3163,9 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
   });
 
   it('有停泊绑定:DB 落停泊 id、交接为增量模式、边界行标 resumed', async () => {
-    const { deps } = makeResumeDeps();
+    const { deps } = makeResumeDeps({
+      findParkedEngineSession: vi.fn(async () => ({ ...parked, parkedContextTokens: 12_000 })),
+    });
     const result = await performSessionAgentSwitch(deps, validParams);
     expect(result).toMatchObject({ switched: true, engineReady: true });
     expect(deps.findParkedEngineSession).toHaveBeenCalledWith('s1', 'codex', null);
@@ -2887,6 +3174,7 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
       model: 'gpt-5.5',
       providerId: null,
       sdkSessionId: 'sdk-parked-codex',
+      contextTokens: 12_000,
     });
     expect(deps.listMessagesForHandoff).toHaveBeenCalledTimes(1);
     expect(deps.listMessagesForHandoff).toHaveBeenCalledWith('s1');
@@ -4351,6 +4639,31 @@ describe('relocateForFreshStart (opening a task elsewhere when its own computer 
     expect((await store.read('s2'))?.choice.kind).toBe('manual');
     expect(onDeferredRouteCleared).toHaveBeenCalledWith('s2');
   });
+});
+
+it.each(['cancel', 'owner'] as const)('does not mutate a local session after plugin admission is interrupted by %s', async cause => {
+  let owner = 1;
+  const controller = new AbortController();
+  const beforeMutation = vi.fn(async () => {});
+  const { deps } = makeDeps({
+    getSessionRow: vi.fn(async () => makeRow({
+      source: 'desktop', agentKind: 'acp', providerId: 'acp-plugin:example:ag', model: 'test',
+      agentDeviceId: null, sdkSessionId: 'native-local',
+    })),
+    readOwnerGeneration: () => owner,
+    admitPluginEngineTarget: async () => {
+      await Promise.resolve();
+      if (cause === 'cancel') controller.abort(new Error('switch cancelled'));
+      else owner++;
+      return { model: 'test', effort: 'high', permissionMode: 'default', engineName: 'Example' };
+    },
+  });
+  await expect(performSessionAgentSwitch(deps, {
+    sessionId: 's1', targetAgentKind: 'acp', model: 'test', providerId: 'acp-plugin:_root__example:ag',
+    agentDeviceId: null, applyNow: true, skipBootstrap: true, signal: controller.signal, beforeMutation,
+  })).rejects.toThrow(cause === 'cancel' ? 'switch cancelled' : 'signed-in account changed');
+  expect(beforeMutation).not.toHaveBeenCalled();
+  expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
 });
 
 it.each([true, false])('switches a plugin engine to another computer with an explicit handoff (keeps group: %s)', async group => {

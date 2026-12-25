@@ -14,6 +14,7 @@ import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
 import { Switch } from '@/components/ui/switch';
 import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
+import { downloadPercentLabel } from '@/components/ui/download-meter';
 import { Spinner } from '@/components/ui/spinner';
 import {
   buildAutoUpdateWindowOptions,
@@ -1251,7 +1252,7 @@ function AppVersionRow({
   label: string;
 }) {
   const { t } = useTranslation();
-  const { status, version, progress } = useUpdateStatus();
+  const { status, version, download } = useUpdateStatus();
   const [checking, setChecking] = useState(false);
   const checkingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -1271,9 +1272,13 @@ function AppVersionRow({
   const isChecking = !isDownloading && (checking || status === 'checking');
   const downloadingVersion = status === 'downloading' ? version : undefined;
   const toastTargetVersion = status === 'superseding' ? undefined : version;
+  const downloadPercent =
+    download && typeof download.total === 'number' && download.total > 0
+      ? downloadPercentLabel(download.percent)
+      : null;
   const progressPercent =
-    typeof progress === 'number' && Number.isFinite(progress) && progress > 0 && progress < 100
-      ? Math.round(progress)
+    downloadPercent !== null && downloadPercent > 0 && downloadPercent < 100
+      ? downloadPercent
       : null;
 
   const buttonLabel = isChecking

@@ -57,12 +57,18 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
   const navigate = (input: string) => {
     const url = normalizeBrowserAddress(input);
     if (!url) { Alert.alert(t('files.preview.browserInvalidAddress')); return false; }
+    if (!ready && failed && !rendererGone.current) return false;
+    if (url === address && ready && !rendererGone.current) {
+      setFailed(false);
+      setNavigation(current => current && { ...current, loading: true });
+      webView.current?.reload();
+      return true;
+    }
     pendingAddress.current = { url, previous: [address, source.uri] };
     setNavigation(null);
     setFailed(false);
     setSource({ uri: url });
     if (rendererGone.current) { rendererGone.current = false; setReady(true); setRendererEpoch(value => value + 1); }
-    else if (url === address && ready) webView.current?.reload();
     return true;
   };
   return <View style={[styles.fill, { backgroundColor: colors.surface }]}>

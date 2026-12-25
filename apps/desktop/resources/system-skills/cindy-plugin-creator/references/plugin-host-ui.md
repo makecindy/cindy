@@ -204,7 +204,7 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 | `composer.toolbar` | 输入框内底部工具栏 |
 | `session.header` | 任务标题栏 |
 | `statusbar` | 输入框下方的任务状态栏，位于目录／对话标识与用量信息之间，Popover 采用紧凑触发按钮 |
-| `statusbar.trailing` | 已有本机任务的状态栏右侧，紧邻额度与上下文区域左边，Popover 贴紧凑按钮右边缘向上展开 |
+| `statusbar.trailing` | 已有任务的状态栏右侧，紧邻额度与上下文区域左边，Popover 贴紧凑按钮右边缘向上展开 |
 | `workdir.menu` | 本机任务输入框下方的工作目录菜单，可声明多个页面或工具动作 |
 | `message.actions` | 消息操作栏 |
 | `message.menu` | 消息「更多」菜单内部 |
@@ -223,6 +223,10 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 声明 `kind:"button"` 并指定 `view` 或 `tool`；示例的底部「示例已就绪」按钮会打开当前任务页。
 空闲时既无内容也无需保留手动入口的控件可用 `visible: false` 隐藏。用[按需状态更新](plugin-host-ui-sdk.md#原生小控件按需更新)
 在有值时发布 `visible: true`，清空后恢复隐藏，减少空态占位。
+
+本机插件已获 `agent.hostTools: ["history"]` 授权时，可在 `statusbar` 或 `statusbar.trailing` 的
+`kind:"status"` 条目加 `remoteSessions:true`，显示同账号已连接且允许远控的电脑上的任务、伙伴主聊和私聊话题状态。
+默认关闭。共享访客、SSH、按钮和选择框不支持。状态由查看端插件提供，不转发工具或补取远端数据。
 
 状态栏按钮默认使用与工作目录标签一致的 12 号字。`fontSize` 可设为数字 12、13 或 14，其他值沿用默认字号。
 
@@ -365,7 +369,7 @@ Cindy 设置页展示原生字段，搜索可按插件名、字段及选项定�
 - `hitArea` 用 3–24 个整数坐标按顺序围成可点击的多边形。原点在画布左上角，x 在 0 到 width 之间，y 在 0 到 height − overhang 之间。请按角色轮廓设置，让透明留白处的聊天操作可用。省略时使用上沿以上的画布矩形。
 - `menu` 可声明 1–8 个右键菜单项。id 在菜单内唯一，沿用视图 id 的命名规则。title 为不超过 48 个字符的单行文字。宿主在画布外展示菜单和插件名，页面根据选中项决定动作。
 
-本机任务显示授权、提问或计划确认卡时，宠物继续运行并停留在卡片上沿。输入框恢复后会重新计算位置。加载失败时保留已有节日角色并提供重试。企业默认安装随安装批准开启宠物权限，普通远程安装需要两端都支持宠物授权，旧批准记录不自动获得新权限。
+本机任务显示授权、提问或计划确认卡时，宠物继续运行并停留在卡片上沿。输入框恢复后会重新计算位置。加载失败时显示提示并提供重试。企业默认安装随安装批准开启宠物权限，普通远程安装需要两端都支持宠物授权，旧批准记录不自动获得新权限。
 
 在调用 App.connect 前监听 window 的 message 事件，检查来源为 window.parent，data.type 为 `cindy:composer-pet` 且 data.version 为 1。收到首个 layout 后再开始互动。在其他位置打开同一资源时不要假设存在此通道。data.event.kind 决定可用字段。
 
