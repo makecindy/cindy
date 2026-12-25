@@ -598,7 +598,7 @@ export function broadcastMessageRow(
   broadcastOwnedPayload('local-db:messages:created', { sessionId, message }, ownerScope, localWindowsOnly);
   if (!localWindowsOnly && (msg.role === 'user' || msg.role === 'assistant')) {
     if (hasTaskChangeListener('message')) publishTaskChange({ kind: 'message', sessionId, message }, ownerStampForBroadcast(ownerScope));
-    scheduleBotRemoteResourceChangedForSession(sessionId, ownerScope?.ownerScopeKey);
+    scheduleBotRemoteResourceChangedForSession(sessionId, ownerScope?.ownerScopeKey, 'message');
   }
   if (
     msg.role === 'user' ||

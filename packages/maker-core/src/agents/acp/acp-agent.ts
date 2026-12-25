@@ -1,3 +1,4 @@
+import { isOrcaWorkerVendorOptions } from '@cindy/maker-shared/session-identity';
 import { randomUUID } from 'node:crypto';
 import type { Effort } from '../../types/common.js';
 import { NotSupportedError, type Capabilities } from '../../types/capabilities.js';
@@ -478,7 +479,8 @@ export class AcpAgent extends BaseAgent {
     const capabilities = !opts.resumeSessionId ? await loadCapabilitiesForBriefing() : null;
     const skillCommandNames = capabilities ? collectPluginEngineSkillNames(capabilities.skills) : [];
     const hostedBriefing = hosted && !application ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '';
-    const roleBriefing = application ? '' : opts.pluginEngineBriefing ?? '';
+    const initialRemoteWorker = liveVendorOptions.orcaRemoteWorker === true;
+    const roleBriefing = application || initialRemoteWorker ? '' : opts.pluginEngineBriefing ?? '';
     const briefing = (acceptedMcpServers: readonly string[]): string => reviewMode ? '' : [
       hostedBriefing,
       companionBriefing,
@@ -599,9 +601,11 @@ export class AcpAgent extends BaseAgent {
           ...(resolveMcpServers ? { resolveMcpServers } : {}),
           ...(application ? { hostToolsOnly: application } : {}),
           requiredMcpServers: [...(application ? [application.mcpName] : hosted ? [DEVICE_HOSTED_EXEC_MCP_SERVER] : []), ...requiredRoleServers],
+          isOrcaWorker: () => isOrcaWorkerVendorOptions(liveVendorOptions),
           getOrcaRole: reviewMode || application ? undefined : () => liveVendorOptions.orcaRole,
           getPersistentRoleBriefing: reviewMode || application ? undefined : () =>
-            initialOrcaRole && liveVendorOptions.orcaRole === initialOrcaRole ? opts.pluginEngineBriefing : undefined,
+            (initialOrcaRole && liveVendorOptions.orcaRole === initialOrcaRole) || liveVendorOptions.orcaRemoteWorker === true
+              ? opts.pluginEngineBriefing : undefined,
           ...(!reviewMode && opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
           ...(opts.model ? { model: opts.model } : {}),
           ...(!reviewMode && (opts.botRuntimeProfile || hosted) ? { requireSelectedModel: true } : {}),
@@ -642,6 +646,7 @@ export class AcpAgent extends BaseAgent {
           bindOrcaDiscoveryBriefing: !reviewMode && !hosted && !opts.botRuntimeProfile && !opts[LOCAL_AGENT_CLIENT] &&
             !opts.pluginEngineBriefing && !liveVendorOptions.orcaRemoteWorker ? opts.bindPluginEngineOrcaDiscoveryBriefing : undefined,
           readRoleBriefing: reviewMode || application ? undefined : opts.readPluginEngineRoleBriefing,
+          initialRemoteWorkerBriefing: reviewMode || application || !initialRemoteWorker ? undefined : opts.pluginEngineBriefing,
           ...(companionBriefing ? { resumedCompanionBriefing: companionBriefing } : {}),
           ...(skillCommandNames.length > 0 ? { skillCommandNames } : {}),
           ...(expandSlashInvocation ? { expandSlashInvocation } : {}),

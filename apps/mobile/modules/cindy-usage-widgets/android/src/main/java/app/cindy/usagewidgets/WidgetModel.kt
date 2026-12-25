@@ -184,6 +184,23 @@ class AccountKey(val id: String, val logo: String?, val name: String) {
     fun covers(encoded: String, source: WidgetSource, sources: List<WidgetSource>, accounts: List<WidgetSource>): Boolean =
       matches(decode(encoded), sources, accounts).any { it.first.id == source.id }
 
+    fun leaves(encoded: String, sources: List<WidgetSource>, accounts: List<WidgetSource>): Set<String> {
+      val key = decode(encoded)
+      return (matches(key, sources, accounts) + matches(key, accounts, accounts))
+        .flatMap { (_, node) -> node.nodes { it.children.isEmpty() } }
+        .flatMap { leaf -> listOfNotNull(leaf.id, leaf.sourceId ?: leaf.id) }
+        .toSet()
+    }
+
+    fun matchingLeaves(encoded: String, pool: List<WidgetSource>, tree: List<WidgetSource>, accounts: List<WidgetSource>): List<WidgetSource> {
+      val key = decode(encoded)
+      val ids = (matches(key, tree, accounts) + matches(key, pool, accounts))
+        .flatMap { (_, node) -> node.nodes { it.children.isEmpty() } }
+        .flatMap { leaf -> listOfNotNull(leaf.id, leaf.sourceId) }
+        .toSet()
+      return pool.filter { it.id in ids || (it.sourceId ?: it.id) in ids }
+    }
+
     fun unhide(keys: MutableList<String>, source: WidgetSource, sources: List<WidgetSource>, accounts: List<WidgetSource>) {
       val before = hidden(keys, sources, accounts)
       keys.removeAll { covers(it, source, sources, accounts) }
@@ -205,9 +222,26 @@ sealed class WidgetState {
 
   val snapshotOrNull: WidgetSnapshot? get() = (this as? Snapshot)?.snapshot
 
-  fun arranged(pinned: List<String>, hidden: List<String>): Pair<WidgetState, Int>? {
+  fun arranged(pinned: List<String>, hidden: List<String>, allSubscriptions: Boolean = false): Pair<WidgetState, Int>? {
     if (this !is Snapshot) return null
     val overview = snapshot.overviewSources()
+    if (allSubscriptions) {
+      val accounts = snapshot.sources
+      val flat = accounts.filter { it.kind == "subscription" }.ifEmpty {
+        if (pinned.isEmpty() && hidden.isEmpty()) return null
+        accounts
+      }
+      val tree = overview.ifEmpty { accounts }
+      val hiddenLeaves = hidden.flatMap { encoded ->
+        AccountKey.leaves(encoded, tree, accounts) + AccountKey.leaves(encoded, flat, accounts)
+      }.toSet()
+      val shown = flat.filter { it.id !in hiddenLeaves && (it.sourceId ?: it.id) !in hiddenLeaves }
+      val pinnedKeys = pinned.flatMap { AccountKey.matchingLeaves(it, flat, tree, accounts) }.map { it.id }.distinct()
+      val first = pinnedKeys.mapNotNull { id -> shown.firstOrNull { it.id == id } }
+      val firstIds = first.map { it.id }.toSet()
+      val rows = first + shown.filter { it.id !in firstIds }
+      return Snapshot(receivedAtMs, deviceName, snapshot.withSources(if (rows.size == 1) rows.map(snapshot::detailed) else rows)) to first.size
+    }
     val overviewState = if (overview.isEmpty()) null else Snapshot(receivedAtMs, deviceName, snapshot.withSources(overview)) to 0
     if (pinned.isEmpty() && hidden.isEmpty()) return overviewState
     val sources = snapshot.groupedSources() ?: snapshot.sources
@@ -287,13 +321,30 @@ class WidgetStore(json: JSONObject) {
       val prefs = prefs(context)
       val editor = prefs.edit().remove(PINS_KEY)
       for (key in prefs.all.keys) {
-        if (key.startsWith("computer.") || key.startsWith("pinned.") || key.startsWith("hidden.")) editor.remove(key)
+        if (key.startsWith("computer.") || key.startsWith("pinned.") || key.startsWith("hidden.") ||
+          key.startsWith("all.") || key.startsWith("page.")) editor.remove(key)
       }
       editor.apply()
     }
 
     fun forget(context: Context, appWidgetId: Int) {
-      prefs(context).edit().remove("computer.$appWidgetId").remove("pinned.$appWidgetId").remove("hidden.$appWidgetId").apply()
+      prefs(context).edit().remove("computer.$appWidgetId").remove("pinned.$appWidgetId").remove("hidden.$appWidgetId")
+        .remove("all.$appWidgetId").remove("page.$appWidgetId").apply()
+    }
+
+    fun allSubscriptionsOf(context: Context, appWidgetId: Int): Boolean = prefs(context).getBoolean("all.$appWidgetId", false)
+
+    fun setAllSubscriptions(context: Context, appWidgetId: Int, value: Boolean) {
+      val changed = allSubscriptionsOf(context, appWidgetId) != value
+      val editor = prefs(context).edit().putBoolean("all.$appWidgetId", value)
+      if (changed) editor.putInt("page.$appWidgetId", 0)
+      editor.apply()
+    }
+
+    fun pageOf(context: Context, appWidgetId: Int): Int = prefs(context).getInt("page.$appWidgetId", 0).coerceAtLeast(0)
+
+    fun advancePage(context: Context, appWidgetId: Int) {
+      prefs(context).edit().putInt("page.$appWidgetId", pageOf(context, appWidgetId) + 1).apply()
     }
 
     fun pinnedOf(context: Context, appWidgetId: Int): List<String> = keys(context, "pinned.$appWidgetId")

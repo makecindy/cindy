@@ -2302,6 +2302,32 @@ it.each([
 });
 
 it.each([
+  ['HTTP 401 unauthorized', 'mcpApps.unauthorized'],
+  ['HTTP 404 http_client_error', 'mcpApps.httpClientError'],
+  ['HTTP 502 http_server_error', 'mcpApps.httpServerError'],
+  ['network_error', 'mcpApps.networkError'],
+])('shows a localized MCP server failure for initialize diagnostic %s', async (classification, key) => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); } disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  state.openError = new Error(`Error invoking remote method 'maker:mcp-apps:v1': Error: [INTERNAL] MCP_APP_INITIALIZE_FAILED: ${classification}`);
+  const container = document.createElement('div'); document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<McpAppCard sessionId="task" clientId="initialize-diagnostic" title="Report" />));
+    await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
+    await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent).toContain(key));
+    expect(container.textContent).not.toContain('mcpApps.loadFailed');
+    expect(container.querySelector('iframe')).toBeNull();
+  } finally { await act(async () => root.unmount()); container.remove(); }
+});
+
+it.each([
   ['open', 'MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
   ['open', 'MCP_APP_INVALID_CSP_DOMAIN', 'mcpApps.invalidCspDomain'],
   ['open', 'MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED', 'mcpApps.pluginCspRejected'],

@@ -2,7 +2,7 @@ import { mkdtemp, open, readFile, rm, writeFile, type FileHandle } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createVideoPreviewCache } from '../mobileVideoPreview.js';
+import { createMacVideoPreviewEncoder, createVideoPreviewCache } from '../mobileVideoPreview.js';
 import { readFileVersion } from '../fileVersion.js';
 
 function movie(size = 5 * 1024 * 1024, seconds = 15, v1 = false) {
@@ -117,4 +117,64 @@ it('preserves four active streams, refreshes the lease and makes room after the 
   expect(await preview(range, await source('b'))).toBeUndefined();
   vi.advanceTimersByTime(100_001);
   expect(await preview(range, await source('a'))).toBe(first);
+});
+
+it('falls back from mobile to compact when mobile fails or oversizes and caches under compact quality', async () => {
+  const compactBytes = movie(200_000, 15);
+  const encoder = vi.fn(async (_input: string, output: string, quality: 'mobile' | 'compact') => {
+    if (quality === 'mobile') await writeFile(output, movie(4 << 20, 15));
+    else await writeFile(output, compactBytes);
+  });
+  const preview = createVideoPreviewCache(encoder);
+  const src = await source();
+  const result = await preview(start, src);
+  expect(result?.quality).toBe('compact');
+  expect(result?.bytes.equals(compactBytes)).toBe(true);
+  expect(encoder.mock.calls.map(call => call[2])).toEqual(['mobile', 'compact']);
+  expect(await preview({ playbackRange: {}, playbackPreview: 'compact' }, src)).toBe(result);
+  expect(await preview({ playbackRange: {}, playbackPreview: 'mobile' }, src)).toBeUndefined();
+});
+
+it('uses ffmpeg VideoToolbox with duration-clamped bitrate and falls back to hardware avconvert M4V presets', async () => {
+  const out = join(dir, 'out.mp4');
+  const ffmpegExec = vi.fn(async (_file: string, _args: readonly string[]) => {});
+  const ffmpegEncoder = createMacVideoPreviewEncoder({
+    findFfmpeg: async () => '/opt/homebrew/bin/ffmpeg',
+    runExec: ffmpegExec,
+  });
+  await ffmpegEncoder(path, out, 'mobile', { duration: 150, size: 120 * 1024 * 1024, timeoutMs: 18_000 });
+  expect(ffmpegExec).toHaveBeenCalledOnce();
+  const [bin, args] = ffmpegExec.mock.calls[0]!;
+  expect(bin).toBe('/opt/homebrew/bin/ffmpeg');
+  expect(args).toContain('h264_videotoolbox');
+  expect(args).toContain('+faststart');
+  const bitrateIdx = args.indexOf('-b:v');
+  expect(Number.parseInt(args[bitrateIdx + 1]!, 10)).toBeLessThan(700);
+
+  const avExec = vi.fn(async (file: string, execArgs: readonly string[]) => {
+    if (file === '/opt/homebrew/bin/ffmpeg') throw new Error('vt unavailable');
+    const outIdx = execArgs.indexOf('--output');
+    await writeFile(execArgs[outIdx + 1]!, movie(120_000, 15));
+  });
+  const fallbackEncoder = createMacVideoPreviewEncoder({
+    findFfmpeg: async () => '/opt/homebrew/bin/ffmpeg',
+    runExec: avExec,
+  });
+  await fallbackEncoder(path, out, 'mobile', { duration: 97, size: 92 * 1024 * 1024, timeoutMs: 18_000 });
+  expect(avExec).toHaveBeenCalledTimes(2);
+  expect(avExec.mock.calls[1]![1]).toContain('PresetAppleM4VWiFi');
+  expect((await readFile(out)).length).toBe(120_000);
+
+  const compactExec = vi.fn(async (_file: string, execArgs: readonly string[]) => {
+    const outIdx = execArgs.indexOf('--output');
+    await writeFile(execArgs[outIdx + 1]!, movie(80_000, 15));
+  });
+  const avOnlyEncoder = createMacVideoPreviewEncoder({
+    findFfmpeg: async () => null,
+    runExec: compactExec,
+  });
+  await avOnlyEncoder(path, out, 'compact', { duration: 97, size: 92 * 1024 * 1024, timeoutMs: 18_000 });
+  expect(compactExec).toHaveBeenCalledOnce();
+  expect(compactExec.mock.calls[0]![1]).toContain('PresetAppleM4VCellular');
+  expect((await readFile(out)).length).toBe(80_000);
 });
