@@ -193,15 +193,21 @@ export function createProviderShareLinkedExecutorCore(live: () => LinkedExecutor
         lease = { generation: randomUUID(), expiresAt };
         executors.push({ certificate: cert, ...lease });
       }
-      const plain = { ...previous, issuedAt: Math.max(Math.min(client.proofNow(), Date.now()), previous.issuedAt), executors };
-      const next = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
-      if (!verifyDelegation(route.rootPublicKey, next)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
+      const buildNext = () => {
+        check();
+        const plain = { ...previous, issuedAt: Math.max(Math.min(client.proofNow(), Date.now()), previous.issuedAt), executors };
+        const signed = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
+        if (!verifyDelegation(route.rootPublicKey, signed)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
+        return signed;
+      };
+      let next = buildNext();
       admit();
       const ticket = lease && scope.reserve({ route, input, ...lease });
       if (lease && typeof ticket?.settle !== 'function') denied();
       try {
         const response = await client.request<{ delegation?: unknown }>('POST', '/grants',
-          { delegation: next, previousSignature: previous.signature }, { signal });
+          { delegation: next, previousSignature: previous.signature },
+          { signal, rebuildInput: () => { next = buildNext(); return { delegation: next, previousSignature: previous.signature }; } });
         check();
         if (!valid(response?.delegation, route, input) || response.delegation.signature !== next.signature)
           throw new Error('UNCONFIRMED_AGENT_NET_EXECUTOR_GRANT');
