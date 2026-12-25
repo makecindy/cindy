@@ -290,6 +290,9 @@ export async function setGnomeDisplayMode(
       : null;
 
   beforeChange();
+  if (pendingSnapshot && !savedOriginalLayouts.has(connector)) {
+    savedOriginalLayouts.set(connector, pendingSnapshot);
+  }
   const args = [
     '-I',
     '-u',
@@ -304,8 +307,6 @@ export async function setGnomeDisplayMode(
 
   if (restoringOriginal || !temporary) {
     savedOriginalLayouts.delete(connector);
-  } else if (pendingSnapshot && !savedOriginalLayouts.has(connector)) {
-    savedOriginalLayouts.set(connector, pendingSnapshot);
   }
 }
 
