@@ -9,6 +9,7 @@ import {
 } from '../../../desktop/src/shared/ghost.js';
 import type {
   PluginCompanion,
+  PluginCompanionAnswer,
   PluginCompanionAvatar,
   PluginCompanionHistory,
   PluginCompanionInteractionDetail,
@@ -89,6 +90,13 @@ export interface HostPluginPipeCompanionsPorts {
   reply(companionId: string, assertAuthorized: () => void): Promise<PluginCompanionReply | null>;
   history(companionId: string, limit: number, assertAuthorized: () => void): Promise<PluginCompanionHistory | null>;
   interaction?(companionId: string, ref: string, assertAuthorized: () => void): Promise<PluginCompanionInteractionDetail>;
+  answer?(
+    ghostId: string,
+    companionId: string,
+    ref: string,
+    answer: PluginCompanionAnswer,
+    assertWritable: () => void,
+  ): Promise<{ answered: boolean }>;
 }
 
 export interface HostPluginPipeTargetsPorts {
@@ -97,6 +105,7 @@ export interface HostPluginPipeTargetsPorts {
   targetForSession(sessionId: string, assertAuthorized: () => void): Promise<PluginTargetRef>;
   session(kind: 'task' | 'bot', id: string, assertAuthorized: () => void): Promise<string>;
   deliverySettled?(taskId: string, clientId: string, assertAuthorized: () => void): Promise<boolean>;
+  deliver?(pluginId: string, request: PluginTargetRequest, assertAuthorized: () => void, canWrite: () => boolean): Promise<unknown>;
 }
 
 export interface HostPluginPipeTasksPorts {
@@ -199,6 +208,12 @@ const TARGET_ERROR_CODES = new Set([
   'STALE_REVISION',
   'ROUTE_UNAVAILABLE',
 ]);
+
+function targetFailure(error: unknown) {
+  const rawCode = (error as { code?: unknown } | null)?.code ?? (error instanceof Error ? error.message : '');
+  const code = TARGET_ERROR_CODES.has(String(rawCode)) ? String(rawCode) : 'HOST_NOT_READY';
+  return structuredFailure(code, code, code === 'TASK_BUSY');
+}
 
 const TARGET_KINDS: readonly PluginTargetKind[] = ['project', 'task', 'bot'];
 
@@ -387,7 +402,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (answering && ports.getGhost(id)?.manifest.agent?.targets !== true) {
       return structuredFailure('PERMISSION_DENIED');
     }
-    const unsupported = request?.kind === 'open' || answering;
+    const unsupported = request?.kind === 'open' || (answering && !ports.companions.answer);
     if (!unsupported && !await consented(id, ctx, answering ? ['companions', 'tasks', 'targets'] : ['companions'])) {
       return structuredFailure('PERMISSION_DENIED');
     }
@@ -426,9 +441,14 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         if (!ports.companions.interaction) throw codedError('TARGET_UNAVAILABLE');
         return await ports.companions.interaction(companionId, ref, guard);
       },
-      answer: async (_companionId, _ref, _answer, answerCtx) => {
-        answerCtx.guard();
-        throw codedError('UNSUPPORTED_CAPABILITY');
+      answer: async (companionId, ref, answer, answerCtx) => {
+        const assertWritable = () => {
+          answerCtx.guard();
+          if (!ctx.canWrite()) throw codedError('PERMISSION_DENIED');
+        };
+        assertWritable();
+        if (!ports.companions.answer) throw codedError('TARGET_UNAVAILABLE');
+        return await ports.companions.answer(answerCtx.ghostId, companionId, ref, answer, assertWritable);
       },
     };
     const subscriptions = {
@@ -492,9 +512,14 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         },
       };
     }
-    if (request?.kind === 'send' || request?.kind === 'cancel') {
+    if (request?.kind === 'send' || request?.kind === 'cancel' || (request?.kind === 'get' && ports.targets.deliver)) {
       try { assertAuthorized(); } catch { return structuredFailure('PERMISSION_DENIED'); }
-      return structuredFailure('UNSUPPORTED_CAPABILITY');
+      if (!ports.targets.deliver) return structuredFailure('UNSUPPORTED_CAPABILITY');
+      try {
+        return { ok: true, data: await ports.targets.deliver(id, payload as PluginTargetRequest, assertAuthorized, ctx.canWrite) };
+      } catch (error) {
+        return targetFailure(error);
+      }
     }
     const targetRequest = payload as PluginTargetRequest | null;
     const resolveTarget = async (target: PluginTargetRef): Promise<PluginTargetView> => {
@@ -562,9 +587,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         },
       };
     } catch (error) {
-      const rawCode = (error as { code?: unknown } | null)?.code ?? (error instanceof Error ? error.message : '');
-      const code = TARGET_ERROR_CODES.has(String(rawCode)) ? String(rawCode) : 'HOST_NOT_READY';
-      return structuredFailure(code, code, code === 'TASK_BUSY');
+      return targetFailure(error);
     }
   }
 

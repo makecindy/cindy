@@ -1721,7 +1721,7 @@
     "INVALID_PARAMS": "Ungültige Eingabe. Überprüfe sie und versuch es erneut.",
     "PRECONDITION_FAILED": "Diese Aktion ist im aktuellen Zustand nicht verfügbar. Versuch es erneut.",
     "PROVIDER_GROUP_CHANGED": "Die Computergruppe wurde an anderer Stelle geändert, daher wurde diese Aktion nicht angewendet. Überprüfe die aktuellen Einstellungen und versuch es erneut.",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "Modell nicht gewechselt: Cindy kann nicht überprüfen, wie viel Kontext diese Aufgabe nutzt. Behalte das aktuelle Modell bei oder starte eine neue Aufgabe.",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "Modell nicht gewechselt. Cindy kann die bisherige Kontextnutzung nicht ermitteln und daher nicht prüfen, ob der Kontext in das Zielmodell passt. Behalte das aktuelle Modell bei oder starte eine neue Aufgabe.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modell nicht gewechselt: Cindy kann das Kontextfenster des aktuellen Modells nicht überprüfen. Prüfe bei einem benutzerdefinierten Modell die Einstellung für das Kontextfenster. Falls sie sich nicht ändern lässt, behalte das aktuelle Modell bei oder starte eine neue Aufgabe.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modell nicht gewechselt: Cindy kann das Kontextfenster des Zielmodells nicht überprüfen. Öffne bei einem benutzerdefinierten Modell auf dem Computer, auf dem die Verbindung eingerichtet ist, „Einstellungen → Anbieter“, wähle die Verbindung aus und trage beim Modell unter „Erweiterte Einstellungen“ als „Kontextlimit“ das tatsächliche Kontextfenster ein. Wähle das Modell dann erneut. Falls sich der Wert nicht ändern lässt, wähle ein anderes Modell oder starte eine neue Aufgabe.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modell nicht gewechselt: Diese Remote-Aufgabe kann ihren Kontext nicht sicher für das kleinere Fenster vorbereiten. Behalte das aktuelle Modell bei oder wähle das Zielmodell in einer neuen Aufgabe.",
@@ -6582,6 +6582,27 @@
           "idle": "Keine Bereinigung erforderlich",
           "skipped": "Keine passenden Freunde zum Bereinigen",
           "failed": "Speicherbereinigung fehlgeschlagen"
+        },
+        "history": {
+          "title": "Letzte Durchläufe",
+          "empty": "Noch keine Durchläufe",
+          "period": "Beginn: {{start}}, Ende: {{end}}",
+          "triggers": {
+            "manual": "Manuell",
+            "scheduled": "Geplant"
+          },
+          "outcomes": {
+            "idle": "Keine Änderungen nötig",
+            "updated": "Aktualisiert",
+            "error": "Fehlgeschlagen"
+          },
+          "reasons": {
+            "usageLimited": "Das Nutzungslimit des Modells ist erreicht. Versuche es später erneut oder wähle ein anderes Modell.",
+            "timeout": "Der Durchlauf dauerte zu lange und wurde beendet. Versuche es später erneut.",
+            "notReady": "Cindy war noch nicht bereit. Versuche es gleich noch einmal.",
+            "noModel": "Kein Modell verfügbar. Prüfe die Modelleinstellungen und versuche es erneut.",
+            "failed": "Die Bereinigung wurde nicht abgeschlossen. Versuche es später erneut."
+          }
         }
       }
     },
@@ -19815,6 +19836,8 @@
       "failed": "Bild konnte nicht generiert werden – versuch es erneut"
     },
     "errorBanner": {
+      "currentModelLabel": "Aktuelles Modell: {{model}}",
+      "targetModelLabel": "Zielmodell: {{model}}",
       "companionModelRequired": "Wähle ein verfügbares Modell für diesen Chat oder richte das Modell deines Freundes unter Einstellungen → Modellanbieter → Intelligentes Routing auf seinem Hauptcomputer ein. Versuche dann die ursprüngliche Nachricht erneut.",
       "companionDefaultModelHint": "{{message}} Falls du gerade das Standardmodell der Freunde geändert hast, kannst du unter Anbieter → Smartes Routing wieder das vorherige wählen. Wenn der Wechsel weiterhin fehlschlägt, öffne die Einstellungen der Freunde und wähle „Freund neu starten“, um den Kontext neu aufzubauen (Gesprächsverlauf und ausstehende Nachrichten bleiben erhalten, die fehlgeschlagene ausstehende Modellauswahl wird entfernt); wähle danach ein verfügbares Modell oder eines mit kleinerem Kontextfenster und sende erneut.",
       "companionRequestTooLarge": "Diese Freund-Unterhaltung hat das lokale Proxy-Größenlimit überschritten. Komprimiere oder baue sie neu auf, um Textfortschritt und Warteschlange zu behalten.",
