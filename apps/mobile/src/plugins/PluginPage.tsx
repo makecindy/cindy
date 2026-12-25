@@ -48,6 +48,8 @@ import { PluginModelPicker } from './PluginModelPicker';
 import { pluginPageHtml } from "./pluginPageHtml";
 import { softFocusRingColor } from "./pluginFocusRing";
 
+const PAGE_OPEN_TIMEOUT_MS = 45_000;
+
 function pageColors(colors: ThemeColors) {
   const focusRingSoft = softFocusRingColor(colors.inputCaret);
   return {
@@ -99,6 +101,8 @@ export function PluginPage({
   const draftOwner = useRef(getMobileAuthOwner()).current;
   const draftQueue = useRef(Promise.resolve());
   const [attempt, setAttempt] = useState(0);
+  const [opening, setOpening] = useState(true);
+  const openingDeadline = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [content, setContent] = useState<{
     document: PluginPageDocument;
     assets: Record<string, PluginPageAsset>;
@@ -112,6 +116,14 @@ export function PluginPage({
     focused && nativeIntent?.kind === "preview" ? nativeIntent.id : undefined, () => setNativeIntent(undefined),
   );
   const waitingForPreview = useEffectEvent(() => reconnecting && status !== "online");
+  const failPage = useEffectEvent(() => {
+    registerBack?.(null);
+    setContent(undefined);
+    setNativeIntent(undefined);
+    setAnswering(false);
+    setOpening(false);
+    setError(true);
+  });
   const taskIntent = useRef<string | undefined>(undefined);
   const [directoryRequest, setDirectoryRequest] =
     useState<PluginDirectoryRequest>();
@@ -148,6 +160,7 @@ export function PluginPage({
     let disposed = false,
       timer: ReturnType<typeof setTimeout> | undefined;
     let page: PluginPageDocument | undefined;
+    const loading = new AbortController();
     let generation = 0;
     let polling: number | undefined;
     const current = () => !disposed && isMobileAuthOwnerCurrent(owner);
@@ -163,6 +176,8 @@ export function PluginPage({
       invokePlugin<T>(
         (device, channel, args) =>
           invoke(device, channel, args, {
+            cancelWhileQueued:
+              action === "asset" || action === `open:${surface}` ? loading.signal : undefined,
             preSend: () => {
               if (
                 !current() ||
@@ -197,6 +212,7 @@ export function PluginPage({
     firstPoll.current = true;
     let lastUnread: PluginPagePoll["unreadAt"];
     setContent(undefined);
+    setOpening(true);
     setError(false);
     setConfirm(undefined);
     setAnswering(false);
@@ -249,7 +265,13 @@ export function PluginPage({
         }
       }
     };
+    const failOpening = () => {
+      if (!visible() || rendered.current) return;
+      dispose();
+      failPage();
+    };
     const load = async () => {
+      openingDeadline.current = setTimeout(failOpening, PAGE_OPEN_TIMEOUT_MS);
       try {
         const opened = await call<PluginPageDocument>(`open:${surface}`, { modelPickerRemoteSources: true });
         if (!current()) {
@@ -267,7 +289,7 @@ export function PluginPage({
         setContent({ document: page, assets, dispose, current });
         loadedCallback.current?.();
       } catch {
-        if (visible()) setError(true);
+        if (visible()) failOpening();
       }
     };
     const sync = () => {
@@ -280,9 +302,9 @@ export function PluginPage({
         setModelPicker(undefined);
         if (focusedRef.current && hasPreview() && canPausePreview(AppState.currentState)) return;
         setNativeIntent(undefined);
-        if (documentRef.current) void call("suspend").catch(() => {});
+        if (documentRef.current && rendered.current) void call("suspend").catch(() => {});
         else if (started) {
-          disposed = true;
+          dispose();
           setAttempt((n) => n + 1);
         }
       } else if (!started) {
@@ -307,7 +329,9 @@ export function PluginPage({
       documentRef.current = undefined;
       request.current = null;
       syncPage.current = null;
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
+      clearTimeout(openingDeadline.current);
+      loading.abort();
       foreground.remove();
       if (page) close(page);
     };
@@ -478,7 +502,9 @@ export function PluginPage({
         return;
       }
       if (message.type === "ready") {
+        clearTimeout(openingDeadline.current);
         rendered.current = true;
+        setOpening(false);
         firstPoll.current = true;
         const active = focusedRef.current && AppState.currentState === "active";
         send({ type: "lifecycle", active });
@@ -594,12 +620,17 @@ export function PluginPage({
       if (current()) setError(true);
     }
   };
+  const lose = () => {
+    if (!content?.current()) return;
+    content.dispose();
+    failPage();
+  };
   const unavailable = error || status !== "online";
   return (
     <View style={styles.root}>
-      {unavailable ? (
+      {unavailable || opening ? (
         <View style={styles.banner}>
-          <Text style={styles.note}>{t("plugins.pageUnconfirmed")}</Text>
+          {unavailable ? <Text style={styles.note}>{t("plugins.pageUnconfirmed")}</Text> : null}
           <Pressable
             accessibilityRole="button"
             style={styles.button}
@@ -615,6 +646,7 @@ export function PluginPage({
           pointerEvents={unavailable || !!nativeIntent ? "none" : "auto"}
         >
           <WebView
+            key={content?.document.pageId}
             ref={webview}
             source={{ html }}
             style={styles.webview}
@@ -634,17 +666,9 @@ export function PluginPage({
             onMessage={(event) => {
               void onMessage(event);
             }}
-            onError={() => { if (content?.current()) setError(true); }}
-            onRenderProcessGone={() => {
-              if (!content?.current()) return;
-              content.dispose();
-              registerBack?.(null);
-              setContent(undefined);
-              setNativeIntent(undefined);
-              setAnswering(false);
-              setError(true);
-            }}
-            onContentProcessDidTerminate={() => setError(true)}
+            onError={lose}
+            onRenderProcessGone={lose}
+            onContentProcessDidTerminate={lose}
           />
         </View>
       ) : !error ? (
