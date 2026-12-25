@@ -492,6 +492,9 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       if (omitIcons) {
         const pending = refreshListedPluginEngines(engines);
         if (pending) return pending.then(updated => remotePluginEngineViews(updated, false));
+      } else {
+        const pending = refreshListedPluginEngines(engines);
+        if (pending) void pending.catch(() => undefined);
       }
       const views = remotePluginEngineViews(engines, true);
       if (lastRemotePayload && JSON.stringify(views) !== lastRemotePayload) {
@@ -502,6 +505,8 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     }
     opts.assertTrusted(event);
     const views = listPluginEngineViewsWithDetails();
+    const pending = refreshListedPluginEngines(views);
+    if (pending) void pending.catch(() => undefined);
     if (lastWindowPayload && JSON.stringify(views) !== lastWindowPayload) {
       lastPayload = '';
       lastWindowPayload = '';

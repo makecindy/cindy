@@ -657,12 +657,14 @@ describe('plugin engine account pool', () => {
       state: 'signed-in', identity: { email: 'b@example.com' },
       models: ['gemini-helium', 'gemini-4-hydrogen'],
     });
+    let remote = false;
     let list!: () => ReturnType<typeof import('../../maker-ipc/pluginEnginesIpc.js').listPluginEngineViews>;
     const dispose = registerPluginEnginesIpc({
       handle: (channel, listener) => {
         if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = listener as never;
       },
       assertTrusted: () => {},
+      isDeviceLinkInvoke: () => remote,
       broadcast: () => {},
       accountProviders: {
         list: listPluginEngineSeparateProviders,
@@ -691,6 +693,17 @@ describe('plugin engine account pool', () => {
         { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5', efforts: ['high'], defaultEffort: 'high' },
         { id: 'gpt-oss-120b-medium', displayName: 'GPT-OSS 120B (Medium)' },
       ]);
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const expectedIds = ['gemini-helium', 'gemini-4-hydrogen', 'claude-sonnet-5-5', 'gpt-oss-120b-medium'];
+        vi.setSystemTime(Date.now() + 60_001);
+        await vi.waitFor(() => expect(list()[0]!.models.map((model) => model.id)).toEqual(expectedIds));
+        remote = true;
+        vi.setSystemTime(Date.now() + 60_001);
+        await vi.waitFor(() => expect(list()[0]!.models.map((model) => model.id)).toEqual(expectedIds));
+      } finally {
+        vi.useRealTimers();
+      }
     } finally {
       dispose();
     }
