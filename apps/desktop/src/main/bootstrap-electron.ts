@@ -40,7 +40,7 @@ import { deliverHostDeviceLinkPush, isHostDeviceLinkPush } from './hostDeviceLin
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_ROUTE_DOCUMENT_POLICY } from '@cindy/maker-shared/host-ipc-native-internal';
 import { findHostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
-import { hostLocalAgentControl, superviseLocalAgentWindow } from './local-agent/attached.js';
+import { hostLocalAgentControl, hostLocalAgentControls, superviseLocalAgentWindow } from './local-agent/attached.js';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
 import { createHostRosterSync } from './host-roster-sync.js';
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
@@ -584,6 +584,7 @@ import {
   type HostDelegatedIpcDeps,
   type HostDelegatedSyncHandle,
 } from './host-delegation';
+import { hostClientUiCapabilities } from '../shared/hostRemoteTargets.js';
 import { deliverHostPluginPush, deliverHostSkillhubRefresh, deliverHostPreferencePush, isHostActiveOwnerPush, isHostPreferencePush } from './hostPluginPushDelivery.js';
 import { deliverCompanionWallpaperHostPush } from './companionWallpaperCommandsCore.js';
 import { COMPANION_WALLPAPERS_CHANGED_CHANNEL } from '../shared/companionWallpapers.js';
@@ -759,7 +760,9 @@ import {
 } from '@cindy/maker-core/pi-subagent-runs';
 
 import { onQuit, installQuitHandler, trackMainWindow } from './lifecycle';
+import { handOffCompletedUnread } from './agent-island/completedUnreadHandoff.js';
 import { initStartupDiagnostics, noteSystemResume, noteSystemSuspend } from './startup-diagnostics';
+import { createEventLoopLagMonitor } from './diagnostics/eventLoopLagMonitorCore';
 import { runSingleInstanceStartupGate } from './singleInstanceStartupGate';
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import { createStartupGateStallReporter } from './startupGateStallReport';
@@ -1408,6 +1411,9 @@ import {
 import { prewarmModelPricing } from './usage/modelPricing.js';
 import { hydrateUsdCnyRate } from './usage/usdCnyRateStore.js';
 import { registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
+import {
+  configuredEngineRoot, needsInitialEngineChoice, saveEngineRoot, selectInitialEngineRoot,
+} from './agent-binaries/managed-root.js';
 import { startBinaryBackgroundUpdates, stopBinaryBackgroundUpdates } from './agent-binaries/background-update.js';
 import { registerCrossAgentConvertIpc } from './cross-agent-convert/ipc.js';
 import { registerFileBrowserIpc, registerFileBrowserTreeIpc } from './file-browser/index.js';
@@ -2436,11 +2442,12 @@ function installHostClientMode(): boolean {
     },
   });
   const localAgentControl = hostLocalAgentControl(HOST_IPC_ENTRIES);
+  const localAgentControls = hostLocalAgentControls(HOST_IPC_ENTRIES);
   const relayHostControls = selfHostedRelayHostControls(HOST_IPC_ENTRIES);
   const routed = registerHostIpcProxies({
     vault: () => vaultWindow,
     ipcMain,
-    nativeControls: [localAgentControl, ...relayHostControls, ...HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('device-terminal:'))],
+    nativeControls: [...localAgentControls, ...relayHostControls, ...HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('device-terminal:'))],
     aliases: [HOST_PLUGIN_UI_ALIAS],
     observeEvent: (channel, event, [sessionId]) => {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
@@ -2976,6 +2983,13 @@ function installHostClientMode(): boolean {
       boundaryPending: isAppSessionBoundaryPending(),
     });
   const hostCapabilities = rosterSync.readStartupCapabilities();
+  let hostUiCapabilities: readonly string[] = [];
+  void hostCapabilities.then((capabilities) => {
+    hostUiCapabilities = hostClientUiCapabilities(capabilities);
+    if (!hostUiCapabilities.length || !hostConnectionState) return;
+    hostConnectionState = { ...hostConnectionState, capabilities: hostUiCapabilities };
+    sendToAllWindows('host-client:connection', hostConnectionState);
+  });
   void hostCapabilities.then((capabilities) => {
     if (capabilities.has(HOST_CLIENT_CAPABILITIES.ghostComposerList)) {
       hostGhostComposerRead = createHostGhostComposerRead(delegatedIpcDeps);
@@ -3233,7 +3247,7 @@ function installHostClientMode(): boolean {
         hostAppearanceConnectionId += 1;
         hostWindowZoom.reset();
       }
-      hostConnectionState = { ...state, instanceId: connectedInstance };
+      hostConnectionState = { ...state, instanceId: connectedInstance, capabilities: hostUiCapabilities };
       sendToAllWindows('host-client:connection', hostConnectionState);
       if (state.status === 'connected' && recovered && state.reason !== 'initial' && !isAppSessionBoundaryPending()) {
         hostTerminalClient.recover();
@@ -4431,6 +4445,17 @@ try {
   startAgentProcessPriorityWatcher({ listAcpHarnessPids: peekLivePluginHarnessPids });
 } catch (err) {
   createLogger('agent-process-priority').warn('watcher start threw', { error: String(err) });
+}
+
+try {
+  const eventLoopLagMonitor = createEventLoopLagMonitor({
+    logger: createLogger('event-loop-lag'),
+  });
+  onQuit('event-loop-lag-monitor', () => eventLoopLagMonitor.stop(), 'sync');
+} catch (err) {
+  createLogger('event-loop-lag').warn('monitor start threw', {
+    error: err instanceof Error ? err.name : typeof err,
+  });
 }
 
 if (!app.isPackaged) {
@@ -8877,6 +8902,27 @@ const registerIpcHandlers = () => {
 
   };
 
+  const chooseEngineRoot = () => dialog.showOpenDialogSync({
+    title: t('settings.about.storage.engineRoot'),
+    properties: ['openDirectory', 'createDirectory'],
+  })?.[0];
+
+  if (!hostClientMode) {
+    for (const action of ['get', 'choose', 'reset'] as const) {
+      ipcMain.handle('engine-root:' + action, (event) => {
+        assertTrustedAppRendererEvent(event);
+        try {
+          const directory = action === 'choose' ? chooseEngineRoot() : action === 'reset' ? '' : undefined;
+          if (directory !== undefined) saveEngineRoot(directory);
+          return configuredEngineRoot();
+        } catch {
+          console.warn('Managed engine directory request failed', action);
+          throwIpcError('INTERNAL', 'engine directory unavailable');
+        }
+      });
+    }
+  }
+
   const engineStartup = createDesktopEngineStartup({
     hostClientMode,
     isPackaged: app.isPackaged,
@@ -8913,7 +8959,29 @@ const registerIpcHandlers = () => {
   retryPiRuntimeAfterNetworkRecovery = engineStartup.retryPi;
   disposePiRuntimeRecovery = engineStartup.dispose;
   onQuit('binary-background-updates', stopBinaryBackgroundUpdates);
-  ipcMain.handle('check-environment', engineStartup.checkEnvironment);
+  ipcMain.handle('check-environment', () => {
+    if (!hostClientMode && app.isPackaged && !isCindyPersonalRuntime() && needsInitialEngineChoice()) {
+      while (true) {
+        const choice = dialog.showMessageBoxSync({
+          message: t('settings.about.storage.engineRoot'),
+          detail: app.getPath('userData'),
+          buttons: [t('settings.about.storage.projectsRootDefault'), t('settings.about.storage.taskExportDirectoryChoose')],
+          defaultId: 0, cancelId: 0,
+        });
+        const directory = choice === 1 ? chooseEngineRoot() : '';
+        if (directory === undefined) continue;
+        try {
+          selectInitialEngineRoot(directory);
+          break;
+        } catch {
+          console.warn('Initial managed engine directory unavailable');
+          dialog.showMessageBoxSync({ type: 'warning', message: t('settings.about.storage.engineRootError') });
+          if (!directory) break;
+        }
+      }
+    }
+    return engineStartup.checkEnvironment();
+  });
 
   const allowedSystemSettingsUrls = new Set([
     'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
@@ -11406,6 +11474,7 @@ async function initializeReadyDesktop(): Promise<void> {
     subscribe: (event, listener) => onPowerMonitorEvent(event, listener),
     now: Date.now,
     getSystemIdleTime: () => powerMonitor.getSystemIdleTime(),
+    isScreenLocked: () => powerMonitor.getSystemIdleState(1) === 'locked',
     startSampling(listener, intervalMs) {
       const timer = setInterval(listener, intervalMs);
       timer.unref();
@@ -12422,6 +12491,7 @@ async function initializeReadyDesktop(): Promise<void> {
   }
 }
 
+onQuit('completed-unread-handoff', handOffCompletedUnread, 'sync');
 onQuit(
   'plugin-market-periodic-sync',
   () => {

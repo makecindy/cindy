@@ -95,6 +95,19 @@ describe('Claude session sign-in refusal', () => {
     expect(JSON.stringify(await drain(queue))).not.toContain('claude-session-login-mismatch');
   });
 
+  it('settles a result-only refusal without exposing upstream details', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker());
+    translateSdkMessage({ type: 'result', is_error: true, result: full, errors: ['private-org'] }, queue, ctx);
+    const events = await drain(queue);
+    expect(events.filter(e => e.type === 'error').map(e => e.data)).toEqual([{
+      reason: 'claude-session-login-mismatch', sdkError: 'invalid_request', isTerminal: true,
+      message: expect.stringContaining('original account or API key'),
+    }]);
+    expect(JSON.stringify(events)).not.toContain('private-');
+    expect(events.at(-1)?.type).toBe('done');
+  });
+
   it('clears provisional evidence on a replacement error or successful recovery', async () => {
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(new UsageTracker());
