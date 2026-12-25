@@ -335,6 +335,7 @@ describe('what the phone lists and allows', () => {
     expect(shareableProviders([
       provider(),
       provider({ id: 'openai', remoteInvocationEnabled: false }),
+      provider({ id: 'acp-plugin:demo:engine' }),
       provider({ id: 'legacy', subscriptionPoolAlias: true }),
     ]).map((entry) => entry.id)).toEqual(['anthropic']);
 

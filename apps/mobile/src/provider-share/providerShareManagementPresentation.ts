@@ -1,6 +1,6 @@
 import type { ProviderView } from '@cindy/model-providers/registry';
 
-import type { MobilePluginEngine } from '@/session/pluginEngines';
+import { PLUGIN_ENGINE_PROVIDER_PREFIX, type MobilePluginEngine } from '@/session/pluginEngines';
 
 import type { ShareGroupMember, ShareManagementShare } from './providerShareManagement';
 
@@ -37,7 +37,8 @@ export function pluginEngineShareLinkGate(input: {
 }
 
 export function shareableProviders(providers: readonly ProviderView[]): ProviderView[] {
-  return providers.filter((provider) => !provider.subscriptionPoolAlias
+  return providers.filter((provider) => !provider.id.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)
+    && !provider.subscriptionPoolAlias
     && shareLinkGate({ catalogReady: true, provider }) === 'ready');
 }
 
