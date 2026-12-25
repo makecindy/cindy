@@ -1399,3 +1399,120 @@ describe('Claude Code translator is_error result guard', () => {
     });
   });
 });
+
+describe('Claude Code premature max_tokens and output-limit classification', () => {
+  const maxOutputErr =
+    "API Error: Claude's response exceeded the 128000 output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.";
+
+  it('reclassifies 1-token zero-progress max_tokens truncation instead of blaming CLAUDE_CODE_MAX_OUTPUT_TOKENS', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker(), 'custom-token-plan');
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        parent_tool_use_id: null,
+        message: {
+          id: 'msg_premature',
+          stop_reason: 'max_tokens',
+          usage: { input_tokens: 640000, output_tokens: 1 },
+          content: [
+            { type: 'thinking', thinking: 'We', signature: '' },
+            { type: 'redacted_thinking', data: 'cindy-provider-hash/#id=rs_1#cindy-pi-history-v1:eyJ0ZXN0IjoxfQ==' },
+          ],
+        },
+      } as never,
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        error: 'max_output_tokens',
+        parent_tool_use_id: null,
+        message: { content: [{ type: 'text', text: maxOutputErr }] },
+      } as never,
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'result',
+        is_error: true,
+        result: maxOutputErr,
+        usage: { input_tokens: 640000, output_tokens: 1 },
+      } as never,
+      queue,
+      ctx,
+    );
+    const events = await drain(queue);
+    const errorData = events.find((e) => e.type === 'error')?.data as Record<string, unknown>;
+    expect(errorData).toMatchObject({
+      isTerminal: true,
+      reason: 'premature-max-tokens',
+    });
+    expect(errorData.outputLimit).toBeUndefined();
+    expect(String(errorData.message)).toContain('stopped prematurely with max_tokens');
+    expect(String(errorData.message)).toContain('switching models or lowering reasoning effort');
+    expect(String(errorData.message)).not.toContain('set the CLAUDE_CODE_MAX_OUTPUT_TOKENS');
+  });
+
+  it('classifies genuine budget-exhausted max_output_tokens errors as output-limit with outputTokens', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker(), 'custom-token-plan');
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        parent_tool_use_id: null,
+        message: {
+          id: 'msg_budget',
+          stop_reason: 'max_tokens',
+          usage: { input_tokens: 100000, output_tokens: 4096 },
+          content: [{ type: 'thinking', thinking: 'Long reasoning '.repeat(100), signature: '' }],
+        },
+      } as never,
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'result',
+        is_error: true,
+        result: maxOutputErr,
+        usage: { input_tokens: 100000, output_tokens: 4096 },
+      } as never,
+      queue,
+      ctx,
+    );
+    const events = await drain(queue);
+    const errorData = events.find((e) => e.type === 'error')?.data as Record<string, unknown>;
+    expect(errorData).toMatchObject({
+      isTerminal: true,
+      reason: 'output-limit',
+      outputLimit: { outputTokens: 4096 },
+    });
+  });
+
+  it('classifies bridge premature-max-tokens error text as premature-max-tokens', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker(), 'custom-token-plan');
+    const bridgeErr =
+      'API Error: Upstream model stopped prematurely with max_tokens after 1 output token(s) without visible text or tool calls (requested max_tokens: 128000). Try switching models or lowering reasoning effort.';
+    translateSdkMessage(
+      {
+        type: 'result',
+        is_error: true,
+        result: bridgeErr,
+        usage: { input_tokens: 640000, output_tokens: 0 },
+      } as never,
+      queue,
+      ctx,
+    );
+    const events = await drain(queue);
+    const errorData = events.find((e) => e.type === 'error')?.data as Record<string, unknown>;
+    expect(errorData).toMatchObject({
+      isTerminal: true,
+      reason: 'premature-max-tokens',
+    });
+    expect(errorData.outputLimit).toBeUndefined();
+  });
+});

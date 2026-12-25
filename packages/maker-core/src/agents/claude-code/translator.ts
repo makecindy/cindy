@@ -99,6 +99,11 @@ export interface TurnState {
   generation: number;
   interruptGeneration: number;
   lastAssistantMsgHadSubstance: boolean;
+  lastRootMaxTokensStop?: {
+    outputTokens: number | undefined;
+    thinkingChars: number;
+    hadSubstance: boolean;
+  };
   sawUnparsedToolInput?: boolean;
   unparsedToolUseIds?: Set<string>;
   nextRequestPriceVariant?: 'standard' | 'priority';
@@ -507,6 +512,7 @@ function resetTurnState(turn: TurnState): void {
   turn.rejectedSubscriptionWindows = undefined;
   turn.interruptRequested = false;
   turn.lastAssistantMsgHadSubstance = true;
+  turn.lastRootMaxTokensStop = undefined;
   turn.sawUnparsedToolInput = undefined;
   turn.unparsedToolUseIds = undefined;
   turn.lastAssistantRequestId = undefined;
@@ -1565,6 +1571,14 @@ function recordRootEmittedText(ctx: TranslateContext, text: string, parentToolUs
   ctx.turn.uiEmittedText += text;
 }
 
+const PREMATURE_MAX_TOKENS_REASON = 'premature-max-tokens';
+const CLAUDE_MAX_OUTPUT_TOKENS_ERROR_RE =
+  /\bexceeded the (\d+) output token maximum\b|\bCLAUDE_CODE_MAX_OUTPUT_TOKENS\b/i;
+const PREMATURE_MAX_TOKENS_ERROR_RE = /\bstopped prematurely with max_tokens\b/i;
+const PREMATURE_MAX_TOKENS_OUTPUT_CEILING = 64;
+const PREMATURE_MAX_TOKENS_MIN_REQUESTED = 256;
+const PREMATURE_MAX_TOKENS_THINKING_CHAR_CEILING = PREMATURE_MAX_TOKENS_OUTPUT_CEILING * 4;
+
 const SESSION_LOGIN_REFUSAL = "Nothing was sent: this session can't continue on your current sign-in.";
 const SESSION_LOGIN_GUIDANCE = `${SESSION_LOGIN_REFUSAL} To continue it here, sign in again with the account or API key it began with. To keep your current sign-in, start a new session`;
 const SESSION_LOGIN_REFUSALS = new Set([
@@ -1849,6 +1863,21 @@ function handleAssistant(
   const content = msg.message?.content ?? [];
   if (!parentToolUseId) {
     ctx.turn.lastAssistantMsgHadSubstance = content.some(assistantBlockHasSubstance);
+    if (msg.message?.stop_reason === 'max_tokens') {
+      const rawOut = rawAssistantUsage?.output_tokens;
+      let thinkingChars = 0;
+      for (const blockRaw of content) {
+        const b = blockRaw as { type?: string; thinking?: string };
+        if (b.type === 'thinking' && typeof b.thinking === 'string') thinkingChars += b.thinking.length;
+      }
+      ctx.turn.lastRootMaxTokensStop = {
+        outputTokens: typeof rawOut === 'number' && Number.isFinite(rawOut) && rawOut >= 0 ? Math.floor(rawOut) : undefined,
+        thinkingChars,
+        hadSubstance: ctx.turn.lastAssistantMsgHadSubstance,
+      };
+    } else if (msg.message?.stop_reason != null || ctx.turn.lastAssistantMsgHadSubstance) {
+      ctx.turn.lastRootMaxTokensStop = undefined;
+    }
     ctx.turn.sawUnparsedToolInput = undefined;
   }
   for (const blockRaw of content) {
@@ -2878,6 +2907,48 @@ function handleResult(
       message: 'The upstream account cannot access this model. Select another model or check its access with the provider.',
     } : {};
     modelAccessMessage = modelAccessError.message;
+    const combinedErrorText = [errorMessage, errDetail, pendingApiError?.message].filter(Boolean).join('\n');
+    const isBridgePrematureMaxTokens = PREMATURE_MAX_TOKENS_ERROR_RE.test(combinedErrorText);
+    const claudeMaxOutputMatch = CLAUDE_MAX_OUTPUT_TOKENS_ERROR_RE.exec(combinedErrorText);
+    const isClaudeMaxOutputTokens = pendingApiError?.sdkError === 'max_output_tokens' || claudeMaxOutputMatch !== null;
+    const reportedMaxOutputTokens = claudeMaxOutputMatch?.[1]
+      ? Number.parseInt(claudeMaxOutputMatch[1], 10)
+      : undefined;
+    const lastMaxTokensStop = ctx.turn.lastRootMaxTokensStop;
+    const observedOutputTokens = lastMaxTokensStop?.outputTokens ?? (
+      typeof msg.usage?.output_tokens === 'number' && Number.isSafeInteger(msg.usage.output_tokens)
+        ? msg.usage.output_tokens
+        : undefined
+    );
+    const hasTinyPrematureOutput = lastMaxTokensStop !== undefined && (
+      observedOutputTokens !== undefined && observedOutputTokens > 0
+        ? observedOutputTokens <= PREMATURE_MAX_TOKENS_OUTPUT_CEILING
+        : lastMaxTokensStop.thinkingChars <= PREMATURE_MAX_TOKENS_THINKING_CHAR_CEILING
+    );
+    const isPrematureMaxTokens =
+      !isSafetyRefusal &&
+      !isContextOverflowTurn &&
+      !usageLimit &&
+      !modelAccessDenied &&
+      (
+        isBridgePrematureMaxTokens || (
+          isClaudeMaxOutputTokens &&
+          lastMaxTokensStop !== undefined &&
+          !lastMaxTokensStop.hadSubstance &&
+          hasTinyPrematureOutput &&
+          (reportedMaxOutputTokens === undefined || reportedMaxOutputTokens >= PREMATURE_MAX_TOKENS_MIN_REQUESTED)
+        )
+      );
+    const isGenuineOutputLimit =
+      !isSafetyRefusal &&
+      !isContextOverflowTurn &&
+      !usageLimit &&
+      !modelAccessDenied &&
+      !isPrematureMaxTokens &&
+      isClaudeMaxOutputTokens;
+    const prematureMaxTokensMessage = isPrematureMaxTokens && !isBridgePrematureMaxTokens && lastMaxTokensStop
+      ? `Upstream model stopped prematurely with max_tokens after ${observedOutputTokens ?? 0} output token(s) without visible text or tool calls${reportedMaxOutputTokens !== undefined ? ` (requested max_tokens: ${reportedMaxOutputTokens})` : ''}. Try switching models or lowering reasoning effort.`
+      : undefined;
     const classifiedReason = isSafetyRefusal
       ? {
           reason: PROVIDER_SAFETY_REFUSAL_REASON,
@@ -2887,14 +2958,26 @@ function handleResult(
         ? { reason: CONTEXT_OVERFLOW_REASON }
         : isCindyGatewayProxyTokenInvalidError({
               providerId: ctx.getProviderId?.() ?? null,
-              message: [errorMessage, errDetail, pendingApiError?.message].filter(Boolean).join('\n'),
+              message: combinedErrorText,
             })
           ? { reason: GATEWAY_PROXY_TOKEN_INVALID_REASON }
-          : ctx.turn.sawUnparsedToolInput === true
-            && !usageLimit
-            && !modelAccessDenied
-            ? { reason: UPSTREAM_STREAM_INTERRUPTED_REASON }
-            : {};
+          : isPrematureMaxTokens
+            ? {
+                reason: PREMATURE_MAX_TOKENS_REASON,
+                ...(prematureMaxTokensMessage ? { message: prematureMaxTokensMessage } : {}),
+              }
+            : isGenuineOutputLimit
+              ? {
+                  reason: 'output-limit',
+                  ...(observedOutputTokens !== undefined && observedOutputTokens >= 1
+                    ? { outputLimit: { outputTokens: observedOutputTokens } }
+                    : {}),
+                }
+              : ctx.turn.sawUnparsedToolInput === true
+                && !usageLimit
+                && !modelAccessDenied
+                ? { reason: UPSTREAM_STREAM_INTERRUPTED_REASON }
+                : {};
     queue.push({
       type: 'error',
       data: confirmedReset !== undefined

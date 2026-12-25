@@ -418,9 +418,12 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
 
       const upstreamContentType = upstream.headers.get('content-type') ?? '';
       const upstreamIsSse = upstreamContentType.toLowerCase().includes('event-stream');
+      const requestedMaxTokens = typeof parsed.max_tokens === 'number' && Number.isFinite(parsed.max_tokens) && parsed.max_tokens > 0
+        ? parsed.max_tokens
+        : undefined;
 
       if (!downstreamStreaming) {
-        const translator = new SseTranslator(wireModel, priceTier, provider.reasoningNamespace);
+        const translator = new SseTranslator(wireModel, priceTier, provider.reasoningNamespace, requestedMaxTokens);
         const collector = new AnthropicMessageCollector();
         const collect = (event: AnthropicSseEvent): void => {
           diagnostics?.recordDownstreamEvent(event);
@@ -478,7 +481,7 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
         connection: 'keep-alive',
       });
 
-      const translator = new SseTranslator(wireModel, priceTier, provider.reasoningNamespace);
+      const translator = new SseTranslator(wireModel, priceTier, provider.reasoningNamespace, requestedMaxTokens);
       const reader = upstream.body.getReader();
       const decoder = new TextDecoder();
       const pendingLineChunks: string[] = [];

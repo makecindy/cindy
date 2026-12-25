@@ -396,7 +396,7 @@ describe('isInterruptedTurnError', () => {
   });
 
   it('rejects errors that carry a stable reason (已分类,另有处置路径)', () => {
-    for (const reason of ['turn-failed', 'silent-stop-exhausted', 'output-limit']) {
+    for (const reason of ['turn-failed', 'silent-stop-exhausted', 'output-limit', 'premature-max-tokens']) {
       expect(
         isInterruptedTurnError({
           sdkError: 'server_error',
@@ -406,6 +406,17 @@ describe('isInterruptedTurnError', () => {
         `reason=${reason} 必须交回用户`,
       ).toBe(false);
     }
+    expect(
+      isInterruptedTurnError({
+        message: "API Error: Claude's response exceeded the 128000 output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.",
+      }),
+    ).toBe(false);
+    expect(
+      isInterruptedTurnError({
+        sdkError: 'server_error',
+        message: 'API Error: Upstream model stopped prematurely with max_tokens after 1 output token(s) without visible text or tool calls (requested max_tokens: 128000). Try switching models or lowering reasoning effort.',
+      }),
+    ).toBe(false);
   });
 
   it('带状态码时不再算"流被切断"(上游应答过);状态码本身不属于任何一类就不接管', () => {

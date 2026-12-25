@@ -995,4 +995,107 @@ describe('properties from fix history', () => {
     expect(result.text).toContain(bigText);
     expect(result.text).toContain('event: message_stop');
   });
+
+  it('converts premature zero-progress max_output_tokens truncation into an error instead of stop_reason max_tokens', async () => {
+    const prematureSse = [
+      JSON.stringify({ type: 'response.created', response: { id: 'r_premature', model: 'deepseek-v4.1-flash-1214' } }),
+      JSON.stringify({ type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', summary: [] } }),
+      JSON.stringify({ type: 'response.reasoning_summary_text.delta', output_index: 0, delta: 'We' }),
+      JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: { type: 'reasoning', summary: [{ type: 'summary_text', text: 'We' }] } }),
+      JSON.stringify({
+        type: 'response.incomplete',
+        response: {
+          id: 'r_premature',
+          status: 'incomplete',
+          incomplete_details: { reason: 'max_output_tokens' },
+          usage: { input_tokens: 640000, output_tokens: 1 },
+        },
+      }),
+    ];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(sse(prematureSse), { headers: { 'content-type': 'text/event-stream' } })));
+    const handler = createResponsesHandler({ providers: [providerConfig({ maxOutputTokensSupported: true })] });
+
+    const streamed = await invoke(handler, {
+      model: 'chatgpt/deepseek-v4.1-flash-1214',
+      max_tokens: 128000,
+      messages: [{ role: 'user', content: 'continue' }],
+      stream: true,
+    });
+    expect(streamed.status).toBe(200);
+    expect(streamed.text).toContain('event: error');
+    expect(streamed.text).toContain('stopped prematurely with max_tokens');
+    expect(streamed.text).not.toContain('"stop_reason":"max_tokens"');
+    expect(streamed.text).not.toContain('event: message_stop');
+
+    const nonStreamed = await invoke(handler, {
+      model: 'chatgpt/deepseek-v4.1-flash-1214',
+      max_tokens: 128000,
+      messages: [{ role: 'user', content: 'continue' }],
+      stream: false,
+    });
+    expect(nonStreamed.status).toBe(502);
+    expect(nonStreamed.text).toContain('stopped prematurely with max_tokens');
+  });
+
+  it('preserves stop_reason max_tokens for real thinking-budget truncation such as 4096 tokens', async () => {
+    const budgetTruncatedSse = [
+      JSON.stringify({ type: 'response.created', response: { id: 'r_budget', model: 'deepseek-v4.1-flash-1214' } }),
+      JSON.stringify({ type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', summary: [] } }),
+      JSON.stringify({ type: 'response.reasoning_summary_text.delta', output_index: 0, delta: 'Analyzing '.repeat(40) }),
+      JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Analyzing '.repeat(40) }] } }),
+      JSON.stringify({
+        type: 'response.incomplete',
+        response: {
+          id: 'r_budget',
+          status: 'incomplete',
+          incomplete_details: { reason: 'max_output_tokens' },
+          usage: { input_tokens: 640000, output_tokens: 4096 },
+        },
+      }),
+    ];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(sse(budgetTruncatedSse), { headers: { 'content-type': 'text/event-stream' } })));
+    const handler = createResponsesHandler({ providers: [providerConfig({ maxOutputTokensSupported: true })] });
+
+    const streamed = await invoke(handler, {
+      model: 'chatgpt/deepseek-v4.1-flash-1214',
+      max_tokens: 128000,
+      messages: [{ role: 'user', content: 'continue' }],
+      stream: true,
+    });
+    expect(streamed.status).toBe(200);
+    expect(streamed.text).toContain('"stop_reason":"max_tokens"');
+    expect(streamed.text).toContain('event: message_stop');
+    expect(streamed.text).not.toContain('event: error');
+  });
+
+  it('preserves stop_reason max_tokens when the caller explicitly requested a tiny max_tokens budget', async () => {
+    const tinyBudgetSse = [
+      JSON.stringify({ type: 'response.created', response: { id: 'r_tiny', model: 'deepseek-v4.1-flash-1214' } }),
+      JSON.stringify({ type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', summary: [] } }),
+      JSON.stringify({ type: 'response.reasoning_summary_text.delta', output_index: 0, delta: 'Thinking' }),
+      JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Thinking' }] } }),
+      JSON.stringify({
+        type: 'response.incomplete',
+        response: {
+          id: 'r_tiny',
+          status: 'incomplete',
+          incomplete_details: { reason: 'max_output_tokens' },
+          usage: { input_tokens: 100, output_tokens: 16 },
+        },
+      }),
+    ];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(sse(tinyBudgetSse), { headers: { 'content-type': 'text/event-stream' } })));
+    const handler = createResponsesHandler({ providers: [providerConfig({ maxOutputTokensSupported: true })] });
+
+    const streamed = await invoke(handler, {
+      model: 'chatgpt/deepseek-v4.1-flash-1214',
+      max_tokens: 16,
+      messages: [{ role: 'user', content: 'ping' }],
+      stream: true,
+    });
+    expect(streamed.status).toBe(200);
+    expect(streamed.text).toContain('"stop_reason":"max_tokens"');
+    expect(streamed.text).toContain('event: message_stop');
+    expect(streamed.text).not.toContain('event: error');
+  });
 });

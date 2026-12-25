@@ -57,6 +57,18 @@ const STREAM_TRUNCATION_PATTERN =
 
 const OAUTH_ACCOUNT_POOL_UNAVAILABLE_PATTERN = /\bno available oauth accounts\b/i;
 
+const CLAUDE_MAX_OUTPUT_TOKENS_ERROR_RE =
+  /\bexceeded the \d+ output token maximum\b|\bCLAUDE_CODE_MAX_OUTPUT_TOKENS\b/i;
+
+const PREMATURE_MAX_TOKENS_ERROR_RE = /\bstopped prematurely with max_tokens\b/i;
+
+export function isNonRetryableMaxTokensErrorMessage(message: string | undefined): boolean {
+  return typeof message === 'string' && message.length > 0 && (
+    CLAUDE_MAX_OUTPUT_TOKENS_ERROR_RE.test(message) ||
+    PREMATURE_MAX_TOKENS_ERROR_RE.test(message)
+  );
+}
+
 function isOAuthAccountPoolUnavailableError(signals: InterruptedTurnErrorSignals): boolean {
   if (signals.errorStatus !== undefined && signals.errorStatus !== 503) return false;
   return typeof signals.message === 'string' &&
@@ -338,6 +350,7 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
     return false;
   }
   if (signals.toolLoop || signals.outputLimit) return false;
+  if (reason === 'premature-max-tokens' || isNonRetryableMaxTokensErrorMessage(signals.message)) return false;
   if (
     reason === UPSTREAM_OVERLOAD_REASON ||
     reason === 'acp-overloaded' ||

@@ -31,25 +31,35 @@ const DEFERRABLE_TYPES = new Set([
   'response.output_item.done',
 ]);
 
+const PREMATURE_MAX_TOKENS_OUTPUT_CEILING = 64;
+const PREMATURE_MAX_TOKENS_MIN_REQUESTED = 256;
+const PREMATURE_MAX_TOKENS_THINKING_CHAR_CEILING = PREMATURE_MAX_TOKENS_OUTPUT_CEILING * 4;
+
 export class SseTranslator {
   private messageStarted = false;
   private emptyRefusalOrigin: string | null | false = null;
   private finished = false;
   private nextBlockIndex = 0;
+  private hasVisibleText = false;
   private hasToolUse = false;
+  private thinkingChars = 0;
   private blocks = new Map<number, BlockState>();
   private openOutputIndex: number | null = null;
   private model: string;
   private readonly serviceTier?: string;
   private readonly modelPinned: boolean;
   private readonly signaturePrefix: string;
+  private readonly requestedMaxTokens?: number;
 
-  constructor(model: string, serviceTier?: string, reasoningNamespace?: string) {
+  constructor(model: string, serviceTier?: string, reasoningNamespace?: string, requestedMaxTokens?: number) {
     this.model = model;
     this.serviceTier = serviceTier;
     this.modelPinned = model.length > 0;
     const slash = model.indexOf('/');
     this.signaturePrefix = reasoningNamespace ?? (slash > 0 ? model.slice(0, slash + 1) : '');
+    this.requestedMaxTokens = typeof requestedMaxTokens === 'number' && Number.isFinite(requestedMaxTokens) && requestedMaxTokens > 0
+      ? Math.floor(requestedMaxTokens)
+      : undefined;
   }
 
   private deferred: unknown[] = [];
@@ -334,6 +344,7 @@ export class SseTranslator {
       this.closeOpenBlockForOtherItem(outputIndex, out);
       st.blockIndex = this.nextBlockIndex++;
       st.opened = true;
+      this.hasVisibleText = true;
       this.openOutputIndex = outputIndex;
       out.push({
         event: 'content_block_start',
@@ -356,6 +367,7 @@ export class SseTranslator {
     const st = this.blocks.get(outputIndex);
     const delta = typeof e.delta === 'string' ? e.delta : '';
     if (!st || st.kind !== 'thinking') return;
+    this.thinkingChars += delta.length;
     if (!st.opened) {
       this.closeOpenBlockForOtherItem(outputIndex, out);
       this.openOutputIndex = outputIndex;
@@ -460,6 +472,16 @@ export class SseTranslator {
     const resp = asRecord(e.response);
     const usage = mapUsage(resp.usage);
     const stopReason = this.resolveStopReason(resp);
+    if (this.isPrematureZeroProgressMaxTokens(stopReason, usage.output_tokens)) {
+      const requestedSuffix = this.requestedMaxTokens !== undefined
+        ? ` (requested max_tokens: ${this.requestedMaxTokens})`
+        : '';
+      this.emitFailure(
+        `Upstream model stopped prematurely with max_tokens after ${usage.output_tokens} output token(s) without visible text or tool calls${requestedSuffix}. Try switching models or lowering reasoning effort.`,
+        out,
+      );
+      return;
+    }
     out.push({
       event: 'message_delta',
       data: {
@@ -529,6 +551,16 @@ export class SseTranslator {
       if (details.reason === 'content_filter') return 'refusal';
     }
     return this.defaultStopReason();
+  }
+
+  private isPrematureZeroProgressMaxTokens(stopReason: string, outputTokens: number): boolean {
+    if (stopReason !== 'max_tokens' || this.hasVisibleText || this.hasToolUse) return false;
+    if (outputTokens > PREMATURE_MAX_TOKENS_OUTPUT_CEILING) return false;
+    if (outputTokens === 0 && this.thinkingChars > PREMATURE_MAX_TOKENS_THINKING_CHAR_CEILING) return false;
+    if (this.requestedMaxTokens !== undefined && this.requestedMaxTokens < PREMATURE_MAX_TOKENS_MIN_REQUESTED) {
+      return false;
+    }
+    return true;
   }
 
   private defaultStopReason(): string {

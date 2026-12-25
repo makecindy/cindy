@@ -449,8 +449,11 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
                 }
               }
               emit(closingEvents);
-              if (event.message.content.some(block => (block.type === 'toolCall' && harnessCallId(block.id, model.api) !== block.id)
-                || ('thinkingSignature' in block && block.thinkingSignature) || ('thoughtSignature' in block && block.thoughtSignature) || ('textSignature' in block && block.textSignature))) {
+              const hasSubstantiveOutput = event.message.content.some(block =>
+                block.type === 'toolCall' || (block.type === 'text' && block.text.trim().length > 0));
+              if (!(event.reason === 'length' && !hasSubstantiveOutput)
+                && event.message.content.some(block => (block.type === 'toolCall' && harnessCallId(block.id, model.api) !== block.id)
+                  || ('thinkingSignature' in block && block.thinkingSignature) || ('thoughtSignature' in block && block.thoughtSignature) || ('textSignature' in block && block.textSignature))) {
                 historyItem = { type: 'reasoning', id: `rs_${randomUUID().replaceAll('-', '')}`, summary: [],
                   encrypted_content: HISTORY_PREFIX + Buffer.from(JSON.stringify({ identity, content: event.message.content })).toString('base64') };
                 const output_index = lastOutputIndex + 1;
