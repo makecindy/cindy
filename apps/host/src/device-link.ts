@@ -3342,7 +3342,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         }
         break;
       case 'interaction_dismissed': emit(MAKER_PUSH.INTERACTION_DISMISSED, { sessionId: id, requestId: event.requestId,
-        reason: event.reason, ...(event.resolvedAs ? { resolvedAs: event.resolvedAs } : {}) }); break;
+        reason: event.reason, ...(event.resolvedAs ? { resolvedAs: event.resolvedAs } : {}),
+        ...(typeof event.withdrawalReason === 'string' ? { withdrawalReason: event.withdrawalReason } : {}) }); break;
       case 'input_projection': emit(MAKER_PUSH.INPUT_PROJECTION, event.projection); break;
       case 'schedule_event': emit(MAKER_PUSH.SCHEDULE_EVENT, event.event); break;
       case 'message_created':
