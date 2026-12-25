@@ -5371,6 +5371,34 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
+  it('keeps phone counts and inbox refreshes unchanged when no startup question is waiting', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const { projectHostTaskActivity } = await import('../../device-link/taskActivity.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    const overview = vi.fn();
+    service.subscribeTaskOverview(overview);
+    try {
+      service.setStartupInterruptedTasks([], []);
+      overview.mockClear();
+      service.handleSessionInboxFactsChanged('lead-1');
+      expect(overview).not.toHaveBeenCalled();
+      service.handleAgentEvent({ sessionId: 'running-1' }, { type: 'status', data: { isRunning: true, status: 'Running' } });
+      const broken = { sessionId: 'lead-1', title: 'Lead', startedAt: 1, direct: true, interruptions: [['worker-1', 1]] as [string, number][] };
+      service.setStartupInterruptedTasks([broken]);
+      overview.mockClear();
+      service.setStartupInterruptedTasks([broken], []);
+      expect(overview).not.toHaveBeenCalled();
+      const { revision: _revision, ...summary } = service.getForegroundTaskActivity();
+      expect(summary).toEqual(projectHostTaskActivity(service.getLocalTaskOverview(), { includeCompanion: true, interrupted: [broken] }));
+      expect(summary).toMatchObject({ waitingCount: 1, runningCount: 1, selected: { sessionId: 'lead-1', status: 'attention' } });
+    } finally {
+      service.resetRuntimeState();
+    }
+  });
+
   it('reports a task stopped on a startup question as waiting in the foreground phone summary', async () => {
     const { AgentIslandService } = await import('../service.js');
     const service = new AgentIslandService({
