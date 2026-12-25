@@ -8,6 +8,7 @@ import {
   SUPPORTED_TEXT_EXTS,
   KNOWN_TEXT_FILENAMES,
 } from '../textFileExts.js';
+import { createRipgrepStderrTracker } from '../ripgrepStderr.js';
 import type { SearchEvent, SearchMatch, SearchQuery } from './types.js';
 
 const BRACE_UNSAFE_GLOB_CHARS = /[{},\\/*?[\]!]/u;
@@ -163,7 +164,8 @@ export class RipgrepSearcher extends EventEmitter {
     ];
     if (!query.caseSensitive) args.push('-i');
     if (this.projectRootOnly) args.push('--no-config', '--no-follow');
-    args.push('--', query.query, this.projectRootOnly ? '.' : query.workdir);
+    const target = this.projectRootOnly ? '.' : query.workdir;
+    args.push('--', query.query, target);
 
     this.log.debug('rg spawn', { searchId, ...(!this.projectRootOnly && { query: query.query }), caseSensitive: query.caseSensitive });
 
@@ -228,8 +230,11 @@ export class RipgrepSearcher extends EventEmitter {
       }
     });
 
-    child.stderr.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8').trim();
+    const stderr = createRipgrepStderrTracker(target);
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      stderr.push(chunk);
+      const text = chunk.trim();
       if (text) this.log.warn('rg stderr', { searchId, text });
     });
 
@@ -249,6 +254,11 @@ export class RipgrepSearcher extends EventEmitter {
       if (signal !== null) {
         this.log.warn('rg killed by signal', { searchId, signal });
         this.emitError(searchId, `ripgrep killed by signal ${signal}`);
+        return;
+      }
+      if (code === 2 && stderr.onlySkippedPaths()) {
+        this.log.warn('rg skipped unreadable paths', { searchId });
+        this.finalize(searchId, false);
         return;
       }
       if (code === 2) {
