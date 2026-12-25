@@ -6438,6 +6438,30 @@ test('provider share picker isolates pages, cancels stale loads/links and invali
     ['refresh'],
   ]);
 
+  const expiringEffects = [];
+  const createExpiringLink = async expiresAt => {
+    const result = picker.createLink('mac-b', 'p-b3b', {
+      onLink: (link, expiry) => expiringEffects.push(['link', link, expiry]),
+      copyLink: async link => expiringEffects.push(['copy', link]),
+      onCopied: () => expiringEffects.push(['toast']),
+      refresh: async () => expiringEffects.push(['refresh']),
+    });
+    nextCall('mac-b', 'provider-group:remote').resolve({ ok: true, result: { result: { link: 'https://cindy.cn/s/limited', expiresAt } } });
+    return result;
+  };
+  const expired = '2020-01-01T00:00:00Z', valid = '2099-01-01T00:00:00Z';
+  assert.deepEqual(await createExpiringLink(expired), { current: true, link: '', error: '' });
+  assert.deepEqual(expiringEffects.splice(0), [['link', '', Date.parse(expired)]]);
+  assert.ok((await createExpiringLink('invalid')).error);
+  assert.deepEqual(expiringEffects, []);
+  assert.equal((await createExpiringLink(valid)).link, 'https://cindy.cn/s/limited');
+  assert.deepEqual(expiringEffects, [
+    ['link', 'https://cindy.cn/s/limited', Date.parse(valid)],
+    ['copy', 'https://cindy.cn/s/limited'],
+    ['toast'],
+    ['refresh'],
+  ]);
+
   const closedClipboard = [];
   const closedPicker = app.settings.createProviderSharePicker();
   const closingLink = closedPicker.createLink('mac-a', 'p-a', {
@@ -9289,4 +9313,253 @@ test('Harmony schedule create sets notify.desktop from supportsScheduleDesktopNo
     await runCreate(async () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } })),
     { notify: undefined, capTimeout: 4_000, sawCapBeforeCreate: false, createCalled: false, errorCode: 'ACCESS_REVOKED' },
   );
+});
+
+async function settingsWorkspace(t) {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#settings-regression');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'fixture-account' };
+  app.cache = { read: async () => undefined, write: async () => {} };
+  return app;
+}
+
+test('settings cleanup only requests rebuildable data from the active account', async t => {
+  const app = await settingsWorkspace(t);
+  const calls = [];
+  app.cache = { clearRebuildable: async owner => calls.push(owner), forget: () => assert.fail('full purge') };
+  await app.settings.clearLocalCache();
+  app.session = undefined;
+  await assert.rejects(app.settings.clearLocalCache());
+  assert.deepEqual(calls, ['fixture-account']);
+});
+
+async function projectFixture(t, version = 9) {
+  const app = await settingsWorkspace(t);
+  const row = { id: 'task', title: 'Demo', status: 'active', workingDir: '/demo', remoteHostId: 'lab:a' };
+  const projectKey = 'remote:lab%3Aa:/demo';
+  const ownerStamp = { dataOwnerId: app.session.id, ownerGeneration: 7 };
+  const writes = [];
+  let snapshot = { settingsSupported: true, settingsVersion: version, platform: 'darwin', aliases: [], icons: {}, ownerStamp };
+  const peer = { id: 'mac', client: app.client, owner: app.session.id, projects: snapshot, rows: new Map([[row.id, row]]),
+    signals: new Map(), schedules: new Map(), fetched: new Set(), truncated: new Set(),
+    call: async (channel, args) => {
+      if (channel === 'sidebar-settings:get-project-aliases') return snapshot;
+      assert.equal(channel, 'sidebar-settings:set-project-info');
+      writes.push(args[0]);
+      if (peer.reject) throw new Error('offline');
+      if (peer.receipt) return peer.receipt();
+      snapshot = { ...snapshot, mutedProjects: args[0].value.notificationsMuted ? [projectKey] : [] };
+      return snapshot;
+    },
+  };
+  app.home.peers.set(peer.id, peer);
+  app.show({ devices: [{ id: peer.id, title: 'Demo' }] });
+  const item = () => ({ ...app.home.item(peer, row), host: peer.id });
+  return { app, peer, row, projectKey, writes, item, ownerStamp };
+}
+
+test('settings mute writes only the changed project fields and refreshes both entry points', async t => {
+  const { app, item, peer, writes, ownerStamp, projectKey } = await projectFixture(t);
+  assert.equal(item().allowProjectMute, true);
+  const editor = app.homeProject('mac', 'task');
+  const profile = await editor.project();
+  assert.equal(profile.allowMute, true);
+  assert.equal(profile.notificationsMuted, false);
+  await editor.saveProject(profile.name, profile.icon, profile.directories, false);
+  assert.deepEqual(writes, []);
+  await editor.saveProject('Demo', profile.icon, profile.directories, true);
+  assert.deepEqual(writes[0], { projectKey, field: 'profile', value: { name: 'Demo', notificationsMuted: true }, ...ownerStamp });
+  assert.equal(item().projectMuted, true);
+  assert.equal(app.state.homeIndex.find(r => r.id === 'task').projectMuted, true);
+  assert.equal((await app.homeProject('mac', 'task').project()).notificationsMuted, true);
+  await app.setHomeProjectMuted(item(), false);
+  assert.deepEqual(writes[1], { projectKey, field: 'profile', value: { notificationsMuted: false }, ...ownerStamp });
+  assert.equal(!!item().projectMuted, false);
+  peer.reject = true;
+  await assert.rejects(app.setHomeProjectMuted(item(), true), /offline/);
+  assert.equal(!!item().projectMuted, false);
+});
+
+test('settings mute respects older computers, dialogue tasks, stale selections and late receipts', async t => {
+  const legacy = await projectFixture(t, 8);
+  assert.equal(legacy.item().allowProjectMute, false);
+  await assert.rejects(legacy.app.setHomeProjectMuted(legacy.item(), true));
+  assert.deepEqual(legacy.writes, []);
+  legacy.row.workspaceKind = 'dialogue';
+  assert.throws(() => legacy.app.homeProject('mac', 'task'));
+  const { app, peer, item, projectKey, writes, ownerStamp } = await projectFixture(t);
+  await assert.rejects(app.setHomeProjectMuted({ ...item(), project: '/elsewhere' }, true));
+  assert.equal(writes.length, 0);
+  peer.receipt = () => ({ ...peer.projects, mutedProjects: [projectKey], ownerStamp: { ...ownerStamp, ownerGeneration: 8 } });
+  await assert.rejects(app.setHomeProjectMuted(item(), true));
+  peer.receipt = () => peer.projects;
+  await assert.rejects(app.setHomeProjectMuted(item(), true));
+  peer.receipt = () => { app.home.peers.clear(); return { ...peer.projects, mutedProjects: [projectKey] }; };
+  await assert.rejects(app.setHomeProjectMuted(item(), true));
+  assert.equal(!!item().projectMuted, false);
+});
+
+test('settings diagnostic log is opt-in, bounded, scoped and contains only known codes', async t => {
+  const app = await settingsWorkspace(t);
+  app.show({ relay: 'online' });
+  assert.equal(app.settings.diagnosticLog(), '');
+  app.settings.setDiagnostics(true);
+  app.show({ relay: 'connecting', error: 'private task title', pushStatus: 'private text', pushDetail: 'device name' });
+  const log = app.settings.diagnosticLog();
+  assert.match(log, /relay\.connecting/);
+  assert.match(log, /push\.unavailable/);
+  assert.doesNotMatch(log, /private|device name|fixture-account/);
+  app.settings.setDiagnostics(false);
+  app.show({ relay: 'offline' });
+  assert.equal(app.settings.diagnosticLog(), log);
+  app.settings.setDiagnostics(true);
+  for (let i = 0; i < 80; i++) app.show({ relay: i % 2 ? 'offline' : 'connecting' });
+  assert.equal(app.settings.diagnosticLog().split('\n').length, 64);
+  app.authEpoch++;
+  assert.equal(app.settings.diagnosticLog(), '');
+  app.show({ relay: 'online' });
+  app.settings.clearDiagnostics();
+  assert.equal(app.settings.diagnosticLog(), '');
+});
+
+test('settings hold-to-send submits one clean transcription and leaves mixed or interrupted input in the composer', async t => {
+  const app = await settingsWorkspace(t);
+  app.beginNew();
+  app.show({ linked: true, device: 'mac' });
+  let done;
+  app.native = { dictation(_context, update, finish) {
+    done = finish;
+    update('录音中');
+    return { finish() {}, cancel() {} };
+  } };
+  const sent = [];
+  const submit = async () => { sent.push(app.state.draft); };
+  const release = async (enabled, text, change = () => {}, error = '') => {
+    assert.equal(app.startHeldVoice(), true);
+    const first = app.finishHeldVoice(enabled, submit);
+    await app.finishHeldVoice(enabled, submit);
+    change();
+    done(text, error);
+    await first;
+  };
+  await release(true, 'one message');
+  assert.deepEqual(sent, ['one message']);
+  await release(true, ' added');
+  assert.equal(app.state.draft, 'one messageadded');
+  app.editDraft('');
+  await release(false, 'draft only');
+  assert.equal(app.state.draft, 'draft only');
+  app.editDraft('');
+  await release(true, 'late text', () => app.editDraft('typed'));
+  assert.equal(app.state.draft, 'typedlate text');
+  app.editDraft('');
+  await release(true, 'partial', undefined, 'interrupted');
+  app.editDraft('');
+  await release(true, '/clear');
+  app.editDraft('');
+  await release(true, 'attachment', () => app.show({ attachments: [{ id: 'file' }] }));
+  app.show({ attachments: [], draft: '' });
+  await release(true, 'late', () => app.cancelVoice());
+  assert.equal(app.state.draft, '');
+  await release(true, 'switched', () => { app.authEpoch++; });
+  assert.equal(app.state.draft, '');
+  assert.deepEqual(sent, ['one message']);
+});
+
+test('settings prompt preference keeps the previous choice if flushing fails', async t => {
+  let stored = true, fail = true;
+  globalThis.harmonyPorts = { homeDisplayPreferences: () => ({
+    getSync: () => stored,
+    putSync: (_, value) => { stored = value; },
+    flush: async () => { if (fail) throw new Error('fixture'); },
+  }) };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#prompt-store');
+  const app = new Workspace(() => {}, true);
+  app.show({ promptEnabled: true });
+  await assert.rejects(app.changePrompts(false));
+  assert.equal(app.state.promptEnabled, true);
+  assert.equal(stored, true);
+  fail = false;
+  await app.changePrompts(false);
+  assert.equal(app.state.promptEnabled, false);
+  assert.equal(stored, false);
+});
+
+test('settings provider links stay scoped to their computer and mutations require positive receipts', async t => {
+  const app = await settingsWorkspace(t);
+  const linkId = '1'.repeat(64);
+  const createdAt = '2026-01-02T03:00:00Z', expiresAt = '2026-01-03T03:00:00Z';
+  const calls = [];
+  let receipt = { ok: false };
+  app.show({ devices: [{ id: 'mac', title: 'Demo' }] });
+  app.available = host => host === 'mac';
+  app.client = {
+    isLinkReady: () => true,
+    async invoke(host, { channel, args }) {
+      assert.equal(host, 'mac');
+      assert.equal(channel, 'provider-group:remote');
+      const command = args[0].command;
+      calls.push(command);
+      const result = command.action === 'owned' ? {
+        ready: true, shares: [{ shareId: 's', providerId: 'p', links: [
+          { linkId, createdAt, expiresAt, link: 'private' },
+          { linkId: 'invalid', createdAt, expiresAt },
+          { linkId: '2'.repeat(64), createdAt, expiresAt: 'invalid' },
+        ] }],
+      } : receipt;
+      return { ok: true, result: { result, respondedAt: Date.now() } };
+    },
+  };
+  const service = app.settings;
+  const [group] = await service.listProviderShares();
+  assert.deepEqual(group.shares[0].links, [{ linkId, createdAt: Date.parse(createdAt), expiresAt: Date.parse(expiresAt) }]);
+  await assert.rejects(service.decideProviderShareRequest('mac', 'r', 'approve'));
+  await assert.rejects(service.updateProviderShareMember('mac', 's', 'm', 'pause-member'));
+  await assert.rejects(service.revokeProviderShareLink('mac', linkId));
+  receipt = undefined;
+  await assert.rejects(service.decideProviderShareRequest('mac', 'r', 'reject'));
+  const count = calls.length;
+  await assert.rejects(service.revokeProviderShareLink('mac', 'bad-id'));
+  await assert.rejects(service.revokeProviderShareLink('other', linkId));
+  assert.equal(calls.length, count);
+  receipt = { ok: true };
+  await service.revokeProviderShareLink('mac', linkId);
+  assert.deepEqual(calls.at(-1), { action: 'revoke-link', linkId });
+  app.client.invoke = async () => { app.authEpoch++; return { ok: true, result: { result: receipt } }; };
+  await assert.rejects(service.revokeProviderShareLink('mac', linkId));
+});
+
+test('settings project menu refreshes an already-muted project without writing and rejects moved tasks', async t => {
+  const { app, peer, item, writes, projectKey, row } = await projectFixture(t);
+  const stale = item();
+  const call = peer.call;
+  peer.call = async (channel, args) => ({ ...await call(channel, args), mutedProjects: [projectKey] });
+  await app.setHomeProjectMuted(stale, true);
+  assert.equal(item().projectMuted, true);
+  assert.equal(writes.length, 0);
+  peer.call = async (channel, args) => {
+    const result = await call(channel, args);
+    row.workingDir = '/moved';
+    return result;
+  };
+  await assert.rejects(app.setHomeProjectMuted(stale, true));
+  assert.equal(writes.length, 0);
+});
+
+test('settings task detail mute updates home and rejects saving after leaving the task', async t => {
+  const { app, peer, item, writes, row } = await projectFixture(t);
+  app.show({ device: peer.id, linked: true, task: row.id, taskTools: true });
+  app.taskRow = row;
+  app.invoke = peer.call;
+  const editor = app.taskActions();
+  const profile = await editor.project();
+  await editor.saveProject(profile.name, profile.icon, profile.directories, true);
+  assert.equal(item().projectMuted, true);
+  assert.deepEqual(writes[0].value, { notificationsMuted: true });
+  app.version++;
+  await assert.rejects(editor.saveProject(profile.name, profile.icon, profile.directories, false));
+  assert.equal(writes.length, 1);
 });

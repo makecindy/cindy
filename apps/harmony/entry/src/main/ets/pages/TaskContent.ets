@@ -175,6 +175,7 @@ export struct WorkElapsed {
 
 @Component
 export struct TaskErrorCard {
+  @StorageProp('colorBlindFriendly') private colorBlind: boolean = false;
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @StorageProp('interfaceLocale') private interfaceLocale: string = 'zh-CN';
   @Prop cardId: string = 'task-error';
@@ -204,7 +205,7 @@ export struct TaskErrorCard {
       Row({ space: 8 }) {
         SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
           .fontSize(16)
-          .fontColor([$r('app.color.status_error')])
+          .fontColor([(this.colorBlind ? $r('app.color.accessible_error') : $r('app.color.status_error'))])
           .margin({ top: 2 })
         Text(managementText(this.interfaceLocale, 'taskDetail.replyFailed'))
           .id(this.cardId + '-title')

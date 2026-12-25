@@ -36,7 +36,7 @@ export const offlinePreviewCount = DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT;
 
 function directoryLanguage(locale = '') {
   const tag = locale.replace(/_/g, '-');
-  if (/lzh/i.test(tag)) return 'zh-Hans-x-lzh';
+  if (/lzh/i.test(tag)) return /hant/i.test(tag) ? 'zh-Hant-x-lzh' : 'zh-Hans-x-lzh';
   if (/^zh/i.test(tag)) return /hant|tw|hk|mo/i.test(tag) ? 'zh-TW' : 'zh-CN';
   if (/^pt/i.test(tag)) return /br/i.test(tag) ? 'pt-BR' : 'pt-PT';
   return tag.split('-')[0].toLowerCase();

@@ -2,6 +2,7 @@ import { ManageRow, managementText, offlinePreviewCount } from '../services/home
 
 @Component
 export struct ManagementListRow {
+  @StorageProp('colorBlindFriendly') private colorBlind: boolean = false;
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop title: ResourceStr = '';
   @Prop titleLines: number = 2;
@@ -26,7 +27,7 @@ export struct ManagementListRow {
         if (this.subtitle) {
           Row({ space: 8 }) {
             if (this.ready !== undefined) {
-              Circle().width(8).height(8).fill(this.ready ? $r('app.color.status_awaiting') : $r('app.color.border_strong')).accessibilityLevel('no')
+              Circle().width(8).height(8).fill(this.ready ? (this.colorBlind ? $r('app.color.accessible_done') : $r('app.color.status_awaiting')) : $r('app.color.border_strong')).accessibilityLevel('no')
             }
             Text(this.subtitle).fontSize(13 * this.uiScale).lineHeight(18 * this.uiScale).fontColor($r('app.color.faint'))
               .maxLines(this.titleLines).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)

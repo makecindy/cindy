@@ -160,6 +160,7 @@ export struct ModelPickerRow {
 
 @Component
 export struct ModelSettingsPanel {
+  @StorageProp('colorBlindFriendly') private colorBlind: boolean = false;
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop option: PreferenceOption;
   @Prop settings: ModelSettings;
@@ -220,7 +221,7 @@ export struct ModelSettingsPanel {
           this.info(managementText(this.locale, 'models.picker.priceTitle') || '每百万 token', this.settings.priceLine)
         }
         if (this.settings.discountLabel) {
-          this.info('', this.settings.discountLabel, $r('app.color.status_done'))
+          this.info('', this.settings.discountLabel, (this.colorBlind ? $r('app.color.accessible_done') : $r('app.color.status_done')))
         }
         if (this.settings.quotaLabel) {
           this.info(managementText(this.locale, 'models.unified.quotaUpdating') ? '配额' : 'Quota', this.settings.quotaLabel)

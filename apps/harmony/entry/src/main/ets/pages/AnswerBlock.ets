@@ -7,6 +7,7 @@ import { AnswerFormula } from './AnswerFormula';
 
 @Component
 export struct AnswerBlock {
+  @StorageProp('colorBlindFriendly') @Watch('refresh') private colorBlind: boolean = false;
   cards?: TaskAnswerCards;
   images?: AnswerImageActions;
   @Prop @Watch('refresh') linked: boolean = false;
@@ -27,7 +28,7 @@ export struct AnswerBlock {
   private refresh():void {
     if (!this.card) return;
     const palette:CardPalette = {primary:this.color($r('app.color.ink')),secondary:this.color($r('app.color.muted')),
-      tertiary:this.color($r('app.color.faint')),warning:this.color($r('app.color.warning')),success:this.color($r('app.color.status_done')),
+      tertiary:this.color($r('app.color.faint')),warning:this.color($r('app.color.warning')),success:this.color((this.colorBlind ? $r('app.color.accessible_done') : $r('app.color.status_done'))),
       danger:this.color($r('app.color.danger')),border:this.color($r('app.color.line'))};
     this.ink=palette.primary;
     this.view=this.card.update(this.source,this.complete,palette);
@@ -70,6 +71,7 @@ struct AnswerItem {
 
 @Component
 struct AnswerNode {
+  @StorageProp('colorBlindFriendly') private colorBlind: boolean = false;
   images?: AnswerImageActions;
   @Prop linked: boolean = false;
   @Prop node: CardItem;
@@ -86,7 +88,7 @@ struct AnswerNode {
     if (this.node.role==='secondary') return $r('app.color.muted');
     if (this.node.role==='tertiary') return $r('app.color.faint');
     if (this.node.role==='danger') return $r('app.color.danger');
-    if (this.node.role==='success') return $r('app.color.status_done');
+    if (this.node.role==='success') return (this.colorBlind ? $r('app.color.accessible_done') : $r('app.color.status_done'));
     if (this.node.role==='warning') return $r('app.color.warning');
     return $r('app.color.ink');
   }

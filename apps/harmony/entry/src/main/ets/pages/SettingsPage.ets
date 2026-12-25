@@ -4,7 +4,7 @@ import {
   changeBooleanPreference,
   changeDisplayMode,
   changeInterfaceLanguage,
-  changeStringPreference,
+  changeClassicalScript,
   changeTextSize,
   ClassicalStyle,
   DisplayMode,
@@ -54,6 +54,7 @@ export struct SettingsPage {
   @State private version: string = '';
   @State private failedAvatar: string = '';
   @State private toggleRevision: number = 0;
+  @State private colorRevision: number = 0;
   @StorageProp('displayMode') private mode: DisplayMode = 'system';
   @StorageProp('interfaceLanguage') private language: InterfaceLanguage = 'system';
   @StorageProp('interfaceTextSize') private uiSize: TextSizeChoice = 'system';
@@ -63,7 +64,8 @@ export struct SettingsPage {
   private modes: DisplayMode[] = ['system', 'light', 'dark'];
 
   @Prop prompts: boolean = true;
-  changePrompts: (enabled: boolean) => void = () => {};
+  @State private promptRevision: number = 0;
+  changePrompts: (enabled: boolean) => Promise<void> = async () => {};
 
   editDeviceName: () => void = () => {};
   changePreview: (enabled: boolean) => Promise<void> = async () => {};
@@ -113,7 +115,7 @@ export struct SettingsPage {
           if (this.relay === 'connecting') {
             LoadingProgress().width(12).height(12).color($r('app.color.muted'))
           } else {
-            Row().width(8).height(8).borderRadius(4).backgroundColor(this.relay === 'online' ? $r('app.color.status_awaiting') : $r('app.color.line'))
+            Row().width(8).height(8).borderRadius(4).backgroundColor(this.relay === 'online' ? (this.colorBlind ? $r('app.color.accessible_done') : $r('app.color.status_awaiting')) : $r('app.color.line'))
           }
           Text(this.relay === 'online' ? $r('app.string.settings_relay_online') :
             this.relay === 'connecting' ? $r('app.string.settings_relay_connecting') : $r('app.string.settings_relay_offline'))
@@ -311,13 +313,22 @@ export struct SettingsPage {
 
   private async toggleColorBlind(enabled: boolean): Promise<void> {
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    await changeBooleanPreference(ctx, 'colorBlindFriendly', enabled);
+    if (this.saving || this.colorBlind === enabled) return;
+    this.saving = true;
+    try { await changeBooleanPreference(ctx, 'colorBlindFriendly', enabled); }
+    catch { this.getUIContext().getPromptAction().showToast({ message: $r('app.string.settings_save_failed') }); }
+    finally { this.saving = false; this.colorRevision++; }
   }
 
   private async pickClassicalStyle(style: ClassicalStyle): Promise<void> {
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    await changeStringPreference(ctx, 'classicalStyle', 'traditional', style);
-    this.picker = '';
+    if (this.saving) return;
+    this.saving = true;
+    try {
+      await changeClassicalScript(ctx, style);
+      this.picker = '';
+    } catch { this.getUIContext().getPromptAction().showToast({ message: $r('app.string.settings_save_failed') }); }
+    finally { this.saving = false; }
   }
 
   @Builder
@@ -399,8 +410,11 @@ export struct SettingsPage {
           this.separator()
           Row({ space: 12 }) {
             Text($r('app.string.settings_status_colors')).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.colorBlind }).id('settings-colorblind-switch').selectedColor($r('app.color.action'))
-              .accessibilityText($r('app.string.settings_status_colors')).onChange((v: boolean) => { this.toggleColorBlind(v); })
+            ForEach([this.colorRevision], (_revision: number) => {
+              Toggle({ type: ToggleType.Switch, isOn: this.colorBlind }).id('settings-colorblind-switch').selectedColor($r('app.color.action'))
+                .enabled(!this.saving).accessibilityText($r('app.string.settings_status_colors'))
+                .onChange((v: boolean) => { this.toggleColorBlind(v); })
+            }, (rev: number) => rev.toString())
           }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16 })
         }
       }
@@ -408,8 +422,17 @@ export struct SettingsPage {
         SettingsGroup({ title: $r('app.string.task_composer_preferences'), footer: $r('app.string.settings_prompt_hint') }) {
           Row() {
             Text($r('app.string.task_prompt_setting')).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.prompts }).id('settings-prompt-switch').selectedColor($r('app.color.action'))
-              .accessibilityText($r('app.string.task_prompt_setting')).onChange((value: boolean) => this.changePrompts(value))
+            ForEach([this.promptRevision], (_rev: number) => {
+              Toggle({ type: ToggleType.Switch, isOn: this.prompts }).id('settings-prompt-switch').enabled(!this.busy && !this.saving)
+                .selectedColor($r('app.color.action')).accessibilityText($r('app.string.task_prompt_setting'))
+                .onChange(async (value: boolean) => {
+                  if (value === this.prompts || this.busy || this.saving) return;
+                  this.saving = true;
+                  try { await this.changePrompts(value); }
+                  catch { this.getUIContext().getPromptAction().showToast({ message: $r('app.string.settings_save_failed') }); }
+                  finally { this.saving = false; this.promptRevision++; }
+                })
+            }, (rev: number) => rev.toString())
           }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16 })
         }
       }
