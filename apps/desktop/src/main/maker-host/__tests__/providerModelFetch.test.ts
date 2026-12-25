@@ -4,7 +4,7 @@ import path from 'node:path';
 import { configureCodexCatalogBinary } from '../../agent-binaries/codexCatalogVersion.js';
 import { describe, it, expect, vi } from 'vitest';
 import codexPackage from '../../../../../../tools/codex-package/latest.json';
-import { BUNDLED_CATALOG } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 import * as appSessionState from '../../appSessionState.js';
 import { acceptsModelSourceSnapshot, modelSourceRequestSignature } from '../model-source-snapshots.js';
 
@@ -502,6 +502,25 @@ describe('buildModelsFetchRequest', () => {
     expect(buildModelsFetchRequest(spec({ catalogPresetId: 'sub2api',
       modelsUrl: 'https://previous.example/v1/models?client_version=0.147.0' })).url)
       .toBe('https://api.acme.example/anthropic/v1/models');
+  });
+
+  it('uses the stored modelsUrl of a customized preset connection', () => {
+    const provider = buildUserProvider({
+      id: 'openrouter-proxy',
+      name: 'OpenRouter proxy',
+      runtimes: { pi: {
+        baseUrl: 'https://proxy.example/v1',
+        wireProtocol: 'openai-chat',
+        catalogPresetId: 'openrouter',
+        modelsUrl: 'https://proxy.example/v1/catalog/models',
+        models: [{ id: 'custom-model', name: 'Custom Model' }],
+      } },
+    }, { presets: BUNDLED_CATALOG.presets });
+    const route = provider.routing.pi!;
+    expect(buildModelsFetchRequest(spec({
+      agent: 'pi', baseUrl: route.upstream, modelsUrl: route.modelsUrl ?? null,
+      wireProtocol: route.wireProtocol,
+    })).url).toBe('https://proxy.example/v1/catalog/models');
   });
 
   it('cc wire sends anthropic-version + x-api-key + Bearer; codex wire sends Bearer only', () => {

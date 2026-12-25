@@ -427,21 +427,6 @@ export function buildUserProvider(
     const resolvedBaseUrl = presetBindings && presetRuntimeSource
       ? bindProviderEndpoint(presetRuntimeSource.baseUrl, presetBindings, rt.baseUrl)
       : rt.baseUrl;
-    routing[agent] = toRouting(
-      agent,
-      resolvedBaseUrl,
-      rt.requestPath,
-      rt.headers,
-      rt.headersState,
-      strategy,
-      presetRuntime?.modelsUrl ?? rt.modelsUrl,
-      rt.wireProtocol,
-      rt.piCatalogProviderId,
-      rt.supportsImageGeneration,
-    );
-    if (rt.catalogPresetId) routing[agent]!.catalogPresetId = rt.catalogPresetId;
-    if (rt.imageApi === "openai-images") routing[agent]!.imageApi = rt.imageApi;
-    if (isProviderVideoApi(rt.videoApi)) routing[agent]!.videoApi = rt.videoApi;
     const followsPreset =
       presetRuntime &&
       withoutTrailingSlashes(resolvedBaseUrl) ===
@@ -449,6 +434,21 @@ export function buildUserProvider(
       (rt.wireProtocol ?? defaultWireProtocol(agent)) ===
         (presetRuntime.wireProtocol ?? defaultWireProtocol(agent)) &&
       (rt.requestPath ?? "") === (presetRuntime.requestPath ?? "");
+    routing[agent] = toRouting(
+      agent,
+      resolvedBaseUrl,
+      rt.requestPath,
+      rt.headers,
+      rt.headersState,
+      strategy,
+      followsPreset ? presetRuntime?.modelsUrl ?? rt.modelsUrl : rt.modelsUrl,
+      rt.wireProtocol,
+      rt.piCatalogProviderId,
+      rt.supportsImageGeneration,
+    );
+    if (rt.catalogPresetId) routing[agent]!.catalogPresetId = rt.catalogPresetId;
+    if (rt.imageApi === "openai-images") routing[agent]!.imageApi = rt.imageApi;
+    if (isProviderVideoApi(rt.videoApi)) routing[agent]!.videoApi = rt.videoApi;
     if (followsPreset && preset && rt.models.every(model => !model.route?.baseUrl ||
         withoutTrailingSlashes(model.route.baseUrl) === withoutTrailingSlashes(resolvedBaseUrl))) {
       routing[agent]!.usagePresetId = preset.id;
