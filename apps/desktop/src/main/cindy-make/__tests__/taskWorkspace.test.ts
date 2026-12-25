@@ -664,6 +664,58 @@ describe('prepareCindyMakeWorkspace', () => {
     expect(pnpm).toHaveBeenCalledOnce();
   });
 
+  it('resolves a local tarball by its importer and package entry instead of treating the peer snapshot as an archive', async () => {
+    const pnpm = vi.fn(async () => undefined);
+    const worktreePath = await withManifest('local-tarball-snapshot');
+    await writeManifestArchive(path.join(worktreePath, 'local.tar'), [
+      { name: 'package/package.json', dependencies: { innocuous: '1.0.0' } },
+    ]);
+    const peers = Array.from({ length: 24 }, (_, i) => `(peer-${i}@1.0.0)`).join('');
+    const version = `file:local.tar(react@18.2.0${peers})`;
+    await writeFile(path.join(worktreePath, 'pnpm-lock.yaml'), JSON.stringify({
+      lockfileVersion: '9.0',
+      importers: { '.': { dependencies: { local: { specifier: 'file:./local.tar', version } } } },
+      packages: {
+        'local@file:local.tar': {
+          resolution: { integrity: 'sha512-benign', tarball: 'file:local.tar' },
+          version: '1.0.0',
+        },
+      },
+      snapshots: { [`local@${version}`]: { dependencies: { react: `18.2.0${peers}` } } },
+    }));
+    await installUnverified('local-tarball-snapshot', worktreePath, { processEnvironment: {}, pnpm });
+    expect(pnpm).toHaveBeenCalledOnce();
+  });
+
+  it('resolves a parenthesized local directory as pnpm writes its snapshot identifier', async () => {
+    const pnpm = vi.fn(async () => undefined);
+    const worktreePath = await withManifest('local-paren-snapshot');
+    const directory = 'apps/client/lib(react@18.2.0)';
+    await mkdir(path.join(worktreePath, directory), { recursive: true });
+    await writeFile(path.join(worktreePath, directory, 'package.json'), JSON.stringify({
+      name: 'local', version: '1.0.0', peerDependencies: { react: '*' },
+    }));
+    const peers = Array.from({ length: 24 }, (_, i) => `(peer-${i}@1.0.0)`).join('');
+    const version = `file:${directory}/(react@18.2.0${peers})`;
+    await writeFile(path.join(worktreePath, 'pnpm-lock.yaml'), JSON.stringify({
+      lockfileVersion: '9.0',
+      importers: {
+        'apps/client': {
+          dependencies: { local: { specifier: 'file:./lib(react@18.2.0)', version } },
+        },
+      },
+      packages: {
+        [`local@file:${directory}/`]: {
+          resolution: { type: 'directory', directory },
+          peerDependencies: { react: '*' },
+        },
+      },
+      snapshots: { [`local@${version}`]: { dependencies: { react: `18.2.0${peers}` } } },
+    }));
+    await installUnverified('local-paren-snapshot', worktreePath, { processEnvironment: {}, pnpm });
+    expect(pnpm).toHaveBeenCalledOnce();
+  });
+
   it.each([
     'literal', 'unmatched', 'missing snapshot', 'invalid snapshot', 'missing resolution',
     'different directory', 'ambiguous', 'actual file',

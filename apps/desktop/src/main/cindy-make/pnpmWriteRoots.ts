@@ -206,7 +206,7 @@ function lockfileEntry(node: unknown, key: string): unknown {
   return (node as Record<string, unknown>)[key];
 }
 
-function isDirectorySnapshot(
+function isLocalSnapshot(
   graph: Record<string, unknown>,
   file: string,
   directory: string,
@@ -219,15 +219,24 @@ function isDirectorySnapshot(
     return false;
   const target = path.resolve(directory, specifier.slice(5));
   const local = path.relative(path.dirname(file), target).split(path.sep).join('/');
-  if (!local || !version.startsWith(`file:${local}(`)) return false;
+  if (!local) return false;
   const id = `${name}@${version}`;
   const snapshot = lockfileEntry(graph.snapshots, id);
   if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return false;
   if (lockfileEntry(graph.packages, id) !== undefined) return false;
-  const pkg = lockfileEntry(graph.packages, `${name}@file:${local}`);
-  const resolution = lockfileEntry(pkg, 'resolution');
-  return lockfileEntry(resolution, 'type') === 'directory'
-    && lockfileEntry(resolution, 'directory') === local;
+  const refs = local.endsWith(')') ? [`file:${local}`, `file:${local}/`] : [`file:${local}`];
+  for (const ref of refs) {
+    if (!version.startsWith(`${ref}(`)) continue;
+    const pkg = lockfileEntry(graph.packages, `${name}@${ref}`);
+    const resolution = lockfileEntry(pkg, 'resolution');
+    const tarball = lockfileEntry(resolution, 'tarball');
+    if (
+      (lockfileEntry(resolution, 'type') === 'directory'
+        && lockfileEntry(resolution, 'directory') === local)
+      || (typeof tarball === 'string' && tarball.replace(/\/$/, '') === `file:${local}`)
+    ) return true;
+  }
+  return false;
 }
 
 function checkLockfileNode(
@@ -264,7 +273,7 @@ function checkLockfileNode(
           checkSpecMap(file, base, specWhere, metadata, fields, depth + 2, { archives, directory });
           const snapshot = importerGraph
             && (key === 'dependencies' || key === 'devDependencies' || key === 'optionalDependencies')
-            && isDirectorySnapshot(importerGraph, file, directory, name, metadata.specifier, version);
+            && isLocalSnapshot(importerGraph, file, directory, name, metadata.specifier, version);
           checkSpecMap(file, base, `${specWhere}#version`, version, fields, depth + 2, {
             archives: snapshot ? undefined : archives,
             directory: resolvedDirectory(version),
