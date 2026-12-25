@@ -3,6 +3,7 @@ import {
   evaluateMemoryPressure,
   evaluateV8HeapPressure,
   readProcessV8HeapSnapshot,
+  readValidProcessV8Pressure,
   resolveIdleResidentReclaimPolicy,
   type HostMemoryReader,
 } from '../remote-agent/host/idleReclaimPolicy.js';
@@ -56,15 +57,6 @@ export const ORDINARY_PLUGIN_ENGINE_TASK_SQL = ordinaryTaskSql('acp');
 
 const policy = resolveIdleResidentReclaimPolicy();
 const MEMORY_READ_TIMEOUT_MS = 2_000;
-
-function readValidProcessV8Pressure() {
-  try {
-    const sample = readProcessV8HeapSnapshot();
-    return sample && Object.values(sample).every(value => Number.isFinite(value) && value >= 0) ? sample : null;
-  } catch {
-    return null;
-  }
-}
 
 export function createIdleReleaseMemoryPressure(
   reader?: HostMemoryReader,
