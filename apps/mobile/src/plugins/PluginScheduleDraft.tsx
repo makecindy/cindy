@@ -184,6 +184,7 @@ export function PluginScheduleDraft({
     enabled: (picker || !!draft.modelAgentDeviceId) && remoteSupported,
     pushRefreshActive,
     discoverAll: picker && remoteSupported,
+    refreshOnDiscoveryOpen: true,
     invoke: link.invoke,
     remoteCatalogs,
     keepDeviceIds: draft.modelAgentDeviceId ? [draft.modelAgentDeviceId] : [],

@@ -177,6 +177,7 @@ export function AutomationModelPickerSheet({
     enabled: visible && remoteSupported,
     pushRefreshActive: visible,
     discoverAll: visible && remoteSupported,
+    refreshOnDiscoveryOpen: true,
     invoke: link.invoke,
     remoteCatalogs,
     keepDeviceIds,

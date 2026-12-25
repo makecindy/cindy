@@ -1471,6 +1471,7 @@ export function useOrcaWorkerForm(params: {
     controlledDeviceId: taskHostDeviceId,
     enabled: remoteAllowed && (modelPickerOpen || (active && !!selectedDeviceId)),
     discoverAll: modelPickerOpen,
+    refreshOnDiscoveryOpen: true,
     pushRefreshActive: params.screenFocused !== false,
     keepDeviceIds: selectedDeviceId ? [selectedDeviceId] : [],
     invoke,

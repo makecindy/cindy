@@ -189,6 +189,7 @@ export function CompanionModelPicker({
     enabled: visible,
     pushRefreshActive: visible && pushRefreshActive,
     discoverAll: visible,
+    refreshOnDiscoveryOpen: true,
     invoke: link.invoke,
     remoteCatalogs,
     keepDeviceIds: pluginKeepDeviceIds,
