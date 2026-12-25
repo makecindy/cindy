@@ -105,3 +105,17 @@ it('clears a completion finished while covered even when the home list publishes
   act(() => { vi.advanceTimersByTime(1_000); });
   expect(shown).toBe(false);
 });
+
+it('clears a completion finished while covered before the throttled patch emit publishes the home list', () => {
+  remoteSessionStore.setDeviceSessions('mac', 'Mac', [session('a', 'running')]);
+  show({ homeMounted: true, chatMounted: false, focused: false, gateEnabled: true });
+  show({ homeMounted: true, chatMounted: true, focused: true, gateEnabled: false });
+  vi.setSystemTime(7_000);
+  act(() => {
+    remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', { sessionId: 'a', patch: { totalTokenUsage: 120 } });
+    remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', { sessionId: 'a', patch: { title: 'done:7000' } });
+  });
+  show({ homeMounted: true, chatMounted: false, focused: false, gateEnabled: true });
+  act(() => { vi.advanceTimersByTime(1_000); });
+  expect(shown).toBe(false);
+});

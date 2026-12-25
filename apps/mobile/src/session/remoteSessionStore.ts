@@ -4300,7 +4300,9 @@ export const remoteSessionStore = {
   },
 
   flushHomeList(): boolean {
-    if (homeListPublishTimer === null) return false;
+    if (homeListPublishTimer === null
+      && publishedHomeSessions === homeSessions
+      && publishedHomeStatusVersion === homeStatusVersion) return false;
     publishHomeList();
     return true;
   },
