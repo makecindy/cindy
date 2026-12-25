@@ -1339,6 +1339,22 @@ describe('group timeline', () => {
     expect(placement.paddingRight).toBe(`${spacing.lg}px`);
   });
 
+  it('aligns a self-authored topic card long-press menu with its measured anchor instead of the pane right edge', async () => {
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    h.chat.server = true;
+    h.chat.react = vi.fn(async () => {});
+    await render(group({ serverBacked: true, chatMode: 'topic', supportsTopicMode: true, topicPostPermission: 'all', openPlan: null, messages: [
+      message(messageId, 1, { authorKind: 'user', isSelf: true, authorBotId: 'u-self', authorName: '我', title: 'My topic', content: 'Topic body' }),
+    ] }), 'ready', undefined, '');
+    const anchor = byId('botGroup.message.press.' + messageId)!.parentElement!.parentElement as any;
+    anchor.measureInWindow = (callback: any) => callback(54, 320, 320, 60);
+    await openTopicMenu(messageId);
+    const placement = byId('botGroup.thread.context.' + messageId)!.parentElement!.parentElement!.style;
+    expect(placement.alignItems).toBe('flex-start');
+    expect(placement.paddingLeft).toBe(`${54}px`);
+    expect(placement.paddingRight).toBe(`${spacing.lg}px`);
+  });
+
   it('keeps a tall long-press menu beside its anchor without covering it', async () => {
     const messageId = '11111111-1111-4111-8111-111111111111';
     const menuId = 'botGroup.thread.context.' + messageId;
