@@ -99,6 +99,49 @@ it('reads only on demand, rebases an aliased workspace and keeps staged and unst
   expect(window.electronAPI.readTextFilePreview).toHaveBeenCalledOnce();
 });
 
+it('refreshes the open code changes and keeps them in view when the file is reloaded', async () => {
+  mockFile('current file');
+  let version = 1;
+  const stat = vi.fn(async ({ relPath }) => relPath
+    ? { type: 'file' }
+    : { type: 'directory', resolvedPath: '/repo' });
+  const fileDiff = vi.fn(async ({ sessionId, path, source }) => ({
+    scope: { sessionId, repoRoot: '/repo' },
+    diff: { id: source + path, source, path, kind: 'text', hunks: [{ header: `${source} ${path} v${version}` }] },
+  }));
+  const readTextFilePreview = vi.fn(async () => ({
+    success: true,
+    data: `current file v${version}`,
+    size: 10,
+  }));
+  Object.assign(window.electronAPI, { fileBrowser: { stat }, gitReview: { fileDiff }, readTextFilePreview });
+  function Host() {
+    const [refreshToken, setRefreshToken] = useState(0);
+    return (
+      <ChatSessionFileProvider value={gitFileContext({ workingDir: '/repo' })}>
+        <TextLightbox
+          filePath="/repo/file.txt"
+          refreshToken={refreshToken}
+          changedBadge={<button onClick={() => { version = 2; setRefreshToken((token) => token + 1); }}>refresh file</button>}
+          onClose={vi.fn()}
+        />
+      </ChatSessionFileProvider>
+    );
+  }
+  render(<Host />);
+  await screen.findByText('current file v1');
+  openFileActions();
+  fireEvent.click(screen.getByText(i18n.t('chat.agentActionRow.verb.gitDiff')));
+  await screen.findByText('unstaged file.txt v1');
+  expect(screen.getByText('staged file.txt v1')).toBeTruthy();
+
+  fireEvent.click(screen.getByText('refresh file'));
+  await screen.findByText('unstaged file.txt v2');
+  expect(screen.getByText('staged file.txt v2')).toBeTruthy();
+  expect(screen.queryByText('unstaged file.txt v1')).toBeNull();
+  expect(readTextFilePreview).toHaveBeenCalledTimes(2);
+});
+
 it.each([
   ['/outside/file.txt', gitFileContext()],
   ['/alias/../file.txt', gitFileContext()],
