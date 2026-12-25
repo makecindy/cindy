@@ -131,7 +131,11 @@ export function useNewSessionDefaultSelection({
   const pendingAutoDefaultRef = useRef<PendingAutoDefaultConfirmation | null>(null);
   const hostPermissionHandledRef = useRef<string | null>(null);
 
-  const preferredStoredAgentKind = newSessionPreferences?.agentKind;
+  const hostSelectedAgentKind =
+    selectedDeviceId && hostDraftDefaults?.deviceId === selectedDeviceId
+      ? hostDraftDefaults.selectedAgentKind
+      : undefined;
+  const preferredStoredAgentKind = hostSelectedAgentKind ?? newSessionPreferences?.agentKind;
   const storedHostDefaultsSettled = !!preferredStoredAgentKind
     && hostDraftDefaults?.deviceId === selectedDeviceId
     && preferredStoredAgentKind in hostDraftDefaults.byAgent;
@@ -209,7 +213,7 @@ export function useNewSessionDefaultSelection({
   ]);
 
   useEffect(() => {
-    const storedAgentKind = newSessionPreferences?.agentKind;
+    const storedAgentKind = preferredStoredAgentKind;
     const cancelPendingStoredRestore = () => {
       const pending = pendingStoredRestoreRef.current;
       if (!pending || pending.settled) return;
@@ -428,6 +432,7 @@ export function useNewSessionDefaultSelection({
     deviceProviders.modelVisibilityOverrides,
     storedDefaultSignature,
     storedHostDefaultsSettled,
+    preferredStoredAgentKind,
     newSessionPreferences,
     newSessionPreferences?.agentKind,
     newSessionPreferencesLoaded,

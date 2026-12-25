@@ -131,10 +131,12 @@ it('persists the host new-task default permission per agent across restarts', as
   cacheNewSessionHostDefaults({
     deviceId: device,
     byAgent: { codex },
+    selectedAgentKind: 'pi',
     permissionModeByAgent: { codex: 'bypassPermissions' },
   }, null);
   await flushColdStartCache();
   await start();
+  expect(getNewSessionHostDefaults(device)?.selectedAgentKind).toBe('pi');
   expect(getNewSessionHostDefaults(device)?.permissionModeByAgent).toEqual({ codex: 'bypassPermissions' });
 });
 
