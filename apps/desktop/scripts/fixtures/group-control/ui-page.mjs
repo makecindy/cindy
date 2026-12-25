@@ -235,6 +235,12 @@ export default {
       data: { ...base, sidebar: false, readReceipts: true, readReceiptsMask: true,
         members: [['a', 'Aster'], ['g', 'Ada'], ['h', 'Kai'], ['c', 'Leo'], ['d', 'Mira'], ['e', 'Orin'], ['f', 'Quill']].map(([id, name]) => ({ botId: id, actorId: id, name })) },
     },
+    'read-receipts-mask-corner-row': {
+      about: 'Masked self message at a narrow pane width lands in corner-row: the hover toolbar anchors to the bubble, stays single-row and clear of the read receipt',
+      viewport: { width: 360, height: 760 },
+      data: { ...base, sidebar: false, readReceipts: true, readReceiptsMask: true, paneWidth: 302,
+        members: [['a', 'Aster'], ['g', 'Ada'], ['h', 'Kai'], ['c', 'Leo'], ['d', 'Mira'], ['e', 'Orin'], ['f', 'Quill']].map(([id, name]) => ({ botId: id, actorId: id, name })) },
+    },
     'read-receipts-teammates': {
       about: 'Bot group 消息已读 in a group of only teammates: a teammate reads a message when its computer takes the execution up, so the check turns double and the list names the teammates (no times)',
       viewport: { width: 900, height: 520 },
@@ -1070,10 +1076,48 @@ export default {
       assert.ok(shared.length === 11 && shared.every(([tag, excluded]) => tag === 'SPAN' && excluded), `checks are not clickable while sharing: ${JSON.stringify(shared)}`);
       return;
     }
+    if (ui.case === 'read-receipts-mask-corner-row') {
+      const row = page.locator('[data-bot-group-message-id="mk-corner-row"]');
+      await row.scrollIntoViewIfNeeded();
+      await page.mouse.move(0, 0);
+      await row.hover({ position: { x: 5, y: 5 } });
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-bot-group-message-id="mk-corner-row"] [data-bot-group-message-actions]');
+        return el && Number(getComputedStyle(el).opacity) > 0.9;
+      });
+      const geo = await row.evaluate(r => {
+        const layoutEl = r.querySelector('.chat-bubble-layout');
+        const layout = layoutEl.getBoundingClientRect();
+        const bubble = r.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
+        const barEl = r.querySelector('[data-bot-group-message-actions]');
+        const bar = barEl.getBoundingClientRect();
+        const mark = r.querySelector('[data-testid="read-receipt"]').getBoundingClientRect();
+        const hit = document.elementFromPoint(bar.left + bar.width / 2, bar.top + bar.height / 2);
+        return {
+          mode: layoutEl.dataset.narrowToolbar ?? 'none',
+          layoutWidth: Math.round(layout.width),
+          barWidth: Math.round(bar.width),
+          barHeight: Math.round(bar.height),
+          insideLayoutX: bar.left >= layout.left - 1 && bar.right <= layout.right + 1,
+          insideRowY: bar.top >= bubble.top - 1 && bar.bottom <= bubble.bottom + 1,
+          onTop: Boolean(hit && barEl.contains(hit)),
+          barRightRelBubble: Math.round(bar.right - bubble.right),
+          overlapReceipt: !(bar.right <= mark.left || bar.left >= mark.right || bar.bottom <= mark.top || bar.top >= mark.bottom),
+        };
+      });
+      assert.equal(geo.mode, 'corner-row', `masked message at narrow width uses corner-row placement: ${JSON.stringify(geo)}`);
+      assert.ok(geo.barHeight <= 36, `corner-row toolbar stays single-row: ${JSON.stringify(geo)}`);
+      assert.ok(geo.insideLayoutX && geo.insideRowY, `corner-row toolbar stays inside the row: ${JSON.stringify(geo)}`);
+      assert.ok(geo.onTop, `corner-row toolbar paints on top: ${JSON.stringify(geo)}`);
+      assert.ok(geo.barRightRelBubble <= -34, `corner-row toolbar anchors to the bubble and leaves room for the read receipt: ${JSON.stringify(geo)}`);
+      assert.equal(geo.overlapReceipt, false, `corner-row toolbar avoids the read receipt: ${JSON.stringify(geo)}`);
+      await ui.capture('hover-corner-row');
+      return;
+    }
     if (ui.case === 'read-receipts-mask') {
       const marks = page.getByTestId('read-receipt');
-      assert.equal(await marks.count(), 4, 'mask messages are mine: every one has a check, like my own message');
-      assert.deepEqual(await marks.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-read'))), ['true', 'false', 'true', 'false']);
+      assert.equal(await marks.count(), 5, 'mask messages are mine: every one has a check, like my own message');
+      assert.deepEqual(await marks.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-read'))), ['true', 'false', 'true', 'false', 'true']);
       const geometry = await page.evaluate(() => [...document.querySelectorAll('[data-bot-group-message-id]')].flatMap(row => {
         const mark = row.querySelector('[data-testid=read-receipt]');
         const bubble = row.querySelector('[data-testid=bot-group-self-bubble]');
@@ -1083,8 +1127,8 @@ export default {
         return [{ id: row.getAttribute('data-bot-group-message-id'), button: mark.tagName === 'BUTTON', size: Math.round(m.width), inside: m.right <= b.right && m.bottom <= b.bottom + 1 && m.left >= b.left,
           mask: Boolean(a), apart: !a || a.left >= b.right - 1 || a.right <= b.left + 1 }];
       }));
-      assert.ok(geometry.length === 4 && geometry.every(item => item.button && item.size >= 24 && item.inside && item.apart), `checks sit in the bubble, apart from the mask avatar: ${JSON.stringify(geometry)}`);
-      assert.equal(geometry.filter(item => item.mask).length, 3, 'three of them carry the mask avatar, the last one is plain');
+      assert.ok(geometry.length === 5 && geometry.every(item => item.button && item.size >= 24 && item.inside && item.apart), `checks sit in the bubble, apart from the mask avatar: ${JSON.stringify(geometry)}`);
+      assert.equal(geometry.filter(item => item.mask).length, 4, 'four of them carry the mask avatar, one is plain');
       await ui.capture('checks');
       await page.locator('[data-bot-group-message-id="mk-long"]').getByTestId('read-receipt').click();
       const popover = page.getByRole('dialog');
@@ -1099,6 +1143,8 @@ export default {
       await page.getByRole('dialog').getByText(await ui.t('bots.groupChat.server.readersNone'), { exact: true }).waitFor();
       await ui.capture('no-readers');
       await page.keyboard.press('Escape');
+      await popover.waitFor({ state: 'detached' });
+      await page.mouse.move(0, 0);
       return;
     }
     if (ui.case === 'read-receipts-teammates') {
