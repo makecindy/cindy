@@ -1,6 +1,7 @@
 import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { resolveAgentSessionReadHint, type AgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from '../../../desktop/src/main/maker-ipc/queuedTurnBatch.js';
+import { AcceptedCallbackDispatchCancelled } from '../../../desktop/src/main/maker-ipc/acceptedCallbackRunner.js';
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { discardPeerInboxQueuedInput } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.js';
@@ -58,6 +59,11 @@ export interface HostPluginTaskLifecycleHooks {
     outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted',
     outputMessageId: string | undefined,
   ): void;
+  onTargetAccepted?(
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    execution: { instanceId: string; generation: number },
+  ): Promise<void>;
 }
 
 export interface HostCoordinatorQueueDeps {
@@ -347,6 +353,16 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       ctx.schedulePreparations.delete(item.clientId);
       ctx.scheduleDiscardWatchers.delete(item.clientId);
       const liveSession = deps.getMaker()?.getSession?.(id);
+      if (item.clientId.startsWith('plugin-target:')) {
+        const hooks = ctx.pluginTaskLifecycle?.();
+        const generation = liveSession?.getTurnGeneration?.();
+        const execution = liveSession?.instanceId && typeof generation === 'number'
+          ? { instanceId: liveSession.instanceId, generation } : null;
+        const accepted = hooks?.onTargetAccepted && execution ? hooks.onTargetAccepted(id, item, execution) : Promise.reject();
+        await accepted.catch(() => {
+          throw new AcceptedCallbackDispatchCancelled('Plugin target delivery is no longer authorized');
+        });
+      }
       const projectMembership = ctx.turnNotificationRegistry ? await deps.readSession(id).catch(() => null) : null;
       const userActionsUnchanged = restoredFromSnapshot ? undefined : ctx.takeQuietHandoff(id, item);
       const trustedHandoff = userActionsUnchanged?.() === true;
