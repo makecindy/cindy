@@ -13788,6 +13788,8 @@
         "disabledNoBranch": "푸시할 수 있는 브랜치가 없습니다.",
         "disabledWriteGate": "현재 상태에서는 푸시할 수 없습니다.",
         "disabledWriteGateWithReasons": "현재 푸시할 수 없습니다: {{reasons}}. 상태가 해제되면 다시 시도할 수 있습니다.",
+        "targetTitle": "{{upstream}}에 푸시할까요?",
+        "targetDesc": "로컬 브랜치 {{branch}}의 커밋이 원격 브랜치 {{upstream}}에 바로 푸시됩니다.",
         "forceTitle": "강제 푸시할까요?",
         "forceDesc_one": "원격 {{remoteRef}}에는 로컬에 없는 커밋 {{count}}개가 있습니다. 강제 푸시는 원격 브랜치를 덮어쓰며 쉽게 되돌릴 수 없습니다.",
         "forceDesc_other": "원격 {{remoteRef}}에는 로컬에 없는 커밋 {{count}}개가 있습니다. 강제 푸시는 원격 브랜치를 덮어쓰며 쉽게 되돌릴 수 없습니다.",

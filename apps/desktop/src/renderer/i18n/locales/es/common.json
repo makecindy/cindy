@@ -13962,6 +13962,8 @@
         "disabledNoBranch": "No hay ninguna rama para enviar.",
         "disabledWriteGate": "El estado actual no permite enviar cambios.",
         "disabledWriteGateWithReasons": "El envío no está disponible temporalmente: {{reasons}}. Inténtalo de nuevo cuando se resuelva el estado.",
+        "targetTitle": "¿Enviar a {{upstream}}?",
+        "targetDesc": "Los commits de la rama local {{branch}} se enviarán directamente a la rama remota {{upstream}}.",
         "forceTitle": "¿Confirmar envío forzado?",
         "forceDesc_one": "El remoto {{remoteRef}} tiene {{count}} commit que no tienes. El envío forzado sobrescribirá la rama remota y no es fácil de deshacer.",
         "forceDesc_other": "El remoto {{remoteRef}} tiene {{count}} commits que no tienes. El envío forzado sobrescribirá la rama remota y no es fácil de deshacer.",

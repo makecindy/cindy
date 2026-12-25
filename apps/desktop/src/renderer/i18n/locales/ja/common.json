@@ -13788,6 +13788,8 @@
         "disabledNoBranch": "プッシュできるブランチがありません。",
         "disabledWriteGate": "現在の状態ではプッシュできません。",
         "disabledWriteGateWithReasons": "現在プッシュできません: {{reasons}}。状態が解消したら再試行できます。",
+        "targetTitle": "{{upstream}} にプッシュしますか？",
+        "targetDesc": "ローカルブランチ {{branch}} のコミットは、リモートブランチ {{upstream}} に直接プッシュされます。",
         "forceTitle": "強制プッシュしますか？",
         "forceDesc_one": "リモート {{remoteRef}} にはローカルにないコミットが {{count}} 件あります。強制プッシュするとリモートブランチが上書きされ、簡単には取り消せません。",
         "forceDesc_other": "リモート {{remoteRef}} にはローカルにないコミットが {{count}} 件あります。強制プッシュするとリモートブランチが上書きされ、簡単には取り消せません。",

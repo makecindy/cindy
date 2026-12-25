@@ -13852,6 +13852,8 @@
         "disabledNoBranch": "Es gibt keinen Branch zum Pushen.",
         "disabledWriteGate": "Der aktuelle Zustand erlaubt kein Pushen.",
         "disabledWriteGateWithReasons": "Pushen ist vorübergehend nicht verfügbar: {{reasons}}. Versuche es erneut, sobald dieser Zustand behoben ist.",
+        "targetTitle": "Nach {{upstream}} pushen?",
+        "targetDesc": "Die Commits aus dem lokalen Branch {{branch}} werden direkt in den Remote-Branch {{upstream}} gepusht.",
         "forceTitle": "Force-Push bestätigen?",
         "forceDesc_one": "Remote {{remoteRef}} enthält {{count}} Commit, den du nicht hast. Ein Force-Push überschreibt den Remote-Branch und lässt sich nicht leicht rückgängig machen.",
         "forceDesc_other": "Remote {{remoteRef}} enthält {{count}} Commits, die du nicht hast. Ein Force-Push überschreibt den Remote-Branch und lässt sich nicht leicht rückgängig machen.",

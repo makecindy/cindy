@@ -13962,6 +13962,8 @@
         "disabledNoBranch": "Não há branch para enviar.",
         "disabledWriteGate": "O estado atual não permite enviar.",
         "disabledWriteGateWithReasons": "O envio está temporariamente indisponível: {{reasons}}. Tente novamente quando essa condição for resolvida.",
+        "targetTitle": "Enviar para {{upstream}}?",
+        "targetDesc": "Os commits da branch local {{branch}} serão enviados diretamente para a branch remota {{upstream}}.",
         "forceTitle": "Confirmar envio forçado?",
         "forceDesc_one": "O remoto {{remoteRef}} tem {{count}} commit que você não tem. O envio forçado sobrescreverá a branch remota e não é fácil de desfazer.",
         "forceDesc_other": "O remoto {{remoteRef}} tem {{count}} commits que você não tem. O envio forçado sobrescreverá a branch remota e não é fácil de desfazer.",

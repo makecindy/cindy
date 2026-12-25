@@ -13835,6 +13835,8 @@
         "disabledNoBranch": "Tidak ada branch untuk di-push.",
         "disabledWriteGate": "Status saat ini tidak mengizinkan push.",
         "disabledWriteGateWithReasons": "Push untuk sementara tidak tersedia: {{reasons}}. Coba lagi setelah statusnya pulih.",
+        "targetTitle": "Push ke {{upstream}}?",
+        "targetDesc": "Commit di branch lokal {{branch}} akan langsung di-push ke branch remote {{upstream}}.",
         "forceTitle": "Konfirmasi force push?",
         "forceDesc_one": "Remote {{remoteRef}} punya {{count}} commit yang belum ada di lokal. Force push akan menimpa branch remote dan tidak mudah dibatalkan.",
         "forceDesc_other": "Remote {{remoteRef}} punya {{count}} commit yang belum ada di lokal. Force push akan menimpa branch remote dan tidak mudah dibatalkan.",

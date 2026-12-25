@@ -13788,6 +13788,8 @@
         "disabledNoBranch": "当前没有可推送分支。",
         "disabledWriteGate": "当前状态不允许推送。",
         "disabledWriteGateWithReasons": "当前暂不能推送：{{reasons}}。状态恢复后可推送。",
+        "targetTitle": "推送到 {{upstream}}？",
+        "targetDesc": "本地分支 {{branch}} 的提交会直接推送到远端分支 {{upstream}}。",
         "forceTitle": "确认强制推送？",
         "forceDesc_one": "远端 {{remoteRef}} 有本地没有的 {{count}} 个提交。强制推送会覆盖远端分支，这个操作不容易撤销。",
         "forceDesc_other": "远端 {{remoteRef}} 有本地没有的 {{count}} 个提交。强制推送会覆盖远端分支，这个操作不容易撤销。",

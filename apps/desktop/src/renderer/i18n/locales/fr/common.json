@@ -13962,6 +13962,8 @@
         "disabledNoBranch": "Aucune branche à pousser.",
         "disabledWriteGate": "L'état actuel ne permet pas de pousser.",
         "disabledWriteGateWithReasons": "Le push est temporairement indisponible : {{reasons}}. Réessayez une fois la situation rétablie.",
+        "targetTitle": "Pousser vers {{upstream}} ?",
+        "targetDesc": "Les commits de la branche locale {{branch}} seront poussés directement vers la branche distante {{upstream}}.",
         "forceTitle": "Confirmer le push forcé ?",
         "forceDesc_one": "La branche distante {{remoteRef}} contient {{count}} commit que vous n'avez pas. Un push forcé écrasera la branche distante et sera difficile à annuler.",
         "forceDesc_other": "La branche distante {{remoteRef}} contient {{count}} commits que vous n'avez pas. Un push forcé écrasera la branche distante et sera difficile à annuler.",

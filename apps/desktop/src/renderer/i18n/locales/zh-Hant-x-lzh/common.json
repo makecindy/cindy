@@ -13788,6 +13788,8 @@
         "disabledNoBranch": "今無可推送之分支。",
         "disabledWriteGate": "當前之態不許推送。",
         "disabledWriteGateWithReasons": "此時暫不能推送：{{reasons}}。待狀態復常，即可推送。",
+        "targetTitle": "推送至 {{upstream}} 乎？",
+        "targetDesc": "本地分支 {{branch}} 之提交，將徑推送至遠端分支 {{upstream}}。",
         "forceTitle": "確要強制推送？",
         "forceDesc_one": "遠端 {{remoteRef}} 有 {{count}} 個本地所無之提交。強制推送將覆蓋遠端分支，此舉難以撤銷。",
         "forceDesc_other": "遠端 {{remoteRef}} 有 {{count}} 個本地所無之提交。強制推送將覆蓋遠端分支，此舉難以撤銷。",

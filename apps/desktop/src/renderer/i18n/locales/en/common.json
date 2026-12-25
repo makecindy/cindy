@@ -13851,6 +13851,8 @@
         "disabledNoBranch": "There is no branch to push.",
         "disabledWriteGate": "The current state does not allow pushing.",
         "disabledWriteGateWithReasons": "Pushing is temporarily unavailable: {{reasons}}. Try again after the state clears.",
+        "targetTitle": "Push to {{upstream}}?",
+        "targetDesc": "Commits on your local branch {{branch}} will be pushed directly to the remote branch {{upstream}}.",
         "forceTitle": "Confirm force push?",
         "forceDesc_one": "Remote {{remoteRef}} has {{count}} commit you do not have. Force pushing will overwrite the remote branch and is not easy to undo.",
         "forceDesc_other": "Remote {{remoteRef}} has {{count}} commits you do not have. Force pushing will overwrite the remote branch and is not easy to undo.",
