@@ -74,6 +74,7 @@ function isManuallyMergedQuotes(
   const parts = parseChatQuoteSegments(text);
   const quotes = parts.flatMap(part => part.kind === 'quote' ? [part.quote] : []);
   if (quotes.length < 2 || quotes.length !== parts.length || !/^(?:\n\n)+$/.test(receipt)) return false;
+  if (receipt.length / 2 + 1 > quotes.length) return false;
   return quotes.every(quote => quote.text.trim()) && quotes.map(formatQuoteForSend).join('\n\n') === text;
 }
 

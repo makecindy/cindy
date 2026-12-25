@@ -5061,6 +5061,45 @@ describe('attachment-only replay receipt', () => {
     } finally { sqlite.close(); }
   });
 
+  it('keeps two manually merged quote-only inputs when the first contains two quotes', async () => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const old = 'Export the old report as CSV.';
+      const items = [
+        { clientId: 'pair', quotes: ['First', 'Second'] },
+        { clientId: 'single', quotes: ['Third'] },
+      ].map(({ clientId, quotes }) => {
+        const text = formatQuotesForSend(quotes.map(quote => ({ text: quote })), '');
+        const createOpts = { agentKind: 'pi', model: 'test', workingDir: '/work' } as const;
+        return stampTrustedDesktopQueuedOrigin({
+          clientId, text, model: createOpts.model, workingDir: createOpts.workingDir, effort: 'medium', permissionMode: 'auto', createOpts,
+          persistedContent: JSON.stringify({ text, images: [], files: [], quotesEncoded: true }),
+          chatMessage: { clientId, role: 'user', content: text, quotesEncoded: true },
+        }, false, { rendererInput: true });
+      });
+      expect(items.map(item => item.autoReviewUserText)).toEqual(['', '']);
+      const item = mergeManualQueueContent(items)!;
+      expect(item.autoReviewUserText).toBe('\n\n');
+      const agentMeta = { delivery: 'turn' as const, autoReviewUserText: item.autoReviewUserText, agentFacingWireContent: buildMakerUserMessage(item) };
+      const row = messageCreateToRow('merged', 's1', { role: 'user', clientId: item.clientId, content: item.persistedContent, agentMeta }, 2);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run(row.id, row.clientId, row.createdAt, row.role, row.content, row.agentMeta);
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['pair']);
+      expect(handoff).toContain('[User]\n> First\n\n> Second\n\n> Third');
+      expect(handoff).not.toContain(old);
+      expect(handoff).not.toContain('cindy-composer-quote');
+      expect(restoreAutoReviewUserIntent(await readAutoReviewHistoryPage('s1'))).toBe('');
+    } finally { sqlite.close(); }
+  });
+
   it.each([1998, 2100].flatMap(toolCount => [
     { kind: 'image then text', toolCount, refs: ['pic'], words: [newest], items: () => [quotedPicture('pic'), queuedQuote('note', newest)] },
     { kind: 'text then image', toolCount, refs: ['pic'], words: [newest], items: () => [queuedQuote('note', newest), quotedPicture('pic')] },
@@ -5196,6 +5235,7 @@ describe('attachment-only replay receipt', () => {
     { label: 'an empty quote', content: { text: formatQuotesForSend([{ text: '' }], ''), quotesEncoded: true }, receipt: '' },
     { label: 'a quote with unreceipted words', content: { text: formatQuotesForSend([{ text: 'Quoted latest' }], newest), quotesEncoded: true }, receipt: '' },
     { label: 'one quote with a merge separator', content: { ...quotePair, text: formatQuotesForSend([{ text: 'First' }], '') }, receipt: '\n\n' },
+    { label: 'two quotes with a merge separator for three messages', content: quotePair, receipt: '\n\n\n\n' },
     { label: 'an empty second quote', content: { ...quotePair, text: formatQuotesForSend([{ text: 'First' }, { text: '' }], '') }, receipt: '\n\n' },
     { label: 'two Markdown lines', content: { ...quotePair, text: '> First\n\n> Second' }, receipt: '\n\n' },
     { label: 'unmarked quotes', content: { ...quotePair, quotesEncoded: false }, receipt: '\n\n' },
