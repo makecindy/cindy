@@ -671,6 +671,18 @@ describe('buildClaudeEnv', () => {
         expect(env).not.toHaveProperty('ANTHROPIC_LOG');
       },
     );
+
+    it('removes differently cased ANTHROPIC_LOG names as well', async () => {
+      process.env.anthropic_log = 'debug';
+
+      try {
+        const env = await buildClaudeEnv(createAuthAdapter(), { behaviorFlags: { Anthropic_Log: 'info' } });
+
+        expect(Object.keys(env).filter((key) => key.toUpperCase() === 'ANTHROPIC_LOG')).toEqual([]);
+      } finally {
+        delete process.env.anthropic_log;
+      }
+    });
   });
 
   describe('ANTHROPIC_BASE_URL endpoint selection', () => {

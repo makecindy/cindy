@@ -299,7 +299,9 @@ export async function buildClaudeEnv(
   if (env.CLAUDE_STREAM_IDLE_TIMEOUT_MS === undefined) env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = '300000';
   if (env.API_TIMEOUT_MS === undefined) env.API_TIMEOUT_MS = '900000';
 
-  delete env.ANTHROPIC_LOG;
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'ANTHROPIC_LOG') delete env[key];
+  }
   if (process.env.XDT_CC_DEBUG_NET === '1') {
     env.NODE_DEBUG = process.env.NODE_DEBUG ?? 'http,https,net,tls';
   }
