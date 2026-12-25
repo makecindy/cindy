@@ -1,3 +1,4 @@
+import '../loaders/test-home.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';

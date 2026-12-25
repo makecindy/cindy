@@ -218,6 +218,10 @@ export function localizeAgentError(
   if (reason === WORKTREE_RESERVATION_CONFLICT_REASON) return i18n.t('session.tail.worktreeReservationConflict');
   if (reason === 'unexecuted-tool-markup') return i18n.t('session.tail.unexecutedToolMarkup');
   if (reason === 'yield-continuation-incomplete') return i18n.t('session.tail.executionResultUnavailable');
+  if ((reason == null || reason === 'codex-unrecoverable-tool-call') && (
+    message === 'Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.' ||
+    message === 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.'
+  )) return i18n.t('session.tail.codexUnrecoverableToolCall');
   if (reason === 'codex_reconnect_stalled') {
     const summary = i18n.t('session.tail.codexReconnectStalled');
     if (reconnectHandoff === 'disabled') return `${summary} ${i18n.t('session.tail.reconnectAutoResumeDisabled')}`;

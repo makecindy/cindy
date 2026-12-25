@@ -16,6 +16,7 @@ import {
   type IncomingShareBatch,
   type useIncomingShareRouteHandoff,
 } from './incomingShare';
+import { incomingShareFailureMessageKey } from './incomingShareFailure';
 import type { useMobileLocalAttachments } from './useMobileLocalAttachments';
 import type { NewSessionDeviceOption } from './newSession';
 import { useTranslation } from 'react-i18next';
@@ -134,9 +135,9 @@ export function useIncomingShareComposer(options: {
       try {
         consumed = consumeIncomingShareBatch(batch.id);
         break;
-      } catch {
+      } catch (error) {
         if (attempt === 1) {
-          const message = translate('composer.upload.shareReceiveFailed');
+          const message = translate(incomingShareFailureMessageKey(error));
           target.onError(message);
           Alert.alert(message, undefined, [
             { text: translate('session.common.cancel'), style: 'cancel' },

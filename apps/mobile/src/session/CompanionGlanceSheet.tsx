@@ -361,6 +361,7 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
           isDeviceOnline,
           isFollowing: (task) => hasActiveFollowUp(task.id, task.deviceLinkDeviceId),
           getAutoRuns,
+          getScheduleInfo: (task) => schedules.get(task.deviceLinkDeviceId ?? '')?.get(task.id),
           inboxContext: { projectAliases, orcaLeadFollowingKeys },
         },
         Date.now(),

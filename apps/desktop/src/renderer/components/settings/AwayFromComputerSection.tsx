@@ -256,30 +256,77 @@ export function AwayFromComputerSection() {
         }
       />
       {platform !== 'linux' && (
-        <SettingsRow
-          flush
-          className="cindy-segmented-row"
-          title={
-            <span id={awayFromComputerSettings.awayGuardAppearance.targetId}>
-              {t(awayFromComputerSettings.awayGuardAppearance.titleKey)}
-            </span>
-          }
-          hint={t(awayFromComputerSettings.awayGuardAppearance.descriptionKey!)}
-          trailing={
-            <SegmentedControl
-              data-setting-id={awayFromComputerSettings.awayGuardAppearance.id}
-              aria-label={t(awayFromComputerSettings.awayGuardAppearance.titleKey)}
-              value={awayGuard.state.appearance}
-              onValueChange={(value) => {
-                if (isAwayGuardAppearance(value)) void awayGuard.setAppearance(value);
-              }}
-              options={awayFromComputerSettings.awayGuardAppearance.options.map((option) => ({
-                value: option.value,
-                label: t(option.labelKey),
-              }))}
+        <>
+          <SettingsRow
+            flush
+            className="cindy-segmented-row"
+            title={
+              <span id={awayFromComputerSettings.awayGuardAppearance.targetId}>
+                {t(awayFromComputerSettings.awayGuardAppearance.titleKey)}
+              </span>
+            }
+            hint={t(awayFromComputerSettings.awayGuardAppearance.descriptionKey!)}
+            trailing={
+              <SegmentedControl
+                data-setting-id={awayFromComputerSettings.awayGuardAppearance.id}
+                aria-label={t(awayFromComputerSettings.awayGuardAppearance.titleKey)}
+                value={awayGuard.state.appearance}
+                disabled={awayGuard.busy || awayGuard.imageBusy}
+                onValueChange={(value) => {
+                  if (!isAwayGuardAppearance(value)) return;
+                  if (value === 'custom' && !awayGuard.state?.customImageDataUrl) {
+                    void awayGuard.chooseImage();
+                    return;
+                  }
+                  void awayGuard.setAppearance(value);
+                }}
+                options={awayFromComputerSettings.awayGuardAppearance.options.map((option) => ({
+                  value: option.value,
+                  label: t(option.labelKey),
+                }))}
+              />
+            }
+          />
+          {awayGuard.state.appearance === 'custom' && awayGuard.state.customImageDataUrl && (
+            <SettingsRow
+              flush
+              media
+              title={t('settings.windowBehavior.awayGuard.appearance.custom')}
+              hint={t('settings.windowBehavior.awayGuard.appearance.customHint')}
+              lead={
+                <img
+                  src={awayGuard.state.customImageDataUrl}
+                  alt={t('settings.windowBehavior.awayGuard.appearance.customPreview')}
+                  className="h-14 w-20 rounded-lg border border-[var(--border-default)] object-cover"
+                />
+              }
+              trailing={
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    data-settings-search-action="Opens the image picker to replace the custom privacy screen cover image"
+                    variant="secondary"
+                    size="sm"
+                    type="button"
+                    disabled={awayGuard.imageBusy}
+                    onClick={() => void awayGuard.chooseImage()}
+                  >
+                    {t('settings.windowBehavior.awayGuard.appearance.change')}
+                  </Button>
+                  <Button
+                    data-settings-search-action="Removes the custom privacy screen cover image and restores the default screen"
+                    variant="secondary"
+                    size="sm"
+                    type="button"
+                    disabled={awayGuard.imageBusy}
+                    onClick={() => void awayGuard.clearImage()}
+                  >
+                    {t('settings.windowBehavior.awayGuard.appearance.clear')}
+                  </Button>
+                </div>
+              }
             />
-          }
-        />
+          )}
+        </>
       )}
       {shortcutAvailable && <AwayGuardShortcutRow flush />}
     </>

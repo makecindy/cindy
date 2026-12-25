@@ -739,11 +739,15 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
               throw Object.assign(new Error('Host migration skill activation is unavailable'), { code: 'UNSUPPORTED_CAPABILITY' });
             }
             writer?.assertCurrent();
+            if (options.scanHostSkills) {
+              await globalSkills();
+              await writer?.check();
+            }
             await options.setHostSkillEnabled(absolutePath, enabled);
             await writer?.check();
           }
         : setSkillEnabled,
-      findSkill: setupSkillLookup(globalSkills, (name) => getSkillInstallLockOwner(name)),
+      findSkill: setupSkillLookup(scanSkills, (name) => getSkillInstallLockOwner(name)),
       pluginSetupMissing,
     },
     readState: () => {
@@ -924,6 +928,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   if (options.hostClient) {
     installSetupWindow({
       capture, owner: ownerKey, service, fence: applyFence, executionRoot: () => ownerScopedUserDataPath(),
+      canScanHostSkills: typeof options.scanHostSkills === 'function',
       executionOwner: () => ownerKey() && getActiveAppSession().dataOwnerId,
       profile: () => resolveAttachedServiceProfile(app.getPath('userData')),
     });

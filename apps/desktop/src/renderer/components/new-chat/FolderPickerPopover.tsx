@@ -16,6 +16,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
+import { matchesSearchText, normalizeSearchText } from '@cindy/maker-shared/search-text';
 
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -74,11 +75,13 @@ export function filterFolderPickerOptions(
   options: readonly FolderPickerOption[],
   query: string,
 ): readonly FolderPickerOption[] {
-  const needle = query.trim().toLowerCase();
+  const needle = normalizeSearchText(query.trim());
   if (!needle) return options;
   return options.filter((option) =>
-    [option.name, option.description, option.path].some((field) =>
-      field?.toLowerCase().includes(needle),
+    [option.name, option.description, option.path].some(
+      (field) =>
+        !!field &&
+        matchesSearchText(field, needle),
     ),
   );
 }

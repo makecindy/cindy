@@ -10,6 +10,7 @@ import { isPluginGroupProviderId } from '../../../../../desktop/src/shared/plugi
 import type { ProviderGroupConfig, ProviderGroupMember, ProviderGroupMemberQuota, ProviderGroupRebalanceSuggestion } from '../../../../../desktop/src/shared/providerGroup.js';
 import { isProviderShareAgentDeviceId } from '../../../../../desktop/src/shared/providerShare.js';
 import type { RebalanceDecisionControl, RebalancePreferenceControl } from './accountActions.js';
+import type { ProviderGroupHostEligibilityContext } from './ownerLoadCore.js';
 
 export const PROVIDER_GROUP_HOST_REBALANCE = {
   acceptTtlMs: 2 * 60_000,
@@ -28,7 +29,7 @@ export type ProviderGroupRebalanceSessionPatch = { providerGroupRebalanceEnabled
 
 export interface ProviderGroupRebalanceSessionPorts {
   isTurnRunning(sessionId: string): boolean;
-  isEligible(sessionId: string): Promise<boolean>;
+  isEligible(sessionId: string, context?: ProviderGroupHostEligibilityContext): Promise<boolean>;
   movesSessions(): boolean;
   captureSessionPatch(): (sessionId: string, patch: ProviderGroupRebalanceSessionPatch) => void;
 }

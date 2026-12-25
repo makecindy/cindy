@@ -3,7 +3,7 @@ import { createInlineImagePreprocessor } from '../inlineImagePreprocessor.js';
 import { mkdtemp, writeFile, readFile, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, Hash } from 'node:crypto';
 import { createAnthropicCompatProxy } from '@cindy/anthropic-compat-proxy';
 import path from 'node:path';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
@@ -510,7 +510,7 @@ it.each(['no-db', 'no-session', 'invalid-session', 'session-missing', 'session-d
   },
 );
 
-it('preserves the original request on controller errors and logs only the error type', async () => {
+it('preserves the original request on controller errors and logs only diagnostic fields', async () => {
   state.ingest.mockRejectedValue(new TypeError('private content /secret/path bearer-secret'));
   const prepare = vi.fn(async () => null);
   const controller = createRequestSizeController(() => state.resolved, { prepare });
@@ -519,8 +519,57 @@ it('preserves the original request on controller errors and logs only the error 
     context: { reqId: 74, method: 'POST', url: '/v1/responses', headers: {} } })).toBeNull();
   expect(prepare).toHaveBeenCalledOnce();
   expect(state.info).toHaveBeenCalledExactlyOnceWith('request size control skipped', {
-    reqId: 74, reason: 'error', originalBytes: raw.length, imageCount: 1, errorType: 'TypeError',
+    reqId: 74, reason: 'error', originalBytes: raw.length, originalSha256: createHash('sha256').update(raw).digest('hex'),
+    imageCount: 1, errorType: 'TypeError', stage: 'rewrite', firstFailureStage: 'rewrite', rawJsonParseable: true,
+    processedBytes: expect.any(Number), processedSha256: expect.stringMatching(/^[0-9a-f]{64}$/), bytes: expect.any(Number),
   });
+  const logged = state.info.mock.calls[0][1] as Record<string, unknown>;
+  expect(logged.processedBytes).toBe(logged.bytes);
+  expect(logged.processedBytes).toBeGreaterThan(0);
+  expect(JSON.stringify(state.info.mock.calls)).not.toContain('private content');
+  expect(JSON.stringify(state.info.mock.calls)).not.toContain('bearer-secret');
+});
+
+it('logs the failing control stage and unparseable JSON without content', async () => {
+  const prepare = vi.fn(async () => null);
+  const controller = createRequestSizeController(() => state.resolved, { prepare });
+  const raw = Buffer.from('{"input":[{"type":"input_image","image_url":"data:image/png;base64,AAAA","padding":"'
+    + 'private-body-marker-'.repeat(100) + '"');
+  expect(await controller.control(raw, 'responses', { triggerBytes: 1024, targetBytes: 512, signal: new AbortController().signal, route: {},
+    context: { reqId: 75, method: 'POST', url: '/v1/responses', headers: {} } })).toBeNull();
+  expect(state.info).toHaveBeenCalledExactlyOnceWith('request size control skipped', expect.objectContaining({
+    reqId: 75, reason: 'error', originalBytes: raw.length,
+    originalSha256: createHash('sha256').update(raw).digest('hex'),
+    errorType: 'Error', stage: 'media_scan', firstFailureStage: 'media_scan', rawJsonParseable: false,
+    processedBytes: null, processedSha256: null, bytes: null,
+  }));
+  expect(JSON.stringify(state.info.mock.calls)).not.toContain('private-body-marker');
+});
+
+it('bounds single hash update size when logging the original request digest on failure', async () => {
+  const prepare = vi.fn(async () => null);
+  const controller = createRequestSizeController(() => state.resolved, { prepare });
+  const raw = Buffer.from('{"input":[{"type":"input_image","image_url":"data:image/png;base64,AAAA","padding":"'
+    + 'private-body-marker-'.repeat(20_000) + '"');
+  const originalUpdate = Hash.prototype.update;
+  const sizes: number[] = [];
+  Hash.prototype.update = function (this: Hash, data: any, ...rest: any[]) {
+    sizes.push(typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength);
+    return (originalUpdate as (...args: any[]) => Hash).apply(this, [data, ...rest]);
+  } as typeof Hash.prototype.update;
+  try {
+    expect(await controller.control(raw, 'responses', { triggerBytes: 1024, targetBytes: 512, signal: new AbortController().signal, route: {},
+      context: { reqId: 76, method: 'POST', url: '/v1/responses', headers: {} } })).toBeNull();
+  } finally {
+    Hash.prototype.update = originalUpdate;
+  }
+  expect(state.info).toHaveBeenCalledExactlyOnceWith('request size control skipped', expect.objectContaining({
+    reqId: 76, reason: 'error', originalBytes: raw.length, originalSha256: createHash('sha256').update(raw).digest('hex'),
+    errorType: 'Error', stage: 'media_scan', firstFailureStage: 'media_scan', rawJsonParseable: false,
+    processedBytes: null, processedSha256: null, bytes: null,
+  }));
+  expect(Math.max(...sizes)).toBeLessThanOrEqual(64 * 1024);
+  expect(JSON.stringify(state.info.mock.calls)).not.toContain('private-body-marker');
 });
 
 it('persists count recovery media without learning a rule during body generation', async () => {
@@ -629,7 +678,9 @@ it('leaves audio at the byte limit untouched without opening session storage', a
   expect(mkdtemp).not.toHaveBeenCalled();
 });
 
-it.each(['memory', 'spool', 'owner-changed', 'save-failed'] as const)('recovers Responses tool audio through HTTP: %s', async mode => {
+it.each([
+  ['tool', 'memory'], ['tool', 'spool'], ['tool', 'owner-changed'], ['tool', 'save-failed'], ['user', 'memory'], ['user', 'spool'],
+] as const)('recovers Responses %s audio through HTTP: %s', async (source, mode) => {
   const getUserDataDir = () => state.root;
   const store = createBlobStore({ getUserDataDir });
   const service = createAttachmentRecoveryService({ getUserDataDir, media: { ...store, ...ingest, ...journal } });
@@ -659,7 +710,11 @@ it.each(['memory', 'spool', 'owner-changed', 'save-failed'] as const)('recovers 
   const recent = audio(Buffer.concat([clip, Buffer.from('new')]));
   const call = { type: 'custom_tool_call', call_id: 'c1', name: 'listen', input: 'takes' };
   const note = { type: 'input_text', text: 'Two takes' };
-  const output = { type: 'custom_tool_call_output', call_id: 'c1', output: [note, audio(clip), recent] };
+  const content = [note, audio(clip), recent];
+  const container = source === 'tool' ? 'output' : 'content';
+  const output = source === 'tool'
+    ? { type: 'custom_tool_call_output', call_id: 'c1', output: content }
+    : { type: 'message', role: 'user', content };
   const tail = [{ role: 'assistant', content: 'Take two is clearer.' }, { role: 'user', content: 'Continue.' }];
   try {
     const response = await fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' },
@@ -676,8 +731,8 @@ it.each(['memory', 'spool', 'owner-changed', 'save-failed'] as const)('recovers 
     expect(received).toHaveLength(1);
     expect(received[0].length).toBeLessThanOrEqual(5200);
     const { input } = JSON.parse(received[0].toString());
-    expect(input).toEqual([call, { ...output, output: [note, { type: 'input_text', text: expect.stringContaining('Audio omitted') }, recent] }, ...tail]);
-    const file = preservedLocalPath(input[1].output[1].text);
+    expect(input).toEqual([call, { ...output, [container]: [note, { type: 'input_text', text: expect.stringContaining('Audio omitted') }, recent] }, ...tail]);
+    const file = preservedLocalPath(input[1][container][1].text);
     expect(path.extname(file)).toBe('.ogg');
     expect((await readFile(file)).equals(clip)).toBe(true);
     expect(state.addRef).toHaveBeenCalledWith(expect.objectContaining({ refKind: 'session-attachment', refId: state.resolved }), expect.anything());
@@ -797,3 +852,27 @@ it.each(['no-db', 'no-session', 'session-missing', 'remote-session'] as const)(
     expect(state.info).toHaveBeenCalledWith('request size control skipped', expect.objectContaining({ reason, imageCount: 1 }));
   },
 );
+
+it('reports the desktop scan failure in the proxy 413 diagnostics', async () => {
+  const controller = createRequestSizeController(() => state.resolved, { prepare: async () => null });
+  const warn = vi.fn();
+  const proxy = await createAnthropicCompatProxy({
+    upstream: 'http://127.0.0.1', transformRequest: [], maxRequestBodyBytes: 4096, logger: { warn },
+    requestSizeController: { ...controller, control: (body, format, policy) =>
+      controller.control(body, format, { ...policy, triggerBytes: 3500, targetBytes: 1600 }) },
+  });
+  try {
+    const body = '{"model":"fixture","input":[{"type":"input_image","image_url":"data:image/png;base64,' + 'A'.repeat(5000) + '"';
+    const response = await fetch(proxy.url + '/v1/responses', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body,
+    });
+    expect(response.status).toBe(413);
+    const failure = expect.objectContaining({
+      reqId: 1, stage: 'media_scan', firstFailureStage: 'media_scan', rawJsonParseable: false, processedBytes: null,
+    });
+    expect(state.info).toHaveBeenCalledWith('request size control skipped', failure);
+    expect(warn).toHaveBeenCalledWith('✖ request body exceeds proxy limit → 413', failure);
+  } finally {
+    await proxy.dispose();
+  }
+});

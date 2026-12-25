@@ -11,12 +11,13 @@ import type { CatalogModel, ModelInterfaceSnapshot } from '@cindy/model-provider
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
 import { isTextOnlyCodexRoute } from '../../maker-host/sessionImageInputCore.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from '../../maker-host/session-model-interface.js';
-import { getAgentInputAttachmentBlockType, isAutomaticInputOriginKind, type AgentInputCreateOpts, type AgentInputProjection, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import { getAgentInputAttachmentBlockType, isAutomaticInputOriginKind, shouldTouchInputActivity, type AgentInputCreateOpts, type AgentInputProjection, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.js';
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
 import { classifyNetworkRecoveryReason, isHardOfflineFailure } from '../networkRecoveryAutoResume.js';
 import { readStructuredUsageResetAt } from '../../goal-host/usageLimit.js';
+import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines.js';
@@ -60,7 +61,7 @@ const compiledGroupFallback = transpileModule(
   { compilerOptions: { target: ScriptTarget.ES2022 } },
 ).outputText;
 
-export function createSchedulerDispatchRecoveryHarness() {
+export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?: (id: string, atMs?: number) => void) {
   const segment = (start: string, end: string) => {
     const from = source.indexOf(start);
     const to = source.indexOf(end, from + start.length);
@@ -70,6 +71,8 @@ export function createSchedulerDispatchRecoveryHarness() {
   const pending = new Map<string, { runId: string; attemptToken: number; retryClientId?: string; usageLimitToken?: number; networkRecoveryToken?: number }>();
   const bindings = {
     pendingSchedulerAutoResumeRunBySession: pending,
+    touchSessionActivityInDb, shouldTouchInputActivity,
+    orcaInterAgentDispatcher: { discardQueuedOrcaInterAgentAcceptedCallback() {} },
     schedulerFailureDetail: (message: string) => message,
     settleTaskActionInput: async () => {}, welcomeDispatchReceipts: { settle() {} },
     autoResumeAttemptToken: (item: AgentInputQueuedMessage) => item.autoResume ? item.autoResumeInfo?.sessionTotal ?? null : null,
@@ -78,6 +81,7 @@ export function createSchedulerDispatchRecoveryHarness() {
     segment('function beginSchedulerAutoResume(', 'function notifySchedulerAutoResumeFailed('),
     segment('function isSchedulerAutoResumePending(', 'export function isSchedulerSharedReconnectPending('),
     'return {beginSchedulerAutoResume, isSchedulerAutoResumePending, bindSchedulerRetryDispatch,',
+    segment('    onSteerAccepted: async', '    getSchedulerRunSignal:'),
     segment('    onDispatchedUserTurn: async', '    noteSessionClearBoundary,'),
     segment('    onSchedulerQueueHeadRetryClaim:', '    onUiRetry:'),
     '};',
@@ -88,6 +92,7 @@ export function createSchedulerDispatchRecoveryHarness() {
     beginSchedulerAutoResume(id: string, runId: string, token: number, error?: string): void;
     bindSchedulerRetryDispatch: NonNullable<Ports['bindSchedulerRetryDispatch']>;
     isSchedulerAutoResumePending(id: string, runId: string, turn?: { sessionInstanceId?: string; turnGeneration?: number }): boolean;
+    onSteerAccepted: NonNullable<Ports['onSteerAccepted']>;
     onDispatchedUserTurn: NonNullable<Ports['onDispatchedUserTurn']>;
     onSchedulerQueueHeadRetryClaim: NonNullable<Ports['onSchedulerQueueHeadRetryClaim']>;
   };
@@ -127,6 +132,9 @@ const compiledQuotaRestore = transpileModule(`${source.slice(quotaStart, quotaEn
 export function createSavedQuotaRestoreHarness(coordinator: AgentInputCoordinator, options: {
   readAll: () => SavedUsageLimitWait[];
   validate: () => Promise<boolean>;
+  isEligible?: (sessionId: string, options?: { accountSwitch?: boolean }) => Promise<boolean>;
+  restore?: (sessionId: string, token: number, resumeAt: number, attempts: number, groupQuota: boolean,
+    minuteLimit: boolean, accountSwitch: boolean) => boolean;
 }) {
   const bindings = {
     agentInputCoordinatorHolder: coordinator,
@@ -136,9 +144,10 @@ export function createSavedQuotaRestoreHarness(coordinator: AgentInputCoordinato
     usageLimitRecoveryStore: { readAll: options.readAll, take: async () => true },
     activeOwnerScopeKey: () => 'owner',
     isSavedUsageLimitWaitValid: options.validate,
-    isUsageLimitAutoResumeEligible: async () => true,
+    isUsageLimitAutoResumeEligible: options.isEligible ?? (async () => true),
     forgetSavedUsageLimitWait: () => {},
-    usageLimitAutoResume: { restore: () => true },
+    parseGeminiInputRateLimit,
+    usageLimitAutoResume: { restore: options.restore ?? (() => true) },
   };
   return new Function(...Object.keys(bindings), compiledQuotaRestore)(...Object.values(bindings)) as
     (sid: string) => Promise<void>;

@@ -177,6 +177,7 @@ export interface ByokRetryStatus extends ByokStatus {
 }
 
 export interface ByokQuotaGroup {
+  daily?: boolean;
   accessGroupId: string;
   name: string;
   models: string[];

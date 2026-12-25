@@ -1,7 +1,7 @@
 import { getUserDataDir } from '../userDataPath.js';
 import { prepareCodexAccountReadCatalog } from '../maker-host/codex-custom-context-catalog.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { codexAccountDisplayKey, codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../maker-host/codex-auth-identity.js';
@@ -373,6 +373,38 @@ export function codexAccountRpc(
 }
 
 const CODEX_RPC_RETRY_DELAY_MS = 150;
+const CODEX_ACCOUNT_EXIT_GRACE_MS = 1_500;
+const CODEX_ACCOUNT_KILL_CONFIRM_MS = 500;
+let warnedAboutUnconfirmedExit = false;
+
+function closeWindowsAccountProbe(child: ChildProcessWithoutNullStreams): void {
+  const exited = () => child.exitCode !== null || child.signalCode !== null;
+  if (exited()) return;
+  const releaseUnconfirmedProbe = () => {
+    if (exited()) return;
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
+    child.unref();
+    if (!warnedAboutUnconfirmedExit) {
+      warnedAboutUnconfirmedExit = true;
+      desktopMakerLogger.warn('Codex account probe exit was not confirmed after termination');
+    }
+  };
+  let timer = setTimeout(() => {
+    if (exited()) return;
+    timer = setTimeout(releaseUnconfirmedProbe, CODEX_ACCOUNT_KILL_CONFIRM_MS);
+    timer.unref();
+    try { child.kill(); } catch { }
+  }, CODEX_ACCOUNT_EXIT_GRACE_MS);
+  timer.unref();
+  const cancelFallback = () => clearTimeout(timer);
+  child.once('exit', cancelFallback);
+  child.once('close', cancelFallback);
+  child.stdout.once('error', () => child.stdout.destroy());
+  child.stderr.once('error', () => child.stderr.destroy());
+  try { child.stdin.end(); } catch { }
+}
 
 class CodexAccountConnectionClosedError extends Error {
   constructor(readonly reason: string) {
@@ -449,7 +481,8 @@ async function runCodexAccountRpcOnce(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      child.kill();
+      if (!error && accountOnly && process.platform === 'win32') closeWindowsAccountProbe(child);
+      else child.kill();
       if (error) reject(error);
       else resolve(results);
     };
@@ -514,6 +547,7 @@ async function runCodexAccountRpcOnce(
       finishClosed();
     });
     child.stdout.on('data', (chunk: Buffer) => {
+      if (settled) return;
       buffer += chunk.toString('utf8');
       if (buffer.length > 1_048_576) return finish(new Error('Codex account response too large'));
       let newline: number;
@@ -534,12 +568,10 @@ async function runCodexAccountRpcOnce(
           void dispatch();
         } else {
           results.push(message.result);
-          if (results.length === requests.length) finish();
-          else {
-            clearTimeout(timer);
-            timer = startTimeout();
-            void dispatch();
-          }
+          if (results.length === requests.length) return finish();
+          clearTimeout(timer);
+          timer = startTimeout();
+          void dispatch();
         }
       }
     });

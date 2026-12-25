@@ -132,7 +132,8 @@ export function readCoreSettings(deps: {
   fields['windowBehavior.linuxCloseBehavior'] = { status: 'unsupported' };
   if (context.platform === 'win32') read('windowBehavior', ['windowsCloseBehavior'], () => s.windowBehavior());
   if (context.platform === 'linux') read('windowBehavior', ['linuxCloseBehavior'], () => s.windowBehavior());
-  read('deviceLink', ['remoteDesktopEnabled', 'remoteControlEnabled', 'keepAwake', 'keepAwakeOnBattery'], () => s.deviceLink());
+  read('deviceLink', ['remoteDesktopEnabled', 'remoteControlEnabled', 'keepAwake', 'keepAwakeOnBattery'], () =>
+    s.deviceLink(context.mode === 'cloud' ? (context.isAuthenticated ? context.dataOwnerId : false) : null));
   if (supportsBetaUpdateChannel(context.platform, context.arch)) read('updateChannel', ['enableBeta'], () => s.updateChannel());
   else fields['updateChannel.enableBeta'] = { status: 'unsupported' };
   read('autoUpdate', ['autoRelaunchOnIdle'], () => s.autoUpdate());

@@ -481,6 +481,12 @@ try {
     ['swiftc', ['-parse-as-library', file, '-o', binary], 60_000],
     [binary, [dir, process.argv[2] ?? "all"], 15_000],
     ['swiftc', [
+      join(dirname(fileURLToPath(import.meta.url)), '../modules/cindy-incoming-share/ios/IncomingShareFailure.swift'),
+      join(dirname(fileURLToPath(import.meta.url)), 'test-incoming-share-failure.swift'),
+      '-o', join(dir, 'failure'),
+    ], 30_000],
+    [join(dir, 'failure'), [], 15_000],
+    ['swiftc', [
       join(dirname(fileURLToPath(import.meta.url)), '../modules/cindy-incoming-share/ios/IncomingShareSlot.swift'),
       join(dirname(fileURLToPath(import.meta.url)), 'test-incoming-share-slot.swift'),
       '-o', join(dir, 'slot'),

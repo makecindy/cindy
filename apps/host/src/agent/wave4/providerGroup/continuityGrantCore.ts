@@ -348,6 +348,12 @@ export function createProviderGroupContinuityGrants(ports: ProviderGroupContinui
       for (const flight of preparing.values()) generations.set(flight.group, generation(flight.group) + 1);
       dropWhere(() => true);
     },
+    retireStale() {
+      for (const [key, row] of prepared) {
+        if (expired(row)) { prepared.delete(key); continue; }
+        if (!row.current()) { prepared.delete(key); revoke(row); }
+      }
+    },
     size: () => prepared.size,
     close() {
       if (closed) return;
