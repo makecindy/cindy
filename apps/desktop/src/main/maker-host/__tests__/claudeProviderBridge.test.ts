@@ -301,6 +301,34 @@ it.each(['openai-chat', 'openai-responses'] as const)('sends Fast only when enab
   }
 });
 
+it('honors custom Chat output budgets when the model declares none', async () => {
+  const provider = buildUserProvider({ id: 'output-budget-claude', name: 'Custom Chat', runtimes: {
+    'claude-code': { baseUrl: 'https://supplier.example/v1', wireProtocol: 'openai-chat', models: [
+      { id: 'private-chat-alias', name: 'Private Chat', contextWindow: 1_000_000 },
+      { id: 'bounded-chat-alias', name: 'Bounded', contextWindow: 1_000_000, maxOutputTokens: 8_192 },
+    ] },
+  } });
+  for (const model of provider.models['claude-code']!) model.api = 'openai-completions';
+  const unbounded = invocationModelRecord(provider.models['claude-code']![0], 'https://supplier.example/v1')!;
+  const bounded = invocationModelRecord(provider.models['claude-code']![1], 'https://supplier.example/v1')!;
+  expect(unbounded.maxOutput).toBeUndefined();
+  const sent: Record<string, unknown>[] = [];
+  const capture = (_url: string, init?: RequestInit) => { sent.push(JSON.parse(String(init?.body))); };
+  const extras = { model: unbounded, providerId: provider.id, nativeUpstream: 'https://supplier.example/v1' };
+  const withBudget = await runBridge('openai-chat', true, chatStream, capture, extras, 'high', false, {}, { max_tokens: 8192 });
+  expect(withBudget.status).toBe(200);
+  const withoutBudget = await runBridge('openai-chat', true, chatStream, capture, extras, 'high', false, {}, { max_tokens: undefined });
+  expect(withoutBudget.status).toBe(200);
+  const boundedResult = await runBridge('openai-chat', true, chatStream, capture, {
+    model: bounded, providerId: provider.id, nativeUpstream: 'https://supplier.example/v1',
+  }, 'high', false, {}, { max_tokens: 8192 });
+  expect(boundedResult.status).toBe(200);
+  expect(sent[0].max_tokens ?? sent[0].max_completion_tokens).toBe(8192);
+  expect(sent[1]).not.toHaveProperty('max_tokens');
+  expect(sent[1]).not.toHaveProperty('max_completion_tokens');
+  expect(sent[2].max_tokens ?? sent[2].max_completion_tokens).toBe(8192);
+});
+
 describe('OpenCode Go session identity through the native Claude bridge (#5325)', () => {
   const upstream = 'https://opencode.ai/zen/go/v1';
   function goRow() {
