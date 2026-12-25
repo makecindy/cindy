@@ -802,6 +802,7 @@
     "dismissNotice": "阖提示",
     "ignore": "略之",
     "executionResultUnavailable": "未能取得行之结果，已停自动接续。可请助手察既有之结果。",
+    "codexUnrecoverableToolCall": "模型所返之工具调用无可恢复。续行前宜核已有之结果，勿重复执行先前已交付之工具调用。",
     "worktreeReservationConflict": "另有文件或目录，故未能检出，内容皆已保全。惟此任务之预留工作区尚未检出，方可于执行之电脑察看隐藏项，保留 .git，仅移出确属多余者，再试之。",
     "unexecutedToolMarkup": "模型以文字述工具之调用，未能核其执行结果，此轮未竟。",
     "codexReconnectStalled": "模型断连，两分钟未复。",
