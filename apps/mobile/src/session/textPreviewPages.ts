@@ -124,9 +124,6 @@ export function createTextPageLineStarts(pages: TextPreviewPages): TextPageLineS
   };
 }
 
-// A soft display break must not alter locale-sensitive casing (e.g. Greek Σ).
-// U+0334 is case-ignorable and has combining class 1, so it changes neither
-// Final_Sigma nor the dotted-I contexts in Unicode's SpecialCasing rules.
 function lowerSearchParts(parts: string[]): string[] {
   const folded = parts.map(part => part.toLocaleLowerCase());
   if (parts.length === 1 || parts.every((part, i) => part === folded[i])) return folded;
@@ -137,7 +134,6 @@ function lowerSearchParts(parts: string[]): string[] {
   return parts.map((part, i) => {
     if (i === parts.length - 1) return marked.slice(start);
     let cut = marked.indexOf(marker, start);
-    // Literal marker characters belong to the caller's text, not the soft break.
     for (let at = part.indexOf(marker); at !== -1; at = part.indexOf(marker, at + 1)) {
       cut = marked.indexOf(marker, cut + 1);
     }

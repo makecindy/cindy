@@ -161,9 +161,9 @@ describe('on-demand text preview', () => {
 
   it('keeps casing context on both sides of a soft row boundary', async () => {
     const rows = [
-      'a'.repeat(4094) + 'ΟΣΑ',  // Σ is medial although it ends a display row.
-      'a'.repeat(4095) + 'ΟΣ!',  // Σ is final although it starts the next row.
-      'a'.repeat(4094) + 'ΟΣ', 'Α', // A real line break must still separate the words.
+      'a'.repeat(4094) + 'ΟΣΑ',
+      'a'.repeat(4095) + 'ΟΣ!',
+      'a'.repeat(4094) + 'ΟΣ', 'Α',
     ];
     const pages = await openTextPages(fixture(rows.join('\r\n')).file);
     expect(await searchTextPages(pages, 'ΟΣΑ')).toEqual({ matches: [{ page: 0, row: 0 }], truncated: false });
