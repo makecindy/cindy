@@ -751,6 +751,8 @@
     "redo": "Ulangi",
     "wrap": "Bungkus baris otomatis",
     "lineNumbers": "Nomor baris",
+    "copyCurrentPage": "Salin halaman saat ini",
+    "copyCurrentPageDone": "Halaman saat ini disalin ({{page}} dari {{count}})",
     "rendered": "Lihat dokumen"
   },
   "modelMismatch": {

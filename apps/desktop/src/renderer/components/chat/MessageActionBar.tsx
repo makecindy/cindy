@@ -66,7 +66,7 @@ interface MessageActionBarProps {
   onFork?: (options?: ForkAtMessageRunOptions) => Promise<void>;
   onAddToChat?: () => void;
   onShareAsImage?: () => void;
-  replyAction?: { onClick: () => void; label: string; count?: number };
+  replyAction?: { inline?: boolean; onClick: () => void; label: string; count?: number };
   quoteAction?: { onClick: () => void; label: string };
   menuActions?: Array<{ key: string; label: string; icon: ReactNode; onSelect: () => void; disabled?: boolean }>;
   reactionAction?: { label: string; open: boolean; onOpenChange: (open: boolean) => void; onCloseAutoFocus?: (event: Event) => void; disabled?: boolean; content: ReactNode };
@@ -328,7 +328,7 @@ export function MessageActionBar({
     </Tooltip.Root>
   );
 
-  const inlineReplyAction = companionFooter ? undefined : replyAction;
+  const inlineReplyAction = companionFooter && !replyAction?.inline ? undefined : replyAction;
   const replyBtn = (inlineReplyAction || (simplifiedBotConversation && onAddToChat)) && (
     <Tooltip.Root key="reply">
       <Tooltip.Trigger asChild>
@@ -796,7 +796,7 @@ export function MessageActionBar({
   );
 
   const items = companionFooter
-    ? [copyBtn, quoteBtn || replyBtn, readAloudBtn, editBtn, moreMenu]
+    ? [copyBtn, quoteBtn || botReplyBtn, replyBtn, readAloudBtn, editBtn, moreMenu]
     : compact
     ? align === 'left' ? [quoteBtn || botReplyBtn, replyBtn, readAloudBtn, reactionBtn, editBtn, moreMenu] : [moreMenu, editBtn, reactionBtn, readAloudBtn, replyBtn, quoteBtn || botReplyBtn]
     : align === 'left'

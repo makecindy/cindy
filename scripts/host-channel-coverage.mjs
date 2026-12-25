@@ -74,6 +74,7 @@ export const OWNERSHIP_RULES = [
   { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道', channel: /^ghosts:take-pending-install$/ },
   { owner: 'W', reason: '窗口读取本机外观设置，并向本机窗口广播当前外观', channel: /^appearance-settings:get$/ },
+  { owner: 'W', kind: 'invoke', reason: '受信任桌面窗口在本机浏览器授权 MCP，凭据只留在执行电脑', channel: /^desktop:mcp:authorize$/ },
   { owner: 'W', reason: '受信任桌面窗口打开本机设置，不经 Host', channel: /^maker:settings:open-local$/ },
   { owner: 'W', reason: '客户端登记窗口启动服务并跳过本机引擎检查，引擎就绪由 Host 管理', channel: /^check-environment$/ },
   { owner: 'W', reason: '窗口读取 Desktop 存量迁移执行进程的阶段和进度', channel: /^legacy-migration:get-state$/ },

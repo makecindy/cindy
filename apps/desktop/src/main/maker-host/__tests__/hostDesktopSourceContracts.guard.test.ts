@@ -132,6 +132,25 @@ it('checks account-scoped plugin reads before any other window dispatch', () => 
     + '?null:projectWindowOwnerStamp(),()=>ipcProxy.invoke(entry,args,document));}');
 });
 
+it('gates every legacy-only provider share registration on the one cutover flag and uses the cutover nowhere else', () => {
+  const entry = read(path.join(desktopMain, 'bootstrap-electron.ts'));
+  expect(entry.split('\n').map(line => line.trim()).filter(line => /\bproviderShare\./.test(line))).toEqual([
+    'if (providerShare.handles(entry.channel)) {',
+    'return providerShare.proxy.invoke(event, entry.channel, args, document, wireArgs => ipcProxy.invoke(entry, wireArgs, document));',
+    'if (providerShare.windows.route(channel, payload, ownerStamp)) return;',
+    'registerProviderShareIpc({ hostClientMode, legacyRetired: providerShare.legacyRetired });',
+    'if (!providerShare.legacyRetired) {',
+    "if (process.platform === 'darwin' && !providerShare.legacyRetired) wakeReceivedShareRefresh(() => !getPowerSleepTime().suspended && net.isOnline());",
+    "if (!providerShare.legacyRetired) onQuit('provider-share-usage', flushProviderShareUsageStore, 'post-async');",
+  ]);
+  for (const call of ['configureSharedImageAccess({', 'configureRemoteDecisionsAccess({', "onQuit('provider-share-usage'", 'wakeReceivedShareRefresh(() =>']) {
+    expect(entry.split(call).length - 1, call).toBe(1);
+  }
+  const block = between(entry, '  if (!providerShare.legacyRetired) {\n', '\n  }\n');
+  expect(block).toContain('configureSharedImageAccess({');
+  expect(block).toContain('configureRemoteDecisionsAccess({');
+});
+
 it('wires cindy-media:chat-attachments-clear in host proxy while keeping embedded handler intact', () => {
   const bootstrap = read(path.join(desktopMain, 'bootstrap-electron.ts'));
   const proxyStart = bootstrap.indexOf('const routed = registerHostIpcProxies({');

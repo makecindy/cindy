@@ -1102,4 +1102,54 @@ describe('tasks another identity ran in this Cindy edition', () => {
       ownDb.close();
     }
   });
+
+  it('expands Pi settings.json backslash tilde sessionDir on win32 without altering ~name or POSIX behavior', async () => {
+    const makeSession = (id: string, prompt: string) => [
+      { type: 'session', id, version: 3, cwd: project(), timestamp: '2026-12-01T10:00:00Z' },
+      { type: 'message', id: 'm1', parentId: null, timestamp: '2026-12-01T10:00:01Z', message: { role: 'user', content: prompt } },
+    ];
+    await put('custom-pi-sessions/s1.jsonl', makeSession('pi-tilde-custom', 'from custom'));
+    const backslashDir = path.resolve(`${home}\\custom-pi-sessions`);
+    await mkdir(backslashDir, { recursive: true });
+    onTestFinished(() => rm(backslashDir, { recursive: true, force: true }));
+    await writeFile(path.join(backslashDir, 's1.jsonl'), makeSession('pi-tilde-custom', 'from custom').map((l) => JSON.stringify(l)).join('\n') + '\n');
+    await put('root-tilde-session.jsonl', makeSession('pi-tilde-root', 'from home root'));
+    await put('.pi/agent/~other/s2.jsonl', makeSession('pi-tilde-named', 'from named'));
+
+    const winSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~\\custom-pi-sessions' }));
+      const winBackslash = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winBackslash.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-custom');
+
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~/custom-pi-sessions' }));
+      const winForward = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winForward.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-custom');
+
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~' }));
+      const winBare = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winBare.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-root');
+
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~other' }));
+      const winNamed = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winNamed.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-named');
+    } finally {
+      winSpy.mockRestore();
+    }
+
+    for (const platform of ['darwin', 'linux'] as const) {
+      const posixSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+      try {
+        await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~\\custom-pi-sessions' }));
+        const posixBackslash = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+        expect(posixBackslash.sessions.map((s) => s.sourceSessionId)).not.toContain('pi-tilde-custom');
+
+        await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~/custom-pi-sessions' }));
+        const posixForward = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+        expect(posixForward.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-custom');
+      } finally {
+        posixSpy.mockRestore();
+      }
+    }
+  });
 });
