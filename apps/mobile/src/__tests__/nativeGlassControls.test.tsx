@@ -15,7 +15,7 @@ import { NativePreviewHeader } from "../session/PreviewNativeChrome.ios";
 import { buildHomeDisplayPullDownActions, homeDisplayActionPatch, type HomeDisplayMenuState } from "../session/homeChromeMenus";
 import type { NewTaskSelectionSheetProps } from "../session/NewTaskSelectionSheet";
 
-const state = vi.hoisted(() => ({ glass: true, mode: "light", toggleRenders: 0 }));
+const state = vi.hoisted(() => ({ glass: true, mode: "light", toggleRenders: 0, rail: false }));
 vi.mock("@/theme", () => ({
   navigationChrome: {
     target: 44,
@@ -65,7 +65,7 @@ vi.mock("expo-router", () => ({
 }));
 vi.mock("@/platform/chrome/SystemNavigationBack", () => ({
   SystemNavigationBack: () => null,
-  useSystemNavigationBack: () => false,
+  useSystemNavigationBack: () => state.rail,
 }));
 vi.mock("@/session/ComposerSheet", () => ({
   ComposerSheet: ({ children, footer }: any) => <div>{children}{footer}</div>,
@@ -229,6 +229,7 @@ afterEach(() => {
   state.glass = true;
   state.mode = "light";
   state.toggleRenders = 0;
+  state.rail = false;
 });
 function mount(children: ReactNode) {
   const host = document.createElement("div");
@@ -340,6 +341,24 @@ it("reports a touch on the preview menu but not on the other header controls", (
   touch("preview.title");
   expect(onMenuTouch).not.toHaveBeenCalled();
   touch("preview.more");
+  expect(onMenuTouch).toHaveBeenCalledOnce();
+});
+
+it("treats the side-rail toolbar menu as open because it cannot report touches", () => {
+  const onMenuTouch = vi.fn();
+  const props = {
+    name: "clip.mp4", onClose: vi.fn(), closeLabel: "Close", closeDisabled: false, closeTestID: "preview.close",
+    moreLabel: "More", actions: [{ key: "fileInfo", label: "File info", onPress: vi.fn() }],
+  };
+  mount(<NativePreviewHeader {...props} standalone={false} onMenuTouch={onMenuTouch} />);
+  expect(onMenuTouch).not.toHaveBeenCalled();
+  const root = roots.at(-1)!;
+  state.rail = true;
+  act(() => root.render(<NativePreviewHeader {...props} standalone={false} onMenuTouch={onMenuTouch} />));
+  expect(onMenuTouch).toHaveBeenCalledOnce();
+  act(() => root.render(<NativePreviewHeader {...props} standalone={false} onMenuTouch={() => onMenuTouch()} />));
+  expect(onMenuTouch).toHaveBeenCalledOnce();
+  act(() => root.render(<NativePreviewHeader {...props} standalone onMenuTouch={onMenuTouch} />));
   expect(onMenuTouch).toHaveBeenCalledOnce();
 });
 

@@ -1,4 +1,4 @@
-import { useMemo, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Stack } from "expo-router";
 import { SystemNavigationBack, useSystemNavigationBack } from "@/platform/chrome/SystemNavigationBack";
 import { View } from "react-native";
@@ -160,6 +160,9 @@ export function NativePreviewHeader({
   const rail = useSystemNavigationBack() && !standalone;
   const currentActions = useRef(actions);
   useLayoutEffect(() => { currentActions.current = actions; }, [actions]);
+  const menuTouch = useRef(onMenuTouch);
+  useLayoutEffect(() => { menuTouch.current = onMenuTouch; }, [onMenuTouch]);
+  useEffect(() => { if (rail) menuTouch.current?.(); }, [rail]);
   const menuSignature = JSON.stringify(actions.map(({ key, label, disabled }) => ({ key, label, disabled })));
   const railMenu = useMemo(() => {
     const items = JSON.parse(menuSignature) as Array<{ key: string; label: string; disabled?: boolean }>;
