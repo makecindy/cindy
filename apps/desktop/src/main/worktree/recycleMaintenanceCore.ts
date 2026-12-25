@@ -546,6 +546,7 @@ export class WorktreeRecycleMaintenance {
       if (await this.reconcileMissingGitPauses(records)) records = await listRecycleRecords();
     }
     if (this.initialPass) await this.releaseObsoleteSnapshots();
+    if (await this.reconcileReleasedReservations(records)) records = await listRecycleRecords();
     const wakeIds = new Set(this.wakeIds);
     this.wakeIds.clear();
     if (this.initialPass) {
@@ -605,13 +606,14 @@ export class WorktreeRecycleMaintenance {
             this.attempts.set(this.key(latest), { count: 0, checks: 0, notBefore: Infinity });
             continue;
           }
+          if (currentRow?.status === 'deleted' && latest.phase === 'pending' && !store.get(latest.meta.sessionId)
+            && ownerRows.every(row => row.status === 'deleted') && await this.finishReleasedRecord(latest, db)) {
+            attempted = true;
+            continue;
+          }
           if (currentRow?.status === 'deleted' && latest.phase === 'pending' && latest.meta.pendingCommit
             && !store.get(latest.meta.sessionId)) {
-            if (ownerRows.every(row => row.status === 'deleted') && await this.finishReleasedReservation(latest, db)) {
-              attempted = true;
-            } else {
-              this.chargeAttempt(record);
-            }
+            this.chargeAttempt(record);
             continue;
           }
           this.chargeAttempt(record);
@@ -644,15 +646,78 @@ export class WorktreeRecycleMaintenance {
     }
   }
 
-  private async finishReleasedReservation(candidate: WorktreeRecycleRecord, db: ReturnType<typeof getDbClient>): Promise<boolean> {
+  private async reconcileReleasedReservations(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+    const candidates = records.filter((record) => record.phase === 'pending'
+      && !record.snapshot && !record.archive && !record.discardRecovery && !record.discardUnmerged
+      && record.retryPolicy?.state !== 'kept' && record.reason !== 'user-kept' && record.reason !== 'keep-sentinel'
+      && (recyclePolicy(record).state === 'paused' || this.isRetrySuspended(record)));
+    if (!candidates.length) return false;
+    const db = getDbClient();
+    if (!db.readLocalWorktreeReferences) return false;
+    let changed = false;
+    try {
+      const rows = await db.readLocalWorktreeReferences();
+      const rowsByOwner = new Map<string, LocalWorktreeReference[]>();
+      let scanned = 0;
+      for (const row of rows) {
+        let owned = rowsByOwner.get(row.id);
+        if (!owned) { owned = []; rowsByOwner.set(row.id, owned); }
+        owned.push(row);
+        if (++scanned % 128 === 0) await setImmediate();
+      }
+      for (const candidate of candidates) {
+        if (this.stopped || !this.options.isReady() || getDbClient() !== db) break;
+        const ownerRows = rowsByOwner.get(candidate.meta.sessionId) ?? [];
+        if (!ownerRows.length || ownerRows.some((row) => row.source === 'bot'
+          || (row.status !== 'archived' && row.status !== 'deleted'))) continue;
+        const currentRow = ownerRows.find((row) => row.currentDatabase);
+        if (currentRow?.status !== 'deleted' || !ownerRows.every((row) => row.status === 'deleted')) continue;
+        try {
+          if (await this.finishReleasedRecord(candidate, db, true)) changed = true;
+        } catch (error) {
+          log.warn('worktree released reservation reconciliation postponed', {
+            resourceId: candidate.id,
+            code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
+          });
+        }
+      }
+    } catch (error) {
+      log.warn('worktree references postponed', { code: (error as NodeJS.ErrnoException).code ?? 'unavailable' });
+    }
+    if (changed && !this.stopped) await this.options.onAttemptComplete?.();
+    return changed;
+  }
+
+  private async finishReleasedRecord(
+    candidate: WorktreeRecycleRecord,
+    db: ReturnType<typeof getDbClient>,
+    allowPaused = false,
+  ): Promise<boolean> {
     const { meta } = candidate;
     const check = () => {
       if (this.stopped || !this.options.isReady() || getDbClient() !== db) throw new Error('Worktree maintenance stopped');
     };
     return withWorktreeResourceLock(meta.path, async () => {
       const record = await readRecycleRecord(meta.path);
-      if (!isPendingReservationRecycle(record, meta) || record.id !== candidate.id || !this.eligible(record, true)
-        || store.get(meta.sessionId) || await hasOtherGeneration(meta) || !(await isReservationReleased(meta, check))) return false;
+      if (!record || record.id !== candidate.id || record.generation !== candidate.generation
+        || record.phase !== 'pending' || record.snapshot || record.archive || record.discardRecovery || record.discardUnmerged
+        || record.retryPolicy?.state === 'kept' || record.reason === 'user-kept' || record.reason === 'keep-sentinel'
+        || record.meta.sessionId !== meta.sessionId || record.meta.path !== meta.path || record.meta.baseRepo !== meta.baseRepo
+        || record.meta.generation !== meta.generation || record.meta.pendingCommit !== meta.pendingCommit
+        || record.generation !== worktreeGeneration(meta)
+        || record.meta.ownerStamp?.dataOwnerId !== meta.ownerStamp?.dataOwnerId || record.meta.ephemeral
+        || store.get(meta.sessionId) || await hasOtherGeneration(meta)) return false;
+      if (meta.pendingCommit) {
+        if (!isPendingReservationRecycle(record, meta)
+          || (!allowPaused && !this.eligible(record, true)) || !(await isReservationReleased(meta, check))) return false;
+      } else {
+        try {
+          await fs.lstat(meta.path);
+          return false;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
       await writeRecycleRecord({ ...record, phase: 'removed', reason: undefined }, undefined, check);
       return true;
     }, undefined, check);

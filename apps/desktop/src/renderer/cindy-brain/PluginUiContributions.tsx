@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import type { Editor } from '@tiptap/core';
 import { useTranslation } from 'react-i18next';
 import { GHOST_COMPOSER_STATE_TOPIC, isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostComposerPet, type GhostHostUiContribution, type GhostHostUiPosition } from '@cindy/plugin-protocol';
-import { getApprovedGhostHostUi, ghostInstallApprovalToken, ghostTaskEventApproved, GHOST_PIPE_CALL_MAX_TOTAL_MS, type InstalledGhost } from '../../shared/ghost';
+import { allowsRemotePluginStatus, getApprovedGhostHostUi, ghostInstallApprovalToken, ghostTaskEventApproved, GHOST_PIPE_CALL_MAX_TOTAL_MS, type InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { useInstalledGhosts, readInstalledGhostsSnapshot } from './useInstalledGhosts';
 import { usePluginUiControl, usePluginUiControlStates } from './pluginUiControls';
@@ -31,7 +31,7 @@ const openPluginUiView = async (instanceId: string, viewId: string, sessionId: s
   (await import('@/features/right-sidebar/lib/openPluginUiView')).openPluginUiView(instanceId, viewId, sessionId, input, workingDir);
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 
-export type PluginUiEntry = { ghost: InstalledGhost; instanceId: string; contribution: GhostHostUiContribution; inlineComposerAction?: true;
+export type PluginUiEntry = { deviceId?: string; ghost: InstalledGhost; instanceId: string; contribution: GhostHostUiContribution; inlineComposerAction?: true;
   item?: PluginUiControlItem; itemState?: PluginUiControlState };
 type Directory = ReadonlyMap<GhostHostUiPosition, readonly PluginUiEntry[]>;
 const EMPTY: Directory = new Map();
@@ -84,7 +84,10 @@ const PetContext = createContext<ComposerPetEntry | null>(null);
 export const useComposerPet = () => useContext(PetContext);
 const LauncherContext = createContext<readonly PluginUiLauncher[]>([]);
 export const usePluginUiLaunchers = () => useContext(LauncherContext);
-export const usePluginUiHas = (position: GhostHostUiPosition) => !!useContext(DirectoryContext).get(position)?.length;
+export function usePluginUiHas(position: GhostHostUiPosition, remote = false) {
+  const entries = useContext(DirectoryContext).get(position);
+  return remote ? !!entries?.some(entry => allowsRemotePluginStatus(entry.ghost, entry.contribution)) : !!entries?.length;
+}
 
 export interface PluginUiMessageCandidates {
   messageBody: boolean;
@@ -208,6 +211,7 @@ export function PluginUiProvider({ children, host: hostNode, enabled = true }: {
 }
 
 interface Target {
+  deviceId?: string;
   disabled?: boolean;
   sessionId?: string | null;
   clientId?: string;
@@ -219,12 +223,17 @@ interface Target {
 function useEntries(position: GhostHostUiPosition, target: Target): readonly PluginUiEntry[] {
   const directory = useContext(DirectoryContext);
   const entries = directory.get(position);
-  const disabled = !!target.disabled || !!target.sessionId && !!getStickySessionDeviceId(target.sessionId);
+  const origin = getStickySessionDeviceId(target.sessionId);
+  const deviceId = target.deviceId;
+  const disabled = !!target.disabled || !!origin && origin !== deviceId || !!deviceId && !target.sessionId;
   const { role, tool, plugin } = target;
-  return useMemo(() => !entries || disabled ? NO_ENTRIES : entries.filter(({ contribution: { match } }) =>
-    (!match?.roles || !!role && match.roles.includes(role)) &&
-    (!match?.tools || !!tool && match.tools.includes(tool)) &&
-    (!match?.plugins || !!plugin && match.plugins.includes(plugin))), [entries, disabled, role, tool, plugin]);
+  return useMemo(() => !entries || disabled ? NO_ENTRIES : entries.filter(({ ghost, contribution }) => {
+    const { match } = contribution;
+    return (!deviceId || allowsRemotePluginStatus(ghost, contribution)) &&
+      (!match?.roles || !!role && match.roles.includes(role)) &&
+      (!match?.tools || !!tool && match.tools.includes(tool)) &&
+      (!match?.plugins || !!plugin && match.plugins.includes(plugin));
+  }).map(entry => deviceId ? { ...entry, deviceId } : entry), [entries, disabled, deviceId, role, tool, plugin]);
 }
 
 export const usePluginUiMessageMenuEntries = (target: Target) => useEntries('message.menu', target);
@@ -578,7 +587,8 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   const { open, setOpen, onCloseAutoFocus } = useTaskPopover(task);
   const action = entry.contribution;
   const interest = useMemo(() => ({ instanceId: entry.instanceId, id: action.id, sessionId,
-    ...(clientId ? { clientId } : {}) }), [entry.instanceId, action.id, sessionId, clientId]);
+    ...(entry.deviceId ? { deviceId: entry.deviceId } : {}),
+    ...(clientId ? { clientId } : {}) }), [entry.instanceId, action.id, sessionId, clientId, entry.deviceId]);
   const observedState = usePluginUiControl(interest, entry.ghost, active && !entry.item);
   const state = entry.itemState ?? observedState;
   const visible = state?.visible ?? action.visible ?? !entry.inlineComposerAction;
@@ -594,7 +604,7 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
     catch { toast.error(t('pluginUi.actionFailed')); }
     finally { endPending(); }
   };
-  if (!visible) return null;
+  if (!visible || entry.deviceId && !state) return null;
   const title = state?.title ?? action.title;
   const header = appearance === 'composer-header';
   const iconOnly = header && Boolean(action.icon);

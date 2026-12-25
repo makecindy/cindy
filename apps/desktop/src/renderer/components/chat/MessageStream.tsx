@@ -1640,6 +1640,7 @@ export function buildRenderItems(
   }
 
   const resultByToolUseId = new Map<string, string>();
+  const resultIsErrorByToolUseId = new Map<string, boolean>();
   const resultTsByToolUseId = new Map<string, number>();
   const settledCardIds = new Set<string>();
   const toolNameByUseId = new Map<string, string>();
@@ -1650,6 +1651,8 @@ export function buildRenderItems(
     if (m.role === 'tool_use' && m.toolUseId) toolNameByUseId.set(m.toolUseId, m.toolName ?? '');
     if (m.role === 'tool_result' && typeof m.toolUseId === 'string' && m.toolUseId.length > 0) {
       resultByToolUseId.set(m.toolUseId, m.content);
+      if (typeof m.toolResultIsError === 'boolean') resultIsErrorByToolUseId.set(m.toolUseId, m.toolResultIsError);
+      else resultIsErrorByToolUseId.delete(m.toolUseId);
       const resultMs = Date.parse(m.createdAt ?? '');
       if (Number.isFinite(resultMs)) resultTsByToolUseId.set(m.toolUseId, resultMs);
       const cardId = extractGhostCardId(m.content);
@@ -1758,6 +1761,7 @@ export function buildRenderItems(
   const singleResultMap = new Map<string, string>();
   let pendingToolCalls: ChatMessage[] = [];
   let pendingResultMap = new Map<string, string>();
+  let pendingResultIsErrorMap = new Map<string, boolean>();
   let pendingResultTsMap = new Map<string, number>();
   let pendingSegmentEndMs: number | null = null;
   const notePendingSegmentEnd = (ms: number | null | undefined): void => {
@@ -1797,6 +1801,7 @@ export function buildRenderItems(
       key: segmentKey,
       toolCalls: pendingToolCalls,
       resultMap: pendingResultMap,
+      resultIsErrorMap: pendingResultIsErrorMap,
       resultTsMap: pendingResultTsMap,
       settledIds: pendingSettledIds,
     });
@@ -1816,6 +1821,7 @@ export function buildRenderItems(
     for (const gc of pendingSegmentGhostCards) items.push(gc);
     pendingToolCalls = [];
     pendingResultMap = new Map<string, string>();
+    pendingResultIsErrorMap = new Map<string, boolean>();
     pendingResultTsMap = new Map<string, number>();
     pendingSegmentEndMs = null;
     pendingSettledIds = new Set<string>();
@@ -2224,6 +2230,10 @@ export function buildRenderItems(
         typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
           ? resultByToolUseId.get(msg.toolUseId)
           : undefined;
+      const mainResultIsError =
+        typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
+          ? resultIsErrorByToolUseId.get(msg.toolUseId)
+          : undefined;
       maybeQueueGhostCard(mainResult);
 
       if (!hideRowForCard) {
@@ -2250,6 +2260,7 @@ export function buildRenderItems(
         }
         if (mainResult !== undefined && !shouldHideToolResult(toolName, mainResult)) {
           pendingResultMap.set(msg.clientId, mainResult);
+          if (mainResultIsError !== undefined) pendingResultIsErrorMap.set(msg.clientId, mainResultIsError);
           if (!suppressMediaForCard) {
             collectResultMedia(mainResult);
           }
@@ -2270,6 +2281,10 @@ export function buildRenderItems(
           const result = messages[j].content;
           if (!pendingResultMap.has(msg.clientId) && !shouldHideToolResult(toolName, result)) {
             pendingResultMap.set(msg.clientId, result);
+            const resultIsError = messages[j].toolResultIsError;
+            if (typeof resultIsError === 'boolean') {
+              pendingResultIsErrorMap.set(msg.clientId, resultIsError);
+            }
             if (!suppressMediaForCard) {
               collectResultMedia(result);
             }
@@ -2422,6 +2437,7 @@ export function buildMessageStreamRenderProjection({
   ghostCardSnapshot,
   renderOptions,
   generatedFilesItemCache,
+  toolMediaItemCache,
   historyProjection,
   buildRaw,
 }: {
@@ -2435,6 +2451,7 @@ export function buildMessageStreamRenderProjection({
   ghostCardSnapshot?: Parameters<typeof buildRenderItems>[2];
   renderOptions?: Parameters<typeof buildRenderItems>[3];
   generatedFilesItemCache: Map<string, GeneratedFilesRenderItemRef>;
+  toolMediaItemCache?: Map<string, ToolMediaRenderItemRef>;
   historyProjection?: ReturnType<typeof createStreamingMessageProjection>;
   buildRaw: () => RenderProjection;
 }): RenderProjection {
@@ -2558,7 +2575,10 @@ export function buildMessageStreamRenderProjection({
       });
       pruneMarkdownImageTargetCache(unique, renderOptions?.markdownImageTargetCache);
       return {
-        items: reuseGeneratedFilesRenderItems(unique, generatedFilesItemCache),
+        items: reuseToolMediaRenderItems(
+          reuseGeneratedFilesRenderItems(unique, generatedFilesItemCache),
+          toolMediaItemCache,
+        ),
         singleResultMap: results,
         readingTail: resolveHistoryReadingTail(historySnapshot.items, historyLiveMessages,
           orderedOverlayTail, isEphemeralHistoryRow),
@@ -2601,7 +2621,10 @@ export function buildMessageStreamRenderProjection({
   const built = buildRaw();
   pruneMarkdownImageTargetCache(built.items, renderOptions?.markdownImageTargetCache);
   return {
-    items: reuseGeneratedFilesRenderItems(built.items, generatedFilesItemCache),
+    items: reuseToolMediaRenderItems(
+      reuseGeneratedFilesRenderItems(built.items, generatedFilesItemCache),
+      toolMediaItemCache,
+    ),
     singleResultMap: built.singleResultMap,
   };
 }
@@ -2650,6 +2673,85 @@ export function reuseGeneratedFilesRenderItems(
         previous.turnSealed,
       ) === generatedFilesCheckKey(item.files, item.turnStartMs, item.turnEndMs, item.turnSealed)
     ) {
+      next ??= items.slice();
+      next[index] = previous;
+    } else {
+      cache.set(item.key, item);
+    }
+  }
+  for (const key of cache.keys()) {
+    if (!seen.has(key)) cache.delete(key);
+  }
+  return next ?? items;
+}
+
+type ToolMediaRenderItemRef = Extract<RenderItem, { type: 'tool_media' }>;
+
+function sameToolMediaModelFile(
+  a: ToolMediaItem['modelFile'],
+  b: ToolMediaItem['modelFile'],
+): boolean {
+  if (a === b) return true;
+  return Boolean(a && b && a.provider === b.provider && a.url === b.url && a.format === b.format);
+}
+
+function sameToolAudioTrack(
+  a: ToolMediaItem['audioTrack'],
+  b: ToolMediaItem['audioTrack'],
+): boolean {
+  if (a === b) return true;
+  return Boolean(
+    a &&
+      b &&
+      a.kind === b.kind &&
+      a.audioUrl === b.audioUrl &&
+      a.coverUrl === b.coverUrl &&
+      a.title === b.title &&
+      a.tags === b.tags &&
+      a.lyrics === b.lyrics &&
+      a.durationSeconds === b.durationSeconds &&
+      a.sunoId === b.sunoId,
+  );
+}
+
+function sameToolMediaItem(a: ToolMediaItem, b: ToolMediaItem): boolean {
+  return (
+    a === b ||
+    (a.kind === b.kind &&
+      a.url === b.url &&
+      a.audioInCard === b.audioInCard &&
+      a.imageInCard === b.imageInCard &&
+      sameToolMediaModelFile(a.modelFile, b.modelFile) &&
+      sameToolAudioTrack(a.audioTrack, b.audioTrack))
+  );
+}
+
+function sameToolMediaItems(
+  a: readonly ToolMediaItem[],
+  b: readonly ToolMediaItem[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    if (!sameToolMediaItem(a[index]!, b[index]!)) return false;
+  }
+  return true;
+}
+
+export function reuseToolMediaRenderItems(
+  items: RenderItem[],
+  cache: Map<string, ToolMediaRenderItemRef> | undefined,
+): RenderItem[] {
+  if (!cache) return items;
+  const seen = new Set<string>();
+  let next: RenderItem[] | undefined;
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
+    if (item.type !== 'tool_media') continue;
+    seen.add(item.key);
+    const previous = cache.get(item.key);
+    if (previous === item) continue;
+    if (previous && sameToolMediaItems(previous.items, item.items)) {
       next ??= items.slice();
       next[index] = previous;
     } else {
@@ -2962,6 +3064,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
         key: child.key,
         toolCalls: child.toolCalls,
         resultMap: child.resultMap,
+        resultIsErrorMap: child.resultIsErrorMap,
         settledIds: child.settledIds,
       };
     }
@@ -3425,6 +3528,10 @@ export function MessageStream({
     () => new Map<string, Extract<RenderItem, { type: 'generated_files' }>>(),
     [sessionId],
   );
+  const toolMediaItemCache = useMemo(
+    () => new Map<string, Extract<RenderItem, { type: 'tool_media' }>>(),
+    [sessionId],
+  );
   const markdownImageTargetCache = useMemo<MarkdownImageTargetCache>(
     () => new Map(),
     [sessionId],
@@ -3439,6 +3546,7 @@ export function MessageStream({
     taskUpdates, ghostCardSnapshot,
     historyProjection,
     generatedFilesItemCache,
+    toolMediaItemCache,
     renderOptions: {
       sessionId, turnChangeSets, workingDir,
       botSessionId: simplifiedBotConversation ? sessionId : undefined,
@@ -3514,6 +3622,7 @@ export function MessageStream({
     streamProjection,
     historyProjection,
     generatedFilesItemCache,
+    toolMediaItemCache,
     markdownImageTargetCache,
   ]);
   if (hasOutline) readingTailRef.current = outlineReadingTail;
@@ -6619,7 +6728,7 @@ export function MessageStream({
     if (!onLoadMore || isLoadingMore || !hasMoreMessages) return;
     prevScrollHeightRef.current = el.scrollHeight;
     prevScrollTopAtLoadRef.current = el.scrollTop;
-    onLoadMore();
+    void onLoadMore().catch(() => false);
   }, [
     updateJumpDown,
     onLoadMore,
@@ -6704,6 +6813,9 @@ export function MessageStream({
   } | null>(null);
   const removedNavEntryIdsRef = useRef<Set<string>>(new Set());
   const hasUnloadedHistory = Boolean(hasMoreMessages) || Boolean(historyWindowHasIsland) || Boolean(section);
+  const showClearMarker = historyLoaded && historyCleared && windowAtTop && !hasUnloadedHistory
+    && !isLoadingMore && historyVisibleAfter === undefined && !historySnapshot?.hasMore
+    && !historySnapshot?.stale && !historySnapshot?.error;
   const hasUnloadedHistoryRef = useRef(hasUnloadedHistory);
   hasUnloadedHistoryRef.current = hasUnloadedHistory;
   const historyVisibleAfterRef = useRef(historyVisibleAfter);
@@ -7386,7 +7498,7 @@ export function MessageStream({
                 }}
               >
                 {header ? <div className="mb-3.5">{header}</div> : null}
-                {historyLoaded && historyCleared && <HistoryClearedMarker />}
+                {showClearMarker && <HistoryClearedMarker />}
                 {isLoadingMore && (
                   <div className="pointer-events-none absolute inset-x-0 top-1 flex items-center justify-center">
                     <Spinner size={20} className="text-[var(--msg-tool-text)]" />
@@ -7510,6 +7622,7 @@ export function MessageStream({
                           renderItemKey={item.key}
                           toolCalls={item.toolCalls}
                           resultMap={item.resultMap}
+                          resultIsErrorMap={item.resultIsErrorMap}
                           settledIds={item.settledIds}
                           isSessionStreaming={isSessionStreaming}
                         />

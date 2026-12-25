@@ -130,7 +130,9 @@ await publish();
 [`session.badge`](plugin-host-ui.md#任务徽标) 另支持 `tone` 和 `expiresAt`，必须传 `{ sessionId }`，不能广播。
 省略字段恢复声明默认值，不能改变工具、静态参数、页面或权限。
 需求消息含本插件的 `{id,sessionId,clientId?}`。传 `target:{sessionId,clientId?}` 精确更新对象，
-省略 target 则更新该入口的实际消费者。需求不携带正文，不唤醒休眠插件，也不新增轮询或心跳。
+省略 target 则更新该入口的本机消费者。远端状态需求另含 `deviceId` 和 `subscriptionId`。
+请把对应的 consumer 原样作为 `updateContribution(id, build, consumer)` 的第三个参数，重连后使用新需求。
+远端更新必须携带开始取值时的 `subscriptionId`，缺失或已失效时返回 `observed: false`。需求不携带正文，不唤醒休眠插件，也不新增轮询或心跳。
 多窗、分屏以最近一条 `ui-consumers` 的 `consumers` 活跃集合为准。按目标更新需要展示状态的窗口和任务，勿用单个聚焦任务覆盖所有消费者。
 消息和回合插槽随原消息区域进入、离开视口登记和释放状态需求，窗口隐藏时也释放；更多菜单中的入口仅在菜单打开时登记。
 每个窗口最多订阅 512 个不同的原生状态目标（插件、入口、任务、消息的组合），按已挂载且活跃入口的登记顺序截取。

@@ -1046,6 +1046,49 @@ describe('translateErrorNotification', () => {
     expect(classifyCodexError(error as Parameters<typeof classifyCodexError>[0]).reason).not.toBe('model_unavailable');
   });
 
+  it('preserves HTTP 403 and shows access denied for an explicit model denial', async () => {
+    const structured = {
+      message: 'Reconnecting... 1/5',
+      additionalDetails: '{"error":{"code":"user_model_access_denied",'
+        + '"message":"user not allowed to access model. This user can only access models=[synthetic-private-model]. Tried to access group/synthetic-model"}}',
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 403 } },
+    } as const;
+    const fromDetails = {
+      message: 'Reconnecting... 1/5',
+      additionalDetails: 'unexpected status 403 Forbidden: {"error":{"code":"user_model_access_denied"}}',
+    } as const;
+    for (const error of [structured, fromDetails]) {
+      const classified = classifyCodexError(error as Parameters<typeof classifyCodexError>[0]);
+      expect(classified).toMatchObject({
+        reason: 'model_unavailable', errorStatus: 403, usageLimit: false, isCapacityError: false,
+        message: expect.stringContaining('[MODEL_SELECTION_UNAVAILABLE]'),
+      });
+      expect(classified.message).toMatch(/access denied|cannot access/i);
+      expect(classified.data).toMatchObject({
+        reason: 'model_unavailable', errorStatus: 403, message: classified.message,
+      });
+      expect(JSON.stringify(classified)).not.toMatch(/synthetic-private-model|Tried to access|Reconnecting/);
+    }
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(
+      { threadId: 't1', turnId: 'turn-a', willRetry: false, error: structured },
+      q, makeCtx(newCodexRuntimeState()),
+    );
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({ type: 'error', data: expect.objectContaining({
+      reason: 'model_unavailable', errorStatus: 403, isTerminal: true, willRetry: false,
+      message: expect.stringContaining('[MODEL_SELECTION_UNAVAILABLE]'),
+    }) })]);
+    expect((events[0]?.data as { message?: string }).message).toMatch(/access denied|cannot access/i);
+    expect(JSON.stringify(events)).not.toMatch(/synthetic-private-model|Tried to access|Reconnecting/);
+    expect(classifyCodexError({ message: 'HTTP 403: Forbidden' }).reason).not.toBe('model_unavailable');
+    const notFound = classifyCodexError({
+      message: 'unexpected status 400 Bad Request: {"error":{"code":"model_not_found"}}',
+    });
+    expect(notFound).toMatchObject({ reason: 'model_unavailable', errorStatus: 400 });
+    expect(notFound.message).not.toMatch(/access denied|cannot access/i);
+  });
+
   it('classifies only the nested account-denial envelope and preserves its safe explanation', () => {
     const body = JSON.stringify({ error: { code: '407', message: 'NovaException - ' + JSON.stringify({ error: {
       code: 'ACCOUNT_SHARING_ACCESS_DENIED', message: 'Apply: https://example.invalid/apply',

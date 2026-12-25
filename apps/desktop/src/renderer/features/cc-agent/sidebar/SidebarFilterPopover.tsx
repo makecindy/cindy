@@ -32,6 +32,7 @@ import {
   Filter,
   Folder,
   Folders,
+  GitBranch,
   GitPullRequest,
   Globe,
   Info,
@@ -594,9 +595,14 @@ export function SidebarFilterPopover({
         }]
       : []),
     {
-      key: 'project', Icon: Folder, checked: groupBy === 'project',
-      onToggle: () => setGroupBy(groupBy === 'project' ? 'flat' : 'project'),
+      key: 'project', Icon: Folder, checked: groupBy !== 'flat',
+      onToggle: () => setGroupBy(groupBy !== 'flat' ? 'flat' : 'project'),
       hintKey: undefined,
+    },
+    {
+      key: 'worktree', Icon: GitBranch, checked: groupBy === 'worktree',
+      onToggle: () => setGroupBy(groupBy === 'worktree' ? 'project' : 'worktree'),
+      hintKey: 'ccAgent.sidebar.filterGroupByHint.worktree',
     },
     {
       key: 'dialogue', Icon: MessageSquare, checked: groupDialogue, onToggle: () => setGroupDialogue(!groupDialogue),
@@ -642,7 +648,7 @@ export function SidebarFilterPopover({
   const setProjectOrder = (next: FilterProjectOrder) => {
     if (
       projectOrderScope.kind === 'viewer' ||
-      groupBy !== 'project' ||
+      groupBy === 'flat' ||
       projectOrderWriteLedger(projectOrderScope, hostSnapshotForWrite) === 'viewer'
     ) {
       setViewerProjectOrder(next);
@@ -896,7 +902,7 @@ export function SidebarFilterPopover({
                       tip={option.tipKey ? t(option.tipKey) : undefined}
                     />
                   ))}
-                  {groupBy === 'project' && (
+                  {groupBy !== 'flat' && (
                     <>
                       <DropdownMenuSeparator />
                       <DropdownMenuLabel>{t('ccAgent.sidebar.filterProjectOrderHeading')}</DropdownMenuLabel>

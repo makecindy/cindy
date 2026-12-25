@@ -3,6 +3,7 @@ import path from 'node:path';
 import { revokeOpenAiAccounts } from './openAiPause.js';
 import { parse as parseToml } from 'smol-toml';
 import { hasSamePoolReplacement } from './sessionAccountReplacement.js';
+import { subscriptionUsageFingerprint } from './usageFingerprint.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { clearCodexModelSnapshot, readSavedCodexModelAccount, restoreCodexModelSnapshot, saveCodexModelSnapshot } from './codexModelSnapshot.js';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
@@ -50,6 +51,7 @@ import { providerGroupCodexUsageFromReads } from '../provider-group/usage.js';
 import { providerGroupCodexUsageSnapshot } from '../provider-group/usage.js';
 import { codexLimitBucketKey, GENERIC_BUCKET_KEYS, matchCodexBucketEntryForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import {
+  hasLiveClaudeQuotaWindow,
   mergeClaudeSubscriptionUsageSnapshot,
   mergeClaudeSubscriptionUsageDuringRead,
   parseClaudeSdkRateLimitInfo,
@@ -446,8 +448,7 @@ function currentRuntime(): OwnerRuntime {
 }
 const keyOf = (provider: SubscriptionProvider, id: string) => `${provider}:${id}`;
 function usageFingerprint(provider: SubscriptionProvider, info: AccountSnapshot): string | undefined {
-  return provider === 'openai' ? info.accountKey : info.auth.identity
-    ? createHash('sha256').update(`claude-usage:${info.auth.identity}`).digest('hex').slice(0, 16) : undefined;
+  return subscriptionUsageFingerprint(provider, { accountKey: info.accountKey, identity: info.auth.identity });
 }
 
 function isCurrentRuntime(state: OwnerRuntime): boolean {
@@ -1380,16 +1381,6 @@ function claudeUsageResetTimesMs(snapshot: Usage['claudeUsage'] | null | undefin
     if (resetAt !== null) out.push(resetAt);
   }
   return out;
-}
-
-function hasLiveClaudeQuotaWindow(snapshot: Usage['claudeUsage'] | null | undefined, nowMs: number): boolean {
-  if (!snapshot) return false;
-  const live = (w: { utilization?: unknown; resetsAt?: number | null } | null | undefined) =>
-    typeof w?.utilization === 'number'
-    && Number.isFinite(w.utilization)
-    && (w.resetsAt == null || !Number.isFinite(w.resetsAt) || w.resetsAt <= 0 || w.resetsAt * 1000 > nowMs);
-  return live(snapshot.fiveHour) || live(snapshot.sevenDay)
-    || (snapshot.scoped ?? []).some((w) => live(w));
 }
 
 function claudeUsageThrottleFor(state: OwnerRuntime, key: string, identity: string | undefined) {

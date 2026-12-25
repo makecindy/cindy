@@ -235,6 +235,7 @@
     "statusCompleted": "Concluído",
     "statusFailed": "Falhou",
     "statusStopped": "Interrompido",
+    "statusBackgroundTaskFailed": "Falha na tarefa em segundo plano",
     "toolUseCount": "{{n}} chamadas de ferramentas",
     "subagentTaskTitle": "Tarefa do Subagent",
     "subagentRequestedCount_one": "{{count}} item pedido",
@@ -754,6 +755,8 @@
     "redo": "Refazer",
     "wrap": "Moldar linhas",
     "lineNumbers": "Números de linha",
+    "copyCurrentPage": "Copiar página atual",
+    "copyCurrentPageDone": "Página atual copiada ({{page}} de {{count}})",
     "rendered": "Ver documento"
   },
   "modelMismatch": {

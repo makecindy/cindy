@@ -556,6 +556,62 @@ describe('outbound invoke admission', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  it('reports admission even when the push completes below the request sampling threshold', async () => {
+    vi.useFakeTimers();
+    const info = vi.fn();
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000, requestTimeoutMs: 10_000 },
+      logger: { info, warn: vi.fn(), debug: vi.fn(), error: vi.fn() } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
+      const timings = vi.fn(() => { throw new TypeError('diagnostic unavailable'); });
+      const requests = Array.from({ length: 12 }, () => h.client.invoke('dev-b', {
+        channel: 'maker:remote-resources:invoke', args: [{ actionId: 'test' }],
+      }));
+      const push = h.client.invoke('dev-b', {
+        channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'push', frames: [{ data: 'PRIVATE' }] }],
+      }, 10_000, { onRequestTiming: timings });
+      const sent = () => h.current().sent.filter(frame => frame.kind === 'invoke');
+      const respond = (frame: Envelope) => h.current().push({ v: 1, kind: 'invoke-result',
+        id: frame.id, src: 'dev-b', payload: { ok: true, result: 'PRIVATE' } });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(sent()).toHaveLength(12);
+      sent().forEach(respond);
+      await Promise.all(requests);
+      await vi.advanceTimersByTimeAsync(580);
+      expect(sent()).toHaveLength(13);
+      respond(sent()[12]);
+      await expect(push).resolves.toEqual({ ok: true, result: 'PRIVATE' });
+      expect(timings.mock.calls).toEqual([[{ outcome: 'ok', admissionMs: 1500, elapsedMs: 580,
+        firstWriteWaitMs: 0, afterFirstWriteMs: 580, firstWriteToAckMs: null, lastWritePath: null, writes: null }]]);
+      expect(info).toHaveBeenCalledWith(expect.stringContaining('"outcome":"timing-observer-failed","reason":"type-error"'));
+      expect(JSON.stringify(info.mock.calls)).not.toMatch(/diagnostic unavailable|PRIVATE/);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it('separates a reliable push transport acknowledgement from the missing invoke result', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000, transportRetryIntervalMs: 60_000 } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
+      const linked = establishInboundReliableLink(h, 'peer-stream');
+      await vi.advanceTimersByTimeAsync(0); await linked;
+      const timing = vi.fn();
+      const request = h.client.invoke('dev-b', { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'push' }] },
+        3000, { onRequestTiming: timing });
+      const rejected = expect(request).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
+      await vi.advanceTimersByTimeAsync(350);
+      const sent = h.current().sent.find(frame => frame.kind === 'invoke')!;
+      const { streamId, seq } = parseTransportPayload(sent.payload)!.meta;
+      h.current().push({ v: 1, kind: 'push', src: 'dev-b', payload: {
+        channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId, ackSeq: seq },
+      } });
+      await vi.advanceTimersByTimeAsync(2650);
+      await rejected;
+      expect(timing.mock.calls).toEqual([[{ outcome: 'timeout', admissionMs: 0, elapsedMs: 3000,
+        firstWriteWaitMs: 0, afterFirstWriteMs: 3000, firstWriteToAckMs: 350, lastWritePath: 'relay', writes: 1 }]]);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
   it('records split request timings and reply bytes at INFO without payloads', async () => {
     vi.useFakeTimers();
     const info = vi.fn();
@@ -8064,6 +8120,44 @@ describe('DeviceLinkClient', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  it('records heartbeat timer-drift and wall-clock drift diagnostics while keeping wire ping envelopes unchanged', async () => {
+    vi.useFakeTimers();
+    const h = makeHeartbeatHarness(15_000);
+    let mono = 1_000;
+    vi.spyOn(h.client as unknown as { monotonicNow(): number }, 'monotonicNow').mockImplementation(() => mono);
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      ws.ack();
+
+      mono += 18_500;
+      await vi.advanceTimersByTimeAsync(15_000);
+      const pings = ws.sent.filter((e) => e.kind === 'ping');
+      expect(pings).toEqual([{ v: PROTOCOL_VERSION, kind: 'ping' }]);
+      mono += 2;
+      ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(h.client.getRelayRttMs()).toBe(2);
+
+      const driftRecords = h.records('heartbeat').filter((row) => row.outcome === 'timer-drift');
+      expect(driftRecords).toHaveLength(1);
+      expect(driftRecords[0]).toMatchObject({
+        outcome: 'timer-drift',
+        driftMs: 3_500,
+        intervalMs: 15_000,
+      });
+
+      h.client.stop();
+      expect(h.records('heartbeat-summary')).toMatchObject([{
+        samples: 1,
+        medianMs: 2,
+        maxMs: 2,
+        driftCount: 1,
+        maxDriftMs: 3_500,
+      }]);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
   it('非 pong 的有效入站流量也能阻止心跳误判共享连接', async () => {
     vi.useFakeTimers();
     try {
@@ -14402,7 +14496,9 @@ describe('host-triggered recovery of previously reliable links', () => {
       let earlyDone = false;
       let sessionsDone = false;
       let healthyDone = false;
-      const earlyInvoke = mac.invoke('host', { channel: 'maker:provider:list', args: [] }, 12_000, { background: true })
+      const replayTiming = vi.fn();
+      const earlyInvoke = mac.invoke('host', { channel: 'maker:provider:list', args: [] }, 12_000,
+        { background: true, onRequestTiming: replayTiming })
         .finally(() => { earlyDone = true; });
       await pump();
 
@@ -14424,6 +14520,9 @@ describe('host-triggered recovery of previously reliable links', () => {
         healthyDone: true,
       });
       await expect(earlyInvoke).resolves.toEqual({ ok: true, result: 'ok' });
+      expect(replayTiming).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        outcome: 'ok', writes: 2, lastWritePath: 'relay', firstWriteToAckMs: null,
+      }));
       await expect(sessionsList).resolves.toEqual({ ok: true, result: 'ok' });
       await expect(healthyRead).resolves.toEqual({ ok: true, result: 'ok' });
       expect(mac.getReliableSendQueueDepth('host')).toBe(0);
@@ -17050,6 +17149,49 @@ it('keeps history validators across twelve uncached MCP opens and polls while re
 });
 
 describe('listing read coalescing and stale read invoke-result retirement', () => {
+  it('retires queued remote resource listings at the negotiated deadline on reconnect', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000, transportRetryIntervalMs: 10_000 } });
+    let now = 1_000;
+    vi.spyOn(h.client as unknown as { monotonicNow(): number }, 'monotonicNow').mockImplementation(() => now);
+    const open = async (stream: string) => {
+      const linked = establishInboundReliableLink(h, stream, 1, 'phone', [
+        DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_READ_DEADLINE_V1,
+      ]);
+      await vi.advanceTimersByTimeAsync(1);
+      await linked;
+    };
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = h.current();
+      ws.ack();
+      await open('resources');
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) {
+        const [frame] = encodeReliableFrames({ v: PROTOCOL_VERSION, kind: 'invoke', id: 'resources-' + i, dst: 'self',
+          payload: { channel: 'maker:remote-resources:list', args: [] } }, 'resources', i + 1, 1, 4_000);
+        ws.push({ ...frame!, src: 'phone' });
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) {
+        h.client.sendInvokeResult('phone', 'resources-' + i, { ok: true, result: [] });
+      }
+      now += 3_999;
+      expect(h.client.getReliableSendQueueDepth('phone')).toBe(MAX_TRANSPORT_PENDING_MESSAGES);
+      expect(() => h.client.sendInvokeResult('phone', 'live', { ok: true, result: 1 })).toThrow(/buffer is full/);
+      expect(h.client.hasPendingInvokeResult('phone', 'resources-0')).toBe(true);
+      now += 2;
+      const before = ws.sent.length;
+      await open('replacement');
+      expect(h.client.hasPendingInvokeResult('phone', 'resources-0')).toBe(false);
+      h.client.sendInvokeResult('phone', 'live', { ok: true, result: 1 });
+      expect(ws.sent.slice(before).filter(env => env.kind === 'invoke-result').map(env => env.id)).toEqual(['live']);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('reports pre-write backpressure after one admission attempt', async () => {
     const coalescer = new RemoteListingReadCoalescer(() => 0);
     const failure = new DeviceLinkError('BACKPRESSURE', 'queue full');
@@ -17063,6 +17205,30 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
     await expect(result).rejects.toMatchObject({ code: 'BACKPRESSURE' });
     expect(admit).toHaveBeenCalledTimes(1);
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('keeps catalog reads coalesced after an account read but invalidates them after an account write settles', async () => {
+    const coalescer = new RemoteListingReadCoalescer(() => 0);
+    const flights: Array<{ resolve: (result: InvokeResultPayload) => void }> = [];
+    const read = () => coalescer.run(
+      'scope', 'desktop', { channel: 'maker:list-plugin-engines', args: [] }, 'foreground', 5_000, undefined,
+      (_priority, _budget, execute) => execute(),
+      () => new Promise(resolve => flights.push({ resolve })),
+    )!;
+
+    const first = read();
+    coalescer.onInvokeSettled('desktop', 'maker:subscription-accounts', [{ action: 'read', providerId: 'openai' }]);
+    const shared = read();
+    expect(flights).toHaveLength(1);
+
+    coalescer.onInvokeSettled('desktop', 'maker:subscription-accounts', [{ action: 'switch', providerId: 'openai' }]);
+    const fresh = read();
+    flights[0]!.resolve({ ok: true, result: ['before-switch'] });
+    await expect(first).resolves.toEqual({ ok: true, result: ['before-switch'] });
+    await expect(shared).resolves.toEqual({ ok: true, result: ['before-switch'] });
+    await vi.waitFor(() => expect(flights).toHaveLength(2));
+    flights[1]!.resolve({ ok: true, result: ['after-switch'] });
+    await expect(fresh).resolves.toEqual({ ok: true, result: ['after-switch'] });
   });
 
   it('keeps a longer listing read queued after the shorter read expires before dispatch', async () => {
@@ -17382,6 +17548,69 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
         expect(await engineRead2).toEqual({ ok: true, result: [{ id: 'old-engine' }] });
         expect(await engineReadAfter).toEqual({ ok: true, result: [{ id: 'fresh-engine' }] });
       }
+
+      const beforeSwitchDedup = resourceWireCalls.length;
+      const bgEngine = runResource('maker:list-plugin-engines', []);
+      const fgEngine = coalescer.run(
+        'scope',
+        'desktop',
+        { channel: 'maker:list-plugin-engines', args: [] },
+        'foreground',
+        5_000,
+        undefined,
+        (_p, _b, exec) => exec(),
+        (ctx) => new Promise((resolve) => {
+          resourceWireCalls.push({ channel: ctx.payload.channel, args: ctx.payload.args, resolve });
+        }),
+      )!;
+      expect(resourceWireCalls).toHaveLength(beforeSwitchDedup + 1);
+      resourceWireCalls[beforeSwitchDedup]!.resolve({ ok: true, result: [{ id: 'shared-engine' }] });
+      expect(await bgEngine).toEqual({ ok: true, result: [{ id: 'shared-engine' }] });
+      expect(await fgEngine).toEqual({ ok: true, result: [{ id: 'shared-engine' }] });
+
+      const draftBefore = resourceWireCalls.length;
+      const runFg = (channel: string, args: unknown[], noResultCache?: boolean) =>
+        coalescer.run(
+          'scope',
+          'desktop',
+          { channel, args },
+          'foreground',
+          5_000,
+          noResultCache ? { noResultCache: true } : undefined,
+          (_p, _b, exec) => exec(),
+          (ctx) => new Promise((resolve) => {
+            resourceWireCalls.push({ channel: ctx.payload.channel, args: ctx.payload.args, resolve });
+          }),
+        );
+      const draft1 = runFg('maker:composer-draft:get', ['sess-1'])!;
+      const draft2 = runFg('maker:composer-draft:get', ['sess-1'])!;
+      expect(resourceWireCalls).toHaveLength(draftBefore + 1);
+      coalescer.onInvokeSettled('desktop', 'maker:composer-draft:mutate', [{ sessionKey: 'sess-1' }]);
+      const draftAfterMutate = runFg('maker:composer-draft:get', ['sess-1'])!;
+      expect(resourceWireCalls).toHaveLength(draftBefore + 2);
+      resourceWireCalls[draftBefore]!.resolve({ ok: true, result: { revision: 1 } });
+      resourceWireCalls[draftBefore + 1]!.resolve({ ok: true, result: { revision: 2 } });
+      expect(await draft1).toEqual({ ok: true, result: { revision: 1 } });
+      expect(await draft2).toEqual({ ok: true, result: { revision: 1 } });
+      expect(await draftAfterMutate).toEqual({ ok: true, result: { revision: 2 } });
+
+      const interBefore = resourceWireCalls.length;
+      const i1 = runFg('maker:get-pending-interactions', ['sess-1'])!;
+      const i2 = runFg('maker:get-pending-interactions', ['sess-1'])!;
+      const i3 = runFg('maker:get-pending-interactions', ['sess-1'])!;
+      expect(runFg('maker:get-pending-interactions', ['sess-1'], true)).toBeNull();
+      expect(resourceWireCalls).toHaveLength(interBefore + 1);
+      coalescer.onSourcePush('desktop', 'maker:interaction-request');
+      const iAfterPush = runFg('maker:get-pending-interactions', ['sess-1'])!;
+      expect(resourceWireCalls).toHaveLength(interBefore + 2);
+      resourceWireCalls[interBefore]!.resolve({ ok: true, result: [] });
+      resourceWireCalls[interBefore + 1]!.resolve({ ok: true, result: [{ id: 'req-1' }] });
+      expect(await Promise.all([i1, i2, i3])).toEqual([
+        { ok: true, result: [] },
+        { ok: true, result: [] },
+        { ok: true, result: [] },
+      ]);
+      expect(await iAfterPush).toEqual({ ok: true, result: [{ id: 'req-1' }] });
 
       const skillGate: Array<() => void> = [];
       const skillWireCalls: Array<{ args?: unknown[]; resolve(res: InvokeResultPayload): void }> = [];

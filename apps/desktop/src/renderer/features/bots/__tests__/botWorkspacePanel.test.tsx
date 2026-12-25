@@ -202,6 +202,8 @@ vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivitiesFor: () => h.islandMap,
   useAgentIslandActivity: (sessionId: string) => h.islandMap.get(sessionId),
   useLocalTurnInboxPolicies: () => new Map(),
+  useLocalAutoRunStarts: () => new Map(),
+  getLastLocalAutoRunStart: () => undefined,
 }));
 vi.mock('@/contexts/PrRefsContext', () => ({
   usePrActions: () => ({ registerPrConsumer: h.registerPr }),
@@ -598,6 +600,30 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     expect(rows('archived')).toHaveLength(5);
     expect(rows('outputs')).toHaveLength(5);
     expect(group('outputs').parentElement?.lastElementChild).toBe(group('outputs'));
+  });
+
+  it('shows only awaiting tasks in the overview badge and clears it after approval', () => {
+    h.sessions = [
+      makeSession({ id: 'reported-a', title: 'Reported A', userSendAt: '2026-12-06T09:00:00Z', lastTurnEndedAt: 1000 }),
+      makeSession({ id: 'reported-b', title: 'Reported B', userSendAt: '2026-12-06T09:10:00Z', lastTurnEndedAt: 2000 }),
+      makeSession({ id: 'approval', title: 'Approve deploy', userSendAt: '2026-12-06T09:20:00Z' }),
+      makeSession({ id: 'running', title: 'Running analysis', userSendAt: '2026-12-06T09:30:00Z' }),
+    ];
+    h.runningIds = new Set(['running']);
+    h.attention = new Map([['approval', 'awaiting']]);
+    const overview = () => (
+      <UnavailableWorktreeProvider>
+        <BotGlanceTabBody state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: null }} ctx={ctx} active shellVisible />
+      </UnavailableWorktreeProvider>
+    );
+    const tab = () => screen.getByTestId('bot-glance-subtab-overview');
+    const view = render(overview());
+    expect(tab().textContent).toBe('bots.glance.tabTitle1');
+
+    h.attention = new Map();
+    h.runningIds = new Set(['running', 'approval']);
+    view.rerender(overview());
+    expect(tab().textContent).toBe('bots.glance.tabTitle');
   });
 
   it('collapses all companion sidebar sections by default and remembers manual toggles across reopens and accounts', () => {
@@ -1638,6 +1664,57 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
 });
 
 describe('BotSidebarNestedTasks', () => {
+  it('distinguishes same-title partner tasks by their cleaned group source and leaves tasks without one unchanged', () => {
+    const northTask = makeSession({
+      id: 'same-title-north',
+      title: 'Review launch plan',
+      userSendAt: '2026-12-06T10:00:00Z',
+      createdBySession: buildSessionCreatedBy({
+        sessionId: 'north-group-session',
+        botId: 'bot-1',
+        groupName: '  North   Team\nGroup  ',
+      })!,
+    });
+    const southTask = makeSession({
+      id: 'same-title-south',
+      title: 'Review launch plan',
+      userSendAt: '2026-12-06T09:00:00Z',
+      createdBySession: buildSessionCreatedBy({
+        sessionId: 'south-group-session',
+        botId: 'bot-1',
+        groupName: '  South   Team\nGroup  ',
+      })!,
+    });
+    const plainTask = makeSession({
+      id: 'same-title-plain',
+      title: 'Review launch plan',
+      userSendAt: '2026-12-06T08:00:00Z',
+    });
+    const summary = classifyBotWorkspaceTasks(
+      [northTask, southTask, plainTask], new Set(), new Map(), new Map(), () => null,
+    );
+
+    render(<BotSidebarNestedTasks
+      partnerRoute={null}
+      partnerSelected={false}
+      cloudHome={false}
+      summary={summary}
+      expanded
+      activeTaskId={null}
+      now={Date.now()}
+    />);
+
+    const rows = screen.getAllByTestId('bot-nested-task-row');
+    expect(rows).toHaveLength(3);
+    expect(rows[0].textContent).toContain('North Team Group');
+    expect(rows[1].textContent).toContain('South Team Group');
+    expect(rows[0].textContent).toContain('Review launch plan');
+    expect(rows[1].textContent).toContain('Review launch plan');
+    expect(rows[2].textContent).toContain('Review launch plan');
+    expect(rows[2].textContent).not.toContain('North Team Group');
+    expect(rows[2].textContent).not.toContain('South Team Group');
+  });
+
   it.each(['title', 'panel', 'scrim', 'blur'] as const)('does not commit the modal rename draft on %s', async (gesture) => {
     const session = makeSession({
       id: 'rename-modal-task',
@@ -2078,6 +2155,8 @@ describe('BotSidebarNestedTasks', () => {
     });
     expect(botWins?.botId).toBe('bot-a');
     expect(botWins?.groupId).toBeUndefined();
+    expect(botWins?.groupName).toBe('Dev Group');
+    expect(parseSessionCreatedBy(JSON.stringify(botWins))).toEqual(botWins);
 
     expect(parseQualifiedSessionRef('mac-b::s-remote', 'mac-a')).toEqual({
       deviceId: 'mac-b',

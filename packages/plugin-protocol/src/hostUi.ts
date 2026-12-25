@@ -37,6 +37,7 @@ export interface GhostHostUiContribution extends GhostHostUiAction {
   title: string;
   position: string;
   kind?: 'button' | 'select' | 'status';
+  remoteSessions?: boolean;
   presentation?: 'sidebar' | 'popover';
   composerAction?: 'inline';
   concurrency?: 'queue' | 'replace';
@@ -169,6 +170,7 @@ export function parseGhostHostUi(
     for (const item of raw.contributions) {
       if (!object(item) || !id(item.id) || ids.has(item.id) || !title(item.title) || !position(item.position) ||
           (item.icon !== undefined && !id(item.icon)) ||
+          (item.remoteSessions !== undefined && typeof item.remoteSessions !== 'boolean') ||
           (item.visible !== undefined && typeof item.visible !== 'boolean') ||
           (item.dynamicItems !== undefined && typeof item.dynamicItems !== 'boolean') ||
           (item.concurrency !== undefined && typeof item.concurrency !== 'string') ||

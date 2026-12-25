@@ -2169,6 +2169,7 @@ export class CodexAgent extends BaseAgent {
   private hostEffectiveCredentialModes = new Map<string, AgentCredentialMode | undefined>();
 
   private hostGenerations = new Map<string, number>();
+  private hostGuestLeaseAccounts = new Map<string, NativeSubscriptionAccount>();
 
   private createHostSeqByKey = new Map<string, number>();
 
@@ -2760,6 +2761,7 @@ export class CodexAgent extends BaseAgent {
     this.cancelIdleHostRetirement(key);
     const retirement = this.beginHostRetirement(key, host, 'CodexAgent credential mode changed');
     this.hosts.delete(key);
+    this.hostGuestLeaseAccounts.delete(key);
     this.hostCredentialModes.delete(key);
     this.hostEffectiveCredentialModes.delete(key);
     this.memoryOverridePushedByHost.delete(key);
@@ -2893,6 +2895,16 @@ export class CodexAgent extends BaseAgent {
 
       const existing = this.hosts.get(key);
       if (existing) {
+        if (opts.deviceHostedGuestProviderId
+          && this.hostGuestLeaseAccounts.get(key) !== opts.nativeSubscriptionAccount) {
+          await this.retireHostKey(key, 'Codex guest lease changed', {
+            failIfActive: false,
+            logPrefix: 'codex guest lease host cleanup',
+            expectedHost: existing,
+            expectedGeneration: this.hostGenerations.get(key) ?? 0,
+          });
+          continue;
+        }
         if (opts.reuseExistingUtilityHost) {
           this.scheduleIdleHostRetirement(key, existing);
           return existing;
@@ -2932,6 +2944,11 @@ assertRouteCurrent();
 
       const inflight = this.hostPromises.get(key);
       if (inflight) {
+        if (opts.deviceHostedGuestProviderId
+          && inflight.nativeSubscriptionAccount !== opts.nativeSubscriptionAccount) {
+          await inflight.promise.catch(() => undefined);
+          continue;
+        }
         if (opts.reuseExistingUtilityHost) {
           await inflight.promise;
           continue;
@@ -3711,6 +3728,8 @@ assertRouteCurrent();
       generation,
     });
     this.hosts.set(key, host);
+    if (deviceHostedGuestProviderId && nativeSubscriptionAccount) this.hostGuestLeaseAccounts.set(key, nativeSubscriptionAccount);
+    else this.hostGuestLeaseAccounts.delete(key);
     if (nativeSubscriptionAccount) this.subscriptionAccountHosts.add(host);
     this.hostCredentialModes.set(key, spawnCredentialMode);
     this.hostEffectiveCredentialModes.set(key, effectiveMode);
@@ -5868,6 +5887,8 @@ assertRouteCurrent();
     }
     let hostedLocalMcpNames: string[] = [];
     let hostedGuestFeatureConfig: Record<string, false> = {};
+    const HOSTED_MCP_TIMEOUT_SEC = 10 * 60;
+    const HOSTED_MCP_HELPER_TOOL_TIMEOUT_SEC = 62 * 60;
     const readHostedMcpConfig = (): Record<string, unknown> => {
       const out: Record<string, unknown> = {};
       for (const name of hostedLocalMcpNames) {
@@ -5876,7 +5897,12 @@ assertRouteCurrent();
       const base = `${stripTrailingSlashes(hosted!.tunnelUrl)}/t/${encodeURIComponent(hosted!.tunnelToken)}/mcp/`;
       for (const name of hosted!.mcpServers) {
         out[`mcp_servers.${name}.url`] = `${base}${encodeURIComponent(name)}`;
+        out[`mcp_servers.${name}.http_headers`] = { Authorization: `Bearer ${hosted!.tunnelToken}` };
         out[`mcp_servers.${name}.enabled`] = true;
+        out[`mcp_servers.${name}.startup_timeout_sec`] = HOSTED_MCP_TIMEOUT_SEC;
+        out[`mcp_servers.${name}.tool_timeout_sec`] = name === 'cindy_helper'
+          ? HOSTED_MCP_HELPER_TOOL_TIMEOUT_SEC
+          : HOSTED_MCP_TIMEOUT_SEC;
       }
       return out;
     };
@@ -12685,7 +12711,9 @@ assertRouteCurrent();
           usageTracker.setContextTokensAfterCompact(last.totalTokens);
         }
         const reconciled = reconcileCodexUsageBreakdown(previousTotal, cumulativeTotal, last);
+        let lastUsageBoundaryAccepted = false;
         if (reconciled.segments.length > 0 && reconciled.nextCursor) {
+          lastUsageBoundaryAccepted = reconciled.segments.some((seg) => !seg.requestBoundaryUnknown);
           const turnOrigin = turnOriginByTurnId.get(params.turnId);
           const turnServiceTier = turnOrigin?.serviceTier;
           acceptedUsageTotalByThread.set(params.threadId, {
@@ -12756,6 +12784,7 @@ assertRouteCurrent();
           });
           if (totalInput > 0) return;
         }
+        if (totalInput > 0 && !lastUsageBoundaryAccepted) return;
         const stormDecision = compactionStormTracker.noteUsage(totalInput, Date.now(), {
           reportedContextWindow: reportedWindow,
           outputTokens: last.outputTokens ?? 0,
@@ -13221,6 +13250,7 @@ assertRouteCurrent();
           interruptTurnForProviderFailure({
             reason: rejection.reason,
             message: rejection.message,
+            errorStatus: rejection.errorStatus,
             logLabel: 'Codex provider rejected model access — interrupting current turn',
             ignorePendingTools: true,
             modelRejectionError: params.error,
@@ -15778,6 +15808,7 @@ assertRouteCurrent();
       this.hostGenerations.set(key, (this.hostGenerations.get(key) ?? 0) + 1);
     }
     this.hosts.clear();
+    this.hostGuestLeaseAccounts.clear();
     this.hostPromises.clear();
     this.hostCredentialModes.clear();
     this.hostEffectiveCredentialModes.clear();
@@ -15982,6 +16013,7 @@ assertRouteCurrent();
     this.cancelIdleHostRetirement(key);
     const retirement = host ? this.beginHostRetirement(key, host, reason) : undefined;
     this.hosts.delete(key);
+    this.hostGuestLeaseAccounts.delete(key);
     this.hostPromises.delete(key);
     this.hostCredentialModes.delete(key);
     this.hostEffectiveCredentialModes.delete(key);

@@ -7,7 +7,8 @@ import type { BrowseListResult } from '../remoteBrowseAdapters';
 const mocks = vi.hoisted(() => ({
   devices: [] as Array<{ deviceId: string; name: string }>,
   sessions: [] as Array<{ remoteHostId: string | null; workspaceKind: 'project' | 'dialogue'; workingDir: string | null }>,
-  t: (key: string) => key,
+  t: (key: string, params?: Record<string, unknown>) =>
+    params?.device !== undefined ? `${key}:${String(params.device)}` : key,
   listDir: vi.fn(async (): Promise<BrowseListResult> => ({ resolvedPath: '~', parent: null, entries: [] })),
   statPath: vi.fn(),
   mkdirP: vi.fn(),
@@ -246,7 +247,7 @@ it('starts on Browse for a fixed Worker device, reuses the supplied list, and cr
   mocks.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   mocks.mkdirP.mockResolvedValueOnce({ resolvedPath: '/new-folder' });
   render(<AddRemoteProjectDialog open initialDeviceId="B" fixedDeviceId="B" initialMode="browse"
-    existingDeviceProjects={{ deviceId: 'B', rows: [{ path: '/existing', name: 'Existing project', exists: true }], loading: false }}
+    existingDeviceProjects={{ deviceId: 'B', rows: [{ path: '/existing', name: 'Existing project', exists: true }], loading: false, failed: false, onRetry: vi.fn() }}
     onOpenChange={vi.fn()} onProjectAdded={onProjectAdded} />);
   const browse = await screen.findByRole('radio', { name: 'newChat.addRemoteProject.tabBrowse' });
   expect(browse.getAttribute('aria-checked')).toBe('true');
@@ -542,4 +543,142 @@ describe('attached SSH links listed above the current directory', () => {
       expect(screen.queryByRole('textbox')).toBeNull();
       expect(props.onProjectAdded).not.toHaveBeenCalled();
     });
+});
+
+describe('remote device existing projects load failures', () => {
+  it('reports a read failure instead of empty, retries through loading into the project list, and keeps Browse usable', async () => {
+    mocks.devices = [{ deviceId: 'A', name: 'Studio Mac' }];
+    let resolveRetry!: (rows: Array<{ path: string; lastUsedAt: string }>) => void;
+    const invoke = vi.fn()
+      .mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] timed out'))
+      .mockImplementationOnce(() => new Promise<Array<{ path: string; lastUsedAt: string }>>(resolve => {
+        resolveRetry = resolve;
+      }));
+    vi.stubGlobal('electronAPI', {
+      remoteSsh: { list: async () => ({ hosts: [] }) },
+      deviceLink: { invoke },
+    });
+
+    render(<AddRemoteProjectDialog open onOpenChange={vi.fn()} onProjectAdded={vi.fn()} />);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('newChat.folderPicker.remoteProjectsLoadFailed:Studio Mac');
+    expect(screen.queryByText('newChat.addRemoteProject.existingEmpty')).toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    const browseTab = screen.getByRole('radio', { name: 'newChat.addRemoteProject.tabBrowse' });
+    expect(browseTab.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.tabBrowse' }));
+    await waitFor(() => expect(mocks.listDir).toHaveBeenCalledWith('~'));
+    fireEvent.click(screen.getByRole('radio', { name: 'newChat.addRemoteProject.tabExisting' }));
+    expect(screen.getByRole('alert').textContent).toContain('newChat.folderPicker.remoteProjectsLoadFailed:Studio Mac');
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    const retryBtn = screen.getByRole('button', { name: 'newChat.folderPicker.retryRemoteProjects' });
+    fireEvent.click(retryBtn);
+
+    expect(screen.getByText('newChat.addRemoteProject.existingLoading')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'newChat.folderPicker.retryRemoteProjects' })).toBeNull();
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      resolveRetry([{ path: '/work/app', lastUsedAt: '2026-12-24T00:00:00Z' }]);
+    });
+    expect(await screen.findByTitle('/work/app')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps the empty message when a remote device genuinely has no projects', async () => {
+    mocks.devices = [{ deviceId: 'A', name: 'Studio Mac' }];
+    const invoke = vi.fn(async () => []);
+    vi.stubGlobal('electronAPI', {
+      remoteSsh: { list: async () => ({ hosts: [] }) },
+      deviceLink: { invoke },
+    });
+
+    render(<AddRemoteProjectDialog open onOpenChange={vi.fn()} onProjectAdded={vi.fn()} />);
+
+    expect(await screen.findByText('newChat.addRemoteProject.existingEmpty')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: 'newChat.addRemoteProject.tabBrowse' })).toBeTruthy();
+  });
+
+  it('clears stale failures and ignores late results when switching computers or reopening', async () => {
+    mocks.devices = [
+      { deviceId: 'A', name: 'Studio Mac' },
+      { deviceId: 'B', name: 'Build PC' },
+    ];
+    let rejectLateA!: (err: Error) => void;
+    let resolveLateBeforeClose!: (rows: Array<{ path: string; lastUsedAt: string }>) => void;
+    let resolveReopenedA!: (rows: Array<{ path: string; lastUsedAt: string }>) => void;
+    let callIdx = 0;
+    const invoke = vi.fn((deviceId: string) => {
+      callIdx += 1;
+      if (callIdx === 1) return Promise.reject(new Error('[DEVICE_LINK_NOT_CONNECTED] offline'));
+      if (callIdx === 2) return Promise.resolve([{ path: '/srv/b-repo', lastUsedAt: '2026-12-24T00:00:00Z' }]);
+      if (callIdx === 3) {
+        return new Promise<Array<{ path: string; lastUsedAt: string }>>((_resolve, reject) => {
+          rejectLateA = reject;
+        });
+      }
+      if (callIdx === 4) return Promise.resolve([]);
+      if (callIdx === 5) return Promise.reject(new Error('[DEVICE_LINK_TIMEOUT] timed out'));
+      if (callIdx === 6) {
+        return new Promise<Array<{ path: string; lastUsedAt: string }>>(resolve => {
+          resolveLateBeforeClose = resolve;
+        });
+      }
+      if (deviceId === 'A') {
+        return new Promise<Array<{ path: string; lastUsedAt: string }>>(resolve => {
+          resolveReopenedA = resolve;
+        });
+      }
+      return Promise.resolve([]);
+    });
+    vi.stubGlobal('electronAPI', {
+      remoteSsh: { list: async () => ({ hosts: [] }) },
+      deviceLink: { invoke },
+    });
+
+    const props = { onOpenChange: vi.fn(), onProjectAdded: vi.fn() };
+    const view = render(<AddRemoteProjectDialog open {...props} />);
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Studio Mac');
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'device:B' } });
+    expect(await screen.findByTitle('/srv/b-repo')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'device:A' } });
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'device:B' } });
+    expect(await screen.findByText('newChat.addRemoteProject.existingEmpty')).toBeTruthy();
+    await act(async () => {
+      rejectLateA(new Error('[DEVICE_LINK_TIMEOUT] late'));
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('newChat.addRemoteProject.existingEmpty')).toBeTruthy();
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'device:A' } });
+    expect((await screen.findByRole('alert')).textContent).toContain('Studio Mac');
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.retryRemoteProjects' }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(6));
+    view.rerender(<AddRemoteProjectDialog open={false} {...props} />);
+    view.rerender(<AddRemoteProjectDialog open {...props} />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(7));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('newChat.addRemoteProject.existingLoading')).toBeTruthy();
+
+    await act(async () => {
+      resolveLateBeforeClose([{ path: '/srv/stale-before-close', lastUsedAt: '2026-12-24T00:00:00Z' }]);
+    });
+    expect(screen.queryByTitle('/srv/stale-before-close')).toBeNull();
+    expect(screen.getByText('newChat.addRemoteProject.existingLoading')).toBeTruthy();
+
+    await act(async () => {
+      resolveReopenedA([{ path: '/srv/fresh-after-reopen', lastUsedAt: '2026-12-24T00:00:00Z' }]);
+    });
+    expect(await screen.findByTitle('/srv/fresh-after-reopen')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
 });

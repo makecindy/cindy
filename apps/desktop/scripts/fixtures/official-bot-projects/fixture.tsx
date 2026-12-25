@@ -258,6 +258,8 @@ void mountPage({
           onReferenceModelPricingChanged: subscription('reference-pricing'),
         } } : {}),
         imDefaultSettingsGet: async () => imDefaults,
+        imExistingTasksList: async () => ({ tasks: ctx.data.existingTasks ?? [] }),
+        imExistingTasksFollowDefault: async () => ({ tasks: [], changed: 1 }),
         listAvailableAgents: async () => ['claude-code', 'codex', 'pi'],
         getCapabilities: async () => ({
           hasFastMode: false,
