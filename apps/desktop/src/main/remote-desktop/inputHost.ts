@@ -207,6 +207,7 @@ async function probeDesktopLockState(): Promise<DesktopLockState> {
     const { stdout } = await exec(await resolveBinary(), ['--lock-state'], {
       timeout: 5000,
       maxBuffer: 1024,
+      windowsHide: true,
     });
     const value = stdout.trim();
     return value === 'locked' || value === 'unlocked' ? value : 'unavailable';

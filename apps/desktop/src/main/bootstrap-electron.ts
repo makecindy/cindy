@@ -552,6 +552,7 @@ import { readFileThumbnail } from './fileThumbnail';
 import { createOpenWithHandlers, decodeRegOutput, parseChcpCodepage } from './openWithApps';
 import {
   openTaskDirectoryInEditor,
+  resolveChatFileForReveal,
   resolveLocalCindyPackageForOpen,
   resolveLocalOriginalForPluginOpen,
   resolveShellOpenPathTarget,
@@ -760,6 +761,7 @@ import {
 } from '@cindy/maker-core/pi-subagent-runs';
 
 import { onQuit, installQuitHandler, trackMainWindow } from './lifecycle';
+import { handOffCompletedUnread } from './agent-island/completedUnreadHandoff.js';
 import { initStartupDiagnostics, noteSystemResume, noteSystemSuspend } from './startup-diagnostics';
 import { createEventLoopLagMonitor } from './diagnostics/eventLoopLagMonitorCore';
 import { runSingleInstanceStartupGate } from './singleInstanceStartupGate';
@@ -7321,7 +7323,7 @@ const registerIpcHandlers = () => {
         setWindowDesktopBlur(senderWindow, payload.desktopBlur ?? null);
       }
     }
-    if (process.platform === 'win32') {
+    if (process.platform === 'win32' || process.platform === 'darwin') {
       writeWindowThemeSnapshot(
         payload.mode,
         payload.isDark,
@@ -10464,12 +10466,33 @@ const registerIpcHandlers = () => {
     }),
   );
 
+  async function chatFileRevealTarget(event: Electron.IpcMainInvokeEvent, input: unknown) {
+    assertTrustedAppRendererEvent(event);
+    const filePath = requireString(input, 'filePath');
+    const generation = getActiveAppSession().generation;
+    if (isAppSessionBoundaryPending()) return null;
+    const target = await resolveChatFileForReveal(
+      filePath, [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()], isPathAllowed,
+    );
+    return !isAppSessionBoundaryPending() && generation === getActiveAppSession().generation ? target : null;
+  }
+
+  ipcMain.handle('shell:can-reveal-chat-file', async (event, input: unknown) =>
+    (await chatFileRevealTarget(event, input)) !== null,
+  );
+
   ipcMain.handle(
     'shell:show-item-in-folder',
     async (
-      _event: Electron.IpcMainInvokeEvent,
-      params: { url?: string; filePath?: string },
+      event: Electron.IpcMainInvokeEvent,
+      params: { url?: string; filePath?: string; chatFile?: boolean },
     ): Promise<{ success: boolean; error?: string }> => {
+      if (params?.chatFile === true) {
+        const target = await chatFileRevealTarget(event, params.filePath);
+        if (!target) return { success: false };
+        shell.showItemInFolder(target);
+        return { success: true };
+      }
       try {
         let absPath: string | null = null;
         let allowPercentFallback = false;
@@ -11473,6 +11496,7 @@ async function initializeReadyDesktop(): Promise<void> {
     subscribe: (event, listener) => onPowerMonitorEvent(event, listener),
     now: Date.now,
     getSystemIdleTime: () => powerMonitor.getSystemIdleTime(),
+    isScreenLocked: () => powerMonitor.getSystemIdleState(1) === 'locked',
     startSampling(listener, intervalMs) {
       const timer = setInterval(listener, intervalMs);
       timer.unref();
@@ -12489,6 +12513,7 @@ async function initializeReadyDesktop(): Promise<void> {
   }
 }
 
+onQuit('completed-unread-handoff', handOffCompletedUnread, 'sync');
 onQuit(
   'plugin-market-periodic-sync',
   () => {
