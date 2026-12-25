@@ -70,7 +70,7 @@ function makeGhostDeps(rosterItems: ReturnType<typeof makeRealisticRoster>): Cin
   };
 }
 
-const ORDINARY_TASK_CORE_MCP_TOOLS_MAX_BYTES = 70_000;
+const ORDINARY_TASK_CORE_MCP_TOOLS_MAX_BYTES = 20_000;
 
 describe('MCP context budget & capability matrix guard', () => {
   it('keeps ordinary-task core built-in MCP tools/list bytes within CI budget and excludes worker/unbound-slack servers', async () => {
@@ -178,6 +178,8 @@ describe('MCP context budget & capability matrix guard', () => {
       'cindy_scheduler',
       'cindy_ssh',
     ]);
+    expect(breakdown.cindy_orca.toolCount).toBe(3);
+    expect(breakdown.cindy_orca.totalBytes).toBeLessThanOrEqual(3_000);
     expect(
       totalBytes,
       `Ordinary-task core MCP tools/list exceeded budget (${totalBytes} > ${ORDINARY_TASK_CORE_MCP_TOOLS_MAX_BYTES}). Breakdown: ${JSON.stringify(breakdown)}`,

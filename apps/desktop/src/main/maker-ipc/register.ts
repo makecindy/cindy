@@ -109,7 +109,7 @@ import { getCindyGhostsMcpDeps } from '../mcp-integrations/ghost.desktop.js';
 import { pluginAppResult } from '../mcp-apps/pluginCards.js';
 import { createPluginPageColdRestorer } from './pluginPageColdRestore.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
-import { archiveQuietSilentTask } from '../scheduler-host/quietRunArchive.desktop.js';
+import { archiveQuietScheduledTarget, archiveQuietSilentTask } from '../scheduler-host/quietRunArchive.desktop.js';
 import {
   createTurnNotificationRegistry,
   setTurnSilenceProbe,
@@ -1679,6 +1679,7 @@ import {
 } from '@cindy/maker-shared/synthetic-trigger';
 import {
   createContextOverflowRollover,
+  type AcpMediaRecovery,
   canContinueContextRecovery,
   isBotChatContext,
   isContextOverflowErrorData,
@@ -1784,7 +1785,7 @@ import { registerStopSessionBackgroundTasksHandler } from './stopSessionBackgrou
 import { registerProviderHandlers } from './providerHandlers.js';
 import { readModelImageInputOverride, writeModelImageInputOverride, writeModelReasoningOverride } from '../maker-host/model-catalog-override-store.js';
 import { createLocalCliScanDeps, scanLocalCliAuth } from './localCliDetect.js';
-import { authorizeMcp, desktopMcpOAuth, forgetMcpOAuth } from '../mcp-integrations/mcpOAuth.desktop.js';
+import { authorizeMcp, desktopMcpOAuth, forgetMcpOAuth, setMcpOAuthReloginListener } from '../mcp-integrations/mcpOAuth.desktop.js';
 import { registerMcpHandlers } from './mcpHandlers.js';
 import { listMcpDuplicates, saveMcpDuplicateChoice } from '../maker-host/mcp-duplicate-preferences.js';
 import {
@@ -2257,6 +2258,8 @@ import {
   type ChildTaskFailureExecutionKey,
   type ChildTaskTerminalFailureKind,
 } from './childTaskFailureReceiptCore.js';
+import { prepareDispatcherReply, type DispatcherReply } from './archivedDispatcherRestoreCore.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { getDeepLinkMainWindow, openMainWindowSession } from '../deepLink.js';
 import { handleSessionEvent, type SessionEventDependencies } from './sessionEventPipeline.js';
 import { createAutoResumeTurnEnd } from './autoResumeTurnEnd.js';
@@ -2551,12 +2554,16 @@ async function restoreSavedUsageLimitWait(sessionId: string): Promise<void> {
   const token = coordinator.restoreUsageLimitRecovery(sessionId, record, generation);
   if (token === null) { forgetSavedUsageLimitWait(sessionId); return; }
   pending.token = token;
-  if (!await isUsageLimitAutoResumeEligible(sessionId) || scope !== activeOwnerScopeKey()
+  const accountSwitch = record.accountSwitch === true;
+  const eligible = accountSwitch
+    ? await isUsageLimitAutoResumeEligible(sessionId, { accountSwitch: true })
+    : await isUsageLimitAutoResumeEligible(sessionId);
+  if (!eligible || scope !== activeOwnerScopeKey()
     || usageLimitRecoverySuspended || savedUsageLimitWaits.get(sessionId) !== pending) {
     coordinator.cancelUsageLimitWait(sessionId, token);
     return;
   }
-  if (!usageLimitAutoResume.restore(sessionId, token, record.resumeAt, record.attempts, record.groupQuota === true, !record.groupQuota && parseGeminiInputRateLimit(record.error) !== null)) {
+  if (!usageLimitAutoResume.restore(sessionId, token, record.resumeAt, record.attempts, record.groupQuota === true, !record.groupQuota && parseGeminiInputRateLimit(record.error) !== null, accountSwitch)) {
     coordinator.cancelUsageLimitWait(sessionId, token);
     settleTerminalChildTaskFailure(sessionId);
   }
@@ -2667,7 +2674,7 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
     agentInputCoordinatorHolder?.armUsageLimitWait(sessionId, token, resumeAt) ?? false,
   isCurrent: (sessionId, token) =>
     !usageLimitRecoverySuspended && (agentInputCoordinatorHolder?.isUsageLimitWaitCurrent(sessionId, token) ?? false),
-  saveWait: async (sessionId, token, resumeAt, attempts, groupQuota) => {
+  saveWait: async (sessionId, token, resumeAt, attempts, groupQuota, accountSwitch) => {
     const scope = activeOwnerScopeKey();
     const snapshot = agentInputCoordinatorHolder?.snapshotUsageLimitRecovery(sessionId, token);
     if (!snapshot || usageLimitRecoverySuspended) return false;
@@ -2676,6 +2683,7 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
       !agentInputCoordinatorHolder?.isUsageLimitWaitCurrent(sessionId, token)) return false;
     const prior = savedUsageLimitWaits.get(sessionId);
     const record: SavedUsageLimitWait = { ...snapshot, sessionId, resumeAt, attempts, groupQuota,
+      ...(accountSwitch ? { accountSwitch: true } : {}),
       id: prior?.token === token ? prior.record.id : randomUUID(),
       savedAt: prior?.token === token ? prior.record.savedAt : Date.now(), route: usageLimitSavedRoute(row) };
     savedUsageLimitWaits.set(sessionId, { token, record });
@@ -3828,6 +3836,7 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
   const rows = await listInterruptedPendingRows({ includeBotTasks: true });
   const questions = await findInterruptedAwaitingAnswerCards(rows);
   const groups = new Map<string, StartupInterruptedTask>();
+  const asked = new Map<string, StartupInterruptedTask>();
   const unresolved = new Set(rows.map(({ sessionId, startedAt }) => JSON.stringify([sessionId, startedAt])));
   const leads = new Map<string, Awaited<ReturnType<typeof readLead>>>();
   const canOpen = async (id: string) => ['ordinary', 'visible'].includes(await readRemoteBotSessionAccess(id, 'active-session'));
@@ -3844,12 +3853,13 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
       unresolved.delete(key);
       continue;
     }
-    if (questions.has(sessionId) || hasPendingAgentInteractionForSession(sessionId) || isSessionSharedTaskActive(sessionId)
+    if (hasPendingAgentInteractionForSession(sessionId) || isSessionSharedTaskActive(sessionId)
       || agentInputCoordinatorHolder?.isExecutionPaused(sessionId)) continue;
-    if (startupAutoContinuePending.hasResponsibility(sessionId) || activeStartupAutoResumeRunner?.isWaitingForNetwork(sessionId)
+    const asking = questions.has(sessionId);
+    if (!asking && (startupAutoContinuePending.hasResponsibility(sessionId) || activeStartupAutoResumeRunner?.isWaitingForNetwork(sessionId)
       || hasSavedOrActiveNetworkRecoveryWait(sessionId) || hasSavedOrActiveUsageLimitWait(sessionId)
       || goalStartupResumeObserver?.isCovering(sessionId)
-      || agentInputCoordinatorHolder?.hasPendingInterruptionContinuation(sessionId, row.orcaRole === 'worker')) {
+      || agentInputCoordinatorHolder?.hasPendingInterruptionContinuation(sessionId, row.orcaRole === 'worker'))) {
       waiting = true;
       continue;
     }
@@ -3866,17 +3876,20 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
     if (targetId === sessionId && !await canOpen(sessionId)) continue;
     const target = targetId === sessionId ? row : lead;
     const direct = row.orcaRole !== 'worker' && row.source !== 'scheduler' && row.userSendAt != null;
-    const task = groups.get(targetId) ?? {
+    const bucket = asking ? asked : groups;
+    const task = bucket.get(targetId) ?? {
       sessionId: targetId, title: target?.title ?? '', startedAt, direct, interruptions: [],
     };
     task.startedAt = Math.max(task.startedAt, startedAt);
     task.direct ||= direct;
     task.interruptions.push([sessionId, startedAt]);
-    groups.set(targetId, task);
+    bucket.set(targetId, task);
   }
-  const tasks = [...groups.values()].sort((a, b) =>
+  const sorted = (list: Map<string, StartupInterruptedTask>) => [...list.values()].sort((a, b) =>
     Number(b.direct) - Number(a.direct) || b.startedAt - a.startedAt || a.sessionId.localeCompare(b.sessionId));
-  return current() ? { waiting, unresolved: [...unresolved], tasks, exhausted: rows.length === 0 } : pending;
+  return current()
+    ? { waiting, unresolved: [...unresolved], tasks: sorted(groups), awaitingAnswer: sorted(asked), exhausted: rows.length === 0 }
+    : pending;
 }
 
 export async function listStartupAutoResumeCoveredSessionIds(
@@ -4890,6 +4903,7 @@ type SendToSessionInternalResult =
       fastMode?: boolean | 'ultrafast';
       providerId?: string | null;
       modelGroup?: string;
+      restoredFromArchive?: true;
     }
   | {
       ok: false;
@@ -7511,9 +7525,9 @@ export async function prepareUnhealthySessionForSend(
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
   freshInputClientId?: string,
   userInitiatedRecovery = false,
-  continueAfterError = false,
+  acpMediaRecovery?: AcpMediaRecovery,
 ): Promise<boolean> {
-  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery, continueAfterError));
+  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery, acpMediaRecovery));
 }
 
 async function prepareSessionAccountsAndHistory(
@@ -7521,7 +7535,7 @@ async function prepareSessionAccountsAndHistory(
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
   freshInputClientId?: string,
   userInitiatedRecovery = false,
-  continueAfterError = false,
+  acpMediaRecovery?: AcpMediaRecovery,
 ): Promise<boolean> {
   const accountRecovery = retry ? {
     ...subscriptionAccountRecoveryDeps,
@@ -7545,9 +7559,10 @@ async function prepareSessionAccountsAndHistory(
       agentInputCoordinatorHolder?.cancelUsageLimitWait(id);
     },
   }) || await prepareSubscriptionAccountFailover(sessionId, accountRecovery);
-  const localInput = freshInputClientId && !hasLocalAgentVisibleRuntime(sessionId) ? freshInputClientId : undefined;
-  return switched || (await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, localInput,
-    userInitiatedRecovery || !!freshInputClientId, undefined, continueAfterError && !hasLocalAgentVisibleRuntime(sessionId)) ?? false);
+  if (switched) return true;
+  const managed = hasLocalAgentVisibleRuntime(sessionId);
+  return await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, managed ? undefined : freshInputClientId,
+    userInitiatedRecovery || !!freshInputClientId, undefined, managed ? undefined : acpMediaRecovery) ?? false;
 }
 
 let runtimePluginBudgetClearer: ((sessionId: string) => void) | undefined;
@@ -10639,6 +10654,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
   const broadcastMcpChanged = () => broadcastToAllWindows(MAKER_PUSH.MCP_CHANGED, {});
   setInitializeIssueListener(broadcastMcpChanged);
+  setMcpOAuthReloginListener(broadcastMcpChanged);
   registerMcpHandlers(cloudManagementProviderRegistry(createElectronIpcHandlerRegistry()), {
     authorizeMcp, forgetMcpOAuth,
     oauthState: config => {
@@ -15776,6 +15792,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     dispatcherSessionTitle?: string | null;
     dispatcherBot?: { id: string; name: string } | null;
     dispatcherMessageClientId?: string;
+    dispatcherRole?: string | null;
     dispatcherGroupThread?: MessageSourceGroupThread;
     dispatcherGroupReplyUnavailable?: true;
   }> {
@@ -15804,8 +15821,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!row) return {};
       let dispatcherGroupThread: MessageSourceGroupThread | undefined;
       let dispatcherGroupReplyUnavailable: true | undefined;
-      if (row.botId && row.botRole === 'group' && row.botLinkArchivedAt == null) {
-        const parsed = parseBotGroupThreadRouteKey(row.botRouteKey);
+      const parsed = row.botId && row.botRole === 'group' && row.botLinkArchivedAt == null
+        ? parseBotGroupThreadRouteKey(row.botRouteKey) : null;
+      if (row.botId && row.botRole === 'group' && row.botLinkArchivedAt == null
+        && (parsed !== null || row.botRouteKey?.includes(':thread:') === true)) {
         const sourceGroup = readGroupToolSource(sessionId);
         if (parsed && sourceGroup && sourceGroup.groupId === parsed.groupId && sourceGroup.threadRootId === parsed.threadRootId) {
           try {
@@ -15863,6 +15882,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return {
         dispatcherSessionTitle: row.title,
         dispatcherBot: row.botId ? { id: row.botId, name: row.botName || row.botId } : null,
+        ...(row.botRole ? { dispatcherRole: row.botRole } : {}),
         ...(dispatcherMessageClientId ? { dispatcherMessageClientId } : {}),
         ...(dispatcherGroupThread ? { dispatcherGroupThread } : {}),
         ...(dispatcherGroupReplyUnavailable ? { dispatcherGroupReplyUnavailable } : {}),
@@ -15969,13 +15989,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       inheritSourcePermissionMode,
     } = params;
     const dispatchReceipt = readTaskActionDispatchReceipt(targetSessionId, dispatcherSessionId);
+    const senderIdentity = await readSenderIdentity(origin ? undefined : dispatcherSessionId, undefined, targetSessionId);
+    const { dispatcherRole, ...senderFields } = senderIdentity;
+    const groupTaskReturnUnavailable = !origin && !params.sourcePlugin && dispatcherRole === 'group'
+      && !!targetSessionId && !!dispatcherSessionId
+      && botGroupChatServiceHolder?.hasTaskReturnAuthorization?.(targetSessionId) === true
+      && botGroupChatServiceHolder?.taskReturnTarget?.(targetSessionId, dispatcherSessionId) === null;
     const queuedOrigin = sessionQueueOriginForDispatcher({
       dispatcherSessionId,
-      ...(await readSenderIdentity(origin ? undefined : dispatcherSessionId, undefined, targetSessionId)),
+      ...senderFields,
       message,
       explicitOrigin: origin,
       ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
       ...(dispatchReceipt ? { dispatchReceipt } : {}),
+      ...(groupTaskReturnUnavailable ? { groupTaskReturnUnavailable: true } : {}),
     });
     const inputAgentMeta: AgentMeta | undefined = queuedOrigin || params.sourcePlugin || params.autoReviewUserText !== undefined
       ? {
@@ -16983,11 +17010,44 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     let lockStage = 'resolve-session-meta+row';
     let admissionLock: string | undefined;
-    return withSendToSessionLockAndWake(targetSessionId, async () => {
+    let dispatcherReply: DispatcherReply | null = null;
+    const rearchiveUndeliveredDispatcher = async () => {
+      if (!dispatcherReply?.restored) return;
+      const { startedAtMs, priorArchivedAt } = dispatcherReply.quietArchive;
+      await archiveQuietScheduledTarget(targetSessionId, startedAtMs, priorArchivedAt).catch((error) => {
+        log.warn('archived dispatcher stayed open after an undelivered reply', {
+          targetSessionId, error: describeErrorChain(error),
+        });
+      });
+    };
+    return withSendToSessionLockAndWake(targetSessionId, async (): Promise<SendToSessionInternalResult> => {
       await assertTaskActionCurrent();
       assertInboxCurrent?.();
       const rejected = await rejectUnsupportedTarget(targetSessionId);
       if (rejected) return rejected;
+      lockStage = 'restore-archived-dispatcher';
+      await inputCoordinator.ensureQueueRestored(targetSessionId).catch(() => undefined);
+      dispatcherReply = await prepareDispatcherReply({
+        senderSessionId: dispatcherSessionId, targetSessionId,
+        answersCurrentDispatch: dispatchReceipt !== undefined, senderVerified: localSessionTool,
+      }, {
+        db: getDbClient,
+        readTarget: getSessionRowSnapshot,
+        pendingQuietArchive: id => [
+          turnNotificationRegistry.getActiveRecord(id)?.quietArchive,
+          ...inputCoordinator.getQueueControlSnapshot(id).pendingQueue.map(item => item.quietArchiveOnSilentComplete),
+        ].find(policy => policy?.priorArchivedAt != null),
+        restoreArchived: id => restoreArchivedSessionForSend(id, { routeLockHeld: true }),
+        onRestoreFailed: error => log.warn('archived dispatcher could not be restored for a reply', {
+          targetSessionId, dispatcherSessionId, error: describeErrorChain(error),
+        }),
+        now: Date.now,
+      });
+      if (dispatcherReply) {
+        params = { ...params, silent: true, quietArchiveOnSilentComplete: dispatcherReply.quietArchive };
+        if (dispatcherReply.restored) log.info('archived dispatcher restored for a reply', { targetSessionId, dispatcherSessionId });
+      }
+      lockStage = 'resolve-session-meta+row';
       await scheduledModelScope.restoreBeforeSend(targetSessionId, { hasImages: params.files?.some(f => f?.category === 'image') });
       const savedChoice = await modelChoiceStore.read(targetSessionId);
       let deferredRouteUntilIdle = deferredBeforeSendUntilIdle
@@ -17022,14 +17082,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return {
           ok: false as const,
           errorCode: 'ARCHIVED' as const,
-          message: `session ${targetSessionId} is archived`,
+          message: `session ${targetSessionId} is archived; the message was not delivered`,
         };
       }
       if (dbRow.status === 'deleted') {
         return {
           ok: false as const,
           errorCode: 'DELETED' as const,
-          message: `session ${targetSessionId} is deleted`,
+          message: `session ${targetSessionId} is deleted; the message was not delivered`,
         };
       }
 
@@ -17216,7 +17276,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             : {}),
           ...(sharedReconnectTarget ? { sharedReconnectTarget } : {}),
         });
-        if (durableDelivery || params.sourceFiles?.length) await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+        await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
         return {
           ok: true as const,
           targetSessionId,
@@ -17574,7 +17634,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }, () => {
       if (admissionLock) inputCoordinator.setInteractionLock(targetSessionId, admissionLock, false);
       inputCoordinator.wakeSession(targetSessionId, 'send-to-session-lock-released');
-    }, () => lockStage).catch(refuseBeforeSend);
+    }, () => lockStage).catch(refuseBeforeSend).then(async (sent) => {
+      if (!sent.ok) await rearchiveUndeliveredDispatcher();
+      return sent.ok && dispatcherReply?.restored ? { ...sent, restoredFromArchive: true as const } : sent;
+    }, async (error) => {
+      await rearchiveUndeliveredDispatcher();
+      throw error;
+    });
   }
 
   const welcomeDispatchReceipts = createQueuedDispatchReceipts();
@@ -26294,6 +26360,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     if (!liveSessionIdle) return false;
     const endedTurn = { sessionInstanceId: sess.instanceId, sessionTurnGeneration: sess.getTurnGeneration() };
+    sess.reconcileStaleIdleTurnBoundary();
     sealLostTerminalPersistState(sessionId);
     const trackerStale =
       sessionTurnActivityTracker.isSessionInTurn(sessionId) ||
@@ -26346,6 +26413,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
       }
     }
+    attemptBotCompactRuntimeRefresh(sess, `reconcile:${source}`);
     return true;
   };
 
@@ -26805,6 +26873,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return null;
       }
     },
+    isAwaitingBackgroundTasks: (sessionId) =>
+      getPendingSessionRuntimeMutation(sessionId) === null &&
+      getStableSessionForTurnBoundary(sessionId)?.isAwaitingBackgroundTasks() === true,
     isLiveTurnRunning: (sessionId) => {
       const lookup = lookupStableSessionForTurnBoundary(sessionId);
       if (lookup.status === 'unavailable') return undefined;
@@ -29115,6 +29186,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (options && typeof options === 'object' && !Array.isArray(options)
       && (options as Record<string, unknown>).summary === true
       && (options as Record<string, unknown>).snapshotVersion === 2) {
+      for (const row of activityService?.listRestoredActiveSessions() ?? []) {
+        if (!activeIds.has(row.sessionId) && !provisioningById.has(row.sessionId)) sessionsList.push(row);
+      }
       const leadDevice = readDeviceLinkModelSelectionOrigin() === 'owner'
         ? getDeviceLinkInvokeContext()?.controllerDeviceId : undefined;
       return { format: 'active-sessions-v2', sessions: await attachRemoteWorkerModelIdentities(sessionsList, options, leadDevice) };

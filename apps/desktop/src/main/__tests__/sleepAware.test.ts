@@ -61,6 +61,36 @@ function harness(platform: NodeJS.Platform = 'darwin', mode?: SleepAwareMode) {
   return { ...h, tracker };
 }
 
+describe('system presence', () => {
+  it('reports sleep until the wake is confirmed and reads the lock state on demand', () => {
+    const h = sleepEvents();
+    let locked = false;
+    const tracker = createSleepAware({ ...h.deps, platform: 'darwin', isScreenLocked: () => locked });
+    expect(tracker.getPresence()).toBe('active');
+    locked = true;
+    expect(tracker.getPresence()).toBe('locked');
+    h.emit('suspend');
+    expect(tracker.getPresence()).toBe('asleep');
+    h.emit('resume');
+    expect(tracker.getPresence()).toBe('asleep');
+    h.advance(SLEEP_WAKE_STABLE_MS);
+    expect(tracker.getPresence()).toBe('locked');
+    locked = false;
+    expect(tracker.getPresence()).toBe('active');
+  });
+
+  it('keeps lock detection where sleep tracking is off and falls back to lock events when the probe fails', () => {
+    const windows = createSleepAware({ ...sleepEvents().deps, platform: 'win32', isScreenLocked: () => true });
+    expect(windows.getPresence()).toBe('locked');
+
+    const h = sleepEvents();
+    const mac = createSleepAware({ ...h.deps, platform: 'darwin', isScreenLocked: () => { throw new Error('unavailable'); } });
+    expect(mac.getPresence()).toBe('active');
+    h.emit('lock-screen');
+    expect(mac.getPresence()).toBe('locked');
+  });
+});
+
 describe('power-event awake clock', () => {
   it.each(['shadow', 'enforce', 'off'] as const)('records paired power events in %s mode', mode => {
     const h = harness('darwin', mode);
@@ -936,10 +966,29 @@ describe('sleep-aware chronological replay', () => {
     expect(h.log.mock.calls.filter(([message, fields]) => message === 'state changed' && fields.reason === 'unlock').length).toBeGreaterThan(0);
   });
 
-  it('tracks real OS suspend and resume timestamps independently of shadow mode for gap classification', () => {
-    const off = harness('linux');
-    expect(off.tracker.didSystemSuspendSince(0)).toBeUndefined();
+  it.each(['linux', 'win32'] as const)('tracks real OS suspend and resume timestamps on %s even when sleep work gating is off', (platform) => {
+    const off = harness(platform);
+    expect(off.tracker.getMode()).toBe('off');
+    expect(off.tracker.didSystemSuspendSince(0)).toBe(false);
 
+    const beforeSuspend = off.getNow();
+    off.jump(45_000);
+    expect(off.tracker.didSystemSuspendSince(beforeSuspend)).toBe(false);
+
+    const suspendedAt = off.getNow();
+    off.emit('suspend');
+    expect(off.tracker.didSystemSuspendSince(suspendedAt)).toBe(true);
+
+    off.jump(60_000);
+    off.emit('resume');
+    const resumedAt = off.getNow();
+    expect(off.tracker.didSystemSuspendSince(suspendedAt)).toBe(true);
+    expect(off.tracker.didSystemSuspendSince(resumedAt + 1)).toBe(false);
+    expect(off.tracker.isHeld()).toBe(false);
+    expect(off.tracker.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 0 });
+  });
+
+  it('tracks real OS suspend and resume timestamps independently of shadow mode for gap classification', () => {
     const h = harness('darwin', 'shadow');
     const t0 = h.getNow();
     expect(h.tracker.didSystemSuspendSince(t0)).toBe(false);

@@ -862,7 +862,8 @@ export function buildUserProvider(
     }
   }
   for (const agent of agents) for (const model of models[agent] ?? []) {
-    if (model.userModelConfig?.defaultEnabled === undefined && (!providerMediaField(model.mode) || model.supportsChatOutput)) {
+    if (model.userModelConfig?.defaultEnabled === undefined && model.mode !== 'evaluation'
+      && (!providerMediaField(model.mode) || model.supportsChatOutput)) {
       model.defaultEnabled = nativeModelAgents({ id: config.id, routing, source: 'user' }, { [agent]: model }).includes(agent);
     }
   }

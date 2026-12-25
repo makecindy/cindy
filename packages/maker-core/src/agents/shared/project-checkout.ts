@@ -408,6 +408,11 @@ export function withProjectCheckout(
           (reopenMode === null && !currentClosed && Boolean(current[currentMethod]?.()))
         );
       }
+      if (key === 'isAwaitingBackgroundTasks') {
+        return () => !closed && !switching && !reopening && reopenMode === null && !currentClosed &&
+          pendingContinuationId === undefined && activePromotionContinuationId === undefined &&
+          current.isAwaitingBackgroundTasks?.() === true;
+      }
       if (key === 'beginTurnContinuationWait') return (continuationId?: number) => {
         if (continuationId !== undefined) {
           const entry = checkoutContinuations.get(continuationId);
