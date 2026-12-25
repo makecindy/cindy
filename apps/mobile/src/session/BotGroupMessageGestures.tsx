@@ -36,6 +36,7 @@ const SWIPE_ARM_MS = 110;
 const SWIPE_BADGE_SIZE = 36;
 const QUICK_REACTION_SIZE = 40;
 const QUICK_MORE_SIZE = 36;
+const ACTION_CARD_WIDTH = 236;
 
 export type BotGroupMessageAnchorRect = { x: number; y: number; width: number; height: number };
 
@@ -414,12 +415,21 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
     ...(onDelete && !readOnly ? [{ id: 'delete', label: t('groupChat.thread.deleteMessage'), destructive: true, disabled: !online, icon: <Trash2 size={iconSize.md} strokeWidth={iconStroke.regular} color={online ? colors.destructive : colors.textTertiary} />, onPress: runAction(onDelete) }] : []),
   ];
 
-  const menuPaddingLeft = Math.max(0, pane.x) + spacing.lg;
+  const showQuickBar = canReact && !readOnly;
+  const paneLeft = Math.max(0, pane.x) + spacing.lg;
+  const paneRight = Math.min(windowWidth, pane.x + pane.width) - spacing.lg;
   const menuPaddingRight = Math.max(0, windowWidth - pane.x - pane.width) + spacing.lg;
-  const quickBarWidth = Math.max(0, windowWidth - menuPaddingLeft - menuPaddingRight - StyleSheet.hairlineWidth * 2);
+  const quickBarWidth = Math.max(0, paneRight - paneLeft - StyleSheet.hairlineWidth * 2);
   const scrollQuickReactions = Platform.OS === 'android'
     && quickBarWidth < spacing.sm * 2 + QUICK_MORE_SIZE + quickReactions.length * (QUICK_REACTION_SIZE + spacing.xs);
-  const showQuickBar = canReact && !readOnly;
+  const quickBarNaturalWidth = spacing.sm * 2 + QUICK_MORE_SIZE + quickReactions.length * (QUICK_REACTION_SIZE + spacing.xs);
+  const paneWidth = Math.max(0, paneRight - paneLeft);
+  const menuWidth = Math.min(paneWidth, showQuickBar
+    ? (scrollQuickReactions ? quickBarWidth : Math.max(ACTION_CARD_WIDTH, quickBarNaturalWidth))
+    : ACTION_CARD_WIDTH);
+  const menuPaddingLeft = !alignRight && anchorRect && Number.isFinite(anchorRect.x)
+    ? Math.max(paneLeft, Math.min(anchorRect.x, Math.max(paneLeft, paneRight - menuWidth)))
+    : paneLeft;
   const quickButtons = showQuickBar ? quickReactions.map(emoji => {
     const selected = activeEmojis.has(emoji);
     return (
@@ -444,13 +454,29 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   const bottom = windowHeight - Math.max(insets.bottom, spacing.xl) - spacing.sm;
   const maxTop = Math.max(minTop, bottom - estimatedHeight);
   let anchoredTop: number | null = null;
+  let anchoredMenuHeight: number | null = null;
   if (anchorRect) {
     const below = anchorRect.y + anchorRect.height + spacing.sm;
     const above = anchorRect.y - estimatedHeight - spacing.sm;
-    anchoredTop = below <= maxTop ? Math.max(minTop, below) : above >= minTop ? Math.min(maxTop, above) : Math.min(maxTop, Math.max(minTop, anchorRect.y + spacing.md));
+    const spaceAbove = anchorRect.y - spacing.sm - minTop;
+    const spaceBelow = bottom - below;
+    const minimumAnchoredHeight = quickBarHeight + 44;
+    if (below <= maxTop) {
+      anchoredTop = Math.max(minTop, below);
+    } else if (above >= minTop) {
+      anchoredTop = Math.min(maxTop, above);
+    } else if (spaceBelow >= minimumAnchoredHeight && spaceBelow >= spaceAbove) {
+      anchoredTop = below;
+      anchoredMenuHeight = spaceBelow;
+    } else if (spaceAbove >= minimumAnchoredHeight) {
+      anchoredTop = Math.max(minTop, anchorRect.y - spacing.sm - Math.min(estimatedHeight, spaceAbove));
+      anchoredMenuHeight = spaceAbove;
+    } else {
+      anchoredTop = Math.min(maxTop, Math.max(minTop, anchorRect.y + spacing.md));
+    }
   }
 
-  const maxActionHeight = Math.max(0, bottom - (anchoredTop ?? minTop) - quickBarHeight);
+  const maxActionHeight = Math.max(0, (anchoredMenuHeight ?? bottom - (anchoredTop ?? minTop)) - quickBarHeight);
 
   return (
     <Modal visible transparent animationType="none" statusBarTranslucent onDismiss={presentation.markDismissed}
@@ -592,7 +618,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   quickButtonPressed: { transform: [{ scale: 0.9 }] },
   quickEmoji: { fontSize: typeScale.title, lineHeight: lineHeight.subtitle },
   quickMoreButton: { width: QUICK_MORE_SIZE, height: QUICK_MORE_SIZE, borderRadius: radius.pill, backgroundColor: colors.surfaceChip, alignItems: 'center', justifyContent: 'center' },
-  actionCard: { width: 236, maxWidth: '100%' },
+  actionCard: { width: ACTION_CARD_WIDTH, maxWidth: '100%' },
   separator: { height: StyleSheet.hairlineWidth, backgroundColor: colors.borderTranslucent },
   actionRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
   actionIconSlot: { width: iconSize.lg, alignItems: 'center', justifyContent: 'center' },
