@@ -46,6 +46,7 @@ it.each([
   [`HTTP 429: ${gatewayBody}`, switchTo('usage-limit')],
   ['400: upstream connection reset', switchTo('failed')],
   [`Connection reset after 400: ${gatewayBody}`, switchTo('failed')],
+  ['invalid_authentication_error: The API Key appears to be invalid or may have expired', switchTo('auth')],
 ] as const)('settles one Pi failure and routes it by cause (%s)', async (errorMessage, expected) => {
   const ctx = createPiTranslateContext(createConsoleLogger());
   const queue = createAsyncQueue<AgentEvent>();
@@ -92,6 +93,21 @@ it('switches source when Codex reports the selected model missing with HTTP 400'
 });
 
 describe('decideProviderGroupFailure — the account on that computer', () => {
+  it.each([
+    ['invalid_request_error: The API Key appears to be invalid or may have expired', 'failed'],
+    ['other_invalid_authentication_error: The API Key appears to be invalid or may have expired', 'failed'],
+  ])('classifies unstructured provider errors by their exact type (%s)', (message, cause) => {
+    expect(decideProviderGroupFailure({ message }, 'run')).toEqual(switchTo(cause));
+  });
+
+  it.each([
+    { sdkError: 'invalid_authentication_error', message: 'The API Key appears to be invalid or may have expired' },
+    { message: '{"error":{"type":"invalid_authentication_error","message":"The API Key appears to be invalid or may have expired"}}' },
+  ])('recognizes the provider authentication error type without an HTTP status', signals => {
+    expect(decideProviderGroupFailure(signals, 'run')).toEqual(switchTo('auth'));
+    expect(decideProviderGroupFailure({ ...signals, errorStatus: 503 }, 'run')).toEqual(switchTo('failed'));
+  });
+
   it.each([
     'Check settings',
     'Check quota or usage limit settings',
