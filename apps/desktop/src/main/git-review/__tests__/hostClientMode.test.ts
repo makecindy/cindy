@@ -116,7 +116,7 @@ describe('git review in Host client mode', () => {
     expect(OPEN_TARGET).toMatchObject({ access: 'read', audience: ['local'], sender: 'trusted-app-renderer', timeoutMs: 15_000 });
     expect([...READS.map(entry => entry.channel), GIT_REVIEW_INVOKE.OPEN_FILE, ...GIT_REVIEW_HOST_CLIENT_UNSUPPORTED].sort())
       .toEqual(ALL_CHANNELS);
-    expect(GIT_REVIEW_HOST_CLIENT_UNSUPPORTED).toHaveLength(11);
+    expect(GIT_REVIEW_HOST_CLIENT_UNSUPPORTED).toHaveLength(13);
   });
 
   it('forwards every read to a Host that offers the family and never runs the local reader', async () => {
