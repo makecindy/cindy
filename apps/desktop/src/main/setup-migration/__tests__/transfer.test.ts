@@ -5,7 +5,7 @@ import {
   DeviceLinkError,
   SETUP_TRANSFER_SKILL_CHUNK_BYTES,
   SETUP_TRANSFER_SKILL_MAX_BYTES,
-  SETUP_TRANSFER_VERSION,
+  SETUP_TRANSFER_SKILLS_VERSION,
   type SetupSecretBundle,
   type SetupTransferRequest,
 } from '@cindy/device-link';
@@ -92,17 +92,53 @@ describe('setup transfer', () => {
     expect(collectSecrets).not.toHaveBeenCalled();
   });
 
-  it.each(['caps', 'transfer'])('reports a local connection failure during %s without blaming the other computer', async (action) => {
+  it.each(['caps', 'transfer', 'skill-chunk'] as const)(
+    'does not blame this computer when the source link closes during %s',
+    async (action) => {
+      const invoke = vi.fn(async (_deviceId: string, request: SetupTransferRequest) => {
+        if (request.action === action) {
+          throw new DeviceLinkError('NOT_CONNECTED', 'control link closed by peer');
+        }
+        if (request.action === 'caps') return { setupTransfer: SETUP_TRANSFER_SKILLS_VERSION };
+        return { publicKey: null, sealed: null, ssh: null, skills: [{ name: 'notes', outcome: 'approved' }] };
+      });
+      const deps = { invoke, randomId: () => 'request-0001' };
+      if (action === 'skill-chunk') {
+        const outcome = await requestSetupTransfer(deps, {
+          deviceId: 'dev-old',
+          secrets: null,
+          ssh: null,
+          skills: ['notes'],
+          onCode: () => {},
+        });
+        await expect(outcome.fetchSkillArchive!('notes')).rejects.toThrow('SKILL_TRANSFER_FAILED');
+      } else {
+        await expect(requestSetupTransfer(deps, {
+          deviceId: 'dev-old',
+          secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+          ssh: null,
+          onCode: () => {},
+        })).rejects.toThrow('SETUP_SOURCE_UNAVAILABLE');
+      }
+    },
+  );
+
+  it('preserves a local connection failure reported by the transport boundary during skill chunks', async () => {
     const invoke = vi.fn(async (_deviceId: string, request: SetupTransferRequest) => {
-      if (request.action === 'caps' && action === 'transfer') return { setupTransfer: SETUP_TRANSFER_VERSION };
-      throw new DeviceLinkError('NOT_CONNECTED', '[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+      if (request.action === 'caps') return { setupTransfer: SETUP_TRANSFER_SKILLS_VERSION };
+      if (request.action === 'transfer') {
+        return { publicKey: null, sealed: null, ssh: null, skills: [{ name: 'notes', outcome: 'approved' }] };
+      }
+      throw Object.assign(new Error('local connection unavailable'), { code: 'SETUP_LOCAL_CONNECTION_UNAVAILABLE' });
     });
-    await expect(requestSetupTransfer({ invoke, randomId: () => 'request-0001' }, {
+    const outcome = await requestSetupTransfer({ invoke, randomId: () => 'request-0001' }, {
       deviceId: 'dev-old',
-      secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+      secrets: null,
       ssh: null,
+      skills: ['notes'],
       onCode: () => {},
-    })).rejects.toThrow('SETUP_LOCAL_CONNECTION_UNAVAILABLE');
+    });
+    await expect(outcome.fetchSkillArchive!('notes')).rejects.toThrow('SETUP_LOCAL_CONNECTION_UNAVAILABLE');
   });
 
   it('rejects a reply that was changed on the way', async () => {

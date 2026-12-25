@@ -1,6 +1,6 @@
 import { captureTaskCopyReceiver } from './assembly/task-copy-receiver.js';
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
-import { SETUP_SNAPSHOT_CHANNEL, COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
+import { SETUP_SNAPSHOT_CHANNEL, SETUP_TRANSFER_CHANNEL, COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
   COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_TARGETS_CHANNEL, CREATE_SESSION_AND_ENQUEUE_CHANNEL, companionCloudCapsVersion, companionCloudReceiveVersion, isInFlightDeviceLinkError, parseCompanionCloudRemoteActionResult, parseCompanionCloudRemoteTargets } from '@cindy/device-link';
 import {
   createDispatchBackedSessionCreateAndEnqueuePorts,
@@ -3982,7 +3982,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void,
       noResultCache?: boolean, setupWindow?: AbortSignal) {
-      if (channel === SETUP_SNAPSHOT_CHANNEL && setupWindow && assertRequestCurrent) {
+      if ((channel === SETUP_SNAPSHOT_CHANNEL || channel === SETUP_TRANSFER_CHANNEL) && setupWindow && assertRequestCurrent) {
         deps.maintenance?.assertAccepting();
         const generation = access.remoteControlAccessGeneration();
         const check = () => {

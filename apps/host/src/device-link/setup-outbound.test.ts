@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { AgentNetSessionLinks } from '@cindy/agent-net';
-import { DeviceLinkClient, DeviceLinkError, SETUP_SNAPSHOT_CHANNEL, type InvokePayload } from '@cindy/device-link';
+import { DeviceLinkClient, DeviceLinkError, SETUP_SNAPSHOT_CHANNEL, SETUP_TRANSFER_CHANNEL, type InvokePayload } from '@cindy/device-link';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
@@ -162,6 +162,39 @@ test('setup does not bypass a queued device link for an available session', asyn
   await assert.rejects(fixture.read('caps'), { code: 'SETUP_LOCAL_CONNECTION_UNAVAILABLE' });
   assert.equal(fixture.host.maintenanceActivity().count, 0);
   assert.equal(fixture.connected(), false);
+});
+
+test('setup transfer reports a local readiness timeout as a local connection failure without sending', async context => {
+  const fixture = receiver(context);
+  const legacy: DeviceLinkClient = Object.create(fixture.client);
+  context.mock.method(legacy, 'waitUntilOnline', async (timeout: number) => {
+    assert.equal(timeout, 5_000);
+    throw new DeviceLinkError('NOT_CONNECTED', 'timeout');
+  });
+  const route = context.mock.method(fixture.client, 'connectionFor', (peer: string) => {
+    assert.equal(peer, 'peer');
+    return legacy;
+  });
+  await assert.rejects(
+    fixture.host.invokeRemoteWorker('peer', SETUP_TRANSFER_CHANNEL, [{ action: 'caps' }],
+      fixture.host.captureRemoteAgentAccess('peer', true), true, fixture.window.signal),
+    { code: 'SETUP_LOCAL_CONNECTION_UNAVAILABLE' },
+  );
+  route.mock.restore();
+  assert.equal(fixture.calls.length, 0);
+});
+
+test('setup transfer keeps a peer link close distinct from a local connection failure', async context => {
+  const fixture = receiver(context);
+  context.mock.method(fixture.client, 'isLinkReady', (peer: string) => peer === 'peer');
+  context.mock.method(fixture.client, 'invoke', async () => {
+    throw new DeviceLinkError('NOT_CONNECTED', 'control link closed by peer');
+  });
+  await assert.rejects(
+    fixture.host.invokeRemoteWorker('peer', SETUP_TRANSFER_CHANNEL, [{ action: 'caps' }],
+      fixture.host.captureRemoteAgentAccess('peer', true), true, fixture.window.signal),
+    (error: unknown) => error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED',
+  );
 });
 
 test('plugin management marks dispatch only at the transport boundary even if the reply is lost', async context => {
