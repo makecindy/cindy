@@ -1014,6 +1014,145 @@ describe('host-routed plugin engine trigger', () => {
     const trigger = screen.getByRole('button', { name: 'Select model. Current: Grok · Model details unavailable' });
     expect(trigger.textContent).not.toContain(grokId);
   });
+
+  const hostRoutedFlyoutProvider = (): ProviderView => ({
+    ...source('xai', { ...row(grokId, 'Grok 4.7'), efforts: ['low', 'high'], defaultEffort: 'high' }, 'builtin'),
+    auth: { method: 'oauth', native: 'xai' },
+    models: {
+      codex: [
+        { ...row(grokId, 'Grok 4.7'), efforts: ['low', 'high'], defaultEffort: 'high' },
+        { ...row('grok-small', 'Grok Small'), efforts: ['low', 'high'], defaultEffort: 'high' },
+      ],
+    },
+  });
+
+  it('saves the active host-routed plugin from the ordinary model flyout and reselects it after rebuild', async () => {
+    const view = { ...grok, iconDataUrl: DSH_ICON };
+    const provider = hostRoutedFlyoutProvider();
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    function Picker({ active }: { active: boolean }) {
+      return <ModelSelectorContent purpose="chat" modelId={grokId} effort="low" vendorKey="codex"
+        currentProviderId={provider.id} remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()}
+        providersOverride={[provider]}
+        pluginEngines={{ engines: [view], active: active ? { providerId: routedProviderId, modelId: grokId, effort: 'low' } : null, onSelect }}
+      />;
+    }
+    render(<Picker active />);
+    showAllModels();
+    const option = screen.getByRole('option', { name: /Grok 4\.7/ });
+    fireEvent.click(within(option).getByRole('button', { name: 'Customize' }));
+    const flyout = within(await screen.findByRole('group', { name: 'Grok 4.7 Options' }));
+    expect(flyout.getByRole('button', { name: 'Grok' }).getAttribute('aria-pressed')).toBe('true');
+    const sliderValue = flyout.getByRole('slider').getAttribute('aria-valuetext');
+    expect(sliderValue).toBeTruthy();
+    await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Add favorite' })); });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onModelChange).not.toHaveBeenCalled();
+    expect(listModelFavorites()).toEqual([expect.objectContaining({
+      providerId: routedProviderId, modelId: grokId, agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, effort: sliderValue,
+    })]);
+    const [saved] = listModelFavorites();
+    expect(resolvePluginEngineFavorite(saved!, [view], { providers: [provider] })?.engine.providerId).toBe(routedProviderId);
+    expect(resolvePluginEngineFavorite({ ...saved!, modelId: 'grok-small' }, [view], { providers: [provider] })?.row.id).toBe('grok-small');
+    expect(resolvePluginEngineFavorite({ ...saved!, modelId: 'unknown-model' }, [view], { providers: [provider] })).toBeNull();
+    expect(resolvePluginEngineFavorite(saved!, [{ ...view, deviceId: 'computer-b' }], { providers: [provider] })).toBeNull();
+    expect(resolvePluginEngineFavorite(saved!, [{ ...view, availability: { state: 'unavailable', reason: 'not-installed', message: 'Missing' } }], { providers: [provider] })).toBeNull();
+    cleanup();
+    render(<Picker active={false} />);
+    showFavorites();
+    const favorite = screen.getByRole('option', { name: /grok-4\.7/ });
+    expect(favorite.querySelector(`img[src="${DSH_ICON}"]`)).toBeTruthy();
+    expect(favorite.querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort')).toBe(sliderValue);
+    await act(async () => { fireEvent.click(favorite); });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith({
+      providerId: routedProviderId, modelId: grokId, effort: sliderValue,
+    });
+    await act(async () => { fireEvent.click(within(favorite).getByRole('button', { name: 'Remove favorite' })); });
+    expect(listModelFavorites()).toEqual([]);
+  });
+
+  it('does not show or dispatch a host-routed favorite after its host provider is removed', async () => {
+    const view = { ...grok, iconDataUrl: DSH_ICON };
+    const provider = hostRoutedFlyoutProvider();
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+    const onSelect = vi.fn();
+    function Picker({ providers, active }: { providers: ProviderView[]; active: boolean }) {
+      return <ModelSelectorContent purpose="chat" modelId={grokId} effort="low" vendorKey="codex"
+        currentProviderId={provider.id} remoteAgent={undefined} onModelChange={vi.fn()} onEffortChange={vi.fn()}
+        providersOverride={providers}
+        pluginEngines={{ engines: [view], active: active ? { providerId: routedProviderId, modelId: grokId, effort: 'low' } : null, onSelect }}
+      />;
+    }
+    render(<Picker providers={[provider]} active />);
+    showAllModels();
+    const option = screen.getByRole('option', { name: /Grok 4\.7/ });
+    fireEvent.click(within(option).getByRole('button', { name: 'Customize' }));
+    const flyout = within(await screen.findByRole('group', { name: 'Grok 4.7 Options' }));
+    await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Add favorite' })); });
+    const [saved] = listModelFavorites();
+    expect(saved?.providerId).toBe(routedProviderId);
+    expect(resolvePluginEngineFavorite(saved!, [view], { providers: [] })).toBeNull();
+    expect(resolvePluginEngineFavorite(saved!, [view])).toBeNull();
+    cleanup();
+    render(<Picker providers={[]} active={false} />);
+    showFavorites();
+    expect(screen.queryByRole('option', { name: /grok-4\.7/ })).toBeNull();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('keeps the ordinary flyout on the built-in favorite without an active plugin for that model', async () => {
+    const view = { ...grok, iconDataUrl: DSH_ICON };
+    const provider = hostRoutedFlyoutProvider();
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+    const onSelect = vi.fn();
+    function Picker({ activeModelId }: { activeModelId: string | null }) {
+      return <ModelSelectorContent purpose="chat" modelId={grokId} effort="low" vendorKey="codex"
+        currentProviderId={provider.id} remoteAgent={undefined} onModelChange={vi.fn()} onEffortChange={vi.fn()}
+        providersOverride={[provider]}
+        pluginEngines={{ engines: [view], active: activeModelId ? { providerId: routedProviderId, modelId: activeModelId, effort: 'low' } : null, onSelect }}
+      />;
+    }
+    render(<Picker activeModelId={grokId} />);
+    showAllModels();
+    const small = screen.getByRole('option', { name: /Grok Small/ });
+    fireEvent.click(within(small).getByRole('button', { name: 'Customize' }));
+    const flyout = within(await screen.findByRole('group', { name: 'Grok Small Options' }));
+    const sliderValue = flyout.getByRole('slider').getAttribute('aria-valuetext');
+    await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Add favorite' })); });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(listModelFavorites()).toEqual([expect.objectContaining({
+      providerId: provider.id, modelId: 'grok-small', agent: 'codex', effort: sliderValue,
+    })]);
+    cleanup();
+    render(<Picker activeModelId={null} />);
+    showFavorites();
+    const favorite = screen.getByRole('option', { name: /Grok Small/ });
+    await act(async () => { fireEvent.click(within(favorite).getByRole('button', { name: 'Remove favorite' })); });
+    expect(listModelFavorites()).toEqual([]);
+  });
+
+  it('does not fall back to a built-in favorite while the active host-routed plugin is unavailable', async () => {
+    const view = { ...grok, availability: { state: 'unavailable', reason: 'not-installed', message: 'Missing' } as PluginEngineView['availability'] };
+    const provider = hostRoutedFlyoutProvider();
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    render(<ModelSelectorContent purpose="chat" modelId={grokId} effort="low" vendorKey="codex"
+      currentProviderId={provider.id} remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()}
+      providersOverride={[provider]}
+      pluginEngines={{ engines: [view], active: { providerId: routedProviderId, modelId: grokId, effort: 'low' }, onSelect }}
+    />);
+    showAllModels();
+    const option = screen.getByRole('option', { name: /Grok 4\.7/ });
+    fireEvent.click(within(option).getByRole('button', { name: 'Customize' }));
+    const flyout = within(await screen.findByRole('group', { name: 'Grok 4.7 Options' }));
+    await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Add favorite' })); });
+    expect(listModelFavorites()).toEqual([]);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onModelChange).not.toHaveBeenCalled();
+  });
 });
 
 describe('BYOK host-routed plugin engine trigger', () => {
@@ -1178,6 +1317,52 @@ describe('BYOK host-routed plugin engine trigger', () => {
     expect(slider.getAttribute('aria-valuetext')).toBe('high');
     await act(async () => { fireEvent.keyDown(slider, { key: 'End' }); });
     expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ providerId, modelId: sonnetId, effort: 'xhigh' }));
+  });
+
+  it('saves the active host-routed plugin from a mixed model flyout and reselects it after rebuild', async () => {
+    const view = { ...droid, boundByokModels: { [byok.id]: [sonnetId] }, iconDataUrl: DSH_ICON };
+    const provider: ProviderView = {
+      ...byok,
+      models: { 'claude-code': [{ ...row(sonnetId, 'Mixed Sonnet'), efforts: ['medium', 'max'], defaultEffort: 'medium' }] },
+      byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginInstallState: 'installed',
+      byokPluginModels: [{
+        ...row(sonnetId, 'Mixed Sonnet'), efforts: ['low', 'high', 'xhigh'], defaultEffort: 'high',
+        byokPluginEngine: { wireProtocol: 'anthropic-messages' },
+      }],
+    };
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, byok.id);
+    function Picker({ bound }: { bound: boolean }) {
+      return <ModelSelectorContent purpose="chat" modelId={sonnetId} effort="medium" vendorKey="cc"
+        currentProviderId={byok.id} remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()}
+        providersOverride={[provider]}
+        pluginEngines={{ engines: [view], active: bound ? { providerId: routedProviderId, modelId: sonnetId, effort: 'xhigh' } : null, onSelect }}
+      />;
+    }
+    render(<Picker bound />);
+    showAllModels();
+    const mixed = screen.getByRole('option', { name: /Mixed Sonnet/ });
+    fireEvent.click(within(mixed).getByRole('button', { name: 'Customize' }));
+    const flyout = within(await screen.findByRole('group', { name: 'Mixed Sonnet Options' }));
+    expect(flyout.getByRole('slider').getAttribute('aria-valuetext')).toBe('xhigh');
+    await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Add favorite' })); });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onModelChange).not.toHaveBeenCalled();
+    expect(listModelFavorites()).toEqual([expect.objectContaining({
+      providerId: routedProviderId, modelId: sonnetId, agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, effort: 'xhigh',
+    })]);
+    cleanup();
+    render(<Picker bound={false} />);
+    showFavorites();
+    const favorite = screen.getByRole('option', { name: /Mixed Sonnet/ });
+    expect(within(favorite).getByText('xhigh')).toBeTruthy();
+    expect(favorite.querySelector(`img[src="${DSH_ICON}"]`)).toBeTruthy();
+    await act(async () => { fireEvent.click(favorite); });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith({
+      providerId: routedProviderId, modelId: sonnetId, permissionMode: 'ask', effort: 'xhigh',
+    });
   });
 
   it('does not restore hidden BYOK models as plugin-only rows', () => {

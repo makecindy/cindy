@@ -144,6 +144,7 @@ vi.mock('expo-file-system', () => ({ File: class {} }));
 vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: () => null }));
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
+vi.mock('@/session/PagedTextDocument', () => ({ PagedTextDocument: () => null }));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));
 
 type Transfer = {

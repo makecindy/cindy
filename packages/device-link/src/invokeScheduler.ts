@@ -10,6 +10,7 @@ export interface InvokeDiagnostic {
   request: string;
   latestHistory?: boolean;
   playbackRead?: boolean;
+  remoteAgentBulk?: boolean;
   source?: 'renderer' | 'main' | 'mobile' | 'client';
 }
 
@@ -20,12 +21,14 @@ const BACKGROUND_SLOW_AGE_MS = 1_000;
 const BACKGROUND_FAST_EXTRA_ACTIVE = 2;
 const FOREGROUND_SLOW_BG_EXTRA_ACTIVE = 1;
 const SUSPEND_WAKE_DRIFT_MS = 15_000;
+const MAX_BACKGROUND_BULK_ACTIVE = Math.max(1, MAX_BACKGROUND_ACTIVE - 2);
 const TASK_READ_RESERVE = 2;
 const MAX_FILE_ACTIVE = MAX_ACTIVE - MAX_BACKGROUND_ACTIVE - TASK_READ_RESERVE;
 const INTERACTIVE_EXTRA_ACTIVE = 2;
 const DETAIL_RESERVE_DELAY_MS = 250;
 const MAX_QUEUED = 128;
 const MAX_BACKGROUND_QUEUED = 96;
+const MAX_BACKGROUND_BULK_QUEUED = 64;
 
 function capacityKey(peerId: string): string {
   return parseSharedTaskPeer(peerId)?.deviceId ?? parseProviderSharePeer(peerId)?.deviceId ?? peerId;
@@ -37,6 +40,7 @@ interface Job {
   channel?: string;
   diagnostic?: InvokeDiagnostic;
   file: boolean;
+  backgroundBulk: boolean;
   sessionList: boolean;
   latestPage: boolean;
   latestTask?: string;
@@ -50,6 +54,7 @@ interface Job {
 interface PeerQueue {
   active: number;
   background: number;
+  backgroundBulk: number;
   files: number;
   jobs: Job[];
   running: Set<Job>;
@@ -115,18 +120,27 @@ export class InvokeScheduler {
       ? (priority ? "background" : "foreground")
       : priority;
     const background = resolved === "background";
-    const file = resolved === 'foreground' && (diagnostic?.channel === 'file-browser:remote-op' || diagnostic?.channel === FILE_PEER_CHANNEL || diagnostic?.playbackRead === true);
+    const backgroundBulk = background && diagnostic?.remoteAgentBulk === true;
+    const file = resolved === 'foreground' && (
+      diagnostic?.channel === 'file-browser:remote-op'
+      || diagnostic?.channel === FILE_PEER_CHANNEL
+      || diagnostic?.playbackRead === true
+      || diagnostic?.remoteAgentBulk === true
+    );
     const foregroundView = resolved === 'foreground' && (diagnostic?.source === 'mobile' || diagnostic?.source === 'renderer');
     const sessionList = background && diagnostic?.channel === 'local-db:sessions:list';
     const deviceId = capacityKey(peerId);
     let peer = this.peers.get(deviceId);
     if (!peer) {
-      peer = { active: 0, background: 0, files: 0, jobs: [], running: new Set() };
+      peer = { active: 0, background: 0, backgroundBulk: 0, files: 0, jobs: [], running: new Set() };
       this.peers.set(deviceId, peer);
     }
     const state = peer;
+    const queueLimit = backgroundBulk
+      ? MAX_BACKGROUND_BULK_QUEUED
+      : (background && !sessionList) || file ? MAX_BACKGROUND_QUEUED : MAX_QUEUED;
     if (
-      state.jobs.length >= ((background && !sessionList) || file ? MAX_BACKGROUND_QUEUED : MAX_QUEUED)
+      state.jobs.length >= queueLimit
       && !(resolved === 'interactive' && state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE)
     ) {
       this.report(peerId, 'full', diagnostic);
@@ -158,6 +172,7 @@ export class InvokeScheduler {
       };
       const job: Job = {
         file,
+        backgroundBulk,
         sessionList,
         channel: diagnostic?.channel,
         latestPage: foregroundView && diagnostic?.latestHistory === true,
@@ -190,6 +205,7 @@ export class InvokeScheduler {
           job.startedAt = this.now();
           state.running.add(job);
           if (background) state.background++;
+          if (backgroundBulk) state.backgroundBulk++;
           if (file) state.files++;
           const waitObserved = job.startedAt - job.queuedAt;
           const wallDelta = Math.max(0, Date.now() - queuedWallAt);
@@ -206,6 +222,7 @@ export class InvokeScheduler {
             state.active--;
             state.running.delete(job);
             if (background) state.background--;
+            if (backgroundBulk) state.backgroundBulk--;
             if (file) state.files--;
             this.drain(deviceId, state);
           });
@@ -365,11 +382,14 @@ export class InvokeScheduler {
               slowBgChannels.add(runningJob.channel);
             }
           }
-          index = state.jobs.findIndex((job) => job.priority === "background");
-          const pressured = index >= 0 && this.isPressured(state.jobs[index].peerId);
-          const limit = pressured ? 1 : MAX_BACKGROUND_ACTIVE;
-          if (index >= 0 && state.background < limit) {
-            if (pressured) {
+          const canRunBackground = (job: Job) =>
+            job.priority === 'background'
+            && (!job.backgroundBulk || state.backgroundBulk < MAX_BACKGROUND_BULK_ACTIVE)
+            && state.background < (this.isPressured(job.peerId) ? 1 : MAX_BACKGROUND_ACTIVE);
+          index = state.jobs.findIndex(job => !job.backgroundBulk && canRunBackground(job));
+          if (index < 0) index = state.jobs.findIndex(canRunBackground);
+          if (index >= 0) {
+            if (this.isPressured(state.jobs[index].peerId)) {
               const sessionIndex = !state.sessionListPromoted && !state.jobs[index].sessionList
                 ? state.jobs.findIndex(job => job.sessionList) : -1;
               state.sessionListPromoted = sessionIndex >= 0 && ![...state.running].some(job => job.sessionList);
@@ -379,13 +399,13 @@ export class InvokeScheduler {
               const pickedChannel = state.jobs[index].channel;
               if (pickedChannel && (runningBgChannels.get(pickedChannel) ?? 0) >= MAX_BACKGROUND_PER_CHANNEL) {
                 const fairIndex = state.jobs.findIndex((job) =>
-                  job.priority === 'background'
+                  canRunBackground(job)
                   && (!job.channel || (runningBgChannels.get(job.channel) ?? 0) < MAX_BACKGROUND_PER_CHANNEL),
                 );
                 if (fairIndex >= 0) index = fairIndex;
               }
             }
-          } else if (index >= 0 && state.background >= limit) {
+          } else {
             index = state.background === MAX_BACKGROUND_ACTIVE && ![...state.running].some(job => job.sessionList)
               ? state.jobs.findIndex(job => job.sessionList && !this.isPressured(job.peerId))
               : -1;
@@ -397,6 +417,7 @@ export class InvokeScheduler {
             ) {
               index = state.jobs.findIndex((job) =>
                 job.priority === 'background'
+                && (!job.backgroundBulk || state.backgroundBulk < MAX_BACKGROUND_BULK_ACTIVE)
                 && !!job.channel
                 && !this.isPressured(job.peerId)
                 && !slowBgChannels.has(job.channel)

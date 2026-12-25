@@ -578,6 +578,133 @@ it('cancels a waiting detail without opening the spare slot or leaving its timer
   expect(start).not.toHaveBeenCalled();
 });
 
+it('shares the bulk active and queue caps between file ops and remoteAgentBulk across scoped peers while admitting non-bulk foreground work', async () => {
+  const scheduler = new InvokeScheduler();
+  const bulkGate = deferred();
+  const pushGate = deferred();
+  const dispatched: string[] = [];
+  const shareA = providerShareHostPeer('share-a', 'host');
+  const shareB = providerShareHostPeer('share-b', 'host');
+  const active: Promise<unknown>[] = [];
+  try {
+    active.push(scheduler.run('host', 'foreground', 30_000, () => {
+      dispatched.push('file-0');
+      return bulkGate.promise;
+    }, { channel: 'file-browser:remote-op', request: 'file-0' }));
+    for (let i = 0; i < 101; i++) {
+      const peer = i % 2 === 0 ? shareA : shareB;
+      active.push(scheduler.run(peer, 'foreground', 30_000, () => {
+        dispatched.push(`bulk-${i}`);
+        return bulkGate.promise;
+      }, { channel: 'maker:remote-agent:v1', request: `bulk-${i}`, remoteAgentBulk: true }).catch(error => error));
+    }
+    expect(dispatched).toEqual(['file-0', 'bulk-0', 'bulk-1', 'bulk-2', 'bulk-3', 'bulk-4']);
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 6, queued: 96 });
+    await expect(scheduler.run(shareA, 'foreground', 30_000, async () => 'rejected', {
+      channel: 'maker:remote-agent:v1', request: 'bulk-overflow', remoteAgentBulk: true,
+    })).rejects.toMatchObject({ code: 'BACKPRESSURE' });
+
+    const push = scheduler.run(shareB, 'foreground', 30_000, () => {
+      dispatched.push('push');
+      return pushGate.promise;
+    }, { channel: 'maker:remote-agent:v1', request: 'push' });
+    const poll = scheduler.run('host', 'foreground', 30_000, () => {
+      dispatched.push('poll');
+      return pushGate.promise;
+    }, { channel: 'maker:remote-agent:v1', request: 'poll' });
+    expect(dispatched.slice(-2)).toEqual(['push', 'poll']);
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 8, queued: 96 });
+
+    pushGate.resolve();
+    await Promise.all([push, poll]);
+  } finally {
+    scheduler.cancel(shareA, new DeviceLinkError('NOT_CONNECTED', 'stop'));
+    scheduler.cancel(shareB, new DeviceLinkError('NOT_CONNECTED', 'stop'));
+    scheduler.cancel('host', new DeviceLinkError('NOT_CONNECTED', 'stop'));
+    bulkGate.resolve();
+    pushGate.resolve();
+    await Promise.all(active);
+  }
+  expect(scheduler.snapshot('host')).toMatchObject({ active: 0, queued: 0 });
+});
+
+it('bounds background remoteAgentBulk below MAX_BACKGROUND_ACTIVE and prioritizes non-bulk background work under normal and pressured links', async () => {
+  const scheduler = new InvokeScheduler();
+  const bulkGate = deferred();
+  const controlGate = deferred();
+  const dispatched: string[] = [];
+  const active: Promise<unknown>[] = [];
+  try {
+    for (let i = 0; i < 66; i++) {
+      active.push(scheduler.run('host', 'background', 30_000, () => {
+        dispatched.push(`bg-bulk-${i}`);
+        return bulkGate.promise;
+      }, { channel: 'maker:remote-agent:v1', request: `bg-bulk-${i}`, remoteAgentBulk: true }).catch(error => error));
+    }
+    expect(dispatched).toEqual(['bg-bulk-0', 'bg-bulk-1']);
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 2, backgroundActive: 2, queued: 64 });
+    await expect(scheduler.run('host', 'background', 30_000, async () => 'rejected', {
+      channel: 'maker:remote-agent:v1', request: 'bg-bulk-overflow', remoteAgentBulk: true,
+    })).rejects.toMatchObject({ code: 'BACKPRESSURE' });
+
+    const push = scheduler.run('host', 'background', 30_000, () => {
+      dispatched.push('bg-push');
+      return controlGate.promise;
+    }, { channel: 'maker:remote-agent:v1', request: 'bg-push' });
+    const poll = scheduler.run('host', 'background', 30_000, () => {
+      dispatched.push('bg-poll');
+      return controlGate.promise;
+    }, { channel: 'maker:remote-agent:v1', request: 'bg-poll' });
+    const thirdControl = scheduler.run('host', 'background', 30_000, () => {
+      dispatched.push('bg-open');
+      return controlGate.promise;
+    }, { channel: 'maker:remote-agent:v1', request: 'bg-open' });
+    expect(dispatched.slice(-2)).toEqual(['bg-push', 'bg-poll']);
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 4, backgroundActive: 4, queued: 65 });
+
+    controlGate.resolve();
+    await Promise.all([push, poll, thirdControl]);
+    expect(dispatched).toContain('bg-open');
+  } finally {
+    scheduler.cancel('host', new DeviceLinkError('NOT_CONNECTED', 'stop'));
+    bulkGate.resolve();
+    controlGate.resolve();
+    await Promise.all(active);
+  }
+  expect(scheduler.snapshot('host')).toMatchObject({ active: 0, backgroundActive: 0, queued: 0 });
+
+  const pressuredScheduler = new InvokeScheduler(() => true);
+  const firstBulk = deferred();
+  const restGate = deferred();
+  const pressuredOrder: string[] = [];
+  const pressuredPending: Promise<unknown>[] = [];
+  try {
+    pressuredPending.push(pressuredScheduler.run('host', 'background', 30_000, () => {
+      pressuredOrder.push('bulk-0');
+      return firstBulk.promise;
+    }, { channel: 'maker:remote-agent:v1', request: 'bulk-0', remoteAgentBulk: true }));
+    for (let i = 1; i <= 3; i++) {
+      pressuredPending.push(pressuredScheduler.run('host', 'background', 30_000, () => {
+        pressuredOrder.push(`bulk-${i}`);
+        return restGate.promise;
+      }, { channel: 'maker:remote-agent:v1', request: `bulk-${i}`, remoteAgentBulk: true }));
+    }
+    pressuredPending.push(pressuredScheduler.run('host', 'background', 30_000, () => {
+      pressuredOrder.push('push');
+      return restGate.promise;
+    }, { channel: 'maker:remote-agent:v1', request: 'push' }));
+    expect(pressuredOrder).toEqual(['bulk-0']);
+    firstBulk.resolve();
+    await flush();
+    expect(pressuredOrder).toEqual(['bulk-0', 'push']);
+  } finally {
+    firstBulk.resolve();
+    restGate.resolve();
+    await Promise.all(pressuredPending);
+  }
+  expect(pressuredScheduler.snapshot('host')).toMatchObject({ active: 0, backgroundActive: 0, queued: 0 });
+});
+
 it('promotes one waiting session list ahead of queued background refreshes under transport pressure without starving refreshes', async () => {
   vi.useFakeTimers();
   const scheduler = new InvokeScheduler(() => true);

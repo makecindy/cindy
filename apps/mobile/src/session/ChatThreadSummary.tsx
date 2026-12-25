@@ -6,11 +6,10 @@ import { Text } from '@/components/AppText';
 import { fontWeight, lineHeight, radius, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
 import { useMinuteNow } from '@/utils/useMinuteNow';
 
-export function ChatThreadSummary({ avatars, replyCount, lastReplyAt, unreadDot = false, leadingIcon, leadingLabel, leadingTestID, topicExcerpt, pill = false, trailing, onPress, onLongPress, testID, accessibilityHint, compact = false, showEmpty = false }: {
+export function ChatThreadSummary({ avatars, replyCount, lastReplyAt, leadingIcon, leadingLabel, leadingTestID, topicExcerpt, pill = false, trailing, onPress, onLongPress, testID, accessibilityHint, compact = false, showEmpty = false }: {
   avatars: ReactNode[];
   replyCount: number;
   lastReplyAt?: number | null;
-  unreadDot?: boolean;
   leadingIcon?: ReactNode;
   leadingLabel?: string;
   leadingTestID?: string;
@@ -42,7 +41,6 @@ export function ChatThreadSummary({ avatars, replyCount, lastReplyAt, unreadDot 
           ? t('groupChat.thread.replyCount', { count: replyCount }) : t('groupChat.thread.title')}</Text>
       </>
     )}
-    {unreadDot ? <View style={styles.unreadDot} testID={`${testID}.unread`} /> : null}
     {!lastReplyAt ? null : compact
       ? <Text numberOfLines={1} style={[styles.time, styles.detail]}>{formatBotMessageGroupTime(lastReplyAt, i18n.language)}</Text>
       : <ThreadReplyAge lastReplyAt={lastReplyAt} style={[styles.time, styles.detail]} />}
@@ -83,7 +81,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   overlap: { marginLeft: -spacing.xs },
   count: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular, color: colors.textPrimary, flexShrink: 0 },
   compactCount: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
-  unreadDot: { width: 6, height: 6, borderRadius: radius.pill, backgroundColor: colors.botUnread },
   time: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular, color: colors.textTertiary },
   detail: { flexShrink: 1, minWidth: 0 },
 });
