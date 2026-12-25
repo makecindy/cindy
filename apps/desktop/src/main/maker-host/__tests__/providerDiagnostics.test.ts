@@ -2003,6 +2003,27 @@ describe('automatic Pi protocol connection test', () => {
   });
 
   it.each([
+    ['https://open.bigmodel.cn/api/paas/v4', undefined, 'QUOTA_EXCEEDED'],
+    ['https://open.bigmodel.cn/api/paas/v4', 'https://relay.example/api/chat/completions', 'RATE_LIMITED'],
+    ['https://relay.example/v1', undefined, 'RATE_LIMITED'],
+  ] as const)('classifies business code 1113 from automatic protocol probe on %s (final %s) as %s', async (baseUrl, finalUrl, code) => {
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      const response = new Response(
+        JSON.stringify({ error: { code: '1113', message: 'fixture' } }), { status: 429 },
+      );
+      if (finalUrl) Object.defineProperty(response, 'url', { value: finalUrl });
+      return response;
+    });
+    const result = await testProviderConnection({
+      kind: 'adhoc',
+      requestId: 'zhipu-quota-probe',
+      spec: { ...spec, baseUrl },
+    }, fetcher);
+    expect(result).toMatchObject({ ok: false, decision: 'blocked', code });
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it.each([
     () => new Response('not found', { status: 404 }),
     () => new Response('unexpected stream_options parameter', { status: 400 }),
     () => new Response('<html>login</html>', { headers: { 'content-type': 'text/html' } }),
