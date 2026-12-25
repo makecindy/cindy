@@ -1,5 +1,5 @@
 import { createIpcError } from '../../shared/ipc-errors.js';
-import { createLogger, type Logger } from '../logger.js';
+import type { Logger } from '../logger.js';
 
 export const PLUGIN_RETIREMENT_TIMEOUT_MS = 15_000;
 export const PLUGIN_LIFECYCLE_INVALIDATED = 'PLUGIN_LIFECYCLE_INVALIDATED';
@@ -36,10 +36,8 @@ export interface PluginRetirementDeps {
   scopeOwner?(): string | null;
   timeoutMs?: number;
   onFailed?(id: string): void;
-  log?: Pick<Logger, 'warn'>;
+  log: Pick<Logger, 'warn'>;
 }
-
-const defaultLog = createLogger('plugin-lifecycle');
 
 export class PluginRetirement {
   private readonly runs = new Map<string, Run>();
@@ -47,7 +45,7 @@ export class PluginRetirement {
   private readonly log: Pick<Logger, 'warn'>;
 
   constructor(private readonly deps: PluginRetirementDeps) {
-    this.log = deps.log ?? defaultLog;
+    this.log = deps.log;
   }
 
   holdAdmission(id: string): () => void {

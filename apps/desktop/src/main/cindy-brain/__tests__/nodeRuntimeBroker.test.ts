@@ -3849,7 +3849,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
   });
 
   it.each(['retiring', 'unknown'] as const)('reports %s admission as stopped before allocating harness resources', async state => {
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'anonymous', revision: 'r1' }),
       invalidate() {}, revoke: async () => { if (state === 'unknown') throw new Error('revocation failed'); } });
     gate.admit('node-ghost');
     const operation = gate.begin('node-ghost');
@@ -3981,6 +3981,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       const { broker, spawned } = setupHarness(ghost, stage !== 'starting');
       let now = 1_000_000;
       const gate = new PluginRetirement({
+        log: { warn() {} },
         identity: () => ({ owner: 'anonymous', revision: 'r1' }),
         invalidate() {},
         revoke: async id => { runtime.stop(id); await broker.stopAndWait(id); },
@@ -4039,7 +4040,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost,
       startBlockedReason: id => gate.admit(id), prepareLocalHarnessProxy: () => prepared,
       spawnChildProcess: spawn });
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'anonymous', revision: 'r1' }),
       invalidate() {}, revoke: id => broker.stopAndWait(id) });
     try {
       const starting = broker.spawnHarness('node-ghost', 'dsh');
@@ -4053,7 +4054,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
 
   it('retirement waits for the real broker stop path and an accepted host operation together', async () => {
     const { broker, spawned } = setupHarness(harnessGhost());
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'anonymous', revision: 'r1' }),
       invalidate() {}, revoke: id => broker.stopAndWait(id, 'plugin-update') });
     gate.admit('node-ghost');
     try {
@@ -4077,7 +4078,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       const id = 'node-ghost';
       let identity = { owner: 'account', revision: 'approved' };
       let enabled = true;
-      const gate: PluginRetirement = new PluginRetirement({ identity: () => identity, invalidate() {},
+      const gate: PluginRetirement = new PluginRetirement({ log: { warn() {} }, identity: () => identity, invalidate() {},
         revoke: (key, reason, wait) => broker.stopAndWait(key, reason, wait) });
       const { broker, spawned } = setupHarness(harnessGhost(), true, key => gate.admit(key));
       await broker.spawnHarness(id, 'dsh');
@@ -4149,7 +4150,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
           queueMicrotask(() => child.emit('message', { type: 'ready' }));
           return proc;
         } });
-      const gate = new PluginRetirement({ identity: () => ({ owner: 'test', revision: 'r1' }), invalidate() {},
+      const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'test', revision: 'r1' }), invalidate() {},
         revoke: (id, reason, wait) => broker.stopAndWait(id, reason, wait) });
       const id = 'node-ghost';
       const resume = vi.fn();
