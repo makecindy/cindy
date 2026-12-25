@@ -2666,6 +2666,43 @@ describe('AcpSession stop and failure', () => {
     await session.close();
   });
 
+  it('reports the measured overflow input and limit instead of the last plugin reading', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'read the PDFs' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'usage_update', used: 910_000, size: 1_048_576 });
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(inputOverflow), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    expect(events.at(-1)?.data).toMatchObject({
+      reason: 'context-overflow',
+      contextSnapshot: { contextTokens: 1_110_505, contextWindow: 1_048_576 },
+    });
+    await expect(session.getContextUsage()).resolves.toMatchObject({
+      totalTokens: 1_110_505, maxTokens: 1_048_576,
+    });
+    await session.close();
+  });
+
+  it.each([
+    [inputOverflow, { contextTokens: 1_110_505, contextWindow: 1_048_576 }],
+    ['The input token count exceeds the maximum number of tokens allowed (1048576).', { contextTokens: 1_048_576, contextWindow: 1_048_576 }],
+  ])('records the overflow context reading on the terminal error: %s', async (message, contextSnapshot) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    expect(events.at(-1)?.data).toMatchObject({
+      isTerminal: true, reason: 'context-overflow', contextSnapshot,
+    });
+    await expect(session.getContextUsage()).resolves.toMatchObject({
+      totalTokens: contextSnapshot.contextTokens, maxTokens: contextSnapshot.contextWindow,
+    });
+    await session.close();
+  });
+
   const unreadableMedia = 'INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
 
   it.each([
