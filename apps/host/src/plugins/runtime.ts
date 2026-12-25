@@ -1186,6 +1186,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   });
   refreshRuntimePluginDefaults();
   class HostGhostPipeDispatcher extends GhostPipeDispatcher {
+    readonly isSessionCardActionBusy?: (sessionId: string) => boolean = cardDelivery.sessionBusy;
     override async callGhostTool(request: Parameters<GhostPipeDispatcher['callGhostTool']>[0]) {
       if (options.maintenance?.closed) {
         return { ok: false as const, errorCode: 'PRECONDITION_FAILED', message: maintenanceRetryMessage };
