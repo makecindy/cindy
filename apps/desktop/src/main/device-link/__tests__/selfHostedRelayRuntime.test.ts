@@ -9,6 +9,7 @@ import { resetClientEndpointsForTest } from '../../clientEndpointsService.js';
 import { TEST_CLIENT_ENDPOINTS } from '../../../test/vitest/clientEndpointsFixture.js';
 
 const h = vi.hoisted(() => ({
+  save: vi.fn(),
   owner: 'account-a',
   generation: 0,
   boundaryPending: false,
@@ -62,6 +63,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({
   app: { on: vi.fn(), getVersion: () => 'test' },
+  dialog: { showSaveDialog: h.save },
   ipcMain: {
     handle: (key: string, fn: never) => h.handlers.set(key, fn),
     removeHandler: (key: string) => h.handlers.delete(key),
@@ -2290,7 +2292,69 @@ it('a re-registered Desktop never revives listeners, retries or a return watch f
 });
 
 const RELAY_ID = '6f1c2a4e-8b3d-4c5e-9f60-718293a4b5c6';
+const exportRequest = { type: 'export-agent-net-bootstrap', relayId: RELAY_ID } as const;
+
+function exportFixture() {
+  const ownerPublicKey = relayPublicKeyOf(nodeRelayAuthCrypto, 'A'.repeat(43))!;
+  h.config.get(h.owner)!.deployments.push({
+    relayId: RELAY_ID, ownerPublicKey, name: 'Selected', complete: true, sshHostId: 'test-server',
+    baseUrl: 'https://relay.example.org', address: 'relay.example.org', deployedAt: new Date().toISOString(), relayVersion: '1',
+  });
+  h.save.mockResolvedValue({ canceled: false, filePath: 'selected.json' });
+  const networkId = 'private:' + RELAY_ID;
+  const ownerCertificate = { v: 2, role: 'owner', networkId, subject: h.owner, deviceId: 'test-device',
+    signingKey: 'sign', transportKey: 'transport', issuedAt: 1, expiresAt: 2, serial: 'serial', signature: 'sig' } as const;
+  const bootstrap = { networkId, name: 'Selected', rootPublicKey: ownerPublicKey, ownerCertificate };
+  const extra = { ...bootstrap, seed: 'secret', ownerCertificate: { ...ownerCertificate, signingPrivateKey: 'secret' } };
+  vi.mocked(ensureOwnerAgentNetBootstrap).mockReturnValue(extra);
+  return bootstrap;
+}
+
+it('exports only public bootstrap fields for the selected deployment without deploying or switching', async () => {
+  const expected = exportFixture();
+  for (let i = 0; i < 2; i++) {
+    expect((await command(exportRequest)).error).toBeUndefined();
+    expect(JSON.parse(h.files.get('selected.json')!)).toEqual(expected);
+  }
+  expect(ensureOwnerAgentNetBootstrap).toHaveBeenCalledWith(RELAY_ID, 'Selected');
+  expect(h.save).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: 'agent-net-bootstrap.json' }));
+  expect(h.deploy).not.toHaveBeenCalled();
+  expect(h.restart).not.toHaveBeenCalled();
+  expect(h.write).not.toHaveBeenCalled();
+});
+
+it('cancels bootstrap export before initializing any identity', async () => {
+  exportFixture();
+  h.save.mockResolvedValueOnce({ canceled: true });
+  expect((await command(exportRequest)).error).toBeUndefined();
+  expect(ensureOwnerAgentNetBootstrap).not.toHaveBeenCalled();
+  expect(h.files.has('selected.json')).toBe(false);
+});
+
+it('rejects missing owner credentials and a replaced deployment key after choosing the file', async () => {
+  exportFixture();
+  h.secrets.set(RELAY_ID, { credential: '', seed: 'A'.repeat(43) });
+  expect((await command(exportRequest)).error).toBe('NOT_OWNER');
+  expect(h.save).not.toHaveBeenCalled();
+  h.secrets.delete(RELAY_ID);
+  h.save.mockImplementationOnce(async () => {
+    h.secrets.set(RELAY_ID, { credential: 'other', seed: 'Q'.repeat(43) });
+    return { canceled: false, filePath: 'selected.json' };
+  });
+  expect((await command(exportRequest)).error).toBe('NOT_OWNER');
+  expect(ensureOwnerAgentNetBootstrap).not.toHaveBeenCalled();
+  expect(h.files.has('selected.json')).toBe(false);
+});
+
+it('does not save when the original bootstrap identity fails validation', async () => {
+  exportFixture();
+  vi.mocked(ensureOwnerAgentNetBootstrap).mockImplementationOnce(() => { throw new Error('AGENT_NET_IDENTITY_MISMATCH'); });
+  expect((await command(exportRequest)).error).toBe('NOT_OWNER');
+  expect(h.files.has('selected.json')).toBe(false);
+});
+
 const EVERY_RELAY_COMMAND: SelfHostedRelayCommand[] = [
+  exportRequest,
   { type: 'state' },
   { type: 'refresh-account-relays' },
   { type: 'deployment-status', relayId: RELAY_ID },
@@ -2318,7 +2382,7 @@ const EVERY_RELAY_COMMAND: SelfHostedRelayCommand[] = [
   { type: 'use-official' },
   { type: 'disable-host' },
 ] as SelfHostedRelayCommand[];
-const DESKTOP_READS = new Set(['state', 'refresh-account-relays', 'deployment-status']);
+const DESKTOP_READS = new Set(['state', 'refresh-account-relays', 'deployment-status', 'export-agent-net-bootstrap']);
 
 async function everyRelayCommand(clientMode: boolean) {
   // reset-modules: each pass starts a fresh Desktop process, standalone or attached to a Host, so neither inherits the other's relay
@@ -2434,11 +2498,11 @@ async function everyRelayCommand(clientMode: boolean) {
   }
 }
 
-it('in client mode all 26 relay commands still reach Desktop through the real proxy registration with the same results, Host answers only state while it holds the relay, and every other command takes it back first', async () => {
+it('in client mode all 27 relay commands still reach Desktop through the real proxy registration with the same results, Host answers only state while it holds the relay, and every other command takes it back first', async () => {
   const standalone = await everyRelayCommand(false);
   const client = await everyRelayCommand(true);
   expect(EVERY_RELAY_COMMAND.map(sample => sample.type).sort()).toEqual([...new Set(EVERY_RELAY_COMMAND.map(sample => sample.type))].sort());
-  expect(EVERY_RELAY_COMMAND).toHaveLength(26);
+  expect(EVERY_RELAY_COMMAND).toHaveLength(27);
   expect(client.routed).not.toContain('self-hosted-relay:command');
   expect(client.routed).not.toContain('self-hosted-relay:handover');
   expect(client.outcomes.map(({ type, outcome }) => ({ type, outcome })))

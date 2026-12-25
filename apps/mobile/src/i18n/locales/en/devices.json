@@ -1045,6 +1045,13 @@
     "child": {
       "openA11y": "Open automation session {{title}}"
     },
+    "earlierTasks": {
+      "load": "Load earlier sessions",
+      "loading": "Loading earlier sessions…",
+      "retry": "Couldn't load sessions. Tap to retry",
+      "update": "If you need to load earlier sessions, update Cindy on your computer.",
+      "moreOnDevice": "There are earlier sessions on this computer."
+    },
     "viewAllRuns": "View all {{count}} runs"
   },
   "companions": {

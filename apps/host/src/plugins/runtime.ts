@@ -1241,7 +1241,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       const response = await node.handleRequest(ghostId, {
         type: 'node-request', method, params, ...timing,
       });
-      return response.ok && current() ? response.result : null;
+      if (!current()) return null;
+      if (response.ok) return response.result;
+      if (method === 'accountLogin' && response.errorCode === 'TIMEOUT') return { ok: false, error: 'timeout' };
+      return null;
     },
     accountRoot: (ghostId, harnessId) => (current() ? pluginEngineAccountRoot(ghostId, harnessId) : null),
     ownerScopeKey: activeOwnerScopeKey,
