@@ -83,6 +83,12 @@ verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 
 When starting a local task on desktop, Cindy remembers the model you choose. If the saved model is unavailable, choose another available model below the input box to update the default for future tasks. When selecting a model from Recent, its historical reasoning effort applies only to the current task.
 
+### Choose where desktop engines are stored
+
+Before the first download, you can choose a shared folder for Claude Code and Codex or keep the default. To change or reset it later, open **Settings → About** and restart the app after making your choice. Existing files stay in place. Missing engines download again in the selected folder.
+
+If the app can’t verify the custom folder or engine file, the task won’t start. If the drive is disconnected or the folder has been replaced, reconnect the original drive or choose a new empty folder in **Settings → About**, then restart the app.
+
 ### Choose when to create a separate copy
 
 When you turn on a separate copy on desktop or mobile, Cindy defaults to **On demand** if the computer and engine support it. To prepare the copy up front, select **Immediately** in the branch menu. On a phone, this menu is called **Branch and workspace**.
@@ -154,6 +160,12 @@ If Claude Code says the current sign-in can’t resume the session, switch back 
 ## Compact a plugin engine’s context
 
 For an idle plugin-engine (ACP) task that uses a shared model or an engine running on another computer, click the context ring or type `/compact` on desktop. The engine compacts the original session when it supports the command. Leave out any extra instructions.
+
+## Merge task commits locally
+
+In desktop branch review for a local worktree task, select a local target independently of the comparison branch. Preview the commit and file counts, then confirm the fast-forward. Uncommitted edits stay in the task. Nothing is pushed and the worktree is retained.
+
+If the target has pending edits or a Git operation in progress, handle those first and preview again. Diverged branches require a manual merge or rebase.
 
 ## Restore an archived task’s worktree
 

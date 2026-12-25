@@ -768,6 +768,9 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       h.emit({ type: 'text', data: { text: result, isFinal: true, isFullText: true }, source: 'claude-code' });
       h.emit({ type: 'done', data: { status: 'success' }, source: 'claude-code' });
       expect((await fire).resultText).toBe(stop ? undefined : result);
+      const prompt = enqueueLast(queue).text;
+      expect(prompt.includes('Reply with exactly NO_REPLY')).toBe(group);
+      expect(prompt.includes('NO_REPLY would appear in chat')).toBe(!group);
       expect(finishFeishu).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
       if (group) expect(finishCindy).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
       else expect(beginCindy).not.toHaveBeenCalled();
@@ -2856,6 +2859,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       expect(req.text).toContain('firedAtUtc: 2023-11-14T22:13:20.100Z');
       expect(req.text).toContain('firedAtInScheduleTimezone: 2023-11-15T06:13:20[Asia/Hong_Kong]');
       expect(req.text).toContain('[Silent scheduled run]');
+      expect(req.text.includes('briefly state what you checked and what you found')).toBe(source === 'user');
+      expect(req.text.includes('NO_REPLY would appear in chat')).toBe(source === 'user');
       expect(req.inheritTargetPlanMode).toBe(true);
       expect(req.persistedContent).toContain('PR #971 heartbeat prompt');
       expect(req.persistedContent).toBe(

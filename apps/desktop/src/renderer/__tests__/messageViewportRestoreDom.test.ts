@@ -306,7 +306,8 @@ describe('MessageStream follow-latest lifecycle', () => {
 
   function mountStream(sessionId: string, focusMessageClientId?: string,
     initialReadSource?: makerChatModule.HistoryReadSource, initialMessages = [recent],
-    searchProps: Pick<React.ComponentProps<typeof MessageStream>, 'readingLocation' | 'onResumeTimeline' | 'onExitReadingLocation' | 'historyVisibleAfter'> = {},
+    searchProps: Pick<React.ComponentProps<typeof MessageStream>, 'readingLocation' | 'onResumeTimeline' | 'onLoadFollowingMessages' | 'onExitReadingLocation' | 'historyVisibleAfter'
+      | 'historyCleared' | 'isLoadingMore' | 'hasMoreMessages' | 'historyWindowHasIsland' | 'onLoadMore'> = {},
     retainInActivity = false) {
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
@@ -387,6 +388,46 @@ describe('MessageStream follow-latest lifecycle', () => {
       throw error;
     }
   }
+
+  it('lets an upward gesture retry after the top scroll request rejects', async () => {
+    let attempts = 0;
+    const onLoadMore = async () => {
+      if (++attempts === 1) throw new Error('temporary failure');
+      return true;
+    };
+    const view = mountStream('retry-top', undefined, 'raw', [recent], { hasMoreMessages: true, onLoadMore });
+    try {
+      view.viewport.scrollTop = 0;
+      await act(async () => { view.viewport.dispatchEvent(new Event('scroll')); });
+      expect(attempts).toBe(1);
+      await act(async () => { view.viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 })); });
+      expect(attempts).toBe(2);
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it('only shows the clear marker at the beginning of the loaded timeline', () => {
+    const paging = { historyCleared: true, hasMoreMessages: false, isLoadingMore: false, historyWindowHasIsland: false };
+    const view = mountStream('clear-marker', undefined, 'raw', [recent], paging);
+    try {
+      const marker = () => view.viewport.querySelector(':scope > div > [role="status"]');
+      expect(marker()).not.toBeNull();
+      for (const flag of ['hasMoreMessages', 'isLoadingMore', 'historyWindowHasIsland'] as const) {
+        paging[flag] = true;
+        act(() => view.renderStream([recent]));
+        expect(marker(), flag).toBeNull();
+        paging[flag] = false;
+      }
+      act(() => view.renderStream([older, recent]));
+      expect(marker()).not.toBeNull();
+      paging.historyCleared = false;
+      act(() => view.renderStream([older, recent]));
+      expect(marker()).toBeNull();
+    } finally {
+      view.dispose();
+    }
+  });
 
   function hardwareRig(sessionId: string, initialMessages = [older, recent], onLocateNavTarget?: () => Promise<void>) {
     let now = 0;
@@ -729,9 +770,11 @@ describe('MessageStream follow-latest lifecycle', () => {
     if (!section) throw new Error('Missing projected section');
     const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
     const resume = vi.fn(async () => {});
+    const loadFollowing = vi.fn(async () => 'failed' as const);
     const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockReturnValue(() => {});
     const mounted = mountStream('search-reading-window', target.clientId, 'outline', [latest], {
       readingLocation: { tail, section }, onResumeTimeline: resume, historyVisibleAfter: 34,
+      onLoadFollowingMessages: loadFollowing,
     });
     try {
       const exact = mounted.viewport.querySelector('[data-message-client-id="18454-client-0034"]');
@@ -739,14 +782,138 @@ describe('MessageStream follow-latest lifecycle', () => {
       expect(focus.mock.calls.at(-1)?.[0].getTarget()).toBe(exact);
       expect(mounted.viewport.querySelector('[data-message-client-id="before-promotion"]')).toBeNull();
       expect(mounted.viewport.querySelector('[data-message-client-id="recent"]')).toBeNull();
-      const gap = mounted.viewport.querySelector('[data-history-gap] button');
-      expect(gap).not.toBeNull();
-      await act(async () => { fireEvent.click(gap!); });
-      expect(resume).toHaveBeenCalledWith(target);
+      const gapButtons = () => [...mounted.viewport.querySelectorAll('[data-history-gap] button')];
+      expect(gapButtons()).toHaveLength(1);
+      expect(loadFollowing).not.toHaveBeenCalled();
+      mounted.viewport.scrollTop = mounted.viewport.scrollHeight;
+      await act(async () => { fireEvent.wheel(mounted.viewport, { deltaY: 100 }); });
+      expect(loadFollowing).toHaveBeenCalledOnce();
+      expect(gapButtons()).toHaveLength(2);
+      await act(async () => { fireEvent.click(gapButtons()[0]); });
+      expect(loadFollowing).toHaveBeenCalledTimes(2);
+      expect(resume).not.toHaveBeenCalled();
+      await act(async () => { fireEvent.click(gapButtons()[1]); });
+      expect(resume).toHaveBeenCalledOnce();
     } finally {
       mounted.dispose();
       history.mockRestore();
       focus.mockRestore();
+    }
+  });
+
+  it('keeps the reader where they scrolled when following messages are appended to a reading section', async () => {
+    const rows = Array.from({ length: 16 }, (_, index): HistoryChatMessage => ({
+      id: `row-${index}`, clientId: `section-${index}`, role: 'user', content: `Question ${index}`,
+      createdAt: new Date(index + 1).toISOString(),
+    }));
+    const tail = new HistoryViewController<HistoryChatMessage>({
+      page: async before => ({
+        version: 1, nextCursor: null, hasMore: false,
+        items: projectHistoryView(before === 'first' ? rows.slice(0, 8) : before === 'next' ? rows.slice(6) : [], false, true),
+      }),
+      details: vi.fn(), expanded: vi.fn(),
+    });
+    await tail.refresh();
+    const section = await tail.openReadingWindow('first', row => row.id === 'row-2', () => true);
+    if (!section) throw new Error('Missing projected section');
+    const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+    let finishFocus: (() => void) | undefined;
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockImplementation(options => {
+      finishFocus = options.onFinish;
+      return () => {};
+    });
+    let viewport: HTMLElement | undefined;
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    const rowTop = (element: HTMLElement) => {
+      const owner = element.closest<HTMLElement>('[data-message-client-id]');
+      const index = Number(owner?.dataset.messageClientId?.split('-')[1]);
+      return Number.isFinite(index) ? index * 200 : undefined;
+    };
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      const top = rowTop(this);
+      return top === undefined ? originalRect.call(this) : new DOMRect(0, top - (viewport?.scrollTop ?? 0), 600, 200);
+    };
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      const top = rowTop(this);
+      if (viewport && top !== undefined) viewport.scrollTop = top;
+    };
+    const mounted = mountStream('reading-append-position', 'section-2', 'outline', [], {
+      readingLocation: { tail, section }, onResumeTimeline: vi.fn(async () => {}),
+    });
+    viewport = mounted.viewport;
+    const frames = async () => {
+      for (let index = 0; index < 12; index++) {
+        await act(async () => { await new Promise(resolve => requestAnimationFrame(() => resolve(undefined))); });
+      }
+    };
+    try {
+      await act(async () => { finishFocus?.(); });
+      await frames();
+      expect(mounted.viewport.scrollTop).toBe(300);
+      await act(async () => {
+        mounted.viewport.scrollTop = 1000;
+        fireEvent.wheel(mounted.viewport, { deltaY: 600 });
+        fireEvent.scroll(mounted.viewport);
+      });
+      await act(async () => { expect(await section.appendFollowingPage('next', () => true)).toBe(true); });
+      mounted.notifyResize();
+      await frames();
+      expect(mounted.viewport.querySelector('[data-message-client-id="section-15"]')).not.toBeNull();
+      expect(mounted.viewport.scrollTop).toBe(1000);
+    } finally {
+      mounted.dispose();
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      history.mockRestore();
+      focus.mockRestore();
+    }
+  });
+
+  it('does not treat leaving a reading section as a reveal that jumps to the latest messages', async () => {
+    const sessionId = 'reading-section-join-keeps-viewport';
+    const rows = Array.from({ length: 16 }, (_, index): HistoryChatMessage => ({
+      id: `join-${index}`, clientId: `section-${index}`, role: 'user', content: `Question ${index}`,
+      createdAt: new Date(index + 1).toISOString(),
+    }));
+    const tail = new HistoryViewController<HistoryChatMessage>({
+      page: async before => ({
+        version: 1, nextCursor: null, hasMore: false,
+        items: projectHistoryView(before === 'first' ? rows.slice(0, 8) : [], false, true),
+      }),
+      details: vi.fn(), expanded: vi.fn(),
+    });
+    await tail.refresh();
+    const section = await tail.openReadingWindow('first', row => row.id === 'join-2', () => true);
+    if (!section) throw new Error('Missing projected section');
+    const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null, viewportTopKey: 'msg-section-7', offset: 0, isNearBottom: true,
+    });
+    const searchProps: Parameters<typeof mountStream>[4] = {
+      readingLocation: { tail, section }, onResumeTimeline: vi.fn(async () => {}),
+    };
+    const mounted = mountStream(sessionId, undefined, 'outline', [], searchProps);
+    const frames = async () => {
+      for (let index = 0; index < 6; index++) {
+        await act(async () => { await new Promise(resolve => requestAnimationFrame(() => resolve(undefined))); });
+      }
+    };
+    try {
+      await frames();
+      await act(async () => {
+        fireEvent.wheel(mounted.viewport, { deltaY: -600 });
+        mounted.viewport.scrollTop = 600;
+        fireEvent.scroll(mounted.viewport);
+      });
+      await frames();
+      searchProps!.readingLocation = null;
+      await act(async () => { mounted.renderStream(rows.map(({ id: _id, ...row }) => row), 'raw'); });
+      await frames();
+      expect(mounted.viewport.scrollTop).toBe(600);
+    } finally {
+      mounted.dispose();
+      history.mockRestore();
     }
   });
 

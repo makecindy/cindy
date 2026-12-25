@@ -3,6 +3,7 @@ import {
   buildMessageRenderItems,
   extractTodosFromSourceMessage,
   formatDuration,
+  isRunningAgentTaskItem,
   isSteerUserRow,
   type MessageRenderAgentTaskItem,
   type MessageRenderItem,
@@ -114,6 +115,11 @@ export function buildMobileMessageRenderItems(
     : buildMessageRenderItems(normalized, options, taskUpdates);
   return items.filter(item => !isHiddenSyntheticTriggerItem(item)
     || (options.keepHiddenTurnBoundaries && isHiddenTurnBoundary(item)));
+}
+
+export function countRunningAgentTasks(items: readonly MobileWorkChildItem[]): number {
+  return items.reduce((count, item) => count
+    + (item.type === 'work_group' ? countRunningAgentTasks(item.children) : isRunningAgentTaskItem(item) ? 1 : 0), 0);
 }
 
 export function isHiddenSyntheticTriggerItem(item: MobileMessageRenderItem): boolean {

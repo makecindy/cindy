@@ -437,6 +437,22 @@ describe('Ollama failure reasons across list refreshes', () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the failure reason on a paused manual download', async () => {
+    const attempt = deferred<{ ok: boolean }>();
+    pull.mockReturnValueOnce(attempt.promise);
+    await mount();
+    const input = document.getElementById('ollama-manual-download')!;
+    fireEvent.change(input, { target: { value: 'custom:7b' } });
+    const buttons = screen.getAllByText(downloadLabel);
+    fireEvent.click(buttons[buttons.length - 1]!);
+    act(() => onProgress({ ...at(40), name: 'custom:7b' }));
+    await act(async () => attempt.reject(new Error('no space left on device')));
+    list.mockResolvedValue(snapshot([{ ...at(30, 'paused'), name: 'custom:7b' }]));
+    await act(async () => onCatalog());
+    expect(screen.getByText(diskFull)).toBeTruthy();
+    expect(resume()).toBeTruthy();
+  });
+
   it('leaves an ordinary pause without a failure reason', async () => {
     await mount();
     await refreshWith(at(30, 'paused'));

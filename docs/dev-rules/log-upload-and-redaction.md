@@ -46,6 +46,13 @@
 
 新增事件沿用原有开关、同意状态、账号隔离、脱敏及重试机制。同一错误码每分钟最多记录一次。事件只带受控码、固定说明和数值或状态摘要，排查时不补传聊天正文、设备名、文件名和媒体地址。
 
+手机的 `sync phase failed` 先看 `reason`，外层错误码会把多种原因并在一起：`SYNC_FAILED` 可能是 `SYNC_NOT_FOUND`（电脑上没有这个任务）、`SYNC_UNRESPONSIVE` 等，只有 `reason` 也是 `SYNC_FAILED` 才是未识别的错误。这类事件按错误码、阶段和 `reason` 的组合限频，通常每种组合每分钟最多一条；限频表只保留最近记录的 32 种组合，超出后最早的会被淘汰，同一分钟内可能再记一次。原因分得更细后，条数也会变，不能直接和旧版本比。外层为 `SYNC_CHANNEL_NOT_ALLOWED` 时，`reason` 只按固定文案区分来源：
+
+- `SYNC_ENCRYPTION_REQUIRED`：电脑要求使用加密连接，拒绝了从旧连接发来的请求；不代表加密连接已经建好。
+- `SYNC_UNTRUSTED_TRANSPORT`：建链时，手机未能核实电脑回执里的连接方式证明。
+- `SYNC_TRANSPORT_DISABLED`：手机当前的连接设置不允许使用这条连接，或发送时账号、线路已切换。
+- `SYNC_CHANNEL_NOT_ALLOWED`：没有细分的拒绝，包括电脑不支持该操作，以及文案对不上的情况。
+
 ### 排查 Android 进程退出
 
 在 `cindy-diag-event` 查 `NATIVE_*`，解析 `msg`。同一退出用 `meta.code` 关联手动 `cindy-client-log` 里的 `exitId`。这是单次退出标识，不能据此识别反馈人。用事件 `ts` 判断退出时间，上传批次、客户端会话和版本可能来自后一次启动。

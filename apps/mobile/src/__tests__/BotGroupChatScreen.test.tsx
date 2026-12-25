@@ -285,6 +285,12 @@ vi.mock('expo-router', () => {
       Button: ({ children, accessibilityLabel, onPress, disabled, selected }: any) => el('button', {
         'aria-label': accessibilityLabel, 'aria-pressed': selected, disabled, onClick: onPress,
       }, children),
+      Menu: ({ children, title, icon, disabled }: any) => el('div', {
+        'data-testid': `nativeToolbar.menu.${icon ?? 'menu'}`, 'aria-label': title, 'data-disabled': String(!!disabled),
+      }, children),
+      MenuAction: ({ children, onPress, disabled, icon }: any) => el('button', {
+        'data-testid': `nativeToolbar.action.${icon ?? 'item'}`, disabled, onClick: onPress,
+      }, children),
     }),
   },
   useRouter: () => router,
@@ -309,7 +315,7 @@ vi.mock('react-i18next', async (importOriginal) => {
 vi.mock('expo-crypto', () => ({ randomUUID: () => `uuid-${++h.uuid}` }));
 vi.mock('lucide-react-native', () => Object.fromEntries(
   ['Copy', 'Share', 'ArrowUpRight', 'CornerDownRight', 'Circle', 'CircleDot', 'GitPullRequest', 'Bell', 'BellRing', 'ChevronLeft', 'MessagesSquare', 'MessageSquare', 'Search', 'Settings2', 'Plus', 'Square', 'Users', 'X', 'Check', 'CircleAlert', 'CircleCheck', 'CircleDashed', 'FileText', 'Info', 'Sparkles', 'Folder', 'Camera', 'Image',
-    'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff', 'Trash2', 'Lock', 'Unlock']
+    'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'MoreHorizontal', 'Pencil', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff', 'Trash2', 'Lock', 'Unlock']
     .map((name) => [name, () => null]),
 ));
 vi.mock('@/theme', async () => {
@@ -369,6 +375,17 @@ vi.mock('@/components/MobilePrimitives', () => ({
     'data-testid': action.testID, 'aria-label': action.accessibilityLabel ?? action.label, 'aria-busy': action.busy ? 'true' : undefined,
     disabled: action.disabled || action.busy || !action.onPress, onClick: action.onPress,
   }, action.label),
+  MainWindowActionGroup: ({ cancelAction, primaryActions, testID }: any) => el('div', { 'data-testid': testID },
+    cancelAction ? el('button', {
+      'data-testid': cancelAction.testID, 'aria-label': cancelAction.accessibilityLabel ?? cancelAction.label,
+      disabled: cancelAction.disabled || cancelAction.busy || !cancelAction.onPress, onClick: cancelAction.onPress,
+    }, cancelAction.label) : null,
+    ...(primaryActions ?? []).map((action: any, idx: number) => el('button', {
+      key: action.testID ?? idx, 'data-testid': action.testID, 'aria-label': action.accessibilityLabel ?? action.label,
+      'aria-busy': action.busy ? 'true' : undefined,
+      disabled: action.disabled || action.busy || !action.onPress, onClick: action.onPress,
+    }, action.label)),
+  ),
   MainWindowOptionButton: ({ label, onPress, selected, disabled, testID }: any) => el('button',
     { 'data-testid': testID, 'aria-pressed': selected, disabled, onClick: onPress }, label),
   MainWindowRowButton: ({ children, disabled, onPress, testID }: any) => el('button', { 'data-testid': testID, disabled, onClick: onPress }, children),
@@ -433,7 +450,8 @@ vi.mock('react-native-reanimated', async () => {
 vi.mock('@/platform/gestureHandler', () => {
   const gesture = () => { const chain: any = new Proxy({}, { get: () => () => chain }); return chain; };
   return { Gesture: { Pan: gesture, Native: gesture, Manual: gesture },
-    GestureDetector: ({ children }: any) => children };
+    GestureDetector: ({ children }: any) => children,
+    GestureHandlerRootView: ({ children }: any) => el('div', null, children) };
 });
 vi.mock('@/session/useMobileKeyboardState', () => ({ useMobileKeyboardState: () => ({ visible: h.keyboardVisible, height: h.keyboardHeight, transition: { current: null } }) }));
 vi.mock('@/session/ComposerDockKeyboardFollow', () => ({ DockKeyboardBottomSpacer: (props: any) => { h.spacer = props; return null; } }));
@@ -1320,6 +1338,22 @@ describe('group timeline', () => {
     anchor.measureInWindow = (callback: any) => callback(54, 320, 320, 60);
     await openTopicMenu(messageId);
     const placement = byId('botGroup.thread.context.' + messageId)!.parentElement!.parentElement!.style;
+    expect(placement.paddingLeft).toBe(`${54}px`);
+    expect(placement.paddingRight).toBe(`${spacing.lg}px`);
+  });
+
+  it('aligns a self-authored topic card long-press menu with its measured anchor instead of the pane right edge', async () => {
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    h.chat.server = true;
+    h.chat.react = vi.fn(async () => {});
+    await render(group({ serverBacked: true, chatMode: 'topic', supportsTopicMode: true, topicPostPermission: 'all', openPlan: null, messages: [
+      message(messageId, 1, { authorKind: 'user', isSelf: true, authorBotId: 'u-self', authorName: '我', title: 'My topic', content: 'Topic body' }),
+    ] }), 'ready', undefined, '');
+    const anchor = byId('botGroup.message.press.' + messageId)!.parentElement!.parentElement as any;
+    anchor.measureInWindow = (callback: any) => callback(54, 320, 320, 60);
+    await openTopicMenu(messageId);
+    const placement = byId('botGroup.thread.context.' + messageId)!.parentElement!.parentElement!.style;
+    expect(placement.alignItems).toBe('flex-start');
     expect(placement.paddingLeft).toBe(`${54}px`);
     expect(placement.paddingRight).toBe(`${spacing.lg}px`);
   });
@@ -3791,6 +3825,20 @@ describe('group settings', () => {
     await click('botGroup.settings.removeOwn');
     expect(h.confirm).toHaveBeenLastCalledWith(expect.objectContaining({ confirmLabel: 'groupChat.groupSettings.removeOwn' }));
     expect(direct ? manage : h.chat.act).not.toHaveBeenCalled();
+  });
+
+  it('labels list removal as removing on all devices in the quiet action and confirmation', async () => {
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
+    h.chat.server = true;
+    await openSettings(group({ serverBacked: true, supportsListRemoval: true }));
+    expect(byId('botGroup.settings.hide')?.textContent).toBe('Remove on all devices');
+    h.confirm.mockResolvedValue(false);
+    await click('botGroup.settings.hide');
+    expect(h.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'Remove on all devices',
+      confirmLabel: 'Remove on all devices',
+      message: 'Remove this chat from your list on all your devices. This does not change membership, delete history, stop ongoing work, or affect other members.',
+    }));
   });
 
   it('allows personal removal from an archived read-only group without management rights', async () => {
@@ -9113,6 +9161,66 @@ describe('Topic Mode interactive UI flows', () => {
       await openTopicMenu('host-root');
       expect(lockAction()).toBeNull();
       expect(h.chat.act).not.toHaveBeenCalledWith('lockTopic', expect.anything());
+    });
+  });
+
+  describe('topic rename in thread detail and long-press menu', () => {
+    const renameGroup = ({ canRename = true, title = '临时合同名' as string | null } = {}) => group({
+      serverBacked: true,
+      chatMode: 'topic',
+      supportsTopicMode: true,
+      supportsTopicRename: true,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: canRename ? 'admin' : 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-peer', actorId: 'u-peer', actorKind: 'human', role: 'owner', name: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('topic-root', 1, { serverSequence: '1', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', ...(title ? { title } : {}), content: '合同正文', replyCount: 1, ...(canRename ? { canRenameTopic: true } : {}) }),
+        message('topic-reply', 2, { serverSequence: '2', authorKind: 'user', authorBotId: 'u-self', isSelf: true, authorName: '我', threadRootId: 'topic-root', content: '补充条款' }),
+      ],
+    });
+
+    it('renames a topic from the iOS native thread detail more menu and rejects empty input', async () => {
+      h.chat.server = true;
+      await render(renameGroup(), 'ready', 'topic-root', '');
+      expect(byId('nativeToolbar.menu.ellipsis')).not.toBeNull();
+      await click('nativeToolbar.action.pencil');
+
+      const input = byId('botGroup.renameTopic.input') as unknown as HTMLInputElement;
+      expect(input).not.toBeNull();
+      expect(input.value).toBe('临时合同名');
+      expect((byId('botGroup.renameTopic.save') as HTMLButtonElement).disabled).toBe(true);
+
+      await act(async () => { h.inputs['botGroup.renameTopic.input'].onChangeText('   '); });
+      expect((byId('botGroup.renameTopic.save') as HTMLButtonElement).disabled).toBe(true);
+      expect(byId('botGroup.renameTopic.error')?.textContent).toBe('groupChat.thread.renameTopicEmpty');
+
+      await act(async () => { h.inputs['botGroup.renameTopic.input'].onChangeText('  2026-正式销售合同  '); });
+      await click('botGroup.renameTopic.save');
+      expect(h.chat.act).toHaveBeenCalledWith('renameTopic', { messageId: 'topic-root', title: '2026-正式销售合同' });
+    });
+
+    it('renames a topic from the Android thread detail more sheet', async () => {
+      h.platform.OS = 'android';
+      h.chat.server = true;
+      await render(renameGroup({ title: null }), 'ready', 'topic-root', '');
+      expect(byId('botGroup.thread.moreButton')).not.toBeNull();
+      await click('botGroup.thread.moreButton');
+      await click('botGroup.thread.more.renameTopic');
+
+      await act(async () => { h.inputs['botGroup.renameTopic.input'].onChangeText('历史无标题补名'); });
+      await click('botGroup.renameTopic.save');
+      expect(h.chat.act).toHaveBeenCalledWith('renameTopic', { messageId: 'topic-root', title: '历史无标题补名' });
+    });
+
+    it('hides the thread detail more menu and long-press rename option when unauthorized', async () => {
+      h.chat.server = true;
+      await render(renameGroup({ canRename: false, title: null }), 'ready', 'topic-root', '');
+      expect(byId('nativeToolbar.menu.ellipsis')).toBeNull();
+      expect(byId('botGroup.thread.moreButton')).toBeNull();
+      await render(renameGroup({ canRename: false, title: null }), 'ready', undefined, '');
+      await openTopicMenu('topic-root');
+      expect(byId('botGroup.thread.context.topic-root.action.renameTopic')).toBeNull();
     });
   });
 

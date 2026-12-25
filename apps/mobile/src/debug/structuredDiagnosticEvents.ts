@@ -10,7 +10,7 @@ import type { PeerPlaybackStage } from '@/device-link/peerPlaybackStart';
 import type { RuntimeHealthSignal } from './jsStallWatchdog';
 import type { LaunchJsCrashRecord, NativeCrashReason, NativeCrashRecord } from './nativeCrashDiagnostics';
 import type { HeapContext, JsStallContext } from './runtimePressure';
-import { isSyncErrorCode } from './syncErrorCode';
+import { isSyncErrorCode, isTransportRefusalCode } from './syncErrorCode';
 import { crashEvidence, safeCrashClass, safeCrashId, safeCrashScene, safeProcessEvidence } from './androidCrashEvidence';
 import {
   JS_ERROR_NAMES,
@@ -259,10 +259,11 @@ export function buildSyncFailureDiagnostic(input: SyncFailureDiagnosticInput): S
     ? input.errorCode
     : 'SYNC_FAILED';
   if (EXPECTED_SYNC_STATES.has(mobileCode)) return null;
+  const sharedCode = isTransportRefusalCode(mobileCode) ? 'CHANNEL_NOT_ALLOWED' : mobileCode.replace(/^SYNC_/, '');
   return {
     level: 'warn',
     category: 'sync-error',
-    code: classifySyncErrorCode(undefined, mobileCode.replace(/^SYNC_/, '')),
+    code: classifySyncErrorCode(undefined, sharedCode),
     message: 'sync phase failed',
     meta: compactMeta({
       source: 'recovery',
