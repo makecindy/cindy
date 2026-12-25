@@ -271,6 +271,7 @@ export function withChatServer(local: BotGroupChatService, deps: BotGroupChatSer
     editPlanStep: (...args) => service().editPlanStep(...args),
     settleLaneTurn: (...args) => service().settleLaneTurn(...args),
     captureTaskReturn: (...args) => service().captureTaskReturn?.(...args) ?? null,
+    trackReplyFollowRoom: (...args) => service().trackReplyFollowRoom?.(...args),
     refreshPendingInteraction: local.refreshPendingInteraction,
     dispose,
   };
@@ -596,7 +597,7 @@ function createChatServer(
       return;
     }
     autoContinueRooms.delete(roomId);
-    if (personalList.hidden(roomId)) unsubscribeRoom(roomId);
+    if (personalList.hidden(roomId) && !deps.hasGroupReplyFollow?.(roomId, current)) unsubscribeRoom(roomId);
   }
   function isKnownInactiveRoom(roomId: string): boolean {
     if (inactiveSummaries.has(roomId)) return true;
@@ -624,10 +625,16 @@ function createChatServer(
       const keepForAutoContinue = rooms.has(row.conversationId)
         && !isKnownInactiveRoom(row.conversationId)
         && needsHiddenAutoContinue(row.conversationId);
+      const keepForReplyFollow = rooms.has(row.conversationId)
+        && !isKnownInactiveRoom(row.conversationId)
+        && deps.hasGroupReplyFollow?.(row.conversationId, current) === true;
       if (keepForAutoContinue) {
         attentionQueue.delete(row.conversationId);
         pendingChangeAttention.delete(row.conversationId);
         autoContinuePlans(row.conversationId);
+      } else if (keepForReplyFollow) {
+        attentionQueue.delete(row.conversationId);
+        pendingChangeAttention.delete(row.conversationId);
       } else {
         unsubscribeRoom(row.conversationId);
       }
@@ -1686,6 +1693,7 @@ function createChatServer(
         if (personalList.hidden(roomId)) autoContinuePlans(roomId);
         else changed(roomId);
         ws.send(JSON.stringify({ type: 'subscribe', scope: `conversation:${roomId}`, after: value.cursor }));
+        deps.onGroupMessagesCreated?.(roomId, [null], current);
       }).catch(error => {
         if (!ownsReset()) return;
         if (!active()) { resetRetries.delete(roomId); return; }
@@ -4046,6 +4054,17 @@ function createChatServer(
       },
       members: roomId => api<Member[]>(`/conversations/${roomId}/members`),
     }, taskId, openerTaskId, botId),
+    trackReplyFollowRoom: (roomId, active, cursor) => {
+      if (!current() || !id.safeParse(roomId).success) return;
+      if (active) {
+        if (isKnownInactiveRoom(roomId) || rooms.has(roomId)) return;
+        subscribe(roomId, cursor && /^\d+$/.test(cursor) ? cursor : '0');
+        return;
+      }
+      if (personalList.hidden(roomId) && !needsHiddenAutoContinue(roomId) && !deps.hasGroupReplyFollow?.(roomId, current)) {
+        unsubscribeRoom(roomId);
+      }
+    },
     setMembers: input => safe(() => cloudRooms.setMembers(input)),
     deleteGroup: groupId => safe(() => cloudRooms.deleteGroup(groupId)),
     continueRound: groupId => safe(() => executionCore.continueRound(groupId)),

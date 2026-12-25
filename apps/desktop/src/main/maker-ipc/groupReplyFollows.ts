@@ -71,6 +71,7 @@ export interface GroupReplyFollowsDeps {
   load(): GroupReplyFollowRecord[];
   save(records: GroupReplyFollowRecord[]): void;
   readMessages(input: { groupId: string; threadRootId?: string; afterSeq: string; limit: number }): Promise<GroupToolOutcome>;
+  watchGroup?(groupId: string, active: boolean, cursor?: string): void;
   deliver(input: GroupReplyFollowDelivery): Promise<GroupReplyFollowDeliveryResult>;
   current(): boolean;
   now?: () => number;
@@ -201,9 +202,16 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
 
   function write(change: (records: Map<string, GroupReplyFollowRecord>) => void) {
     if (!deps.current()) throw new Error('STALE_GROUP_REPLY_FOLLOW');
-    const records = new Map(readAll().map(record => [keyOf(record), record]));
+    const loaded = deps.load();
+    const beforeGroups = new Set(loaded.map(record => record.groupId));
+    const records = new Map(loaded.filter(live).map(record => [keyOf(record), record]));
     change(records);
-    deps.save([...records.values()].filter(live).slice(-GROUP_REPLY_FOLLOW_MAX_RECORDS));
+    const next = [...records.values()].filter(live).slice(-GROUP_REPLY_FOLLOW_MAX_RECORDS);
+    deps.save(next);
+    const afterGroups = new Set(next.map(record => record.groupId));
+    for (const groupId of beforeGroups) {
+      if (!afterGroups.has(groupId)) deps.watchGroup?.(groupId, false);
+    }
   }
 
   function patch(key: string, change: (record: GroupReplyFollowRecord) => GroupReplyFollowRecord | null) {
@@ -335,13 +343,20 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
         records.delete(keyOf(record));
         records.set(keyOf(record), record);
       });
+      deps.watchGroup?.(input.groupId, true, input.seq);
       schedule(keyOf(record));
       return { until: new Date(record.expiresAt).toISOString(), maxDeliveries: GROUP_REPLY_FOLLOW_MAX_DELIVERIES };
     },
 
+    hasGroup(groupId: string): boolean {
+      return deps.current() && readAll().some(record => record.groupId === groupId);
+    },
+
     notifyGroup(groupId: string, messages?: ReadonlyArray<GroupMessageHint>) {
       if (!deps.current()) return;
-      for (const record of readAll()) {
+      const records = deps.load();
+      if (records.some(record => record.groupId === groupId && !live(record))) write(() => undefined);
+      for (const record of records.filter(live)) {
         if (record.groupId !== groupId) continue;
         const relevant = !messages || messages.some(hint => !hint
           || hint.threadRootId === record.questionMessageId || hint.quotedMessageId === record.questionMessageId);
@@ -353,7 +368,14 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
       if (!deps.current()) return;
       const records = deps.load();
       if (records.some(record => !live(record))) write(() => undefined);
-      for (const record of records.filter(live)) schedule(keyOf(record));
+      const cursors = new Map<string, string>();
+      for (const record of records.filter(live)) {
+        const cursor = laterSeq(record.threadSeq, record.mainSeq);
+        const existing = cursors.get(record.groupId);
+        cursors.set(record.groupId, existing ? laterSeq(existing, cursor) : cursor);
+        schedule(keyOf(record));
+      }
+      for (const [groupId, cursor] of cursors) deps.watchGroup?.(groupId, true, cursor);
     },
 
     flush(): Promise<void> {

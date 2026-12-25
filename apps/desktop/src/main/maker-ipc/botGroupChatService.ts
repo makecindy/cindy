@@ -191,6 +191,7 @@ export interface BotGroupChatServiceDeps {
     current: () => boolean,
   ) => void;
   onGroupConnectionReady?: (current: () => boolean) => void;
+  hasGroupReplyFollow?: (groupId: string, current: () => boolean) => boolean;
   companionCloud?: import('../companion-cloud/runtime.js').CompanionCloudHost;
   deviceName?: () => string;
   now?: () => number;
@@ -2137,6 +2138,7 @@ export const createBotGroupChatService = (deps: BotGroupChatServiceDeps) => crea
 
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
   captureTaskReturn?(taskId: string, openerTaskId: string, botId: string): import('./botAuthorizationService.js').BotAuthorizationInputGuard | null;
+  trackReplyFollowRoom?(groupId: string, active: boolean, cursor?: string): void;
   chatServer?: import('../../shared/botGroupChat.js').ChatServerApi;
   agentTools?: import('./chatServerAgentTools.js').GroupChatAgentService;
 };

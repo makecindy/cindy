@@ -50,10 +50,12 @@ function harness(options: {
     const page = rows.slice(0, input.limit);
     return { ok: true as const, group_id: input.groupId, messages: page, has_more: rows.length > input.limit, newest_seq: page.at(-1)?.seq ?? null };
   });
+  const watched: Array<[string, boolean, string | undefined]> = [];
   const follows = createGroupReplyFollows({
     load: () => stored.map(record => ({ ...record })),
     save: records => { stored = records.map(record => ({ ...record })); },
     readMessages: reads,
+    watchGroup: (groupId, active, cursor) => { watched.push([groupId, active, cursor]); },
     deliver: async input => {
       deliveries.push(input);
       return options.deliver ? options.deliver(input) : 'delivered';
@@ -65,7 +67,7 @@ function harness(options: {
     sessionId: 'task-1', groupId: GROUP, groupName: 'xd-payroll', questionMessageId: QUESTION, askerActorId: ASKER, seq: '10',
   });
   return {
-    follows, start, reads, deliveries, groupMessages,
+    follows, start, reads, deliveries, groupMessages, watched,
     records: () => stored,
     advance: (ms: number) => { clock += ms; },
   };
@@ -362,6 +364,33 @@ describe('group reply follow-ups', () => {
     h.start();
     h.groupMessages.push(message('answer', 11));
     await h.follows.flush();
+    expect(h.records()).toHaveLength(0);
+  });
+
+  it('tracks watched groups across follow, resume, shared groups and teardown', async () => {
+    const h = harness({ deliver: input => (input.sessionId === 'task-1' ? 'gone' : 'delivered') });
+    expect(h.follows.hasGroup(GROUP)).toBe(false);
+    h.start();
+    expect(h.follows.hasGroup(GROUP)).toBe(true);
+    expect(h.watched).toEqual([[GROUP, true, '10']]);
+
+    h.follows.follow({
+      sessionId: 'task-2', groupId: GROUP, groupName: 'xd-payroll', questionMessageId: 'question-2', askerActorId: ASKER, seq: '20',
+    });
+    h.watched.length = 0;
+    h.groupMessages.push(message('answer', 11));
+    await h.follows.flush();
+    expect(h.follows.hasGroup(GROUP)).toBe(true);
+    expect(h.watched).toEqual([]);
+
+    h.follows.resumeAll();
+    expect(h.watched).toEqual([[GROUP, true, '20']]);
+
+    h.watched.length = 0;
+    h.advance(GROUP_REPLY_FOLLOW_MS + 1);
+    expect(h.follows.hasGroup(GROUP)).toBe(false);
+    h.follows.notifyGroup(GROUP, [{ threadRootId: null, quotedMessageId: null }]);
+    expect(h.watched).toEqual([[GROUP, false, undefined]]);
     expect(h.records()).toHaveLength(0);
   });
 });
