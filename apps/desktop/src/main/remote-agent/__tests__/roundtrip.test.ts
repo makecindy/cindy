@@ -2512,6 +2512,7 @@ describe('a plugin engine of another computer', () => {
     failStart?: () => never;
     start?: () => Promise<AgentSessionHandle>;
     decorate?: (handle: AgentSessionHandle) => AgentSessionHandle;
+    assertBudget?: (providerId: string, controller: string) => void;
   } = {}) {
     const started: PluginEngineHostedStartInput[] = [];
     const host = createRemoteAgentHost({
@@ -2523,6 +2524,7 @@ describe('a plugin engine of another computer', () => {
       ...(options.supported === false ? {} : {
         pluginEngines: {
           isOffered: (providerId: string) => providerId === (options.provider ?? ENGINE) && (options.offered?.() ?? true),
+          ...(options.assertBudget ? { assertBudget: options.assertBudget } : {}),
           ...(options.hostToolsOnly !== undefined ? {
             supportsHostToolsOnly: () => options.hostToolsOnly === true, canUse: () => true,
           } : {}),
@@ -2730,6 +2732,35 @@ describe('a plugin engine of another computer', () => {
       await expect(handle.compactSession!()).rejects.toMatchObject({
         code: 'UNSUPPORTED_CAPABILITY', capability: 'manualCompact',
       });
+    } finally {
+      await handle?.close();
+      await host.dispose();
+    }
+  });
+
+  it('checks the current offering and budget before a remote ACP compact', async () => {
+    let offered = true;
+    let budgetError: Error | undefined;
+    const compact = vi.fn(async () => ({ tokensBefore: 100 }));
+    const { host } = createPluginEngineHost({
+      offered: () => offered,
+      assertBudget: () => { if (budgetError) throw budgetError; },
+      decorate: handle => ({ ...handle, compactSession: compact }),
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await start(host);
+      await expect(handle.compactSession!()).resolves.toEqual({ tokensBefore: 100 });
+      expect(compact).toHaveBeenCalledTimes(1);
+
+      offered = false;
+      await expect(handle.compactSession!()).rejects.toThrow(/REMOTE_AGENT_PROVIDER_NOT_ALLOWED/);
+      expect(compact).toHaveBeenCalledTimes(1);
+
+      offered = true;
+      budgetError = new Error('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] member budget paused');
+      await expect(handle.compactSession!()).rejects.toThrow(/REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED/);
+      expect(compact).toHaveBeenCalledTimes(1);
     } finally {
       await handle?.close();
       await host.dispose();
