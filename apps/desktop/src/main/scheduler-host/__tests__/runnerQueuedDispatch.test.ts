@@ -2609,6 +2609,39 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       expect(await result).toMatchObject({ sessionId: SESSION_ID });
       expect(latestNotifiedRun(notifier).status).toBe('success');
     });
+
+    it('uses the provider chosen by the group when the bound task starts on another computer', async () => {
+      const h = createSessionHarness(async () => ({ accepted: true }));
+      const requested = { ...automation, agentDeviceId: 'mac-mini' };
+      let row: ScheduledModelSelection = requested;
+      let storedProvider: string | null = 'anthropic';
+      mocks.getSessionRowSnapshot.mockImplementation(async () => ({ status: 'active', ...row, agentKind: 'cc' }));
+      mocks.getSessionProvider.mockImplementation(() => storedProvider);
+      mocks.setSessionProvider.mockImplementation((_sessionId: string, providerId: string | null) => {
+        storedProvider = providerId;
+      });
+      const queue = createQueueHarness({ busy: false });
+      const { runner, maker, notifier } = createRunnerHarness(h.session, queue.deps, {
+        acquirePendingAgentSwitch: async () => ({ release: vi.fn(), selection: requested }),
+        bootstrapSession: createScheduledSessionBootstrap(async options => {
+          row = { ...row, agentDeviceId: 'next-member', providerId: 'member-source' };
+          options.agentDeviceId = 'next-member';
+          options.providerId = 'member-source';
+          Object.assign(h.session, { model: automation.model, agentDeviceId: 'next-member' });
+          storedProvider = 'member-source';
+          return { session: h.session };
+        }),
+      });
+      vi.mocked(maker.isSessionAlive).mockReturnValue(false);
+      const result = runner.fire(boundSchedule(), createFireContext()).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      await queue.accept();
+      h.emit({ type: 'done', data: {}, source: 'claude-code' });
+      const outcome = await result;
+      expect(outcome).toMatchObject({ sessionId: SESSION_ID });
+      expect(latestNotifiedRun(notifier).status).toBe('success');
+      expect(storedProvider).toBe('member-source');
+    });
   });
 
   it.each(['same route', 'changed saved provider', 'changed replacement model', 'SSH replacement'] as const)(
