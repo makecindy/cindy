@@ -416,6 +416,9 @@ export class RemoteDesktopController {
   private lockAbort: AbortController | null = null;
   private stopping: Promise<void> | null = null;
   private stoppingMode: 'remote-force-stop' | 'other' | null = null;
+  private get lockingForExit(): boolean {
+    return this.locking && this.stoppingMode !== 'remote-force-stop';
+  }
   private stoppingReason: DesktopStopReason | null = null;
   private deferredStopReason: DesktopStopReason | null = null;
   private deferredStopPeer: string | undefined;
@@ -648,7 +651,7 @@ export class RemoteDesktopController {
   hasLease(lease: string): boolean {
     this.tick();
     const active = this.leases.get(lease);
-    return Boolean(active && !(this.locking && active.privacyActive));
+    return Boolean(active && !(this.lockingForExit && active.privacyActive));
   }
   handoffWindow(lease: string): DesktopHandoffWindow | null {
     return this.leases.get(lease)?.handoff ?? null;
@@ -1544,7 +1547,7 @@ export class RemoteDesktopController {
     if (this.isUserStoppedLease(peer, lease))
       throw new Error(this.idleStopped.has(peer) ? 'DESKTOP_IDLE_TIMEOUT' : 'DESKTOP_STOPPED');
     const active = this.leases.get(lease);
-    if (!active || active.peer !== peer || (this.locking && active.privacyActive))
+    if (!active || active.peer !== peer || (this.lockingForExit && active.privacyActive))
       throw new Error('DESKTOP_LEASE_EXPIRED');
     return active;
   }

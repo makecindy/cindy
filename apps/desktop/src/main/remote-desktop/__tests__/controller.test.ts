@@ -4189,6 +4189,47 @@ describe('multi-display concurrent leases', () => {
     expect(h.deps.stopPrivacyScreen).not.toHaveBeenCalled();
   });
 
+  it('keeps a protected privacy lease usable while remote forceStop lock is pending', async () => {
+    const h = harness();
+    let rejectLock!: (error: Error) => void;
+    let entered!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+    const baseCapabilities = h.deps.capabilities;
+    h.deps.capabilities = async () => ({
+      ...(await baseCapabilities()),
+      platform: 'win32' as const,
+      privacyScreen: true,
+      privacyScreenOnStart: true,
+    });
+    h.deps.privacyScreen = vi.fn(async () => {});
+    h.deps.stopPrivacyScreen = vi.fn();
+    h.deps.lockScreen = vi.fn(async () => {
+      entered();
+      return new Promise<void>((_resolve, reject) => { rejectLock = reject; });
+    });
+    const lease = await h.controller.request('phone', {
+      op: 'start', displayId: '1', control: true, privacyScreenOnStart: true,
+    }) as RemoteDesktopLease;
+
+    expect(h.controller.privacyActive).toBe(true);
+    expect(h.controller.hasLease(lease.lease)).toBe(true);
+    await expect(h.controller.request('phone', { op: 'heartbeat', lease: lease.lease }))
+      .resolves.toMatchObject({ controlling: true });
+
+    const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+    await enteredPromise;
+    expect(h.controller.hasLease(lease.lease)).toBe(true);
+    await expect(h.controller.request('phone', { op: 'heartbeat', lease: lease.lease }))
+      .resolves.toMatchObject({ controlling: true });
+    rejectLock(new Error('DESKTOP_LOCK_UNAVAILABLE'));
+    await expect(forceStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
+    expect(h.controller.hasLease(lease.lease)).toBe(true);
+    await expect(h.controller.request('phone', { op: 'heartbeat', lease: lease.lease }))
+      .resolves.toMatchObject({ controlling: true });
+    expect(h.controller.privacyActive).toBe(true);
+    expect(h.deps.stopPrivacyScreen).not.toHaveBeenCalled();
+  });
+
   it('preserves the session when concurrent forceStop lock attempts fail', async () => {
     const h = harness();
     let rejectFirst!: (error: Error) => void;
