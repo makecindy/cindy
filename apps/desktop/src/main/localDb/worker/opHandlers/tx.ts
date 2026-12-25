@@ -24,7 +24,7 @@ import { registerPluginPage, updatePluginPage } from './pluginPageRegistration.j
 import { commitGoalEdit } from '../../../goal-host/goalEditCore.js';
 import { runGoalEditTransaction, type GoalEditArgs } from './goalEditTx.js';
 import { runTaskTagsTransaction } from './taskTagsTx.js';
-import { insertTaskImageRefs } from './taskImageRefsCore.js';
+import { copyForkedImageRefs, insertTaskImageRefs } from './taskImageRefsCore.js';
 import { botsPruneEmptyLegacyRoutineHistory } from './botLegacyRoutineHistoryTx.js';
 import { recordMediaSpend } from './mediaSpendTx.js';
 import { planGatewayVideoSettlementWrite } from '../../../usage/gatewayVideoSettlementRecord.js';
@@ -4015,6 +4015,7 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       );
     }
     insertBatch.flush();
+    copyForkedImageRefs(db, sourceSessionId, newSessionId, sourceMessages);
     if (payload.recoveryMarker != null) {
       const marker = asRecord(payload.recoveryMarker, 'recoveryMarker');
       const markerCreatedAt = newSession.source === 'side-chat'

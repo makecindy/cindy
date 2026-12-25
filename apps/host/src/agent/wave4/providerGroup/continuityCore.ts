@@ -36,6 +36,7 @@ export interface ProviderGroupContinuityTurn {
   check(): void;
   cool(memberKey: string, decision: Switching, signals: InterruptedTurnErrorSignals): void;
   returned(agentDeviceId: string): void;
+  unreachable?(): Iterable<string>;
 }
 
 export type ProviderGroupTargetMove<T> = { moved: true; value: T } | { moved: false; error: unknown };
@@ -156,6 +157,7 @@ export function createProviderGroupContinuity(sleep: ProviderGroupSleep = pause,
         settle();
         const exclude = new Set([...router.triedThisTurn(sessionId), from]);
         for (const key of retrying) exclude.delete(key);
+        for (const key of turn.unreachable?.() ?? []) exclude.add(key);
         const pick = await router.pick({
           providerId, model: turn.model, agentKind: turn.agentKind, ...turn.pick, exclude, fresh: true, reserveFor: sessionId,
         } as ProviderGroupPickInput);
