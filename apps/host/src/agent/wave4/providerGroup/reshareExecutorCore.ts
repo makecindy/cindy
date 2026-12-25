@@ -11,6 +11,7 @@ export const HOST_GROUP_RESHARE_NOTES = {
   prune: '只有已收分享列表在所有区域都确认、且来宾策略已确认时才移出成员；启动中、断线、部分区域不可用、换号期间确认集为 null，一个成员都不删。Host 的已收分享目前不确认跨区域列表（provider-share-received.ts 的 unconfirmedCrossRegion），所以确认集在 Host 上一直是 null，暂不自动移出成员，与桌面客户端模式现状一致；Host 支持跨区域确认后自动生效。',
   resume: '清理记录落在分组文件里：远端失败按核心的退避重试；远端成功但删记录失败时下一轮重发空名单再删，属主侧重复撤销无副作用；Host 重启后 start 会以 startup 再跑一轮。',
   removedPaused: '分享为 removed 或 paused 时核心不发清理，记录留着；Host 上确认集为 null，已消失的分享判为 unknown，核心照常按退避重试，但分享目录捕获不到来宾访问，本地就拒绝，不会发出请求。removed：属主移除成员或删分享时会断开该来宾控制端并按 (shareId, memberId) 修剪转分享记录，转分享请求也必须来自仍在名单里的来宾，所以授权已随分享失效，记录只是待删的残留。paused：成员仍在、授权仍在，恢复后已收分享变更会再次触发清理并续做。',
+  replay: '写权恢复后补跑（不取锁先看有没有要改的成员，没有就不碰订阅写锁，免得和用户保存撞锁）：onScopeChanged 除了 kick 转分享同步，还按新作用域当时的已收分享补跑一轮移出成员和记录主机；没有写者时 pruneSoon 不留状态，靠下一次作用域通知接上。上一轮还在跑时记下当前账号的待办，跑完且仍是同一账号才再跑一轮；换号后旧账号的待办作废，补跑只读新作用域的快照。确认集为 null 时补跑也不删成员。',
   owned: '正向同步（按我分出去的成员补转分享条目）要属主侧快照。7a 期间 ownedShares 传 null：核心不发名单；allows 恒为 false，needsUpdate 恒为 false，summary 为 null，与桌面客户端模式现状一致，不会因此放行。7b 启动属主侧时再接。',
 } as const;
 
@@ -66,6 +67,7 @@ export function createHostGroupReshareCore(ports: HostGroupResharePorts) {
   let unsubscribe: (() => void) | null = null;
   let offScope: (() => void) | null = null;
   let pruning: Promise<void> | null = null;
+  let pendingOwner: string | null = null;
 
   function retire(target: Scope): void {
     target.alive = false;
@@ -77,7 +79,11 @@ export function createHostGroupReshareCore(ports: HostGroupResharePorts) {
   }
 
   function rearm(): void {
-    if (started) current()?.reshare.kick('scope-changed');
+    if (!started) return;
+    const target = current();
+    if (!target) return;
+    target.reshare.kick('scope-changed');
+    pruneSoon();
   }
 
   function live(target: Scope): boolean {
@@ -156,10 +162,26 @@ export function createHostGroupReshareCore(ports: HostGroupResharePorts) {
     if (live(target)) ports.changed?.(providerId);
   }
 
+  function pruneNeeded(): boolean {
+    const confirmed = ports.received.confirmedIds();
+    const hosts = new Map(ports.received.list().map(share => [share.shareId, share.hostDeviceId]));
+    return Object.values(ports.groups.listProviderGroups()).some(config => config.members.some(member => {
+      if (member.kind !== 'share' || !member.agentDeviceId?.startsWith(PROVIDER_SHARE_AGENT_DEVICE_PREFIX)) return false;
+      const shareId = member.agentDeviceId.slice(PROVIDER_SHARE_AGENT_DEVICE_PREFIX.length);
+      const host = hosts.get(shareId);
+      return (confirmed !== null && !confirmed.has(shareId)) || (host !== undefined && host !== member.hostDeviceId);
+    }));
+  }
+
   function pruneSoon(): void {
-    if (pruning) return;
     const target = current();
     if (!target) return;
+    if (pruning) {
+      pendingOwner = target.owner;
+      return;
+    }
+    pendingOwner = null;
+    if (!pruneNeeded()) return;
     const ownerKey = () => { assertLive(target); return target.owner; };
     let removedAny = false;
     pruning = write(target, async () => {
@@ -192,6 +214,9 @@ export function createHostGroupReshareCore(ports: HostGroupResharePorts) {
       ports.log.warn('provider group: recording shared-in computers failed', { error: error instanceof Error ? error.message : String(error) });
     }).finally(() => {
       pruning = null;
+      const again = pendingOwner;
+      pendingOwner = null;
+      if (again !== null && started && current()?.owner === again) pruneSoon();
     });
   }
 
@@ -210,6 +235,7 @@ export function createHostGroupReshareCore(ports: HostGroupResharePorts) {
     },
     stop(): void {
       started = false;
+      pendingOwner = null;
       unsubscribe?.();
       unsubscribe = null;
       offScope?.();
@@ -227,7 +253,7 @@ export function createHostGroupReshareCore(ports: HostGroupResharePorts) {
     refreshIfStale(): void { current()?.reshare.refreshIfStale(); },
     noteDenied(agentDeviceId: string, reshareKey: string): void { current()?.reshare.noteDenied(agentDeviceId, reshareKey); },
     async sync(reason: string): Promise<void> { await current()?.reshare.sync(reason); },
-    async settled(): Promise<void> { await pruning; },
+    async settled(): Promise<void> { while (pruning) await pruning; },
     pruneSoon,
   };
 }

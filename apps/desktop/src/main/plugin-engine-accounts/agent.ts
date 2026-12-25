@@ -197,10 +197,12 @@ function wrapHandle(
     ? { owner: hostedRegistration.owner, providerId: hostedRegistration.providerId, assertDispatchable: () => assertOpenAndDispatchable() }
     : null;
   if (hostedRegistration && hostedEntry) hostedPluginEngineSessions.set(hostedRegistration.sessionId, hostedEntry);
-  if (handle.negotiatedCapabilities) lease.observeModels(handle.negotiatedCapabilities.availableModels);
+  if (handle.negotiatedCapabilities && handle.negotiatedCapabilities.availableModelsOmitted !== true) {
+    lease.observeModels(handle.negotiatedCapabilities.availableModels);
+  }
   const stopModelUpdates = handle.onCapabilitiesChange?.(capabilities => {
     if (closing) return;
-    if (capabilities) lease.observeModels(capabilities.availableModels);
+    if (capabilities && capabilities.availableModelsOmitted !== true) lease.observeModels(capabilities.availableModels);
     lease.updateRunningModel(handle.model ?? '');
   });
   return new Proxy(handle, {

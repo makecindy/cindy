@@ -56,6 +56,10 @@ export function createNotificationDismissalLedger(
       }
       if (changed) persist();
     },
+    retireId(id: string) {
+      retired.add(id);
+      persist();
+    },
     batch(limit = 50): string[] { return [...retired].slice(0, limit); },
     acknowledged(ids: readonly string[]) {
       let changed = false;

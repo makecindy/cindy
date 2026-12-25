@@ -9,6 +9,7 @@ import {
   USER_SCROLL_SETTLE_MS,
   captureSidebarScrollSnapshot,
   focusedSidebarAnchor,
+  hasSidebarLayoutMutation,
   isScrolledToTop,
   sidebarInteractionAnchor,
   sidebarProgrammaticScrollAt,
@@ -28,6 +29,7 @@ export interface SidebarScrollAnchorTracker {
   correctedScrollTop: number | null;
   capturing: boolean;
   snapshot: SidebarScrollSnapshot | null;
+  mutationObserver: MutationObserver | null;
 }
 
 function anchoringSuspended(tracker: SidebarScrollAnchorTracker, now: number): boolean {
@@ -77,6 +79,7 @@ function beginSidebarCommit(tracker: SidebarScrollAnchorTracker): void {
     tracker.capturing = false;
     tracker.snapshot = null;
   });
+  tracker.mutationObserver?.takeRecords();
   const list = tracker.listRef.current;
   if (list) tracker.snapshot = captureAnchor(tracker, list, performance.now());
 }
@@ -87,7 +90,11 @@ function finishSidebarCommit(tracker: SidebarScrollAnchorTracker): void {
   const snapshot = tracker.snapshot;
   tracker.snapshot = null;
   const list = tracker.listRef.current;
-  if (snapshot && list) applyAnchor(tracker, list, snapshot);
+  if (!snapshot || !list) return;
+  if (tracker.mutationObserver && !hasSidebarLayoutMutation(tracker.mutationObserver.takeRecords())) {
+    return;
+  }
+  applyAnchor(tracker, list, snapshot);
 }
 
 class SidebarScrollAnchorCommitProbe extends Component<{ tracker: SidebarScrollAnchorTracker }> {
@@ -131,6 +138,7 @@ export function useSidebarScrollAnchor(
     correctedScrollTop: null,
     capturing: false,
     snapshot: null,
+    mutationObserver: null,
   };
   const tracker = trackerRef.current;
   if (tracker.disabled && !disabled) {
@@ -141,6 +149,27 @@ export function useSidebarScrollAnchor(
   useLayoutEffect(() => {
     const list = listRef.current;
     if (!list) return undefined;
+    const mutationObserver =
+      typeof MutationObserver === 'function' ? new MutationObserver(() => undefined) : null;
+    mutationObserver?.observe(list, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: [
+        'class',
+        'style',
+        'hidden',
+        'aria-hidden',
+        'aria-expanded',
+        'open',
+        'data-scroll-key',
+        'data-state',
+        'data-sidebar-section-collapsed',
+      ],
+      attributeOldValue: true,
+    });
+    tracker.mutationObserver = mutationObserver;
     let lastScrollTop = list.scrollTop;
     tracker.knownAtTop = isScrolledToTop(lastScrollTop);
     tracker.seenProgrammaticScrollSeq = sidebarProgrammaticScrollSeq();
@@ -220,6 +249,8 @@ export function useSidebarScrollAnchor(
     for (const type of USER_SCROLL_INPUTS) list.addEventListener(type, markUserScroll, { passive: true });
     return () => {
       if (frame !== 0) cancelAnimationFrame(frame);
+      mutationObserver?.disconnect();
+      if (tracker.mutationObserver === mutationObserver) tracker.mutationObserver = null;
       list.removeEventListener('pointermove', onPointerMove);
       list.removeEventListener('pointerleave', onPointerLeave);
       list.removeEventListener('scroll', onScroll);

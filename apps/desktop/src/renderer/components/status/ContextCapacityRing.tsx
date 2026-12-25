@@ -4,6 +4,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { useCodexContextWindow } from '@/hooks/useCodexContextWindow';
 import { getModelsForVendor } from '@/lib/modelDefinitions';
 import { resolveDisplayContextWindow } from '@/lib/contextWindow';
+import { CODEX_MAX_COMPACTION_PCT, codexAutoCompactCeiling } from '../../../shared/modelContextLimit';
 import { resolveRouteContextWindowBounds } from '../../../shared/sessionContextWindow';
 import { ContextWindowBudgetChip } from './ContextWindowBudgetChip';
 import { ContextBreakdownSection } from './ContextBreakdownSection';
@@ -235,6 +236,11 @@ export function ContextCapacityRing({
                   })
                 : t('settings.providers.models.advanced.codexContextUnknown')}
             </p>
+            {codexContext && codexContext.autoCompactTokenLimit === codexAutoCompactCeiling(codexContext.contextWindow) && (
+              <p className="mt-1 leading-relaxed">
+                {t('settings.providers.models.advanced.compaction.codexCeiling', { max: CODEX_MAX_COMPACTION_PCT })}
+              </p>
+            )}
           </details>
         </div>
       )}

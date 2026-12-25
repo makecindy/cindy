@@ -1045,6 +1045,13 @@
     "child": {
       "openA11y": "启自运所生之差事 {{title}}"
     },
+    "earlierTasks": {
+      "load": "载更早差事",
+      "loading": "方载更早差事…",
+      "retry": "载之未成，点此再试",
+      "update": "欲载更早差事，请更新案头之 Cindy。",
+      "moreOnDevice": "此机尚有更早差事"
+    },
     "viewAllRuns": "尽览所行 {{count}} 次"
   },
   "companions": {

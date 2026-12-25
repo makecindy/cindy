@@ -156,10 +156,9 @@ fn run() -> Staged<()> {
         }
         Some("--status") => {
             let status = match bundled() {
-                Ok(installation) if service::pid(&installation.service()).is_ok() => {
-                    "ready".to_string()
-                }
-                Ok(_) => "missing".to_string(),
+                Ok(installation) => service::registration(&installation)
+                    .unwrap_or("unavailable")
+                    .to_string(),
                 Err(failure) => format!("installRequired {}", failure.detail()),
             };
             println!("{status}");
