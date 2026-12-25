@@ -129,6 +129,7 @@ export interface PluginHarnessUsageReadOptions {
   reportWorkerFailure?: boolean;
   onWorkerFailure?(): void;
   force?: boolean;
+  staleWhileRevalidate?: boolean;
   treatAsActive?: boolean;
   onTimeout?(): void;
   onPreview?(usage: GhostHarnessUsage): void;
@@ -589,8 +590,13 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       const currentGen = usageGenerations.get(cacheKey) ?? 0;
       const isCurrent = () => (deps.ownerScopeKey?.() ?? '') === scope
         && (usageGenerations.get(cacheKey) ?? 0) === currentGen && engineUnchanged() && matchesLive();
+      const swr = options?.staleWhileRevalidate === true && options?.force !== true;
+      let entry = usageCache.get(cacheKey);
       const existingFlight = usageInFlight.get(cacheKey);
       if (existingFlight && existingFlight.generation === currentGen) {
+        if (swr && entry?.hasValue && !entry.workerFailure) {
+          return entry.value;
+        }
         if (options?.onPreview) void existingFlight.preview.then(value => {
           if (isCurrent()) options.onPreview?.(value);
         });
@@ -599,7 +605,6 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         return usageFromFlight(outcome, existingFlight.startedAtMs, options);
       }
 
-      let entry = usageCache.get(cacheKey);
       if (!entry && deps.usagePersistence && canHydratePersistence(key, cacheKey)) {
         const persisted = await deps.usagePersistence.read(cacheKey).catch(() => null);
         if (!isCurrent()) return null;
@@ -637,6 +642,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         return entry.value;
       }
 
+      const staleValue = swr && entry?.hasValue && !entry.workerFailure ? entry.value : undefined;
+      const canReturnStale = swr && entry?.hasValue === true && !entry.workerFailure;
       const target = getOrCreateUsageEntry(cacheKey);
       const attemptSeq = target.activitySeq;
       const startGen = usageGenerations.get(cacheKey) ?? 0;
@@ -702,26 +709,33 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       })();
       const flightRecord: UsageFlightRecord = { startedAtMs: now, generation: startGen, promise: flight, preview: firstReading.promise };
       usageInFlight.set(cacheKey, flightRecord);
-      try {
-        const outcome = await flight;
-        if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== startGen || !engineUnchanged() || !matchesLive()) {
-          return null;
+      const settleFlight = (async () => {
+        try {
+          const outcome = await flight;
+          if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== startGen || !engineUnchanged() || !matchesLive()) {
+            return null;
+          }
+          return usageFromFlight(outcome, now, options);
+        } catch (err) {
+          if (err instanceof Error && err.message === 'Plugin usage worker unavailable') throw err;
+          const failedAt = nowFn();
+          if ((deps.ownerScopeKey?.() ?? '') === scope && (usageGenerations.get(cacheKey) ?? 0) === startGen && engineUnchanged()) {
+            target.lastAttemptAt = failedAt;
+            target.workerFailure = true;
+            target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
+            target.backoffUntil = failedAt + target.backoffMs;
+            if (target.backoffMs === 0) target.lastRefreshAt = failedAt;
+          }
+          throw err;
+        } finally {
+          if (usageInFlight.get(cacheKey) === flightRecord) usageInFlight.delete(cacheKey);
         }
-        return usageFromFlight(outcome, now, options);
-      } catch (err) {
-        if (err instanceof Error && err.message === 'Plugin usage worker unavailable') throw err;
-        const failedAt = nowFn();
-        if ((deps.ownerScopeKey?.() ?? '') === scope && (usageGenerations.get(cacheKey) ?? 0) === startGen && engineUnchanged()) {
-          target.lastAttemptAt = failedAt;
-          target.workerFailure = true;
-          target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
-          target.backoffUntil = failedAt + target.backoffMs;
-          if (target.backoffMs === 0) target.lastRefreshAt = failedAt;
-        }
-        throw err;
-      } finally {
-        if (usageInFlight.get(cacheKey) === flightRecord) usageInFlight.delete(cacheKey);
+      })();
+      if (canReturnStale) {
+        void settleFlight.catch(() => undefined);
+        return staleValue ?? null;
       }
+      return settleFlight;
     },
     async readAccountStatus(key, accountDir) {
       const call = deps.callAccount;

@@ -459,6 +459,28 @@ describe('shared plugin engine quota & Claude cold/unavailable recovery', () => 
     expect(parseProviderShareInsights(malformed)?.quota?.accounts[0]?.routing).toBeUndefined();
   });
 
+  it('derives routing models from supported models for legacy Antigravity windows without model lists', async () => {
+    const now = Date.now();
+    const gemini = 'gemini-4-hydrogen';
+    const opus = 'claude-opus-4-6-thinking';
+    state.pluginPool = [{
+      usage: { updatedAt: now, windows: [
+        { label: 'Gemini Models · weekly', remainingPercent: 85, resetsAt: now + 86_400_000, windowMinutes: 10_080 },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 2 * 86_400_000, windowMinutes: 10_080 },
+      ] },
+      routing: {
+        admissible: true,
+        supportedModels: [gemini, opus, 'private-model'],
+        coolingScopes: { 'model:gemini-4-hydrogen': now + 60_000 },
+      },
+    }];
+    const quota = await readProviderShareQuota('acp-plugin:_ns__local__cindy-antigravity-acp:agy');
+    expect(quota.accounts[0]?.routing).toEqual({
+      models: [gemini, opus],
+      coolingScopes: { 'model:gemini-4-hydrogen': now + 60_000 },
+    });
+  });
+
   it('projects Antigravity multi-window and pooled plugin engine quotas within the v1 insights contract', async () => {
     const now = Date.now();
     state.pluginPool = [

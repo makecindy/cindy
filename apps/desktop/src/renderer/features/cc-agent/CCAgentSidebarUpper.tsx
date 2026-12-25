@@ -1,6 +1,7 @@
 import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { remoteProjectAliases, useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { readBindingActionState } from './lib/sessionBindingAction';
+import { pickMoveProjectFolder, registerProjectFolderForMove, type MoveProjectFolderPick } from './lib/moveSessionToProjectFolder';
 import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
 import { useHeaderProjectMenu, useProjectSettings, setProjectSettings } from '@/state/headerProjectMenu';
 import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
@@ -762,7 +763,7 @@ export function CCAgentSidebarUpper() {
   );
   const docModeSwitchProjects = useMemo(() => {
     const switchableSessions = allSessionsForAttention.filter((s) => isTaskListSession(s));
-    return buildDocModeSwitchProjects(switchableSessions).filter(
+    return buildDocModeSwitchProjects(switchableSessions, projectKeyScope).filter(
       (project) =>
         !projectKeyComparisonSetHas(hiddenProjectComparisonKeys, project.projectKey, projectKeyScope),
     );
@@ -935,6 +936,7 @@ export function CCAgentSidebarUpper() {
                 displayName={basenameOfPath(filesSession.workingDir)}
                 projectKey={filesProjectKey}
                 switchProjects={docModeSwitchProjects}
+                projectKeyScope={projectKeyScope}
               />
             ) : null}
             <div
@@ -1105,7 +1107,11 @@ function ExpandedView({
   const confirmTaskArchive = useConfirmTaskArchive();
   const handleScheduleDeleted = useStableCallback(
     async ({ disposition, affectedSessionIds }: DeletedScheduleGeneratedSessionResult) => {
-      await refreshSessions();
+      try {
+        await refreshSessions();
+      } catch (err) {
+        log.error('[schedule delete] refresh sessions failed', err);
+      }
       if (
         disposition !== 'keep' &&
         viewedSessionId &&
@@ -1965,7 +1971,6 @@ function ExpandedView({
 
   const trackRunningRecency =
     filter.sortBy !== 'created' ||
-    taskListMode === 'inbox' ||
     (dialogueSortBy === 'recency' && visibleDialogues.length > 0);
   const runningActivityAtByRow = useSidebarRunningActivity(trackRunningRecency);
 
@@ -3085,11 +3090,13 @@ function ExpandedView({
       }
 
       let targetWorkingDir = target.kind === 'project' ? target.workingDir : undefined;
+      let moveProjectRegistration: MoveProjectFolderPick | null = null;
       if (target.kind === 'browseProject') {
         try {
-          const result = await window.electronAPI.showOpenDirectoryDialog();
-          if (result.canceled || !result.path) return;
-          targetWorkingDir = result.path;
+          const picked = await pickMoveProjectFolder();
+          if (!picked) return;
+          targetWorkingDir = picked.workingDir;
+          moveProjectRegistration = picked;
         } catch (err) {
           log.warn('[session move to project] directory picker failed', err);
           toast.error(t('ccAgent.sidebar.sessionMenu.moveToProjectFailed'));
@@ -3101,6 +3108,15 @@ function ExpandedView({
       const request = target.kind === 'dialogue'
         ? { workspaceKind: 'dialogue' as const }
         : { workspaceKind: 'project' as const, workingDir: targetWorkingDir };
+      const registerPickedProject = async () => {
+        if (!moveProjectRegistration) return true;
+        try {
+          return await registerProjectFolderForMove(moveProjectRegistration);
+        } catch (err) {
+          log.warn('[session move to project] project registration failed', err);
+          return true;
+        }
+      };
       const move = async () => {
         const moved = await sessionService.update(sessionId, request);
         patchLocal(sessionId, { workingDir: moved.workingDir, projectDir: moved.projectDir, workspaceKind: moved.workspaceKind });
@@ -3129,6 +3145,7 @@ function ExpandedView({
         const name = taskMoveTargetName(t, targetWorkingDir, projectPickerOptions);
         const choice = await askRunningTaskMove(confirmThree, t, name);
         if (!choice) return;
+        if (!(await registerPickedProject())) return;
         moveTaskAfterTurn({
           sessionId,
           memberIds: members,
@@ -3142,6 +3159,7 @@ function ExpandedView({
         return;
       }
 
+      if (!(await registerPickedProject())) return;
       await moveTaskNow(sessionId, null, move).catch(reportFailure);
     },
   );

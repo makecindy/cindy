@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { MOBILE_FOCUS_SETTLE_MAX_MS } from '@/session/messageHistoryAnchor';
 import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
 import {
   computeMobileFocusViewportOffset,
@@ -48,7 +49,7 @@ function fixture(focused: string | null = null, saved?: object) {
     isDraggingRef: ref(false), isMomentumScrollingRef: ref(false), historyTouchStartYRef: ref(null),
     scrollMetricsRef: ref({ contentHeight: 0, offsetY: 0, viewportHeight: 0 }),
     topOverlayHeightRef: ref(0), bottomOverlayHeightRef: ref(0),
-    computeMobileFocusViewportOffset, shouldAnimateMobileFocusScroll,
+    computeMobileFocusViewportOffset, shouldAnimateMobileFocusScroll, MOBILE_FOCUS_SETTLE_MAX_MS,
     resolveMobileMessageHistoryAnchorOffset: vi.fn(() => null),
     getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
     mobileMessageHistoryAnchorIdentity: undefined,
@@ -60,6 +61,7 @@ function fixture(focused: string | null = null, saved?: object) {
     shouldRestoreMobileReadingPosition, canUseReadingTail: () => true, readingTailRef: ref({ clientId: 'latest' }),
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),
     lastAppliedFocusKeyRef: ref(null), userScrollForOlderRef: ref(false), lastAutoLoadEarlierKeyRef: ref(null),
+    lastLoadNewerKeyRef: ref(null),
     focusRunKey: focused ? `request:${focused}` : null, focusedItemKey: focused,
   };
   bindings.listDataRef = ref(bindings.listData);
@@ -227,6 +229,7 @@ it('reconciles late attachment, composer and keyboard measurements through the p
       scrollMetricsRef: metrics, readingOlderRef: readingOlder,
       focusedItemKeyRef: ref<string | null>(null),
       disclosureFollowSuspendedRef: ref(false),
+      loadNewerNearEnd: vi.fn(), requestLoadNewer: vi.fn(), loadingNewerRef: { current: false }, lastLoadNewerKeyRef: { current: null }, detachedReadingRef: { current: false }, detachedReading: false, previousWindowDetachedRef: { current: false },
       listRef: ref(null),
       processViewport: { inspecting: ref(false) },
       clearProgrammaticScroll: vi.fn(), setIsAwayFromBottom: vi.fn(),

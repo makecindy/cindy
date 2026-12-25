@@ -2,7 +2,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Maker } from '@cindy/maker-core';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
-import type { LocalAgentConfirmation } from '../../shared/localAgent.js';
+import type {
+  LocalAgentConfirmation,
+  LocalAgentConfirmationAnswer,
+} from '../../shared/localAgent.js';
 import { createLocalAgentServer, LocalAgentError, type LocalAgentServerDeps } from './server.js';
 import { localAgentModels, type LocalAgentModel } from './catalog.js';
 import { openLocalAgentRuntime } from './runtime.js';
@@ -19,7 +22,11 @@ export interface LocalAgentEnvironment extends Omit<LocalAgentServerDeps, 'model
   remoteModels(current: () => boolean, local: LocalAgentModel[]): Promise<LocalAgentModel[]>;
   routing(check: () => void): Promise<{ resolve: LocalAgentRouteResolver; track: LocalAgentLoadTracker }>;
   visible?(check: () => void): LocalAgentVisibleSessionHost;
-  confirm(copy: LocalAgentPrompt, signal: AbortSignal, register: (current: () => boolean) => void): Promise<boolean>;
+  confirm(
+    copy: LocalAgentPrompt,
+    signal: AbortSignal,
+    register: (current: () => boolean) => void,
+  ): Promise<LocalAgentConfirmationAnswer>;
 }
 
 type Server = Awaited<ReturnType<typeof createLocalAgentServer>>;
@@ -59,20 +66,27 @@ export async function startLocalAgentService(env: LocalAgentEnvironment, signal:
           const revision = env.revision();
           const active = () => valid() && !request.aborted && revision === env.revision();
           if (!active()) return false;
-          const approved = await env.confirm(
+          const answer = await env.confirm(
             {
               title: t('localAgent.connectTitle'),
               message: t('localAgent.connectMessage').replaceAll('{{app}}', () => client.name),
               detail: `${t('localAgent.connectDetail')}\n\n${t('localAgent.clientIdentity')
                 .replaceAll('{{id}}', () => client.id)
                 .replaceAll('{{version}}', () => client.version ?? '—')}`,
-              confirmText: t('localAgent.allow'),
-              cancelText: t('localAgent.cancel'),
+              confirmText: t('localAgent.allowAlways'),
+              tertiaryText: t('localAgent.allowOnce'),
+              cancelText: t('localAgent.deny'),
             },
             AbortSignal.any([request, signal]),
             current => register?.(() => active() && current()),
           );
-          return approved && active();
+          if (!active()) return false;
+          if (typeof answer === 'boolean') return answer;
+          if (answer.decision === 'deny') return false;
+          return {
+            mode: answer.decision,
+            createVisibleSessions: true,
+          };
         },
         async open(input, bridge) {
           check();

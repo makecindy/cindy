@@ -53,6 +53,7 @@ vi.mock('../../maker-host/model-discovery/anthropic.js', () => ({
   requestAnthropicModelProbe: vi.fn(),
 }));
 import { executeSubscriptionAccountCommand } from '../service.js';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 
 beforeEach(() => {
   h.owner = 'owner-a';
@@ -150,4 +151,31 @@ it('forwards fresh remote-access checks, policy lock, and onlyIfAllowed retireme
   await expect(executeSubscriptionAccountCommand({ action: 'remove-provider', providerId: retiredId }))
     .rejects.toThrow('Subscription accounts changed');
   expect(h.allowedRemote.has(retiredId)).toBe(true);
+});
+
+it('enables staleWhileRevalidate for remote reads unless forceRefresh is explicitly requested', async () => {
+  await executeSubscriptionAccountCommand({ action: 'read', providerId: 'openai' });
+  expect(h.run).toHaveBeenLastCalledWith({ action: 'read', providerId: 'openai' }, undefined, undefined, undefined);
+
+  await runDeviceLinkInvokeContext(
+    { controllerDeviceId: 'peer-mac', channel: 'maker:subscription-accounts' },
+    () => executeSubscriptionAccountCommand({ action: 'read', providerId: 'openai' }),
+  );
+  expect(h.run).toHaveBeenLastCalledWith(
+    { action: 'read', providerId: 'openai' },
+    undefined,
+    undefined,
+    { staleWhileRevalidate: true },
+  );
+
+  await runDeviceLinkInvokeContext(
+    { controllerDeviceId: 'peer-mac', channel: 'maker:subscription-accounts' },
+    () => executeSubscriptionAccountCommand({ action: 'read', providerId: 'openai', forceRefresh: true }),
+  );
+  expect(h.run).toHaveBeenLastCalledWith(
+    { action: 'read', providerId: 'openai', forceRefresh: true },
+    undefined,
+    undefined,
+    undefined,
+  );
 });

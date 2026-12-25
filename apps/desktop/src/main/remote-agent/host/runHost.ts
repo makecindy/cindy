@@ -146,6 +146,8 @@ import { createProviderToolResultsInterceptor } from './providerToolResults';
 import {
   createHostMemorySampler,
   evaluateMemoryPressure,
+  evaluateV8HeapPressure,
+  readValidProcessV8Pressure,
   resolveIdleResidentReclaimPolicy,
   type HostMemoryReader,
   type IdleResidentReclaimPolicy,
@@ -861,6 +863,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const memoryReclaimInFlight = new Set<Run>();
   let lruPressureActive = false;
   let memoryPressureActive = false;
+  let processV8PressureActive = false;
   let lastMemoryReclaimAt = -Infinity;
   let sweepTimer: ReturnType<typeof setInterval> | null = null;
   const key = (controller: string, id: string) => `${controller}\0${id}`;
@@ -1433,6 +1436,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (runs.size === 0) {
       lruPressureActive = false;
       memoryPressureActive = false;
+      processV8PressureActive = false;
       memoryReclaimInFlight.clear();
     }
     if (sweepTimer && runs.size === 0 && uploads.size === 0 && pendingStandbyCompletions.size === 0) {
@@ -1588,7 +1592,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (reclaimMs <= 0) {
       lruPressureActive = false;
       memoryPressureActive = false;
-    } else if (idleLocalCount > 0 || memoryPressureActive) {
+      processV8PressureActive = false;
+    } else if (idleLocalCount > 0 || memoryPressureActive || processV8PressureActive) {
       earlyCandidates.sort((a, b) => (a.activeAt - b.activeAt) || a.id.localeCompare(b.id));
       const evicted = new Set<Run>();
 
@@ -1624,44 +1629,60 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         );
         const cooldownElapsed = memoryReclaimInFlight.size === 0
           && t - lastMemoryReclaimAt >= idleReclaimPolicy.memoryPressureCooldownMs;
-        if (cooldownElapsed && (pressureEligible.length > 0 || memoryPressureActive)) {
+        const usesProcessV8Fallback = () => !deps.readMemory && process.platform === 'darwin';
+        if (cooldownElapsed && (pressureEligible.length > 0 || memoryPressureActive || processV8PressureActive)) {
           const snapshot = memorySampler.sample(t);
+          let active = false;
+          let meta: Record<string, unknown> = {};
           if (snapshot) {
             const evaluation = evaluateMemoryPressure(snapshot, memoryPressureActive, idleReclaimPolicy);
             memoryPressureActive = evaluation.active;
-            if (memoryPressureActive && pressureEligible.length > 0) {
-              let taken = 0;
-              for (const run of pressureEligible) {
-                if (taken >= idleReclaimPolicy.memoryPressureEvictBatch) break;
-                memoryReclaimInFlight.add(run);
-                if (!reclaimColdRun(run, 'memory-pressure', idleReclaimPolicy.memoryPressureMinIdleMs, t, {
-                  availableMiB: Math.round(snapshot.availableBytes / (1024 * 1024)),
-                  totalMiB: Math.round(snapshot.totalBytes / (1024 * 1024)),
-                  enterMiB: Math.round(evaluation.enterBytes / (1024 * 1024)),
-                  exitMiB: Math.round(evaluation.exitBytes / (1024 * 1024)),
-                  ...(snapshot.pressureLevel ? { pressureLevel: snapshot.pressureLevel } : {}),
-                  ...(snapshot.compressedBytes !== undefined
-                    ? { compressedMiB: Math.round(snapshot.compressedBytes / (1024 * 1024)) }
-                    : {}),
-                }, (reclaimed) => {
-                  memoryReclaimInFlight.delete(run);
-                  if (reclaimed) {
-                    lastMemoryReclaimAt = Math.max(lastMemoryReclaimAt, now());
-                    memorySampler.invalidate();
-                  }
-                })) {
-                  memoryReclaimInFlight.delete(run);
-                  continue;
+            if (usesProcessV8Fallback()) {
+              processV8PressureActive = memoryPressureActive
+                && evaluateV8HeapPressure(snapshot, processV8PressureActive, idleReclaimPolicy);
+            }
+            active = memoryPressureActive;
+            meta = {
+              availableMiB: Math.round(snapshot.availableBytes / (1024 * 1024)),
+              totalMiB: Math.round(snapshot.totalBytes / (1024 * 1024)),
+              enterMiB: Math.round(evaluation.enterBytes / (1024 * 1024)),
+              exitMiB: Math.round(evaluation.exitBytes / (1024 * 1024)),
+              ...(snapshot.pressureLevel ? { pressureLevel: snapshot.pressureLevel } : {}),
+              ...(snapshot.compressedBytes !== undefined
+                ? { compressedMiB: Math.round(snapshot.compressedBytes / (1024 * 1024)) }
+                : {}),
+            };
+          } else if (usesProcessV8Fallback()) {
+            const v8Sample = readValidProcessV8Pressure();
+            processV8PressureActive = v8Sample
+              ? evaluateV8HeapPressure(v8Sample, processV8PressureActive, idleReclaimPolicy)
+              : false;
+            active = processV8PressureActive;
+          }
+          if (active && pressureEligible.length > 0) {
+            let taken = 0;
+            for (const run of pressureEligible) {
+              if (taken >= idleReclaimPolicy.memoryPressureEvictBatch) break;
+              memoryReclaimInFlight.add(run);
+              if (!reclaimColdRun(run, 'memory-pressure', idleReclaimPolicy.memoryPressureMinIdleMs, t, meta, (reclaimed) => {
+                memoryReclaimInFlight.delete(run);
+                if (reclaimed) {
+                  lastMemoryReclaimAt = Math.max(lastMemoryReclaimAt, now());
+                  memorySampler.invalidate();
                 }
-                evicted.add(run);
-                idleLocalCount -= 1;
-                taken += 1;
+              })) {
+                memoryReclaimInFlight.delete(run);
+                continue;
               }
+              evicted.add(run);
+              idleLocalCount -= 1;
+              taken += 1;
             }
           }
         }
       } else {
         memoryPressureActive = false;
+        processV8PressureActive = false;
       }
     }
     stopSweepIfIdle();

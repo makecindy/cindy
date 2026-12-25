@@ -564,8 +564,8 @@ describe('outbound invoke admission', () => {
     try {
       h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
       const timings = vi.fn(() => { throw new TypeError('diagnostic unavailable'); });
-      const replies = Array.from({ length: 12 }, () => h.client.invoke('dev-b', {
-        channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'reply', payload: { json: { type: 'http' } } }],
+      const requests = Array.from({ length: 12 }, () => h.client.invoke('dev-b', {
+        channel: 'maker:remote-resources:invoke', args: [{ actionId: 'test' }],
       }));
       const push = h.client.invoke('dev-b', {
         channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'push', frames: [{ data: 'PRIVATE' }] }],
@@ -576,7 +576,7 @@ describe('outbound invoke admission', () => {
       await vi.advanceTimersByTimeAsync(1500);
       expect(sent()).toHaveLength(12);
       sent().forEach(respond);
-      await Promise.all(replies);
+      await Promise.all(requests);
       await vi.advanceTimersByTimeAsync(580);
       expect(sent()).toHaveLength(13);
       respond(sent()[12]);
@@ -609,6 +609,99 @@ describe('outbound invoke admission', () => {
       await rejected;
       expect(timing.mock.calls).toEqual([[{ outcome: 'timeout', admissionMs: 0, elapsedMs: 3000,
         firstWriteWaitMs: 0, afterFirstWriteMs: 3000, firstWriteToAckMs: 350, lastWritePath: 'relay', writes: 1 }]]);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it('records why and since when a written poll waited on a down link until its deadline', async () => {
+    vi.useFakeTimers();
+    const info = vi.fn();
+    const h = makeHarness({ logger: { info, warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
+      timing: { pingIntervalMs: 60_000, transportRetryIntervalMs: 60_000 } });
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
+      const linked = establishInboundReliableLink(h, 'peer-stream');
+      await vi.advanceTimersByTimeAsync(0); await linked;
+      const poll = h.client.invoke('dev-b', { channel: REMOTE_AGENT_CHANNEL,
+        args: [{ op: 'poll', runs: [{ runId: 'run-1', cursor: 0 }], waitMs: REMOTE_AGENT_READ_WAIT_MS }] }, 30_000);
+      const rejected = expect(poll).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
+      const sent = h.current().sent.find(frame => frame.kind === 'invoke')!;
+      const { streamId, seq } = parseTransportPayload(sent.payload)!.meta;
+      await vi.advanceTimersByTimeAsync(1_000);
+      h.current().push({ v: 1, kind: 'push', src: 'dev-b', payload: {
+        channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId, ackSeq: seq },
+      } });
+      await vi.advanceTimersByTimeAsync(2_000);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', payload: {
+        code: 'DEVICE_OFFLINE', message: 'target device offline', dst: 'dev-b',
+      } });
+      await vi.advanceTimersByTimeAsync(4_000);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed',
+        payload: { deviceId: 'dev-b', online: true, remoteControlEnabled: true } });
+      await vi.advanceTimersByTimeAsync(23_000);
+      await rejected;
+      const record = info.mock.calls.filter(([line]) => line.startsWith('device-link diagnostic '))
+        .map(([line]) => JSON.parse(line.slice('device-link diagnostic '.length)))
+        .find(row => row.stage === 'request' && row.operation === 'poll' && row.outcome === 'timeout');
+      expect(record?.transport).toMatchObject({ peerKind: 'device', sendPhase: 'down', downReason: 'route-failure',
+        phaseMs: 27_000, relayInboundMs: 29_000, presenceAgeMs: 23_000, relayOnlineMs: 30_000 });
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it('keeps the first down reason and its age until the link is ready again, then drops the reason', async () => {
+    vi.useFakeTimers();
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { info: vi.fn(), warn, debug: vi.fn(), error: vi.fn() },
+      timing: { pingIntervalMs: 600_000, transportRetryIntervalMs: 60_000, stalledLinkPendingMaxAgeMs: 5_000 } });
+    const snapshot = () => (h.client as unknown as { transportDiagnostic(dst: string): Record<string, unknown> })
+      .transportDiagnostic('dev-b');
+    const open = async (streamId: string) => {
+      const linked = establishInboundReliableLink(h, streamId, 1, 'dev-b', [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+        DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM, DEVICE_LINK_CAPABILITY_TRANSPORT_TIMEOUT_CLOSE]);
+      await vi.advanceTimersByTimeAsync(0); await linked;
+      return h.current().sent.filter(frame => frame.kind === 'link-accept').at(-1)!;
+    };
+    const confirm = (accept: Envelope) => {
+      const { transportStreamId, transportBaseSeq } = accept.payload as LinkAcceptPayload;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b', payload: {
+        channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+        payload: { streamId: transportStreamId, ackSeq: (transportBaseSeq ?? 1) - 1, linkRequestId: accept.id },
+      } });
+    };
+    const online = () => h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed',
+      payload: { deviceId: 'dev-b', online: true, remoteControlEnabled: true } });
+    const offline = () => h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', payload: {
+      code: 'DEVICE_OFFLINE', message: 'target device offline', dst: 'dev-b',
+    } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
+      confirm(await open('peer-stream-1'));
+      expect(snapshot()).toMatchObject({ sendPhase: 'ready' });
+      const request = h.client.invoke('dev-b', { channel: 'maker:send', args: ['s1', 'hi'] }, 600_000);
+      const settled = expect(request).rejects.toBeInstanceOf(Error);
+      online();
+      await vi.advanceTimersByTimeAsync(1_000);
+      offline(); online();
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(warn.mock.calls.filter(([line]) => String(line).includes('ACK timeout; resetting'))).toHaveLength(1);
+      expect.soft(snapshot()).toMatchObject({ sendPhase: 'down', downReason: 'route-failure', phaseMs: 6_000 });
+
+      await open('peer-stream-2');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect.soft(snapshot()).toMatchObject({ sendPhase: 'awaiting-confirm', downReason: 'route-failure', phaseMs: 1_000 });
+      offline();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect.soft(snapshot()).toMatchObject({ sendPhase: 'down', downReason: 'route-failure', phaseMs: 8_000 });
+
+      online();
+      confirm(await open('peer-stream-3'));
+      expect(snapshot()).toMatchObject({ sendPhase: 'ready' });
+      await open('peer-stream-4');
+      const reconfirming = snapshot();
+      expect(reconfirming).toMatchObject({ sendPhase: 'awaiting-confirm' });
+      expect.soft(reconfirming).not.toHaveProperty('downReason');
+      h.client.stop();
+      await settled;
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
@@ -8117,6 +8210,44 @@ describe('DeviceLinkClient', () => {
       ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
       expect(h.client.getRelayRttMs()).toBe(1_000);
       expect(h.records('heartbeat')).toHaveLength(0);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it('records heartbeat timer-drift and wall-clock drift diagnostics while keeping wire ping envelopes unchanged', async () => {
+    vi.useFakeTimers();
+    const h = makeHeartbeatHarness(15_000);
+    let mono = 1_000;
+    vi.spyOn(h.client as unknown as { monotonicNow(): number }, 'monotonicNow').mockImplementation(() => mono);
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      ws.ack();
+
+      mono += 18_500;
+      await vi.advanceTimersByTimeAsync(15_000);
+      const pings = ws.sent.filter((e) => e.kind === 'ping');
+      expect(pings).toEqual([{ v: PROTOCOL_VERSION, kind: 'ping' }]);
+      mono += 2;
+      ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(h.client.getRelayRttMs()).toBe(2);
+
+      const driftRecords = h.records('heartbeat').filter((row) => row.outcome === 'timer-drift');
+      expect(driftRecords).toHaveLength(1);
+      expect(driftRecords[0]).toMatchObject({
+        outcome: 'timer-drift',
+        driftMs: 3_500,
+        intervalMs: 15_000,
+      });
+
+      h.client.stop();
+      expect(h.records('heartbeat-summary')).toMatchObject([{
+        samples: 1,
+        medianMs: 2,
+        maxMs: 2,
+        driftCount: 1,
+        maxDriftMs: 3_500,
+      }]);
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
@@ -17169,6 +17300,30 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it('keeps catalog reads coalesced after an account read but invalidates them after an account write settles', async () => {
+    const coalescer = new RemoteListingReadCoalescer(() => 0);
+    const flights: Array<{ resolve: (result: InvokeResultPayload) => void }> = [];
+    const read = () => coalescer.run(
+      'scope', 'desktop', { channel: 'maker:list-plugin-engines', args: [] }, 'foreground', 5_000, undefined,
+      (_priority, _budget, execute) => execute(),
+      () => new Promise(resolve => flights.push({ resolve })),
+    )!;
+
+    const first = read();
+    coalescer.onInvokeSettled('desktop', 'maker:subscription-accounts', [{ action: 'read', providerId: 'openai' }]);
+    const shared = read();
+    expect(flights).toHaveLength(1);
+
+    coalescer.onInvokeSettled('desktop', 'maker:subscription-accounts', [{ action: 'switch', providerId: 'openai' }]);
+    const fresh = read();
+    flights[0]!.resolve({ ok: true, result: ['before-switch'] });
+    await expect(first).resolves.toEqual({ ok: true, result: ['before-switch'] });
+    await expect(shared).resolves.toEqual({ ok: true, result: ['before-switch'] });
+    await vi.waitFor(() => expect(flights).toHaveLength(2));
+    flights[1]!.resolve({ ok: true, result: ['after-switch'] });
+    await expect(fresh).resolves.toEqual({ ok: true, result: ['after-switch'] });
+  });
+
   it('keeps a longer listing read queued after the shorter read expires before dispatch', async () => {
     vi.useFakeTimers();
     let release!: () => void;
@@ -17486,6 +17641,69 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
         expect(await engineRead2).toEqual({ ok: true, result: [{ id: 'old-engine' }] });
         expect(await engineReadAfter).toEqual({ ok: true, result: [{ id: 'fresh-engine' }] });
       }
+
+      const beforeSwitchDedup = resourceWireCalls.length;
+      const bgEngine = runResource('maker:list-plugin-engines', []);
+      const fgEngine = coalescer.run(
+        'scope',
+        'desktop',
+        { channel: 'maker:list-plugin-engines', args: [] },
+        'foreground',
+        5_000,
+        undefined,
+        (_p, _b, exec) => exec(),
+        (ctx) => new Promise((resolve) => {
+          resourceWireCalls.push({ channel: ctx.payload.channel, args: ctx.payload.args, resolve });
+        }),
+      )!;
+      expect(resourceWireCalls).toHaveLength(beforeSwitchDedup + 1);
+      resourceWireCalls[beforeSwitchDedup]!.resolve({ ok: true, result: [{ id: 'shared-engine' }] });
+      expect(await bgEngine).toEqual({ ok: true, result: [{ id: 'shared-engine' }] });
+      expect(await fgEngine).toEqual({ ok: true, result: [{ id: 'shared-engine' }] });
+
+      const draftBefore = resourceWireCalls.length;
+      const runFg = (channel: string, args: unknown[], noResultCache?: boolean) =>
+        coalescer.run(
+          'scope',
+          'desktop',
+          { channel, args },
+          'foreground',
+          5_000,
+          noResultCache ? { noResultCache: true } : undefined,
+          (_p, _b, exec) => exec(),
+          (ctx) => new Promise((resolve) => {
+            resourceWireCalls.push({ channel: ctx.payload.channel, args: ctx.payload.args, resolve });
+          }),
+        );
+      const draft1 = runFg('maker:composer-draft:get', ['sess-1'])!;
+      const draft2 = runFg('maker:composer-draft:get', ['sess-1'])!;
+      expect(resourceWireCalls).toHaveLength(draftBefore + 1);
+      coalescer.onInvokeSettled('desktop', 'maker:composer-draft:mutate', [{ sessionKey: 'sess-1' }]);
+      const draftAfterMutate = runFg('maker:composer-draft:get', ['sess-1'])!;
+      expect(resourceWireCalls).toHaveLength(draftBefore + 2);
+      resourceWireCalls[draftBefore]!.resolve({ ok: true, result: { revision: 1 } });
+      resourceWireCalls[draftBefore + 1]!.resolve({ ok: true, result: { revision: 2 } });
+      expect(await draft1).toEqual({ ok: true, result: { revision: 1 } });
+      expect(await draft2).toEqual({ ok: true, result: { revision: 1 } });
+      expect(await draftAfterMutate).toEqual({ ok: true, result: { revision: 2 } });
+
+      const interBefore = resourceWireCalls.length;
+      const i1 = runFg('maker:get-pending-interactions', ['sess-1'])!;
+      const i2 = runFg('maker:get-pending-interactions', ['sess-1'])!;
+      const i3 = runFg('maker:get-pending-interactions', ['sess-1'])!;
+      expect(runFg('maker:get-pending-interactions', ['sess-1'], true)).toBeNull();
+      expect(resourceWireCalls).toHaveLength(interBefore + 1);
+      coalescer.onSourcePush('desktop', 'maker:interaction-request');
+      const iAfterPush = runFg('maker:get-pending-interactions', ['sess-1'])!;
+      expect(resourceWireCalls).toHaveLength(interBefore + 2);
+      resourceWireCalls[interBefore]!.resolve({ ok: true, result: [] });
+      resourceWireCalls[interBefore + 1]!.resolve({ ok: true, result: [{ id: 'req-1' }] });
+      expect(await Promise.all([i1, i2, i3])).toEqual([
+        { ok: true, result: [] },
+        { ok: true, result: [] },
+        { ok: true, result: [] },
+      ]);
+      expect(await iAfterPush).toEqual({ ok: true, result: [{ id: 'req-1' }] });
 
       const skillGate: Array<() => void> = [];
       const skillWireCalls: Array<{ args?: unknown[]; resolve(res: InvokeResultPayload): void }> = [];

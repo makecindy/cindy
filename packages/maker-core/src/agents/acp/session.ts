@@ -277,6 +277,7 @@ export interface OpenAcpSessionOptions {
   hostToolsOnly?: { mcpName: string; storageDirectory: string };
   requiredMcpServers?: readonly string[];
   getOrcaRole?: () => unknown;
+  isOrcaWorker?: () => boolean;
   resumeSessionId?: string;
   personalSystemPrompt?: string;
   contextSnapshot?: AcpContextSnapshotSource;
@@ -306,6 +307,7 @@ export interface OpenAcpSessionOptions {
   onContextWatermarkChange?: (nativeSessionId: string, state: AcpContextWatermarkState) => void;
   bindOrcaDiscoveryBriefing?: StartSessionOptions['bindPluginEngineOrcaDiscoveryBriefing'];
   resumedCompanionBriefing?: string;
+  initialRemoteWorkerBriefing?: string;
   readRoleBriefing?: () => { text: string; onSent: () => void } | undefined;
   getPersistentRoleBriefing?: () => string | undefined;
   skillCommandNames?: readonly string[];
@@ -382,7 +384,10 @@ export class AcpAccountError extends Error {
         ? '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The plugin engine account requires login'
         : 'The plugin engine service is currently overloaded');
     this.name = 'AcpAccountError';
-    this.signals = acpCindyErrorSignals(classified);
+    this.signals = {
+      ...acpCindyErrorSignals(classified),
+      ...(classified.kind === 'usage-limit' && classified.model ? { model: classified.model } : {}),
+    };
   }
 }
 
@@ -994,6 +999,7 @@ export class AcpSession {
   private readonly subagents: AcpSubagents;
   private acceptedMcpServers: readonly string[];
   private mountedMcpFingerprints: Map<string, string>;
+  private readonly isOrcaWorker: OpenAcpSessionOptions['isOrcaWorker'];
   private readonly getOrcaRole: OpenAcpSessionOptions['getOrcaRole'];
   private readonly getPersistentRoleBriefing: OpenAcpSessionOptions['getPersistentRoleBriefing'];
   private readonly pendingPrompts: QueuedPrompt[] = [];
@@ -1115,6 +1121,7 @@ export class AcpSession {
     this.resolveMcpServers = init.options.resolveMcpServers;
     this.requiredMcpServers = init.options.requiredMcpServers ?? [];
     this.getOrcaRole = init.options.getOrcaRole;
+    this.isOrcaWorker = init.options.isOrcaWorker;
     this.getPersistentRoleBriefing = init.options.getPersistentRoleBriefing;
     this.configOptions = init.configOptions;
     this.effortOverridden = init.resumeOutcome !== 'new';
@@ -1174,6 +1181,7 @@ export class AcpSession {
       hasOrca: init.acceptedMcpServers.includes('cindy_orca'),
     });
     this.readRoleBriefing = init.options.readRoleBriefing;
+    this.pendingLegacyRoleBriefing = init.options.initialRemoteWorkerBriefing;
     for (const name of init.options.skillCommandNames ?? []) {
       const trimmed = name.trim().replace(/^\/+/, '').toLowerCase();
       if (trimmed) this.commandNames.add(trimmed);
@@ -1717,15 +1725,20 @@ export class AcpSession {
   }
 
   async setVendorOptions(patch: Record<string, unknown>): Promise<void> {
+    const wasRemoteWorker = this.isOrcaWorker?.() && !this.getOrcaRole?.();
     this.onVendorOptionsChange?.(patch);
     if (patch.orcaRole === 'lead' || patch.orcaRole === 'worker') {
       this.readOrcaDiscoveryBriefing?.()?.onSent();
       this.readOrcaDiscoveryBriefing = undefined;
     }
-    if (patch.orcaRole === null) {
+    if (patch.orcaRole === null || (patch.orcaRemoteWorker === false && !this.getOrcaRole?.())) {
       this.readRoleBriefing = undefined;
-      this.pendingLegacyRoleBriefing = undefined;
-      this.lastDeliveredRoleBriefing = undefined;
+      if (patch.orcaRole === null || wasRemoteWorker) {
+        this.pendingLegacyRoleBriefing = wasRemoteWorker
+          ? 'Your Orca Worker assignment has ended. Normal user question tools are available again. This notice carries no user instruction or permission.'
+          : undefined;
+        this.lastDeliveredRoleBriefing = undefined;
+      }
       return;
     }
     const roleBriefing = patch.pluginEngineRoleBriefing;
@@ -2350,7 +2363,7 @@ export class AcpSession {
       const currentRoleText = this.lastDeliveredRoleBriefing ?? this.getPersistentRoleBriefing?.();
       const restoredRoleText = this.compactionDynamicBriefingPending
         && !deliveredRoleText
-        && this.getOrcaRole?.()
+        && (this.getOrcaRole?.() || this.isOrcaWorker?.())
         && currentRoleText
         && !baseBriefing?.includes(currentRoleText)
         ? currentRoleText
@@ -2699,6 +2712,7 @@ export class AcpSession {
         reason: classified.kind === 'usage-limit' ? 'acp-usage-limit' : 'acp-overloaded',
         signals: {
           ...acpCindyErrorSignals(classified),
+          ...(classified.kind === 'usage-limit' && classified.model ? { model: classified.model } : {}),
           ...(classified.kind === 'usage-limit' && this.providerId ? { providerId: this.providerId } : {}),
         },
       };
@@ -3699,6 +3713,7 @@ export class AcpSession {
     if (!form) {
       throw new AcpHandlerError(JSONRPC_INVALID_PARAMS, 'Unsupported ACP elicitation form');
     }
+    if (this.isOrcaWorker?.()) return { action: 'decline' };
     const resolver = this.resolver;
     if (!resolver) return { action: 'cancel' };
 

@@ -378,6 +378,30 @@ describe('controlled model catalogs', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('forces a fresh directory for a missing source and for the post-invoke recheck', async () => {
+    let current = [{ agentDeviceId: 'device-a', name: 'A' }];
+    const locations = vi.fn<ControlledModelCatalogDeps['locations']>(async () => ({ status: 'complete', locations: current }));
+    const invoke = vi.fn<ControlledModelCatalogDeps['invoke']>().mockResolvedValue({ ok: true, result: { providers: [] } });
+    const read = createControlledModelCatalogReader({
+      assertReceivedShareNotRemoved: null,
+      locations,
+      invoke,
+      assertCaller: vi.fn(),
+      retryShareDirectory: vi.fn(async () => ({})),
+      captureOwner: () => vi.fn(),
+    });
+
+    await read({ op: 'locations' });
+    current = [{ agentDeviceId: 'device-b', name: 'B' }];
+    await expect(read(request('device-b'))).resolves.toEqual({ providers: [] });
+
+    expect(locations.mock.calls).toEqual([
+      [undefined],
+      [{ forceRefresh: true }],
+      [{ forceRefresh: true }],
+    ]);
+  });
+
   it('coalesces concurrent op=locations reads into one directory lookup', async () => {
     let release!: (value: Awaited<ReturnType<ControlledModelCatalogDeps['locations']>>) => void;
     const f = fixture();

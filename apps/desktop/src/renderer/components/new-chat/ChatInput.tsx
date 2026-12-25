@@ -369,6 +369,7 @@ import {
   mergeAtResourceItems,
   peekCachedAtBaseScan,
   rememberAtBaseScan,
+  resourceSearchKeys,
   scanAtResources,
   type AtResourceItem,
 } from '@/lib/atResourceService';
@@ -720,6 +721,7 @@ interface ChatInputProps {
   onProviderDidChange?: (newProviderId: string | null) => void;
   attachmentState: {
     attachments: AttachedFile[];
+    pendingImages?: readonly { id: string; name: string }[];
     hasAttachments: boolean;
     addFiles: (fileList: FileList | readonly File[]) => Promise<void>;
     addClipboardImage: (blob: Blob) => Promise<void>;
@@ -1003,7 +1005,7 @@ export function ChatInput({
   onFastModeChange,
   onWorkingDirChange,
   disabled: disabledProp,
-  sendBlocked = false,
+  sendBlocked: sendBlockedProp = false,
   draftModelStatus,
   draftModelUnavailable,
   preserveDraftModel = false,
@@ -1097,6 +1099,8 @@ export function ChatInput({
   const ownsHardwareComposerActions = hardwareActionsEnabled && !modelPickerOnly;
   const runtimeControlsDisabled = Boolean(disabledProp);
   const disabled = runtimeControlsDisabled || modelPickerOnly;
+  const pendingImages = attachmentState.pendingImages;
+  const sendBlocked = sendBlockedProp || Boolean(pendingImages?.length);
   const deviceLinkDeviceId = _deviceLinkDeviceId;
   const taskEngine = runtimeAgentKind ?? runtimeEffective?.agentKind;
   const usesDeferredCredentialCommit = taskEngine === 'claude-code' || taskEngine === 'codex';
@@ -2904,8 +2908,10 @@ export function ChatInput({
           pluginId: instanceId,
           ...(ghost.iconDataUrl ? { iconDataUrl: ghost.iconDataUrl } : {}),
           sourceLabel: entryKey,
-          _nameLower: `${ghost.manifest.name} ${entryKey}`.toLowerCase(),
-          _relPathLower: `${entryKey} ${instanceId}`.toLowerCase(),
+          ...resourceSearchKeys(
+            `${ghost.manifest.name} ${entryKey}`,
+            `${entryKey} ${instanceId}`,
+          ),
         },
       });
     }
@@ -4131,7 +4137,7 @@ export function ChatInput({
       latestAttachmentsRef.current = restoreFiles([file]);
     },
   });
-  const hasPreparedOrPendingAttachments = hasAttachments || folderTransfers.hasPending;
+  const hasPreparedOrPendingAttachments = hasAttachments || Boolean(pendingImages?.length) || folderTransfers.hasPending;
   const waitForFolders = useCallback(async () => {
     if (waitingForFoldersRef.current) return false;
     if (!folderTransfers.hasPending) return true;
@@ -4771,8 +4777,7 @@ export function ChatInput({
         name: bot.name,
         relPath: bot.id,
         ...(bot.description ? { description: bot.description } : {}),
-        _nameLower: bot.name.toLowerCase(),
-        _relPathLower: bot.id.toLowerCase(),
+        ...resourceSearchKeys(bot.name, bot.id),
       }));
       return [...bots, ...scanned];
     },
@@ -6181,6 +6186,7 @@ export function ChatInput({
       editor.isDestroyed ||
       !queueEditingClientId ||
       !onQueueEditSubmit ||
+      sendBlocked ||
       disabled ||
       sendDispatchInFlight ||
       voiceBusyOnCurrentComposer
@@ -6215,6 +6221,7 @@ export function ChatInput({
     editor,
     onQueueEditSubmit,
     queueEditingClientId,
+    sendBlocked,
     sendDispatchInFlight,
     waitForFolders,
     folderTransfers.hasPending,
@@ -7331,6 +7338,7 @@ export function ChatInput({
       devices: remoteAgentDevices,
       catalogHostDeviceId,
       selectedDeviceId: effectiveAgentDeviceId,
+      currentAgentDeviceId: effectiveAgentDeviceId,
       ...(deviceLinkDeviceId ? { homeDeviceId: deviceLinkDeviceId } : {}),
       ...(deviceLinkDeviceId && deviceLinkDeviceName ? { homeDeviceName: deviceLinkDeviceName } : {}),
       selfDeviceId: selfDeviceId ?? null,
@@ -9010,7 +9018,7 @@ export function ChatInput({
       silentSwitchTarget={canAttemptBaselineRecovery ? silentSwitchTarget : undefined}
       preserveDraftModel={preserveDraftModel}
       {...(taskSourceProvider ? { taskSourceProvider } : {})}
-      reselectEmitsChange={followsMovedCodexAccount || selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}
+      reselectEmitsChange={followsMovedCodexAccount || selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed' || runtimeAgentKind === 'pi'}
       actualRoute={!!sessionId}
       subscriptionTaskId={sessionId ?? undefined}
       taskStarted={taskStarted}
@@ -9365,9 +9373,10 @@ export function ChatInput({
             )}
 
             <ComposerFolderTransfers rows={folderTransfers.rows} onRemove={folderTransfers.remove} />
-            {hasAttachments && (
+            {(hasAttachments || Boolean(pendingImages?.length)) && (
               <ThumbnailStrip
                 attachments={attachments}
+                pendingImages={pendingImages}
                 onRemove={composerMutationLocked ? () => undefined : removeFile}
                 onUpdate={composerMutationLocked ? () => undefined : updateFile}
               />

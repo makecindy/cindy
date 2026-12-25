@@ -83,6 +83,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     tailFollowerRef: ref(null),
     initialAnchorDoneRef: ref(true),
     reopeningAnchorRef: ref<{ anchor: { key: string; viewportOffset: number }; expires: number; corrections: number } | null>(null),
+    loadNewerNearEnd: vi.fn(), requestLoadNewer: vi.fn(), loadingNewerRef: { current: false }, lastLoadNewerKeyRef: { current: null }, detachedReadingRef: { current: false }, detachedReading: false, previousWindowDetachedRef: { current: false },
     reopeningFrameRef: ref<number | null>(null),
     readingPositionActiveRef: ref(() => true),
     initialRevealAnimationRef: ref<{ stop: () => void } | null>({ stop: vi.fn() }),

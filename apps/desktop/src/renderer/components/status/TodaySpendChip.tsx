@@ -667,14 +667,18 @@ function formatDeepSeekBalanceSegment(
 }
 
 function renderSegmentedLabel(segments: React.ReactNode[], wrap = false): React.ReactNode {
-  if (wrap) return segments.map((seg, i) => (
-    <span key={i} className="inline-flex min-h-5 items-center whitespace-nowrap tabular-nums">
-      {seg}
-      {i < segments.length - 1 && (
-        <span aria-hidden="true" className="mx-2 inline-block h-3 w-px bg-current opacity-30" />
-      )}
+  if (wrap) return (
+    <span className="flex min-w-0 max-w-full overflow-x-clip">
+      <span className="-mr-[17px] flex min-w-0 flex-wrap items-center justify-end gap-y-1">
+        {segments.map((seg, i) => (
+          <span key={i} className="inline-flex min-h-5 items-center whitespace-nowrap tabular-nums">
+            {seg}
+            <span aria-hidden="true" className="mx-2 inline-block h-3 w-px shrink-0 bg-current opacity-30" />
+          </span>
+        ))}
+      </span>
     </span>
-  ));
+  );
   return segments.map((seg, i) => (
     <React.Fragment key={i}>
       {i > 0 && (
@@ -2006,7 +2010,7 @@ export function TodaySpendChip({
 
   const buttonClass = cn(
     isClaudeSubscription
-      ? 'inline-flex min-h-5 min-w-0 max-w-full flex-wrap items-center justify-end gap-y-1'
+      ? 'inline-flex min-h-5 min-w-0 max-w-full items-center justify-end'
       : 'inline-flex h-5 shrink-0 items-center',
     'text-12 font-medium leading-none tabular-nums',
     chipAlertingFallback

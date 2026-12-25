@@ -148,9 +148,11 @@ import {
   Smartphone,
   Split,
   Sparkles,
+  SquareTerminal,
   Timer,
   Trash2,
   Undo2,
+  Workflow,
   X,
 } from 'lucide-react-native';
 import {
@@ -395,6 +397,7 @@ import {
 } from '@/session/messageContentLayout';
 import { buildMobileReadableViewportLayout } from '@/session/responsiveViewportLayout';
 import {
+  countRunningAgentTasks,
   type MobileAgentTaskItem,
   type MobileMessageItem,
   type MobileMessageRenderItem,
@@ -413,9 +416,10 @@ import {
   type PendingSendBubbleActions,
 } from '@/session/PendingSendBubble';
 import { buildMobileMessageListExtraData, type MobilePendingSendItem } from '@/session/pendingSendItems';
-import { dedupeToolMediaByUrl } from '@cindy/maker-shared/message-render';
+import { dedupeToolMediaByUrl, isRunningAgentTaskItem } from '@cindy/maker-shared/message-render';
 import { tokenizeThinkingText } from '@cindy/maker-shared/thinking-text';
 import {
+  backgroundBashResultIndicatesRunning,
   buildAgentTaskCardModel,
   type AgentTaskCardModel,
   type AgentTaskStatus,
@@ -525,11 +529,17 @@ import {
   resolveMobileHistoryAnchorOffset,
   shouldDisableAndroidHistoryPrependNativeMvcp,
   shouldStageAndroidHistoryPrepend,
+  shouldHoldMobileReadingRow,
+  stepMobileFocusSettle,
+  MOBILE_FOCUS_SETTLE_MAX_MS,
+  type MobileFocusSettleSample,
   type AndroidHistoryPrependStage,
   type MobileHistoryAnchor,
   type MobileHistoryAnchorPendingCorrection,
+  type MobileReadingRows,
   type MobileHistoryAnchorResolveState,
 } from '@/session/messageHistoryAnchor';
+import { createMobileScrollMotion, useHeldReadingWindow } from '@/session/useHeldReadingWindow';
 import {
   mobileMessageHistoryAnchorIdentity,
   mobileMessageHistoryOnlyExpandedFirstWorkGroup,
@@ -755,6 +765,7 @@ interface MessageActions {
   onForkMessage?: (clientId: string, draft?: MobileMessageDraft) => void;
   onDeleteMessage?: (clientId: string) => void;
   onLoadEarlier?: () => void | Promise<void>;
+  onLoadNewer?: () => void | Promise<void>;
   onOpenForkOrigin?: () => void;
   onOpenOriginSession?: (sessionId: string, focusClientId?: string) => void;
   onOpenOrcaWorker?: (sessionId: string) => void;
@@ -808,101 +819,7 @@ function sameMapEntries<V>(
 
 const readingTailCheck = (fresh: boolean | (() => boolean)) => typeof fresh === 'function' ? fresh : () => fresh;
 
-export function MessageRenderer({
-  boundByokLoginEngine,
-  modelProviders,
-  modelCatalogDeviceId,
-  sessionId,
-  parentIsPi = false,
-  companion = false,
-  companionQuote,
-  companionThreads,
-  conversationHeader,
-  companionWorkingLabel,
-  companionAttentionLabel,
-  onOpenCompanionSettings,
-  onOpenMemoryEntry,
-  companionAvatar,
-  companionPluginInvocations,
-  remoteDeviceId,
-  topOverlayHeight,
-  focusedItemKey,
-  followLatestRequestKey,
-  detachedReading = false,
-  detachedReadingPosition,
-  onExitDetachedReading,
-  items,
-  itemsStructureKey,
-  readingTail,
-  historyReceipt,
-  readingTailFresh = true,
-  onCopyMessageLink,
-  onAddMessageToComposer,
-  onSideChatMessage,
-  onDiagnoseError,
-  retryErrorClientId,
-  onRetryError,
-  retryErrorBusy,
-  onForkMessage,
-  onDeleteMessage,
-  onLoadEarlier,
-  onLoadToolInput,
-  onRetryImageDelivery,
-  onOpenForkOrigin,
-  onOpenOriginSession,
-  onOpenOrcaWorker,
-  orcaWorkers,
-  onOpenSourceGroup,
-  viewerDeviceId,
-  onOpenSourceDevice,
-  onOpenSessionLink,
-  onPreviewRewind,
-  onEditMessage,
-  editingMessageClientId,
-  onEnterShareSelection,
-  shareSelectionActive,
-  shareSelectionBusy,
-  onQuoteSelection,
-  pendingSend,
-  pendingSendGroupKeys,
-  getSentImagePreview,
-  onReadTextFilePreview,
-  onReleaseRemoteMedia,
-  onResolveRemoteMedia,
-  onFollowUpAskUser,
-  askUserFollowUpIndex,
-  askUserContextMessages,
-  onJumpToMessage,
-  onShareImage,
-  imageAnnotation,
-  busyClientId,
-  busyAction,
-  canLoadEarlier,
-  emptyTestID,
-  emptyMessage,
-  bottomOverlayHeight,
-  contentBottomInset,
-  renderScrollComponent,
-  isSessionStreaming,
-  makerTurnRunning,
-  continuationTurnClientId,
-  continuationInFlightProjectionCapability,
-  loadingEarlier,
-  loadEarlierProgressKey,
-  focusedRequestKey,
-  queueFooter,
-  hasPendingInteraction = false,
-  onUserScrollBegin,
-  scrollResetKey,
-  sidebarCollapsed,
-  isReadingPositionActive,
-  onCompanionReadThrough,
-  companionEntry,
-  syncingWhileEmpty,
-  testID,
-  devExposeList,
-  devRecycleItems = false,
-}: {
+export function MessageRenderer(incomingProps: {
   modelProviders?: readonly TurnModelProvider[];
   modelCatalogDeviceId?: string | null;
   boundByokLoginEngine?: MobilePluginEngine | null;
@@ -968,6 +885,105 @@ export function MessageRenderer({
     getMarkdownMetrics: typeof getMobileMarkdownRenderMetrics;
   }) => void;
 } & MessageActions) {
+  const scrollActivityRef = useRef<() => boolean>(() => false);
+  const [scrollMotion] = useState(createMobileScrollMotion);
+  const isScrollActive = useCallback(() => scrollActivityRef.current(), []);
+  const {
+  boundByokLoginEngine,
+  modelProviders,
+  modelCatalogDeviceId,
+  sessionId,
+  parentIsPi = false,
+  companion = false,
+  companionQuote,
+  companionThreads,
+  conversationHeader,
+  companionWorkingLabel,
+  companionAttentionLabel,
+  onOpenCompanionSettings,
+  onOpenMemoryEntry,
+  companionAvatar,
+  companionPluginInvocations,
+  remoteDeviceId,
+  topOverlayHeight,
+  focusedItemKey,
+  followLatestRequestKey,
+  detachedReading = false,
+  detachedReadingPosition,
+  onExitDetachedReading,
+  items,
+  itemsStructureKey,
+  readingTail,
+  historyReceipt,
+  readingTailFresh = true,
+  onCopyMessageLink,
+  onAddMessageToComposer,
+  onSideChatMessage,
+  onDiagnoseError,
+  retryErrorClientId,
+  onRetryError,
+  retryErrorBusy,
+  onForkMessage,
+  onDeleteMessage,
+  onLoadEarlier,
+  onLoadNewer,
+  onLoadToolInput,
+  onRetryImageDelivery,
+  onOpenForkOrigin,
+  onOpenOriginSession,
+  onOpenOrcaWorker,
+  orcaWorkers,
+  onOpenSourceGroup,
+  viewerDeviceId,
+  onOpenSourceDevice,
+  onOpenSessionLink,
+  onPreviewRewind,
+  onEditMessage,
+  editingMessageClientId,
+  onEnterShareSelection,
+  shareSelectionActive,
+  shareSelectionBusy,
+  onQuoteSelection,
+  pendingSend,
+  pendingSendGroupKeys,
+  getSentImagePreview,
+  onReadTextFilePreview,
+  onReleaseRemoteMedia,
+  onResolveRemoteMedia,
+  onFollowUpAskUser,
+  askUserFollowUpIndex,
+  askUserContextMessages,
+  onJumpToMessage,
+  onShareImage,
+  imageAnnotation,
+  busyClientId,
+  busyAction,
+  canLoadEarlier,
+  emptyTestID,
+  emptyMessage,
+  bottomOverlayHeight,
+  contentBottomInset,
+  renderScrollComponent,
+  isSessionStreaming,
+  makerTurnRunning,
+  continuationTurnClientId,
+  continuationInFlightProjectionCapability,
+  loadingEarlier,
+  loadEarlierProgressKey,
+  focusedRequestKey,
+  queueFooter,
+  hasPendingInteraction = false,
+  onUserScrollBegin,
+  scrollResetKey,
+  sidebarCollapsed,
+  isReadingPositionActive,
+  onCompanionReadThrough,
+  companionEntry,
+  syncingWhileEmpty,
+  testID,
+  devExposeList,
+  devRecycleItems = false,
+  } = useHeldReadingWindow<typeof incomingProps>(incomingProps, isScrollActive, MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR);
   const modelDirectory = useMemo(() => ({ providers: modelProviders, deviceId: modelCatalogDeviceId }), [modelProviders, modelCatalogDeviceId]);
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -1188,6 +1204,8 @@ export function MessageRenderer({
   const companionEntryStateRef = useRef<CompanionEntryPositioning | null>(null);
   const companionEntryReleasedRef = useRef(false);
   const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number; source?: 'bookmark' | 'turn-top' | 'focus';
+    settle?: MobileFocusSettleSample;
+    held?: boolean;
   } | null>(null);
   const reopeningFrameRef = useRef<number | null>(null);
   const initialRevealGenerationRef = useRef(0);
@@ -1564,6 +1582,7 @@ export function MessageRenderer({
       historyTouchStartYRef.current !== null
     || isDraggingRef.current
     || isMomentumScrollingRef.current, []);
+  scrollActivityRef.current = () => isUserControllingScroll() || scrollMotion.isMoving();
 
   const revealPositionedHistory = useCallback(() => {
     const animation = initialRevealAnimationRef.current;
@@ -1686,36 +1705,117 @@ export function MessageRenderer({
       : null;
   }, [getCurrentHistoryTopOffsetAdjustment]);
 
+  const readingRows: MobileReadingRows = {
+    detached: detachedReading,
+    firstKey: listData[0]?.key ?? null,
+    viewportKey: historyViewportKey,
+    focusKey: focusedRequestKey,
+    followKey: followLatestRequestKey,
+  };
+  const committedReadingRowsRef = useRef(readingRows);
+  const heldReadingRowRef = useRef<MobileHistoryAnchor | null>(null);
+  if (historyPositioning && shouldHoldMobileReadingRow(
+    committedReadingRowsRef.current, readingRows, MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR,
+  )) {
+    heldReadingRowRef.current = captureCurrentHistoryAnchor(true);
+  }
+
+  const onLoadNewerRef = useRef(onLoadNewer);
+  onLoadNewerRef.current = onLoadNewer;
+  const loadingNewerRef = useRef<{ owner: string } | null>(null);
+  const lastLoadNewerKeyRef = useRef<string | null>(null);
+  const requestLoadNewer = useCallback(() => {
+    const load = onLoadNewerRef.current;
+    const state = listRef.current?.getState();
+    const owner = focusOwnershipKeyRef.current;
+    if (!load || !state || loadingNewerRef.current?.owner === owner || !historyActiveRef.current) return;
+    const key = `${scrollMetricsRef.current.contentHeight}:${state.data.length}`;
+    if (lastLoadNewerKeyRef.current === key) return;
+    lastLoadNewerKeyRef.current = key;
+    const request = { owner };
+    loadingNewerRef.current = request;
+    const finished = () => { if (loadingNewerRef.current === request) loadingNewerRef.current = null; };
+    void Promise.resolve(load()).then(finished, finished);
+  }, []);
+  const loadNewerNearEnd = useCallback(() => {
+    if (!onLoadNewerRef.current || reopeningAnchorRef.current?.source === 'focus') return;
+    const { contentHeight, offsetY, viewportHeight } = scrollMetricsRef.current;
+    if (viewportHeight > 0 && contentHeight - offsetY - viewportHeight <= viewportHeight) requestLoadNewer();
+  }, [requestLoadNewer]);
+
   const reconcileReopeningAnchor = useCallback(() => {
     if (!historyPositioningRef.current || !reopeningAnchorRef.current || reopeningFrameRef.current !== null) return;
-    reopeningFrameRef.current = requestAnimationFrame(() => {
+    const step = () => {
       reopeningFrameRef.current = null;
       const pending = reopeningAnchorRef.current;
       if (!pending || !historyPositioningRef.current) return;
-      if (Date.now() > pending.expires || pending.corrections >= 20) {
+      const focusing = pending.source === 'focus';
+      if (Date.now() > pending.expires || (!focusing && pending.corrections >= 20)) {
         reopeningAnchorRef.current = null;
         return;
       }
       const state = listRef.current?.getState();
-      if (!state || state.scrollLength <= 0) return;
+      if (!state) return;
+      if (focusing) reopeningFrameRef.current = requestAnimationFrame(step);
+      if (state.scrollLength <= 0) return;
       const key = pending.anchor.identityKey
         ? (mobileMessageHistoryRowKeyByIdentity(state.data, pending.anchor.identityKey) ?? pending.anchor.key)
         : pending.anchor.key;
       const index = state.data.findIndex((item) => item.key === key);
       if (index < 0) return;
-      if (pending.source !== 'focus' && !Number.isFinite(state.sizeAtIndex(index))) return;
+      const measured = Number.isFinite(state.sizeAtIndex(index));
+      if (!focusing && !measured) return;
       const resolvedTarget = resolveMobileMessageHistoryAnchorOffset(pending.anchor, state,
         getCurrentHistoryTopOffsetAdjustment());
       if (resolvedTarget === null) return;
-      const target = typeof state.contentLength === 'number' && Number.isFinite(state.contentLength) && state.contentLength > 0
+      let target = typeof state.contentLength === 'number' && Number.isFinite(state.contentLength) && state.contentLength > 0
         ? Math.min(resolvedTarget, Math.max(0, state.contentLength - state.scrollLength))
         : resolvedTarget;
-      if (Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) return;
+      if (focusing) {
+        const metrics = scrollMetricsRef.current;
+        const settle = stepMobileFocusSettle(pending.settle, {
+          anchorOffset: resolvedTarget,
+          nativeOffset: metrics.offsetY,
+          contentHeight: metrics.contentHeight,
+          viewportHeight: metrics.viewportHeight,
+          targetMeasured: measured,
+          tolerance: MOBILE_ANCHOR_VERIFY_TOLERANCE,
+        });
+        const waiting = !pending.held && loadingNewerRef.current?.owner === focusOwnershipKeyRef.current;
+        if (!pending.held && settle.sample.target < resolvedTarget - MOBILE_ANCHOR_VERIFY_TOLERANCE) requestLoadNewer();
+        pending.settle = waiting ? undefined : settle.sample;
+        if (!waiting && settle.settled) {
+          reopeningAnchorRef.current = null;
+          return;
+        }
+        if (!settle.scroll) return;
+        target = settle.sample.target;
+      } else if (Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+        return;
+      }
       pending.corrections++;
       markProgrammaticScroll(false);
       listRef.current?.scrollToOffset({ offset: target, animated: false });
-    });
-  }, [getCurrentHistoryTopOffsetAdjustment, markProgrammaticScroll]);
+    };
+    reopeningFrameRef.current = requestAnimationFrame(step);
+  }, [getCurrentHistoryTopOffsetAdjustment, markProgrammaticScroll, requestLoadNewer]);
+
+  useLayoutEffect(() => {
+    committedReadingRowsRef.current = readingRows;
+    const anchor = heldReadingRowRef.current;
+    if (!anchor) return;
+    heldReadingRowRef.current = null;
+    const active = reopeningAnchorRef.current;
+    if (active?.source === 'focus' && !active.held) return;
+    reopeningAnchorRef.current = {
+      anchor,
+      expires: Date.now() + MOBILE_FOCUS_SETTLE_MAX_MS,
+      corrections: 0,
+      source: 'focus',
+      held: true,
+    };
+    reconcileReopeningAnchor();
+  });
 
   const releaseAndroidPrependViewportOwnership = useCallback((generation: number) => {
     clearAndroidPrependDrainCapTimer();
@@ -3303,6 +3403,7 @@ export function MessageRenderer({
     const resumedProcessFollow = processViewport.scroll(metrics.offsetY, previousOffsetY, isDragSample || isMomentumScrollingRef.current,
       metrics.contentHeight - metrics.offsetY - metrics.viewportHeight <= 1);
     scrollMetricsRef.current = metrics;
+    loadNewerNearEnd();
     const reopening = reopeningAnchorRef.current;
     if (reopening) {
       const state = listRef.current?.getState();
@@ -3418,7 +3519,7 @@ export function MessageRenderer({
           || historyTouchStartYRef.current !== null,
       });
       const preserveFollowIntent = nearBottomRef.current && !isMomentumScrollingRef.current;
-      const nearBottom = preserveReopeningAnchor || preserveHistoryBrowseIntent || processViewport.inspecting.current || inlineEditorCountRef.current > 0
+      const nearBottom = detachedReadingRef.current || preserveReopeningAnchor || preserveHistoryBrowseIntent || processViewport.inspecting.current || inlineEditorCountRef.current > 0
         ? false
         : repinnedByViewportExpand || resumedProcessFollow || preserveFollowIntent || resolveMobileNearBottomOnScroll({
           wasNearBottom: nearBottomRef.current,
@@ -3479,6 +3580,12 @@ export function MessageRenderer({
     processViewport.scroll,
     processViewport.inspecting,
   ]);
+
+  const handleListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    scrollMotion.note(event.nativeEvent.contentOffset.y,
+      programmaticScrollInFlightRef.current && reopeningAnchorRef.current !== null);
+    handleScroll(event);
+  }, [handleScroll, scrollMotion]);
 
   const handleHistoryTouchStart = useCallback((event: GestureResponderEvent) => {
     if (!historyPositioningRef.current) return;
@@ -3594,6 +3701,7 @@ export function MessageRenderer({
       anchoredTurnTopKeyRef.current = null;
     }
     lastAutoLoadEarlierKeyRef.current = null;
+    lastLoadNewerKeyRef.current = null;
     attemptAutoLoadEarlier(nativeMetrics);
     handoffHistoryPrependToUser();
   }, [attemptAutoLoadEarlier, clearProgrammaticScroll, handoffHistoryPrependToUser, richContent, takeOverEntryPosition]);
@@ -3890,6 +3998,7 @@ export function MessageRenderer({
       pendingViewportExpandPreviousHeightRef.current = 0;
     }
     scrollMetricsRef.current = { ...previous, contentHeight: height };
+    loadNewerNearEnd();
     releaseDisclosureForNewTail();
     if (disclosureResizePendingRef.current.size > 0 || disclosureFollowSuspendedRef.current) {
       const disclosureMetrics = normalizeMessageScrollMetrics(scrollMetricsRef.current);
@@ -3910,7 +4019,7 @@ export function MessageRenderer({
         const collapsedAtEnd = !expanding
           && mobileMessageListEndOffset(disclosureMetrics) - disclosureMetrics.offsetY <= MOBILE_FOLLOW_REPIN_END_TOLERANCE;
         if ((disclosureContentHeight <= previous.viewportHeight || collapsedAtEnd)
-          && !nearBottomRef.current && disclosureFollowSuspendedRef.current) {
+          && !nearBottomRef.current && disclosureFollowSuspendedRef.current && !detachedReadingRef.current) {
           disclosureFollowSuspendedRef.current = false;
           disclosureViewportRef.current = null;
           nearBottomRef.current = true;
@@ -4365,6 +4474,7 @@ export function MessageRenderer({
     reopeningAnchorRef.current = null;
     userScrollForOlderRef.current = true;
     lastAutoLoadEarlierKeyRef.current = null;
+    lastLoadNewerKeyRef.current = null;
     nearBottomRef.current = false;
     setIsAwayFromBottom(true);
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
@@ -4400,7 +4510,7 @@ export function MessageRenderer({
     const armFocusAnchor = () => {
       reopeningAnchorRef.current = {
         anchor: focusAnchor,
-        expires: Date.now() + 1800,
+        expires: Date.now() + MOBILE_FOCUS_SETTLE_MAX_MS,
         corrections: 0,
         source: 'focus',
       };
@@ -4440,6 +4550,7 @@ export function MessageRenderer({
     scrollToIndexProgrammatically,
   ]);
 
+  const previousWindowDetachedRef = useRef(detachedReading);
   useEffect(() => {
     releaseDisclosureForNewTail();
     const decision = evaluateMessageWindowUpdate({
@@ -4468,9 +4579,10 @@ export function MessageRenderer({
       if (initialAnchorDoneRef.current && historyPositioningRef.current && nearBottomRef.current) {
         runStickToLatestVerify();
       }
-    } else if (decision.showNewMessageIndicator) {
+    } else if (decision.showNewMessageIndicator && !detachedReading && !previousWindowDetachedRef.current) {
       setHasNewMessages(true);
     }
+    previousWindowDetachedRef.current = detachedReading;
     previousItemKeysRef.current = itemKeys;
   }, [
     focusedItemKey,
@@ -4620,7 +4732,7 @@ export function MessageRenderer({
         onLayout={handleListLayout}
         onMetricsChange={handleListMetricsChange}
         onContentSizeChange={handleContentSize}
-        onScroll={handleScroll}
+        onScroll={handleListScroll}
         onScrollBeginDrag={handleScrollBeginDrag}
         onScrollEndDrag={handleScrollEndDrag}
         onMomentumScrollBegin={handleMomentumScrollBegin}
@@ -4867,6 +4979,8 @@ const RenderItemView = memo(function RenderItemView({
             onOpenImage={actions.onOpenPayload}
             screenWidth={actions.screenWidth}
             viewerDeviceId={actions.viewerDeviceId}
+            hostDeviceId={actions.remoteDeviceId}
+            taskLetter={actions.companion === true ? item.taskLetter : undefined}
             renderImage={(uri, sourceUri, onError, tileHeight) => uri ? (
               <PendingAttachmentImage key={sourceUri ?? uri}
                 layout={buildMessageContentLayout({ screenWidth: actions.screenWidth })}
@@ -4904,6 +5018,7 @@ const RenderItemView = memo(function RenderItemView({
   const alignWithReplies = !!actions.companionAvatar && actions.companion
     && ((item.type === 'message' && !!item.message.companion)
       || item.type === 'bot_started_tasks'
+      || (item.type === 'pending_send' && !!item.taskLetter)
       || (item.type === 'work_group' && actions.companionTurnContinuation));
   const aligned = processAvatar ? (
     <View style={styles.companionAvatarRow} testID="companion.processRow">
@@ -6468,6 +6583,7 @@ function ToolActionRow({
   tool: NormalizedRemoteMessage;
 }) {
   const { t } = useTranslation();
+  const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const isCollabTool = typeof tool.label === 'string' && tool.label.startsWith('collab:');
   const visibleSecondaryBody = isCollabTool && typeof tool.secondaryBody === 'string'
@@ -6488,10 +6604,19 @@ function ToolActionRow({
     ? new Set(generatedImageStepImages(tool.label, tool.secondaryBody).map((image) => image.url))
     : null;
   const processMedia = toolStepPreviewMedia(tool.label, tool.secondaryBody).filter((entry) => !shownOutside?.has(entry.url));
+  const backgroundCall = tool.agentTaskStatus === 'failed' && tool.source?.role === 'tool_use'
+    && tool.toolResultIsError !== true && !row.hasError
+    ? parseMessageToolUse(tool.source) : null;
+  const failedBackgroundBash = backgroundCall !== null && !backgroundCall.mcpToolName && !backgroundCall.acp
+    && backgroundBashResultIndicatesRunning(backgroundCall.toolName, backgroundCall.input, tool.secondaryBody);
   return (
     <ToolActivityRow node={node} label={row.label} status={row.status} hasError={row.hasError} repeatCount={repeatCount}
       blockId={`toolrow-${rowKey ?? tool.key}`} hasDetails={hasDetails}
-      preview={processMedia.length ? processMedia.map((entry) => (
+      preview={failedBackgroundBash || processMedia.length ? [
+        ...(failedBackgroundBash ? [<Text key="background-bash-failed"
+          style={[styles.toolRowDetailText, { color: colors.errorText }]}
+          testID="message.backgroundBashFailed">{t('message.renderer.statusBackgroundTaskFailed')}</Text>] : []),
+        ...processMedia.map((entry) => (
         <MediaPreview key={entry.url} label={mediaLabel({ ...entry, previewable: false })}
           layout={contentLayout} media={{ ...entry, previewable: false }}
           onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildMediaPayload(
@@ -6500,7 +6625,8 @@ function ToolActionRow({
           onOpenAudioPayload={actions.onOpenPayload}
           onResolveRemoteMedia={actions.onResolveRemoteMedia}
           variant={entry.kind === 'image' ? 'attachment' : 'card'} />
-        )) : undefined}>
+        )),
+      ] : undefined}>
       {row.detail || visibleBody ? (
         <Text style={styles.toolRowDetailText}>{row.detail ?? visibleBody}</Text>
       ) : null}
@@ -6752,9 +6878,10 @@ function AgentTaskStatusIcon({ status, size = iconSize.md }: { status: AgentTask
   );
 }
 
-function buildAgentTaskMeta(model: AgentTaskCardModel): string[] {
+function buildAgentTaskMeta(model: AgentTaskCardModel, sourceLabel: string, modelLabel?: string): string[] {
   const reported = subagentActivityLabelKey(model.reportedActivity);
-  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], reported ? i18n.t(reported) : agentTaskStatusLabel(model.status)];
+  const parts: string[] = [sourceLabel, reported ? i18n.t(reported) : agentTaskStatusLabel(model.status)];
+  if (modelLabel) parts.push(modelLabel);
   if (typeof model.totalTokens === 'number') parts.push(`${formatCompactTokens(model.totalTokens)} tokens`);
   if (typeof model.toolUses === 'number') parts.push(i18n.t('message.renderer.toolUseCount', { n: model.toolUses }));
   if (typeof model.durationMs === 'number') parts.push(formatLocalizedDuration(model.durationMs));
@@ -6806,10 +6933,30 @@ function AgentTaskCard({
     [item.toolCall, item.update, tool],
   );
   const requestedTaskCount = piRequestedTaskCount(item, tool);
-  const title = model.title
-    ? `${t('message.renderer.subagent')} · ${model.title}`
-    : t('message.renderer.subagentTaskTitle');
-  const subtitle = buildAgentTaskMeta(model).join(' · ');
+  const reportedModel = item.update?.model;
+  const input = tool?.input;
+  const collabReceivers = item.update?.provider === 'codex' && tool?.toolName.startsWith('collab:')
+    && !tool.acp && !tool.mcpToolName && input && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>).receiverThreadIds : undefined;
+  const hasMultipleReceivers = (item.update?.receiverThreadIds?.length ?? 0) > 1
+    || (Array.isArray(collabReceivers) && new Set(collabReceivers.filter(
+      (id): id is string => typeof id === 'string' && !!id.trim(),
+    ).map(id => id.trim())).size > 1);
+  const modelName = !requestedTaskCount && !hasMultipleReceivers
+    && typeof reportedModel === 'string' ? reportedModel.trim() : '';
+  const modelLabel = modelName ? `${t('message.systemCard.modelLabel')}: ${modelName}` : t('message.usageCost.unknownModel');
+  const isCommand = item.update?.taskType === 'local_bash';
+  const isWorkflow = item.update?.taskType === 'local_workflow';
+  const isSubagent = !isCommand && !isWorkflow;
+  const sourceLabel = isCommand ? t('message.renderer.backgroundCommand')
+    : isWorkflow ? t('message.renderer.workflow') : AGENT_TASK_PROVIDER_LABEL[model.provider];
+  const title = !isSubagent
+    ? (isWorkflow ? item.update?.workflowName : undefined) ?? model.title ?? sourceLabel
+    : model.title
+      ? `${t('message.renderer.subagent')} · ${model.title}`
+      : t('message.renderer.subagentTaskTitle');
+  const subtitle = buildAgentTaskMeta(model, sourceLabel, isSubagent ? modelLabel : undefined).join(' · ');
+  const LeadingIcon = isCommand ? SquareTerminal : isWorkflow ? Workflow : Bot;
   const layout = useMemo(
     () => buildMessageHierarchyLayout({ screenWidth, summaryCount: 0 }),
     [screenWidth],
@@ -6855,11 +7002,11 @@ function AgentTaskCard({
       ) : undefined}
       chevronPosition="trailing"
       chevronSize={14}
-      leadingIcon={<Bot color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />}
+      leadingIcon={<LeadingIcon color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />}
       trailingMeta={subagentActivityLabelKey(model.reportedActivity) ? undefined : <AgentTaskStatusIcon status={model.status} />}
       layout={layout}
       variant="card"
-      footer={detailProvider && runAlias && actions.onOpenSubagent ? (
+      footer={isSubagent && detailProvider && runAlias && actions.onOpenSubagent ? (
         <MessageListActionButton
           accessibilityLabel={openLabel}
           onPress={() => actions.onOpenSubagent?.(detailProvider, runAlias)}
@@ -6871,6 +7018,7 @@ function AgentTaskCard({
       ) : null}
       testID="message.agentTaskToggle"
     >
+      {isSubagent ? <Text selectable style={styles.detailText} testID="message.agentTaskModel">{modelLabel}</Text> : null}
       {hasDetails ? (
         <View style={[styles.stackSmall, { gap: layout.stackSmallGap }]}>
           {requestedTaskCount ? (
@@ -6923,14 +7071,16 @@ function TeammateProcessCard({ item, actions }: { item: MobileWorkGroupItem; act
 }) {
   const title = useTeammateElapsedTitle(item.isStreaming === true, item.startedAtMs, item.durationMs);
   const attentionLabel = useContext(CompanionChatContext).attention;
+  const pinned = useMemo(() => countRunningAgentTasks(item.children) > 0, [item.children]);
   return (
-    <TeammateProcess id={item.key} compact={actions.companion} running={item.isStreaming} title={(item.isStreaming && attentionLabel) || title}>
-    <TeammateProcessContents item={item} actions={actions} />
+    <TeammateProcess id={item.key} compact={actions.companion} running={item.isStreaming} pinned={pinned}
+      title={(item.isStreaming && attentionLabel) || title}>
+    {(expanded) => <TeammateProcessContents item={item} actions={actions} expanded={expanded} />}
   </TeammateProcess>
   );
 }
 
-function TeammateProcessContents({ item, actions }: { item: MobileWorkGroupItem; actions: MessageActions;
+function TeammateProcessContents({ item, actions, expanded }: { item: MobileWorkGroupItem; actions: MessageActions; expanded: boolean;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -6944,10 +7094,20 @@ function TeammateProcessContents({ item, actions }: { item: MobileWorkGroupItem;
     walk(item);
     return { leaves, loaders };
   }, [item]);
+  const segments = useMemo(() => segmentTeammateWork(flattened.leaves,
+        (child) => child.type === 'thinking' || child.type === 'tool_group'), [flattened.leaves]);
+  const runningTasks = useMemo(() => segments.filter((segment) => segment.kind === 'content'
+    && isRunningAgentTaskItem(segment.item)).map((segment) => segment.key), [segments]);
+  const pinnedKeysRef = useRef<readonly string[]>([]);
+  const pinnedKeys = expanded ? [] : runningTasks.length ? runningTasks : pinnedKeysRef.current;
+  useLayoutEffect(() => { pinnedKeysRef.current = pinnedKeys; });
+  const showsDetails = pinnedKeys.length === 0;
+  const visible = showsDetails ? segments : segments.filter((segment) => pinnedKeys.includes(segment.key));
   const loadersRef = useRef(flattened.loaders);
   loadersRef.current = flattened.loaders;
   const loaderKey = flattened.loaders.map((loader) => `${loader.owner}:${loader.key}`).join('|');
   useLayoutEffect(() => {
+    if (!showsDetails) return;
     const loaders = loadersRef.current;
     const releases = loaders.map((loader) => {
       if (loader.setVisible) return loader.setVisible(true, false);
@@ -6955,23 +7115,21 @@ function TeammateProcessContents({ item, actions }: { item: MobileWorkGroupItem;
       return undefined;
     });
     return () => releases.forEach((release) => release?.());
-  }, [loaderKey]);
+  }, [loaderKey, showsDetails]);
   const childActions = useMemo(() => ({ ...actions, companionAvatar: undefined, intermediateProcess: true }), [actions]);
-  const segments = useMemo(() => segmentTeammateWork(flattened.leaves,
-        (child) => child.type === 'thinking' || child.type === 'tool_group'), [flattened.leaves]);
   return (
     <>
-    {segments.map((segment, index) => segment.kind === 'content'
+    {visible.map((segment, index) => segment.kind === 'content'
       ? (
           <RenderItemView key={segment.key} item={segment.item} actions={childActions} />
         ) : (
           <TeammateProcessActivities key={segment.key} id={`${item.key}:${segment.key}`} items={segment.items} actions={childActions}
-          streaming={item.isStreaming === true && index === segments.length - 1} last={index === segments.length - 1} />),
+          streaming={item.isStreaming === true && index === visible.length - 1} last={index === visible.length - 1} />),
       )}
-    {!item.isStreaming && flattened.loaders.some(isFirstHistoryDetailLoad) && (
+    {showsDetails && !item.isStreaming && flattened.loaders.some(isFirstHistoryDetailLoad) && (
           <CompactActivityIndicator color={colors.textTertiary} size={iconSize.sm} />
         )}
-    {flattened.loaders.filter((loader) => loader.failed).map((loader) => (
+    {showsDetails && flattened.loaders.filter((loader) => loader.failed).map((loader) => (
           <Pressable key={loader.key} accessibilityRole="button"
       onPress={loader.retry} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.textSecondary }}>{t('message.renderer.retryPreview')}</Text></Pressable>))}
   </>
@@ -7554,6 +7712,15 @@ function FoldablePanel({
       paddingHorizontal: layout.foldHeaderPaddingHorizontal,
       paddingVertical: layout.foldHeaderPaddingVertical,
     };
+  const foldBodyStyle = [
+    styles.foldBody,
+    variant === 'plain'
+      ? styles.foldBodyPlain
+      : {
+        paddingBottom: layout.foldBodyPaddingBottom,
+        paddingHorizontal: layout.foldBodyPaddingHorizontal,
+      },
+  ];
   const chevron = expanded ? (
     <ChevronDown color={colors.textTertiary} size={chevronSize} strokeWidth={iconStroke.regular} />
   ) : (
@@ -7591,29 +7758,13 @@ function FoldablePanel({
         {chevronPosition === 'trailing' ? chevron : null}
         {afterChevron}
       </FoldableHeaderButton>
-      {footer}
+      {variant === 'plain' || !footer ? footer : <View style={foldBodyStyle}>{footer}</View>}
       {expanded ? (
-        <FoldBodyReveal style={[
-          styles.foldBody,
-          variant === 'plain'
-            ? styles.foldBodyPlain
-            : {
-              paddingBottom: layout.foldBodyPaddingBottom,
-              paddingHorizontal: layout.foldBodyPaddingHorizontal,
-            },
-        ]}>
+        <FoldBodyReveal style={foldBodyStyle}>
           {children}
         </FoldBodyReveal>
       ) : collapsedBody ? (
-        <View style={[
-          styles.foldBody,
-          variant === 'plain'
-            ? styles.foldBodyPlain
-            : {
-              paddingBottom: layout.foldBodyPaddingBottom,
-              paddingHorizontal: layout.foldBodyPaddingHorizontal,
-            },
-        ]}>
+        <View style={foldBodyStyle}>
           {collapsedBody}
         </View>
       ) : null}

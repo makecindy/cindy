@@ -193,7 +193,12 @@ export function registerSubscriptionAccountsIpc(): void {
     } catch (error) {
       const reason = error instanceof Error ? error.message : '';
       const unreachable = isAccountServiceUnreachable(error) && !(error instanceof CodexAccountReadClosedError);
-      if (reason !== 'login_cancelled')
+      if (error instanceof PluginAccountLoginError) {
+        log.warn('plugin account login failed',
+          error.stage === 'login'
+            ? { stage: 'login', reason: 'plugin_login_failed' }
+            : { stage: 'confirmation', reason: 'plugin_login_unconfirmed' });
+      } else if (reason !== 'login_cancelled') {
         log.warn('subscription account command failed', {
           action: command.action,
           providerId: command.providerId,
@@ -201,6 +206,7 @@ export function registerSubscriptionAccountsIpc(): void {
             : KNOWN_FAILURE_REASONS.has(reason) ? reason
               : error instanceof Error ? error.name : typeof error,
         });
+      }
       if (reason === 'Account not found') throwIpcError('NOT_FOUND', 'Subscription account not found');
       if (reason === 'target_remote_access_confirmation_required') {
         throwIpcError('PRECONDITION_FAILED', 'target_remote_access_confirmation_required');

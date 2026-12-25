@@ -1,5 +1,6 @@
 import { omittedImageName } from './omittedImageName';
 import { isCompactingWorkingStatus } from '../../shared/workingStatus';
+import { hostRemoteTargetErrorI18nKey } from '../../shared/hostRemoteTargets';
 import { readSucceededBackgroundCommandIds } from './backgroundCommandWakeup';
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
@@ -446,6 +447,8 @@ export function remoteErrorI18nKey(msg: string): string | undefined {
   if (recovery) return `sharedTaskRecovery.reason.${recovery}`;
   const limitKey = remoteAgentLimitErrorKey(msg);
   if (limitKey) return limitKey;
+  const remoteTargetKey = hostRemoteTargetErrorI18nKey(msg);
+  if (remoteTargetKey) return remoteTargetKey;
   const parsed = parseAgentErrorCode(msg);
   return parsed ? chatRemoteErrorGuidanceKey(parsed.code, null) : undefined;
 }
@@ -461,6 +464,8 @@ export function decodeRemoteErrorMessage(msg: string): string {
   if (recovery) return i18n.t(`sharedTaskRecovery.reason.${recovery}`);
   const limitKey = remoteAgentLimitErrorKey(msg);
   if (limitKey) return i18n.t(limitKey);
+  const remoteTargetKey = hostRemoteTargetErrorI18nKey(msg);
+  if (remoteTargetKey) return i18n.t(remoteTargetKey);
   const parsed = parseAgentErrorCode(msg);
   return parsed
     ? i18n.t(chatRemoteErrorGuidanceKey(parsed.code, null)!, { defaultValue: parsed.fallback })
@@ -2450,6 +2455,7 @@ export interface SessionChatState {
   historyReadSource?: HistoryReadSource;
   sdkSessionId: string | null;
   pendingPermission: PendingPermission | null;
+  pendingPermissionQueue: PendingPermission[];
   pendingAppPermissions?: PendingAppPermission[];
   pendingAskUser: PendingAskUser | null;
   pendingAskUserQueue?: PendingAskUser[];
@@ -2666,7 +2672,7 @@ function createInitialState(): SessionChatState {
     isFirstMessage: true,
     streamingClientId: null,
     streamingText: '',
-    pendingPermission: null,
+    ...permissionCards([]),
     pendingAskUser: null,
     pendingAskUserQueue: [],
     askUserDrafts: {},
@@ -2763,7 +2769,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   oldestMessageId: null,
   historyLoaded: true,
   sdkSessionId: null,
-  pendingPermission: null,
+  ...permissionCards([]),
   pendingAskUser: null,
   pendingAskUserQueue: [],
   askUserDrafts: {},
@@ -6358,7 +6364,7 @@ export function handleStreamEvent(
   if (errorData) {
     const retryMessage = typeof errorData.message === 'string' ? errorData.message : '';
     const retryReason = typeof errorData.reason === 'string' ? errorData.reason : undefined;
-    const nativeRetry = readModelRequestRetry(errorData);
+    const nativeRetry = readModelRequestRetry(errorData, event.source);
     const legacyReconnect = !isTerminalErrorData(errorData) ? parseReconnectAttemptMessage(retryMessage) : null;
     const actionableReconnect = !!legacyReconnect && isCodexUserActionableRetryError(errorData);
     const reconnectAttempt = legacyReconnect
@@ -7015,7 +7021,7 @@ export function handleStreamEvent(
         outputLimit: preservedOutputLimit,
         activeTurnRetryText: null,
         errorRetryText: finalized.error ? finalized.errorRetryText : null,
-        pendingPermission: null,
+        ...permissionCards([]),
         pendingAskUser: keepAskUserAcrossDone ? state.pendingAskUser : null,
         continuationTurnClientId: null,
         askUserViewerState: keepAskUserAcrossDone ? state.askUserViewerState : 'expanded',
@@ -7190,7 +7196,7 @@ export function handleStreamEvent(
         continuationTurnClientId: null,
         queueAbortPending: false,
         streamingText: '',
-        pendingPermission: null,
+        ...permissionCards([]),
         ...retainAsyncQuestions(state),
         pendingPlanReview: null,
         pendingIssueConfirm: null,
@@ -7225,29 +7231,27 @@ export function handleStreamEvent(
         autoReviewQuotaExhausted?: boolean;
         autoReviewReason?: string;
       };
-      return {
-        ...state,
-        pendingPermission: {
-          requestId: data.requestId,
-          toolName: data.toolName,
-          input: data.input,
-          title: data.title,
-          displayName: data.displayName,
-          description: data.description,
-          sourceDescription: data.sourceDescription,
-          suggestions: data.suggestions,
-          ...(data.sharedProviderTrust ? { sharedProviderTrust: data.sharedProviderTrust } : {}),
-          autoReviewUnavailable: data.autoReviewUnavailable === true,
-          ...(data.autoReviewUnavailable === true && data.autoReviewQuotaExhausted === true ? { autoReviewQuotaExhausted: true } : {}),
-          autoReviewReason: data.autoReviewReason,
-          ...(state.pendingPermission?.requestId === data.requestId
-            ? {
-                submitting: state.pendingPermission.submitting,
-                submissionFailed: state.pendingPermission.submissionFailed,
-              }
-            : {}),
-        },
+      const permissions = allPendingPermissions(state);
+      const index = permissions.findIndex(p => p.requestId === data.requestId);
+      const previous = permissions[index];
+      const permission: PendingPermission = {
+        requestId: data.requestId,
+        toolName: data.toolName,
+        input: data.input,
+        title: data.title,
+        displayName: data.displayName,
+        description: data.description,
+        sourceDescription: data.sourceDescription,
+        suggestions: data.suggestions,
+        ...(data.sharedProviderTrust ? { sharedProviderTrust: data.sharedProviderTrust } : {}),
+        autoReviewUnavailable: data.autoReviewUnavailable === true,
+        ...(data.autoReviewUnavailable === true && data.autoReviewQuotaExhausted === true ? { autoReviewQuotaExhausted: true } : {}),
+        autoReviewReason: data.autoReviewReason,
+        ...(previous ? { submitting: previous.submitting, submissionFailed: previous.submissionFailed } : {}),
       };
+      if (index < 0) permissions.unshift(permission);
+      else permissions[index] = permission;
+      return { ...state, ...permissionCards(permissions) };
     }
 
     case 'permission_dismissed': {
@@ -7259,8 +7263,9 @@ export function handleStreamEvent(
       if (state.pendingAppPermissions?.some(p => p.requestId === data.requestId)) {
         return { ...state, pendingAppPermissions: state.pendingAppPermissions.filter(p => p.requestId !== data.requestId) };
       }
-      if (state.pendingPermission?.requestId === data.requestId) {
-        return { ...state, pendingPermission: null };
+      const permissions = allPendingPermissions(state);
+      if (permissions.some(p => p.requestId === data.requestId)) {
+        return { ...state, ...permissionCards(permissions.filter(p => p.requestId !== data.requestId)) };
       }
       if (state.pendingInputHandoff?.requestId === data.requestId) {
         return { ...state, pendingInputHandoff: null };
@@ -7750,7 +7755,7 @@ function forceFinalizeOnSessionClosed(state: SessionChatState): SessionChatState
     errorPersistId: null,
     inputRecovery: null,
     pendingQueue: finalized.pendingQueue.filter((item) => item.autoResume !== true),
-    pendingPermission: null,
+    ...permissionCards([]),
     pendingAppPermissions: [],
     pendingAskUser: null,
     pendingAskUserQueue: [],
@@ -10719,6 +10724,14 @@ function notifyRewoundMessages(sessionId: string, clientId: string): void {
   }
 }
 
+function allPendingPermissions(state: SessionChatState): PendingPermission[] {
+  return state.pendingPermission ? [state.pendingPermission, ...state.pendingPermissionQueue] : [];
+}
+
+function permissionCards([current, ...pendingPermissionQueue]: PendingPermission[]) {
+  return { pendingPermission: current ?? null, pendingPermissionQueue };
+}
+
 function allPendingQuestions(state: SessionChatState): PendingAskUser[] {
   const queue = state.pendingAskUserQueue ?? [];
   return state.pendingAskUser && !queue.some((q) => q.requestId === state.pendingAskUser!.requestId)
@@ -11678,9 +11691,8 @@ function reconcilePendingInteractionsDetailed(
         });
         const appPermissions = state.pendingAppPermissions?.filter(p => authoritativePermissionIds.has(p.requestId));
         const appPermissionsChanged = appPermissions?.length !== state.pendingAppPermissions?.length;
-        const nextPermission = state.pendingPermission &&
-          authoritativePermissionIds.has(state.pendingPermission.requestId)
-          ? state.pendingPermission : null;
+        const permissions = allPendingPermissions(state);
+        const survivingPermissions = permissions.filter(p => authoritativePermissionIds.has(p.requestId));
         const nextInputHandoff = state.pendingInputHandoff &&
           (state.pendingInputHandoff.terminal === true ||
             authoritativeInputHandoffIds.has(state.pendingInputHandoff.requestId))
@@ -11765,7 +11777,7 @@ function reconcilePendingInteractionsDetailed(
           survivingQuestions.length === allPendingQuestions(state).length &&
           nextAskUser === state.pendingAskUser &&
           nextPlanReview === state.pendingPlanReview &&
-          nextPermission === state.pendingPermission &&
+          survivingPermissions.length === permissions.length &&
           nextInputHandoff === state.pendingInputHandoff &&
           nextIssueConfirm === state.pendingIssueConfirm &&
           promotedGhostGrantConfirm === state.pendingGhostGrantConfirm &&
@@ -11786,7 +11798,7 @@ function reconcilePendingInteractionsDetailed(
           pendingPlanReview: nextPlanReview,
           planViewerState: nextPlanReview ? state.planViewerState : 'expanded',
           lastExpandedPlanViewerState: nextPlanReview ? state.lastExpandedPlanViewerState : 'expanded',
-          pendingPermission: nextPermission,
+          ...permissionCards(survivingPermissions),
           pendingAppPermissions: appPermissions,
           pendingInputHandoff: nextInputHandoff,
           pendingIssueConfirm: nextIssueConfirm,
@@ -16986,7 +16998,7 @@ function stopSession(
       recoverableError: null,
       activeTurnRetryText: null,
       errorRetryText: null,
-      pendingPermission: null,
+      ...permissionCards([]),
       continuationTurnClientId: null,
       ...retainedAsync,
       pendingPlanReview: null,
@@ -17554,7 +17566,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
       recoverableError: null,
       activeTurnRetryText: null,
       errorRetryText: null,
-      pendingPermission: null,
+      ...permissionCards([]),
       pendingAppPermissions: [],
       pendingAskUser: null,
       pendingAskUserQueue: [],
@@ -18456,18 +18468,21 @@ function respondToPluginSetup(
     });
 }
 
-function respondToPermission(sessionId: string, result: CCAgentPermissionResult, appRequestId?: string): void {
+function respondToPermission(sessionId: string, result: CCAgentPermissionResult, target?: string | { requestId: string }): void {
   if (!sessionId) return;
-  const state = getOrCreateState(sessionId);
-  const selected = (s: SessionChatState) => appRequestId
-    ? s.pendingAppPermissions?.find(p => p.requestId === appRequestId) : s.pendingPermission;
-  const permission = selected(state);
+  const state = sessions.get(sessionId);
+  if (!state) return;
+  const appRequestId = typeof target === 'string' ? target : undefined;
+  if (typeof target === 'object' && target.requestId !== state.pendingPermission?.requestId) return;
+  const permission = appRequestId !== undefined
+    ? state.pendingAppPermissions?.find(p => p.requestId === appRequestId) : state.pendingPermission;
   if (!permission || permission.submitting) return;
   const { requestId } = permission;
   const update = (patch: Partial<PendingPermission> | null) => setState(sessionId, s => {
-    if (appRequestId) return { ...s, pendingAppPermissions: s.pendingAppPermissions?.flatMap(p =>
-      p.requestId === requestId ? patch ? [{ ...p, ...patch }] : [] : [p]) };
-    return { ...s, pendingPermission: patch && s.pendingPermission ? { ...s.pendingPermission, ...patch } : null };
+    const updateCard = <T extends PendingPermission>(card: T) =>
+      card.requestId !== requestId ? [card] : patch ? [{ ...card, ...patch }] : [];
+    if (appRequestId !== undefined) return { ...s, pendingAppPermissions: s.pendingAppPermissions?.flatMap(updateCard) };
+    return { ...s, ...permissionCards(allPendingPermissions(s).flatMap(updateCard)) };
   });
   const owner = getDataOwnerGeneration();
   const messagesEpoch = _messagesEpoch.get(sessionId) ?? 0;
@@ -18480,8 +18495,12 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
     (_inputProjectionAuthorityEpoch.get(sessionId) ?? 0) === authorityEpoch &&
     remoteProjectsStore.getSessionDeviceId(sessionId) === origin &&
     (!stickyDevice || !isRemoteTerminalSessionTombstoned(sessionId, stickyDevice));
-  const hasCurrentCard = () => isCurrent() &&
-    !!sessions.get(sessionId) && selected(sessions.get(sessionId)!)?.requestId === requestId;
+  const hasCurrentCard = () => {
+    const current = sessions.get(sessionId);
+    if (!isCurrent() || !current) return false;
+    const cards = appRequestId !== undefined ? current.pendingAppPermissions : allPendingPermissions(current);
+    return cards?.some(p => p.requestId === requestId);
+  };
   bumpInteractionReconcileEpoch(sessionId);
 
   update({ submitting: true, submissionFailed: false });
