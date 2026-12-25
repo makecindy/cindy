@@ -8428,6 +8428,279 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.supersedeRetriedUserTurn).not.toHaveBeenCalled();
   });
 
+  it.each(['clearSession', 'stop'] as const)(
+    'discards the returned retry failure when %s happens while the old user row is being superseded',
+    async (interruption) => {
+      const onPersistedSendRejected = vi.fn();
+      const onNetworkRecoverableError = vi.fn();
+      const h = createHarness({ onPersistedSendRejected, onNetworkRecoverableError });
+      const sid = `retry-supersede-interrupted-${interruption}`;
+      h.setHasAssistantProgressAfter(async () => false);
+
+      h.coordinator.enqueue(sid, makeItem('q-first', 'compare these images'));
+      await flush();
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', '413 {"error":{"type":"request_too_large"}}');
+      await flush();
+
+      const replacing = deferred<void>();
+      const release = deferred<void>();
+      h.supersedeRetriedUserTurn.mockImplementationOnce(async () => {
+        replacing.resolve();
+        await release.promise;
+        return [];
+      });
+      h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+        await persistQueuedUserMessage(sessionId, sendOpts);
+        return hostSendFailure('WORKDIR_MISSING', 'working directory disappeared after persistence');
+      });
+      const retry = h.coordinator.retryLastError(sid);
+      await replacing.promise;
+      const abort = deferred<void>();
+      if (interruption === 'clearSession') h.coordinator.clearSession(sid);
+      else {
+        h.abortSession.mockImplementationOnce(() => abort.promise);
+        h.coordinator.stop(sid);
+      }
+      release.resolve();
+      await retry;
+      await flush();
+
+      expect(h.persistTerminalSendError).not.toHaveBeenCalled();
+      expect(onPersistedSendRejected).not.toHaveBeenCalled();
+      expect(onNetworkRecoverableError).not.toHaveBeenCalled();
+      expect(h.onUndispatchedInputFailure).not.toHaveBeenCalled();
+      const projection = h.coordinator.getProjection(sid);
+      expect(projection.error).toBeNull();
+      expect(projection.recovery).toBeNull();
+      expect(projection.turnInProgress).toBe(false);
+      if (interruption === 'stop') {
+        expect(h.onUndispatchedUserTurn).toHaveBeenCalledWith(
+          sid, expect.objectContaining({ clientId: expect.any(String) }), 'cancelled',
+        );
+        abort.resolve();
+        await flush();
+      } else {
+        expect(h.onUndispatchedUserTurn).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('does not persist a thrown retry failure when Stop arrives while superseding the old user row', async () => {
+    const h = createHarness();
+    const sid = 'retry-supersede-throw-stopped';
+    h.setHasAssistantProgressAfter(async () => false);
+
+    h.coordinator.enqueue(sid, makeItem('q-first', 'compare these images'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', '413 {"error":{"type":"request_too_large"}}');
+    await flush();
+
+    const replacing = deferred<void>();
+    const release = deferred<void>();
+    h.supersedeRetriedUserTurn.mockImplementationOnce(async () => {
+      replacing.resolve();
+      await release.promise;
+      return [];
+    });
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      throw new Error('PI_REQUEST_BODY_RECOVERY_EXHAUSTED: provider unavailable');
+    });
+    const retry = h.coordinator.retryLastError(sid);
+    await replacing.promise;
+    const abort = deferred<void>();
+    h.abortSession.mockImplementationOnce(() => abort.promise);
+    h.coordinator.stop(sid);
+    release.resolve();
+    await retry;
+    await flush();
+
+    expect(h.persistTerminalSendError).not.toHaveBeenCalled();
+    expect(h.onUndispatchedInputFailure).not.toHaveBeenCalled();
+    const projection = h.coordinator.getProjection(sid);
+    expect(projection.error).toBeNull();
+    expect(projection.recovery).toBeNull();
+    expect(projection.turnInProgress).toBe(false);
+    expect(h.onUndispatchedUserTurn).toHaveBeenCalledWith(
+      sid, expect.objectContaining({ clientId: expect.any(String) }), 'cancelled',
+    );
+    abort.resolve();
+    await flush();
+  });
+
+  it('keeps a message enqueued while superseding behind the failed retry', async () => {
+    const h = createHarness();
+    const sid = 'retry-supersede-concurrent-enqueue';
+    h.setHasAssistantProgressAfter(async () => false);
+
+    h.coordinator.enqueue(sid, makeItem('q-first', 'compare these images'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', '413 {"error":{"type":"request_too_large"}}');
+    await flush();
+
+    const events: string[] = [];
+    const replacing = deferred<void>();
+    const release = deferred<void>();
+    h.supersedeRetriedUserTurn.mockImplementationOnce(async () => {
+      events.push('supersede-start');
+      replacing.resolve();
+      await release.promise;
+      events.push('supersede-done');
+      return [];
+    });
+    h.persistTerminalSendError.mockImplementation(() => { events.push('persist-error'); });
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      return toDesktopSessionDispatchOutcome(
+        { accepted: false, reason: 'provider-rejected-before-dispatch', diagnostic: 'pi-retry-context-unavailable' },
+        { source: 'maker-ipc', context: 'SEND/test/send' },
+      );
+    });
+    const retry = h.coordinator.retryLastError(sid);
+    await replacing.promise;
+    h.coordinator.enqueue(sid, makeItem('q-next', 'next task'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['q-next']);
+    release.resolve();
+    await retry;
+    await flush();
+
+    const clone = h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage?.clientId;
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(events).toEqual(['supersede-start', 'supersede-done', 'persist-error']);
+    expect(h.persistTerminalSendError).toHaveBeenCalledExactlyOnceWith(
+      sid,
+      expect.stringContaining('provider-rejected-before-dispatch'),
+    );
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      pendingQueue: [expect.objectContaining({ clientId: 'q-next' })],
+      recovery: { kind: 'active-turn', item: { clientId: clone } },
+    });
+  });
+
+  it.each(['clearSession', 'stop'] as const)(
+    'does not finalize a startup revocation when %s happens while the old user row is being superseded',
+    async (interruption) => {
+      const onPersistedSendRejected = vi.fn();
+      const h = createHarness({ onPersistedSendRejected });
+      const sid = `retry-supersede-byok-interrupted-${interruption}`;
+      h.setHasAssistantProgressAfter(async () => false);
+
+      h.coordinator.enqueue(sid, makeItem('q-first', 'original task'));
+      await flush();
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, {
+        reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
+      });
+      await flush();
+
+      const replacing = deferred<void>();
+      const release = deferred<void>();
+      h.supersedeRetriedUserTurn.mockImplementationOnce(async () => {
+        replacing.resolve();
+        await release.promise;
+        return [];
+      });
+      const revokedFailure = {
+        ...hostSendFailure('LAZY_CREATE_FAILED', ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE),
+        [HOST_STARTUP_ERROR_REASON]: 'acp-byok-model-relay-revoked' as const,
+      };
+      h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+        await persistQueuedUserMessage(sessionId, sendOpts);
+        return revokedFailure;
+      });
+      const retry = h.coordinator.retryLastError(sid);
+      await replacing.promise;
+      const abort = deferred<void>();
+      if (interruption === 'clearSession') h.coordinator.clearSession(sid);
+      else {
+        h.abortSession.mockImplementationOnce(() => abort.promise);
+        h.coordinator.stop(sid);
+      }
+      release.resolve();
+      await retry;
+      await flush();
+
+      expect(h.persistTerminalSendError).not.toHaveBeenCalled();
+      expect(onPersistedSendRejected).not.toHaveBeenCalled();
+      const projection = h.coordinator.getProjection(sid);
+      expect(projection.error).toBeNull();
+      expect(projection.recovery).toBeNull();
+      expect(projection.turnInProgress).toBe(false);
+      if (interruption === 'stop') {
+        expect(h.onUndispatchedUserTurn).toHaveBeenCalledWith(
+          sid, expect.objectContaining({ clientId: expect.any(String) }), 'cancelled',
+        );
+        abort.resolve();
+        await flush();
+      } else {
+        expect(h.onUndispatchedUserTurn).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each(['byok-revoked', 'other-error'] as const)(
+    'points the next retry at the retained clone after a startup revocation (%s)',
+    async (priorError) => {
+      const h = createHarness();
+      const sid = `retry-supersede-byok-recovery-${priorError}`;
+      h.setHasAssistantProgressAfter(async () => false);
+
+      h.coordinator.enqueue(sid, makeItem('q-first', 'original task'));
+      await flush();
+      h.setRunning(false);
+      if (priorError === 'byok-revoked') {
+        h.coordinator.onTurnEvent(sid, 'error', ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, {
+          reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
+        });
+      } else {
+        h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+      }
+      await flush();
+      expect(h.coordinator.getProjection(sid).recovery).toMatchObject({
+        kind: 'active-turn', item: { clientId: 'q-first' },
+      });
+
+      const revokedFailure = {
+        ...hostSendFailure('LAZY_CREATE_FAILED', ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE),
+        [HOST_STARTUP_ERROR_REASON]: 'acp-byok-model-relay-revoked' as const,
+      };
+      h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+        await persistQueuedUserMessage(sessionId, sendOpts);
+        return revokedFailure;
+      });
+      await h.coordinator.retryLastError(sid);
+      await flush();
+
+      const clone = h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage;
+      expect(clone?.clientId).toEqual(expect.any(String));
+      expect(h.supersedeRetriedUserTurn).toHaveBeenCalledExactlyOnceWith(sid, {
+        supersededUserClientId: 'q-first',
+        retryUserClientId: clone?.clientId,
+      });
+      expect(h.coordinator.getProjection(sid)).toMatchObject({
+        error: ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE,
+        errorReason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
+        recovery: { kind: 'active-turn', item: { clientId: clone?.clientId, text: 'original task' } },
+      });
+
+      await h.coordinator.retryLastError(sid);
+      await flush();
+
+      const resend = h.sendToAgent.mock.calls[2]?.[3];
+      expect(resend?.retryUserClientId).toBe(clone?.clientId);
+      expect(resend?.persistUserMessage?.clientId).not.toBe(clone?.clientId);
+      expect(h.supersedeRetriedUserTurn).toHaveBeenLastCalledWith(sid, {
+        supersededUserClientId: clone?.clientId,
+        retryUserClientId: resend?.persistUserMessage?.clientId,
+      });
+    },
+  );
+
   it('signals an explicit UI retry on both retry shapes (continue prompt and original resend)', async () => {
     for (const hasProgress of [true, false]) {
       const h = createHarness();

@@ -7952,6 +7952,7 @@ export class AgentInputCoordinator {
       if (!rewound && !sharedSessionReconnectUndispatched && !stopRequested && head.supersedesUserClientId) {
         await this.supersedeRetriedUserTurns(sessionId, active.batchItems ?? [head]);
         if (this.discardOnStaleActiveTurn(sessionId, active)) return;
+        if (this.discardStoppedPendingDispatch(sessionId, active, head)) return;
       }
       latest.error = rewound ? null : errorMessage(err);
       clearErrorProjectionSignals(latest);
@@ -8019,6 +8020,23 @@ export class AgentInputCoordinator {
         });
       }
     }
+  }
+
+  private discardStoppedPendingDispatch(
+    sessionId: string,
+    active: ActiveTurn,
+    item: AgentInputQueuedMessage,
+  ): boolean {
+    const latest = this.getState(sessionId);
+    if (active.stoppedByUser !== true && !latest.queueAbortPending) return false;
+    if (this.isActiveTurnCurrent(sessionId, active)) {
+      latest.activeTurn = null;
+      latest.queueAbortPending = false;
+      this.notifyUndispatchedUserTurn(sessionId, item, 'cancelled');
+      this.emit(sessionId);
+      if (latest.pendingQueue.length === 0) this.deps.onQueueEmptied?.(sessionId);
+    }
+    return true;
   }
 
   private discardRevokedAppInput(
@@ -8119,6 +8137,13 @@ export class AgentInputCoordinator {
     if (result.kind === 'host-send' && startupRevocation) {
       const originalRecovery = this.byokManualRetryRecoveries.get(item);
       this.byokManualRetryRecoveries.delete(item);
+      const supersedeRetried = active.persisted && !latest.queueAbortPending
+        && active.stoppedByUser !== true && item.supersedesUserClientId !== undefined;
+      if (supersedeRetried) {
+        await this.supersedeRetriedUserTurns(sessionId, active.batchItems ?? [item]);
+        if (this.discardOnStaleActiveTurn(sessionId, active)) return;
+        if (this.discardStoppedPendingDispatch(sessionId, active, item)) return;
+      }
       latest.activeTurn = null;
       this.clearCredentialSwitchWait(latest);
       if (latest.remoteStartupLease?.clientId === item.clientId) {
@@ -8147,13 +8172,14 @@ export class AgentInputCoordinator {
       setErrorProjectionSignals(latest, { reason: startupRevocation });
       if (active.persisted) {
         this.notifyUndispatchedUserTurn(sessionId, item, 'failed', result.message);
-        if (!latest.queueAbortPending && active.stoppedByUser !== true && item.supersedesUserClientId) {
-          await this.supersedeRetriedUserTurns(sessionId, active.batchItems ?? [item]);
-        }
         this.persistTerminalSendError(sessionId, result.message);
         this.notifyPersistedSendRejected(sessionId, result.message, item);
       }
-      latest.recovery = originalRecovery ? { ...originalRecovery } : null;
+      if (supersedeRetried) {
+        this.setActiveTurnRecovery(latest, item, { persistedFailure: true, undispatched: true });
+      } else {
+        latest.recovery = originalRecovery ? { ...originalRecovery } : null;
+      }
       this.emit(sessionId);
       this.deps.onQueueEmptied?.(sessionId);
       return;
@@ -8380,13 +8406,19 @@ export class AgentInputCoordinator {
 
     const cancelledBeforeDispatch = result.kind === 'session-dispatch' && result.reason === 'cancelled-before-dispatch';
     const cancelledScheduledRun = schedulerRunCancelled && cancelledBeforeDispatch;
+    const stopRequested = latest.queueAbortPending || active.stoppedByUser === true;
+    const cancelledByUserBoundary = (stopRequested || schedulerRunCancelled) && cancelledBeforeDispatch;
+    if (!cancelledByUserBoundary && !rewoundScheduler && !cancelledBeforeDispatch
+      && !stopRequested && item.supersedesUserClientId) {
+      await this.supersedeRetriedUserTurns(sessionId, active.batchItems ?? [item]);
+      if (this.discardOnStaleActiveTurn(sessionId, active)) return;
+      if (this.discardStoppedPendingDispatch(sessionId, active, item)) return;
+    }
     latest.activeTurn = null;
     latest.error = rewoundScheduler || cancelledScheduledRun ? null : message;
     clearErrorProjectionSignals(latest);
     if (latest.error && startupActionRequired) setErrorProjectionSignals(latest, startupActionRequired);
     latest.stickyError = null;
-    const stopRequested = latest.queueAbortPending || active.stoppedByUser === true;
-    const cancelledByUserBoundary = (stopRequested || schedulerRunCancelled) && cancelledBeforeDispatch;
     const schedulerOrigin = this.setActiveTurnRecovery(latest, item, {
       persistedFailure: !rewoundScheduler && !cancelledByUserBoundary,
       undispatched: true,
@@ -8418,9 +8450,6 @@ export class AgentInputCoordinator {
       },
     );
     if (!cancelledByUserBoundary && !rewoundScheduler) {
-      if (!cancelledBeforeDispatch && !stopRequested && item.supersedesUserClientId) {
-        await this.supersedeRetriedUserTurns(sessionId, active.batchItems ?? [item]);
-      }
       this.persistTerminalSendError(sessionId, message, recovering ? latest.autoResumeAttemptToken ?? undefined : undefined);
       this.notifyPersistedSendRejected(sessionId, message, item, recovering);
     }
