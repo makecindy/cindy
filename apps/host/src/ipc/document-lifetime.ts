@@ -498,6 +498,7 @@ export function createHostDocumentRegistry(now = Date.now) {
             || relocateRequest.workingDir !== directory || !picks.length) return undefined;
           const time = now();
           for (const [used, expiry] of life.used) if (expiry <= time) life.used.delete(used);
+          if (life.used.size + picks.length > 2048) return deny();
           const pick = picks.find(item => item.root.path === directory);
           if (!pick || pick.expiresAt <= time || life.used.has(pick.id)) return deny();
           verifyRoot(pick.root);

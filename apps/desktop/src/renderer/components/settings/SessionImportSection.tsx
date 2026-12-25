@@ -859,9 +859,9 @@ function ImportJobPanel({
 
   const relocate = useCallback(async (item: ImportItemView) => {
     if (!item.sessionId) return;
-    const picked = await window.electronAPI.dialog.showOpenDirectory({ writableGrantScope: item.sessionId });
-    if (!picked?.success || !picked.path) return;
     try {
+      const picked = await window.electronAPI.dialog.showOpenDirectory({ writableGrantScope: item.sessionId });
+      if (!picked?.success || !picked.path) return;
       await window.electronAPI.localDb.sessionImport.relocate(item.sessionId, picked.path);
       setRelocated((prev) => new Set(prev).add(item.key));
       emitRefresh();

@@ -3,10 +3,12 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ImportCandidate, ImportJobView } from '../../../../shared/sessionImport';
+import { toast } from '@/lib/toast';
 import { SessionImportSection } from '../SessionImportSection';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('../SessionShareImportWizard', () => ({ SessionShareImportWizard: () => null }));
+vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
 
 afterEach(() => {
   cleanup();
@@ -106,6 +108,34 @@ it('relocates an action row with the folder picked under that session scope', as
   await act(async () => { fireEvent.click(screen.getByText('settings.sessionImport.result.chooseFolder')); });
   expect(showOpenDirectory).toHaveBeenCalledWith({ writableGrantScope: 'session-1' });
   expect(relocate).toHaveBeenCalledWith('session-1', '/picked/folder');
+});
+
+it('shows the relocate failure when the folder picker fails', async () => {
+  const view: ImportJobView = {
+    requestId: 'relocate', status: 'done', startedAt: 1, finishedAt: 2,
+    items: [{
+      key: 'gemini:example', title: 'Relocate', source: 'gemini', step: null, messagesWritten: 0,
+      status: 'action', mode: null, harness: null, issue: 'directory-unconfirmed', sessionId: 'session-1',
+    }],
+  };
+  const relocate = vi.fn(async () => ({ ok: true as const }));
+  const showOpenDirectory = vi.fn(async () => { throw new Error('picker failed'); });
+  vi.stubGlobal('electronAPI', {
+    dialog: { showOpenDirectory },
+    localDb: { sessionImport: {
+      status: async () => view, start: vi.fn(), relocate,
+      scan: async () => ({ candidates: [], sources: [], sourceErrors: [],
+        hiddenCounts: { cindy: 0, temp: 0, internal: 0, imported: 0 } }),
+      onProgress: () => vi.fn(),
+    } },
+  });
+  vi.mocked(toast.error).mockClear();
+  render(<MemoryRouter><SessionImportSection /></MemoryRouter>);
+  await act(async () => {});
+  await act(async () => { fireEvent.click(screen.getByText('settings.sessionImport.result.chooseFolder')); });
+  expect(showOpenDirectory).toHaveBeenCalledWith({ writableGrantScope: 'session-1' });
+  expect(relocate).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenCalledWith('settings.sessionImport.result.relocateFailed');
 });
 
 it('keeps the result when progress overtakes the running status snapshot on re-entry', async () => {

@@ -337,8 +337,10 @@ test('relocate refuses a picked selection that expires before the final write', 
   await recordClientDirectorySelection(scope, signal, f.project);
   const [selection] = takeClientDirectorySelections(scope, signal, [f.project]);
   const request = window.call([{ sessionId: f.id, workingDir: f.project }], [selection], true);
-  f.state.before = async () => { selection.expiresAt = Date.now() - 1; };
+  let reached = false;
+  f.state.before = async () => { reached = true; selection.expiresAt = Date.now() - 1; };
   await assert.rejects(f.runtime.relocate(request.ctx, f.id, f.project));
+  assert.ok(reached);
   assert.equal(f.read(), 'old');
 });
 
