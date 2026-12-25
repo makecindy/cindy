@@ -344,4 +344,24 @@ describe('llama.cpp uses the Ollama detail flow', () => {
     fireEvent.click(add);
     expect(await screen.findByText('settings.providers.llamacpp.downloadError.unavailable')).toBeTruthy();
   });
+  it.each([
+    ['MODEL_NOT_FOUND', 'settings.providers.llamacpp.downloadError.unavailable'],
+    ['MODEL_INCOMPLETE', 'settings.providers.llamacpp.downloadError.incomplete'],
+  ])('shows the specific reason when looking up files fails with %s', async (reason, key) => {
+    vi.mocked(toast.error).mockClear();
+    const maker = api(true);
+    maker.llamaCppStatus.mockResolvedValue({
+      installed: true, supported: true, running: true, models: [], catalog: [],
+    });
+    maker.llamaCppFiles.mockRejectedValueOnce(new Error(`[PRECONDITION_FAILED] ${reason}`));
+    render(<LlamaCppProviderDetail onChanged={() => {}} />);
+    fireEvent.change(await screen.findByPlaceholderText('owner/model-GGUF'), {
+      target: { value: 'owner/model' },
+    });
+    const find = screen.getByRole('button', { name: 'settings.providers.llamacpp.findFiles' });
+    await waitFor(() => expect((find as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(find);
+    expect((await screen.findByRole('alert')).textContent).toBe(key);
+    await waitFor(() => expect(vi.mocked(toast.error).mock.calls).toEqual([[key]]));
+  });
 });

@@ -1757,9 +1757,19 @@ export class ClaudeCodeAgent extends BaseAgent {
     const imQueryAllowedMcpNames = imQuery?.allowGroupHistory === false
       ? ['cindy_memory', 'cindy']
       : ['cindy_group_history', 'cindy_memory', 'cindy'];
+    const allowImLazyCustomMcp = imQuery?.imLazyWorktree === true && !imQuery.snapshot;
     const mcpProviders = imQuery
-      ? (this.deps.mcpProviders ?? []).filter(p => imQueryAllowedMcpNames.includes(p.name))
+      ? (this.deps.mcpProviders ?? []).filter(
+          p => imQueryAllowedMcpNames.includes(p.name) || (allowImLazyCustomMcp && p.remoteCustomMcp === true),
+        )
       : hardReadOnly ? [] : this.deps.mcpProviders ?? [];
+    const imLazyCustomMcpServerNames = allowImLazyCustomMcp
+      ? new Set(
+          mcpProviders
+            .filter(p => p.remoteCustomMcp === true && !['cindy', 'cindy_memory', 'cindy_group_history', 'cindy_project'].includes(p.name))
+            .map(p => p.name),
+        )
+      : undefined;
     const claudeAllowedTools = hardReadOnly
       ? [...READ_ONLY_CLAUDE_TOOLS]
       : this.deps.claudeAllowedTools?.length
@@ -2147,7 +2157,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       const projectQueryMatch = imQuery
         ? resolveProjectQueryToolInput(toolName, pre.tool_input, hostMcpServerNames, {
             allowGroupHistory: imQuery.allowGroupHistory,
-            imLazyWorktree: imQuery.imLazyWorktree === true && !imQuery.snapshot,
+            imLazyWorktree: allowImLazyCustomMcp,
+            ...(imLazyCustomMcpServerNames?.size ? { customMcpServerNames: imLazyCustomMcpServerNames } : {}),
           })
         : null;
       if (projectQueryMatch) {
@@ -2193,7 +2204,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           permissionDecisionReason: reviewMode
             ? 'Cindy Review only permits read-only access to this task and its explicit artifacts.'
             : imQuery
-              ? 'Read-only project mode permits reading authorized project files and approved remote plugins/queries, but blocks local edits, shell commands, local-namespace plugins, and file downloads.'
+              ? allowImLazyCustomMcp
+                ? 'Read-only project mode permits reading authorized project files, approved remote plugins/queries, and configured remote custom MCP servers, but blocks local edits, shell commands, local-namespace plugins, local MCP servers, and file downloads. Call cindy_request_worktree if the user task requires local edits, builds, tests, local commands/scripts, local plugins, or local MCP servers.'
+                : 'Read-only project mode permits reading authorized project files and approved remote plugins/queries, but blocks local edits, shell commands, local-namespace plugins, and file downloads.'
               : 'Read-only project mode only permits reading files inside the authorized project directories.',
         },
       };
@@ -3582,7 +3595,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             sdkTool('cindy_request_worktree',
             imQuery.snapshot
               ? 'Request an isolated checkout for edits, builds or local tests. All snapshot checkout requests require user confirmation. ' + snapshotCheckoutHint + ' After success end this turn immediately without replying. Normal tool permissions still apply.'
-              : 'Request an isolated Git checkout only when the task needs code edits, builds, or local tests in the current repository (never to bypass external plugin or web tool restrictions), then end this turn immediately without writing a reply.',
+              : 'Request an isolated Git checkout when the user task requires code edits, builds, local tests, local commands/scripts, local plugins, or local MCP servers in the current repository (never to bypass a user denial or retry an empty remote lookup), then end this turn immediately without writing a reply.',
             imQuery.snapshot ? { purpose: z.enum(['task', 'external_read']).optional() } : {}, async input => {
               const snapshot = imQuery.snapshot;
               const generation = turnState.generation;
@@ -7211,6 +7224,13 @@ export class ClaudeCodeAgent extends BaseAgent {
           if (claim.state === 'awaiting' || claim.state === 'active') n += 1;
         }
         return n;
+      },
+
+      isAwaitingBackgroundTasks() {
+        const claim = activeContinuationClaim();
+        return !turnInFlight && hasSteerableTurn() &&
+          claim?.state === 'awaiting' && !claim.asyncAnswer &&
+          [...claim.tasks.values()].includes('running');
       },
 
       beginTurnContinuationWait(continuationId?: number) {

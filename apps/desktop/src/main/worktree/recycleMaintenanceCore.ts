@@ -716,6 +716,11 @@ export class WorktreeRecycleMaintenance {
           return false;
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          if (await gitMetadataStatus(meta.baseRepo, { baseRepo: meta.baseRepo }) !== 'present') {
+            if (allowPaused) return false;
+            throw error;
+          }
+          if (await readDirectoryIdentity(meta.path, this.platform.physicalFs) !== null) return false;
         }
       }
       await writeRecycleRecord({ ...record, phase: 'removed', reason: undefined }, undefined, check);

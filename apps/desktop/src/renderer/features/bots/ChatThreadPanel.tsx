@@ -7,14 +7,16 @@ import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ArrowLeft, Bell, BellRing, CornerDownRight, Lock, MessageSquareShare, Trash2, Unlock } from 'lucide-react';
+import { ArrowLeft, Bell, BellRing, CornerDownRight, Lock, MessageSquareShare, MoreHorizontal, Pencil, Trash2, Unlock } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { useGroupMask, useGroupMentionHistory } from './groupMaskPresentation';
 import { Button } from '@/components/ui/button';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Tip } from '@/components/ui/tooltip';
+import { RenameTopicDialog } from './RenameTopicDialog';
 import { useAttachments } from '@/hooks/useAttachments';
 import { useGroupAttachmentDrop } from '@/hooks/useGroupAttachmentDrop';
 import { ShareSelectionBar } from '@/components/chat/ShareSelectionBar';
@@ -45,7 +47,7 @@ import {
   type BotGroupTimelineMessage,
 } from './BotGroupTimelineModel';
 import { ChatReactionReads } from './useChatReactions';
-import { chatErrorKey } from './chatError';
+import { chatErrorKey, threadAccessLost } from './chatError';
 import { messageReactionRevision } from './ChatServerControls';
 import { ThreadPanel, ThreadPanelRoot } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
@@ -66,8 +68,6 @@ function richReplyClientId(key: string): string {
 }
 const STICK_TO_BOTTOM_PX = 48;
 const FOCUS_PAGE_LIMIT = 5;
-const threadAccessLost = (code: string) => ['NOT_FOUND', 'PERMISSION_DENIED', 'FORBIDDEN', 'NOT_MEMBER', 'NOT_A_MEMBER',
-  'CONVERSATION_NOT_FOUND', 'MESSAGE_NOT_FOUND', 'ACTOR_NOT_FOUND', 'ACCOUNT_UNAVAILABLE'].includes(code);
 
 interface ThreadWindow {
   revision: string; root: BotGroupMessageView; replies: BotGroupMessageView[];
@@ -198,7 +198,7 @@ function ThreadRepliesSkeleton({ count, label }: { count: number; label: string 
   );
 }
 
-export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onToggleLockTopic, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, sidebarSessionId, onRootResolved }: {
+export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onToggleLockTopic, onRenameTopic, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, sidebarSessionId, onRootResolved }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
@@ -210,6 +210,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   onRevealShare?: (messageId: string) => boolean;
   onDeleteMessage?: (messageId: string) => Promise<void> | void;
   onToggleLockTopic?: (message: BotGroupMessageView) => Promise<void> | void;
+  onRenameTopic?: (message: BotGroupMessageView, title: string) => Promise<boolean> | boolean;
   onViewSession?: (sessionId: string, deviceId?: string) => void;
   onOpenBotChat?: (member: BotGroupMemberView) => void;
   canOpenBotChat?: (member: BotGroupMemberView | null | undefined) => boolean;
@@ -329,7 +330,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const [executionFailures, setExecutionFailures] = useState<BotGroupExecutionFailureView[]>(initial?.executionFailures ?? []);
   const [replies, setReplies] = useState<BotGroupMessageView[]>(initial?.replies ?? []);
   const [{ hasMore, pageBefore }, setPaging] = useState({ hasMore: initial?.hasMore ?? false, pageBefore: initial?.pageBefore });
-  const [error, setError] = useState('');
+  const [errorCode, setErrorCode] = useState('');
+  const error = errorCode ? t(chatErrorKey(errorCode)) : '';
   const [alsoSend, setAlsoSend] = useState(false);
   const unpostedKey = `${group.id}:${rootId}`;
   const unposted = useUnposted(unpostedKey);
@@ -421,7 +423,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       if (!current()) return;
       if (!result.ok) {
         if (threadAccessLost(result.errorCode)) clearHistory(result.errorCode !== 'MESSAGE_NOT_FOUND');
-        setError(t(chatErrorKey(result.errorCode))); return;
+        setErrorCode(result.errorCode); return;
       }
       if (markRead && result.readBefore !== undefined) {
         const newest = result.replies.reduce((sequence, reply) => Math.max(sequence, reply.sequence), 0);
@@ -456,7 +458,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         settlePage([nextRoot]);
         setRoot(previous => (previous && JSON.stringify(previous) === JSON.stringify(nextRoot) ? previous : nextRoot));
       }
-      setError('');
+      setErrorCode('');
       hasReadRef.current = true;
       setHasRead(true);
       const floor = result.pageOldestSequence ?? nextReplies.reduce((min, reply) => Math.min(min, reply.sequence), Infinity);
@@ -528,7 +530,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
           if (!current()) return null;
           if (!earlier.ok) {
             if (threadAccessLost(earlier.errorCode)) {
-              clearHistory(earlier.errorCode !== 'MESSAGE_NOT_FOUND'); setError(t(chatErrorKey(earlier.errorCode)));
+              clearHistory(earlier.errorCode !== 'MESSAGE_NOT_FOUND'); setErrorCode(earlier.errorCode);
             }
             return null;
           }
@@ -545,8 +547,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
           setReplies(previous => previous.map(message => message.sequence < floor ? fresh.get(message.sequence) ?? message : message));
         }
       }
-    } catch { if (current()) setError(t(key('requestFailed'))); }
-  }, [group.id, rootId, t, clearHistory, reactionReads, applyBufferedAttachments]);
+    } catch { if (current()) setErrorCode('REQUEST_FAILED'); }
+  }, [group.id, rootId, clearHistory, reactionReads, applyBufferedAttachments]);
   const readRef = useRef(read);
   readRef.current = read;
   const refresh = useCallback(() => {
@@ -776,9 +778,15 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     stickToBottomRef.current = false;
     const personalMention = focus?.personalMention || mentionHistory?.unreadMentions.some(entry => entry.messageId === messageId && entry.threadRootId === rootId);
     mentionPositionLocked.current = Boolean(personalMention);
-    if (!scrollRef.current || !locateGroupMessage(scrollRef.current, target, { align: personalMention ? 'nearest' : 'center' })) {
+    if (!scrollRef.current || !locateGroupMessage(scrollRef.current, target, {
+      align: personalMention ? 'nearest' : 'center', isFollowing: () => stickToBottomRef.current,
+    })) {
       mentionPositionLocked.current = false;
       return false;
+    }
+    if (!personalMention && repliesRef.current.at(-1)?.id === messageId) {
+      const { scrollHeight, scrollTop, clientHeight } = scrollRef.current;
+      stickToBottomRef.current = scrollHeight - scrollTop - clientHeight < STICK_TO_BOTTOM_PX;
     }
     return true;
   }, [focus?.personalMention, mentionHistory, rootId]);
@@ -875,9 +883,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     editSession,
   } = useBotGroupMessageEdit({
     groupId: group.id,
-    scopeKey: `${group.id}:${rootId}`,
+    scopeKey: JSON.stringify([group.id, rootId]),
     messages: threadMessages,
-    enabled: true,
+    enabled: !threadAccessLost(errorCode),
     readOnly,
     sharing,
     speakers: group.round?.speakers,
@@ -991,10 +999,13 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       : shared?.bySelf ? onReveal && { key: 'reveal-in-main', label: t(key('thread.viewInMain')), icon: <CornerDownRight size={14} strokeWidth={2} className="shrink-0" />, onSelect: onReveal }
       : { key: 'post-to-main', label: t(key('thread.postToMain')), disabled: posting.has(message.id), icon: <MessageSquareShare size={14} strokeWidth={2} className="shrink-0" />, onSelect: () => void postToMain(message.id, false) };
     const editable = !readOnly && isBotGroupMessageEditable(message);
+    const renameAction = isRoot && !readOnly && !message.pending && !message.deleted && message.canRenameTopic && onRenameTopic
+      ? { key: 'rename-topic', label: t('bots.groupChat.timeline.renameTopic'), icon: <Pencil size={14} strokeWidth={2} className="shrink-0 text-[var(--text-secondary)]" />, onSelect: () => setRenameDialogOpen(true) }
+      : undefined;
     const deleteAction = !readOnly && !message.pending && !message.deleted && message.canDelete && onDeleteMessage
       ? { key: 'delete-message', label: t('bots.groupChat.timeline.deleteMessage'), icon: <Trash2 size={14} strokeWidth={2} className="shrink-0 text-[var(--error-fg)]" />, onSelect: () => void onDeleteMessage(message.id) }
       : undefined;
-    const rowMenuActions = [postAction, deleteAction].filter((item): item is NonNullable<typeof item> => Boolean(item));
+    const rowMenuActions = [renameAction, postAction, deleteAction].filter((item): item is NonNullable<typeof item> => Boolean(item));
     return (
       <BotGroupTimelineItem
         mentionReadGroupId={!editingMessageId && paneFocused && visible && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
@@ -1149,7 +1160,17 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     }
     return latest || null;
   }, [realReplies]);
+  const [renameDialogOpen, setRenameDialogOpen] = useState(false);
   const canToggleLock = Boolean(root && !root.deleted && root.canLock && onToggleLockTopic && !readOnly);
+  const canRenameTopic = Boolean(root && !root.deleted && root.canRenameTopic && onRenameTopic && !readOnly);
+  const handleConfirmRenameTopic = useCallback(async (nextTitle: string) => {
+    if (!root || !onRenameTopic) return false;
+    const ok = await onRenameTopic(root, nextTitle);
+    if (ok) {
+      setRoot(previous => (previous && previous.id === root.id ? { ...previous, title: nextTitle } : previous));
+    }
+    return ok;
+  }, [onRenameTopic, root]);
   const renderLockControl = (compact: boolean) => {
     if (!canToggleLock || !root) return undefined;
     return (
@@ -1169,6 +1190,39 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
           {t(root.locked ? 'bots.groupChat.timeline.unlockTopic' : 'bots.groupChat.timeline.lockTopic')}
         </Button>
       </Tip>
+    );
+  };
+  const renderMoreControl = (compact: boolean) => {
+    if (!canRenameTopic || !root) return undefined;
+    return (
+      <DropdownMenu>
+        <Tip text={t('bots.groupChat.timeline.topicMoreActions')}>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="secondary"
+              tone="quiet"
+              size={compact ? 'xs' : 'sm'}
+              aria-label={t('bots.groupChat.timeline.topicMoreActions')}
+              data-testid="bot-group-thread-more-menu"
+              className={cn(
+                compact ? 'w-6 px-0' : 'w-7 px-0',
+                'text-[var(--text-secondary)]',
+              )}
+            >
+              <MoreHorizontal size={compact ? 14 : 15} aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+        </Tip>
+        <DropdownMenuContent align="end" className="min-w-40">
+          <DropdownMenuItem
+            data-testid="bot-group-thread-rename-item"
+            onSelect={() => setRenameDialogOpen(true)}
+          >
+            <Pencil size={14} strokeWidth={2} className="shrink-0 text-[var(--text-secondary)]" aria-hidden />
+            <span>{t('bots.groupChat.timeline.renameTopic')}</span>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     );
   };
   const renderFollowControl = (placement: 'header' | 'inline' | 'floating') => {
@@ -1200,15 +1254,17 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     );
   };
   const renderThreadActions = (placement: 'header' | 'inline') => {
-    const lockControl = renderLockControl(placement === 'inline');
+    const compact = placement === 'inline';
+    const lockControl = renderLockControl(compact);
     const followControl = renderFollowControl(placement);
-    if (!lockControl && !followControl) return undefined;
-    if (lockControl && followControl) {
-      return <div className="flex items-center gap-1">{lockControl}{followControl}</div>;
-    }
-    return lockControl ?? followControl;
+    const moreControl = renderMoreControl(compact);
+    const controls = [lockControl, followControl, moreControl].filter(Boolean);
+    if (controls.length === 0) return undefined;
+    if (controls.length === 1) return controls[0];
+    return <div className="flex items-center gap-1">{lockControl}{followControl}{moreControl}</div>;
   };
   return <ThreadPanel inlineActions={false} embedded={embedded} {...dropHandlers} panelRef={panelRef} resize={resize} onClose={onClose}
+    title={root?.title || undefined}
     leading={onBack ? (
       <Tip text={t(key('thread.backToList'))}>
         <Button variant="secondary" tone="quiet" size="md"
@@ -1408,6 +1464,12 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
           onMention={member => onMentionMember(member.botId)}
           onFocusComposer={() => composerRef.current?.focus()}
           onOpenDirectChat={onOpenBotChat}
+        />
+        <RenameTopicDialog
+          open={renameDialogOpen && canRenameTopic}
+          initialTitle={root?.title}
+          onOpenChange={setRenameDialogOpen}
+          onConfirm={handleConfirmRenameTopic}
         />
   </ThreadPanel>;
 }

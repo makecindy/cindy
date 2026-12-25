@@ -7,7 +7,7 @@ import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../ac
 import { createTurnNotificationRegistry, setTurnSilenceProbe, stampTurnCompletionPolicy } from '../../../maker-ipc/turnNotificationState';
 
 import type { AgentEvent, InteractionDecision, InteractionRequest, InteractionResolver, Session, SessionSendResult } from '@cindy/maker-core';
-import type { ChannelIM } from '@cindy/im';
+import { BlueBubblesIM, type ChannelIM } from '@cindy/im';
 import type { AgentHandoffHistoryRow } from '../../../localDb/agentHandoffHistory';
 
 const mocks = vi.hoisted(() => ({
@@ -1483,6 +1483,39 @@ describe('turnRunner 渠道任务后台结果回传', () => {
       expect(mocks.slackIm.sendFile).not.toHaveBeenCalled();
     }
     expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
+  });
+
+  it.each(['**NO_REPLY**', '```\n```'])('suppresses BlueBubbles-formatted empty or NO_REPLY callback text %j', async text => {
+    const im = new BlueBubblesIM({} as never, {} as never);
+    const sendText = vi.spyOn(im, 'sendText').mockResolvedValue({ messageId: 'text' });
+    try {
+      const h = makeSessionHarness(`imessage-owner-dm-formatted-${text.length}`);
+      runner = createTurnRunner(
+        {
+          ...fakeAdapter,
+          channel: 'imessage',
+          im: im as unknown as ChannelIM,
+          output: { kind: 'chunked-text', im: im as unknown as ChannelIM, commitFinal: vi.fn(async () => undefined) },
+        },
+        fakeRepo,
+        fakeCards,
+      );
+      const finalRouteCurrent = vi.fn(async () => true);
+      runner.attachSessionOutput(
+        h.session,
+        'iMessage;-;+15551234567',
+        { attached: false, replyInputBound: true, replyRequest: { sessionId: h.session.id, clientId: 'imessage-input-formatted' }, finalRouteCurrent },
+        'other-task',
+      );
+      h.emit({ type: 'text', data: { text, isFinal: true } });
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(finalRouteCurrent).toHaveBeenCalledTimes(1));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(sendText).not.toHaveBeenCalled();
+    } finally {
+      sendText.mockRestore();
+      await im.dispose();
+    }
   });
 
   it('keeps subsequent desktop turns and desktop-initiated callbacks silent on an iMessage owner-dm session', async () => {
