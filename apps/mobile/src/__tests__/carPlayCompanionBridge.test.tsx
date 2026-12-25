@@ -1415,6 +1415,65 @@ describe('CarPlay recents', () => {
     expect(native.update).toHaveBeenLastCalledWith(h.scope, 'ready');
   });
 
+  it('keeps no-companions after finishing a read or hanging up a resumed session', async () => {
+    h.actors = [];
+    await mountBoth();
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, [], '', 'noCompanions');
+    expect(native.update).toHaveBeenLastCalledWith(h.scope, 'unavailable');
+
+    await emitCommand('read:1');
+    expect(native.speak).toHaveBeenCalledWith(h.scope, '1', '第一站是西湖。');
+    await emitCommand('readFinished:1');
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, [], '', 'noCompanions');
+    expect(native.update).toHaveBeenLastCalledWith(h.scope, 'unavailable');
+
+    await emitCommand('resume:1');
+    expect(mobileVoiceCallStore.getState().target).toMatchObject({ sessionId: 'trip', origin: 'carplay' });
+    await emitCommand('cancel');
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, [], '', 'noCompanions');
+    expect(native.update).toHaveBeenLastCalledWith(h.scope, 'unavailable');
+  });
+
+  it('keeps the connection-failed retry after finishing a read without a selected companion', async () => {
+    api.client.actors = async () => {
+      throw new Error('offline');
+    };
+    await mountBoth();
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, [], '', 'connectionFailed');
+    expect(native.update).toHaveBeenLastCalledWith(h.scope, 'unavailable');
+
+    await emitCommand('read:1');
+    expect(native.speak).toHaveBeenCalledWith(h.scope, '1', '第一站是西湖。');
+    await emitCommand('readFinished:1');
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, [], '', 'connectionFailed');
+    expect(native.update).toHaveBeenLastCalledWith(h.scope, 'unavailable');
+  });
+
+  it.each(['noCompanions', 'connectionFailed'] as const)(
+    'restores %s after a transient failure and a later successful recent read',
+    async initialReason => {
+      if (initialReason === 'noCompanions') {
+        h.actors = [];
+      } else {
+        api.client.actors = async () => {
+          throw new Error('offline');
+        };
+      }
+      h.messages = [{ role: 'user', content: '在哪里集合？' }];
+      await mountBoth();
+      await emitCommand('read:1');
+      expect(native.configure).toHaveBeenLastCalledWith(h.scope, [], '', 'noResult');
+      expect(native.update).toHaveBeenLastCalledWith(h.scope, 'unavailable');
+
+      h.messages = [{ id: 'last', role: 'assistant', content: '第一站是西湖。' }];
+      await emitCommand('read:1');
+      expect(native.speak).toHaveBeenCalledWith(h.scope, '1', '第一站是西湖。');
+      await emitCommand('readFinished:1');
+      expect(native.configure).toHaveBeenLastCalledWith(h.scope, [], '', initialReason);
+      expect(native.update).toHaveBeenLastCalledWith(h.scope, 'unavailable');
+    },
+  );
+
   it('recovers if the native voice screen becomes unavailable before the result arrives', async () => {
     native.speak.mockResolvedValueOnce(false);
     await mountBoth();

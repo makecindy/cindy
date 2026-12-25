@@ -147,6 +147,7 @@ export function CarPlayCompanionBridge() {
     let cindyIds: string[] = [];
     let saved: string | null = null;
     let reason = api.enabled ? 'connecting' : 'signIn';
+    let baseReason = reason;
     let resolving = false;
     let ownsActiveCall = false;
     let reading: CarPlayTarget | null = null;
@@ -488,7 +489,7 @@ export function CarPlayCompanionBridge() {
         if (!valid()) throw new Error('CARPLAY_CANCELLED');
       };
       const actorId = selected?.id;
-      if (target) reason = 'ready';
+      if (target) reason = baseReason;
       if (read && target) {
         reading = target;
         readPhase = 'processing';
@@ -654,7 +655,10 @@ export function CarPlayCompanionBridge() {
         expiry = setTimeout(() => {
           if (valid()) {
             ++rosterGeneration;
-            if (!silent) unavailable('connectionFailed');
+            if (!silent) {
+              baseReason = 'connectionFailed';
+              unavailable('connectionFailed');
+            }
           }
           release();
         }, grant.budgetMs);
@@ -700,9 +704,13 @@ export function CarPlayCompanionBridge() {
         if (!valid()) return;
         actors = next;
         selected = selectCarPlayCompanion(actors, saved, cindyIds);
-        reason = selected ? 'ready' : 'noCompanions';
+        baseReason = selected ? 'ready' : 'noCompanions';
+        reason = baseReason;
       } catch {
-        if (valid() && !silent) reason = 'connectionFailed';
+        if (valid() && !silent) {
+          baseReason = 'connectionFailed';
+          reason = baseReason;
+        }
       } finally {
         release();
         if (valid()) {
@@ -768,7 +776,8 @@ export function CarPlayCompanionBridge() {
         abort();
         selected = actor;
         saved = actor.id;
-        reason = 'ready';
+        baseReason = 'ready';
+        reason = baseReason;
         preferenceWrite = preferenceWrite
           .catch(() => undefined)
           .then(() => AsyncStorage.setItem(key, actor.id));
