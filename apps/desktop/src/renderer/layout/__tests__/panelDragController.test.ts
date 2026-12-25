@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
-import { act, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { createElement } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Layout } from '../../../shared/layoutTree';
 import { acquireDragSurface, getDragSurfaceOwnerCount } from '../../lib/dragSurfaceLock';
@@ -180,14 +180,23 @@ function renderPanelDrag(extra?: ReturnType<typeof createElement>) {
   return { ...view, mount, query: (selector: string) => mount.querySelector(selector)! };
 }
 
-afterEach(() => {
-  document.body.removeAttribute('style');
-  document.body.classList.remove('resizing-pane');
-  document.documentElement.removeAttribute('style');
-  delete (window as unknown as { electronAPI?: unknown }).electronAPI;
-});
-
 describe('拖拽收尾后整窗仍可点可滚', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    try {
+      cleanup();
+      vi.runOnlyPendingTimers();
+    } finally {
+      vi.useRealTimers();
+      document.body.removeAttribute('style');
+      document.body.classList.remove('resizing-pane');
+      document.documentElement.removeAttribute('style');
+      delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+    }
+  });
   it('拖面板中途窗口失焦(pointerup 不再到达)也收尾,不卡抓手', () => {
     const view = renderPanelDrag();
     try {
@@ -307,7 +316,7 @@ describe('拖拽收尾后整窗仍可点可滚', () => {
   });
 
   it('长按还没浮起就关掉拖拽(组件不再接管):定时器不再起拖', () => {
-    vi.useFakeTimers();
+    let view: ReturnType<typeof render> | null = null;
     try {
       (window as unknown as { electronAPI: unknown }).electronAPI = {
         layout: {
@@ -317,7 +326,7 @@ describe('拖拽收尾后整窗仍可点可滚', () => {
       };
       const rowRef = { current: null };
       const sidebarBlockRef = { current: null };
-      const view = render(
+      view = render(
         createElement('div', null, createElement(PanelDragController, {
           rowRef,
           sidebarBlockRef,
@@ -361,14 +370,12 @@ describe('拖拽收尾后整窗仍可点可滚', () => {
       vi.advanceTimersByTime(1000);
       expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
       expect(getDragSurfaceOwnerCount()).toBe(0);
-      view.unmount();
     } finally {
-      vi.useRealTimers();
+      view?.unmount();
     }
   });
 
   it('长按松手丢了、600ms 内再按一次:旧定时器不会到点起拖', () => {
-    vi.useFakeTimers();
     let view: ReturnType<typeof renderPanelDrag> | null = null;
     try {
       view = renderPanelDrag();
@@ -388,7 +395,6 @@ describe('拖拽收尾后整窗仍可点可滚', () => {
       expect(getDragSurfaceOwnerCount()).toBe(0);
     } finally {
       view?.unmount();
-      vi.useRealTimers();
     }
   });
 
@@ -420,7 +426,6 @@ describe('拖拽收尾后整窗仍可点可滚', () => {
   });
 
   it('长按等待期间其他 pointerId 的按下不会取消或抢占这次长按', () => {
-    vi.useFakeTimers();
     const view = renderPanelDrag();
     try {
       fireEvent.pointerDown(view.query('[data-panel-drag-root="chat-main"]'), {
@@ -450,7 +455,6 @@ describe('拖拽收尾后整窗仍可点可滚', () => {
       expect(getDragSurfaceOwnerCount()).toBe(0);
     } finally {
       view.unmount();
-      vi.useRealTimers();
     }
   });
 

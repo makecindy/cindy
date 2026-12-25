@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { GhostCardActionDispatcher } from '../cardActionDispatch';
+import { GhostCardActionDispatcher, type CardActionDispatchDeps } from '../cardActionDispatch';
 import { CardActionPendingTracker, type CardActionPendingChange } from '../cardActionPending';
 import { GhostCardService } from '../cardService';
 import { sanitizeGhostCardHtml } from '../cardSanitizer';
@@ -10,6 +10,8 @@ import { ghostRequiresCindyAccount, type InstalledGhost } from '../../../shared/
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 
 const PUBLISH = '<button data-ghost-action="pr:publish" data-ghost-pending-label="Publishing…">Create PR</button>';
+const PLAY = '<button data-ghost-action="open_phone" data-ghost-pending-label="Opening…" data-ghost-restore-workspace>Play</button>' +
+  '<button data-ghost-action="stop">Stop</button>';
 const PUBLISHING = '<div>Publishing the PR…</div>';
 
 function ghost(id: string): InstalledGhost {
@@ -20,7 +22,7 @@ function ghost(id: string): InstalledGhost {
   } as InstalledGhost;
 }
 
-function setup(initialHtml = PUBLISH) {
+function setup(initialHtml = PUBLISH, overrides: Partial<CardActionDispatchDeps> = {}) {
   const stored = new Map<string, string>([['call', sanitizeGhostCardHtml(initialHtml).ok ? (sanitizeGhostCardHtml(initialHtml) as { html: string }).html : '']]);
   const changes: CardActionPendingChange[] = [];
   let ids = 0;
@@ -50,6 +52,7 @@ function setup(initialHtml = PUBLISH) {
     wake: async () => {},
     sendToGhost,
     pending: tracker,
+    ...overrides,
   });
   const update = async (callId: string, html: string) => {
     expect(cards.handleCardUpdate('github', { type: 'card-update', callId, html, v: 2 }).accepted).toBe(true);
@@ -380,5 +383,96 @@ describe('card click lifecycle', () => {
       { dataOwnerId: 'owner', ownerGeneration: 1 });
     expect(remoteChange).toHaveBeenCalledExactlyOnceWith('s1', 'account-call');
     if (cause === 'suspend') expect(nodeStop).toHaveBeenCalledExactlyOnceWith(accountKey);
+  });
+});
+
+describe('buttons that need the task workspace', () => {
+  const restoring = (run: () => Promise<boolean>) => {
+    const restore = vi.fn(run);
+    const prepareWorkspaceRestore = vi.fn(async () => restore);
+    return { restore, prepareWorkspaceRestore, restoringWorkspaceLabel: () => 'Restoring…' };
+  };
+
+  it('answers the click at once, keeps the button locked while restoring, then delivers the click', async () => {
+    const ready = Promise.withResolvers<boolean>();
+    const { restore, ...ports } = restoring(() => ready.promise);
+    const { tracker, dispatcher, sendToGhost } = setup(PLAY, ports);
+    expect(await dispatcher.dispatch('call', 'open_phone', undefined, 'phone-page')).toEqual({ ok: true });
+    expect(ports.prepareWorkspaceRestore).toHaveBeenCalledExactlyOnceWith('s');
+    expect(tracker.view('call')).toMatchObject({ actionId: 'open_phone', label: 'Restoring…', phase: 'pending' });
+    vi.advanceTimersByTime(60_000);
+    expect(tracker.view('call')?.phase).toBe('slow');
+    expect(await dispatcher.dispatch('call', 'open_phone')).toEqual({ ok: false, reason: 'action-pending' });
+    expect(sendToGhost).not.toHaveBeenCalled();
+
+    ready.resolve(true);
+    await vi.waitFor(() => expect(sendToGhost).toHaveBeenCalledOnce());
+    expect(restore).toHaveBeenCalledOnce();
+    expect(sendToGhost.mock.calls[0][1]).toMatchObject({ actionId: 'open_phone', mobilePageId: 'phone-page', sessionId: 's' });
+    expect(tracker.view('call')?.phase).toBe('slow');
+  });
+
+  it('keeps the button locked through card updates while restoring, so the click is delivered once', async () => {
+    const ready = Promise.withResolvers<boolean>();
+    const { restore, ...ports } = restoring(() => ready.promise);
+    const { tracker, dispatcher, sendToGhost, update } = setup(PLAY, ports);
+    await dispatcher.dispatch('call', 'open_phone');
+    await update('call', PLAY);
+    expect(tracker.view('call')).toMatchObject({ actionId: 'open_phone', label: 'Restoring…' });
+    expect(await dispatcher.dispatch('call', 'open_phone')).toEqual({ ok: false, reason: 'action-pending' });
+
+    ready.resolve(true);
+    await vi.waitFor(() => expect(sendToGhost).toHaveBeenCalledOnce());
+    expect(restore).toHaveBeenCalledOnce();
+    tracker.cardUpdated('call', PLAY.replace('>Play<', '>Play again<'));
+    expect(tracker.view('call')).toBeNull();
+  });
+
+  it('still tells the plugin when restoring fails', async () => {
+    for (const run of [async () => false, async () => { throw new Error('disk full'); }]) {
+      const { dispatcher, sendToGhost } = setup(PLAY, { prepareWorkspaceRestore: async () => run });
+      expect(await dispatcher.dispatch('call', 'open_phone')).toEqual({ ok: true });
+      await vi.waitFor(() => expect(sendToGhost).toHaveBeenCalledOnce());
+    }
+  });
+
+  it('leaves other buttons, present workspaces and failed checks on the normal path', async () => {
+    const { restore, ...ports } = restoring(async () => true);
+    const other = setup(PLAY, ports);
+    await other.dispatcher.dispatch('call', 'stop');
+    expect(ports.prepareWorkspaceRestore).not.toHaveBeenCalled();
+    expect(other.sendToGhost).toHaveBeenCalledOnce();
+
+    for (const prepareWorkspaceRestore of [async () => null, async () => { throw new Error('db closed'); }]) {
+      const present = setup(PLAY, { ...ports, prepareWorkspaceRestore });
+      await present.dispatcher.dispatch('call', 'open_phone');
+      expect(present.sendToGhost).toHaveBeenCalledOnce();
+      expect(present.tracker.view('call')).toMatchObject({ label: 'Opening…', phase: 'pending' });
+    }
+    expect(restore).not.toHaveBeenCalled();
+  });
+
+  it('does not deliver to a plugin that was turned off, or for an account that left, while restoring', async () => {
+    for (const change of ['plugin', 'account'] as const) {
+      const ready = Promise.withResolvers<boolean>();
+      let gone = false;
+      const { tracker, dispatcher, sendToGhost } = setup(PLAY, {
+        prepareWorkspaceRestore: async () => () => ready.promise,
+        getGhost: id => gone && change === 'plugin' ? { ...ghost(id), enabled: false } : ghost(id),
+        ownerScope: { capture: () => 'owner', isCurrent: () => !gone || change === 'plugin', isStable: () => !gone || change === 'plugin' },
+      });
+      expect(await dispatcher.dispatch('call', 'open_phone')).toEqual({ ok: true });
+      gone = true;
+      ready.resolve(true);
+      await vi.waitFor(() => expect(tracker.view('call')?.phase).toBe('rejected'));
+      expect(sendToGhost).not.toHaveBeenCalled();
+    }
+  });
+
+  it('keeps the declaration only on a real action button', () => {
+    const clean = (html: string) => (sanitizeGhostCardHtml(html) as { html: string }).html;
+    expect(clean(PLAY)).toContain('data-ghost-restore-workspace=""');
+    expect(clean('<div data-ghost-action="open" data-ghost-restore-workspace>x</div>')).not.toContain('restore-workspace');
+    expect(clean('<button data-ghost-restore-workspace>x</button>')).not.toContain('restore-workspace');
   });
 });
