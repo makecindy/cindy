@@ -374,6 +374,7 @@ type VoiceInputModelSelectionResultData = {
   }>;
 };
 type LocalThemeOpenDirResult = import('../shared/local-themes').LocalThemeOpenDirResult;
+type LocalThemeRemoveResult = import('../shared/local-themes').LocalThemeRemoveResult;
 type LocalThemesResult = import('../shared/local-themes').LocalThemesResult;
 type LocalThemeWriteRequest = import('../shared/local-themes').LocalThemeWriteRequest;
 type LocalThemeWriteResult = import('../shared/local-themes').LocalThemeWriteResult;
@@ -1477,6 +1478,7 @@ interface ElectronAPI {
     openDir: () => Promise<LocalThemeOpenDirResult>;
     /** 导入 VSCode / Obsidian 主题文件；对话框与读文件都在 main 侧。 */
     importExternal: () => Promise<import('../shared/theme-import/types').LocalThemeImportResult>;
+    remove: (id: string) => Promise<LocalThemeRemoveResult>;
     onChanged: (cb: (payload: LocalThemesResult) => void) => () => void;
   };
 
