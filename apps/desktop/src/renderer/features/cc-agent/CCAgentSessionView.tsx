@@ -211,6 +211,7 @@ import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
 import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { useClaudeSessionOwnerRecovery } from './hooks/useClaudeSessionOwnerRecovery';
+import { useSessionDwellPrewarm } from './hooks/useSessionDwellPrewarm';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
 import { useWorkerProjection, useWorkerProjectionOwner } from './hooks/workerProjectionStore';
 import type { CreateWorkerForm } from './CreateWorkerPopover';
@@ -284,6 +285,7 @@ import { CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON } from '../../../shared/c
 import { refreshPendingAlerts, useInterruptedAskClientId } from '@/hooks/usePendingAlertAttention';
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
+import { WorktreeCheckoutNotice } from '@/components/chat/WorktreeCheckoutNotice';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
 import { TaskMoveBanner } from './TaskMoveBanner';
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
@@ -323,6 +325,8 @@ import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { canAccessBillingSettings } from '@/components/settings/billingVisibility';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useSelectableDevices, deviceLinkDisplayName } from '@/hooks/useControllableDevices';
+import { canShowRemotePluginStatus } from './remotePluginStatus';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
@@ -362,6 +366,7 @@ import { REMOTE_LOADING_DELAY_MS, useRemoteSessionLoading } from '@/features/cc-
 import { RemoteSessionBanner } from './RemoteSessionBanner';
 import { AuxiliaryModelHealthBanner } from './AuxiliaryModelHealthBanner';
 import { WorkingDirectoryTip } from './WorkingDirectoryTip';
+import { TaskEditorButton } from './TaskEditorButton';
 import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
 import { useClearSessionRouteIntent, useDeletedSessionExit } from './lib/sessionRemovalNavigation';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
@@ -595,6 +600,7 @@ import {
   makerApiFor,
   makerApiForDevice,
   orcaWorkflowsFor,
+  prewarmSessionOnDevice,
 } from '@/lib/makerTransport';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { useTaskBotMentions } from './hooks/useTaskBotMentions';
@@ -1120,8 +1126,6 @@ function CCAgentSessionContent({
   const { t, i18n } = useTranslation();
   const uiLocale = i18n.resolvedLanguage ?? i18n.language;
   const hasWorkdirMenu = usePluginUiHas('workdir.menu');
-  const hasPluginStatusbar = usePluginUiHas('statusbar');
-  const hasTrailingPluginStatusbar = usePluginUiHas('statusbar.trailing');
   const composerSnapshotSubscribers = usePluginComposerSnapshotSubscribers();
   const hasComposerHeader = usePluginUiHas('composer.header');
   const [composerHeaderTarget, setComposerHeaderTarget] = useState<HTMLDivElement | null>(null);
@@ -1283,11 +1287,6 @@ function CCAgentSessionContent({
       : null;
   const readOnly = readOnlyProp || !!session?.taskMove || session?.status === 'deleted' || (!!session && isOrcaWorkerHistory(session));
   const isOrcaLeadSessionView = session?.orcaRole === 'lead';
-  useEffect(() => {
-    if (!sessionId || !session || !canNavigateSession || readOnly
-      || ['side-chat', 'bot', 'review'].includes(session.source ?? '')) return;
-    return watchSideChatTabs(sessionId);
-  }, [sessionId, session?.id, session?.source, session?.deviceLinkDeviceId, session?.deviceLinkConnectionStatus, canNavigateSession, readOnly]);
 
   const voiceCall = useVoiceCallSummary();
   const voiceQuestionBridge = useRef<VoiceQuestionTarget | null>(null);
@@ -1392,7 +1391,6 @@ function CCAgentSessionContent({
   );
   const localTaskComposer = !!confirmedSessionId && session?.id === confirmedSessionId &&
     !remoteDeviceId && !session.remoteHostId && !session.deviceLinkDeviceId;
-  const showTrailingPluginStatusbar = localTaskComposer && hasTrailingPluginStatusbar;
   const voiceTargetDeviceId = remoteDeviceId ?? botChatIdentity?.deviceId ?? undefined;
   const voiceCallMatchesSession =
     voiceCall.sessionId === sessionId &&
@@ -1410,8 +1408,15 @@ function CCAgentSessionContent({
     session?.remoteHostId,
     botMentions,
   );
-  const sideChatBlockedKey = sideChatUnavailableKey(session, rightSidebarDeviceLinkDeviceId)
+  const sideChatUnavailable = sideChatUnavailableKey(session, rightSidebarDeviceLinkDeviceId);
+  const sideChatBlockedKey = sideChatUnavailable
     ?? (canNavigateSession ? null : 'chat.sideChat.mainTaskOnly');
+  const canRestoreSideChats = canNavigateSession && !readOnly
+    && (sideChatUnavailable === null || sideChatUnavailable === 'chat.sideChat.archivedTask');
+  useEffect(() => {
+    if (!sessionId || !canRestoreSideChats) return;
+    return watchSideChatTabs(sessionId);
+  }, [sessionId, canRestoreSideChats, rightSidebarDeviceLinkDeviceId, session?.deviceLinkConnectionStatus]);
   const subagentRunStatuses = useSubagentRunStatusIndex({
     sessionId: confirmedSessionId,
     deviceId: rightSidebarDeviceLinkDeviceId,
@@ -2363,6 +2368,14 @@ function CCAgentSessionContent({
   const agentDeviceId = remoteDeviceId ? undefined : (session?.agentDeviceId ?? undefined);
   const { devices: selectableDevices } = useSelectableDevices();
   const deviceDirectory = useDeviceLinkDeviceList();
+  const statusDeviceId = remoteDeviceId ?? session?.deviceLinkDeviceId ?? botChatIdentity?.deviceId ?? undefined;
+  const statusRevoked = useSyncExternalStore(revokedDevicesStore.subscribe, () => !!statusDeviceId && revokedDevicesStore.has(statusDeviceId));
+  const remoteStatus = canShowRemotePluginStatus(statusDeviceId, confirmedSessionId, session,
+    botChatIdentity?.deviceId, statusRevoked, deviceDirectory);
+  const hasPluginStatusbar = usePluginUiHas('statusbar', !!statusDeviceId) && (!statusDeviceId || remoteStatus);
+  const hasTrailingPluginStatusbar = usePluginUiHas('statusbar.trailing', !!statusDeviceId);
+  const showTrailingPluginStatusbar = hasTrailingPluginStatusbar && (statusDeviceId ? remoteStatus : localTaskComposer);
+  const statusTarget = { sessionId, deviceId: statusDeviceId, disabled: statusDeviceId ? !remoteStatus : !!session?.remoteHostId };
   const deviceDirectoryRef = useRef(deviceDirectory);
   deviceDirectoryRef.current = deviceDirectory;
   const pendingAgentDeviceId = storedAgentSwitchIntent?.agentDeviceId;
@@ -4527,7 +4540,7 @@ function CCAgentSessionContent({
     };
     try {
       const result = remoteDeviceId
-        ? await window.electronAPI.deviceLink.invoke(remoteDeviceId, 'maker:session:prewarm', [sessionId, request])
+        ? await prewarmSessionOnDevice(remoteDeviceId, sessionId, request)
         : await window.electronAPI.maker.prewarmSession?.(sessionId, request);
       const receipt = result as { piRuntimePrepared?: true; pendingRouteApplied?: true } | undefined;
       if (!receipt?.piRuntimePrepared || (pendingPiRoute && !receipt.pendingRouteApplied)) throw new Error(t('richAnswer.sendFailed'));
@@ -5117,6 +5130,18 @@ function CCAgentSessionContent({
   const deferredCreationSendRef = useRef<DeferredCreationSend | null>(null);
   const deferredCreationSendDispatchingRef = useRef(false);
   const typedWhileAwaitingCreationRef = useRef(false);
+
+  useSessionDwellPrewarm({
+    sessionId: confirmedSessionId,
+    session,
+    remoteDeviceId,
+    viewVisible,
+    paneFocused,
+    readOnly,
+    cindyMakeInputLocked,
+    worktreePreparing,
+    awaitingCreation,
+  });
 
   const handleComposerTyping = useCallback(() => {
     if (readOnly || cindyMakeInputLocked || worktreePreparing) return;
@@ -7692,6 +7717,10 @@ function CCAgentSessionContent({
               <TaskMoveBanner session={session} style={{ width: inputWidth }} />
             )}
 
+            {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
+              <WorktreeCheckoutNotice sessionId={sessionId} style={{ width: inputWidth }} />
+            )}
+
             {viewVisible && !readOnly && sessionId && rightSidebarDeviceLinkDeviceId !== undefined && !isStreaming && !agentStatus.isRunning && (
               <WorktreeRestoreBanner
                 key={JSON.stringify([rightSidebarDeviceLinkDeviceId, sessionId])}
@@ -8205,6 +8234,13 @@ function CCAgentSessionContent({
                           )}
                         </WorkingDirectoryTip>
                       )}
+                      {!awaitingCreation && !worktreePreparing && !(session?.worktreePath && !liveWorktree) && (
+                        <TaskEditorButton
+                          ownerId={dataOwnerId}
+                          directory={composerDir}
+                          remote={isRemoteWorktreeSession || Boolean(remoteDeviceId)}
+                        />
+                      )}
                       {worktreeStorageBaseRepo && (
                         <WorktreeStorageChip
                           baseRepo={worktreeStorageBaseRepo}
@@ -8224,13 +8260,13 @@ function CCAgentSessionContent({
                   {hasPluginStatusbar && (
                     <div className="min-w-0 flex-1 overflow-x-auto">
                       <div className="w-max">
-                        <PluginUiSlot position="statusbar" sessionId={sessionId} disabled={!!session?.remoteHostId || !!session?.deviceLinkDeviceId} />
+                        <PluginUiSlot position="statusbar" {...statusTarget} />
                       </div>
                     </div>
                   )}
 
                   <div className={cn('flex min-w-0 max-w-full items-center gap-3', showTrailingPluginStatusbar && 'ml-auto')}>
-                    {showTrailingPluginStatusbar && <PluginUiSlot key={sessionId} position="statusbar.trailing" sessionId={sessionId} />}
+                    {showTrailingPluginStatusbar && <PluginUiSlot key={sessionId} position="statusbar.trailing" {...statusTarget} />}
                     {session?.usedProjectContext && (
                       <Tip text={t('ccAgent.layout.projectContextLoaded')} side="top">
                         <Brain
@@ -8319,7 +8355,10 @@ function CCAgentSessionContent({
                   </div>
                 </div>
               ) : (
-                <PluginUiSlot position="statusbar" sessionId={sessionId} disabled={!!session?.remoteHostId || !!session?.deviceLinkDeviceId} />
+                <>
+                  <PluginUiSlot position="statusbar" {...statusTarget} />
+                  {remoteStatus && showTrailingPluginStatusbar && <PluginUiSlot position="statusbar.trailing" {...statusTarget} />}
+                </>
               )}
             </div>
           </div>

@@ -863,4 +863,92 @@ describe('registered main dictation lifecycle (#6656)', () => {
       refine.mockRestore();
     }
   });
+
+  it('warns on ASR stall with sanitized timeline fields only', async () => {
+    const event = windowEvent();
+    const provider = plan();
+    provider.connect.resolve();
+    provider.disposed.resolve();
+    const started = await invoke('start', event, { refinementEnabled: false });
+    expect(started.ok).toBe(true);
+    const asr = m.providers.at(-1)!;
+    asr.listener?.({ type: 'partial', text: 'secret spoken phrase', at: Date.now() });
+    const audio = m.listeners.get('voice-input:audio')!;
+    const voiced = new Int16Array(640).fill(1_000).buffer;
+    for (let i = 0; i < 50; i += 1) {
+      audio(event, {
+        pcm16k: voiced,
+        trace: {
+          capturedAt: Date.now(),
+          convertedAt: Date.now(),
+          chunkIndex: i,
+          sampleRate: 16_000,
+          durationMs: 40,
+        },
+      });
+    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    const stallCall = m.logWarn.mock.calls.find(([message]) => message === 'asr stall warning');
+    expect(stallCall).toBeDefined();
+    expect(stallCall![1]).toEqual({
+      type: 'asr_stall_warning',
+      runId: started.runId,
+      at: expect.any(Number),
+      audioMsSinceLastSignal: 2_000,
+      voicedAudioMsSinceLastSignal: 2_000,
+      wallMsSinceLastSignal: expect.any(Number),
+      everSawSignal: true,
+    });
+    expect(Object.keys(stallCall![1] as Record<string, unknown>).sort()).toEqual([
+      'at',
+      'audioMsSinceLastSignal',
+      'everSawSignal',
+      'runId',
+      'type',
+      'voicedAudioMsSinceLastSignal',
+      'wallMsSinceLastSignal',
+    ]);
+    expect(JSON.stringify(stallCall![1])).not.toContain('secret spoken phrase');
+    expect(m.logDebug).toHaveBeenCalledWith(
+      'timeline',
+      expect.objectContaining({ type: 'asr_stall_warning' }),
+    );
+    await invoke('cancel', event);
+  });
+
+  it('warns on ASR recovery failure with a controlled reason instead of the raw error', async () => {
+    const event = windowEvent();
+    const provider = plan();
+    provider.connect.resolve();
+    provider.disposed.resolve();
+    const started = await invoke('start', event, { refinementEnabled: false });
+    expect(started.ok).toBe(true);
+    const asr = Object.assign(m.providers.at(-1)!, {
+      recover: vi.fn(async () => {
+        throw new Error('raw upstream socket error at https://relay.example.invalid');
+      }),
+    });
+    asr.listener?.({ type: 'disconnected', at: Date.now() });
+    await vi.advanceTimersByTimeAsync(0);
+    const attemptedCall = m.logWarn.mock.calls.find(([message]) => message === 'asr recovery attempted');
+    expect(attemptedCall?.[1]).toMatchObject({
+      type: 'asr_recovery_attempted',
+      runId: started.runId,
+      trigger: 'disconnected',
+      attempt: 1,
+      audioMsSinceLastSignal: 0,
+      voicedAudioMsSinceLastSignal: 0,
+      everSawSignal: false,
+    });
+    const failedCall = m.logWarn.mock.calls.find(([message]) => message === 'asr recovery failed');
+    expect(failedCall?.[1]).toEqual({
+      type: 'asr_recovery_failed',
+      runId: started.runId,
+      at: expect.any(Number),
+      elapsedMs: expect.any(Number),
+      reason: 'error',
+    });
+    expect(JSON.stringify(m.logWarn.mock.calls)).not.toContain('raw upstream socket error');
+    await invoke('cancel', event);
+  });
 });

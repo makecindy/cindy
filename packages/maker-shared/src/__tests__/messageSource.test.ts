@@ -491,6 +491,15 @@ describe('message source conversation anchors', () => {
     expect(readMessageSourceGroupThread({
       groupThread: { groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId },
     })).toEqual({ groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId });
+    expect(readMessageSourceGroupThread({
+      groupThread: { groupId: 'g-1', speakerId: 'm-1', threadRootId, replyAsTeammate: true },
+    })).toEqual({ groupId: 'g-1', speakerId: 'm-1', threadRootId, replyAsTeammate: true });
+    expect(readMessageSourceGroupThread({
+      groupThread: { groupId: 'g-1', speakerId: 'm-1', replyAsTeammate: false },
+    })).toEqual({ groupId: 'g-1', speakerId: 'm-1' });
+    expect(readMessageSourceGroupRequest({
+      groupRequest: { groupId: 'g-1', speakerId: 'm-1', replyAsTeammate: true },
+    })).toEqual({ groupId: 'g-1', speakerId: 'm-1' });
   });
 });
 

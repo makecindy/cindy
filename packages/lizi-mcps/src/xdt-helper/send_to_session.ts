@@ -100,6 +100,7 @@ export type SendToSessionCallback = (params: {
     | "UNSUPPORTED_CAPABILITY"
     | "BUDGET_MODEL_REQUIRES_API_MODE"
     | "PROVIDER_ROUTE_UNAVAILABLE"
+    | "MODEL_CATALOG_UNCONFIRMED"
     | "INVALID_ARGS"
     | "LEAD_NOT_SUPPORTED"
     | "WORKTREE_UNAVAILABLE"
@@ -267,7 +268,9 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   "- PROVIDER_ROUTE_UNAVAILABLE: 仅 create:目标位置(agent_device_id 或继承的位置)没有提供所需模型的已连接供应商，或指定的电脑读不到供应商(离线 / 未开启远程控制 / 分享不可用)。没有创建任务；可换一台电脑或换模型重试。",
   "- INVALID_ARGS: 参数不合法(含 agent_device_id 格式不对、SSH 任务指定 agent_device_id)。没有创建任务。",
   "- REMOTE_DEVICE_OFFLINE / REMOTE_DISABLED / REMOTE_UNAVAILABLE: 目标电脑离线、未开启远程控制或暂时连不上,消息没有发出。",
-  "- REMOTE_UNSUPPORTED: 目标电脑的版本不支持接收其它电脑的任务消息，或不支持本次用到的创建参数(如 base_ref)；消息没有发出、任务没有创建，需要对方升级。",
+  "- REMOTE_UNSUPPORTED: " + (supportsRemote
+    ? "目标电脑的版本不支持接收其它电脑的任务消息，或不支持本次用到的创建参数(如 base_ref)；消息没有发出、任务没有创建，需要对方升级。"
+    : "当前宿主尚不支持作为发起端给其它电脑上的任务发消息（目标电脑在线也一样）；消息没有发出，重连或升级目标电脑均无效。"),
   "- DELIVERY_UNKNOWN: 请求已发往目标电脑但没有收到可信回执(含对方 Agent 没能启动),可能已送达。重发前先用 get_chat_history(deviceId::sessionId) 确认,避免重复。",
   "- RATE_LIMITED: 仅 create:触发了新建任务熔断保护（本机运行并发上限、短时/小时/单日新建频次上限或嵌套派单深度上限）。未创建新任务，不要循环重试；可继续给已有任务发消息（传 target_session_id 不受限）或向用户汇报。",
   "",
@@ -658,7 +661,7 @@ export function registerSendToSessionTool(
       const localTargetId = qualified?.deviceId === "local" ? qualified.sessionId : target_session_id;
       if (qualified && qualified.deviceId !== "local") {
         if (!deps.sendToRemoteSession) {
-          return errorPayload("REMOTE_UNSUPPORTED", "当前宿主不支持给其它电脑上的任务发消息。");
+          return errorPayload("REMOTE_UNSUPPORTED", "当前宿主尚不支持作为发起端给其它电脑上的任务发消息（目标电脑在线也一样）；消息没有发出，重连或升级目标电脑均无效。");
         }
         if (!ctx.sessionId && ctx.hostCaller?.kind !== 'plugin') {
           return errorPayload("LEAD_NOT_SUPPORTED", "当前调用未绑定任务,无法标明消息来源。");

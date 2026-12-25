@@ -5,6 +5,7 @@ import {
   type Envelope,
   type InvokeResultPayload,
   type ProviderShareReceived,
+  type WsLike,
 } from '@cindy/device-link';
 import type { CrossRegion, CrossRegionMarkerFs } from '../../../../desktop/src/main/device-link/providerShareCrossRegionCore.ts';
 import type { ProviderSharePeerRestartEvent } from '../../../../desktop/src/main/device-link/providerShareGuestCore.ts';
@@ -63,6 +64,7 @@ class FakeClient implements HostCrossRegionLinkClient {
   status = 'idle';
   started = 0;
   stopped = 0;
+  onStatusChange?: (cb: (status: string) => void) => () => void;
   private readonly frames = new Set<(frame: Envelope) => void>();
   private readonly streams = new Set<(peer: string, streamId: string) => void>();
   constructor(readonly config: HostCrossRegionClientConfig) {}
@@ -481,4 +483,707 @@ test('default node timers unref handles so refresh scheduling never blocks proce
   } finally {
     globalThis.setTimeout = originalSetTimeout;
   }
+});
+
+class SyntheticWs implements WsLike {
+  readonly sent: string[] = [];
+  readonly closed: Array<{ code?: number; reason?: string }> = [];
+  private readonly openHandlers = new Set<() => void>();
+  private readonly messageHandlers = new Set<(data: { toString(): string }) => void>();
+  private readonly closeHandlers = new Set<(code: number, reason?: unknown) => void>();
+  private readonly errorHandlers = new Set<(err: Error) => void>();
+  private readonly unexpectedHandlers = new Set<(...args: unknown[]) => void>();
+  private readonly closeDone = Promise.withResolvers<void>();
+  readonly executorClosed = this.closeDone.promise;
+
+  constructor(readonly url: string, readonly headers: Record<string, string>) {}
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+  close(code?: number, reason?: string): void {
+    this.closed.push({ code, reason });
+    this.closeDone.resolve();
+  }
+  on(event: 'open', cb: () => void): void;
+  on(event: 'message', cb: (data: { toString(): string }) => void): void;
+  on(event: 'close', cb: (code: number, reason?: unknown) => void): void;
+  on(event: 'error', cb: (err: Error) => void): void;
+  on(event: string, cb: (...args: never[]) => void): void {
+    if (event === 'open') this.openHandlers.add(cb as () => void);
+    else if (event === 'message') this.messageHandlers.add(cb as (data: { toString(): string }) => void);
+    else if (event === 'close') this.closeHandlers.add(cb as (code: number, reason?: unknown) => void);
+    else if (event === 'error') this.errorHandlers.add(cb as (err: Error) => void);
+    else if (event === 'unexpected-response') this.unexpectedHandlers.add(cb as (...args: unknown[]) => void);
+  }
+  unexpectedResponseListenerCount(): number {
+    return this.unexpectedHandlers.size;
+  }
+  emitOpen(): void {
+    for (const cb of [...this.openHandlers]) cb();
+    const hello = this.sent.map(raw => JSON.parse(raw) as Envelope).find(frame => frame.kind === 'hello');
+    if (hello) {
+      const ack: Envelope = { v: 1, kind: 'hello-ack', id: hello.id, payload: { deviceId: 'guest-dev', serverCapabilities: [] } };
+      for (const cb of [...this.messageHandlers]) cb(JSON.stringify(ack));
+    }
+  }
+  emitClose(code: number, reason = ''): void {
+    this.closeDone.resolve();
+    for (const cb of [...this.closeHandlers]) cb(code, reason);
+  }
+  emitError(err: Error): void {
+    for (const cb of [...this.errorHandlers]) cb(err);
+  }
+}
+
+async function waitFor(predicate: () => boolean, label: string, ticks = 40): Promise<void> {
+  for (let i = 0; i < ticks; i++) {
+    if (predicate()) return;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.fail(`timed out waiting for ${label}`);
+}
+
+function createWsHarness(overrides: Partial<HostCrossRegionLivePorts> = {}) {
+  const sockets: SyntheticWs[] = [];
+  let wsHandler: ((url: string, headers: Record<string, string>) => WsLike | Promise<WsLike>) | null = null;
+  const h = createHarness({
+    createClient: undefined,
+    createWebSocket: async (url, headers) => {
+      if (wsHandler) return wsHandler(url, headers);
+      const ws = new SyntheticWs(url, headers);
+      sockets.push(ws);
+      return ws;
+    },
+    timings: { failureBackoffBaseMs: 60_000, failureBackoffMaxMs: 30 * 60_000 },
+    ...overrides,
+  });
+  return {
+    ...h,
+    sockets,
+    setWsHandler(fn: typeof wsHandler) { wsHandler = fn; },
+    sessionCount: () => h.requests.filter(r => r.path === '/session').length,
+  };
+}
+
+test('4401 close and upgrade 401 immediately renew guest credential and reconnect without leaking secrets or adding unexpected-response listeners', async t => {
+  const SECRET_C = 'C'.repeat(43);
+  const h = createWsHarness();
+  t.after(() => h.core.guestCrossRegion.stop());
+  h.start();
+  await waitFor(() => h.sockets.length === 1, 'initial websocket');
+  const ws1 = h.sockets[0]!;
+  assert.equal(ws1.headers.authorization, `ProviderShareGuest ${SECRET_A}`);
+  assert.equal(ws1.unexpectedResponseListenerCount(), 0);
+  ws1.emitOpen();
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_B,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+
+  ws1.emitClose(4401, 'credential superseded');
+  await waitFor(() => h.sockets.length === 2, 'reconnected websocket after 4401');
+  const ws2 = h.sockets[1]!;
+  assert.equal(h.sessionCount(), 2);
+  assert.equal(ws2.headers.authorization, `ProviderShareGuest ${SECRET_B}`);
+  ws2.emitOpen();
+
+  h.advance(60_000);
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_C,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+
+  ws2.emitClose(4401, 'kicked after stable period');
+  await waitFor(() => h.sockets.length === 3, 'reconnected websocket after stable kick');
+  const ws3 = h.sockets[2]!;
+  assert.equal(h.sessionCount(), 3);
+  assert.equal(ws3.headers.authorization, `ProviderShareGuest ${SECRET_C}`);
+
+  const SECRET_D = 'D'.repeat(43);
+  const h2 = createWsHarness();
+  t.after(() => h2.core.guestCrossRegion.stop());
+  h2.start();
+  await waitFor(() => h2.sockets.length === 1, 'h2 initial ws');
+  h2.sockets[0]!.emitError(Object.assign(new Error('Forbidden unauthorized'), { statusCode: 403 }));
+  await flushMicrotasks();
+  assert.equal(h2.sessionCount(), 1);
+  h2.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_B,
+    expiresAt: new Date(h2.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  h2.sockets[0]!.emitError(new Error(`Unexpected server response: 401 ${SECRET_A}`));
+  h2.sockets[0]!.emitClose(4401, 'closed right after upgrade 401');
+  await waitFor(() => h2.sockets.length === 2, 'h2 reconnected after upgrade 401');
+  assert.equal(h2.sessionCount(), 2);
+  assert.equal(h2.sockets[1]!.headers.authorization, `ProviderShareGuest ${SECRET_B}`);
+
+  const h3 = createWsHarness();
+  t.after(() => h3.core.guestCrossRegion.stop());
+  let rejectFirst = true;
+  h3.setWsHandler(async (url, headers) => {
+    if (rejectFirst) {
+      rejectFirst = false;
+      throw Object.assign(new Error(`Unexpected server response: 401 ${SECRET_A}`), { statusCode: 401 });
+    }
+    const ws = new SyntheticWs(url, headers);
+    h3.sockets.push(ws);
+    return ws;
+  });
+  h3.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_A,
+    expiresAt: new Date(h3.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  h3.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_D,
+    expiresAt: new Date(h3.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  h3.start();
+  await waitFor(() => h3.sockets.length === 1, 'h3 reconnected after createWebSocket 401 throw');
+  assert.equal(h3.sessionCount(), 2);
+  assert.equal(h3.sockets[0]!.headers.authorization, `ProviderShareGuest ${SECRET_D}`);
+
+  const serializedWarnings = JSON.stringify([...h.warnings, ...h2.warnings, ...h3.warnings]);
+  for (const secret of [SECRET_A, SECRET_B, SECRET_C, SECRET_D]) {
+    assert.equal(serializedWarnings.includes(secret), false);
+  }
+});
+
+test('late 4401 from an old socket after normal credential renewal neither invalidates the new credential nor requests another session', async t => {
+  const h = createWsHarness();
+  t.after(() => h.core.guestCrossRegion.stop());
+  h.start();
+  await waitFor(() => h.sockets.length === 1, 'initial ws');
+  const ws1 = h.sockets[0]!;
+  ws1.emitOpen();
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_B,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  h.advance(12 * 60 * 60_000);
+  await h.timers.fireNext();
+  assert.equal(h.sessionCount(), 2);
+
+  ws1.emitClose(4401, 'old credential superseded by self');
+  await flushMicrotasks();
+  assert.equal(h.sessionCount(), 2);
+  const avail = h.core.captureAvailabilityContext('s1');
+  assert.ok(avail);
+  await avail.send('/ping', {}, { beforeDispatch: () => {} });
+  assert.equal(h.requests.at(-1)?.credential, SECRET_B);
+});
+
+test('4401 joins an in-flight /session without duplicate requests, but queues /session after an in-flight /directory without resurrecting the old credential', async t => {
+  const h = createWsHarness();
+  t.after(() => h.core.guestCrossRegion.stop());
+  h.start();
+  await waitFor(() => h.sockets.length === 1, 'initial ws');
+  const ws1 = h.sockets[0]!;
+  ws1.emitOpen();
+
+  const sessionGate = Promise.withResolvers<Record<string, unknown>>();
+  h.queue.push(async () => sessionGate.promise);
+  h.advance(12 * 60 * 60_000);
+  const timerPromise = h.timers.fireNext();
+  await waitFor(() => h.sessionCount() === 2, 'in-flight /session started');
+
+  ws1.emitClose(4401, 'superseded while /session in flight');
+  await flushMicrotasks();
+  assert.equal(h.sessionCount(), 2);
+
+  sessionGate.resolve({
+    shares: [makeShare('s1')],
+    credential: SECRET_B,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  });
+  await timerPromise;
+  await waitFor(() => h.sockets.length === 2, 'ws2 reconnected with in-flight session credential');
+  assert.equal(h.sessionCount(), 2);
+  assert.equal(h.sockets[1]!.headers.authorization, `ProviderShareGuest ${SECRET_B}`);
+  h.sockets[1]!.emitOpen();
+
+  const SECRET_C = 'C'.repeat(43);
+  const dirGate = Promise.withResolvers<Record<string, unknown>>();
+  h.queue.push(async () => dirGate.promise);
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_C,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+
+  const dirPending = h.core.refresh('cn');
+  await waitFor(() => h.requests.some(r => r.path === '/directory'), 'in-flight /directory started');
+  h.sockets[1]!.emitClose(4401, 'kicked during /directory');
+  assert.equal(h.core.captureAvailabilityContext('s1'), null);
+
+  dirGate.resolve({ shares: [makeShare('s1')] });
+  await dirPending;
+  await waitFor(() => h.sockets.length === 3, 'ws3 reconnected with renewed credential after /directory');
+  assert.equal(h.sessionCount(), 3);
+  assert.equal(h.sockets[2]!.headers.authorization, `ProviderShareGuest ${SECRET_C}`);
+});
+
+test('consecutive 4401 kicks engage exponential backoff, prevent ping-pong /session storms, and recover after backoff elapses', async t => {
+  const SECRET_C = 'C'.repeat(43);
+  const SECRET_D = 'D'.repeat(43);
+  const h = createWsHarness();
+  t.after(() => h.core.guestCrossRegion.stop());
+  h.start();
+  await waitFor(() => h.sockets.length === 1, 'ws1');
+  h.sockets[0]!.emitOpen();
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_B,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  h.sockets[0]!.emitClose(4401, 'kick-1');
+  await waitFor(() => h.sockets.length === 2, 'ws2 immediate renew on first kick');
+  assert.equal(h.sessionCount(), 2);
+  h.sockets[1]!.emitOpen();
+
+  h.advance(1_000);
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_C,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  h.sockets[1]!.emitClose(4401, 'kick-2 rapid');
+  await flushMicrotasks();
+  assert.equal(h.sessionCount(), 2);
+  assert.equal(h.sockets.length, 2);
+  assert.equal(h.timers.pending.size, 1);
+
+  const firstBackoffMs = [...h.timers.pending.values()][0]!.ms;
+  assert.equal(firstBackoffMs, 60_000);
+
+  h.advance(60_000);
+  await h.timers.fireNext();
+  await waitFor(() => h.sockets.length === 3, 'ws3 after first backoff');
+  assert.equal(h.sessionCount(), 3);
+  assert.equal(h.sockets[2]!.headers.authorization, `ProviderShareGuest ${SECRET_C}`);
+  h.sockets[2]!.emitOpen();
+
+  h.advance(1_000);
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_D,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  h.sockets[2]!.emitClose(4401, 'kick-3 rapid');
+  await flushMicrotasks();
+  assert.equal(h.sessionCount(), 3);
+  const secondBackoffMs = [...h.timers.pending.values()][0]!.ms;
+  assert.equal(secondBackoffMs, 120_000);
+
+  h.advance(120_000);
+  await h.timers.fireNext();
+  await waitFor(() => h.sockets.length === 4, 'ws4 after second backoff');
+  assert.equal(h.sessionCount(), 4);
+  assert.equal(h.sockets[3]!.headers.authorization, `ProviderShareGuest ${SECRET_D}`);
+});
+
+test('late 4401 or upgrade 401 after stop, account switch, hold, or 403 revocation never requests a new session', async t => {
+  for (const mode of ['stop', 'account', 'hold', 'revoke'] as const) {
+    const h = createWsHarness();
+    t.after(() => h.core.guestCrossRegion.stop());
+    h.start();
+    await waitFor(() => h.sockets.length === 1, `${mode} ws1`);
+    const ws1 = h.sockets[0]!;
+    if (mode === 'stop') {
+      h.core.guestCrossRegion.stop();
+    } else if (mode === 'account') {
+      h.state.account = 'b'.repeat(64);
+      h.invalidate();
+    } else if (mode === 'hold') {
+      h.state.writable = false;
+      h.invalidate();
+    } else {
+      h.queue.push(async () => {
+        throw Object.assign(new Error('forbidden'), { statusCode: 403 });
+      });
+      await h.core.refresh('cn');
+    }
+    const before = h.sessionCount();
+    ws1.emitError(new Error('Unexpected server response: 401'));
+    ws1.emitClose(4401, 'late kick');
+    await flushMicrotasks();
+    assert.equal(h.sessionCount(), before, `${mode}: late 4401 must not trigger /session`);
+  }
+});
+
+test('getToken returns null during kick backoff and transient /session failure backoff without issuing extra /session calls, and replaced region ignores old close', async t => {
+  const configs: HostCrossRegionClientConfig[] = [];
+  const sockets: SyntheticWs[] = [];
+  const h = createHarness({
+    createClient: config => {
+      configs.push(config);
+      const client = new FakeClient(config);
+      const origStart = client.start.bind(client);
+      client.start = () => {
+        origStart();
+        void config.getToken().then(async token => {
+          if (!token || !config.createWebSocket) return;
+          const ws = await config.createWebSocket(config.wsUrl, { authorization: `${config.authorizationScheme} ${token}` });
+          sockets.push(ws as SyntheticWs);
+        });
+      };
+      return client;
+    },
+    createWebSocket: async (url, headers) => new SyntheticWs(url, headers),
+    timings: { failureBackoffBaseMs: 60_000, failureBackoffMaxMs: 30 * 60_000 },
+  });
+  t.after(() => h.core.guestCrossRegion.stop());
+  h.start();
+  await waitFor(() => sockets.length === 1, 'wrapped socket 1');
+  const ws1 = sockets[0]!;
+  ws1.emitOpen();
+
+  h.queue.push(async () => { throw new Error('[DEVICE_LINK_NOT_CONNECTED] network offline'); });
+  ws1.emitClose(4401, 'kick-then-network-fail');
+  await flushMicrotasks();
+  assert.equal(h.requests.filter(r => r.path === '/session').length, 2);
+
+  assert.equal(await configs[0]!.getToken(), null);
+  assert.equal(h.requests.filter(r => r.path === '/session').length, 2);
+
+  h.advance(60_000);
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_B,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  await h.timers.fireNext();
+  assert.equal(h.requests.filter(r => r.path === '/session').length, 3);
+  const ws2 = (await configs[0]!.createWebSocket!(configs[0]!.wsUrl, { authorization: `ProviderShareGuest ${SECRET_B}` })) as SyntheticWs;
+  ws2.emitOpen();
+
+  h.advance(1_000);
+  ws2.emitClose(4401, 'rapid second kick enters backoff');
+  await flushMicrotasks();
+  assert.equal(h.requests.filter(r => r.path === '/session').length, 3);
+  assert.equal(await configs[0]!.getToken(), null);
+  assert.equal(h.requests.filter(r => r.path === '/session').length, 3);
+
+  h.state.peerRegion = 'global';
+  h.invalidate();
+  h.start();
+  await flushMicrotasks();
+  const afterReplace = h.requests.filter(r => r.path === '/session').length;
+  ws1.emitClose(4401, 'late from replaced region');
+  ws2.emitClose(4401, 'late from replaced region');
+  await flushMicrotasks();
+  assert.equal(h.requests.filter(r => r.path === '/session').length, afterReplace);
+});
+
+test('live core rejects mixed or all foreign-region rows on /session and /directory without saving credential or clearing existing shares, and recovers on next valid read', async () => {
+  const BAD_CRED = 'Z'.repeat(43);
+  const foreignShare = makeShare('foreign-1', { owner: { displayName: 'Foreign', avatarUrl: null, region: 'global' } });
+
+  const h = createHarness();
+  h.queue.push(async () => ({
+    shares: [makeShare('s1'), foreignShare],
+    credential: BAD_CRED,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  h.start();
+  await flushMicrotasks();
+  assert.deepEqual(h.core.guestCrossRegion.received(), []);
+  assert.equal(h.clients.length, 0);
+  assert.equal(h.core.captureAvailabilityContext('s1'), null);
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_A,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  await h.core.refresh('cn');
+  assert.deepEqual(h.core.guestCrossRegion.received().map(s => s.shareId), ['s1']);
+  assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), false);
+  assert.equal(h.clients.length, 1);
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1'), foreignShare],
+  }));
+  await h.core.refresh('cn');
+  assert.deepEqual(h.core.guestCrossRegion.received().map(s => s.shareId), ['s1']);
+  assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), true);
+  assert.equal(h.clients[0]!.stopped, 0);
+
+  h.advance(12 * 60 * 60_000);
+  h.queue.push(async () => ({
+    shares: [foreignShare],
+    credential: BAD_CRED,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  await h.core.refresh('cn');
+  assert.deepEqual(h.core.guestCrossRegion.received().map(s => s.shareId), ['s1']);
+  assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), true);
+  assert.equal(h.clients[0]!.stopped, 0);
+  assert.equal(h.core.captureAvailabilityContext('s1'), null);
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1'), makeShare('s2')],
+    credential: SECRET_B,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  await h.core.refresh('cn');
+  assert.deepEqual(h.core.guestCrossRegion.received().map(s => s.shareId), ['s1', 's2']);
+  assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), false);
+  const avail = h.core.captureAvailabilityContext('s1');
+  assert.ok(avail);
+  await avail.send('/ping', {}, { beforeDispatch: () => {} });
+  assert.equal(h.requests.at(-1)?.credential, SECRET_B);
+  assert.equal(h.requests.some(r => r.credential === BAD_CRED), false);
+  h.core.guestCrossRegion.stop();
+});
+
+test('in-flight /directory failure after >=3 rapid kicks never fires /session before kick backoff expires', async t => {
+  const SECRET_C = 'C'.repeat(43);
+  const SECRET_D = 'D'.repeat(43);
+  const sockets: SyntheticWs[] = [];
+  const configs: HostCrossRegionClientConfig[] = [];
+  let status: 'online' | 'offline' = 'offline';
+  const openSocket = (config: HostCrossRegionClientConfig) => {
+    void config.getToken().then(token => {
+      if (!token || !config.createWebSocket) return;
+      void Promise.resolve(config.createWebSocket(config.wsUrl, { authorization: `ProviderShareGuest ${token}` })).then(ws => {
+        const syn = ws as SyntheticWs;
+        syn.on('open', () => { status = 'online'; });
+        syn.on('close', () => { status = 'offline'; });
+        sockets.push(syn);
+      });
+    });
+  };
+  const h = createHarness({
+    createClient: config => {
+      configs.push(config);
+      return {
+        start: () => openSocket(config),
+        stop() { status = 'offline'; },
+        getStatus: () => status,
+        isLinkReady: () => status === 'online',
+        needsLinkRecovery: () => false,
+        hasOfflineDirectPath: () => false,
+        waitUntilOnline: async () => {},
+        openLink: async () => ({ accepted: true }),
+        invoke: async () => ({ ok: true, result: null }),
+        onFrame: () => () => {},
+        onPeerStreamAccepted: () => () => {},
+        connectNow: () => openSocket(config),
+      };
+    },
+    createWebSocket: async (url, headers) => new SyntheticWs(url, headers),
+    timings: { failureBackoffBaseMs: 60_000, failureBackoffMaxMs: 30 * 60_000 },
+  });
+  t.after(() => h.core.guestCrossRegion.stop());
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_A,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  h.start();
+  await waitFor(() => sockets.length === 1, 'ws1');
+  sockets[0]!.emitOpen();
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_B,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  h.advance(1_000);
+  sockets[0]!.emitClose(4401, 'kick-1');
+  await waitFor(() => sockets.length === 2, 'ws2');
+  sockets[1]!.emitOpen();
+
+  h.advance(1_000);
+  sockets[1]!.emitClose(4401, 'kick-2');
+  await flushMicrotasks();
+  const nextTimerAt = () => [...h.timers.pending.values()].sort((a, b) => a.at - b.at)[0]!.at;
+  const kick2At = nextTimerAt();
+  assert.ok(kick2At - h.nowMono() >= 60_000);
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_C,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  h.advance(kick2At - h.nowMono());
+  await h.timers.fireNext();
+  await waitFor(() => sockets.length === 3, 'ws3');
+  sockets[2]!.emitOpen();
+
+  const dirGate = Promise.withResolvers<Record<string, unknown>>();
+  h.queue.push(() => dirGate.promise);
+  const dirPending = h.core.refresh('cn');
+  await waitFor(() => h.requests.some(r => r.path === '/directory'), 'directory in flight');
+
+  h.advance(1_000);
+  const sessionsBeforeKick3 = h.requests.filter(r => r.path === '/session').length;
+  sockets[2]!.emitClose(4401, 'kick-3 during /directory');
+  await flushMicrotasks();
+  const kick3TargetAt = nextTimerAt();
+  assert.ok(kick3TargetAt - h.nowMono() >= 120_000, '3rd kick backoff must be >= 120s');
+
+  dirGate.reject(new Error('[DEVICE_LINK_NOT_CONNECTED] directory failed'));
+  await dirPending;
+  const scheduledAfterDirFail = nextTimerAt();
+  assert.ok(scheduledAfterDirFail >= kick3TargetAt, 'directory failure must not shorten kick backoff timer');
+
+  h.advance(75_000);
+  await flushMicrotasks();
+  assert.equal(h.requests.filter(r => r.path === '/session').length, sessionsBeforeKick3);
+  assert.equal(await configs[0]!.getToken(), null);
+  assert.equal(h.requests.filter(r => r.path === '/session').length, sessionsBeforeKick3);
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_D,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  const remaining = scheduledAfterDirFail - h.nowMono();
+  if (remaining > 0) h.advance(remaining);
+  await h.timers.fireNext();
+  assert.equal(h.requests.filter(r => r.path === '/session').length, sessionsBeforeKick3 + 1);
+  assert.equal(await configs[0]!.getToken(), SECRET_D);
+});
+
+test('live core drops superseded old credential after rejected /session response without stopping client or clearing shares', async t => {
+  const BAD_CRED = 'Z'.repeat(43);
+  const foreignShare = makeShare('foreign-1', { owner: { displayName: 'Foreign', avatarUrl: null, region: 'global' } });
+  const h = createHarness();
+  t.after(() => h.core.guestCrossRegion.stop());
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_A,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: false,
+  }));
+  h.start();
+  await flushMicrotasks();
+  assert.ok(h.core.captureAvailabilityContext('s1'));
+  assert.equal(h.clients.length, 1);
+
+  h.queue.push(async () => { throw new Error('[DEVICE_LINK_NOT_CONNECTED] transient network drop'); });
+  await h.core.refresh('cn');
+  assert.ok(h.core.captureAvailabilityContext('s1'), 'transient error without response keeps existing credential');
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1'), foreignShare],
+    credential: BAD_CRED,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: false,
+  }));
+  await h.core.refresh('cn');
+  assert.equal(h.core.captureAvailabilityContext('s1'), null, 'superseded old credential must not remain usable');
+  assert.deepEqual(h.core.guestCrossRegion.received().map(s => s.shareId), ['s1']);
+  assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), true);
+  assert.equal(h.clients[0]!.stopped, 0);
+  const sessionsAfterReject = h.requests.filter(r => r.path === '/session').length;
+  assert.equal(await h.clients[0]!.config.getToken(), null, 'backoff blocks immediate extra /session from getToken');
+  assert.equal(h.requests.filter(r => r.path === '/session').length, sessionsAfterReject);
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_B,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: false,
+  }));
+  h.queue.push(async () => ({ ok: true }));
+  h.queue.push(async () => ({
+    shares: [],
+    credential: null,
+    expiresAt: null,
+    directoryReadSupported: false,
+  }));
+  const left = await h.core.leave('member-s1', () => {}, () => {});
+  assert.equal(left, true);
+  const leaveReq = h.requests.find(r => r.path.endsWith('/leave'));
+  assert.equal(leaveReq?.credential, SECRET_B);
+});
+
+test('onStateChanged isolates throwing listeners, tracks status/link-close/teardown, and permissionEpoch advances on ABA permission flip', async t => {
+  const statusListeners = new Set<(status: string) => void>();
+  const myClients: FakeClient[] = [];
+  const h = createHarness({
+    createClient: config => {
+      const client = new FakeClient(config);
+      client.onStatusChange = cb => {
+        statusListeners.add(cb);
+        return () => statusListeners.delete(cb);
+      };
+      myClients.push(client);
+      return client;
+    },
+  });
+  t.after(() => h.core.guestCrossRegion.stop());
+  let goodCalls = 0;
+  const offBad = h.core.onStateChanged(() => { throw new Error('listener boom'); });
+  const offGood = h.core.onStateChanged(() => { goodCalls += 1; });
+  h.start();
+  await flushMicrotasks();
+  assert.ok(goodCalls >= 1);
+
+  const hostPeer = providerShareHostPeer('s1', 'host-s1');
+  const ep1 = h.core.capturePeerHandle(hostPeer).permissionEpoch;
+
+  h.queue.push(async () => ({ shares: [makeShare('s1', { providerId: 'openai' })] }));
+  await h.core.refresh('cn');
+  const ep2 = h.core.capturePeerHandle(hostPeer).permissionEpoch;
+  assert.notEqual(ep2, ep1);
+
+  h.queue.push(async () => ({ shares: [makeShare('s1', { providerId: 'anthropic' })] }));
+  await h.core.refresh('cn');
+  const ep3 = h.core.capturePeerHandle(hostPeer).permissionEpoch;
+  assert.notEqual(ep3, ep2);
+  assert.notEqual(ep3, ep1);
+
+  const beforeStatus = goodCalls;
+  for (const cb of [...statusListeners]) cb('connecting');
+  assert.equal(goodCalls, beforeStatus + 1);
+
+  const beforeClose = goodCalls;
+  myClients[0]!.emitFrame({ v: 1, kind: 'link-close', src: hostPeer, payload: { reason: 'revoked' } });
+  assert.equal(goodCalls, beforeClose + 1);
+
+  const beforeTeardown = goodCalls;
+  h.core.guestCrossRegion.stop();
+  assert.ok(goodCalls > beforeTeardown);
+  assert.equal(statusListeners.size, 0);
+
+  offBad();
+  offGood();
+  const afterUnsub = goodCalls;
+  h.start();
+  await flushMicrotasks();
+  assert.equal(goodCalls, afterUnsub);
 });

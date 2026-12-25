@@ -30,6 +30,8 @@ import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { cloudCompanionRows } from '@/chat/cloudCompanion';
 import { normalizeTaskTeammateSelection, taskCreatorTeammateKey, taskTeammateOptions } from './teammateTaskSource';
 import { buildInitialTeammateTaskSessions, readTeammateTasks } from './readTeammateTasks';
+import { EarlierTasksFooter } from './EarlierTasksFooter';
+import { firstRemoteTaskPage, type RemoteTaskPages } from './remoteTaskPages';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { MountOnFirstOpen } from './MountOnFirstOpen';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
@@ -1494,24 +1496,24 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         await subscribe(HOME_LIST_SUBSCRIPTION_OWNER, device.deviceId, ['sessions']);
         assertCurrentScope();
       });
-      const [[list, sessionListMutationEpoch, listSubscription], [activeSessions, activeSessionSnapshotEpoch]] =
+      const [[list, sessionListMutationEpoch, listSubscription, pages], [activeSessions, activeSessionSnapshotEpoch]] =
         await runIndependentSnapshotReads([
           async () => {
             assertCurrentScope();
             const epoch = remoteSessionStore.captureDeviceSessionListMutationEpoch(device.deviceId);
             const listSubscription = getSubscriptionIdentity?.(device.deviceId, ['sessions']);
+            const pages: RemoteTaskPages = { filter: requestedListFilter, cursors: [], legacy: false };
             const list = await readHomeSessionList(requestedListFilter, async status => {
               assertCurrentScope();
-              const rows = await invoke<RemoteSession[]>(device.deviceId, 'local-db:sessions:list', [
+              const result = await invoke<unknown>(device.deviceId, 'local-db:sessions:list', [
                 LIST_LIMIT,
                 status,
-                { includePinned: true, fresh: true },
+                { includePinned: true, fresh: true, taskPage: true },
               ]);
-              if (!Array.isArray(rows)) throw new Error('INVALID_HOME_SESSION_LIST');
-              return rows;
+              return firstRemoteTaskPage(result, status, pages, LIST_LIMIT);
             });
             assertCurrentScope();
-            return [list, epoch, listSubscription] as const;
+            return [list, epoch, listSubscription, pages] as const;
           },
           async () => {
             assertCurrentScope();
@@ -1560,6 +1562,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           device.name,
           nextSessions,
           { status: requestedListFilter, subscription: listSubscription },
+          pages,
         );
         if (activeSessions !== null) {
           remoteSessionStore.setActiveSessionSnapshots(
@@ -4390,14 +4393,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setPinnedDrag(next);
   }, [pinnedDragY]);
 
-  const endPinnedDrag = useStableCallback(() => {
+  const endPinnedDrag = useStableCallback((success: boolean) => {
     const { moved } = pinnedDragHoldControllerRef.current.finish();
     const expectedAccountGeneration = accountGeneration;
     pinnedDragEpochRef.current += 1;
     const session = pinnedDragRef.current;
     pinnedDragRef.current = null;
     setPinnedDrag(null);
-    if (!session || !moved || homeAccountGenerationRef.current !== expectedAccountGeneration) return;
+    if (!success || !session || !moved || homeAccountGenerationRef.current !== expectedAccountGeneration) return;
     const mountedKeysByY = session.layouts.map((item) => item.key);
     const dropIndex = resolveVirtualizedDropIndex(
       session.visibleKeys,
@@ -5147,10 +5150,18 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             />
           )) ?? undefined
         }
-        ListFooterComponent={(showsTaskSuggestionsFooter(taskSuggestionsMode, footerHints) ? (
-          <RemoteTaskSuggestions mode="footer" onNewSession={() => openSuggestedSession()}
-            onSelect={openSuggestedSession} />
-        ) : null) ?? undefined}
+        ListFooterComponent={<>
+          {active && taskListMode === 'tasks' && !searchQuery.trim() && status === 'online' && network !== 'unavailable'
+            ? home.deviceFilters.map(item => item.deviceId && (!selectedDeviceId || item.deviceId === selectedDeviceId)
+              && canBrowseMobileHomeDevice(item) && !disconnectedDeviceIds.has(item.deviceId) ? (
+                <EarlierTasksFooter key={item.deviceId} deviceId={item.deviceId} filter={requestedListFilter}
+                  invoke={invoke} label={selectedDeviceId ? undefined : item.label} limit={LIST_LIMIT} />
+              ) : null) : null}
+          {showsTaskSuggestionsFooter(taskSuggestionsMode, footerHints) ? (
+            <RemoteTaskSuggestions mode="footer" onNewSession={() => openSuggestedSession()}
+              onSelect={openSuggestedSession} />
+          ) : null}
+        </>}
         renderItem={renderHomeRow}
       />
     </ListDisclosureScope>
@@ -6612,7 +6623,7 @@ function HomeListRowInner({
   onProjectDragEnd?: () => void;
   onProjectDragMove?: (absoluteY: number) => void;
   onProjectDragStart?: (input: { absoluteY: number; count: number; key: string; title: string }) => void;
-  onPinnedDragEnd?: () => void;
+  onPinnedDragEnd?: (success: boolean) => void;
   onPinnedDragMove?: (absoluteY: number) => void;
   onPinnedDragStart?: (input: { absoluteY: number; key: string; title: string; onHoldOptions?: () => void }) => void;
   canMovePinnedUp?: boolean;
@@ -6665,8 +6676,8 @@ function HomeListRowInner({
       .onUpdate((event) => {
         runOnJS(move)(event.absoluteY);
       })
-      .onFinalize(() => {
-        runOnJS(finish)();
+      .onFinalize((_event, success) => {
+        runOnJS(finish)(success);
       });
     return configureReorderDragPan(pan);
   }, [handlePinnedDragStart, onPinnedDragEnd, onPinnedDragMove, onPinnedDragStart, pinnedSessionId]);
