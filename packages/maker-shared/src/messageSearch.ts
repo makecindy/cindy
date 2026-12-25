@@ -245,13 +245,59 @@ function searchTextBlock({
 function buildSearchPreview(text: string, normalizedQuery: string): string {
   const compact = text.normalize('NFC').replace(/\s+/g, ' ').trim();
   if (!compact) return '';
-  const index = normalizeSearchText(compact).indexOf(normalizedQuery);
+  const normalizedText = normalizeSearchText(compact);
+  const index = normalizedText.indexOf(normalizedQuery);
   if (index < 0) return compact.slice(0, 88);
-  const start = Math.max(0, index - 32);
-  const end = Math.min(compact.length, index + normalizedQuery.length + 48);
-  const prefix = start > 0 ? '...' : '';
+  let matchStart = index;
+  let matchEnd = index + normalizedQuery.length;
+  if (normalizedText.length !== compact.length) {
+    [matchStart, matchEnd] = mapNormalizedRangeToOriginal(compact, index, normalizedQuery.length);
+  }
+  const start = Math.max(0, matchStart - 32);
+  let end = Math.min(compact.length, matchEnd + 48);
+  if (
+    end < compact.length &&
+    isHighSurrogate(compact.charCodeAt(end - 1)) &&
+    isLowSurrogate(compact.charCodeAt(end))
+  ) {
+    end += 1;
+  }
   const suffix = end < compact.length ? '...' : '';
-  return `${prefix}${compact.slice(start, end)}${suffix}`;
+  const safeStart = start > 0 &&
+    isLowSurrogate(compact.charCodeAt(start)) &&
+    isHighSurrogate(compact.charCodeAt(start - 1))
+    ? start - 1
+    : start;
+  return `${safeStart > 0 ? '...' : ''}${compact.slice(safeStart, end)}${suffix}`;
+}
+
+function mapNormalizedRangeToOriginal(text: string, start: number, length: number): [number, number] {
+  const end = start + length;
+  let sourceIndex = 0;
+  let normalizedIndex = 0;
+  let sourceStart = -1;
+  let sourceEnd = -1;
+  while (sourceIndex < text.length && normalizedIndex < end) {
+    const codePoint = text.codePointAt(sourceIndex)!;
+    const sourceLength = codePoint > 0xffff ? 2 : 1;
+    const lowered = String.fromCodePoint(codePoint).toLowerCase();
+    const normalizedEnd = normalizedIndex + lowered.length;
+    if (normalizedIndex < end && normalizedEnd > start) {
+      if (sourceStart < 0) sourceStart = sourceIndex;
+      sourceEnd = sourceIndex + sourceLength;
+    }
+    sourceIndex += sourceLength;
+    normalizedIndex = normalizedEnd;
+  }
+  return [sourceStart, sourceEnd];
+}
+
+function isHighSurrogate(value: number): boolean {
+  return value >= 0xd800 && value <= 0xdbff;
+}
+
+function isLowSurrogate(value: number): boolean {
+  return value >= 0xdc00 && value <= 0xdfff;
 }
 
 function normalizeSearchText(value: string): string {
