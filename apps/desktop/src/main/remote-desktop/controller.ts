@@ -419,6 +419,7 @@ export class RemoteDesktopController {
   private stoppingReason: DesktopStopReason | null = null;
   private deferredStopReason: DesktopStopReason | null = null;
   private deferredStopPeer: string | undefined;
+  private deferredStopLockScreen = false;
   private deferredStopPromise: Promise<void> | null = null;
   private startingPeer: string | null = null;
   private clipboardPending = false;
@@ -923,8 +924,17 @@ export class RemoteDesktopController {
     }
     if (this.stopping) {
       if (this.stoppingReason !== 'remote-force-stop') return this.stopping;
-      this.deferredStopReason = reason;
-      this.deferredStopPeer = peer;
+      const currentPriority = this.deferredStopReason === 'privacy-exit'
+        ? 3
+        : this.deferredStopReason
+          ? 2
+          : 0;
+      const nextPriority = reason === 'privacy-exit' ? 3 : 2;
+      if (nextPriority >= currentPriority) {
+        this.deferredStopReason = reason;
+        this.deferredStopPeer = peer;
+        this.deferredStopLockScreen = lockScreen;
+      }
       if (!this.deferredStopPromise) {
         const waiting = this.stopping;
         this.deferredStopPromise = waiting
@@ -932,9 +942,11 @@ export class RemoteDesktopController {
           .then(() => {
             const deferredReason = this.deferredStopReason ?? reason;
             const deferredPeer = this.deferredStopPeer;
+            const deferredLockScreen = this.deferredStopLockScreen;
             this.deferredStopReason = null;
             this.deferredStopPeer = undefined;
-            return this.stop(deferredPeer, false, deferredReason);
+            this.deferredStopLockScreen = false;
+            return this.stop(deferredPeer, deferredLockScreen, deferredReason);
           })
           .finally(() => {
             this.deferredStopPromise = null;

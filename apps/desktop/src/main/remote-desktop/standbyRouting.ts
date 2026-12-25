@@ -701,7 +701,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       }
       if (service?.isDesktopStandby && daemonCandidate && !daemonLockedByForce) {
         if (daemonLegacyLockFailure) {
-          const active = await resolveActiveDaemonSession(service).catch(() => null);
+          const active = daemonBefore ?? await resolveActiveDaemonSession(service).catch(() => null);
           if (active && (!targetPeer || active.peer === targetPeer)) {
             await stopDaemonForTakeover(service, active);
             totalStopped += active.leases?.length ?? 1;
@@ -711,7 +711,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
             await stopDaemon(stopPayload, daemonBefore);
           } catch (error) {
             if (!isLegacyUnsupportedDaemonOpError(error)) throw error;
-            const active = await resolveActiveDaemonSession(service).catch(() => null);
+            const active = daemonBefore ?? await resolveActiveDaemonSession(service).catch(() => null);
             if (active && (!targetPeer || active.peer === targetPeer)) {
               await stopDaemonForTakeover(service, active);
               totalStopped += active.leases?.length ?? 1;
