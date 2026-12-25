@@ -134,6 +134,7 @@ import {
   clearAnalyticsConsent,
   migrateExistingLoginAsConsented,
 } from '@/analytics/analyticsConsentStore';
+import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import { unregisterPushTokenBestEffort } from '@/notifications/pushNotifications';
 import { unregisterActivityPush } from '@/widgets/agentActivityPush';
 import { resetAgentCapabilitiesCache } from '@/session/agentCapabilitiesCache';
@@ -199,6 +200,10 @@ const LEGACY_PENDING_OAUTH_KEY = 'xdt.mobile.pendingOAuth';
 const PENDING_OAUTH_MAX_AGE_MS = 10 * 60 * 1000;
 const AUTH_STARTUP_GATE_TIMEOUT_MS = 20 * 1000;
 const AUTH_CACHED_IDENTITY_GATE_TIMEOUT_MS = 400;
+const REFRESH_BACKGROUND_BUDGET_MS = 20 * 1000;
+const REFRESH_MIN_BACKGROUND_BUDGET_MS = 5 * 1000;
+const FORCE_REFRESH_BASE_COOLDOWN_MS = 15 * 1000;
+const FORCE_REFRESH_MAX_COOLDOWN_MS = 5 * 60 * 1000;
 type MobilePassportRefreshPair = Awaited<ReturnType<CindyAuthClient['refreshAccount']>>;
 const mobilePassportRefreshFlights = new Map<string, Promise<MobilePassportRefreshPair>>();
 
@@ -478,6 +483,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const browserCompletionEpochRef = useRef<number | null>(null);
   const loginFlowEpochRef = useRef(0);
   const refreshInFlightRef = useRef<Promise<string | null> | null>(null);
+  const forceRefreshThrottleRef = useRef<{
+    token: string;
+    lastRefreshedAt: number;
+    streak: number;
+  } | null>(null);
   const terminalLogoutInFlightRef = useRef<Promise<void> | null>(null);
   const localSessionCleanupInFlightRef = useRef<Promise<void> | null>(null);
   const terminateSessionImplRef = useRef<
@@ -1279,13 +1289,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(
     (knownDeviceId?: string): Promise<string | null> => {
       if (refreshInFlightRef.current) return refreshInFlightRef.current;
+      if (localSessionCleanupInFlightRef.current !== null) {
+        return Promise.resolve(null);
+      }
       const generation = authGenerationRef.current;
+      const refreshStartedAt = Date.now();
+      let activeWork: { budgetMs: number; end(): void } | null = null;
       let run: Promise<string | null>;
       const clearIfCurrent = () => {
         if (refreshInFlightRef.current === run)
           refreshInFlightRef.current = null;
       };
       run = (async () => {
+        activeWork = await beginBackgroundWork(REFRESH_BACKGROUND_BUDGET_MS).catch(
+          () => ({ budgetMs: REFRESH_BACKGROUND_BUDGET_MS, end: () => {} }),
+        );
+        const currentAppState = AppState.currentState ?? 'unknown';
+        if (
+          currentAppState !== 'active' &&
+          typeof activeWork.budgetMs === 'number' &&
+          activeWork.budgetMs < REFRESH_MIN_BACKGROUND_BUDGET_MS
+        ) {
+          mobileDebugLog('info', 'auth', 'refresh deferred: low background budget', {
+            appState: currentAppState,
+            budgetMs: activeWork.budgetMs,
+          });
+          throw Object.assign(authCodeError('AUTH_BACKGROUND_BUDGET_LOW'), {
+            retryable: true,
+          });
+        }
         const did =
           knownDeviceId ?? deviceIdRef.current ?? (await ensureDeviceId());
         deviceIdRef.current = did;
@@ -1317,10 +1349,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           await clearCanaryChannel().catch(() => undefined);
           return null;
         }
+        mobileDebugLog('info', 'auth', 'refresh started', {
+          appState: currentAppState,
+          budgetMs: activeWork.budgetMs,
+          candidateCount: refreshCandidates.length,
+          realm: refreshCandidates[0]?.realm ?? activeAuthRealmRef.current,
+        });
         let selectedSession: AuthSessionRecord | null = null;
         let selectedPair: Awaited<ReturnType<CindyAuthClient['refresh']>> | null = null;
         let selectedPassportId: string | undefined;
         const rejectedRefreshTokens: string[] = [];
+        let activeCandidateRejectionError: unknown = null;
         try {
           for (const [index, candidate] of refreshCandidates.entries()) {
             let pair: Awaited<ReturnType<CindyAuthClient['refresh']>>;
@@ -1337,6 +1376,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                 candidateError.code === 'DEVICE_MISMATCH';
               if (rejected && !deviceMismatch) {
                 rejectedRefreshTokens.push(candidate.refreshToken);
+                if (
+                  activeCandidateRejectionError === null &&
+                  activeResourceAtStart?.resource &&
+                  candidate.realm === activeResourceAtStart.resource.realm &&
+                  candidate.refreshToken === activeResourceAtStart.resource.refreshToken
+                ) {
+                  activeCandidateRejectionError = candidateError;
+                }
               }
               if (
                 !rejected ||
@@ -1348,7 +1395,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               continue;
             }
 
-            if (authGenerationRef.current !== generation) return null;
             const candidateAccountKey = accountVaultKey(
               candidate.realm,
               pair.membership.id,
@@ -1360,9 +1406,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               (userRef.current?.id === pair.membership.id
                 ? userRef.current.passportId
                 : undefined);
+            const persistSupersededRefreshToken = async () => {
+              if (!passportId) return;
+              await replaceMobileResourceSessionIfCurrent({
+                accountKey: candidateAccountKey,
+                expectedRefreshToken: candidate.refreshToken,
+                pair,
+                realm: candidate.realm,
+                passportId,
+              }).catch(() => undefined);
+              refreshSavedAccountsSnapshotBestEffort();
+            };
+            if (authGenerationRef.current !== generation) {
+              await serializeRefreshTokenMutation(persistSupersededRefreshToken);
+              return null;
+            }
             const resourceCommit = await serializeRefreshTokenMutation(
               async () => {
-                if (authGenerationRef.current !== generation) return 'stale';
+                if (authGenerationRef.current !== generation) {
+                  await persistSupersededRefreshToken();
+                  return 'stale';
+                }
                 if (!passportId) {
                   if (
                     persistedVault.activeAccountKey &&
@@ -1378,39 +1442,59 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                     ? 'active'
                     : 'stale';
                 }
-                return commitMobileRuntimeResourceSession({
-                  expectedRefreshToken: candidate.refreshToken,
-                  compatibilityRefreshTokens: refreshCandidates
-                    .filter(
-                      (refreshCandidate) =>
-                        refreshCandidate.realm === candidate.realm,
-                    )
-                    .map(
-                      (refreshCandidate) => refreshCandidate.refreshToken,
-                    ),
-                  pair,
-                  realm: candidate.realm,
-                  passportId,
-                  validateBeforeWrite: () => {
-                    if (authGenerationRef.current !== generation) {
-                      throw authCodeError('AUTH_FLOW_SUPERSEDED');
-                    }
-                  },
-                  afterPersist: async () => {
-                    if (authGenerationRef.current !== generation) {
-                      throw authCodeError('AUTH_FLOW_SUPERSEDED');
-                    }
-                    await writePersistedAuthSession(
-                      pair.refreshToken,
-                      candidate.realm,
-                    );
-                    if (authGenerationRef.current !== generation) {
-                      throw authCodeError('AUTH_FLOW_SUPERSEDED');
-                    }
-                  },
-                });
+                try {
+                  return await commitMobileRuntimeResourceSession({
+                    expectedRefreshToken: candidate.refreshToken,
+                    compatibilityRefreshTokens: refreshCandidates
+                      .filter(
+                        (refreshCandidate) =>
+                          refreshCandidate.realm === candidate.realm,
+                      )
+                      .map(
+                        (refreshCandidate) => refreshCandidate.refreshToken,
+                      ),
+                    pair,
+                    realm: candidate.realm,
+                    passportId,
+                    validateBeforeWrite: () => {
+                      if (authGenerationRef.current !== generation) {
+                        throw authCodeError('AUTH_FLOW_SUPERSEDED');
+                      }
+                    },
+                    afterPersist: async () => {
+                      if (authGenerationRef.current !== generation) return;
+                      try {
+                        await writePersistedAuthSession(
+                          pair.refreshToken,
+                          candidate.realm,
+                        );
+                      } catch (mirrorError) {
+                        mobileDebugLog('warn', 'auth', 'compat session mirror write failed', {
+                          realm: candidate.realm,
+                          message:
+                            mirrorError instanceof Error
+                              ? mirrorError.message
+                              : String(mirrorError),
+                        });
+                      }
+                    },
+                  });
+                } catch (commitError) {
+                  if (
+                    commitError instanceof Error &&
+                    commitError.message === 'AUTH_FLOW_SUPERSEDED'
+                  ) {
+                    await persistSupersededRefreshToken();
+                    return 'stale';
+                  }
+                  throw commitError;
+                }
               },
             );
+            if (authGenerationRef.current !== generation) {
+              refreshSavedAccountsSnapshotBestEffort();
+              return null;
+            }
             if (resourceCommit === 'stale') return null;
             if (resourceCommit === 'inactive') {
               refreshSavedAccountsSnapshotBestEffort();
@@ -1421,7 +1505,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             selectedPassportId = passportId;
             break;
           }
-          if (!selectedSession || !selectedPair) return null;
+          if (!selectedSession || !selectedPair) {
+            if (activeCandidateRejectionError !== null) {
+              throw activeCandidateRejectionError;
+            }
+            return null;
+          }
           const session = selectedSession;
           const pair = selectedPair;
           const passportId = selectedPassportId;
@@ -1445,9 +1534,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           void loadMe(pair.accessToken, did, generation).catch(
             () => undefined,
           );
+          mobileDebugLog('info', 'auth', 'refresh succeeded', {
+            appState: AppState.currentState ?? 'unknown',
+            realm: session.realm,
+            candidateIndex: refreshCandidates.indexOf(session),
+            elapsedMs: Date.now() - refreshStartedAt,
+          });
           return pair.accessToken;
         } catch (error) {
           if (authGenerationRef.current !== generation) return null;
+          mobileDebugLog('warn', 'auth', 'refresh failed', {
+            appState: AppState.currentState ?? 'unknown',
+            realm: activeAuthRealmRef.current,
+            rejected: isRejectedRefresh(error),
+            status: error instanceof AuthApiError ? error.statusCode : undefined,
+            code: error instanceof AuthApiError ? error.code : undefined,
+            elapsedMs: Date.now() - refreshStartedAt,
+          });
           if (isRejectedRefresh(error)) {
             const rejectedAccountKey =
               activeResourceAtStart?.resource &&
@@ -1487,7 +1590,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
           throw error;
         }
-      })();
+      })().finally(() => {
+        try {
+          activeWork?.end();
+        } catch {
+        }
+      });
       refreshInFlightRef.current = run;
       run.then(clearIfCurrent, clearIfCurrent);
       return run;
@@ -2903,12 +3011,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               pair: refreshed,
               realm,
               passportId: metadata.passportId,
-              validateBeforeWrite: () => {
-                if (authGenerationRef.current !== generationAtStart) {
-                  throw authCodeError('AUTH_FLOW_SUPERSEDED');
-                }
-              },
             });
+            if (authGenerationRef.current !== generationAtStart) {
+              refreshSavedAccountsSnapshotBestEffort();
+              throw authCodeError('AUTH_FLOW_SUPERSEDED');
+            }
             if (replacement !== 'stored') {
               throw authCodeError('AUTH_FLOW_SUPERSEDED');
             }
@@ -3169,6 +3276,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     authGenerationRef.current += 1;
     const cleanupGeneration = authGenerationRef.current;
     refreshInFlightRef.current = null;
+    forceRefreshThrottleRef.current = null;
     const analyticsCleanup = Promise.all([
       stopMobileTapdbReporting().catch(() => undefined),
       clearAnalyticsConsent().catch(() => undefined),
@@ -3439,6 +3547,54 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return refresh();
   }, [refresh]);
 
+  const forceRefreshAccessToken = useCallback(
+    async (options?: { failedToken?: string; returnCurrentOnCooldown?: boolean }): Promise<string | null> => {
+      const current = accessTokenRef.current;
+      if (
+        options?.failedToken &&
+        current &&
+        current !== options.failedToken &&
+        !isAccessTokenExpiring(current)
+      ) {
+        return current;
+      }
+      const throttle = forceRefreshThrottleRef.current;
+      if (
+        throttle &&
+        current &&
+        throttle.token === current &&
+        !isAccessTokenExpiring(current)
+      ) {
+        const cooldownMs = Math.min(
+          FORCE_REFRESH_BASE_COOLDOWN_MS * 2 ** (throttle.streak - 1),
+          FORCE_REFRESH_MAX_COOLDOWN_MS,
+        );
+        if (Date.now() - throttle.lastRefreshedAt < cooldownMs) {
+          return options?.returnCurrentOnCooldown ? current : null;
+        }
+      }
+      const nextStreak =
+        throttle && current && throttle.token === current
+          ? throttle.streak + 1
+          : 1;
+      const fresh = await refresh();
+      if (fresh) {
+        forceRefreshThrottleRef.current = {
+          token: fresh,
+          lastRefreshedAt: Date.now(),
+          streak: nextStreak,
+        };
+      }
+      return fresh;
+    },
+    [refresh],
+  );
+
+  const refreshAccessToken = useCallback(
+    () => forceRefreshAccessToken({ returnCurrentOnCooldown: true }),
+    [forceRefreshAccessToken],
+  );
+
   const runProtectedAuthRequest = useCallback(
     async <T,>(
       request: () => Promise<T>,
@@ -3640,11 +3796,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
           if (!isRefreshableUnauthorizedCode(error.code)) throw error;
 
-          const fresh = await refresh();
+          const fresh = await forceRefreshAccessToken({ failedToken: token });
           nativeGuard();
           if (!fresh) throw error;
           try {
-            return await apiFetchRaw<T>(path, { ...opts, token: fresh });
+            const result = await apiFetchRaw<T>(path, { ...opts, token: fresh });
+            if (forceRefreshThrottleRef.current?.token === fresh) {
+              forceRefreshThrottleRef.current = null;
+            }
+            return result;
           } catch (retryError) {
             nativeGuard();
             if (
@@ -3685,7 +3845,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       return readLegacy();
     },
-    [getAccessToken, refresh, terminateSession],
+    [forceRefreshAccessToken, getAccessToken, terminateSession],
   );
 
   const recoveringSession = initialized && deferredSessionRecovery && user === null;
@@ -3724,7 +3884,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       getAccountDeletionStatus,
       clearAccountDeletionReceipt,
       getAccessToken,
-      refreshAccessToken: refresh,
+      refreshAccessToken,
       apiFetch,
     }),
     [
@@ -3747,6 +3907,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       deviceId,
       dispatchLoginAction,
       getAccessToken,
+      refreshAccessToken,
       getAccountDeletionAvailability,
       getAccountDeletionStatus,
       refresh,

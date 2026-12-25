@@ -57,9 +57,9 @@ beforeEach(() => {
   refresh.mockResolvedValue('fake-refreshed-a');
   fetchMock.mockResolvedValue(response());
   vi.stubGlobal('fetch', fetchMock);
-  auth.apiFetch = new Function('getAccessToken', 'refresh', 'terminateSession', 'userRef', 'ApiError', 'apiFetchRaw', 'isSelfHostedRelayBaseUrl',
+  auth.apiFetch = new Function('getAccessToken', 'refresh', 'forceRefreshAccessToken', 'forceRefreshThrottleRef', 'terminateSession', 'userRef', 'ApiError', 'apiFetchRaw', 'isSelfHostedRelayBaseUrl',
     'getMobileAuthOwner', 'isMobileAuthOwnerCurrent', 'getSelfHostedRelayRouteGeneration', 'deviceIdRef', compiled + '; return request;')(
-    getAccessToken, refresh, terminateSession, { current: { id: 'account-a' } }, ApiError, apiFetchRaw, isSelfHostedRelayBaseUrl,
+    getAccessToken, refresh, refresh, { current: null }, terminateSession, { current: { id: 'account-a' } }, ApiError, apiFetchRaw, isSelfHostedRelayBaseUrl,
     getMobileAuthOwner, isMobileAuthOwnerCurrent, () => 1, { current: null });
 });
 afterEach(() => { vi.unstubAllGlobals(); setMobileAuthOwner(null); relayRoutingTesting.reset(); });

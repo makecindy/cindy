@@ -231,16 +231,16 @@ export function reconcileMobileActiveAuthSession(input: {
       );
       session = activeSession;
     }
-    const refreshCandidates = session ? [session] : [];
+    const refreshCandidates = activeSession ? [activeSession] : [];
     if (
-      activeSession &&
+      session &&
       !refreshCandidates.some(
         (candidate) =>
-          candidate.realm === activeSession.realm &&
-          candidate.refreshToken === activeSession.refreshToken,
+          candidate.realm === session.realm &&
+          candidate.refreshToken === session.refreshToken,
       )
     ) {
-      refreshCandidates.push(activeSession);
+      refreshCandidates.push(session);
     }
     return { vault, session, refreshCandidates };
   });
