@@ -285,9 +285,10 @@ describe('mobile native deep-link redirects', () => {
     expect(getPendingSharedTaskInvitationIntent()).toBeNull();
   });
 
-  it.each([true, false])('sends provider-share links to the computer-only notice without the token (initial=%s)', initial => {
+  it.each([true, false])('opens the provider share screen without exposing the token in the route (initial=%s)', initial => {
     for (const [path, link] of [
       [shareIncoming, shareWebLink],
+      [shareWebLink, shareWebLink],
       [shareIncoming.replace('cindy://', 'cindycn://'), shareWebLink + '?app=cindycn'],
       [shareIncoming.replace('cindy://', 'cindydev://'), shareWebLink + '?app=cindydev'],
       [shareIncoming.replace('cindy://', 'xdt-maker://'), shareWebLink],
@@ -430,6 +431,17 @@ describe('mobile native deep-link redirects', () => {
     })).toBe('/');
     expect(redirectSystemPath({
       path: '/expo-sharing?source=share-extension',
+      initial: false,
+    })).toBeNull();
+  });
+
+  it('intercepts incoming file:// URLs without routing to an unmatched screen', () => {
+    expect(redirectSystemPath({
+      path: 'file:///var/mobile/Containers/Data/Application/uuid/Documents/Inbox/report.pdf',
+      initial: true,
+    })).toBe('/');
+    expect(redirectSystemPath({
+      path: 'FILE:///var/mobile/Containers/Data/Application/uuid/Documents/Inbox/notes.md',
       initial: false,
     })).toBeNull();
   });

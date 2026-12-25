@@ -87,6 +87,8 @@ import {
   persistMainListSectionCollapsed,
   shouldLocateRevealMainList,
   DIALOGUE_GROUP_ALL_KEY,
+  loadWorktreeGroupCollapsedKeys,
+  persistWorktreeGroupCollapsedKeys,
   type VisibleProjectReorderMove,
 } from '../../hooks/helpers/sidebarFilterCore';
 import {
@@ -107,7 +109,7 @@ import {
 import { useMainListEntries } from '../../hooks/useMainListEntries';
 import { useProjectOrderHold } from '../../hooks/useProjectOrderHold';
 import { applyProjectOrderHold } from '../../lib/projectOrderHold';
-import { sidebarPriorityContext, useSidebarRunningActivity } from '../../lib/sidebarPriorityContext';
+import { sidebarPriorityContext, useRemoteActiveWorkerLinks, useSidebarRunningActivity } from '../../lib/sidebarPriorityContext';
 import { useViewedPriorityHold } from '../../hooks/useViewedPriorityHold';
 import { projectKeyComparisonKey } from '../../lib/projectGrouping';
 import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
@@ -374,7 +376,7 @@ export function ProjectsSection({
     ],
   );
   const customProjectOrder =
-    filter.groupBy === 'project' && displayedProjectOrder.projectOrder === 'custom';
+    filter.groupBy !== 'flat' && displayedProjectOrder.projectOrder === 'custom';
   const projectDragEnabled = customProjectOrder;
   const projectKeysForOrderBaseline = allProjectKeysForOrder;
   const [showAllProjects, setShowAllProjects] = useCollapsibleShowAll(false);
@@ -505,6 +507,7 @@ export function ProjectsSection({
   const urgentSet = useSessionAttentionUrgencySet();
   const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
+  const remoteWorkerLinks = useRemoteActiveWorkerLinks();
   const collapsedAttentionToneFor = useCallback(
     (sessions: readonly Session[]) =>
       resolveCollapsedProjectAttentionTone({
@@ -563,6 +566,7 @@ export function ProjectsSection({
     dialogues,
     unclassified,
     remoteActivityRevision,
+    remoteWorkerLinks,
   ]);
   const hold = useViewedPriorityHold(
     viewedPriorityHold,
@@ -654,7 +658,7 @@ export function ProjectsSection({
     groupAutomation: filter.groupAutomation,
     groupIm: filter.groupIm,
     groupPlugin: filter.groupPlugin,
-    hideEmptyProjects: filter.groupBy === 'project' && Boolean(filter.hideEmptyProjects),
+    hideEmptyProjects: filter.groupBy !== 'flat' && Boolean(filter.hideEmptyProjects),
     sortBy: filter.sortBy,
     projectOrder: displayedProjectOrder.projectOrder,
     manualProjectOrder: displayedProjectOrder.manualProjectOrder,
@@ -772,7 +776,7 @@ export function ProjectsSection({
     if (
       previous === 'custom' ||
       filter.projectOrder !== 'custom' ||
-      filter.groupBy !== 'project' ||
+      filter.groupBy === 'flat' ||
       filter.manualProjectOrder.length > 0
     ) {
       return;
@@ -851,6 +855,36 @@ export function ProjectsSection({
       return nextSet;
     });
   }, []);
+  const [collapsedWorktrees, setCollapsedWorktrees] = useState<ReadonlySet<string>>(() =>
+    loadWorktreeGroupCollapsedKeys(),
+  );
+  const setWorktreeCollapsed = useCallback((keys: readonly string[], next: boolean) => {
+    setCollapsedWorktrees((prev) => {
+      const nextSet = new Set(prev);
+      for (const key of keys) {
+        if (next) nextSet.add(key);
+        else nextSet.delete(key);
+      }
+      persistWorktreeGroupCollapsedKeys(nextSet);
+      return nextSet;
+    });
+  }, []);
+  const toggleWorktree = useCallback((key: string) => {
+    setCollapsedWorktrees((prev) => {
+      const nextSet = new Set(prev);
+      if (nextSet.has(key)) nextSet.delete(key);
+      else nextSet.add(key);
+      persistWorktreeGroupCollapsedKeys(nextSet);
+      return nextSet;
+    });
+  }, []);
+  const visibleWorktreeGroupKeys = useMemo(
+    () =>
+      mixedEntries.flatMap((entry) =>
+        entry.kind === 'project' ? (entry.worktreeGroups ?? []).map((group) => group.key) : [],
+      ),
+    [mixedEntries],
+  );
   const [deviceRevealNonce, setDeviceRevealNonce] = useState<number | null>(null);
   const [instantRevealDeviceKey, setInstantRevealDeviceKey] = useState<string | null>(null);
   const revealDeviceSection = (section: MainListDeviceSection) => {
@@ -957,8 +991,17 @@ export function ProjectsSection({
   const allVisibleProjectGroupsCollapsed = mixedEntries.every(
     (entry) => entry.kind !== 'project' || collapsed.has(entry.project.projectKey),
   );
+  const allVisibleWorktreeGroupsCollapsed = mixedEntries.every(
+    (entry) =>
+      entry.kind !== 'project' ||
+      collapsed.has(entry.project.projectKey) ||
+      (entry.worktreeGroups ?? []).every((group) => collapsedWorktrees.has(group.key)),
+  );
   const allGroupsCollapsed =
-    allVisibleProjectGroupsCollapsed && allSessionGroupsCollapsed && allAutomationGroupsCollapsed;
+    allVisibleProjectGroupsCollapsed &&
+    allVisibleWorktreeGroupsCollapsed &&
+    allSessionGroupsCollapsed &&
+    allAutomationGroupsCollapsed;
   const hasDeviceLayer = deviceGroupingActive && deviceSections.length > 0;
   const allDevicesCollapsed =
     hasDeviceLayer &&
@@ -973,6 +1016,7 @@ export function ProjectsSection({
     if (foldState === 'collapse-groups') {
       onCollapseAll();
       setDialogueCollapsed(visibleSessionGroupKeys, true);
+      setWorktreeCollapsed(visibleWorktreeGroupKeys, true);
       setAllAutomationGroupsCollapsed(true);
       return;
     }
@@ -986,14 +1030,17 @@ export function ProjectsSection({
     setCollapsedDevices(new Set());
     onExpandAll();
     setDialogueCollapsed(visibleSessionGroupKeys, false);
+    setWorktreeCollapsed(visibleWorktreeGroupKeys, false);
     setAllAutomationGroupsCollapsed(false);
   }, [
     foldState,
     deviceSections,
     visibleSessionGroupKeys,
+    visibleWorktreeGroupKeys,
     onCollapseAll,
     onExpandAll,
     setDialogueCollapsed,
+    setWorktreeCollapsed,
     setAllAutomationGroupsCollapsed,
   ]);
   const foldLabel =
@@ -1114,52 +1161,71 @@ export function ProjectsSection({
     visibleProjectImports.length > 0 ||
     filter.isFilterActive;
 
-  const renderProjectNode = (project: ProjectNodeData): ReactNode => (
-    <ProjectNode
-      key={project.projectKey}
-      project={project}
-      statusFilter={filter.status}
-      isCollapsed={collapsed.has(project.projectKey)}
-      collapsedAttentionTone={
-        collapsed.has(project.projectKey) ? collapsedAttentionToneFor(project.sessions) : null
-      }
-      parentSectionCollapsed={false}
-      lamp={lampAgg(project.sessions)}
-      foldExemptSessionIds={
-        lampFoldExemptIds.size > 0 && project.sessions.some((session) => lampFoldExemptIds.has(session.id))
-          ? lampFoldExemptIds
-          : undefined
-      }
-      activeSessionId={
-        project.sessions.some((session) => session.id === activeSessionId)
-          ? activeSessionId
-          : undefined
-      }
-      runningSessionIds={runningSessionIds}
-      attachedSessionIds={attachedSessionIds}
-      notifications={notifications}
-      scheduleSessionIndex={scheduleSessionIndex}
-      selectedSessionIds={selectedSessionIds}
-      disableSessionCollapse={disableSessionCollapse}
-      hideRemoteMachineLabel={deviceGroupingActive}
-      onToggle={onToggleProject}
-      onSettings={onSettings}
-      onRenameProject={onRenameProject}
-      onSessionClick={onSessionClick}
-      onAction={onAction}
-      onRename={onRename}
-      onTogglePin={onTogglePin}
-      onMoveSession={onMoveSession}
-      projectOptions={projectOptions}
-      onScheduleAction={onScheduleAction}
-      sessionVariant={mainSessionVariant}
-      onCreateInProject={onCreateInProject}
-      onOpenConversationSearch={onOpenConversationSearch}
-      onOpenInExplorer={onOpenInExplorer}
-      onBrowseFiles={onBrowseFiles}
-      onArchiveAll={onArchiveAll}
-    />
+  const projectEntriesByKey = useMemo(
+    () =>
+      new Map(
+        mixedEntries.flatMap((entry) =>
+          entry.kind === 'project' ? [[entry.project.projectKey, entry] as const] : [],
+        ),
+      ),
+    [mixedEntries],
   );
+
+  const renderProjectNode = (project: ProjectNodeData): ReactNode => {
+    const entry = projectEntriesByKey.get(project.projectKey);
+    const worktreeGroups = entry?.kind === 'project' ? entry.worktreeGroups : undefined;
+    const directSessions = entry?.kind === 'project' ? entry.directSessions : undefined;
+    return (
+      <ProjectNode
+        key={project.projectKey}
+        project={project}
+        worktreeGroups={worktreeGroups}
+        directSessions={directSessions}
+        collapsedWorktrees={collapsedWorktrees}
+        onToggleWorktree={toggleWorktree}
+        statusFilter={filter.status}
+        isCollapsed={collapsed.has(project.projectKey)}
+        collapsedAttentionTone={
+          collapsed.has(project.projectKey) ? collapsedAttentionToneFor(project.sessions) : null
+        }
+        parentSectionCollapsed={false}
+        lamp={lampAgg(project.sessions)}
+        foldExemptSessionIds={
+          lampFoldExemptIds.size > 0 && project.sessions.some((session) => lampFoldExemptIds.has(session.id))
+            ? lampFoldExemptIds
+            : undefined
+        }
+        activeSessionId={
+          project.sessions.some((session) => session.id === activeSessionId)
+            ? activeSessionId
+            : undefined
+        }
+        runningSessionIds={runningSessionIds}
+        attachedSessionIds={attachedSessionIds}
+        notifications={notifications}
+        scheduleSessionIndex={scheduleSessionIndex}
+        selectedSessionIds={selectedSessionIds}
+        disableSessionCollapse={disableSessionCollapse}
+        hideRemoteMachineLabel={deviceGroupingActive}
+        onToggle={onToggleProject}
+        onSettings={onSettings}
+        onRenameProject={onRenameProject}
+        onSessionClick={onSessionClick}
+        onAction={onAction}
+        onRename={onRename}
+        onTogglePin={onTogglePin}
+        onMoveSession={onMoveSession}
+        projectOptions={projectOptions}
+        onScheduleAction={onScheduleAction}
+        sessionVariant={mainSessionVariant}
+        onCreateInProject={onCreateInProject}
+        onOpenConversationSearch={onOpenConversationSearch}
+        onOpenInExplorer={onOpenInExplorer}
+        onBrowseFiles={onBrowseFiles}
+        onArchiveAll={onArchiveAll}
+      />
+    );
+  };
 
   const renderNonProjectEntry = (
     entry: MainListEntry,

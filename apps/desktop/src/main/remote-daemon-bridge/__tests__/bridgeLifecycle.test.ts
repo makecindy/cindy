@@ -36,6 +36,7 @@ async function writeBundleFixture(root: string, includeNative = true) {
       await fs.writeFile(path.join(native, 'cindy-macos-desktop-input'), 'input');
       await fs.writeFile(path.join(native, 'cindy-recovery-key'), 'key');
       await fs.writeFile(path.join(native, 'cindy-remote-desktop-menu'), 'menu');
+      await fs.writeFile(path.join(native, 'cindy-viewer-display'), 'viewer-display');
       const contents = path.join(sourceDir, 'CindyRemoteDaemon.app/Contents');
       await fs.mkdir(path.join(contents, 'MacOS'), { recursive: true });
       await fs.writeFile(path.join(contents, 'MacOS/CindyRemoteDaemon'), 'launcher');
@@ -57,13 +58,10 @@ vi.mock('electron', () => ({
   },
 }));
 
+const desktopLog = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
+
 vi.mock('../../logger.js', () => ({
-  createLogger: () => ({
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    debug: vi.fn(),
-  }),
+  createLogger: () => desktopLog,
 }));
 
 vi.mock('../../../../../remote-daemon/src/service/serviceManager.js', async (importOriginal) => ({
@@ -79,6 +77,10 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
   let daemon: RemoteDaemonServer | null = null;
 
   beforeEach(async () => {
+    desktopLog.info.mockClear();
+    desktopLog.warn.mockClear();
+    desktopLog.error.mockClear();
+    desktopLog.debug.mockClear();
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-desktop-rd-bridge-'));
     mockedUserDataDir = path.join(tmpRoot, 'userData');
     await fs.mkdir(mockedUserDataDir, { recursive: true });
@@ -162,6 +164,61 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
       expect(attached?.isConnected).toBe(false);
       expect(attached?.isDesktopStandby).toBe(false);
       await expect(fs.access(installed.spec.unitPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      stop();
+      vi.useRealTimers();
+      vi.mocked(installPlatformService).mockReset();
+      vi.mocked(uninstallPlatformService).mockReset();
+    }
+  });
+
+  it.runIf(process.platform === 'darwin')('logs the standby launchd state code without paths or launch details', async () => {
+    const { startDesktopStandby } = await import('../standby.js');
+    const manager = await vi.importActual<typeof import('../../../../../remote-daemon/src/service/serviceManager.js')>(
+      '../../../../../remote-daemon/src/service/serviceManager.js',
+    );
+    const release = await writeBundleFixture(path.join(tmpRoot, 'remote-daemon', 'dist', 'release'));
+    const rootDir = path.join(mockedUserDataDir, 'remote-desktop-service');
+    const installed = await manager.installPlatformService({
+      daemonRoot: rootDir, release, registerWithOs: false, homeDir: tmpRoot, nodeExecutable: process.execPath,
+    });
+    const node = await fs.realpath(process.execPath);
+    let prints = 0;
+    const runCommand: ServiceCommandRunner = async (file, args) => {
+      if (file.endsWith('/codesign')) return { stdout: 'designated => identifier "test"', stderr: '' };
+      if (args[0] !== 'print') return { stdout: '', stderr: '' };
+      prints++;
+      return {
+        stdout: [
+          '\tpath = ' + installed.spec.unitPath, '\tprogram = ' + node, '\tstate = spawn scheduled',
+          '\tminimum runtime = 2', '\truns = 7', '\tlast terminating signal = Trace/BPT trap: 5',
+        ].join('\n'),
+        stderr: '',
+      };
+    };
+    const isolated = { homeDir: tmpRoot, runCommand, getUid: () => 501 };
+    vi.mocked(installPlatformService).mockImplementation(options => manager.installPlatformService({ ...options, ...isolated }));
+    vi.mocked(uninstallPlatformService).mockImplementation(options => manager.uninstallPlatformService({ ...options, ...isolated }));
+    const settings = { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] };
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const stop = startDesktopStandby({
+      profile: mockedUserDataDir, installDir: tmpRoot, serviceName: 'cindy', scope: () => 'owner',
+      settings: () => settings, config: async () => null, loadIce: async () => ({ kind: 'stun' }),
+      onActivity: vi.fn(), onChange: () => () => {},
+    });
+    try {
+      vi.advanceTimersByTime(30_000);
+      await vi.waitFor(() => expect(prints).toBe(4));
+      const stateLogs = desktopLog.warn.mock.calls.filter(([message]) => message === 'macOS remote desktop standby state');
+      expect(stateLogs).toEqual([[
+        'macOS remote desktop standby state',
+        { stage: 'standby-state', code: 'failed-legacy-node' },
+      ]]);
+      const serialized = JSON.stringify(stateLogs);
+      expect(serialized).not.toContain(tmpRoot);
+      expect(serialized).not.toContain(node);
+      expect(serialized).not.toContain('runs');
+      expect(serialized).not.toContain('Trace/BPT');
     } finally {
       stop();
       vi.useRealTimers();

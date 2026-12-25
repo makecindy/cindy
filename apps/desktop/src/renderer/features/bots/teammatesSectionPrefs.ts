@@ -68,6 +68,31 @@ export function isHiddenRemoteBotsStorageEvent(event: StorageEvent, ownerId: str
   return Boolean(ownerId) && (event.key === null || event.key === sidebarOwnerStorageKey(HIDDEN_REMOTE_BOTS_KEY, ownerId!));
 }
 
+const LOCALLY_HIDDEN_BOT_GROUPS_KEY = 'sidebar.locallyHiddenBotGroups.v1';
+
+export function readLocallyHiddenBotGroupIds(ownerId: string | null): string[] {
+  const raw = readSidebarOwnerStorage(LOCALLY_HIDDEN_BOT_GROUPS_KEY, ownerId);
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return [...new Set(parsed.filter((item): item is string => typeof item === 'string' && item.length > 0))];
+  } catch {
+    return [];
+  }
+}
+
+export function writeLocallyHiddenBotGroupIds(ownerId: string | null, ids: readonly string[]): boolean {
+  const unique = [...new Set(ids.filter((item) => typeof item === 'string' && item.length > 0))];
+  if (!ownerId || !writeSidebarOwnerStorage(LOCALLY_HIDDEN_BOT_GROUPS_KEY, ownerId, JSON.stringify(unique))) return false;
+  window.dispatchEvent(new StorageEvent('storage', { key: sidebarOwnerStorageKey(LOCALLY_HIDDEN_BOT_GROUPS_KEY, ownerId) }));
+  return true;
+}
+
+export function isLocallyHiddenBotGroupsStorageEvent(event: StorageEvent, ownerId: string | null): boolean {
+  return Boolean(ownerId) && (event.key === null || event.key === sidebarOwnerStorageKey(LOCALLY_HIDDEN_BOT_GROUPS_KEY, ownerId!));
+}
+
 const PINNED_BOT_GROUPS_KEY = 'sidebar.pinnedBotGroups.v1';
 
 function normalizePinnedGroups(value: unknown): Record<string, number> {

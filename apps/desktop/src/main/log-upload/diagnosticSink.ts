@@ -1,4 +1,5 @@
 import type { DeviceLinkErrorCode } from '@cindy/device-link';
+import { PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS } from '@cindy/maker-shared/device-link-contract';
 import {
   bucketMediaSizeBytes,
   classifyMediaUploadErrorCode,
@@ -51,6 +52,45 @@ function syncFailureReason(code: string, rawError?: string): string | undefined 
   return isDeviceLinkDiagnosticCode(code) ? code : undefined;
 }
 
+const IPC_CAUSE_CODES = new Set<string>([
+  ...PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS, 'UPSTREAM_INVOKE_TIMEOUT', 'UPSTREAM_INVOKE_FAILED',
+  'AUTH_REQUIRED', 'CHAT_UNAVAILABLE', 'HOST_NOT_READY', 'IMPORT_PENDING', 'LIFECYCLE_UNAVAILABLE',
+  'MEMBER_UNAVAILABLE', 'PERMISSION_DENIED', 'REQUEST_TIMEOUT', 'SERVICE_ERROR',
+]);
+
+const IPC_CAUSE_SCAN_CHARS = 160;
+
+const NAMED_CHANNEL_DENIAL = /^(\[DEVICE_LINK_CHANNEL_NOT_ALLOWED\] )?channel '([^']{1,200})' not allowed( remotely| for shared providers)?$/;
+const REDACTED_CHANNEL = 'UNKNOWN';
+
+function channelDenialCause(channel: string, message?: string): string {
+  const named = message === undefined ? null : NAMED_CHANNEL_DENIAL.exec(message);
+  if (named) {
+    if (named[2] !== channel && channel !== REDACTED_CHANNEL) return 'OTHER';
+    if (named[3] === ' remotely') return named[1] ? 'TAGGED_REMOTE_DENIAL' : 'REMOTE_DENIAL';
+    if (named[1]) return 'OTHER';
+    return named[3] ? 'SHARED_PROVIDER_DENIAL' : 'CHANNEL_DENIAL';
+  }
+  switch (message) {
+    case 'An account-owned link is required': return 'ACCOUNT_LINK_REQUIRED';
+    case 'Encrypted transport required': return 'ENCRYPTION_REQUIRED';
+    case 'Untrusted transport mode': return 'UNTRUSTED_TRANSPORT';
+    case 'Transport disabled by current host policy': return 'TRANSPORT_DISABLED';
+    default: return 'OTHER';
+  }
+}
+
+function syncFailureCause(code: string, channel: string, rawError?: string): string | undefined {
+  if (code === 'CHANNEL_NOT_ALLOWED') return channelDenialCause(channel, rawError);
+  if (code !== 'IPC_ERROR') return undefined;
+  const text = rawError ?? '';
+  const head = text.slice(0, IPC_CAUSE_SCAN_CHARS);
+  if (/(?:localDb|DbClient) not ready/i.test(head)) return 'DB_NOT_READY';
+  const tokens = head.split(/[^A-Za-z0-9_]+/);
+  if (text.length > IPC_CAUSE_SCAN_CHARS) tokens.pop();
+  return tokens.find(token => IPC_CAUSE_CODES.has(token)) ?? 'OTHER';
+}
+
 export type StructuredDiagnosticRecorder = (input: StructuredDiagnosticEventInput) => void;
 
 let recorder: StructuredDiagnosticRecorder | null = null;
@@ -72,6 +112,7 @@ export function recordStructuredDiagnostic(input: StructuredDiagnosticEventInput
 export function recordSyncDiagnostic(input: {
   operation: string;
   channel: string;
+  kind?: string;
   code: string;
   rawError?: string;
   peerId?: string;
@@ -82,13 +123,17 @@ export function recordSyncDiagnostic(input: {
     && (code === 'SYNC_OFFLINE' || code === 'SYNC_NOT_CONNECTED')) return;
   if (input.operation === 'unsubscribe' && code === 'SYNC_LINK_CLOSED') return;
   const reason = syncFailureReason(input.code, input.rawError);
+  const cause = syncFailureCause(input.code, input.channel, input.rawError);
   recordStructuredDiagnostic({
     level: 'warn',
     category: 'sync-error',
     code,
     message: 'device link operation failed',
     ...(input.peerId ? { peerId: input.peerId } : {}),
-    meta: { service: 'device-link', action: input.operation, channel: input.channel, source: 'main', ...(reason ? { reason } : {}) },
+    meta: {
+      service: 'device-link', action: input.operation, channel: input.channel, source: 'main',
+      ...(input.kind ? { kind: input.kind } : {}), ...(reason ? { reason } : {}), ...(cause ? { code: cause } : {}),
+    },
   });
 }
 
@@ -113,13 +158,52 @@ export function recordTurnDiagnostic(input: TurnDiagnosticInput): void {
   });
 }
 
+const MEDIA_UPLOAD_REASON_CODES = new Set([
+  'UPLOAD_CANCELLED', 'FILE_PEER_CANCELLED', 'FILE_PEER_CHANGED', 'MEDIA_SOURCE_CHANGED',
+  'AGENT_NET_MEDIA_TARGET_CHANGED', 'REMOTE_FILE_TOO_LARGE', 'INVALID_FILE_SIZE_LIMIT',
+  'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'EBUSY',
+]);
+
+const MEDIA_UPLOAD_REASON_BY_ERROR_NAME: Record<string, string> = {
+  OssPutNetworkUnavailableError: 'OSS_NETWORK_UNAVAILABLE',
+  AbortError: 'ABORTED',
+  TimeoutError: 'TIMEOUT',
+};
+
+export type MediaUploadCancelSource = 'sender' | 'sibling_failure';
+
+const MEDIA_UPLOAD_CANCEL_REASONS: Record<MediaUploadCancelSource, string> = {
+  sender: 'CANCELLED_BY_SENDER',
+  sibling_failure: 'CANCELLED_BY_SIBLING_FAILURE',
+};
+
+function mediaUploadFailureReason(error: unknown, cancelledBy: MediaUploadCancelSource | undefined): string {
+  try {
+    if (cancelledBy && Object.hasOwn(MEDIA_UPLOAD_CANCEL_REASONS, cancelledBy)) return MEDIA_UPLOAD_CANCEL_REASONS[cancelledBy];
+    if (!error || typeof error !== 'object') return 'OTHER';
+    const { code, message, name } = error as { code?: unknown; message?: unknown; name?: unknown };
+    for (const token of [code, message]) {
+      if (typeof token === 'string' && MEDIA_UPLOAD_REASON_CODES.has(token)) return token;
+    }
+    return typeof name === 'string' && Object.hasOwn(MEDIA_UPLOAD_REASON_BY_ERROR_NAME, name)
+      ? MEDIA_UPLOAD_REASON_BY_ERROR_NAME[name]!
+      : 'OTHER';
+  } catch {
+    return 'OTHER';
+  }
+}
+
 export function recordMediaUploadDiagnostic(input: {
   error: unknown;
   mediaType: 'image' | 'file';
   sizeBytes?: number;
+  cancelledBy?: MediaUploadCancelSource;
 }): void {
   if (!recorder) return;
-  const meta: Record<string, string> = { service: 'media', uploadKind: 'attachment', mediaType: input.mediaType, source: 'main' };
+  const meta: Record<string, string> = {
+    service: 'media', uploadKind: 'attachment', mediaType: input.mediaType, source: 'main',
+    reason: mediaUploadFailureReason(input.error, input.cancelledBy),
+  };
   if (typeof input.sizeBytes === 'number' && Number.isFinite(input.sizeBytes)) {
     meta.sizeBucket = bucketMediaSizeBytes(input.sizeBytes);
   }

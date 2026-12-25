@@ -116,11 +116,14 @@ function PlayingWallpaper({
 
   useLayoutEffect(() => {
     if (!ready || failed) return;
-    document.documentElement.dataset.wallpaperMotion = 'dynamic';
+    const root = document.documentElement;
+    root.dataset.wallpaperMotion = 'dynamic';
+    if (playing) root.dataset.wallpaperPlaying = 'true';
     return () => {
-      delete document.documentElement.dataset.wallpaperMotion;
+      delete root.dataset.wallpaperMotion;
+      delete root.dataset.wallpaperPlaying;
     };
-  }, [ready, failed]);
+  }, [ready, failed, playing]);
 
   useEffect(() => {
     syncPlaybackRef.current();

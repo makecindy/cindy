@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "ghosts:live-screen-view:resolve",
+  "row": "| `ghosts:live-screen-view:resolve` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

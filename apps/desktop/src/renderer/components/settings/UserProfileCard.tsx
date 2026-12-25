@@ -5,12 +5,14 @@ import { Building2, Copy, LogOut, Pencil, QrCode, UserPlus, UserRound } from 'lu
 import { useLocation, useNavigate } from 'react-router-dom';
 
 import { cn } from '@/lib/utils';
+import { checkAccountLeave } from '@/lib/accountLeaveNotice';
 import { toast } from '@/lib/toast';
 import { useAuth } from '@/contexts/AuthContext';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Tip } from '@/components/ui/tooltip';
 import { MobileDownloadDialog } from '@/components/sidebar/MobileDownloadDialog';
 import { useLogout } from '@/hooks/useLogout';
+import { useSignInToCindy } from '@/hooks/useSignInToCindy';
 import { ContactChangeAction } from './ContactChangeAction';
 import { generalSettings } from './GeneralSettings.settings-search';
 import { ProfileEditDialog } from './ProfileEditDialog';
@@ -37,9 +39,10 @@ function abbreviateUserId(id: string): string {
 }
 
 export function UserProfileCard() {
-  const { user, mode, exitLocalMode } = useAuth();
+  const { user, mode } = useAuth();
   const confirmDialog = useOptionalConfirmDialog();
   const { handleLogout } = useLogout();
+  const signInToCindy = useSignInToCindy();
   const navigate = useNavigate();
   const location = useLocation();
   const [avatarError, setAvatarError] = useState(false);
@@ -61,14 +64,6 @@ export function UserProfileCard() {
   useEffect(() => {
     setOrgLogoError(false);
   }, [orgLogoUrl]);
-
-  const handleLocalSignIn = async () => {
-    try {
-      await exitLocalMode();
-    } catch {
-    }
-    navigate('/login');
-  };
 
   if (!user && mode === 'local') {
     return (
@@ -97,7 +92,7 @@ export function UserProfileCard() {
             size="sm"
             compact
             type="button"
-            onClick={() => void handleLocalSignIn()}
+            onClick={() => void signInToCindy()}
           >
             {t('settings.userProfile.local.signIn')}
           </Button>
@@ -129,24 +124,8 @@ export function UserProfileCard() {
     }
   };
 
-  const confirmRunningTaskInterruption = async (): Promise<boolean> => {
-    const { makerChatStore } = await import('@/lib/makerChatStore');
-    const hasRunningTask = [...makerChatStore.getRunningSnapshot().values()].some(
-      (status) => status.isRunning,
-    );
-    if (!hasRunningTask) return true;
-    if (!confirmDialog) return false;
-    return confirmDialog.confirm({
-      title: t('sidebar.accountSwitcher.runningTaskTitle'),
-      description: t('sidebar.accountSwitcher.runningTaskDescription'),
-      confirmText: t('sidebar.accountSwitcher.runningTaskConfirm'),
-      cancelText: t('logic.confirm.cancel'),
-      confirmVariant: 'destructive',
-    });
-  };
-
   const openAddAccount = async () => {
-    if (!(await confirmRunningTaskInterruption())) return;
+    if ((await checkAccountLeave(confirmDialog?.confirm, t, 'add-account')) === 'cancelled') return;
     navigate('/add-account', {
       state: { returnTo: `${location.pathname}${location.search}` },
     });

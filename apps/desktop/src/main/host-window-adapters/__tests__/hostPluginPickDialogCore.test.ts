@@ -26,7 +26,9 @@ function harness() {
       return doc ? { window: doc.window, signal: doc.controller.signal } : undefined;
     },
     isMainWindow: win => win.main,
-    dialogText: ({ fileAccess }) => ({ title: 'Choose', message: fileAccess ? 'Let {{name}} read files' : 'Let {{name}} use a folder' }),
+    dialogText: ({ fileAccess, lane }) => (lane === 'workspace'
+      ? { title: 'Open workspace', message: 'Open a task for {{name}}' }
+      : { title: 'Choose', message: fileAccess ? 'Let {{name}} read files' : 'Let {{name}} use a folder' }),
     showOpenDialog: (win, options) => new Promise(resolve => {
       dialogs.push({ window: win.name, ...options, settle: () => resolve(state.pick === null
         ? { canceled: true, filePaths: [] } : { canceled: false, filePaths: [state.pick] }) });
@@ -71,6 +73,20 @@ describe('Host plugin directory picker on the original Desktop window', () => {
     expect(dialog.message).toBe('Let Folder $& Tool read files');
     dialog.settle();
     expect(await reply).toMatchObject({ cancelled: true, directory: null });
+  });
+
+  it('uses the workspace wording for a workspace request and never mixes it with file access', async () => {
+    const h = harness();
+    const reply = h.handle(h.request({ lane: 'workspace', purpose: 'Open the repo' }), h.owner, new AbortController().signal);
+    const dialog = await h.opened(1);
+    expect(dialog).toMatchObject({ title: 'Open workspace', message: 'Open a task for Folder $& Tool\nOpen the repo',
+      properties: ['openDirectory', 'createDirectory'] });
+    dialog.settle();
+    expect(await reply).toMatchObject({ cancelled: false, directory: '/real/picked/dir' });
+    await expect(h.handle(h.request({ lane: 'workspace', fileAccess: true }), h.owner, new AbortController().signal))
+      .rejects.toThrow(/Invalid/);
+    await expect(h.handle(h.request({ lane: 'files' }), h.owner, new AbortController().signal)).rejects.toThrow(/Invalid/);
+    expect(h.dialogs).toHaveLength(1);
   });
 
   it('refuses a secondary or unknown window, a closed document, and a request for another account before any dialog', async () => {

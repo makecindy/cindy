@@ -3,6 +3,7 @@ import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 const text = { type: 'string' } as const;
 const id = { ...text, nonBlank: true };
 const nullable = { ...text, nullable: true };
+const groupChatId = { ...text, nonBlank: true, maxLength: 491 };
 const num = { type: 'number' } as const;
 const nullableNumber = { ...num, nullable: true };
 const flag = { type: 'boolean' } as const;
@@ -183,6 +184,8 @@ export const WAVE4_IM_PAIRING_IPC = [
   { ...imMutation, channel: 'botImConnection:remove', params: [object({ id })], result: connectionRemoveResult },
   { ...imMutation, channel: 'botImConnection:set-discord-channel-access',
     params: [object({ id, access: discordAccess })], result: discordChannels },
+  { ...imMutation, channel: 'botImConnection:set-group-activation',
+    params: [object({ id, chatId: groupChatId, mode: choice('mention', 'always') })], result: connectionGroups },
   { ...imMutation, channel: 'botImConnection:update-imessage-config',
     params: [object({ id, config: object({ ...iMessageConfigProps, password: optional(text) }) })], result: connectionList },
   { ...native, channel: 'discordBot:check-session-auth', access: 'read', params: [], result: sessionAuthResult },

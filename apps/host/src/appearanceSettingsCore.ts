@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 
 import { withCrossProcessLock } from '../../desktop/src/main/device-link/crossProcessLock.js';
@@ -9,7 +10,7 @@ import {
 } from '../../desktop/src/main/attachedAppearanceCore.js';
 import { readBoundedFileNoFollowSync } from '../../desktop/src/main/utils/readBoundedFile.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
-import type { OverrideSettingsState } from '../../desktop/src/main/maker-host/override-settings-file.js';
+import type { LockedPublication, OverrideSettingsState } from '../../desktop/src/main/maker-host/override-settings-file.js';
 import {
   DEFAULT_APPEARANCE_SETTINGS,
   normalizeAppearanceSettings,
@@ -66,7 +67,7 @@ export function appearanceSnapshot(dataDir: string, raw: unknown) {
   );
 }
 
-function update<T>(file: string, check: Check, save: Save, run: (publish: (value: Record<string, unknown>) => void) => T) {
+function update<T>(file: string, check: Check, save: Save, run: (publish: (value: Record<string, unknown>) => void) => T | Promise<T>) {
   check();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   return withCrossProcessLock(
@@ -107,26 +108,47 @@ export function resetAppearanceFields(dataDir: string, file: string, fields: unk
   });
 }
 
+export function appearanceOverrideState(file: string, existing = readStrictAppearanceOverrides(file)): OverrideSettingsState<AppearanceSettings> {
+  const customizedKeys = Object.keys(existing);
+  return {
+    value: normalizeAppearanceSettings({ ...DEFAULT_APPEARANCE_SETTINGS, ...existing }),
+    defaults: DEFAULT_APPEARANCE_SETTINGS,
+    isCustomized: customizedKeys.length > 0,
+    customizedKeys,
+  };
+}
+
 export function updateAppearanceOverrides(
   dataDir: string,
   file: string,
   check: Check,
   save: Save,
   updater: (current: OverrideSettingsState<AppearanceSettings>) => Partial<AppearanceSettings> | null,
+  publishLocked?: LockedPublication,
 ): Promise<AppearanceSettings> {
-  return update(file, check, save, publish => {
+  return update(file, check, save, async publish => {
     const existing = readStrictAppearanceOverrides(file);
-    const value = normalizeAppearanceSettings({ ...DEFAULT_APPEARANCE_SETTINGS, ...existing });
-    const customizedKeys = Object.keys(existing);
-    const patch = updater({
-      value,
-      defaults: DEFAULT_APPEARANCE_SETTINGS,
-      isCustomized: customizedKeys.length > 0,
-      customizedKeys,
-    });
+    const patch = updater(appearanceOverrideState(file, existing));
     const theme = getHostThemeAppearanceProjection(dataDir);
     if (!patch) return composeAppearanceSnapshot(existing, readCustomWallpaperMeta(dataDir), theme);
-    const { overrides } = mergeAppearanceOverrides(existing, patch, !!theme && Object.keys(theme).length > 0);
+    const preserveDefaults = !!publishLocked || (!!theme && Object.keys(theme).length > 0);
+    const { overrides } = mergeAppearanceOverrides(existing, patch, preserveDefaults);
+    if (publishLocked) {
+      if (Buffer.byteLength(JSON.stringify(overrides)) + 1 > APPEARANCE_MAX_BYTES) {
+        throwIpcError('INVALID_PARAMS', 'Appearance settings too large');
+      }
+      await publishLocked(() => {
+        check();
+        if (!isDeepStrictEqual(existing, readStrictAppearanceOverrides(file))) {
+          throwIpcError('PRECONDITION_FAILED', 'Appearance settings changed');
+        }
+        publish(overrides);
+        if (!isDeepStrictEqual(overrides, readStrictAppearanceOverrides(file))) {
+          throwIpcError('INTERNAL', 'Appearance settings not saved');
+        }
+      });
+      return appearanceSnapshot(dataDir, overrides);
+    }
     if (JSON.stringify(overrides) !== JSON.stringify(existing)) publish(overrides);
     return composeAppearanceSnapshot(overrides, readCustomWallpaperMeta(dataDir), theme);
   });

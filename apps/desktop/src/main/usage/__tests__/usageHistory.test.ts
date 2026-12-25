@@ -1395,7 +1395,7 @@ todayKey: () => TODAY,
         return { ok: true, result: response };
       },
       readCache: async () => null,
-      writeCache: async () => undefined,
+      writeCache: async () => true,
       now: () => Date.now(),
     };
     configurePeerUsageSync(deps);
@@ -1462,7 +1462,7 @@ todayKey: () => TODAY,
         return { ok: true, result: response };
       },
       readCache: async () => null,
-      writeCache: async () => undefined,
+      writeCache: async () => true,
       now: () => Date.now(),
     });
 
@@ -1500,7 +1500,7 @@ todayKey: () => TODAY,
       }),
       invoke: async () => ({ ok: false, error: { code: 'TIMEOUT', message: 'unused' } }),
       readCache: async () => null,
-      writeCache: async () => undefined,
+      writeCache: async () => true,
       now: () => now,
     });
     const opts = { days: 'all' as const, modelDays: 'all' as const, device: 'all' };
@@ -1551,7 +1551,7 @@ todayKey: () => TODAY,
         ),
       }),
       readCache: async () => null,
-      writeCache: async () => undefined,
+      writeCache: async () => true,
       now: () => now,
     });
     const opts = { days: 'all' as const, modelDays: 'all' as const, device: 'all' };

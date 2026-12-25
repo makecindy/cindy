@@ -2,6 +2,7 @@ import {
   isBotGroupClientId,
   isBotGroupInTaskClientId,
   isBotGroupRuntimeFailureCode,
+  isBotPlanWorkDirUnavailableText,
   type BotGroupFailureDiagnosticStage,
   type BotGroupLocalFailureDiagnostic,
   type BotGroupRuntimeFailureCode,
@@ -153,6 +154,7 @@ export async function settleUndispatchedBotGroupTurn(
     failureDiagnostic: buildBotGroupLocalFailureDiagnostic(error, 'dispatch', sessionId),
     undispatched: true,
     imageBudgetRejected: error === `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`,
+    workdirUnavailable: isBotPlanWorkDirUnavailableText(error instanceof Error ? error.message : error),
   });
 }
 

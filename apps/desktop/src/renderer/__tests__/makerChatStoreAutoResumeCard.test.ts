@@ -257,6 +257,25 @@ describe('mapServerMessages auto-resume 分隔线', () => {
     expect(row('import:imp-codex-session:3')?.content).toBe('["raw", "JSON"]');
   });
 
+  it('displays native Codex answers when loading imported history', async () => {
+    const reply = '<send_user_message_question_reply>\n[{"questionItemId":"synthetic-id","question":"继续吗？","answer":"继续"}]\n</send_user_message_question_reply>';
+    const ordinary = `格式示例：\n${reply}`;
+    const history = [
+      serverMessage({ clientId: 'import:imp-codex-0123456789abcdef01234567:2', role: 'user', content: reply }),
+      serverMessage({ clientId: 'codex-import:synthetic-thread:3', role: 'user', content: reply }),
+      serverMessage({ clientId: 'import:imp-codex-0123456789abcdef01234567:4', role: 'user', content: ordinary }),
+      serverMessage({ clientId: 'import:imp-claude-0123456789abcdef01234567:2', role: 'user', content: reply }),
+      serverMessage({ clientId: 'ordinary-message', role: 'user', content: reply }),
+    ];
+    vi.mocked(messageService.list).mockResolvedValueOnce(JSON.parse(JSON.stringify(history)));
+    makerChatStore.ensureInitialMessages(SID);
+    await vi.waitFor(() => expect(makerChatStore.getSnapshot(SID).historyLoaded).toBe(true));
+
+    const rows = makerChatStore.getSnapshot(SID).messages;
+    expect(history.map(({ clientId }) => rows.find((row) => row.clientId === clientId)?.content))
+      .toEqual(['> 继续吗？\n\n继续', '> 继续吗？\n\n继续', ordinary, reply, reply]);
+  });
+
   it('shows a standalone Feishu startup error in the open task and keeps one row after reload', async () => {
     const incoming = serverMessage({ sessionId: SID, clientId: 'mention', role: 'user', content: '@Cindy' });
     const history = [incoming];
@@ -556,6 +575,7 @@ describe('applyInputProjection 自愈进行中提示', () => {
             queuedCount: state.pendingQueue.length,
             queuePaused: state.queuePaused,
             queueInteractionLocks: state.queueInteractionLocks,
+            queueHeadBlocked: makerChatStore.getLightSnapshot(SID).blockedQueueHeadClientId !== null,
           }),
         }),
       };
@@ -571,6 +591,16 @@ describe('applyInputProjection 自愈进行中提示', () => {
     expect(present('error').sidebar).toBe('error');
     expect(present('done').sidebar).toBe('done');
     expect(present('awaiting').sidebar).toBe('awaiting');
+
+    inputProjectionCb!(projection({
+      pendingQueue,
+      error: 'WORKDIR_MISSING: working directory is missing for session s1',
+      recovery: { kind: 'queue-head', clientId: 'queued-1', workdirFailureId: 'f1' },
+    }));
+    expect(makerChatStore.getLightSnapshot(SID).blockedQueueHeadClientId).toBe('queued-1');
+    expect(makerChatStore.hasQueuedInput(SID)).toBe(false);
+    expect(present()).toEqual(idle);
+    expect(present('error').sidebar).toBe('error');
 
     inputProjectionCb!(projection({ pendingQueue, queuePaused: true }));
     expect(present()).toEqual(idle);
@@ -770,6 +800,24 @@ describe('Codex 原生重连进行态与终态接管交棒', () => {
     sessionRunning: state.agentStatus.isRunning || state.isStreaming,
     continuationTurnClientId: state.continuationTurnClientId,
     projectionCapability: state.continuationInFlightProjectionCapability,
+  });
+
+  it('shows only the known Pi region guidance alongside native retry counts until recovery', () => {
+    const guidance = "This Go model requires Global regions. Select Global in your workspace's Privacy settings to use it.";
+    const retry = (source: 'pi' | 'codex', message: string) => handleStreamEvent(EMPTY_SESSION_STATE, {
+      sessionId: SID, source, type: 'error',
+      data: { message, errorStatus: 400, isTerminal: false, willRetry: true, retryAttempt: 1, maxRetries: 6 },
+    });
+    const message = JSON.stringify({ message: guidance });
+    expect(composerReconnect(retry('codex', message))?.providerGuidance).toBeUndefined();
+    expect(composerReconnect(retry('pi', message + ' suffix'))?.providerGuidance).toBeUndefined();
+    const pending = retry('pi', message);
+    expect(composerReconnect(pending)).toMatchObject({
+      recoveryAction: 'retry', attempt: 1, maxAttempts: 6, providerGuidance: guidance,
+    });
+    expect(composerReconnect(handleStreamEvent(pending, {
+      sessionId: SID, source: 'pi', type: 'text', data: { text: 'Recovered', isFinal: false },
+    }))).toBeNull();
   });
 
   it.each(['codex', 'pi'] as const)('%s reconnect overrides stale generation until substantive output or termination', (source) => {

@@ -152,8 +152,10 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
     } finally { release(); }
   }
 
-  function changeSources<T>(run: (sources: ReturnType<typeof ownerMarketSources>) => Promise<T>) {
-    const { check, owner } = capture();
+  function changeSources<T>(run: (sources: ReturnType<typeof ownerMarketSources>) => Promise<T>, peer?: () => void) {
+    const scope = capture();
+    const { owner } = scope;
+    const check = peer ? () => { scope.check(); peer(); } : scope.check;
     const dir = runtime.root('plugin-market');
     return withGhostInstallLock('plugin-market:sources:' + dir, async () => {
       check();
@@ -312,8 +314,8 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
         ledger.removeWithInstallation(record, runtime.ownerId, lockedCheck, remove));
       return { ok: true };
     },
-    addSource(payload: unknown) {
-      return changeSources(sources => sources.addSource(marketSourceSelection(payload)));
+    addSource(payload: unknown, peer?: () => void) {
+      return changeSources(sources => sources.addSource(marketSourceSelection(payload)), peer);
     },
     refreshSource(name: unknown) {
       return changeSources(sources => sources.refreshSource(requireString(name, 'name')));

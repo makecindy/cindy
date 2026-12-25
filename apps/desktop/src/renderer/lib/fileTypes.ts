@@ -1,4 +1,5 @@
 import type { AnnotationRegion } from '@cindy/maker-shared/image-annotation';
+import type { AnnotationMark } from '@cindy/maker-shared/image-annotation-marks';
 import {
   SUPPORTED_TEXT_EXTS,
   COMPOUND_EXTS,
@@ -50,7 +51,9 @@ export interface AttachedFile {
   baseAnnotated?: boolean;
   annotationSourceUrl?: string;
   annotationStrokes?: ImageAnnotationStroke[];
+  annotationImageSize?: { width: number; height: number };
   annotationRegions?: AnnotationRegion[];
+  annotationCrop?: AnnotationRegion;
   cacheUrlShared?: boolean;
   stagedPathShared?: boolean;
   remoteTargetDeviceId?: string;
@@ -61,9 +64,7 @@ export interface AttachedFile {
   thumbnailUrl?: never;
 }
 
-export interface ImageAnnotationStroke {
-  points: Array<{ x: number; y: number }>;
-}
+export type ImageAnnotationStroke = AnnotationMark;
 
 export interface SerializedAttachedFile {
   id: string;
@@ -81,6 +82,7 @@ export interface SerializedAttachedFile {
   truncated?: boolean;
   annotated?: boolean;
   annotationRegions?: AnnotationRegion[];
+  annotationCrop?: AnnotationRegion;
   remoteMaterializedOnTarget?: boolean;
 }
 

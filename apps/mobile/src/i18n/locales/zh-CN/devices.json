@@ -32,6 +32,7 @@
   "usageOther": "其他",
   "usageTitle": "用量概览",
   "usageAutomatic": "自动",
+  "usageAutomaticAway": "暂时连不上 {{name}}",
   "usageAllComputers": "全部电脑",
   "usageAllWaitingNotice": "暂未同步：{{names}}",
   "usageAllOutdatedNotice": "需更新 Cindy：{{names}}",
@@ -207,8 +208,36 @@
         "proxyUpdateRequired": "请先升级同一局域网内在线电脑上的 Cindy，再使用局域网远程唤醒。",
         "rateLimited": "操作过于频繁，请稍后再试。",
         "noLanProxy": "当前同一局域网内没有可用的在线 Cindy 电脑可唤醒该设备。",
-        "failed": "未能唤醒“{{name}}”。"
-      }
+        "failed": "未能唤醒“{{name}}”。",
+        "sent": "已向“{{name}}”发送唤醒包，正在等待上线…",
+        "timeout": "等待超时，“{{name}}”仍未上线。它可能已关机、未开启网络唤醒，或 {{appName}} 未随系统启动。",
+        "powerDisabled": "“{{name}}”未开启允许远程休眠、重启与关机。",
+        "powerUpdateRequired": "请先更新“{{name}}”上的 {{appName}}，再使用远程休眠、重启与关机。",
+        "sleepSent": "已向“{{name}}”发送休眠指令。",
+        "sleepFailed": "未能让“{{name}}”进入休眠。",
+        "restartSent": "已向“{{name}}”发送重启指令。",
+        "restartFailed": "未能重启“{{name}}”。",
+        "shutdownSent": "已向“{{name}}”发送关机指令。",
+        "shutdownFailed": "未能关闭“{{name}}”。"
+      },
+      "powerSectionTitle": "电源与锁屏",
+      "sleepButton": "远程休眠",
+      "sleepConfirmTitle": "让“{{name}}”进入休眠？",
+      "sleepConfirmDescription": "“{{name}}”将立即进入休眠并暂停远程连接，正在运行的任务可能会被中断。",
+      "sleepConfirmAction": "确认休眠",
+      "restartButton": "远程重启",
+      "restartConfirmTitle": "重启“{{name}}”？",
+      "restartConfirmDescription": "“{{name}}”将立即重启，所有远程连接与正在运行的任务会被中断。",
+      "restartConfirmAction": "立即重启",
+      "shutdownButton": "远程关机",
+      "shutdownConfirmTitle": "关闭“{{name}}”？",
+      "shutdownConfirmDescription": "“{{name}}”将立即关机，未保存的工作可能丢失。完全关机后（S5），若主板未开启关机唤醒，将无法通过局域网远程唤醒。",
+      "shutdownConfirmAction": "立即关机",
+      "powerDisabledHint": "休眠、重启与关机未开启。请在该设备的「本机」设置中开启。",
+      "powerUpdateHint": "更新该设备上的 {{appName}} 后即可使用休眠、重启与关机。",
+      "sleepShort": "休眠",
+      "restartShort": "重启",
+      "shutdownShort": "关机"
     },
     "iconEditor": {
       "title": "编辑设备图标",
@@ -277,6 +306,28 @@
       "openedOnComputer": "已在「{{name}}」上打开远程连接设置。",
       "openFailed": "无法自动打开设置，请在电脑端手动进入「设置 → 远程连接」。",
       "dismiss": "关闭提示"
+    },
+    "control": {
+      "beingControlledShort": "被控中",
+      "controlledCount": "{{count}} 端控制中",
+      "controlledByPeer": "正被“{{name}}”控制",
+      "viewedByPeer": "正被“{{name}}”查看",
+      "controlledByMultiple": "正被 {{count}} 台设备连接",
+      "disconnectAll": "断开控制",
+      "disconnectAndLockConfirmAction": "断开并锁屏",
+      "disconnected": "已断开“{{name}}”的远程桌面连接。",
+      "disconnectedAndLocked": "已断开“{{name}}”的远程桌面连接并锁屏。",
+      "disconnectFailed": "未能断开“{{name}}”的远程桌面连接。",
+      "upgradeRequired": "请更新“{{name}}”上的 {{appName}} 以使用远程连接管控。",
+      "lockButton": "远程锁屏",
+      "locked": "已锁定“{{name}}”的屏幕。",
+      "lockUnsupported": "“{{name}}”当前不支持远程锁屏，请更新该设备上的 {{appName}}。",
+      "lockFailed": "未能锁定“{{name}}”的屏幕。",
+      "disconnectShort": "断开",
+      "disconnectActionSheetTitle": "断开“{{name}}”的远程控制？",
+      "disconnectActionSheetDescription": "将立即终止当前远程桌面连接，可选择是否同时锁定系统屏幕。",
+      "disconnectOnlyAction": "仅断开控制",
+      "lockShort": "锁屏"
     }
   },
   "common": {
@@ -781,7 +832,9 @@
         "automations": "自动化任务",
         "taskCreated": "由其他任务创建的任务",
         "teammates": "伙伴的任务",
-        "im": "IM 任务"
+        "im": "IM 任务",
+        "taskSuggestions": "任务推荐",
+        "inboxClearedHint": "收件箱清空提示"
       },
       "taskInfoSection": {
         "identity": "任务标识",
@@ -854,6 +907,7 @@
     },
     "viewAllConversations": "查看全部 {{count}} 个任务",
     "viewAllRuns": "查看全部 {{count}} 次运行",
+    "viewAllRunsEntry": "查看全部运行",
     "preview": {
       "needAttention": "{{count}} 个需关注",
       "waiting": "等待处理 {{count}} 个",
@@ -990,6 +1044,13 @@
     },
     "child": {
       "openA11y": "打开自动化生成的任务 {{title}}"
+    },
+    "earlierTasks": {
+      "load": "加载更早的任务",
+      "loading": "正在加载更早的任务…",
+      "retry": "加载失败，点此重试",
+      "update": "如需加载更早的任务，请更新电脑端。",
+      "moreOnDevice": "这台电脑上还有更早的任务"
     },
     "viewAllRuns": "查看全部 {{count}} 次运行"
   },
@@ -1148,6 +1209,7 @@
     "artifacts": "成果",
     "direct": "伙伴往来",
     "settings": "模型与权限",
+    "confirmToggleOff": "关闭",
     "search": "搜索消息",
     "models": "模型候选链",
     "permissions": "操作权限",

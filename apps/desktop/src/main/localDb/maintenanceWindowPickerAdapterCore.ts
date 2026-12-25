@@ -6,14 +6,21 @@ import {
   type MaintenanceWindowRole,
 } from './maintenanceDirectoryPickerCore.js';
 
-export const MAINTENANCE_DIRECTORY_PICKER_CHANNELS = [
-  'local-db:bots:workspace-migration:choose-target',
-] as const;
+const PICKER_CHANNEL_PURPOSES: Readonly<Record<string, MaintenanceDirectoryPickerPurpose>> = {
+  'local-db:bots:workspace-migration:choose-target': 'workspace-migration',
+  'local-db:maintenance:choose-backup-directory': 'database-backup',
+};
 
-const PICKER_CHANNEL_SET: ReadonlySet<string> = new Set(MAINTENANCE_DIRECTORY_PICKER_CHANNELS);
+export const MAINTENANCE_DIRECTORY_PICKER_CHANNELS = Object.keys(PICKER_CHANNEL_PURPOSES);
 
 export function isMaintenanceDirectoryPickerChannel(channel: string): boolean {
-  return PICKER_CHANNEL_SET.has(channel);
+  return Object.hasOwn(PICKER_CHANNEL_PURPOSES, channel);
+}
+
+export function maintenanceDirectoryPickerPurpose(channel: string): MaintenanceDirectoryPickerPurpose {
+  const purpose = Object.hasOwn(PICKER_CHANNEL_PURPOSES, channel) ? PICKER_CHANNEL_PURPOSES[channel] : undefined;
+  if (!purpose) throw createIpcError('PERMISSION_DENIED', 'Not a maintenance directory picker channel');
+  return purpose;
 }
 
 export interface MaintenancePickerFrameLike {
@@ -140,6 +147,7 @@ export function createMaintenanceWindowPickerBridge<
       event: MaintenancePickerEventLike<TWindow['webContents']>,
       document: MaintenancePickerDocumentLike | undefined,
       run: () => Promise<T>,
+      purpose: MaintenanceDirectoryPickerPurpose = 'workspace-migration',
     ): Promise<T> {
       if (!document || !document.id.trim()) {
         throw createIpcError('PERMISSION_DENIED', 'Original maintenance document required');
@@ -186,6 +194,7 @@ export function createMaintenanceWindowPickerBridge<
       const release = registry.registerWindow(document.id, document.signal, {
         windowId,
         windowRole: original.role,
+        purpose,
         isCurrent,
         async pickDirectory(purpose, signal) {
           signal.throwIfAborted();

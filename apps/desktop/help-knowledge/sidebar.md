@@ -36,6 +36,7 @@ The left sidebar lists your sessions. It's the main way to navigate and organize
 
 - **Group by** — independent checkboxes:
   - **Project** (default on): sessions with a project fold into project rows; project rows and stray chats share one timeline. Turn it off for a flat list.
+  - **Worktree**: inside each project, tasks that run in a worktree fold into a collapsible row for that worktree; tasks in the main directory and tasks without a recognizable worktree stay directly under the project. Turn it off to show tasks directly under the project.
   - **Chat** (default on): collects projectless sessions into one collapsible **Chat** group.
   - **Device** (default on): appears when you have a remote device. Splits the list into device sections (this computer first), each with a collapsible header showing the device name and online state.
 - **Session sort** — **Priority** (waiting on you first, then unread, then running, then by time; a project row ranks by its most urgent session), **Recent Activity** (default, most recent first), or **Creation Time** (newest first).
