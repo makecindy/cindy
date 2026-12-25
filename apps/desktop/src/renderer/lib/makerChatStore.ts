@@ -53,6 +53,7 @@ import {
   createHistoryPrefetchNegativeCache,
   extractRemoteHistoryError,
   historyAfter,
+  historyDetailRevision,
   historyViewErrorCode,
   isHistoryViewUnavailable,
   mapHistoryViewMessages,
@@ -212,6 +213,7 @@ import {
   remoteProjectsStore,
   isRemoteDeviceMarkedDisconnected,
   requestRemoteReseed,
+  requestRemoteSessionActivityReplay,
 } from '@/features/device-link/remoteProjectsStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { inputHandoffDialogHasContent, isInputHandoffAwaitingOwner, parsePendingInputHandoff } from '@/features/input-handoff/inputHandoffModel';
@@ -223,6 +225,7 @@ import {
 } from '@/lib/sessionAttentionStore';
 import {
   applyRemoteSessionActivity,
+  remoteActionableActivityKey,
   removeRemoteSessionActivityEntry,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { setMirrorEffort, setMirrorFast } from '@/state/deviceLinkModelMirror';
@@ -357,7 +360,9 @@ const REMOTE_HEAVY_INBOUND_CHANNELS: ReadonlySet<string> = new Set([
 
 type RemoteTerminalSessionTombstone = {
   deviceId: string;
+  sessionId: string;
   status: 'deleted' | 'archived';
+  missedCompletion?: { owner: DataOwnerGeneration; lifecycleEpoch: number };
 };
 
 const remoteTerminalSessionTombstones = new Map<string, RemoteTerminalSessionTombstone>();
@@ -367,46 +372,54 @@ function markRemoteTerminalSessionTombstone(
   sessionId: string,
   status: 'deleted' | 'archived',
 ): void {
-  const previous = remoteTerminalSessionTombstones.get(sessionId);
+  const key = remoteActionableActivityKey(sessionId, deviceId);
+  const previous = remoteTerminalSessionTombstones.get(key);
   if (previous?.status === 'deleted') return;
-  remoteTerminalSessionTombstones.set(sessionId, { deviceId, status });
+  remoteTerminalSessionTombstones.set(key, { deviceId, sessionId, status });
 }
 
 function isRemoteTerminalSessionTombstoned(sessionId: string, deviceId: string): boolean {
-  const tombstone = remoteTerminalSessionTombstones.get(sessionId);
-  return tombstone !== undefined && tombstone.deviceId === deviceId;
+  return remoteTerminalSessionTombstones.size > 0 &&
+    remoteTerminalSessionTombstones.has(remoteActionableActivityKey(sessionId, deviceId));
 }
 
 function isRemoteDeletedSessionSendBlocked(sessionId: string): boolean {
   const deviceId = getStickySessionDeviceId(sessionId);
   if (!deviceId) return false;
-  return (
-    remoteTerminalSessionTombstones.get(sessionId)?.deviceId === deviceId &&
-    remoteTerminalSessionTombstones.get(sessionId)?.status === 'deleted'
-  );
+  return remoteTerminalSessionTombstones.get(remoteActionableActivityKey(sessionId, deviceId))?.status === 'deleted';
+}
+
+function takeArchivedRemoteTombstone(sessionId: string, deviceId: string): boolean {
+  const key = remoteActionableActivityKey(sessionId, deviceId);
+  const tombstone = remoteTerminalSessionTombstones.get(key);
+  if (tombstone?.status !== 'archived') return false;
+  remoteTerminalSessionTombstones.delete(key);
+  const missed = tombstone.missedCompletion;
+  return !!missed && isDataOwnerGenerationCurrent(missed.owner) &&
+    remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) === missed.lifecycleEpoch;
 }
 
 function releaseArchivedRemoteTerminalTombstones(): void {
   if (remoteTerminalSessionTombstones.size === 0) return;
-  for (const [sessionId, tombstone] of remoteTerminalSessionTombstones) {
+  const replayDevices = new Set<string>();
+  for (const tombstone of remoteTerminalSessionTombstones.values()) {
     if (tombstone.status !== 'archived') continue;
+    const { sessionId, deviceId } = tombstone;
     const active = remoteProjectsStore
-      .getDeviceSessions(tombstone.deviceId)
+      .getDeviceSessions(deviceId)
       .some(
         (session) =>
           session.id === sessionId &&
           session.status !== 'archived' &&
           session.status !== 'deleted',
       );
-    if (active) remoteTerminalSessionTombstones.delete(sessionId);
+    if (active && takeArchivedRemoteTombstone(sessionId, deviceId)) replayDevices.add(deviceId);
   }
+  for (const deviceId of replayDevices) requestRemoteSessionActivityReplay(deviceId);
 }
 
 function releaseRemoteArchivedTombstone(sessionId: string, deviceId: string): void {
-  const tombstone = remoteTerminalSessionTombstones.get(sessionId);
-  if (tombstone?.status === 'archived' && tombstone.deviceId === deviceId) {
-    remoteTerminalSessionTombstones.delete(sessionId);
-  }
+  if (takeArchivedRemoteTombstone(sessionId, deviceId)) requestRemoteSessionActivityReplay(deviceId);
 }
 
 function resolveEstimatedTurnCostUsd(
@@ -7961,11 +7974,10 @@ function handleStatusUpdate(
     typeof update.contextTokens === 'number' &&
     Number.isFinite(update.contextTokens) &&
     update.contextTokens >= 0;
-  const ct =
-    ((isTurnComplete || update.contextSnapshotAuthoritative === true) && hasContextSnapshot)
-      || (update.contextTokens && update.contextTokens > 0)
-      ? update.contextTokens
-      : state.agentStatus.contextTokens;
+  const acceptsContextTokens =
+    update.contextTokens > 0 ||
+    (hasContextSnapshot && (isTurnComplete || update.contextSnapshotAuthoritative === true));
+  const ct = acceptsContextTokens ? update.contextTokens : state.agentStatus.contextTokens;
   const cw =
     (isTurnComplete && hasContextSnapshot) || (update.contextWindow && update.contextWindow > 0)
       ? update.contextWindow
@@ -7978,7 +7990,8 @@ function handleStatusUpdate(
 
   return {
     ...state,
-    contextReadingRevision: hasContextSnapshot ? (state.contextReadingRevision ?? 0) + 1 : state.contextReadingRevision,
+    contextReadingRevision: hasContextSnapshot && acceptsContextTokens
+      ? (state.contextReadingRevision ?? 0) + 1 : state.contextReadingRevision,
     lastStopWasSideTask: false,
     lastGroupTaskReply: update.isRunning ? undefined : state.lastGroupTaskReply,
     lastStopWasPrivateReply: update.isRunning ? false : state.lastStopWasPrivateReply,
@@ -9951,6 +9964,8 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       const inboundPayload = push.payload as {
         sessionId?: string;
         patch?: Record<string, unknown>;
+        phase?: unknown;
+        attention?: unknown;
       } | null;
       const inboundSid = inboundPayload?.sessionId;
       const terminalPatch =
@@ -9975,6 +9990,18 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           inboundPayload?.patch?.status === 'active'
         ) {
           requestRemoteReseed(push.deviceId);
+        } else if (
+          push.channel === 'local-db:sessions:activity' &&
+          inboundPayload?.phase === 'completed' && inboundPayload.attention === true &&
+          !isScopedPeer(push.deviceId)
+        ) {
+          const tombstone = remoteTerminalSessionTombstones.get(remoteActionableActivityKey(inboundSid, push.deviceId));
+          if (tombstone?.status === 'archived') {
+            tombstone.missedCompletion = {
+              owner: getDataOwnerGeneration(),
+              lifecycleEpoch: remoteProjectsStore.getDeviceLifecycleEpoch(push.deviceId),
+            };
+          }
         }
         return;
       }
@@ -13563,7 +13590,7 @@ function ensureInitialMessages(sessionId: string): void {
           updates.agentStatus = {
             ...s.agentStatus,
             costUsd: session.totalCostUsd ?? s.agentStatus.costUsd,
-            ...((!isPluginEngineKind(session.agentKind) || s.contextReadingRevision === contextReadingAtFetchStart) && {
+            ...(s.contextReadingRevision === contextReadingAtFetchStart && {
               contextTokens: isPluginEngineKind(session.agentKind) && session.contextWindow > 0
                 ? session.contextTokens : session.contextTokens || s.agentStatus.contextTokens,
               contextWindow: session.contextWindow || s.agentStatus.contextWindow,
@@ -14237,7 +14264,7 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
           const incompleteDetails = historyWorkSummaries(detailsSnapshot.items).some((summary) => {
             if (!recoveryKeys.has(summary.key) && !detailsSnapshot.expanded.has(summary.key)) return false;
             const detail = detailsSnapshot.details.get(summary.key);
-            return !detail?.complete || !!detail.error || detail.revision !== summary.revision;
+            return !detail?.complete || !!detail.error || detail.revision !== historyDetailRevision(summary);
           });
           if (incompleteDetails) {
             if (!opts?.force) return false;
@@ -14252,7 +14279,7 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
           const details = historyWorkSummaries(snapshot.items).flatMap((summary) => {
             const detail = snapshot.details.get(summary.key);
             return detail?.complete
-              && !detail.error && detail.revision === summary.revision ? detail.messages : [];
+              && !detail.error && detail.revision === historyDetailRevision(summary) ? detail.messages : [];
           });
           const available = details.concat(historyViewLeaves(snapshot.items)
             .flatMap((item) => item.type === 'messages' ? item.messages : []))

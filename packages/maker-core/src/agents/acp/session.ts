@@ -66,6 +66,7 @@ import {
   buildStartupContextFootprint,
   deriveContextSessionMode,
 } from '../shared/context-footprint.js';
+import { isShellDesktopInputCommand, SHELL_DESKTOP_INPUT_DENIAL_REASON } from '../shared/desktop-input-shell.js';
 import { isNetworkishErrorMessage } from '../shared/network-error.js';
 import {
   assertReviewMessageContentPaths,
@@ -3367,6 +3368,11 @@ export class AcpSession {
         return rejectDecision(formatPermissionDenial('system', 'Read-only review mode does not allow this tool call.'));
       }
       return allowOnce ? selected(allowOnce) : rejectMissingAllowOption();
+    }
+    const shellCommand = toolCall.kind === 'execute' && !mcpTarget ? asRecord(toolCall.rawInput)?.command : undefined;
+    if (typeof shellCommand === 'string' && isShellDesktopInputCommand(shellCommand)) {
+      this.reportPermissionDenial({ source: 'system', cause: 'shell-desktop-input', logLevel: 'info' });
+      return rejectDecision(formatPermissionDenial('system', SHELL_DESKTOP_INPUT_DENIAL_REASON));
     }
     if (this.permissionMode === 'bypassPermissions') {
       return allowDecision();

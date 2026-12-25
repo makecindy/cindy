@@ -104,6 +104,8 @@ export function createProviderGroupInbound(sources: ProviderGroupInboundSources)
   if (sources.lifetime.aborted) stop();
   else sources.lifetime.addEventListener('abort', stop, { once: true });
   const pending = new Set<Promise<unknown>>();
+  const replyChecks = new WeakMap<ProviderGroupInboundLink, () => void>();
+  const assertReplyCurrent = (link: ProviderGroupInboundLink) => (replyChecks.get(link) ?? link.assertCurrent)();
 
   function captureLink(controller: string): ProviderGroupInboundLink {
     if (closed) stale('Provider group inbound is closed');
@@ -121,11 +123,15 @@ export function createProviderGroupInbound(sources: ProviderGroupInboundSources)
     if (!Number.isSafeInteger(holdGeneration) || holdGeneration < 0) stale();
     const { signal } = lifetime;
 
-    const assertCurrent = () => {
-      if (closed || signal.aborted || getDeviceLinkInvokeContext() !== context) stale();
+    const assertDelivery = () => {
+      if (getDeviceLinkInvokeContext() !== context) stale();
       if (sources.isBoundaryPending() || !sameStamp(stamp, sources.readOwner()) || sources.ownerKey() !== ownerKey) stale('Account changed during the provider group request');
       if (!sources.sameAccount(controller)) denied('The requesting computer is no longer on this account');
       if (!alive()) stale('The requesting computer disconnected');
+    };
+    const assertCurrent = () => {
+      if (closed || signal.aborted) stale();
+      assertDelivery();
     };
     const assertBeforeCommit = () => {
       assertCurrent();
@@ -133,7 +139,9 @@ export function createProviderGroupInbound(sources: ProviderGroupInboundSources)
       sources.assertWritable();
     };
     assertCurrent();
-    return { controller, owner: stamp, signal, assertCurrent, assertBeforeCommit };
+    const link: ProviderGroupInboundLink = { controller, owner: stamp, signal, assertCurrent, assertBeforeCommit };
+    replyChecks.set(link, assertDelivery);
+    return link;
   }
 
   const refuse = (action: string, reason: string, code: 'PERMISSION_DENIED' | 'UNSUPPORTED_CAPABILITY', message: string): never => {
@@ -162,10 +170,12 @@ export function createProviderGroupInbound(sources: ProviderGroupInboundSources)
   async function manage(link: ProviderGroupInboundLink, raw: unknown): Promise<ProviderManagementReply> {
     const { command } = parseManagement(raw);
     link.assertCurrent();
-    const result = MANAGEMENT_WRITES.has(command.action)
+    const write = MANAGEMENT_WRITES.has(command.action);
+    const result = write
       ? await sources.management.write(link, command as never)
       : await sources.management.read(link, command as never);
-    link.assertCurrent();
+    if (write) assertReplyCurrent(link);
+    else link.assertCurrent();
     if (command.action === 'candidates') return { result, respondedAt: sources.now() };
     const view = result as ProviderGroupView;
     if (!view || typeof view !== 'object') stale('Invalid provider group result');
@@ -189,7 +199,7 @@ export function createProviderGroupInbound(sources: ProviderGroupInboundSources)
     const choose = async (command: unknown): Promise<boolean> => {
       if (!rebalance) return unsupported('Host cannot record rebalance choices for linked computers yet');
       const reply = await rebalance(link, command) as { ok?: unknown } | null;
-      link.assertCurrent();
+      assertReplyCurrent(link);
       const ok = reply?.ok;
       return typeof ok === 'boolean' ? ok : stale('Invalid rebalance result');
     };
@@ -241,7 +251,8 @@ export function createProviderGroupInbound(sources: ProviderGroupInboundSources)
     if (PERSISTED_ACTIONS.has(action) && !sources.executeRebalance) unsupported('Host cannot record rebalance choices for linked computers yet');
     const readScope = () => sources.scope() ?? stale('Provider group routing is not ready');
     const result = await handleProviderGroupRemote(remoteDeps(link, readScope, action), link.controller, raw);
-    link.assertCurrent();
+    if (PERSISTED_ACTIONS.has(action)) assertReplyCurrent(link);
+    else link.assertCurrent();
     if (MEMORY_ACTIONS.has(action) && sources.isProfileHeld()) stale('Profile is held for desktop');
     return result;
   }
