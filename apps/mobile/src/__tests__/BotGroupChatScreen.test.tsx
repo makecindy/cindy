@@ -6598,6 +6598,65 @@ it('locates unmounted rows and forgets their old content coordinates', async () 
   expect(h.scrollTo).not.toHaveBeenCalled();
 });
 
+describe('dragging during quote navigation', () => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const original = message(id, 201, { serverSequence: '201', content: 'Original' });
+  const reply = message('reply', 202, { serverSequence: '202', authorKind: 'user', content: 'Reply',
+    quote: { messageId: id, authorName: 'Mimi', authorKind: 'bot', excerpt: 'Original', attachmentCount: 0, attachmentName: null, sequence: 201 } });
+  const layout = () => (byId('botGroup.row.' + id) as unknown as { nativeLayout: (event: unknown) => void })
+    .nativeLayout({ nativeEvent: { layout: { y: 900, height: 80 } } });
+
+  it.each(['latest', 'reading'])('drops same-frame retries and late layout on the %s list until the quote is tapped again', async list => {
+    const messages = [original, reply];
+    if (list === 'reading') {
+      Object.assign(h.chat, { server: true, verified: true, threadMeta: { shares: {}, readSeq: '200' },
+        loadReadingPage: vi.fn().mockResolvedValue({ messages, plans: [], next: '202' }) });
+      await render(group({ serverBacked: true, messages: [message('latest', 1101, { serverSequence: '1101' })] }), 'ready', undefined, '');
+      expect(h.scroll.initialScrollIndex).toMatchObject({ index: 0 });
+    } else await render(group({ messages, hasMoreBefore: false }));
+    await click('botGroup.quote');
+    expect(h.scrollToItem).toHaveBeenCalledWith(expect.objectContaining({ item: expect.objectContaining({ value: original }) }));
+    h.scrollToItem.mockClear();
+    h.scrollTo.mockClear();
+    await act(async () => {
+      h.scroll.onScrollBeginDrag();
+      h.scroll.onContentSizeChange(390, 2400);
+      layout();
+    });
+    expect(h.scrollToItem).not.toHaveBeenCalled();
+    expect(h.scrollTo).not.toHaveBeenCalled();
+    expect(byId('botGroup.highlight.' + id)).toBeNull();
+    await click('botGroup.quote');
+    expect(h.scrollTo).toHaveBeenCalledOnce();
+    expect(byId('botGroup.highlight.' + id)).not.toBeNull();
+  });
+
+  it.each(['cancel', 'retry'])('ignores a late history failure after a drag and %s', async action => {
+    const pending = Promise.withResolvers<void>();
+    const retry = Promise.withResolvers<void>();
+    h.chat.loadOlder = vi.fn(() => retry.promise).mockReturnValueOnce(pending.promise);
+    await render(group({ messages: [reply], hasMoreBefore: true }));
+    await click('botGroup.quote');
+    expect(h.chat.loadOlder).toHaveBeenCalledOnce();
+    await act(async () => h.scroll.onScrollBeginDrag());
+    if (action === 'retry') await click('botGroup.quote');
+    h.scrollTo.mockClear();
+    h.scrollToItem.mockClear();
+    await act(async () => pending.reject(new Error('old page failed')));
+    expect(h.alert).not.toHaveBeenCalled();
+    expect(h.scrollToItem).not.toHaveBeenCalled();
+    expect(h.scrollTo).not.toHaveBeenCalled();
+    expect(h.chat.loadOlder).toHaveBeenCalledTimes(action === 'retry' ? 2 : 1);
+    if (action === 'retry') {
+      await render(group({ messages: [original, reply], hasMoreBefore: false }));
+      await act(async () => retry.resolve());
+      await act(async () => layout());
+      expect(h.scrollTo).toHaveBeenCalledOnce();
+      expect(byId('botGroup.highlight.' + id)).not.toBeNull();
+    }
+  });
+});
+
 it('restarts the locate highlight animation when locating the same message twice', async () => {
   vi.useFakeTimers();
   h.reduceMotion = false;
