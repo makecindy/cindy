@@ -24868,6 +24868,7 @@
       "visibilityPublicTitle": "Öffentlich",
       "visibilityPublicDesc": "Für alle Benutzer sichtbar · Standard",
       "versionLabel": "Version",
+      "numericVersionHint": "Die Version in SKILL.md ist eine Zahl; abschließende Nullen können verloren gehen. Prüfe und korrigiere die Version vor der Veröffentlichung. Anführungszeichen in SKILL.md erhalten den Originalwert.",
       "versionFormatHint": "Format: x.y.z (z. B. 1.0.1)",
       "categoryLabel": "Tags",
       "categoryPlaceholder": "Tags auswählen (optional)",
