@@ -510,12 +510,12 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     isResume: boolean,
     preserveSamePeer = false,
   ): Promise<unknown> {
+    token.endpoint = 'daemon';
+    token.daemonService = service;
     const result = await service.requestDesktop(peer, value);
     const lease = readLeaseId(result);
     if (lease) {
       token.lease = lease;
-      token.endpoint = 'daemon';
-      token.daemonService = service;
       rememberStartedLease(token);
     }
     const invalid = missingConfirmation(token, result);
@@ -718,9 +718,13 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
         daemonHasPostStart = true;
       });
       const detectPostDaemonStart = (): boolean => {
-        const detected = [...startedLeases.values()].some((item) =>
+        const detected = [...activeStarts].some((token) =>
+          token.endpoint === 'daemon' && token.sequence > forceStopSequence &&
+          (!targetPeer || token.peer === targetPeer),
+        ) || [...startedLeases.values()].some((item) =>
           item.endpoint === 'daemon' && item.sequence > forceStopSequence &&
-          (!targetPeer || item.peer === targetPeer));
+          (!targetPeer || item.peer === targetPeer),
+        );
         if (detected) daemonHasPostStart = true;
         return detected;
       };
@@ -977,7 +981,9 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       if (service?.isDesktopStandby && daemonCandidate && !daemonLockedByForce) {
         if (daemonLegacyLockFailure) {
           const active = daemonBefore ?? (
-            daemonSnapshotConfirmedIdle ? null : await resolveActiveDaemonSession(service).catch(() => null)
+            daemonSnapshotConfirmedIdle
+              ? null
+              : snapshotBeforeForceStop(await resolveActiveDaemonSession(service).catch(() => null))
           );
           const snapshotMatch = active ? await daemonSnapshotMatches(active) : 'mismatch';
           if (active && (!targetPeer || active.peer === targetPeer)) {
@@ -992,7 +998,9 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
           } catch (error) {
             if (!isLegacyUnsupportedDaemonOpError(error)) throw error;
             const active = daemonBefore ?? (
-              daemonSnapshotConfirmedIdle ? null : await resolveActiveDaemonSession(service).catch(() => null)
+              daemonSnapshotConfirmedIdle
+                ? null
+                : snapshotBeforeForceStop(await resolveActiveDaemonSession(service).catch(() => null))
             );
             const snapshotMatch = active ? await daemonSnapshotMatches(active) : 'mismatch';
             if (active && (!targetPeer || active.peer === targetPeer)) {
@@ -1097,6 +1105,8 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
               }
               if (await standbyPermissionsReady(service)) {
                 assertStartCurrent(token);
+                token.endpoint = 'daemon';
+                token.daemonService = service;
                 const daemonCaps = await service.requestDesktop(peer, { op: 'capabilities' });
                 assertStartCurrent(token);
                 checkProtectedDaemon(token, daemonCaps);
@@ -1130,6 +1140,8 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
             if (activeBefore || (await standbyPermissionsReady(service))) {
               assertStartCurrent(token);
               if (token.protectedDisplay !== undefined) {
+                token.endpoint = 'daemon';
+                token.daemonService = service;
                 const caps = await service.requestDesktop(peer, { op: 'capabilities' });
                 assertStartCurrent(token);
                 checkProtectedDaemon(token, caps);

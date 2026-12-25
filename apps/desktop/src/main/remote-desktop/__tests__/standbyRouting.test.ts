@@ -169,12 +169,23 @@ function createStandbyHarness(options: {
   const daemonStartDeferred: { resolve?: () => void; entered?: () => void } = {};
   let daemonStartEnteredPromise: Promise<void> | null = null;
   let holdDaemonStart = false;
+  const daemonCapabilitiesDeferred: { resolve?: () => void; entered?: () => void } = {};
+  let daemonCapabilitiesEnteredPromise: Promise<void> | null = null;
+  let holdDaemonCapabilities = false;
   const desktopPermissions = vi.fn(async () => options.daemonPermissions ?? { capture: true, control: true });
   const fetchStatus = vi.fn(async () => ({ activeRemoteDesktop: daemonLiveStatus }));
   const daemonCaps = options.daemonCaps ?? createDaemonCaps({ platform });
   const requestDesktop = vi.fn(async (peer: string, req: unknown): Promise<unknown> => {
     const body = req as { op?: string; lease?: string };
-    if (body.op === 'capabilities') return daemonCaps;
+    if (body.op === 'capabilities') {
+      if (holdDaemonCapabilities) {
+        daemonCapabilitiesDeferred.entered?.();
+        await new Promise<void>((resolve) => {
+          daemonCapabilitiesDeferred.resolve = resolve;
+        });
+      }
+      return daemonCaps;
+    }
     if (body.op === 'start') {
       if (holdDaemonStart) {
         daemonStartDeferred.entered?.();
@@ -298,6 +309,17 @@ function createStandbyHarness(options: {
     releaseDaemonStart() {
       holdDaemonStart = false;
       daemonStartDeferred.resolve?.();
+    },
+    holdNextDaemonCapabilities() {
+      holdDaemonCapabilities = true;
+      daemonCapabilitiesEnteredPromise = new Promise<void>((resolve) => {
+        daemonCapabilitiesDeferred.entered = resolve;
+      });
+      return daemonCapabilitiesEnteredPromise;
+    },
+    releaseDaemonCapabilities() {
+      holdDaemonCapabilities = false;
+      daemonCapabilitiesDeferred.resolve?.();
     },
     advanceClock(ms: number) {
       clock += ms;
@@ -1225,6 +1247,68 @@ describe('multi-display standby routing', () => {
   });
 
   it.each([
+    { name: 'global unlocked', request: { op: 'forceStop' } },
+    { name: 'global locked', request: { op: 'forceStop', lockScreen: true } },
+    { name: 'targeted unlocked', request: { op: 'forceStop', peerDeviceId: 'new-peer' } },
+    { name: 'targeted locked', request: { op: 'forceStop', peerDeviceId: 'new-peer', lockScreen: true } },
+  ])('protects a daemon start whose capabilities were pending at forceStop entry ($name)', async ({ request }) => {
+    const h = createStandbyHarness({
+      platform: 'win32',
+      daemonActive: null,
+      daemonCaps: createDaemonCaps({
+        platform: 'win32',
+        privacyScreen: true,
+        privacyScreenOnStart: true,
+      }),
+    });
+    const baseRequestDesktop = h.requestDesktop.getMockImplementation()!;
+    let resolveStarted!: () => void;
+    const startedReady = new Promise<void>((resolve) => { resolveStarted = resolve; });
+    h.requestDesktop.mockImplementation(async (requestPeer, value) => {
+      const body = value as { op?: string; lockScreen?: boolean };
+      if (body.op === 'forceStop') {
+        await startedReady;
+        return body.lockScreen ? { stopped: 1, locked: true } : { stopped: 1 };
+      }
+      if (body.op === 'lockScreen') return { locked: true };
+      const result = await baseRequestDesktop(requestPeer, value);
+      return body.op === 'start'
+        ? { ...(result as object), controlling: true, privacyActive: true }
+        : result;
+    });
+    let rejectStatus!: (error: Error) => void;
+    const statusEntered = new Promise<void>((resolve) => {
+      h.fetchStatus.mockImplementationOnce(() => new Promise((_resolveStatus, reject) => {
+        rejectStatus = reject;
+        resolve();
+      }));
+    });
+    const forceStop = h.route('admin', request, 'relay');
+    await statusEntered;
+
+    const capabilitiesEntered = h.holdNextDaemonCapabilities();
+    const starting = h.route('new-peer', {
+      op: 'start', displayId: '1', control: true, privacyScreenOnStart: true,
+    }, 'relay');
+    await capabilitiesEntered;
+    rejectStatus(new Error('503'));
+
+    h.releaseDaemonCapabilities();
+    const started = await starting as { lease: string };
+    resolveStarted();
+
+    await expect(forceStop).resolves.toMatchObject({
+      stopped: 0,
+      ...(request.lockScreen ? { locked: true } : {}),
+    });
+    expect(h.requestDesktop.mock.calls.map(([, value]) => value)).not.toContainEqual(
+      expect.objectContaining({ op: 'stop' }),
+    );
+    await expect(h.route('new-peer', { op: 'heartbeat', lease: started.lease }, 'relay'))
+      .resolves.toMatchObject({ ok: true });
+  });
+
+  it.each([
     { name: 'locked', lockScreen: true, expectedStopped: 1 },
     { name: 'unlocked', lockScreen: false, expectedStopped: 0 },
   ])('does not stop a daemon lease created during an in-flight embedded start ($name)', async ({
@@ -1926,6 +2010,44 @@ describe('multi-display standby routing', () => {
       ).resolves.toMatchObject({ lease: 'daemon-a-new' });
     },
   );
+
+  it('filters a post-force daemon lease before the old-daemon lock fallback re-queries status', async () => {
+    const h = createStandbyHarness({ platform: 'linux' });
+    h.setDaemonActive({ lease: 'old-lease', peer: 'old-peer' });
+    h.setDaemonLiveStatus({ lease: 'old-lease', peer: 'old-peer' });
+    const baseRequestDesktop = h.requestDesktop.getMockImplementation()!;
+    let releaseLockProbe!: () => void;
+    const lockProbeEntered = new Promise<void>((resolve) => {
+      h.requestDesktop.mockImplementation(async (requestPeer, value) => {
+        const body = value as { op?: string; lockScreen?: boolean };
+        if (body.op === 'forceStop' && body.lockScreen === true) {
+          resolve();
+          await new Promise<void>((release) => { releaseLockProbe = release; });
+          throw new Error('INVALID_REQUEST');
+        }
+        return baseRequestDesktop(requestPeer, value);
+      });
+    });
+
+    const forceStop = h.route('admin', { op: 'forceStop', lockScreen: true }, 'relay');
+    await lockProbeEntered;
+    h.setDaemonActive(null);
+    h.setDaemonLiveStatus(null);
+    const replacement = await h.route('new-peer', { op: 'start', displayId: '1', control: true }, 'relay') as {
+      lease: string;
+    };
+    releaseLockProbe();
+
+    await expect(forceStop).resolves.toEqual({ stopped: 1, locked: true });
+    expect(h.requestDesktop.mock.calls.map(([, value]) => value)).toContainEqual({
+      op: 'stop', lease: 'old-lease',
+    });
+    expect(h.requestDesktop.mock.calls.map(([, value]) => value)).not.toContainEqual({
+      op: 'stop', lease: replacement.lease,
+    });
+    await expect(h.route('new-peer', { op: 'heartbeat', lease: replacement.lease }, 'relay'))
+      .resolves.toMatchObject({ ok: true });
+  });
 
   it('keeps the daemon session when its lock capability is unavailable', async () => {
     const h = createStandbyHarness({ platform: 'linux' });
