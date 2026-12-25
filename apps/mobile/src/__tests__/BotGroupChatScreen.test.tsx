@@ -7193,7 +7193,11 @@ describe('main group timeline unread divider', () => {
     expect(inReadingTimeline('botGroup.row.msg1201')).not.toBeNull();
   });
 
-  it.each([['goes to the background', 'background'], ['loses focus', 'blur']] as const)('opens the unread window when a pending send resolves after the app %s', async (_, interruption) => {
+  it.each([
+    ['goes to the background', 'background'],
+    ['loses focus', 'blur'],
+    ['is covered by the session drawer', 'drawer'],
+  ] as const)('opens the unread window when a pending send resolves after the app %s', async (_, interruption) => {
     const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
       message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
     const loadForward = vi.fn().mockResolvedValue({ messages: rows(1201, 50), plans: [], next: '1250' });
@@ -7217,9 +7221,11 @@ describe('main group timeline unread divider', () => {
         h.appState = 'background';
         h.appStateListeners.forEach(listener => listener('background'));
       });
-    } else {
+    } else if (interruption === 'blur') {
       h.focused = false;
       await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    } else {
+      await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '', 'g1', true);
     }
     await act(async () => { finish(); });
     if (interruption === 'background') {
@@ -7227,10 +7233,76 @@ describe('main group timeline unread divider', () => {
         h.appState = 'active';
         h.appStateListeners.forEach(listener => listener('active'));
       });
-    } else {
+    } else if (interruption === 'blur') {
       h.focused = true;
       await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    } else {
+      await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '', 'g1', false);
     }
+    await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledWith('1200');
+    expect(inReadingTimeline('botGroup.row.msg1201')).not.toBeNull();
+  });
+
+  it.each([
+    ['session drawer covers the chat', 'drawer'],
+    ['session drawer covers the chat on the same render as the rebuild', 'drawer-same-render'],
+    ['group settings sheet covers the chat', 'settings'],
+  ] as const)('opens the unread window when the %s after sending', async (_, coverMode) => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1201, 50), plans: [], next: '1250' });
+    const threadMeta = { shares: {}, readSeq: '1200' };
+    const actSpy = vi.fn(async () => ({ effects: [] }));
+    Object.assign(h.chat, { server: true, verified: true, act: actSpy, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('sent message');
+      h.row.onSelectionChange({ nativeEvent: { selection: { start: 12, end: 12 } } });
+    });
+    await click('botGroup.composer.send');
+    expect(actSpy).toHaveBeenCalledWith('send', expect.objectContaining({ text: 'sent message' }));
+
+    if (coverMode === 'drawer') {
+      await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '', 'g1', true);
+      await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '', 'g1', false);
+      await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    } else if (coverMode === 'drawer-same-render') {
+      await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '', 'g1', true);
+      await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '', 'g1', false);
+    } else {
+      await click('botGroup.settingsButton');
+      await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    }
+    expect(loadForward).toHaveBeenCalledWith('1200');
+    expect(inReadingTimeline('botGroup.row.msg1201')).not.toBeNull();
+  });
+
+  it('opens the unread window when the session drawer covers and uncovers the chat while a send is still pending', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1201, 50), plans: [], next: '1250' });
+    const threadMeta = { shares: {}, readSeq: '1200' };
+    let finish = () => {};
+    const actSpy = vi.fn(() => new Promise(resolve => { finish = () => resolve({ effects: [] }); }));
+    Object.assign(h.chat, { server: true, verified: true, act: actSpy, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('sent message');
+      h.row.onSelectionChange({ nativeEvent: { selection: { start: 12, end: 12 } } });
+    });
+    await click('botGroup.composer.send');
+    expect(actSpy).toHaveBeenCalledWith('send', expect.objectContaining({ text: 'sent message' }));
+
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '', 'g1', true);
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '', 'g1', false);
+    await act(async () => { finish(); });
     await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
     expect(loadForward).toHaveBeenCalledWith('1200');
     expect(inReadingTimeline('botGroup.row.msg1201')).not.toBeNull();
