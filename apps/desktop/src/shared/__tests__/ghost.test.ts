@@ -5755,22 +5755,3 @@ it('lists fileOpener as its own permission, caps it to reviewed extensions and k
   expect(installed.ok).toBe(true);
   if (installed.ok) expect(installed.manifest.fileOpener).toBeUndefined();
 });
-
-it('validates companion tab declarations consistently without rejecting historical receipts', () => {
-  const base = {
-    schemaVersion: 3, minCindyVersion: '0.1.0', id: 'tabs', name: 'Tabs', version: '1.0.0', entry: 'main.js',
-  };
-  const tab = { id: 'report', title: 'Report', future: { v: 1 } };
-  const view = { html: 'panel.html', companionTabs: [tab], futureView: true };
-  const old = { html: 'panel.html', companionTabs: { legacy: true } };
-  for (const read of [validateGhostManifest, validateProtocolManifest]) {
-    expect(read({ ...base, taskView: view })).toMatchObject({ ok: true, manifest: { taskView: view } });
-    expect(read({ ...base, taskView: old }).ok).toBe(false);
-    expect(read({ ...base, taskView: { ...view, companionTabs: [tab, tab] } }).ok).toBe(false);
-  }
-  for (const read of [validateInstalledGhostManifest, validateStoredGhostManifest, validateStoredProtocolManifest]) {
-    for (const taskView of [old, view, { html: 'task.html' }]) {
-      expect(read({ ...base, taskView })).toMatchObject({ ok: true, manifest: { taskView } });
-    }
-  }
-});

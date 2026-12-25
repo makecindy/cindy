@@ -128,6 +128,7 @@ describe('ModelConfigFlyout non-slider effort status', () => {
     expect(status).toBeTruthy();
     expect(screen.getByText('推理强度')).toBeTruthy();
     expect(screen.getByText('此连接未提供档位信息')).toBeTruthy();
+    expect(screen.getByText('可在该模型的「高级设置」中手动选择推理强度。')).toBeTruthy();
     expect(status?.textContent).not.toContain('不支持');
     expect(container.querySelector('[data-effort-quick-menu]')).toBeNull();
   });

@@ -109,44 +109,7 @@ export interface GhostMainViewDecl {
   multiple?: true;
 }
 
-export const GHOST_COMPANION_TAB_MAX = 6;
-export const GHOST_COMPANION_TAB_LABEL_MAX = 32;
-export const GHOST_COMPANION_TAB_ID = /^[a-zA-Z0-9_-]{1,40}$/;
-
-export interface GhostCompanionTabDecl {
-  id: string;
-  title: string;
-  en?: string;
-  icon?: 'activity' | 'network' | 'blocks';
-}
-
-function isTabLabel(value: unknown): value is string {
-  return typeof value === 'string' && !!value.trim() && Array.from(value).length <= GHOST_COMPANION_TAB_LABEL_MAX;
-}
-
-export function isGhostCompanionTab(value: unknown): value is GhostCompanionTabDecl {
-  return isPlainObject(value)
-    && typeof value.id === 'string' && GHOST_COMPANION_TAB_ID.test(value.id)
-    && isTabLabel(value.title) && (value.en === undefined || isTabLabel(value.en))
-    && (value.icon === undefined || value.icon === 'activity' || value.icon === 'network' || value.icon === 'blocks');
-}
-
-export function companionTabsValidationError(value: unknown): string | null {
-  if (value === undefined) return null;
-  if (!Array.isArray(value) || value.length > GHOST_COMPANION_TAB_MAX) {
-    return `taskView.companionTabs 必须是最多含 ${GHOST_COMPANION_TAB_MAX} 项的数组`;
-  }
-  const seen = new Set<string>();
-  for (const [index, tab] of value.entries()) {
-    if (!isGhostCompanionTab(tab)) return `taskView.companionTabs[${index}] 的 id、标题或图标无效`;
-    if (seen.has(tab.id)) return `taskView.companionTabs[${index}].id 重复`;
-    seen.add(tab.id);
-  }
-  return null;
-}
-
 export interface GhostTaskViewDecl {
-  companionTabs?: GhostCompanionTabDecl[];
   title?: string;
   html: string;
   remote?: true;
@@ -1420,10 +1383,6 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
     }
     if (raw.taskView.remote !== undefined && raw.taskView.remote !== true) {
       return { ok: false, reason: 'taskView.remote 只接受 true' };
-    }
-    if (!preserveHistoricalParameterSize) {
-      const reason = companionTabsValidationError(raw.taskView.companionTabs);
-      if (reason) return { ok: false, reason };
     }
     taskView = {
       ...unknownDeclarationFields(raw.taskView, ['html', 'title', 'remote']),

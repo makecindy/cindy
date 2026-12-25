@@ -2,7 +2,7 @@ import { isSafeGhostRelativePath } from './internal/ghostPath.js';
 import { PLUGIN_APPEARANCE_FIELDS, type PluginAppearanceField } from './appearance.js';
 const EXTENDED_HOST_UI_POSITIONS = [
   'composer.header', 'sidebar.navigation', 'session.menu', 'settings.section', 'composer.completion',
-  'composer.attachment', 'sidebar.section',
+  'composer.attachment', 'sidebar.section', 'companion.tab',
   'window.titlebar', 'workdir.menu', 'statusbar.trailing',
 ] as const;
 export const HOST_UI_POSITIONS = [
@@ -37,6 +37,7 @@ export interface GhostHostUiContribution extends GhostHostUiAction {
   title: string;
   position: string;
   kind?: 'button' | 'select' | 'status';
+  remoteSessions?: boolean;
   presentation?: 'sidebar' | 'popover';
   composerAction?: 'inline';
   concurrency?: 'queue' | 'replace';
@@ -169,6 +170,7 @@ export function parseGhostHostUi(
     for (const item of raw.contributions) {
       if (!object(item) || !id(item.id) || ids.has(item.id) || !title(item.title) || !position(item.position) ||
           (item.icon !== undefined && !id(item.icon)) ||
+          (item.remoteSessions !== undefined && typeof item.remoteSessions !== 'boolean') ||
           (item.visible !== undefined && typeof item.visible !== 'boolean') ||
           (item.dynamicItems !== undefined && typeof item.dynamicItems !== 'boolean') ||
           (item.concurrency !== undefined && typeof item.concurrency !== 'string') ||
@@ -179,12 +181,12 @@ export function parseGhostHostUi(
       } else if (!action(item)) return null;
       if ((item.position === 'message.body' || item.position === 'tool.body') &&
           (item.view === undefined || item.tool !== undefined || item.kind !== undefined && item.kind !== 'button')) return null;
-      if (['message.menu', 'session.menu', 'sidebar.navigation', 'settings.section', 'composer.completion', 'composer.attachment', 'sidebar.section', 'window.titlebar', 'workdir.menu'].includes(String(item.position)) &&
+      if (['message.menu', 'session.menu', 'sidebar.navigation', 'settings.section', 'composer.completion', 'composer.attachment', 'sidebar.section', 'companion.tab', 'window.titlebar', 'workdir.menu'].includes(String(item.position)) &&
           item.kind !== undefined && item.kind !== 'button') return null;
       if (item.position === 'settings.section' && (item.view === undefined ||
           (raw.views as GhostHostUiView[]).find(view => view.id === item.view)?.scope === 'task')) return null;
       if (item.position === 'composer.completion' && (item.tool === undefined || !['/', '@'].includes(String(item.trigger)))) return null;
-      if (item.position === 'sidebar.section' && item.view === undefined) return null;
+      if ((item.position === 'sidebar.section' || item.position === 'companion.tab') && item.view === undefined) return null;
       if (item.position === 'composer.attachment') {
         if (item.tool === undefined || !object(item.accept) || !item.accept.extensions && !item.accept.mimeTypes) return null;
         if (item.accept.extensions !== undefined && (!strings(item.accept.extensions) ||
@@ -194,7 +196,7 @@ export function parseGhostHostUi(
       }
       if (item.presentation !== undefined && (!['sidebar', 'popover'].includes(String(item.presentation)) ||
           item.view === undefined || item.kind !== undefined && item.kind !== 'button' ||
-          ['message.body', 'tool.body', 'message.menu', 'session.menu', 'sidebar.navigation', 'settings.section', 'composer.completion', 'composer.attachment', 'sidebar.section', 'window.titlebar'].includes(item.position as string))) return null;
+          ['message.body', 'tool.body', 'message.menu', 'session.menu', 'sidebar.navigation', 'settings.section', 'composer.completion', 'composer.attachment', 'sidebar.section', 'companion.tab', 'window.titlebar'].includes(item.position as string))) return null;
       if (item.kind === 'select') {
         if (!Array.isArray(item.options) || !item.options.length || item.options.some(option =>
           !object(option) || !title(option.label) || typeof option.value !== 'string' || option.value.length > 256) ||

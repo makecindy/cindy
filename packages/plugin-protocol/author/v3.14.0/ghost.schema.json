@@ -2037,13 +2037,6 @@
         "html"
       ],
       "properties": {
-        "companionTabs": {
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/GhostCompanionTabDecl"
-          },
-          "maxItems": 6
-        },
         "title": {
           "description": "页签标题；缺省回退插件 name。",
           "type": "string"
@@ -2060,42 +2053,6 @@
         "remote": {
           "description": "任务在本账号的另一台电脑上时也显示这个任务页（只接受字面量 true，且需同时声明\n`liveScreen`）。页面此时多一个查询参数 `device`（那台电脑的设备 ID），逻辑页经\n`cindy.liveScreenView()` 查看并操作那台电脑上同一插件的设备画面。",
           "const": true
-        }
-      }
-    },
-    "GhostCompanionTabDecl": {
-      "type": "object",
-      "required": [
-        "id",
-        "title"
-      ],
-      "properties": {
-        "id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,40}$"
-        },
-        "title": {
-          "type": "string",
-          "pattern": "\\S",
-          "maxLength": 32
-        },
-        "en": {
-          "type": "string",
-          "pattern": "\\S",
-          "maxLength": 32
-        },
-        "icon": {
-          "anyOf": [
-            {
-              "const": "activity"
-            },
-            {
-              "const": "network"
-            },
-            {
-              "const": "blocks"
-            }
-          ]
         }
       }
     },
@@ -2665,6 +2622,16 @@
             },
             {
               "const": "status"
+            }
+          ]
+        },
+        "remoteSessions": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
             }
           ]
         },

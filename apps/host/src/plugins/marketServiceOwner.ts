@@ -870,6 +870,8 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
     }))),
     'plugin-market:review-target': bind(({ service }, ...args: Parameters<PluginMarketService['reviewTarget']>) => service.reviewTarget(...args)),
     'plugin-market:reviews': bind(({ service }, ...args: Parameters<PluginMarketService['reviews']>) => service.reviews(...args)),
+    'plugin-market:reviews:v2': bind(({ service }, ...args: Parameters<PluginMarketService['reviews']>) => service.reviews(...args)),
+    'plugin-market:reviews:v3': bind(({ service }, ...args: Parameters<PluginMarketService['reviewsV3']>) => service.reviewsV3(...args)),
     'plugin-market:my-review': bind(({ service }, target: PluginReviewTarget) => service.myReview(target)),
     'plugin-market:put-my-review': bind(({ put }, target: PluginReviewTarget, input: ReviewInput) => put(target, input)),
     reconcileServerRemovals(options?: Parameters<Catalog['reconcileServerRemovals']>[0]) {

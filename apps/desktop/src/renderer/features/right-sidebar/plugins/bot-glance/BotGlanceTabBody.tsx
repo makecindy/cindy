@@ -444,7 +444,7 @@ function BotGlanceTabBodyInner({
       id: 'overview',
       label: t('bots.glance.tabTitle'),
       icon: <Home size={13} aria-hidden />,
-      badge: data.inboxCount > 0 ? data.inboxCount : undefined,
+      badge: data.awaitingCount > 0 ? data.awaitingCount : undefined,
       badgeAccent: true,
     },
     ...extensions,
@@ -465,12 +465,7 @@ function BotGlanceTabBodyInner({
       data-testid="bot-glance-subtabs"
       role="tablist"
       aria-label={t('bots.glance.tabTitle')}
-      className={cn(
-        'flex shrink-0 items-center gap-0.5 border-b border-[var(--border-default)] px-2',
-        extensions.length
-          ? 'max-h-24 flex-wrap overflow-y-auto py-1'
-          : 'h-9 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
-      )}
+      className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-[var(--border-default)] px-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       {subTabs.map((tab, index) => {
         const isCurrent = activeSubTab === tab.id;
@@ -496,7 +491,6 @@ function BotGlanceTabBodyInner({
             }}
             className={cn(
               'inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-12 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-              extensions.length > 0 && 'max-w-full',
               isCurrent
                 ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)]'
                 : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',

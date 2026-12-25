@@ -1,4 +1,3 @@
-import { companionTabsValidationError, type GhostTaskViewDecl } from '@cindy/plugin-protocol';
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
 import type { DecisionModelExecution } from './decisionModels.js';
 export {
@@ -333,7 +332,11 @@ export interface GhostMainViewDecl {
   multiple?: true;
 }
 
-export type { GhostTaskViewDecl } from '@cindy/plugin-protocol';
+export interface GhostTaskViewDecl {
+  title?: string;
+  html: string;
+  remote?: true;
+}
 
 export interface GhostToolDecl {
   name: string;
@@ -1080,6 +1083,8 @@ export function ghostFallbackDisplayAuthor(ghost: Pick<InstalledGhost, 'manifest
   return ghost.publishingSource?.kind === 'public-market' ? null : ghost.manifest.author ?? null;
 }
 
+export type DesktopInstalledGhost = InstalledGhost & { restartRequired?: true };
+
 export interface InstalledGhost {
   navIconDataUrl?: string;
   navIconStaticDataUrl?: string;
@@ -1298,6 +1303,12 @@ export function ghostHostUiPermissionItems(manifest: GhostManifest): GhostPermis
     key: `ui:host:${subject.key}`, kind: 'panel', labelKey: 'uiHost', detailKey: 'uiHostAccess',
     detailArgs: { subject: subject.key, access: subject.detail },
   })) : [];
+}
+
+export function allowsRemotePluginStatus(ghost: InstalledGhost, item: NonNullable<GhostHostUi['contributions']>[number]): boolean {
+  return ghost.enabled && ghost.approval.state === 'approved' && item.remoteSessions === true &&
+    item.kind === 'status' && (item.position === 'statusbar' || item.position === 'statusbar.trailing') &&
+    declaredGhostHostToolGroups(ghost.manifest).includes('history');
 }
 
 export function getApprovedGhostHostUi(ghost: InstalledGhost): GhostHostUi | undefined {
@@ -3865,10 +3876,6 @@ function validateGhostManifestInput(
     }
     if (raw.taskView.remote !== undefined && raw.taskView.remote !== true) {
       return { ok: false, reason: 'taskView.remote 只接受 true' };
-    }
-    if (!preserveHistoricalParameterSize) {
-      const reason = companionTabsValidationError(raw.taskView.companionTabs);
-      if (reason) return { ok: false, reason };
     }
     taskView = {
       ...unknownDeclarationFields(raw.taskView, ['html', 'title', 'remote']),

@@ -10,7 +10,6 @@ import {
   findInstalledLocalGhostForFileImport,
   findInstalledGhostForLocalUpdate,
   findInstalledGhostForDeliveryTarget,
-  ghostPanelSlotScopeFromUrl,
   isGhostInstanceId,
   formatInstalledGhostAmbiguity,
   resolveInstalledGhost,
@@ -37,20 +36,6 @@ import {
   organizationMarketPlacementError,
   blockedInstanceRegistryMarketError,
 } from '../pluginIdentity.js';
-
-describe('ghostPanelSlotScopeFromUrl', () => {
-  it('isolates companion tabs from the mounted task view without requiring companion identity', () => {
-    const task = 'ghost://helper/task.html?session=a';
-    const tab = `${task}&companionTab=activity`;
-    const scope = ghostPanelSlotScopeFromUrl(tab);
-    expect(ghostPanelSlotScopeFromUrl(task)).toBe('task:a');
-    expect(scope).toBeTruthy();
-    expect(scope).not.toBe(ghostPanelSlotScopeFromUrl(task));
-    expect(scope).toBe(ghostPanelSlotScopeFromUrl(`${tab}&companion=bot`));
-    expect(scope).not.toBe(ghostPanelSlotScopeFromUrl(`${task}&companionTab=network`));
-    expect(scope).not.toBe(ghostPanelSlotScopeFromUrl('ghost://helper/task.html?session=b&companionTab=activity'));
-  });
-});
 
 describe('plugin logical identity', () => {
   it('gives new roots distinct physical directories and keys without changing legacy keys', () => {

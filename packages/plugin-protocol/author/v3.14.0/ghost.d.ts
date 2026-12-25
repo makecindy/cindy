@@ -549,7 +549,6 @@ export type GhostMainViewDecl = {
 };
 
 export type GhostTaskViewDecl = {
-  companionTabs?: Array<GhostCompanionTabDecl>;
   /** 页签标题；缺省回退插件 name。 */
   title?: string;
   /** 任务页入口（安装目录内安全相对路径）。 */
@@ -558,13 +557,6 @@ export type GhostTaskViewDecl = {
    * `liveScreen`）。页面此时多一个查询参数 `device`（那台电脑的设备 ID），逻辑页经
    * `cindy.liveScreenView()` 查看并操作那台电脑上同一插件的设备画面。 */
   remote?: true;
-};
-
-export type GhostCompanionTabDecl = {
-  id: string;
-  title: string;
-  en?: string;
-  icon?: "activity" | "network" | "blocks";
 };
 
 export type GhostPreviewNeeds = {
@@ -711,6 +703,7 @@ export type GhostHostUiContribution = {
   title: string;
   position: string;
   kind?: "button" | "select" | "status";
+  remoteSessions?: false | true;
   presentation?: "sidebar" | "popover";
   /** Opt-in native presentation for an existing task-scoped composer button. */
   composerAction?: "inline";

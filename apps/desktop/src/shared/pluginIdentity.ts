@@ -259,8 +259,6 @@ export function ghostPanelSlotScopeFromUrl(rawUrl: string): string | undefined {
   try {
     const parsed = new URL(rawUrl);
     const session = parsed.searchParams.get('session');
-    const companionTab = parsed.searchParams.get('companionTab');
-    if (session && companionTab) return `companion:${JSON.stringify([session, companionTab])}`.slice(0, 512);
     if (session) return `task:${session}`.slice(0, 512);
     const htmlPath = parsed.pathname.replace(/^\/+/, '');
     return htmlPath ? `view:${htmlPath}`.slice(0, 512) : undefined;

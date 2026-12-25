@@ -60,16 +60,7 @@ it('validates the author example and structural invalid variants in both readers
         hitArea: [{ x: 0, y: 0 }, { x: 48, y: 0 }, { x: 24, y: 32 }] },
     } },
   });
-  const withTabs = (companionTabs: unknown) => ({
-    ...example, taskView: { html: 'task.html', companionTabs },
-  });
-  const tab = { id: 'status', title: '状态', en: 'Status', icon: 'activity' };
   const samples = [
-    [true, withTabs([tab])],
-    [false, withTabs([{ ...tab, id: '../page' }])],
-    [false, withTabs([{ ...tab, title: ' ' }])],
-    [false, withTabs([{ ...tab, icon: 'unknown' }])],
-    [false, withTabs(Array.from({ length: 7 }, (_, i) => ({ ...tab, id: String(i) })))],
     [true, withPet(16)],
     [false, withPet(25)],
     [true, oauthScopeParam('scope')],

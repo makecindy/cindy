@@ -1,4 +1,3 @@
-import { GHOST_COMPANION_TAB_ID } from '@cindy/plugin-protocol';
 import { isPluginInstanceKey } from '../../../../shared/pluginIdentity';
 import { useCallback, useSyncExternalStore } from 'react';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
@@ -42,10 +41,12 @@ export interface BotGlanceTabState {
   selectedTaskDeviceId?: string | null;
 }
 
+const COMPANION_TAB_ID = /^[a-z][a-z0-9_-]{0,63}$/;
+
 function hydrateSubTab(value: unknown): BotGlanceSubTab {
   if (typeof value === 'string' && value.startsWith('plugin:')) {
     const parts = value.split(':');
-    if (parts.length === 3 && isPluginInstanceKey(parts[1]) && GHOST_COMPANION_TAB_ID.test(parts[2])) {
+    if (parts.length === 3 && isPluginInstanceKey(parts[1]) && COMPANION_TAB_ID.test(parts[2])) {
       return value as BotGlanceSubTab;
     }
   }

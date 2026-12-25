@@ -1482,20 +1482,6 @@ describe('Ghost manifest contract', () => {
     }
   });
 
-  it('bounds companion tabs and enforces IDs unique within a task view', () => {
-    const tab = { id: 'one', title: 'A'.repeat(32), en: 'One', icon: 'blocks' };
-    const read = (companionTabs: unknown) => validateGhostManifest({
-      schemaVersion: 3, minCindyVersion: '1.0.0', id: 'test-tabs', name: 'Tabs',
-      version: '1.0.0', entry: 'main.js', taskView: { html: 'task.html', companionTabs },
-    });
-    const six = Array.from({ length: 6 }, (_, i) => ({ ...tab, id: String(i) }));
-    expect(read(six)).toMatchObject({ ok: true, manifest: { taskView: { companionTabs: six } } });
-    for (const invalid of [null, {}, [null], [tab, tab], [...six, tab], [{ ...tab, id: 'a'.repeat(41) }],
-      [{ ...tab, en: ' ' }], [{ ...tab, title: 'x'.repeat(33) }], [{ ...tab, id: 'a:b' }]]) {
-      expect(read(invalid).ok).toBe(false);
-    }
-  });
-
   it('accepts direct v3 taskView, pairs v2 task-view, and rejects unsafe or missing entries', () => {
     const direct = {
       schemaVersion: 3,
@@ -2744,6 +2730,7 @@ describe('interactive page declarations', () => {
     { contributions: [{ id: 'new', title: 'New', position: 'composer.completion', tool: 'help' }] },
     { contributions: [{ id: 'new', title: 'New', position: 'composer.attachment', tool: 'help' }] },
     { contributions: [{ id: 'new', title: 'New', position: 'sidebar.section', tool: 'help' }] },
+    { contributions: [{ id: 'new', title: 'New', position: 'companion.tab', tool: 'help' }] },
     { contributions: [{ id: 'new', title: 'New', position: 'window.titlebar', kind: 'status' }] },
     { contributions: [{ id: 'new', title: 'New', position: 'workdir.menu', kind: 'status' }] },
   ])('keeps legacy host authority when stored extensions are invalid: %j', extension => {
@@ -2758,11 +2745,11 @@ describe('interactive page declarations', () => {
     expect(projected).toMatchObject(legacy);
     expect(hostUiApprovalSubjects(projected!)).toEqual(hostUiApprovalSubjects(legacy));
   });
-  it.each(['composer.header', 'sidebar.navigation', 'session.menu', 'settings.section', 'composer.completion', 'window.titlebar', 'workdir.menu'])(
+  it.each(['composer.header', 'sidebar.navigation', 'session.menu', 'settings.section', 'companion.tab', 'composer.completion', 'window.titlebar', 'workdir.menu'])(
     'approves the understood %s placement without changing an existing entry token', position => {
       const old = { id: 'legacy', title: 'Open', position: 'composer.toolbar', tool: 'help' };
       const entry = { id: 'extension', title: 'Extension', position,
-        ...(position === 'settings.section' ? { view: 'settings' } : { tool: 'help' }),
+        ...(position === 'settings.section' || position === 'companion.tab' ? { view: 'settings' } : { tool: 'help' }),
         ...(position === 'composer.completion' ? { trigger: '@' as const } : {}) };
       const host = { views: [{ id: 'settings', title: 'Settings', resourceUri: 'ui://planner' }], contributions: [old, entry] };
       expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps, host } }).ok).toBe(true);
@@ -2827,7 +2814,7 @@ describe('interactive page declarations', () => {
     const raw = { ...base, mcpApps: { ...base.mcpApps, host: trailing } };
     expect(validateGhostManifest(raw)).toMatchObject({ ok: true, manifest: { mcpApps: { host: trailing } } });
     expect(hostUiApprovalSubjects(trailing)).toContainEqual(expect.objectContaining({ key: 'contribution:status' }));
-    for (const position of ['message.menu', 'message.body', 'tool.body'])
+    for (const position of ['message.menu', 'message.body', 'tool.body', 'companion.tab'])
       expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps,
         host: { ...popup, contributions: [{ ...popup.contributions[0], position }] },
       } }).ok).toBe(false);
