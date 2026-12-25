@@ -39,7 +39,7 @@ vi.mock('../../logger.js', () => ({
   createLogger: () => state.log,
 }));
 
-import { desktopMcpOAuth, forgetMcpOAuth } from '../mcpOAuth.desktop.js';
+import { desktopMcpOAuth, forgetMcpOAuth, setMcpOAuthChangedListener } from '../mcpOAuth.desktop.js';
 
 function grant(origin: string, tokens: { access_token?: string; refresh_token?: string } = {}) {
   return {
@@ -91,10 +91,13 @@ it('persists needs-relogin state after refresh rejection until reconnecting or d
     expect(oauth.state()).toBe('connected');
     expect(oauth.read()).not.toBe('');
 
+    const notifiedStates: string[] = [];
+    setMcpOAuthChangedListener(() => notifiedStates.push(oauth.state()));
     const response = await oauth.fetch(new URL(config.url), oauth, config.url);
     expect(response.status).toBe(401);
     expect(oauth.read()).toBe('');
     expect(oauth.state()).toBe('needs_relogin');
+    expect(notifiedStates).toEqual(['needs_relogin']);
     const stored = [...state.secrets.values()][0]!;
     expect(stored).not.toContain('access-1');
     expect(stored).not.toContain('renew-1');
