@@ -1243,13 +1243,16 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if (!isDurableOutboxHandedOff(record)) {
           const session = JSON.stringify([record.deviceId, record.item.sessionId]);
           if (sessions.has(session)) {
-            if (!inspectSent(record) || inFlight.has(key) || blockedReads.has(key)
-              || !deps.canRun(record)) continue;
-            inspectKeys.add(key);
-            candidates.set(key, record);
-            continue;
+            if (!record.cancelRequested) {
+              if (!inspectSent(record) || inFlight.has(key) || blockedReads.has(key)
+                || !deps.canRun(record)) continue;
+              inspectKeys.add(key);
+              candidates.set(key, record);
+              continue;
+            }
+          } else {
+            sessions.add(session);
           }
-          sessions.add(session);
         }
         if (inFlight.has(key) || !deps.canRun(record)) continue;
         if (record.state === 'failed' && (record.cancelRequested ? hasUncreatedHostSession(record)

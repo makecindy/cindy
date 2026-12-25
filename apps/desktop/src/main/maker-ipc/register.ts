@@ -349,6 +349,7 @@ import {
   readPluginImLaneModelOverride, reportPluginImStatus, resetPluginImLane, setPluginImLaneModel,
 } from '../im/shared/pluginImLaneRuntime.js';
 import { noteSharedChannelSession } from '../im/shared/channelSessionLanes.js';
+import { hasPendingImSessionInput } from '../im/shared/orchestrator.js';
 import { isPluginImGuestRouteKey } from './pluginImTaskAdmissionCore.js';
 import { markImSessionManualRouteOverride } from '../im/shared/manualRouteOverride.js';
 import { configureAppDefaultModelLocations, configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
@@ -1184,7 +1185,7 @@ import {
 } from './orcaIdleReleaseWatcher.js';
 import { createOrcaWorkerResumeScheduler } from './orcaWorkerResumeScheduler.js';
 import { readClaudeIdleMinutes } from '../maker-host/claude-idle-release-settings.js';
-import { createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, DEFAULT_CODEX_IDLE_RELEASE_MINUTES, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES } from './claudeIdleReleaseWatcher.js';
+import { createBotBoundIdleReleaseCheck, createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, DEFAULT_CODEX_IDLE_RELEASE_MINUTES, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES } from './claudeIdleReleaseWatcher.js';
 import { configureTaskArchiveRuntime } from '../task-management/service.js';
 import { hasIdleReleaseQueuedWork, hasPendingIdleReleaseInput as hasPendingIdleReleaseInputFor, hasScheduledIdleReleaseAutoResume } from './idleReleaseInputGates.js';
 import {
@@ -4898,6 +4899,7 @@ type SendToSessionInternalResult =
         | 'UNSUPPORTED_CAPABILITY'
         | 'BUDGET_MODEL_REQUIRES_API_MODE'
         | 'PROVIDER_ROUTE_UNAVAILABLE'
+        | 'MODEL_CATALOG_UNCONFIRMED'
         | 'LEAD_NOT_SUPPORTED'
         | 'WORKTREE_UNAVAILABLE'
         | 'PERMISSION_DENIED'
@@ -16315,6 +16317,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 };
               },
               readLocalPluginEngines: listPluginEngineViewsForAdmission,
+              readLocalPluginEngineSettings: pluginEngineSettingsOf,
               readLocalPluginHostCatalog: () => readLocalPluginHostCatalog(),
               readDevicePluginEngines: (deviceId) => readOfferedRemotePluginEngines(deviceId),
             });
@@ -17915,6 +17918,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         readRemoteRouting: async (id, agent) => deviceWorkerRoutingContext(await readDeviceProviderViews(remoteBackgroundInvoke, id), agent),
         readLocalPluginEngines: listPluginEngineViewsForAdmission,
+        readLocalPluginEngineSettings: pluginEngineSettingsOf,
         readRemotePluginEngines: (id) => readOfferedRemotePluginEngines(id),
       }),
       prepareWorktree: async (id, directory, baseRef, signal) => {
@@ -22160,7 +22164,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getSession: (id) => maker.getSession(id),
     readMinutes: readClaudeIdleMinutes,
     isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_CLAUDE_TASK_SQL),
+    isBotBound: createBotBoundIdleReleaseCheck(getDbClient),
     hasPendingInput: hasPendingIdleReleaseInput,
+    hasInFlightBotInput: hasPendingImSessionInput,
     isHostBusy: isIdleReleaseHostBusy,
     withLock: withSendToSessionLock,
     close: createIdleReleaseRuntimeClose(maker, withRehydrateCloseSuppressed),
@@ -22189,7 +22195,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getSession: (id) => maker.getSession(id),
     readMinutes: () => DEFAULT_CODEX_IDLE_RELEASE_MINUTES,
     isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_CODEX_TASK_SQL),
+    isBotBound: createBotBoundIdleReleaseCheck(getDbClient),
     hasPendingInput: hasPendingIdleReleaseInput,
+    hasInFlightBotInput: hasPendingImSessionInput,
     isHostBusy: (id) => isSessionTurnPendingCompletion(id)
       || hasPendingAgentInteractionForSession(id)
       || hasIdleReleaseQueuedWork(inputCoordinator, id)
@@ -22209,7 +22217,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getSession: (id) => maker.getSession(id),
     readMinutes: () => DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES,
     isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_PLUGIN_ENGINE_TASK_SQL),
+    isBotBound: createBotBoundIdleReleaseCheck(getDbClient),
     hasPendingInput: hasPendingIdleReleaseInput,
+    hasInFlightBotInput: hasPendingImSessionInput,
     isHostBusy: (id) => isSessionTurnPendingCompletion(id)
       || hasPendingAgentInteractionForSession(id)
       || hasIdleReleaseQueuedWork(inputCoordinator, id)

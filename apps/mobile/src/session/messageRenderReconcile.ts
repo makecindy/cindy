@@ -200,6 +200,7 @@ function normalizedMessageEqual(
     && previous.label === next.label
     && previous.body === next.body
     && previous.secondaryBody === next.secondaryBody
+    && previous.toolResultIsError === next.toolResultIsError
     && previous.systemCardType === next.systemCardType
     && previous.align === next.align
     && previous.createdAt === next.createdAt

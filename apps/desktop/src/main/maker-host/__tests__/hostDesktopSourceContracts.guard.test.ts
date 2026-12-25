@@ -1622,10 +1622,61 @@ describe('Desktop provider writers', () => {
     assert.deepEqual(unguarded, []);
   });
 
+  it('wire the Host group rule and group device admission only when the group device dispatch is injected, and main.ts injects none', () => {
+    const runtime = read(path.join(hostSrc, 'agent/runtime.ts'));
+    assert.equal(runtime.match(/isHostGroupAssigned\(/g)?.length, 1);
+    assert.match(runtime, /\.\.\.\(options\.providerGroupDevices && options\.readProviderGroupBinding\n\s+\? \{ isGroupAssigned:/);
+    assert.match(runtime, /options\.providerGroupDevices\?\.admitsDevice\(id, opts\.agentDeviceId\) === true/);
+    assert.match(runtime, /\(options\.providerGroupDevices\?\.guardStarter \?\? \(starter => starter\)\)\(createHostScheduleAgentStarter\(/);
+    assert.doesNotMatch(read(path.join(hostSrc, 'main.ts')), /providerGroupDevices/);
+  });
+
+  it('keep the Host group share read dormant and read-only until the sharing cutover', () => {
+    const production = (fs.readdirSync(hostSrc, { recursive: true }) as string[])
+      .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !/(^|\/)test-support\//.test(file));
+    const loaders = production.filter(file => file !== 'assembly/provider-group-share-read.ts'
+      && /provider-group-share-read(\.[jt]s)?['"]|createHostGroupShareRead\b/.test(read(path.join(hostSrc, file))));
+    assert.deepEqual(loaders, [], 'no production module loads the group share read');
+    assert.doesNotMatch(read(path.join(hostSrc, 'assembly/provider-group-share-read.ts')), /\bagentNet\s*[:(]|guestPrefs|guestEvents/,
+      'the read-only port wires no Agent-Net route writes, no real removal retries and no guest events');
+  });
+
   it('keep Host provider group writes behind one storage assembly', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
     assert.match(main, /= createHostGroupStorage\(\(\) => null\);/);
     assert.doesNotMatch(main, /createProviderGroupStore\(|createProviderGroupBindings\(/);
+    const files = (fs.readdirSync(hostSrc, { recursive: true }) as string[])
+      .filter(file => /\.(ts|mts|cts|mjs|cjs|js)$/.test(file) && !/\.test\.|(^|\/)test-support\/|(^|\/)node_modules\//.test(file));
+    const sources = files.map(file => {
+      const text = read(path.join(hostSrc, file));
+      const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false);
+      const modules: string[] = [];
+      const visit = (n: ts.Node): void => {
+        if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier)) {
+          const clause = n.importClause;
+          const bindings = clause?.namedBindings;
+          const typeOnly = !!clause && (clause.isTypeOnly || (!clause.name && !!bindings && ts.isNamedImports(bindings)
+            && bindings.elements.every(element => element.isTypeOnly)));
+          if (!typeOnly) modules.push(n.moduleSpecifier.text);
+        } else if (ts.isExportDeclaration(n) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier) && !n.isTypeOnly) {
+          modules.push(n.moduleSpecifier.text);
+        } else if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword
+          || (ts.isIdentifier(n.expression) && n.expression.text === 'require'))) {
+          for (const arg of n.arguments) if (ts.isStringLiteralLike(arg)) modules.push(arg.text);
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(sf);
+      return { file, modules };
+    });
+    const valueImporters = (module: RegExp) => sources
+      .filter(({ modules }) => modules.some(name => module.test(name)))
+      .map(({ file }) => file).sort();
+    assert.deepEqual(valueImporters(/(^|\/)provider-group-storage(\.[cm]?[jt]s)?$/), ['main.ts'],
+      'only main.ts builds the Host group storage');
+    assert.deepEqual(valueImporters(/\/provider-group\/(storeCore|bindings|store|bindings\.desktop)(\.[cm]?[jt]s)?$/), ['assembly/provider-group-storage.ts'],
+      'the raw group store and bindings are reached only inside the Host group storage');
+    assert.equal(main.match(/\bcreateHostGroupStorage\(/g)?.length, 1);
     assert.match(read(path.join(hostSrc, 'assembly/provider-group-storage.ts')), /acquireSubscriptionWriter\('host', current\)/);
     const storage = read(path.join(hostSrc, 'assembly/provider-group-storage.ts'));
     for (const name of ['completeProviderGroupBindingCleanup', 'completeProviderGroupReshareCleanup']) assert.match(storage, new RegExp(`${name}: guarded\\(store\\.${name}\\)`));

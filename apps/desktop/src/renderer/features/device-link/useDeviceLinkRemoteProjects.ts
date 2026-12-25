@@ -1190,11 +1190,11 @@ export function useDeviceLinkRemoteProjects(
       }
     }).catch((err) => log.debug('initial remote cache read failed', err));
 
-    setRemoteSessionBootstrapRetryImpl((deviceId) => {
+    setRemoteSessionBootstrapRetryImpl((deviceId, mode = 'full') => {
       const name = eligible.get(deviceId);
       if (!name || disposed) return;
-      resumeDeviceSessionSync(deviceId);
-      void subscribeAndBootstrap(deviceId, name, true);
+      if (mode === 'full') resumeDeviceSessionSync(deviceId);
+      void subscribeAndBootstrap(deviceId, name, true, mode);
     });
 
     const reseedArchived = (deviceId: string, name: string, automatic: boolean): void => {
