@@ -439,6 +439,108 @@ describe('iOS Shortcuts & Action Button', () => {
       expect(deps.makerFor).not.toHaveBeenCalled();
     });
 
+    it.each(['get_task_status', 'get_quota_summary'] as const)(
+      'rejects %s when its owner changes during live refresh',
+      async (kind) => {
+        let current = true;
+        const widgetStore: UsageWidgetStore = {
+          version: 2,
+          accountId: 'user-1',
+          autoDeviceId: 'mac-1',
+          computers: [{ id: 'mac-1', name: 'Mac Studio' }],
+          states: {
+            'mac-1': {
+              kind: 'snapshot',
+              receivedAtMs: 1_700_000_000_000,
+              deviceName: 'Mac Studio',
+              snapshot: {
+                version: 1,
+                generatedAtMs: 1_700_000_000_000,
+                updatedAtMs: 1_700_000_000_000,
+                locale: 'en',
+                moneySymbol: '$',
+                sources: [],
+                usage: { scope: 'all', days: [], daily: [] },
+                strings: {},
+              },
+            },
+          },
+        };
+        const readUsageWidgetStore = vi.fn(() => widgetStore);
+        const deps = makeDeps({
+          isAuthenticated: () => current,
+          fetchTaskActivityCounts: async () => {
+            current = false;
+            return { waitingCount: 1, unreadCount: 0, runningCount: 0 };
+          },
+          refreshUsageWidgets: async () => {
+            current = false;
+            return true;
+          },
+          readUsageWidgetStore,
+        });
+        expect(
+          await executeShortcutBackgroundRequest(
+            { id: 'query-owner', kind, refreshLive: true },
+            deps,
+            { untilMs: 1_700_000_020_000 },
+          ),
+        ).toEqual({ ok: false, errorCode: 'not_signed_in' });
+        expect(readUsageWidgetStore).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['get_task_status', 'get_quota_summary'] as const)(
+      'rejects %s when the deadline expires during live refresh',
+      async (kind) => {
+        let currentMs = 1_700_000_000_000;
+        const widgetStore: UsageWidgetStore = {
+          version: 2,
+          accountId: 'user-1',
+          autoDeviceId: 'mac-1',
+          computers: [{ id: 'mac-1', name: 'Mac Studio' }],
+          states: {
+            'mac-1': {
+              kind: 'snapshot',
+              receivedAtMs: 1_700_000_000_000,
+              deviceName: 'Mac Studio',
+              snapshot: {
+                version: 1,
+                generatedAtMs: 1_700_000_000_000,
+                updatedAtMs: 1_700_000_000_000,
+                locale: 'en',
+                moneySymbol: '$',
+                sources: [],
+                usage: { scope: 'all', days: [], daily: [] },
+                strings: {},
+              },
+            },
+          },
+        };
+        const readUsageWidgetStore = vi.fn(() => widgetStore);
+        const deps = makeDeps({
+          now: () => currentMs,
+          fetchTaskActivityCounts: async () => {
+            currentMs = 1_700_000_025_000;
+            return { waitingCount: 1, unreadCount: 0, runningCount: 0 };
+          },
+          refreshUsageWidgets: async () => {
+            currentMs = 1_700_000_025_000;
+            return true;
+          },
+          readUsageWidgetStore,
+        });
+        expect(
+          await executeShortcutBackgroundRequest(
+            { id: 'query-timeout', kind, refreshLive: true },
+            deps,
+            { untilMs: 1_700_000_020_000 },
+          ),
+        ).toEqual({ ok: false, errorCode: 'timed_out' });
+        expect(readUsageWidgetStore).not.toHaveBeenCalled();
+      },
+    );
+
     it('combines live server task counts with local top task and formats quota summary', async () => {
       const topSession = makeSession({ id: 's-top', title: 'Fix CI', deviceLinkDeviceId: 'mac-1' });
       const statusResult = await executeShortcutBackgroundRequest(
