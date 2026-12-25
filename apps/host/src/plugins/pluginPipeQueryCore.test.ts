@@ -698,13 +698,6 @@ test('companions-request serves local directory, avatar, reply, history, watch/u
     { ok: true, data: { stopped: true } },
   );
 
-  const projects = { type: 'companions-request', kind: 'projects', companionId: 'bot-alpha' };
-  for (const [page, code] of [[roPage, 'PERMISSION_DENIED'], [fullPage, 'UNSUPPORTED_CAPABILITY']] as const) {
-    const result = await page.send('send', projects) as { ok: boolean; error: { code: string } };
-    assert.equal(result.ok, false);
-    assert.equal(result.error.code, code);
-  }
-
   const roAnswer = await roPage.send('send', {
     type: 'companions-request', kind: 'answer', companionId: 'bot-alpha', interactionRef: 'ref-1',
     answer: { kind: 'permission', decision: 'allow' },

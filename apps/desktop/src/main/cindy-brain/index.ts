@@ -10890,7 +10890,7 @@ export function registerGhostIpc(
         return createWindowGhostInstallConsentPrompt(window.webContents)({ purpose: 'task-capability', initiator: 'user', origin: 'local-file', facts });
       };
       const kind = (payload as { kind?: unknown } | null)?.kind;
-      const needsTargets = kind === 'answer' || kind === 'projects' || kind === 'setMemberModel';
+      const needsTargets = kind === 'answer' || kind === 'setMemberModel';
       if (needsTargets && findGhostForInstanceId(id)?.manifest.agent?.targets !== true) {
         return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
       }

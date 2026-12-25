@@ -661,9 +661,8 @@ instanceId、generation、outcome（completed/failed/cancelled/interrupted）及
   - `interactions` 是伙伴正在等用户处理的请求 `[{ref, kind, title}]`。`kind` 为 `question`（提问）、`permission`（工具确认）、`plan`（计划审阅）或 `other`（Cindy 自己的确认，如安装插件、更新、任务操作、代输入，只能用 `open` 去 Cindy 里处理）。`title` 为问题或待确认的工具名，其他为 null；名单里不含工具输入、计划正文，用户在宿主步骤里输入的值任何时候都不给插件。`ref` 不透明，只能传回 `interaction` / `answer` / `open`。伙伴的主对话和它委派的任务同时等用户时，两边的请求都在这里。
   - `lastReplyAt` 是最新一条完成回复的持久化时间。一轮工作结束（`phase` 由 `running` 变为 `completed` 或 `lastReplyAt` 变化）时读一次 `reply`，即可拿到这一轮的最后一条消息。
   - 可选的 `unread` 是当前桌面侧栏的伙伴未读标记。读取快照只返回布尔值。旧客户端或状态不可用时该字段缺省。状态灯可优先显示运行状态，闲时用 `unread === true` 点亮绿灯。
-- `projects({companionId})`：桌面插件可用 `await cindy.companions.projects({ companionId })` 只读获取 `{ projects: Array<{ name: string; path: string; available: boolean }> }`。需同时声明并获准 `agent.companions`、`agent.tasks` 和 `agent.targets`。仅返回当前可见本机伙伴已关联的本机项目，路径可能包含私人信息，按需读取。该调用不发送对话消息，也不授予文件访问权限。旧客户端先检测方法是否存在，遇到 `UNSUPPORTED_CAPABILITY` 隐藏入口，遇到 `PERMISSION_DENIED` 停止读取。
 - `setMemberModel({ companionId, taskId?, project?, workerSessionId?, route })`：仅桌面本机，调用前检测方法是否存在，需同时声明并获准伙伴、任务和目标权限。仅在用户明确选择更换模型时调用。宿主展示插件、目标和新旧模型，用户取消后停止，不自动重试。
-  - 更改已关联项目里的可见未归档任务时，同时传入任务 ID 和 `projects` 返回的可用项目路径。更改该任务的 Worker 时再传其精确会话 ID。只传 Worker 会话 ID 时，必须属于该伙伴的主会话。不可直接修改伙伴主会话。
+  - 更改已关联项目里的可见未归档任务时，同时传入任务 ID 和该伙伴已关联的可用本机项目路径。更改该任务的 Worker 时再传其精确会话 ID。只传 Worker 会话 ID 时，必须属于该伙伴的主会话。不可直接修改伙伴主会话。
   - `route` 必填 `agentKind`（cc、codex 或 pi）、`providerId`、`model`，可选 `effort` 和 `fastMode`。不支持远程 Worker、远程引擎或插件引擎。
   - 返回状态 `applied`、`deferred`、`cancelled`、`unsupported` 或 `failed`。延后生效时不要提示已经切换。权限失效、任务忙或目标不再可见时请求可能被拒绝。此调用不会发送对话消息。
 - `avatar({companionId})`：返回 `{src, fallback}`。`src` 为 `data:image/jpeg` 头像或 null（伙伴用表情做头像时）；`fallback` 是可直接画的单个字形。

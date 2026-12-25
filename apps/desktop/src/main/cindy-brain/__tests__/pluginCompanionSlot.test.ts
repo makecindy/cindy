@@ -17,7 +17,6 @@ const companion: PluginCompanion = {
   interactions: [], lastReplyAt: null,
 };
 const adapter = (): PluginCompanionAdapter => ({
-  projects: vi.fn(async () => [{ name: 'Game', path: '/game', available: true }]),
   list: vi.fn(async (guard: () => void) => { guard(); return [companion]; }),
   avatar: vi.fn(async () => ({ src: null, fallback: 'A' })),
   reply: vi.fn(async () => ({ text: 'done', createdAt: 3, truncated: false })),
@@ -40,20 +39,6 @@ it('guards a scoped member model change and rejects unrelated fields', async () 
   await expect(handlePluginCompanionRequest(a, hub(), change, ctx()))
     .resolves.toEqual({ok:true,data:{status:'cancelled'}});
   expect(a.setMemberModel).toHaveBeenCalledTimes(1);
-});
-
-it('validates the companion id and checks authorization again before returning projects', async () => {
-  const a = adapter();
-  const read = { kind: 'projects', companionId: 'b1' };
-  expect(await handlePluginCompanionRequest(a, hub(), { kind: 'projects' }, ctx()))
-    .toMatchObject({ ok: false, error: { code: 'INVALID_PARAMS' } });
-  expect(a.projects).not.toHaveBeenCalled();
-  expect(await handlePluginCompanionRequest(a, hub(), read, ctx())).toEqual({
-    ok: true, data: { projects: [{ name: 'Game', path: '/game', available: true }] },
-  });
-  const guard = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw Error('PERMISSION_DENIED'); });
-  expect(await handlePluginCompanionRequest(a, hub(), read, ctx({ assertAuthorized: guard })))
-    .toMatchObject({ ok: false, error: { code: 'PERMISSION_DENIED' } });
 });
 
 afterEach(() => { vi.useRealTimers(); });

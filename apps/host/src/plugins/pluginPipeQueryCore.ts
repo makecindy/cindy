@@ -382,17 +382,17 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       return structuredFailure('UNSUPPORTED_CAPABILITY');
     }
     const request = payload as { kind?: unknown } | null;
-    const needsTargets = request?.kind === 'answer' || request?.kind === 'projects';
-    if (needsTargets && ports.getGhost(id)?.manifest.agent?.targets !== true) {
+    const answering = request?.kind === 'answer';
+    if (answering && ports.getGhost(id)?.manifest.agent?.targets !== true) {
       return structuredFailure('PERMISSION_DENIED');
     }
-    const unsupported = request?.kind === 'open' || needsTargets;
-    if (!unsupported && !await consented(id, ctx, ['companions'])) {
+    const unsupported = request?.kind === 'open' || answering;
+    if (!unsupported && !await consented(id, ctx, answering ? ['companions', 'tasks', 'targets'] : ['companions'])) {
       return structuredFailure('PERMISSION_DENIED');
     }
     const revision = companionRevisionOf(id);
-    const targetRevision = needsTargets ? targetRevisionOf(id) : null;
-    if (!revision || (needsTargets && !targetRevision)) {
+    const targetRevision = answering ? targetRevisionOf(id) : null;
+    if (!revision || (answering && !targetRevision)) {
       return structuredFailure('PERMISSION_DENIED');
     }
     const assertAuthorized = () => {
@@ -402,7 +402,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         || !ctx.isLive()
         || !ctx.isDbOwnerCurrent()
         || companionRevisionOf(id) !== revision
-        || (needsTargets && (!targetRevision || targetRevisionOf(id) !== targetRevision))
+        || (answering && (!targetRevision || targetRevisionOf(id) !== targetRevision))
       ) {
         throw codedError('PERMISSION_DENIED');
       }
@@ -416,10 +416,6 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       avatar: (companionId, guard) => ports.companions.avatar(companionId, guard),
       reply: (companionId, guard) => ports.companions.reply(companionId, guard),
       history: (companionId, limit, guard) => ports.companions.history(companionId, limit, guard),
-      projects: async (_companionId, guard) => {
-        guard();
-        throw codedError('UNSUPPORTED_CAPABILITY');
-      },
       open: async (_companionId, _ref, guard) => {
         guard();
         throw codedError('UNSUPPORTED_CAPABILITY');

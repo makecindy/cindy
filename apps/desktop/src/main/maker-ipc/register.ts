@@ -19998,7 +19998,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     setMemberModel: (request, ctx) => changeMemberModel(request, {
       guard: ctx.assertAuthorized,
       companion: id => companionHost.localIdentity(id, ctx.assertAuthorized),
-      projects: id => companionHost.projects(id, ctx.assertAuthorized),
+      projects: id => companionHost.localProjects(id, ctx.assertAuthorized),
       tasks: listPluginObserveTasks,
       worker: async (callerLeadSessionId, workerId) => {
         const found = await orcaTeamService.resolveWorkerSession({ callerLeadSessionId, workerId });
