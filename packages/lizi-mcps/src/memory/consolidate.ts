@@ -50,22 +50,32 @@ export function registerMemoryConsolidateTool(registry: MemoryToolRegistry, deps
         };
         const own = new Map<string, string>();
         const foreign = new Map<string, string>();
+        let targetMustBeNew = false;
         for (const source of new Set(sources)) {
-          const inDest = dest ? await readIfPresent(dest, source) : null;
+          const isTarget = source === target.name || source === `${target.type}_${target.name}.md`;
+          let inDest = dest ? await readIfPresent(dest, source) : null;
           const inOther = other ? await readIfPresent(other, source) : null;
+          if (isTarget && dest && !inDest && !inOther) {
+            const resolved = await dest.resolveFilename(target.type, target.name);
+            if (resolved !== source) inDest = await readIfPresent(dest, resolved);
+          }
           if (inDest && inOther) {
             throw new MemoryError('ambiguous-address', `source ${source} exists in both memory scopes`);
           }
           if (inOther) {
             foreign.set(inOther.filename, inOther.frontmatter.updatedAt);
           } else if (inDest) {
-            own.set(inDest.filename, inDest.frontmatter.updatedAt);
-          } else if (source !== target.name && source !== `${target.type}_${target.name}.md`) {
+            if (!own.has(inDest.filename)) own.set(inDest.filename, inDest.frontmatter.updatedAt);
+          } else if (isTarget) {
+            targetMustBeNew = true;
+          } else {
             throw new MemoryError('not-found', `source not found: ${source}`);
           }
         }
         const targetStore = dest ?? (await ctx.open(destScope, { createIfMissing: true }))!;
-        const merged = await targetStore.consolidate({ sources: [...own.keys()], sourceVersions: own, target: { ...target } });
+        const merged = await targetStore.consolidate({
+          sources: [...own.keys()], sourceVersions: own, target: { ...target }, targetMustBeNew,
+        });
         written = merged;
         const retainedSources = merged.retainedSources ?? [];
         for (const [filename, expectedUpdatedAt] of foreign) {

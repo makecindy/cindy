@@ -888,19 +888,32 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
     }
   });
 
-  it('合并目标也是来源且已被并发修改时，拒绝覆盖且不清理其余来源', async () => {
-    await call('memory_write', entry('user', 'target'));
+  it('合并来源包含目标的简名时，允许首次创建和原地更新', async () => {
+    for (const name of ['alpha', 'beta']) {
+      await call('memory_write', entry('user', name));
+      const merged = await call('memory_consolidate', {
+        sources: ['target', `user_${name}.md`], target: entry('user', 'target', { body: name }),
+      });
+      expect(data(merged)).toEqual({
+        ok: true, scope: 'user', filename: 'user_target.md', deletedSources: [`user_${name}.md`],
+      });
+      expect((await (await manager.getStore(USER_MEMORY_SCOPE_KEY)).read('user_target.md')).body).toBe(name);
+    }
+  });
+
+  it.each(['create', 'update'] as const)('合并目标也是来源且被并发 %s 时，拒绝覆盖且不清理其余来源', async (mode) => {
+    if (mode === 'update') await call('memory_write', entry('user', 'target'));
     await call('memory_write', entry('user', 'source'));
     const user = await manager.getStore(USER_MEMORY_SCOPE_KEY);
     const consolidate = user.consolidate.bind(user);
     const race = vi.spyOn(user, 'consolidate').mockImplementationOnce(async (opts) => {
-      await user.write({ ...entry('user', 'target'), type: 'user', mode: 'update', body: 'concurrent edit' });
+      await user.write({ ...entry('user', 'target'), type: 'user', mode, body: 'concurrent edit' });
       return consolidate(opts);
     });
     try {
       expect(await call('memory_consolidate', {
         sources: ['user_target.md', 'user_source.md'], target: entry('user', 'target', { body: 'merged' }),
-      })).toMatchObject({ ok: false, message: expect.stringContaining('version-conflict') });
+      })).toMatchObject({ ok: false, message: expect.stringContaining(mode === 'create' ? 'already-exists' : 'version-conflict') });
       expect((await user.read('user_target.md')).body).toBe('concurrent edit');
       expect((await user.read('user_source.md')).body).toBe('body of source');
     } finally {

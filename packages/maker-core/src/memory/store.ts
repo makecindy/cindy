@@ -29,6 +29,7 @@ export interface ConsolidateOptions {
   sources: string[];
   sourceVersions?: ReadonlyMap<string, string>;
   target: WriteOptions;
+  targetMustBeNew?: boolean;
 }
 
 export interface ConsolidateResult {
@@ -303,7 +304,7 @@ export class MakerMemoryStore {
     const sourcesToDelete = [...new Set(opts.sources)].filter((s) => s !== targetFilename);
 
     const writeOpts: WriteOptions = { ...opts.target };
-    const targetExists = await this.tryReadRaw(targetFilename);
+    const targetExists = !opts.targetMustBeNew && await this.tryReadRaw(targetFilename);
     if (targetExists) {
       writeOpts.mode = 'update';
     } else {
