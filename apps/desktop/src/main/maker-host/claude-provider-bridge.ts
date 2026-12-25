@@ -7,6 +7,7 @@ import {
   createResponsesHandler,
   LocalUnsupportedFeatureError,
   type ResponsesBridgeHandler,
+  type ResponsesBridgeDiagnostic,
 } from '@cindy/anthropic-responses-bridge';
 import {
   type ChatBridgeCapabilities,
@@ -59,6 +60,7 @@ export function createClaudeProviderBridge(options: {
   copilotOAuth?: boolean;
   nativeUpstream?: string;
   fetchImpl: typeof fetch;
+  onDiagnostic?: (diagnostic: ResponsesBridgeDiagnostic) => void;
 }): ResponsesBridgeHandler {
   const nativeFetch = options.model ? createPiProviderFetch({ row: {
     ...options.model, supportsFastMode: options.supportsFastMode ?? options.model.supportsFastMode,
@@ -181,5 +183,6 @@ export function createClaudeProviderBridge(options: {
       ...(options.supportsFastMode ? { fastServiceTier: 'priority' } : {}),
     }],
     fetchImpl: upstreamFetch,
+    onDiagnostic: options.onDiagnostic,
   });
 }
