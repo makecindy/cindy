@@ -37,43 +37,12 @@ export function taskListDestination(href: Href, sidebar: boolean): Href {
   return { ...href, params: { ...href.params, taskListEntry: 'sidebar' } } as Href;
 }
 
-export function isHomeRouteName(name: string | undefined): boolean {
-  return name === 'index' || name === 'devices' || name === 'devices/index';
-}
-
-export function isRouteDirectlyAboveHome(
-  state: Pick<NavigationState, 'routes'> | undefined,
-  routeKey: string | undefined,
-): boolean {
-  if (!state?.routes || !routeKey) return false;
-  const index = state.routes.findIndex((route) => route.key === routeKey);
-  return index > 0 && isHomeRouteName(state.routes[index - 1]?.name);
-}
-
-export function shouldUseInstantAndroidHomeTransition(
+export function rootStackScreenAnimation(
   platform: string,
-  state: Pick<NavigationState, 'routes'> | undefined,
-  routeKey: string | undefined,
-): boolean {
-  return platform === 'android' && isRouteDirectlyAboveHome(state, routeKey);
-}
-
-export function rootStackScreenAnimation({
-  platform,
-  params,
+  params: unknown,
   preparing = false,
-  state,
-  routeKey,
-}: {
-  platform: string;
-  params: unknown;
-  preparing?: boolean;
-  state: Pick<NavigationState, 'routes'> | undefined;
-  routeKey: string | undefined;
-}): 'none' | 'default' {
-  if (shouldUseInstantAndroidHomeTransition(platform, state, routeKey)) {
-    return 'none';
-  }
+): 'none' | 'default' {
+  if (platform === 'android') return 'none';
   return taskListScreenAnimation(params, preparing);
 }
 

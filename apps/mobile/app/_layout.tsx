@@ -3,7 +3,7 @@ import { CarPlayCompanionBridge } from '@/carplay/CarPlayCompanionBridge';
 import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
 import { OwnedSharedTasksProvider } from '@/session/OwnedSharedTasksProvider';
 import { SharedTaskListProvider } from '@/session/SharedTaskList';
-import { rootStackScreenAnimation, shouldUseInstantAndroidHomeTransition } from '@/session/taskListNavigationPolicy';
+import { rootStackScreenAnimation } from '@/session/taskListNavigationPolicy';
 import { recoverUnownedPrecreatedWorktrees } from '@/session/completePrecreatedWorktreeRecovery';
 import { recentTaskKey } from '@/session/recentTasks';
 import { TaskListTransitionContext, useTaskListTransition } from '@/session/SessionDrawerNavigationContext';
@@ -171,14 +171,8 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
     <TaskListTransitionContext.Provider value={switchFromTaskList}><SharedTaskListProvider key={accountGeneration}><Stack
       key={accountGeneration}
       screenListeners={{ transitionEnd: finishTaskListSwitch, state: finishTaskListSwitch }}
-      screenOptions={({ route, navigation }) => ({
-        animation: rootStackScreenAnimation({
-          platform: Platform.OS,
-          params: route.params,
-          preparing: instant,
-          state: navigation.getState(),
-          routeKey: route.key,
-        }),
+      screenOptions={({ route }) => ({
+        animation: rootStackScreenAnimation(Platform.OS, route.params, instant),
         headerShown: false,
         title: '',
         contentStyle: { backgroundColor: colors.surface },
@@ -197,9 +191,9 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
       <Stack.Screen name="automations/index" options={iosSearchScreenHeaderOptions} />
       <Stack.Screen name="automations/[deviceId]" options={iosSearchScreenHeaderOptions} />
       <Stack.Screen name="plugins" options={iosSearchScreenHeaderOptions} />
-      <Stack.Screen name="sessions/new" options={({ route, navigation }) => ({
-        animation: readComposerEntry((route.params as { composerMorph?: string } | undefined)?.composerMorph)
-          || shouldUseInstantAndroidHomeTransition(Platform.OS, navigation.getState(), route.key)
+      <Stack.Screen name="sessions/new" options={({ route }) => ({
+        animation: Platform.OS === 'android'
+          || readComposerEntry((route.params as { composerMorph?: string } | undefined)?.composerMorph)
           ? 'none' : 'default',
       })} />
       <Stack.Screen
