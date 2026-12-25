@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { SearchEvent } from '../search/types.js';
 
 function finishFakeChild(
   child: ChildProcessWithoutNullStreams,
@@ -302,6 +303,36 @@ describe('RipgrepSearcher fatal exit handling', () => {
     expect(globs.length).toBeGreaterThan(1);
     expect(globs.every((glob) => glob.length <= 18)).toBe(true);
     expect(globs.flatMap(expandBraceGlob)).toEqual(['*.alpha', '*.bravo', '*.charlie', '*.delta']);
+  });
+
+  it('finishes a failed spawn before notifying listeners and ignores its close during a retry', async () => {
+    const child = createSigtermIgnoringChild();
+    spawnHandler = () => child;
+    const RipgrepSearcher = await importSearcher();
+    const searcher = new RipgrepSearcher({ rgPath: 'rg', logger: makeLogger() });
+    const query = { query: 'needle', workdir: process.cwd(), caseSensitive: false, maxMatches: 100 };
+    const events: SearchEvent[] = [];
+    searcher.on('event', (event: SearchEvent) => {
+      events.push(event);
+      if (event.type === 'error') searcher.cancel(event.searchId);
+    });
+
+    const failedId = searcher.start(query);
+    child.emit('error', new Error('spawn rg EACCES'));
+    expect(child.stdout.listenerCount('data')).toBe(0);
+    expect(child.kill).toHaveBeenCalledOnce();
+
+    spawnHandler = () => createFakeChild(0, [
+      JSON.stringify({ type: 'match', data: { path: { text: 'a.txt' }, lines: { text: 'needle' }, line_number: 1, submatches: [] } }),
+    ]);
+    const retryId = searcher.start(query);
+    finishFakeChild(child, -1);
+    await waitForSearch(searcher, retryId);
+    expect(events).toEqual([
+      { type: 'error', searchId: failedId, message: 'Error: spawn rg EACCES' },
+      expect.objectContaining({ type: 'match', searchId: retryId }),
+      expect.objectContaining({ type: 'end', searchId: retryId, totalMatches: 1, truncated: false }),
+    ]);
   });
 
   it('emits type:error when rg exits with code 2', async () => {
