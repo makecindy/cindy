@@ -165,12 +165,12 @@ export class NativeInputBridge {
     }
   }
 
-  async readLockState(): Promise<'locked' | 'unlocked' | 'unavailable'> {
+  async readLockState(timeoutMs = 5000): Promise<'locked' | 'unlocked' | 'unavailable'> {
     const bin = this.getBinaryPath();
     if (!bin) return 'unavailable';
     try {
       const { stdout } = await execFileAsync(bin, ['--lock-state'], {
-        timeout: 5000,
+        timeout: timeoutMs,
         maxBuffer: 1024,
       });
       const val = stdout.trim();
