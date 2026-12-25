@@ -1561,6 +1561,7 @@ export function createTurnExecutor(deps) {
         checkGroupSend();
         setSessionProvider(sessionId, route.providerId);
         const result = await dispatchTurn(sessionId, turn, message, dispatch, () => {
+          committed = false;
           checkGroupSend();
           hooks.beforeSend();
           hooks.reserved();

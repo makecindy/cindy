@@ -15972,3 +15972,154 @@ test('provider group: turn stays running across pre-reservation member failure b
     await h.queue.dispose();
   }
 });
+
+test('provider group: real makerSendTransaction canRebuildClosedSession re-fences beginStop, profileHold, and terminal on second reservation while keeping normal rebuild single-beforeSend and accepted beginStop intact', async t => {
+  for (const mode of ['begin-stop', 'profile-hold', 'terminal', 'normal', 'accepted-begin-stop']) {
+    const id = `group-closed-rebuild-${mode}`;
+    let markEndedCalls = 0;
+    const task = await undispatchedMarkerTask(id, {
+      markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+        markEndedCalls += 1;
+        return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+      },
+    });
+    const row = { ...groupRow(id) };
+    let beforeSendCalls = 0;
+    let createCount = 0;
+    let firstPersistAttempt = true;
+    let closedRebuildTriggered = false;
+    const acceptedInSend = Promise.withResolvers();
+    const releaseAcceptedSend = Promise.withResolvers();
+    let queueRef = null;
+    const { maker, handles } = createRealMarkerMaker(t, {
+      send: async (handle, msg) => {
+        if (mode === 'accepted-begin-stop') {
+          acceptedInSend.resolve();
+          await releaseAcceptedSend.promise;
+        }
+        handle.sent.push(msg);
+      },
+    });
+    const baseCreate = maker.createSession.bind(maker);
+    const session1Listeners = [];
+    maker.createSession = async (...args) => {
+      createCount += 1;
+      if (createCount === 2) {
+        closedRebuildTriggered = true;
+        if (mode === 'begin-stop') queueRef.beginStop();
+        if (mode === 'profile-hold') queueRef.holdForDesktop('Desktop is using the profile');
+        if (mode === 'terminal') {
+          for (const listener of [...session1Listeners]) {
+            listener({ type: 'done', source: 'claude-code', data: {}, turnGeneration: 1 });
+          }
+          await waitFor(() => markEndedCalls === 1);
+          await maker.closeSession(id);
+        }
+      }
+      const sess = await baseCreate(...args);
+      if (createCount === 1 && mode === 'terminal') {
+        const baseOnEvent = sess.onEvent.bind(sess);
+        sess.onEvent = listener => {
+          session1Listeners.push(listener);
+          const off = baseOnEvent(listener);
+          return () => {
+            const idx = session1Listeners.indexOf(listener);
+            if (idx >= 0) session1Listeners.splice(idx, 1);
+            off();
+          };
+        };
+      }
+      return sess;
+    };
+    const executor = {
+      async execute(turn, dispatch) {
+        let sent = false;
+        const settled = await dispatch({ providerId: 'xd-member', agentDeviceId: null, memberKey: 'local' }, () => {
+          beforeSendCalls += 1;
+          if (sent) throw new Error('[PRECONDITION_FAILED] duplicate beforeSend');
+          turn.assertSessionCurrent();
+          sent = true;
+        });
+        if (settled.kind === 'completed') {
+          assert.equal(sent, true, `mode=${mode}: completed requires beforeSend`);
+          turn.assertSessionCurrent();
+          return settled.result;
+        }
+        throw settled.error;
+      },
+    };
+    const h = createHarness({
+      ...task.deps,
+      getMaker: () => maker,
+      readSession: async sessionId => ({ ...(await task.deps.readSession(sessionId)), ...row }),
+      assertProviderExecutionSupported: GROUP_REFUSAL,
+      providerGroupSend: groupSend(executor),
+      persistMessage: async (sessionId, body) => {
+        if (mode !== 'accepted-begin-stop' && firstPersistAttempt && body.role === 'user') {
+          firstPersistAttempt = false;
+          if (mode === 'terminal') {
+            const live = maker.getSession(sessionId);
+            Object.defineProperty(live, 'hasStartedClosing', { value: () => true, configurable: true });
+          } else {
+            await maker.closeSession(sessionId);
+          }
+          throw Object.assign(new Error('Session is closing before persist'), { code: 'SESSION_CLOSING' });
+        }
+        return {};
+      },
+    });
+    queueRef = h.queue;
+    t.after(() => h.queue.dispose());
+
+    await h.queue.enqueue(id, { clientId: `closed-rebuild-${mode}`, text: `closed rebuild ${mode}` });
+
+    if (mode === 'accepted-begin-stop') {
+      await acceptedInSend.promise;
+      h.queue.beginStop();
+      releaseAcceptedSend.resolve();
+      await waitFor(() => handles[0]?.sent.length === 1);
+      await settle();
+      assert.equal(closedRebuildTriggered, false);
+      assert.equal(h.queue.projection(id).error ?? null, null, 'accepted-begin-stop: accepted turn must not be reclassified as failed');
+      assert.equal(beforeSendCalls, 1);
+      assert.equal(handles[0].sent.length, 1);
+      assert.equal(h.queue.hasRunningTurns(), true);
+    } else if (mode === 'normal') {
+      await waitFor(() => handles.length === 2 && handles[1].sent.length === 1);
+      await settle();
+      assert.equal(closedRebuildTriggered, true, 'normal: must traverse real canRebuildClosedSession');
+      assert.equal(h.queue.projection(id).error ?? null, null);
+      assert.equal(handles[0].sent.length, 0);
+      assert.equal(handles[1].sent.length, 1, 'normal: rebuilt session dispatches once');
+      assert.equal(beforeSendCalls, 1, 'normal: beforeSend must still be called only once across rebuild');
+      handles[1].emit({ type: 'done', data: {} });
+      await waitFor(() => !h.queue.projection(id).turnInProgress && markEndedCalls === 1);
+      await settle();
+      assert.equal(h.queue.hasRunningTurns(), false);
+      assert.equal(isMarkerOpen(await task.marker()), false);
+    } else {
+      await waitFor(() => closedRebuildTriggered && ((handles[1]?.sent.length ?? 0) > 0 || (!h.queue.hasRunningTurns() && !h.queue.projection(id).turnInProgress)));
+      await settle();
+      assert.equal(closedRebuildTriggered, true, `mode=${mode}: must traverse real canRebuildClosedSession`);
+      assert.equal(handles.length, 2, `mode=${mode}: rebuild created second session`);
+      assert.equal(handles[0].sent.length, 0, `mode=${mode}: first closed session sent nothing`);
+      assert.equal(handles[1].sent.length, 0, `mode=${mode}: rebuilt session must refuse dispatch on second reservation`);
+      assert.equal(beforeSendCalls, 1, `mode=${mode}: beforeSend was not called a second time`);
+      assert.equal(h.queue.hasRunningTurns(), false);
+      if (mode === 'profile-hold') {
+        assert.equal(markEndedCalls, 0, 'profile-hold: Host must not write markEnded while profile is held for Desktop');
+        assert.match(String(h.queue.projection(id).error), /Desktop is using the profile/);
+        assert.equal(await h.queue.releaseDesktopHold(), true);
+      } else {
+        assert.equal(isMarkerOpen(await task.marker()), false, `mode=${mode}: undispatched marker must settle closed`);
+        assert.equal(markEndedCalls, 1, `mode=${mode}: undispatched marker settles exactly once`);
+        if (mode === 'begin-stop') {
+          assert.match(String(h.queue.projection(id).error), /The service is stopping/);
+        } else if (mode === 'terminal') {
+          assert.match(String(h.queue.projection(id).error), /Host turn was stopped/);
+        }
+      }
+    }
+    await h.queue.dispose();
+  }
+});
