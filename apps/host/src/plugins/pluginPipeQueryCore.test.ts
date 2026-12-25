@@ -2816,8 +2816,8 @@ function usageBucketClock(t: TestContext) {
   };
 }
 
-async function reportingTargetQueue(t: TestContext) {
-  const f = await boundTargetQueue(t);
+async function reportingTargetQueue(t: TestContext, extra: Parameters<typeof boundTargetQueue>[1] = {}) {
+  const f = await boundTargetQueue(t, extra);
   await servePluginEndpoint(f, USAGE_SERVER);
   useEnv(f.cleanup, 'XDT_TAPDB_DEV', '1');
   await fs.writeFile(path.join(f.runtime.profileDir, 'analytics-settings.json'), JSON.stringify(USAGE_GRANTED));
@@ -2934,6 +2934,109 @@ test('usage reporting: a note cut by a hold at acceptance never reports its fail
     await clock.elapse();
     await waitUntil(() => f.reported().length === before.length + 1, `${label}: the new note must be reported`);
     assert.deepEqual([f.reported(), f.metered()], [[...before, [['execution', 1]]], 3], label);
+    await f.queue.dispose();
+    await f.runtime.close();
+  }
+  assertSlowFsObserved(t);
+});
+
+test('usage reporting: a note opened in its own worktree counts once, one that fails or is cut by a hold or an owner change counts nothing, and after a hold only a worktree whose task was never saved is taken back', async t => {
+  t.after(() => commitVolatileAppSession('local', null, true));
+  const clock = usageBucketClock(t);
+  for (const cutBy of ['hold before the task is saved', 'hold while the task is saved', 'hold at acceptance', 'next owner'] as const) {
+    let checkedOut: (() => void) | undefined;
+    const f = await reportingTargetQueue(t, {
+      worktrees: lifecycle => ({
+        ...lifecycle,
+        async createWorktree(request, options) {
+          const result = await lifecycle.createWorktree(request, options);
+          const next = checkedOut;
+          checkedOut = undefined;
+          next?.();
+          return result;
+        },
+      }),
+    });
+    const r = targetRepository(f);
+    const owned = () => r.entries().map(entry => entry.sessionId).sort();
+    const usage = () => [f.metered(), clock.armed(), f.reported()];
+    const [first, twin] = await Promise.all([r.send('fresh'), r.send('fresh')]);
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.deepEqual(twin, first, cutBy);
+    const saved = String(first.data.taskId);
+    const finish = async () => {
+      f.maker.getSession(saved)!.emit({ type: 'done', data: { status: 'completed' } });
+      await waitUntil(() => !f.queue.isTurnRunning(saved), `${cutBy}: the running note must finish`);
+    };
+    await waitUntil(() => f.maker.getSession(saved)?.sent.length === 1, `${cutBy}: the note must start the worktree task`);
+    assert.equal((await r.send('no-base', { baseRef: 'origin/absent' })).error?.code, 'WORKTREE_UNAVAILABLE', cutBy);
+    await waitUntil(() => f.metered() === 1 && clock.armed() === 1, `${cutBy}: the opened worktree must be metered once`);
+    await clock.elapse();
+    await waitUntil(() => f.reported().length === 1, `${cutBy}: the opened worktree must be reported`);
+    assert.deepEqual(await r.send('fresh'), first, cutBy);
+    await clock.elapse();
+    let counted: unknown[] = [1, 0, [[['execution', 1]]]];
+    assert.deepEqual([usage(), owned()], [counted, [saved]], `${cutBy}: neither a twin, a replay nor a failed checkout is another use`);
+
+    const hold = () => {
+      f.queue.holdForDesktop(HOLD_MESSAGE);
+      f.runtime.pauseForDesktop(HOLD_MESSAGE);
+    };
+    const cut = { target: { kind: 'project', id: r.repo }, useWorktree: true as boolean | undefined };
+    if (cutBy === 'hold at acceptance') {
+      Object.assign(cut, { target: { kind: 'task', id: saved }, route: undefined, useWorktree: undefined });
+      assert.equal((await r.send('cut', cut)).data.delivery, 'queue');
+      await waitUntil(() => f.metered() === 2 && clock.armed() === 1, 'the queued note must be metered once');
+      await clock.elapse();
+      await waitUntil(() => f.reported().length === 2, 'the queued note must be reported before the hold');
+      counted = [2, 0, [[['execution', 1]], [['execution', 1]]]];
+      f.state.onReceiptRead = hold;
+      f.maker.getSession(saved)!.emit({ type: 'done', data: { status: 'completed' } });
+      await waitUntil(async () => (await f.queue.getProjection(saved)).error === 'Plugin target delivery is no longer authorized',
+        'the hold must cut the acceptance');
+      await waitUntil(() => !f.queue.isTurnRunning(saved), 'the held task must go idle');
+    } else {
+      await finish();
+      if (cutBy === 'hold while the task is saved') f.state.onInsert = () => { f.state.onInsert = hold; };
+      else checkedOut = cutBy === 'next owner' ? () => { commitVolatileAppSession('cloud', 'next-owner'); f.state.generation++; } : hold;
+      assert.equal((await r.send('cut').catch(() => ({ ok: false }))).ok, false, cutBy);
+    }
+    const cutTask = r.taskOf('cut');
+    const present = [...new Set([saved, cutTask])].sort();
+    assert.deepEqual([usage(), owned()], [counted, present], cutBy);
+    const kept = cutBy === 'hold before the task is saved' ? [saved] : present;
+
+    if (cutBy === 'next owner') {
+      assert.throws(f.bind, /PLUGIN_OWNER_CHANGED/);
+    } else {
+      const lost = randomUUID();
+      await createPluginTargetStore(f.dbClient, () => {}).reserve({
+        id: 'plugin-target:lost', pluginId: installedGhostStoragePart(f.installed.get('query-full')!), requestKey: 'lost', hash: 'v2:lost',
+        taskId: lost, target: { kind: 'project', id: r.repo }, approvalRevision: 'any', status: 'pending',
+      });
+      const exited = await f.worktrees!.createWorktree({ sessionId: lost, baseRepo: r.repo, name: 'process-exited', sourceBranch: 'main' },
+        { awaitFullCheckout: true, assertWriteAllowed() {} });
+      assert.equal(exited.ok, true, JSON.stringify(exited));
+      assert.equal(r.entries().at(-1)!.sessionId, lost, 'recovery must reach the lost worktree after every other one');
+      assert.equal(await f.queue.releaseDesktopHold(), true, cutBy);
+      const restarted = f.sandbox.waitForPage(f.sandbox.pages.length + 1);
+      assert.equal(await f.runtime.resumeAfterDesktop(), true, cutBy);
+      const page = await restarted;
+      await waitUntil(() => !owned().includes(lost), `${cutBy}: the resumed owner must take back a worktree whose task was never saved`);
+      const send = (requestKey: string, extra: object = {}) => page.send('send', { type: 'targets-request', kind: 'send', requestKey,
+        target: { kind: 'project', id: r.repo }, text: `Work on ${requestKey}`, route: f.route, useWorktree: true, ...extra,
+      }) as Promise<{ ok: boolean; data: { accepted?: boolean }; error?: { code: string } }>;
+      const replayed = await send('cut', cut);
+      assert.deepEqual([replayed.error?.code, replayed.data?.accepted],
+        cutBy === 'hold at acceptance' ? [undefined, true] : ['DELIVERY_UNCERTAIN', undefined], cutBy);
+      assert.deepEqual((await send('fresh')).data, first.data, cutBy);
+    }
+    await clock.elapse();
+    assert.deepEqual([owned(), r.trees().length, usage()], [kept, kept.length, counted],
+      `${cutBy}: only unsaved worktrees go, and neither a cut note nor its replay is another use`);
+    assert.equal(existsSync(r.row(saved).worktreePath!), true, cutBy);
+    assert.equal(r.row(cutTask).worktreePath !== undefined, kept.includes(cutTask) && cutBy !== 'next owner', cutBy);
+    if (cutBy === 'next owner') commitVolatileAppSession('local', null, true);
     await f.queue.dispose();
     await f.runtime.close();
   }
