@@ -1,10 +1,11 @@
+import * as groupStore from '../../scheduler-host/cindyGroupDeliveryStore';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 
 import * as schema from '../schema.js';
@@ -68,6 +69,27 @@ function idleActivity(sessionId: string, overrides: Partial<SessionActivitySnaps
 }
 
 describe('projectTaskInboxView', () => {
+  it('uses one group delivery snapshot for a page and keeps a typed sentinel visible', async () => {
+    const delivery = vi.spyOn(groupStore, 'readGroupRunDeliveries').mockReturnValue(id =>
+      id.startsWith('quiet-') ? { text: 'SILENT' } : undefined);
+    try {
+      const rows = [
+        makeRow('group-a', { listPreview: 'NO_REPLY', scheduledPreviewRun: 'quiet-a' }),
+        makeRow('group-b', { listPreview: 'NO_REPLY', scheduledPreviewRun: 'quiet-b' }),
+        makeRow('typed', { listPreview: 'NO_REPLY' }),
+      ];
+      const deps = { now: () => NOW, readActivity: async (id: string) => idleActivity(id) };
+      const page = await projectTaskInboxView(rows, { view: 'all' }, deps);
+      expect(page.tasks.map(task => [task.id, task.preview]).sort())
+        .toEqual([['group-a', undefined], ['group-b', undefined], ['typed', 'NO_REPLY']]);
+      expect(delivery).toHaveBeenCalledTimes(1);
+      await projectTaskInboxView([rows[2]], { view: 'all' }, deps);
+      expect(delivery).toHaveBeenCalledTimes(1);
+    } finally {
+      delivery.mockRestore();
+    }
+  });
+
   it('uses the latest live or saved activity for both time filters and task ordering', async () => {
     const rows = [
       makeRow('live'),
@@ -217,9 +239,13 @@ describe('projectTaskInboxView', () => {
     expect(topIds.slice(2)).toEqual(['canonical-unread', 'running-task']);
   });
 
-  it('keeps a quiet in-flight turn working and excludes a settled silent turn', async () => {
+  it('keeps a quiet in-flight turn working and preserves only prior deliveries on silent completion', async () => {
     const res = await projectTaskInboxView(
-      [makeRow('quiet-in-flight'), makeRow('silent-turn')],
+      [
+        makeRow('quiet-in-flight'),
+        makeRow('silent-turn', { userSendAt: null, lastActivityAt: null }),
+        makeRow('silent-after-delivery', { lastTurnEndedAt: NOW }),
+      ],
       { view: 'all' },
       {
         now: () => NOW,
@@ -231,7 +257,31 @@ describe('projectTaskInboxView', () => {
     const sections = new Map(res.tasks.map((task) => [task.id, task.section]));
     expect(sections.get('quiet-in-flight')).toBe('working');
     expect(sections.get('silent-turn')).toBeNull();
-    expect(res.counts).toMatchObject({ inbox: 0, working: 1 });
+    expect(sections.get('silent-after-delivery')).toBe('inbox');
+    expect(res.counts).toMatchObject({ inbox: 1, working: 1 });
+  });
+
+  it('keeps a settled silent turn out of Pending from the persisted policy after live activity is lost', async () => {
+    const res = await projectTaskInboxView(
+      [
+        makeRow('silent-after-restart', { lastTurnInboxPolicy: 'silent', userSendAt: null, lastActivityAt: null }),
+        makeRow('delivery-after-restart', { lastTurnInboxPolicy: 'silent', lastTurnEndedAt: NOW }),
+        makeRow('silent-then-notify', { lastTurnInboxPolicy: 'silent', userSendAt: null, lastActivityAt: null }),
+        makeRow('ordinary', { lastTurnInboxPolicy: null }),
+      ],
+      { view: 'all' },
+      {
+        now: () => NOW,
+        readActivity: async (id) => idleActivity(id, id === 'silent-then-notify'
+          ? { phase: 'completed', attention: true, turnInboxPolicy: 'notify' }
+          : {}),
+      },
+    );
+    const sections = new Map(res.tasks.map((task) => [task.id, task.section]));
+    expect(sections.get('silent-after-restart')).toBeNull();
+    expect(sections.get('delivery-after-restart')).toBe('inbox');
+    expect(sections.get('silent-then-notify')).toBe('inbox');
+    expect(sections.get('ordinary')).toBe('inbox');
   });
 
   it('surfaces a teammate routine in inbox when filtered by teammateId', async () => {
@@ -414,6 +464,14 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
     insertSession.run('user-other', 'User own task', 'active', 'desktop', 'project', '/repo/other', '/repo/other', null, H1, H1, H2, H1,
       JSON.stringify({ kind: 'session', sessionId: 'cindy-main' }));
     insertSession.run('collab-1', 'Collaboration', 'active', 'desktop', 'dialogue', null, null, null, H1, H1, H2, H1, null);
+    insertSession.run('remote-worker-active', 'Remote Worker entity', 'active', 'desktop', 'project', '/repo/app', '/repo/app', null, H1, H1, H2, H1, originLocal);
+    insertSession.run('remote-worker-archived', 'Archived remote Worker entity', 'archived', 'desktop', 'project', '/repo/app', '/repo/app', H1, H1, H1, H2, H1, originLocal);
+    raw.prepare('UPDATE sessions SET orca_remote_lead = ? WHERE id IN (?, ?)').run(
+      JSON.stringify({ leadDeviceId: 'exec-peer', leadSessionId: 'lead', workerLabel: 'developer' }),
+      'remote-worker-active',
+      'remote-worker-archived',
+    );
+
 
     raw
       .prepare(`INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, archived_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
@@ -495,6 +553,7 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
     expect(byId.get('dispatched-1')?.ownerBotId).toBe('bot-cindy');
     expect(byId.get('resp-1')?.ownerBotId).toBe('bot-cindy');
     expect(byId.get('delegated-1')?.ownerBotId).toBe('bot-cindy');
+    expect(byId.has('remote-worker-active')).toBe(false);
     expect(globalAll.counts.archived).toBe(1);
 
     const remoteView = (filters: { teammateId?: string; originSessionId?: string } = {}) =>
@@ -528,4 +587,23 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
     expect(remoteById.get('collab-1')).not.toHaveProperty('companion');
     expect(remoteById.get('dispatched-1')).not.toHaveProperty('ownerBotId');
   });
+});
+
+it('holds an unread result in Working until its next automatic run and releases failures at once', async () => {
+  const delivered = Date.parse('2026-12-23T03:00:00.000Z');
+  const rows = ['soon', 'tomorrow', 'failed'].map((id) => makeRow(id, {
+    lastActivityAt: delivered, inboxHandledAt: null, ...(id === 'failed' ? { terminalErrorAt: delivered } : {}),
+  }));
+  const soon = [{ nextFireAt: delivered + 300_000 }];
+  const sections = async (now: number) => {
+    const res = await projectTaskInboxView(rows, { view: 'all' }, {
+      now: () => now,
+      readActivity: async (id) => idleActivity(id, id === 'failed' ? {} : { phase: 'completed', attention: true }),
+      followingSessionIds: new Set(rows.map((row) => row.id)),
+      autoRunTimings: new Map([['soon', soon], ['failed', soon], ['tomorrow', [{ nextFireAt: delivered + 86_400_000 }]]]),
+    });
+    return Object.fromEntries(res.tasks.map((task) => [task.id, task.section]));
+  };
+  expect(await sections(delivered)).toEqual({ soon: 'working', tomorrow: 'inbox', failed: 'inbox' });
+  expect(await sections(delivered + 360_000)).toEqual({ soon: 'inbox', tomorrow: 'inbox', failed: 'inbox' });
 });

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2026-12-11T22:00:00.000Z",
+  "updatedAt": "2026-12-22T00:20:00.000Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -187,6 +187,44 @@
           "contextWindow": 272000
         }
       }
+    },
+    {
+      "id": "anthropic/claude-opus-5-6",
+      "name": "Opus 5.6",
+      "status": "active",
+      "sortOrder": -2,
+      "routes": [
+        {
+          "providerId": "anthropic",
+          "modelId": "claude-opus-5-6",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ],
+      "nativeApi": "anthropic-messages",
+      "modelRef": "anthropic/claude-opus-5-6"
+    },
+    {
+      "id": "anthropic/claude-sonnet-5-6",
+      "name": "Sonnet 5.6",
+      "status": "active",
+      "sortOrder": 6,
+      "routes": [
+        {
+          "providerId": "anthropic",
+          "modelId": "claude-sonnet-5-6",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ],
+      "nativeApi": "anthropic-messages",
+      "modelRef": "anthropic/claude-sonnet-5-6"
     },
     {
       "id": "anthropic/claude-opus-5-5",
@@ -477,7 +515,7 @@
               "xhigh",
               "max"
             ],
-            "defaultEffort": "medium"
+            "defaultEffort": "high"
           },
           "referencePriceGroup": "global"
         }
@@ -523,7 +561,7 @@
               "xhigh",
               "max"
             ],
-            "defaultEffort": "medium"
+            "defaultEffort": "high"
           }
         }
       ],
@@ -855,7 +893,8 @@
             "max"
           ]
         }
-      }
+      },
+      "sortOrder": 10
     },
     {
       "id": "openai/gpt-6.2-astra",
@@ -899,7 +938,8 @@
             "max"
           ]
         }
-      }
+      },
+      "sortOrder": 11
     },
     {
       "id": "openai/gpt-6-astra",
@@ -936,7 +976,8 @@
         }
       ],
       "nativeApi": "openai-responses",
-      "modelRef": "openai/gpt-6-astra"
+      "modelRef": "openai/gpt-6-astra",
+      "sortOrder": 12
     },
     {
       "id": "anthropic/claude-fable-5-2",
@@ -2304,7 +2345,7 @@
               "high",
               "max"
             ],
-            "defaultEffort": "medium"
+            "defaultEffort": "high"
           },
           "referencePriceGroup": "global"
         }
@@ -2315,7 +2356,7 @@
     {
       "id": "deepseek/deepseek-v4-pro",
       "name": "DeepSeek V4 Pro",
-      "sortOrder": 45,
+      "sortOrder": 43,
       "routes": [
         {
           "providerId": "deepseek",
@@ -2773,6 +2814,54 @@
       "modelRef": "moonshotai/kimi-k3"
     },
     {
+      "id": "moonshot-kimi-code/k3.2-flash",
+      "name": "Kimi K3.2 Flash",
+      "sortOrder": 38,
+      "routes": [
+        {
+          "providerId": "moonshot-kimi-code",
+          "modelId": "k3.2-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "defaults": {
+            "contextWindow": 1048576
+          },
+          "interfaces": [
+            {
+              "profileId": "moonshot-kimi-code-anthropic-messages"
+            },
+            {
+              "profileId": "moonshot-kimi-code-openai-completions"
+            },
+            {
+              "profileId": "moonshot-kimi-code-openai-responses"
+            }
+          ],
+          "preferredInterfaces": {
+            "claude-code": [
+              "moonshot-kimi-code-anthropic-messages"
+            ],
+            "codex": [
+              "moonshot-kimi-code-openai-responses",
+              "moonshot-kimi-code-openai-completions"
+            ],
+            "pi": [
+              "moonshot-kimi-code-anthropic-messages"
+            ]
+          }
+        }
+      ],
+      "nativeApi": "anthropic-messages",
+      "modelRef": "moonshotai/kimi-k3.2-flash",
+      "nativeApis": [
+        "anthropic-messages",
+        "openai-responses",
+        "openai-completions"
+      ]
+    },
+    {
       "id": "moonshotai/kimi-k3.1-pro",
       "name": "Kimi K3.1 Pro",
       "sortOrder": 39,
@@ -2947,7 +3036,35 @@
         }
       ],
       "nativeApi": "anthropic-messages",
-      "modelRef": "minimax/minimax-m4"
+      "modelRef": "minimax/minimax-m4",
+      "sortOrder": 108
+    },
+    {
+      "id": "minimax/minimax-m4-highspeed",
+      "name": "MiniMax M4 Highspeed",
+      "sortOrder": 109,
+      "routes": [
+        {
+          "providerId": "minimax-cn",
+          "modelId": "MiniMax-M4-Highspeed",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "cn"
+        },
+        {
+          "providerId": "minimax-global",
+          "modelId": "MiniMax-M4-Highspeed",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ],
+      "nativeApi": "anthropic-messages",
+      "modelRef": "minimax/minimax-m4-highspeed"
     },
     {
       "id": "minimax/minimax-m3.1-flash",
@@ -3935,7 +4052,8 @@
           ],
           "referencePriceGroup": "cn"
         }
-      ]
+      ],
+      "sortOrder": 43
     },
     {
       "id": "zhipu-glm-cn/glm-5.1",
@@ -4020,7 +4138,8 @@
           ],
           "referencePriceGroup": "cn"
         }
-      ]
+      ],
+      "sortOrder": 108
     },
     {
       "id": "zhipu-glm-global/glm-5.3",
@@ -4037,7 +4156,8 @@
           ],
           "referencePriceGroup": "global"
         }
-      ]
+      ],
+      "sortOrder": 43
     },
     {
       "id": "zhipu-glm-global/glm-5.2",
@@ -4369,7 +4489,8 @@
         }
       ],
       "nativeApi": "google-generative-ai",
-      "modelRef": "google/gemini-4-neon"
+      "modelRef": "google/gemini-4-neon",
+      "sortOrder": 40
     },
     {
       "id": "google-gemini-api/gemini-4-carbon",
@@ -4424,6 +4545,24 @@
       ],
       "nativeApi": "google-generative-ai",
       "modelRef": "google/gemini-4-hydrogen"
+    },
+    {
+      "id": "google-gemini-api/gemini-helium",
+      "name": "Gemini Helium",
+      "status": "active",
+      "routes": [
+        {
+          "providerId": "google-gemini-api",
+          "modelId": "gemini-helium",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ],
+      "nativeApi": "google-generative-ai",
+      "modelRef": "google/gemini-helium"
     },
     {
       "id": "google-gemini-api/gemini-3.8-flash",
@@ -10457,7 +10596,8 @@
             }
           ]
         }
-      ]
+      ],
+      "sortOrder": 108
     },
     {
       "id": "aliyun-model-studio-global/qwen3.8-max-0902",
@@ -15791,7 +15931,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "contextWindow": 1050000,
         "maxOutputTokens": 128000,
@@ -15920,7 +16060,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "contextWindow": 1050000,
         "maxOutputTokens": 128000,
@@ -16051,7 +16191,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "description": "OpenAI GPT-6.1 Terra for visual reasoning, computer use and natural writing",
         "mode": "chat",
@@ -16166,7 +16306,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true
       },
       "referencePriceGroups": [
@@ -16254,7 +16394,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true
       },
       "referencePriceGroups": [
@@ -16326,6 +16466,140 @@
       ]
     },
     {
+      "id": "anthropic/claude-opus-5-6",
+      "aliases": [
+        "claude-opus-5-6"
+      ],
+      "defaults": {
+        "name": "Opus 5.6",
+        "description": "Claude Opus 5.6 for long-running agentic coding and knowledge work",
+        "group": "anthropic",
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "high",
+        "supportsImageInput": true,
+        "mode": "chat",
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "officialDocs": "https://platform.claude.com/docs/en/models/opus-5-6/overview"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 4,
+              "outputPerMtok": 20,
+              "cacheReadPerMtok": 0.2,
+              "cacheWritePerMtok": 5,
+              "cacheWrite1hPerMtok": 8,
+              "effectiveFrom": "2026-12-21",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+                "verifiedAt": "2026-12-22"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "batch",
+              "inputPerMtok": 2,
+              "outputPerMtok": 10,
+              "effectiveFrom": "2026-12-21",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+                "verifiedAt": "2026-12-22"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "anthropic/claude-sonnet-5-6",
+      "aliases": [
+        "claude-sonnet-5-6"
+      ],
+      "defaults": {
+        "name": "Sonnet 5.6",
+        "description": "Claude Sonnet 5.6 — the best combination of speed and intelligence",
+        "group": "anthropic",
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "high",
+        "supportsImageInput": true,
+        "mode": "chat",
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "officialDocs": "https://platform.claude.com/docs/en/models/sonnet-5-6/overview"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 10,
+              "cacheReadPerMtok": 0.1,
+              "cacheWritePerMtok": 2.5,
+              "cacheWrite1hPerMtok": 4,
+              "effectiveFrom": "2026-12-21",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+                "verifiedAt": "2026-12-22"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "batch",
+              "inputPerMtok": 1,
+              "outputPerMtok": 5,
+              "effectiveFrom": "2026-12-21",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+                "verifiedAt": "2026-12-22"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "anthropic/claude-opus-5-5",
       "aliases": [
         "claude-opus-5-5"
@@ -16342,7 +16616,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true
       },
       "referencePriceGroups": [
@@ -16415,7 +16689,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true
       },
       "referencePriceGroups": [
@@ -16459,7 +16733,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true
       },
       "referencePriceGroups": [
@@ -16539,7 +16813,7 @@
       ],
       "defaults": {
         "maxOutputTokens": 128000,
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "name": "GPT-5.6-Sol",
         "efforts": [
           "low",
@@ -16668,7 +16942,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -16787,7 +17061,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -16906,7 +17180,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -16961,7 +17235,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17016,7 +17290,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17055,7 +17329,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17107,7 +17381,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17232,7 +17506,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -17361,7 +17635,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -17491,7 +17765,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17611,7 +17885,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true
       },
       "referencePriceGroups": [
@@ -17682,7 +17956,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17740,7 +18014,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17797,7 +18071,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17943,7 +18217,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18016,7 +18290,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18089,7 +18363,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18146,7 +18420,7 @@
           "high",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18202,7 +18476,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18261,7 +18535,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18318,7 +18592,7 @@
           "high",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18606,7 +18880,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18657,7 +18931,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18708,7 +18982,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18806,7 +19080,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18950,7 +19224,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -19050,7 +19324,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -19169,7 +19443,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -19429,6 +19703,85 @@
       ]
     },
     {
+      "id": "google/gemini-helium",
+      "aliases": [
+        "gemini-helium"
+      ],
+      "defaults": {
+        "name": "Gemini Helium",
+        "description": "Google Gemini Helium — speed- and cost-efficient Gemini model for high-volume workloads, parallel subagents and everyday coding and agentic tasks",
+        "group": "google",
+        "contextWindow": 1048576,
+        "maxOutputTokens": 65536,
+        "efforts": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "defaultEffort": "high",
+        "supportsImageInput": true,
+        "mode": "chat",
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "officialDocs": "https://ai.google.dev/gemini-api/docs/models/gemini-helium"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.5,
+              "outputPerMtok": 7.5,
+              "cacheReadPerMtok": 0.075,
+              "effectiveFrom": "2026-12-18",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ai.google.dev/gemini-api/docs/pricing",
+                "verifiedAt": "2026-12-20"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "batch",
+              "inputPerMtok": 0.75,
+              "outputPerMtok": 3.75,
+              "cacheReadPerMtok": 0.0375,
+              "effectiveFrom": "2026-12-18",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ai.google.dev/gemini-api/docs/pricing",
+                "verifiedAt": "2026-12-20"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "priority",
+              "inputPerMtok": 2.7,
+              "outputPerMtok": 13.5,
+              "cacheReadPerMtok": 0.135,
+              "effectiveFrom": "2026-12-18",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ai.google.dev/gemini-api/docs/pricing",
+                "verifiedAt": "2026-12-20"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "google/gemini-3.7-flash",
       "aliases": [
         "gemini-3.7-flash"
@@ -19444,7 +19797,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -19509,7 +19862,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -19629,7 +19982,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -19679,7 +20032,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -19802,7 +20155,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -19880,7 +20233,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -19958,7 +20311,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -20034,7 +20387,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "description": "Google Gemini 2.5 Pro — thinking model for complex reasoning (deprecated; migrates to Gemini 3.8 Flash)",
         "supportsImageInput": true,
         "mode": "chat",
@@ -20163,7 +20516,7 @@
           "high"
         ],
         "maxOutputTokens": 65536,
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "officialDocs": "https://ai.google.dev/gemini-api/docs/models/gemini-2.5-flash",
         "mode": "chat",
@@ -20241,7 +20594,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "description": "Google Gemini 2.5 Flash-Lite — high-throughput lightweight multimodal model",
         "maxOutputTokens": 65536,
         "supportsImageInput": true,
@@ -20318,7 +20671,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       }
     },
     {
@@ -20335,7 +20688,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -21008,7 +21361,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -21932,7 +22285,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       }
     },
     {
@@ -21947,7 +22300,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       }
     },
     {
@@ -21993,7 +22346,7 @@
           "high",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -22170,6 +22523,37 @@
           ]
         }
       ]
+    },
+    {
+      "id": "moonshotai/kimi-k3.2-flash",
+      "aliases": [
+        "kimi-k3.2-flash",
+        "k3.2-flash"
+      ],
+      "defaults": {
+        "name": "Kimi K3.2 Flash",
+        "group": "china",
+        "contextWindow": 1048576,
+        "maxOutputTokens": 1048576,
+        "supportsImageInput": true,
+        "modalities": {
+          "input": [
+            "text",
+            "image",
+            "video"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "efforts": [
+          "low",
+          "high",
+          "max"
+        ],
+        "defaultEffort": "high",
+        "officialDocs": "https://www.kimi.com/code/docs/en/kimi-code/models.html"
+      }
     },
     {
       "id": "moonshotai/kimi-k3.1-pro",
@@ -22357,6 +22741,65 @@
       ]
     },
     {
+      "id": "minimax/minimax-m4-highspeed",
+      "aliases": [
+        "MiniMax-M4-Highspeed"
+      ],
+      "defaults": {
+        "name": "MiniMax M4 Highspeed",
+        "group": "china",
+        "contextWindow": 1000000,
+        "supportsImageInput": true,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "max",
+        "officialDocs": "https://platform.minimax.io/docs/api-reference/text-anthropic-api"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "cn",
+          "prices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 10,
+              "outputPerMtok": 40,
+              "cacheReadPerMtok": 0.6,
+              "effectiveFrom": "2026-12-16",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.minimaxi.com/docs/pricing/overview",
+                "verifiedAt": "2026-12-16"
+              }
+            }
+          ]
+        },
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.6,
+              "outputPerMtok": 6.2,
+              "cacheReadPerMtok": 0.1,
+              "effectiveFrom": "2026-12-16",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.minimax.io/docs/pricing/overview",
+                "verifiedAt": "2026-12-16"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "minimax/minimax-m3.1-flash",
       "aliases": [
         "MiniMax-M3.1-Flash"
@@ -22373,7 +22816,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "officialDocs": "https://platform.minimax.io/docs/api-reference/text-anthropic-api"
       },
       "referencePriceGroups": [
@@ -23014,6 +23457,60 @@
       ]
     },
     {
+      "id": "xiaomi/mimo-v2.5-tts",
+      "aliases": [
+        "mimo-v2.5-tts"
+      ],
+      "defaults": {
+        "name": "MiMo V2.5 TTS",
+        "mode": "audio_speech",
+        "modalities": {
+          "input": [
+            "text"
+          ],
+          "output": [
+            "audio"
+          ]
+        }
+      }
+    },
+    {
+      "id": "xiaomi/mimo-v2.5-tts-voiceclone",
+      "aliases": [
+        "mimo-v2.5-tts-voiceclone"
+      ],
+      "defaults": {
+        "name": "MiMo V2.5 TTS VoiceClone",
+        "mode": "audio_speech",
+        "modalities": {
+          "input": [
+            "text"
+          ],
+          "output": [
+            "audio"
+          ]
+        }
+      }
+    },
+    {
+      "id": "xiaomi/mimo-v2.5-tts-voicedesign",
+      "aliases": [
+        "mimo-v2.5-tts-voicedesign"
+      ],
+      "defaults": {
+        "name": "MiMo V2.5 TTS VoiceDesign",
+        "mode": "audio_speech",
+        "modalities": {
+          "input": [
+            "text"
+          ],
+          "output": [
+            "audio"
+          ]
+        }
+      }
+    },
+    {
       "id": "meta/muse-spark-1.3",
       "aliases": [
         "muse-spark-1.3"
@@ -23057,7 +23554,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "contextWindow": 1048576,
         "mode": "chat",
@@ -23119,7 +23616,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "contextWindow": 1048576,
         "maxOutputTokens": 524288
@@ -23161,7 +23658,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "contextWindow": 1048576,
         "maxOutputTokens": 524288,
@@ -23214,7 +23711,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -25418,6 +25915,7 @@
         "chat-image-v1"
       ],
       "modelIds": [
+        "k3.2-flash",
         "k3.1-pro",
         "k3.1-pro-highspeed",
         "k3",
@@ -26212,6 +26710,8 @@
         "pi"
       ],
       "modelIds": [
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
         "claude-fable-5-2",
         "claude-fable-5-1",
         "claude-fable-5",
@@ -26401,7 +26901,8 @@
       ],
       "modelIds": [
         "amazon-ergo-1.0",
-        "deepseek-v4.1-flash-ultra-fast"
+        "deepseek-v4.1-flash-ultra-fast",
+        "deepseek-v4.1-flash-fast"
       ]
     },
     {
@@ -26421,7 +26922,8 @@
       ],
       "modelIds": [
         "tinsel-alpha-free",
-        "subq-savant-1.4-free"
+        "subq-savant-1.4-free",
+        "gpt-6.3-astra"
       ]
     },
     {
@@ -26442,7 +26944,8 @@
       "modelIds": [
         "glm-5.4",
         "minimax-m4",
-        "beam-contributor"
+        "beam-contributor",
+        "deepseek-v4.1-flash-fast"
       ]
     },
     {
@@ -26997,5 +27500,564 @@
       "modelIdPrefix": "glm-",
       "agent": "claude-code"
     }
-  ]
+  ],
+  "modelIdentity": {
+    "families": [
+      {
+        "id": "anthropic",
+        "label": "Anthropic",
+        "vendors": [
+          "anthropic",
+          "anthropic-claude"
+        ],
+        "groups": [
+          "anthropic",
+          "claude"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])(claude|opus|sonnet|haiku|fable|mythos)(?:$|[/._\\s-])"
+        ]
+      },
+      {
+        "id": "openai",
+        "label": "OpenAI",
+        "vendors": [
+          "openai",
+          "openai-codex",
+          "chatgpt",
+          "codex"
+        ],
+        "groups": [
+          "openai",
+          "gpt",
+          "gpt-budget"
+        ],
+        "patterns": [
+          "^codex-",
+          "(?:^|[/._\\s-])(gpt|chatgpt|codex|o\\d{1,2}(?:-mini|-pro)?|text-embedding)(?:$|[/._\\s-])"
+        ]
+      },
+      {
+        "id": "google",
+        "label": "Google",
+        "vendors": [
+          "google",
+          "gemini"
+        ],
+        "groups": [
+          "google",
+          "gemini",
+          "vertex",
+          "vertexai"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])(gemini|gemma|antigravity|lyria|deep-research)(?:$|[/._\\s-])"
+        ]
+      },
+      {
+        "id": "deepseek",
+        "label": "DeepSeek",
+        "vendors": [
+          "deepseek",
+          "deepseek-ai"
+        ],
+        "groups": [
+          "deepseek"
+        ],
+        "patterns": [
+          "deepseek"
+        ]
+      },
+      {
+        "id": "xai",
+        "label": "xAI",
+        "vendors": [
+          "xai",
+          "x-ai",
+          "x-ai-grok",
+          "spacexai"
+        ],
+        "groups": [
+          "xai",
+          "grok"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])grok(?:$|[/._\\s-])"
+        ]
+      },
+      {
+        "id": "qwen",
+        "label": "Qwen",
+        "vendors": [
+          "qwen",
+          "alibaba"
+        ],
+        "groups": [
+          "qwen",
+          "dashscope",
+          "bailian"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])qwen"
+        ]
+      },
+      {
+        "id": "glm",
+        "label": "GLM",
+        "vendors": [
+          "z-ai",
+          "zai",
+          "zai-org",
+          "zhipu",
+          "thudm"
+        ],
+        "groups": [
+          "glm",
+          "bigmodel"
+        ],
+        "patterns": [
+          "^zhipu",
+          "(?:^|[/._\\s-])glm(?:$|[/._\\s-])"
+        ]
+      },
+      {
+        "id": "minimax",
+        "label": "MiniMax",
+        "vendors": [
+          "minimax",
+          "minimaxai"
+        ],
+        "groups": [
+          "minimax"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])x?minimax(?:$|[/._\\s-]|m\\d)"
+        ]
+      },
+      {
+        "id": "kimi",
+        "label": "Kimi",
+        "vendors": [
+          "moonshot",
+          "moonshotai",
+          "moonshot-kimi",
+          "kimi"
+        ],
+        "groups": [
+          "kimi"
+        ],
+        "patterns": [
+          "^moonshot-kimi",
+          "(?:^|[/._\\s-])(kimi|k2(?:\\.\\d+)?|k3(?:\\.\\d+)?)(?:$|[/._\\s-])"
+        ]
+      },
+      {
+        "id": "seed",
+        "label": "Seed",
+        "vendors": [
+          "bytedance-seed",
+          "bytedance"
+        ],
+        "groups": [
+          "seed",
+          "volcengine",
+          "doubao"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])(doubao|seed-\\d|ark-code|seedream|seedance)"
+        ]
+      },
+      {
+        "id": "hunyuan",
+        "label": "Hunyuan",
+        "vendors": [
+          "tencent"
+        ],
+        "groups": [
+          "hunyuan"
+        ],
+        "patterns": [
+          "hunyuan",
+          "(?:^|[/._\\s-])(hy[34]|tc-code)(?:$|[/._\\s-])",
+          "(?:^|[/._\\s-])hy-?mt\\d"
+        ]
+      },
+      {
+        "id": "mimo",
+        "label": "MiMo",
+        "vendors": [
+          "xiaomi",
+          "xiaomimimo"
+        ],
+        "groups": [
+          "mimo"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])mimo(?:$|[/._\\s-])"
+        ]
+      },
+      {
+        "id": "nvidia",
+        "label": "NVIDIA",
+        "vendors": [
+          "nvidia"
+        ],
+        "groups": [
+          "nvidia"
+        ],
+        "patterns": [
+          "nemotron"
+        ]
+      },
+      {
+        "id": "meta",
+        "label": "Meta",
+        "vendors": [
+          "meta",
+          "meta-llama",
+          "meta-models"
+        ],
+        "groups": [
+          "meta"
+        ],
+        "patterns": [
+          "(?:^|[._/])meta\\.llama[34](?:$|[-._/\\s])",
+          "(?:^|[/._\\s-])(llama|muse)(?:$|[/._\\s-])"
+        ]
+      },
+      {
+        "id": "mistral",
+        "label": "Mistral",
+        "vendors": [
+          "mistral",
+          "mistralai"
+        ],
+        "groups": [
+          "mistral"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])(mistral|mixtral|codestral|devstral|pixtral|magistral)(?:$|[/._\\s-])"
+        ]
+      },
+      {
+        "id": "amazon",
+        "label": "Amazon",
+        "vendors": [
+          "amazon"
+        ],
+        "groups": [
+          "amazon"
+        ],
+        "patterns": [
+          "(?:^|[._/])amazon\\.nova(?:$|[-._/\\s])",
+          "(?:^|[/._\\s-])(?:nova-(?:micro|lite|pro|premier|2)|amazon-ergo)(?:$|[/._\\s-])"
+        ]
+      },
+      {
+        "id": "cohere",
+        "label": "Cohere",
+        "vendors": [
+          "cohere"
+        ],
+        "groups": [
+          "cohere"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])command-(?:r|a)(?:$|[/._\\s-])"
+        ]
+      },
+      {
+        "id": "stepfun",
+        "label": "StepFun",
+        "vendors": [
+          "stepfun",
+          "stepfun-ai"
+        ],
+        "groups": [
+          "stepfun"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])step-(?:\\d|audio)"
+        ]
+      },
+      {
+        "id": "baichuan",
+        "label": "Baichuan",
+        "vendors": [
+          "baichuan"
+        ],
+        "groups": [
+          "baichuan"
+        ],
+        "patterns": [
+          "baichuan"
+        ]
+      },
+      {
+        "id": "yi",
+        "label": "01.AI",
+        "vendors": [
+          "01-ai"
+        ],
+        "groups": [
+          "yi"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])yi-(?:large|lightning|medium|vision|coder)"
+        ]
+      },
+      {
+        "id": "perplexity",
+        "label": "Perplexity",
+        "vendors": [
+          "perplexity"
+        ],
+        "groups": [
+          "perplexity"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])sonar(?:-(?:pro|reasoning|deep-research))?(?:$|[/._\\s-])"
+        ]
+      },
+      {
+        "id": "microsoft",
+        "label": "Microsoft",
+        "vendors": [
+          "microsoft"
+        ],
+        "groups": [
+          "microsoft"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])phi-\\d"
+        ]
+      },
+      {
+        "id": "ibm",
+        "label": "IBM",
+        "vendors": [
+          "ibm",
+          "ibm-granite"
+        ],
+        "groups": [
+          "ibm"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])granite-\\d"
+        ]
+      },
+      {
+        "id": "poolside",
+        "label": "Poolside",
+        "vendors": [
+          "poolside"
+        ],
+        "groups": [
+          "poolside"
+        ],
+        "patterns": [
+          "poolside"
+        ]
+      },
+      {
+        "id": "iflytek",
+        "label": "iFlytek",
+        "vendors": [
+          "iflytek"
+        ],
+        "groups": [
+          "iflytek"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])(?:spark[-_\\s](?:max|ultra|pro|lite|x\\d)|xsparkx)"
+        ]
+      },
+      {
+        "id": "longcat",
+        "label": "LongCat",
+        "vendors": [
+          "meituan",
+          "meituan-longcat",
+          "longcat"
+        ],
+        "groups": [
+          "longcat"
+        ],
+        "sources": [
+          "preset:longcat"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])longcat(?:$|[/._\\s-])"
+        ]
+      },
+      {
+        "id": "ling",
+        "label": "Ling",
+        "vendors": [
+          "ant-ling",
+          "inclusionai"
+        ],
+        "groups": [
+          "ling"
+        ],
+        "patterns": [
+          "(?:^|[/._\\s-])ling-(?:\\d|lite|plus|flash|mini)",
+          "(?:^|[/._\\s-])ring-(?:\\d|lite|plus|flash|mini)"
+        ]
+      },
+      {
+        "id": "cindy",
+        "label": "Cindy",
+        "vendors": [
+          "cindy"
+        ],
+        "ids": [
+          "auto"
+        ]
+      },
+      {
+        "id": "mixed",
+        "label": "Mixed routing",
+        "ids": [
+          "xd/auto",
+          "openrouter/auto",
+          "openrouter/auto-beta",
+          "openrouter/auto-code",
+          "openrouter/free",
+          "openrouter/fusion",
+          "openrouter/pareto-code",
+          "typesafe/jev-router"
+        ]
+      },
+      {
+        "id": "other",
+        "label": "Other"
+      },
+      {
+        "id": "unknown",
+        "label": "Unknown"
+      }
+    ],
+    "publishers": [
+      "ai21",
+      "aion-labs",
+      "allenai",
+      "arcee-ai",
+      "cognitivecomputations",
+      "deepcogito",
+      "inflection",
+      "kwaipilot",
+      "liquid",
+      "morph",
+      "nousresearch",
+      "prime-intellect",
+      "relace",
+      "voyage"
+    ],
+    "channels": [
+      "agnes",
+      "aliyun-bailian-coding",
+      "aliyun-bailian-token-plan",
+      "aliyun-bailian-token-plan-cn",
+      "aliyun-bailian-token-plan-team-cn",
+      "aliyun-model-studio-cn",
+      "aliyun-model-studio-global",
+      "antigravity",
+      "command-code",
+      "google-gemini-api",
+      "hinoki",
+      "iflytek-maas",
+      "magpie",
+      "minimax-cn",
+      "minimax-global",
+      "moonshot-kimi-cn",
+      "moonshot-kimi-code",
+      "moonshot-kimi-global",
+      "ollama-cloud",
+      "open-design",
+      "openhubs",
+      "openrouter",
+      "siliconflow-cn",
+      "siliconflow-global",
+      "stepfun-plan-cn",
+      "tencent-tokenhub",
+      "tokenrhythm",
+      "volcengine-agent-plan",
+      "volcengine-api",
+      "xd",
+      "xiaomi-mimo-api-cn",
+      "xiaomi-mimo-token-plan-cn",
+      "zai-coding-plan-global",
+      "zhipu-coding-plan-cn",
+      "zhipu-glm-cn",
+      "zhipu-glm-global"
+    ],
+    "models": [
+      {
+        "id": "cindy/auto-review",
+        "name": "Cindy Auto Review"
+      },
+      {
+        "id": "cindy/web-search",
+        "name": "Cindy Web Search"
+      },
+      {
+        "id": "codex-auto-review",
+        "name": "Codex Auto Review"
+      },
+      {
+        "id": "text-embedding-3-small",
+        "name": "Text Embedding 3 Small"
+      },
+      {
+        "id": "text-embedding-3-large",
+        "name": "Text Embedding 3 Large"
+      },
+      {
+        "id": "gemini-embedding-2-preview",
+        "name": "Gemini Embedding 2 Preview"
+      },
+      {
+        "id": "voyage/voyage-4",
+        "name": "Voyage 4"
+      },
+      {
+        "id": "voyage/voyage-4-large",
+        "name": "Voyage 4 Large"
+      },
+      {
+        "id": "voyage/voyage-code-3",
+        "name": "Voyage Code 3"
+      },
+      {
+        "id": "voyage/voyage-context-3",
+        "name": "Voyage Context 3"
+      },
+      {
+        "id": "voyage/voyage-context-4",
+        "name": "Voyage Context 4"
+      },
+      {
+        "id": "amazon-ergo-1.0",
+        "name": "Amazon Ergo 1.0"
+      },
+      {
+        "id": "beam-contributor",
+        "name": "Beam Contributor"
+      },
+      {
+        "id": "subq-savant-1.4-free",
+        "name": "SubQ Savant 1.4 Free"
+      },
+      {
+        "id": "tinsel-alpha-free",
+        "name": "Tinsel Alpha Free"
+      }
+    ],
+    "nameMerges": {
+      "Nemotron 3.5 Super VL": "Nemotron 3.5 Super VL 120B A12B",
+      "Nemotron 3.5 Lightning 30B A3B": "Nemotron 3.5 Lightning 30B",
+      "Qwen3.8 Omni Flash": "Qwen 3.8 Omni Flash"
+    }
+  }
 }

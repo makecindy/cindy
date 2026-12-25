@@ -17,6 +17,7 @@ import {
 } from '@cindy/device-link';
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
 import { subscribeRemoteComposerDraftChanged } from '@/device-link/DeviceLinkContext';
+import { jsonValuesEqual } from '@/device-link/jsonValuesEqual';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
   clearPendingRemoteDraftAttachmentRemoval,
@@ -357,6 +358,7 @@ export interface UseSyncedComposerDraftOptions {
   invoke: RemoteInvoke;
   connected: boolean;
   paused?: boolean;
+  preserveLocalDraftOnRebind?: boolean;
   getCurrentText: () => string;
   getCurrentAttachments: () => readonly RemoteSerializedAttachment[];
   onApplyRemoteText: (text: string) => void;
@@ -437,6 +439,12 @@ export function useSyncedComposerDraft(
     [],
   );
 
+  const applyRemoteAttachments = useCallback((incoming: readonly ComposerDraftAttachment[]) => {
+    const merged = mergeAttachmentsWithLocal(incoming);
+    if (jsonValuesEqual(merged, optionsRef.current.getCurrentAttachments())) return;
+    optionsRef.current.onApplyRemoteAttachments(merged);
+  }, [mergeAttachmentsWithLocal]);
+
   const invokeMutate = useCallback(
     async (
       targetDeviceId: string,
@@ -469,7 +477,10 @@ export function useSyncedComposerDraft(
 
   const restorePendingText = useCallback((cached: SyncedComposerDraftCacheEntry) => {
     const scope = getOrCreateLocalDraftScope(localDraftScopeKey(cached.deviceId, cached.sessionKey));
-    pendingTextRef.current = scope.textEdit ??= { text: cached.text, updatedAt: cached.updatedAt, observedRevision: cached.revision };
+    if (!scope.textEdit || (cached.text !== scope.textEdit.text && cached.updatedAt > scope.textEdit.updatedAt)) {
+      scope.textEdit = { text: cached.text, updatedAt: cached.updatedAt, observedRevision: cached.revision };
+    }
+    pendingTextRef.current = scope.textEdit;
   }, []);
 
   const observeAttachmentReceipt = useCallback((
@@ -832,9 +843,8 @@ export function useSyncedComposerDraft(
       try {
         if (op === 'addAttachment' || op === 'removeAttachment') {
           const hasUnsyncedLocalText = localPending !== null;
-          const merged = mergeAttachmentsWithLocal(record.attachments);
           if (hasUnsyncedLocalText) deferredRemoteTextRef.current = record;
-          optionsRef.current.onApplyRemoteAttachments(merged);
+          applyRemoteAttachments(record.attachments);
           if (persist) {
             persistLocalSnapshot(
               targetDeviceId,
@@ -854,8 +864,7 @@ export function useSyncedComposerDraft(
         }
         const remainingPending = getPendingText(targetDeviceId, targetSessionKey);
         deferredRemoteTextRef.current = remainingPending ? record : null;
-        const merged = mergeAttachmentsWithLocal(record.attachments);
-        optionsRef.current.onApplyRemoteAttachments(merged);
+        applyRemoteAttachments(record.attachments);
 
         if (!remainingPending && currentText !== record.text &&
           !(currentText.trim() === '' && record.text === '')) {
@@ -876,7 +885,7 @@ export function useSyncedComposerDraft(
         applyingRemoteRef.current = false;
       }
     },
-    [canConfirmDraftText, getPendingClearFlight, getPendingText, mergeAttachmentsWithLocal, noteDraftPresence, persistLocalSnapshot],
+    [canConfirmDraftText, getPendingClearFlight, getPendingText, applyRemoteAttachments, noteDraftPresence, persistLocalSnapshot],
   );
 
   const observeLocalClear = useCallback((
@@ -1535,6 +1544,7 @@ export function useSyncedComposerDraft(
     };
     localComposerScopeListeners.add(onLocalComposerScopeNotice);
 
+    const preserveDraft = optionsRef.current.preserveLocalDraftOnRebind;
     const hydrateLocal = async () => {
       if (!readSyncedComposerDraftSync(deviceId, sessionKey)) {
         await readSyncedComposerDraft(deviceId, sessionKey);
@@ -1549,6 +1559,7 @@ export function useSyncedComposerDraft(
       const cached = readSyncedComposerDraftSync(deviceId, sessionKey);
       if (!cached) return;
       revisionRef.current = Math.max(revisionRef.current, cached.revision);
+      if (preserveDraft) return;
       pendingRemovedIdsRef.current = new Set(cached.pendingRemovedAttachmentIds ?? []);
       const hasNewDraftContent =
         Boolean(cached.dirtyText) ||
@@ -1570,8 +1581,7 @@ export function useSyncedComposerDraft(
           optionsRef.current.onApplyRemoteText(cached.text);
         }
         if (cached.attachments.length > 0) {
-          const merged = mergeAttachmentsWithLocal(cached.attachments);
-          optionsRef.current.onApplyRemoteAttachments(merged);
+          applyRemoteAttachments(cached.attachments);
         }
       } finally {
         applyingRemoteRef.current = false;
@@ -1592,7 +1602,7 @@ export function useSyncedComposerDraft(
         textTimerRef.current = null;
       }
     };
-  }, [deviceId, sessionKey, paused, applyRecord, clearPresentation, getPendingText, mergeAttachmentsWithLocal, noteClearedAt, observeLocalClear, restorePendingText]);
+  }, [deviceId, sessionKey, paused, applyRecord, applyRemoteAttachments, clearPresentation, getPendingText, noteClearedAt, observeLocalClear, restorePendingText]);
 
   useEffect(() => () => {
     const targetDeviceId = optionsRef.current.deviceId;
@@ -1606,6 +1616,7 @@ export function useSyncedComposerDraft(
     const owner = authOwnerGeneration.getMobileAuthOwner();
     let cancelled = false;
 
+    const preserveDraft = optionsRef.current.preserveLocalDraftOnRebind;
     const syncWithHost = async () => {
       if (!readSyncedComposerDraftSync(deviceId, sessionKey)) {
         await readSyncedComposerDraft(deviceId, sessionKey);
@@ -1714,6 +1725,10 @@ export function useSyncedComposerDraft(
         const parsed = parseComposerDraftGetResult(raw);
         if (!parsed) return;
         const scope = localDraftScopes.get(scopeKey);
+        if (preserveDraft && !scope?.textEdit) {
+          revisionRef.current = Math.max(revisionRef.current, parsed.revision);
+          return;
+        }
         if (parsed.draft) {
           const edit = scope?.textEdit;
           const unconfirmedSource = (edit && (edit !== editAtGet || (scope.submittedEdit && edit !== scope.submittedEdit))) ||
@@ -1809,8 +1824,11 @@ export function useSyncedComposerDraft(
       const targetSessionKey = optionsRef.current.sessionKey;
       if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
 
-      const updatedAt = Date.now();
       const scope = getOrCreateLocalDraftScope(localDraftScopeKey(targetDeviceId, targetSessionKey));
+      if (pendingTextRef.current?.text === text && scope.textEdit?.text === text && textTimerRef.current !== null) {
+        return;
+      }
+      const updatedAt = Date.now();
       const observedRevision = Math.max(revisionRef.current, scope.latestRemote?.record.revision ?? 0, scope.submittedEdit?.observedRevision ?? 0);
       pendingTextRef.current = scope.textEdit = { text, updatedAt, observedRevision };
       delete scope.failedEdit;

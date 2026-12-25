@@ -50,6 +50,7 @@ const fs = operationFileSystem(nativeFs);
 const PATHSPEC_CHUNK_SIZE = 80;
 const STAGED_DIFF_TEXT_MAX_BYTES = 16_000;
 const DEFAULT_LIST_SNAPSHOTS_MAX_COUNT = 2_000;
+const GIT_DIAGNOSTIC_ENV = { LC_ALL: 'C' };
 const FIELD_SEP = '\x1f';
 const RECORD_SEP = '\x1e';
 
@@ -339,6 +340,7 @@ export async function listSnapshots(
         `--format=%H${FIELD_SEP}%P${FIELD_SEP}%cI${FIELD_SEP}%B${RECORD_SEP}`,
       ],
       repoPath,
+      { extraEnv: GIT_DIAGNOSTIC_ENV },
     ));
   } catch (err) {
     if (err instanceof GitExecError && isUnbornHeadError(err)) return [];
@@ -388,7 +390,7 @@ export interface CreateShadowSavepointInput {
   recordUnchanged?: boolean;
   baselineSkippedFingerprints?: readonly SkippedFileFingerprint[];
   sessionId: string;
-  label: string | SnapshotLabelFactory;
+  label: string | ((changedPaths: readonly string[]) => string | Promise<string>);
   meta: Omit<SnapshotMeta, 'sessionId' | 'branch' | 'baseHead'>;
   skipIfTreeEquals?: string;
   fileFilter?: Partial<SnapshotFileFilterOptions>;
@@ -604,7 +606,7 @@ export async function createShadowSavepoint(
       const label = unchanged ? '保存改动' :
         typeof input.label === 'function'
           ? await operationWait(input.label(
-              await collectStagedDiff(repoPath, commitPathspecs, extraEnv, input.skipIfTreeEquals, deadlineAtMs),
+              await collectStagedPaths(repoPath, commitPathspecs, extraEnv, input.skipIfTreeEquals, deadlineAtMs),
             ))
           : input.label;
       const [branch, baseHead, parent] = await commitMetaPromise;
@@ -766,6 +768,7 @@ export async function listShadowSavepoints(
         ref,
       ],
       repoPath,
+      { extraEnv: GIT_DIAGNOSTIC_ENV },
     ));
   } catch (err) {
     if (err instanceof GitExecError && isUnbornHeadError(err)) {
@@ -805,10 +808,15 @@ export async function listShadowSavepoints(
   return { entries, truncated: rawRecordCount > maxCount };
 }
 
-export async function writeWorktreeTreeForPaths(
+type InspectTree<T> = (tree: string, diff: (args: string[]) => Promise<string>) => Promise<T>;
+
+export function writeWorktreeTreeForPaths(repoPath: string, paths: readonly string[]): Promise<string>;
+export function writeWorktreeTreeForPaths<T>(repoPath: string, paths: readonly string[], inspect: InspectTree<T>): Promise<T>;
+export async function writeWorktreeTreeForPaths<T>(
   repoPath: string,
   paths: readonly string[],
-): Promise<string> {
+  inspect?: InspectTree<T>,
+): Promise<string | T> {
   return withTemporaryIndex(repoPath, async (extraEnv) => {
     const repoReal = await fs.realpath(repoPath);
     const present: string[] = [];
@@ -834,8 +842,10 @@ export async function writeWorktreeTreeForPaths(
     for (const chunk of chunkRawPaths(present)) {
       await isolatedGitExec(['update-index', '--add', '--', ...chunk], repoPath, { extraEnv });
     }
-    return (await isolatedGitExec(['write-tree'], repoPath, { extraEnv })).stdout.trim();
-  });
+    const tree = (await isolatedGitExec(['write-tree'], repoPath, { extraEnv })).stdout.trim();
+    if (!inspect) return tree;
+    return inspect(tree, async args => (await isolatedGitExec(['diff', ...args], repoPath, { extraEnv })).stdout);
+  }, undefined, undefined, Boolean(inspect));
 }
 
 export async function listUnprotectedPaths(
@@ -953,6 +963,56 @@ function normalizeListSnapshotsMaxCount(maxCount: number | undefined): number {
     return DEFAULT_LIST_SNAPSHOTS_MAX_COUNT;
   }
   return Math.floor(maxCount);
+}
+
+async function collectStagedPaths(
+  repoPath: string,
+  pathspecs: readonly string[],
+  extraEnv: Record<string, string>,
+  diffBase?: string,
+  deadlineAtMs?: number,
+): Promise<string[]> {
+  const chunks = chunkPathspecArgs(pathspecs);
+  if (chunks.length === 0) return [];
+  const readNames = async (base: string | undefined, scope: readonly string[]) => {
+    const args = ['diff', '--cached', '--name-only', '-z', '--find-renames', ...(base ? [base] : []), '--', ...scope];
+    const stdout = await safeGitStdout(args, repoPath, extraEnv, deadlineAtMs);
+    checkSnapshotCaptureDeadline(deadlineAtMs);
+    return stdout.split('\0').filter(Boolean);
+  };
+  if (chunks.length === 1) return readNames(diffBase, chunks[0]);
+
+  const rawArgs = ['diff', '--cached', '--raw', '--no-abbrev', '--no-renames', '-z', ...(diffBase ? [diffBase] : [])];
+  const changes = new Map<string, { before: string; after: string; remove: string }>();
+  for (const chunk of chunks) {
+    const fields = (await safeGitStdout([...rawArgs, '--', ...chunk], repoPath, extraEnv, deadlineAtMs)).split('\0');
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      const match = /^:(\d{6}) (\d{6}) ([\da-f]+) ([\da-f]+) [A-Z]$/.exec(fields[i]);
+      const file = fields[i + 1];
+      if (!match || !file) continue;
+      const [, oldMode, newMode, oldOid, newOid] = match;
+      changes.set(file, {
+        before: oldMode === '000000' ? '' : `${oldMode} ${oldOid}\t${file}\0`,
+        after: newMode === '000000' ? '' : `${newMode} ${newOid}\t${file}\0`,
+        remove: `0 ${'0'.repeat(oldOid.length)}\t${file}\0`,
+      });
+    }
+  }
+  checkSnapshotCaptureDeadline(deadlineAtMs);
+  const entries = [...changes.values()];
+  if (!entries.some((entry) => !entry.before) || !entries.some((entry) => !entry.after)) return [...changes.keys()];
+
+  const options = { extraEnv, deadlineAtMs };
+  await isolatedGitExec(['read-tree', '--empty'], repoPath, options);
+  await isolatedGitExec(['update-index', '-z', '--index-info'], repoPath, {
+    ...options, input: entries.map((entry) => entry.before).join(''),
+  });
+  const scopedBase = (await isolatedGitExec(['write-tree'], repoPath, options)).stdout.trim();
+  await isolatedGitExec(['update-index', '-z', '--index-info'], repoPath, {
+    ...options,
+    input: entries.map((entry) => entry.remove).join('') + entries.map((entry) => entry.after).join(''),
+  });
+  return readNames(scopedBase, []);
 }
 
 async function collectStagedDiff(
@@ -1111,15 +1171,27 @@ async function withTemporaryIndex<T>(
   fn: (extraEnv: Record<string, string>) => Promise<T>,
   deadlineAtMs?: number,
   writeOptions?: SnapshotWriteOptions,
+  isolateObjects = false,
 ): Promise<T> {
   checkSnapshotCaptureDeadline(deadlineAtMs);
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-snapshot-index-'));
-  const extraEnv = { GIT_INDEX_FILE: path.join(dir, 'index') };
+  const extraEnv: Record<string, string> = { GIT_INDEX_FILE: path.join(dir, 'index') };
   try {
+    if (isolateObjects) {
+      const { stdout } = await isolatedGitExec(['rev-parse', '--git-path', 'objects'], repoPath);
+      const original = path.resolve(repoPath, gitPathOutput(stdout));
+      if (/[\r\n]/.test(original)) throw new Error('Unsupported Git object directory');
+      const objects = path.join(dir, 'objects');
+      await fs.mkdir(path.join(objects, 'info'), { recursive: true });
+      await fs.writeFile(path.join(objects, 'info', 'alternates'), original + '\n');
+      extraEnv.GIT_OBJECT_DIRECTORY = objects;
+      extraEnv.GIT_OPTIONAL_LOCKS = '0';
+    }
     await seedTemporaryIndex(repoPath, extraEnv, deadlineAtMs, writeOptions);
     return await fn(extraEnv);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    if (isolateObjects) await nativeFs.rm(dir, { recursive: true, force: true });
+    else await fs.rm(dir, { recursive: true, force: true });
   }
 }
 
@@ -1130,7 +1202,9 @@ async function seedTemporaryIndex(
   writeOptions?: SnapshotWriteOptions,
 ): Promise<void> {
   try {
-    await isolatedGitExec(['read-tree', 'HEAD'], repoPath, { ...writeOptions, extraEnv, deadlineAtMs });
+    await isolatedGitExec(['read-tree', 'HEAD'], repoPath, {
+      ...writeOptions, extraEnv: { ...extraEnv, ...GIT_DIAGNOSTIC_ENV }, deadlineAtMs,
+    });
   } catch (err) {
     if (err instanceof GitExecError && isUnbornHeadError(err)) return;
     throw err;

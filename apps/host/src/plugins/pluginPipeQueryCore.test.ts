@@ -1,0 +1,3150 @@
+import { promiseHooks } from 'node:v8';
+import { assertSessionNotRestarting, SessionRestartInProgressError, withSessionRestartLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
+import { updateGhostPrefsForRelocation } from '../../../desktop/src/main/cindy-brain/ghostPreferenceRelocation.js';
+import { commitSessionPermissionModeWith, createSetSessionPermissionMode } from '../../../desktop/src/main/maker-ipc/sessionPermissionSettings.js';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { createHostAttachments } from '../attachments.js';
+import { hostBlobStore } from '../media-store.js';
+import { pluginMessageText } from '../../../desktop/src/shared/pluginMessage.js';
+import { DatabaseSync } from 'node:sqlite';
+import { admitRetiredPluginWriter } from '../agent/m7/pluginTaskRetirementCore.js';
+import { pluginTaskRetirementSql } from '../../../desktop/src/main/maker-ipc/pluginTaskWriterCore.js';
+import { transportCloseSql } from '../../../desktop/src/main/sharedTaskRetirementProofCore.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { type PluginAnswerPorts } from '../agent/wave4/plugin43/answers.js';
+import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
+import { createHostProfile } from '../ipc-bindings/profile.js';
+import { hostAssemblySources } from '../assembly/wiring/index.js';
+import { signedPluginWindow } from './pluginAnswerWindow.fixture.js';
+import { createLiveRuntimePorts, createSessionControlAdmission } from '../assembly/wiring/services.js';
+import { createHostAnswerRoute, createHostPluginGateway, guardAnswerDispatcher } from './gateway.js';
+import { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
+import { Session } from '../../../../packages/maker-core/src/session.js';
+import { acquireHostAdmission, enterLegacyWriter } from '../../../../packages/maker-core/src/handover-gate.js';
+import { createHostConfirmations } from '../host-confirmations.js';
+import { readPluginTaskConfig, writePluginTaskConfig } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
+import type { PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
+import { createInputQueue } from '../agent/input-queue.mjs';
+import { createHostSessionReader } from '../agent/companion-assembly.js';
+import { createHostMessageStore } from '../message-store.js';
+import {
+  getPersistedInputClientIds, loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot,
+} from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.js';
+import { getActiveCatalog, setActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
+import type { PluginTaskRun } from '../../../desktop/src/shared/pluginTasks.js';
+import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { buildRegistry, type Catalog, type CatalogModel, type Provider, type ProviderView } from '@cindy/model-providers';
+import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.js';
+import { bindPluginTaskCreation } from '../assembly/plugin-task-creation.js';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { chromium } from 'playwright-core';
+
+import {
+  beginAppSessionBoundary,
+  commitVolatileAppSession,
+  ownerScopedUserDataPath,
+  LOCAL_DATA_OWNER_ID,
+} from '../../../desktop/src/main/appSessionState.js';
+import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
+import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
+import { setOrgImLaneSource } from '../../../desktop/src/main/cindy-brain/orgImHostRequestCore.js';
+import { companionHomes, companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
+import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/migrationRuntime.js';
+import * as schema from '../../../desktop/src/main/localDb/schema.js';
+import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
+import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/pluginTargetStore.js';
+import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import {
+  ghostInstallApprovalToken, type GhostPipeCompanionsChanged, type GhostResourceUsageResult, type InstalledGhost,
+} from '../../../desktop/src/shared/ghost.js';
+import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { SLOW_FS_MARK } from '../loaders/test-slow-fs.js';
+import { createHostGhostManager } from '../plugins-installed.js';
+import { createSnapshotProcess } from '../snapshot-process.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import {
+  createHostPluginPipeQueryCore,
+  HOST_PLUGIN_TASK_OPERATIONS,
+  type HostPluginPipeQueryContext,
+  type HostPluginPipeQueryPorts,
+} from './pluginPipeQueryCore.js';
+import { createHeadlessPluginSandbox } from './chromium-sandbox.js';
+import { createHostPluginRuntime } from './runtime.js';
+import { createHostPluginHostRequests } from './pluginHostRequestCore.js';
+import { attachHostPluginSyncLink } from './pluginDeviceSyncAssembly.js';
+import { DEVICE_SYNC_KEY_FILE_NAME } from '../../../desktop/src/main/device-sync-keys/keyStoreCore.js';
+import { generateDeviceSyncIdentity } from '../../../desktop/src/main/device-sync-keys/crypto.js';
+
+const HOLD_MESSAGE = 'HOST_PROFILE_IN_USE_BY_DESKTOP: query fixture hold';
+const silentLog = {
+  trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {},
+  child() { return silentLog; },
+};
+
+interface SubstitutePage {
+  isClosed(): boolean;
+  url(): string;
+  disappear(): void;
+  send(kind: 'ping' | 'send', payload?: unknown): Promise<unknown>;
+}
+
+function assertSlowFsObserved(t: TestContext): void {
+  if (process.env.CINDY_TEST_SLOW_FS !== '1') return;
+  const stats = (globalThis as unknown as Record<PropertyKey, { first?: number[] } | undefined>)[SLOW_FS_MARK];
+  assert.ok(stats && Array.isArray(stats.first) && stats.first.length > 0, 'slow-fs must intercept real business fs calls');
+  const maxDelay = Math.max(...stats.first);
+  assert.ok(maxDelay > 0, `expected positive slow-fs delay, observed max=${maxDelay}ms`);
+  t.diagnostic(`positive slow-fs delay max=${maxDelay}ms count=${stats.first.length}`);
+}
+
+function installSandboxSubstitute(t: TestContext) {
+  const received = new Map<string, (call: string) => void>();
+  const pages: SubstitutePage[] = [];
+  const companionPushes: GhostPipeCompanionsChanged[] = [];
+  const waiters: Array<{ count: number; resolve: (page: SubstitutePage) => void }> = [];
+  const notifyLoaded = (page: SubstitutePage) => {
+    for (let i = waiters.length - 1; i >= 0; i -= 1) {
+      if (pages.length >= waiters[i]!.count) {
+        const waiter = waiters.splice(i, 1)[0]!;
+        waiter.resolve(page);
+      }
+    }
+  };
+  t.mock.method(chromium, 'launch', async () => {
+    const browser = {
+      once() {},
+      isConnected: () => true,
+      async close() {},
+      async newContext() {
+        return {
+          once() {}, on() {}, route() {}, routeWebSocket() {},
+          browser: () => browser,
+          async close() {},
+          async newPage() {
+            let closed = false;
+            let loadUrl = '';
+            let binding: ((source: { page: unknown; frame: unknown }, kind: string, payload?: unknown) => Promise<unknown>) | null = null;
+            let scriptCalls = 0;
+            const frame = { url: () => loadUrl };
+            const closeListeners: Array<() => void> = [];
+            const page = {
+              on(event: string, listener: () => void) { if (event === 'close') closeListeners.push(listener); },
+              disappear() {
+                closed = true;
+                for (const listener of closeListeners) listener();
+              },
+              isClosed: () => closed,
+              url: () => loadUrl,
+              mainFrame: () => frame,
+              route() {},
+              async close() { closed = true; },
+              async exposeBinding(_name: string, fn: NonNullable<typeof binding>) { binding = fn; },
+              async goto(url: string) { loadUrl = url; },
+              async addScriptTag() {
+                scriptCalls += 1;
+                if (scriptCalls === 2) notifyLoaded(page);
+              },
+              async evaluateHandle() {
+                return { async evaluate(_send: unknown, payload: { type?: string; callId: string; args: { label: string } }) {
+                  if (payload?.type === 'tool-call') received.get(payload.args.label)?.(payload.callId);
+                  if (payload?.type === 'companions-changed') companionPushes.push(payload as unknown as GhostPipeCompanionsChanged);
+                  return true;
+                } };
+              },
+              send(kind: 'ping' | 'send', payload?: unknown) {
+                assert.ok(binding, 'binding must be exposed');
+                return binding({ page, frame }, kind, payload);
+              },
+            };
+            pages.push(page);
+            return page;
+          },
+        };
+      },
+    };
+    return browser;
+  });
+  return {
+    pages, received, companionPushes,
+    waitForPage(count: number): Promise<SubstitutePage> {
+      if (pages.length >= count) return Promise.resolve(pages[count - 1]!);
+      return new Promise(resolve => { waiters.push({ count, resolve }); });
+    },
+  };
+}
+
+async function createMigratedDb(dbPath: string, onStatement?: (sql: string) => void): Promise<Database.Database> {
+  const drizzleDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../desktop/drizzle');
+  const vecExt = process.platform === 'darwin' ? 'dylib' : process.platform === 'win32' ? 'dll' : 'so';
+  configureSqliteVecExtPath(
+    path.resolve(drizzleDir, `../native/sqlite-vec/${process.platform}-${process.arch}/vec0.${vecExt}`),
+  );
+  configureMigrationRuntime({ drizzleDir, isPackaged: false });
+  const db = new Database(dbPath, {
+    verbose: sql => { if (typeof sql === 'string') onStatement?.(sql); },
+  });
+  loadSqliteVec(db);
+  await runMigrations(db, dbPath);
+  return db;
+}
+
+async function createQueryRuntimeFixture(
+  t: TestContext,
+  opts: {
+    restart?: { profile: string; prior?: LostGrant };
+    maker?: ReturnType<typeof createFakeMaker>;
+    modelRouteSources?: Parameters<typeof createHostPluginRuntime>[0]['modelRouteSources'];
+    plugins?: Array<{
+      id: string;
+      manifest: Record<string, unknown>;
+      approve?: {
+        tasks?: true;
+        targets?: true;
+        observe?: true;
+        companions?: true;
+      };
+    }>;
+    onStatement?: (sql: string) => void;
+    runningSessions?: Set<string>;
+    credentials?: Parameters<typeof createHostPluginRuntime>[0]['credentials'];
+    isProfileHeld?: () => boolean;
+    assertWritable?: () => void;
+    maintenance?: { closed: boolean; assertAccepting(): void };
+    createSandbox?: Parameters<typeof createHostPluginRuntime>[0]['createSandbox'];
+  } = {},
+) {
+  const cleanup = lifoCleanup(t);
+  const profile = opts.restart?.profile ?? await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pipe-query-')));
+  if (!opts.restart) cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
+  const ownerId = LOCAL_DATA_OWNER_ID;
+  configureHostOwner({ userDataDir: profile, ownerId: null });
+  commitVolatileAppSession('local', null, true);
+  configureAppDataDir(path.join(profile, 'app-data'));
+  configureGhostSnapshotProcess(createSnapshotProcess);
+
+  const db = await createMigratedDb(path.join(profile, 'queries.sqlite'), opts.onStatement);
+  const dbClient = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+  setCurrentDbClient(dbClient, ownerId);
+  cleanup.after(() => { clearCurrentDbClient(dbClient); db.close(); });
+
+  let active: Awaited<ReturnType<typeof createHostPluginRuntime>> | undefined;
+  const manager = createHostGhostManager({
+    userDataDir: profile,
+    ownerId,
+    onUninstallSourceState(part, context) {
+      if (!active) throw new Error('Plugin account cleanup is unavailable');
+      return active.cleanupUninstalledSource(part, context);
+    },
+  });
+  cleanup.after(() => manager.disposeNotificationIndex());
+
+  const pluginDefs = opts.plugins ?? [{
+    id: 'query-full',
+    manifest: {
+      schemaVersion: 3,
+      minCindyVersion: '0.1.61',
+      id: 'query-full',
+      name: 'Query Full Plugin',
+      tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
+      kind: 'chip',
+      version: '1.0.0',
+      entry: 'main.js',
+      launch: 'resident',
+      subscribe: { hooks: ['will-start-turn', 'will-start-task'] },
+      agent: {
+        tasks: true,
+        targets: true,
+        observe: true,
+        companions: true,
+        hiddenTasks: true,
+        hostTools: ['history'],
+      },
+    },
+  }];
+
+  const installed = new Map<string, InstalledGhost>();
+  for (const def of pluginDefs) {
+    if (opts.restart?.prior) {
+      const original = manager.list().find(item => item.manifest.id === def.id);
+      assert.ok(original);
+      installed.set(def.id, original);
+      continue;
+    }
+    const archive = await writeTestCindyPackage(path.join(profile, `${def.id}.cindy`), def.manifest, {
+      'main.js': `globalThis.__pluginId = ${JSON.stringify(def.id)};`,
+    });
+    const approve = def.approve ?? { tasks: true, targets: true, observe: true, companions: true };
+    const installResult = await manager.install(archive, {
+      namespace: 'local',
+      ...(approve.tasks ? { taskCapabilityApproved: true as const } : {}),
+      ...(approve.targets ? { targetCapabilityApproved: true as const } : {}),
+      ...(approve.observe ? { observeCapabilityApproved: true as const } : {}),
+      ...(approve.companions ? { companionsCapabilityApproved: true as const } : {}),
+    });
+    assert.ok('ghost' in installResult && installResult.ghost, JSON.stringify(installResult));
+    installed.set(def.id, installResult.ghost);
+  }
+
+  const sandbox = installSandboxSubstitute(t);
+  const runningSessions = opts.runningSessions ?? new Set<string>();
+  const revealed: Array<{ id: string; time: string; status: string }> = [];
+  const runtime = await createHostPluginRuntime({
+    profileDir: profile,
+    ownerId,
+    manager,
+    assets: { bridgeSource: '', executablePath: undefined, nodeWorker: '', libraryWorker: '', close: async () => {} },
+    credentials: opts.credentials ?? { read: () => null, write() {}, remove: () => true },
+    getLoginEmail: () => null,
+    modelRouteSources: opts.modelRouteSources ?? (() => ({ localViews: async () => [], localAgents: () => [] })),
+    appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
+    getSession: sessionId => opts.maker ? opts.maker.getSession(sessionId) : runningSessions.has(sessionId) ? ({ isTurnRunning: () => true } as never) : undefined,
+    requestFileConfirmation: async () => ({ confirmed: false, reason: 'cancelled' }),
+    invalidateFileConfirmations() {},
+    publish() {},
+    onTaskRevealed(id, time, status) { revealed.push({ id, time, status }); },
+    isProfileHeld: opts.isProfileHeld,
+    assertWritable: opts.assertWritable,
+    maintenance: opts.maintenance,
+    ...(opts.createSandbox ? { createSandbox: opts.createSandbox } : {}),
+    log: silentLog as never,
+    chromiumExecutable: '/fixture/chromium',
+  });
+  active = runtime;
+  cleanup.after(() => runtime.close());
+
+  const pagesReady = sandbox.waitForPage(pluginDefs.length);
+  await runtime.reconcile();
+  await pagesReady;
+  const pages = new Map<string, SubstitutePage>();
+  for (const page of sandbox.pages) {
+    const pong = await page.send('ping') as { ok: boolean; id: string };
+    assert.equal(pong.ok, true);
+    for (const def of pluginDefs) {
+      if (installedGhostStoragePart(installed.get(def.id)!) === pong.id) {
+        pages.set(def.id, page);
+      }
+    }
+  }
+  assert.equal(pages.size, pluginDefs.length);
+
+  return { cleanup, profile, ownerId, db, dbClient, manager, runtime, installed, pages, sandbox, runningSessions, revealed };
+}
+
+test('host-request routes control-points, org-im-status and resource-usage and fails closed on unsupported host kinds', async t => {
+  const f = await createQueryRuntimeFixture(t);
+  t.after(() => setOrgImLaneSource('wecom', null));
+  const page = f.pages.get('query-full')!;
+
+  const points = await page.send('send', { type: 'host-request', kind: 'control-points' }) as {
+    ok: boolean;
+    points: Array<{ id: string; declared: boolean; active: boolean }>;
+  };
+  assert.equal(points.ok, true);
+  const willTurn = points.points.find(p => p.id === 'will-start-turn');
+  assert.deepEqual({ declared: willTurn?.declared, active: willTurn?.active }, { declared: true, active: true });
+  const willStart = points.points.find(p => p.id === 'will-start-task');
+  assert.deepEqual({ declared: willStart?.declared, active: willStart?.active }, { declared: true, active: false });
+  const other = points.points.find(p => p.id !== 'will-start-turn' && p.id !== 'will-start-task');
+  assert.equal(other?.declared, false);
+  assert.equal(other?.active, false);
+
+  assert.deepEqual(
+    await page.send('send', { type: 'host-request', kind: 'org-im-status', provider: 'wecom' }),
+    { ok: false, errorCode: 'HOST_NOT_READY' },
+  );
+  setOrgImLaneSource('wecom', () => ({
+    url: 'wss://wecom.example/channel/',
+    enabled: true,
+    binding: { state: 'confirmed', scopeName: '  WeCom\u200e Ops Bot  ' },
+  }));
+  assert.deepEqual(
+    await page.send('send', { type: 'host-request', kind: 'org-im-status', provider: 'wecom' }),
+    {
+      ok: true,
+      provider: 'wecom',
+      discoverUrl: 'https://wecom.example/channel/plugin/discover',
+      enabled: true,
+      linked: true,
+      botName: 'WeCom Ops Bot',
+    },
+  );
+  assert.deepEqual(
+    await page.send('send', { type: 'host-request', kind: 'org-im-status', provider: 'unknown' }),
+    { ok: false, errorCode: 'INVALID_REQUEST' },
+  );
+
+  assert.deepEqual(
+    await page.send('send', { type: 'host-request', kind: 'open-org-im-settings', provider: 'wecom', intent: 'connect' }),
+    { ok: false, errorCode: 'HOST_NOT_READY' },
+  );
+  assert.deepEqual(
+    await page.send('send', { type: 'host-request', kind: 'open-org-im-settings', provider: 'bad' }),
+    { ok: false, errorCode: 'INVALID_REQUEST' },
+  );
+
+  const mediaDenied = await page.send('send', { type: 'host-request', kind: 'cindy-preference', capability: 'image.generate' }) as {
+    ok: boolean;
+    errorCode: string;
+  };
+  assert.equal(mediaDenied.ok, false);
+  assert.equal(mediaDenied.errorCode, 'PERMISSION_DENIED');
+  const mediaInvalid = await page.send('send', { type: 'host-request', kind: 'cindy-preference', capability: 'audio.nope' }) as {
+    ok: boolean;
+    errorCode: string;
+  };
+  assert.equal(mediaInvalid.ok, false);
+  assert.equal(mediaInvalid.errorCode, 'INVALID_REQUEST');
+
+  const [usage, sameSample] = await Promise.all([
+    page.send('send', { type: 'host-request', kind: 'resource-usage' }),
+    page.send('send', { type: 'host-request', kind: 'resource-usage' }),
+  ]) as GhostResourceUsageResult[];
+  assert.equal(usage!.ok, true);
+  assert.ok(usage!.machine.memoryTotalBytes! > 0);
+  assert.ok(usage!.machine.cpuLogicalCores! > 0);
+  assert.deepEqual({ plugin: usage!.plugin, gpu: usage!.gpu }, { plugin: { memoryBytes: null, cpuPercent: null }, gpu: { memoryBytes: null } });
+  assert.equal(sameSample!.capturedAt, usage!.capturedAt);
+  await assert.rejects(
+    page.send('send', { type: 'host-request', kind: 'unknown-host-kind' }),
+    /INVALID_PARAMS/,
+  );
+  assertSlowFsObserved(t);
+});
+
+test('observe-request serves project-tasks and local session-status while enforcing history approval and fail-closed actions', async t => {
+  const f = await createQueryRuntimeFixture(t, {
+    plugins: [
+      {
+        id: 'observe-full',
+        manifest: {
+          schemaVersion: 3, minCindyVersion: '0.1.61', id: 'observe-full', name: 'Observe Full',
+          kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
+          agent: { observe: true, hostTools: ['history'] },
+        },
+      },
+      {
+        id: 'observe-no-history',
+        manifest: {
+          schemaVersion: 3, minCindyVersion: '0.1.61', id: 'observe-no-history', name: 'Observe Limited',
+          kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
+          agent: { observe: true },
+        },
+      },
+    ],
+  });
+
+  const projectDir = path.join(f.profile, 'workspace-alpha');
+  await fs.mkdir(projectDir, { recursive: true });
+  const now = Date.now();
+  f.db.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(projectDir, now);
+  f.db.prepare(`
+    INSERT INTO sessions (id, agent_kind, title, working_dir, workspace_kind, source, status, created_at, updated_at, last_activity_at, hidden_at, orca_role)
+    VALUES
+      ('task-lead', 'cc', 'Lead Task', ?, 'project', 'desktop', 'active', ?, ?, ?, NULL, 'lead'),
+      ('task-running', 'cc', 'Running Task', ?, 'project', 'desktop', 'active', ?, ?, ?, NULL, NULL),
+      ('task-archived', 'codex', 'Archived Task', ?, 'project', 'desktop', 'archived', ?, ?, ?, NULL, NULL),
+      ('task-hidden', 'cc', 'Hidden Task', ?, 'project', 'desktop', 'active', ?, ?, ?, ?, NULL),
+      ('task-worker', 'cc', 'Worker Session', ?, 'project', 'desktop', 'active', ?, ?, ?, NULL, 'worker')
+  `).run(
+    projectDir, now - 5000, now - 2000, now - 2000,
+    projectDir, now - 5000, now - 2500, now - 2500,
+    projectDir, now - 5000, now - 3000, now - 3000,
+    projectDir, now - 5000, now - 1000, now - 1000, now - 1000,
+    projectDir, now - 5000, now - 1500, now - 1500,
+  );
+  f.db.prepare(`
+    UPDATE sessions SET active_turn_started_at = ?, last_turn_ended_at = ?
+    WHERE id = 'task-worker'
+  `).run(now - 1600, now - 1500);
+  f.db.prepare(`
+    INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+    VALUES ('err-worker', 'cid-err-worker', 'task-worker', 'error', ?, ?)
+  `).run(JSON.stringify({ message: 'worker failed', occurredAtMs: now - 1000 }), now - 1000);
+  f.db.prepare("INSERT INTO orca_teams (id, lead_session_id, status, created_at, updated_at) VALUES ('team-1', 'task-lead', 'active', ?, ?)").run(now - 5000, now - 1000);
+  f.db.prepare("INSERT INTO orca_workers (id, team_id, session_id, role, status, created_at, updated_at) VALUES ('worker-1', 'team-1', 'task-worker', 'worker', 'running', ?, ?)").run(now - 5000, now - 1000);
+
+  const fullPage = f.pages.get('observe-full')!;
+  const limitedPage = f.pages.get('observe-no-history')!;
+
+  const projectRes = await fullPage.send('send', {
+    type: 'observe-request',
+    kind: 'project-tasks',
+    project: projectDir,
+  }) as { ok: boolean; data: { tasks: Array<{ id: string; status: string; archived: boolean }> } };
+  assert.equal(projectRes.ok, true);
+  assert.deepEqual(projectRes.data.tasks.map(item => item.id), ['task-lead', 'task-running', 'task-archived']);
+  assert.equal(projectRes.data.tasks[0]!.status, 'error');
+  assert.equal(projectRes.data.tasks[2]!.archived, true);
+
+  const missingProject = await fullPage.send('send', {
+    type: 'observe-request',
+    kind: 'project-tasks',
+    project: path.join(f.profile, 'unregistered'),
+  }) as { ok: boolean; error: { code: string } };
+  assert.equal(missingProject.ok, false);
+  assert.equal(missingProject.error.code, 'TARGET_UNAVAILABLE');
+
+  f.runningSessions.add('task-running');
+  const statusRes = await fullPage.send('send', {
+    type: 'observe-request',
+    kind: 'session-status',
+    sessionIds: ['task-lead', 'task-running', 'task-archived', 'task-hidden'],
+  }) as { ok: boolean; data: { sessions: Array<{ id: string; status: string }> } };
+  assert.equal(statusRes.ok, true);
+  assert.deepEqual(statusRes.data.sessions, [
+    { id: 'task-lead', status: 'error' },
+    { id: 'task-running', status: 'running' },
+    { id: 'task-archived', status: 'idle' },
+  ]);
+
+  const noHistoryRes = await limitedPage.send('send', {
+    type: 'observe-request',
+    kind: 'session-status',
+    sessionIds: ['task-lead'],
+  }) as { ok: boolean; error: { code: string } };
+  assert.equal(noHistoryRes.ok, false);
+  assert.equal(noHistoryRes.error.code, 'PERMISSION_DENIED');
+
+  const remoteStatusRes = await fullPage.send('send', {
+    type: 'observe-request',
+    kind: 'session-status',
+    sessionIds: ['task-lead'],
+    deviceId: 'remote-dev-1',
+  }) as { ok: boolean; error: { code: string } };
+  assert.equal(remoteStatusRes.ok, false);
+  assert.equal(remoteStatusRes.error.code, 'UNSUPPORTED_CAPABILITY');
+
+  const openTaskRes = await fullPage.send('send', {
+    type: 'observe-request',
+    kind: 'open-task',
+    taskId: 'task-lead',
+  }) as { ok: boolean; error: { code: string } };
+  assert.equal(openTaskRes.ok, false);
+  assert.equal(openTaskRes.error.code, 'UNSUPPORTED_CAPABILITY');
+
+  const openSessionNoHistory = await limitedPage.send('send', {
+    type: 'observe-request',
+    kind: 'open-session',
+    sessionId: 'task-lead',
+  }) as { ok: boolean; error: { code: string } };
+  assert.equal(openSessionNoHistory.ok, false);
+  assert.equal(openSessionNoHistory.error.code, 'PERMISSION_DENIED');
+
+  const mobileRes = await fullPage.send('send', {
+    type: 'observe-request',
+    kind: 'project-tasks',
+    project: projectDir,
+    mobilePageId: '00000000-0000-4000-8000-000000000001',
+  }) as { ok: boolean; error: { code: string } };
+  assert.equal(mobileRes.ok, false);
+  assert.equal(mobileRes.error.code, 'UNSUPPORTED_CAPABILITY');
+  assertSlowFsObserved(t);
+});
+
+test('companions-request serves local directory, avatar, reply, history, watch/unwatch and fails closed on open/answer', async t => {
+  const f = await createQueryRuntimeFixture(t, {
+    plugins: [
+      {
+        id: 'comp-full',
+        manifest: {
+          schemaVersion: 3, minCindyVersion: '0.1.61', id: 'comp-full', name: 'Comp Full',
+          kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
+          agent: { companions: true, tasks: true, targets: true },
+        },
+      },
+      {
+        id: 'comp-readonly',
+        manifest: {
+          schemaVersion: 3, minCindyVersion: '0.1.61', id: 'comp-readonly', name: 'Comp Readonly',
+          kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
+          agent: { companions: true },
+        },
+      },
+    ],
+  });
+
+  f.db.prepare(`
+    INSERT INTO bot_profiles (id, display_name, description, avatar, status, created_at, updated_at)
+    VALUES
+      ('bot-alpha', 'Alpha Buddy', 'Local helper', '🦊', 'active', 1000, 5000),
+      ('bot-beta', 'Beta Helper', 'Initial fallback', '', 'active', 1000, 4000),
+      ('bot-shadowed', 'Shadowed Buddy', 'Remote home', '🛰️', 'active', 1000, 6000)
+  `).run();
+  f.db.prepare(`
+    INSERT INTO sessions (id, agent_kind, title, source, status, created_at, updated_at, cleared_at)
+    VALUES
+      ('sess-bot-alpha', 'cc', 'Alpha Chat', 'bot', 'active', 1000, 5000, 1500),
+      ('sess-bot-beta', 'cc', 'Beta Chat', 'bot', 'active', 1000, 4000, NULL),
+      ('sess-bot-shadow', 'cc', 'Shadow Chat', 'bot', 'active', 1000, 6000, NULL)
+  `).run();
+  f.db.prepare(`
+    INSERT INTO bot_session_links (id, bot_id, session_id, role, archived_at, created_at)
+    VALUES
+      ('link-a', 'bot-alpha', 'sess-bot-alpha', 'canonical', NULL, 1000),
+      ('link-b', 'bot-beta', 'sess-bot-beta', 'canonical', NULL, 1000),
+      ('link-s', 'bot-shadowed', 'sess-bot-shadow', 'canonical', NULL, 1000)
+  `).run();
+  f.db.prepare(`
+    INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta)
+    VALUES
+      ('m-cleared', 'cid-cleared', 'sess-bot-alpha', 'assistant', 'Before clear', 1200, '{"turnCompleted":1}'),
+      ('m-user-1', 'cid-user-1', 'sess-bot-alpha', 'user', 'Hello Alpha', 2000, NULL),
+      ('m-asst-1', 'cid-asst-1', 'sess-bot-alpha', 'assistant', 'Latest reply from Alpha', 3000, '{"turnCompleted":1}'),
+      ('m-beta-1', 'cid-beta-1', 'sess-bot-beta', 'assistant', 'Beta read reply', 2500, '{"turnCompleted":1}')
+  `).run();
+
+  const ownerDir = ownerScopedPath(f.profile, f.ownerId);
+  await fs.mkdir(ownerDir, { recursive: true });
+  await fs.writeFile(
+    path.join(ownerDir, 'bot-read-state.json'),
+    JSON.stringify({ positions: { 'bot-alpha': 2000, 'bot-beta': 3000 } }),
+  );
+  companionHomes.update(companionSnapshot({
+    enabled: true,
+    selfDeviceId: 'local-dev',
+    humanActorId: null,
+    actors: [
+      { id: 'act-a', kind: 'bot', externalId: 'bot-alpha', name: 'Alpha Buddy', homeDeviceId: 'local-dev' },
+      { id: 'act-b', kind: 'bot', externalId: 'bot-beta', name: 'Beta Helper', homeDeviceId: 'local-dev' },
+      { id: 'act-s', kind: 'bot', externalId: 'bot-shadowed', name: 'Shadowed Buddy', homeDeviceId: 'remote-device-x' },
+    ],
+    demotedBotIds: ['bot-shadowed'],
+  }));
+  t.after(() => companionHomes.reset());
+  f.runningSessions.add('sess-bot-alpha');
+
+  const fullPage = f.pages.get('comp-full')!;
+  const roPage = f.pages.get('comp-readonly')!;
+
+  assert.deepEqual(
+    await fullPage.send('send', { type: 'companions-request', kind: 'capabilities' }),
+    { ok: true, data: { version: 1 } },
+  );
+
+  const listRes = await fullPage.send('send', { type: 'companions-request', kind: 'list' }) as {
+    ok: boolean;
+    data: { companions: Array<{ id: string; unread: boolean; status: string }> };
+  };
+  assert.equal(listRes.ok, true);
+  assert.deepEqual(listRes.data.companions.map(item => item.id).sort(), ['bot-alpha', 'bot-beta']);
+  const alpha = listRes.data.companions.find(item => item.id === 'bot-alpha')!;
+  const beta = listRes.data.companions.find(item => item.id === 'bot-beta')!;
+  assert.equal(alpha.unread, true);
+  assert.equal(alpha.status, 'running');
+  assert.equal(beta.unread, false);
+
+  assert.deepEqual(
+    await fullPage.send('send', { type: 'companions-request', kind: 'avatar', companionId: 'bot-alpha' }),
+    { ok: true, data: { src: null, fallback: '🦊' } },
+  );
+  assert.deepEqual(
+    await fullPage.send('send', { type: 'companions-request', kind: 'avatar', companionId: 'bot-beta' }),
+    { ok: true, data: { src: null, fallback: 'B' } },
+  );
+
+  const replyRes = await fullPage.send('send', { type: 'companions-request', kind: 'reply', companionId: 'bot-alpha' }) as {
+    ok: boolean;
+    data: { reply: { text: string; createdAt: number } | null };
+  };
+  assert.equal(replyRes.ok, true);
+  assert.equal(replyRes.data.reply?.text, 'Latest reply from Alpha');
+  assert.equal(replyRes.data.reply?.createdAt, 3000);
+
+  const historyRes = await fullPage.send('send', {
+    type: 'companions-request',
+    kind: 'history',
+    companionId: 'bot-alpha',
+    limit: 1,
+  }) as { ok: boolean; data: { history: { messages: Array<{ text: string }>; more: boolean } } };
+  assert.equal(historyRes.ok, true);
+  assert.equal(historyRes.data.history.more, true);
+  assert.deepEqual(historyRes.data.history.messages.map(m => m.text), ['Latest reply from Alpha']);
+
+  const interactionRes = await fullPage.send('send', {
+    type: 'companions-request',
+    kind: 'interaction',
+    companionId: 'bot-alpha',
+    interactionRef: 'missing-ref',
+  }) as { ok: boolean; error: { code: string } };
+  assert.equal(interactionRes.ok, false);
+  assert.equal(interactionRes.error.code, 'TARGET_UNAVAILABLE');
+
+  const watchRes = await fullPage.send('send', { type: 'companions-request', kind: 'watch' }) as {
+    ok: boolean;
+    data: { subscriptionId: string };
+  };
+  assert.equal(watchRes.ok, true);
+  assert.ok(watchRes.data.subscriptionId.length > 0);
+  assert.deepEqual(
+    await fullPage.send('send', { type: 'companions-request', kind: 'unwatch', subscriptionId: 'wrong-sub' }),
+    { ok: true, data: { stopped: false } },
+  );
+  assert.deepEqual(
+    await fullPage.send('send', { type: 'companions-request', kind: 'unwatch', subscriptionId: watchRes.data.subscriptionId }),
+    { ok: true, data: { stopped: true } },
+  );
+
+  const roAnswer = await roPage.send('send', {
+    type: 'companions-request', kind: 'answer', companionId: 'bot-alpha', interactionRef: 'ref-1',
+    answer: { kind: 'permission', decision: 'allow' },
+  }) as { ok: boolean; error: { code: string } };
+  assert.equal(roAnswer.ok, false);
+  assert.equal(roAnswer.error.code, 'PERMISSION_DENIED');
+
+  const fullAnswer = await fullPage.send('send', {
+    type: 'companions-request', kind: 'answer', companionId: 'bot-alpha', interactionRef: 'ref-1',
+    answer: { kind: 'permission', decision: 'allow' },
+  }) as { ok: boolean; error: { code: string } };
+  assert.equal(fullAnswer.ok, false);
+  assert.equal(fullAnswer.error.code, 'UNSUPPORTED_CAPABILITY');
+
+  const openRes = await fullPage.send('send', { type: 'companions-request', kind: 'open', companionId: 'bot-alpha' }) as {
+    ok: boolean; error: { code: string };
+  };
+  assert.equal(openRes.ok, false);
+  assert.equal(openRes.error.code, 'UNSUPPORTED_CAPABILITY');
+  assertSlowFsObserved(t);
+});
+
+function companionWatcherPlugins() {
+  return ['watch-first', 'watch-middle', 'watch-last'].map(id => ({
+    id,
+    manifest: {
+      schemaVersion: 3, minCindyVersion: '0.1.61', id, name: id,
+      kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
+      agent: { companions: true },
+    },
+    approve: { companions: true as const },
+  }));
+}
+
+async function watchCompanions(page: SubstitutePage): Promise<string> {
+  const result = await page.send('send', { type: 'companions-request', kind: 'watch' }) as {
+    ok: boolean; data: { subscriptionId: string };
+  };
+  assert.equal(result.ok, true);
+  return result.data.subscriptionId;
+}
+
+function advanceCompanionHeartbeat(t: TestContext): void {
+  for (let step = 0; step < 50; step += 1) t.mock.timers.tick(100);
+}
+
+test('a vanished plugin page loses only its own companion subscription', async t => {
+  const f = await createQueryRuntimeFixture(t, { plugins: companionWatcherPlugins() });
+  const [first, middle, last] = ['watch-first', 'watch-middle', 'watch-last'].map(id => f.pages.get(id)!);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
+  try {
+    const firstId = await watchCompanions(first!);
+    const middleId = await watchCompanions(middle!);
+    const lastId = await watchCompanions(last!);
+    const pushes = f.sandbox.companionPushes;
+    const sequence = (id: string) => pushes.filter(push => push.subscriptionId === id).map(push => push.seq);
+    t.mock.timers.tick(2000);
+    advanceCompanionHeartbeat(t);
+    assert.deepEqual([firstId, middleId, lastId].map(sequence), [[1], [1], [1]]);
+
+    middle!.disappear();
+    assert.equal(f.runtime.runtimeStates().states[installedGhostStoragePart(f.installed.get('watch-middle')!)], 'crashed');
+    advanceCompanionHeartbeat(t);
+    advanceCompanionHeartbeat(t);
+    assert.deepEqual([firstId, middleId, lastId].map(sequence), [[1, 2, 3], [1], [1, 2, 3]]);
+
+    const replaced = f.sandbox.waitForPage(4);
+    await f.runtime.reconcile();
+    const replacement = await replaced;
+    advanceCompanionHeartbeat(t);
+    assert.deepEqual([firstId, middleId, lastId].map(sequence), [[1, 2, 3, 4], [1], [1, 2, 3, 4]]);
+    const replacementId = await watchCompanions(replacement);
+    advanceCompanionHeartbeat(t);
+    assert.deepEqual([firstId, middleId, lastId, replacementId].map(sequence), [[1, 2, 3, 4, 5], [1], [1, 2, 3, 4, 5], [1]]);
+    for (const [page, subscriptionId] of [[first!, firstId], [last!, lastId], [replacement, replacementId]] as const) {
+      assert.deepEqual(
+        await page.send('send', { type: 'companions-request', kind: 'unwatch', subscriptionId }),
+        { ok: true, data: { stopped: true } },
+      );
+    }
+  } finally {
+    t.mock.timers.reset();
+  }
+});
+
+for (const message of ['fixture delivery failure', 'PLUGIN_PAGE_UNAVAILABLE: fixture detail']) {
+  test(`companion delivery still reports other failures and keeps the subscription: ${message}`, async t => {
+    let failing = false;
+    const f = await createQueryRuntimeFixture(t, {
+      plugins: companionWatcherPlugins().slice(0, 1),
+      createSandbox(ports) {
+        const sandbox = createHeadlessPluginSandbox(ports);
+        return {
+          ...sandbox,
+          acceptGatewayDelivery(id, payload) {
+            if (failing) throw new Error(message);
+            return sandbox.acceptGatewayDelivery(id, payload);
+          },
+        };
+      },
+    });
+    const page = f.pages.get('watch-first')!;
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
+    try {
+      const subscriptionId = await watchCompanions(page);
+      failing = true;
+      assert.throws(() => { t.mock.timers.tick(2000); advanceCompanionHeartbeat(t); }, { message });
+      assert.deepEqual([...f.sandbox.companionPushes], []);
+      failing = false;
+      advanceCompanionHeartbeat(t);
+      assert.ok(f.sandbox.companionPushes.length > 0);
+      assert.ok(f.sandbox.companionPushes.every(push => push.subscriptionId === subscriptionId));
+      assert.deepEqual(
+        await page.send('send', { type: 'companions-request', kind: 'unwatch', subscriptionId }),
+        { ok: true, data: { stopped: true } },
+      );
+    } finally {
+      t.mock.timers.reset();
+    }
+  });
+}
+
+test('targets-request serves capabilities, list, resolve, get and enforces permission before fail-closed send/cancel', async t => {
+  const f = await createQueryRuntimeFixture(t, {
+    plugins: [
+      {
+        id: 'target-full',
+        manifest: {
+          schemaVersion: 3, minCindyVersion: '0.1.61', id: 'target-full', name: 'Target Full',
+          kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
+          agent: { tasks: true, targets: true },
+        },
+      },
+      {
+        id: 'target-tasks-only',
+        manifest: {
+          schemaVersion: 3, minCindyVersion: '0.1.61', id: 'target-tasks-only', name: 'Tasks Only',
+          kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
+          agent: { tasks: true },
+        },
+      },
+    ],
+  });
+
+  const projectDir = path.join(f.profile, 'repo-demo');
+  await fs.mkdir(projectDir, { recursive: true });
+  f.db.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(projectDir, 8000);
+  f.db.prepare('INSERT INTO project_aliases (project_key, alias, updated_at) VALUES (?, ?, 8000)').run(`local:${projectDir}`, 'Demo Alias');
+  f.db.prepare(`
+    INSERT INTO sessions (id, agent_kind, title, working_dir, workspace_kind, source, status, created_at, updated_at)
+    VALUES
+      ('sess-task-1', 'cc', 'Demo Task', ?, 'project', 'user', 'active', 1000, 7000),
+      ('sess-bot-1', 'cc', 'Bot Canonical', NULL, 'project', 'bot', 'active', 1000, 6000)
+  `).run(projectDir);
+  f.db.prepare("INSERT INTO bot_profiles (id, display_name, description, status, created_at, updated_at) VALUES ('bot-1', 'Bot One', 'Helper', 'active', 1000, 6000)").run();
+  f.db.prepare("INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('bsl-1', 'bot-1', 'sess-bot-1', 'canonical', 1000)").run();
+  const fullStorageId = installedGhostStoragePart(f.installed.get('target-full')!);
+  const targetStore = createPluginTargetStore(f.dbClient, () => {});
+  await targetStore.reserve({
+    id: 'plugin-target:exec-1',
+    pluginId: fullStorageId,
+    requestKey: 'req-done-1',
+    hash: 'v2:abc',
+    taskId: 'sess-task-1',
+    target: { kind: 'task', id: 'sess-task-1' },
+    approvalRevision: 'rev-1',
+    status: 'accepted',
+    delivery: 'queue',
+  });
+  await targetStore.settle('plugin-target:exec-1', 'sess-task-1', {
+    instanceId: 'inst-1',
+    generation: 1,
+    outcome: 'completed',
+    outputMessageId: 'msg-9',
+  });
+
+  const fullPage = f.pages.get('target-full')!;
+  const tasksOnlyPage = f.pages.get('target-tasks-only')!;
+
+  const caps = await fullPage.send('send', { type: 'targets-request', kind: 'capabilities' }) as {
+    ok: boolean;
+    data: { remoteRoutes: boolean; delegation: { execution: boolean; receiptQuery: boolean; settled: boolean } };
+  };
+  assert.equal(caps.ok, true);
+  assert.equal(caps.data.remoteRoutes, false);
+  assert.equal(caps.data.delegation.execution, false);
+  assert.equal(caps.data.delegation.receiptQuery, true);
+
+  const projects = await fullPage.send('send', { type: 'targets-request', kind: 'list', targetKind: 'project' }) as {
+    ok: boolean;
+    data: { targets: Array<{ id: string; label: string; alias?: string }> };
+  };
+  assert.equal(projects.ok, true);
+  assert.equal(projects.data.targets.length, 1);
+  assert.equal(projects.data.targets[0]!.id, projectDir);
+  assert.equal(projects.data.targets[0]!.label, 'Demo Alias');
+
+  const resolvedBot = await fullPage.send('send', { type: 'targets-request', kind: 'resolve', session: 'sess-bot-1' }) as {
+    ok: boolean;
+    data: { kind: string; id: string; label: string };
+  };
+  assert.equal(resolvedBot.ok, true);
+  assert.deepEqual({ kind: resolvedBot.data.kind, id: resolvedBot.data.id, label: resolvedBot.data.label }, {
+    kind: 'bot', id: 'bot-1', label: 'Bot One',
+  });
+
+  const resolvedTask = await fullPage.send('send', { type: 'targets-request', kind: 'resolve', target: { kind: 'task', id: 'sess-task-1' } }) as {
+    ok: boolean;
+    data: { kind: string; id: string };
+  };
+  assert.equal(resolvedTask.ok, true);
+  assert.equal(resolvedTask.data.id, 'sess-task-1');
+
+  const receiptFound = await fullPage.send('send', { type: 'targets-request', kind: 'get', requestKey: 'req-done-1' }) as {
+    ok: boolean;
+    data: { found: boolean; executionId: string; settled: boolean; result: { outcome: string } };
+  };
+  assert.equal(receiptFound.ok, true);
+  assert.equal(receiptFound.data.found, true);
+  assert.equal(receiptFound.data.executionId, 'plugin-target:exec-1');
+  assert.equal(receiptFound.data.settled, true);
+  assert.equal(receiptFound.data.result.outcome, 'completed');
+  assert.equal('worktreeBaseStaleReason' in receiptFound.data, false);
+
+  await targetStore.reserve({
+    id: 'plugin-target:worktree', pluginId: fullStorageId, requestKey: 'req-worktree', hash: 'v2:worktree',
+    taskId: 'sess-task-1', target: { kind: 'project', id: projectDir }, status: 'pending',
+  });
+  await targetStore.accept('plugin-target:worktree', 'queue', 'not-on-remote');
+  const worktreeReceipt = await fullPage.send('send', { type: 'targets-request', kind: 'get', requestKey: 'req-worktree' });
+  assert.deepEqual(worktreeReceipt, {
+    ok: true,
+    data: {
+      found: true, executionId: 'plugin-target:worktree', requestKey: 'req-worktree',
+      target: { kind: 'project', id: projectDir }, taskId: 'sess-task-1', status: 'accepted',
+      delivery: 'queue', settled: false, worktreeBaseStaleReason: 'not-on-remote',
+    },
+  });
+
+  assert.deepEqual(
+    await fullPage.send('send', { type: 'targets-request', kind: 'get', requestKey: 'req-missing' }),
+    { ok: true, data: { found: false } },
+  );
+
+  const deniedSend = await tasksOnlyPage.send('send', {
+    type: 'targets-request', kind: 'send', requestKey: 'k1',
+    target: { kind: 'bot', id: 'bot-1' }, text: 'hi', delegation: { task: 'sub' },
+  }) as { ok: boolean; error: { code: string } };
+  assert.equal(deniedSend.ok, false);
+  assert.equal(deniedSend.error.code, 'PERMISSION_DENIED');
+
+  const unsupportedSend = await fullPage.send('send', {
+    type: 'targets-request', kind: 'send', requestKey: 'k1',
+    target: { kind: 'task', id: 'sess-task-1' }, text: 'hi',
+  }) as { ok: boolean; error: { code: string } };
+  assert.equal(unsupportedSend.ok, false);
+  assert.equal(unsupportedSend.error.code, 'UNSUPPORTED_CAPABILITY');
+
+  await assert.rejects(
+    fullPage.send('send', {
+      type: 'targets-request', kind: 'capabilities',
+      mobilePageId: '00000000-0000-4000-8000-000000000002',
+    }),
+    /UNSUPPORTED_CAPABILITY/,
+  );
+  assertSlowFsObserved(t);
+});
+
+test('tasks-request serves own tasks, runs, messages, and single-writer setHidden with isolation and write-authority fences', async t => {
+  let profileHeld = false;
+  let writable = true;
+  const maintenance = {
+    closed: false,
+    assertAccepting() {
+      if (this.closed) throw new Error('MAINTENANCE');
+    },
+  };
+  let observeSql: ((sql: string) => void) | undefined;
+  const f = await createQueryRuntimeFixture(t, {
+    onStatement: sql => observeSql?.(sql),
+    plugins: [
+      {
+        id: 'task-owner-a',
+        manifest: {
+          schemaVersion: 3, minCindyVersion: '0.1.61', id: 'task-owner-a', name: 'Task Owner A',
+          kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
+          agent: { tasks: true, targets: true, hiddenTasks: true },
+        },
+      },
+      {
+        id: 'task-owner-b',
+        manifest: {
+          schemaVersion: 3, minCindyVersion: '0.1.61', id: 'task-owner-b', name: 'Task Owner B',
+          kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
+          agent: { tasks: true },
+        },
+      },
+    ],
+    isProfileHeld: () => profileHeld,
+    assertWritable: () => { if (!writable) throw new Error('READ_ONLY'); },
+    maintenance,
+  });
+
+  const pluginA = installedGhostStoragePart(f.installed.get('task-owner-a')!);
+  const pluginB = installedGhostStoragePart(f.installed.get('task-owner-b')!);
+  f.db.prepare(`
+    INSERT INTO sessions (id, agent_kind, title, model, effort, fast_mode, permission_mode, plan_mode_enabled, provider_id, source, status, created_at, updated_at, hidden_at)
+    VALUES
+      ('ptask-1', 'cc', 'Task One', 'claude-sonnet-4-6', '', 0, 'ask', 0, 'anthropic', 'plugin', 'active', 1000, 1000, NULL),
+      ('ptask-2', 'codex', 'Task Two', 'gpt-5', 'medium', 0, 'ask', 0, 'openai', 'plugin', 'active', 2000, 2000, 2000),
+      ('ptask-revoked', 'cc', 'Revoked Task', 'claude-sonnet-4-6', '', 0, 'ask', 0, 'anthropic', 'plugin', 'active', 3000, 3000, NULL),
+      ('ptask-other', 'cc', 'Other Plugin Task', 'claude-sonnet-4-6', '', 0, 'ask', 0, 'anthropic', 'plugin', 'active', 4000, 4000, NULL)
+  `).run();
+  f.db.prepare(`
+    INSERT INTO plugin_task_requests (id, plugin_id, operation, target_id, request_key, fingerprint, payload, revision, created_at)
+    VALUES
+      ('ptask-1', ?, 'create', 'ptask-1', 'rk-1', 'fp-1', '{}', 0, 1000),
+      ('ptask-2', ?, 'create', 'ptask-2', 'rk-2', 'fp-2', '{}', 0, 2000),
+      ('ptask-revoked', ?, 'create', 'ptask-revoked', 'rk-r', 'fp-r', '{"ownershipRevoked":true}', 0, 3000),
+      ('ptask-other', ?, 'create', 'ptask-other', 'rk-b', 'fp-b', '{}', 0, 4000),
+      ('run-1', ?, 'send', 'ptask-1', 'srk-1', 'sfp-1', '{"runId":"run-1","taskId":"ptask-1","inputMessageId":"plugin-task:run-1","status":"completed","acceptedAt":1500,"acceptedConfig":{"agentKind":"cc","providerId":"anthropic","model":"claude-sonnet-4-6","effort":"","fastMode":false},"acceptedModelGroup":"internal-grp","imLaneRevision":9,"usage":{"status":"unavailable","reason":"n/a"}}', 0, 1500),
+      ('run-im-hidden', ?, 'send', 'ptask-1', 'srk-im', 'sfp-im', '{"runId":"run-im-hidden","taskId":"ptask-1","inputMessageId":"plugin-task:run-im","status":"completed","acceptedAt":1600,"imAdmission":{"botId":"b1","routeKey":"r1"},"acceptedConfig":{"agentKind":"cc","providerId":"anthropic","model":"claude-sonnet-4-6","effort":"","fastMode":false},"usage":{"status":"unavailable","reason":"n/a"}}', 0, 1600)
+  `).run(pluginA, pluginA, pluginA, pluginB, pluginA, pluginA);
+  f.db.prepare(`
+    INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta)
+    VALUES
+      ('tm-1', 'plugin-task:run-1', 'ptask-1', 'user', '[{"type":"text","text":"Start work"}]', 1500, NULL),
+      ('tm-2', 'cid-tm-2', 'ptask-1', 'assistant', '[{"type":"text","text":"Progress update"}]', 1550, '{"pluginProgressInputId":"plugin-task:run-1"}'),
+      ('tm-3', 'cid-tm-3', 'ptask-1', 'assistant', '[{"type":"text","text":"Other turn"}]', 1700, NULL)
+  `).run();
+
+  const pageA = f.pages.get('task-owner-a')!;
+  const pageB = f.pages.get('task-owner-b')!;
+
+  const capsA = await pageA.send('send', { type: 'tasks-request', kind: 'capabilities' }) as {
+    ok: boolean;
+    data: { operations: string[]; hiddenTasks: boolean };
+  };
+  assert.equal(capsA.ok, true);
+  assert.deepEqual(capsA.data.operations, [...HOST_PLUGIN_TASK_OPERATIONS, 'models']);
+  assert.equal(capsA.data.hiddenTasks, true);
+
+  const capsB = await pageB.send('send', { type: 'tasks-request', kind: 'capabilities' }) as {
+    ok: boolean;
+    data: { hiddenTasks: boolean };
+  };
+  assert.equal(capsB.ok, true);
+  assert.equal(capsB.data.hiddenTasks, false);
+
+  const list1 = await pageA.send('send', { type: 'tasks-request', kind: 'list', limit: 1 }) as {
+    ok: boolean;
+    data: { items: Array<{ taskId: string }>; nextCursor: string | null };
+  };
+  assert.equal(list1.ok, true);
+  assert.deepEqual(list1.data.items.map(item => item.taskId), ['ptask-1']);
+  assert.equal(list1.data.nextCursor, 'ptask-1');
+
+  const list2 = await pageA.send('send', { type: 'tasks-request', kind: 'list', after: list1.data.nextCursor!, limit: 10 }) as {
+    ok: boolean;
+    data: { items: Array<{ taskId: string; hidden: boolean }>; nextCursor: string | null };
+  };
+  assert.equal(list2.ok, true);
+  assert.deepEqual(list2.data.items.map(item => item.taskId), ['ptask-2']);
+  assert.equal(list2.data.items[0]!.hidden, true);
+
+  const crossGet = await pageA.send('send', { type: 'tasks-request', kind: 'get', taskId: 'ptask-other' }) as {
+    ok: boolean; error: { code: string };
+  };
+  assert.equal(crossGet.ok, false);
+  assert.equal(crossGet.error.code, 'TASK_NOT_FOUND');
+
+  const runRes = await pageA.send('send', { type: 'tasks-request', kind: 'getRun', runId: 'run-1' }) as {
+    ok: boolean;
+    data: Record<string, unknown>;
+  };
+  assert.equal(runRes.ok, true);
+  assert.equal(runRes.data.runId, 'run-1');
+  assert.equal('acceptedModelGroup' in runRes.data, false);
+  assert.equal('imLaneRevision' in runRes.data, false);
+
+  const imRunRes = await pageA.send('send', { type: 'tasks-request', kind: 'getRun', runId: 'run-im-hidden' }) as {
+    ok: boolean; error: { code: string };
+  };
+  assert.equal(imRunRes.ok, false);
+  assert.equal(imRunRes.error.code, 'TASK_NOT_FOUND');
+
+  const runsList = await pageA.send('send', { type: 'tasks-request', kind: 'listRuns', taskId: 'ptask-1' }) as {
+    ok: boolean;
+    data: { items: Array<{ runId: string }> };
+  };
+  assert.equal(runsList.ok, true);
+  assert.deepEqual(runsList.data.items.map(r => r.runId), ['run-1']);
+
+  const progressMsgs = await pageA.send('send', {
+    type: 'tasks-request', kind: 'readMessages', taskId: 'ptask-1', progressForRun: 'run-1',
+  }) as { ok: boolean; data: { progressForRun: string; items: Array<{ id: string }> } };
+  assert.equal(progressMsgs.ok, true);
+  assert.equal(progressMsgs.data.progressForRun, 'run-1');
+  assert.deepEqual(progressMsgs.data.items.map(m => m.id), ['cid-tm-2']);
+
+  const hiddenDenied = await pageB.send('send', { type: 'tasks-request', kind: 'setHidden', taskId: 'ptask-other', hidden: true }) as {
+    ok: boolean; error: { code: string };
+  };
+  assert.equal(hiddenDenied.ok, false);
+  assert.equal(hiddenDenied.error.code, 'PERMISSION_DENIED');
+
+  const unhidden = await pageA.send('send', { type: 'tasks-request', kind: 'setHidden', taskId: 'ptask-2', hidden: false }) as {
+    ok: boolean; data: { hidden: boolean };
+  };
+  assert.equal(unhidden.ok, true);
+  assert.equal(unhidden.data.hidden, false);
+  assert.equal(f.revealed.length, 1);
+  assert.equal(f.revealed[0]!.id, 'ptask-2');
+
+  const imDenied = await pageB.send('send', { type: 'tasks-request', kind: 'imProjects' }) as {
+    ok: boolean; error: { code: string };
+  };
+  assert.equal(imDenied.ok, false);
+  assert.equal(imDenied.error.code, 'PERMISSION_DENIED');
+
+  const imCaps = await pageA.send('send', { type: 'tasks-request', kind: 'capabilities' }) as { data: Record<string, unknown> };
+  assert.deepEqual(
+    ['imProjects', 'imProjectOverrides', 'imProjectRestore', 'companionImLanes'].map(flag => imCaps.data[flag]),
+    [false, false, false, false],
+  );
+  const receiptCount = () => (f.db.prepare('SELECT COUNT(*) AS n FROM plugin_task_requests').get() as { n: number }).n;
+  const receiptsBeforeIm = receiptCount();
+  const projects = 'Shared IM projects are unavailable on this Host';
+  const lanes = 'IM task lanes are unavailable on this Host';
+  const lane = { botId: 'bot-1', routeKey: 'chat-1' };
+  const imRequests: Array<[Record<string, unknown>, string]> = [
+    [{ kind: 'imProjects' }, projects],
+    [{ kind: 'imProjectConfig', imProject: 'chat' }, projects],
+    [{ kind: 'confirmImPermission', imProject: 'chat', permissionMode: 'bypassPermissions', conversation: { label: 'Team', kind: 'group' } }, projects],
+    [{ kind: 'followImProject', taskId: 'ptask-1', expectedRevision: 1, imProject: 'chat' }, projects],
+    [{ kind: 'listBindings' }, lanes],
+    [{ kind: 'setPairingCandidates', candidates: [] }, lanes],
+    [{ kind: 'reportStatus', botId: 'bot-1', status: 'connected' }, lanes],
+    [{ kind: 'ensureLane', ...lane, chatType: 'direct' }, lanes],
+    [{ kind: 'listLanes', botId: 'bot-1' }, lanes],
+    [{ kind: 'archiveLane', ...lane, expectedRevision: 1 }, lanes],
+    [{ kind: 'resetLane', ...lane, expectedRevision: 1 }, lanes],
+    [{ kind: 'setLaneModel', ...lane, expectedRevision: 1, route: 'plugin-default' }, lanes],
+  ];
+  for (const [request, message] of imRequests) {
+    assert.deepEqual(
+      await pageA.send('send', { type: 'tasks-request', ...request }),
+      { ok: false, error: { code: 'UNSUPPORTED_CAPABILITY', message, retryable: false } },
+      String(request.kind),
+    );
+  }
+  assert.equal(receiptCount(), receiptsBeforeIm);
+
+  const archiveUnsupported = await pageA.send('send', { type: 'tasks-request', kind: 'archive', taskId: 'ptask-1' }) as {
+    ok: boolean; error: { code: string };
+  };
+  assert.equal(archiveUnsupported.ok, false);
+  assert.equal(archiveUnsupported.error.code, 'UNSUPPORTED_CAPABILITY');
+
+  const readHiddenRow = () => (f.db.prepare('SELECT hidden_at FROM sessions WHERE id = ?').get('ptask-1') as { hidden_at: number | null }).hidden_at;
+
+  profileHeld = true;
+  const heldRead = await pageA.send('send', { type: 'tasks-request', kind: 'get', taskId: 'ptask-1' }) as { ok: boolean };
+  assert.equal(heldRead.ok, true, 'read-only query still works when only profile lease is held');
+  const heldWrite = await pageA.send('send', { type: 'tasks-request', kind: 'setHidden', taskId: 'ptask-1', hidden: true }) as {
+    ok: boolean; error: { code: string };
+  };
+  assert.equal(heldWrite.ok, false);
+  assert.equal(heldWrite.error.code, 'PERMISSION_DENIED');
+  assert.equal(readHiddenRow(), null);
+  profileHeld = false;
+
+  writable = false;
+  const roWrite = await pageA.send('send', { type: 'tasks-request', kind: 'setHidden', taskId: 'ptask-1', hidden: true }) as {
+    ok: boolean; error: { code: string };
+  };
+  assert.equal(roWrite.ok, false);
+  assert.equal(roWrite.error.code, 'PERMISSION_DENIED');
+  assert.equal(readHiddenRow(), null);
+  writable = true;
+
+  let receipts = 0;
+  let updates = 0;
+  observeSql = sql => {
+    if (/^select .*from .?plugin_task_requests/i.test(sql) && ++receipts === 2) writable = false;
+    if (/^update .?sessions/i.test(sql)) updates++;
+  };
+  const lost = await pageA.send('send', { type: 'tasks-request', kind: 'setHidden', taskId: 'ptask-1', hidden: true });
+  observeSql = undefined;
+  assert.equal(receipts, 2);
+  assert.deepEqual(lost, roWrite);
+  assert.equal(updates, 0);
+  assert.equal(readHiddenRow(), null);
+  writable = true;
+
+  maintenance.closed = true;
+  await assert.rejects(pageA.send('send', { type: 'tasks-request', kind: 'setHidden', taskId: 'ptask-1', hidden: true }));
+  assert.equal(readHiddenRow(), null);
+  maintenance.closed = false;
+
+  const releaseHold = f.runtime.builtinChanges.hold(pluginA);
+  await assert.rejects(pageA.send('send', { type: 'tasks-request', kind: 'setHidden', taskId: 'ptask-1', hidden: true }));
+  assert.equal(readHiddenRow(), null);
+  releaseHold();
+
+  const hidden = await pageA.send('send', {
+    type: 'tasks-request', kind: 'setHidden', taskId: 'ptask-2', hidden: true,
+  }) as { ok: boolean; data: { hidden: boolean } };
+  assert.equal(hidden.ok, true);
+  assert.equal(hidden.data.hidden, true);
+  assert.equal('receipt' in hidden.data, false);
+  const owned = await pageA.send('send', { type: 'tasks-request', kind: 'get', taskId: 'ptask-1' }) as {
+    ok: boolean; data: { taskId: string };
+  };
+  assert.equal(owned.ok, true);
+  assert.equal(owned.data.taskId, 'ptask-1');
+  assert.equal('receipt' in owned.data, false);
+  const concurrent = new Database(f.db.name, { fileMustExist: true });
+  try {
+    const revealedBefore = f.revealed.length;
+    let revised = 0;
+    observeSql = sql => {
+      if (!/^update .?sessions/i.test(sql)) return;
+      observeSql = undefined;
+      revised = concurrent.prepare("UPDATE plugin_task_requests SET revision = revision + 1 WHERE id = 'ptask-1'").run().changes;
+    };
+    const stale = await pageA.send('send', {
+      type: 'tasks-request', kind: 'setHidden', taskId: 'ptask-1', hidden: true,
+    }) as { ok: boolean; error: { code: string } };
+    assert.equal(revised, 1);
+    assert.equal(readHiddenRow(), null);
+    assert.equal(stale.ok, false);
+    assert.equal(stale.error.code, 'REVISION_CONFLICT');
+    const unchanged: unknown[] = [];
+    const after: unknown[] = [];
+    for (const [taskId, next] of [['ptask-1', true], ['ptask-2', false]] as const) {
+      const readState = () => f.db.prepare('SELECT hidden_at, updated_at FROM sessions WHERE id = ?').get(taskId);
+      unchanged.push(readState());
+      let revoked = 0;
+      observeSql = sql => {
+        if (!/^update .?sessions/i.test(sql)) return;
+        observeSql = undefined;
+        revoked = concurrent.prepare(`UPDATE plugin_task_requests
+          SET payload = json_set(payload, '$.ownershipRevoked', json('true')), revision = revision + 1
+          WHERE id = ? AND plugin_id = ? AND operation = 'create'`).run(taskId, pluginA).changes;
+      };
+      const denied = await pageA.send('send', {
+        type: 'tasks-request', kind: 'setHidden', taskId, hidden: next,
+      }) as { ok: boolean; error: { code: string } };
+      assert.equal(revoked, 1);
+      assert.equal(denied.ok, false);
+      assert.equal(denied.error.code, 'TASK_NOT_FOUND');
+      after.push(readState());
+    }
+    assert.deepEqual(after, unchanged, 'a revoked task must not change visibility');
+    assert.equal(f.revealed.length, revealedBefore);
+  } finally {
+    observeSql = undefined;
+    concurrent.close();
+  }
+
+  f.runtime.pauseForDesktop(HOLD_MESSAGE);
+  await assert.rejects(
+    pageA.send('send', { type: 'tasks-request', kind: 'setHidden', taskId: 'ptask-1', hidden: true }),
+    /HOST_PROFILE_IN_USE_BY_DESKTOP/,
+  );
+  assert.equal(readHiddenRow(), null);
+
+  await assert.rejects(
+    pageA.send('send', { type: 'tasks-request', kind: 'capabilities', mobilePageId: '00000000-0000-4000-8000-000000000003' }),
+  );
+  assertSlowFsObserved(t);
+});
+
+test('mid-await revocation, owner boundary, pause, and close fail closed across query cores and clear companion watchers', async t => {
+  let revision = 'rev-1';
+  let approvedCapabilities = true;
+  let live = true;
+  let writable = true;
+  let dbCurrent = true;
+  let boundaryPending = false;
+  const pushed: GhostPipeCompanionsChanged[] = [];
+
+  const ghost = (): InstalledGhost => ({
+    dir: '/fixture/plugin',
+    enabled: true,
+    approval: { state: 'approved', revision },
+    ...(approvedCapabilities ? {
+      taskCapabilityApproved: true as const,
+      targetCapabilityApproved: true as const,
+      observeCapabilityApproved: true as const,
+      companionsCapabilityApproved: true as const,
+    } : {}),
+    manifest: {
+      schemaVersion: 3, id: 'p1', name: 'P1', version: '1.0.0', kind: 'chip', entry: 'main.js',
+      agent: { observe: true, companions: true, targets: true, tasks: true, hiddenTasks: true, hostTools: ['history'] },
+    },
+  } as InstalledGhost);
+
+  let releaseObserve!: () => void;
+  let observeStarted!: () => void;
+  const observeGate = new Promise<void>(resolve => { releaseObserve = resolve; });
+  const observeEntered = new Promise<void>(resolve => { observeStarted = resolve; });
+
+  let releaseWrite!: () => void;
+  let writeStarted!: () => void;
+  const writeGate = new Promise<void>(resolve => { releaseWrite = resolve; });
+  const writeEntered = new Promise<void>(resolve => { writeStarted = resolve; });
+  let writeCommitted = false;
+
+  const ctx: HostPluginPipeQueryContext = {
+    isLive: () => live,
+    canWrite: () => live && writable,
+    isDbOwnerCurrent: () => dbCurrent,
+    isBoundaryPending: () => boundaryPending,
+  };
+  const ports: HostPluginPipeQueryPorts = {
+    getGhost: () => ghost(),
+    availableGhosts: () => [ghost()],
+    readOrgImLane: () => null,
+    sendToPlugin: (_id, payload) => { pushed.push(payload); return true; },
+    hostRequests: createHostPluginHostRequests({ media: () => null, machineStatus: () => Promise.reject(new Error('unused')), warn() {} }),
+    observe: {
+      async projectTasks(_project, assertAuthorized) {
+        observeStarted();
+        await observeGate;
+        assertAuthorized();
+        return [];
+      },
+      async sessionStatus() { return []; },
+    },
+    companions: {
+      async list() { return []; },
+      async avatar() { return { src: null, fallback: 'A' }; },
+      async reply() { return null; },
+      async history() { return null; },
+    },
+    targets: {
+      store() { throw new Error('unused'); },
+      async candidates() { return []; },
+      async targetForSession() { return { kind: 'task', id: 't1' }; },
+      async session() { return 't1'; },
+    },
+    tasks: {
+      async list() { return { items: [], nextCursor: null }; },
+      async get() { throw new Error('unused'); },
+      async getRun() { throw new Error('unused'); },
+      async listRuns() { return { items: [], nextCursor: null }; },
+      async readMessages() { return { items: [], nextCursor: null }; },
+      async setHidden(_pluginId, _taskId, _hidden, assertWritable) {
+        writeStarted();
+        await writeGate;
+        assertWritable();
+        writeCommitted = true;
+        return { taskId: 't1', title: 'T', status: 'active', revision: 1, resolvedConfig: { agentKind: 'cc', providerId: 'anthropic', model: 'm', effort: '', fastMode: false }, hidden: true };
+      },
+    },
+  };
+
+  const queries = createHostPluginPipeQueryCore(ports);
+  t.after(() => queries.close());
+
+  const pendingObserve = queries.handleObserveRequest('p1', { type: 'observe-request', kind: 'project-tasks', project: '/p' }, ctx);
+  await observeEntered;
+  revision = 'rev-2';
+  releaseObserve();
+  const observeRes = await pendingObserve as { ok: boolean; error: { code: string } };
+  assert.equal(observeRes.ok, false);
+  assert.equal(observeRes.error.code, 'PERMISSION_DENIED');
+
+  const pendingWrite = queries.handleTasksRequest('p1', { type: 'tasks-request', kind: 'setHidden', taskId: 't1', hidden: true }, ctx);
+  await writeEntered;
+  writable = false;
+  releaseWrite();
+  const writeRes = await pendingWrite;
+  assert.equal(writeRes.ok, false);
+  assert.equal(writeRes.error.code, 'PERMISSION_DENIED');
+  assert.equal(writeCommitted, false);
+
+  writable = true;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const watchRes = await queries.handleCompanionsRequest('p1', { type: 'companions-request', kind: 'watch' }, ctx) as {
+    ok: boolean; data: { subscriptionId: string };
+  };
+  assert.equal(watchRes.ok, true);
+  queries.invalidateCompanions();
+  t.mock.timers.tick(50);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(pushed.length, 1);
+  assert.equal(pushed[0]!.subscriptionId, watchRes.data.subscriptionId);
+
+  const watch = async () => {
+    const result = await queries.handleCompanionsRequest('p1', { type: 'companions-request', kind: 'watch' }, ctx);
+    assert.ok(result && typeof result === 'object' && 'ok' in result && result.ok === true);
+    queries.invalidateCompanions();
+  };
+  queries.invalidateCompanions();
+  revision = 'rev-3';
+  t.mock.timers.tick(2000);
+  assert.equal(pushed.length, 1, 'replacement must not inherit a queued update');
+  await watch();
+  boundaryPending = true;
+  t.mock.timers.tick(2000);
+  assert.equal(pushed.length, 1, 'a switching account must not get a queued update');
+  boundaryPending = false;
+  await watch();
+  queries.pause();
+  queries.invalidateCompanions();
+  t.mock.timers.tick(50);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(pushed.length, 1, 'pause must clear companion watchers');
+  t.mock.timers.reset();
+
+  boundaryPending = true;
+  assert.throws(() => queries.handleHostRequest('p1', { type: 'host-request', kind: 'control-points' }, ctx, t.signal), /PLUGIN_PAGE_UNAVAILABLE/);
+  boundaryPending = false;
+  dbCurrent = false;
+  const dbCut = await queries.handleTasksRequest('p1', { type: 'tasks-request', kind: 'list' }, ctx);
+  assert.equal(dbCut.ok, false);
+  assert.equal(dbCut.error.code, 'PERMISSION_DENIED');
+  dbCurrent = true;
+  live = false;
+  const closedCut = await queries.handleTargetsRequest('p1', { type: 'targets-request', kind: 'capabilities' }, ctx) as {
+    ok: boolean; error: { code: string };
+  };
+  assert.equal(closedCut.ok, false);
+  assert.equal(closedCut.error.code, 'PERMISSION_DENIED');
+  live = true;
+  approvedCapabilities = false;
+  for (const denied of [
+    await queries.handleObserveRequest('p1', { type: 'observe-request', kind: 'project-tasks', project: '/p' }, ctx),
+    await queries.handleCompanionsRequest('p1', { type: 'companions-request', kind: 'list' }, ctx),
+    await queries.handleTargetsRequest('p1', { type: 'targets-request', kind: 'capabilities' }, ctx),
+    await queries.handleTasksRequest('p1', { type: 'tasks-request', kind: 'list' }, ctx),
+  ] as Array<{ ok: boolean; error: { code: string } }>) {
+    assert.equal(denied.ok, false);
+    assert.equal(denied.error.code, 'PERMISSION_DENIED');
+  }
+});
+
+test('uninstall drains the original page and reinstalling the same package requires a fresh subscription', async t => {
+  const f = await createQueryRuntimeFixture(t);
+  const original = f.installed.get('query-full')!;
+  const page = f.pages.get('query-full')!;
+  const request = { type: 'companions-request', kind: 'watch' };
+  const watch = await page.send('send', request) as { data: { subscriptionId: string } };
+  const id = installedGhostStoragePart(original);
+  await f.runtime.uninstall(id, ghostInstallApprovalToken(original.approval), () => {});
+  await assert.rejects(page.send('send', request));
+  const next = await f.manager.install(path.join(f.profile, 'query-full.cindy'), {
+    namespace: 'local',
+    taskCapabilityApproved: true,
+    targetCapabilityApproved: true,
+    observeCapabilityApproved: true,
+    companionsCapabilityApproved: true,
+  });
+  assert.ok('ghost' in next && next.ghost, JSON.stringify(next));
+  assert.equal(installedGhostStoragePart(next.ghost), id);
+  const ready = f.sandbox.waitForPage(2);
+  await f.runtime.reconcile();
+  const replacement = await ready;
+  await assert.rejects(page.send('send', request));
+  assert.deepEqual(await replacement.send('send', {
+    type: 'companions-request', kind: 'unwatch', subscriptionId: watch.data.subscriptionId,
+  }), { ok: true, data: { stopped: false } });
+  const current = await replacement.send('send', request) as typeof watch;
+  assert.notEqual(current.data.subscriptionId, watch.data.subscriptionId);
+  assertSlowFsObserved(t);
+});
+
+test('runtime boundary cut and runtime.close reject post-cut query operations cleanly', async t => {
+  const f = await createQueryRuntimeFixture(t);
+  const page = f.pages.get('query-full')!;
+  const releaseBoundary = beginAppSessionBoundary();
+  try {
+    await assert.rejects(page.send('send', { type: 'host-request', kind: 'control-points' }));
+    await assert.rejects(page.send('send', { type: 'tasks-request', kind: 'capabilities' }));
+  } finally {
+    releaseBoundary();
+  }
+  await f.runtime.close();
+  await assert.rejects(page.send('send', { type: 'tasks-request', kind: 'list' }));
+  assertSlowFsObserved(t);
+});
+
+function localTaskCatalog(): { catalog: Catalog; views: ProviderView[] } {
+  const model = (id: string, extra: Partial<CatalogModel> = {}): CatalogModel => ({
+    id,
+    name: id,
+    contextWindow: 200_000,
+    efforts: ['low', 'medium', 'high'],
+    defaultEffort: 'medium',
+    ...extra,
+  });
+  const xdProvider: Provider = {
+    id: 'xd',
+    name: 'Cindy AI',
+    source: 'builtin',
+    agents: ['claude-code', 'codex', 'pi'],
+    auth: { method: 'apiKey' },
+    routing: {
+      'claude-code': { wireProtocol: 'anthropic-messages', authStrategy: 'api_key' } as never,
+      codex: { wireProtocol: 'openai-responses', authStrategy: 'api_key' } as never,
+      pi: { wireProtocol: 'anthropic-messages', authStrategy: 'api_key' } as never,
+    },
+    models: {
+      'claude-code': [
+        model('claude-sonnet-4-6', { supportsFastMode: true }),
+        model('claude-opus-4-6', { supportsFastMode: true }),
+      ],
+      codex: [
+        model('gpt-5.4', { supportsFastMode: false }),
+        model('gpt-5.4-mini', { efforts: ['low', 'medium'], defaultEffort: 'medium', supportsFastMode: false }),
+      ],
+      pi: [
+        model('pi-sonnet-4-6', { supportsFastMode: false }),
+      ],
+    },
+  };
+  const catalog = { providers: [xdProvider] } as Catalog;
+  return { catalog, views: buildRegistry(catalog, { xd: true }, {}, { disabledModels: {}, disabledProviders: {} }) };
+}
+
+async function exclusiveTaskProfile(profile: string) {
+  const occupancy = await acquireHostAdmission(profile, {
+    async verifyRetirement(root) { assert.equal(root, profile); },
+    async fenceDatabases(root) { assert.equal(root, profile); },
+  }, true);
+  assert.ok(occupancy.admission);
+  return occupancy.admission;
+}
+
+test('bound task creation commits the session and receipt once without dispatching or changing the queue', async t => {
+  const route = { agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: 'xd', effort: 'medium', fastMode: false };
+  const { views } = localTaskCatalog();
+  const f = await createQueryRuntimeFixture(t, {
+    modelRouteSources: () => ({ localViews: async () => views, localAgents: () => ['claude-code'] }),
+  });
+  const page = f.pages.get('query-full')!;
+  const request = { type: 'tasks-request', kind: 'create', route, title: 'Cold task', requestKey: 'first' };
+  const create = async (overrides: object = {}) => await page.send('send', { ...request, ...overrides }) as
+    | { ok: true; data: { taskId: string } }
+    | { ok: false; error: { code: string } };
+  let onAdmit: (() => void) | undefined;
+  const maker = createFakeMaker();
+  const queue = createInputQueue({
+    getMaker: () => maker,
+    getOwner: getCurrentDbClientSnapshot,
+    hub: { publish() {} },
+    sent() { assert.fail('cold task must not be sent'); },
+  });
+  t.after(() => queue.dispose());
+  let generation = 1;
+  let busy = false;
+  let pending = false;
+  let notify = true;
+  const events: string[] = [];
+  const counters = () => f.db.prepare(`
+    SELECT (SELECT count(*) FROM sessions WHERE source = 'plugin') AS tasks,
+      (SELECT count(*) FROM plugin_task_requests) AS receipts,
+      (SELECT count(*) FROM messages) AS messages
+  `).get();
+  setSessionOpeningModelAdmission(async body => {
+    onAdmit?.();
+    return body;
+  });
+  const checkCaps = async (enabled: boolean) => {
+    const result = await page.send('send', { type: 'tasks-request', kind: 'capabilities' }) as {
+      ok: boolean; data: { operations: string[]; exactRoute: boolean; remoteRoutes: boolean };
+    };
+    assert.equal(result.ok, true);
+    assert.equal(result.data.operations.includes('create'), enabled);
+    assert.equal(result.data.operations.includes('send'), enabled);
+    assert.equal(result.data.operations.includes('cancel'), enabled);
+    assert.equal(result.data.exactRoute, enabled);
+    assert.equal(result.data.remoteRoutes, false);
+  };
+  await checkCaps(false);
+  assert.equal((await create()).ok, false);
+  const running = queue.isTurnRunning;
+  const queued = queue.hasPendingQueuedWork;
+  queue.isTurnRunning = (id: string) => busy || running(id);
+  queue.hasPendingQueuedWork = (id: string) => pending || queued(id);
+  const shared = await acquireHostAdmission(f.profile, {
+    async verifyRetirement() { assert.fail(); },
+    async fenceDatabases() { assert.fail(); },
+  });
+  f.cleanup.after(shared.release);
+  const legacy = enterLegacyWriter(f.profile);
+  f.cleanup.after(legacy.release);
+  const services = {
+    profileDir: f.profile, admission: shared.admission,
+    inputQueue: queue,
+    taskWriteAdmission: {
+      readOwnerStamp: () => ({ dataOwnerId: f.ownerId, ownerGeneration: generation }),
+      profileHoldGeneration: () => queue.profileHoldGeneration(),
+      isOwnerBoundaryPending: () => false,
+      assertWritable() { if (queue.isHeldForDesktop()) throw new Error('held'); },
+    },
+  };
+  const bind = () => bindPluginTaskCreation(services, {
+    current: () => true,
+    plugins: () => f.runtime,
+    sessionCreated(id) {
+      events.push(id);
+      if (!notify) throw new Error('delivery lost');
+    },
+  });
+  const none = { tasks: 0, receipts: 0, messages: 0 };
+  assert.equal(shared.admission, null);
+  bind();
+  const unowned = await create();
+  assert.deepEqual(counters(), none);
+  assert.equal(unowned.ok, false);
+  await checkCaps(false);
+  legacy.release();
+  shared.release();
+  const lease = await exclusiveTaskProfile(f.profile);
+  f.cleanup.after(lease.release);
+  assert.throws(() => enterLegacyWriter(f.profile));
+  services.admission = lease;
+  bind();
+  await checkCaps(true);
+  assert.deepEqual(counters(), none);
+  for (const change of [
+    () => { queue.holdForDesktop(HOLD_MESSAGE); },
+    () => { generation++; },
+    () => { pending = true; },
+    () => { busy = true; },
+    () => { services.inputQueue = { ...queue }; },
+  ]) {
+    let admitted = false;
+    onAdmit = () => { admitted = true; change(); };
+    const response = await create();
+    assert.equal(admitted, true, JSON.stringify(response));
+    assert.equal(response.ok, false);
+    assert.deepEqual(counters(), none);
+    assert.deepEqual(events, []);
+    if (queue.isHeldForDesktop()) assert.equal(await queue.releaseDesktopHold(), true);
+    busy = pending = false;
+    services.inputQueue = queue;
+  }
+  onAdmit = undefined;
+  assert.equal((await create({ route: { ...route, agentDeviceId: 'peer' } })).ok, false);
+  assert.equal((await create({ permissionMode: 'auto' })).ok, false);
+  f.db.exec("CREATE TEMP TRIGGER refuse_creation BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT,'blocked'); END");
+  assert.equal((await create()).ok, false);
+  assert.deepEqual(counters(), none);
+  f.db.exec('DROP TRIGGER refuse_creation');
+  notify = false;
+  assert.equal((await create()).ok, false);
+  assert.equal(events.length, 1);
+  notify = true;
+  const [left, right] = await Promise.all([create(), create()]);
+  assert.ok(left.ok && right.ok);
+  assert.equal(left.data.taskId, right.data.taskId);
+  assert.deepEqual(events, [left.data.taskId]);
+  assert.equal((await create({ title: 'Another task' })).ok, false);
+  assert.deepEqual(counters(), { tasks: 1, receipts: 1, messages: 0 });
+  const pair = await Promise.all([create({ requestKey: 'second' }), create({ requestKey: 'second' })]);
+  assert.ok(pair[0].ok && pair[1].ok);
+  assert.equal(pair[0].data.taskId, pair[1].data.taskId);
+  assert.deepEqual(counters(), { tasks: 2, receipts: 2, messages: 0 });
+  assert.deepEqual(events, [left.data.taskId, pair[0].data.taskId]);
+  assert.equal(maker.sessions.size, 0);
+  onAdmit = () => lease.release();
+  assert.equal((await create({ requestKey: 'lost-lease' })).ok, false);
+  await checkCaps(false);
+  assert.deepEqual(counters(), { tasks: 2, receipts: 2, messages: 0 });
+  assertSlowFsObserved(t);
+});
+
+for (const rebind of [false, true]) test(`bound plugin task sends once and reconciles after restart (rebind=${rebind})`,
+  t => runBoundTask(t, rebind, false));
+
+test('plugin task content reaches the live queue and survives durable replay', t => runBoundTask(t, true, true));
+
+test('released task admission refuses dispatch and cancellation of an active run',
+  t => runBoundTask(t, false, false, true));
+
+async function runBoundTask(t: TestContext, rebind: boolean, rich: boolean, release = false) {
+  const maker = createFakeMaker();
+  const { catalog, views } = localTaskCatalog();
+  const previous = getActiveCatalog();
+  setActiveCatalog(catalog);
+  t.after(() => setActiveCatalog(previous));
+  let writable = true;
+  let duringRoute: (() => void) | undefined;
+  const f = await createQueryRuntimeFixture(t, {
+    maker,
+    assertWritable() { if (!writable) throw new Error('revoked'); },
+    modelRouteSources: () => ({
+      localAgents: () => ['claude-code'],
+      localViews: async () => { duringRoute?.(); return views; },
+    }),
+  });
+  const page = f.pages.get('query-full')!;
+  const call = (body: object) => page.send('send', { type: 'tasks-request', ...body });
+  const route = { agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: 'xd', effort: 'medium', fastMode: false };
+  const getOwner = getCurrentDbClientSnapshot;
+  const storage = new OwnerSessionStorage({ db: () => f.dbClient });
+  Object.assign(maker, { getSessionMeta: (id: string) => storage.get(id) });
+  let sends = 0;
+  const off = maker.onSent(() => { sends++; });
+  const hub = { publish() {} };
+  let failBeforeAdmission = false;
+  const rejectedPaths: string[] = [];
+  const newQueue = () => createInputQueue({
+    createAttachments({ assertCurrent }: { assertCurrent(): void }) {
+      const attachments = createHostAttachments({ getOwner, assertCurrent });
+      return {
+        ...attachments,
+        async materialize(...args: Parameters<typeof attachments.materialize>) {
+          if (failBeforeAdmission) {
+            const [, item] = args;
+            rejectedPaths.push(...[...item.files ?? [], ...item.contextFiles ?? []].map(file => file.path).filter(Boolean));
+            throw new Error('Unavailable before admission');
+          }
+          return attachments.materialize(...args);
+        },
+      };
+    },
+    persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+    getPersistedClientIds: getPersistedInputClientIds,
+    async admitLocalRoute(opts: { providerId?: string; model?: string }) {
+      assert.equal(opts.providerId, route.providerId);
+      assert.equal(opts.model, route.model);
+    },
+    getMaker: () => maker,
+    getOwner,
+    hub,
+    statDirectory: (dir: string) => fs.stat(dir),
+    readSession: createHostSessionReader(() => false),
+    persistMessage: createHostMessageStore({ getOwner, publish: hub.publish }),
+    sent() {},
+  });
+  let queue = newQueue();
+  setSessionOpeningModelAdmission(async body => body);
+  let generation = 1;
+  let ownerId = f.ownerId;
+  const admission = await exclusiveTaskProfile(f.profile);
+  f.cleanup.after(admission.release);
+  const bind = () => bindPluginTaskCreation({
+    profileDir: f.profile, admission,
+    inputQueue: queue,
+    taskWriteAdmission: {
+      readOwnerStamp: () => ({ dataOwnerId: ownerId, ownerGeneration: generation }),
+      isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => queue.profileHoldGeneration(),
+      assertWritable() { if (queue.isHeldForDesktop() || !writable) throw new Error('held'); },
+    },
+  }, { current: () => true, plugins: () => f.runtime, sessionCreated() {} });
+  bind();
+  try {
+    const opened = await call({ kind: 'create', title: 'Local', requestKey: 'create-local', route }) as {
+      ok: boolean; data: { taskId: string; revision: number };
+    };
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    const { taskId, revision } = opened.data;
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2m8AAAAASUVORK5CYII=';
+    const file = (text: string, name: string) => ({ base64: Buffer.from(text).toString('base64'), name });
+    const text = 'Local task';
+    const context = 'Build output: step 3';
+    const media = {
+      context, attachments: [{ base64: png, name: 'shot.png' }, file('body', 'body.txt')],
+      contextAttachments: [file('private context', 'context.txt')],
+    };
+    const input = { kind: 'send', taskId, expectedRevision: revision, text, ...(rich ? media : {}) };
+    type Reply = { ok: boolean; data: PluginTaskRun };
+    const submit = async (requestKey: string) => await call({ ...input, requestKey }) as Reply;
+    const getRun = async (runId: string) => await call({ kind: 'getRun', runId }) as Reply;
+    const cancel = async (runId: string) => await call({ kind: 'cancel', runId, requestKey: 'stop-' + runId }) as Reply;
+    const rows = () => f.db.prepare("SELECT count(*) AS n FROM plugin_task_requests WHERE operation = 'send'").get();
+    if (rich) {
+      const invalid = await call({ ...input, attachments: [{ base64: 'AB==' }], requestKey: 'first' }) as Reply;
+      assert.equal(invalid.ok, false);
+      assert.deepEqual(rows(), { n: 0 });
+    }
+    for (const invalidate of [
+      () => { writable = false; }, () => { generation++; }, () => { ownerId = 'other-account'; },
+      () => { queue.holdForDesktop(HOLD_MESSAGE); },
+    ]) {
+      let fired = false;
+      duringRoute = () => { fired = true; invalidate(); };
+      const reply = await submit('revoked');
+      assert.ok(fired, JSON.stringify(reply));
+      assert.equal(reply.ok, false);
+      assert.deepEqual(rows(), { n: 0 });
+      assert.equal(sends, 0);
+      writable = true;
+      ownerId = f.ownerId;
+      if (queue.isHeldForDesktop()) assert.equal(await queue.releaseDesktopHold(), true);
+    }
+    duringRoute = undefined;
+    const waitFor = async (predicate: () => Promise<boolean>, name: string) => {
+      const end = Date.now() + 8000;
+      do {
+        if (await predicate()) return;
+        await new Promise(resolve => setImmediate(resolve));
+      } while (Date.now() < end);
+      assert.fail(name);
+    };
+    const [first, concurrent] = await Promise.all([submit('first'), submit('first')]);
+    assert.ok(first.ok, JSON.stringify(first));
+    assert.equal(concurrent.ok, true, JSON.stringify(concurrent));
+    assert.equal(concurrent.data.runId, first.data.runId);
+    assert.deepEqual(rows(), { n: 1 });
+    const original = first.data.runId;
+    assert.equal((await submit('first')).data.runId, original);
+    await waitFor(async () => sends === 1 && (await getRun(original)).data.status === 'running', 'run must dispatch');
+    const live = maker.getSession(taskId)!;
+    assert.equal(live.sent.length, 1);
+    assert.equal((await getRun(original)).data.execution?.instanceId, live.instanceId);
+    if (release) {
+      admission.release();
+      const cancelled = await cancel(original);
+      const next = await submit('after-release');
+      assert.deepEqual([cancelled.ok, next.ok, live.aborted, sends, rows()], [false, false, 0, 1, { n: 1 }]);
+      assert.equal((await getRun(original)).data.status, 'running');
+      return;
+    }
+    if (rich) {
+      const blocks = live.sent[0] as Array<{ type: string; text?: string; path?: string }>;
+      assert.ok(Array.isArray(blocks));
+      assert.ok(blocks.some(block => block.type === 'text' && block.text?.includes(pluginMessageText(text, context))));
+      const image = blocks.find(block => block.type === 'image');
+      assert.ok(image?.path && path.isAbsolute(image.path));
+      assert.equal((await fs.readFile(image.path)).toString('base64'), png);
+      const files = blocks.filter(block => block.type === 'file');
+      assert.deepEqual(await Promise.all(files.map(block => fs.readFile(block.path!, 'utf8'))), ['body', 'private context']);
+      for (const changed of [
+        { text: 'Edited' }, { context: 'Other context' }, { attachments: [file('changed', 'body.txt')] },
+        { contextAttachments: [file('changed', 'context.txt')] },
+        { contextAttachments: [file('private context', 'renamed.txt')] },
+      ]) {
+        const response = await call({ ...input, requestKey: 'first', ...changed }) as { ok: boolean; error: { code: string } };
+        assert.equal(response.ok, false);
+        assert.equal(response.error.code, 'IDEMPOTENCY_CONFLICT');
+      }
+      assert.deepEqual(rows(), { n: 1 });
+      assert.equal(sends, 1);
+    }
+    const generationAtStart = live.generation;
+    live.generation++;
+    assert.equal((await getRun(original)).data.status, 'reconciling');
+    live.generation = generationAtStart;
+    assert.equal((await getRun(original)).data.status, 'running');
+    const queued = await submit('cancel-queued');
+    assert.equal(queued.data.status, 'queued');
+    const dropped = await cancel(queued.data.runId);
+    assert.ok(dropped.ok, JSON.stringify(dropped));
+    assert.equal(dropped.data.status, 'cancelled');
+    assert.equal(live.aborted, 0);
+    live.emit({ type: 'text', data: { text: 'Confirmed result' } });
+    live.emit({ type: 'done', data: { status: 'completed' } });
+    await waitFor(async () => (await getRun(original)).data.status === 'completed', 'terminal receipt missing');
+    const terminal = (await getRun(original)).data;
+    assert.ok(terminal.outputMessageId);
+    const message = f.db.prepare('SELECT role FROM messages WHERE session_id = ? AND client_id = ?');
+    assert.deepEqual(message.get(taskId, terminal.outputMessageId), { role: 'assistant' });
+    assert.deepEqual(message.get(taskId, first.data.inputMessageId), { role: 'user' });
+    assert.equal(message.get(taskId, queued.data.inputMessageId), undefined);
+    if (rich) {
+      const page = await call({ kind: 'readMessages', taskId }) as {
+        ok: boolean; data: { items: { id: string; content: unknown }[] };
+      };
+      assert.ok(page.ok, JSON.stringify(page));
+      const saved = f.db.prepare('SELECT content FROM messages WHERE session_id = ? AND client_id = ?')
+        .get(taskId, first.data.inputMessageId) as { content: string };
+      const raw = saved.content;
+      const history = JSON.parse(raw);
+      assert.deepEqual(page.data.items.find(item => item.id === first.data.inputMessageId)?.content, history);
+      assert.equal(history.text, pluginMessageText(text, context));
+      const [range] = history.pastedTextRanges;
+      assert.equal(range.start, text.length + 2);
+      assert.equal(range.end, history.text.length);
+      assert.ok(range.display);
+      assert.equal(history.images.length, 1);
+      assert.equal(history.images[0].originalName, 'shot.png');
+      assert.equal((await fs.readFile(hostBlobStore.resolveSafe(history.images[0].url).absPath)).toString('base64'), png);
+      assert.equal(history.files.length, 1);
+      assert.equal(await fs.readFile(history.files[0].path, 'utf8'), 'body');
+      assert.equal(raw.includes('context.txt'), false);
+      assert.equal(raw.includes('private context'), false);
+    }
+    if (rich) {
+      failBeforeAdmission = true;
+      const failed = await submit('before-admission');
+      failBeforeAdmission = false;
+      assert.ok(failed.ok);
+      assert.equal(failed.data.status, 'failed');
+      assert.equal(rejectedPaths.length, 2);
+      for (const filePath of rejectedPaths) await assert.rejects(fs.stat(filePath), { code: 'ENOENT' });
+      const replay = await submit('before-admission');
+      assert.equal(replay.data.runId, failed.data.runId);
+      assert.equal(replay.data.status, 'failed');
+      assert.equal((await getRun(original)).data.status, terminal.status);
+      assert.equal(message.get(taskId, failed.data.inputMessageId), undefined);
+      assert.equal(sends, 1);
+    }
+    const another = rich ? await call({
+      kind: 'send', taskId, expectedRevision: revision, text: '', attachments: [media.attachments[0]], requestKey: 'abort-running',
+    }) as Reply : await submit('abort-running');
+    assert.ok(another.ok, JSON.stringify(another));
+    await waitFor(async () => sends === 2 && (await getRun(another.data.runId)).data.status === 'running', 'second run must dispatch');
+    if (rich) assert.ok(live.sent[1].some((block: { type: string }) => block.type === 'image'));
+    const stopping = await cancel(another.data.runId);
+    assert.ok(stopping.ok, JSON.stringify(stopping));
+    await waitFor(async () => ['cancelled', 'interrupted'].includes((await getRun(another.data.runId)).data.status), 'cancel settlement');
+    assert.equal(live.aborted, 1);
+    assert.equal(sends, 2);
+    const last = await submit('before-restart');
+    await waitFor(async () => sends === 3 && (await getRun(last.data.runId)).data.status === 'running', 'last run must start');
+    const manual = { clientId: 'manual-old', text: 'preserve me' };
+    await queue.enqueue(taskId, manual);
+    const waiting = await submit('pending-input');
+    assert.equal(waiting.data.status, 'queued');
+    if (rebind) bind();
+    await queue.stop(taskId, { keepQueue: true, pauseQueue: true });
+    const expected = [manual.clientId, waiting.data.inputMessageId];
+    const persistedIds = async () => (await loadAgentInputQueueSnapshotState(taskId)).items.map(item => item.clientId);
+    assert.deepEqual(await persistedIds(), expected);
+    await queue.dispose();
+    queue = newQueue();
+    bind();
+    assert.deepEqual((await submit('first')).data, terminal);
+    assert.equal((await submit('cancel-queued')).data.status, 'cancelled');
+    const projection = await queue.getProjection(taskId);
+    assert.equal(projection.queuePaused, true);
+    const observed = await queue.pluginTaskQueue().inspect(taskId);
+    assert.equal(observed.pending.some((item: { clientId: string }) => item.clientId === last.data.inputMessageId), false);
+    assert.equal(observed.execution, null);
+    if (rich) {
+      const restored = observed.pending.find((item: { clientId: string }) => item.clientId === waiting.data.inputMessageId)!;
+      assert.equal(restored.text, pluginMessageText(text, context));
+      assert.equal(restored.autoReviewUserText, text);
+      assert.equal(restored.files?.length, 2);
+      assert.equal(restored.contextFiles?.length, 1);
+      assert.equal(await fs.readFile(restored.contextFiles[0].path, 'utf8'), 'private context');
+      assert.equal(JSON.stringify(projection).includes('context.txt'), false);
+    }
+    assert.equal(sends, 3);
+    const rawReceipt = () => f.db.prepare('SELECT revision, payload FROM plugin_task_requests WHERE id = ?').get(last.data.runId);
+    const before = rawReceipt();
+    const detail = await getRun(last.data.runId);
+    const list = await call({ kind: 'listRuns', taskId }) as { data: { items: PluginTaskRun[] } };
+    const listed = list.data.items.find(item => item.runId === last.data.runId);
+    assert.deepEqual([detail.data.status, listed?.status], rebind
+      ? ['reconciling', 'reconciling'] : ['interrupted', 'interrupted']);
+    assert.equal(list.data.items.find(item => item.runId === waiting.data.runId)?.status, 'queued');
+    const retries = await Promise.all([submit('before-restart'), submit('before-restart')]);
+    for (const reply of retries) {
+      assert.equal(reply.ok, true, JSON.stringify(reply));
+      assert.equal(reply.data.runId, last.data.runId);
+      assert.equal(reply.data.status, detail.data.status);
+    }
+    assert.equal(sends, 3);
+    assert.deepEqual(await persistedIds(), expected);
+    assert.deepEqual(rawReceipt(), before);
+    assert.deepEqual(projection.pendingQueue.map((item: { clientId: string }) => item.clientId), expected);
+    assert.equal((await submit('pending-input')).data.runId, waiting.data.runId);
+    assert.equal((await cancel(waiting.data.runId)).data.status, 'cancelled');
+    assert.deepEqual(await persistedIds(), [manual.clientId]);
+    assert.equal(message.get(taskId, waiting.data.inputMessageId), undefined);
+    assert.deepEqual(rows(), { n: rich ? 6 : 5 });
+    assert.deepEqual(f.db.prepare(
+      "SELECT count(*) AS n FROM plugin_task_requests WHERE operation = 'send' AND json_extract(payload, '$.status') = 'failed'",
+    ).get(), { n: rich ? 1 : 0 });
+    assert.equal(sends, 3);
+    const revoked = await call({ kind: 'create', title: 'Retired', requestKey: 'revoked-task', route }) as typeof opened;
+    let checks = 0;
+    duringRoute = () => { if (++checks === 2) generation++; };
+    const retiring = await call({
+      ...input, taskId: revoked.data.taskId, expectedRevision: revoked.data.revision, requestKey: 'retiring',
+    }) as Reply;
+    await waitFor(async () => checks >= 2 && !(await queue.getProjection(revoked.data.taskId)).turnInProgress,
+      'generation change at acceptance must block dispatch');
+    assert.equal(sends, 3);
+    duringRoute = undefined;
+    const duplicate = await call({
+      ...input, taskId: revoked.data.taskId, expectedRevision: revoked.data.revision, requestKey: 'retiring',
+    }) as Reply;
+    assert.equal(duplicate.data.runId, retiring.data.runId);
+    assert.equal(sends, 3);
+    if (rebind) {
+      await queue.dispose();
+      clearCurrentDbClient(f.dbClient);
+      f.db.close();
+      const dbPath = path.join(f.profile, 'queries.sqlite');
+      let afterObservation: (() => void) | undefined;
+      const reopened = await createMigratedDb(dbPath);
+      const client = createDbClientForHandle({ db: reopened, drizzle: drizzle(reopened, { schema }) });
+      setCurrentDbClient(client, f.ownerId);
+      const concurrent = new Database(dbPath);
+      queue = newQueue();
+      const originalQueue = queue.pluginTaskQueue;
+      queue.pluginTaskQueue = () => {
+        const tasks = originalQueue();
+        const observe = tasks.observe;
+        tasks.observe = (id: string) => {
+          const result = observe(id);
+          afterObservation?.();
+          return result;
+        };
+        return tasks;
+      };
+      bind();
+      try {
+        const persisted = () => reopened.prepare('SELECT revision, payload FROM plugin_task_requests WHERE id = ?').get(last.data.runId);
+        assert.deepEqual(persisted(), before);
+        assert.equal((await getRun(last.data.runId)).data.status, 'reconciling');
+        assert.deepEqual(persisted(), before);
+        assert.deepEqual(await persistedIds(), [manual.clientId]);
+        let writes = 0;
+        const changeOnRead = (status: string) => {
+          afterObservation = () => {
+            afterObservation = undefined;
+            writes += concurrent.prepare(`UPDATE plugin_task_requests SET revision = revision + 1,
+              payload = json_set(payload, '$.status', ?) WHERE id = ?`).run(status, last.data.runId).changes;
+          };
+        };
+        changeOnRead('stopping');
+        assert.equal((await getRun(last.data.runId)).data.status, 'stopping');
+        assert.equal(writes, 1);
+        assert.equal((await getRun(last.data.runId)).data.status, 'reconciling');
+        changeOnRead('interrupted');
+        const terminalList = await call({ kind: 'listRuns', taskId }) as typeof list;
+        assert.equal(terminalList.data.items.find(item => item.runId === last.data.runId)?.status, 'interrupted');
+        assert.equal(writes, 2);
+        assert.equal((await getRun(last.data.runId)).data.status, 'interrupted');
+        assert.equal(sends, 3);
+      } finally {
+        afterObservation = undefined;
+        concurrent.close();
+        await queue.dispose();
+        clearCurrentDbClient(client);
+        reopened.close();
+      }
+    }
+    assertSlowFsObserved(t);
+  } finally {
+    off();
+    await queue.dispose();
+  }
+}
+
+for (const scenario of ['cold', 'hot', 'lost', 'retired', 'reinstall', 'before-claim', 'unsigned', 'late', 'changed', 'held', 'reloaded']) test(
+  'signed task origin uses the bound queue and one retry: ' + scenario, t => runSignedTask(t, scenario));
+
+for (const answer of ['gateway', 'gateway-cold']) {
+  for (const scenario of ['cold', 'lost', 'retired', 'reinstall', 'unsigned', 'late', 'changed', 'held', 'reloaded', 'live-revoke',
+    ...answer === 'gateway-cold' ? ['concurrent', 'cleared', 'replaced', 'race-owner', 'race-held', 'race-cycled', 'race-stable'] : []]) test(
+    `signed task origin through the production answer gateway: ${answer} ${scenario}`, t => runSignedTask(t, `${answer}:${scenario}`));
+}
+
+for (const scenario of ['send-granted', 'send-denied', 'load-granted', 'load-denied', 'owner', 'reload', 'hold']) test(
+  'initial plugin permission before tool result: ' + scenario,
+  t => runSignedTask(t, (scenario.endsWith('denied') ? 'gateway:' : 'gateway-cold:') + 'initial-' + scenario));
+
+test('signed live plugin cannot use a pending confirmation on the next session', t => runSignedTask(t, 'live-replace'));
+
+type LostGrant = {
+  pid: number;
+  document: string;
+  confirmation: string;
+  taskId: string;
+  callId: string;
+  revision: Extract<InstalledGhost['approval'], { state: 'approved' }>['revision'];
+  preferenceStamp: string;
+};
+
+async function preferenceStamp() {
+  const { dev, ino, mtimeNs, size } = await fs.stat(ownerScopedUserDataPath('ghost-errand-prefs.json'), { bigint: true });
+  return [dev, ino, mtimeNs, size].join('/');
+}
+
+function observeLiveCommit(t: TestContext, db: Database.Database, client: ReturnType<typeof createDbClientForHandle>,
+  taskId: string, committed: () => void) {
+  let inside = false;
+  let sawCommit = false;
+  let settled = false;
+  t.mock.method(db, 'transaction', new Proxy(db.transaction, {
+    apply(make, receiver, args) {
+      const transaction = Reflect.apply(make, receiver, args);
+      if (!inside) return transaction;
+      return new Proxy(transaction, {
+        apply(run, context, values) {
+          const result = Reflect.apply(run, context, values);
+          assert.equal(db.inTransaction, false);
+          const reader = new Database(db.name, { readonly: true, fileMustExist: true });
+          try {
+            assert.deepEqual(reader.prepare('SELECT * FROM permission_writes').all(), [{ task: taskId, mode: 'acceptEdits' }]);
+            assert.equal(reader.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId), 'acceptEdits');
+          } finally { reader.close(); }
+          sawCommit = true;
+          committed();
+          return result;
+        },
+      });
+    },
+  }));
+  t.mock.method(client, 'tx', new Proxy(client.tx, {
+    apply(tx, receiver, args) {
+      if (args[0] !== 'bots.persistSessionPermission' || sawCommit) return Reflect.apply(tx, receiver, args);
+      assert.deepEqual(args[1], { sessionId: taskId, mode: 'acceptEdits' });
+      const completed = new WeakSet<Promise<unknown>>();
+      const stop = promiseHooks.onSettled(promise => { completed.add(promise); });
+      inside = true;
+      try {
+        const reply = Reflect.apply(tx, receiver, args);
+        settled = sawCommit && completed.has(reply);
+        return reply;
+      } finally {
+        inside = false;
+        stop();
+      }
+    },
+  }));
+  return () => assert.ok(settled, 'The in-process client must settle before returning to the recovery owner');
+}
+
+const restartCases = [
+  { name: 'signed live plugin at SQLite commit before client return', cut: 'live-commit', exit: 80 },
+  { name: 'signed live plugin loses only the confirmed window reply', cut: 'live-reply', exit: 81 },
+  { name: 'signed live plugin serializes explicit revocation behind the grant', cut: 'live-revoke', exit: 82 },
+  { name: 'signed live plugin compensates before a queued revocation', cut: 'live-rollback', exit: 83 },
+  { name: 'signed plugin restart after a lost grant', cut: 'reply', exit: 77 },
+  { name: 'signed plugin interruption before updateConfiguration', cut: 'sqlite', exit: 78 },
+  { name: 'signed plugin interruption before publish', cut: 'preferences', exit: 79 },
+] as const;
+
+type Restart = { profile: string; point: typeof restartCases[number]; prior?: LostGrant };
+
+for (const point of restartCases) test(point.name, async t => {
+  const scenario = point.cut.startsWith('live-') ? point.cut : 'lost';
+  if (process.send && process.argv[2] === 'lost-grant-writer') {
+    const profile = await fs.realpath(process.argv[3]!);
+    assert.equal(path.dirname(profile), await fs.realpath(os.tmpdir()));
+    assert.match(path.basename(profile), /^cindy-lost-grant-[a-zA-Z0-9]+$/);
+    assert.deepEqual(await fs.readdir(profile), []);
+    await runSignedTask(t, scenario, { profile, point });
+    assert.fail('Writer returned without crossing the lost reply boundary');
+  }
+  const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-lost-grant-')));
+  try {
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const imports = process.execArgv.filter((arg, index, args) =>
+      arg === '--import' || args[index - 1] === '--import' || arg.startsWith('--import='));
+    const writer = fork(fileURLToPath(import.meta.url), ['lost-grant-writer', profile], {
+      env, execArgv: [...imports, '--test-name-pattern=^' + point.name + '$'],
+      stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+    });
+    const receipts: LostGrant[] = [];
+    writer.on('message', receipt => receipts.push(receipt as LostGrant));
+    const [code, signal] = await once(writer, 'close');
+    assert.equal(signal, null);
+    assert.equal(code, point.exit);
+    assert.equal(receipts.length, 1);
+    const prior = receipts[0]!;
+    assert.equal(prior.pid, writer.pid);
+    assert.notEqual(prior.pid, process.pid);
+    await runSignedTask(t, scenario, { profile, prior, point });
+    t.diagnostic(`grant writer=${prior.pid} successor=${process.pid} ${scenario === 'lost' ? 'writes=1 ' : ''}automatic=0 point=${point.cut}`);
+  } finally {
+    t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  }
+});
+
+async function runSignedTask(t: TestContext, requested: string, restart?: Restart) {
+  const answerRoute = /^gateway(-cold)?(?::(.+))?$/.exec(requested);
+  const viaGateway = !!answerRoute;
+  const coldAnswer = !!answerRoute?.[1];
+  const scenario = answerRoute ? answerRoute[2] ?? 'cold' : requested;
+  const prior = restart?.prior;
+  const liveCut = scenario.startsWith('live-');
+  const revoked = scenario === 'live-revoke' || scenario === 'live-rollback';
+  const rollback = scenario === 'live-rollback';
+  const expectedChanges = rollback ? ['acceptEdits', 'ask', 'ask'] : revoked ? ['acceptEdits', 'ask'] : ['acceptEdits'];
+  const finalMode = revoked ? 'ask' : 'acceptEdits';
+  const coldTask = scenario !== 'hot' && !liveCut;
+  const maker = createFakeMaker();
+  let createdSessions = 0;
+  if (coldAnswer) {
+    const create = maker.createSession.bind(maker);
+    Object.assign(maker, {
+      async createSession(opts: Parameters<typeof create>[0]) {
+        createdSessions++;
+        const restoredSession = await create(opts);
+        const emit = restoredSession.emitStatus.bind(restoredSession);
+        let status = 'active';
+        return Object.assign(restoredSession, {
+          getStatus: () => status,
+          emitStatus(next: string) { status = next; emit(next); },
+        });
+      },
+    });
+  }
+  let dispatches = 0;
+  if (restart || liveCut) t.after(maker.onSent(() => { dispatches++; }));
+  const { catalog, views } = localTaskCatalog();
+  const previous = getActiveCatalog();
+  setActiveCatalog(catalog);
+  t.after(() => setActiveCatalog(previous));
+  let held = false;
+  let queueHold: () => unknown = () => null;
+  const f = await createQueryRuntimeFixture(t, {
+    maker, restart, isProfileHeld: () => held || Boolean(queueHold()),
+    modelRouteSources: () => ({ localAgents: () => ['claude-code'], localViews: async () => views }),
+  });
+  const route = { agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: 'xd', effort: 'medium', fastMode: false };
+  const getOwner = getCurrentDbClientSnapshot;
+  const storage = new OwnerSessionStorage({ db: () => f.dbClient });
+  Object.assign(maker, { getSessionMeta: (id: string) => storage.get(id) });
+  const hub = { publish() {} };
+  const newQueue = () => createInputQueue({
+    createAttachments: ({ assertCurrent }: { assertCurrent(): void }) => createHostAttachments({ getOwner, assertCurrent }),
+    persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+    getPersistedClientIds: getPersistedInputClientIds,
+    async admitLocalRoute(opts: { providerId?: string; model?: string }) {
+      assert.equal(opts.providerId, route.providerId);
+      assert.equal(opts.model, route.model);
+    },
+    getMaker: () => maker,
+    getOwner,
+    hub,
+    statDirectory: (dir: string) => fs.stat(dir),
+    readSession: createHostSessionReader(() => false),
+    persistMessage: createHostMessageStore({ getOwner, publish: hub.publish }),
+    sent() {},
+  });
+  setSessionOpeningModelAdmission(async body => body);
+
+  let queue = newQueue();
+  f.cleanup.after(() => queue.dispose());
+  if (viaGateway) queueHold = () => queue.profileHoldReason();
+  const holdGeneration = () => viaGateway ? queue.profileHoldGeneration() : 1;
+
+  const page = f.pages.get('query-full')!;
+  const plugin = f.installed.get('query-full')!;
+  const id = installedGhostStoragePart(plugin);
+  if (!prior) writePluginTaskConfig(id, { permissionMode: 'ask' });
+  const admission = await acquireHostAdmission(f.profile, {
+    async verifyRetirement(root) { assert.equal(root, f.profile); },
+    async fenceDatabases(root) { assert.equal(root, f.profile); },
+  }, !prior);
+  f.cleanup.after(() => admission.release());
+  const changes: string[] = [];
+  const starts = new Set<(event: { type: string; session: { id: string } }) => void>();
+  async function reopen(taskId: string) {
+    const meta = await storage.get(taskId);
+    assert.ok(meta && meta.id === taskId && meta.permissionMode);
+    assert.equal(await storage.getStatus(taskId), 'active');
+    return attach(taskId, meta.permissionMode);
+  }
+  function attach(taskId: string, mode: unknown = f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId)) {
+    assert.ok(mode === 'ask' || mode === 'acceptEdits');
+    const stop = Promise.withResolvers<void>();
+    const stream = viaGateway ? { async *events() { await stop.promise; }, async close() { stop.resolve(); }, async abort() {} } : {};
+    const live = new Session({
+      id: taskId, workDir: f.profile, agentKind: 'claude-code', permissionMode: mode, logger: silentLog as never,
+      capabilities: { permissionModes: [{ id: 'ask' }, { id: 'acceptEdits' }], setPermissionModeMidSession: { supported: true } } as never,
+      handle: { ...stream, setInteractionResolver() {}, async setPermissionMode(mode: string) { changes.push(mode); } } as unknown as ConstructorParameters<typeof Session>[0]['handle'],
+    });
+    maker.sessions.set(taskId, live);
+    for (const listener of starts) listener({ type: 'session:created', session: { id: taskId } });
+    f.cleanup.after(() => maker.closeSessionIfCurrent(live));
+    return live;
+  }
+  const owner = { dataOwnerId: f.ownerId, ownerGeneration: 1 };
+  const events: string[] = [];
+  const activeLease = admission.admission!;
+  const lease = { profile: activeLease.profile, release: activeLease.release.bind(activeLease), assertCurrent: () => activeLease.assertCurrent(),
+    assertDeliveryCurrent: () => activeLease.assertCurrent() };
+  const authority = { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false,
+    assertWritable: lease.assertCurrent, profileHoldGeneration: holdGeneration };
+  const sessionControlAdmission = createSessionControlAdmission(lease, () => owner, () => () => {})!;
+  f.cleanup.after(sessionControlAdmission.dispose);
+  assert.notEqual(sessionControlAdmission.current(), lease);
+  const instanceId = prior ? 'native-b' : 'native-a';
+  let restores = 0;
+  let afterRestore: (() => void | Promise<void>) | undefined;
+  let barriers = 0;
+  let beforeRestore: (() => Promise<void>) | undefined;
+  const owners = createWave4RuntimeOwners({
+    ...authority, profileDir: f.profile, instanceId, admission: () => lease,
+    heldReason: () => queueHold() as string | null, maker: () => null, orca: () => null,
+    captureDocument: (request, admission) => confirmations.captureDocument(request, () => owner, admission),
+  });
+  const confirmations = owners.bindConfirmations(createHostConfirmations({ current: () => true, onRegistered() {} }));
+  async function startOwner() {
+    const attach = await owners.beginStartup();
+    attach({ current: () => true, rotate: async () => assert.fail(), im: { official: () => null } });
+  }
+  await startOwner();
+  f.cleanup.after(owners.retire);
+  f.cleanup.after(() => confirmations.close());
+  const db = new DatabaseSync(path.join(f.profile, 'handover-reboot.sqlite'));
+  f.cleanup.after(() => db.close());
+  if (!prior) db.exec(transportCloseSql(['receipt', 'boot', 'scope', 'file', f.ownerId], 9, undefined));
+  admitRetiredPluginWriter(lease, db, f.ownerId, lease.assertCurrent);
+
+  if (!prior && scenario !== 'unsigned') {
+    db.exec(pluginTaskRetirementSql());
+    admitRetiredPluginWriter(lease, db, f.ownerId, lease.assertCurrent);
+  }
+  const startsListener = (onEvent: (event: { type: string; session: { id: string } }) => void) => {
+    starts.add(onEvent);
+    return () => { starts.delete(onEvent); };
+  };
+  type Gateway = NonNullable<ReturnType<PluginAnswerPorts['gateway']>>;
+  type Guard = NonNullable<Parameters<Gateway['answerPluginCall']>[3]>;
+  const scope = new AsyncLocalStorage<Guard>();
+  const revision = () => {
+    const ghost = f.runtime.getHostToolGhost(id);
+    assert.ok(ghost?.approval.state === 'approved');
+    return ghost.approval.revision;
+  };
+  async function reinstall() {
+    const previousRevision = revision();
+    const replacement = await writeTestCindyPackage(path.join(f.profile, 'replacement.cindy'),
+      { ...plugin.manifest, version: '2.0.0' }, { 'main.js': 'globalThis.__pluginId = "query-full";' });
+    const installed = await f.manager.update(replacement, {
+      expectedInstalledApproval: ghostInstallApprovalToken(plugin.approval),
+      namespace: 'local', taskCapabilityApproved: true, targetCapabilityApproved: true,
+    });
+    assert.ok('ghost' in installed && installed.ghost, JSON.stringify(installed));
+    assert.notEqual(revision(), previousRevision);
+  }
+  let background: string;
+  const unexpected = (): never => assert.fail('Unexpected gateway port');
+  const production = viaGateway ? createHostPluginGateway({
+    runtime: f.runtime, profileDir: f.profile, ownerId: f.ownerId, version: 'test',
+    getSession: key => maker.getSession(key) ?? undefined,
+    async restoreSession(key, check) {
+      await check();
+      await beforeRestore?.();
+      const restoredSession = await queue.restoreSession(key, check);
+      restores++;
+      await afterRestore?.();
+      return restoredSession;
+    },
+    cards: {
+      send: unexpected, writeMessage: unexpected, publishMessage: unexpected,
+      async request(sessionId: string, prompt: { kind: string }) {
+        assert.equal(sessionId, background);
+        assert.equal(prompt.kind, 'permission');
+        return { kind: 'permission', behavior: 'allow', permissionUpdates: [] };
+      },
+    } as never,
+    credentials: { encrypt: unexpected, decrypt: unexpected, read: () => null },
+    requestHostPermission: unexpected,
+    fileConfirmation: new GhostGrantConfirmBridge({ broadcast: unexpected }),
+    pluginDevices: {
+      getLocalDeviceId: unexpected, deviceLabel: unexpected, captureCaller: unexpected,
+      captureTarget: unexpected, invoke: unexpected, withAccountAccess: unexpected,
+    } as never,
+  }) : undefined;
+  if (production) f.cleanup.after(() => production.close());
+  const gateway = production ?? {
+    answerPluginCall: createHostAnswerRoute({
+      async assertSession(sessionId) {
+        assert.equal(sessionId, background);
+        return { owner, session: { clearedAt: null } };
+      },
+      async authorize(input) { assert.ok(input.stillCurrent()); },
+      resolveTool: () => ({ ok: true, instance: id, revision: revision(), ghostId: plugin.manifest.id,
+        namespace: 'local', tool: { name: 'echo' } }),
+      async run(grant, args, signal) {
+        await grant.assertCurrent();
+        const dispatcher = guardAnswerDispatcher(f.runtime.dispatcher, scope.getStore());
+        const result = await dispatcher.callGhostTool({ ghostId: id, sessionId: background, tool: grant.tool, args, signal });
+        assert.ok(result.ok);
+        return { content: [{ type: 'text', text: String(result.result) }] };
+      },
+    }, scope),
+  };
+  const services = createLiveRuntimePorts({
+    lease: () => sessionControlAdmission.current() as { assertCurrent(): void; assertDeliveryCurrent(): void } | null,
+    holdGeneration, assertWritable: lease.assertCurrent,
+    gateway: () => gateway, pluginRevision: revision, device: () => null, memory: () => null, protection: () => null,
+  });
+  const forbidden = (): never => assert.fail('Credential access');
+  services.beginStartup()({ current: f.runtime.current,
+    credentials: { encrypt: forbidden, decrypt: forbidden, read: forbidden, write: forbidden, remove: forbidden } });
+  const inputs = {
+    ...services.ports, profileDir: f.profile, admission: lease, plugins: f.runtime,
+    taskWriteAdmission: authority, captureWave4: owners.capture, sessionControlAdmission,
+    profileWritableListeners: new Set(),
+    hostProfile: createHostProfile({ ...authority, account: () => null, fetch: forbidden, applyProfile: forbidden, invalidateAccount: forbidden }),
+    account: { realm: 'global' }, hostLog: { warn: (message: string) => t.diagnostic(message) },
+    hostWriteRefusal: queueHold, assertHostIpcWritable: lease.assertCurrent, runtime: { owner: owner.dataOwnerId },
+    generatedImages: {}, hostAutoTitle: {}, hostSessionStop: { ipc: {} }, hostAuxiliaryModels: { ipc: {} },
+    profileHolds: { subscribe: () => () => {} }, ownerBoundary: { onStop: () => () => {} }, interactionBroker: {},
+
+    get inputQueue() { return queue; },
+    eventHub: { publish(event: { patch: { permissionMode: string } }) { events.push(event.patch.permissionMode); } },
+    targetedConfirmations: confirmations, agentGraph: { maker: { getSession: (key: string) => maker.getSession(key), on: startsListener } },
+  } as unknown as Parameters<typeof hostAssemblySources>[0];
+  let expectedGrant: LostGrant | undefined;
+  let checkRelocation: (() => void) | undefined;
+  if (restart && !prior && (rollback || (!liveCut && restart.point.cut !== 'reply'))) {
+    const { point } = restart;
+    const bind = f.runtime.bindTaskExecutionPorts;
+    t.mock.method(f.runtime, 'bindTaskExecutionPorts', (ports: Parameters<typeof bind>[0]) => {
+      const writer = ports.taskPermissions;
+      assert.ok(writer);
+      if (rollback) {
+        const observed = t.mock.method(writer, 'updateConfiguration');
+        checkRelocation = () => {
+          assert.equal(observed.mock.callCount(), 1);
+          assert.match(String(observed.mock.calls[0]!.error), /preferences are relocating/i);
+        };
+        return bind(ports);
+      }
+      const update = writer.updateConfiguration;
+      let updates = 0;
+      function interrupt(): never {
+        assert.ok(expectedGrant);
+        assert.equal(dispatches, 0);
+        assert.deepEqual(events, []);
+        assert.equal(f.db.inTransaction, false);
+        assert.equal(updates, point.cut === 'sqlite' ? 0 : 1);
+        assert.deepEqual(f.db.prepare('SELECT * FROM permission_writes').all(),
+          [{ task: expectedGrant.taskId, mode: 'acceptEdits' }]);
+        assertSlowFsObserved(t);
+        process.exit(point.exit);
+      }
+      writer.updateConfiguration = (...args) => {
+        assert.equal(args[0], id);
+        assert.equal(args[1], 'acceptEdits');
+        if (point.cut === 'sqlite') interrupt();
+        update(...args);
+        updates++;
+      };
+      writer.publish = (task, mode) => {
+        assert.equal(point.cut, 'preferences');
+        assert.equal(task, expectedGrant?.taskId);
+        assert.equal(mode, 'acceptEdits');
+        interrupt();
+      };
+      bind(ports);
+    });
+  }
+  bindPluginTaskCreation(inputs, { plugins: () => f.runtime, current: f.runtime.current, sessionCreated() {} });
+  const refused = {
+    ok: false, error: { code: 'PERMISSION_DENIED', message: 'Task write permission was not confirmed', retryable: false },
+  };
+  if (prior && restart) {
+    const { taskId } = prior;
+    assert.equal(revision(), prior.revision);
+    const expectedMode = restart.point.cut === 'sqlite' || scenario === 'live-commit' || rollback ? 'ask' : 'acceptEdits';
+    const restartedStamp = await preferenceStamp();
+    if (restart.point.cut === 'preferences') assert.notEqual(restartedStamp, prior.preferenceStamp);
+    else assert.equal(restartedStamp, prior.preferenceStamp);
+    assert.equal(readPluginTaskConfig(id, { allowMigrate: false }).permissionMode, expectedMode);
+    const restored = liveCut ? await reopen(taskId) : undefined;
+    if (restored) assert.deepEqual(restored.stablePermissionModeState, { mode: finalMode, generation: 0 });
+    const successor = await signedPluginWindow(t, owner, confirmations, inputs, instanceId);
+    const read = await page.send('send', { type: 'tasks-request', kind: 'get', taskId }) as { ok: boolean; data: PluginTaskView };
+    assert.ok(read.ok);
+    assert.equal(read.data.taskId, taskId);
+    assert.equal(read.data.permissionMode, finalMode);
+    assert.deepEqual(await successor.observe(taskId), { available: false, granted: false });
+    assert.ok(prior.document && successor.documentId);
+    assert.notEqual(successor.documentId, prior.document);
+    assert.equal(await successor.decide(prior.confirmation, prior.document, true), false);
+    assert.equal(await successor.decide(prior.confirmation, false, true), false);
+    assert.equal((await successor.retry(taskId)).granted, false);
+    const replay = await page.send('send', {
+      type: 'tasks-request', kind: 'create', requestKey: 'signed', title: 'signed', route, callId: prior.callId,
+    });
+    assert.deepEqual(replay, refused);
+    const denied = await page.send('send', { type: 'tasks-request', kind: 'requestWriteAccess', taskId });
+    assert.deepEqual(denied, refused);
+    assert.deepEqual(await queue.pluginTaskQueue().inspect(taskId), { pending: [], execution: null });
+    assert.equal(maker.sessions.size, restored ? 1 : 0);
+    assert.equal(dispatches, 0);
+    assert.deepEqual(changes, []);
+    assert.deepEqual(events, []);
+    assert.deepEqual(f.db.prepare('SELECT * FROM permission_writes ORDER BY rowid').all(),
+      expectedChanges.map(mode => ({ task: taskId, mode })));
+    assert.equal(f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId), finalMode);
+    assert.equal(f.db.prepare('SELECT count(*) FROM messages WHERE session_id = ?').pluck().get(taskId), 0);
+    assert.equal(readPluginTaskConfig(id, { allowMigrate: false }).permissionMode, expectedMode);
+    assert.equal(await preferenceStamp(), restartedStamp);
+    if (restored) {
+      assertSlowFsObserved(t);
+      if (scenario === 'live-commit') {
+        const explicit = await page.send('send', {
+          type: 'tasks-request', kind: 'send', taskId, requestKey: 'after-live-cut',
+          text: 'Explicit send', expectedRevision: read.data.revision,
+        }) as { ok: boolean; error?: { code: string } };
+        assert.equal(explicit.ok, false);
+        assert.equal(explicit.error?.code, 'PERMISSION_DENIED');
+      }
+      assert.equal(maker.getSession(taskId), restored);
+      assert.deepEqual(restored.stablePermissionModeState, { mode: finalMode, generation: 0 });
+      assert.equal(dispatches, 0);
+      t.diagnostic(`writes=${expectedChanges.join('>')} session=sqlite=${finalMode} preference=${expectedMode} replay=0`);
+      return;
+    }
+    if (restart.point.cut !== 'reply') {
+      const call = (request: object) => page.send('send', { type: 'tasks-request', ...request });
+      const created = await call({ kind: 'create', requestKey: 'after-cut', title: 'After restart', route }) as {
+        ok: boolean; data: PluginTaskView;
+      };
+      assert.ok(created.ok);
+      assert.notEqual(created.data.taskId, taskId);
+      assert.equal(created.data.permissionMode, expectedMode);
+      const send = { kind: 'send', taskId, requestKey: 'explicit-after-cut', text: 'Explicit send', expectedRevision: read.data.revision };
+      type Sent = { ok: true; data: PluginTaskRun } | { ok: false; error: { code: string } };
+      const result = await call(send) as Sent;
+      if (expectedMode === 'ask') {
+        assert.equal(result.ok, false);
+        assert.equal(result.error.code, 'PERMISSION_DENIED');
+        assert.equal(dispatches, 0);
+        assert.equal(maker.sessions.has(taskId), false);
+      } else {
+        assert.ok(result.ok, JSON.stringify(result));
+        const { runId } = result.data;
+        const until = async (...statuses: string[]) => {
+          const deadline = Date.now() + 8000;
+          do {
+            const state = await call({ kind: 'getRun', runId }) as Sent;
+            assert.ok(state.ok);
+            if (statuses.includes(state.data.status)) return;
+            await new Promise(resolve => setImmediate(resolve));
+          } while (Date.now() < deadline);
+          assert.fail('Missing execution receipt');
+        };
+        await until('running');
+        const replayed = await call(send) as Sent;
+        assert.ok(replayed.ok);
+        assert.equal(replayed.data.runId, runId);
+        assert.equal(dispatches, 1);
+        const live = maker.getSession(taskId)!;
+        assert.equal(live.stablePermissionModeState.mode, 'acceptEdits');
+        const cancelled = await call({ kind: 'cancel', runId, requestKey: 'cancel-after-cut' }) as Sent;
+        assert.ok(cancelled.ok);
+        await until('cancelled', 'interrupted');
+        assert.equal(live.aborted, 1);
+        assert.equal(await maker.closeSessionIfCurrent(live, 'idle', { onlyIfIdle: true }), 'closed');
+        assert.equal(maker.sessions.has(taskId), false);
+      }
+      assert.equal(await preferenceStamp(), restartedStamp);
+      const later = expectedMode === 'ask' ? 'acceptEdits' : 'ask';
+      writePluginTaskConfig(id, { permissionMode: later });
+      const laterStamp = await preferenceStamp();
+      assert.notEqual(laterStamp, restartedStamp);
+      const unchanged = async () => {
+        assert.equal(await preferenceStamp(), laterStamp);
+        assert.equal(readPluginTaskConfig(id, { allowMigrate: false }).permissionMode, later);
+        assert.deepEqual(f.db.prepare('SELECT * FROM permission_writes').all(), [{ task: taskId, mode: 'acceptEdits' }]);
+        assert.equal(dispatches, expectedMode === 'ask' ? 0 : 1);
+        assert.deepEqual(events, []);
+      };
+      if (later === 'ask') {
+        const next = await call({ kind: 'get', taskId }) as { ok: boolean; data: PluginTaskView };
+        assert.ok(next.ok);
+        assert.equal(next.data.permissionMode, 'acceptEdits');
+        const denied = await call({ ...send, requestKey: 'after-revoke', expectedRevision: next.data.revision }) as Sent;
+        assert.equal(denied.ok, false);
+        assert.equal(denied.error.code, 'PERMISSION_DENIED');
+        await unchanged();
+      }
+      held = true;
+      await assert.rejects(successor.retry(taskId));
+      held = false;
+      assert.equal((await successor.retry(taskId)).granted, false);
+      await unchanged();
+      const switched = await signedPluginWindow(t, { dataOwnerId: 'next-owner', ownerGeneration: 2 }, confirmations, inputs, instanceId);
+      await assert.rejects(switched.retry(taskId));
+      await unchanged();
+      await reinstall();
+      assert.equal((await successor.retry(taskId)).granted, false);
+      await unchanged();
+      db.exec('DELETE FROM plugin_task_retirement');
+      await assert.rejects(successor.retry(taskId));
+      await unchanged();
+      t.diagnostic(`cut=${restart.point.cut} default=${expectedMode} task=acceptEdits explicit=${dispatches} later=${later}`);
+    }
+    return;
+  }
+  const created = await page.send('send', {
+    type: 'tasks-request', kind: 'create', requestKey: 'permission', title: 'Access', route,
+  }) as { ok: boolean; data: PluginTaskView };
+  assert.equal(created.ok, true);
+  const request = (taskId: string) => page.send('send', {
+    type: 'tasks-request', kind: 'requestWriteAccess', taskId,
+  });
+  background = created.data.taskId;
+  assert.equal((await request(background) as { ok: boolean }).ok, false);
+  if (!coldAnswer) attach(background);
+  else assert.equal(maker.getSession(background), null);
+  const example = { plugin: plugin.manifest.id, namespace: 'local', tool: 'echo' };
+  const client = await signedPluginWindow(t, owner, confirmations, inputs, instanceId);
+  const tasks = () => {
+    const count = f.db.prepare('SELECT count(*) FROM sessions').pluck().get();
+    assert.ok(typeof count === 'number' && Number.isSafeInteger(count) && count >= 0);
+    return count;
+  };
+  const raced = ['cleared', 'replaced', 'race-owner', 'race-held', 'race-cycled'];
+  if (coldAnswer && raced.includes(scenario)) {
+    const before = tasks();
+    const generation = queue.profileHoldGeneration();
+    const delivered: string[] = [];
+    f.sandbox.received.set('signed', call => {
+      delivered.push(call);
+      void page.send('send', { type: 'tool-result', callId: call, ok: true, result: 'done' });
+    });
+    afterRestore = async () => {
+      afterRestore = undefined;
+      barriers++;
+      if (scenario === 'cleared') f.db.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(Date.now(), background);
+      if (scenario === 'replaced') attach(background);
+      if (scenario === 'race-owner') {
+        owner.dataOwnerId = 'replacement-owner';
+        owner.ownerGeneration++;
+      }
+      if (scenario === 'race-held' || scenario === 'race-cycled') queue.holdForDesktop('Host profile held for the trial');
+      if (scenario === 'race-cycled') assert.equal(await queue.releaseDesktopHold(), true);
+    };
+    const settled = await client.call(background, { ...example, args: { label: 'signed' } })
+      .then(value => ({ ok: value.ok }), (error: Error) => ({ ok: false, error: error.message }));
+    const widened = f.db.prepare("SELECT count(*) FROM sessions WHERE permission_mode != 'ask'").pluck().get();
+    t.diagnostic(`race=${scenario} barriers=${barriers} restores=${restores} sessions=${createdSessions} delivered=${delivered.length} ` +
+      `created=${tasks() - before} widened=${widened} hold=${queue.profileHoldGeneration() - generation} settled=${JSON.stringify(settled)}`);
+    assert.equal(barriers, 1);
+    assert.equal(restores, 1);
+    assert.equal(createdSessions, 1);
+    assert.deepEqual(delivered, []);
+    assert.equal(settled.ok, false);
+    assert.equal(tasks(), before);
+    assert.equal(widened, 0);
+    assert.deepEqual(events, []);
+    assert.deepEqual(changes, []);
+    assert.equal(dispatches, 0);
+    if (scenario === 'race-held') assert.equal(await queue.releaseDesktopHold(), true);
+    return;
+  }
+  if (coldAnswer && scenario === 'race-stable') {
+    afterRestore = async () => {
+      afterRestore = undefined;
+      barriers++;
+      await Promise.resolve();
+    };
+  }
+  if (coldAnswer && scenario === 'concurrent') {
+    const before = tasks();
+    const arrived = Promise.withResolvers<void>();
+    let waiting = 0;
+    beforeRestore = async () => {
+      if (++waiting === 2) arrived.resolve();
+      await arrived.promise;
+    };
+    const labels = ['signed', 'rival'];
+    const delivered = new Map<string, string>();
+    const settle = (call: Promise<{ ok: boolean }>) => call.then(value => ({ ok: value.ok }), (error: Error) => ({ ok: false, error: error.message }));
+    const answers = labels.map(label => {
+      const sent = Promise.withResolvers<void>();
+      f.sandbox.received.set(label, call => { delivered.set(label, call); sent.resolve(); });
+      const outcome = settle(client.call(background, { ...example, args: { label } }));
+      return { label, outcome, ready: Promise.race([sent.promise, outcome]) };
+    });
+    await Promise.all(answers.map(answer => answer.ready));
+    const created: Record<string, boolean> = {};
+    for (const [label, call] of delivered) {
+      const reply = await page.send('send', {
+        type: 'tasks-request', kind: 'create', requestKey: label, title: label, route, callId: call,
+      }) as { ok: boolean };
+      created[label] = reply.ok;
+      await page.send('send', { type: 'tool-result', callId: call, ok: true, result: 'done' });
+    }
+    const outcomes = await Promise.all(answers.map(answer => answer.outcome));
+    t.diagnostic(`concurrent restores=${restores} sessions=${createdSessions} delivered=${[...delivered.keys()]} created=${JSON.stringify(created)} outcomes=${JSON.stringify(outcomes)}`);
+    assert.equal(createdSessions, 1);
+    assert.equal(delivered.size, 1);
+    assert.deepEqual(Object.values(created), [true]);
+    assert.equal(tasks(), before + 1);
+    assert.deepEqual(outcomes.map(outcome => outcome.ok).sort(), [false, true]);
+    assert.deepEqual(events, []);
+    assert.equal(dispatches, 0);
+    return;
+  }
+  const pending = Promise.withResolvers<string>();
+  let delivered = 0;
+  f.sandbox.received.set('signed', call => { delivered++; pending.resolve(call); });
+  let result = client.call(background, { ...example, args: { label: 'signed' } });
+  let callId = await Promise.race([pending.promise, result.then(() => assert.fail('Missing signed call'))]);
+  let target = await page.send('send', {
+    type: 'tasks-request', kind: 'create', requestKey: 'signed', title: 'signed', route, callId,
+  }) as { ok: boolean; data: PluginTaskView };
+  if (coldAnswer) {
+    assert.ok(maker.getSession(background));
+    assert.equal(restores, 1);
+    assert.equal(createdSessions, 1);
+    assert.equal(delivered, 1);
+    assert.equal(barriers, scenario === 'race-stable' ? 1 : 0);
+    assert.equal(target.ok, scenario !== 'unsigned', JSON.stringify(target));
+    const count = tasks();
+    const replayed = await page.send('send', {
+      type: 'tasks-request', kind: 'create', requestKey: 'signed', title: 'signed', route, callId,
+    }) as { ok: boolean; data?: PluginTaskView };
+    assert.equal(tasks(), count);
+    assert.ok(!replayed.ok || (target.ok && replayed.data?.taskId === target.data.taskId), JSON.stringify(replayed));
+    const plain = await page.send('send', {
+      type: 'tasks-request', kind: 'create', requestKey: 'plain', title: 'plain', route,
+    }) as { ok: boolean; data: PluginTaskView };
+    assert.equal(plain.ok, true);
+    assert.equal(plain.data.permissionMode, 'ask');
+    assert.deepEqual(await request(plain.data.taskId), refused);
+    assert.equal(f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(plain.data.taskId), 'ask');
+    t.diagnostic(`cold-first=${target.ok} replay=${JSON.stringify(replayed.ok ? replayed.data?.taskId === (target.ok && target.data.taskId) : replayed)}`);
+  }
+  if (scenario === 'unsigned') {
+    assert.equal(target.ok, false);
+    await page.send('send', { type: 'tool-result', callId, ok: true, result: 'done' });
+    assert.equal((await result).ok, true);
+    return;
+  }
+  assert.equal(target.ok, true, JSON.stringify(target));
+  const taskId = target.data.taskId;
+  assert.equal(maker.sessions.has(taskId), false);
+  if (scenario === 'before-claim') {
+    const subscribed = starts.size > 0;
+    attach(taskId);
+    maker.sessions.delete(taskId);
+    assert.equal(starts.size, 0);
+    const first = request(taskId);
+    const observed = await Promise.race([first, client.prompt.then(async prompt => {
+      await client.decide(prompt);
+      return first;
+    })]);
+    assert.deepEqual(observed, refused);
+    assert.equal(subscribed, true);
+    assert.deepEqual(await request(taskId), refused);
+    await page.send('send', { type: 'tool-result', callId, ok: true, result: 'done' });
+    assert.equal((await result).ok, true);
+    assert.equal((await client.observe(taskId)).available, false);
+    assert.equal((await client.retry(taskId)).granted, false);
+    assert.deepEqual(events, []);
+    assert.equal(f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId), 'ask');
+    return;
+  }
+  const active = liveCut ? await reopen(taskId) : coldTask ? undefined : attach(taskId);
+  const decision = request(taskId);
+  const prompt = await Promise.race([client.prompt, decision.then(value => assert.fail(JSON.stringify(value)))]);
+  if (scenario.startsWith('initial-')) {
+    const grant = !scenario.endsWith('denied');
+    const held = scenario === 'initial-hold';
+    if (held) queue.holdForDesktop(HOLD_MESSAGE);
+    assert.equal(await client.decide(prompt, false, grant), true);
+    const verdict = await decision as { ok: boolean; data?: { granted: boolean } };
+    if (held) assert.equal(verdict.ok, false);
+    else {
+      assert.equal(verdict.ok, true);
+      assert.equal(verdict.data?.granted, grant);
+      assert.deepEqual(await request(taskId), refused);
+    }
+    const sending = scenario.startsWith('initial-send');
+    if (sending) {
+      const call = (input: object) => page.send('send', { type: 'tasks-request', ...input });
+      const view = await call({ kind: 'get', taskId }) as { ok: boolean; data: PluginTaskView };
+      assert.ok(view.ok);
+      const sent = Promise.withResolvers<void>();
+      f.cleanup.after(maker.onSent(() => sent.resolve()));
+      const run = await call({ kind: 'send', taskId, expectedRevision: view.data.revision,
+        requestKey: 'initial-send', text: 'First message', context: 'New task' }) as { ok: boolean };
+      assert.ok(run.ok);
+      await sent.promise;
+    } else if (!held) await reopen(taskId);
+    if (scenario === 'initial-owner') owner.ownerGeneration++;
+    if (scenario === 'initial-reload') client.reload();
+    const reply = scenario === 'initial-owner' || scenario === 'initial-reload' || held
+      ? assert.rejects(result) : result.then(value => assert.equal(value.ok, true));
+    await page.send('send', { type: 'tool-result', callId, ok: true, result: 'done' });
+    await reply;
+    assert.equal(delivered, 1);
+    assert.equal(f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId),
+      grant && !held ? 'acceptEdits' : 'ask');
+    assert.equal(f.db.prepare('SELECT COUNT(*) FROM messages WHERE session_id = ?').pluck().get(taskId), sending ? 1 : 0);
+    if (sending) assert.equal(maker.getSession(taskId)?.sent.length, 1);
+    return;
+  }
+  assert.equal(await client.decide(prompt, true), false);
+  assert.equal(await client.decide(prompt), true);
+  assert.equal(await client.decide(prompt), false);
+  assert.deepEqual(await decision, { ok: true, data: { granted: false } });
+  assert.deepEqual(await request(taskId), refused);
+  await page.send('send', { type: 'tool-result', callId, ok: true, result: 'done' });
+  assert.equal((await result).ok, true);
+  assert.deepEqual(changes, []);
+  if (scenario === 'reinstall') {
+    assert.equal((await client.observe(taskId)).available, true);
+    await reinstall();
+    assert.equal((await client.retry(taskId)).granted, false);
+    assert.equal((await client.observe(taskId)).available, false);
+    assert.deepEqual(events, []);
+    assert.equal(f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId), 'ask');
+    return;
+  }
+  if (scenario === 'retired') {
+    assert.equal((await client.observe(taskId)).available, true);
+    const offline = await signedPluginWindow(t, owner, confirmations, { ...inputs, plugins: null }, instanceId);
+    await assert.rejects(offline.observe(taskId), /Original plugin task writer unavailable/);
+    await assert.rejects(offline.retry(taskId), /Original plugin task writer unavailable/);
+    client.reload();
+    await assert.rejects(client.retry(taskId));
+    await assert.rejects(client.observe(taskId));
+    assert.deepEqual(events, []);
+    assert.equal(f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId), 'ask');
+    return;
+  }
+  const mode = f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck();
+  assert.equal(mode.get(taskId), 'ask');
+  const lifetime = restart ? '' : 'TEMP ';
+  f.db.exec(`CREATE ${lifetime}TABLE permission_writes(task TEXT, mode TEXT);
+    CREATE ${lifetime}TRIGGER count_changes AFTER UPDATE OF permission_mode ON sessions
+    BEGIN INSERT INTO permission_writes VALUES(NEW.id, NEW.permission_mode); END`);
+  const other = await signedPluginWindow(t, owner, confirmations, inputs, instanceId);
+  other.setReadOnly(true);
+  await assert.rejects(other.observe(background));
+  await assert.rejects(other.observe(taskId));
+  await assert.rejects(other.retry(taskId));
+  other.setReadOnly(false);
+  other.reload();
+  assert.deepEqual(await other.observe(background), { available: false, granted: false });
+  await assert.rejects(other.observe(taskId), /permission request changed/i);
+  await assert.rejects(other.retry(taskId));
+  await assert.rejects(client.retry(taskId));
+  assert.equal((await client.observe(taskId)).available, true);
+  held = true;
+  await assert.rejects(client.retry(taskId));
+  held = false;
+  assert.equal((await client.observe(taskId)).available, true);
+  const applying = client.retry(taskId);
+  const confirm = await Promise.race([client.prompt, applying.then(() => assert.fail('No retry prompt'))]);
+  assert.equal((await client.retry(taskId)).granted, false);
+  assert.equal(await client.decide(confirm, true, true), false);
+  if (scenario === 'late' || scenario === 'changed' || scenario === 'held' || scenario === 'reloaded') {
+    const rejected = assert.rejects(applying);
+    if (scenario === 'held') held = true;
+    if (scenario === 'reloaded') {
+      client.reload();
+      await assert.rejects(client.observe(taskId));
+    }
+    if (scenario === 'late') { attach(taskId); maker.sessions.delete(taskId); }
+    if (scenario === 'changed') {
+      owner.dataOwnerId = 'replacement-owner';
+      owner.ownerGeneration++;
+    }
+    await client.decide(confirm, false, true);
+    await rejected;
+    assert.deepEqual(events, []);
+    assert.deepEqual(f.db.prepare('SELECT * FROM permission_writes').all(), []);
+    assert.equal(mode.get(taskId), 'ask');
+    assert.equal(readPluginTaskConfig(id, { allowMigrate: false }).permissionMode, 'ask');
+    return;
+  }
+  if (scenario === 'live-replace') {
+    assert.ok(active);
+    const rejected = assert.rejects(applying);
+    const next = await withSessionRestartLock(taskId, async () => {
+      await maker.closeSessionIfCurrent(active);
+      return reopen(taskId);
+    });
+    assert.notEqual(next, active);
+    assert.deepEqual(active.stablePermissionModeState, next.stablePermissionModeState);
+    await client.decide(confirm, false, true);
+    await rejected;
+    assert.equal(await client.decide(confirm, false, true), false);
+    await assert.rejects(client.retry(taskId), /permission request changed/i);
+    assert.deepEqual(next.stablePermissionModeState, { mode: 'ask', generation: 0 });
+    assert.equal(maker.getSession(taskId), next);
+    assert.equal(mode.get(taskId), 'ask');
+    assert.deepEqual(f.db.prepare('SELECT * FROM permission_writes').all(), []);
+    assert.equal(readPluginTaskConfig(id, { allowMigrate: false }).permissionMode, 'ask');
+    assert.deepEqual(changes, []);
+    assert.deepEqual(events, []);
+    assert.equal(dispatches, 0);
+    assertSlowFsObserved(t);
+    return;
+  }
+  if (liveCut && restart) {
+    assert.ok(active);
+    assert.deepEqual(active.stablePermissionModeState, { mode: 'ask', generation: 0 });
+    assert.ok(process.send);
+    const receipt = async () => {
+      const sent: LostGrant = {
+        pid: process.pid, taskId, callId, document: client.documentId, confirmation: confirm, revision: revision(),
+        preferenceStamp: await preferenceStamp(),
+      };
+      await new Promise<void>((resolve, reject) => process.send!(sent, error => error ? reject(error) : resolve()));
+    };
+    const atCommit = scenario === 'live-commit';
+    if (atCommit) await receipt();
+    let relocating: Promise<void> | undefined;
+    let revoke: Promise<unknown> | undefined;
+    const manual = createSetSessionPermissionMode({
+      commitSessionPermissionMode: (key, next, remote) => commitSessionPermissionModeWith({
+        maker, log: silentLog as never,
+        async assertPermissionSettingsEditable() {
+          assert.deepEqual(changes, rollback ? ['acceptEdits', 'ask'] : ['acceptEdits']);
+          assert.deepEqual(events, rollback ? [] : ['acceptEdits']);
+        },
+        broadcastSessionPatched(key, patch) {
+          assert.equal(key, taskId);
+          events.push(String(patch.permissionMode));
+        },
+        async syncBotLinkedLanePermissions() {},
+        markRemoteSettingPersistedInsideHandler() { assert.fail(); },
+      }, key, next, remote),
+    });
+    const assertSettled = observeLiveCommit(t, f.db, f.dbClient, taskId, () => {
+      assert.throws(() => assertSessionNotRestarting(taskId), SessionRestartInProgressError);
+      assert.equal(maker.getSession(taskId), active);
+      assert.deepEqual(active.stablePermissionModeState, { mode: 'acceptEdits', generation: 1 });
+      assert.deepEqual(changes, ['acceptEdits']);
+      assert.deepEqual(events, []);
+      assert.equal(dispatches, 0);
+      assert.equal(readPluginTaskConfig(id, { allowMigrate: false }).permissionMode, 'ask');
+      if (atCommit) {
+        assertSlowFsObserved(t);
+        process.exit(restart.point.exit);
+      }
+      if (revoked) queueMicrotask(() => {
+        assertSettled();
+        assert.throws(() => assertSessionNotRestarting(taskId), SessionRestartInProgressError);
+        if (rollback) relocating = updateGhostPrefsForRelocation('ghost-errand-prefs.json', raw => raw);
+        revoke = manual(taskId, 'ask');
+      });
+    });
+    if (!rollback && !atCommit) client.loseReply();
+    const outcome = assert.rejects(applying, rollback ? /\[INTERNAL\] Host handler failed/ : /RESULT_UNKNOWN/);
+    assert.equal(await client.decide(confirm, false, true), true);
+    await outcome;
+    assertSettled();
+    assertSessionNotRestarting(taskId);
+    assert.equal(client.lostGrant, !rollback);
+    if (revoked) assert.equal(await revoke, true);
+    await relocating;
+    if (rollback) {
+      assert.ok(checkRelocation);
+      checkRelocation();
+    }
+    assert.deepEqual(changes, expectedChanges);
+    assert.deepEqual(events, rollback ? ['ask'] : expectedChanges);
+    assert.equal(mode.get(taskId), finalMode);
+    assert.equal((await storage.get(taskId))?.permissionMode, finalMode);
+    assert.deepEqual(active.stablePermissionModeState, { mode: finalMode, generation: expectedChanges.length });
+    assert.equal(await client.decide(confirm, false, true), false);
+    if (rollback) await assert.rejects(client.retry(taskId), /permission request changed/i);
+    else assert.equal((await client.retry(taskId)).granted, false);
+    assert.equal(dispatches, 0);
+    assert.deepEqual(f.db.prepare('SELECT * FROM permission_writes ORDER BY rowid').all(),
+      expectedChanges.map(mode => ({ task: taskId, mode })));
+    assertSlowFsObserved(t);
+    await receipt();
+    process.exit(restart.point.exit);
+  }
+  if (restart && restart.point.cut !== 'reply') {
+    expectedGrant = {
+      pid: process.pid, taskId, callId, document: client.documentId, confirmation: confirm, revision: revision(),
+      preferenceStamp: await preferenceStamp(),
+    };
+    const sent = expectedGrant;
+    assert.ok(process.send);
+    await new Promise<void>((resolve, reject) => process.send!(sent, error => error ? reject(error) : resolve()));
+    await Promise.all([client.decide(confirm, false, true), applying]);
+    assert.fail('Confirmed writer missed the requested interruption');
+  }
+  if (scenario === 'lost') client.loseReply();
+  const reply = scenario === 'lost'
+    ? assert.rejects(applying, /RESULT_UNKNOWN/)
+    : applying.then(result => assert.equal(result.granted, true));
+  assert.equal(await client.decide(confirm, false, true), true);
+  await reply;
+  assert.equal(client.lostGrant, scenario === 'lost');
+  if (restart) {
+    assert.equal(mode.get(taskId), 'acceptEdits');
+    assert.deepEqual(events, ['acceptEdits']);
+    assert.equal(dispatches, 0);
+    assertSlowFsObserved(t);
+    const receipt: LostGrant = {
+      pid: process.pid, taskId, callId, document: client.documentId, confirmation: confirm, revision: revision(),
+      preferenceStamp: await preferenceStamp(),
+    };
+    assert.ok(process.send);
+    return new Promise<never>(() => process.send!(receipt, error => process.exit(error ? 1 : 77)));
+  }
+  assert.equal((await client.retry(taskId)).available, false);
+  assert.equal((await client.observe(taskId)).available, false);
+  assert.equal(mode.get(taskId), 'acceptEdits');
+  assert.equal(mode.get(background), 'ask');
+  assert.deepEqual(f.db.prepare('SELECT * FROM permission_writes').all(), [{ task: taskId, mode: 'acceptEdits' }]);
+  assert.equal(f.db.prepare('SELECT count(*) FROM messages WHERE session_id = ?').pluck().get(taskId), 0);
+  assert.equal(maker.sessions.has(taskId), !coldTask);
+  assert.deepEqual(changes, coldTask ? [] : ['acceptEdits']);
+  assert.deepEqual(events, ['acceptEdits']);
+  assert.equal(readPluginTaskConfig(id, { allowMigrate: false }).permissionMode, 'acceptEdits');
+  if (scenario === 'lost') {
+    const call = (value: object) => page.send('send', { type: 'tasks-request', ...value });
+    const read = await call({ kind: 'get', taskId }) as { ok: boolean; data: PluginTaskView };
+    assert.ok(read.ok);
+    const send = {
+      kind: 'send', taskId, expectedRevision: read.data.revision, requestKey: 'after-lost',
+      text: 'Send after recovery', context: 'Only to the selected task',
+      contextAttachments: [{ name: 'instructions.txt', base64: Buffer.from('synthetic input').toString('base64') }],
+    };
+    let sends = 0;
+    const detach = maker.onSent(() => { sends++; });
+    f.cleanup.after(detach);
+    type RunReply = { ok: boolean; data: PluginTaskRun };
+    const first = await call(send) as RunReply;
+    assert.ok(first.ok, JSON.stringify(first));
+    const { runId, inputMessageId } = first.data;
+    const until = async (statuses: string[]) => {
+      const end = Date.now() + 8000;
+      do {
+        const run = await call({ kind: 'getRun', runId }) as RunReply;
+        assert.ok(run.ok);
+        if (statuses.includes(run.data.status)) return run.data.status;
+        await new Promise(resolve => setImmediate(resolve));
+      } while (Date.now() < end);
+      assert.fail('Missing execution receipt');
+    };
+    await until(['running']);
+    const live = maker.getSession(taskId)!;
+    assert.equal(sends, 1);
+    assert.equal(live.sent.length, 1);
+    const blocks = live.sent[0] as Array<{ type: string; text?: string; path?: string }>;
+    assert.ok(blocks.some(block => block.text?.includes(pluginMessageText(send.text, send.context))));
+    const file = blocks.find(block => block.type === 'file');
+    assert.ok(file?.path);
+    assert.equal(await fs.readFile(file.path, 'utf8'), 'synthetic input');
+    assert.equal((await call(send) as RunReply).data.runId, runId);
+    const cancel = { kind: 'cancel', runId, requestKey: 'cancel-after-lost' };
+    assert.equal((await call(cancel) as RunReply).ok, true);
+    const settled = await until(['cancelled', 'interrupted']);
+    assert.equal(live.aborted, 1);
+    assert.equal((await call(cancel) as RunReply).ok, true);
+    assert.equal(live.aborted, 1);
+    await queue.dispose();
+    const afterShutdown = live.aborted;
+    assert.equal(afterShutdown, 2);
+    assert.equal(maker.sessions.has(taskId), false);
+    clearCurrentDbClient(f.dbClient);
+    f.db.close();
+    const reopened = await createMigratedDb(path.join(f.profile, 'queries.sqlite'));
+    const next = createDbClientForHandle({ db: reopened, drizzle: drizzle(reopened, { schema }) });
+    setCurrentDbClient(next, f.ownerId);
+    f.cleanup.after(() => { clearCurrentDbClient(next); reopened.close(); });
+    queue = newQueue();
+    bindPluginTaskCreation(inputs, { plugins: () => f.runtime, current: f.runtime.current, sessionCreated() {} });
+    assert.deepEqual(await client.observe(taskId), { available: false, granted: false });
+    assert.equal((await client.retry(taskId)).granted, false);
+    assert.equal(reopened.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId), 'acceptEdits');
+    const replayed = await call(send) as RunReply;
+    assert.ok(replayed.ok, JSON.stringify(replayed));
+    assert.equal(replayed.data.runId, runId);
+    assert.equal(replayed.data.status, settled);
+    assert.equal((await call(cancel) as RunReply).ok, true);
+    assert.equal((await call({ kind: 'getRun', runId }) as RunReply).data.status, settled);
+    const history = reopened.prepare('SELECT content FROM messages WHERE session_id = ? AND client_id = ?')
+      .pluck().all(taskId, inputMessageId);
+    assert.equal(history.length, 1);
+    assert.equal(JSON.parse(String(history[0])).text, pluginMessageText(send.text, send.context));
+    assert.equal(String(history[0]).includes('instructions.txt'), false);
+    assert.deepEqual(events, ['acceptEdits']);
+    assert.equal(readPluginTaskConfig(id, { allowMigrate: false }).permissionMode, 'acceptEdits');
+    assert.equal(live.aborted, afterShutdown);
+    assert.equal(maker.sessions.has(taskId), false);
+    assert.equal(sends, 1);
+  }
+  assertSlowFsObserved(t);
+}
+
+test('device-sync-request serves approved deviceSync plugins through the Host credential codec and resumes after a desktop pause', async t => {
+  const mask = (bytes: Buffer) => Buffer.from(bytes.map(byte => byte ^ 0x5a));
+  const codec = {
+    encrypt: (value: string) => mask(Buffer.from(value, 'utf8')).toString('base64'),
+    decrypt: (value: string) => mask(Buffer.from(value, 'base64')).toString('utf8'),
+  };
+  const manifest = (id: string, deviceSync: boolean) => ({
+    schemaVersion: 3, minCindyVersion: '0.1.97', id, name: id, kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
+    tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
+    ...(deviceSync ? { deviceSync: true } : {}),
+  });
+  const f = await createQueryRuntimeFixture(t, {
+    credentials: { read: () => null, write() {}, remove: () => true, ...codec },
+    plugins: [
+      { id: 'sync-full', manifest: manifest('sync-full', true), approve: {} },
+      { id: 'sync-none', manifest: manifest('sync-none', false), approve: {} },
+    ],
+  });
+  const frames: Array<{ peer: string; frame: { kind?: string; publicKey?: string } }> = [];
+  const link = attachHostPluginSyncLink({
+    self: () => 'host', online: () => true, peers: () => ['mac'], peerName: () => 'Studio',
+    eligible: peer => peer === 'mac', revokedByRemote: () => false,
+    send: (peer, frame) => { frames.push({ peer, frame: frame as { kind?: string; publicKey?: string } }); },
+  });
+  t.after(() => link.detach());
+  const page = f.pages.get('sync-full')!;
+  const status = () => page.send('send', { type: 'device-sync-request', op: 'status' }) as Promise<{ online: boolean; peers: unknown[] }>;
+
+  const ready = await status();
+  assert.deepEqual({ online: ready.online, peers: ready.peers }, { online: true, peers: [{ deviceId: 'mac', deviceName: 'Studio' }] });
+  assert.deepEqual(
+    await f.pages.get('sync-none')!.send('send', { type: 'device-sync-request', op: 'status' }),
+    { ok: false, errorCode: 'SYNC_NOT_ALLOWED' },
+  );
+  assert.deepEqual(
+    await page.send('send', { type: 'device-sync-request', op: 'selectAutomationHost', revision: 0, useThisDevice: true }),
+    { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' },
+  );
+
+  assert.deepEqual(
+    await page.send('send', { type: 'device-sync-request', op: 'request', peer: 'mac', data: {} }),
+    { ok: false, errorCode: 'SYNC_CONNECTING' },
+  );
+  const keyFile = ownerScopedPath(f.profile, f.ownerId, DEVICE_SYNC_KEY_FILE_NAME);
+  const disk = await fs.readFile(keyFile, 'utf8');
+  const stored = JSON.parse(codec.decrypt(disk)) as { publicKey: string; privateKey: string };
+  assert.ok(!disk.includes(stored.privateKey));
+  assert.deepEqual(frames, [{ peer: 'mac', frame: { version: 1, kind: 'key', publicKey: stored.publicKey } }]);
+
+  const mac = generateDeviceSyncIdentity();
+  link.receive('mac', { version: 1, kind: 'key', publicKey: mac.publicKey });
+  for (let turn = 0; turn < 200_000 && frames.length < 2; turn++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(frames[1], { peer: 'mac', frame: { version: 1, kind: 'key', publicKey: stored.publicKey } });
+  assert.equal((JSON.parse(codec.decrypt(await fs.readFile(keyFile, 'utf8'))) as { peers: Record<string, string> }).peers.mac, mac.publicKey);
+
+  f.runtime.pauseForDesktop(HOLD_MESSAGE);
+  await assert.rejects(page.send('send', { type: 'device-sync-request', op: 'status' }), /HOST_PROFILE_IN_USE_BY_DESKTOP/);
+  const restarted = f.sandbox.waitForPage(4);
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  await restarted;
+  const id = installedGhostStoragePart(f.installed.get('sync-full')!);
+  let replacement: SubstitutePage | undefined;
+  for (const candidate of f.sandbox.pages.slice(2)) {
+    if ((await candidate.send('ping') as { id: string }).id === id) replacement = candidate;
+  }
+  const resumed = await replacement!.send('send', { type: 'device-sync-request', op: 'status' }) as { online: boolean };
+  assert.equal(resumed.online, true, 'resuming the plugin runtime must bring device sync back online');
+});

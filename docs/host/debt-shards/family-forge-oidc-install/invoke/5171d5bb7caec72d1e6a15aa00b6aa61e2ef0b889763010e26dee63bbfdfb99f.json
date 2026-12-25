@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "forge-oidc-install:resolve-confirm",
+  "row": "| `forge-oidc-install:resolve-confirm` | invoke | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

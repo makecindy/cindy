@@ -35,6 +35,7 @@ export interface ProjectedToolActivity<
   key: string;
   message: TMessage;
   toolResult?: string;
+  toolResultIsError?: boolean;
   status: 'running' | 'done';
   intentOverride?: CommandIntent;
   exploration?: ExplorationActivity;
@@ -68,9 +69,11 @@ export function resolveWorkStepState(step: WorkStep, descriptor?: ToolUseDescrip
   if ('message' in step) {
     const toolName = step.message.toolName ?? '';
     const result = step.toolResult;
-    if (!result?.trim() || shouldHideToolResult(toolName, result)) return 'empty';
+    if (!result?.trim() || shouldHideToolResult(toolName, result)) {
+      return step.toolResultIsError === true ? 'error' : 'empty';
+    }
     const tool = descriptor ?? describeToolUse(toolName, step.message.toolInput, step.message);
-    return isToolResultFailureLike(tool, result) ? 'error' : 'completed';
+    return isToolResultFailureLike(tool, result, step.toolResultIsError) ? 'error' : 'completed';
   }
   if (step.hasError) return 'error';
   return step.emptyResult ? 'empty' : 'completed';
@@ -109,8 +112,10 @@ export interface ProjectableWorkChild<
   key: string;
   toolCalls?: TMessage[];
   resultMap?: Map<string, string>;
+  resultIsErrorMap?: Map<string, boolean>;
   settledIds?: Set<string>;
   message?: TMessage;
+  childItems?: readonly ProjectableWorkChild<TMessage>[];
 }
 
 interface StructuredCommandActions {
@@ -216,6 +221,7 @@ function projectToolMessage<TMessage extends WorkActivityMessageLike>(
     || child.settledIds?.has(message.clientId) === true;
   const status = isStreaming && !done ? 'running' : 'done';
   const toolResult = child.resultMap?.get(message.clientId);
+  const toolResultIsError = child.resultIsErrorMap?.get(message.clientId);
 
   if (canSplit) {
     return intents.map((intent, index) => ({
@@ -223,6 +229,7 @@ function projectToolMessage<TMessage extends WorkActivityMessageLike>(
       key: `${message.clientId}:action:${index}`,
       message,
       ...(toolResult !== undefined ? { toolResult } : {}),
+      ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
       status,
       intentOverride: intent,
       exploration: explorationForDescriptor(descriptor, intent, true),
@@ -234,6 +241,7 @@ function projectToolMessage<TMessage extends WorkActivityMessageLike>(
     key: message.clientId,
     message,
     ...(toolResult !== undefined ? { toolResult } : {}),
+    ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
     status,
     exploration: explorationForDescriptor(descriptor, undefined, commandProjectionIsComplete, message.acp?.path),
   }];
@@ -275,15 +283,23 @@ export function getCollapsibleCollabWaitKey(
   toolName: string,
   toolInput: unknown,
   toolResult?: string | null,
+  toolResultIsError?: boolean,
 ): string | null {
   const descriptor = describeToolUse(toolName, toolInput);
   if (descriptor.kind !== 'collab' || descriptor.action !== 'wait') return null;
-  if (toolResult && isToolResultFailureLike(descriptor, toolResult)) return null;
+  if (isToolResultFailureLike(descriptor, toolResult ?? '', toolResultIsError)) return null;
   if (descriptor.targets?.length) {
     const normalized = Array.from(
       new Set(descriptor.targets.map((target) => target.trim().toLowerCase()).filter(Boolean)),
     ).sort();
-    if (normalized.length > 0) return `targets:${normalized.join('\u0000')}`;
+    if (normalized.length > 0) {
+      const receivers = (toolInput as Record<string, unknown> | null)?.receiverThreadIds;
+      if (Array.isArray(receivers) && receivers.length > 0) {
+        if (!receivers.every(id => typeof id === 'string' && id.trim())) return null;
+        return `targets+threads:${JSON.stringify([normalized, [...new Set(receivers)].sort()])}`;
+      }
+      return `targets:${normalized.join('\u0000')}`;
+    }
   }
   const threadIds = extractRawCollabWaitThreadIds(toolInput);
   if (threadIds.length > 0) {
@@ -303,6 +319,7 @@ function getCollapsibleCollabWaitActivityKey<TMessage extends WorkActivityMessag
     activity.message.toolName ?? '',
     activity.message.toolInput,
     activity.toolResult,
+    activity.toolResultIsError,
   );
 }
 
@@ -404,6 +421,35 @@ export function projectLiveWorkPreview<TMessage extends WorkActivityMessageLike>
     }
   }
   return { activities: tail, hasHidden };
+}
+
+export function projectRunningToolActivities<TMessage extends WorkActivityMessageLike>(
+  childItems: readonly ProjectableWorkChild<TMessage>[],
+  limit = MAX_LIVE_WORK_ACTIVITIES,
+): ProjectedToolActivity<TMessage>[] {
+  if (limit <= 0) return [];
+  const running: ProjectedToolActivity<TMessage>[] = [];
+  const seen = new Set<string>();
+  const visit = (children: readonly ProjectableWorkChild<TMessage>[]) => {
+    for (const child of children) {
+      if (child.kind === 'tools' && Array.isArray(child.toolCalls)) {
+        for (const message of child.toolCalls) {
+          if (child.resultMap?.has(message.clientId) || child.settledIds?.has(message.clientId)) continue;
+          for (const activity of projectToolMessage(child, message, true)) {
+            if (seen.has(activity.key)) continue;
+            seen.add(activity.key);
+            running.push(activity);
+          }
+        }
+        continue;
+      }
+      if (child.kind === 'group' && Array.isArray(child.childItems)) {
+        visit(child.childItems);
+      }
+    }
+  };
+  visit(childItems);
+  return running.length > limit ? running.slice(-limit) : running;
 }
 
 export function projectWorkActivities<TMessage extends WorkActivityMessageLike>(
@@ -542,7 +588,7 @@ export function summarizeTeammateWork<T extends WorkActivityMessageLike>(
       latestTool = { ...latestTool, toolLabel: humanizeToolToken(input.name.trim()) };
     }
     if (activity.status === 'running') runningTool = latestTool;
-    if (activity.toolResult && isToolResultFailureLike(descriptor, activity.toolResult)) failed.add(message.clientId);
+    if (activity.toolResult && isToolResultFailureLike(descriptor, activity.toolResult, activity.toolResultIsError)) failed.add(message.clientId);
     if (activity.exploration) kinds.add(activity.exploration.kind === 'search' ? 'search' : 'read');
     else switch (descriptor.kind) {
       case 'file': kinds.add(descriptor.action === 'read' ? 'read' : 'edit'); break;

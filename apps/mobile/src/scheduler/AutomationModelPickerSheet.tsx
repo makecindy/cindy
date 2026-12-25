@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Alert, Platform } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -6,13 +6,18 @@ import type { MobileScheduleDraft } from '@cindy/maker-shared/schedule-form';
 import { findCatalogModel } from '@cindy/model-providers/unified-selection';
 import type { AgentKind } from '@cindy/model-providers/types';
 import { useAuth } from '@/auth/AuthContext';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { getSelfHostedRelayRouteGeneration, subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
 import { useDeviceProviders } from '@/device-link/useDeviceProviders';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import {
-  normalizeMobileAgentCapabilities,
-  type MobileAgentCapabilities,
-} from '@/session/agentCapabilities';
+  buildAgentCapabilitiesCacheKey,
+  getCachedAgentCapabilities,
+  subscribeAgentCapabilities,
+} from '@/session/agentCapabilitiesCache';
+import { loadMobileAgentCapabilities } from '@/session/loadMobileAgentCapabilities';
+import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
 import {
   resolveHostModelGroup,
   useHostModelGroupPickerOptions,
@@ -70,6 +75,17 @@ export interface AutomationModelPickerSheetProps {
 }
 
 const ALL_AUTOMATION_AGENTS: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
+type CapabilityEntry = { scope: string; agent: AgentKind; capabilities: MobileAgentCapabilities };
+const getAuthOwnerGeneration = () => getMobileAuthOwner().generation;
+const isAgentNotRegisteredError = (error: unknown) =>
+  /Agent '[^']+' is not registered/i.test(error instanceof Error ? error.message : String(error ?? ''));
+const readCachedAutomationCapabilities = (deviceId: string, scope: string): CapabilityEntry | null => {
+  for (const agent of ALL_AUTOMATION_AGENTS) {
+    const capabilities = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, agent));
+    if (capabilities) return { scope, agent, capabilities };
+  }
+  return null;
+};
 const EMPTY_STRING_LIST: readonly string[] = [];
 const EMPTY_FLAT_OPTIONS: readonly never[] = [];
 const EMPTY_PERMISSION_OPTIONS: readonly never[] = [];
@@ -88,25 +104,63 @@ export function AutomationModelPickerSheet({
   const auth = useAuth();
   const link = useDeviceLink();
   const maker = useMobileMakerTransport(deviceId);
-  const providers = useDeviceProviders(visible ? deviceId : undefined, visible);
-  const [capabilities, setCapabilities] = useState<MobileAgentCapabilities | null>(null);
-  const remoteSupported = capabilities?.supportsScheduleAgentDeviceSelection === true;
+  const providers = useDeviceProviders(deviceId, visible, undefined, undefined, visible);
+  const ownerGen = useSyncExternalStore(subscribeMobileAuthOwner, getAuthOwnerGeneration, getAuthOwnerGeneration);
+  const relayGen = useSyncExternalStore(
+    subscribeSelfHostedRelayRoute,
+    getSelfHostedRelayRouteGeneration,
+    getSelfHostedRelayRouteGeneration,
+  );
+  const capabilityScope = `${deviceId}\0${ownerGen}\0${relayGen}`;
+  const [capabilities, setCapabilities] = useState<CapabilityEntry | null>(() =>
+    deviceId ? readCachedAutomationCapabilities(deviceId, capabilityScope) : null,
+  );
+  const activeCapabilities = capabilities?.scope === capabilityScope ? capabilities : null;
+  const remoteSupported = activeCapabilities?.capabilities.supportsScheduleAgentDeviceSelection === true;
+  const subscribedAgent = activeCapabilities?.agent ?? 'claude-code';
 
   useEffect(() => {
     if (!visible || !deviceId) return;
     let cancelled = false;
-    maker
-      .getCapabilities('claude-code')
-      .then((raw) => {
-        if (!cancelled) setCapabilities(normalizeMobileAgentCapabilities(raw));
-      })
-      .catch(() => {
-        if (!cancelled) setCapabilities(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [deviceId, maker, visible]);
+    const owner = getMobileAuthOwner();
+    const isCurrent = () =>
+      !cancelled && isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === relayGen;
+    const cached = readCachedAutomationCapabilities(deviceId, capabilityScope);
+    setCapabilities((prev) => cached ?? (prev?.scope === capabilityScope ? prev : null));
+    void (async () => {
+      for (const agent of ALL_AUTOMATION_AGENTS) {
+        if (!isCurrent()) return;
+        try {
+          const result = await loadMobileAgentCapabilities({
+            deviceId, agentKind: agent, openLink: link.openLink,
+            getCapabilities: () => maker.getCapabilities(agent), isCurrent,
+          });
+          if (isCurrent()) setCapabilities({ scope: capabilityScope, agent, capabilities: result });
+          return;
+        } catch (error) {
+          if (!isCurrent()) return;
+          if (!isAgentNotRegisteredError(error)) {
+            setCapabilities(readCachedAutomationCapabilities(deviceId, capabilityScope));
+            return;
+          }
+        }
+      }
+      if (isCurrent()) setCapabilities(readCachedAutomationCapabilities(deviceId, capabilityScope));
+    })();
+    return () => { cancelled = true; };
+  }, [capabilityScope, deviceId, link.openLink, maker, relayGen, visible]);
+
+  useEffect(() => {
+    if (!visible || !deviceId) return;
+    return subscribeAgentCapabilities(deviceId, subscribedAgent, (next) => {
+      if (!next) return;
+      setCapabilities((prev) =>
+        !prev || prev.scope !== capabilityScope || prev.agent === subscribedAgent
+          ? { scope: capabilityScope, agent: subscribedAgent, capabilities: next }
+          : prev,
+      );
+    });
+  }, [capabilityScope, deviceId, subscribedAgent, visible]);
 
   const keepDeviceIds = useMemo(
     () => (draft.modelAgentDeviceId ? [draft.modelAgentDeviceId] : EMPTY_STRING_LIST),
@@ -117,7 +171,7 @@ export function AutomationModelPickerSheet({
     controlledDeviceId: deviceId,
     keepDeviceIds,
   });
-  const pluginEngines = usePluginEngines(maker, deviceId, visible, visible);
+  const pluginEngines = usePluginEngines(maker, deviceId, visible, visible, link.connectionEpoch);
   const remotePluginEngines = useControlledRemotePluginEngines({
     controlledDeviceId: deviceId,
     enabled: visible && remoteSupported,
@@ -143,6 +197,7 @@ export function AutomationModelPickerSheet({
     deviceId,
     maker,
     visible || Boolean(draft.modelGroup),
+    link.connectionEpoch,
   );
 
   const clearRemoteDeviceId = draft.modelAgentDeviceId === undefined ? undefined : '';
@@ -211,19 +266,21 @@ export function AutomationModelPickerSheet({
       }
     : null;
 
+  const activeAgentKind = draft.agentKind === 'acp' ? 'claude-code' : draft.agentKind;
+
   return (
     <ModelPickerSheet
       visible={visible}
       onClose={onClose}
       onClosed={onClosed}
       testID="automations.form.modelSheet"
-      agentKind={draft.agentKind === 'acp' ? 'claude-code' : draft.agentKind}
+      agentKind={activeAgentKind}
       providers={providers.providers}
       providersReady={providers.ready}
       providersUnsupported={providers.unsupported}
       modelVisibilityOverrides={providers.modelVisibilityOverrides}
       flatOptions={EMPTY_FLAT_OPTIONS}
-      capabilities={capabilities}
+      capabilities={activeAgentKind === 'claude-code' && activeCapabilities?.agent === 'claude-code' ? activeCapabilities.capabilities : null}
       activeModelId={draftIsPluginEngine ? '' : draft.model}
       selectedProviderId={draftIsPluginEngine ? null : (draft.providerId || null)}
       selectedEffort={draftIsPluginEngine ? '' : draft.effort}
@@ -278,11 +335,13 @@ export function AutomationModelPickerSheet({
         scope: JSON.stringify([auth.user?.id, deviceId, 'automation']),
         agents: ALL_AUTOMATION_AGENTS,
         ...(modelGroups ? { modelGroups } : {}),
-        loadCapabilities: async (kind) => {
-          const caps = normalizeMobileAgentCapabilities(await maker.getCapabilities(kind));
-          if (!caps) throw new Error('CAPABILITIES_UNAVAILABLE');
-          return caps;
-        },
+        loadCapabilities: (kind, isOpen) => loadMobileAgentCapabilities({
+          deviceId,
+          isCurrent: isOpen,
+          agentKind: kind,
+          openLink: link.openLink,
+          getCapabilities: (targetKind) => maker.getCapabilities(targetKind as typeof kind),
+        }),
         ...(allPluginEngines.length > 0 || activePluginEngine
           ? {
               pluginEngines: {

@@ -23,7 +23,7 @@ import {
   assertNonZeroGuestViewport,
   RsbWebviewAutomation,
 } from './rsb-webview-automation.js';
-import { artifactSessionRoot, RsbWebviewArtifacts } from './rsb-webview-artifacts.js';
+import { artifactSessionRoot, RsbWebviewArtifacts, type BrowserArtifact } from './rsb-webview-artifacts.js';
 import { RsbWebviewDialogs } from './rsb-webview-dialogs.js';
 import { RsbWebviewNetwork } from './rsb-webview-network.js';
 import { resolveUploadFiles } from './rsb-webview-upload-policy.js';
@@ -696,6 +696,14 @@ export class RsbWebviewBackend implements BrowserBackend {
     );
     if (!result.ok) return actionFailed(req.action, result.error);
     this.automation.forgetTab(tabId);
+    this.recipeSessions.endMatching((scope) => {
+      try {
+        const parsed = JSON.parse(scope);
+        return Array.isArray(parsed) && parsed[0] === sessionId && parsed[2] === tabId;
+      } catch {
+        return false;
+      }
+    });
     return actionOk(req.action, { tabId });
   }
 
@@ -892,9 +900,18 @@ export class RsbWebviewBackend implements BrowserBackend {
       }
       return this.withTabPin(tabId, async () => {
         await this.tryObservePageSignals(wc, tabId);
-        let value: unknown;
+        let captured: { value: unknown; downloads: BrowserArtifact[] };
         try {
-          value = await this.automation.evaluate(tabId, wc, automationRequest);
+          captured = this.artifacts
+            ? await this.artifacts.capture(
+              wc,
+              {
+                sessionId: this.resolveSessionId(requestWithInnerTarget) ?? 'rsb',
+                timeoutMs: inner.timeoutMs ?? req.timeoutMs,
+              },
+              () => this.automation.evaluate(tabId, wc, automationRequest),
+            )
+            : { value: await this.automation.evaluate(tabId, wc, automationRequest), downloads: [] };
         } catch (err) {
           return actionFailed(
             req.action,
@@ -905,7 +922,8 @@ export class RsbWebviewBackend implements BrowserBackend {
           tabId,
           kind: 'evaluate',
           ...(typeof inner.as === 'string' ? { as: inner.as } : {}),
-          result: value,
+          result: captured.value,
+          ...(captured.downloads.length > 0 ? { downloads: captured.downloads } : {}),
         });
       });
     }

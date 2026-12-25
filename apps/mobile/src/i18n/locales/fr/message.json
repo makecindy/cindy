@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "L'ordinateur distant ne répond pas pour le moment : la tâche en arrière-plan n'a donc pas été arrêtée. Réessayez plus tard"
   },
   "renderer": {
+    "sourcePeer": "Du Cindy de {{name}}",
+    "sourcePeerUnnamed": "Un message Cindy",
     "sourceLocalApp": "Envoyé par l'app locale « {{name}} »",
     "sourceLocalAppId": "ID de l'app : {{id}}",
     "failedSamplingAttempt": "Cette réponse n'a pas abouti. Son contenu est fourni à titre indicatif uniquement.",
@@ -233,8 +235,12 @@
     "statusCompleted": "Terminé",
     "statusFailed": "Échec",
     "statusStopped": "Arrêté",
+    "statusBackgroundTaskFailed": "Échec de la tâche en arrière-plan",
     "toolUseCount": "{{n}} appels d'outils",
     "subagentTaskTitle": "Tâche de sous-Agent",
+    "subagentRequestedCount_one": "{{count}} élément demandé",
+    "subagentRequestedCount_other": "{{count}} éléments demandés",
+    "subagentRequestedCount_many": "{{count}} éléments demandés",
     "subagentStarted": "Sous-Agent {{name}} démarré",
     "recentTool": "Dernier outil : {{name}}",
     "outputFile": "Sortie : {{file}}",
@@ -376,6 +382,8 @@
     "loadingOriginal": "Chargement de l'image originale…",
     "sourceMissing": "L'image source est introuvable sur cet ordinateur. Importez à nouveau le fichier original.",
     "deviceOffline": "L'ordinateur est déconnecté. Reconnectez-le et réessayez.",
+    "agentNetUnavailable": "Vérifiez que l’option Agent-Net est activée sur le téléphone et l’ordinateur, puis reconnectez-les et réessayez.",
+    "checkAgentNet": "Vérifiez Agent-Net",
     "cancelAnnotation": "Annuler l'annotation",
     "cancel": "Annuler",
     "undoLastStroke": "Annuler le dernier trait",
@@ -398,12 +406,13 @@
     "annotateImageUnavailable": "Annoter l'image (indisponible)"
   },
   "queue": {
+    "savingLocally": "Enregistrement…",
     "continueSystemInstruction": "Poursuivre la tâche inachevée (instruction système)",
     "systemInstruction": "Instruction système",
     "withSource": "{{source}} : {{message}}",
     "retrySend": "Réessayer l'envoi",
     "clearError": "Effacer l'erreur",
-    "usageLimitAutoContinueAt": "Reprise automatique à {{time}}",
+    "usageLimitAutoContinueAt": "Reprise automatique · {{time}}",
     "usageLimitAutoContinueCancel": "Annuler la reprise",
     "networkRecoveryAutoContinue": "Reprise automatique au retour du réseau",
     "networkRecoveryRemoteDeviceAutoContinue": "Reprise automatique à la reconnexion de l’appareil",
@@ -412,6 +421,9 @@
     "piImageInputUnsupported": "La saisie d'images n'est pas activée pour le modèle Pi actuel. Passez à un modèle qui prend en charge les images. Pour un modèle personnalisé, activez « Prend en charge la saisie d'images » dans les paramètres du fournisseur, puis démarrez une nouvelle tâche Pi.",
     "modelImageInputUnsupported": "La saisie d'images n'est pas activée pour le modèle actuel. Passez à un modèle prenant en charge les images, ou activez « Prend en charge la saisie d'images » dans les paramètres du modèle puis réessayez.",
     "codexResumeNotReady": "Codex ne peut pas reprendre cette tâche pour le moment. Réessayez dans un instant.",
+    "targetModelWindowUnverified": "La fenêtre de contexte du modèle cible ne peut pas être vérifiée pour le moment, donc le modèle n’a pas été changé. Choisissez un modèle disponible dans la liste des modèles, puis reprenez l’envoi de la file d’attente.",
+    "acpModelNotOffered": "Le moteur du plugin n’a pas proposé le modèle sélectionné. Le propriétaire de la tâche peut essayer de choisir un autre modèle à côté du champ de saisie, puis réessayer. Si aucun modèle n’est disponible, vérifiez la connexion du moteur.",
+    "workdirMissing": "Le répertoire de travail de cette tâche n’existe plus, ton message n’a donc pas été envoyé. Restaure le répertoire et réessaie, ou démarre une nouvelle tâche.",
     "credentialSwitchWait": "En attente de la fin d'une autre tâche Codex ; l'envoi se fera automatiquement ensuite",
     "aborting": "Arrêt en cours ; les messages en file d'attente resteront ici",
     "paused": "File d'attente en pause ; les messages en attente ne seront pas envoyés automatiquement",
@@ -430,6 +442,10 @@
     "moveUp": "Avancer",
     "moveDown": "Reculer",
     "cancelSend": "Annuler l'envoi",
+    "hold": "Mettre en pause l’envoi",
+    "releaseHold": "Reprendre l’envoi",
+    "held": "En pause",
+    "heldCount": "{{n}} en pause · touchez « En pause » sous le message pour reprendre",
     "collapseQueued": "Réduire les messages en file d'attente",
     "expandRemainingQueued": "Développer {{n}} autres messages en file d'attente",
     "collapse": "Réduire",
@@ -501,6 +517,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} a atteint sa limite d'utilisation ; poursuite sur {{to}}",
         "auth": "{{from}} est déconnecté ; poursuite sur {{to}}",
+        "source-unavailable": "{{from}} n'est pas disponible ; poursuite sur {{to}}",
         "unavailable": "Impossible de joindre {{from}} ; poursuite sur {{to}}",
         "overload": "{{from}} était surchargé ; poursuite sur {{to}}",
         "failed": "{{from}} a rencontré un problème ; poursuite sur {{to}}"
@@ -565,7 +582,8 @@
       "syntheticHint": "Cette instruction a été générée par le système. Vous pouvez l'annuler, mais pas la modifier ni l'envoyer en cours de tour.",
       "steeringHint": "L'insertion est en cours d'envoi dans le tour actuel : elle ne peut pas encore être modifiée ni déplacée.",
       "editHint": "Ce message est en cours de modification, et l'envoi automatique vers l'ordinateur est en pause.",
-      "interactionHint": "La file d'attente est en cours de réorganisation ou utilisée par une autre opération : ce message ne peut pas encore être modifié."
+      "interactionHint": "La file d'attente est en cours de réorganisation ou utilisée par une autre opération : ce message ne peut pas encore être modifié.",
+      "heldSteerDisabled": "Ce message est en pause. Reprenez-le avant de réorienter."
     }
   },
   "payloadPresentation": {
@@ -648,6 +666,7 @@
     "sendTextUnavailable": "Impossible de préparer le message à envoyer.",
     "sendFailed": "Le message n'a pas été envoyé. Vos saisies sont conservées.",
     "playVideo": "Lire la vidéo",
+    "switchToOriginalVideo": "Aperçu · Lire la vidéo originale",
     "downloadVideo": "Télécharger la vidéo",
     "openVideoSource": "Ouvrir la vidéo d'origine",
     "calculationUnavailable": "Impossible de calculer cette valeur.",
@@ -736,6 +755,8 @@
     "redo": "Rétablir",
     "wrap": "Retour à la ligne",
     "lineNumbers": "Numéros de ligne",
+    "copyCurrentPage": "Copier la page actuelle",
+    "copyCurrentPageDone": "Page actuelle copiée ({{page}} sur {{count}})",
     "rendered": "Afficher le document"
   },
   "modelMismatch": {

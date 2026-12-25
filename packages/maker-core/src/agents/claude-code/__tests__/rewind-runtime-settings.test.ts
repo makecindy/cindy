@@ -971,6 +971,24 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await handle.close();
   });
 
+  it('checks the final rewind dispatch before the SDK and propagates a lost reply without arming a fork', async () => {
+    const { agent, handle, firstQuery, workingDir } = await startRewindableSession();
+    const session = new Session({ id: 'guarded', agentKind: 'claude-code', workDir: workingDir,
+      handle, capabilities: agent.capabilities, logger: createNoopLogger() });
+    try {
+      await expect(session.commitRewindFiles('user', 'prior', undefined, () => { throw Error('writer changed'); }))
+        .rejects.toThrow('writer changed');
+      expect(firstQuery.rewindFiles).not.toHaveBeenCalled();
+      expect(firstQuery.close).not.toHaveBeenCalled();
+      firstQuery.rewindFiles.mockRejectedValueOnce(Error('lost reply'));
+      const guard = vi.fn();
+      await expect(session.commitRewindFiles('user', 'prior', undefined, guard)).rejects.toThrow('lost reply');
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(firstQuery.rewindFiles).toHaveBeenCalledTimes(1);
+      expect(firstQuery.close).not.toHaveBeenCalled();
+    } finally { await session.close(); }
+  });
+
   it('rolls back files only when the host restarts the native session', async () => {
     const { handle, firstQuery } = await startRewindableSession();
 
@@ -1887,6 +1905,66 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       expect(infoCalls.filter((message) => message === 'auto-compact triggered')).toHaveLength(1);
     });
   }
+
+  it.each([undefined, 120_000, 420_000])(
+    'finishes idle host auto-compact once with post_tokens=%s and re-arms on fresh usage',
+    async (postTokens) => {
+      const { handle, firstQuery, infoCalls } = await startRewindableSession({
+        model: 'claude-sonnet-5',
+        autoCompactThresholdPct: 80,
+      });
+      try {
+        await waitForIdleHostAutoCompact(handle, firstQuery, infoCalls);
+        const { prompt } = sdkMock.query.mock.calls[0]?.[0] as {
+          prompt: AsyncIterable<{ message: { content: unknown } }> & { pending: number };
+        };
+        const inputs = prompt[Symbol.asyncIterator]();
+        expect((await inputs.next()).value.message.content).toBe('hi');
+        expect((await inputs.next()).value.message.content).toBe('/compact');
+
+        firstQuery.stream.emit({
+          type: 'system',
+          subtype: 'compact_boundary',
+          compact_metadata: {
+            trigger: 'manual',
+            pre_tokens: 437_712,
+            ...(postTokens === undefined ? {} : { post_tokens: postTokens }),
+          },
+        });
+        firstQuery.stream.emit({
+          type: 'result',
+          stop_reason: 'end_turn',
+          num_turns: 0,
+          usage: { input_tokens: 437_712, output_tokens: 20 },
+        });
+        await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+        expect(prompt.pending).toBe(0);
+        expect(handle.getUsageSnapshot().contextTokens).toBe(postTokens ?? 437_712);
+
+        if (postTokens === undefined) {
+          await handle.setModel?.('claude-opus-4-6');
+          await handle.setModel?.('claude-sonnet-5');
+          expect(prompt.pending).toBe(0);
+        }
+
+        await handle.send({ type: 'user', content: 'again' });
+        expect((await inputs.next()).value.message.content).toBe('again');
+        firstQuery.stream.emit({
+          type: 'stream_event',
+          event: { type: 'message_start', message: { usage: { input_tokens: 438_000 } } },
+        });
+        firstQuery.stream.emit({
+          type: 'result',
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 875_712, output_tokens: 40 },
+        });
+        await vi.waitFor(() => expect(prompt.pending).toBe(1));
+        expect((await inputs.next()).value.message.content).toBe('/compact');
+      } finally {
+        await handle.close();
+      }
+    },
+  );
 
   it('does not re-inject idle host auto-compact after abort until the next user turn', async () => {
     const { handle, firstQuery, infoCalls } = await startRewindableSession({

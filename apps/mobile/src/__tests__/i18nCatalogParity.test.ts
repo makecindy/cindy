@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createInstance } from "i18next";
 
 import esCommon from "@/i18n/locales/es";
@@ -129,6 +129,40 @@ describe("mobile i18n catalog parity", () => {
     }
   });
 
+  it.each(locales)(
+    "%s resolves peerUpdate.windowHours for count=1 and count=2 without English fallback under Hermes plural rules",
+    async (locale) => {
+      vi.stubGlobal("Intl", { ...Intl, PluralRules: undefined });
+      try {
+        const instance = createInstance();
+        await instance.init({
+          lng: locale,
+          fallbackLng: "en",
+          resources: {
+            en: { translation: CATALOGS.en as object },
+            [locale]: { translation: CATALOGS[locale] as object },
+          },
+        });
+        const one = instance.t("devices.management.peerUpdate.windowHours", { count: 1 });
+        const two = instance.t("devices.management.peerUpdate.windowHours", { count: 2 });
+        const expectedOne = flat.get(locale)!.get("devices.management.peerUpdate.windowHours_one")!.replace("{{count}}", "1");
+        const expectedTwo = flat.get(locale)!.get("devices.management.peerUpdate.windowHours_other")!.replace("{{count}}", "2");
+        expect(one).toBe(expectedOne);
+        expect(two).toBe(expectedTwo);
+        if (locale !== "en") {
+          expect(one).not.toBe("1 hour");
+          expect(two).not.toBe("2 hours");
+        }
+        if (locale === "zh-CN") {
+          expect(one).toBe("1 小时");
+          expect(two).toBe("2 小时");
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it("keeps static broadcast mention label tables in sync with every locale catalog", () => {
     const allLabels = new Set<string>(KNOWN_BOT_GROUP_ALL_LABELS);
     const allBotsLabels = new Set<string>(KNOWN_BOT_GROUP_ALL_BOTS_LABELS);
@@ -137,5 +171,32 @@ describe("mobile i18n catalog parity", () => {
       expect(allLabels.has(catalog.get("groupChat.mention.all")!), locale).toBe(true);
       expect(allBotsLabels.has(catalog.get("groupChat.mention.allBots")!), locale).toBe(true);
     }
+  });
+
+  it.each([
+    ["en", "Silent run"],
+    ["es", "Ejecución silenciosa"],
+    ["fr", "Exécution silencieuse"],
+    ["de", "Stille Ausführung"],
+    ["pt-PT", "Execução silenciosa"],
+    ["pt-BR", "Execução silenciosa"],
+    ["id", "Jalankan senyap"],
+    ["zh-CN", "静默运行"],
+    ["ja", "サイレント実行"],
+    ["ko", "조용히 실행"],
+    ["zh-TW", "靜默執行"],
+    ["zh-Hant-x-lzh", "默行"],
+    ["zh-Hans-x-lzh", "默行"],
+  ])("%s names silent runs without promising change detection", (locale, label) => {
+    const catalog = flat.get(locale)!;
+    expect(catalog.get("automations.form.silentWhenIdle")).toBe(label);
+    expect(catalog.get("automations.form.optionsHint")).toMatch(/AI|IA|KI/);
+  });
+
+  it.each([
+    ["zh-CN", "持续复用会在同一个任务中累计上下文。静默运行时，默认不提醒或转发成功结果。AI 可请求通知。"],
+    ["en", "Reusing a session keeps history across runs. Silent runs don’t notify or forward successful results by default. AI can request a notification."],
+  ])("%s scopes the silent default to successful results", (locale, hint) => {
+    expect(flat.get(locale)!.get("automations.form.optionsHint")).toBe(hint);
   });
 });

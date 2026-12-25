@@ -1,4 +1,7 @@
+import { runDesktopProviderWork } from './writeBarrierCore.js';
+import { withDesktopSubscriptionWriter } from '../subscription-accounts/quotaWriterCore.js';
 import { setProviderGroupRemoteHandler } from '../device-link/dispatch.desktop.js';
+import { receiveRemoteProviderShare } from '../device-link/providerShareGuest.js';
 import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
 import { currentProviderPartyUsageStore } from '../usage/providerPartyUsageStore.js';
 import {
@@ -22,11 +25,18 @@ import { handleProviderManagementRequest } from './management.js';
 import { bindGroupFastPolicy } from './fastPolicyRuntime.js';
 import { createGroupContinuityRuntime } from './continuityRuntime.js';
 import { isGroupContinuityRequest } from '../../shared/providerGroupContinuity.js';
+import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
+import { readBoundSubscriptionBelowReserve } from '../subscription-accounts/runtime.js';
 
 export function registerProviderGroupRemoteHandler(options: { onGroupChanged?: (providerId: string) => void } = {}): void {
   const continuity = createGroupContinuityRuntime(readProviderRunningTurnsByProvider);
-  setProviderGroupContinuityHandler(continuity.handle);
+  setProviderGroupContinuityHandler((...args) => runDesktopProviderWork(() => continuity.handle(...args)));
   const deps: ProviderGroupRemoteHandlerDeps = {
+    readBoundReserve(controller, request) {
+      return readBoundSubscriptionBelowReserve(
+        request.providerId, hostSessionIdFor(controller, request.sessionId), request.model, request.reservePercent,
+      );
+    },
     prepareContinuity: continuity.prepare,
     bindFastPolicy: bindGroupFastPolicy,
     scope: getProviderGroupOwnerScope,
@@ -37,12 +47,18 @@ export function registerProviderGroupRemoteHandler(options: { onGroupChanged?: (
       currentProviderPartyUsageStore().replaceReported(controller, sinceDay, rows),
     sessionGroup: readProviderGroupOfSession,
     rebalanceSuggestion: readProviderGroupRebalanceSuggestion,
-    rebalanceDecision: recordProviderGroupRebalanceDecision,
-    rebalancePreference: setProviderGroupRebalancePreference,
+    rebalanceDecision: (...args) => withDesktopSubscriptionWriter(() => recordProviderGroupRebalanceDecision(...args)),
+    rebalancePreference: (...args) => withDesktopSubscriptionWriter(() => setProviderGroupRebalancePreference(...args)),
   };
   setProviderGroupRemoteHandler({
-    handle: (controller, raw) => isGroupContinuityRequest(raw) ? continuity.handle(controller, raw) : isProviderManagementRequest(raw)
-      ? handleProviderManagementRequest(raw, options) : handleProviderGroupRemote(deps, controller, raw),
+    handle: (controller, raw) => runDesktopProviderWork(async () => {
+      if (isGroupContinuityRequest(raw)) return continuity.handle(controller, raw);
+      if (isProviderManagementRequest(raw)) return handleProviderManagementRequest(raw, options);
+      if (raw && typeof raw === 'object' && 'action' in raw && raw.action === 'receive-share') {
+        return receiveRemoteProviderShare(raw as { operation?: unknown; link?: unknown; requestId?: unknown }, controller);
+      }
+      return handleProviderGroupRemote(deps, controller, raw);
+    }),
     decorateProviderList: async (result) =>
       decorateProviderListWithGroups(result, readProviderGroup, await readProviderRunningTurnsByProvider()),
     sharedGroupSize: (providerId) => sharedProviderGroupSize(deps, providerId),

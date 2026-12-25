@@ -26,6 +26,24 @@ function harness() {
 }
 
 describe('permanent Bot model selection', () => {
+  it('reapplies the persisted lane override if saving the companion default fails', async () => {
+    const h = harness();
+    const override = { ...h.state.chain[0]!, model: 'plugin-override' };
+    let current = h.state.current as Parameters<typeof h.apply>[1];
+    const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'owner',
+      read: async (_id, _purpose, options) => ({ ...h.state, current,
+        chain: options?.ignorePluginImOverride ? h.state.chain : [override] }),
+      apply: async (_id, route) => { current = route; },
+    });
+    await reconcile('lane');
+    expect(current.model).toBe('plugin-override');
+    await expect(reconcile.restorePluginImDefault('lane', () => {}, async () => { throw new Error('save failed'); }))
+      .rejects.toThrow('save failed');
+    expect(current.model).toBe(h.state.chain[0]?.model);
+    await reconcile('lane');
+    expect(current.model).toBe('plugin-override');
+  });
+
   it('does not stage or commit a configured route on the old home and can apply after takeover', async () => {
     const h = harness();
     const saved = vi.fn();
@@ -393,6 +411,15 @@ describe('permanent Bot model selection', () => {
     expect(await h.reconcile.preview('canonical')).toEqual(h.state.next);
     expect(h.apply).not.toHaveBeenCalled();
   });
+  it('previews the runtime route of a partner without a model chain', async () => {
+    const h = harness();
+    h.state.chain = [];
+    h.state.hasRuntimeOverride = true;
+    expect(await h.reconcile.preview('canonical')).toEqual(h.state.current);
+    h.state.next = { ...h.state.current, model: 'pending-runtime-model' };
+    expect(await h.reconcile.preview('canonical')).toEqual(h.state.next);
+    expect(h.apply).not.toHaveBeenCalled();
+  });
   describe.each(['paused', 'no-enabled-model'] as const)('after a temporarily %s profile', (unavailable) => {
     it.each([
       { pending: false, changed: false },
@@ -645,6 +672,34 @@ it.each([true, false])('invalidates the automation baseline after an explicit sa
   expect(h.baseline()).toBeNull();
   expect(h.onSelectionAccepted).toHaveBeenCalledOnce();
   expect(h.apply).toHaveBeenCalledTimes(alreadyCurrent ? 0 : 1);
+});
+
+it('accepts an explicit save after remembering applied task effort without reporting a source switch', async () => {
+  const h = automationHarness();
+  let applied: string | undefined;
+  let scheduledModelBaseline: string | null = null;
+  const reportSwitch = vi.fn(async () => {});
+  const reconcile = createBotModelRouteReconciler({
+    ownerEpoch: () => 'owner',
+    read: async () => ({ ...h.state, acceptsTaskEffort: true, scheduledModelBaseline,
+      chain: [{ ...h.state.chain[0]!, modelGroup: 'group' }] }),
+    apply: h.apply,
+    applied: { get: async () => applied, set: async (_, key) => { applied = key; } },
+    onSelectionAccepted: h.onSelectionAccepted,
+    pickModelGroup: async () => ({
+      route: { agentKind: 'codex', model: 'luna', providerId: 'xd', effort: 'medium', fastMode: false },
+      commit: vi.fn(), reportSwitch,
+    }),
+  });
+  await reconcile('canonical');
+  h.state.current = { ...h.state.current, effort: 'high' };
+  await reconcile.rememberTaskEffort('canonical', 'high');
+  scheduledModelBaseline = h.baseline();
+  h.state.current = { ...h.state.current, model: 'temporary-model' };
+  await reconcile.profileChanged('canonical');
+  expect(h.onSelectionAccepted).toHaveBeenCalledExactlyOnceWith('canonical', scheduledModelBaseline);
+  expect(h.baseline()).toBeNull();
+  expect(reportSwitch).not.toHaveBeenCalled();
 });
 
 it('retains the baseline and retries an explicit save whose staging failed', async () => {

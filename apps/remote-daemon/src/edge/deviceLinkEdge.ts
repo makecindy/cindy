@@ -7,6 +7,7 @@ import {
 } from '@cindy/agent-net';
 import {
   computeAllowlistHash,
+  isScopedPeer,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   projectDaemonWorkerCatalog,
   DeviceLinkClient,
@@ -420,13 +421,20 @@ export class DeviceLinkEdge {
     return [...this.presenceSnapshots.values()];
   }
 
-  reconcileUpstreamCapabilities(nextCapabilities: readonly string[]): void {
+  reconcileUpstreamCapabilities(
+    nextCapabilities: readonly string[],
+    options?: { resetNonDesktopInboundLinks?: boolean },
+  ): void {
     const nextSet = new Set(nextCapabilities);
     const activeDesktopPeer = this.daemon.remoteDesktop.getActiveSummary()?.peer ?? null;
+    const resetNonDesktop = options?.resetNonDesktopInboundLinks === true;
     for (const [peer, entry] of [...this.inboundLinks.entries()]) {
-      if (entry.negotiatedUpstreamCapabilities.length === 0) continue;
-      const stillSupported = entry.negotiatedUpstreamCapabilities.every((cap) => nextSet.has(cap));
-      if (stillSupported || peer === activeDesktopPeer) continue;
+      if (peer === activeDesktopPeer) continue;
+      const stillSupported =
+        entry.negotiatedUpstreamCapabilities.length === 0
+          ? nextSet.size === 0
+          : entry.negotiatedUpstreamCapabilities.every((cap) => nextSet.has(cap));
+      if (!resetNonDesktop && stillSupported) continue;
       this.inboundLinks.delete(peer);
       this.daemon.emitInboundLinkClosed(peer, entry.connectionEpoch, entry.linkGeneration, 'upstream-capabilities-changed');
       try {
@@ -464,9 +472,18 @@ export class DeviceLinkEdge {
     return this.activeAgentNetSocket.pathTo(deviceId) ?? null;
   }
 
+  hasDirectDesktopFilePath(deviceId: string): boolean {
+    if (this.inboundLinks.get(deviceId)?.carrier !== 'primary' ||
+        (this.routedClient && this.routedClient.connectionFor(deviceId) !== this.routedClient) ||
+        this.getPeerPath(deviceId) !== 'direct') return false;
+    const route = this.activeAgentNetSocket?.peerSnapshot?.(deviceId);
+    return route?.pathPreference !== 'relay' && !route?.usesSharedRelay;
+  }
+
   notifyNetworkChanged(): void {
     this.activeAgentNetSocket?.networkChanged?.();
-    this.routedClient?.legacyConnection()?.notifyNetworkChanged?.();
+    if (this.routedClient) this.routedClient.legacyConnection()?.notifyNetworkChanged?.();
+    else this.client.notifyNetworkChanged?.();
   }
 
   sendPresence(): void {
@@ -485,7 +502,7 @@ export class DeviceLinkEdge {
     if (env.kind === 'link-open' && env.id) {
       const settings = this.daemon.getSettings();
       const revoked = settings.revokedControllers.includes(src);
-      const allowed = settings.remoteControlEnabled && !revoked;
+      const allowed = settings.remoteControlEnabled && !revoked && !isScopedPeer(src);
       const openPayload = env.payload as LinkOpenPayload | undefined;
       if (!allowed) {
         this.dropInboundLink(src, revoked ? 'revoked' : 'toggle-off');
@@ -540,7 +557,7 @@ export class DeviceLinkEdge {
     if (env.kind === 'push') {
       const p = env.payload as PushPayload | undefined;
       if (p && typeof p.channel === 'string') {
-        this.daemon.emitRemotePush(src, p.channel, p.payload, p.ownerStamp);
+        this.daemon.emitRemotePush(src, p.channel, p.payload, p.ownerStamp, env.id);
       }
       return;
     }

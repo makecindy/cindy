@@ -17,7 +17,8 @@ import { useTranslation } from 'react-i18next';
 import { normalizeBotName } from '../../../shared/botCreation';
 import { BOT_PORTRAIT_COUNT, BotPortraitPicker, galleryPortrait } from './BotPortraitPicker';
 import { isLiveBlackCatAvatar, LIVE_BLACK_CAT_AVATAR } from './botAvatarIdentity';
-import { addBotProfileAndWait, BotModelSelectionRequiredError, getEffectiveBotModelChain, subscribeBotGlobalModel, useBotProfiles, type BotProfile } from './botStore';
+import { useBotProfiles, addBotProfileAndWait, BotModelSelectionRequiredError, getEffectiveBotModelChain, subscribeBotGlobalModel, type BotProfile } from './botStore';
+import { useRemoteBotsSnapshot } from './remoteBotsSnapshot';
 import { useProviders } from '@/hooks/useProviders';
 import { BotModelChainEditor } from './BotModelChainEditor';
 import type { BotModelRoute } from '../../../shared/botModelChain';
@@ -51,11 +52,13 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
   const deepLinkImport = searchParams.get('import') === '1';
   const deepLinkSourceId = searchParams.get('source') ?? undefined;
   const bots = useBotProfiles();
+  const remoteBots = useRemoteBotsSnapshot();
   const devices = useDeviceLinkDeviceList();
   const revoked = useSyncExternalStore(revokedDevicesStore.subscribe, revokedDevicesStore.getSnapshot);
   const [target, setTarget] = useState<{ id: string; name: string } | null>(null);
-  const peers = devices?.filter(device => !device.isSelf && isCindyApp(device.app) && !isMobilePlatform(device.platform)) ?? [];
-  const peer = peers.find(device => device.deviceId === target?.id);
+  const allPeers = devices?.filter(device => !device.isSelf && isCindyApp(device.app) && !isMobilePlatform(device.platform)) ?? [];
+  const peers = allPeers.filter(device => device.online && device.remoteControlEnabled && device.controlEnabled && !revoked.has(device.deviceId));
+  const peer = allPeers.find(device => device.deviceId === target?.id);
   const unavailable = target && (revoked.has(target.id) || (peer && (!peer.controlEnabled || (peer.online && !peer.remoteControlEnabled)))
     ? t('bots.cloud.homeControlOff', { device: target.name })
     : !peer?.online ? t('bots.cloud.homeOffline', { device: target.name }) : null);
@@ -88,7 +91,9 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
     }).catch(() => { if (!cancelled) setError(t('bots.profile.avatarSelectionFailed')); });
     return () => { cancelled = true; alive.current = false; };
   }, [initialPortrait]);
-  const duplicate = !target && !creating && bots.some(bot => bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name));
+  const duplicate = !creating && !pending && (target
+    ? remoteBots.some(bot => bot.deviceId === target.id && bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name))
+    : bots.some(bot => bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name)));
   const hostClientMode = window.electronAPI?.hostClientMode === true;
   const modelChain = (modelOverride ?? getEffectiveBotModelChain()).slice(0, 1);
   const unsupportedModel = hostClientMode && modelChain[0]?.harness === 'acp' && !modelChain[0]?.modelGroup;
@@ -138,11 +143,14 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
       const failure = extractIpcError(cause);
       const code = failure?.code;
       const nameRejected = sent && code === 'ALREADY_EXISTS';
-      if (nameRejected || (sent && !pending && code === 'INVALID_PARAMS')) setPending(null);
-      if (target && (code === 'BOT_CREATION_MODEL_UNAVAILABLE' ||
+      const modelSyncRequired = target && !pending && code === 'MODEL_VISIBILITY_NOT_READY';
+      if (nameRejected || modelSyncRequired || (sent && !pending && code === 'INVALID_PARAMS')) setPending(null);
+      if (modelSyncRequired) setError(t('bots.guided.remoteModelSyncRequired', { device: target.name }));
+      else if (target && (code === 'BOT_CREATION_MODEL_UNAVAILABLE' ||
         (code === 'INVALID_PARAMS' && failure?.message.endsWith('Model route unavailable'))))
         setError(t('bots.guided.remoteDefaultModelRequired', { device: target.name }));
       else if (nameRejected) setError(t('bots.guided.duplicateName'));
+      else if (target && !sent && (code === 'UNSUPPORTED_CAPABILITY' || code === 'NOT_FOUND' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED')) setError(t('bots.guided.remoteCreateUnsupported', { device: target.name }));
       else if (target && (code === 'DEVICE_LINK_ACCESS_REVOKED' || code === 'DEVICE_LINK_REMOTE_DISABLED' || code === 'DEVICE_LINK_CONTROL_DISABLED')) setError(t('bots.cloud.homeControlOff', { device: target.name }));
       else if (target && !sent && (code === 'DEVICE_LINK_NOT_CONNECTED' || code === 'DEVICE_LINK_DEVICE_OFFLINE')) setError(t('bots.cloud.homeOffline', { device: target.name }));
       else if (target && (pending || (sent && code !== 'INVALID_PARAMS'))) setError(t('bots.guided.remoteCreateUnconfirmed', { device: target.name }));
@@ -191,7 +199,7 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
               value={target ? `device:${target.id}` : 'local'} disabled={creating || !!pending}
               options={[
                 { value: 'local', label: t('bots.cloud.thisComputer') },
-                ...(target && !peer ? [{ value: `device:${target.id}`, label: target.name }] : []),
+                ...(target && !peers.some(device => device.deviceId === target.id) ? [{ value: `device:${target.id}`, label: target.name }] : []),
                 ...peers.map(device => ({ value: `device:${device.deviceId}`, label: device.name })),
               ]}
               onValueChange={value => {

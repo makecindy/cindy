@@ -604,6 +604,23 @@ describe('message render shared model', () => {
     expect(completedItems.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
   });
 
+  it.each([
+    { toolName: 'Task', acpKind: 'think' },
+    { toolName: 'Agent', acpLocations: [] },
+    { toolName: 'Task', acpKind: 'think', mcpToolName: 'mcp:tools:check' },
+  ])('only promotes ACP $toolName to a subagent when linked to an update', (content) => {
+    const call = source('call', content, 1);
+    call.toolUseId = 't1';
+    const tool = message({ kind: 'tool', source: call, secondaryBody: 'result' });
+    const ordinary = buildMessageRenderItems([tool]);
+    expect(expectType(ordinary[0], 'work_group').children).toMatchObject([
+      { type: 'tool_group', tools: [{ secondaryBody: 'result' }] },
+    ]);
+    const update = { taskId: 'child', provider: 'acp', status: 'completed' } as const;
+    const linked = buildMessageRenderItems([tool], {}, new Map([['t1', update]]));
+    expect(expectType(linked[0], 'work_group').children).toMatchObject([{ type: 'agent_task', update }]);
+  });
+
   it('renders a Task tool-call as an agent_task card linked to its live update by toolUseId', () => {
     const toolCall = source('task-tool', { toolName: 'Task', input: { description: 'Audit mobile parity', prompt: 'go' } }, 1);
     toolCall.toolUseId = 'tu-1';
@@ -776,6 +793,45 @@ describe('message render shared model', () => {
     expect(summary.children.filter((child) => child.type === 'work_group')).toHaveLength(3);
   });
 
+  it('flags hasRunningTools on an active-turn collapsed work group only while a tool has toolSettled=false', () => {
+    const at = (seconds: number) => new Date(Date.UTC(2026, 5, 24, 0, 0, seconds)).toISOString();
+    const mkToolMsg = (id: string, toolSettled: boolean, sec: number) => message({
+      kind: 'tool',
+      toolSettled,
+      ...(toolSettled ? { secondaryBody: 'ok' } : {}),
+      source: {
+        id,
+        clientId: id,
+        role: 'tool_use',
+        toolUseId: `tu-${id}`,
+        content: { toolName: 'Bash', input: { command: id } },
+        createdAt: at(sec),
+      },
+      body: `Bash(${id})`,
+      label: 'Bash',
+    });
+    const rows = [
+      message({ kind: 'user', source: { id: 'u1', clientId: 'u1', role: 'user', content: 'check', createdAt: at(0) }, body: 'check', label: 'user' }),
+      mkToolMsg('done-1', true, 1),
+      mkToolMsg('bg-1', false, 2),
+      message({ kind: 'assistant', source: { id: 'a1', clientId: 'a1', role: 'assistant', content: 'Answer.', createdAt: at(5) }, body: 'Answer.', label: 'assistant', isStreaming: true }),
+    ];
+
+    const streaming = buildMessageRenderItems(rows, { isSessionStreaming: true });
+    const group = expectType(streaming[1], 'work_group');
+    expect(group.isStreaming).toBe(false);
+    expect(group.hasRunningTools).toBe(true);
+
+    const idle = buildMessageRenderItems(rows, { isSessionStreaming: false });
+    expect(expectType(idle[1], 'work_group').hasRunningTools).toBeUndefined();
+
+    const settled = buildMessageRenderItems(
+      [rows[0], rows[1], mkToolMsg('bg-1', true, 2), rows[3]],
+      { isSessionStreaming: true },
+    );
+    expect(expectType(settled[1], 'work_group').hasRunningTools).toBeUndefined();
+  });
+
   it.each([
     {
       name: 'a single phase keeps its own group',
@@ -822,6 +878,25 @@ describe('message render shared model', () => {
     const items = buildMessageRenderItems(messages, { isSessionStreaming: true });
     expect(items.map((item) => item.type === 'work_group' && item.key.startsWith('work-summary-') ? 'summary' : item.type))
       .toEqual(expected);
+  });
+
+  it('marks only the tail work group as streaming when steer rows split a running turn without assistant text', () => {
+    const steer = (id: string, text: string, seconds: number) => message({
+      kind: 'user',
+      source: { ...source(id, text, seconds), role: 'user', delivery: 'steer' },
+      body: text,
+      label: 'user',
+    });
+    const items = buildMessageRenderItems([
+      message({ kind: 'user', source: source('user', 'go', 1), body: 'go', label: 'user' }),
+      message({ kind: 'tool', source: source('read', { toolName: 'Read', input: {} }, 2), body: 'Read', label: 'Read' }),
+      steer('steer-1', '补充一', 3),
+      message({ kind: 'tool', source: source('grep', { toolName: 'Grep', input: {} }, 4), body: 'Grep', label: 'Grep' }),
+      steer('steer-2', '补充二', 5),
+      message({ kind: 'tool', source: source('bash', { toolName: 'Bash', input: {} }, 6), body: 'Bash', label: 'Bash' }),
+    ], { isSessionStreaming: true });
+    const groups = items.filter((item) => item.type === 'work_group');
+    expect(groups.map((group) => group.isStreaming)).toEqual([false, false, true]);
   });
 
   it('uses a compact system card as an idempotent activity boundary inside a running turn', () => {

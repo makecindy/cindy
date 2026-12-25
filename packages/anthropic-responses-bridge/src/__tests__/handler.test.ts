@@ -119,6 +119,22 @@ describe('createResponsesHandler', () => {
     ]);
   });
 
+  it('never sends a saved Codex persistent preference as a Claude bridge reasoning effort', async () => {
+    const efforts: string[] = [];
+    const handler = createResponsesHandler({
+      providers: [providerConfig({
+        upstreamBase: 'https://chatgpt.com/backend-api/codex',
+        supportedReasoningEfforts: () => ['high', 'xhigh', 'max', 'ultra', 'persistent'],
+      })],
+      fetchImpl: async (_url, init) => {
+        efforts.push(JSON.parse(String(init?.body)).reasoning.effort);
+        return new Response(sse(OK_SSE), { headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    await invoke(handler, { model: 'chatgpt/gpt-6.3-astra', messages: [] }, { prefs: { reasoningEffort: 'persistent' } });
+    expect(efforts).toEqual(['max']);
+  });
+
   it.each(['max', 'ultra'])('honors declared %s capability without changing legacy providers', async (effort) => {
     const seen: Array<{ reasoning: { effort: string } }> = [];
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
@@ -605,6 +621,30 @@ describe('createResponsesHandler', () => {
     });
     expect(result.text).toContain('stream_truncated');
     expect(result.text).not.toContain('message_stop');
+  });
+
+  it.each([
+    [false, '\n', '', false], [false, '\n', '\n', false], [false, '\n', '\r', false],
+    [undefined, '\r\n', '\r\n', false], [false, '\n', '\n\n', true],
+    [false, '\n', '\r\r', true], [false, '\n', '\n\r', true],
+    [undefined, '\r\n', '\r\n\r', true], [false, '\n', '\r\r\n', true],
+    [undefined, '\r\n', '\r\n\r\n', true], [false, '\r', '\r\r', true],
+  ] as const)('requires a true SSE blank line before returning a buffered message (%j, %j, %j)', async (stream, eol, ending, complete) => {
+    const prefix = OK_SSE.slice(0, -1).map(event => `data: ${event}${eol}${eol}`).join('');
+    const terminal = `data: ${OK_SSE.at(-1)}`;
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(rawStream(prefix + terminal + ending), {
+      headers: { 'content-type': 'text/event-stream' },
+    })));
+    const result = await invoke(createResponsesHandler({ providers: [providerConfig()] }), {
+      model: 'chatgpt/gpt-5.5', messages: [], stream,
+    });
+    if (complete) {
+      expect(result.status).toBe(200);
+      expect(JSON.parse(result.text)).toMatchObject({ content: [{ type: 'text', text: 'hi' }], stop_reason: 'end_turn' });
+    } else {
+      expect(result.status).toBe(502);
+      expect(result.text).toContain('stream_truncated');
+    }
   });
 
   it('translates multiline tool arguments without joining adjacent events', async () => {

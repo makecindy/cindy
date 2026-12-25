@@ -1,4 +1,6 @@
 import { Directory, File, Paths } from "expo-file-system";
+import { peerDownloadResumes } from "./peerFileResume";
+import { lookupVideoStart, openVideoRangeCache } from "./videoRangeCache";
 import { sniffImageMimeFromBase64 } from "@/session/imageAnnotationModel";
 import {
   CryptoDigestAlgorithm,
@@ -51,7 +53,37 @@ async function openPeerFileCache(owner: string) {
       persistAccess: true,
     },
   );
+  const videoSource = (device: string, url: string) => JSON.stringify([namespace, device, url]);
   const api = {
+    async lookupVideo(device: string, url: string) {
+      const source = JSON.stringify([device, url]);
+      const hit = await cache.lookup(source);
+      if (!hit || !validFileVersion(hit.version) || !hit.mimeType.startsWith('video/')) return;
+      const file = new File(hit.uri);
+      const isOpen = () => file.exists && file.size === hit.size;
+      return { ...hit, url: hit.uri, isOpen, close: async () => {},
+        retain() {
+          if (!isOpen()) throw new Error('FILE_PEER_UNAVAILABLE');
+          return cache.protect(source, hit.uri);
+        },
+      };
+    },
+    lookupVideoStart(device: string, url: string) {
+      return lookupVideoStart(videoSource(device, url), peerDownloadResumes.peekVideo(owner, device, url));
+    },
+    videoRanges(device: string, url: string, metadata: Metadata) {
+      const source = JSON.stringify([device, url]);
+      const partial = () => {
+        const download = peerDownloadResumes.peekVideo(owner, device, url);
+        return download && download.version === metadata.version && download.totalSize === metadata.size
+          ? download : undefined;
+      };
+      return openVideoRangeCache(videoSource(device, url), metadata.version, metadata.size, async uri => {
+        const saved = await cache.store(source, uri, metadata.mimeType, metadata.size, metadata.version);
+        if (saved && partial()) peerDownloadResumes.discard(owner, device, url);
+        return saved;
+      }, partial);
+    },
     lookupAvatar: (identity: string) => cache.lookup(`companion-avatar:${identity}`),
     storeAvatar: async (identity: string, uri: string, mime: string, active: () => boolean) => {
       if (uri.startsWith('file://')) {
@@ -76,9 +108,10 @@ async function openPeerFileCache(owner: string) {
         : api.read(device, url, metadata, active);
     },
     async download(device: string, url: string, metadata: Metadata, downloadUrl: string,
-      active: () => boolean, signal?: AbortSignal): Promise<LocalPeerMedia | null> {
+      active: () => boolean, signal?: AbortSignal,
+      onProgress?: (loaded: number, total: number) => void): Promise<LocalPeerMedia | null> {
       if (!active() || !validFileVersion(metadata.version) || !(await api.prune(device, url, metadata.size))) return null;
-      const uri = await downloadRemoteMediaShareTemp(downloadUrl, metadata.mimeType, undefined, signal);
+      const uri = await downloadRemoteMediaShareTemp(downloadUrl, metadata.mimeType, undefined, signal, onProgress);
       if (!uri) return null;
       const file = new File(uri);
       const dispose = () => { if (file.exists) file.delete(); };

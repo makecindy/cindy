@@ -140,6 +140,34 @@ export class QueuedAttachmentOwnershipRegistry {
     return survivorId;
   }
 
+  transferCurrent(sessionId: string, from: string, to: string): void {
+    const clients = this.ownership.get(sessionId);
+    const source = clients?.get(from);
+    const ownerId = source?.currentOwnerId;
+    const owner = ownerId && source?.owners.get(ownerId);
+    if (!clients || !source || !ownerId || !owner) return;
+    const target = clients.get(to) ?? { owners: new Map<string, QueuedAttachmentOwnership>(), currentOwnerId: null };
+    clients.set(to, target);
+    source.owners.delete(ownerId);
+    source.currentOwnerId = null;
+    const current = target.currentOwnerId && target.owners.get(target.currentOwnerId);
+    if (current) {
+      current.parts.push(...owner.parts);
+      const previousCleanup = current.cleanupAfterDurable;
+      if (owner.cleanupAfterDurable) {
+        current.cleanupAfterDurable = async () => {
+          await previousCleanup?.();
+          await owner.cleanupAfterDurable?.();
+        };
+        current.durableBoundaryReached = false;
+      }
+    } else {
+      target.owners.set(ownerId, owner);
+      target.currentOwnerId = ownerId;
+    }
+    this.prune(sessionId, from);
+  }
+
   getCurrentOwnerId(sessionId: string, clientId: string): string | null {
     return this.ownership.get(sessionId)?.get(clientId)?.currentOwnerId ?? null;
   }

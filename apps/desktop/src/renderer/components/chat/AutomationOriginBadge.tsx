@@ -295,6 +295,7 @@ export function AutomationRequestPill({
     <button
       type="button"
       data-testid="automation-request-pill"
+      aria-label={label}
       data-message-origin="scheduler"
       aria-expanded={expanded}
       title={tooltip}
@@ -307,7 +308,8 @@ export function AutomationRequestPill({
       )}
     >
       <Timer size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />
-      <span className="min-w-0 truncate">{label}</span>
+      <span className="automation-label min-w-0 truncate" data-has-name={scheduleName ? '' : undefined}>{label}</span>
+      {scheduleName && <span className="automation-name hidden min-w-0 truncate">{scheduleName}</span>}
       {expanded
         ? <ChevronDown size={11} aria-hidden className="shrink-0 opacity-70" />
         : <ChevronRight size={11} aria-hidden className="shrink-0 opacity-70" />}

@@ -39,6 +39,7 @@ const GRADIENT_REGISTRY: Record<string, { count: number; reason: string }> = {
   'features/cc-agent/CCAgentSessionView.tsx': { count: 1, reason: '输入框上方的边缘渐隐' },
   'features/cc-agent/CCAgentSidebarUpper.tsx': { count: 1, reason: '侧栏列表的边缘渐隐遮罩' },
   'features/cc-agent/sidebar/ProjectSettingsDialog.tsx': { count: 1, reason: '项目内置图标的渐变色样（DESIGN.md 渐变与环状动效例外；用户已确认）' },
+  'features/first-run-guide/cindy-3d/Cindy3DOnboarding.css': { count: 6, reason: '3D onboarding 原型的场景光晕与桌面端舞台边缘渐隐（保留同事交付的视觉层）' },
   'features/cc-agent/RolePillDropdown.tsx': { count: 2, reason: '横向滚动两端的边缘渐隐' },
   'features/plugin/plugin-detail-layout.css': { count: 1, reason: '插件图文介绍预览的边缘渐隐遮罩（§2）' },
   'features/cc-agent/lib/runningIndicatorPalette.ts': { count: 1, reason: '设置里光球颜色色块的流光预览（§2 Orb / Pixel Cat status palette，2026-12-01 负责人要求可自定义）' },

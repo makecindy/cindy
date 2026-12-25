@@ -57,6 +57,14 @@ fn service(manager: &ServiceHandle, name: &str, access: u32) -> Result<ServiceHa
 pub fn pid(name: &str) -> Result<u32> {
     let manager = manager(SC_MANAGER_CONNECT)?;
     let service = service(&manager, name, SERVICE_QUERY_STATUS)?;
+    let status = query_status(&service)?;
+    if status.dwCurrentState != SERVICE_RUNNING || status.dwProcessId == 0 {
+        return denied();
+    }
+    Ok(status.dwProcessId)
+}
+
+fn query_status(service: &ServiceHandle) -> Result<SERVICE_STATUS_PROCESS> {
     let mut status: SERVICE_STATUS_PROCESS = unsafe { mem::zeroed() };
     let mut size = 0;
     if unsafe {
@@ -68,13 +76,45 @@ pub fn pid(name: &str) -> Result<u32> {
             &mut size,
         )
     } == 0
-        || status.dwCurrentState != SERVICE_RUNNING
-        || status.dwProcessId == 0
     {
-        return denied();
+        return Err(error());
     }
-    Ok(status.dwProcessId)
+    Ok(status)
 }
+
+pub fn registration(installation: &Installation) -> Result<&'static str> {
+    let manager = manager(SC_MANAGER_CONNECT)?;
+    let open = |name: &str| match service(&manager, name, SERVICE_QUERY_STATUS) {
+        Ok(handle) => Ok(Some(handle)),
+        Err(e) if e.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => Ok(None),
+        Err(e) => Err(e),
+    };
+    let Some(handle) = open(&installation.service())? else {
+        return Ok(if open(&crate::legacy_service_name()?)?.is_some() {
+            "mismatch"
+        } else {
+            "missing"
+        });
+    };
+    let status = query_status(&handle)?;
+    let bundled = std::env::current_exe()?;
+    for name in [crate::naming::HOST_EXE, crate::naming::INPUT_EXE] {
+        if !crate::security::same_contents(
+            &bundled.with_file_name(name),
+            &installation.staged.join(name),
+        )? {
+            return Ok("mismatch");
+        }
+    }
+    if status.dwCurrentState == SERVICE_STOPPED {
+        return Ok("stopped");
+    }
+    if status.dwCurrentState != SERVICE_RUNNING || status.dwProcessId == 0 {
+        return Ok("unavailable");
+    }
+    Ok("ready")
+}
+
 pub fn install(installation: &Installation) -> Staged<()> {
     let staged = crate::staging::stage(installation)?;
     install_registered(installation, staged)
@@ -800,21 +840,43 @@ impl Drop for Worker {
         }
     }
 }
-struct InputChild(std::process::Child);
+struct InputChild {
+    child: std::process::Child,
+    stdout: io::BufReader<std::process::ChildStdout>,
+}
+impl InputChild {
+    fn spawn(binary: &std::path::Path) -> Result<Self> {
+        use std::os::windows::process::CommandExt;
+        let mut child = std::process::Command::new(binary)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        let stdout = io::BufReader::new(child.stdout.take().ok_or_else(error)?);
+        Ok(Self { child, stdout })
+    }
+    fn read_line(&mut self, line: &mut String) -> Result<usize> {
+        self.stdout.read_line(line)
+    }
+    fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
+        self.child.stdin.as_mut().ok_or_else(error)?.write_all(bytes)
+    }
+}
 impl Drop for InputChild {
     fn drop(&mut self) {
-        if let Some(mut input) = self.0.stdin.take() {
+        if let Some(mut input) = self.child.stdin.take() {
             let _ = input.write_all(b"[{\"kind\":\"release\"}]\n");
         }
         let until = Instant::now() + Duration::from_millis(500);
         while Instant::now() < until {
-            if self.0.try_wait().ok().flatten().is_some() {
+            if self.child.try_wait().ok().flatten().is_some() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 pub fn worker(name: &str) -> Result<()> {
@@ -843,18 +905,9 @@ pub fn worker(name: &str) -> Result<()> {
         return denied();
     }
     let binary = std::env::current_exe()?.with_file_name("cindy-windows-desktop-input.exe");
-    use std::os::windows::process::CommandExt;
-    let mut child = InputChild(
-        std::process::Command::new(binary)
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()?,
-    );
-    let mut reader = io::BufReader::new(child.0.stdout.take().ok_or_else(error)?);
+    let mut child = InputChild::spawn(&binary)?;
     let mut line = String::new();
-    reader.read_line(&mut line)?;
+    child.read_line(&mut line)?;
     if line != "ready\n" {
         return denied();
     }
@@ -865,9 +918,9 @@ pub fn worker(name: &str) -> Result<()> {
         if events.len() > 64 {
             return denied();
         }
-        child.0.stdin.as_mut().ok_or_else(error)?.write_all(&line)?;
+        child.write_all(&line)?;
         let mut acknowledgement = String::new();
-        reader.read_line(&mut acknowledgement)?;
+        child.read_line(&mut acknowledgement)?;
         if acknowledgement != "ok\n" {
             return denied();
         }

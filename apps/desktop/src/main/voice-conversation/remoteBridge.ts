@@ -540,7 +540,8 @@ export class RemoteVoiceCallBridge {
       inner.type === 'dictation-suspended' ||
       inner.type === 'realtime-request-rejected' ||
       inner.type === 'realtime-idle-ended' ||
-      inner.type === 'realtime-reconnect-audio-lost'
+      inner.type === 'realtime-reconnect-audio-lost' ||
+      inner.type === 'realtime-model'
     ) {
       return;
     }
@@ -768,9 +769,12 @@ export class RemoteVoiceCallBridge {
     const flush = (done: boolean) => {
       if (pump.cancelled || this.active !== call) return;
       const merged = pending.length ? Buffer.concat(pending, pendingBytes) : Buffer.alloc(0);
+      const trailingBytes = merged.length % 2;
+      const alignedLength = merged.length - trailingBytes;
       pending.length = 0;
-      pendingBytes = 0;
-      if (!merged.length && !done) return;
+      pendingBytes = done ? 0 : trailingBytes;
+      if (pendingBytes) pending.push(Buffer.from(merged.subarray(alignedLength)));
+      if (!alignedLength && !done) return;
       try {
         call.sendPush(DL_VOICE_CALL_EVENT_CHANNEL, {
           callId,
@@ -778,7 +782,7 @@ export class RemoteVoiceCallBridge {
             type: 'realtime-audio-chunk',
             itemId,
             seq: seq++,
-            pcmBase64: merged.toString('base64'),
+            pcmBase64: merged.toString('base64', 0, alignedLength),
             sampleRate,
             done,
           },

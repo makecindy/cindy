@@ -69,6 +69,79 @@ describe('executePreRunHook', () => {
     });
     expect(result.checkSucceeded).toBe(exitCode === 1 ? undefined : true);
   });
+
+  it.each([
+    ['exact line', 'report\nCINDY_RECHECK_PENDING=r1\ndetail\n', 0, true, false],
+    ['different run', 'CINDY_RECHECK_PENDING=old\n', 0, false, false],
+    ['extra characters', 'CINDY_RECHECK_PENDING=r1 \n', 0, false, false],
+    ['duplicate', 'CINDY_RECHECK_PENDING=r1\nCINDY_RECHECK_PENDING=r1\n', 0, false, false],
+    ['marker before the cap', 'CINDY_RECHECK_PENDING=r1\r\n' + 'x'.repeat(8200), 0, true, true],
+    ['marker past the byte cap', '界'.repeat(2800) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, false],
+    ['marker cut in half', 'x'.repeat(8190) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
+    ['line ending past the cap', 'x'.repeat(8167) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
+    ['duplicate past the cap', 'CINDY_RECHECK_PENDING=r1\n' + 'x'.repeat(8200) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
+    ['skip', 'CINDY_RECHECK_PENDING=r1\n', 2, false, false],
+    ['failure', 'CINDY_RECHECK_PENDING=r1\n', 1, false, false],
+  ] as const)('reads recheck declarations from stdout: %s', async (scenario, stdout, exitCode, pending, truncated) => {
+    const outputExpression = stdout.split(/(x{100,}|界{100,})/u).map((part, index) => index % 2
+      ? `String.fromCodePoint(${part.codePointAt(0)}).repeat(${part.length})`
+      : `Buffer.from('${Buffer.from(part).toString('base64')}','base64').toString()`).join('+');
+    const result = await executePreRunHook({
+      command: `node -e "const input=JSON.parse(require('fs').readFileSync(0,'utf8')); if(input.recheckPendingSupported!==true) process.exit(8); process.stdout.write(${outputExpression},()=>process.exit(${exitCode}));"`,
+      stdinPayload: payload,
+    });
+    expect(result.exitCode).toBe(exitCode);
+    expect(result.recheckPending).toBe(pending ? true : undefined);
+    expect(result.stdoutTruncated).toBe(truncated);
+    if (scenario === 'exact line') expect(result.stdout).toBe('report\ndetail\n');
+    if (pending) expect(result.stdout).not.toContain('CINDY_RECHECK_PENDING');
+  });
+
+  it('keeps skip control lines when 2800 Chinese characters only exceed the byte limit', async () => {
+    const nextCheckAt = Date.now() + 60_000;
+    const result = await executePreRunHook({
+      command: `node -e "console.log('CINDY_PRECHECK_OK'); console.log('CINDY_NEXT_CHECK_AT=${nextCheckAt}'); console.log(String.fromCodePoint(30028).repeat(2800)); process.exitCode=2;"`,
+      stdinPayload: payload,
+    });
+    expect(result).toMatchObject({ exitCode: 2, decision: 'skip', checkSucceeded: true, nextCheckAt, stdoutTruncated: false });
+    expect(result.stdout).toContain('界'.repeat(2800));
+  });
+
+  it.runIf(process.platform !== 'win32')('exposes a user-installed gh only to the PR gate with Node already on PATH', async () => {
+    const { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs');
+    const home = mkdtempSync(path.join(os.tmpdir(), 'pr gate home-'));
+    const account = vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: home });
+    try {
+      const bin = path.join(home, '.local', 'bin');
+      const wrapper = path.join(home, 'pr-node.cjs');
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      symlinkSync(process.execPath, path.join(home, 'node'));
+      writeFileSync(wrapper, `
+        require('node:child_process').execFileSync('gh', ['--version']);
+        console.log('CINDY_PRECHECK_OK');
+        process.exit(2);
+      `);
+      const env = { HOME: home, PATH: home };
+      const processPath = process.env.PATH;
+      const run = (args: string) => executePreRunHook({
+        command: `node "${wrapper}" ${args}`, env, stdinPayload: payload,
+      });
+
+      await expect(run('pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/19481')).resolves.toMatchObject({
+        decision: 'skip', status: 'skipped', exitCode: 2, checkSucceeded: true,
+      });
+      await expect(run('ordinary-check.mjs')).resolves.toMatchObject({
+        decision: 'block', status: 'failed', stderr: expect.stringContaining('spawnSync gh ENOENT'),
+      });
+      expect(env).toEqual({ HOME: home, PATH: home });
+      expect(process.env.PATH).toBe(processPath);
+    } finally {
+      account.mockRestore();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('records a blocked PR probe with its own device and retry deadline', async () => {
     const probe = { kind: 'dns', host: 'api.github.com', retryAt: 1_800_000, failures: 3, device: 'viewer' };
     const data = Buffer.from(JSON.stringify(probe)).toString('base64');
@@ -86,9 +159,28 @@ describe('executePreRunHook', () => {
     });
     expect(result.decision).toBe('run');
     expect(result.status).toBe('passed');
+    expect(result.checkSucceeded).toBe(true);
     expect(result.exitCode).toBe(0);
     expect(result.timedOut).toBe(false);
     expect(result.spawnError).toBeUndefined();
+  });
+
+  it('exit 0 attests checkSucceeded even when stdout is truncated while exit 2 still requires untruncated CINDY_PRECHECK_OK', async () => {
+    const passed = await executePreRunHook({
+      command: 'node -e "process.stdout.write(\'x\'.repeat(10000)); process.exit(0)"',
+      stdinPayload: payload,
+    });
+    expect(passed.status).toBe('passed');
+    expect(passed.stdoutTruncated).toBe(true);
+    expect(passed.checkSucceeded).toBe(true);
+
+    const truncatedSkip = await executePreRunHook({
+      command: 'node -e "process.stdout.write(\'CINDY_PRECHECK_OK\\n\' + \'x\'.repeat(10000)); process.exit(2)"',
+      stdinPayload: payload,
+    });
+    expect(truncatedSkip.status).toBe('skipped');
+    expect(truncatedSkip.stdoutTruncated).toBe(true);
+    expect(truncatedSkip.checkSucceeded).toBeUndefined();
   });
 
   it('exit 2 → decision skip', async () => {
@@ -138,9 +230,9 @@ describe('executePreRunHook', () => {
     { mode: 'enforce', suspend: true, finish: true, scenario: 'lets a running hook finish after wake' },
     { mode: 'enforce', suspend: true, finish: false, scenario: 'expires after the remaining awake budget' },
     { mode: 'enforce', suspend: false, finish: false, scenario: 'keeps the ordinary awake timeout' },
-    { mode: 'shadow', suspend: true, finish: false, scenario: 'logs the decision and keeps the wall-clock timeout' },
+    { mode: 'shadow', suspend: true, finish: false, scenario: 'logs the decision and expires after the remaining awake budget' },
   ] as const)('$mode $scenario', async ({ mode, suspend, finish }) => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     const events = new EventEmitter();
     const log = vi.fn();
     const stopSleepAware = installSleepAware({
@@ -163,14 +255,15 @@ describe('executePreRunHook', () => {
       });
       expect(spawnHook).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(11_000);
-      if (suspend) events.emit('suspend');
-      if (mode === 'enforce' && suspend) {
+      if (suspend) {
+        events.emit('suspend');
         await vi.advanceTimersByTimeAsync(220_000);
+        expect(child.kill).not.toHaveBeenCalled();
         events.emit('resume');
         await vi.advanceTimersByTimeAsync(2_000);
         expect(child.kill).not.toHaveBeenCalled();
         events.emit('unlock-screen');
-        await vi.advanceTimersByTimeAsync(168_999);
+        await vi.advanceTimersByTimeAsync(166_999);
       } else {
         await vi.advanceTimersByTimeAsync(168_999);
       }
@@ -206,6 +299,45 @@ describe('executePreRunHook', () => {
     expect(formatPreRunHookFailure(result)).toBe(
       `pre-run hook failed with exit code 1: Error: Cannot find module '${missing}'`,
     );
+    const noisy = await withPreRunHookDiagnosis({
+      ...result, stderr: `Windows service lookup failed (10108)\r\n${result.stderr}`,
+    }, 'node gate.mjs', undefined);
+    expect(noisy.precheckContext?.code).toBe('MODULE_NOT_FOUND');
+    expect(formatPreRunHookFailure(noisy)).toBe(formatPreRunHookFailure(result));
+    expect(formatPreRunHookFailure({ ...noisy, stderrTruncated: true })).toContain('10108');
+    expect(formatPreRunHookFailure({ ...noisy, error: 'explicit failure' })).toBe('pre-run hook failed: explicit failure');
+  });
+
+  it.each([
+    ['single loader', ['- C:\\project\\gate.cjs']],
+    ['nested loader', ['- C:\\work tree\\step.cjs', '- C:\\work tree\\gate.cjs']],
+  ])('recognizes a CommonJS require stack after a startup warning (%s)', async (_case, entries) => {
+    const error = "Error: Cannot find module 'missing.cjs'";
+    const stderr = [
+      'Windows service lookup failed (10108)', 'node:internal/modules/cjs/loader:1524',
+      '  throw err;', '  ^', '', error, 'Require stack:', ...entries,
+      '    at Function._resolveFilename (node:internal/modules/cjs/loader:1421:15)',
+      "  code: 'MODULE_NOT_FOUND',",
+    ].join('\r\n');
+    const result = await withPreRunHookDiagnosis({
+      status: 'failed', decision: 'block', exitCode: 1, durationMs: 1,
+      stdout: '', stderr, stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+    }, 'cindy-node-script "gate.cjs"', undefined);
+    expect(result.precheckContext?.code).toBe('MODULE_NOT_FOUND');
+    expect(formatPreRunHookFailure(result)).toBe('pre-run hook failed with exit code 1: ' + error);
+    expect(formatPreRunHookFailure({ ...result, stderrTruncated: true })).toContain('10108');
+  });
+
+  it('reports a missing dependency when node -e prints a warning before require fails', async () => {
+    const missing = `./cindy-missing-check-${process.pid}.cjs`;
+    const command = `node -e "console.error('Windows service lookup failed (10108)'); require('${missing}')"`;
+    const result = await executePreRunHook({ command, stdinPayload: payload });
+    expect(result.decision).toBe('block');
+    expect(result.stderr).toContain('Windows service lookup failed (10108)');
+    expect(result.stderr).toContain('Require stack:');
+    expect(formatPreRunHookFailure(result)).toBe(
+      `pre-run hook failed with exit code 1: Error: Cannot find module '${missing}'`,
+    );
   });
 
   it('recognizes a Node crash location before truncating a long path', () => {
@@ -225,6 +357,12 @@ describe('executePreRunHook', () => {
     ['blank message', '{\n  "error": {"message": "  \\n"}\n}', false, '{'],
     ['non-string message', '{\n  "error": {"message": 42}\n}', false, '{'],
     ['plain text', 'gh not found\nsecond line', false, 'gh not found'],
+    ['unrelated error', 'check failed\nError: detail\n    at test', false, 'check failed'],
+    ['location without stack', 'check failed\n/file.js:42\n^\nError: quoted', false, 'check failed'],
+    ['empty require stack', "check failed\n/file.js:42\n^\nError: Cannot find module 'x'\nRequire stack:\n    at fn", false, 'check failed'],
+    ['require stack without frame', "check failed\n/file.js:42\n^\nError: Cannot find module 'x'\nRequire stack:\n- /x.js", false, 'check failed'],
+    ['unrelated stack text', 'check failed\n/file.js:42\n^\nError: quoted\nRequire stack:\n- /x.js\n    at fn', false, 'check failed'],
+    ['earlier error', 'Error: primary\nnode:internal/test:1\n^\nError: later\n    at fn', false, 'Error: primary'],
   ])('formats a failed hook with %s', (_case, stderr, stderrTruncated, reason) => {
     expect(formatPreRunHookFailure({
       status: 'failed', decision: 'block', exitCode: 1, durationMs: 1,
@@ -487,15 +625,28 @@ describe.skipIf(process.platform === 'win32')('前置检查命令语法预检', 
 
   it('预检耗尽超时预算 → 直接 timed_out,不再启动真实命令', async () => {
     spawnCalls.count = 0;
-    const result = await executePreRunHook({
-      command: `node -e "process.exit(0)" budget-${Date.now()}-${Math.random()}`,
-      timeoutMs: 1,
-      stdinPayload: payload,
-    });
-    expect(result.status).toBe('timed_out');
-    expect(result.decision).toBe('block');
-    expect(result.timedOut).toBe(true);
-    expect(spawnCalls.count).toBe(0);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    type ExecFile = typeof import('node:child_process').execFile;
+    execFileOverride.fn = ((...args: Parameters<ExecFile>) => {
+      now.mockReturnValue(1_700_000_000_001);
+      const callback = args[args.length - 1] as (error: null, stdout: string, stderr: string) => void;
+      callback(null, '', '');
+      return undefined as unknown as ReturnType<ExecFile>;
+    }) as ExecFile;
+    try {
+      const result = await executePreRunHook({
+        command: 'node -e "process.exit(0)" exhausted-precheck-budget',
+        timeoutMs: 1,
+        stdinPayload: payload,
+      });
+      expect(result.status).toBe('timed_out');
+      expect(result.decision).toBe('block');
+      expect(result.timedOut).toBe(true);
+      expect(spawnCalls.count).toBe(0);
+    } finally {
+      execFileOverride.fn = null;
+      now.mockRestore();
+    }
   });
 
   it('预检响应取消信号:已取消时不再预检,执行返回 aborted', async () => {
@@ -664,6 +815,40 @@ describe('CINDY_NEXT_CHECK_AT, CINDY_PR_WEBHOOK_HEALTHY and fallback Node PATH',
     expect(clamped.decision).toBe('skip');
     expect(clamped.nextCheckAt).toBeDefined();
     expect(clamped.nextCheckAt!).toBeLessThanOrEqual(Date.now() + 24 * 3_600_000 + 5_000);
+  });
+
+  it('appends only executable user tools to a PR gate when standard Node directories are empty', async () => {
+    const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const home = mkdtempSync(path.join(os.tmpdir(), 'pr gate tools-'));
+    const account = vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: home });
+    try {
+      const bin = path.join(home, '.local', 'bin');
+      const nodeBin = path.join(home, '.local', 'node', 'bin');
+      const node = path.join(nodeBin, process.platform === 'win32' ? 'node.exe' : 'node');
+      const gh = path.join(bin, process.platform === 'win32' ? 'gh.exe' : 'gh');
+      mkdirSync(nodeBin, { recursive: true });
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(node, '', { mode: 0o755 });
+      writeFileSync(gh, '', { mode: 0o755 });
+      const env = { HOME: home, PATH: path.join(home, 'empty') };
+      const options = { prGate: true, fallbackDirs: [] };
+      const resolved = await resolveHookNodeEnv(env, options);
+      if (process.platform === 'win32') {
+        expect(resolved).toEqual({ env, executable: undefined });
+      } else {
+        expect(resolved.executable).toBe(node);
+        expect(resolved.env.PATH).toBe([env.PATH, nodeBin, bin].join(path.delimiter));
+        const repeated = await resolveHookNodeEnv(resolved.env, options);
+        expect(repeated.env.PATH).toBe(resolved.env.PATH);
+      }
+      for (const HOME of ['.', home + path.delimiter + 'other']) {
+        const badHome = { ...env, HOME };
+        expect((await resolveHookNodeEnv(badHome, options)).env).toBe(badHome);
+      }
+    } finally {
+      account.mockRestore();
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('resolveHookNodeEnv appends fallback Node dir to PATH only when node is absent from PATH', async () => {

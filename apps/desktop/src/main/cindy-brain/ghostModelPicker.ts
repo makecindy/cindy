@@ -25,7 +25,9 @@ import {
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
+  resolveHostRoutedPluginProviderModel,
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
 import { GHOST_REMOTE_AGENT_MODELS } from './ghostAgentModels.js';
@@ -53,12 +55,13 @@ export function getPluginModelPickerAgents(): readonly string[] {
   return agentProvider();
 }
 
-let pluginEnginesProvider: () => readonly PluginEngineView[] = () => [];
-export function setPluginModelPickerPluginEnginesProvider(provider: () => readonly PluginEngineView[]): void {
+type PluginEngineReader = (providerId?: string) => Promise<readonly PluginEngineView[]>;
+let pluginEnginesProvider: PluginEngineReader = async () => [];
+export function setPluginModelPickerPluginEnginesProvider(provider: PluginEngineReader): void {
   pluginEnginesProvider = provider;
 }
-export function getPluginModelPickerPluginEngines(): readonly PluginEngineView[] {
-  return pluginEnginesProvider();
+export function getPluginModelPickerPluginEngines(providerId?: string): Promise<readonly PluginEngineView[]> {
+  return pluginEnginesProvider(providerId);
 }
 
 export function chooseModelPickerWindow<W>(
@@ -108,6 +111,7 @@ export interface PluginModelPickerTarget {
 export function isPluginEngineModelRouteAvailable(
   route: PluginModelPickerRoute,
   engines: readonly PluginEngineView[],
+  views?: readonly ProviderView[],
 ): boolean {
   if (route.agentKind !== 'acp' || route.fastMode !== false) return false;
   const key = pluginEngineKeyFromProviderId(route.providerId);
@@ -116,6 +120,15 @@ export function isPluginEngineModelRouteAvailable(
   if (!engine || engine.suspended || engine.availability.state === 'unavailable') return false;
   const model = route.model.trim();
   if (!model) return false;
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(route.providerId);
+  if (hostProviderId) {
+    if (route.agentDeviceId || engine.accountProviderOf || engine.key.includes('~')) return false;
+    const view = views?.find((item) => item.id === hostProviderId);
+    if (!view) return false;
+    const resolved = resolveHostRoutedPluginProviderModel(engine, view, model);
+    if (!resolved) return false;
+    return !route.effort || (isPluginEngineEffort(route.effort) && resolved.efforts.includes(route.effort));
+  }
   if (engine.disabledModels?.some((item) => item.id === model)) return false;
   if (model === PLUGIN_ENGINE_DEFAULT_MODEL) {
     if (engine.defaultModelAllowed === false) return false;
@@ -136,7 +149,7 @@ export function isPluginModelPickerRouteAvailable(
   pluginEngines?: readonly PluginEngineView[],
 ): boolean {
   if (route.agentKind === 'acp') {
-    return isPluginEngineModelRouteAvailable(route, pluginEngines ?? []);
+    return isPluginEngineModelRouteAvailable(route, pluginEngines ?? [], views);
   }
   const agent = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
   if (!agents.includes(agent)) return false;
@@ -159,7 +172,7 @@ export async function isGhostCardModelRouteAvailable(
   sources: {
     localViews(): Promise<ProviderView[]>;
     localAgents(): readonly string[];
-    localPluginEngines?: () => readonly PluginEngineView[];
+    localPluginEngines?: PluginEngineReader;
     locations?: (() => Promise<{ locations: readonly { agentDeviceId: string }[] }>) | null;
     remoteViews?: ((agentDeviceId: string) => Promise<ProviderView[]>) | null;
     remotePluginEngines?: ((agentDeviceId: string) => Promise<readonly PluginEngineView[]>) | null;
@@ -167,9 +180,13 @@ export async function isGhostCardModelRouteAvailable(
 ): Promise<boolean> {
   const { agentDeviceId, ...base } = route;
   if (base.agentKind === 'acp') {
+    const isHostRouted = !!pluginEngineHostProviderIdFromProviderId(base.providerId);
     if (!agentDeviceId) {
-      return isPluginEngineModelRouteAvailable(base, sources.localPluginEngines?.() ?? []);
+      const engines = await sources.localPluginEngines?.(base.providerId) ?? [];
+      const views = isHostRouted ? await sources.localViews() : undefined;
+      return isPluginEngineModelRouteAvailable(base, engines, views);
     }
+    if (isHostRouted) return false;
     if (!sources.locations || !sources.remotePluginEngines) return false;
     const { locations } = await sources.locations();
     if (!locations.some((location) => location.agentDeviceId === agentDeviceId)) return false;
@@ -479,8 +496,9 @@ export class GhostModelPicker {
     senderId: string | number,
     requestId: string,
     route: unknown,
-    options?: { cleared?: boolean; decisionChoice?: unknown },
+    options?: { cleared?: boolean; decisionChoice?: unknown; replyCurrent?: () => boolean },
   ): Promise<{ handled: boolean; accepted: boolean }> {
+    if (options?.replyCurrent?.() === false) return { handled: false, accepted: false };
     const pending = this.pending;
     if (!pending || pending.request.requestId !== requestId || pending.target.id !== senderId)
       return { handled: false, accepted: false };
@@ -533,7 +551,7 @@ export class GhostModelPicker {
           } catch {
             liveRemote = [];
           }
-          if (this.pending !== pending) return { handled: false, accepted: false };
+          if (this.pending !== pending || options?.replyCurrent?.() === false) return { handled: false, accepted: false };
           if (!pending.current()) {
             pending.finish({
               ok: false,
@@ -589,7 +607,7 @@ export class GhostModelPicker {
       available = await this.deps.available(selection);
     } catch {
     }
-    if (this.pending !== pending) return { handled: false, accepted: false };
+    if (this.pending !== pending || options?.replyCurrent?.() === false) return { handled: false, accepted: false };
     if (!pending.current()) {
       pending.finish({
         ok: false,

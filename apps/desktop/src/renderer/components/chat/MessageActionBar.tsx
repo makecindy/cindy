@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Check,
   Copy,
@@ -59,7 +59,6 @@ interface MessageActionBarProps {
   copyLinkText?: string;
   align: 'left' | 'right';
   messageRole?: 'user' | 'assistant';
-  hovered: boolean;
   simplifiedBotConversation?: boolean;
   readAloudMessage?: { sessionId: string; messageId: string; text: string };
   compact?: boolean;
@@ -67,7 +66,7 @@ interface MessageActionBarProps {
   onFork?: (options?: ForkAtMessageRunOptions) => Promise<void>;
   onAddToChat?: () => void;
   onShareAsImage?: () => void;
-  replyAction?: { onClick: () => void; label: string; count?: number };
+  replyAction?: { inline?: boolean; onClick: () => void; label: string; count?: number };
   quoteAction?: { onClick: () => void; label: string };
   menuActions?: Array<{ key: string; label: string; icon: ReactNode; onSelect: () => void; disabled?: boolean }>;
   reactionAction?: { label: string; open: boolean; onOpenChange: (open: boolean) => void; onCloseAutoFocus?: (event: Event) => void; disabled?: boolean; content: ReactNode };
@@ -86,7 +85,7 @@ interface MessageActionBarProps {
   turnUsageDetails?: TurnUsageDetails;
 }
 
-const LEAVE_DEBOUNCE_MS = 250;
+const COPIED_RESET_MS = 2000;
 
 const actionButtonClass = cn(
   CHAT_ICON_BUTTON_CLASS,
@@ -105,7 +104,6 @@ export function MessageActionBar({
   copyLinkText,
   align,
   messageRole = align === 'right' ? 'user' : 'assistant',
-  hovered,
   simplifiedBotConversation = false,
   readAloudMessage,
   compact = false,
@@ -144,50 +142,51 @@ export function MessageActionBar({
   const [forkTipHovered, setForkTipHovered] = useState(false);
   const [menuActionPending, setMenuActionPending] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [foldedSecondary, setFoldedSecondary] = useState(false);
   const menuInteractionFromPointerRef = useRef(false);
   const inFlight = forking || menuActionPending || rewindInFlight;
   const moreInFlight = menuActionPending || rewindInFlight;
-  const [visible, setVisible] = useState(hovered);
   const [focusWithin, setFocusWithin] = useState(false);
-  const barVisible = simplifiedBotConversation || visible || menuOpen || forking || reactionAction?.open;
-  const leaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [rowHovered, setRowHovered] = useState(false);
+  const barRootRef = useRef<HTMLDivElement | null>(null);
+  const barVisible = simplifiedBotConversation || menuOpen || forking || reactionAction?.open;
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyMountedRef = useRef(false);
 
   useEffect(() => {
-    if (hovered) {
-      if (leaveTimerRef.current) {
-        clearTimeout(leaveTimerRef.current);
-        leaveTimerRef.current = null;
-      }
-      setVisible(true);
-      return;
-    }
-    if (leaveTimerRef.current) clearTimeout(leaveTimerRef.current);
-    leaveTimerRef.current = setTimeout(() => {
-      setVisible(false);
-      leaveTimerRef.current = null;
-    }, LEAVE_DEBOUNCE_MS);
+    copyMountedRef.current = true;
     return () => {
-      if (leaveTimerRef.current) {
-        clearTimeout(leaveTimerRef.current);
-        leaveTimerRef.current = null;
-      }
+      copyMountedRef.current = false;
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
     };
-  }, [hovered]);
+  }, []);
 
-  const prevHoveredRef = useRef(hovered);
   useEffect(() => {
-    if (hovered && !prevHoveredRef.current && copied) {
-      setCopied(false);
-    }
-    prevHoveredRef.current = hovered;
-  }, [hovered, copied]);
+    const row = barRootRef.current?.closest('[class*="group/message"]') ?? barRootRef.current;
+    if (!row) return;
+    const enter = () => setRowHovered(true);
+    const leave = () => setRowHovered(false);
+    row.addEventListener('pointerenter', enter);
+    row.addEventListener('pointerleave', leave);
+    return () => {
+      row.removeEventListener('pointerenter', enter);
+      row.removeEventListener('pointerleave', leave);
+    };
+  }, []);
 
   const handleCopy = useCallback(
     async (e: React.MouseEvent) => {
       e.stopPropagation();
       try {
         await navigator.clipboard.writeText(copyText);
+        if (!copyMountedRef.current) return;
         setCopied(true);
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = setTimeout(() => {
+          copiedTimerRef.current = null;
+          setCopied(false);
+        }, COPIED_RESET_MS);
       } catch {
       }
     },
@@ -330,12 +329,13 @@ export function MessageActionBar({
     </Tooltip.Root>
   );
 
-  const inlineReplyAction = companionFooter ? undefined : replyAction;
+  const inlineReplyAction = companionFooter && !replyAction?.inline ? undefined : replyAction;
   const replyBtn = (inlineReplyAction || (simplifiedBotConversation && onAddToChat)) && (
     <Tooltip.Root key="reply">
       <Tooltip.Trigger asChild>
         <button
           type="button"
+          data-chat-toolbar-secondary={compact ? '' : undefined}
           onClick={(event) => {
             event.stopPropagation();
             (inlineReplyAction?.onClick ?? onAddToChat)?.();
@@ -358,6 +358,7 @@ export function MessageActionBar({
       <Tooltip.Trigger asChild>
         <button
           type="button"
+          data-chat-toolbar-secondary={compact ? '' : undefined}
           onClick={(event) => {
             event.stopPropagation();
             onAddToChat();
@@ -377,6 +378,7 @@ export function MessageActionBar({
     <Tip key="quote" text={quoteAction.label}>
       <button
         type="button"
+        data-chat-toolbar-secondary={compact ? '' : undefined}
         onClick={(event) => {
           event.stopPropagation();
           quoteAction.onClick();
@@ -434,7 +436,7 @@ export function MessageActionBar({
             'text-[var(--settings-section-desc)] cursor-default',
           )}
         >
-          <MessageRelativeTimeText createdAt={createdAt} live={!!barVisible || focusWithin} />
+          <MessageRelativeTimeText createdAt={createdAt} live={!!barVisible || rowHovered || focusWithin} />
         </time>
       </Tooltip.Trigger>
       {absText && (
@@ -531,7 +533,18 @@ export function MessageActionBar({
         );
       })();
 
-    return [costText, tokensText];
+    const videoSettlements = turnUsageDetails?.videoSettlements;
+    if (!videoSettlements?.length) return [costText, tokensText];
+    const videoLines = videoSettlements.map(item => item.state === 'pending'
+      ? t('chat.messageActionBar.videoSettlementPending')
+      : t('chat.messageActionBar.videoSettlementCharged', { cost: `${item.currency === 'CNY' ? '¥' : '$'}${item.chargedAmount}` }));
+    const videoLabel = videoLines.length === 1 ? videoLines[0]
+      : videoSettlements.some(item => item.state === 'pending') ? t('chat.messageActionBar.videoSettlementPending')
+      : t('chat.messageActionBar.videoSettlementComplete');
+    return [<Fragment key="video-settlement-cost">{costText || tokensText}<Tooltip.Root key="video-settlement">
+      <Tooltip.Trigger asChild><span className={metaTextClassName}>{videoLabel}</span></Tooltip.Trigger>
+      <Tooltip.Content><span className="whitespace-pre-line">{videoSettlements.map((item, index) => `${item.model}: ${videoLines[index]}`).join('\n')}</span></Tooltip.Content>
+    </Tooltip.Root></Fragment>, null];
   })();
 
   const editBtn = (onEdit || editDisabledReason) && !editInMenu && (
@@ -561,13 +574,36 @@ export function MessageActionBar({
     </Tooltip.Root>
   );
 
+  const canReadAloud = readAloudMessage && readAloud?.available
+    && readAloud.sessionId === readAloudMessage.sessionId && readAloud.canRead(readAloudMessage.text);
+  const reading = canReadAloud && readAloud.messageId === readAloudMessage.messageId;
+  const readAloudLabel = t(reading ? 'bots.voiceMode.stopReadAloud' : 'bots.voiceMode.readAloud');
+  const foldedQuoteAction = compact && foldedSecondary
+    ? quoteAction ?? (simplifiedBotConversation && onAddToChat
+      ? { onClick: onAddToChat, label: t('chat.messageActionBar.reply') }
+      : undefined)
+    : undefined;
+  const foldedReplyAction = compact && foldedSecondary ? inlineReplyAction : undefined;
+  const foldedReadAloud = Boolean(compact && foldedSecondary && canReadAloud);
+  const hasFoldedSecondaryMenuItems = Boolean(foldedQuoteAction || foldedReplyAction || foldedReadAloud);
+
   const canRewind = Boolean(onRewind);
   const onEditInMenu = editInMenu ? onEdit : undefined;
   const addToChatInMenu = simplifiedBotConversation ? undefined : onAddToChat;
   const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const pendingTopicRef = useRef(false);
   const moreMenu = (compact || companionFooter || addToChatInMenu || menuActions?.length || copyLinkText || onEditInMenu || canRewind || onDelete || pluginMenuEntries.length > 0) && (
-    <DropdownMenu key="more" open={menuOpen} onOpenChange={setMenuOpen}>
+    <DropdownMenu
+      key="more"
+      open={menuOpen}
+      onOpenChange={(next) => {
+        if (next && compact) {
+          const secondary = barRootRef.current?.querySelectorAll<HTMLElement>('[data-chat-toolbar-secondary]');
+          setFoldedSecondary(Boolean(secondary?.length && [...secondary].some((el) => getComputedStyle(el).display === 'none')));
+        }
+        setMenuOpen(next);
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <Tip text={t('chat.messageActionBar.moreActions')}>
           <button
@@ -618,6 +654,46 @@ export function MessageActionBar({
         }}
         className="min-w-[184px]"
       >
+        {foldedQuoteAction && (
+          <DropdownMenuItem
+            disabled={inFlight}
+            onSelect={(event) => {
+              event.stopPropagation();
+              foldedQuoteAction.onClick();
+            }}
+            className={MENU_ITEM_CLASS}
+          >
+            <ChatReplyIcon size={14} strokeWidth={2} className="shrink-0" />
+            {foldedQuoteAction.label}
+          </DropdownMenuItem>
+        )}
+        {foldedReplyAction && (
+          <DropdownMenuItem
+            disabled={inFlight}
+            onSelect={(event) => {
+              event.stopPropagation();
+              pendingTopicRef.current = true;
+            }}
+            className={MENU_ITEM_CLASS}
+          >
+            <MessagesSquare size={14} strokeWidth={2} className="shrink-0" />
+            {foldedReplyAction.label}
+          </DropdownMenuItem>
+        )}
+        {foldedReadAloud && readAloudMessage && readAloud && (
+          <DropdownMenuItem
+            disabled={readAloud.disabled && !reading}
+            onSelect={(event) => {
+              event.stopPropagation();
+              readAloud.toggle(readAloudMessage.messageId, readAloudMessage.text);
+            }}
+            className={MENU_ITEM_CLASS}
+          >
+            {reading ? <Square size={14} strokeWidth={2} className="shrink-0" /> : <Volume2 size={14} strokeWidth={2} className="shrink-0" />}
+            {readAloudLabel}
+          </DropdownMenuItem>
+        )}
+        {hasFoldedSecondaryMenuItems && <DropdownMenuSeparator />}
         {compact && (
           <DropdownMenuItem
             onSelect={(event) => {
@@ -752,15 +828,12 @@ export function MessageActionBar({
     </DropdownMenu>
   );
 
-  const canReadAloud = readAloudMessage && readAloud?.available
-    && readAloud.sessionId === readAloudMessage.sessionId && readAloud.canRead(readAloudMessage.text);
-  const reading = canReadAloud && readAloud.messageId === readAloudMessage.messageId;
-  const readAloudLabel = t(reading ? 'bots.voiceMode.stopReadAloud' : 'bots.voiceMode.readAloud');
   const readAloudBtn = canReadAloud && (
     <Tooltip.Root key="read-aloud">
       <Tooltip.Trigger asChild>
         <button
           type="button"
+          data-chat-toolbar-secondary={compact ? '' : undefined}
           className={actionButtonClass}
           aria-label={readAloudLabel}
           aria-pressed={Boolean(reading)}
@@ -787,7 +860,7 @@ export function MessageActionBar({
   );
 
   const items = companionFooter
-    ? [copyBtn, quoteBtn || replyBtn, readAloudBtn, editBtn, moreMenu]
+    ? [copyBtn, quoteBtn || botReplyBtn, replyBtn, readAloudBtn, editBtn, moreMenu]
     : compact
     ? align === 'left' ? [quoteBtn || botReplyBtn, replyBtn, readAloudBtn, reactionBtn, editBtn, moreMenu] : [moreMenu, editBtn, reactionBtn, readAloudBtn, replyBtn, quoteBtn || botReplyBtn]
     : align === 'left'
@@ -808,6 +881,7 @@ export function MessageActionBar({
 
   return (
     <div
+      ref={barRootRef}
       {...{ [SHARE_EXCLUDE_ATTR]: '' }}
       data-chat-copy-exclude
       onFocus={(event) => {
@@ -824,7 +898,7 @@ export function MessageActionBar({
         'transition-opacity duration-[var(--motion-enter)] ease-[var(--motion-ease-out)] motion-reduce:transition-none',
         barVisible
           ? 'opacity-100'
-          : 'opacity-0 pointer-events-none focus-within:opacity-100 focus-within:pointer-events-auto',
+          : 'opacity-0 pointer-events-none focus-within:opacity-100 focus-within:pointer-events-auto group-hover/message:opacity-100 group-hover/message:pointer-events-auto',
         moreInFlight && 'opacity-60 pointer-events-none',
       )}
     >

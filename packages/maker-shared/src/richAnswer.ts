@@ -44,11 +44,28 @@ export interface RichNode {
   props: Record<string, unknown>;
   children: string[];
 }
+type RejectionReason = "invalid" | "missing" | "limit" | "duplicate";
+class RejectedOperation extends Error {
+  readonly reason: RejectionReason;
+  constructor(reason: RejectionReason, field: string) {
+    super(field);
+    this.reason = reason;
+  }
+}
+interface RejectedLine {
+  line: number;
+  seq?: number;
+  id?: string;
+  reason: RejectionReason;
+  field: string;
+}
 export interface RichDocument {
   nodes: ReadonlyMap<string, RichNode>;
   roots: readonly string[];
   revision: number;
   issues: number;
+  rejectedLines: readonly RejectedLine[];
+  rejectedCount: number;
 }
 export type RichPart = {
   kind: "markdown" | "rich";
@@ -60,6 +77,7 @@ export type RichPart = {
 const ID = /^[a-zA-Z0-9_-]{1,80}$/;
 const MAX_SOURCE = 2_000_000;
 const MAX_NODES = 2048;
+const MAX_REJECTED_LINE_DETAILS = 20;
 const MAX_DEPTH = 32;
 const CONTAINER_KINDS = [
   "stack",
@@ -225,7 +243,10 @@ export class RichAnswerStream {
   private implicitText = new Map<string, string>();
   private revision = 0;
   private issues = 0;
-  private failedFinalLine: { offset: number; seq: number; issues: number } | null = null;
+  private lineNumber = 1;
+  private rejectedLines: readonly RejectedLine[] = [];
+  private rejectedCount = 0;
+  private failedFinalLine: { offset: number; seq: number; issues: number; rejectedCount: number } | null = null;
   private sourceTooLong = false;
   update(source: string, complete = false): RichDocument {
     if (!source.startsWith(this.source)) {
@@ -236,12 +257,17 @@ export class RichAnswerStream {
       this.roots = [];
       this.implicitText.clear();
       this.issues = 0;
+      this.lineNumber = 1;
+      this.rejectedLines = [];
+      this.rejectedCount = 0;
       this.failedFinalLine = null;
       this.revision++;
     } else if (this.failedFinalLine && source.length > this.source.length && source.length <= MAX_SOURCE) {
       this.offset = this.failedFinalLine.offset;
       this.seq = this.failedFinalLine.seq;
       this.issues = this.failedFinalLine.issues;
+      this.rejectedCount = this.failedFinalLine.rejectedCount;
+      this.rejectedLines = this.rejectedLines.slice(0, this.rejectedCount);
       this.failedFinalLine = null;
     }
     if (source.length > MAX_SOURCE) {
@@ -256,9 +282,10 @@ export class RichAnswerStream {
       this.line(source.slice(this.offset, end));
       this.failedFinalLine = null;
       this.offset = end + 1;
+      this.lineNumber++;
     }
     if (complete && this.offset < source.length) {
-      const checkpoint = { offset: this.offset, seq: this.seq, issues: this.issues };
+      const checkpoint = { offset: this.offset, seq: this.seq, issues: this.issues, rejectedCount: this.rejectedCount };
       const failed = !this.line(source.slice(this.offset));
       this.failedFinalLine = failed && (this.offset === 0 || source[this.offset - 1] === "\n") ? checkpoint : null;
       this.offset = source.length;
@@ -270,46 +297,50 @@ export class RichAnswerStream {
       nodes: this.nodes,
       roots: this.roots,
       revision: this.revision,
+      rejectedLines: this.rejectedLines,
+      rejectedCount: this.rejectedCount,
       issues: this.sourceTooLong ? Math.max(1, this.issues) : this.issues,
     };
   }
   private line(line: string): boolean {
     if (!line.trim()) return true;
+    let parsed: unknown;
     try {
-      const op: unknown = JSON.parse(line);
-      if (!record(op) || !Number.isSafeInteger(op.seq) || Number(op.seq) < 1)
-        throw Error("sequence");
+      parsed = JSON.parse(line);
+      const op = parsed;
+      if (!record(op)) throw new RejectedOperation("invalid", "JSON");
+      if (!Number.isSafeInteger(op.seq) || Number(op.seq) < 1)
+        throw new RejectedOperation("invalid", "seq");
       const seq = Number(op.seq);
       if (seq <= this.seq) return true;
       this.issues += Math.min(seq - this.seq - 1, MAX_NODES);
       this.seq = seq;
-      if (op.version !== undefined && op.version !== 1) throw Error("version");
-      if (typeof op.id !== "string" || !ID.test(op.id)) throw Error("id");
+      if (op.version !== undefined && op.version !== 1) throw new RejectedOperation("invalid", "version");
+      if (typeof op.id !== "string" || !ID.test(op.id)) throw new RejectedOperation("invalid", "id");
       const current = this.nodes.get(op.id);
       const props = this.props(op.props, op.kind as RichAnswerKind);
       if (record(op.style) && props.style === undefined)
         props.style = this.props(op.style);
       if (op.op === "create") {
-        if (
-          current ||
-          this.nodes.size >= MAX_NODES ||
-          !RICH_ANSWER_KINDS.includes(op.kind as RichAnswerKind)
-        )
-          throw Error("component");
+        if (current) throw new RejectedOperation("duplicate", "id");
+        if (this.nodes.size >= MAX_NODES) throw new RejectedOperation("limit", "nodes");
+        if (op.kind === undefined) throw new RejectedOperation("missing", "kind");
+        if (!RICH_ANSWER_KINDS.includes(op.kind as RichAnswerKind))
+          throw new RejectedOperation("invalid", "kind");
         const parent =
           op.parent === undefined || op.parent === "root"
             ? null
             : this.nodes.get(String(op.parent));
-        if (op.parent && op.parent !== "root" && !parent) throw Error("parent");
+        if (op.parent && op.parent !== "root" && !parent) throw new RejectedOperation("invalid", "parent");
         if (parent && !CONTAINER_KINDS.includes(parent.kind))
-          throw Error("leaf");
+          throw new RejectedOperation("invalid", "parent");
         const node: RichNode = {
           id: op.id,
           kind: op.kind as RichAnswerKind,
           props,
           children: [],
         };
-        if (parent && this.depth(parent.id) >= MAX_DEPTH) throw Error("depth");
+        if (parent && this.depth(parent.id) >= MAX_DEPTH) throw new RejectedOperation("limit", "depth");
         this.nodes.set(node.id, node);
         const index = Number.isInteger(op.index)
           ? Math.max(0, Number(op.index))
@@ -328,7 +359,8 @@ export class RichAnswerStream {
           this.attachInlineChildren(node.id, inline, this.depth(node.id) + 1);
         }
       } else if (op.op === "append") {
-        if (!current || typeof op.text !== "string") throw Error("text");
+        if (!current) throw new RejectedOperation("invalid", "target");
+        if (typeof op.text !== "string") throw new RejectedOperation("invalid", "text");
         if (TEXT_PROP_KINDS.includes(current.kind)) {
           this.nodes.set(current.id, {
             ...current,
@@ -353,11 +385,8 @@ export class RichAnswerStream {
               },
             });
           } else {
-            if (
-              this.nodes.size >= MAX_NODES ||
-              this.depth(current.id) >= MAX_DEPTH
-            )
-              throw Error("depth");
+            if (this.nodes.size >= MAX_NODES) throw new RejectedOperation("limit", "nodes");
+            if (this.depth(current.id) >= MAX_DEPTH) throw new RejectedOperation("limit", "depth");
             const id = this.inlineChildId(current.id, 1);
             this.nodes.set(id, {
               id,
@@ -371,15 +400,15 @@ export class RichAnswerStream {
             });
             this.implicitText.set(current.id, id);
           }
-        } else throw Error("text");
+        } else throw new RejectedOperation("invalid", "text");
       } else if (op.op === "patch") {
-        if (!current) throw Error("target");
+        if (!current) throw new RejectedOperation("invalid", "target");
         this.nodes.set(current.id, {
           ...current,
           props: { ...current.props, ...props },
         });
       } else if (op.op === "remove") {
-        if (!current) throw Error("target");
+        if (!current) throw new RejectedOperation("invalid", "target");
         const remove = (id: string) => {
           this.nodes.get(id)?.children.forEach(remove);
           this.nodes.delete(id);
@@ -396,10 +425,10 @@ export class RichAnswerStream {
               children: node.children.filter((x) => x !== current.id),
             });
       } else if (op.op === "move") {
-        if (!current) throw Error("target");
+        if (!current) throw new RejectedOperation("invalid", "target");
         const parent =
           op.parent === "root" ? null : this.nodes.get(String(op.parent));
-        if (op.parent !== "root" && !parent) throw Error("parent");
+        if (op.parent !== "root" && !parent) throw new RejectedOperation("invalid", "parent");
         if (
           parent &&
           (![
@@ -413,14 +442,14 @@ export class RichAnswerStream {
           ].includes(parent.kind) ||
             this.descendant(current.id, parent.id))
         )
-          throw Error("cycle");
+          throw new RejectedOperation("invalid", "parent");
         const height = (id: string): number =>
           1 + Math.max(0, ...(this.nodes.get(id)?.children.map(height) ?? []));
         if (
           (parent ? this.depth(parent.id) : 0) + height(current.id) >
           MAX_DEPTH
         )
-          throw Error("depth");
+          throw new RejectedOperation("limit", "depth");
         this.roots = this.roots.filter((id) => id !== current.id);
         for (const [id, node] of this.nodes)
           if (node.children.includes(current.id))
@@ -440,10 +469,21 @@ export class RichAnswerStream {
           this.roots = [...this.roots];
           this.roots.splice(index, 0, current.id);
         }
-      } else throw Error("operation");
+      } else throw new RejectedOperation("invalid", "op");
       this.revision++;
       return true;
-    } catch {
+    } catch (error) {
+      this.rejectedCount++;
+      if (this.rejectedLines.length < MAX_REJECTED_LINE_DETAILS) {
+        const fields = record(parsed) ? parsed : {};
+        this.rejectedLines = [...this.rejectedLines, {
+          line: this.lineNumber,
+          seq: Number.isSafeInteger(fields.seq) ? Number(fields.seq) : undefined,
+          id: typeof fields.id === "string" && ID.test(fields.id) ? fields.id : undefined,
+          reason: error instanceof RejectedOperation ? error.reason : "invalid",
+          field: error instanceof RejectedOperation ? error.message : "JSON",
+        }];
+      }
       this.issues++;
       return false;
     }
@@ -507,12 +547,12 @@ export class RichAnswerStream {
   private props(v: unknown, kind?: RichAnswerKind): Record<string, unknown> {
     if (v === undefined) return {};
     if (typeof v === "string") {
-      if (kind && !TEXT_PROP_KINDS.includes(kind)) throw Error("props");
+      if (kind && !TEXT_PROP_KINDS.includes(kind)) throw new RejectedOperation("invalid", "props");
       const text = { text: v };
-      if (JSON.stringify(text).length > 65_536) throw Error("props");
+      if (JSON.stringify(text).length > 65_536) throw new RejectedOperation("invalid", "props");
       return text;
     }
-    if (!record(v) || JSON.stringify(v).length > 65_536) throw Error("props");
+    if (!record(v) || JSON.stringify(v).length > 65_536) throw new RejectedOperation("invalid", "props");
     return Object.fromEntries(
       Object.entries(v).filter(
         ([key]) => !["__proto__", "constructor", "prototype"].includes(key),
@@ -593,10 +633,11 @@ export interface RichTableColumn {
   link?: string;
 }
 const MAX_TABLE_ROWS = 200;
+const TABLE_COLUMN_KEY = /^[a-zA-Z0-9_\p{Script=Han}-]{1,80}$/u;
 export function richTableColumns(node: RichNode): RichTableColumn[] {
   if (!Array.isArray(node.props.columns)) return [];
   return node.props.columns.slice(0, 20).filter(record).flatMap((column) => {
-    if (typeof column.key !== "string" || !ID.test(column.key)) return [];
+    if (typeof column.key !== "string" || !TABLE_COLUMN_KEY.test(column.key) || UNSAFE_KEYS.includes(column.key)) return [];
     const input = ["text", "number", "date", "select"].includes(String(column.input))
       ? (column.input as RichTableColumn["input"])
       : undefined;
@@ -862,9 +903,10 @@ export function richDisplay(v: RichData | undefined): string {
   if (v === undefined) return "";
   if (typeof v === "number") {
     const text = Number.isInteger(v) ? v.toLocaleString() : Number(v.toFixed(6)).toLocaleString(undefined, { maximumFractionDigits: 6 });
-    if (Math.abs(v) < 1000 || !/^-?\d+(\.\d+)?$/.test(text)) return text;
-    const [whole, fraction] = text.split(".");
-    return whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (fraction ? `.${fraction}` : "");
+    const parts = /^(\D*\d{4,})([.,]\d+)?$/.exec(text);
+    if (!parts) return text;
+    const group = /^12(\D+)345$/.exec((12345).toLocaleString())?.[1] ?? ",";
+    return parts[1].replace(/\B(?=(\d{3})+(?!\d))/g, group) + (parts[2] ?? "");
   }
   if (value(v)) return String(v);
   return "";
@@ -1580,8 +1622,9 @@ export function richTableMarkdown(node: RichNode, values: RichValues): string {
     [`| ${columns.map((c) => cell(c.label)).join(" | ")} |`,
       `| ${columns.map(() => "---").join(" | ")} |`,
       ...rows.map((row) => `| ${columns.map((c) => {
-        const url = c.link ? richSafeUrl(row[c.link]) : undefined;
-        return url ? `[${cell(row[c.key]) || url}](${url})` : cell(row[c.key]);
+        const url = c.link ? richSafeUrl(field(row, c.link)) : undefined;
+        const text = cell(field(row, c.key));
+        return url ? `[${text || url}](${url})` : text;
       }).join(" | ")} |`)].join("\n"),
   ].filter(Boolean).join("\n\n");
 }

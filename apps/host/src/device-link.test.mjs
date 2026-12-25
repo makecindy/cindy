@@ -23,10 +23,10 @@ import { BOT_SETTINGS_ACTION_ID, BOT_SETTINGS_PROTOCOL_VERSION } from '../../des
 import { CLOUD_IM_SETTINGS_CHANNEL } from '../../desktop/src/shared/cloudImSettings.ts';
 import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1, CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
-  DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, PROVIDER_GROUP_CHANGED_CHANNEL,
+  DL_HISTORY_MESSAGES_CHANNEL, DL_HISTORY_QUERY_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, PROVIDER_GROUP_CHANGED_CHANNEL,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1, SESSION_DELETE_STATUS_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL, MACHINE_STATUS_CHANNEL, parseMachineStatus,
-  RECENT_WORKDIRS_CHANGED_CHANNEL,
+  RECENT_WORKDIRS_CHANGED_CHANNEL, COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_NEW_SESSION_KEY,
   PROVIDER_SHARE_RELAY_CAPABILITY, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, PLUGIN_OAUTH_CHANNEL, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   SHARED_TASK_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { parseTransportPayload } from '../../../packages/device-link/src/transport.ts';
@@ -41,8 +41,11 @@ import { setRemoteBotSessionLookup } from '../../desktop/src/main/device-link/re
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
+import { hasAgentNetRuntimeAssets } from './runtime-layout.mjs';
 import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.ts';
+import { getRemoteControlAccountForSession } from '../../desktop/src/main/device-link/settings-store.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
+import { createHostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.ts';
 import { createHostPiKernelProvider } from './agent/pi-kernel.ts';
 import { createHostCompanionEntry } from './agent/companion-entry.ts';
 import { createHostGroupEntry } from './agent/group-entry.ts';
@@ -88,6 +91,10 @@ import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } 
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
+import { deliverHostPluginPush } from '../../desktop/src/main/hostPluginPushDelivery.ts';
+import { deliverHostComposerDraftPush, isHostComposerDraftPush } from '../../desktop/src/main/hostComposerDraftPush.ts';
+import { mutateHostComposerDraft, pinHostComposerDraftProfile, resetHostComposerDraftsCacheForTest } from './agent/composer-drafts.ts';
+import { requiresNativeOwnerEvent } from './assembly/native-owner-events.ts';
 import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, botDirectMessageThreads, botDirectMessages, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests } from '../../desktop/src/main/localDb/schema.ts';
 import { readHostDeviceName } from './platform/machine-status.ts';
 import { readHostSessionList, readHostSession } from './session-reads.ts';
@@ -242,6 +249,91 @@ test('forwards cloud project creation and stamped removal to the desktop project
   assert.deepEqual(await read(), { ok: true, result: [] });
 });
 
+test('a Host draft edit reaches every desktop window and linked controller only under the current owner stamp', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-draft-push-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-draft-push-owner' });
+  pinHostComposerDraftProfile(profile);
+  const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop'] });
+  const hub = createEventHub();
+  const host = createHostDeviceLink({
+    profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
+    getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => true,
+    invoke: async () => ({ status: 404, body: {} }), subscribe: hub.subscribe, publish: hub.publish,
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  const controller = new DeviceLinkClient({
+    getWsUrl: () => relay.url, getToken: async () => 'synthetic-desktop',
+    getHello: () => ({ deviceName: 'desktop', platform: 'darwin', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  const instanceId = 'draft-push-host';
+  const server = createHostServer({ instanceId, token: 'synthetic-stream', events: hub,
+    requiresNativeOwnerEvent, readSessionOwnerStamp: getActiveDataOwnerPushStamp });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const windows = ['A', 'B'].map(() => {
+    const sent = [];
+    return { sent, webContents: { send: (...args) => sent.push(args) } };
+  });
+  const broadcasts = [];
+  let connected = false;
+  const stop = startHostEventBridge({
+    baseUrl: `http://127.0.0.1:${server.address().port}`, token: 'synthetic-stream', instanceId,
+    owner: () => getActiveDataOwnerPushStamp(),
+    onConnectionState: state => { connected = state.status === 'connected'; },
+    broadcast: payload => broadcasts.push(payload),
+    onPluginPush: (channel, payload, ownerStamp) => isHostComposerDraftPush(channel)
+      ? deliverHostComposerDraftPush(payload, ownerStamp, windows, () => true, getActiveDataOwnerPushStamp)
+      : deliverHostPluginPush({
+        channel, payload, ownerStamp, windows, isTrusted: () => true,
+        activeOwner: getActiveDataOwnerPushStamp(), boundaryPending: false,
+      }),
+  });
+  t.after(async () => {
+    stop();
+    controller.stop();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await host.stop();
+    await relay.close();
+    resetHostComposerDraftsCacheForTest();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  await host.setEnabled(true);
+  controller.start();
+  await waitFor(() => connected && host.state().status === 'online' && controller.getStatus() === 'online');
+  await controller.openLink('host', { controllerName: 'desktop', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+  assert.equal((await controller.invoke('host', { channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }] })).ok, true);
+  const remote = [];
+  t.after(controller.onFrame(frame => {
+    if (frame.kind === 'push' && frame.payload?.channel === COMPOSER_DRAFT_CHANGED_CHANNEL) remote.push(frame.payload.payload);
+  }));
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  const typed = await mutateHostComposerDraft(
+    { op: 'setText', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, text: 'typed in window A' }, { caller: 'local' });
+  assert.equal(typed.applied, true);
+  const texts = window => window.sent.map(([channel, payload, stamp]) => {
+    assert.equal(channel, COMPOSER_DRAFT_CHANGED_CHANNEL);
+    assert.deepEqual(stamp, ownerStamp);
+    return payload.draft?.text;
+  });
+  await waitFor(() => windows.every(window => window.sent.length === 1) && remote.length === 1);
+  assert.deepEqual(windows.map(texts), [['typed in window A'], ['typed in window A']]);
+  assert.equal(windows[1].sent[0][1].revision, typed.revision);
+  assert.equal(remote[0].draft.text, 'typed in window A');
+  assert.deepEqual(broadcasts.filter(payload => JSON.stringify(payload).includes('typed in window A')), []);
+  const later = (text, stamp) => hub.publish({ type: 'plugin_push', channel: COMPOSER_DRAFT_CHANGED_CHANNEL, ownerStamp: stamp,
+    payload: { ...remote[0], revision: typed.revision + 1, draft: { ...remote[0].draft, text, revision: typed.revision + 1 } } });
+  later('older generation', { ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration - 1 });
+  later('other account', { dataOwnerId: 'another-account', ownerGeneration: ownerStamp.ownerGeneration });
+  later('unstamped', undefined);
+  later('current account', ownerStamp);
+  await waitFor(() => windows.every(window => window.sent.length === 2) && remote.length === 2);
+  assert.deepEqual(windows.map(texts), [['typed in window A', 'current account'], ['typed in window A', 'current account']]);
+  assert.deepEqual(remote.map(payload => payload.draft.text), ['typed in window A', 'current account']);
+});
+
 test('headless dispatcher serves multiple clients and enforces owner and per-device revocation', async t => {
   const previousDeviceName = process.env.CINDY_HOST_DEVICE_NAME;
   const deviceName = 'Fixture cloud computer';
@@ -324,7 +416,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     teammateProjects: { readModelChain: async () => [], captureHome: cannotRun },
     schedulerQueue: () => ({ isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: cannotRun }),
     profileHold: () => held, listProviders: async () => handoffProviders, agents: () => ['claude-code'],
-    quietArchive: { lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: cannotRun },
+    quietArchive: { getLiveSession: () => undefined, lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: cannotRun },
     bootstrapSession: cannotRun,
     logger: {}, publish: event => hub.publish({ type: 'schedule_event', event }),
     onSessionCreated: cannotRun, broadcastSessionPatched: cannotRun,
@@ -354,7 +446,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const relay = await startClassicDeviceLinkRelay({
     dropFrame: (...args) => cutOutboxFrame(...args),
     notifyDisconnect: socket => socket === outboxDisconnectSocket,
-    devices: ['host', 'legacy-host', 'ios', 'android', 'desktop', 'receipt-source', 'receipt-desktop', 'schedule-controller', 'observer'],
+    devices: ['host', 'legacy-host', 'ios', 'android', 'desktop', 'receipt-source', 'receipt-desktop', 'schedule-controller', 'observer', 'history-peer'],
     onHello: (id, payload) => { if (id === 'host') hostHello = payload; },
     duplicateInvoke: () => { if (!duplicateNext) return false; duplicateNext = false; return true; },
   });
@@ -679,7 +771,13 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       broadcastRecentWorkdirsChanged: cannotRun,
     },
   });
+  let afterHistoryRead;
   const hostOptions = { profileDir: profile, worktree: worktreeLifecycle, version: 'test', getWsUrl: () => url,
+    async withInputAttempt(run) {
+      const result = await run();
+      if (result?.sessions && afterHistoryRead) await afterHistoryRead();
+      return result;
+    },
     inboxCompletion: {
       waitForError: async () => {},
       patch(id, patch, assertCommit, onWriteDispatched) {
@@ -911,6 +1009,49 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     }
   });
   for (const id of ['ios', 'android', 'desktop']) clients.push(await connect(id));
+  await t.test('history query uses an accepted same-account controller and the local database', async () => {
+    const query = (client, args) => client.invoke('host', {
+      channel: DL_HISTORY_QUERY_CHANNEL, args: [{ tool: 'list_sessions', args }],
+    });
+    for (const client of [clients[0], clients[2]]) {
+      const reply = await query(client, {});
+      assert.equal(reply.ok, true, JSON.stringify(reply));
+      assert.equal(reply.result.ok, true, JSON.stringify(reply.result));
+      assert.deepEqual(reply.result.sessions.map(row => row.id), ['task']);
+    }
+    assert.equal((await query(clients[2], { device: 'android' })).ok, false);
+    const before = getCurrentDbClientSnapshot();
+    afterHistoryRead = () => setCurrentDbClient(db, 'test-headless-owner');
+    try {
+      const changed = await query(clients[2], {});
+      assert.notEqual(getCurrentDbClientSnapshot(), before);
+      assert.equal(changed.ok, false);
+      assert.doesNotMatch(JSON.stringify(changed), /Shared task/);
+    } finally { afterHistoryRead = undefined; }
+  });
+  await t.test('closing and reopening a peer link cannot deliver its previous history read', async () => {
+    const client = await connect('history-peer');
+    const pause = Promise.withResolvers();
+    const read = Promise.withResolvers();
+    const request = { channel: DL_HISTORY_QUERY_CHANNEL, args: [{ tool: 'list_sessions', args: {} }] };
+    try {
+      afterHistoryRead = () => { read.resolve(); return pause.promise; };
+      const old = client.invoke('host', request, 3000).then(reply => reply.ok, () => false);
+      await Promise.race([read.promise, old.then(() => { throw Error('no device history read'); })]);
+      client.closeLink('host', 'user');
+      await waitFor(() => oauthCancelled.includes('history-peer'));
+      await client.openLink('host', { controllerName: 'history-peer', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+      afterHistoryRead = undefined;
+      pause.resolve();
+      assert.equal(await old, false);
+      assert.equal((await client.invoke('host', request)).ok, true);
+    } finally {
+      afterHistoryRead = undefined;
+      pause.resolve();
+      client.closeLink('host', 'user');
+      client.stop();
+    }
+  });
   const controlCapability = await clients[2].invoke('host', {
     channel: DL_SESSION_HANDOFF_CHANNEL, args: [{ action: 'task-action-capability' }],
   });
@@ -1913,9 +2054,67 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const worktree = await clients[0].invoke('host', { channel: 'maker:apply-new-maker-worktree-pref', args: [{ worktreeEnabled: true }] });
   assert.equal(worktree.ok, true, JSON.stringify(worktree));
   assert.equal(worktree.result.pi.worktreeEnabled, true);
-  const branch = await clients[0].invoke('host', { channel: 'maker:apply-new-maker-worktree-branch-pref', args: [{ baseRepo: '/project', sourceBranch: 'main' }] });
-  assert.equal(branch.ok, true, JSON.stringify(branch));
-  assert.equal(branch.result.sourceBranch, 'main');
+  const branchEvents = [];
+  const remoteBranchPushes = [];
+  let branchFenceSeen = false;
+  let branchPluginFenceSeen = false;
+  const offBranchHub = hub.subscribe(event => {
+    if (event?.type === 'new_maker_worktree_branch_changed') branchEvents.push(event);
+  });
+  const offRemoteBranch = clients[2].onFrame(frame => {
+    if (frame.kind === 'push' && frame.src === 'host' && frame.payload?.channel === 'maker:new-maker-worktree-branch:changed') {
+      remoteBranchPushes.push(frame.payload.payload);
+    }
+    if (frame.kind === 'push' && frame.src === 'host' && frame.payload?.channel === 'local-db:session:error-persisted'
+      && frame.payload?.payload?.persistId === 'branch-owner-fence') {
+      branchFenceSeen = true;
+    }
+    if (frame.kind === 'push' && frame.src === 'host' && frame.payload?.channel === 'local-db:session:error-persisted'
+      && frame.payload?.payload?.persistId === 'branch-plugin-owner-fence') {
+      branchPluginFenceSeen = true;
+    }
+  });
+  let branch;
+  try {
+    const expectedBranchOwner = broadcastTap.captureDataOwnerBroadcastScope().ownerStamp;
+    assert.ok(expectedBranchOwner?.dataOwnerId);
+    branch = await clients[0].invoke('host', { channel: 'maker:apply-new-maker-worktree-branch-pref', args: [{ baseRepo: '/project', sourceBranch: 'main' }] });
+    assert.equal(branch.ok, true, JSON.stringify(branch));
+    assert.equal(branch.result.sourceBranch, 'main');
+    await waitFor(() => remoteBranchPushes.length >= 1);
+    assert.deepEqual(remoteBranchPushes, [branch.result]);
+    assert.equal(branchEvents.length, 1);
+    assert.deepEqual(branchEvents[0].snapshot, branch.result);
+    assert.deepEqual(branchEvents[0].ownerStamp, expectedBranchOwner);
+    hub.publish({
+      type: 'new_maker_worktree_branch_changed',
+      snapshot: { baseRepo: '/project', sourceBranch: 'stale-owner-branch', revision: 99 },
+      ownerStamp: { ...expectedBranchOwner, ownerGeneration: expectedBranchOwner.ownerGeneration + 99 },
+    });
+    hub.publish({ type: 'error_persisted', sessionId: 'task', persistId: 'branch-owner-fence' });
+    await waitFor(() => branchFenceSeen);
+    assert.deepEqual(remoteBranchPushes, [branch.result]);
+    const localRelease = { baseRepo: '/project', sourceBranch: 'release/v2', revision: 2 };
+    const localMain = { baseRepo: '/project', sourceBranch: 'main', revision: 3 };
+    const staleBranchOwner = { ...expectedBranchOwner, ownerGeneration: expectedBranchOwner.ownerGeneration + 99 };
+    hub.publish({ type: 'plugin_push', channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/project', sourceBranch: 'missing-stamp-branch', revision: 97 } });
+    hub.publish({ type: 'plugin_push', channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/project', sourceBranch: 'stale-owner-branch', revision: 98 }, ownerStamp: staleBranchOwner });
+    hub.publish({ type: 'plugin_push', channel: 'maker:new-maker-worktree-branch:changed',
+      payload: localRelease, ownerStamp: expectedBranchOwner });
+    hub.publish({ type: 'plugin_push', channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/project', sourceBranch: 'other-account-branch', revision: 99 },
+      ownerStamp: { dataOwnerId: 'another-account', ownerGeneration: expectedBranchOwner.ownerGeneration } });
+    hub.publish({ type: 'plugin_push', channel: 'maker:new-maker-worktree-branch:changed',
+      payload: localMain, ownerStamp: expectedBranchOwner });
+    hub.publish({ type: 'error_persisted', sessionId: 'task', persistId: 'branch-plugin-owner-fence' });
+    await waitFor(() => branchPluginFenceSeen);
+    assert.deepEqual(remoteBranchPushes, [branch.result, localRelease, localMain]);
+  } finally {
+    offBranchHub();
+    offRemoteBranch();
+  }
   const branchRead = await clients[0].invoke('host', { channel: 'maker:get-new-maker-worktree-branch-pref', args: [{ baseRepo: '/project' }] });
   assert.equal(branchRead.ok, true, JSON.stringify(branchRead));
   assert.equal(branchRead.result.sourceBranch, 'main');
@@ -1954,6 +2153,19 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(result.result, 'updated');
     assert.equal(sqlite.prepare("SELECT status FROM sessions WHERE id='task'").pluck().get(), expected);
   }
+  await t.test('refuses remote Worker worktrees on a Host without writing the Worker task', async () => {
+    const counts = sqlite.prepare('SELECT COUNT(*) AS count FROM sessions');
+    const before = counts.get();
+    const reply = await clients[0].invoke('host', { channel: 'maker:orca:remote-worker:worktree:v1', args: [{
+      action: 'open', sessionId: 'worktree-worker-target', workerId: 'worktree-worker',
+      leadSessionId: 'task', teamId: 'team', workingDir: '/project', title: 'Worker',
+      agentKind: 'codex', permissionMode: 'auto',
+      lead: { leadSessionId: 'task', leadTitle: 'Lead', workerLabel: 'dev' },
+    }] });
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    assert.match(reply.error.message, /UNSUPPORTED_CAPABILITY/);
+    assert.deepEqual(counts.get(), before);
+  });
   await t.test('project archive allows previews while held and refuses writes at entry and after preflight', async () => {
     const before = sqlite.serialize();
     const assertRefused = async action => {
@@ -2429,9 +2641,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         const writesBefore = controlMutations.length;
         const pluginWrite = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'acp-control',
           patch: { effort: 'high' } });
-        assert.equal(pluginWrite.ok, false, JSON.stringify(pluginWrite));
-        assert.equal(pluginWrite.errorCode, 'UNSUPPORTED_CAPABILITY', JSON.stringify(pluginWrite));
-        assert.equal(controlMutations.length, writesBefore, 'no runtime write for a plugin-engine task');
+        assert.equal(pluginWrite.ok, true, JSON.stringify(pluginWrite));
+        assert.equal(controlMutations.length, writesBefore + 1, 'runtime write reaches the plugin-engine task');
       });
 
       await t.test('a held profile serves v1 reads without restoring or writing the queue', async () => {
@@ -3118,16 +3329,17 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           assert.equal(miss.error.code, 'NOT_FOUND');
           await f.store.update(f.store.getSnapshot()[0], { historyConfirmation: 'requested' });
           await f.run();
-          const firstRecord = f.store.getSnapshot()[0];
-          assert.equal(firstRecord.state, 'failed');
-          assert.equal(firstRecord.historyConfirmation, inQueue ? 'unconfirmed' : undefined);
-          await f.run();
-          assert.deepEqual(f.enqueued, []);
-          assert.equal(count(f.first), 0);
-          assert.equal(count(f.next), 0);
-          if (inQueue) return;
+          if (inQueue) {
+            const firstRecord = f.store.getSnapshot()[0];
+            assert.equal(firstRecord.state, 'failed');
+            assert.equal(firstRecord.historyConfirmation, 'unconfirmed');
+            await f.run();
+            assert.deepEqual(f.enqueued, []);
+            assert.equal(count(f.first), 0);
+            assert.equal(count(f.next), 0);
+            return;
+          }
 
-          await f.store.update(firstRecord, { state: 'queued' });
           for (let pass = 0; pass < 4; ++pass) await f.run();
           assert.deepEqual(f.enqueued, [f.first, f.next]);
           assert.equal(count(f.first), 1);
@@ -3183,11 +3395,15 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           const exactRead = f.calls.find(([, name]) => name === channel);
           assert.deepEqual(exactRead, ['host', channel, sessionId, f.first, { radius: 1 }]);
           const retained = f.store.getSnapshot().find(row => row.item.clientId === f.first);
-          if (committed) assert.ok(!retained || retained.historyConfirmed);
-          else assert.equal(retained?.state, 'failed');
-          assert.deepEqual(f.enqueued, []);
-          assert.equal(sqlite.prepare('SELECT total_changes() AS count').get().count, before);
-          assert.equal(count(f.first), Number(committed));
+          if (committed) {
+            assert.ok(!retained || retained.historyConfirmed);
+            assert.deepEqual(f.enqueued, []);
+            assert.equal(sqlite.prepare('SELECT total_changes() AS count').get().count, before);
+          } else {
+            assert.notEqual(retained?.state, 'failed');
+            assert.deepEqual(f.enqueued, [f.first]);
+          }
+          assert.equal(count(f.first), 1);
         } finally {
           cutOutboxFrame = () => false;
           outboxDisconnectSocket = undefined;
@@ -3226,6 +3442,9 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(count(next), 1);
   });
   await host.revoke('ios');
+  const revokedHistory = await clients[0].invoke('host', { channel: DL_HISTORY_QUERY_CHANNEL,
+    args: [{ tool: 'list_sessions', args: {} }] });
+  assert.equal(revokedHistory.ok, false);
   const groupReadsBeforeRevocation = groupReads.length;
   const revokedGroup = await clients[0].invoke('host', { channel: REMOTE_RESOURCE_GET_CHANNEL,
     args: [{ client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [BOT_GROUP_CHAT_PRIMITIVE] },
@@ -3460,6 +3679,10 @@ test('Host device-link refuses provider-share guests and the platform features i
       assert.equal(reply.ok, false, request.channel);
       assert.match(reply.error.message, /^\[PERMISSION_DENIED\]/, request.channel);
     }
+    const history = await guest.invoke(taskHostKey, { channel: DL_HISTORY_QUERY_CHANNEL,
+      args: [{ tool: 'list_sessions', args: {} }] });
+    assert.equal(history.ok, false);
+    assert.match(history.error.message, /PERMISSION_DENIED/);
     const deleted = await guest.invoke(taskHostKey, { channel: SESSION_DELETE_STATUS_CHANNEL, args: ['task'] });
     assert.equal(deleted.ok, false);
     assert.match(deleted.error.message, /^\[PERMISSION_DENIED\]/);
@@ -3639,16 +3862,17 @@ const PINNED_DISPATCH_PORTS = {
     'releaseSharedTaskWatchesOnWorkdirChange', 'admitSharedTaskFsWatchTopics', 'setBroadcastTapListener', 'broadcastTap',
     'RECOVERY_CHECKPOINT_MARKER', 'sanitizeBotAuthorizationMetaForRemote', 'projectInteractionDismissedForRemote',
     'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus', 'stopFilePeers'],
-  'service-gate': ['captureMemberAccess', 'executeTaskTags', 'dispatchLocalInvoke', 'captureMessageDeleteAccess'],
-  'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'sshTunnel', 'setTelegramRemoteOnline'],
+  'service-gate': ['captureMemberAccess', 'executeTaskTags', 'dispatchLocalInvoke', 'captureMessageDeleteAccess', 'receivedCatalogGuard', 'companionLiveGuard', 'requestTaskMigration'],
+  'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'sshTunnel', 'setTelegramRemoteOnline',
+    'supportsOwnedWorkerWorktree'],
   unbound: ['captureMemberNotification', 'readUsageWidgetSnapshot', 'configureStandbyGuestCleanup', 'prepareShareAvailability',
-    'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed',
-    'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage', 'requestTaskMigration',
+    'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed', 'mobileBoundByok',
+    'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage',
     'delegatedProviderShareGuestAccess', 'locallyProvenProviderShareDelegation',
     'delegatedProviderShareLeases', 'invalidateProviderShareDelegation',
-    'remoteDesktop', 'requestRemoteDesktop', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
+    'remoteDesktop', 'requestRemoteDesktop', 'requestAiVirtualDisplay', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
     'adviseAndRecordVoiceInputDictionaryLearning',
-    'buildMobileDictionarySnapshot', 'mutateMobileDictionary', 'remoteVoiceCall', 'remoteTerminal'],
+    'buildMobileDictionarySnapshot', 'mutateMobileDictionary', 'remoteVoiceCall', 'remoteTerminal', 'sharedGuestPluginEngineDisplay'],
 };
 
 test('every port the Host passes the inbound dispatch has the class pinned here', () => {
@@ -4068,6 +4292,15 @@ test('Node Host parses CINDY_AGENT_NET_UDP_PORT and pairs only official Agent-Ne
   assert.equal(getOfficialAgentNetPeerBase('http://127.0.0.1:8787'), null);
 });
 
+test('Node Host checks source checkout agent-net runtime assets before enabling agent-net', () => {
+  const sourceLayout = { packaged: false, agentNetWorker: '/w.mjs', agentNetCore: '/c.wasm' };
+  assert.equal(hasAgentNetRuntimeAssets(sourceLayout, () => false), false);
+  assert.equal(hasAgentNetRuntimeAssets(sourceLayout, p => p === '/w.mjs'), false);
+  assert.equal(hasAgentNetRuntimeAssets(sourceLayout, p => p === '/c.wasm'), false);
+  assert.equal(hasAgentNetRuntimeAssets(sourceLayout, () => true), true);
+  assert.equal(hasAgentNetRuntimeAssets({ ...sourceLayout, packaged: true }, () => false), true);
+});
+
 test('Host device-link pushes session activity, turn-ended patches, and serves history view-intent and work-details', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-status-history-'));
   configureAppDataDir(profile);
@@ -4163,10 +4396,12 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
         ? { format: 'active-sessions-v2', sessions: rows }
         : rows;
     },
-    clearSessionAttention: async (id, intent) => {
-      await host.acknowledgeSessionRead(id, intent);
+    clearSessionAttention: async (id, intent, expectedCompletionToken) => {
+      await host.acknowledgeSessionRead(id, intent, expectedCompletionToken);
       return { ok: true };
     },
+    markSessionUnread: async id => host.markSessionUnread(id),
+    listManualUnread: async () => host.listManualUnreadSessionIds(),
     ackInterrupted: async id => { await ackSessionTurnEndedDurable(String(id)); return { ok: true }; },
     dismissError: (id, cid) => dismissHostErrorMessage(
       id,
@@ -4303,7 +4538,12 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
 
   await waitFor(() => !attached.at(-1).some(item => item.sessionId === 'task-1' && item.attention));
 
-  hub.publish({ sessionId: 'task-1', event: { type: 'status', data: { isRunning: true } } });
+  hub.publish({ sessionId: 'task-1', event: { type: 'status', data: { isRunning: true },
+    turnOrigin: { kind: 'scheduler', scheduleId: 'watch', runId: 'run-1' } } });
+  const activeRun = await c2.invoke('host', { channel: 'maker:list-active', args: [{ summary: true, snapshotVersion: 2 }] });
+  const runRow = activeRun.result.sessions.find(s => s.sessionId === 'task-1');
+  assert.equal(runRow?.activityPhase, 'running');
+  assert.ok(runRow?.activityAutoRunStartedAtMs > 0);
   hub.publish({ sessionId: 'task-1', event: { type: 'done', data: {} } });
   await waitFor(() => attached.at(-1)?.some(item => item.sessionId === 'task-1' && item.attention));
   const clearResponse = await fetch(`http://127.0.0.1:${server.address().port}/api/notifications/clear-session-attention`, {
@@ -4312,6 +4552,56 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   });
   assert.equal(clearResponse.status, 200);
   await waitFor(() => !attached.at(-1).some(item => item.sessionId === 'task-1' && item.attention));
+
+  const c2BeforeManual = c2Pushes.length;
+  const marked = await c1.invoke('host', { channel: 'notification:mark-session-unread', args: ['task-1'] });
+  assert.equal(marked.ok, true, JSON.stringify(marked));
+  assert.equal(marked.result?.marked, true);
+  assert.equal(typeof marked.result?.completionToken, 'string');
+  const manualToken = marked.result.completionToken;
+  await waitFor(() => c2Pushes.slice(c2BeforeManual).some(
+    p => p.ch === SESSION_ACTIVITY_CHANNEL
+      && p.payload?.sessionId === 'task-1'
+      && p.payload?.phase === 'completed'
+      && p.payload?.attention === true
+      && p.payload?.completionToken === manualToken
+      && p.payload?.completionNotification === 'silent',
+  ));
+  const activeAfterManual = await c2.invoke('host', { channel: 'maker:list-active', args: [{ summary: true, snapshotVersion: 2 }] });
+  assert.equal(activeAfterManual.ok, true);
+  const manualRow = activeAfterManual.result.sessions.find(s => s.sessionId === 'task-1');
+  assert.equal(manualRow?.activityPhase, 'completed');
+  assert.equal(manualRow?.activityAttention, true);
+  assert.equal(manualRow?.activityCompletionToken, manualToken);
+
+  const listManualRes = await fetch(`http://127.0.0.1:${server.address().port}/api/notifications/list-manual-unread`, {
+    method: 'POST', headers: { authorization: 'Bearer synthetic-stream', 'content-type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  assert.equal(listManualRes.status, 200);
+  assert.deepEqual(await listManualRes.json(), ['task-1']);
+
+  await c2.invoke('host', {
+    channel: 'notification:clear-session-attention',
+    args: ['task-1', 'explicit'],
+  });
+  assert.equal(host.getSessionActivityMap().get('task-1')?.attention, true);
+
+  await c2.invoke('host', {
+    channel: 'notification:clear-session-attention',
+    args: ['task-1', 'explicit', 'stale-token-from-before-mark'],
+  });
+  assert.equal(host.getSessionActivityMap().get('task-1')?.attention, true);
+
+  const c1BeforeReadSync = c1Pushes.length;
+  await c2.invoke('host', {
+    channel: 'notification:clear-session-attention',
+    args: ['task-1', 'explicit', manualToken],
+  });
+  await waitFor(() => c1Pushes.slice(c1BeforeReadSync).some(
+    p => p.ch === SESSION_ACTIVITY_CHANNEL && p.payload?.sessionId === 'task-1' && p.payload?.attention === false,
+  ));
+  assert.equal(host.listManualUnreadSessionIds().includes('task-1'), false);
 
   const view = await c1.invoke('host', { channel: 'local-db:messages:view', args: ['task-1', { lazyDetails: true, workLines: true }] });
   assert.equal(view.ok, true, JSON.stringify(view));
@@ -4492,6 +4782,160 @@ test('Host stop() prioritizes active executing remote-agent controller for shutd
   );
 });
 
+test('Host runs built-in engines for a same-account computer only on providers opened to remote use', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-builtin-hosting-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-builtin-hosting-owner' });
+  const sockets = new Map();
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  let controller;
+  t.after(async () => {
+    controller?.stop();
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    sockets.set(id, socket);
+    socket.on('close', () => { if (sockets.get(id) === socket) sockets.delete(id); });
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: { serverProtocolVersion: PROTOCOL_VERSION, deviceId: id, userId: 'synthetic-same-user', capabilities: [] },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
+        sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  const starts = [];
+  const providerView = id => ({
+    id,
+    name: id,
+    source: 'builtin',
+    agents: ['claude-code'],
+    auth: { method: 'apiKey' },
+    routing: { 'claude-code': { baseUrl: 'https://example.invalid' } },
+    connected: true,
+    models: { 'claude-code': [{ id: 'model-a', name: 'Model A' }] },
+  });
+  const maker = {
+    listAvailableAgents: () => ['claude-code'],
+    startHostedAgentSession: async (kind, options) => {
+      starts.push({ kind, options });
+      const end = Promise.withResolvers();
+      return {
+        id: options.sessionId,
+        agentKind: kind,
+        requestSessionId: `claude-sdk-${options.sessionId}`,
+        model: options.model,
+        onEvent: () => () => {},
+        events: () => ({ async *[Symbol.asyncIterator]() { await end.promise; } }),
+        getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+        setInteractionResolver() {},
+        send: async () => {},
+        steer: async () => {},
+        abort: async () => {},
+        close: async () => { end.resolve(); },
+      };
+    },
+    forkSdkSession: async () => { throw new Error('unused'); },
+  };
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+    remoteAgentPluginEngines: {
+      isOffered: () => false,
+      supportsHostToolsOnly: () => false,
+      getMaker: () => maker,
+    },
+    remoteAgentBuiltinHosting: createHostBuiltinRemoteHosting({
+      getMaker: () => maker,
+      readProviders: async () => [providerView('provider-open'), providerView('provider-closed')],
+      isRemoteProviderInvocationAllowed: providerId => providerId === 'provider-open',
+      modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null, memberBudget: null }) }),
+      piAgentHome: () => path.join(profile, 'pi-agent-home'),
+      purge: { claudeTranscripts: async () => {}, claudeArtifacts: async () => {}, piSubagentRuns: async () => {} },
+    }),
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online');
+
+  controller = new DeviceLinkClient({
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-same-account-ctrl',
+    getHello: () => ({ deviceName: 'same-account-ctrl', platform: 'darwin', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  controller.start();
+  await waitFor(() => controller.getStatus() === 'online');
+  await controller.openLink('host', { controllerName: 'same-account-ctrl', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+
+  const caps = await controller.invoke('host', { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'caps' }] });
+  assert.equal(caps.ok, true, JSON.stringify(caps));
+  assert.deepEqual(caps.result.agents, [
+    { kind: 'claude-code', available: true },
+    { kind: 'codex', available: false },
+    { kind: 'pi', available: false },
+  ]);
+  assert.equal(caps.result.nativeFork, true);
+
+  const open = (sessionId, providerId) => controller.invoke('host', {
+    channel: REMOTE_AGENT_CHANNEL,
+    args: [{
+      op: 'open',
+      runId: randomUUID(),
+      agentKind: 'claude-code',
+      payload: {
+        json: {
+          sessionId,
+          virtualWorkspace: true,
+          workspace: { workingDir: profile, platform: process.platform },
+          options: { providerId, model: 'model-a', permissionMode: 'ask', workingDir: profile },
+        },
+      },
+    }],
+  });
+
+  const denied = await open('sess-builtin-closed', 'provider-closed');
+  assert.equal(denied.ok, false, JSON.stringify(denied));
+  assert.match(JSON.stringify(denied), /REMOTE_AGENT_PROVIDER_NOT_ALLOWED/);
+  assert.equal(starts.length, 0);
+
+  const opened = await open('sess-builtin-open', 'provider-open');
+  assert.equal(opened.ok, true, JSON.stringify(opened));
+  await waitFor(() => starts.length === 1);
+  assert.equal(starts[0].kind, 'claude-code');
+  assert.equal(starts[0].options.providerId, 'provider-open');
+  assert.equal(starts[0].options.model, 'model-a');
+  assert.ok(starts[0].options.deviceHosted, 'hosted session must carry the controller workspace bridge');
+  assert.equal(starts[0].options.deviceHosted.guest, undefined);
+
+  const hostSessionId = starts[0].options.sessionId;
+  await waitFor(() => host.resolveRemoteAgentClaudeSessionId(`claude-sdk-${hostSessionId}`) === hostSessionId);
+  assert.equal(host.resolveRemoteAgentClaudeSessionId('claude-sdk-unknown'), null);
+  await host.stop();
+  assert.equal(host.resolveRemoteAgentClaudeSessionId(`claude-sdk-${hostSessionId}`), null);
+});
+
 test('Host syncs online peer WOL profile on connect and persists it to profileDir registry', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-sync-'));
   configureAppDataDir(profile);
@@ -4586,6 +5030,45 @@ test('Host syncs online peer WOL profile on connect and persists it to profileDi
   assert.ok(saved.includes('peer-pc'), 'expected peer-pc to be persisted in Host WOL registry');
   assert.ok(saved.includes('A4:83:E7:12:34:56'), 'expected peer-pc MAC profile to be persisted');
   await host.stop();
+});
+
+test('Host applies the signed-in account remote control setting before connecting', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-control-account-'));
+  const file = path.join(profile, 'device-link-settings.json');
+  configureAppDataDir(profile);
+  fs.writeFileSync(file, JSON.stringify({ remoteControlEnabled: true }));
+  let host;
+  const connections = [];
+  t.after(async () => {
+    await host?.stop();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+
+  const switchAccount = async id => {
+    await host?.stop();
+    configureHostOwner({ userDataDir: profile, ownerId: id });
+    host = createHostDeviceLink({
+      profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
+      getWsUrl: () => 'ws://unused.invalid', canRegister: () => true,
+      getToken: async () => { connections.push(id); return null; },
+      getRemoteControlAccount: getRemoteControlAccountForSession,
+      invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
+    });
+    assert.equal(host.state().enabled, false);
+  };
+
+  await switchAccount('account-a');
+  await waitFor(() => host.state().enabled);
+  await host.setEnabled(false);
+  await switchAccount('account-b');
+  await waitFor(() => host.state().enabled && connections.includes('account-b'));
+  await host.setEnabled(true);
+  const before = connections.filter(id => id === 'account-a').length;
+  await switchAccount('account-a');
+  await waitFor(() => JSON.parse(fs.readFileSync(file, 'utf8')).remoteControlEnabled === false);
+  assert.equal(host.state().enabled, false);
+  assert.equal(connections.filter(id => id === 'account-a').length, before);
 });
 
 test('Host scopes trusted WOL proxy grants by ownerId so switching accounts denies same proxy deviceId', async t => {
@@ -4804,6 +5287,85 @@ test('Host onPresenceChanged purges WOL profile on authenticated online-disabled
   assert.ok(!afterPresence.includes('peer-disabled'), 'expected peer-disabled WOL profile to be purged immediately on online-disabled presence');
   assert.ok(afterPresence.includes('peer-normal'), 'expected peer-normal WOL profile to be retained on normal offline presence');
   await host.stop();
+});
+
+test('Host same-account presence announces a computer coming online once per offline-to-online change, ignores scoped, own and revoked devices, and closes with the owner', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-same-account-presence-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-same-account-presence-owner' });
+  let hostSocket = null;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    configureHostOwner({ userDataDir: profile, ownerId: null });
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello-ack', payload: {
+          serverProtocolVersion: PROTOCOL_VERSION, deviceId: id, userId: 'synthetic-same-user', capabilities: [],
+        } }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false,
+    getWsUrl: () => url, getToken: async () => 'synthetic-host', canRegister: () => true,
+    invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); }, closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+  await host.revoke('peer-revoked');
+  const presence = host.sameAccountPresence();
+  assert.ok(presence, 'the current owner exposes same-account presence');
+  const seen = [];
+  const off = presence.onPeerOnline(id => seen.push(id));
+  const send = payload => hostSocket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload }));
+  const scoped = providerShareHostPeer('share-presence', 'peer-share');
+  send({ deviceId: 'peer-a', online: true, platform: 'darwin', remoteControlEnabled: true });
+  send({ deviceId: 'peer-a', online: true, platform: 'darwin', remoteControlEnabled: true, busy: true });
+  send({ deviceId: scoped, online: true, platform: 'darwin', remoteControlEnabled: true });
+  send({ deviceId: 'host', online: true, platform: 'linux', remoteControlEnabled: true });
+  send({ deviceId: 'peer-revoked', online: true, platform: 'darwin', remoteControlEnabled: true });
+  send({ deviceId: 'peer-z', online: true, platform: 'win32', remoteControlEnabled: false });
+  await waitFor(() => seen.includes('peer-z'));
+  assert.deepEqual(seen, ['peer-a', 'peer-z'], 'one announcement per change, only for same-account computers that are not revoked');
+  assert.equal(presence.isOnline('peer-a'), true);
+  assert.equal(presence.isOnline(scoped), false, 'a provider-share peer of another account never counts');
+  assert.equal(presence.isOnline('host'), false, 'the Host itself never counts');
+  send({ deviceId: 'peer-a', online: false, platform: 'darwin' });
+  send({ deviceId: 'peer-y', online: true, platform: 'darwin', remoteControlEnabled: true });
+  await waitFor(() => seen.includes('peer-y'));
+  assert.equal(presence.isOnline('peer-a'), false, 'an offline computer is no longer reachable');
+  send({ deviceId: 'peer-a', online: true, platform: 'darwin', remoteControlEnabled: true });
+  await waitFor(() => seen.length === 4);
+  assert.deepEqual(seen, ['peer-a', 'peer-z', 'peer-y', 'peer-a'], 'coming back online after going offline is announced again');
+  off();
+  send({ deviceId: 'peer-a', online: false, platform: 'darwin' });
+  send({ deviceId: 'peer-a', online: true, platform: 'darwin', remoteControlEnabled: true });
+  const after = [];
+  presence.onPeerOnline(id => after.push(id));
+  send({ deviceId: 'peer-x', online: true, platform: 'darwin', remoteControlEnabled: true });
+  await waitFor(() => after.includes('peer-x'));
+  assert.equal(seen.length, 4, 'an unsubscribed listener hears nothing more');
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-same-account-presence-other-owner' });
+  assert.equal(host.sameAccountPresence(), null, 'another owner gets no presence from this link');
+  assert.equal(presence.isOnline('peer-x'), false, 'and the old presence reads nothing');
+  await host.stop();
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-same-account-presence-owner' });
+  assert.equal(host.sameAccountPresence(), null, 'a stopped link exposes no presence even under its own owner again');
+  assert.equal(presence.isOnline('peer-x'), false);
 });
 
 test('Host preserves cached WOL profiles when listAccountDeviceViews returns a partial directory', async t => {
@@ -5199,4 +5761,302 @@ test('Host discards late WOL profile reply started from a partial official direc
     'expected late profile reply from partial official directory to be discarded after complete official directory removal',
   );
   await host.stop();
+});
+
+async function oldDeviceFixture(t, owner) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-old-device-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: owner });
+  commitVolatileAppSession('cloud', owner, true);
+  const hub = createEventHub();
+  const sockets = [];
+  const hosts = [];
+  class Wire extends EventEmitter {
+    sent = [];
+    bufferedAmount = 0;
+    send(data) {
+      const frame = JSON.parse(data);
+      this.sent.push(frame);
+      if (frame.kind === 'hello') queueMicrotask(() => this.push({ kind: 'hello-ack',
+        payload: { serverProtocolVersion: PROTOCOL_VERSION, deviceId: 'host', userId: owner } }));
+    }
+    push(frame) { this.emit('message', JSON.stringify({ v: PROTOCOL_VERSION, ...frame })); }
+    close(code = 1000) { this.emit('close', code); }
+  }
+  t.after(async () => {
+    for (const host of hosts) await host.stop();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  const wire = () => sockets.at(-1);
+  const frames = (from, kind, dst) => wire().sent.slice(from).filter(frame => frame.kind === kind && (!dst || frame.dst === dst));
+  return {
+    hub, sockets, wire, frames,
+    async start(extra = {}) {
+      const host = createHostDeviceLink({
+        profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
+        getWsUrl: () => 'ws://127.0.0.1:9', getToken: async () => 'synthetic-host', canRegister: () => true,
+        invoke: async () => ({ status: 200, body: {} }), subscribe: hub.subscribe,
+        createRuntimeSession: async () => ({}), closeRuntimeSession: async () => {}, disableShareAvailability: async () => {},
+        createWebSocket: () => {
+          const socket = new Wire();
+          sockets.push(socket);
+          setImmediate(() => socket.emit('open'));
+          return socket;
+        },
+        ...extra,
+      });
+      hosts.push(host);
+      const count = sockets.length;
+      await host.setEnabled(true);
+      await waitFor(() => sockets.length > count && host.state().status === 'online');
+      return host;
+    },
+    async link(src, id) {
+      const from = wire().sent.length;
+      wire().push({ kind: 'link-open', src, id, payload: { controllerName: src, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' } });
+      await waitFor(() => frames(from, 'link-accept', src).length === 1);
+    },
+    invoke(src, id, channel, args) {
+      wire().push({ kind: 'invoke', src, id, payload: { channel, args } });
+      return waitFor(() => frames(0, 'invoke-result').some(frame => frame.id === id))
+        .then(() => frames(0, 'invoke-result').find(frame => frame.id === id).payload);
+    },
+    write(src, id) { return this.invoke(src, id, 'fs:mkdir-p', [{ path: path.join(profile, id) }]); },
+    written: id => fs.existsSync(path.join(profile, id)),
+    async settle() { for (let turn = 0; turn < 3; turn++) await new Promise(resolve => setImmediate(resolve)); },
+  };
+}
+
+test('an old phone is re-authorized on every reconnect, and after A→B→A the old generation gets no write, push or control', async t => {
+  const f = await oldDeviceFixture(t, 'account-a');
+  const first = await f.start();
+  await f.link('phone', 'phone-open');
+  assert.equal((await f.write('phone', 'before-drop')).ok, true);
+  assert.equal((await f.invoke('phone', 'phone-topics', 'device-link:subscribe', [{ topics: ['sessions'] }])).ok, true);
+  f.hub.publish({ type: 'project_aliases_changed', catalogChanged: true });
+  await f.settle();
+  assert.ok(f.frames(0, 'push', 'phone').length > 0);
+
+  f.wire().close(1006);
+  await first.revoke('phone');
+  await waitFor(() => f.sockets.length === 2 && first.state().status === 'online');
+  const reconnected = f.wire().sent.length;
+  f.wire().push({ kind: 'link-open', src: 'phone', id: 'phone-reopen',
+    payload: { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' } });
+  assert.equal((await f.write('phone', 'after-drop')).error.code, 'ACCESS_REVOKED');
+  await f.link('tablet', 'tablet-open');
+  assert.deepEqual(f.frames(reconnected, 'link-accept', 'phone'), []);
+  assert.equal(f.written('after-drop'), false);
+
+  await first.stop();
+  const restarted = await f.start();
+  assert.equal((await f.write('phone', 'after-restart')).error.code, 'ACCESS_REVOKED');
+  assert.equal(f.written('after-restart'), false);
+  assert.equal((await f.write('tablet', 'tablet-write')).ok, true);
+  assert.equal((await f.invoke('tablet', 'tablet-topics', 'device-link:subscribe', [{ topics: ['sessions'] }])).ok, true);
+  const live = f.wire().sent.length;
+  f.hub.publish({ type: 'project_aliases_changed', catalogChanged: true });
+  await f.settle();
+  assert.ok(f.frames(live, 'push', 'tablet').length > 0);
+
+  commitVolatileAppSession('cloud', 'account-b');
+  commitVolatileAppSession('cloud', 'account-a');
+  const switched = f.wire().sent.length;
+  f.hub.publish({ type: 'project_aliases_changed', catalogChanged: true });
+  f.wire().push({ kind: 'link-open', src: 'tablet', id: 'tablet-stale-open',
+    payload: { controllerName: 'tablet', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' } });
+  assert.equal((await f.write('tablet', 'old-generation')).error.code, 'REMOTE_DISABLED');
+  await f.settle();
+  assert.deepEqual(f.frames(switched, 'push'), []);
+  assert.deepEqual(f.frames(switched, 'link-accept'), []);
+  assert.equal(f.written('old-generation'), false);
+
+  await restarted.stop();
+  await f.start();
+  await f.link('tablet', 'tablet-current');
+  assert.equal((await f.write('tablet', 'current-generation')).ok, true);
+  assert.equal(f.written('current-generation'), true);
+});
+
+test('a profile hold refuses new controller writes while a write committed before the hold still gets its reply', async t => {
+  const f = await oldDeviceFixture(t, 'account-hold');
+  let held = null;
+  await f.start({ profileHold: () => held });
+  await f.link('phone', 'phone-open');
+  const mkdir = fs.promises.mkdir;
+  t.mock.method(fs.promises, 'mkdir', async (...args) => {
+    const result = await mkdir.apply(fs.promises, args);
+    if (String(args[0]).endsWith('committed')) held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: held after the commit';
+    return result;
+  });
+  assert.equal((await f.write('phone', 'committed')).ok, true);
+  assert.equal(f.written('committed'), true);
+  assert.ok(held);
+  assert.match((await f.write('phone', 'while-held')).error.message, /HOST_PROFILE_IN_USE_BY_DESKTOP/);
+  assert.equal(f.written('while-held'), false);
+  held = null;
+  assert.equal((await f.write('phone', 'after-release')).ok, true);
+});
+
+test('standalone Host forwards goal status and credential switch pushes only to subscribed controllers under the active owner stamp', async t => {
+  const f = await oldDeviceFixture(t, 'account-push-forward');
+  const sqlite = new Database(':memory:');
+  sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, recentWorkdirs, projectAliases]) {
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+  }
+  sqlite.exec(`
+    INSERT INTO sessions(id, source, title, working_dir, agent_kind, status, created_at, updated_at)
+    VALUES
+      ('s1', 'desktop', 'Goal Push Session', '/repo', 'cc', 'active', 1000, 1000),
+      ('s2', 'desktop', 'Other Session', '/repo', 'cc', 'active', 1000, 1000);
+  `);
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, 'account-push-forward');
+  t.after(() => {
+    clearCurrentDbClient(db);
+    sqlite.close();
+  });
+  let held = null;
+  await f.start({ businessWriteHold: () => held });
+  await f.link('phone', 'phone-open');
+  await f.link('tablet', 'tablet-open');
+  assert.equal((await f.invoke('phone', 'phone-sub', 'device-link:subscribe', [{ topics: ['session:s1'] }])).ok, true);
+  assert.equal((await f.invoke('tablet', 'tablet-sub', 'device-link:subscribe', [{ topics: ['sessions', 'session:s2'] }])).ok, true);
+
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  const staleGeneration = { ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration + 1 };
+  const wrongOwner = { dataOwnerId: 'other-account', ownerGeneration: ownerStamp.ownerGeneration };
+
+  const goalRunning = {
+    sessionId: 's1',
+    goal: { status: 'running', goal: 'Verify push forwarding', currentRound: 2, maxRounds: 5, updatedAt: '2026-12-23T00:00:00.000Z' },
+  };
+  const goalCleared = { sessionId: 's1', goal: null };
+  const switchApplied = { sessionId: 's1', model: 'claude-sonnet-4-6', providerId: 'prov-b' };
+  const switchFailed = { sessionId: 's1', reason: 'apply-failed', previousSettingsRetained: true };
+
+  const from = f.wire().sent.length;
+  for (const [channel, payload] of [
+    [MAKER_PUSH.GOAL_STATUS_CHANGED, goalRunning],
+    [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, switchApplied],
+    [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED, switchFailed],
+  ]) {
+    f.hub.publish({ type: 'plugin_push', channel, payload, ownerStamp: staleGeneration });
+    f.hub.publish({ type: 'plugin_push', channel, payload, ownerStamp: wrongOwner });
+    f.hub.publish({ type: 'plugin_push', channel, payload });
+  }
+  held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: held';
+  f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.GOAL_STATUS_CHANGED, payload: goalRunning, ownerStamp });
+  f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, payload: switchApplied, ownerStamp });
+  f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED, payload: switchFailed, ownerStamp });
+  held = null;
+  await f.settle();
+  assert.deepEqual(f.frames(from, 'push'), []);
+
+  const validFrom = f.wire().sent.length;
+  let streamOwner = ownerStamp;
+  const server = createHostServer({
+    instanceId: 'push-forward-host', token: 'synthetic-stream', events: f.hub,
+    requiresNativeOwnerEvent, readSessionOwnerStamp: () => streamOwner,
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  const openWebStream = async (ownerAtSubscribe) => {
+    const previous = streamOwner;
+    streamOwner = ownerAtSubscribe;
+    const abort = new AbortController();
+    const received = [];
+    let response;
+    try {
+      response = await fetch(`http://127.0.0.1:${server.address().port}/events`, {
+        headers: { authorization: 'Bearer synthetic-stream' },
+        signal: abort.signal,
+      });
+    } finally {
+      streamOwner = previous;
+    }
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const loop = (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          for (const chunk of buffer.split('\n\n').slice(0, -1)) {
+            const dataLine = chunk.split('\n').find(line => line.startsWith('data: '));
+            if (dataLine) received.push(JSON.parse(dataLine.slice(6)));
+          }
+          buffer = buffer.slice(buffer.lastIndexOf('\n\n') + 2);
+        }
+      } catch {}
+    })();
+    t.after(async () => {
+      abort.abort();
+      await loop;
+    });
+    return received;
+  };
+  const webMatched = await openWebStream(ownerStamp);
+  const webWrongOwner = await openWebStream(wrongOwner);
+  const webStaleGen = await openWebStream(staleGeneration);
+
+  const hiddenByEvent = [
+    f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, payload: switchApplied, ownerStamp: wrongOwner }),
+    f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED, payload: switchFailed, ownerStamp: staleGeneration }),
+    f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, payload: switchApplied }),
+  ];
+  const goalRunningEvent = f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.GOAL_STATUS_CHANGED, payload: goalRunning, ownerStamp });
+  const goalClearedEvent = f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.GOAL_STATUS_CHANGED, payload: goalCleared, ownerStamp });
+  const appliedEvent = f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, payload: switchApplied, ownerStamp });
+  const failedEvent = f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED, payload: switchFailed, ownerStamp });
+  const scopedProjection = f.hub.publish({ type: 'input_projection', sessionId: 's1', projection: { ok: true }, ownerStamp });
+  const fence = f.hub.publish({ type: 'done', sessionId: 's1' });
+  await waitFor(() => f.frames(validFrom, 'push', 'phone').length === 4);
+  await waitFor(() =>
+    webMatched.some(e => e.type === 'done' && e.seq === fence.seq)
+    && webWrongOwner.some(e => e.type === 'done' && e.seq === fence.seq)
+    && webStaleGen.some(e => e.type === 'done' && e.seq === fence.seq));
+  await f.settle();
+
+  const phonePushes = f.frames(validFrom, 'push', 'phone').map(frame => [frame.payload.channel, frame.payload.payload]);
+  assert.deepEqual(phonePushes, [
+    [MAKER_PUSH.GOAL_STATUS_CHANGED, goalRunning],
+    [MAKER_PUSH.GOAL_STATUS_CHANGED, goalCleared],
+    [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, switchApplied],
+    [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED, switchFailed],
+  ]);
+  assert.deepEqual(f.frames(validFrom, 'push', 'tablet'), []);
+  const matchedPushes = webMatched.filter(e => e.type === 'plugin_push');
+  assert.deepEqual(
+    matchedPushes.map(e => [e.channel, e.payload]),
+    [
+      [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, switchApplied],
+      [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED, switchFailed],
+    ],
+  );
+  for (const event of matchedPushes) {
+    assert.equal(Object.hasOwn(event, 'ownerStamp'), false);
+  }
+  const hiddenSeqsOnMatched = new Set(webMatched.filter(e => e.type === 'host_event_hidden').map(e => e.seq));
+  for (const event of [...hiddenByEvent, goalRunningEvent, goalClearedEvent]) {
+    assert.equal(hiddenSeqsOnMatched.has(event.seq), true);
+  }
+  const matchedProjection = webMatched.find(e => e.type === 'input_projection' && e.seq === scopedProjection.seq);
+  assert.ok(matchedProjection);
+  assert.equal(Object.hasOwn(matchedProjection, 'ownerStamp'), false);
+  for (const staleStream of [webWrongOwner, webStaleGen]) {
+    assert.deepEqual(staleStream.filter(e => e.type === 'plugin_push'), []);
+    const hiddenSeqs = new Set(staleStream.filter(e => e.type === 'host_event_hidden').map(e => e.seq));
+    for (const event of [...hiddenByEvent, goalRunningEvent, goalClearedEvent, appliedEvent, failedEvent, scopedProjection]) {
+      assert.equal(hiddenSeqs.has(event.seq), true);
+    }
+  }
 });

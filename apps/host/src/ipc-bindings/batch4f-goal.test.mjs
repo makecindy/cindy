@@ -14,6 +14,7 @@ import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } 
 import { messages, sessionGoals, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { onUiSessionIntervention, publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main/maker-host/silentStopAutoResumeSettingsCore.ts';
 import { SILENT_STOP_RESUME_PROMPT } from '../../../desktop/src/main/maker-ipc/silentStopAutoResume.ts';
@@ -313,6 +314,45 @@ test('cold status is observation, and an accepted goal continues after the windo
   const marker = f.a.sqlite.prepare('SELECT active_turn_started_at, last_turn_ended_at FROM sessions WHERE id = ?').get(TASK);
   assert.ok(marker.last_turn_ended_at >= marker.active_turn_started_at);
   assert.equal(f.live.sent.length, 2);
+});
+
+test('a waiting Goal keeps its wait visible to status reads and wakes on new input', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  assert.equal((await f.set()).status, 200);
+  const stream = new AbortController();
+  t.after(() => stream.abort());
+  const response = await f.connect(stream.signal);
+  terminal(f.live, 'waiting');
+  const waiting = await readGoalPush(response);
+  assert.equal(waiting.payload.goal.status, 'active');
+  assert.equal(typeof waiting.payload.goal.waitingSince, 'number');
+  assert.equal(f.live.sent.length, 1);
+  assert.equal((await f.read()).body.result.waitingSince, waiting.payload.goal.waitingSince);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.live.sent.length, 1);
+  const next = deferred();
+  const off = f.maker.onSent(() => next.resolve());
+  t.after(off);
+  publishUiSessionIntervention(TASK);
+  await next.promise;
+  assert.equal(f.live.sent.length, 2);
+  assert.equal((await f.read()).body.result.waitingSince, null);
+});
+
+test('an accepted user input announces the intervention that ends a wait', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  assert.equal((await f.set()).status, 200);
+  const stream = new AbortController();
+  t.after(() => stream.abort());
+  const response = await f.connect(stream.signal);
+  terminal(f.live, 'waiting');
+  assert.equal(typeof (await readGoalPush(response)).payload.goal.waitingSince, 'number');
+  const seen = [];
+  const off = onUiSessionIntervention(id => seen.push(id));
+  t.after(off);
+  await f.queue.enqueue(TASK, { clientId: 'waking-input', text: 'wake the goal' });
+  assert.deepEqual(seen, [TASK]);
+  assert.equal((await f.read()).body.result.waitingSince, null);
 });
 
 test('Goal waits for a Git baseline before each dispatch and discards a refused continuation', { timeout: 10_000 }, async t => {

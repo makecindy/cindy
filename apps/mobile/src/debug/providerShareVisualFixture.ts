@@ -2,7 +2,7 @@ const ENABLED = typeof __DEV__ !== 'undefined' && __DEV__ && process.env.EXPO_PU
 
 const PROVIDER_ID = 'anthropic';
 const LINK_ID = 'f'.repeat(64);
-const DEMO_REQUEST_DELAY_MS = 8_000;
+const UNUSED_LINK_ID = 'e'.repeat(64);
 
 interface DemoPerson { displayName: string; avatarUrl: null; region: 'global' }
 const person = (displayName: string): DemoPerson => ({ displayName, avatarUrl: null, region: 'global' });
@@ -13,19 +13,17 @@ let members = [
   { ...person('LiZi'), memberId: 'demo-member-lizi', status: 'paused', joinedAt: '2026-11-15T12:00:00.000Z', note: null, runningTasks: 0 },
 ];
 interface DemoRequest extends DemoPerson { requestId: string; linkId?: string; pairingCode: string; createdAt: string; expiresAt: string }
-let requests: DemoRequest[] = [
-  { ...person('小满'), requestId: 'demo-request-pending', pairingCode: '4821', createdAt: new Date(Date.now() - 3 * 60_000).toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString() },
+interface DemoUnusedLink { linkId: string; createdAt: string; expiresAt: string }
+let requests: DemoRequest[] = [];
+let unusedLinks: DemoUnusedLink[] = [
+  {
+    linkId: UNUSED_LINK_ID,
+    createdAt: new Date(Date.now() - 2 * 60 * 60_000).toISOString(),
+    expiresAt: new Date(Date.now() + 22 * 60 * 60_000).toISOString(),
+  },
 ];
-let linkRequestAt = 0;
 
 function pendingRequests() {
-  if (linkRequestAt > 0 && Date.now() >= linkRequestAt) {
-    linkRequestAt = 0;
-    requests = [...requests, {
-      ...person('团团'), requestId: `demo-request-${Date.now()}`, linkId: LINK_ID, pairingCode: '0937',
-      createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-    }];
-  }
   return requests;
 }
 
@@ -68,7 +66,11 @@ export function providerShareVisualProviders(): unknown[] {
 
 export function providerShareVisualInvoke(deviceId: string, raw: unknown): unknown | undefined {
   if (!ENABLED || !raw || typeof raw !== 'object') return undefined;
-  const request = raw as { action?: string; providerId?: string; command?: { action?: string; providerId?: string; requestId?: string } };
+  const request = raw as {
+    action?: string;
+    providerId?: string;
+    command?: { action?: string; providerId?: string; requestId?: string; linkId?: string; memberId?: string; status?: 'pause' | 'resume' | 'remove' };
+  };
   if (request.action === 'view') {
     return {
       providerId: request.providerId,
@@ -84,13 +86,37 @@ export function providerShareVisualInvoke(deviceId: string, raw: unknown): unkno
       return reply({
         ready: true,
         includeUsage: false,
-        shares: [{ shareId: 'demo-share-anthropic', providerId: PROVIDER_ID, providerLabel: 'Anthropic', createdAt: '2026-11-01T00:00:00.000Z', members, requests: pendingRequests() }],
+        shares: [{
+          shareId: 'demo-share-anthropic',
+          providerId: PROVIDER_ID,
+          providerLabel: 'Anthropic',
+          createdAt: '2026-11-01T00:00:00.000Z',
+          members,
+          requests: pendingRequests(),
+          links: unusedLinks,
+        }],
       });
     case 'quota-account':
       return reply(quota(deviceId));
-    case 'create-link':
-      linkRequestAt = Date.now() + DEMO_REQUEST_DELAY_MS;
-      return reply({ link: 'https://cindy.example.invalid/provider-share#demo-link-not-usable', linkId: LINK_ID, expiresAt: new Date(Date.now() + 295_000).toISOString() });
+    case 'create-link': {
+      const expiresAt = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+      const createdAt = new Date().toISOString();
+      unusedLinks = [{ linkId: LINK_ID, createdAt, expiresAt }, ...unusedLinks.filter((entry) => entry.linkId !== LINK_ID)];
+      return reply({ link: 'https://cindy.example.invalid/provider-share#demo-link-not-usable', linkId: LINK_ID, expiresAt });
+    }
+    case 'revoke-link':
+      unusedLinks = unusedLinks.filter((entry) => entry.linkId !== command.linkId);
+      return reply({ ok: true });
+    case 'set-member': {
+      if (command.status === 'remove') {
+        members = members.filter((entry) => entry.memberId !== command.memberId);
+      } else if (command.status === 'pause' || command.status === 'resume') {
+        members = members.map((entry) => entry.memberId === command.memberId
+          ? { ...entry, status: command.status === 'pause' ? 'paused' : 'active' }
+          : entry);
+      }
+      return reply({ ok: true });
+    }
     case 'approve':
     case 'reject': {
       const target = requests.find((entry) => entry.requestId === command.requestId);

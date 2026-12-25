@@ -1,4 +1,6 @@
+import type { MessageImageOpen } from './messageImageOpen';
 import { useNavigation } from 'expo-router';
+import { NativePreviewModal } from './NativePreviewModal';
 import { Image } from 'expo-image';
 import { memo, useCallback,
   useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -18,12 +20,13 @@ import {
 } from 'react-native';
 import { Text } from '@/components/AppText';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
-import { Download, MessageSquarePlus, Pen, Share as ShareIcon, Undo2,
+import { Download, Maximize, MessageSquarePlus, Pen, Share as ShareIcon, Undo2,
   Redo2,
   X,
 } from 'lucide-react-native';
 import Svg, { Path } from 'react-native-svg';
-import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, typeScale } from '@/theme';
+import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, spacing, typeScale } from '@/theme';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { Gesture, GestureDetector, GestureHandlerRootView } from '@/platform/gestureHandler';
 import Animated, {
   cancelAnimation,
@@ -35,19 +38,23 @@ import Animated, {
   withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { MobileMessageGalleryImage } from '@/session/messageGallery';
 import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
 import type { MobileMediaPlayerStatus } from '@/session/mediaPlayerWebViewHtml';
-import { NativeVideoPlayer } from '@/session/NativeVideoPlayer';
+import { NativeVideoPlayer, type SlowVideoStart } from '@/session/NativeVideoPlayer';
+import { PreviewNavigationContext } from './PreviewNavigation';
+import { videoCompatForPlatform } from './videoCompat';
+import { PreviewPager, usePreviewPager } from './PreviewPager';
 import { VideoDownloadButton } from '@/session/VideoDownloadButton';
+import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import {
+  PreviewGlassGroup,
   PreviewHeader,
   PreviewFooter,
   PreviewIconButton,
   PREVIEW_FOOTER_ROW_HEIGHT,
-  PREVIEW_HEADER_HEIGHT,
 } from "./PreviewChrome";
 import { previewSourceName } from "@cindy/maker-shared/attachment-preview";
 import { useTheme, useThemedStyles, type ThemeColors } from "@/theme";
@@ -58,6 +65,7 @@ import {
   type MobileResolvedRemoteMedia,
   type ResolveRemoteMediaFn,
 } from '@/session/remoteMedia';
+import { retainProtectedRemoteMediaFile } from '@/session/remoteMediaDiskCache';
 import {
   bakeLightboxOrigin,
   canShareLightboxImage,
@@ -102,15 +110,13 @@ import {
   type AnnotationStroke,
 } from '@/session/imageAnnotationModel';
 
-const AnimatedImage = Animated.createAnimatedComponent(Image);
-
 const LIGHTBOX_SETTLE_SPRING = { damping: 30, stiffness: 260, mass: 1 } as const;
 
 type PageResolveState = (
   | { status: 'loading'; media?: MobileResolvedRemoteMedia }
   | { status: 'ready'; media: MobileResolvedRemoteMedia }
   | { status: 'error'; error?: unknown; media?: MobileResolvedRemoteMedia }
-) & { sourceUnavailable?: boolean };
+) & { sourceUnavailable?: boolean; autoPlay?: boolean };
 
 export interface ImageLightboxAction {
   key: string;
@@ -135,8 +141,24 @@ export interface ImageLightboxAnnotationConfig {
   prewarm?: () => () => void;
 }
 
-export interface ImageLightboxProps {
-  images: readonly MobileMessageGalleryImage[];
+export type LightboxEntry = MobileMessageGalleryImage | {
+  key: string;
+  title: string;
+  url: string;
+  payload?: never;
+  ownsHorizontalPan: boolean;
+  video?: boolean;
+  renderDocument(): React.ReactNode;
+};
+
+function visual(entry: LightboxEntry | undefined) {
+  return entry?.payload ? entry : undefined;
+}
+
+export interface ImageLightboxProps<T extends LightboxEntry = MobileMessageGalleryImage> {
+  imageOpen?: MessageImageOpen;
+  images: readonly T[];
+  embedded?: { onZoomChange(zoomed: boolean): void; width: number };
   initialUrl: string;
   initialImageKey?: string;
   onClose(): void;
@@ -159,21 +181,24 @@ export const ImageLightbox = memo(function ImageLightbox({
   images,
   initialUrl,
   initialImageKey,
+  embedded,
+  imageOpen,
   onClose,
   onResolveRemoteMedia,
   resolveOpaqueSource = false,
   onReleaseRemoteMedia,
   onShareImage,
   extraActions,
-  annotation,
+  annotation: imageAnnotation,
   autoAnnotate = false,
-}: ImageLightboxProps) {
+}: ImageLightboxProps<LightboxEntry>) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
-  const { width, height } = useWindowDimensions();
-  const insets = useSafeAreaInsets();
-  const chromeTop = insets.top + PREVIEW_HEADER_HEIGHT;
-  const chromeBottom = insets.bottom + PREVIEW_FOOTER_ROW_HEIGHT;
+  const { width: windowWidth, height } = useWindowDimensions();
+  const width = embedded?.width ?? windowWidth;
+  const chrome = usePreviewChromeFrame();
+  const chromeTop = chrome.documentContentTop;
+  const chromeBottom = chrome.bottom + PREVIEW_FOOTER_ROW_HEIGHT;
   const [zoomCommand, setZoomCommand] = useState<{
     id: number;
     action: "fit" | "actual";
@@ -186,24 +211,27 @@ export const ImageLightbox = memo(function ImageLightbox({
       imageKey: images[activeIndex]?.key,
     }));
   const urls = useMemo(() => images.map((image) => image.url), [images]);
+  useEffect(() => () => imageOpen?.record('left'), [imageOpen]);
   const initialKeyIndex = initialImageKey ? images.findIndex((image) => image.key === initialImageKey) : -1;
   const initialIndex = initialKeyIndex >= 0 ? initialKeyIndex : lightboxInitialIndex(urls, initialUrl);
   const [activePage, setActivePage] = useState(() => {
     const image = images[initialIndex];
-    return { key: image?.key, url: image?.url, galleryImageKey: image?.payload.galleryImageKey,
-      galleryImageSlot: image?.payload.galleryImageSlot, index: initialIndex };
+    return { key: image?.key, url: image?.url, galleryImageKey: image?.payload?.galleryImageKey,
+      galleryImageSlot: image?.payload?.galleryImageSlot, index: initialIndex };
   });
   const keyIndex = images.findIndex((image) => image.key === activePage.key);
   const slotIndex = keyIndex < 0 && activePage.galleryImageKey && activePage.galleryImageSlot !== undefined
-    ? images.findIndex((image) => image.payload.galleryImageSlot === activePage.galleryImageSlot) : -1;
+    ? images.findIndex((image) => image.payload?.galleryImageSlot === activePage.galleryImageSlot) : -1;
   const urlIndex = keyIndex < 0 && !activePage.galleryImageKey
     ? images.findIndex((image) => image.url === activePage.url) : -1;
   const activeIndex = keyIndex >= 0 ? keyIndex : slotIndex >= 0 ? slotIndex : urlIndex >= 0 ? urlIndex
     : Math.max(0, Math.min(activePage.index, images.length - 1));
   const activePageKey = images[activeIndex]?.key;
   const activePageUrl = images[activeIndex]?.url;
-  const activeGalleryImageKey = images[activeIndex]?.payload.galleryImageKey;
-  const activeGalleryImageSlot = images[activeIndex]?.payload.galleryImageSlot;
+  const selectedUrlRef = useRef(activePageUrl);
+  useLayoutEffect(() => { selectedUrlRef.current = activePageUrl; }, [activePageUrl]);
+  const activeGalleryImageKey = images[activeIndex]?.payload?.galleryImageKey;
+  const activeGalleryImageSlot = images[activeIndex]?.payload?.galleryImageSlot;
   useLayoutEffect(() => {
     if (activePageKey === undefined || activePageUrl === undefined) return;
     setActivePage((previous) => previous.key === activePageKey
@@ -229,11 +257,16 @@ export const ImageLightbox = memo(function ImageLightbox({
     setChromeToggledVisible((visible) => !visible);
   }, []);
 
+  const activeEntry = images[activeIndex];
+  const activeImageForDraw = visual(activeEntry);
+  const annotation = activeImageForDraw && !activeImageForDraw.pendingUpload ? imageAnnotation : undefined;
   const autoAnnotateActive = autoAnnotate && !!annotation;
   const [isAnnotating, setIsAnnotating] = useState(autoAnnotateActive);
   const [annotationSubmitting, setAnnotationSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const sharingRef = useRef(false);
+  const sharePageEpoch = useRef(0);
+  useLayoutEffect(() => () => { sharePageEpoch.current += 1; }, [activePageKey, activePageUrl]);
   const [sharing, setSharing] = useState(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -252,7 +285,6 @@ export const ImageLightbox = memo(function ImageLightbox({
   const draftScreenLengthRef = useRef(0);
   const draftLastScreenPointRef = useRef<{ x: number; y: number } | null>(null);
   const discardConfirmOpenRef = useRef(false);
-  const activeImageForDraw = images[activeIndex] ?? null;
   const activeNaturalSize = activeImageForDraw ? (naturalSizes[activeImageForDraw.key] ?? null)
     : null;
 
@@ -268,7 +300,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   const imagesRef = useRef(images);
   imagesRef.current = images;
   useEffect(() => {
-    const image = imagesRef.current.find((entry) => entry.key === activeImageKeyForStrokes);
+    const image = visual(imagesRef.current.find((entry) => entry.key === activeImageKeyForStrokes));
     const initial = image ? annotation?.initialStrokesFor?.(image) : undefined;
     setStrokes(initial ? [...initial] : []);
     setRedoStrokes([]);
@@ -343,7 +375,7 @@ export const ImageLightbox = memo(function ImageLightbox({
       onCloseRef.current();
       return;
     }
-    const image = images[activeIndex];
+    const image = visual(images[activeIndex]);
     const initial = image ? annotation?.initialStrokesFor?.(image) : undefined;
     setStrokes(initial ? [...initial] : []);
     setRedoStrokes([]);
@@ -356,7 +388,7 @@ export const ImageLightbox = memo(function ImageLightbox({
 
   const exitAnnotationMode = useCallback(() => {
     if (submittingRef.current) return;
-    const image = images[activeIndex];
+    const image = visual(images[activeIndex]);
     const baseline = (image ? annotation?.initialStrokesFor?.(image) : undefined) ?? EMPTY_STROKES;
     const changed = !!draftStrokeRef.current?.points.length
       || !annotationStrokesEqual(strokesRef.current, baseline);
@@ -393,14 +425,25 @@ export const ImageLightbox = memo(function ImageLightbox({
   }, [isAnnotating, prewarmAnnotation]);
 
   const imageErrorRetryUsedRef = useRef<Set<string>>(new Set());
-  const resolvingImagesRef = useRef(new Set<string>());
+  const resolvingImagesRef = useRef(new Map<string, AbortController>());
+  useEffect(() => {
+    const requests = resolvingImagesRef.current;
+    return () => {
+      for (const request of requests.values()) request.abort();
+      requests.clear();
+    };
+  }, []);
+  const smallerVideosRef = useRef(new Map<string, { original: MobileResolvedRemoteMedia; request: AbortController }>());
+  const originalVideosRef = useRef(new Set<string>());
+  useEffect(() => {
+    const requests = smallerVideosRef.current;
+    return () => { for (const { request } of requests.values()) request.abort(); };
+  }, []);
   const resolveMapRef = useRef(resolveMap);
   resolveMapRef.current = resolveMap;
-  const listRef = useRef<FlatList<MobileMessageGalleryImage>>(null);
+  const listRef = useRef<FlatList<LightboxEntry>>(null);
 
-  useEffect(() => {
-    listRef.current?.scrollToOffset({ animated: false, offset: activeIndex * width });
-  }, [activeIndex, width]);
+  const pager = usePreviewPager(listRef, activeIndex, width, true);
 
   const resolveImage = useCallback((
     image: MobileMessageGalleryImage,
@@ -422,40 +465,85 @@ export const ImageLightbox = memo(function ImageLightbox({
       }
       return;
     }
-    if (!forceRefresh && current && current.status !== 'error') return;
-    resolvingImagesRef.current.add(key);
+    const leavingSmallerVideo = !!current?.media?.playbackPreview && originalVideosRef.current.has(key);
+    if (!forceRefresh && !leavingSmallerVideo && current?.status === 'ready' && current.media.isAvailable?.() !== false) return;
+    const timing = front && key === initialUrl ? imageOpen : undefined;
+    timing?.request();
+    const request = new AbortController();
+    resolvingImagesRef.current.set(key, request);
     setResolveMap((prev) => {
-      return { ...prev, [key]: { status: 'loading', media: prev[key]?.media,
+      return { ...prev, [key]: { status: 'loading', media: leavingSmallerVideo ? undefined : prev[key]?.media,
         sourceUnavailable: prev[key]?.sourceUnavailable } };
     });
+    const videoCompat = media.kind === 'video'
+      ? videoCompatForPlatform(media.url, Platform.OS) ?? videoCompatForPlatform(image.title, Platform.OS)
+      : undefined;
     void onResolveRemoteMedia(
-      { kind: media.kind, url: media.url, previewable: media.previewable },
-      { front, forceRefresh },
+      { kind: media.kind, url: media.url, previewable: media.previewable, ...(videoCompat ? { videoCompat } : {}) },
+      { front, ...(!front && { prefetch: true }), forceRefresh, signal: request.signal, imageOpen: timing },
     )
       .then((resolved) => {
-        setResolveMap((prev) => ({ ...prev, [key]: { status: 'ready', media: resolved } }));
+        if (request.signal.aborted || (resolved.closeUnusedStream && selectedUrlRef.current !== key)) {
+          resolved.closeUnusedStream?.();
+          return;
+        }
+        timing?.ready();
+        setResolveMap((prev) => ({ ...prev, [key]: { status: 'ready', media: resolved,
+          ...(leavingSmallerVideo ? { autoPlay: true } : {}) } }));
       })
       .catch((error: unknown) => {
+        if (request.signal.aborted) return;
+        timing?.record('failed');
         setResolveMap((prev) => ({ ...prev, [key]: { status: 'error', error, media: prev[key]?.media,
           sourceUnavailable: prev[key]?.sourceUnavailable } }));
       })
-      .finally(() => resolvingImagesRef.current.delete(key));
+      .finally(() => {
+        if (resolvingImagesRef.current.get(key) === request) resolvingImagesRef.current.delete(key);
+      });
     if (!forceRefresh && !resolveOpaqueSource) {
       void onResolveRemoteMedia(
         { kind: media.kind, url: media.url, previewable: media.previewable, thumbnail: true },
-        { front: false, cachedOnly: true },
+        { front: false, cachedOnly: true, signal: request.signal },
       )
         .then((thumb) => {
-          if (!thumb.previewable || !thumb.url) return;
+          if (request.signal.aborted || !thumb.previewable || !thumb.url) return;
           setPreviewMap((prev) =>
               prev[key] ? prev : { ...prev, [key]: thumb.url });
         })
         .catch(() => undefined);
     }
-  }, [onResolveRemoteMedia, resolveOpaqueSource]);
+  }, [imageOpen, initialUrl, onResolveRemoteMedia, resolveOpaqueSource]);
 
   const handleRetryPage = useCallback((image: MobileMessageGalleryImage) => {
     resolveImage(image, true, true);
+  }, [resolveImage]);
+
+  const handleSlowVideo = useCallback((image: MobileMessageGalleryImage, slow: SlowVideoStart) => {
+    const key = image.url;
+    const { kind, url, previewable } = image.payload.media;
+    const waiting = resolveMapRef.current[key]?.media;
+    if (!onResolveRemoteMedia || resolveOpaqueSource || previewable || !waiting || waiting.playbackPreview || Platform.OS !== 'ios'
+      || originalVideosRef.current.has(key) || smallerVideosRef.current.get(key)?.original === waiting
+      || videoCompatForPlatform(url, Platform.OS) || videoCompatForPlatform(image.title, Platform.OS)) return;
+    const request = new AbortController();
+    smallerVideosRef.current.get(key)?.request.abort();
+    smallerVideosRef.current.set(key, { original: waiting, request });
+    void onResolveRemoteMedia({ kind, url, previewable, adaptivePlayback: 'stalled' }, { front: true, signal: request.signal })
+      .then((smaller) => {
+        if (request.signal.aborted || selectedUrlRef.current !== key || resolveMapRef.current[key]?.media !== waiting
+          || !smaller.playbackPreview || !smaller.previewable || !slow.needed()) {
+          smaller.closeUnusedStream?.();
+          return;
+        }
+        setResolveMap((prev) => ({ ...prev, [key]: { status: 'ready', media: smaller, autoPlay: slow.playRequested() } }));
+      })
+      .catch(() => undefined);
+  }, [onResolveRemoteMedia, resolveOpaqueSource]);
+
+  const playOriginalVideo = useCallback((image: MobileMessageGalleryImage) => {
+    originalVideosRef.current.add(image.url);
+    smallerVideosRef.current.get(image.url)?.request.abort();
+    resolveImage(image, true);
   }, [resolveImage]);
 
   const handleVideoSourceUnavailable = useCallback((
@@ -491,13 +579,29 @@ export const ImageLightbox = memo(function ImageLightbox({
   }, []);
 
   useEffect(() => {
-    const active = images[activeIndex];
+    const active = visual(images[activeIndex]);
+    if (!resolveOpaqueSource) {
+      for (const [url, request] of resolvingImagesRef.current) {
+        if (url === active?.url) continue;
+        if (url === images[activeIndex - 1]?.url || url === images[activeIndex + 1]?.url) continue;
+        if (images.find(item => item.url === url)?.payload?.media.kind !== 'image') continue;
+        request.abort();
+        resolvingImagesRef.current.delete(url);
+      }
+    }
     if (active) resolveImage(active, true);
-    const prev = images[activeIndex - 1];
+  }, [activeIndex, images, resolveImage, resolveOpaqueSource]);
+
+  useEffect(() => {
+    const active = visual(images[activeIndex]);
+    if (active?.payload.media.kind === 'image' && !active.payload.media.previewable &&
+        !loadedImageKeys.has(active.key)) return;
+    if (resolveOpaqueSource || !active) return;
+    const prev = visual(images[activeIndex - 1]);
     if (prev && prev.payload.media.kind === 'image') resolveImage(prev, false);
-    const next = images[activeIndex + 1];
+    const next = visual(images[activeIndex + 1]);
     if (next && next.payload.media.kind === 'image') resolveImage(next, false);
-  }, [activeIndex, images, resolveImage]);
+  }, [activeIndex, images, loadedImageKeys, resolveImage, resolveOpaqueSource]);
 
   const onReleaseRemoteMediaRef = useRef(onReleaseRemoteMedia);
   onReleaseRemoteMediaRef.current = onReleaseRemoteMedia;
@@ -506,7 +610,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     if (!release) return;
     for (const image of imagesRef.current) {
       const state = resolveMapRef.current[image.url];
-      if (image.payload.media.kind === 'video' && state?.media) {
+      if (image.payload?.media.kind === 'video' && state?.media) {
         release(image.payload.media.url, state.media);
       }
     }
@@ -516,7 +620,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     const media = image.payload.media;
     if (media.previewable && media.url) return media.url;
     const state = resolveMap[image.url];
-    if (state?.media?.previewable) return state.media.url;
+    if (state?.media?.previewable && state.media.isAvailable?.() !== false) return state.media.url;
     return null;
   }, [resolveMap]);
 
@@ -529,15 +633,28 @@ export const ImageLightbox = memo(function ImageLightbox({
   const backdropStyle = useAnimatedStyle(() => ({
     opacity: lightboxBackgroundOpacity(dismissY.value, height),
   }));
-  const activeImage = images[activeIndex] ?? null;
+  const activeImage = activeImageForDraw ?? null;
   const activeIsVideo = activeImage?.payload.media.kind === 'video';
+  const [videoChrome, setVideoChrome] = useState(true);
   const chromeShown = chromeToggledVisible || isAnnotating || activeIsVideo;
+  const videoControlsHidden = activeIsVideo && !videoChrome;
   const activeUri = activeImage ? displayUriFor(activeImage) : null;
   const activeResolveState = activeImage ? resolveMap[activeImage.url] : undefined;
   const activeVideoSource = activeResolveState?.sourceUnavailable
     || (activeResolveState && activeResolveState.status !== 'ready' && activeResolveState.media
       && !activeResolveState.media.protectLocalFile && !isResolvedRemoteMediaFresh(activeResolveState.media))
     ? null : activeUri;
+  const activeIsSmallerVideo = activeIsVideo && !!activeResolveState?.media?.playbackPreview;
+  const resolveOriginalVideo = async (signal: AbortSignal) => {
+    const media = activeImage?.payload.media;
+    if (!media || !onResolveRemoteMedia) throw new Error('REMOTE_MEDIA_UNAVAILABLE');
+    const file = await onResolveRemoteMedia({ kind: media.kind, url: media.url, previewable: media.previewable }, { signal, front: true });
+    if (signal.aborted || file.playbackPreview || !file.previewable || !file.mimeType.startsWith('video/')) {
+      file.closeUnusedStream?.();
+      throw new Error('REMOTE_MEDIA_UNAVAILABLE');
+    }
+    return { url: file.url, release: file.protectLocalFile?.() };
+  };
   const activeActionsReady = !!activeUri && !/^(?:ph|content|assets-library):\/\//.test(activeUri)
     && (activeImage?.payload.media.previewable
       || (activeResolveState?.status === 'ready' && !!activeImage && loadedImageKeys.has(activeImage.key)));
@@ -557,6 +674,8 @@ export const ImageLightbox = memo(function ImageLightbox({
     const mimeType = (state?.status === 'ready' ? state.media.mimeType : undefined)
       ?? activeImage.payload.media.mimeType;
     const sizeBytes = state?.status === 'ready' ? state.media.size : undefined;
+    const releaseFile = retainProtectedRemoteMediaFile(activeUri);
+    const page = sharePageEpoch.current;
     sharingRef.current = true;
     setSharing(true);
     void Promise.resolve()
@@ -564,12 +683,14 @@ export const ImageLightbox = memo(function ImageLightbox({
         onShareImage(activeImage.payload.media, activeUri, mimeType, sizeBytes),
       )
       .catch(() => {
+        if (sharePageEpoch.current === page) Alert.alert(t('files.browser.shareFailed'));
       })
       .finally(() => {
+        releaseFile?.();
         sharingRef.current = false;
         setSharing(false);
       });
-  }, [activeImage, activeUri, activeActionsReady, onShareImage, resolveMap]);
+  }, [activeImage, activeUri, activeActionsReady, onShareImage, resolveMap, t]);
 
   const activeMimeType = ((activeResolveState?.status === 'ready'
     ? activeResolveState.media.mimeType
@@ -579,6 +700,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     && activeActionsReady && !sharing && !annotationSubmitting;
   const handleSave = async () => {
     if (!activeUri || !saveEnabled || sharingRef.current || submittingRef.current) return;
+    const releaseFile = retainProtectedRemoteMediaFile(activeUri);
     sharingRef.current = true;
     setSharing(true);
     try {
@@ -589,6 +711,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     } catch {
       Alert.alert(t('message.lightbox.saveFailed'));
     } finally {
+      releaseFile?.();
       sharingRef.current = false;
       setSharing(false);
     }
@@ -621,6 +744,8 @@ export const ImageLightbox = memo(function ImageLightbox({
 
   const handleSubmitAnnotation = useCallback(() => {
     if (!annotation || !activeImage || !activeUri || !activeActionsReady || submittingRef.current || sharingRef.current) return;
+    if (imagesRef.current[activeIndex]?.key !== activeImage.key) return;
+    const releaseFile = retainProtectedRemoteMediaFile(activeUri);
     submittingRef.current = true;
     setAnnotationSubmitting(true);
     const visibleStrokes = draftStrokeRef.current ? [...strokes, draftStrokeRef.current] : strokes;
@@ -639,10 +764,11 @@ export const ImageLightbox = memo(function ImageLightbox({
       .catch(() => {
       })
       .finally(() => {
+        releaseFile?.();
         submittingRef.current = false;
         setAnnotationSubmitting(false);
       });
-  }, [annotation, activeImage, activeUri, activeActionsReady, activeMimeType, activeNaturalSize, strokes]);
+  }, [annotation, activeIndex, activeImage, activeUri, activeActionsReady, activeMimeType, activeNaturalSize, strokes]);
 
   const requestCloseImpl = () => {
     if (submittingRef.current || discardConfirmOpenRef.current) return;
@@ -698,57 +824,90 @@ export const ImageLightbox = memo(function ImageLightbox({
   requestCloseRef.current = requestCloseImpl;
   const handleRequestClose = useCallback(() => requestCloseRef.current(), []);
 
+  const outerNavigation = useContext(PreviewNavigationContext);
+  const locked = zoomed || isAnnotating || annotationSubmitting || sharing;
+  const [nearPageKey, setNearPageKey] = useState(images[initialIndex]?.key);
+  const select = (index: number) => {
+    if (locked || !images[index]) return;
+    const image = images[index];
+    setNearPageKey(image.key);
+    if (index === activeIndex) return;
+    if (index !== initialIndex) imageOpen?.record('left');
+    setVideoChrome(true);
+    setChromeToggledVisible(true);
+    setActivePage({ key: image.key, url: image.url, galleryImageKey: image.payload?.galleryImageKey,
+      galleryImageSlot: image.payload?.galleryImageSlot, index });
+  };
+  const pageNavigation = locked ? null : embedded ? outerNavigation : { index: activeIndex, count: images.length, select };
+  const pageCount = embedded ? outerNavigation?.count ?? 1 : images.length;
+  const shareInHeader = Platform.OS === 'ios' && pageCount > 1 && shareVisible && !isAnnotating;
+  const reportZoom = embedded?.onZoomChange;
+  useLayoutEffect(() => {
+    reportZoom?.(locked);
+    return () => reportZoom?.(false);
+  }, [reportZoom, locked]);
+
   const navigation = useNavigation<{
     setOptions: (options: { statusBarHidden: boolean }) => void;
   }>();
   useEffect(() => {
-    if (Platform.OS !== 'ios') return;
+    if (Platform.OS !== 'ios' || reportZoom) return;
     navigation.setOptions({ statusBarHidden: true });
     return () => navigation.setOptions({ statusBarHidden: false });
-  }, [navigation]);
+  }, [navigation, reportZoom]);
 
-  return (
-    <Modal
-      animationType="fade"
-      onRequestClose={handleRequestClose}
-      statusBarTranslucent
-      supportedOrientations={['portrait', 'landscape']}
-      transparent
-      visible
-    >
-      {Platform.OS === 'android' ? <StatusBar hidden /> : null}
+  const content = (
+    <PreviewNavigationContext.Provider value={pageNavigation}>
       <GestureHandlerRootView
         onAccessibilityEscape={handleRequestClose}
         style={styles.root}
         testID="message.imageLightbox"
       >
         <Animated.View pointerEvents="none" style={[styles.backdrop, backdropStyle]} />
-        <FlatList
-          style={{ height, flexGrow: 0 }}
+        <PreviewPager
+          embedded={!!embedded}
+          pageIndex={activeIndex}
+          pageWidth={width}
+          isVideo={item => item.payload ? item.payload.media.kind === 'video' : !!item.video}
+          style={{ width, height, flexGrow: 0 }}
           data={images}
           decelerationRate="fast"
           getItemLayout={(_, index) => ({ length: width, offset: width * index, index })}
           horizontal
           initialScrollIndex={initialIndex}
           keyExtractor={(image) => image.key}
+          onContentSizeChange={pager.onContentSizeChange}
+          onScrollBeginDrag={pager.beginPaging}
+          onScroll={(event) => {
+            if (!pager.accepts(event.nativeEvent)) return;
+            const key = images[lightboxPageIndex(event.nativeEvent.contentOffset.x, width, images.length)]?.key;
+            setNearPageKey((previous) => previous === key ? previous : key);
+          }}
           onMomentumScrollEnd={(event) => {
+            if (!pager.accepts(event.nativeEvent)) return;
             const index = lightboxPageIndex(event.nativeEvent.contentOffset.x, width, images.length);
-            const image = images[index];
-            setActivePage({ key: image?.key, url: image?.url, galleryImageKey: image?.payload.galleryImageKey,
-              galleryImageSlot: image?.payload.galleryImageSlot, index });
+            select(index);
           }}
           pagingEnabled
-          ref={listRef}
+          listRef={listRef}
           renderItem={({ item, index }) =>
-            item.payload.media.kind === 'video' ? (
+            !item.payload ? (
+              <View style={{ width, height }} testID="preview.documentPage">
+                {index === activeIndex || item.key === nearPageKey ? item.renderDocument() : null}
+              </View>
+            ) : item.payload.media.kind === 'video' ? (
             <LightboxVideoPage
               active={index === activeIndex}
+              timing={index === activeIndex && index === initialIndex ? imageOpen : undefined}
               height={height}
               image={item}
               insetBottom={chromeBottom}
               insetTop={chromeTop}
+              onPlayOriginal={playOriginalVideo}
               onRetry={handleRetryPage}
+              onSlowStart={handleSlowVideo}
               onSourceUnavailable={handleVideoSourceUnavailable}
+              onControlsVisible={setVideoChrome}
               onToggleChrome={toggleChrome}
               previewUri={previewUriFor(item)}
                 resolveOpaqueSource={resolveOpaqueSource}
@@ -775,6 +934,7 @@ export const ImageLightbox = memo(function ImageLightbox({
               naturalSize={naturalSizes[item.key] ?? null}
               onChromeBusy={handleChromeBusy}
               onDrawPoint={handleDrawPoint}
+              imageOpen={index === activeIndex && index === initialIndex ? imageOpen : undefined}
               onImageError={handleImageLoadError}
               onImageLoaded={handleImageLoaded}
               onNaturalSize={handleNaturalSize}
@@ -795,12 +955,33 @@ export const ImageLightbox = memo(function ImageLightbox({
               width={width}
             />
             )}
-          scrollEnabled={!zoomed && !isAnnotating && !annotationSubmitting}
+          scrollEnabled={!locked && !(activeEntry && !activeEntry.payload && activeEntry.ownsHorizontalPan)}
           showsHorizontalScrollIndicator={false}
           windowSize={3}
         />
-        {chromeShown ? (
+        {activeImage && chromeShown ? (
+          <View pointerEvents={videoControlsHidden ? 'none' : 'box-none'}
+            accessibilityElementsHidden={videoControlsHidden}
+            importantForAccessibility={videoControlsHidden ? 'no-hide-descendants' : 'auto'}
+            style={[StyleSheet.absoluteFill, videoControlsHidden && styles.hidden]}>
           <PreviewHeader
+            accessory={activeIsVideo ? (
+              <VideoDownloadButton key={activeImage?.key} source={activeVideoSource} mimeType={activeMimeType}
+                resolveOriginal={activeIsSmallerVideo ? resolveOriginalVideo : undefined}
+                render={({ busy, progress, disabled, download }) => (
+                  <PreviewGlassGroup>
+                    <PreviewIconButton icon={Download} systemImage="arrow.down.to.line"
+                      label={t('message.richAnswer.downloadVideo')}
+                      title={busy ? progress || t('message.renderer.loading') : undefined}
+                      disabled={disabled} onPress={() => { void download(); }} testID="message.videoDownload" />
+                  </PreviewGlassGroup>
+                )} />
+            ) : shareInHeader ? (
+              <PreviewGlassGroup>
+                <PreviewIconButton testID="message.imageLightboxShareButton" label={t("message.attachmentPreview.share")}
+                  icon={ShareIcon} systemImage="square.and.arrow.up" onPress={handleShare} disabled={!shareEnabled || sharing} />
+              </PreviewGlassGroup>
+            ) : null}
             sheetMenu={Platform.OS === "android"}
             name={
               activeImage?.title ||
@@ -818,6 +999,15 @@ export const ImageLightbox = memo(function ImageLightbox({
             closeDisabled={annotationSubmitting}
             closeTestID="message.imageLightboxCloseButton"
             actions={[
+              ...(activeIsSmallerVideo && activeImage
+                ? [
+                    {
+                      key: "original",
+                      label: t("message.richAnswer.switchToOriginalVideo"),
+                      onPress: () => playOriginalVideo(activeImage),
+                    },
+                  ]
+                : []),
               ...(!activeIsVideo
                 ? [
                     {
@@ -864,29 +1054,13 @@ export const ImageLightbox = memo(function ImageLightbox({
               })),
             ]}
           />
+        </View>
         ) : null}
-        {chromeShown ? (
+        {activeImage && chromeShown && !activeIsVideo ? (
           <PreviewFooter
             loading={activeLoading ? t("message.lightbox.loadingOriginal") : undefined}
             loadingTestID="message.imageLightboxLoadingBar"
           >
-            {activeIsVideo ? (
-              <VideoDownloadButton key={activeImage?.key}
-                source={activeVideoSource}
-                mimeType={activeMimeType}
-                render={({ busy, progress, disabled, download }) => (
-                  <PreviewIconButton
-                    icon={Download}
-                    systemImage="arrow.down.to.line"
-                    label={t("message.richAnswer.downloadVideo")}
-                    title={busy ? progress || t("message.renderer.loading") : t("message.richAnswer.downloadVideo")}
-                    disabled={disabled}
-                    onPress={() => { void download(); }}
-                    testID="message.videoDownload"
-                  />
-                )}
-              />
-                ) : null}
                 {isAnnotating ? (
               <>
                 <PreviewIconButton
@@ -964,7 +1138,16 @@ export const ImageLightbox = memo(function ImageLightbox({
                     onPress={handleSubmitAnnotation}
                     disabled={!directSubmitEnabled || annotationSubmitting} />
                 ) : null}
-                {shareVisible ? (
+                {activeNaturalSize && activeActionsReady && (zoomed || activeNaturalSize.width > width || activeNaturalSize.height > height) ? (
+                  <PreviewIconButton
+                    testID="message.imageLightboxZoom"
+                    icon={Maximize}
+                    label={t(zoomed ? "message.attachmentPreview.reset" : "message.attachmentPreview.actualSize")}
+                    systemImage={zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"}
+                    onPress={() => requestZoom(zoomed ? "fit" : "actual")}
+                  />
+                ) : null}
+                {shareVisible && !shareInHeader ? (
                   <PreviewIconButton
                     testID="message.imageLightboxShareButton"
                     label={t("message.attachmentPreview.share")}
@@ -979,7 +1162,21 @@ export const ImageLightbox = memo(function ImageLightbox({
         </PreviewFooter>
         ) : null}
       </GestureHandlerRootView>
-    </Modal>
+    </PreviewNavigationContext.Provider>
+  );
+  if (embedded) return content;
+  return (
+    <NativePreviewModal
+      animationType="fade"
+      onRequestClose={handleRequestClose}
+      statusBarTranslucent
+      supportedOrientations={['portrait', 'landscape']}
+      transparent
+      visible
+    >
+      {Platform.OS === 'android' ? <StatusBar hidden /> : null}
+      <SafeAreaProvider>{content}</SafeAreaProvider>
+    </NativePreviewModal>
   );
 });
 
@@ -999,6 +1196,7 @@ const LightboxPage = memo(function LightboxPage({
   naturalSize,
   onChromeBusy,
   onDrawPoint,
+  imageOpen,
   onImageError,
   onImageLoaded,
   onNaturalSize,
@@ -1034,6 +1232,7 @@ const LightboxPage = memo(function LightboxPage({
     scale: number,
     gestureSucceeded?: boolean,
   ) => void;
+  imageOpen?: MessageImageOpen;
   onImageError?: (image: MobileMessageGalleryImage) => void;
   onImageLoaded(image: MobileMessageGalleryImage, media?: MobileResolvedRemoteMedia): void;
   onNaturalSize(imageKey: string, size: { width: number; height: number }): void;
@@ -1114,9 +1313,7 @@ const LightboxPage = memo(function LightboxPage({
     }
   };
 
-  const reportZoomed = useCallback((value: boolean) => {
-    onZoomChange(value);
-  }, [onZoomChange]);
+  const reportZoomed = useStableCallback(onZoomChange);
 
   const springToTransform = useCallback((target: { scale: number; x: number; y: number }) => {
     'worklet';
@@ -1525,23 +1722,6 @@ const LightboxPage = memo(function LightboxPage({
         dragY.value = 0;
         dismissY.value = 0;
         doubleTapBusy.value = 1;
-        const clearDoubleTapBusy = (finished?: boolean) => {
-          'worklet';
-          if (!finished || !doubleTapBusy.value) return;
-          doubleTapBusy.value = 0;
-          translateX.value = savedTranslateX.value;
-          translateY.value = savedTranslateY.value;
-          runOnJS(reportZoomed)(isLightboxZoomed(savedScale.value));
-        };
-        if (!isLightboxZoomed(next)) {
-          savedScale.value = 1;
-          savedTranslateX.value = 0;
-          savedTranslateY.value = 0;
-          scale.value = withTiming(1);
-          translateX.value = withTiming(0);
-          translateY.value = withTiming(0, undefined, clearDoubleTapBusy);
-          return;
-        }
         const tx = clampLightboxTranslation(
           lightboxDoubleTapTranslate(event.x, width, next),
           width,
@@ -1557,10 +1737,17 @@ const LightboxPage = memo(function LightboxPage({
         savedScale.value = next;
         savedTranslateX.value = tx;
         savedTranslateY.value = ty;
-        runOnJS(reportZoomed)(true);
-        scale.value = withTiming(next);
+        if (isLightboxZoomed(next)) runOnJS(reportZoomed)(true);
         translateX.value = withTiming(tx);
-        translateY.value = withTiming(ty, undefined, clearDoubleTapBusy);
+        translateY.value = withTiming(ty);
+        scale.value = withTiming(next, undefined, (finished) => {
+          'worklet';
+          if (!finished || !doubleTapBusy.value) return;
+          doubleTapBusy.value = 0;
+          if (savedTranslateX.value !== tx) translateX.value = savedTranslateX.value;
+          if (savedTranslateY.value !== ty) translateY.value = savedTranslateY.value;
+          runOnJS(reportZoomed)(isLightboxZoomed(next));
+        });
       });
 
     const singleTap = Gesture.Tap()
@@ -1667,44 +1854,49 @@ const LightboxPage = memo(function LightboxPage({
       {!pageFailed ? (
         <GestureDetector gesture={gesture}>
           <Animated.View collapsable={false} style={styles.pageFill}>
-            {layers.showPreview && previewUri ? (
-              <AnimatedImage
-                onError={() => setFailedPreviewUri(previewUri)}
-                onLoad={(event) => {
-                  const source = event.source;
-                  if (source && source.width > 0 && source.height > 0) {
-                    setPreviewSize({ uri: previewUri, width: source.width, height: source.height });
-                  }
-                }}
-                contentFit="contain"
-                recyclingKey={previewUri}
-                source={{ uri: previewUri }}
-                style={[styles.pagePreviewLayer, imageStyle]}
-                testID="message.imageLightboxPreviewLayer"
-              />
-            ) : null}
-            {uri && !fullFailed ? (
-              <AnimatedImage
-              onError={() => {
-                setFailedFullUri(uri);
-                setFailedFullMedia(resolveState?.media);
-                setLoadedUri(null);
-                if (onImageError && retryable) onImageError(image);
-              }}
-              onLoad={(event) => {
-                setLoadedUri(uri);
-                onImageLoaded(image, resolveState?.status === 'ready' ? resolveState.media : undefined);
-                const source = event.source;
-                if (source && source.width > 0 && source.height > 0) {
-                  onNaturalSize(image.key, { width: source.width, height: source.height });
-                }
-              }}
-              contentFit="contain"
-              recyclingKey={uri}
-              source={{ uri }}
-              style={[styles.pageFill, imageStyle]}
-            />
-            ) : null}
+            <Animated.View style={[styles.pageFill, imageStyle]} testID="message.imageLightboxTransformLayer">
+              {layers.showPreview && previewUri ? (
+                <Image
+                  onDisplay={() => imageOpen?.record('preview')}
+                  onError={() => setFailedPreviewUri(previewUri)}
+                  onLoad={(event) => {
+                    const source = event.source;
+                    if (source && source.width > 0 && source.height > 0) {
+                      setPreviewSize({ uri: previewUri, width: source.width, height: source.height });
+                    }
+                  }}
+                  contentFit="contain"
+                  recyclingKey={previewUri}
+                  source={{ uri: previewUri }}
+                  style={styles.pagePreviewLayer}
+                  testID="message.imageLightboxPreviewLayer"
+                />
+              ) : null}
+              {uri && !fullFailed ? (
+                <Image
+                  onDisplay={() => imageOpen?.record('full')}
+                  onError={() => {
+                    imageOpen?.record('failed');
+                    setFailedFullUri(uri);
+                    setFailedFullMedia(resolveState?.media);
+                    setLoadedUri(null);
+                    if (onImageError && retryable) onImageError(image);
+                  }}
+                  onLoad={(event) => {
+                    setLoadedUri(uri);
+                    onImageLoaded(image, resolveState?.status === 'ready' ? resolveState.media : undefined);
+                    const source = event.source;
+                    if (source && source.width > 0 && source.height > 0) {
+                      onNaturalSize(image.key, { width: source.width, height: source.height });
+                    }
+                  }}
+                  contentFit="contain"
+                  recyclingKey={uri}
+                  source={{ uri }}
+                  style={styles.pageFill}
+                />
+              ) : null}
+            </Animated.View>
             {layers.showSpinner ? (
               <View pointerEvents="none" style={styles.pageSpinnerLayer}>
                 <ActivityIndicator color={colors.textSecondary}
@@ -1814,14 +2006,25 @@ const LightboxPage = memo(function LightboxPage({
   );
 });
 
+function videoFailureKey(state: PageResolveState | null) {
+  if (state?.status !== 'error') return 'files.presentation.preview.failure.default';
+  const key = mediaLoadFailureKey(state.error);
+  if (key === 'message.lightbox.sourceMissing') return 'files.presentation.preview.failure.notFound';
+  return key === 'message.lightbox.loadFailed' ? 'deviceLink.remoteError.mediaFetchFailed' : key;
+}
+
 const LightboxVideoPage = memo(function LightboxVideoPage({
   active,
+  timing,
   height,
   image,
   insetBottom,
   insetTop,
+  onPlayOriginal,
   onRetry,
+  onSlowStart,
   onSourceUnavailable,
+  onControlsVisible,
   onToggleChrome,
   previewUri,
   resolveState,
@@ -1834,7 +2037,11 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
   image: MobileMessageGalleryImage;
   insetBottom: number;
   insetTop: number;
+  onPlayOriginal(image: MobileMessageGalleryImage): void;
   onRetry(image: MobileMessageGalleryImage): void;
+  onSlowStart(image: MobileMessageGalleryImage, slow: SlowVideoStart): void;
+  timing?: MessageImageOpen;
+  onControlsVisible(visible: boolean): void;
   onSourceUnavailable(image: MobileMessageGalleryImage, source: MobileResolvedRemoteMedia, error: unknown): void;
   onToggleChrome(): void;
   previewUri: string | null;
@@ -1876,9 +2083,11 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
       }
     }
   }, [active, protectLocalFile, retainSource, uri]);
+  const smallerVideo = !!resolveState?.media?.playbackPreview;
   const handleNativeError = useCallback(() => {
-    if (uri) setNativeFailedUri(uri);
-  }, [uri]);
+    if (smallerVideo) onPlayOriginal(image);
+    else if (uri) setNativeFailedUri(uri);
+  }, [image, onPlayOriginal, smallerVideo, uri]);
   const handleWebStatus = useCallback((status: MobileMediaPlayerStatus) => {
     if (status.state === 'error' && uri) setWebFailedUri(uri);
   }, [uri]);
@@ -1893,7 +2102,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
     body = (
       <Pressable accessible={false} onPress={onToggleChrome} style={[styles.pageFill, styles.pageCenter]}>
         <Text style={styles.stateText}>
-          {t(mediaLoadFailureKey(resolveState?.status === 'error' ? resolveState.error : undefined))}
+          {t(videoFailureKey(resolveState))}
         </Text>
         {retryable || playbackFailed ? (
           <Pressable
@@ -1925,6 +2134,12 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
       />
     ) : (
       <NativeVideoPlayer
+        key={uri}
+        timing={timing}
+        style={StyleSheet.absoluteFill}
+        preview={{ onControlsVisible }}
+        autoPlay={resolveState?.autoPlay}
+        onSlowStart={(slow) => onSlowStart(image, slow)}
         onError={handleNativeError}
         testID="message.imageLightboxVideoPlayer"
         url={uri}
@@ -1957,13 +2172,20 @@ const absoluteFill = { bottom: 0, left: 0, position: 'absolute', right: 0, top: 
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
   root: { flex: 1 },
+  hidden: { opacity: 0 },
   backdrop: { backgroundColor: colors.surface, ...absoluteFill },
   pageFill: { flex: 1, height: '100%', width: '100%' },
   pageCenter: { alignItems: 'center', gap: 16, justifyContent: 'center' },
   pagePreviewLayer: { ...absoluteFill },
   pageSpinnerLayer: { ...absoluteFill, alignItems: 'center', justifyContent: 'center' },
   originalNotice: { position: 'absolute' },
-    stateText: { color: colors.textSecondary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },
+  stateText: {
+    color: colors.textSecondary,
+    fontSize: typeScale.bodySmall,
+    lineHeight: lineHeight.bodySmall,
+    paddingHorizontal: spacing.xl,
+    textAlign: 'center',
+  },
   retryButton: {
     borderColor: colors.border,
     borderRadius: radius.pill,

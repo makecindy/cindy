@@ -23,6 +23,7 @@ import {
   patchMessageAgentMetaWithResultRow,
   findVisibleToolUseMessageByAliasesRow,
 } from "../../../desktop/src/main/localDb/messageMutations.js";
+import { cancelPendingAsyncAskUserByRequestId } from "../../../desktop/src/main/localDb/staleAsyncAskUserReconcile.js";
 import { createLogger } from "../../../desktop/src/main/logger.js";
 import {
   reconcileCorrectedMessagePrRefs,
@@ -172,6 +173,20 @@ export function createHostEventPersistence(deps: {
         await reconcileUpdatedToolResultCards(row);
       return message;
     },
+    async reconcilePendingAsyncQuestionInDb(sessionId, requestId, acceptedAt) {
+      const owner = deps.getOwner?.();
+      const client = owner?.client ?? getDbClient();
+      const isCurrent = () =>
+        deps.isCurrent() && (!deps.getOwner || deps.getOwner() === owner);
+      if (!isCurrent()) return [];
+      const rows = await cancelPendingAsyncAskUserByRequestId(
+        client,
+        sessionId,
+        requestId,
+        acceptedAt,
+      );
+      return rows.map((row) => messageToCamel(row));
+    },
     async discardPersistedAssistantMessage(sessionId, clientId, current) {
       const owner = deps.getOwner?.();
       const client = owner?.client ?? getDbClient();
@@ -217,8 +232,8 @@ export function createHostEventPersistence(deps: {
     },
     findVisibleToolUseMessageByAliases: (id, aliases) =>
       findVisibleToolUseMessageByAliasesRow(getDbClient(), id, aliases),
-    patchMessageAgentMetaWithResult: (id, clientId, patch) =>
-      patchMessageAgentMetaWithResultRow(getDbClient(), id, clientId, patch),
+    patchMessageAgentMetaWithResult: (id, clientId, patch, guard) =>
+      patchMessageAgentMetaWithResultRow(getDbClient(), id, clientId, patch, guard),
     async broadcastMessageAgentMetaUpdate(sessionId, clientId, scope) {
       const [row] = await getDbClient()
         .drizzle.select()

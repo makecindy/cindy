@@ -3,12 +3,21 @@ import { KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, View } f
 import { Text } from '@/components/AppText';
 import { useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
+import { useNativeSheetPresentation } from './nativeModalPresentation';
 
 export function SharedTaskAdmissionDialog({ title, onClose, onShow, children }: {
   title: string; onClose(): void; onShow?(): void; children: ReactNode;
 }) {
   const styles = useThemedStyles(makeStyles);
-  return <Modal transparent visible animationType="fade" onRequestClose={onClose} onShow={onShow}>
+  const presentation = useNativeSheetPresentation({
+    kind: 'sheet-modal',
+    name: 'shared-task-admission',
+    visible: true,
+    awaitDismiss: Platform.OS === 'ios',
+  });
+  return <Modal transparent visible animationType="fade" onRequestClose={onClose}
+    onShow={() => { presentation.markShown(); onShow?.(); }}
+    onDismiss={Platform.OS === 'ios' ? presentation.markDismissed : undefined}>
     <KeyboardAvoidingView style={styles.backdrop} enabled={Platform.OS === 'ios'} behavior="padding">
       <View style={styles.card} accessibilityViewIsModal testID="sharedTask.admissionDialog">
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content} bounces={false}>

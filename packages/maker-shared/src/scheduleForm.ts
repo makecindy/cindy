@@ -21,6 +21,7 @@ export const MOBILE_SCHEDULE_EFFORT_VALUES = [
   'xhigh',
   'max',
   'ultra',
+  'persistent',
 ] as const;
 
 export const SUPPORTED_INTERVAL_MINUTES = [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30] as const;
@@ -118,7 +119,18 @@ export function localizeTemplateParamValidation(
 }
 
 const DEFAULT_CRON = '0 9 * * *';
-const DEFAULT_TIMEZONE = 'Asia/Shanghai';
+
+export function resolveSystemTimezone(): string {
+  try {
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (typeof timeZone === 'string' && timeZone.trim()) {
+      return timeZone.trim();
+    }
+  } catch {
+    return 'UTC';
+  }
+  return 'UTC';
+}
 
 function deadlineTimestamp(value: number | string | null | undefined): number | undefined {
   if (value == null) return undefined;
@@ -156,7 +168,7 @@ export function createMobileScheduleDraft(
       executionMode: 'agent',
       runMode: 'recurring',
       cronExpr: DEFAULT_CRON,
-      timezone: DEFAULT_TIMEZONE,
+      timezone: resolveSystemTimezone(),
       intervalMinutes: '',
       agentKind: 'claude-code',
       model: '',
@@ -181,7 +193,7 @@ export function createMobileScheduleDraft(
     executionMode: schedule.executionMode ?? 'agent',
     runMode: schedule.manual ? 'manual' : 'recurring',
     cronExpr: schedule.cronExpr?.trim() || DEFAULT_CRON,
-    timezone: schedule.timezone?.trim() || DEFAULT_TIMEZONE,
+    timezone: schedule.timezone?.trim() || resolveSystemTimezone(),
     intervalMinutes: intervalMsToSupportedMinutes(schedule.intervalMs),
     ...(typeof schedule.intervalMs === 'number' ? { sourceIntervalMs: schedule.intervalMs } : {}),
     agentKind: schedule.modelAgentKind ?? schedule.agentKind ?? 'claude-code',

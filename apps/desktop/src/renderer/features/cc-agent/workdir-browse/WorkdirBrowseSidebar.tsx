@@ -36,6 +36,7 @@ import {
   removeTab as storeRemoveTab,
   renameTabPrefix as storeRenameTabPrefix,
 } from './lib/openTabsStore';
+import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import {
   hasSwitchableDocModeProject,
   shouldIgnoreDocModeProjectSwitch,
@@ -72,6 +73,7 @@ export interface WorkdirBrowseSidebarProps {
   displayName: string;
   projectKey: string | null;
   switchProjects: readonly DocModeSwitchProject[];
+  projectKeyScope?: ProjectKeyComparisonScope;
 }
 
 export function WorkdirBrowseSidebar({
@@ -82,6 +84,7 @@ export function WorkdirBrowseSidebar({
   displayName,
   projectKey,
   switchProjects,
+  projectKeyScope = '',
 }: WorkdirBrowseSidebarProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -178,6 +181,7 @@ export function WorkdirBrowseSidebar({
     switchProjects,
     projectKey,
     sessionId,
+    projectKeyScope,
   );
 
   const handleBack = useCallback(async () => {
@@ -187,11 +191,11 @@ export function WorkdirBrowseSidebar({
 
   const handleSwitchProject = useCallback(
     async (project: DocModeSwitchProject) => {
-      if (shouldIgnoreDocModeProjectSwitch(project, projectKey, sessionId)) return;
+      if (shouldIgnoreDocModeProjectSwitch(project, projectKey, sessionId, projectKeyScope)) return;
       if (!(await confirmSwitchAway(currentSelectedFile, null))) return;
       navigate(`/cc-agent/files/${project.sessionId}`, { replace: true });
     },
-    [confirmSwitchAway, currentSelectedFile, navigate, projectKey, sessionId],
+    [confirmSwitchAway, currentSelectedFile, navigate, projectKey, projectKeyScope, sessionId],
   );
 
   const handleSelectFile = useCallback(
@@ -551,7 +555,7 @@ export function WorkdirBrowseSidebar({
               className="min-w-[180px] max-w-[260px]"
             >
               {switchProjects.map((project) => {
-                const active = project.projectKey === projectKey;
+                const active = shouldIgnoreDocModeProjectSwitch(project, projectKey, '', projectKeyScope);
                 return (
                   <DropdownMenuItem
                     key={project.projectKey}
@@ -635,7 +639,6 @@ export function WorkdirBrowseSidebar({
             status={search.status}
             errorMessage={search.errorMessage}
             errorCode={search.errorCode}
-            maxMatches={SEARCH_MAX_MATCHES}
             onOpenMatch={handleOpenMatch}
           />
         </div>

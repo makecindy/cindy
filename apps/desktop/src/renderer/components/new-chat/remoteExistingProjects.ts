@@ -40,8 +40,16 @@ export function recentProjectsSnapshot(deviceId: string): RecentProjectsSnapshot
   const epoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
   let entry = devices.get(deviceId);
   if (!entry || entry.epoch !== epoch) {
-    entry = { epoch, revision: 0 };
+    const seeded = remoteProjectsStore.getRecentWorkdirs().get(deviceId);
+    entry = {
+      epoch,
+      revision: 0,
+      ...(seeded ? { rows: recentWorkdirsToProjects(seeded) } : {}),
+    };
     devices.set(deviceId, entry);
+  } else if (!entry.rows && entry.revision === 0) {
+    const seeded = remoteProjectsStore.getRecentWorkdirs().get(deviceId);
+    if (seeded) entry.rows = recentWorkdirsToProjects(seeded);
   }
   return entry;
 }
@@ -64,8 +72,8 @@ export function sshExistingProjects(
   for (const s of sessions) {
     if (s.remoteHostId !== hostId) continue;
     if (s.workspaceKind !== 'project') continue;
-    const dir = s.workingDir?.trim();
-    if (!dir || seen.has(dir)) continue;
+    const dir = s.workingDir;
+    if (!dir?.trim() || seen.has(dir)) continue;
     seen.add(dir);
     dirs.push(dir);
   }

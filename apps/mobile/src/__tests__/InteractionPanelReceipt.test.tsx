@@ -4,17 +4,20 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import {
+  PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE,
   PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
   classifyAskUserCard,
 } from '@cindy/maker-shared/interaction';
 import { AuthorizationMessageCard } from '@/session/AuthorizationMessageCard';
+import { OwnedSharedTasksContext } from '@/session/ownedSharedTasks';
+import { indexOwnedSharedHomeSessions } from '@/session/sharedHomeGroup';
 import { AskUserHistoryCard } from '@/session/AskUserHistoryCard';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { InteractionPanel, PluginSetupMessageContent } from '@/session/InteractionPanel';
 import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
 import { remoteSessionStore, useSessionPendingInteractions } from '@/session/remoteSessionStore';
-import { clearAllInteractionDrafts, readAskUserDraft, readPlanReviewDraft } from '@/session/interactionDraftStore';
+import { clearAllInteractionDrafts, readAskUserDraft, readPlanReviewDraft, readPluginPublishDraft, savePluginPublishDraft } from '@/session/interactionDraftStore';
 import { forwardNavigationLock } from '@/utils/navigationLock';
 import { ChatFilePathContext, type ChatFilePathContextValue } from '@/session/chatFilePathContext';
 import { QuestionReferenceText } from '@/session/QuestionReferenceText';
@@ -32,6 +35,12 @@ vi.mock('@/session/MessageRenderer', () => ({ MarkdownBody: ({ text }: { text: s
 
 const voiceStarter = vi.hoisted(() => ({ start: vi.fn() }));
 const theme = vi.hoisted(() => ({ mode: 'light' as 'light' | 'dark' }));
+const publishDirectory = vi.hoisted(() => vi.fn());
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ apiFetch: publishDirectory }) }));
+vi.mock('@/session/SheetModal', () => ({
+  SheetModal: ({ visible, children, keyboardAvoidingBehavior }: { visible: boolean; children: ReactNode; keyboardAvoidingBehavior?: string }) =>
+    visible ? <div data-keyboard-behavior={keyboardAvoidingBehavior}>{children}</div> : null,
+}));
 vi.mock('@/session/askCardVoiceStart', () => ({ startAskCardDictation: voiceStarter.start }));
 
 const evidence = vi.hoisted(() => ({ openURL: vi.fn(), keyboardDismiss: vi.fn() }));
@@ -67,12 +76,14 @@ vi.mock('react-native', async () => {
     children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityState?: { busy?: boolean }; accessibilityLabel?: string;
     accessibilityElementsHidden?: boolean; importantForAccessibility?: string; style?: unknown;
   }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel,
+    'data-native-style-pressed': typeof style === 'function' ? JSON.stringify(style({ pressed: true })) : undefined,
+    'data-native-style-released': typeof style === 'function' ? JSON.stringify(style({ pressed: false })) : undefined,
     'aria-hidden': accessibilityElementsHidden, 'data-important-for-accessibility': importantForAccessibility }, children);
   const Text = ({ children, onTextLayout, onPress, onLongPress, testID }: { children?: ReactNode; onTextLayout?: (event: { nativeEvent: { lines: unknown[] } }) => void; onPress?: () => void; onLongPress?: () => void; testID?: string }) => {
     if (onTextLayout) textLayouts.set(String(children), onTextLayout);
     return createElement('span', { onClick: onPress, onContextMenu: onLongPress, 'data-testid': testID }, children);
   };
-  return { View: view('div'), Text, Pressable: view('button'), Linking: { openURL: evidence.openURL },
+  return { Platform: { OS: 'ios' }, View: view('div'), Text, Pressable: view('button'), Linking: { openURL: evidence.openURL },
     Keyboard: { dismiss: evidence.keyboardDismiss },
     ScrollView: view('div'), Image: () => null, ActivityIndicator: () => null,
     useWindowDimensions: () => window,
@@ -747,7 +758,21 @@ it('reviews and submits feedback on mobile, retaining edits after a failed recei
   await click('interaction.panel.collapsedBar');
   expect(host.querySelector('[data-testid="interaction.issue.title"]')).toBeNull();
   expect(resolveInteraction).not.toHaveBeenCalled();
+  const issueStyle = (id: string, pressed: boolean) => {
+    const attribute = host.querySelector(`[data-testid="${id}"]`)!.getAttribute(pressed ? 'data-native-style-pressed' : 'data-native-style-released')!;
+    return Object.assign({}, ...[JSON.parse(attribute)].flat(Infinity));
+  };
+  const expectPressedFeedback = (...ids: string[]) => {
+    for (const id of ids) {
+      const released = issueStyle(id, false);
+      expect.soft(released, id).not.toHaveProperty('opacity');
+      expect.soft(issueStyle(id, true), id).toEqual({ ...released, opacity: 0.75 });
+    }
+  };
+  expectPressedFeedback('interaction.issue.submit', 'interaction.issue.cancel', 'interaction.issue.edit', 'interaction.panel.collapseButton',
+    'interaction.issue.identity', 'interaction.issue.environment');
   await click('interaction.issue.edit');
+  expectPressedFeedback('interaction.issue.bug', 'interaction.issue.feature', 'interaction.issue.done');
   await click('interaction.issue.feature');
   await type('interaction.issue.title', 'Edited bug');
   await type('interaction.issue.body', 'Edited steps');
@@ -760,6 +785,7 @@ it('reviews and submits feedback on mobile, retaining edits after a failed recei
     publicName: 'Reporter', uiLanguage: 'en' });
   expect(host.textContent).toContain('Edited steps');
   await click('interaction.issue.identity');
+  expectPressedFeedback('interaction.issue.platform', 'interaction.issue.github-user', 'interaction.issue.anonymous');
   await click('interaction.issue.github-user');
   resolveInteraction.mockResolvedValueOnce({ accepted: true });
   await click('interaction.issue.submit');
@@ -831,6 +857,89 @@ it('keeps multiple selections and the free answer when moving back, remounting, 
   expect(readAskUserDraft(requestId)).toBeNull();
 });
 
+it.each([
+  ['async', 'option-first'],
+  ['async', 'supplement-first'],
+  ['blocking', 'option-first'],
+  ['blocking', 'supplement-first'],
+] as const)('submits a %s single-select option with a supplement (%s)', async (delivery, order) => {
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'ask_user_question', requestId, ...(delivery === 'async' ? { delivery: 'async' } : {}),
+    questions: [{ id: 'color', question: 'Color?', options: [{ label: 'Blue' }] }],
+  } }]);
+  resolveInteraction.mockResolvedValueOnce({ accepted: true });
+  await act(async () => root.render(<Harness />));
+
+  if (order === 'option-first') await click('interaction.ask.option.1');
+  await click('interaction.ask.showCustomButton');
+  await type('interaction.ask.customInput', 'A lighter shade');
+  if (order === 'supplement-first') await click('interaction.ask.option.1');
+
+  expect(host.querySelector('[data-testid="interaction.ask.radio.checked"]')).not.toBeNull();
+  expect(host.querySelector<HTMLInputElement>('[data-testid="interaction.ask.customInput"]')?.value).toBe('A lighter shade');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    kind: 'ask_user_question', answers: { color: '["Blue","A lighter shade"]' },
+  });
+});
+
+it.each(['async', 'blocking'] as const)('restores a %s single-select draft after changing questions and lets the user deselect before submitting', async (delivery) => {
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'ask_user_question', requestId, ...(delivery === 'async' ? { delivery: 'async' } : {}), questions: [
+      { id: 'color', question: 'Color?', options: [{ label: 'Blue' }] },
+      { id: 'shape', question: 'Shape?' },
+    ],
+  } }]);
+  resolveInteraction.mockResolvedValueOnce({ accepted: true });
+  await act(async () => root.render(<Harness companion />));
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.showCustomButton');
+  await type('interaction.ask.customInput', 'A lighter shade');
+  await click('interaction.ask.step.1');
+  expect(readAskUserDraft(requestId)?.answers.color).toBe('["Blue","A lighter shade"]');
+  await type('interaction.ask.textInput', 'Circle');
+  await act(async () => root.render(null));
+  await act(async () => root.render(<Harness companion />));
+  await click('interaction.ask.previousButton');
+
+  expect(host.querySelector('[data-testid="interaction.ask.radio.checked"]')).not.toBeNull();
+  expect(host.querySelector<HTMLInputElement>('[data-testid="interaction.ask.customInput"]')?.value).toBe('A lighter shade');
+  await click('interaction.ask.option.1');
+  expect(host.querySelector('[data-testid="interaction.ask.radio.checked"]')).toBeNull();
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    kind: 'ask_user_question', answers: { color: 'A lighter shade', shape: 'Circle' },
+  });
+});
+
+it.each(['constrained-blocking', 'constrained-async'] as const)('keeps single-select options and custom text mutually exclusive (%s)', async (mode) => {
+  const isAsync = mode === 'constrained-async';
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'ask_user_question', requestId, ...(isAsync ? { delivery: 'async' } : {}),
+    questions: [{
+      id: 'color', question: 'Color?', options: [{ label: 'Blue' }],
+      answerConstraints: { required: true },
+    }],
+  } }]);
+  resolveInteraction.mockResolvedValueOnce({ accepted: true });
+  await act(async () => root.render(<Harness />));
+  await click('interaction.ask.option.1');
+  expect(host.querySelector('[data-testid="interaction.ask.radio.checked"]')).not.toBeNull();
+  await click('interaction.ask.showCustomButton');
+  expect(host.querySelector('[data-testid="interaction.ask.radio.checked"]')).toBeNull();
+  await type('interaction.ask.customInput', 'A lighter shade');
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.option.1');
+  expect(host.querySelector('[data-testid="interaction.ask.customInput"]')).toBeNull();
+  expect(host.querySelector('[data-testid="interaction.ask.radio.checked"]')).not.toBeNull();
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    kind: 'ask_user_question', answers: { color: 'Blue' },
+  });
+});
+
 it('reads recommended options without markers and keeps original labels through touch, voice and submission', async () => {
   const single = ' Blue（推荐） ';
   const first = 'Fast (Recommended)';
@@ -861,6 +970,32 @@ it('reads recommended options without markers and keeps original labels through 
     expect(resolveInteraction).not.toHaveBeenCalled();
     await say(second);
     expect(resolveInteraction.mock.calls[0]?.[1]).toMatchObject({ answers: { one: single, two: JSON.stringify([first, second]) } });
+  } finally {
+    await act(async () => mobileVoiceCallStore.reset());
+  }
+});
+
+it('merges prefilled custom supplement when speaking a single-select option during a voice call', async () => {
+  const single = 'Blue (Recommended)';
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'ask_user_question', requestId, questions: [
+      { id: 'one', question: 'Color?', options: [{ label: single }, { label: 'Green' }] },
+    ],
+  } }]);
+  mobileVoiceCallStore.setTargetAndSnapshot(
+    { deviceId: 'd1', sessionId: 's1', deviceName: 'Desktop', botId: 'bot', botName: 'Bot' },
+    { ...mobileVoiceCallStore.getState().snapshot, phase: 'listening' },
+  );
+  try {
+    resolveInteraction.mockResolvedValue({ accepted: true });
+    await act(async () => root.render(<Harness />));
+    await click('interaction.ask.showCustomButton');
+    await type('interaction.ask.customInput', '  attach comment link  ');
+    const say = (text: string) => act(async () => { mobileVoiceCallStore.getQuestionTarget('d1', 's1')!.receive(text); });
+    await say('Blue');
+    expect(resolveInteraction.mock.calls[0]?.[1]).toMatchObject({
+      answers: { one: JSON.stringify([single, 'attach comment link']) },
+    });
   } finally {
     await act(async () => mobileVoiceCallStore.reset());
   }
@@ -1241,6 +1376,31 @@ it('companion permission shows the whole input when no single field leads, never
   } }]);
   await act(async () => root.render(<Harness companion />));
   expect(host.textContent).toContain(tail);
+});
+
+it.each([false, true])('serializes the permission input once per request while the card re-renders (companion: %s)', async (companion) => {
+  const input = { file_path: 'a.ts', content: 'x'.repeat(200_000) + 'first-tail' };
+  const replaced = { file_path: 'a.ts', content: 'y'.repeat(200_000) + 'second-tail' };
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'permission', requestId: 'perm-evidence-once', toolName: 'Write', input,
+  } }]);
+  const stringify = vi.spyOn(JSON, 'stringify');
+  const serializations = (value: unknown) => stringify.mock.calls.filter(([argument]) => argument === value).length;
+  try {
+    await act(async () => root.render(<Harness companion={companion} />));
+    for (let render = 0; render < 3; render += 1) await act(async () => root.render(<Harness companion={companion} />));
+    expect(serializations(input), 'JSON.stringify calls on the permission input').toBe(1);
+    await act(async () => remoteSessionStore.setPendingInteractions('s1', [{ request: {
+      kind: 'permission', requestId: 'perm-evidence-once', toolName: 'Write', input: replaced,
+    } }]));
+    expect(serializations(replaced), 'JSON.stringify calls on the replaced input').toBe(1);
+    if (companion) {
+      await click('interaction.permission.detailsButton');
+      expect(host.textContent?.includes('second-tail'), 'details show the replaced input').toBe(true);
+    }
+  } finally {
+    stringify.mockRestore();
+  }
 });
 
 it('stacks teammate card buttons one per row once any label would wrap at equal width', async () => {
@@ -1829,6 +1989,44 @@ it('renders compact step badges for unlabeled questions and inlines follow-up to
   expect(firstItem?.querySelector('[data-testid="message.askUserCard.followUpToggle"]')).not.toBeNull();
 });
 
+it('shows the saved answer without a host badge in a personal session', async () => {
+  const classification = classifyAskUserCard({
+    status: 'answered', questions: [{ id: 'q', question: 'Continue?' }],
+    answers: { q: 'Yes' }, answeredBy: { kind: 'owner' },
+  });
+  await act(async () => root.render(<AskUserHistoryCard sessionId="s1" deviceId="desktop" classification={classification} />));
+  expect(host.textContent).toContain('Yes');
+  expect(host.querySelector('[data-testid="message.askUserCard.collaboratorBadge"]')).toBeNull();
+});
+
+it('tracks the specific shared task on the host and guest while retaining collaborator names', async () => {
+  const task = { sessionId: 's1', hostDeviceId: 'desktop', ownerAccountId: 'me',
+    sharedTaskId: 'share', title: 'Hosted', revision: 1 };
+  const renderCard = async (deviceId: string, tasks: typeof task[], member = false) => {
+    await act(async () => root.render(
+      <OwnedSharedTasksContext.Provider value={{ tasks, sessions: indexOwnedSharedHomeSessions(tasks) }}>
+        <AskUserHistoryCard
+          sessionId="s1"
+          deviceId={deviceId}
+          classification={classifyAskUserCard({
+            status: 'answered', questions: [{ id: 'q', question: 'Continue?' }], answers: { q: 'Yes' },
+            answeredBy: member ? { kind: 'shared_member', displayName: 'Fico' } : { kind: 'owner' },
+          })}
+        />
+      </OwnedSharedTasksContext.Provider>,
+    ));
+    expect(host.textContent).toContain('Yes');
+    return host.querySelector('[data-testid="message.askUserCard.collaboratorBadge"]')?.textContent;
+  };
+  expect(await renderCard('desktop', [])).toBeUndefined();
+  expect(await renderCard('desktop', [task])).toBe('interaction.panel.answeredByOwner');
+  expect(await renderCard('other', [task])).toBeUndefined();
+  expect(await renderCard('desktop', [{ ...task, sessionId: 'other' }])).toBeUndefined();
+  expect(await renderCard(sharedTaskHostPeer('share', 'desktop'), [])).toBe('interaction.panel.answeredByOwner');
+  expect(await renderCard('desktop', [])).toBeUndefined();
+  expect(await renderCard('desktop', [], true)).toContain('interaction.panel.answeredByCollaboratorNamed');
+});
+
 it('requires two taps to trust a shared provider on mobile and hides the trust box for shared-task guests', async () => {
   const trustRequest = {
     request: {
@@ -1885,4 +2083,89 @@ it('requires two taps to trust a shared provider on mobile and hides the trust b
   });
   await act(async () => root.render(<Harness deviceId={sharedTaskHostPeer('shared', 'd1')} />));
   expect(host.querySelector('[data-testid="interaction.permission.trustShareBox"]')).toBeNull();
+});
+
+
+it('restores the chosen publish scope when the phone panel remounts and clears it after confirmation', async () => {
+  publishDirectory.mockResolvedValue({ departments: [
+    { id: 'art', name: 'Art', parentId: null }, { id: 'design', name: 'Design', parentId: 'art' },
+  ] });
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    requestId, kind: 'plugin_publish_confirm',
+    facts: { orgSlug: 'acme', orgName: 'Acme', ghostId: 'p4pr', name: 'P4PR', version: '1.0.6', sizeBytes: 512 },
+    audience: { kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'all' }, members: [], unresolved: [] },
+  } }]);
+  await import('@/session/PluginPublishConfirmCard');
+  await act(async () => root.render(<Harness />));
+  expect(host.querySelector('[data-keyboard-behavior="padding"]')).not.toBeNull();
+  const specify = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'interaction.pluginPublish.specified');
+  await act(async () => specify!.click());
+  const confirm = host.querySelector<HTMLButtonElement>('[data-testid="interaction.publish.confirm"]')!;
+  expect(confirm.disabled).toBe(true);
+  const child = () => Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'Design · Art')!;
+  await act(async () => child().click());
+  const department = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'Art');
+  expect(department).toBeDefined();
+  await act(async () => department!.click());
+  expect(child().disabled).toBe(true);
+  await act(async () => root.render(null));
+  await act(async () => root.render(<Harness />));
+  await click('interaction.publish.confirm');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    sessionId: 's1', kind: 'plugin_publish_confirm', confirmed: true, visibilityAudience: { type: 'matchAny', departmentIds: ['art'] },
+  });
+  expect(readPluginPublishDraft('s1', requestId)).toBeUndefined();
+});
+
+it('clears only the matching publish draft on desktop dismissal or an authoritative pending snapshot', () => {
+  const draft = { mode: 'matchAny' as const, departmentIds: [], members: [], emails: ['dev@example.test'], roles: [] };
+  savePluginPublishDraft('s1', 'settled', draft);
+  savePluginPublishDraft('s1', 'still-pending', draft);
+  savePluginPublishDraft('s2', 'other-task', draft);
+  remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'plugin_publish_confirm', requestId: 'still-pending' } }]);
+  expect(readPluginPublishDraft('s1', 'settled')).toBeUndefined();
+  expect(readPluginPublishDraft('s1', 'still-pending')).toEqual(draft);
+  remoteSessionStore.setPendingInteractions('s1', [], { changedDuringRead: key => key === 'request:still-pending' });
+  expect(readPluginPublishDraft('s1', 'still-pending')).toEqual(draft);
+  remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', { sessionId: 's1', requestId: 'still-pending', reason: 'resolved' });
+  expect(readPluginPublishDraft('s1', 'still-pending')).toBeUndefined();
+  expect(readPluginPublishDraft('s2', 'other-task')).toEqual(draft);
+});
+
+it('shows Forge plugin always-allow on owner mobile cards and hides it for shared guests', async () => {
+  const forgeUpdate = {
+    kind: 'permission',
+    requestId,
+    toolName: 'cindy.plugin.install',
+    input: { ghost_id: 'dev-tool', version: '1.1.0', operation: 'update', origin: 'forge' },
+    description: '从 1.0.0 更新到 1.1.0\n本次更新将新增：\n• 访问 api.dev.test',
+    metadata: { hostOwnedConfirmation: 'plugin_install' },
+    suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+  };
+  remoteSessionStore.setPendingInteractions('s1', [{ request: forgeUpdate }]);
+  await act(async () => root.render(<Harness />));
+  expect(host.querySelector('[data-testid="interaction.permission.alwaysAllowButton"]')).toBeNull();
+  await click('interaction.permission.allowOnceButton');
+  expect(host.querySelector('[data-testid="interaction.permission.alwaysAllowButton"]')).not.toBeNull();
+  resolveInteraction.mockResolvedValueOnce({ accepted: true });
+  await click('interaction.permission.alwaysAllowButton');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    kind: 'permission',
+    behavior: 'allow',
+    permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+  });
+
+  resolveInteraction.mockClear();
+  await act(async () => {
+    remoteSessionStore.setPendingInteractions('s1', [{
+      request: {
+        ...forgeUpdate,
+        requestId: 'req-forge-guest',
+        input: { ghost_id: 'dev-tool', version: '1.0.0', operation: 'install', origin: 'forge' },
+      },
+    }]);
+  });
+  await act(async () => root.render(<Harness deviceId={sharedTaskHostPeer('shared', 'd1')} />));
+  expect(host.querySelector('[data-testid="interaction.permission.alwaysAllowButton"]')).toBeNull();
 });

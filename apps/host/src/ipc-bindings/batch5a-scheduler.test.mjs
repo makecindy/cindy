@@ -351,7 +351,7 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     listProviders: async () => [],
     agents: () => [],
     bootstrapSession: unusable,
-    quietArchive: { lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: unusable },
+    quietArchive: { getLiveSession: () => undefined, lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: unusable },
     schedulerQueue: () => ({ isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: unusable }),
     logger: {},
     publish: event => { publishedEvents.push(event); },
@@ -380,6 +380,10 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     runtime,
     sqlite,
     profileDir,
+    restart: async () => {
+      await runtime.stop();
+      await runtime.start({ maker: {}, getDb: () => dbClient.drizzle });
+    },
     clearDbSnapshot: () => clearCurrentDbClient(dbClient),
     reinstallDbSnapshot: () => setCurrentDbClient(dbClient, OWNER),
     flipHoldAtCall: n => {
@@ -1179,6 +1183,35 @@ test('maker-schedule: production local create saves the Desktop form default thi
   assert.equal(production.countSchedules(), 1);
 });
 
+test('maker-schedule: the Host saves plugin event triggers and still refuses other event triggers', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const create = production.runtime.localWriteOperations['maker:schedule:create'];
+  const update = production.runtime.localWriteOperations['maker:schedule:update'];
+  const base = {
+    name: 'Plugin routine', prompt: 'Test only', executionMode: 'agent', kind: 'cron', cronExpr: '0 9 * * *',
+    timezone: 'UTC', expireAt: null, recurring: true, manual: true, agentKind: 'claude-code', workspaceKind: 'dialogue',
+    useWorktree: false, persistentSession: false, silentWhenIdle: false, preRunPlugin: null,
+    notify: { desktop: false, feishu: false, wecomGroup: false },
+  };
+  const source = { preset: 'plugin', sources: [{ plugin: 'public/tickets', events: ['ticket.created'] }] };
+  const created = await create({ ...base, webhookTrigger: { source, maxRuns: 3 } });
+  assert.deepEqual(created.webhookTrigger.source, source);
+  const capped = await update(created.id, { webhookTrigger: { maxRuns: 5 } });
+  assert.equal(capped.webhookTrigger.maxRuns, 5);
+  assert.deepEqual(capped.webhookTrigger.source, source);
+  await assert.rejects(create({ ...base, name: 'Generic webhook', webhookTrigger: {} }), /event triggers/);
+  await assert.rejects(update(created.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['acme/app'] } } }),
+    /event triggers/);
+  await assert.rejects(create({ ...base, name: 'PR follow-up', manual: false,
+    prTrigger: { url: 'https://github.com/acme/app/pull/1', change: 'any' } }), /event triggers/);
+  assert.equal(production.countSchedules(), 1);
+  assert.equal(production.runtime.capabilities().supportsSchedulePluginEventTrigger, true);
+  let started = 0;
+  production.runtime.onStarted(() => { started += 1; });
+  await production.restart();
+  assert.equal(started, 1);
+});
+
 test('maker-schedule: update restores opted-in clears and keeps prTrigger three-state', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createBatch5aHarness(t);
   const created = await h.invoke('maker:schedule:create', CREATE_INPUT);
@@ -1494,4 +1527,73 @@ test('maker-schedule: delete never clears unread history before its decision is 
   assert.deepEqual(unread(), { readAt: null }, 'a refused delete must not clear the unread badge');
   assert.equal(production.countSchedules(), 1);
   production.setHeld(false);
+});
+
+test('maker-schedule: remote run-now returns runId on durable acceptance while execution continues in background', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const localOps = production.runtime.localWriteOperations;
+  const remoteOps = production.runtime.operations;
+  const created = await localOps['maker:schedule:create']({
+    ...GUARDED_CREATE_INPUT, workingDir: production.profileDir, manual: true,
+  });
+
+  const scheduler = production.runtime.mcp.getScheduler();
+  const fireEntered = Promise.withResolvers();
+  const releaseFire = Promise.withResolvers();
+  const completed = Promise.withResolvers();
+  scheduler.once('completed', event => completed.resolve(event));
+  scheduler.runner = {
+    async fire() {
+      fireEntered.resolve();
+      await releaseFire.promise;
+      return { sessionId: '', resultText: 'remote-done' };
+    },
+  };
+
+  await assert.rejects(
+    () => remoteOps['maker:schedule:run-now']('missing-schedule'),
+    error => error.code === 'NOT_FOUND',
+  );
+
+  const accepted = await remoteOps['maker:schedule:run-now'](created.id);
+  assert.equal(typeof accepted.runId, 'string');
+  assert.deepEqual(runStatuses(production, created.id), ['running']);
+  assert.equal(await remoteOps['maker:schedule:get-inflight-count'](created.id), 1);
+
+  await fireEntered.promise;
+  releaseFire.resolve();
+  const finished = await completed.promise;
+  assert.equal(finished.runId, accepted.runId);
+  assert.deepEqual(runStatuses(production, created.id), ['success']);
+  assert.equal(await remoteOps['maker:schedule:get-inflight-count'](created.id), 0);
+});
+
+test('maker-schedule: a usage.read script is saved, updated and run on the Host while Desktop-only capabilities stay refused', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const create = production.runtime.localWriteOperations['maker:schedule:create'];
+  const update = production.runtime.localWriteOperations['maker:schedule:update'];
+  const base = {
+    name: 'Usage digest', prompt: '', executionMode: 'script', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC',
+    expireAt: null, recurring: true, manual: true, agentKind: 'claude-code', workspaceKind: 'project',
+    workingDir: production.profileDir, useWorktree: false,
+    persistentSession: false, silentWhenIdle: false, preRunPlugin: null, webhookTrigger: null,
+    notify: { desktop: false, feishu: false, wecomGroup: false },
+  };
+  const script = capabilities => ({ scriptConfig: { command: 'node --version', capabilities } });
+  for (const capabilities of [['settings.read'], ['sessions.dispatch'], ['usage.read', 'settings.read'], ['github.read', 'sessions.dispatch']]) {
+    await assert.rejects(create({ ...base, name: capabilities.join('+'), ...script(capabilities) }), /Desktop-only script capabilities/);
+  }
+  assert.equal(production.countSchedules(), 0);
+  const created = await create({ ...base, ...script(['usage.read', 'github.read']) });
+  assert.deepEqual(created.scriptConfig.capabilities, ['usage.read', 'github.read']);
+  const plain = await create({ ...base, name: 'Plain script', ...script([]) });
+  const widened = await update(plain.id, script(['usage.read']));
+  assert.deepEqual(widened.scriptConfig.capabilities, ['usage.read']);
+  await assert.rejects(update(plain.id, script(['usage.read', 'settings.read'])), /Desktop-only script capabilities/);
+  const stored = production.sqlite.prepare('SELECT script_config AS config FROM schedules WHERE id = ?').get(plain.id);
+  assert.deepEqual(JSON.parse(stored.config).capabilities, ['usage.read']);
+  await production.runtime.localWriteOperations['maker:schedule:run-now'](created.id);
+  const runs = production.sqlite.prepare('SELECT status, result_text AS resultText FROM schedule_runs WHERE schedule_id = ?').all(created.id);
+  assert.equal(runs.length, 1);
+  assert.doesNotMatch(String(runs[0].resultText), /Desktop-only|UNSUPPORTED/);
 });

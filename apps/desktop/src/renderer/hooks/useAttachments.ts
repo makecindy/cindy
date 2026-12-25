@@ -19,6 +19,7 @@ import {
   type AttachedFile,
   type AttachedFileInput,
 } from '@/lib/fileTypes';
+import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
 import { inferFileType, base64ToUint8Array, PEEK_BYTES } from '@/lib/fileTypeInference';
 import {
   captureDraftDiscardToken,
@@ -33,6 +34,7 @@ import {
   trackPendingDraftAttachment,
   type ComposerDraftDiscardToken,
 } from '@/lib/composerDraftStore';
+import { resolveClipboardImageBytes } from '@/lib/clipboardImage';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import {
   getDataOwnerGeneration,
@@ -50,7 +52,8 @@ export type PendingFolder = string | { path: string; source: 'task' } | { path: 
 export interface UseAttachmentsReturn {
   attachments: AttachedFile[];
   hasAttachments: boolean;
-  addFiles: (fileList: FileList | readonly File[]) => Promise<void>;
+  addFiles: (fileList: FileList | readonly File[], options?: { onBeforeCommit?: () => void }) => Promise<void>;
+  getAttachmentsCount: () => number;
   addClipboardImage: (blob: Blob) => Promise<void>;
   rejections: AttachmentRejection[];
   dismissRejection: (id: string) => void;
@@ -168,6 +171,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
   const { t } = useTranslation();
   const [attachments, setAttachments] = useState<AttachedFile[]>([]);
   const attachmentsRef = useRef<AttachedFile[]>(attachments);
+  const committedAttachmentsRef = useRef<AttachedFile[]>(attachments);
   const mountedRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
@@ -219,7 +223,10 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     });
   }, []);
 
-  attachmentsRef.current = attachments;
+  if (committedAttachmentsRef.current !== attachments) {
+    committedAttachmentsRef.current = attachments;
+    attachmentsRef.current = attachments;
+  }
 
   const isAttachmentOperationScopeCurrent = useCallback(
     (scope: AttachmentOperationScope): boolean =>
@@ -248,10 +255,11 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
   }, []);
 
   const settleAttachmentsForScope = useCallback(
-    (scope: TrackedAttachmentScope, items: readonly AttachedFile[]) => {
+    (scope: TrackedAttachmentScope, items: readonly AttachedFile[], onBeforeCommit?: () => void) => {
       if (items.length === 0) return;
       const { storageKey: destination, liveScope, active } = getAttachmentDestination(scope);
       if (liveScope) {
+        onBeforeCommit?.();
         appendAttachments(items);
         return { storageKey: destination };
       }
@@ -270,6 +278,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         },
         { silent: true, preserveRemoteOptimisticRecovery: true },
       );
+      onBeforeCommit?.();
       return { storageKey: destination };
     },
     [appendAttachments, getAttachmentDestination],
@@ -340,8 +349,8 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     }
   }, [getAttachmentDestination, pushScopedRejections, t]);
 
-  const settleUserAddedAttachments = useCallback((scope: TrackedAttachmentScope, files: readonly AttachedFile[], sources?: AddedAttachmentSources) => {
-    const destination = settleAttachmentsForScope(scope, files);
+  const settleUserAddedAttachments = useCallback((scope: TrackedAttachmentScope, files: readonly AttachedFile[], sources?: AddedAttachmentSources, onBeforeCommit?: () => void) => {
+    const destination = settleAttachmentsForScope(scope, files, onBeforeCommit);
     if (destination && sources && readPluginUiEntries('composer.attachment').length) {
       void withAttachmentDestination(scope, destination.storageKey, tracked => processAddedFiles(tracked, files, sources));
     }
@@ -384,6 +393,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
           attachments: attachmentsRef.current,
           quotes: existing?.quotes ?? [],
           botGroupQuote: existing?.botGroupQuote,
+          botGroupSelectionQuotes: existing?.botGroupSelectionQuotes,
           botGroupMentions: existing?.botGroupMentions,
           browserComments: existing?.browserComments ?? [],
           ...(existing?.botGroupEdit ? { botGroupEdit: existing.botGroupEdit } : {}),
@@ -439,6 +449,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         attachments,
         quotes: existing?.quotes ?? [],
         botGroupQuote: existing?.botGroupQuote,
+        botGroupSelectionQuotes: existing?.botGroupSelectionQuotes,
         botGroupMentions: existing?.botGroupMentions,
         browserComments: existing?.browserComments ?? [],
         ...(existing?.botGroupEdit ? { botGroupEdit: existing.botGroupEdit } : {}),
@@ -480,7 +491,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
   }, []);
 
   const readAddedFiles = useCallback(
-    async (operationScope: TrackedAttachmentScope, fileList: FileList | readonly File[]) => {
+    async (operationScope: TrackedAttachmentScope, fileList: FileList | readonly File[], onBeforeCommit?: () => void) => {
       const attachmentCountAtStart = attachmentsRef.current.length;
       setRejections([]);
       type RawFile = { name: string; path: string; size: number; file: File };
@@ -518,36 +529,69 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         }
       }
 
-      type EnrichResult =
-        { ok: true; raw: RawFile; ext: string } | { ok: false; raw: RawFile; reason: string };
-
-      const enrichmentResults: EnrichResult[] = await Promise.all(
-        unknownRaw.map(async (r): Promise<EnrichResult> => {
-          try {
-            const peek = await window.electronAPI.peekFileHeader({
-              filePath: r.path,
-              bytes: PEEK_BYTES,
-            });
-            if (!peek.success)
-              return { ok: false, raw: r, reason: t('logic.fileTypes.readFailed') };
-            if (peek.actualBytes === 0 || !peek.data) {
-              return { ok: false, raw: r, reason: t('logic.fileTypes.fileEmpty') };
-            }
-            const buffer = base64ToUint8Array(peek.data);
-            const inferred = inferFileType(buffer);
-            if (!inferred) return { ok: true, raw: r, ext: '' };
-            return { ok: true, raw: r, ext: inferred.ext };
-          } catch {
-            return { ok: false, raw: r, reason: t('logic.fileTypes.readFailed') };
-          }
-        }),
-      );
-      if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
-
       const knownResult = validateFiles(
         knownRaw.map((r) => ({ name: r.name, path: r.path, size: r.size })),
         attachmentCountAtStart,
       );
+
+      type EnrichResult =
+        { ok: true; raw: RawFile; ext: string; mimeType?: string }
+        | { ok: false; raw: RawFile; reason: string };
+
+      const webmCandidates = typeof window.electronAPI?.peekFileHeader === 'function'
+        ? knownResult.valid.filter((item) => item.ext === '.webm')
+        : [];
+
+      const [enrichmentResults, webmMimeEntries] = await Promise.all([
+        Promise.all(
+          unknownRaw.map(async (r): Promise<EnrichResult> => {
+            try {
+              const peek = await window.electronAPI.peekFileHeader({
+                filePath: r.path,
+                bytes: PEEK_BYTES,
+              });
+              if (!peek.success)
+                return { ok: false, raw: r, reason: t('logic.fileTypes.readFailed') };
+              if (peek.actualBytes === 0 || !peek.data) {
+                return { ok: false, raw: r, reason: t('logic.fileTypes.fileEmpty') };
+              }
+              const buffer = base64ToUint8Array(peek.data);
+              const inferred = inferFileType(buffer);
+              if (!inferred) return { ok: true, raw: r, ext: '' };
+              return { ok: true, raw: r, ext: inferred.ext, mimeType: inferred.mimeType };
+            } catch {
+              return { ok: false, raw: r, reason: t('logic.fileTypes.readFailed') };
+            }
+          }),
+        ),
+        Promise.all(
+          webmCandidates.map(async (item): Promise<readonly [string, string | null]> => {
+            const key = `${item.name}\0${item.path}`;
+            try {
+              const peek = await window.electronAPI.peekFileHeader({
+                filePath: item.path,
+                bytes: WEBM_HEADER_PEEK_BYTES,
+              });
+              if (!peek.success || !peek.data || peek.actualBytes === 0) {
+                return [key, null];
+              }
+              const buffer = base64ToUint8Array(peek.data);
+              const mime = isAudioOnlyWebm(buffer, { allowPartialSegment: item.size > buffer.length })
+                ? 'audio/webm'
+                : null;
+              return [key, mime];
+            } catch {
+              return [key, null];
+            }
+          }),
+        ),
+      ]);
+      if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
+
+      const webmMimeOverrides = new Map<string, string>();
+      for (const [key, mime] of webmMimeEntries) {
+        if (mime) webmMimeOverrides.set(key, mime);
+      }
 
       const enrichedOk = enrichmentResults.filter(
         (r): r is Extract<EnrichResult, { ok: true }> => r.ok,
@@ -555,7 +599,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       const validInferred: AttachedFileInput[] = [];
       for (const r of enrichedOk) {
         const category = r.ext ? (categorizeFile(r.ext) ?? 'file') : 'file';
-        const mimeType = getMimeType(r.ext, category);
+        const mimeType = r.mimeType ?? getMimeType(r.ext, category);
         validInferred.push({
           name: r.raw.name,
           path: r.raw.path,
@@ -578,7 +622,11 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         ),
       );
 
-      const valid = [...knownResult.valid, ...validInferred];
+      const validKnown = knownResult.valid.map((item) => {
+        const overrideMime = webmMimeOverrides.get(`${item.name}\0${item.path}`);
+        return overrideMime ? { ...item, mimeType: overrideMime } : item;
+      });
+      const valid = [...validKnown, ...validInferred];
       if (valid.length === 0) return;
 
       const newAttachments: AttachedFile[] = [];
@@ -705,7 +753,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         }
       }
 
-      settleUserAddedAttachments(operationScope, newAttachments, pluginSources);
+      settleUserAddedAttachments(operationScope, newAttachments, pluginSources, onBeforeCommit);
     },
     [isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
@@ -714,22 +762,22 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     async (operationScope: TrackedAttachmentScope, blob: Blob) => {
       setRejections([]);
 
-      const mimeType = blob.type || 'image/png';
       const extMap: Record<string, string> = {
         'image/png': '.png',
         'image/jpeg': '.jpg',
         'image/gif': '.gif',
         'image/webp': '.webp',
       };
-      const ext = extMap[mimeType] ?? '.png';
-      const timestamp = Date.now();
-      const name = `clipboard-${timestamp}${ext}`;
-
       const currentSessionId = operationScope.sessionId;
-
       try {
-        const buffer = new Uint8Array(await blob.arrayBuffer());
+        const image = await resolveClipboardImageBytes(blob);
         if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
+        if (!image) throw new Error(t('logic.fileTypes.fileEmpty'));
+        const { buffer } = image;
+        const mimeType = image.blob.type || 'image/png';
+        const ext = extMap[mimeType] ?? '.png';
+        const timestamp = Date.now();
+        const name = `clipboard-${timestamp}${ext}`;
 
         let cached: { url: string } | null = null;
         if (currentSessionId) {
@@ -746,40 +794,27 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
           }
         }
 
-        if (cached) {
-          settleUserAddedAttachments(operationScope, [
-            {
-              id: crypto.randomUUID(),
-              name,
-              path: `clipboard://paste-${timestamp}`,
-              ext,
-              size: blob.size,
-              category: 'image',
-              mimeType,
-              url: cached.url,
-              originalName: name,
-            },
-          ], buffer);
-        } else {
+        let base64: string | undefined;
+        if (!cached?.url) {
           if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
-          const base64 = await blobToBase64(blob);
+          base64 = await blobToBase64(image.blob);
+          if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
+          if (!base64) throw new Error(t('logic.fileTypes.fileEmpty'));
           if (currentSessionId && isAttachmentOperationScopeCurrent(operationScope)) {
             toast.warning(t('logic.toasts.attachmentLocalCacheFailed'));
           }
-          settleUserAddedAttachments(operationScope, [
-            {
-              id: crypto.randomUUID(),
-              name,
-              path: `clipboard://paste-${timestamp}`,
-              ext,
-              size: blob.size,
-              category: 'image',
-              mimeType,
-              base64,
-              originalName: name,
-            },
-          ], buffer);
         }
+        settleUserAddedAttachments(operationScope, [{
+          id: crypto.randomUUID(),
+          name,
+          path: `clipboard://paste-${timestamp}`,
+          ext,
+          size: buffer.byteLength,
+          category: 'image',
+          mimeType,
+          ...(cached?.url ? { url: cached.url } : { base64 }),
+          originalName: name,
+        }], buffer);
       } catch (err) {
         pushScopedRejections(operationScope, [
           t('logic.toasts.attachmentPasteFailed', {
@@ -791,11 +826,13 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     [isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
 
-  const addFiles = useCallback(async (fileList: FileList | readonly File[]) => {
+  const addFiles = useCallback(async (fileList: FileList | readonly File[], options?: { onBeforeCommit?: () => void }) => {
     const scope = attachmentOperationScopeRef.current;
     if (!isAttachmentDraftScopeActive(scope)) return;
-    await withAttachmentDestination(scope, scope.storageKey, tracked => readAddedFiles(tracked, fileList));
+    await withAttachmentDestination(scope, scope.storageKey, tracked => readAddedFiles(tracked, fileList, options?.onBeforeCommit));
   }, [readAddedFiles]);
+
+  const getAttachmentsCount = useCallback(() => attachmentsRef.current.length, []);
 
   const addClipboardImage = useCallback(async (blob: Blob) => {
     const scope = attachmentOperationScopeRef.current;
@@ -809,6 +846,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       cleanupRemovedCachedImage(removed);
     }
     if (removed) cleanupStagedChatAttachmentFiles([removed]);
+    attachmentsRef.current = attachmentsRef.current.filter((f) => f.id !== id);
     setAttachments((prev) => {
       const next = prev.filter((f) => f.id !== id);
       attachmentsRef.current = next;
@@ -861,6 +899,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     attachments,
     hasAttachments: attachments.length > 0,
     addFiles,
+    getAttachmentsCount,
     addClipboardImage,
     rejections,
     dismissRejection,

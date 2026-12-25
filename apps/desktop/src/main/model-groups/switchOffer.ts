@@ -1,3 +1,4 @@
+import { acpHarnessKeyFromProviderId } from '@cindy/maker-core';
 import {
   modelGroupAutoSwitchFor,
   modelGroupCandidateAccountId,
@@ -15,11 +16,15 @@ import {
   providerGroupMemberKey,
 } from '../../shared/providerGroup.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { usageModelSelection } from '../../shared/usageModelLabel.js';
-import type { ModelGroupCandidateFacts } from './pick.js';
-import { isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
+import type { ModelGroupCandidateFacts, ModelGroupCandidateFactsOptions } from './pick.js';
+import { isModelGroupRecoverySource, isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
+import type { SameAccountFailoverExpansion } from './sourceRoutes.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
+
+export { isModelGroupRecoverySource };
 
 export interface ExhaustedProviderGroupScope {
   ownerDeviceId: string | null;
@@ -39,6 +44,7 @@ export interface ModelGroupSwitchOfferSessionRow {
   contextTokens?: number | null;
   effort?: string | null;
   fastMode?: boolean | 'ultrafast' | null;
+  scheduledModelBaseline?: string | null;
 }
 
 export interface ModelGroupSwitchOfferDeps {
@@ -47,11 +53,13 @@ export interface ModelGroupSwitchOfferDeps {
   isShared(sessionId: string): boolean;
   hasGoal(sessionId: string): Promise<boolean>;
   config(): ModelGroupsConfig;
+  augmentFailoverRoute?(route: ModelGroupRoute, config: ModelGroupsConfig): SameAccountFailoverExpansion;
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
-    options?: { sshHostId?: string; cachedQuota?: boolean; freshQuota?: boolean },
+    options?: Pick<ModelGroupCandidateFactsOptions, 'sshHostId' | 'cachedQuota' | 'freshQuota' | 'failoverCovers'>,
   ): Promise<ModelGroupCandidateFacts[]>;
+  readTaskAccount?(sessionId: string, providerId: string): string | undefined;
   readProviderGroupBinding?(sessionId: string): {
     providerId: string;
     memberKey: string;
@@ -69,20 +77,19 @@ function isModelGroupAgentKind(value: unknown): value is ModelGroupAgentKind {
   return value === 'cc' || value === 'codex' || value === 'pi' || value === 'acp';
 }
 
-export function isModelGroupRecoverySource(source: string | null | undefined): boolean {
-  return source !== 'review';
-}
-
 export interface ModelGroupRecoveryRequest {
   scheduled?: boolean;
+  localOnly?: boolean;
   readOnlyLocal?: boolean;
   visited: ReadonlySet<string>;
   coolingRoutes?: readonly string[];
   accountUnavailable: boolean;
+  connectionUnreachable?: true;
   hasImages?: boolean;
   manual?: true;
   providerGroupExhausted?: true;
   providerGroupMemberBlocked?: true;
+  turnPolicyUnsupported?: true;
   excludeCurrentModel?: true;
   unavailableDeviceId?: string;
   overrideSelection?: ModelGroupSessionBinding['selection'];
@@ -138,6 +145,17 @@ function isCandidateInExhaustedProviderGroup(
   return group.activeMemberKeys.has(providerGroupMemberKey(candidateDeviceId, candidate.providerId));
 }
 
+function isSamePolicyEngine(
+  a: { agentKind: string; providerId?: string | null },
+  b: { agentKind: string; providerId?: string | null },
+): boolean {
+  if (a.agentKind !== b.agentKind) return false;
+  if (a.agentKind !== 'acp') return true;
+  if (a.providerId === b.providerId) return true;
+  const keyA = acpHarnessKeyFromProviderId(a.providerId);
+  return keyA !== null && keyA === acpHarnessKeyFromProviderId(b.providerId);
+}
+
 export async function computeModelGroupSwitchOffer(
   deps: ModelGroupSwitchOfferDeps,
   sessionId: string,
@@ -145,9 +163,14 @@ export async function computeModelGroupSwitchOffer(
   hint?: ModelGroupSwitchOfferHint,
 ): Promise<(ModelGroupSwitchOffer & { effort?: string; fastMode?: true | 'ultrafast'; fromLabel?: string }) | null> {
   const storedBinding = deps.readBinding(sessionId);
-  if (!storedBinding && !recovery?.overrideSelection) return null;
   const row = await deps.readSession(sessionId);
   if (!row || !isModelGroupRecoverySource(row.source)) return null;
+  const scheduledBaseline = parseScheduledModelBaseline(row.scheduledModelBaseline);
+  const hasActiveScheduledBaseline = Boolean(scheduledBaseline && !scheduledBaseline.pendingBotProfileVersion);
+  const scheduledSelection = hasActiveScheduledBaseline && scheduledBaseline?.modelGroupId
+    ? ({ type: 'route' as const, id: scheduledBaseline.modelGroupId })
+    : null;
+  if (!storedBinding && !recovery?.overrideSelection && !scheduledSelection) return null;
   if (!isModelGroupAgentKind(row.agentKind) || !row.providerId || !row.model) return null;
 
   const rowLocation = row.agentDeviceId || undefined;
@@ -158,8 +181,11 @@ export async function computeModelGroupSwitchOffer(
     ? { ...recovery.current, agentDeviceId: currentLocation }
     : { agentKind: row.agentKind, providerId: row.providerId, model: row.model, agentDeviceId: rowLocation };
   const currentBaseKey = modelGroupCandidateKey(currentBase);
-  const storedBaseMatch = !!storedBinding && modelGroupCandidateBaseKey(storedBinding.pickedKey) === currentBaseKey;
-  const currentAccountId = storedBaseMatch ? modelGroupCandidateAccountId(storedBinding.pickedKey) : undefined;
+  const storedBaseMatch = !hasActiveScheduledBaseline && !!storedBinding
+    && modelGroupCandidateBaseKey(storedBinding.pickedKey) === currentBaseKey;
+  const currentAccountId = storedBaseMatch
+    ? modelGroupCandidateAccountId(storedBinding.pickedKey)
+    : (!currentLocation ? deps.readTaskAccount?.(sessionId, currentBase.providerId) : undefined);
   const current = { ...currentBase, ...(currentAccountId ? { accountId: currentAccountId } : {}) };
   const currentKey = modelGroupCandidateKey(current);
 
@@ -177,19 +203,19 @@ export async function computeModelGroupSwitchOffer(
     ? { agentKind: current.agentKind, providerId: groupBinding.providerId, model: current.model, agentDeviceId: groupOriginLocation }
     : null;
   const groupOriginBaseKey = groupOriginBase ? modelGroupCandidateKey(groupOriginBase) : null;
-  const storedGroupOriginMatch = !!storedBinding && groupOriginBaseKey !== null
+  const storedGroupOriginMatch = !hasActiveScheduledBaseline && !!storedBinding && groupOriginBaseKey !== null
     && modelGroupCandidateBaseKey(storedBinding.pickedKey) === groupOriginBaseKey;
 
-  const bindingMatchesCurrent = !!storedBinding && (
+  const bindingMatchesCurrent = !hasActiveScheduledBaseline && !!storedBinding && (
     currentKey === storedBinding.pickedKey
     || storedBaseMatch
     || storedGroupOriginMatch
     || !!recovery?.visited.has(storedBinding.pickedKey)
     || !!recovery?.visited.has(modelGroupCandidateBaseKey(storedBinding.pickedKey))
   );
-  const selection = bindingMatchesCurrent
-    ? storedBinding.selection
-    : recovery?.overrideSelection ?? null;
+  const selection = hasActiveScheduledBaseline
+    ? (recovery?.overrideSelection ?? scheduledSelection)
+    : (bindingMatchesCurrent ? storedBinding.selection : (recovery?.overrideSelection ?? null));
   if (!selection) {
     return null;
   }
@@ -200,11 +226,16 @@ export async function computeModelGroupSwitchOffer(
   if (recovery && !recovery.manual && !modelGroupAutoSwitchFor(config, selection)) return null;
   const target = modelGroupRouteFor(config, selection, now);
   if (target.outcome === 'missing') return null;
-  const { route } = target;
 
   const sshHostId = row.remoteHostId || undefined;
+  const restrictLocal = Boolean(sshHostId || recovery?.localOnly === true || recovery?.readOnlyLocal === true);
+  const augmented = !restrictLocal && deps.augmentFailoverRoute
+    ? deps.augmentFailoverRoute(target.route, config)
+    : { route: target.route, failoverCovers: undefined };
+  const { route, failoverCovers } = augmented;
   const excludeCurrentModel = recovery?.excludeCurrentModel === true || hint?.excludeCurrentModel === true;
   const accountUnavailable = recovery?.accountUnavailable ?? !excludeCurrentModel;
+  const connectionUnreachable = recovery?.connectionUnreachable === true;
   const groupExhausted = recovery?.providerGroupExhausted === true || hint?.providerGroupExhausted === true;
   const blockedDelegatedOrigin = recovery?.providerGroupMemberBlocked === true && groupOriginBase !== null;
   const exhaustedGroup = groupExhausted && deps.readExhaustedProviderGroup
@@ -224,6 +255,9 @@ export async function computeModelGroupSwitchOffer(
     candidates: route.candidates.map((candidate) => {
       const key = modelGroupCandidateKey(candidate);
       const sameLocation = (candidate.agentDeviceId || undefined) === currentLocation;
+      if (recovery?.turnPolicyUnsupported && !accountUnavailable && sameLocation && isSamePolicyEngine(candidate, current)) {
+        return { ...candidate, off: true };
+      }
       const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
       const sameModel = excludedModels !== null && excludedModels.has(canonicalSwitchOfferModel(candidate.model));
       const sameGroup = groupExhausted
@@ -237,12 +271,13 @@ export async function computeModelGroupSwitchOffer(
         && candidate.providerId === groupOriginBase.providerId;
       const failedCurrent = !blockedDelegatedOrigin && (
         key === currentKey
+        || (connectionUnreachable && sameLocation && candidate.providerId === current.providerId)
         || (accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount)
       );
       const failed = failedCurrent || failedOrigin || sameGroup || sameModel
         || (Boolean(unavailableDeviceId) && candidate.agentDeviceId === unavailableDeviceId);
       if (failed) recovery?.recordUnavailable(candidate);
-      const locationBlocked = ((!!sshHostId || recovery?.scheduled === true) && !!candidate.agentDeviceId)
+      const locationBlocked = (restrictLocal && !!candidate.agentDeviceId)
         || (!!sshHostId && !isSameEngine(candidate, current))
         || (recovery?.readOnlyLocal === true && (!!candidate.agentDeviceId || candidate.agentKind === 'acp'));
       return locationBlocked || failed || recovery?.visited.has(key)
@@ -253,10 +288,16 @@ export async function computeModelGroupSwitchOffer(
   if (!eligible.candidates.some((candidate) => !candidate.off)) return null;
 
   const context = recoveryContext(bindingMatchesCurrent ? storedBinding : null, recovery?.current ?? row, recovery);
+  const factsOptions = sshHostId || failoverCovers?.size
+    ? {
+        ...(sshHostId ? { sshHostId } : {}),
+        ...(failoverCovers?.size ? { failoverCovers } : {}),
+      }
+    : undefined;
   const facts = await deps.candidateFacts(
     eligible,
     context,
-    sshHostId ? { sshHostId } : undefined,
+    factsOptions,
   );
 
   const picked = pickRecoveryCandidate(eligible, facts, {
@@ -266,6 +307,8 @@ export async function computeModelGroupSwitchOffer(
     contextTokens: row.contextTokens,
     context,
     manual: !recovery || recovery.manual,
+    preferBuiltIn: recovery?.turnPolicyUnsupported,
+    allowCreditsFallback: true,
     coolingRoutes: recovery?.manual ? undefined : recovery?.coolingRoutes,
   });
   if (!picked || picked.index === null) return null;

@@ -1,4 +1,5 @@
-import { createAutoReviewIntentProjection, type AutoReviewUserIntent } from '@cindy/maker-shared/auto-review-intent';
+import { AUTO_REVIEW_LEAD_REVOKED, createAutoReviewIntentProjection, type AutoReviewUserIntent, type OrcaLeadRevocation } from '@cindy/maker-shared/auto-review-intent';
+import { evaluateAutoReviewPolicy, resolveHostExecutionSubject } from '@cindy/maker-shared/execution-policy';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { EngineKind, UserMessage } from '../../types/common.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, type SendOptions } from '../base-agent.js';
@@ -126,6 +127,8 @@ export const SYSTEM_PERMISSION_DENIAL_REASONS: ReadonlySet<string> = new Set([
   'session_cleanup',
   'session_disposed',
   'session disposed',
+  'session_replaced',
+  'owner_changed',
   'interaction_route_released',
   'hook_turn_terminal',
   'turn_terminal',
@@ -146,6 +149,7 @@ export const SYSTEM_PERMISSION_DENIAL_REASONS: ReadonlySet<string> = new Set([
   'orca_disable',
   'session_running_race',
   'turn_not_dispatched',
+  'unattended_permission_blocked',
 ]);
 
 export const SYSTEM_PERMISSION_DENIAL_PREFIXES: readonly string[] = Object.freeze([
@@ -172,14 +176,33 @@ export function isPermissionConfirmationTimeoutReason(reason: unknown): reason i
 
 export const PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE = 'No one confirmed it before the confirmation timed out; the user did not reject it. Do not retry the same call automatically. Use an approach that does not need confirmation, or tell the user this step needs their confirmation.';
 
+export const PERMISSION_UNATTENDED_BLOCKED_GUIDANCE = 'This scheduled run is unattended and an earlier permission confirmation timed out or had no approval channel; the user did not reject it. Do not retry interactive permission calls in this run. Use a non-interactive path or stop and report which permission is needed.';
+
+const USER_DENIAL_PLACEHOLDER_REASONS: ReadonlySet<string> = new Set([
+  'user denied',
+  'user_denied',
+  'wechat_user_denied',
+  'wecom_user_denied',
+  'dingtalk_user_denied',
+]);
+
+function isUserDenialPlaceholderReason(reason: string | undefined): boolean {
+  return reason !== undefined && USER_DENIAL_PLACEHOLDER_REASONS.has(reason.toLowerCase());
+}
+
 export function formatPermissionDenial(source: 'auto' | 'user' | 'system', reason?: string): string {
   const label = source === 'auto' ? 'Cindy Auto-review denied this tool call'
     : source === 'user' ? 'User denied this tool call via Cindy'
       : 'Cindy could not approve this tool call';
-  if (source === 'system' && isPermissionConfirmationTimeoutReason(reason?.trim())) {
-    return `${label} (${reason!.trim().slice(0, 240)}). ${PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE}`;
+  const trimmed = reason?.trim();
+  if (source === 'user' && isUserDenialPlaceholderReason(trimmed)) return `${label}.`;
+  if (source === 'system' && trimmed === 'unattended_permission_blocked') {
+    return `${label} (${trimmed}). ${PERMISSION_UNATTENDED_BLOCKED_GUIDANCE}`;
   }
-  const detail = reason?.trim().slice(0, 240);
+  if (source === 'system' && isPermissionConfirmationTimeoutReason(trimmed)) {
+    return `${label} (${trimmed!.slice(0, 240)}). ${PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE}`;
+  }
+  const detail = trimmed?.slice(0, 240);
   return detail ? `${label}: ${detail}` : `${label}.`;
 }
 
@@ -248,6 +271,10 @@ export interface AutoReviewRequest {
     modelSourceConfirmed: true;
     revision: string;
   };
+  orcaLeadAuthorization?: {
+    revision: string;
+    revoked: boolean;
+  };
   delegatedTask?: {
     source: 'approved-plugin';
     pluginId: string;
@@ -263,8 +290,15 @@ export interface AutoReviewRequest {
   platform: NodeJS.Platform;
 }
 
+export interface AutoReviewDirectAsk {
+  cause: 'action_too_large' | 'lead_authorization_revoked' | 'review_timeout' | 'review_failed' | 'authorization_check_failed';
+  stage?: 'prepare' | 'evaluate' | 'recheck';
+  error?: unknown;
+}
+
 export type AutoReviewDelegate = ((request: AutoReviewRequest) => Promise<AutoReviewDecision | null>) & {
   prepareRequest?: (request: AutoReviewRequest) => Promise<AutoReviewRequest>;
+  reportDirectAsk?: (request: AutoReviewRequest, ask: AutoReviewDirectAsk) => void;
 };
 
 export async function withAutoReviewContext(
@@ -273,13 +307,16 @@ export async function withAutoReviewContext(
   evaluate: (prepared: AutoReviewRequest) => Promise<AutoReviewDecision>,
   finalize: (decision: AutoReviewDecision) => AutoReviewDecision = decision => decision,
 ): Promise<AutoReviewDecision> {
+  let stage: NonNullable<AutoReviewDirectAsk['stage']> = 'prepare';
   try {
     const prepared = delegate?.prepareRequest ? await delegate.prepareRequest(request) : request;
     if (prepared.authorizationError) {
       return { verdict: 'block', reason: prepared.authorizationError, policyReason: true };
     }
     const fingerprint = JSON.stringify(prepared);
+    stage = 'evaluate';
     const decision = await evaluate(prepared);
+    stage = 'recheck';
     if (delegate?.prepareRequest) {
       const current = await delegate.prepareRequest(request);
       if (current.authorizationError || JSON.stringify(current) !== fingerprint) {
@@ -291,7 +328,8 @@ export async function withAutoReviewContext(
       }
     }
     return finalize(decision);
-  } catch {
+  } catch (error) {
+    delegate?.reportDirectAsk?.(request, { cause: 'authorization_check_failed', stage, error });
     return {
       verdict: 'ask',
       unavailable: true,
@@ -383,7 +421,8 @@ export function classifyLocalAutoReviewTier(
   const verdict = reviewAction(
     request.action,
     request.workspaceRoots,
-    { platform: request.platform, writableRoots: request.writableRoots },
+    { platform: request.platform, writableRoots: request.writableRoots,
+      allowWorkspaceWrites: request.orcaLeadAuthorization?.revoked !== true },
   );
   return verdict === 'prompt' ? 'needs-review' : verdict;
 }
@@ -437,14 +476,31 @@ export async function resolveAutoReviewDecision(
   hostAutoApprove = false,
   hostShortcutOnly = false,
 ): Promise<AutoReviewDecision> {
-  if (hostAutoApprove && !request.delegatedTask) return { verdict: 'allow' };
+  const leadAuthorizationRevoked = request.orcaLeadAuthorization?.revoked === true;
+  const requesterAuthority = request.authorizationContext?.requesterAuthority;
+  const isExternalRequester =
+    requesterAuthority === 'guest'
+    || (requesterAuthority === 'unknown' && request.authorizationContext?.source === 'group');
+  const reviewSubject = resolveHostExecutionSubject({
+    accountScopeActive: !isExternalRequester,
+    outlet: request.delegatedTask?.source === 'approved-plugin' ? 'plugin-task' : 'desktop',
+    channelGuest: isExternalRequester,
+    sessionId: request.sessionId,
+  });
+  const reviewPolicy = evaluateAutoReviewPolicy(reviewSubject, {
+    leadAuthorizationRevoked,
+    hasAuthorizationError: Boolean(request.authorizationError),
+    hasDelegatedTaskScope: Boolean(request.delegatedTask),
+  });
+  if (hostAutoApprove && reviewPolicy.allowFastApprove) return { verdict: 'allow' };
   if (hostShortcutOnly) return { verdict: 'ask' };
   const oversizedEvidenceReason = oversizedReviewEvidence(request.action);
   if (oversizedEvidenceReason) {
+    delegate?.reportDirectAsk?.(request, { cause: 'action_too_large' });
     return { verdict: 'ask', reason: oversizedEvidenceReason, policyReason: true };
   }
   const localTier = classifyLocalAutoReviewTier(request);
-  if (localTier === 'auto-approve' && !request.delegatedTask) return { verdict: 'allow' };
+  if (localTier === 'auto-approve' && reviewPolicy.allowLocalTierFastApprove) return { verdict: 'allow' };
   const missingEvidenceReason = missingReviewEvidence(request.action);
   if (missingEvidenceReason) {
     return {
@@ -452,6 +508,10 @@ export async function resolveAutoReviewDecision(
       reason: missingEvidenceReason,
       policyReason: true,
     };
+  }
+  if (leadAuthorizationRevoked) {
+    delegate?.reportDirectAsk?.(request, { cause: 'lead_authorization_revoked' });
+    return { verdict: 'ask' };
   }
   if (!delegate) {
     return {
@@ -472,6 +532,7 @@ export async function resolveAutoReviewDecision(
         );
       }),
     ]);
+    if (decision === AUTO_REVIEW_TIMEOUT) delegate.reportDirectAsk?.(request, { cause: 'review_timeout' });
     if (
       decision !== AUTO_REVIEW_TIMEOUT
       && (
@@ -498,7 +559,8 @@ export async function resolveAutoReviewDecision(
         ...(hostAuthored ? { policyReason: true } : {}),
       };
     }
-  } catch {
+  } catch (error) {
+    delegate.reportDirectAsk?.(request, { cause: 'review_failed', error });
   } finally {
     if (timeout) clearTimeout(timeout);
   }
@@ -526,23 +588,50 @@ export function extractAutoReviewUserIntent(content: UserMessage['content']): st
   return compactCurrentUserIntent(userIntentText(content));
 }
 
-export const normalizeAutoReviewUserIntent = intentProjection.normalize;
+function leadAuthorizationRevoked(intent: AutoReviewUserIntent | undefined): intent is Exclude<AutoReviewUserIntent, string> & { [AUTO_REVIEW_LEAD_REVOKED]: OrcaLeadRevocation } {
+  return typeof intent === 'object' && intent[AUTO_REVIEW_LEAD_REVOKED] !== undefined;
+}
+
+export function normalizeAutoReviewUserIntent(intent: AutoReviewUserIntent): AutoReviewUserIntent {
+  if (!leadAuthorizationRevoked(intent)) return intentProjection.normalize(intent);
+  return {
+    earlierUserMessages: [],
+    currentUserMessage: '',
+    [AUTO_REVIEW_LEAD_REVOKED]: intent[AUTO_REVIEW_LEAD_REVOKED],
+  };
+}
+
+function withCurrentAttachments(
+  intent: AutoReviewUserIntent,
+  content: UserMessage['content'],
+): AutoReviewUserIntent {
+  if (typeof content === 'string' || intent === '' || leadAuthorizationRevoked(intent)) return intent;
+  const { references } = intentProjection.splitReferences(intent);
+  if (references?.attachments) return intent;
+  const images = content.filter((block) => block.type === 'image').length;
+  const files = content.filter((block) => block.type === 'file').length;
+  return images + files > 0
+    ? intentProjection.withReferences(intent, { ...references, attachments: { images, files } })
+    : intent;
+}
 
 export function appendAutoReviewUserIntent(previous: AutoReviewUserIntent | undefined, content: UserMessage['content'], sendOpts?: SendOptions): AutoReviewUserIntent {
-  if (sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION] && previous !== undefined) return normalizeAutoReviewUserIntent(previous);
-  if (sendOpts?.[AUTO_REVIEW_USER_INTENT] !== undefined) {
-    return intentProjection.withReferences(
-      normalizeAutoReviewUserIntent(sendOpts[AUTO_REVIEW_USER_INTENT]),
-      sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences,
-    );
+  const restored = sendOpts?.[AUTO_REVIEW_USER_INTENT];
+  if (sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]) {
+    if (leadAuthorizationRevoked(restored)) return restored;
+    if (previous !== undefined) return leadAuthorizationRevoked(previous) ? previous : normalizeAutoReviewUserIntent(previous);
   }
+  const channelReferences = sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences;
   const sourceContent = sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? content;
+  const attachReferences = (intent: AutoReviewUserIntent): AutoReviewUserIntent => channelReferences
+    ? intentProjection.withReferences(intent, channelReferences)
+    : withCurrentAttachments(intent, typeof content === 'string' ? sourceContent : content);
+  if (restored !== undefined) return attachReferences(normalizeAutoReviewUserIntent(restored));
   const latest = userIntentText(sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.rawChannelText ?? sourceContent);
-  const hasAttachments = Array.isArray(sourceContent) && sourceContent.some((block) => block.type !== 'text');
-  return intentProjection.withReferences(
-    intentProjection.append(hasAttachments ? '' : previous, latest),
-    sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences,
-  );
+  const hasAttachments = channelReferences
+    ? channelReferences.attachments !== undefined
+    : Array.isArray(sourceContent) && sourceContent.some((block) => block.type === 'image' || block.type === 'file');
+  return attachReferences(intentProjection.append(previous, latest, hasAttachments));
 }
 
 export function isAutoReviewNewUserInput(sendOpts?: SendOptions): boolean {

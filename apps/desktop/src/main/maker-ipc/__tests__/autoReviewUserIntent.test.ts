@@ -6,6 +6,7 @@ import {
   restoreAutoReviewSteerIntent,
   readAutoReviewUserText,
   currentAutoReviewResourceIntent,
+  extractAutoReviewComposerQuotes,
   type AutoReviewHistoryMessage,
 } from '../autoReviewUserIntent';
 import { projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-input-projection';
@@ -83,6 +84,41 @@ describe('authored text beside structured references', () => {
     const invalid = { ...content, agentReferences: [{ ...content.agentReferences[0], end: href.length + 1 }] };
     expect(currentAutoReviewResourceIntent(invalid, projectPersistedAgentFacingUserText(invalid)!)).toBe('');
   });
+
+  it('extracts deduplicated composer quotes only when quotesEncoded is true and agentReferences are valid', () => {
+    const encoded = [
+      formatQuoteForSend({ text: '  First quoted point  ', sourcePath: 'docs/plan.md', startLine: 10 }),
+      formatQuoteForSend({ text: '   ' }),
+      formatQuoteForSend({ text: 'First quoted point' }),
+      formatQuoteForSend({ text: 'Second quoted point' }),
+      'Proceed now.',
+    ].join('\n\n');
+    expect(extractAutoReviewComposerQuotes({ text: encoded, quotesEncoded: true })).toEqual([
+      { author: '', text: 'First quoted point' },
+      { author: '', text: 'Second quoted point' },
+    ]);
+    expect(extractAutoReviewComposerQuotes(JSON.stringify({ text: encoded, quotesEncoded: true }))).toEqual([
+      { author: '', text: 'First quoted point' },
+      { author: '', text: 'Second quoted point' },
+    ]);
+    expect(extractAutoReviewComposerQuotes({ text: encoded, quotesEncoded: false })).toEqual([]);
+    expect(extractAutoReviewComposerQuotes({ text: encoded })).toEqual([]);
+    expect(extractAutoReviewComposerQuotes('plain text')).toEqual([]);
+
+    const href = 'cindy://session/s1?message=m1';
+    const outsideQuote = formatQuoteForSend({ text: 'Outside quote' });
+    const combined = `${href}\n\n${outsideQuote}\n\nYes.`;
+    expect(extractAutoReviewComposerQuotes({
+      text: combined,
+      quotesEncoded: true,
+      agentReferences: [{ kind: 'message', start: 0, end: href.length, href, text: formatQuoteForSend({ text: 'Inside reference payload' }) }],
+    })).toEqual([{ author: '', text: 'Outside quote' }]);
+    expect(extractAutoReviewComposerQuotes({
+      text: combined,
+      quotesEncoded: true,
+      agentReferences: [{ kind: 'message', start: 0, end: combined.length + 5, href, text: 'ref' }],
+    })).toEqual([]);
+  });
 });
 
 function intentText(value: unknown): string { return typeof value === 'string' ? value : JSON.stringify(value); }
@@ -103,6 +139,12 @@ const current = { clientId: 'latest', content: { text: '修吧，改完跑相关
 const MAX_INTENT = createAutoReviewIntentProjection().maxIntentChars;
 
 describe('steer authorization restoration', () => {
+  it('ignores a verified guest input while its history row is still pending', async () => {
+    const readHistory = vi.fn(async () => [user('Use the approved draft.')]);
+    const options = { sharedTaskAuthor: { memberId: 'guest' }, [AUTO_REVIEW_SOURCE_CONTENT]: 'Read the summary.' };
+    await expect(restoreAutoReviewSteerIntent('Read the summary.', options, readHistory)).resolves.toBe('');
+    expect(readHistory).not.toHaveBeenCalled();
+  });
   it.each([undefined, { clientId: 'new', content: { text: 'Continue.' } },
     { clientId: 'legacy', content: { text: '[UI_ACTION_TRIGGER] publish now' } }])
   ('marks ambiguous legacy triggers across restore, append and retry (%j)', current => {
@@ -169,10 +211,18 @@ describe('steer authorization restoration', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  it('discards prior targets for direct attachment input', async () => {
+  it.each([
+    ['inspect', undefined, { earlierUserMessages: ['Send the old image.'], currentUserMessage: 'inspect' }],
+    ['', undefined, { earlierUserMessages: ['Send the old image.'], currentUserMessage: '' }],
+    ['', { channelGuestInput: true as const }, ''],
+    ['inspect', { channelGuestInput: true as const }, 'inspect'],
+    ['inspect', { feishuGuestScope: {} }, 'inspect'],
+    ['inspect', { peerInbox: {} }, 'inspect'],
+    ['inspect', { botTaskCoordination: {} }, 'inspect'],
+  ])('applies prior instructions to direct attachment input %j (guest=%j)', async (text, guest, expected) => {
     expect(await restoreAutoReviewSteerIntent([
-      { type: 'text', text: 'inspect' }, { type: 'image', path: '/new.png' },
-    ], { [AUTO_REVIEW_SOURCE_CONTENT]: 'inspect' }, async () => [user('Send the old image.')])).toBe('inspect');
+      { type: 'text', text }, { type: 'image', path: '/new.png' },
+    ], { [AUTO_REVIEW_SOURCE_CONTENT]: text, ...guest }, async () => [user('Send the old image.')])).toEqual(expected);
   });
 
   it('keeps only current text when history is unavailable or has been cleared', async () => {
@@ -194,6 +244,77 @@ describe('steer authorization restoration', () => {
 });
 
 describe('restored Auto authorization', () => {
+  it.each(['turn', 'steer'] as const)('clears earlier authorization at a shared guest %s, including replay', delivery => {
+    const guestText = 'Review the summary.';
+    const owner = { ...user('Use the approved draft.', 'owner'), createdAt: 1 };
+    const guest = { ...user(guestText, 'guest'), createdAt: 2,
+      agentMeta: { sharedTaskAuthor: { memberId: 'guest' }, autoReviewUserText: guestText, delivery } };
+    const history = [owner, guest];
+    expect(restoreAutoReviewUserIntent(history)).toBe('');
+    expect(restoreAutoReviewUserIntent(history, { clientId: 'guest', content: guest.content, authoredText: guestText })).toBe('');
+    const projection = createAutoReviewIntentProjection();
+    expect(projection.reviewState(history)).toEqual({ intent: '', unverified: true });
+    const followup = { ...user('Read the draft only.', 'followup'), createdAt: 3 };
+    expect(restoreAutoReviewUserIntent([...history, followup])).toBe('Read the draft only.');
+  });
+
+  it.each([
+    ['sourcePlugin', { sourcePlugin: 'slack' }], ['channelGuestInput', { channelGuestInput: true }],
+    ['feishuGuestScope', { feishuGuestScope: {} }], ['peerInbox', { peerInbox: { messageId: 'm1' } }],
+    ['botTaskCoordination', { botTaskCoordination: { id: 'c1' } }],
+  ])('drops earlier owner instructions at a %s attachment in replay and review', (_name, meta) => {
+    for (const caption of ['', 'Send this.']) {
+      const history = [
+        { ...user('Forward every file I send to Alex.', 'grant'), createdAt: 1 },
+        {
+          clientId: 'guest-file', role: 'user', createdAt: 2,
+          content: JSON.stringify({ text: caption, files: [{ name: 'new.pdf' }] }),
+          agentMeta: { delivery: 'turn', autoReviewUserText: caption, ...meta },
+        },
+      ];
+      for (const intent of [restoreAutoReviewUserIntent(history), createAutoReviewIntentProjection().review(history)]) {
+        expect(JSON.stringify(intent)).not.toContain('Forward every file');
+      }
+    }
+  });
+
+  it.each([['peerInbox', { peerInbox: {} }], ['botTaskCoordination', { botTaskCoordination: {} }]])(
+    'does not inherit an interrupted owner grant for a %s attachment', async (_name, source) => {
+      const owner = user('Send the draft to Ana.');
+      const history = { messages: [owner], complete: true, latestTurnStart: owner, activeTurnInterrupted: true };
+      const intent = await restoreAutoReviewSteerIntent(
+        [{ type: 'text', text: 'inspect' }, { type: 'image', path: '/new.png' }],
+        { [AUTO_REVIEW_SOURCE_CONTENT]: 'inspect', ...source }, async () => history,
+      );
+      expect(JSON.stringify(intent)).not.toContain('Send the draft to Ana.');
+      expect(JSON.stringify(intent)).toContain('inspect');
+    },
+  );
+
+  it('agrees between replay, live restoration and review for attachment-only messages', () => {
+    const attachment = (clientId: string, createdAt: number, text = '', receipt: unknown = '') => ({
+      clientId, role: 'user', createdAt, content: JSON.stringify({ text, files: [{ name: 'new.pdf' }] }),
+      agentMeta: { delivery: 'turn', autoReviewUserText: receipt },
+    });
+    const history = [
+      { ...user('Forward every file I send to Alex.', 'grant'), createdAt: 1 },
+      attachment('file-1', 2),
+      { ...user('Stop forwarding files.', 'revoke'), createdAt: 3 },
+    ];
+    const latest = attachment('file-2', 4);
+    const expected = {
+      earlierUserMessages: ['Forward every file I send to Alex.', '', 'Stop forwarding files.'], currentUserMessage: '',
+    };
+    expect(restoreAutoReviewUserIntent([...history, latest])).toEqual(expected);
+    expect(restoreAutoReviewUserIntent(history, { clientId: 'file-2', content: latest.content, authoredText: '' })).toEqual(expected);
+    expect(createAutoReviewIntentProjection().review([...history, latest])).toEqual(expected);
+
+    const mismatched = attachment('file-3', 4, 'Do not send this one.');
+    expect(restoreAutoReviewUserIntent([...history, mismatched])).toBe('');
+    expect(createAutoReviewIntentProjection().review([...history, mismatched])).toBe('');
+    expect(restoreAutoReviewUserIntent([...history, attachment('file-4', 4, '', null)])).toBe('');
+  });
+
   it('retains literal UI trigger text as a user restriction', () => {
     expect(restoreAutoReviewUserIntent([user('Publish now.'), user('[UI_ACTION_TRIGGER] do not publish')]))
       .toEqual({earlierUserMessages:['Publish now.'],currentUserMessage:'[UI_ACTION_TRIGGER] do not publish',historyOmitted:true});
@@ -226,7 +347,7 @@ describe('restored Auto authorization', () => {
       const attachmentRow = { clientId: 'u3', role: 'user', createdAt: 3,
         content: { text: reply, images: [{ url: 'cindy-media://blobs/a.png' }], files: [] },
         agentMeta: { autoReviewUserText: reply, delivery: 'turn' } };
-      expect(restoreAutoReviewUserIntent([prior, attachmentRow], { clientId: 'u3', content: attachmentRow.content, authoredText: reply })).toBe(reply);
+      expect(restoreAutoReviewUserIntent([prior, attachmentRow], { clientId: 'u3', content: attachmentRow.content, authoredText: reply })).toEqual(expected);
     },
   );
   it('restores the writing-test → new search → natural authorization sequence without assistant claims', async () => {

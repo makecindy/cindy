@@ -1,3 +1,5 @@
+import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { followingQueueSeparator, manualQueueEditApproval, resolveManualQueueEdit, type ManualQueueSection } from './manualQueueEdit.js';
 import { isWindowsPathLike } from './workingDir.js';
 import type { AgentRequestReceipt } from './forwardedRequest.js';
 import { coordinationModelPrefix, type BotTaskCoordination } from './botTaskCoordination.js';
@@ -16,6 +18,7 @@ import {
   sanitizeAnnotationRegions,
   type AnnotationRegion,
 } from '@cindy/maker-shared/image-annotation';
+import { sanitizeAnnotationCrop } from '@cindy/maker-shared/image-annotation-marks';
 import {
   agentInputMessageReferenceKey,
   collectInlineMessageReferenceKeys,
@@ -74,6 +77,7 @@ export interface AgentInputSerializedFile {
   truncated?: boolean;
   annotated?: boolean;
   annotationRegions?: AnnotationRegion[];
+  annotationCrop?: AnnotationRegion;
 }
 
 export interface AgentInputMention {
@@ -185,7 +189,7 @@ export interface AutoResumeGroupSwitch {
   cause: AutoResumeAgentSwitchCause;
 }
 
-export type AutoResumeAgentSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';
+export type AutoResumeAgentSwitchCause = 'usage-limit' | 'auth' | 'source-unavailable' | 'unavailable' | 'overload' | 'failed';
 
 export interface AutoResumeAgentSwitch {
   from: string;
@@ -245,6 +249,7 @@ export interface AgentInputQueuedMessage {
   expiresAtMs?: number;
   directSessionRecovery?: { permissionMode: string | null; planMode: boolean };
   waitingForRemoteAccount?: true;
+  manualMergeSections?: ManualQueueSection[];
   pendingBatchDispatch?: true;
   taskActionRequiresAuthorization?: true;
   botTaskCoordination?: BotTaskCoordination;
@@ -254,6 +259,7 @@ export interface AgentInputQueuedMessage {
   toolsDisabled?: boolean;
   feishuCardReply?: { cardId: string; inputDigest: string };
   feishuGuestScope?: 'mutating' | 'destructive';
+  peerInbox?: { messageId: string; claimClientId?: string };
   channelGuestInput?: true;
   clientId: string;
   durableDelivery?: true;
@@ -294,6 +300,7 @@ export interface AgentInputQueuedMessage {
         senderSessionId?: string;
         senderMessageClientId?: string;
         autoBridge?: true;
+        followUpEvent?: true;
         autoBridgeBatchCount?: number;
         reportSummary?: string;
         reportOutcome?: 'done' | 'failed' | 'blocked';
@@ -312,6 +319,8 @@ export interface AgentInputQueuedMessage {
         displayText: string;
         senderSessionTitle?: string;
         replyUnavailable?: true;
+        groupReplyUnavailable?: true;
+        dispatchReceipt?: { status?: 'done' | 'failed' | 'blocked' };
         senderBotId?: string;
         senderBotName?: string;
         groupThread?: MessageSourceGroupThread;
@@ -322,6 +331,7 @@ export interface AgentInputQueuedMessage {
   uiLanguage?: string;
   classicalStyle?: string;
   fromDeviceLinkClient?: boolean;
+  localRendererInput?: true;
   voiceDictation?: true;
   sourceDevice?: MessageSourceDevice;
   sourcePlugin?: MessageSourcePlugin;
@@ -332,6 +342,12 @@ export interface AgentInputQueuedMessage {
   recoveryCheckpoint?: RecoveryCheckpoint;
   supersedesUserClientId?: string;
   retrySourceClientId?: string;
+  replayOf?: {
+    clientId: string;
+    visibleClientId: string;
+    earlierVisibleClientIds?: readonly string[];
+    pendingDispatch?: true;
+  };
 }
 
 export type AgentInputDelivery = 'turn' | 'steer';
@@ -345,6 +361,12 @@ export type AgentInputRecovery =
 
 export function isAutomaticInputOriginKind(kind: unknown): boolean {
   return kind === 'scheduler' || kind === 'goal' || kind === 'orca' || kind === 'session';
+}
+
+export function shouldTouchInputActivity(item: AgentInputQueuedMessage, recordsUserSend: boolean): boolean {
+  if (item.autoResume || item.silent || item.origin?.kind === 'scheduler') return false;
+  return !recordsUserSend || isAutomaticInputOriginKind(item.origin?.kind)
+    || !!item.sourcePlugin || !!item.originalSyntheticTrigger || !!item.retrySourceClientId || !!item.supersedesUserClientId;
 }
 
 export function normalizeAgentInputClearBoundaryMs(value: unknown): number | null | undefined {
@@ -371,6 +393,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   steerUnsupported?: boolean;
   steeringQueueClientIds: string[];
   queuePaused: boolean;
+  queueHoldPerMessage?: true;
   queueExpanded: boolean;
   queueInteractionLocks: string[];
   queueEditLocks: string[];
@@ -382,6 +405,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: AgentInputToolLoopDetails | null;
   outputLimit?: OutputLimitDetails | null;
+  actionRequired?: AcpActionRequiredDetails;
   recovery: AgentInputRecovery;
   errorRetryText: string | null;
   errorCanContinue?: boolean;
@@ -495,14 +519,31 @@ export function sanitizeQueuedMessageForPersistence(
   return sanitized;
 }
 
+export function queueDispatchRow<Row extends { held?: boolean }>(
+  queue: readonly Row[],
+  holdPerMessage: boolean | undefined,
+): Row | undefined {
+  return holdPerMessage ? queue.find((row) => row.held !== true) : queue[0];
+}
+
+export function queueRowAtFront<Row extends { clientId: string; held?: boolean }>(
+  queue: readonly Row[],
+  clientId: string | undefined,
+  holdPerMessage = true,
+): Row | undefined {
+  if (clientId === undefined) return undefined;
+  const head = queueDispatchRow(queue, holdPerMessage);
+  return head?.clientId === clientId ? head : undefined;
+}
+
 export function projectionRetryText(
   pendingQueue: AgentInputQueuedMessage[],
   recovery: AgentInputRecovery,
 ): string | null {
   if (!recovery) return null;
   if (recovery.kind === 'queue-head') {
-    const head = pendingQueue[0];
-    return head && head.clientId === recovery.clientId ? queuedMessageRetryToken(head) : null;
+    const head = queueRowAtFront(pendingQueue, recovery.clientId);
+    return head ? queuedMessageRetryToken(head) : null;
   }
   return queuedMessageRetryToken(recovery.item);
 }
@@ -516,6 +557,17 @@ export function canEditQueuedMessage(
     && !entry.sourcePlugin?.pluginId
     && !entry.text.startsWith(UI_ACTION_TRIGGER_PREFIX)
     && !isHiddenPendingQueueClientId(entry.clientId);
+}
+
+function updateManualMergeSections(previous: AgentInputQueuedMessage, next: AgentInputQueuedMessage, approval?: unknown): void {
+  const edit = resolveManualQueueEdit(previous, next);
+  const expectedApproval = edit && !Array.isArray(edit) ? manualQueueEditApproval(previous, next, edit.proposedSections) : undefined;
+  if (approval !== expectedApproval) {
+    throw new Error('QUEUE_ATTACHMENT_ASSOCIATION_CONFIRMATION_REQUIRED');
+  }
+  const sections = edit && !Array.isArray(edit) ? edit.proposedSections : edit;
+  if (sections?.length) next.manualMergeSections = sections;
+  else delete next.manualMergeSections;
 }
 
 export function updateQueuedMessageText(
@@ -582,12 +634,14 @@ export function updateQueuedMessageText(
   if (nextSessionRefDevices) updated.sessionRefDevices = nextSessionRefDevices;
   else delete updated.sessionRefDevices;
   delete updated.agentReferences;
+  updateManualMergeSections(entry, updated);
   return updated;
 }
 
 export function updateQueuedMessageContent(
   entry: AgentInputQueuedMessage,
   next: AgentInputQueuedMessage,
+  attachmentEditApproval?: unknown,
 ): AgentInputQueuedMessage {
   const merged: AgentInputQueuedMessage = {
     ...entry,
@@ -626,6 +680,7 @@ export function updateQueuedMessageContent(
   const nextSessionRefDevices = sanitizeSessionRefDevices(next.sessionRefDevices);
   if (nextSessionRefDevices) merged.sessionRefDevices = nextSessionRefDevices;
   else delete merged.sessionRefDevices;
+  updateManualMergeSections(entry, merged, attachmentEditApproval);
   return merged;
 }
 
@@ -719,8 +774,8 @@ export function reconcileSessionRefsForText(
   deviceIdForSession?: (sessionId: string) => string | undefined,
 ): AgentInputSessionRef[] {
   const hints = new Map((previous ?? []).map((ref) => [ref.sessionId, ref.deviceId]));
-  const refs: AgentInputSessionRef[] = [];
-  const seen = new Set<string>();
+  const refs = new Map<string, AgentInputSessionRef>();
+  const explicitOnly = new Set<string>();
   for (const match of text.matchAll(new RegExp(SESSION_REF_LINK_RE.source, 'g'))) {
     let sessionId: string;
     try {
@@ -750,25 +805,32 @@ export function reconcileSessionRefsForText(
     }
     if (!messageClientId && isSharedTaskPeer(linkDeviceId)) continue;
     const key = `${sessionId}\u0000${messageClientId ?? ''}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (refs.has(key)) {
+      if (messageClientId || linkDeviceId || !explicitOnly.delete(key)) continue;
+    } else if (!messageClientId && linkDeviceId) {
+      explicitOnly.add(key);
+    }
     const deviceId = linkDeviceId ?? deviceIdForSession?.(sessionId) ?? hints.get(sessionId);
-    refs.push({
+    refs.set(key, {
       sessionId,
       ...(messageClientId ? { messageClientId } : {}),
       ...(deviceId ? { deviceId } : {}),
     });
   }
-  return refs;
+  return Array.from(refs.values());
 }
 
 export const ANNOTATED_IMAGE_NOTE =
-  'Note: the red freehand marks on the attached image(s) are annotations drawn by the user ' +
-  'to highlight the region(s) they are referring to; they are not part of the original image.';
+  'Note: the outlined marks drawn on the attached image(s) (freehand strokes, shapes, arrows, ' +
+  'numbers or text) are annotations added by the user to point out what they are referring to; ' +
+  'they are not part of the original image.';
 
 export const ANNOTATED_IMAGE_REGIONS_PREFIX =
   'Marked regions (normalized image coordinates, origin top-left; ' +
   'images numbered in their order within this message): ';
+
+export const ANNOTATED_IMAGE_CROPS_PREFIX =
+  'Cropped by the user to the marked area, shown as normalized coordinates of the full original: ';
 
 function describeAnnotatedImageRegions(
   imageNumber: number,
@@ -965,6 +1027,38 @@ export function buildMakerUserMessage(
   sessionReferenceContexts: AgentInputSessionReferenceContext[] = [],
   options: { sendToSession?: AgentSendToSessionHint; sessionRead?: AgentSessionReadHint } = {},
 ): AgentInputMakerMessage {
+  const sections = queued.manualMergeSections;
+  if (Array.isArray(sections) && sections.length > 1 && queued.files?.length && !queued.contextFiles?.length && !queued.mentions?.length &&
+      !sessionReferenceContexts.length && !queued.agentReferences?.length && !queued.origin &&
+      !queued[HOST_ONLY_AGENT_PREFIX] && !queued.botTaskCoordination && !queued.agentOmitsTriggerPrefix) {
+    const ordered: Array<{ type: string; [key: string]: unknown }> = [];
+    let previousEnd = 0;
+    let fileIndex = 0;
+    let processed = 0;
+    for (const section of sections) {
+      const separator = processed ? followingQueueSeparator(queued.text, previousEnd) : '';
+      if (!section || !Number.isSafeInteger(section.end) || !Number.isSafeInteger(section.fileCount) ||
+          section.fileCount < 0 || section.end < previousEnd + separator.length || section.end > queued.text.length ||
+          (processed > 0 && !separator)) break;
+      const part = buildMakerUserMessage({
+        ...queued,
+        manualMergeSections: undefined,
+        text: queued.text.slice(previousEnd, section.end),
+        files: queued.files?.slice(fileIndex, fileIndex + section.fileCount),
+      }, [], options);
+      const content = typeof part === 'string' ? part : part.content;
+      if (typeof content === 'string') ordered.push({ type: 'text', text: content });
+      else {
+        for (const block of content) {
+          ordered.push(block.type === 'file' ? { ...block, manualMergeAttachment: true } : block);
+        }
+      }
+      previousEnd = section.end;
+      processed++;
+      fileIndex += section.fileCount;
+    }
+    if (processed === sections.length && previousEnd === queued.text.length && fileIndex === (queued.files?.length ?? 0)) return { type: 'user', content: ordered };
+  }
   const blocks: Array<{ type: string; [k: string]: unknown }> = [];
   const facingText = getAgentFacingText(queued, {
     sendToSession: options.sendToSession,
@@ -984,6 +1078,7 @@ export function buildMakerUserMessage(
   let hasAnnotatedImage = false;
   let imageBlockCount = 0;
   const regionDescriptions: string[] = [];
+  const cropDescriptions: string[] = [];
   for (const f of [...(queued.files ?? []), ...(queued.contextFiles ?? [])]) {
     const type = getAgentInputAttachmentBlockType(f.category, f.ext);
     const pathOrigin = type === 'image' && f.pathOrigin === 'desktop-host'
@@ -1007,14 +1102,21 @@ export function buildMakerUserMessage(
     hasAnnotatedImage = true;
     const regions = sanitizeAnnotationRegions(f.annotationRegions);
     if (regions) regionDescriptions.push(describeAnnotatedImageRegions(imageBlockCount, regions));
+    const crop = sanitizeAnnotationCrop(f.annotationCrop);
+    if (crop) cropDescriptions.push(describeAnnotatedImageRegions(imageBlockCount, [crop]));
   }
   if (hasAnnotatedImage) {
     blocks.push({
       type: 'text',
-      text:
-        regionDescriptions.length > 0
-          ? `${ANNOTATED_IMAGE_NOTE}\n${ANNOTATED_IMAGE_REGIONS_PREFIX}${regionDescriptions.join('; ')}.`
-          : ANNOTATED_IMAGE_NOTE,
+      text: [
+        ANNOTATED_IMAGE_NOTE,
+        ...(cropDescriptions.length > 0
+          ? [`${ANNOTATED_IMAGE_CROPS_PREFIX}${cropDescriptions.join('; ')}.`]
+          : []),
+        ...(regionDescriptions.length > 0
+          ? [`${ANNOTATED_IMAGE_REGIONS_PREFIX}${regionDescriptions.join('; ')}.`]
+          : []),
+      ].join('\n'),
     });
   }
   if (sessionReferenceContexts.length > 0) {

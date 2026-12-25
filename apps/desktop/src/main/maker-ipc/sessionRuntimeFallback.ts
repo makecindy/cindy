@@ -6,10 +6,17 @@ import { sessions } from '../localDb/schema.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import type { getDesktopProviderService as getProviderServiceType } from '../maker-host/createDesktopProviderService.js';
-import type { ModelGroupRecovery, RuntimeFallbackResult } from './botCandidateRecovery.js';
+import {
+  isConnectionUnreachableError,
+  isRemoteLocationUnavailableError,
+  modelGroupFailureScope,
+  type ModelGroupRecovery,
+  type RuntimeFallbackResult,
+} from './botCandidateRecovery.js';
 
 export type { ModelGroupRecovery } from './botCandidateRecovery.js';
 import { hasExplicitSessionTaskModel } from './botDelegationHistory.js';
+import { isContextUsageUnknownError } from './contextUsageUnknownError.js';
 import { isRemoteModelSwitchRouteChangeError } from './runtimeSetModel.js';
 import type { MakerSessionAgentSwitchHandlerDeps } from './sessionAgentSwitchHandler.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
@@ -42,6 +49,8 @@ export type FallbackRuntimeSelection = (
     effortExplicit: boolean;
     fastExplicit: boolean;
     persistRoute?: boolean;
+    assertSelectionCurrent?: () => void;
+    switchOfferAdmission?: SwitchOfferAdmission;
     routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
   },
 ) => Promise<{
@@ -54,6 +63,12 @@ export type FallbackRuntimeSelection = (
   contextWindowConfirmationRequired?: number;
   contextTokensForConfirmation?: number;
 }>;
+
+export interface SwitchOfferAdmission {
+  assertCurrent(): void;
+  assertDeliveryCurrent?(): void;
+  publishProjection(sessionId: string, baseline?: SessionRuntimeProfile): Promise<void>;
+}
 
 type PerformSessionAgentSwitch = typeof import('./sessionAgentSwitchHandler.js').performSessionAgentSwitch;
 
@@ -78,7 +93,8 @@ export interface SessionRuntimeFallbackPorts<RuntimeSession extends { agentKind:
   ): Promise<{
     candidate: FallbackRouteProfile | null;
     bindCommittedRoute?(profile: FallbackRouteProfile): void;
-    localAccount?: { changes: boolean; commit(): Promise<void> };
+    scheduledModelSwitch?: boolean;
+    localAccount?: Parameters<PerformSessionAgentSwitch>[1]['localSubscriptionAccount'];
     labels?: { from: string; to: string };
   } | null>;
   readSessionAgentDeviceId(sessionId: string): Promise<string | null | undefined>;
@@ -92,6 +108,7 @@ export interface SessionRuntimeFallbackPorts<RuntimeSession extends { agentKind:
   agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps;
   performSessionAgentSwitch: PerformSessionAgentSwitch;
   releaseProviderGroup?(sessionId: string, target: { agentDeviceId: string | null; providerId: string | null }): Promise<void>;
+  onCandidateFailed?(candidate: FallbackRouteProfile, error: { reason?: string; message?: string; code?: string }): void;
   runtimeSelectionRequiresModelWindowConfirmation(result: Awaited<ReturnType<FallbackRuntimeSelection>>): boolean;
   log: {
     debug(message: string, meta?: Record<string, unknown>): void;
@@ -105,7 +122,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
   readModelGroupFallbackCandidate, readSessionAgentDeviceId, readSessionRuntimeFallbackSettings, getDesktopProviderService,
   pendingSessionRuntimeFallbackRebuilds, applySessionRuntimeSelection, getPendingCredentialSwitchTarget,
   clearPendingCredentialSwitchForSession, broadcastSessionRuntimeProjection, agentSwitchDeps, performSessionAgentSwitch,
-  releaseProviderGroup,
+  releaseProviderGroup, onCandidateFailed,
   runtimeSelectionRequiresModelWindowConfirmation, log,
 }: SessionRuntimeFallbackPorts<RuntimeSession>) {
   return async (
@@ -117,8 +134,16 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
     groupRecovery?: ModelGroupRecovery,
     fallbackReason?: string,
     retryClientId?: string,
+    switchOfferAdmission?: SwitchOfferAdmission,
   ): Promise<RuntimeFallbackResult<RuntimeSession>> => {
     const runtimeOwnerEpoch = captureSessionRuntimeControlOwnerEpoch();
+    const offerIsCurrent = () => !switchOfferAdmission || (isCurrent() && sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch));
+    const assertCurrent = () => { if (!offerIsCurrent()) throw new Error('Session fallback request expired'); };
+    const assertDeliveryCurrent = () => {
+      if (!switchOfferAdmission) return;
+      (switchOfferAdmission.assertDeliveryCurrent ?? assertCurrent)();
+      if (!sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) throw new Error('Session fallback request expired');
+    };
     let runtimeSession: RuntimeSession | null = null;
     let blockAutoResumeForModelWindowConfirmation = false;
     try {
@@ -158,8 +183,8 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       if (!isCurrent()) return { session: null, outcome: 'superseded' };
       if (explicitTaskModel) return { session: null, outcome: requireRouteChange ? 'exhausted' : 'unchanged' };
       if (groupRecovery?.retrySameSource) return { session: null, outcome: 'unchanged' };
-      const unavailableDeviceId = groupRecovery?.locationUnavailable ? profiles.effective.agentDeviceId || undefined : undefined;
-      const allowBotFallback = groupRecovery?.excludeCurrentModel !== true;
+      let unavailableDeviceId = groupRecovery?.locationUnavailable ? profiles.effective.agentDeviceId || undefined : undefined;
+      const allowBotFallback = !groupRecovery?.turnPolicyUnsupported && groupRecovery?.excludeCurrentModel !== true;
       const botFallback = allowBotFallback
         ? await readBotFallbackCandidate(sessionId, profiles.effective, unavailableDeviceId)
         : { isBot: false, candidate: null, routeLocked: false };
@@ -320,6 +345,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
             {
               source: 'fallback',
               sessionLockHeld: true,
+              ...(switchOfferAdmission && { assertSelectionCurrent: assertCurrent, switchOfferAdmission }),
               expectedGeneration,
               previousProfile: currentForFallback,
               effortExplicit: false,
@@ -328,20 +354,34 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               ...(usingGroup ? { persistRoute: true } : {}),
             },
           );
-          if (result.persistedRoute && !result.deferred && !result.superseded &&
-              sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) {
+          const committedRoute = Boolean(result.persistedRoute && !result.deferred && !result.superseded);
+          if (committedRoute) assertDeliveryCurrent();
+          else if (!offerIsCurrent()) return { deferred: false, superseded: true };
+          if (committedRoute && sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) {
             const committedProviderId = result.effectiveProviderId === undefined ? selected.providerId : result.effectiveProviderId;
             step?.bindCommittedRoute?.({
               ...selected,
               model: result.effectiveModelId ?? selected.model,
               providerId: committedProviderId,
             });
-            await step?.localAccount?.commit().catch(() => undefined);
-            await releaseProviderGroup?.(sessionId, {
-              agentDeviceId: selected.agentDeviceId ?? null,
-              providerId: committedProviderId,
-            }).catch(() => undefined);
+            if (step?.localAccount) {
+              assertCurrent();
+              await step.localAccount.commit().catch(() => undefined);
+              assertDeliveryCurrent();
+            }
+            if (releaseProviderGroup) {
+              let canRelease = true;
+              try { assertCurrent(); } catch { assertDeliveryCurrent(); canRelease = false; }
+              if (canRelease) {
+                await releaseProviderGroup(sessionId, {
+                  agentDeviceId: selected.agentDeviceId ?? null,
+                  providerId: committedProviderId,
+                }).catch(() => undefined);
+              }
+            }
           }
+          if (committedRoute) assertDeliveryCurrent();
+          else if (!offerIsCurrent()) return { deferred: false, superseded: true };
           if (requireRouteChange && result.deferred && result.generation !== undefined &&
               cancelPendingSessionRuntimeMutation(sessionId, result.generation)) {
             const pendingCredential = getPendingCredentialSwitchTarget(sessionId);
@@ -349,16 +389,27 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 pendingCredential.providerId === selected.providerId) {
               clearPendingCredentialSwitchForSession(sessionId, { wake: false });
             }
-            await broadcastSessionRuntimeProjection(sessionId);
+            assertCurrent();
+            await (switchOfferAdmission?.publishProjection ?? broadcastSessionRuntimeProjection)(sessionId);
           }
           return result;
         });
         const pluginEngineChanges = selected.agentKind === 'acp' && selected.providerId !== currentForFallback.providerId;
         const cleanSafetyRebuild = groupRecovery?.excludeCurrentModel === true;
-        if (selected.agentKind !== currentForFallback.agentKind || pluginEngineChanges
-          || (selected.agentDeviceId ?? null) !== (currentForFallback.agentDeviceId ?? null)
-          || step?.localAccount?.changes === true
-          || cleanSafetyRebuild) {
+        const notifyCandidateFailed = typeof onCandidateFailed === 'function' ? onCandidateFailed : undefined;
+        const parseCode = typeof parseAgentErrorCode === 'function' ? parseAgentErrorCode : undefined;
+        const isWindowGateCode = (code: string | undefined): boolean =>
+          Boolean(code && (code === 'MODEL_CONTEXT_USAGE_UNKNOWN' || code.startsWith('MODEL_WINDOW_')));
+        const errorCodeOf = (error: unknown, message: string): string | undefined => (
+          parseCode?.(message)?.code
+          ?? /\[?(MODEL_CONTEXT_USAGE_UNKNOWN|MODEL_WINDOW_[A-Z0-9_]+)\]?/.exec(message)?.[1]
+          ?? (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+            ? (error as { code: string }).code
+            : undefined)
+        );
+        const runAgentSwitchFallback = async (
+          fallbackHandoffRebuild: boolean,
+        ): Promise<'continue' | RuntimeFallbackResult<RuntimeSession>> => {
           let committedGeneration: number | undefined;
           try {
             const result = await withSendToSessionLock(sessionId, async () => {
@@ -369,6 +420,10 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               const effectiveRefusedTurnClientId = groupRecovery?.refusedTurnClientId;
               const switched = await performSessionAgentSwitch(agentSwitchDeps, {
                 sessionId,
+                ...(switchOfferAdmission && {
+                  assertSelectionCurrent: assertCurrent,
+                  switchOfferAdmission: { assertCurrent, assertDeliveryCurrent },
+                }),
                 targetAgentKind: selected.agentKind,
                 agentDeviceId: selected.agentDeviceId ?? null,
                 model: selected.model,
@@ -378,20 +433,26 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 applyNow: true,
                 configStaged: true,
                 preserveModelGroupBinding: true,
+                ...(step?.scheduledModelSwitch ? { scheduledModelSwitch: true } : {}),
                 routeChangeAttribution,
                 ...(cleanSafetyRebuild ? { cleanSafetyRebuild: true } : {}),
+                ...(fallbackHandoffRebuild ? { fallbackHandoffRebuild: true } : {}),
                 ...(effectiveRetryClientId ? { retryClientId: effectiveRetryClientId } : {}),
                 ...(effectiveRefusedTurnClientId ? { refusedTurnClientId: effectiveRefusedTurnClientId } : {}),
                 ...(localAccount ? {
                   localSubscriptionAccount: {
-                    changes: localAccount.changes,
+                    ...localAccount,
                     commit: async () => {
+                      assertCurrent();
                       await localAccount.commit();
+                      assertDeliveryCurrent();
                       if (sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) step?.bindCommittedRoute?.(selected);
                     },
                   },
                 } : {}),
               });
+              if (switched.switched && switched.engineReady) assertDeliveryCurrent();
+              else if (!offerIsCurrent()) return null;
               if (switched.switched && sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) {
                 if (!localAccount) step?.bindCommittedRoute?.(selected);
                 committedGeneration = acceptSessionRuntimeMutation({
@@ -406,30 +467,89 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
             });
             if (!result) return { session: runtimeSession, outcome: 'superseded' };
             if (!result.switched) {
-              if (await advanceConfiguredRoute(selected)) continue;
+              if (await advanceConfiguredRoute(selected)) return 'continue';
               return { session: runtimeSession, outcome: 'exhausted' };
             }
             if (!result.engineReady) {
               const code = result.bootstrapError && parseAgentErrorCode(result.bootstrapError)?.code;
               const poolLimited = code === 'REMOTE_AGENT_GROUP_USAGE_LIMIT';
-              if (committedGeneration === undefined || result.retryPending || groupRecovery?.manual ||
-                  (!poolLimited && code !== 'SUBSCRIPTION_ACCOUNT_LIMITED' && code !== 'SUBSCRIPTION_POOL_MODEL_LIMITED')) {
+              const groupCooling = code === 'REMOTE_AGENT_GROUP_COOLING';
+              const bootstrapSignals = result.bootstrapError
+                ? { reason: 'LAZY_CREATE_FAILED', message: result.bootstrapError }
+                : null;
+              const bootstrapScope = bootstrapSignals ? modelGroupFailureScope(bootstrapSignals) : null;
+              const recoverableBootstrap = poolLimited || groupCooling
+                || code === 'SUBSCRIPTION_ACCOUNT_LIMITED' || code === 'SUBSCRIPTION_POOL_MODEL_LIMITED'
+                || (usingGroup && bootstrapScope !== null);
+              if (result.bootstrapError && offerIsCurrent() && !isWindowGateCode(code || undefined)) {
+                notifyCandidateFailed?.(selected, {
+                  reason: 'LAZY_CREATE_FAILED',
+                  message: result.bootstrapError,
+                  ...(code ? { code } : {}),
+                });
+              }
+              if (committedGeneration === undefined || result.retryPending || groupRecovery?.manual || !recoverableBootstrap) {
                 return { session: runtimeSession, outcome: 'failed' };
               }
               expectedGeneration = committedGeneration;
               currentForFallback = selected;
+              if (bootstrapSignals && isRemoteLocationUnavailableError(bootstrapSignals) && selected.agentDeviceId) {
+                unavailableDeviceId = selected.agentDeviceId;
+              }
               if (groupRecovery) {
-                groupRecovery = { ...groupRecovery, accountUnavailable: true, providerGroupExhausted: poolLimited || undefined };
+                const bootstrapUnreachable = Boolean(bootstrapSignals && isConnectionUnreachableError(bootstrapSignals));
+                groupRecovery = {
+                  ...groupRecovery,
+                  accountUnavailable: groupCooling
+                    ? false
+                    : (poolLimited || code === 'SUBSCRIPTION_ACCOUNT_LIMITED' || code === 'SUBSCRIPTION_POOL_MODEL_LIMITED'
+                      || bootstrapScope === 'connection' || bootstrapUnreachable),
+                  connectionUnreachable: bootstrapUnreachable ? true : undefined,
+                  providerGroupExhausted: poolLimited || undefined,
+                };
               }
               if (!isCurrent() || !sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch) ||
                   !canApplyAutomaticRuntimeSelection(sessionId, expectedGeneration)) {
                 return { session: runtimeSession, outcome: 'superseded' };
               }
-              if (await advanceConfiguredRoute(selected)) continue;
+              if (await advanceConfiguredRoute(selected)) return 'continue';
               return { session: runtimeSession, outcome: 'exhausted' };
             }
           } catch (error) {
-            if (committedGeneration === undefined && await advanceConfiguredRoute(selected)) continue;
+            if (isContextUsageUnknownError(error)) throw error;
+            const errMessage = error instanceof Error ? error.message : String(error);
+            const errCode = errorCodeOf(error, errMessage);
+            if (offerIsCurrent() && !isWindowGateCode(errCode)) {
+              notifyCandidateFailed?.(selected, {
+                reason: 'LAZY_CREATE_FAILED',
+                message: errMessage,
+                ...(errCode ? { code: errCode } : {}),
+              });
+            }
+            if (committedGeneration !== undefined) {
+              expectedGeneration = committedGeneration;
+              currentForFallback = selected;
+              if (!isCurrent() || !sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch) ||
+                  !canApplyAutomaticRuntimeSelection(sessionId, expectedGeneration)) {
+                return { session: runtimeSession, outcome: 'superseded' };
+              }
+              const catchSignals = { reason: 'LAZY_CREATE_FAILED', message: errMessage };
+              if (isRemoteLocationUnavailableError(catchSignals) && selected.agentDeviceId) {
+                unavailableDeviceId = selected.agentDeviceId;
+              }
+              if (groupRecovery) {
+                const catchScope = modelGroupFailureScope(catchSignals);
+                const catchUnreachable = isConnectionUnreachableError(catchSignals);
+                groupRecovery = {
+                  ...groupRecovery,
+                  accountUnavailable: catchScope === 'connection' || catchUnreachable,
+                  connectionUnreachable: catchUnreachable ? true : undefined,
+                };
+              }
+              if (usingGroup && !groupRecovery?.manual && await advanceConfiguredRoute(selected)) return 'continue';
+              throw error;
+            }
+            if (await advanceConfiguredRoute(selected)) return 'continue';
             throw error;
           }
           log.info('automatic Bot runtime fallback switched harness', {
@@ -441,19 +561,55 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
             toModel: selected.model,
           });
           return switchedResult(runtimeSession, selected);
+        };
+        if (selected.agentKind !== currentForFallback.agentKind || pluginEngineChanges
+          || (selected.agentDeviceId ?? null) !== (currentForFallback.agentDeviceId ?? null)
+          || step?.localAccount?.changes === true
+          || cleanSafetyRebuild) {
+          const switched = await runAgentSwitchFallback(false);
+          if (switched === 'continue') continue;
+          return switched;
         }
         let result: Awaited<ReturnType<typeof applySessionRuntimeSelection>>;
         try {
           result = await applyCandidate();
         } catch (error) {
+          if (isContextUsageUnknownError(error)) throw error;
+          const errMessage = error instanceof Error ? error.message : String(error);
+          const errCode = errorCodeOf(error, errMessage);
+          if (isWindowGateCode(errCode)) {
+            if (usingGroup && !runtimeSession?.remoteHostId && selected.agentKind !== 'acp') {
+              log.info('automatic session runtime fallback switching via handoff after window gate refusal', {
+                sessionId,
+                episodeAttempt,
+                attemptToken,
+                providerId: selected.providerId,
+                model: selected.model,
+                code: errCode,
+              });
+              const switched = await runAgentSwitchFallback(true);
+              if (switched === 'continue') continue;
+              return switched;
+            }
+            if (await advanceConfiguredRoute(selected)) continue;
+            throw error;
+          }
           if (
             runtimeSession?.agentKind !== 'claude-code' ||
             !runtimeSession.remoteHostId ||
             !isRemoteModelSwitchRouteChangeError(error)
           ) {
+            if (offerIsCurrent()) {
+              notifyCandidateFailed?.(selected, {
+                reason: 'LAZY_CREATE_FAILED',
+                message: errMessage,
+                ...(errCode ? { code: errCode } : {}),
+              });
+            }
             if (await advanceConfiguredRoute(selected)) continue;
             throw error;
           }
+          switchOfferAdmission?.assertCurrent();
           log.info('automatic session runtime fallback rebuilding frozen remote route', {
             sessionId,
             episodeAttempt,
@@ -466,10 +622,21 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           try {
             result = await applyCandidate();
           } catch (retryError) {
+            const retryMessage = retryError instanceof Error ? retryError.message : String(retryError);
+            const retryCode = errorCodeOf(retryError, retryMessage);
+            if (offerIsCurrent() && !isWindowGateCode(retryCode)) {
+              notifyCandidateFailed?.(selected, {
+                reason: 'LAZY_CREATE_FAILED',
+                message: retryMessage,
+                ...(retryCode ? { code: retryCode } : {}),
+              });
+            }
             if (await advanceConfiguredRoute(selected)) continue;
             throw retryError;
           }
         }
+        if (result.persistedRoute && !result.deferred && !result.superseded) assertDeliveryCurrent();
+        else if (!offerIsCurrent()) return { session: runtimeSession, outcome: 'superseded' };
         if (runtimeSelectionRequiresModelWindowConfirmation(result)) {
           if (usingGroup && await advanceConfiguredRoute(selected)) continue;
           blockAutoResumeForModelWindowConfirmation = true;

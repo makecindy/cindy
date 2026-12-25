@@ -5,18 +5,21 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { PiAgent, type AgentDeps, type AgentEvent, type Logger } from '@cindy/maker-core';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { startRemoteAgentSession } from '../controller/startRemote';
 import { createRemoteAgentHost } from '../host/runHost';
-import { hostedStartOptions } from '../host/service';
+import { hostedStartOptions } from '../host/hostedStartOptions';
+import { resolveExecutorShell } from '../executor/shell';
+import { MAX_ANCESTOR_LEVELS } from '../wire';
+import { createApprovalTarget } from './hostedApprovalFixture';
 import { exerciseConnectionPool } from './poolHarness';
 
 const REPO = path.resolve(__dirname, '../../../../../..');
 const ARCH = `${process.platform}-${process.arch}`;
 const PI = path.join(REPO, 'apps', 'pi-bin', ARCH, process.platform === 'win32' ? 'pi.exe' : 'pi');
 const RG = path.join(REPO, 'apps', 'ripgrep-bin', ARCH, process.platform === 'win32' ? 'rg.exe' : 'rg');
-const available = fs.existsSync(PI) && fs.existsSync(RG) && process.platform !== 'win32';
+const available = fs.existsSync(PI) && fs.existsSync(RG);
 
 const noopLogger: Logger = {
   trace: () => {}, debug: () => {}, info: () => {}, warn: () => {}, error: () => {}, fatal: () => {},
@@ -130,7 +133,7 @@ describe.skipIf(!available)('remote agent with a real Pi', () => {
     fs.writeFileSync(path.join(project, 'src', 'needle.ts'), 'export const needle = 42;\n');
     fs.writeFileSync(path.join(project, 'AGENTS.md'), '# Project rules\nAlways be precise.\n');
     steps = [
-      { name: 'bash', input: { command: 'pwd; ls' } },
+      { name: 'bash', input: { command: resolveExecutorShell().dialect === 'cmd' ? 'cd & dir /b' : 'pwd; ls' } },
       { name: 'write', input: { path: 'made-by-pi.txt', content: 'first line\n' } },
       { name: 'read', input: { path: 'hello.txt' } },
       { name: 'edit', input: { path: 'made-by-pi.txt', edits: [{ oldText: 'first line', newText: 'edited line' }] } },
@@ -229,9 +232,12 @@ describe.skipIf(!available)('remote agent with a real Pi', () => {
     });
   });
 
-  it.runIf(process.platform === 'darwin')('releases an idle task under slot pressure and resumes the same Pi session', { timeout: 300_000 }, async () => {
+  it.runIf(process.platform === 'darwin' || process.platform === 'win32')('releases an idle task under slot pressure and resumes the same Pi session', { timeout: 300_000 }, async () => {
     steps = [];
-    const projectDir = fs.mkdtempSync('/tmp/cindy-pool-pi-');
+    const projectDir = process.platform === 'win32'
+      ? path.join(root, 'controller', ...Array<string>(MAX_ANCESTOR_LEVELS).fill('p'))
+      : fs.mkdtempSync('/tmp/cindy-pool-pi-');
+    if (process.platform === 'win32') vi.stubEnv('USERPROFILE', path.join(root, 'controller'));
     const agent = new PiAgent(piDeps(path.join(root, 'pi-home-pool-resume')));
     try {
       await exerciseConnectionPool({
@@ -244,6 +250,7 @@ describe.skipIf(!available)('remote agent with a real Pi', () => {
         modelRequests: () => rawBodies,
       });
     } finally {
+      if (process.platform === 'win32') vi.unstubAllEnvs();
       fs.rmSync(projectDir, { recursive: true, force: true });
     }
   });
@@ -252,13 +259,12 @@ describe.skipIf(!available)('remote agent with a real Pi', () => {
     const project = path.join(root, 'project-ask');
     const hostRoot = path.join(root, 'host-ask');
     fs.mkdirSync(project, { recursive: true });
-    const victim = path.join(root, 'victim-dir');
-    fs.mkdirSync(victim);
-    steps = [
-      { name: 'bash', input: { command: 'touch approved.txt' } },
-      { name: 'bash', input: { command: `rm -rf ${victim}` } },
-      { name: 'bash', input: { command: 'touch denied.txt' } },
-    ];
+    const { dialect } = resolveExecutorShell();
+    const target = createApprovalTarget(root, dialect);
+    const commands = dialect === 'cmd'
+      ? ['type nul > approved.txt', target.command, 'type nul > denied.txt']
+      : ['touch approved.txt', target.command, 'touch denied.txt'];
+    steps = commands.map(command => ({ name: 'bash', input: { command } }));
     requests.length = 0;
     const agent = new PiAgent(piDeps(path.join(root, 'pi-home-ask')));
     const host = createRemoteAgentHost({
@@ -286,7 +292,7 @@ describe.skipIf(!available)('remote agent with a real Pi', () => {
     handle.setInteractionResolver(async (request) => {
       if (request.kind !== 'permission') throw new Error('unexpected interaction');
       asked.push({ toolName: request.toolName, command: request.input.command });
-      const deny = String(request.input.command).includes('denied');
+      const deny = request.input.command === commands[2];
       return { kind: 'permission', behavior: deny ? 'deny' : 'allow' };
     });
     const done = (async () => {
@@ -296,10 +302,10 @@ describe.skipIf(!available)('remote agent with a real Pi', () => {
     })();
     await handle.send({ type: 'user', content: 'Run the commands.' });
     await done;
-    expect(asked.map((item) => item.command)).toEqual(['touch approved.txt', `rm -rf ${victim}`, 'touch denied.txt']);
+    expect(asked.map((item) => item.command)).toEqual(commands);
     expect(asked.every((item) => item.toolName === 'bash')).toBe(true);
     expect(fs.existsSync(path.join(project, 'approved.txt'))).toBe(true);
-    expect(fs.existsSync(victim)).toBe(false);
+    expect(fs.existsSync(target.dir)).toBe(false);
     expect(fs.existsSync(path.join(project, 'denied.txt'))).toBe(false);
     const results = requests.at(-1)!.results;
     expect(results[2]).toMatch(/denied/i);

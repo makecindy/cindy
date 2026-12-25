@@ -1,4 +1,4 @@
-import { historyViewLeaves, historyWorkSummaries, type HistoryFileArtifact, type HistoryMessageSource, type HistoryWorkSummary, type DeferredHistoryWork } from './historyView.js';
+import { historyDetailRevision, historyViewLeaves, historyWorkSummaries, type HistoryFileArtifact, type HistoryMessageSource, type HistoryWorkSummary, type DeferredHistoryWork } from './historyView.js';
 import type { HistoryViewController, HistoryViewSnapshot } from './historyViewController.js';
 import { liveContentWithHistoryOrder } from './historyViewHandoff.js';
 
@@ -18,7 +18,12 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   view: HistoryViewController<T>;
   snapshot: HistoryViewSnapshot<T>;
   liveMessages: readonly T[];
-  build(messages: readonly T[], streaming: boolean, artifacts?: readonly HistoryFileArtifact[]): TItem[];
+  build(
+    messages: readonly T[],
+    streaming: boolean,
+    artifacts: readonly HistoryFileArtifact[],
+    partialWorkBySourceId: ReadonlyMap<string, HistoryWorkSummary>,
+  ): TItem[];
   streaming: boolean;
   isLive?(message: T): boolean;
   pendingHandoff?: ReadonlySet<string>;
@@ -36,18 +41,21 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   };
 }): TItem[] {
   const { view, snapshot, structure } = options;
+  const hasAuthoritativeLines = (summary: HistoryWorkSummary): boolean =>
+    summary.isStreaming ? summary.lines !== undefined : (summary.lines?.length ?? 0) > 0;
   const readsPreview = (summary: HistoryWorkSummary, current: HistoryViewSnapshot<T>) => {
     const preview = summary.preview;
     if (!preview || current.expanded.has(summary.key)) return false;
     if (current.expanded.has(preview.key)) return true;
     const cached = current.details.get(preview.key);
-    return summary.isStreaming && !summary.lines && cached?.complete === true
-      && cached.revision === preview.revision;
+    return (summary.isStreaming || summary.hasRunningTools === true) && !hasAuthoritativeLines(summary)
+      && cached?.complete === true && cached.revision === historyDetailRevision(preview);
   };
   const rows: T[] = [];
   const seen = new Set<string>();
   const placeholders = new Set<string>();
   const references = new Map<string, HistoryWorkSummary>();
+  const partialWorkBySourceId = new Map<string, HistoryWorkSummary>();
   const isPendingHandoff = (row: T) => row.role === 'assistant' && options.pendingHandoff?.has(row.clientId) === true;
   const isEphemeral = (row: T) => options.isLocalMessage?.(row) === true;
   const isLocal = (row: T) => (row.role === 'user' && options.isLocalUser?.(row) === true)
@@ -85,7 +93,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     }
     const summary = item.summary;
     const full = snapshot.details.get(summary.key);
-    const preview = !(full?.complete && full.revision === summary.revision)
+    const preview = !(full?.complete && full.revision === historyDetailRevision(summary))
       && readsPreview(summary, snapshot);
     const range = preview ? summary.preview! : summary;
     const state = snapshot.details.get(range.key);
@@ -103,9 +111,12 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       placeholders.add(placeholder.clientId);
     }
     references.set(placeholder.clientId, summary);
+    const partial = !summary.isStreaming && last < first
+      && !(state?.complete && state.revision === historyDetailRevision(range));
     for (const row of body) {
       rows.push(row);
       references.set(row.clientId, summary);
+      if (partial) partialWorkBySourceId.set(row.clientId, summary);
       seen.add(row.clientId);
     }
     endMs = Math.max(endMs, summary.endedAtMs);
@@ -203,17 +214,22 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     const expanded = summaries.some((summary) => snapshot.expanded.has(summary.key));
     const states = summaries.map((summary) => snapshot.details.get(
       readsPreview(summary, snapshot) ? summary.preview!.key : summary.key));
-    const lines = [...summaries].reverse().find((summary) => summary.lines)?.lines;
-    const livePreview = !lines && summaries.some((summary) => summary.isStreaming && summary.preview);
+    const lines = [...summaries].reverse().find((summary) => hasAuthoritativeLines(summary))?.lines;
+    const hasRunningTools = summaries.some((summary) => summary.hasRunningTools === true);
+    const livePreview = !lines
+      && summaries.some((summary) => (summary.isStreaming || summary.hasRunningTools === true) && summary.preview);
     const setVisible = (full: boolean, preview: boolean) => view.retainExpanded(summaries.flatMap((summary) =>
       full ? [summary.key]
-        : preview && livePreview && summary.isStreaming && summary.preview ? [summary.preview.key] : []));
+        : preview && livePreview && (summary.isStreaming || summary.hasRunningTools === true) && summary.preview
+          ? [summary.preview.key]
+          : []));
     return structure.rebuild(item, next, {
       owner: view, key: summaries.map((summary) => summary.key).join('|'), expanded,
-      revision: summaries.map((summary) => summary.revision).join('|'),
+      revision: summaries.map(historyDetailRevision).join('|'),
       timelineBoundaries: summaries,
       previewComplete: summaries.every((summary) => summary.preview?.firstMessageId === summary.firstMessageId),
       ...(lines ? { lines } : {}),
+      ...(hasRunningTools ? { hasRunningTools: true } : {}),
       livePreview,
       awaitingDetails: states.some((state) => !state?.complete && !state?.messages.length),
       loading: states.some((state) => state?.loading), failed: states.some((state) => !!state?.error),
@@ -223,5 +239,5 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
         readsPreview(summary, view.getSnapshot()) ? summary.preview! : summary); },
     });
   };
-  return options.build(rows, options.streaming, historyArtifactsFor(snapshot)).map(bind);
+  return options.build(rows, options.streaming, historyArtifactsFor(snapshot), partialWorkBySourceId).map(bind);
 }

@@ -18,7 +18,7 @@ import type { BotGroupOutboxEntry } from './botGroupOutbox';
 import { chatGroupHumanDisplayName } from '@cindy/maker-shared/botGroupPresentation';
 import { mergeBotGroupMessages, mergeBotGroupPlans } from './botGroupPresentation';
 
-export type BotGroupTimelineMessage = BotGroupMessageView & { pending?: true; sendConfirmed?: true; outbox?: BotGroupOutboxEntry };
+export type BotGroupTimelineMessage = BotGroupMessageView & { pending?: true; sendConfirmed?: true; outbox?: BotGroupOutboxEntry; outboxBlocked?: true };
 
 export const BOT_GROUP_MERGE_WINDOW_MS = 5 * 60 * 1_000;
 
@@ -267,8 +267,6 @@ export function botGroupMemberBaseName(member: NamedMember): string {
 
 export function botGroupMemberDisplayName(member: NamedMember): string {
   if (member.actorKind === 'human') return chatGroupHumanDisplayName(member);
-  const suffix = ownerSuffix(member);
-  if (suffix && member.isOwned === false) return `${botGroupMemberBaseName(member)}${suffix}`;
   return member.name.trim();
 }
 

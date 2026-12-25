@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import * as DropdownMenuPrimitive from '@radix-ui/react-dropdown-menu';
 
 import { cn } from '@/lib/utils';
+import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import { deferMenuFocusToConfirmation } from './confirm-dialog-focus';
 
 import {
   MENU_OWN_HIGHLIGHT_ATTR,
@@ -271,7 +273,7 @@ DropdownMenuSubTrigger.displayName = DropdownMenuPrimitive.SubTrigger.displayNam
 const DropdownMenuSubContent = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.SubContent>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.SubContent> & PanelHighlightProps
->(({ className, hoverHighlight = true, children, ...props }, ref) => (
+>(({ className, style, hoverHighlight = true, children, ...props }, ref) => (
   <DropdownMenuPrimitive.Portal>
     <DropdownMenuPrimitive.SubContent
       ref={useMenuPanel(ref, { highlight: hoverHighlight })}
@@ -281,6 +283,7 @@ const DropdownMenuSubContent = React.forwardRef<
         className,
       )}
       {...props}
+      style={{ ...WINDOW_NO_DRAG_STYLE, ...style }}
     >
       <MenuHighlightContext.Provider value={hoverHighlight}>
         {hoverHighlight && <MenuHighlightLayer />}
@@ -300,6 +303,7 @@ const DropdownMenuContent = React.forwardRef<
   (
     {
       className,
+      style,
       sideOffset = 4,
       hoverHighlight = true,
       children,
@@ -307,6 +311,7 @@ const DropdownMenuContent = React.forwardRef<
       onPointerDownOutside,
       onFocusOutside,
       onInteractOutside,
+      onCloseAutoFocus,
       ...props
     },
     ref,
@@ -380,6 +385,13 @@ const DropdownMenuContent = React.forwardRef<
           ref={mergedRef}
           {...{ [MENU_PANEL_ATTR]: '' }}
           sideOffset={sideOffset}
+          inert={!outsideGuard.open}
+          onCloseAutoFocus={(event) => {
+            onCloseAutoFocus?.(event);
+            if (!event.defaultPrevented && deferMenuFocusToConfirmation(outsideGuard.triggerRef.current)) {
+              event.preventDefault();
+            }
+          }}
           onPointerDownOutside={(event) => {
             onPointerDownOutside?.(event);
             const { button, ctrlKey, target } = event.detail.originalEvent;
@@ -404,6 +416,7 @@ const DropdownMenuContent = React.forwardRef<
             className,
           )}
           {...props}
+          style={{ ...WINDOW_NO_DRAG_STYLE, ...style }}
         >
           <MenuHighlightContext.Provider value={hoverHighlight}>
             {hoverHighlight && <MenuHighlightLayer />}

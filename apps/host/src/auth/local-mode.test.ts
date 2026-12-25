@@ -252,7 +252,7 @@ test('account switch can await nested invalidation and finish shutdown without a
     assert.deepEqual(f.prepared, []);
   } finally { finishSwitch.resolve(); }
   assert.deepEqual((await outer).errors, []);
-  await finishHostShutdown(f.boundary, { stopAccepting: handoff => handoff, closeAllConnections: noop }, {
+  await finishHostShutdown(f.boundary, { stopAccepting: async handoff => { await handoff; return { drained: true }; }, closeAllConnections: noop }, {
     handoff: async () => {}, prepare: async () => {}, dispose: async () => { order.push('shutdown'); },
     stopProxy: async () => {}, closeResources: noop, releaseService: noop,
   });
@@ -289,4 +289,53 @@ test('recovery rejects a cloud account id in the local source of a pending inten
   assert.deepEqual(f.rows('A'), ['A']);
   assert.deepEqual(f.rows('local-v1'), ['local-v1']);
   assert.ok(f.frozen());
+});
+
+test('invalidation queued during cloud-to-local drain skips stale teardown after cutover and still runs on drain abort', async t => {
+  const f = await fixture(t);
+  await f.login('A');
+  let stopCount = 0;
+  t.after(f.boundary.onStop(() => { stopCount += 1; }));
+
+  let authClosed = false;
+  let authEpoch = 1;
+  const abortedDisposals: string[] = [];
+  const queuedAbortInvalidations: Array<Promise<{ result: undefined; errors: unknown[] }>> = [];
+  f.setDrain(async () => {
+    const targetEpoch = authEpoch;
+    queuedAbortInvalidations.push(runOwnerBoundary(f.boundary, {
+      shouldRun: () => !authClosed && authEpoch === targetEpoch,
+      beforeDispose: () => { authClosed = true; authEpoch += 1; },
+      dispose: async () => { abortedDisposals.push('aborted-drain-invalidated'); },
+    }));
+    throw Error('drain aborted before closeRuntime');
+  });
+  await assert.rejects(f.core.enterLocal(noop), /drain aborted before closeRuntime/);
+  assert.equal(queuedAbortInvalidations.length, 1);
+  assert.deepEqual((await queuedAbortInvalidations[0]!).errors, []);
+  assert.deepEqual(abortedDisposals, ['aborted-drain-invalidated']);
+  assert.equal(stopCount, 1);
+
+  authClosed = false;
+  authEpoch += 1;
+  const staleDisposals: string[] = [];
+  const queuedStaleInvalidations: Array<Promise<{ result: undefined; errors: unknown[] }>> = [];
+  const stopsBeforeCutover = stopCount;
+  f.setDrain(async () => {
+    const targetEpoch = authEpoch;
+    queuedStaleInvalidations.push(runOwnerBoundary(f.boundary, {
+      shouldRun: () => !authClosed && authEpoch === targetEpoch,
+      beforeDispose: () => { staleDisposals.push('stale-before-dispose'); },
+      dispose: async () => { staleDisposals.push('stale-dispose'); },
+    }));
+    authClosed = true;
+    authEpoch += 1;
+  });
+  const entered = await f.core.enterLocal(noop);
+  assert.equal(entered.mode, 'local');
+  assert.equal(queuedStaleInvalidations.length, 1);
+  assert.deepEqual((await queuedStaleInvalidations[0]!).errors, []);
+  assert.deepEqual(staleDisposals, []);
+  assert.equal(stopCount, stopsBeforeCutover + 1);
+  assert.equal(readHostStartupMode(f.profile, f.lease), 'local');
 });

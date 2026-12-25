@@ -117,7 +117,7 @@ const PLUGIN_TASK_CONFIG_SCHEMA: HostIpcSchema = {
     model: { type: 'string', maxLength: 128, optional: true },
     effort: {
       type: 'string',
-      enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+      enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
       optional: true,
     },
     fastMode: {
@@ -157,6 +157,12 @@ export const GHOSTS_IPC: readonly HostIpcEntry[] = [
       taskId: { type: 'string' }, title: { type: 'string' }, status: { type: 'string', enum: ['active', 'archived'] },
       updatedAt: { type: 'number' }, running: { type: 'boolean' },
     } } } } },
+  },
+  {
+    channel: 'ghosts:background-tasks:reveal', contractVersion: 1, nativeOnly: true,
+    audience: ['local'], access: 'write', sender: 'trusted-app-renderer',
+    params: [{ type: 'string', nonBlank: true, maxLength: 256 }, { type: 'string', nonBlank: true, maxLength: 256 }],
+    result: { type: 'object', properties: { ok: { type: 'boolean', literal: true } } },
   },
   {
     channel: 'ghosts:card:report-height',

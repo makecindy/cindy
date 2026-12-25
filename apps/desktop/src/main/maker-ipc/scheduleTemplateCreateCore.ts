@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { z } from 'zod';
-import { applyTemplateParams, BUILTIN_TEMPLATES, type CreateScheduleInput } from '@cindy/maker-scheduler';
-import { assertProjectRootSync, captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import { applyTemplateParams, BUILTIN_TEMPLATES, resolveSystemTimezone, type CreateScheduleInput } from '@cindy/maker-scheduler';
+import { assertProjectRootSync, captureProjectRoot, resolvePersistedProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { onWebContentsEvent } from '../webContentsEventHubCore.js';
 
 export const templateCreateChannel = 'maker:schedule:create-from-template';
 type Check = () => void;
@@ -43,16 +44,16 @@ export function captureTemplateDocument(sender: NodeJS.EventEmitter | undefined,
   let state = windows.get(sender);
   if (!state) {
     const document = { generation: 0, navigating: false };
-    sender.on('did-start-navigation', (detail, _url, inPlace, mainFrame) => {
+    onWebContentsEvent(sender, 'did-start-navigation', (detail, _url, inPlace, mainFrame) => {
       if ((detail.isMainFrame ?? mainFrame) && !(detail.isSameDocument ?? inPlace)) {
         document.generation++;
         document.navigating = true;
       }
     });
-    sender.on('did-stop-loading', () => { document.navigating = false; });
-    sender.on('did-navigate', () => { document.generation++; document.navigating = false; });
-    sender.on('render-process-gone', () => { document.generation++; document.navigating = true; });
-    sender.on('destroyed', () => { document.generation++; document.navigating = true; });
+    onWebContentsEvent(sender, 'did-stop-loading', () => { document.navigating = false; });
+    onWebContentsEvent(sender, 'did-navigate', () => { document.generation++; document.navigating = false; });
+    onWebContentsEvent(sender, 'render-process-gone', () => { document.generation++; document.navigating = true; });
+    onWebContentsEvent(sender, 'destroyed', () => { document.generation++; document.navigating = true; });
     windows.set(sender, document);
     state = document;
   }
@@ -122,7 +123,7 @@ export function parseScheduleTemplate(raw: unknown): CreateScheduleInput {
   const prompt = applyTemplateParams(t.prompt ?? '', paramValues, params);
   return {
     name: o.name ?? t.name, prompt: o.prompt ?? prompt, kind: 'cron',
-    cronExpr: o.cronExpr ?? t.cronExpr!, timezone: o.timezone ?? t.timezone!,
+    cronExpr: o.cronExpr ?? t.cronExpr!, timezone: o.timezone ?? t.timezone ?? resolveSystemTimezone(),
     recurring: o.recurring ?? t.recurring ?? true, manual: o.manual, intervalMs: o.intervalMs ?? undefined,
     agentKind: o.agentKind ?? t.agentKind ?? 'claude-code', agentDeviceId: o.agentDeviceId ?? undefined,
     modelAgentKind: o.modelAgentKind, modelAgentDeviceId: o.modelAgentDeviceId, model: o.model ?? t.model,
@@ -150,7 +151,8 @@ export async function prepareTemplate(raw: unknown, authority: TemplateAuthority
     const project = registered.find(p => path.isAbsolute(p) && path.relative(p, dir) === '');
     if (!path.isAbsolute(dir) || !project || dir.split(/[\\/]/).includes('..')) return denied();
     input.workingDir = project;
-    root = resources.projectIdentity?.(project) ?? await captureProjectRoot(project);
+    const persisted = resources.projectIdentity?.(project);
+    root = persisted ? await resolvePersistedProjectRoot(persisted) : await captureProjectRoot(project);
     authority.check();
     assertProjectRootSync(root);
   }

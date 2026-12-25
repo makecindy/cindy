@@ -15,9 +15,9 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 
 const log = createLogger('host-pi-native-providers');
 
-export type HostManagedModelPreflight = (input: {
+export type HostManagedModelPreflight = ((input: {
   providerId: string; remoteHostId: string | null; signal?: AbortSignal;
-}) => Promise<void>;
+}) => Promise<void>) & { ollama?: HostManagedModelPreflight };
 
 export async function hostManagedLocalModelNotReady(input: Parameters<HostManagedModelPreflight>[0],
   llamaCpp?: HostManagedModelPreflight): Promise<void> {
@@ -27,6 +27,7 @@ export async function hostManagedLocalModelNotReady(input: Parameters<HostManage
     throw new Error('[LOCAL_LLAMACPP_NOT_READY] Reconnect llama.cpp in Settings → Model Providers.');
   }
   if (input.providerId !== MANAGED_OLLAMA_PROVIDER_ID) return;
+  if (llamaCpp?.ollama) return llamaCpp.ollama(input);
   throw new Error(
     '[LOCAL_OLLAMA_NOT_READY] Local model service is not ready (absent). Open Settings → Model Providers → Ollama.',
   );

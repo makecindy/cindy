@@ -78,10 +78,17 @@ export type RemoteAgentPayload =
   | { json: unknown }
   | { uploadId: string; chunks: number; bytes: number };
 
+export interface RemoteAgentGroupCooling {
+  model: string;
+  resetAtMs: number;
+}
+
 export interface RemoteAgentErrorInfo {
   code: string;
   message: string;
   name?: string;
+  providerGroupCooling?: RemoteAgentGroupCooling;
+  dispatchDiagnostic?: 'acp-image-prompt-too-large';
 }
 
 export type RemoteAgentReverseRequest =
@@ -244,6 +251,7 @@ export interface RemoteAgentCaps {
   localApplication?: boolean;
   nativeHistoryTransfer?: boolean;
   nativeHistoryBackup?: boolean;
+  nativeHistoryClaudeAccountCheck?: true;
   directGuestExecution?: boolean;
   directGuestStandby?: true;
   linkedShareExecutor?: true;
@@ -893,6 +901,7 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.nativeFork === true ? { nativeFork: true } : {}),
     ...(v.nativeHistoryTransfer === true ? { nativeHistoryTransfer: true } : {}),
     ...(v.nativeHistoryBackup === true ? { nativeHistoryBackup: true } : {}),
+    ...(v.nativeHistoryClaudeAccountCheck === true ? { nativeHistoryClaudeAccountCheck: true as const } : {}),
     ...(v.imageRecovery === true ? { imageRecovery: true } : {}),
     ...(v.imageRecoveryRelay === true ? { imageRecoveryRelay: true } : {}),
     ...(v.sharedImageGeneration === true ? { sharedImageGeneration: true } : {}),
@@ -952,12 +961,26 @@ export function parseRemoteAgentPollResult(value: unknown): RemoteAgentPollResul
   };
 }
 
-function errorInfo(value: unknown): RemoteAgentErrorInfo {
+export function parseRemoteAgentGroupCooling(value: unknown): RemoteAgentGroupCooling | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { model, resetAtMs } = value as Record<string, unknown>;
+  if (typeof model !== 'string' || !model.trim() || model.length > 512 || /[\p{C}\p{Zl}\p{Zp}]/u.test(model)) return undefined;
+  if (typeof resetAtMs !== 'number' || !Number.isSafeInteger(resetAtMs) || resetAtMs <= 0 || resetAtMs > 8.64e15) return undefined;
+  return { model: model.trim(), resetAtMs };
+}
+
+function errorInfo(value: unknown, callResult = false): RemoteAgentErrorInfo {
   const v = record(value);
+  const providerGroupCooling = v.code === 'REMOTE_AGENT_MODEL_UNAVAILABLE'
+    ? parseRemoteAgentGroupCooling(v.providerGroupCooling)
+    : undefined;
   return {
     code: typeof v.code === 'string' ? v.code.slice(0, 128) : 'INTERNAL',
     message: typeof v.message === 'string' ? v.message.slice(0, MAX_MESSAGE) : '',
+    ...(providerGroupCooling && { providerGroupCooling }),
     ...(typeof v.name === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(v.name) ? { name: v.name } : {}),
+    ...(callResult && v.code === 'TURN_DISPATCH_REJECTED' && v.dispatchDiagnostic === 'acp-image-prompt-too-large'
+      ? { dispatchDiagnostic: v.dispatchDiagnostic } : {}),
   };
 }
 
@@ -1022,7 +1045,7 @@ export function parseRemoteAgentStreamItem(line: string): RemoteAgentStreamItem 
     case 'result':
       return v.ok === true
         ? { t: 'result', callId: id(v.callId), ok: true, ...(v.value !== undefined ? { value: v.value } : {}) }
-        : { t: 'result', callId: id(v.callId), ok: false, error: errorInfo(v.error) };
+        : { t: 'result', callId: id(v.callId), ok: false, error: errorInfo(v.error, true) };
     case 'request':
       return { t: 'request', requestId: id(v.requestId), request: reverseRequest(v.request) };
     case 'cancel':

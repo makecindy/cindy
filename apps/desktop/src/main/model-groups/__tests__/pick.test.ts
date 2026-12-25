@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { localizeUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
   DEFAULT_MODEL_GROUP_EFFORT,
   expandMergedSources,
+  isBelowReserveUnavailable,
   isCreditsExcludedFallback,
   modelGroupAutoSwitchFor,
   modelGroupAutoSwitchOn,
@@ -25,7 +27,7 @@ import {
   type ModelGroupTraceQuota,
 } from '../../../shared/modelGroups.js';
 import { buildModelGroupRouteNote, modelGroupWhyText } from '../../../shared/modelGroupRouteNoteText.js';
-import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
+import { modelGroupCandidateHasQuota, modelGroupHeadroom, pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, modelGroupQuotaKey } from '../resolver.js';
 import { createSshModelGroupSupport } from '../sshFilter.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
@@ -306,15 +308,23 @@ describe('createModelGroupResolver', () => {
       reported: undefined,
       expectedAcceptsImage: false,
       expectedTurnAction: 'switch' as const,
-      expectedImageExceptionProvider: 'anthropic',
+      expectedImageExceptionProvider: 'vision-gateway',
+    },
+    {
+      label: 'text-only GPT OSS effort variant yields to the vision source on first and later image turns',
+      modelId: 'gpt-oss-120b-medium',
+      reported: undefined,
+      expectedAcceptsImage: false,
+      expectedTurnAction: 'switch' as const,
+      expectedImageExceptionProvider: 'vision-gateway',
     },
     {
       label: 'unknown model without live details is unknown (not forced off on image turn, yields to vision exception)',
-      modelId: 'custom-acp-model',
+      modelId: 'e2e-fast',
       reported: undefined,
       expectedAcceptsImage: undefined,
       expectedTurnAction: 'keep' as const,
-      expectedImageExceptionProvider: 'anthropic',
+      expectedImageExceptionProvider: 'vision-gateway',
     },
     {
       label: 'live reported imageInput=false overrides known vision model name',
@@ -322,12 +332,12 @@ describe('createModelGroupResolver', () => {
       reported: [{ modelId: 'gemini-4-neon', imageInput: false }],
       expectedAcceptsImage: false,
       expectedTurnAction: 'switch' as const,
-      expectedImageExceptionProvider: 'anthropic',
+      expectedImageExceptionProvider: 'vision-gateway',
     },
     {
       label: 'live reported imageInput=true overrides unknown model name',
-      modelId: 'custom-acp-model',
-      reported: [{ modelId: 'custom-acp-model', imageInput: true }],
+      modelId: 'e2e-fast',
+      reported: [{ modelId: 'e2e-fast', imageInput: true }],
       expectedAcceptsImage: true,
       expectedTurnAction: 'keep' as const,
       expectedImageExceptionProvider: 'acp-plugin:agy-acp:agy',
@@ -342,7 +352,7 @@ describe('createModelGroupResolver', () => {
         strategy: 'order',
         candidates: [
           { agentKind: 'acp', providerId: AGY, model: modelId },
-          { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5' },
+          { agentKind: 'cc', providerId: 'vision-gateway', model: 'gemini-3.5-flash' },
         ],
         exceptions: [{ when: { type: 'image' }, use: 'vision' }],
       };
@@ -351,12 +361,12 @@ describe('createModelGroupResolver', () => {
         config: () => groups,
         views: async () => [
           {
-            id: 'anthropic',
-            name: 'Anthropic',
+            id: 'vision-gateway',
+            name: 'Vision gateway',
             connected: true,
             agents: ['claude-code'],
             routing: { 'claude-code': { enabled: true } },
-            models: { 'claude-code': [{ id: 'claude-opus-5-5', name: 'Opus 5.5', supportsImageInput: true }] },
+            models: { 'claude-code': [{ id: 'gemini-3.5-flash', name: 'Gemini 3.5 Flash', supportsImageInput: true }] },
           } as unknown as ProviderView,
         ],
         agents: () => ['claude-code'],
@@ -383,6 +393,9 @@ describe('createModelGroupResolver', () => {
       const facts = await resolver.candidateFacts(expertRoute);
       expect(facts[0]?.acceptsImage).toBe(expectedAcceptsImage);
 
+      const textOnly = await resolver.resolve({ selection: { type: 'route', id: 'expert' } });
+      expect(textOnly).toMatchObject({ outcome: 'routed', route: { providerId: AGY, model: modelId } });
+
       const resolvedWithImage = await resolver.resolve({
         selection: { type: 'route', id: 'expert' },
         context: { hasImages: true },
@@ -406,7 +419,7 @@ describe('createModelGroupResolver', () => {
       );
       expect(turnDecision.action).toBe(expectedTurnAction);
       if (expectedTurnAction === 'switch') {
-        expect(turnDecision).toMatchObject({ cause: 'image-input', target: { providerId: 'anthropic', model: 'claude-opus-5-5' } });
+        expect(turnDecision).toMatchObject({ cause: 'image-input', target: { providerId: 'vision-gateway', model: 'gemini-3.5-flash' } });
       }
     },
   );
@@ -781,6 +794,43 @@ describe('createModelGroupResolver with sources on other computers', () => {
   };
   const selection = { type: 'route', id: 'r1' } as const;
 
+  it.each(['dev-2', 'share:fixture'])('reads closed remote source %s only for a continuing task', async agentDeviceId => {
+    const remote = { ...REMOTE, agentDeviceId, off: true };
+    const route = groups('weighted', [remote]).routes[0];
+    const remoteViews = vi.fn(async () => ({ views: [{ ...view('a', 'Remote'), remoteInvocationEnabled: true }], stale: false }));
+    const { resolver } = make({ routes: [route] }, {
+      locations: async () => ({ locations: [{ agentDeviceId }] }), remoteViews,
+    });
+    expect(await resolver.candidateFacts(route)).toEqual([expect.objectContaining({ available: false })]);
+    expect(remoteViews).not.toHaveBeenCalled();
+    expect(await resolver.candidateFacts(route, undefined, { continuingSourceKey: modelGroupCandidateKey(remote) }))
+      .toEqual([expect.objectContaining({ available: true })]);
+    expect(remoteViews).toHaveBeenCalledWith(agentDeviceId);
+  });
+
+  it.each([
+    { usedPercent: 100, outcome: 'unavailable', state: 'skipped', why: 'limited' },
+    { usedPercent: 42, outcome: 'routed', state: 'picked', why: 'only' },
+  ])('only routes to a same-account remote subscription with quota ($usedPercent%)', async ({ usedPercent, outcome, state, why }) => {
+    const subscription = { ...view('a', 'Remote subscription'), auth: { method: 'oauth' as const, native: 'codex' as const } };
+    const { resolver } = make(groups('order', [REMOTE]), {
+      remoteViews: async () => ({ views: [subscription], stale: false }),
+      quotaWindows: async () => new Map([[modelGroupQuotaKey(REMOTE.agentDeviceId, REMOTE.providerId), [week(usedPercent, 10)]]]),
+    });
+    const result = await resolver.resolve({ selection });
+    expect(result).toMatchObject({ outcome, trace: [expect.objectContaining({ state, why, agentDeviceId: REMOTE.agentDeviceId })] });
+  });
+
+  it('keeps the local recovery choice even when a remote subscription would reset first', async () => {
+    const local = { agentKind: 'codex', providerId: 'b', model: 'gpt' } as const;
+    const subscription = { ...view('a', 'Remote subscription'), auth: { method: 'oauth' as const, native: 'codex' as const } };
+    const { resolver } = make(groups('order', [REMOTE, local]), {
+      remoteViews: async () => ({ views: [subscription], stale: false }),
+      quotaWindows: async () => new Map([[modelGroupQuotaKey(REMOTE.agentDeviceId, REMOTE.providerId), [week(100, 10)]], ['b', [week(100, 30)]]]),
+    });
+    expect(await resolver.resolve({ selection })).toMatchObject({ outcome: 'routed', route: local });
+  });
+
   it.each([true, false])('preserves the remotely granted saved alias (dryRun=%s)', async (dryRun) => {
     const alias = { ...view('a', 'Old connection'), subscriptionPoolAlias: true as const,
       subscriptionPoolTarget: 'pool', remoteInvocationEnabled: true };
@@ -824,6 +874,24 @@ describe('createModelGroupResolver with sources on other computers', () => {
     expect(result).toMatchObject({ outcome: 'routed', route: { providerId: 'b' } });
     expect(result.outcome === 'routed' && 'agentDeviceId' in result.route).toBe(false);
     expect(result.trace[0]).toMatchObject({ state: 'skipped', why: 'unavailable', agentDeviceId: 'dev-2' });
+  });
+
+  it.each([
+    ['locations-unread', { locations: async () => { throw new Error('NOT_CONNECTED'); } }],
+    ['not-listed', { locations: async () => ({ locations: [] }) }],
+    ['catalog-unread', { remoteViews: async () => { throw new Error('NOT_CONNECTED'); } }],
+    ['accounts-unavailable', { poolQuota: () => ({ available: false, windows: null }) }],
+    ['engine-not-ready', { harnessInstalled: async () => false }],
+    ['model-not-selectable', { remoteViews: async () => ({ views: [{ ...view('a', 'Studio'), connected: false }], stale: false }) }],
+  ] as const)('reports %s when the only remote source cannot be used', async (reason, overrides) => {
+    const reportUnavailableRemoteSources = vi.fn();
+    const { resolver } = make(groups('order', [REMOTE]), { ...overrides, reportUnavailableRemoteSources });
+    const result = await resolver.resolve({ selection });
+    expect(result).toMatchObject({ outcome: 'unavailable', trace: [{ why: 'unavailable', agentDeviceId: 'dev-2' }] });
+    expect(result.trace[0]).not.toHaveProperty('remoteUnavailableReason');
+    expect(reportUnavailableRemoteSources).toHaveBeenCalledExactlyOnceWith([reason]);
+    await resolver.resolve({ selection, dryRun: true });
+    expect(reportUnavailableRemoteSources).toHaveBeenCalledOnce();
   });
 
   it('does not wait past the time limit for a computer that never answers, and keeps the user\'s model when nothing else is left', async () => {
@@ -1195,6 +1263,40 @@ it('resolves flattened per-account candidates with individual quotas without inv
     ['second', 'OpenAI · second@example.com', 'picked', 'expiring'],
     [null, 'OpenAI-Codex', 'standby', 'secondaryReserve'],
   ]);
+});
+
+it('explains an exhausted local account by its reset time and never picks it', async () => {
+  const until = NOW + 3 * 24 * HOUR;
+  const openai = {
+    id: 'openai', name: 'OpenAI', source: 'builtin', connected: true, agents: ['codex'], routing: { codex: {} },
+    models: { codex: [{ id: 'gpt-6.2', name: 'GPT-6.2', mode: 'chat', efforts: ['high'] }] },
+  } as unknown as ProviderView;
+  const accounts = ['exhausted', 'signed-out', 'ready'].map((accountId) =>
+    ({ agentKind: 'codex' as const, providerId: 'openai', accountId, model: 'gpt-6.2' }));
+  const resolver = (candidates: ModelGroupRoute['candidates']) => createModelGroupResolver({
+    config: () => ({ routes: [{ id: 'r1', name: 'Accounts', strategy: 'order', candidates }] }),
+    views: async () => [openai],
+    agents: () => ['codex'],
+    harnessInstalled: async () => true,
+    localAccount: (_providerId, accountId) => ({
+      available: accountId === 'ready',
+      label: accountId,
+      ...(accountId === 'exhausted' ? { quotaLimit: { untilMs: until } } : {}),
+    }),
+    quotaWindows: async () => new Map(),
+    scope: () => 'owner',
+    now: () => NOW,
+  });
+  const selection = { type: 'route', id: 'r1' } as const;
+  const blocked = await resolver(accounts.slice(0, 2)).resolve({ selection });
+  expect(blocked.outcome).toBe('unavailable');
+  expect(blocked.trace).toEqual([
+    expect.objectContaining({ accountId: 'exhausted', state: 'skipped', why: 'limited', limitedUntilMs: until }),
+    expect.objectContaining({ accountId: 'signed-out', state: 'skipped', why: 'unavailable' }),
+  ]);
+  expect(await resolver(accounts).resolve({ selection })).toMatchObject({
+    outcome: 'routed', route: { accountId: 'ready' },
+  });
 });
 
 it('skips held standalone and account-qualified Keys before preview or dispatch', async () => {
@@ -1686,5 +1788,545 @@ describe('subscription accounts that can go on with credits', () => {
       modelName: 'GPT', sourceName: 'OpenAI · spent', why: 'creditsFallback', quota: null, trace: [],
     }, 'GPT', t, 'en', () => '');
     expect(note).toMatchObject({ outcome: 'routed', reason: 'modelGroups.why.creditsFallbackSource:OpenAI · spent' });
+  });
+});
+
+describe('minimum quota reserve floor', () => {
+  const shortWindow = (usedPercent: number, resetInHours: number): ModelGroupTraceQuota =>
+    ({ usedPercent, resetAtMs: NOW + resetInHours * HOUR, windowMs: 5 * HOUR });
+  const makeFact = (
+    windows: ModelGroupTraceQuota[] | null,
+    extra: Partial<ModelGroupCandidateFacts> = {},
+  ): ModelGroupCandidateFacts => ({
+    available: true,
+    modelName: extra.modelName ?? 'Model',
+    sourceName: extra.sourceName ?? 'Source',
+    windows,
+    ...extra,
+  });
+
+  it('skips candidates whose short, long, or scoped window falls at or below reservePercent while keeping pay-as-you-go unaffected', () => {
+    const route: ModelGroupRoute = {
+      id: 'r-reserve',
+      name: 'Claude Safe',
+      strategy: 'order',
+      reservePercent: 10,
+      candidates: [
+        { agentKind: 'cc', providerId: 'claude', model: 'claude-opus-4-6', accountId: 'main' },
+        { agentKind: 'cc', providerId: 'claude', model: 'claude-sonnet-4-6', accountId: 'main' },
+        { agentKind: 'pi', providerId: 'anthropic-api', model: 'claude-sonnet-4-6' },
+      ],
+    };
+
+    const opusScopedHit = pickModelGroupCandidate(route, [
+      makeFact([week(52, 48), shortWindow(91, 0.2)], { modelName: 'Opus', sourceName: 'Claude Main' }),
+      makeFact([week(52, 48), shortWindow(18, 3)], { modelName: 'Sonnet', sourceName: 'Claude Main' }),
+      makeFact(null, { payAsYouGo: true, modelName: 'Sonnet API', sourceName: 'API' }),
+    ], { now: NOW });
+
+    expect(opusScopedHit.index).toBe(1);
+    expect(opusScopedHit.trace[0]).toMatchObject({ state: 'skipped', why: 'belowReserve', reservePercent: 10, quota: { usedPercent: 91 } });
+    expect(opusScopedHit.trace[1]).toMatchObject({ state: 'picked' });
+
+    const sharedBucketHit = pickModelGroupCandidate(route, [
+      makeFact([week(90, 48), shortWindow(20, 3)], { modelName: 'Opus', sourceName: 'Claude Main' }),
+      makeFact([week(90, 48), shortWindow(18, 3)], { modelName: 'Sonnet', sourceName: 'Claude Main' }),
+      makeFact(null, { payAsYouGo: true, modelName: 'Sonnet API', sourceName: 'API' }),
+    ], { now: NOW });
+
+    expect(sharedBucketHit.index).toBe(2);
+    expect(sharedBucketHit.trace[0]).toMatchObject({ state: 'skipped', why: 'belowReserve', reservePercent: 10 });
+    expect(sharedBucketHit.trace[1]).toMatchObject({ state: 'skipped', why: 'belowReserve', reservePercent: 10 });
+    expect(sharedBucketHit.trace[2]).toMatchObject({ state: 'picked' });
+  });
+
+  it('hard-stops with null index when all candidates hit reserve instead of falling back to soonest or credits', () => {
+    const route: ModelGroupRoute = {
+      id: 'r-hard-stop',
+      name: 'Hard Stop',
+      strategy: 'order',
+      reservePercent: 10,
+      candidates: [
+        { agentKind: 'cc', providerId: 'claude', model: 'claude-opus-4-6', accountId: 'a', allowCredits: true },
+        { agentKind: 'cc', providerId: 'claude', model: 'claude-opus-4-6', accountId: 'b', allowCredits: true },
+      ],
+    };
+
+    const picked = pickModelGroupCandidate(route, [
+      makeFact([week(91, 2)], { credits: true }),
+      makeFact([week(100, 1)], { credits: true }),
+    ], { now: NOW });
+
+    expect(picked.index).toBeNull();
+    expect(picked.trace[0]).toMatchObject({ state: 'skipped', why: 'belowReserve', reservePercent: 10 });
+    expect(picked.trace[1]).toMatchObject({ state: 'skipped', why: 'limited', reservePercent: 10 });
+    expect(isBelowReserveUnavailable({ outcome: 'unavailable', groupName: 'Hard Stop', trace: [picked.trace[1]!] })).toBe(true);
+    expect(isBelowReserveUnavailable({
+      outcome: 'unavailable',
+      groupName: 'No Reserve',
+      trace: [{ ...picked.trace[1]!, reservePercent: undefined }],
+    })).toBe(false);
+
+    const unapprovedCreditsRoute: ModelGroupRoute = {
+      id: 'r-hard-stop-no-credits-flag',
+      name: 'Hard Stop Unapproved Credits',
+      strategy: 'order',
+      reservePercent: 10,
+      candidates: [{ agentKind: 'cc', providerId: 'claude', model: 'claude-opus-4-6', accountId: 'a' }],
+    };
+    const belowReserveOnly = pickModelGroupCandidate(unapprovedCreditsRoute, [
+      makeFact([week(91, 2)], { credits: true }),
+    ], { now: NOW });
+    expect(belowReserveOnly.index).toBeNull();
+    expect(belowReserveOnly.trace[0]).toMatchObject({ state: 'skipped', why: 'belowReserve', reservePercent: 10 });
+    expect(belowReserveOnly.creditsExcludedIndices).toBeUndefined();
+  });
+
+  it('isolates different reserve thresholds across independent routes and uses the stricter floor for merged inner routes', () => {
+    const candidate = { agentKind: 'cc' as const, providerId: 'claude', model: 'claude-opus-4-6', accountId: 'main' };
+    const factAt18 = [makeFact([week(82, 24)])];
+
+    const routeA: ModelGroupRoute = { id: 'ra', name: 'A', strategy: 'order', reservePercent: 20, candidates: [candidate] };
+    const routeB: ModelGroupRoute = { id: 'rb', name: 'B', strategy: 'order', reservePercent: 10, candidates: [candidate] };
+
+    expect(pickModelGroupCandidate(routeA, factAt18, { now: NOW }).index).toBeNull();
+    expect(pickModelGroupCandidate(routeB, factAt18, { now: NOW }).index).toBe(0);
+
+    const expanded = expandMergedSources(
+      {
+        id: 'outer',
+        name: 'Outer',
+        strategy: 'order',
+        reservePercent: 10,
+        candidates: [{ agentKind: 'cc', providerId: 'claude', model: 'claude-opus-4-6', merged: { id: 'auto:claude', model: 'opus' } }],
+      },
+      {
+        sourceRoutes: [{ id: 'auto:claude', name: 'Claude', strategy: 'expiring', reservePercent: 20, auto: true, sources: [{ providerId: 'claude', accountId: 'main' }] }],
+        routes: [{
+          id: 'src:child',
+          name: 'Claude Opus',
+          strategy: 'expiring',
+          reservePercent: 20,
+          parent: { id: 'auto:claude', name: 'Claude', model: 'opus' },
+          candidates: [candidate],
+        }],
+      },
+    );
+    expect(expanded.candidates[0]?.via?.reservePercent).toBe(20);
+    const nestedPick = pickModelGroupCandidate(expanded, factAt18, { now: NOW });
+    expect(nestedPick.index).toBeNull();
+    expect(nestedPick.trace[0]).toMatchObject({ state: 'skipped', why: 'belowReserve', reservePercent: 20 });
+  });
+
+  it.each([91, 100])('switches within the same account when only the current model scoped window is %i%% used', async (scopedUsed) => {
+    const opus = { agentKind: 'cc' as const, providerId: 'claude', model: 'claude-opus-4-6', accountId: 'main' };
+    const sonnet = { agentKind: 'cc' as const, providerId: 'claude', model: 'claude-sonnet-4-6', accountId: 'main' };
+    const route: ModelGroupRoute = {
+      id: 'r-mid',
+      name: 'Daily',
+      strategy: 'order',
+      reservePercent: 10,
+      candidates: [opus, sonnet],
+    };
+
+    const run = (facts: ModelGroupCandidateFacts[], autoSwitch?: false) => evaluateModelGroupBeforeSend({
+      readBinding: () => ({ selection: { type: 'route', id: 'r-mid' }, pickedKey: modelGroupCandidateKey(opus), at: NOW }),
+      config: () => normalizeModelGroupsConfig({ routes: [{ ...route, ...(autoSwitch === false ? { autoSwitch } : {}) }] }),
+      candidateFacts: async () => facts,
+      now: () => NOW,
+    }, 's1', {
+      source: 'desktop',
+      agentKind: 'cc',
+      providerId: 'claude',
+      model: 'claude-opus-4-6',
+      lastTurnEndedAt: NOW - 30_000,
+    }, { hasImages: false });
+
+    const switched = await run([
+      makeFact([week(52, 48), shortWindow(scopedUsed, 3)], { modelName: 'Opus', sourceName: 'Claude Main' }),
+      makeFact([week(52, 48), shortWindow(20, 3)], { modelName: 'Sonnet', sourceName: 'Claude Main' }),
+    ]);
+    expect(switched).toMatchObject({
+      action: 'switch',
+      cause: 'preflight-unavailable',
+      target: { providerId: 'claude', model: 'claude-sonnet-4-6', accountId: 'main' },
+    });
+
+    const blockedAll = await run([
+      makeFact([week(91, 48)], { modelName: 'Opus', sourceName: 'Claude Main' }),
+      makeFact([week(91, 48)], { modelName: 'Sonnet', sourceName: 'Claude Main' }),
+    ]);
+    expect(blockedAll).toEqual({
+      action: 'block',
+      reason: 'below-reserve',
+      groupName: 'Daily',
+      reasons: ['belowReserve'],
+    });
+
+    const blockedAutoSwitchOff = await run([
+      makeFact([week(52, 48), shortWindow(scopedUsed, 3)], { modelName: 'Opus', sourceName: 'Claude Main' }),
+      makeFact([week(52, 48), shortWindow(20, 3)], { modelName: 'Sonnet', sourceName: 'Claude Main' }),
+    ], false);
+    expect(blockedAutoSwitchOff).toEqual({
+      action: 'block',
+      reason: 'below-reserve',
+      groupName: 'Daily',
+      reasons: scopedUsed === 100 ? ['belowReserve', 'limited'] : ['belowReserve'],
+    });
+  });
+
+  it('evaluates the actual account of an already-bound pool source before reusing it', async () => {
+    const pool = { agentKind: 'cc' as const, providerId: 'claude', model: 'claude-opus-4-6' };
+    const standby = { agentKind: 'cc' as const, providerId: 'backup', model: 'claude-opus-4-6' };
+    const selected: ModelGroupRoute = { id: 'bound-pool', name: 'Daily', strategy: 'order', reservePercent: 10, candidates: [pool, standby] };
+    const key = modelGroupCandidateKey(pool);
+    const result = await evaluateModelGroupBeforeSend({
+      readBinding: () => ({ selection: { type: 'route', id: selected.id }, pickedKey: key, at: NOW }),
+      readTaskAccount: () => 'existing',
+      config: () => ({ routes: [selected] }),
+      candidateFacts: async (_route, _context, options) => [
+        makeFact([week(options?.boundQuotaSource?.key === key && options.boundQuotaSource.accountId === 'existing' ? 95 : 20, 48)]),
+        makeFact([week(20, 48)]),
+      ],
+      now: () => NOW,
+    }, 'bound', { source: 'desktop', ...pool, lastTurnEndedAt: NOW - 1000 }, {});
+    expect(result).toMatchObject({ action: 'switch', currentBelowReserve: true, target: { providerId: 'backup' } });
+  });
+
+  it('round-trips belowReserve over remote wire format and localizes skipped and unavailable messages', () => {
+    const result: ModelGroupResolveResult = {
+      outcome: 'unavailable',
+      groupName: 'Daily',
+      trace: [{
+        agentKind: 'cc',
+        providerId: 'claude',
+        model: 'claude-opus-4-6',
+        modelName: 'Opus',
+        sourceName: 'Claude',
+        state: 'skipped',
+        why: 'belowReserve',
+        reservePercent: 10,
+        quota: week(91, 12),
+      }],
+    };
+    const wire = JSON.parse(JSON.stringify(modelGroupResolveResultForRemote(result)));
+    expect([wire.trace[0].why, wire.trace[0].pickWhy]).toEqual(['limited', 'belowReserve']);
+    expect(modelGroupResolveResultFromRemote(wire)).toEqual(result);
+
+    const t = (key: string, values?: Record<string, unknown>) =>
+      (values?.percent !== undefined ? `${key}:${String(values.percent)}` : values?.name ? `${key}:${String(values.name)}` : key);
+    expect(modelGroupWhyText({ why: 'belowReserve', reservePercent: 10, quota: null }, t, 'en'))
+      .toBe('modelGroups.why.belowReservePercent:10');
+    expect(modelGroupWhyText({ why: 'belowReserve', quota: null }, t, 'en'))
+      .toBe('modelGroups.why.belowReserve');
+    expect(localizeUnavailableModelGroup('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"Daily","reasons":["belowReserve"]}', t))
+      .toBe('modelGroups.picker.switchUnavailable:Daily modelGroups.why.belowReserve');
+  });
+
+  it('gives inner pool quota precedence over shadowed local windows for reserve checks', () => {
+    const groupRoute: ModelGroupRoute = {
+      id: 'inner-precedence',
+      name: 'Pool',
+      strategy: 'order',
+      reservePercent: 10,
+      candidates: [
+        { agentKind: 'cc', providerId: 'claude-pool', model: 'claude-opus-4-6' },
+      ],
+    };
+    const healthyInner = pickModelGroupCandidate(groupRoute, [
+      {
+        available: true,
+        modelName: 'Opus',
+        sourceName: 'Claude Pool',
+        windows: [week(95, 12)],
+        inner: { limited: false, fiveHourTight: false, urgency: 10, headroom: 80 },
+      },
+    ], { now: NOW });
+    expect(healthyInner.index).toBe(0);
+
+    const lowInner = pickModelGroupCandidate(groupRoute, [
+      {
+        available: true,
+        modelName: 'Opus',
+        sourceName: 'Claude Pool',
+        windows: [week(20, 12)],
+        inner: { limited: false, fiveHourTight: false, urgency: 10, headroom: 5 },
+      },
+    ], { now: NOW });
+    expect(lowInner.index).toBeNull();
+    expect(lowInner.trace[0]).toMatchObject({ state: 'skipped', why: 'belowReserve', reservePercent: 10 });
+
+    const limitedInnerWithCredits = pickModelGroupCandidate(groupRoute, [
+      {
+        available: true,
+        modelName: 'Opus',
+        sourceName: 'Claude Pool',
+        credits: true,
+        windows: [week(20, 12)],
+        inner: { limited: true, limitedUntilMs: NOW + 3_600_000, fiveHourTight: false, urgency: null, headroom: 0 },
+      },
+    ], { now: NOW });
+    expect(limitedInnerWithCredits.index).toBeNull();
+
+    const fiveHourLowInner = pickModelGroupCandidate(groupRoute, [
+      {
+        available: true,
+        modelName: 'Opus',
+        sourceName: 'Claude Pool',
+        windows: [week(20, 12)],
+        inner: { limited: false, fiveHourTight: false, urgency: 10, headroom: 70, minWindowLeft: 5 },
+      },
+    ], { now: NOW });
+    expect(fiveHourLowInner.index).toBeNull();
+    expect(fiveHourLowInner.trace[0]).toMatchObject({ state: 'skipped', why: 'belowReserve', reservePercent: 10 });
+  });
+
+  it('still hard-blocks mid-session when current drops straight to 0% on a reserved route', async () => {
+    const opus = { agentKind: 'cc' as const, providerId: 'claude', model: 'claude-opus-4-6' };
+    const noAutoRoute: ModelGroupRoute = {
+      id: 'zero-drop-no-auto',
+      name: 'NoAuto',
+      strategy: 'order',
+      autoSwitch: false,
+      reservePercent: 10,
+      candidates: [
+        opus,
+        { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
+      ],
+    };
+    const blockedNoAuto = await evaluateModelGroupBeforeSend(
+      {
+        readBinding: () => ({ selection: { type: 'route', id: noAutoRoute.id }, pickedKey: modelGroupCandidateKey(opus), at: NOW }),
+        config: () => ({ routes: [noAutoRoute] }),
+        candidateFacts: async () => [
+          { available: true, modelName: 'Opus', sourceName: 'Claude', credits: true, windows: [week(100, 12)] },
+          { available: true, modelName: 'GPT', sourceName: 'OpenAI', windows: [week(20, 12)] },
+        ],
+        now: () => NOW + 1_000,
+      },
+      'sess-zero-no-auto',
+      { source: 'desktop', agentKind: 'cc', providerId: 'claude', model: 'claude-opus-4-6', lastTurnEndedAt: NOW },
+      {},
+    );
+    expect(blockedNoAuto).toEqual({
+      action: 'block',
+      reason: 'below-reserve',
+      groupName: 'NoAuto',
+      reasons: ['belowReserve', 'limited'],
+    });
+
+    const singleRoute: ModelGroupRoute = {
+      id: 'zero-drop-only',
+      name: 'OnlyOne',
+      strategy: 'order',
+      reservePercent: 10,
+      candidates: [opus],
+    };
+    const blockedOnly = await evaluateModelGroupBeforeSend(
+      {
+        readBinding: () => ({ selection: { type: 'route', id: singleRoute.id }, pickedKey: modelGroupCandidateKey(opus), at: NOW }),
+        config: () => ({ routes: [singleRoute] }),
+        candidateFacts: async () => [
+          { available: true, modelName: 'Opus', sourceName: 'Claude', credits: true, windows: [week(100, 12)] },
+        ],
+        now: () => NOW + 1_000,
+      },
+      'sess-zero-only',
+      { source: 'desktop', agentKind: 'cc', providerId: 'claude', model: 'claude-opus-4-6', lastTurnEndedAt: NOW },
+      {},
+    );
+    expect(blockedOnly).toEqual({
+      action: 'block',
+      reason: 'below-reserve',
+      groupName: 'OnlyOne',
+      reasons: ['belowReserve', 'limited'],
+    });
+  });
+
+  it('ignores below-reserve vision candidates when falling back from a disabled member in an auto route', async () => {
+    const disabledCurrent = { agentKind: 'cc' as const, providerId: 'claude-a', model: 'claude-opus-4-6', off: true };
+    const visionBelowReserve = { agentKind: 'cc' as const, providerId: 'claude-b', model: 'claude-opus-4-6' };
+    const healthyTextOnly = { agentKind: 'cc' as const, providerId: 'claude-c', model: 'claude-opus-4-6' };
+    const autoChild: ModelGroupRoute = {
+      id: 'src:auto:anthropic|opus',
+      name: 'Opus',
+      strategy: 'order',
+      reservePercent: 10,
+      parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'opus' },
+      candidates: [disabledCurrent, visionBelowReserve, healthyTextOnly],
+    };
+    const decision = await evaluateModelGroupBeforeSend(
+      {
+        readBinding: () => ({ selection: { type: 'route', id: autoChild.id }, pickedKey: modelGroupCandidateKey(disabledCurrent), at: NOW }),
+        config: () => ({ routes: [autoChild] }),
+        candidateFacts: async () => [
+          { available: true, modelName: 'Opus', sourceName: 'Claude A', acceptsImage: true, windows: [week(20, 12)] },
+          { available: true, modelName: 'Opus', sourceName: 'Claude B', acceptsImage: true, credits: true, windows: [week(92, 12)] },
+          { available: true, modelName: 'Opus', sourceName: 'Claude C', acceptsImage: false, windows: [week(20, 12)] },
+        ],
+        now: () => NOW + 1_000,
+      },
+      'sess-disabled-auto',
+      { source: 'desktop', agentKind: 'cc', providerId: 'claude-a', model: 'claude-opus-4-6', lastTurnEndedAt: NOW },
+      { hasImages: true },
+    );
+    expect(decision).toMatchObject({
+      action: 'switch',
+      cause: 'source-disabled',
+      target: { providerId: 'claude-c', model: 'claude-opus-4-6' },
+    });
+
+    const blockedDisabled = await evaluateModelGroupBeforeSend(
+      {
+        readBinding: () => ({ selection: { type: 'route', id: autoChild.id }, pickedKey: modelGroupCandidateKey(disabledCurrent), at: NOW }),
+        config: () => ({ routes: [autoChild] }),
+        candidateFacts: async () => [
+          { available: true, modelName: 'Opus', sourceName: 'Claude A', acceptsImage: true, windows: [week(92, 12)] },
+          { available: true, modelName: 'Opus', sourceName: 'Claude B', acceptsImage: true, windows: [week(95, 12)] },
+          { available: true, modelName: 'Opus', sourceName: 'Claude C', acceptsImage: false, windows: [week(91, 12)] },
+        ],
+        now: () => NOW + 1_000,
+      },
+      'sess-disabled-auto-blocked',
+      { source: 'desktop', agentKind: 'cc', providerId: 'claude-a', model: 'claude-opus-4-6', lastTurnEndedAt: NOW },
+      {},
+    );
+    expect(blockedDisabled).toEqual({
+      action: 'block',
+      reason: 'below-reserve',
+      groupName: 'Anthropic',
+      reasons: ['off', 'belowReserve'],
+    });
+  });
+
+  it('respects route reservePercent in modelGroupCandidateHasQuota and image fallback filtering', () => {
+    const reservedRoute: ModelGroupRoute = {
+      id: 'r-reserve-vision',
+      name: 'Reserved Vision',
+      strategy: 'order',
+      reservePercent: 10,
+      candidates: [
+        { agentKind: 'cc', providerId: 'claude-vision', model: 'claude-opus-4-6' },
+        { agentKind: 'cc', providerId: 'claude-text', model: 'claude-sonnet-4-6' },
+      ],
+    };
+    const belowReserveVisionFact = makeFact([week(92, 12)], { acceptsImage: true });
+    const healthyNonVisionFact = makeFact([week(20, 12)], { acceptsImage: false });
+
+    expect(modelGroupCandidateHasQuota(reservedRoute.candidates[0]!, belowReserveVisionFact, NOW, reservedRoute)).toBe(false);
+    expect(modelGroupCandidateHasQuota(reservedRoute.candidates[1]!, healthyNonVisionFact, NOW, reservedRoute)).toBe(true);
+
+    const picked = pickModelGroupCandidate(reservedRoute, [belowReserveVisionFact, healthyNonVisionFact], {
+      now: NOW,
+      needsImage: true,
+    });
+    expect(picked.index).toBe(1);
+    expect(picked.image).toBe('fallback');
+    expect(picked.trace[0]).toMatchObject({ state: 'skipped', why: 'belowReserve', reservePercent: 10 });
+  });
+
+  it('reports tightest monthly cap in trace quota instead of looser weekly window while preserving 5h short window separation', () => {
+    const MONTH_MS = 30 * 24 * HOUR;
+    const month = (usedPercent: number, resetInHours: number): ModelGroupTraceQuota => ({
+      usedPercent,
+      resetAtMs: NOW + resetInHours * HOUR,
+      windowMs: MONTH_MS,
+    });
+    const opencodeRoute: ModelGroupRoute = {
+      id: 'r-monthly-cap',
+      name: 'Claude Group',
+      strategy: 'expiring',
+      candidates: [
+        { agentKind: 'cc', providerId: 'command-code', model: 'deepseek' },
+        { agentKind: 'cc', providerId: 'opencode-go', model: 'deepseek' },
+      ],
+    };
+
+    const exhaustedMonth = month(100, 16);
+    const exhaustedPick = pickModelGroupCandidate(opencodeRoute, [
+      fact([week(66, 48)]),
+      fact([fiveHour(1, 0.2), week(78, 70), exhaustedMonth]),
+    ], { now: NOW });
+    expect(exhaustedPick.index).toBe(0);
+    expect(exhaustedPick.trace[1]).toMatchObject({
+      state: 'skipped',
+      why: 'limited',
+      limitedUntilMs: exhaustedMonth.resetAtMs,
+      quota: exhaustedMonth,
+    });
+
+    const tightMonth = month(95, 24);
+    const tightMonthPick = pickModelGroupCandidate(opencodeRoute, [
+      fact([week(66, 48)]),
+      fact([fiveHour(5, 3), week(50, 144), tightMonth]),
+    ], { now: NOW });
+    expect(tightMonthPick.trace[1]?.quota).toEqual(tightMonth);
+
+    const unknownSpanExhausted: ModelGroupTraceQuota = {
+      usedPercent: 100,
+      resetAtMs: NOW + 16 * HOUR,
+      windowMs: 0,
+    };
+    const unknownSpanPick = pickModelGroupCandidate(opencodeRoute, [
+      fact([week(66, 48)]),
+      fact([fiveHour(1, 0.2), week(78, 70), unknownSpanExhausted]),
+    ], { now: NOW });
+    expect(unknownSpanPick.trace[1]).toMatchObject({
+      state: 'skipped',
+      why: 'limited',
+      limitedUntilMs: unknownSpanExhausted.resetAtMs,
+      quota: unknownSpanExhausted,
+    });
+
+    const healthyUnknownMonth: ModelGroupTraceQuota = {
+      usedPercent: 30,
+      resetAtMs: NOW + 15 * 24 * HOUR,
+      windowMs: 0,
+    };
+    const expiringWeeklyWins = pickModelGroupCandidate(opencodeRoute, [
+      fact([week(50, 96)]),
+      fact([fiveHour(5, 4), week(10, 12), healthyUnknownMonth]),
+    ], { now: NOW });
+    expect(expiringWeeklyWins.index).toBe(1);
+    expect(expiringWeeklyWins.trace[1]).toMatchObject({
+      state: 'picked',
+      why: 'expiring',
+      quota: healthyUnknownMonth,
+    });
+
+    const nullResetUnknownMonth: ModelGroupTraceQuota = {
+      usedPercent: 30,
+      resetAtMs: null,
+      windowMs: 0,
+    };
+    const expiringWithNullResetMonth = pickModelGroupCandidate(opencodeRoute, [
+      fact([week(50, 96)]),
+      fact([fiveHour(5, 4), week(10, 12), nullResetUnknownMonth]),
+    ], { now: NOW });
+    expect(expiringWithNullResetMonth.index).toBe(1);
+    expect(expiringWithNullResetMonth.trace[1]).toMatchObject({
+      state: 'picked',
+      why: 'expiring',
+      quota: nullResetUnknownMonth,
+    });
+
+    const weeklyHealthy = week(20, 72);
+    const fiveHourThrottledPick = pickModelGroupCandidate(opencodeRoute, [
+      fact([week(66, 48)]),
+      fact([fiveHour(100, 2), weeklyHealthy]),
+    ], { now: NOW });
+    expect(fiveHourThrottledPick.trace[1]).toMatchObject({
+      state: 'skipped',
+      why: 'limited',
+      limitedUntilMs: NOW + 2 * HOUR,
+      quota: weeklyHealthy,
+    });
+
+    const bothExhaustedEarly = week(100, 24);
+    const bothExhaustedLate = month(100, 240);
+    expect(modelGroupHeadroom([bothExhaustedEarly, bothExhaustedLate], NOW)).toEqual({
+      left: 0,
+      window: bothExhaustedLate,
+    });
   });
 });

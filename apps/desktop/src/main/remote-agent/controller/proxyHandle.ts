@@ -22,6 +22,7 @@ import type {
   InteractionDecision,
   InteractionRequest,
   InteractionResolver,
+  ModelCompactionPolicy,
   SendOptions,
   UsageSnapshot,
   UserMessage,
@@ -42,6 +43,7 @@ import {
 } from '../../../shared/providerShareCredentialConsent';
 import { registerSharedProviderTrustAction } from './sharedProviderTrustActions';
 import { assertRemoteRuntimeSelectionReceipt, encodeSendOptions, encodeUserMessage } from '../wire';
+import { clearRemoteSendRejection, rememberRemoteSendRejection, type RemoteSendHop } from '../sendDiagnostics';
 import { isRetryableLinkError, RemoteAgentRemoteError, type RemoteAgentRunClient } from './runClient';
 import { localPlanReview, RemoteEventProjection } from './eventProjection';
 import { RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
@@ -235,13 +237,27 @@ export interface SharedLiveQuotaRejection {
 
 export interface SharedReconnectSendEvidence {
   handedToTransport: boolean;
+  captureReopenQuota?: true;
+  onReopenQuotaOfferCaptured?(): void;
+  reopenQuotaRejection?: {
+    error: unknown;
+    offer?: { publish(): void; assertBeforeOpen(token: string | undefined): void };
+  };
   captureLiveQuota?: 'initial' | 'replacement';
   assertBeforeWrite?(): void;
+  onRequestWritten?(): void;
   liveQuotaRejection?: SharedLiveQuotaRejection;
   failure?: { kind: 'preparation' | 'rejected' | 'not-written' | 'unconfirmed'; error: unknown };
 }
 
+export interface SharedAccessTeardown extends AgentSessionTeardownOptions {
+  reason: 'account-boundary';
+  sharedAccessEnd: 'shared-grant-expired' | 'shared-permission-changed';
+}
+
 export interface RemoteHandleDeps {
+  runId?: string;
+  sendDiagnosticHop?: RemoteSendHop;
   runtimeSelectionDeviceId?: string;
   sharedReconnectSendEvidence?(): SharedReconnectSendEvidence | undefined;
   getExecutorCwd?(): string;
@@ -261,7 +277,7 @@ export interface RemoteHandleDeps {
   onExtraDirs?: (dirs: string[], libraryRoot?: string | null) => void;
   onWritableDirs?: (dirs: string[]) => void;
   onVendorOptions?: (patch: Record<string, unknown>) => void;
-  onModel?: (model: string, opts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null }) => void;
+  onModel?: (model: string, opts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null }) => void;
   onEffort?: (effort: Effort) => void;
   onFastMode?: (enabled: boolean | 'ultrafast') => void;
   onThinkingEnabled?: (enabled: boolean) => void;
@@ -282,25 +298,72 @@ export type LocalConfirmation = Omit<Extract<InteractionRequest, { kind: 'permis
 
 export interface RemoteAgentHandleController {
   handle: AgentSessionHandle;
-  onEvent(event: unknown): void;
+  onEvent(event: unknown, runId?: string): void;
   forkReadProjection(): RemoteEventProjection;
   emitLocalEvent(event: AgentEvent): void;
   onState(state: Record<string, unknown>): void;
   onRequest(request: RemoteAgentReverseRequest): Promise<RemoteAgentReply> | null;
-  onClosed(reason: string, message?: string, runId?: string): void;
-  onInterrupted(close: { reason: string; runId: string; endedRun?: 'native' | 'manual' }, onUnsettled?: () => void): void;
+  onClosed(reason: string, message?: string, runId?: string, errorCode?: string): void;
+  onInterrupted(close: { reason: string; runId: string; endedRun?: 'native' | 'manual' | 'unclaimed' }, onUnsettled?: () => void): void;
   onIdleReclaimed(onDrained: (unfinished: boolean) => void): void;
   afterQueuedEvents(onDrained: () => void): void;
   hasActiveTurn(): boolean;
   confirm(request: LocalConfirmation, signal?: AbortSignal): Promise<ExecutorConfirmation>;
   readState(): Readonly<Record<string, unknown>>;
   isQuiet(): boolean;
-  onReconnected(started: RemoteStartedInfo): void;
+  onReconnected(started: RemoteStartedInfo, runId?: string): void;
   notifyResumeLost(): void;
+}
+
+function normalizeRunScope(value?: string): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function scopeRemoteCodexSegmentId(id: string, runScope: string): string {
+  const trimmed = id.trim();
+  if (!trimmed) return id;
+  if (trimmed.startsWith('codex-child:')) {
+    return `codex-child:remote-run:${runScope}:${trimmed.slice('codex-child:'.length)}`;
+  }
+  if (trimmed.startsWith('codex:')) {
+    return `codex:remote-run:${runScope}:${trimmed.slice('codex:'.length)}`;
+  }
+  return `remote-run:${runScope}:${trimmed}`;
+}
+
+export function scopeRemoteCodexUsageEvent(event: AgentEvent, runScope: string): AgentEvent {
+  const normalizedScope = normalizeRunScope(runScope);
+  if (!normalizedScope || event.source !== 'codex') return event;
+  const data = event.data as { type?: unknown; usage?: { segments?: unknown } } | null | undefined;
+  if (!data || typeof data !== 'object') return event;
+  const isCodexReceiptEvent =
+    event.type === 'account_usage' && data.type === 'codex/usage_receipt';
+  const carriesCodexUsageSegments =
+    event.type === 'done' || isCodexReceiptEvent || isTerminalAgentErrorEvent(event);
+  if (!carriesCodexUsageSegments) return event;
+  const usage = data.usage;
+  if (!usage || typeof usage !== 'object' || !Array.isArray(usage.segments) || usage.segments.length === 0) {
+    return event;
+  }
+  let changed = false;
+  const segments = usage.segments.map((entry) => {
+    if (!entry || typeof entry !== 'object') return entry;
+    const record = entry as { id?: unknown };
+    if (typeof record.id !== 'string' || !record.id.trim()) return entry;
+    const scopedId = scopeRemoteCodexSegmentId(record.id, normalizedScope);
+    if (scopedId === record.id) return entry;
+    changed = true;
+    return { ...record, id: scopedId };
+  });
+  if (!changed) return event;
+  return { ...event, data: { ...data, usage: { ...usage, segments } } };
 }
 
 export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHandleController {
   const { started } = deps;
+  let runEpoch = 0;
+  let activeRunScope = normalizeRunScope(deps.runId) ?? normalizeRunScope(deps.client?.runId) ?? 'epoch-0';
   let imessageSendContext = started.imessageSendContext === true;
   const link = deps.link ?? fixedRemoteAgentLink(deps.client!);
   const queue = new EventQueue();
@@ -399,7 +462,28 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     return disposal;
   };
 
-  const teardown = async (mode: 'close' | 'detach', opts?: AgentSessionTeardownOptions) => {
+  const endSharedTurn = (reason: SharedAccessTeardown['sharedAccessEnd']) => {
+    if (disposed || !hasActiveProductTurn()) return;
+    const owner = sendOwnerOptions;
+    const wasTerminal = terminalEventDelivered;
+    interruption += 1;
+    lastCloseDiagnostic = { reason, recoveryReason: REMOTE_RUN_MANUAL_RECOVERY_REASON };
+    return (): AgentEvent | undefined => {
+      const observed = readSessionSendTerminalStatus(owner);
+      if (abortRequested || observed === 'settled' || (observed === undefined && wasTerminal)) return;
+      terminalEventDelivered = true;
+      return markSessionSendTerminal(owner, { type: 'error', source: eventSource, data: {
+        message: reason === 'shared-grant-expired'
+          ? '[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task authorization expired. Check existing results before continuing.'
+          : '[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task access changed. Check existing results before continuing.',
+        reason: REMOTE_RUN_MANUAL_RECOVERY_REASON, isTerminal: true, remoteCloseReason: reason,
+        sdkError: `Shared task interrupted (${reason})`,
+      } });
+    };
+  };
+
+  const teardown = async (mode: 'close' | 'detach', opts?: AgentSessionTeardownOptions | SharedAccessTeardown) => {
+    const finalEvent = opts && 'sharedAccessEnd' in opts ? endSharedTurn(opts.sharedAccessEnd) : undefined;
     teardownRequested = true;
     activeTurn = false;
     deps.cancelPendingConfirmations?.();
@@ -408,7 +492,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     if (reason === 'account-boundary') {
       const [remote, local] = await Promise.allSettled([
         Promise.resolve().then(() => link.close(mode, wireReason)),
-        dispose(),
+        dispose(finalEvent),
       ]);
       if (remote.status === 'rejected') {
         deps.log?.warn('remote agent: account-boundary close notification failed', {
@@ -457,6 +541,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let pendingExtraDirs = 0;
 
   async function sendLike(method: 'send' | 'steer', message: UserMessage, opts?: SendOptions): Promise<void> {
+    if (method === 'send') clearRemoteSendRejection();
     const encoded = await encodeSendOptions(opts, readImage);
     const wireMessage = await encodeUserMessage(message, readImage);
     const projectMessage = (wire: typeof wireMessage) => {
@@ -474,6 +559,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     } catch (error) {
       if (method !== 'send' || opts?.origin?.kind === 'goal' || !isRetryableLinkError(error)
         || (error instanceof RemoteAgentRemoteError && error.phase === 'start')) throw error;
+      rememberRemoteSendRejection(deps.sendDiagnosticHop, 'link-ensure', error);
       if (evidence) evidence.failure = { kind: 'preparation', error };
       deps.log?.warn('remote agent: connection preparation failed before turn dispatch', { error: String(error) });
       throw new TurnDispatchRejectedError(error instanceof Error ? error.message : String(error), { cause: error });
@@ -529,7 +615,8 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
           evidence.assertBeforeWrite?.();
           evidence.handedToTransport = true;
           if (evidence.captureLiveQuota === 'initial') liveQuotaProgress = { callId, observed: false };
-        }), undefined, evidence?.captureLiveQuota === 'replacement');
+        }), undefined, evidence?.captureLiveQuota === 'replacement',
+        method === 'send' ? evidence?.onRequestWritten : undefined);
       if (method === 'send') {
         terminalOwnership.acceptSend(callId);
         localBackgroundNotice?.consume();
@@ -565,11 +652,20 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
             sendOwnerOptions = previousOwnerOptions;
           }
           if (rejected) {
+            rememberRemoteSendRejection(deps.sendDiagnosticHop, 'peer-rejected', error);
             throw new TurnDispatchRejectedError(error.message, {
               cause: error,
-              diagnostic: sharedTurnRejectionDiagnostic(error.message),
+              diagnostic: (error instanceof RemoteAgentRemoteError ? error.info.dispatchDiagnostic : undefined)
+                ?? sharedTurnRejectionDiagnostic(error.message),
             });
           }
+        } else if (error instanceof RemoteAgentRemoteError
+          && error.info.code === 'TURN_DISPATCH_REJECTED'
+          && error.info.dispatchDiagnostic === 'acp-image-prompt-too-large') {
+          throw new TurnDispatchRejectedError(error.message, {
+            cause: error,
+            diagnostic: error.info.dispatchDiagnostic,
+          });
         }
         throw error;
       }
@@ -717,8 +813,39 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     resumeBackgroundTask: async (taskId: string, message: string, childId?: string) => {
       await call('resumeBackgroundTask', taskId, message, childId);
     },
-    compactSession: (async (instructions?: string) =>
-      call('compactSession', instructions)) as AgentSessionHandle['compactSession'],
+    compactSession: (async (instructions?: string,
+      beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }) => {
+      if (started.agentKind !== 'acp') return call('compactSession', instructions);
+      const end = link.begin();
+      const nativeId = handle.id;
+      try {
+        const client = await link.ensure();
+        if (!supported.has('compactSession')) {
+          throw Object.assign(new Error('The other computer does not support native compaction'),
+            { code: 'UNSUPPORTED_CAPABILITY' });
+        }
+        let refusal: { error: unknown } | undefined;
+        const assertCurrent = () => {
+          try {
+            beforeDispatch?.assertCurrent?.();
+            if (handle.id !== nativeId) {
+              throw Object.assign(new Error('The native session changed during compaction'), { code: 'PRECONDITION_FAILED' });
+            }
+          } catch (error) {
+            refusal = { error };
+            throw error;
+          }
+        };
+        try {
+          return await client.callWithId(deps.newId(), 'compactSession', [instructions], undefined,
+            assertCurrent, undefined, false, undefined, beforeDispatch);
+        } catch (error) {
+          throw refusal ? refusal.error : error;
+        }
+      } finally {
+        end();
+      }
+    }) as AgentSessionHandle['compactSession'],
     getContextUsage: (async () => call('getContextUsage')) as AgentSessionHandle['getContextUsage'],
     getCodexContextWindowInfo: (async () =>
       call('getCodexContextWindowInfo')) as AgentSessionHandle['getCodexContextWindowInfo'],
@@ -936,10 +1063,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       queue.push(event);
     },
     forkReadProjection: () => projection.fork(),
-    onEvent(event) {
+    onEvent(event, runId) {
       if (disposed) return;
       if (!event || typeof event !== 'object' || typeof (event as AgentEvent).type !== 'string') return;
-      const typed = event as AgentEvent;
+      const typed = scopeRemoteCodexUsageEvent(event as AgentEvent, normalizeRunScope(runId) ?? activeRunScope);
       if (claude && typed.turnScope === 'background') {
         deliverRemoteEvent(typed);
         return;
@@ -976,7 +1103,9 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       && state.preparing !== true
       && !(Array.isArray(state.backgroundTasks) && state.backgroundTasks.length > 0)
       && !(typeof state.pendingWake === 'number' && state.pendingWake > 0),
-    onReconnected(next) {
+    onReconnected(next, runId) {
+      runEpoch += 1;
+      activeRunScope = normalizeRunScope(runId) ?? `epoch-${runEpoch}`;
       terminalOwnership = new RemoteTurnTerminalOwnership();
       imessageSendContext = next.imessageSendContext === true;
       const methodsChanged = syncOptionalMethods(next.methods);
@@ -1096,7 +1225,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         onUnsettled?.();
         if (sendOwnerOptions === ownerOptions) terminalEventDelivered = true;
         return [markSessionSendTerminal(ownerOptions, { type: 'error', source: eventSource, data: {
-          message: endedRun === 'manual'
+          message: endedRun === 'manual' || endedRun === 'unclaimed'
             ? '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.'
             : '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
           reason: interruptionReason, isTerminal: true,
@@ -1105,9 +1234,11 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         } }), { type: 'done', source: eventSource, data: { reason: interruptionReason } }];
       });
     },
-    onClosed(reason, message, runId = deps.client?.runId) {
+    onClosed(reason, message, runId = deps.client?.runId, errorCode) {
       if (disposed) return;
-      lastCloseDiagnostic = { reason, ...(runId ? { runId } : {}) };
+      const recoveryReason = errorCode === 'REMOTE_AGENT_SHARE_UNAVAILABLE'
+        ? REMOTE_RUN_MANUAL_RECOVERY_REASON : undefined;
+      lastCloseDiagnostic = { reason, ...(runId ? { runId } : {}), recoveryReason };
       const pendingAccountMessage = claude && !liveQuotaProgress?.cancelled && !liveQuotaProgress?.observed
         ? accountErrorMessage(liveQuotaProgress?.deferredAccountError) : undefined;
       for (const projected of projection.flush()) queue.push(projected);
@@ -1134,8 +1265,8 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
               remoteCloseReason: reason,
               ...(runId ? { remoteRunId: runId } : {}),
               sdkError: `Remote agent stream closed (${reason})${runId ? `; runId: ${runId}` : ''}`,
-              reason: reason === 'controller-disconnected' ? 'user-revoked'
-                : reason === 'unreachable' ? 'remote_agent_lost' : 'remote_agent_closed',
+              reason: recoveryReason ?? (reason === 'controller-disconnected' ? 'user-revoked'
+                : reason === 'unreachable' ? 'remote_agent_lost' : 'remote_agent_closed'),
             },
             source: eventSource,
           });

@@ -1,4 +1,24 @@
 {
+  "recap": {
+    "title": "Kilas balik tahunan",
+    "poster": "Poster",
+    "share": "Bagikan video",
+    "templates": "Templat",
+    "done": "Selesai",
+    "saved": "Disimpan ke Foto",
+    "connect": "Hubungkan komputer untuk sinkronisasi",
+    "partial": "Sinkronisasi sebagian",
+    "retry": "Coba lagi",
+    "failed": "Periksa izin atau coba tanpa musik.",
+    "hint": "Geser ke atas untuk templat, ke samping untuk bab. Tahan untuk menjeda.",
+    "single": "Komputer terpilih",
+    "invite": "Kilas balikmu di {{year}}",
+    "daysTogether": "{{days}} hari bersama Cindy",
+    "oneDay": "Sehari bersama Cindy",
+    "save": "Simpan video",
+    "empty": "Tanpa penggunaan",
+    "watch": "Kilas balik {{year}}"
+  },
   "widgetGuideAction": "Tambah widget",
   "widgetGuideIntro": "Widget adalah kartu kecil di Layar Utama. Lihat sisa kuota dan pemakaian token hari ini tanpa membuka Cindy.",
   "widgetGuideExample": "Widget Cindy di samping ikon aplikasi di Layar Utama ponsel.",
@@ -11,6 +31,8 @@
   "widgetGuideDismiss": "Mengerti",
   "usageOther": "Lainnya",
   "usageTitle": "Ringkasan pemakaian",
+  "usageAutomatic": "Otomatis",
+  "usageAutomaticAway": "{{name}} belum dapat dihubungi saat ini",
   "usageAllComputers": "Semua komputer",
   "usageAllWaitingNotice": "Menunggu data: {{names}}",
   "usageAllOutdatedNotice": "Perbarui Cindy di: {{names}}",
@@ -30,6 +52,7 @@
     "title": "Manajemen perangkat",
     "openDevice": "Lihat detail perangkat {{name}}",
     "details": "Detail perangkat",
+    "savedDetails": "Info tersimpan",
     "retry": "Coba lagi",
     "unknown": "Belum ada informasi",
     "notFound": "Perangkat ini sudah tidak ada di akunmu.",
@@ -137,10 +160,30 @@
       "recheckA11y": "Periksa kembali pembaruan Cindy",
       "checkFailed": "Tidak dapat memeriksa pembaruan.",
       "listBadgeA11y": "Perbarui {{name}} ke Cindy {{version}}",
+      "noAvailableNow": "Tidak ada pembaruan yang dapat dipasang di kanal saat ini",
+      "verifiedAt": "Diperiksa {{time}}",
+      "checkAgain": "Periksa pembaruan",
+      "unsupported": "Komputer ini tidak mendukung pemeriksaan pembaruan jarak jauh.",
+      "legacyChannel": "Komputer ini tidak dapat memverifikasi rilis terbaru di kanal saat ini.",
+      "downloadedTitle": "Versi {{version}} telah diunduh",
+      "computerOffline": "Komputer sedang offline. Periksa lagi setelah terhubung kembali.",
+      "restartUnverified": "Tidak dapat memverifikasi versi setelah mulai ulang. Periksa lagi saat komputer terhubung kembali.",
+      "installUnverified": "Cindy tidak dapat memastikan pemasangan selesai. Periksa komputer tujuan untuk permintaan izin sistem atau pemasangan manual.",
+      "idleInstall": "Instal pembaruan otomatis saat diam",
+      "windowStart": "Waktu mulai",
+      "anyTime": "Kapan saja saat diam",
+      "windowDuration": "Durasi",
+      "windowHours_one": "{{count}} jam",
+      "windowHours_other": "{{count}} jam",
+      "desktopTimeZone": "Zona waktu komputer: {{zone}}",
+      "savingPolicy": "Menyimpan dan memeriksa di komputer…",
+      "policyUnverified": "Tidak dapat memastikan pengaturan tersimpan. Periksa komputer lalu coba lagi.",
       "confirm": {
         "title": "Perbarui Cindy di “{{name}}”?",
         "description": "Cindy akan diperbarui dari {{from}} ke {{to}} dan dimulai ulang di perangkat tersebut. Koneksi jarak jauh akan terputus sebentar.",
         "busyWarning": "Ada tugas atau pekerjaan latar belakang yang sedang berjalan di perangkat tersebut. Tugas percakapan yang memenuhi syarat akan berlanjut otomatis setelah mulai ulang, sedangkan perintah latar belakang dan pembuatan yang sedang berlangsung akan dihentikan.",
+        "interruptionHint": "Mulai ulang dapat mengganggu pekerjaan. Perintah latar belakang dan pembuatan yang sedang berlangsung mungkin berhenti.",
+        "localPermissionHint": "Jika sistem meminta izin, seseorang harus mengonfirmasinya di komputer tujuan.",
         "linuxPermissionHint": "Instalasi Linux yang dikelola mungkin meminta kata sandi sistem di komputer tujuan.",
         "windowsPermissionHint": "Instalasi di folder yang dilindungi mungkin meminta izin sistem di komputer tujuan.",
         "action": "Perbarui sekarang"
@@ -165,8 +208,36 @@
         "proxyUpdateRequired": "Perbarui Cindy di komputer online pada LAN yang sama untuk menggunakan Wake-on-LAN.",
         "rateLimited": "Terlalu banyak permintaan bangun. Tunggu sebentar lalu coba lagi.",
         "noLanProxy": "Tidak ada komputer Cindy online di LAN yang sama untuk membangunkan perangkat ini.",
-        "failed": "Tidak dapat membangunkan “{{name}}”."
-      }
+        "failed": "Tidak dapat membangunkan “{{name}}”.",
+        "sent": "Paket Wake-on-LAN dikirim ke “{{name}}”. Menunggu kembali online…",
+        "timeout": "Waktu tunggu habis, “{{name}}” belum kembali online. Perangkat mungkin mati, Wake-on-LAN nonaktif, atau {{appName}} tidak mulai otomatis.",
+        "powerDisabled": "Kontrol daya jarak jauh dinonaktifkan di “{{name}}”.",
+        "powerUpdateRequired": "Perbarui {{appName}} di “{{name}}” untuk menggunakan tidur, mulai ulang, dan matikan jarak jauh.",
+        "sleepSent": "Perintah tidur dikirim ke “{{name}}”.",
+        "sleepFailed": "Tidak dapat menidurkan “{{name}}”.",
+        "restartSent": "Perintah mulai ulang dikirim ke “{{name}}”.",
+        "restartFailed": "Tidak dapat memulai ulang “{{name}}”.",
+        "shutdownSent": "Perintah matikan dikirim ke “{{name}}”.",
+        "shutdownFailed": "Tidak dapat mematikan “{{name}}”."
+      },
+      "powerSectionTitle": "Daya & kunci",
+      "sleepButton": "Tidurkan",
+      "sleepConfirmTitle": "Tidurkan “{{name}}”?",
+      "sleepConfirmDescription": "“{{name}}” akan masuk mode tidur dan menjeda koneksi jarak jauh yang aktif. Tugas yang sedang berjalan mungkin terganggu.",
+      "sleepConfirmAction": "Tidurkan",
+      "restartButton": "Mulai ulang",
+      "restartConfirmTitle": "Mulai ulang “{{name}}”?",
+      "restartConfirmDescription": "“{{name}}” akan segera dimulai ulang. Koneksi jarak jauh dan tugas yang berjalan akan terputus.",
+      "restartConfirmAction": "Mulai ulang",
+      "shutdownButton": "Matikan",
+      "shutdownConfirmTitle": "Matikan “{{name}}”?",
+      "shutdownConfirmDescription": "“{{name}}” akan segera dimatikan dan pekerjaan yang belum disimpan dapat hilang. Setelah mati total (S5), Wake-on-LAN mungkin tidak dapat membangunkannya kecuali diaktifkan di firmware.",
+      "shutdownConfirmAction": "Matikan",
+      "powerDisabledHint": "Tidur, mulai ulang, dan matikan dinonaktifkan. Aktifkan di pengaturan «Perangkat ini» pada komputer tersebut.",
+      "powerUpdateHint": "Perbarui {{appName}} di perangkat ini untuk menggunakan tidur, mulai ulang, dan matikan.",
+      "sleepShort": "Tidur",
+      "restartShort": "Mulai ulang",
+      "shutdownShort": "Matikan"
     },
     "iconEditor": {
       "title": "Ubah ikon perangkat",
@@ -226,15 +297,37 @@
     "agentNetUpgrade": {
       "enableTitle": "Aktifkan Agent-Net di komputer ini",
       "enableDescription": "\"{{name}}\" masih memakai Device Link lama. Aktifkan Agent-Net untuk koneksi terenkripsi yang lebih cepat.",
-      "enableManualDescription": "\"{{name}}\" masih memakai Device Link lama. Buka Pengaturan → Kontrol Jarak Jauh di komputer tersebut untuk mengaktifkan Agent-Net.",
+      "enableManualDescription": "\"{{name}}\" masih memakai Device Link lama. Buka Pengaturan → Koneksi jarak jauh di komputer tersebut untuk mengaktifkan Agent-Net.",
       "updateTitle": "Perbarui Cindy untuk Agent-Net",
       "updateDescription": "\"{{name}}\" memakai versi lama dengan Device Link. Perbarui Cindy di komputer tersebut untuk mengaktifkan Agent-Net.",
       "openSettings": "Buka pengaturan Agent-Net di komputer",
       "openSettingsShort": "Buka",
       "opening": "Membuka…",
-      "openedOnComputer": "Pengaturan Kontrol Jarak Jauh dibuka di \"{{name}}\".",
-      "openFailed": "Tidak dapat membuka pengaturan. Buka Pengaturan → Kontrol Jarak Jauh di komputer.",
+      "openedOnComputer": "Pengaturan Koneksi jarak jauh dibuka di \"{{name}}\".",
+      "openFailed": "Tidak dapat membuka pengaturan. Buka Pengaturan → Koneksi jarak jauh di komputer.",
       "dismiss": "Tutup"
+    },
+    "control": {
+      "beingControlledShort": "Dikendalikan",
+      "controlledCount": "{{count}} aktif",
+      "controlledByPeer": "Dikendalikan oleh “{{name}}”",
+      "viewedByPeer": "Dilihat oleh “{{name}}”",
+      "controlledByMultiple": "Terhubung dari {{count}} perangkat",
+      "disconnectAll": "Putuskan",
+      "disconnectAndLockConfirmAction": "Putuskan & kunci",
+      "disconnected": "Desktop jarak jauh di “{{name}}” diputuskan.",
+      "disconnectedAndLocked": "Desktop jarak jauh diputuskan dan “{{name}}” dikunci.",
+      "disconnectFailed": "Tidak dapat memutuskan desktop jarak jauh di “{{name}}”.",
+      "upgradeRequired": "Perbarui {{appName}} di “{{name}}” untuk mengelola koneksi jarak jauh.",
+      "lockButton": "Kunci layar",
+      "locked": "Layar “{{name}}” terkunci.",
+      "lockUnsupported": "Kunci layar jarak jauh belum didukung di “{{name}}”. Perbarui {{appName}} di perangkat tersebut.",
+      "lockFailed": "Tidak dapat mengunci layar “{{name}}”.",
+      "disconnectShort": "Putuskan",
+      "disconnectActionSheetTitle": "Putuskan kontrol jarak jauh di {{name}}?",
+      "disconnectActionSheetDescription": "Koneksi desktop jarak jauh yang aktif akan segera diakhiri. Anda juga dapat mengunci layar sekaligus.",
+      "disconnectOnlyAction": "Putuskan saja",
+      "lockShort": "Kunci"
     }
   },
   "common": {
@@ -294,9 +387,12 @@
         "never": "Belum pernah online",
         "unknown": "Waktu online terakhir tidak diketahui",
         "justNow": "Baru saja online",
-        "minutesAgo": "Online {{count}} menit lalu",
-        "hoursAgo": "Online {{count}} jam lalu",
-        "daysAgo": "Online {{count}} hari lalu",
+        "minutesAgo_one": "Online {{count}} menit lalu",
+        "minutesAgo_other": "Online {{count}} menit lalu",
+        "hoursAgo_one": "Online {{count}} jam lalu",
+        "hoursAgo_other": "Online {{count}} jam lalu",
+        "daysAgo_one": "Online {{count}} hari lalu",
+        "daysAgo_other": "Online {{count}} hari lalu",
         "onDate": "Terakhir online {{date}}"
       }
     },
@@ -703,7 +799,9 @@
         "pendingSync": "Menunggu sinkron",
         "pendingArchiveSync": "Akan diarsipkan saat komputer online",
         "offlineCompleteRejectedDirty": "“{{title}}” kembali ke Menunggu: perubahan belum di-commit di worktree-nya butuh konfirmasi sebelum diarsipkan.",
-        "offlineCompleteRejectedNewActivity": "“{{title}}” kembali ke Menunggu: ada aktivitas baru di komputernya saat offline.",
+        "offlineCompleteRejectedNewActivity": "“{{title}}” tetap terbuka karena ada aktivitas baru.",
+        "offlineNewActivityCount": "{{count}} tugas tetap terbuka karena ada aktivitas baru.",
+        "offlineChangesSkipped": "Perubahan pada {{count}} tugas belum tersinkron. Periksa kotak masuk.",
         "offlineCompleteRejectedRunning": "“{{title}}” kembali ke Menunggu: tugas sedang berjalan.",
         "offlineCompleteRejectedAttached": "“{{title}}” kembali ke Menunggu: tugas sedang dilampirkan atau dibagikan dan tidak dapat diarsipkan otomatis.",
         "offlineCompleteRejectedPreflight": "“{{title}}” kembali ke Menunggu: worktree-nya tidak dapat diverifikasi sebelum diarsipkan."
@@ -734,7 +832,9 @@
         "automations": "Tugas otomatisasi",
         "taskCreated": "Tugas dari Tugas lain",
         "teammates": "Tugas rekan",
-        "im": "Tugas IM"
+        "im": "Tugas IM",
+        "taskSuggestions": "Saran tugas",
+        "inboxClearedHint": "Pesan kotak masuk kosong"
       },
       "taskInfoSection": {
         "identity": "Penanda tugas",
@@ -807,6 +907,7 @@
     },
     "viewAllConversations": "Lihat semua {{count}} tugas",
     "viewAllRuns": "Lihat semua {{count}} eksekusi",
+    "viewAllRunsEntry": "Lihat semua eksekusi",
     "preview": {
       "needAttention": "{{count}} perlu perhatian",
       "waiting": "{{count}} menunggu",
@@ -944,6 +1045,13 @@
     "child": {
       "openA11y": "Buka tugas otomasi {{title}}"
     },
+    "earlierTasks": {
+      "load": "Muat tugas sebelumnya",
+      "loading": "Memuat tugas sebelumnya…",
+      "retry": "Gagal memuat tugas. Ketuk untuk mencoba lagi",
+      "update": "Jika perlu memuat tugas sebelumnya, perbarui Cindy di komputer.",
+      "moreOnDevice": "Masih ada tugas yang lebih lama di komputer ini"
+    },
     "viewAllRuns": "Lihat semua {{count}} operasi"
   },
   "companions": {
@@ -1059,7 +1167,11 @@
     "mrCount_one": "{{count}} MR",
     "prMrCount_one": "{{count}} PR",
     "mrCount_other": "{{count}} MR",
-    "prMrCount_other": "{{count}} PR"
+    "prMrCount_other": "{{count}} PR",
+    "pin": "Sematkan ke atas",
+    "unpin": "Lepas sematan",
+    "pinned": "Disematkan",
+    "pinFailed": "Gagal mengubah status semat Rekan"
   },
   "companionProfile": {
     "avatar": "Avatar",
@@ -1097,6 +1209,7 @@
     "artifacts": "Hasil",
     "direct": "Pesan Rekan",
     "settings": "Model & Izin",
+    "confirmToggleOff": "Nonaktifkan",
     "search": "Cari pesan",
     "models": "Rantai model kandidat",
     "permissions": "Izin tindakan",
@@ -1145,7 +1258,10 @@
       "discord": "Discord"
     },
     "voice": "Panggilan Suara",
-    "wallpaper": "Latar belakang"
+    "wallpaper": "Latar belakang",
+    "keepLocalProject": "Simpan folder proyek lokal dan otomasi",
+    "deleteDescriptionPurge": "Menghapus {{name}}, memutus obrolan grup dan saluran IM eksternal, serta membersihkan folder lokal, otomasi, riwayat obrolan, dan worktree. Tindakan ini tidak dapat dibatalkan.",
+    "deleteDescriptionKeepProject": "Menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal, namun tetap menyimpan folder lokal, file, dan otomasi sebagai proyek biasa."
   },
   "companionImport": {
     "title": "Impor Rekan",
@@ -1282,7 +1398,12 @@
     "switchConflict": "Komputer utama {{name}} sudah berubah, jadi kali ini tidak dipindahkan",
     "homeOutdated": "Cindy di komputer utama “{{device}}” versinya lebih lama. Perbarui dulu, atau ganti komputer utama di sana",
     "homeUnreachable": "“{{device}}” tidak bisa dihubungi sekarang. Komputer itu harus online dan mengaktifkan “Izinkan perangkat dengan akun sama mengendalikan komputer ini”",
-    "sendUnreachable": "Pesan belum sampai ke komputer utama “{{device}}”; mungkin sudah offline. Bisa lanjut di komputer lain."
+    "sendUnreachable": "Pesan belum sampai ke komputer utama “{{device}}”; mungkin sudah offline. Bisa lanjut di komputer lain.",
+    "deleteAction": "Hapus Rekan",
+    "deleteTitle": "Hapus “{{name}}”?",
+    "deleteConfirm": "Hapus Rekan",
+    "deleteDescriptionPurge": "Segera menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal. Saat komputer asal kembali online, folder lokal, otomasi, riwayat obrolan, dan worktree akan dibersihkan otomatis di latar belakang.",
+    "deleteDescriptionKeepProject": "Segera menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal. Saat komputer asal kembali online, folder lokal, file, dan otomasi akan disimpan otomatis sebagai proyek biasa."
   },
   "sessionImport": {
     "entry": "Impor dari alat lain",

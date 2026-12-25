@@ -209,6 +209,297 @@ static void testFilteredCaptureTransitions(void) {
   puts("PASS filtered capture: idle, blank, suspend and resumed screen samples");
 }
 
+API_AVAILABLE(macos(12.3))
+static void testUserStoppedStreamHandling(void) {
+  NSError *userStopped = [NSError errorWithDomain:SCStreamErrorDomain
+                                             code:SCStreamErrorUserStopped
+                                         userInfo:nil];
+  NSError *wrapped = [NSError errorWithDomain:@"test.wrapper"
+                                         code:1
+                                     userInfo:@{NSUnderlyingErrorKey: userStopped}];
+  NSError *internal = [NSError errorWithDomain:SCStreamErrorDomain
+                                          code:SCStreamErrorInternalError
+                                      userInfo:nil];
+  assert(isUserStoppedStreamError(userStopped));
+  assert(isUserStoppedStreamError(wrapped));
+  assert(!isUserStoppedStreamError(internal));
+  assert(!isUserStoppedStreamError(nil));
+
+  TestCaptureStream *upgradeStream = [TestCaptureStream new];
+  __block int upgradedCode = -1;
+  CaptureLifetime *upgradeLifetime = [[CaptureLifetime alloc]
+      initWithShutdownTimeout:200 * NSEC_PER_MSEC
+                  exitHandler:^(int code) { upgradedCode = code; }];
+  dispatch_sync(upgradeLifetime.queue, ^{ [upgradeLifetime startStream:(SCStream *)upgradeStream]; });
+  upgradeStream.startReply(nil);
+  [upgradeLifetime requestExit:5];
+  [upgradeLifetime requestExit:6];
+  dispatch_sync(upgradeLifetime.queue, ^{});
+  assert(upgradeStream.stopReply != nil);
+  upgradeStream.stopReply(nil);
+  dispatch_sync(upgradeLifetime.queue, ^{});
+  assert(upgradedCode == 6);
+
+  TestCaptureStream *cleanStream = [TestCaptureStream new];
+  __block int cleanCode = -1;
+  CaptureLifetime *cleanLifetime = [[CaptureLifetime alloc]
+      initWithShutdownTimeout:200 * NSEC_PER_MSEC
+                  exitHandler:^(int code) { cleanCode = code; }];
+  dispatch_sync(cleanLifetime.queue, ^{ [cleanLifetime startStream:(SCStream *)cleanStream]; });
+  cleanStream.startReply(nil);
+  [cleanLifetime requestExit:0];
+  [cleanLifetime requestExit:6];
+  dispatch_sync(cleanLifetime.queue, ^{});
+  cleanStream.stopReply(nil);
+  dispatch_sync(cleanLifetime.queue, ^{});
+  assert(cleanCode == 0);
+
+  CVPixelBufferRef buffer = NULL;
+  NSDictionary *attributes = @{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}};
+  assert(CVPixelBufferCreate(NULL, 8, 8, kCVPixelFormatType_32BGRA,
+    (__bridge CFDictionaryRef)attributes, &buffer) == kCVReturnSuccess);
+  CMVideoFormatDescriptionRef format = NULL;
+  assert(CMVideoFormatDescriptionCreateForImageBuffer(NULL, buffer, &format) == noErr);
+  CMSampleBufferRef sample = NULL;
+  CMSampleTimingInfo timing = { CMTimeMake(1, 30), kCMTimeZero, kCMTimeInvalid };
+  assert(CMSampleBufferCreateReadyWithImageBuffer(NULL, buffer, format, &timing, &sample) == noErr);
+  CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, YES);
+  NSMutableDictionary *info = (__bridge NSMutableDictionary *)CFArrayGetValueAtIndex(attachments, 0);
+  info[SCStreamFrameInfoStatus] = @(SCFrameStatusStopped);
+
+  TestCaptureStream *raceStream = [TestCaptureStream new];
+  __block int raceCode = -1;
+  CaptureLifetime *raceLifetime = [[CaptureLifetime alloc]
+      initWithShutdownTimeout:200 * NSEC_PER_MSEC
+                  exitHandler:^(int code) { raceCode = code; }];
+  dispatch_sync(raceLifetime.queue, ^{ [raceLifetime startStream:(SCStream *)raceStream]; });
+  raceStream.startReply(nil);
+  PrivacyCaptureOutput *output = [PrivacyCaptureOutput new];
+  output.lifetime = raceLifetime;
+  [output stream:(SCStream *)raceStream didOutputSampleBuffer:sample ofType:SCStreamOutputTypeScreen];
+  [output stream:(SCStream *)raceStream didStopWithError:userStopped];
+  dispatch_sync(raceLifetime.queue, ^{});
+  raceStream.stopReply(nil);
+  dispatch_sync(raceLifetime.queue, ^{});
+  assert(raceCode == 6);
+  CFRelease(sample); CFRelease(format); CFRelease(buffer);
+  puts("PASS user-stopped stream: error detection, exit code upgrade, stopped-frame race");
+}
+
+@interface TestExcludedWindow : NSObject <ExcludedWindowIdentity>
+@property(nonatomic, readonly) CGWindowID windowID;
+- (instancetype)initWithWindowID:(CGWindowID)windowID;
+@end
+@implementation TestExcludedWindow
+- (instancetype)initWithWindowID:(CGWindowID)windowID {
+  if ((self = [super init])) _windowID = windowID;
+  return self;
+}
+@end
+
+static void testCaptureModeParsing(void) {
+  BOOL configured = NO, separateCursor = NO, onRequest = NO;
+
+  const char *legacyArgs[] = {"macos-capture", "1"};
+  assert(parseCaptureMode(2, legacyArgs, &configured, &separateCursor, &onRequest));
+  assert(!configured && !separateCursor && !onRequest);
+
+  const char *legacyExcludedArgs[] = {"macos-capture", "1", "101,202"};
+  assert(parseCaptureMode(3, legacyExcludedArgs, &configured, &separateCursor, &onRequest));
+  assert(!configured && !separateCursor && !onRequest);
+
+  const char *videoArgs[] = {"macos-capture", "1", "video", "60", "0.9", "3840", "3000000"};
+  assert(parseCaptureMode(7, videoArgs, &configured, &separateCursor, &onRequest));
+  assert(configured && !separateCursor && !onRequest);
+
+  const char *videoDemandArgs[] = {
+    "macos-capture", "1", "video-demand", "60", "0.9", "3840", "3000000", "101,202"
+  };
+  assert(parseCaptureMode(8, videoDemandArgs, &configured, &separateCursor, &onRequest));
+  assert(configured && !separateCursor && onRequest);
+
+  const char *overlayArgs[] = {"macos-capture", "1", "cursor-overlay", "30", "0.8", "2560", "1500000"};
+  assert(parseCaptureMode(7, overlayArgs, &configured, &separateCursor, &onRequest));
+  assert(configured && separateCursor && !onRequest);
+
+  const char *overlayDemandArgs[] = {
+    "macos-capture", "1", "cursor-overlay-demand", "60", "0.9", "3840", "3000000", "101"
+  };
+  assert(parseCaptureMode(8, overlayDemandArgs, &configured, &separateCursor, &onRequest));
+  assert(configured && separateCursor && onRequest);
+
+  const char *badModeArgs[] = {"macos-capture", "1", "unknown", "60", "0.9", "3840", "3000000"};
+  assert(!parseCaptureMode(7, badModeArgs, &configured, &separateCursor, &onRequest));
+
+  const char *badArityArgs[] = {"macos-capture", "1", "video", "60"};
+  assert(!parseCaptureMode(4, badArityArgs, &configured, &separateCursor, &onRequest));
+
+  const char *videoWindowArgs[] = {
+    "macos-capture", "1", "video-demand", "60", "0.9", "3840", "3000000", "window:4242"
+  };
+  assert(captureHelperMain(8, videoWindowArgs) == 2);
+
+  puts("PASS capture mode parsing: video/video-demand preserve quality with baked cursor, reject window-only");
+}
+
+static void testExcludedWindowSelection(void) {
+  NSArray<NSNumber *> *expectedParsed = @[@101, @202];
+  assert([parseExcludedWindowIDs(@"101,202,101") isEqualToArray:expectedParsed]);
+  assert(parseExcludedWindowIDs(@"0") == nil);
+  assert(parseExcludedWindowIDs(@"101,") == nil);
+  assert(parseExcludedWindowIDs(@"-1") == nil);
+  assert(parseExcludedWindowIDs(@"abc") == nil);
+  assert(parseExcludedWindowIDs(@"4294967296") == nil);
+
+  CGRect primary = CGRectMake(0, 0, 1440, 900);
+  CGRect secondary = CGRectMake(1440, 0, 1920, 1080);
+  TestExcludedWindow *overlay = [[TestExcludedWindow alloc] initWithWindowID:100];
+  TestExcludedWindow *maskPrimary = [[TestExcludedWindow alloc] initWithWindowID:201];
+  TestExcludedWindow *maskSecondary = [[TestExcludedWindow alloc] initWithWindowID:202];
+
+  NSArray<NSNumber *> *overlayAndPrimary = @[@100, @201];
+  NSArray<NSNumber *> *bothMasks = @[@201, @202];
+  NSArray *overlayAndPrimaryWindows = @[overlay, maskPrimary];
+
+  NSMutableArray *matched = [NSMutableArray array];
+  BOOL allMatched = selectExcludedWindows(
+    overlayAndPrimary,
+    overlayAndPrimaryWindows,
+    primary,
+    ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+      return NO;
+    },
+    matched
+  );
+  assert(allMatched && matched.count == 2);
+
+  matched = [NSMutableArray array];
+  BOOL missingSameDisplay = selectExcludedWindows(
+    overlayAndPrimary,
+    @[overlay],
+    primary,
+    ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+      if (wid == 201) {
+        *boundsOut = primary;
+        *onScreenOut = YES;
+        return YES;
+      }
+      return NO;
+    },
+    matched
+  );
+  assert(!missingSameDisplay);
+
+  matched = [NSMutableArray array];
+  BOOL missingHiddenWindow = selectExcludedWindows(
+    overlayAndPrimary,
+    @[overlay],
+    primary,
+    ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+      if (wid == 201) {
+        *boundsOut = secondary;
+        *onScreenOut = NO;
+        return YES;
+      }
+      return NO;
+    },
+    matched
+  );
+  assert(!missingHiddenWindow);
+
+  matched = [NSMutableArray array];
+  BOOL missingTargetDisplayMask = selectExcludedWindows(
+    bothMasks,
+    @[maskPrimary],
+    secondary,
+    ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+      if (wid == 202) {
+        *boundsOut = secondary;
+        *onScreenOut = YES;
+        return YES;
+      }
+      return NO;
+    },
+    matched
+  );
+  assert(!missingTargetDisplayMask);
+
+  matched = [NSMutableArray array];
+  BOOL offDisplayOmitted = selectExcludedWindows(
+    bothMasks,
+    @[maskSecondary],
+    secondary,
+    ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+      if (wid == 201) {
+        *boundsOut = primary;
+        *onScreenOut = YES;
+        return YES;
+      }
+      return NO;
+    },
+    matched
+  );
+  assert(offDisplayOmitted && matched.count == 1 && [(TestExcludedWindow *)matched[0] windowID] == 202);
+
+  matched = [NSMutableArray array];
+  BOOL emptyDisplayBounds = selectExcludedWindows(
+    bothMasks,
+    @[maskSecondary],
+    CGRectZero,
+    ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+      if (wid == 201) {
+        *boundsOut = primary;
+        *onScreenOut = YES;
+        return YES;
+      }
+      return NO;
+    },
+    matched
+  );
+  assert(!emptyDisplayBounds);
+
+  matched = [NSMutableArray array];
+  BOOL unknownTarget = selectExcludedWindows(
+    @[@999],
+    @[],
+    primary,
+    ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+      return NO;
+    },
+    matched
+  );
+  assert(!unknownTarget);
+
+  puts("PASS excluded window selection: all matched, same-display/offscreen fail-closed, cross-display disjoint allowed");
+}
+
+static void testWindowPhotoProtocol(void) {
+  uint64_t reqId = 0;
+  CGWindowID windowId = 0;
+  assert(parseWindowPhotoCommand(" 1 4242", &reqId, &windowId) && reqId == 1 && windowId == 4242);
+  assert(parseWindowPhotoCommand(" 9999999999999999 4294967295", &reqId, &windowId) &&
+         reqId == 9999999999999999ULL && windowId == UINT32_MAX);
+  assert(!parseWindowPhotoCommand("", &reqId, &windowId));
+  assert(!parseWindowPhotoCommand("1 4242", &reqId, &windowId));
+  assert(!parseWindowPhotoCommand(" 0 4242", &reqId, &windowId));
+  assert(!parseWindowPhotoCommand(" 1 0", &reqId, &windowId));
+  assert(!parseWindowPhotoCommand(" 1 4294967296", &reqId, &windowId));
+  assert(!parseWindowPhotoCommand(" 12345678901234567 4242", &reqId, &windowId));
+  assert(!parseWindowPhotoCommand(" 1 4242 extra", &reqId, &windowId));
+  assert(!parseWindowPhotoCommand(" -1 4242", &reqId, &windowId));
+  assert(!parseWindowPhotoCommand(" 1 -5", &reqId, &windowId));
+
+  NSData *okReply = formatWindowPhotoReply(7, [NSData dataWithBytes:"abc" length:3]);
+  NSString *okText = [[NSString alloc] initWithData:okReply encoding:NSUTF8StringEncoding];
+  assert([okText isEqualToString:@"{\"photo\":7,\"jpeg\":\"YWJj\"}\n"]);
+
+  NSData *nilReply = formatWindowPhotoReply(8, nil);
+  NSString *nilText = [[NSString alloc] initWithData:nilReply encoding:NSUTF8StringEncoding];
+  assert([nilText isEqualToString:@"{\"photo\":8,\"jpeg\":null}\n"]);
+
+  puts("PASS window photo protocol: strict command parsing and tagged JSON replies");
+}
+
 static NSCursor *testCursor(uint8_t shade, NSPoint hotSpot) {
   NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:16 pixelsHigh:16
     bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
@@ -348,7 +639,13 @@ int main(int argc, const char *argv[]) {
   @autoreleasepool {
     testCaptureLifetime();
     testFrameVersions();
-    if (@available(macOS 12.3, *)) testFilteredCaptureTransitions();
+    testCaptureModeParsing();
+    testExcludedWindowSelection();
+    testWindowPhotoProtocol();
+    if (@available(macOS 12.3, *)) {
+      testFilteredCaptureTransitions();
+      testUserStoppedStreamHandling();
+    }
     testCursorImageCache();
     testHand = [[NSCursor alloc] initWithImage:[[NSImage alloc] initWithSize:NSMakeSize(16, 16)]
                                      hotSpot:NSZeroPoint];

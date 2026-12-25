@@ -1,31 +1,34 @@
 import {
   ProviderShareScopeChangedError,
   createProviderShareApi,
+  type ProviderShareLinkPreview,
   type ProviderShareListing,
+  type ProviderShareOwned,
   type ProviderShareReceived,
+  type ProviderShareRequestState,
 } from '@cindy/device-link';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
+import type { ProviderShareFavoriteRecovery } from '../../../desktop/src/shared/providerShare.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import {
   ProviderShareListUnavailableError,
   onProviderShareAuthorityObservation,
   publishProviderShareAuthorityObservation,
 } from '../../../desktop/src/main/device-link/providerShareListContinuity.js';
-import { PROVIDER_SHARE_ACTIONABLE_CODES, isTransientProviderListFailure, remainingAuthorityGraceMs }
-  from '../../../desktop/src/main/device-link/providerShareListAuthority.js';
-import { directoryRetryDeadline, directoryThrottleMembershipOf, recordDirectoryRetryDeadline }
-  from '../../../desktop/src/main/device-link/directoryThrottle.js';
+import { PROVIDER_SHARE_ACTIONABLE_CODES } from '../../../desktop/src/main/device-link/providerShareListAuthority.js';
 import { createProviderShareGuestCore, type ProviderShareGuestCrossRegion } from '../../../desktop/src/main/device-link/providerShareGuestCore.js';
 import type { createHostServerApi } from '../server-api.js';
+import {
+  PROVIDER_SHARE_OWNED_PATH as OWNED_PATH,
+  PROVIDER_SHARE_RECEIVED_PATH as RECEIVED_PATH,
+  createProviderShareListMerge,
+  type ProviderShareListAgentNet,
+} from './wave4/providerShareListMergeCore.js';
 
-const RECEIVED_PATH = '/api/device-link/provider-shares/received';
 const ALLOWED_REDACTED_CODES = Object.keys(PROVIDER_SHARE_ACTIONABLE_CODES);
 const log = createLogger('provider-share:host-received');
 
 type Region = 'cn' | 'global';
-type Confirmed = { wall: number; mono: number; expired?: true };
-interface Health { revision: number; evidenceRevision?: number; invalidatedRevision?: number; confirmed?: Confirmed; failed?: Confirmed; failures: number }
-type Settled = { status: 'fulfilled'; value: ProviderShareReceived[] } | { status: 'rejected'; reason: unknown };
 
 export interface HostReceivedSharesDeps {
   serverApi: ReturnType<typeof createHostServerApi>;
@@ -41,6 +44,16 @@ export interface HostReceivedSharesDeps {
   authRealm(): Region;
   encryptedSharing(): boolean;
   sharingPolicyGeneration(): number;
+  agentNet?(check: () => void): ProviderShareListAgentNet | null;
+  guestPrefs?: {
+    isCredentialConsentSkipped(shareId: string, mode?: 'diagnostic'): boolean;
+    retryRemovals(): Promise<void> | void;
+  };
+  guestEvents?: {
+    settled(state: ProviderShareRequestState, preview: ProviderShareLinkPreview | null): void;
+    catalogChanged?(agentDeviceId: string): void;
+  };
+  crossRegion?: ProviderShareGuestCrossRegion;
 }
 
 export type HostReceivedShareState = 'unavailable' | 'confirmed';
@@ -65,13 +78,9 @@ const unconfirmedCrossRegion: ProviderShareGuestCrossRegion = {
 
 export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
   type Policy = { generation: number; seen: number; encrypted: boolean };
-  let authority: { key: string; lists: Map<string, ProviderShareReceived[]>; health: Map<string, Health>; unqueried: Map<string, number>;
-    freshPolicy?: Policy } | null = null;
-  const state = () => {
-    const key = deps.authorityOwnerKey();
-    if (authority?.key !== key) authority = { key, lists: new Map(), health: new Map(), unqueried: new Map() };
-    return authority;
-  };
+  const lists = createProviderShareListMerge({ authorityOwnerKey: deps.authorityOwnerKey, ownerScopeKey: deps.ownerScopeKey,
+    endpoint: deps.endpoint, encryptedSharing: deps.encryptedSharing, agentNet: deps.agentNet, log });
+  const fresh = new Map<string, { epoch: object; policy: Policy }>();
   let seenEncrypted = deps.encryptedSharing(), seenChanges = 0;
   const policy = (): Policy => {
     const encrypted = deps.encryptedSharing();
@@ -88,144 +97,10 @@ export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
         && deps.endpoint() === endpoint && samePolicy(captured, policy()),
     };
   };
-  const ids = (items: readonly { shareId: string }[] | undefined) => new Set((items ?? []).map(item => item.shareId));
-
-  async function aggregate(legacy: () => Promise<unknown>): Promise<unknown> {
-    const requested = { wall: Date.now(), mono: performance.now() };
-    const current = state(), scope = captureScope();
-    const assertListScope = () => {
-      if (authority !== current || !scope.isCurrent() || deps.authorityOwnerKey() !== current.key) throw new Error('AGENT_NET_OWNER_CHANGED');
-    };
-    const listed = (key: string) => key.startsWith(RECEIVED_PATH + ':');
-    const expected = () => new Set([...current.lists].filter(([key, items]) => items.length > 0 && listed(key)).map(([key]) => key));
-    const authorityCurrentWhen = (check: () => boolean) => () => { try { assertListScope(); } catch { return false; } return check(); };
-    if (deps.encryptedSharing()) {
-      const unavailableSources = expected(), refused = new Set<string>();
-      for (const key of unavailableSources) for (const id of ids(current.lists.get(key))) refused.add(id);
-      const isCurrent = authorityCurrentWhen(() => true);
-      publishProviderShareAuthorityObservation({ received: true, shareIds: refused, unavailableSources, unavailableAll: true, incomplete: true, isCurrent });
-      throw new ProviderShareListUnavailableError([...refused], isCurrent, 'AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
-    }
-    const key = RECEIVED_PATH + ':legacy:' + deps.endpoint();
-    const started = current.health.get(key) ?? { failures: 0, revision: 0 };
-    started.revision++;
-    current.health.set(key, started);
-    const revision = started.revision;
-    const complete = (input: Settled): Settled => {
-      assertListScope();
-      const health = current.health.get(key);
-      if (!health) return { status: 'rejected', reason: new Error('AGENT_NET_PROVIDER_LIST_FORGOTTEN') };
-      if (revision < (health.evidenceRevision ?? 0)) return { status: 'rejected', reason: new Error('AGENT_NET_PROVIDER_LIST_SUPERSEDED') };
-      const previous = current.lists.get(key) ?? [];
-      let result = input;
-      if (result.status === 'fulfilled') {
-        const seen = new Set<string>();
-        for (const row of result.value) {
-          if (seen.has(row.shareId)) { result = { status: 'rejected', reason: new Error('AGENT_NET_SHARING_ROUTE_CONFLICT') }; break; }
-          seen.add(row.shareId);
-        }
-      }
-      const next: Health = { ...health };
-      if (result.status === 'fulfilled') {
-        next.confirmed = requested; next.failed = undefined; next.failures = 0; next.evidenceRevision = revision;
-      } else {
-        next.failed ??= requested; next.failures++;
-        if (!isTransientProviderListFailure(result.reason)) { next.confirmed = undefined; next.evidenceRevision = revision; }
-        log.warn('provider share authority read failed', { source: 'device-link', received: true,
-          failureDurationMs: Math.max(0, Date.now() - next.failed.wall, performance.now() - next.failed.mono),
-          retainedSnapshot: remainingAuthorityGraceMs(next.confirmed) > 0 });
-      }
-      current.health.set(key, next);
-      if (result.status === 'fulfilled') current.lists.set(key, result.value);
-      const remaining = remainingAuthorityGraceMs(next.confirmed);
-      const isCurrent = authorityCurrentWhen(() => current.health.get(key) === next);
-      publishProviderShareAuthorityObservation({ received: true, shareIds: remaining ? new Set() : ids(current.lists.get(key)),
-        unavailableSources: remaining ? new Set() : new Set([key]), incomplete: result.status === 'rejected' || !remaining, isCurrent,
-        ...(result.status === 'rejected' && remaining ? { retainedShareIds: ids(previous) } : {}) });
-      if (result.status === 'fulfilled') {
-        publishProviderShareAuthorityObservation({ received: true, shareIds: new Set(), incomplete: !remaining, isCurrent,
-          receivedList: { sourceKey: key, confirmedAt: next.confirmed, previousShareIds: ids(previous), shares: result.value } });
-      }
-      return result;
-    };
-    let settled: Settled;
-    const throttleOwner = directoryThrottleMembershipOf(deps.ownerScopeKey());
-    if (directoryRetryDeadline(throttleOwner, key)) settled = complete({ status: 'rejected', reason: { status: 429 } });
-    else {
-      try {
-        assertListScope();
-        const value = await legacy();
-        const parser = createProviderShareApi({ captureScope: () => ({ isCurrent: () => { assertListScope(); return true; } }),
-          request: async () => value });
-        settled = complete({ status: 'fulfilled', value: await parser.listReceived() });
-      } catch (reason) {
-        const failure = reason as { status?: number; statusCode?: number; code?: string; retryAt?: number } | null | undefined;
-        const status = failure?.statusCode ?? failure?.status;
-        if (status !== 401 && status !== 403 && (status === 429 || failure?.code === 'RATE_LIMITED')) {
-          assertListScope();
-          const retryAt = failure?.retryAt;
-          recordDirectoryRetryDeadline(throttleOwner, key, typeof retryAt === 'number' && Number.isFinite(retryAt) ? retryAt : Date.now() + 60_000);
-        }
-        settled = complete({ status: 'rejected', reason });
-      }
-    }
-    assertListScope();
-    const health = current.health.get(key);
-    if (health && revision < (health.evidenceRevision ?? 0)) settled = { status: 'rejected', reason: new Error('AGENT_NET_PROVIDER_LIST_SUPERSEDED') };
-    const active = health !== undefined;
-    let retryAfterMs = 60_000;
-    let usable = false, failed = false, budget = 0;
-    if (health) {
-      const requestedBudget = remainingAuthorityGraceMs(health.confirmed, requested);
-      usable = Math.min(remainingAuthorityGraceMs(health.confirmed), requestedBudget) > 0;
-      const unconfirmedCommit = (health.invalidatedRevision ?? 0) > (health.evidenceRevision ?? 0);
-      if (health.failed || unconfirmedCommit) {
-        failed = true;
-        if (!health.failed && unconfirmedCommit) retryAfterMs = Math.min(retryAfterMs, 5_000);
-        if (health.failed) retryAfterMs = Math.min(retryAfterMs, 5_000 * 2 ** Math.min(4, Math.max(0, health.failures - 1)));
-      }
-      budget = usable ? requestedBudget : 0;
-    }
-    const expectedSources = expected();
-    const authorityCurrent = (sourceKey?: string) => {
-      try { assertListScope(); } catch { return false; }
-      if (sourceKey !== undefined) return sourceKey === key && current.health.get(key) === health;
-      const now = expected();
-      return now.size === expectedSources.size && [...now].every(item => expectedSources.has(item)) && current.health.get(key) === health;
-    };
-    const unavailableSources = new Set(active && !usable ? [key] : []);
-    if (active) current.unqueried.delete(key);
-    for (const stale of [...current.unqueried.keys()]) if (listed(stale) && !expectedSources.has(stale)) current.unqueried.delete(stale);
-    for (const other of expectedSources) if (!active || other !== key) {
-      unavailableSources.add(other);
-      const failures = (current.unqueried.get(other) ?? 0) + 1;
-      current.unqueried.set(other, failures);
-      retryAfterMs = Math.min(retryAfterMs, 5_000 * 2 ** Math.min(4, failures - 1));
-    }
-    const authorityIncomplete = failed || unavailableSources.size > 0;
-    const refused = active && !usable ? ids(current.lists.get(key)) : new Set<string>();
-    const publishUnavailable = (shareIds: ReadonlySet<string>) => publishProviderShareAuthorityObservation({ received: true, shareIds,
-      incomplete: authorityIncomplete, unavailableSources, isCurrent: authorityCurrent });
-    publishUnavailable(refused);
-    if ((!active || settled.status === 'rejected') && !(active && current.lists.has(key))) {
-      throw new ProviderShareListUnavailableError([...refused], authorityCurrent, 'AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
-    }
-    const items = active ? current.lists.get(key) ?? [] : [];
-    const itemIds = ids(items);
-    if (items.length > 10_000) {
-      publishUnavailable(itemIds);
-      throw new ProviderShareListUnavailableError([...itemIds], authorityCurrent);
-    }
-    assertListScope();
-    if (settled.status === 'fulfilled') current.freshPolicy = scope.policy;
-    return { shares: items, unavailableShareIds: usable ? [] : items.map(item => item.shareId),
-      shareBudgets: items.map(item => ({ shareId: item.shareId, remainingMs: budget })),
-      authorityCurrent,
-      authoritySource: (shareId: string) => itemIds.has(shareId) ? key : undefined,
-      authorityConfirmed: (sourceKey: string) => sourceKey === key && usable && !failed,
-      ...(authorityIncomplete ? { authorityIncomplete: true, retainedShareIds: failed ? items.map(item => item.shareId) : [], retryAfterMs } : {}) };
-  }
-
+  const sourceConfirmed = (source: string) => {
+    const entry = fresh.get(source);
+    return entry !== undefined && entry.epoch === lists.epoch() && samePolicy(entry.policy, policy());
+  };
   let deferredUnauthorized: string | null = null;
   const readList = async (path: string, options: { method?: string; body?: unknown; isCurrent(): boolean }) => {
     const identity = deps.ownerScopeKey();
@@ -236,7 +111,7 @@ export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
         method: options.method, body: options.body,
         baseUrl: () => { assertCurrent(); return deps.endpoint(); },
         beforeDispatch: assertCurrent,
-        authAdmission: () => !deps.isProfileHeld() && deps.ownerScopeKey() === identity,
+        authAdmission: () => !deps.isProfileHeld() && deps.ownerScopeKey() === identity && options.isCurrent(),
         timeoutMs: 1500, transientGatewayRetries: 1, cache: 'no-store', logLabel: '/api/device-link/provider-shares',
         redactErrorDetails: true, allowedRedactedErrorCodes: ALLOWED_REDACTED_CODES,
       });
@@ -248,39 +123,69 @@ export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
       throw error;
     }
   };
-  const listingApi = createProviderShareApi({ captureScope, request: async (path, options) => aggregate(() => readList(path, options)) });
+  const listingApi = createProviderShareApi({ captureScope, request: async (path, options) => {
+    if (path !== RECEIVED_PATH && path !== OWNED_PATH || (options.method ?? 'GET') !== 'GET') throw new Error('PROVIDER_SHARE_HOST_READ_ONLY');
+    const scope = captureScope();
+    return lists.aggregate(path === RECEIVED_PATH, () => readList(path, options), scope, sources => {
+      const epoch = lists.epoch();
+      if (!epoch) return;
+      for (const [key, entry] of fresh) if (entry.epoch !== epoch) fresh.delete(key);
+      for (const key of sources) fresh.set(key, { epoch, policy: scope.policy });
+    });
+  } });
 
-  function invalidate(): void {
-    const current = authority;
-    if (!current || current.key !== deps.authorityOwnerKey()) return;
-    const now = { wall: Date.now(), mono: performance.now() };
-    for (const [key, health] of current.health) if (key.startsWith(RECEIVED_PATH + ':')) {
-      const revision = health.revision + 1;
-      current.health.set(key, { ...health, confirmed: undefined, failed: health.failed ?? now,
-        failures: health.failures + 1, revision, evidenceRevision: revision, invalidatedRevision: revision });
+  async function readListing<T>(received: boolean, read: () => Promise<T>): Promise<T> {
+    const scope = captureScope();
+    try { return await read(); }
+    catch (error) {
+      if (!scope.isCurrent() || error instanceof ProviderShareListUnavailableError || error instanceof ProviderShareScopeChangedError
+        || error instanceof Error && error.message === 'AGENT_NET_OWNER_CHANGED') throw error;
+      lists.invalidate(received);
+      publishProviderShareAuthorityObservation({ received, shareIds: new Set(), unavailableAll: true, incomplete: true, isCurrent: scope.isCurrent });
+      throw new ProviderShareListUnavailableError([], scope.isCurrent);
     }
   }
 
   return {
     deferredUnauthorized: () => deferredUnauthorized,
     policyEpoch: () => { const current = policy(); return current.generation + current.seen; },
-    policyConfirmed: () => authority !== null && authority.key === deps.authorityOwnerKey() && samePolicy(authority.freshPolicy, policy()),
-    async listReceived(): Promise<ProviderShareListing<ProviderShareReceived>> {
-      const scope = captureScope();
-      try { return await listingApi.listReceived(); }
-      catch (error) {
-        if (!scope.isCurrent() || error instanceof ProviderShareListUnavailableError || error instanceof ProviderShareScopeChangedError
-          || error instanceof Error && error.message === 'AGENT_NET_OWNER_CHANGED') throw error;
-        invalidate();
-        publishProviderShareAuthorityObservation({ received: true, shareIds: new Set(), unavailableAll: true, incomplete: true, isCurrent: scope.isCurrent });
-        throw new ProviderShareListUnavailableError([], scope.isCurrent);
-      }
+    policyConfirmed: () => [...fresh.keys()].some(sourceConfirmed),
+    confirmedShares: () => {
+      const owners = lists.sources(true), confirmed = new Map<string, boolean>();
+      return (shareId: string) => {
+        const source = owners.get(shareId);
+        if (source === undefined) return false;
+        if (!confirmed.has(source)) confirmed.set(source, sourceConfirmed(source));
+        return confirmed.get(source)!;
+      };
     },
+    ownedListSource: (shareId: string) => lists.sourceRoute(false, shareId),
+    listReceived: () => readListing(true, () => listingApi.listReceived()),
+    listOwned: () => readListing(false, () => listingApi.listOwned()),
+    forgetMember: lists.forgetMember,
+    captureMemberCommit: lists.captureMemberCommit,
   };
 }
 
 export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, authority = createHostReceivedShareAuthority(deps)) {
   const unconfirmedByPolicy = () => !authority.policyConfirmed();
+  const crossConfirmed = (shareId: string) => !!deps.crossRegion
+    && deps.crossRegion.confirmedRegions().length > 0
+    && !deps.crossRegion.unavailableShareIds().includes(shareId)
+    && deps.crossRegion.received().some(share => share.shareId === shareId);
+  const visibility = () => {
+    if (unconfirmedByPolicy()) return () => true;
+    const confirmed = authority.confirmedShares();
+    return (shareId: string) => !confirmed(shareId) && !crossConfirmed(shareId);
+  };
+  const snapshot = (recovery?: ProviderShareFavoriteRecovery) => {
+    const current = guest.getReceivedSharesSnapshot(recovery);
+    const unconfirmed = unconfirmedByPolicy(), hidden = visibility();
+    const held = current.received.filter(share => hidden(share.shareId)).map(share => share.shareId);
+    if (!unconfirmed && !held.length) return current;
+    const unavailable = new Set([...current.unavailableShareIds ?? [], ...held]);
+    return { ...current, ...(unconfirmed ? { confirmedRegions: [] } : {}), ...(unavailable.size ? { unavailableShareIds: [...unavailable] } : {}) };
+  };
   const guest = createProviderShareGuestCore({
     isAuthenticated: deps.isAuthenticated,
     authRealm: deps.authRealm,
@@ -292,32 +197,54 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     hiddenByEncryptedOnly: () => false,
     listReceived: authority.listReceived,
     onAuthorityObservation: onProviderShareAuthorityObservation,
-    crossRegion: unconfirmedCrossRegion,
-    prefs: { captureRemoval: () => async () => {}, isCredentialConsentSkipped: () => false, prune: () => {} },
+    crossRegion: deps.crossRegion ?? unconfirmedCrossRegion,
+    prefs: deps.guestPrefs
+      ? { isCredentialConsentSkipped: (shareId, mode) => deps.guestPrefs!.isCredentialConsentSkipped(shareId, mode),
+        retryRemovals: () => deps.guestPrefs!.retryRemovals() }
+      : { isCredentialConsentSkipped: () => false, retryRemovals: () => {} },
     invalidateMetadata: () => {},
     resetStandbyBackoff: () => {},
     hasGuestRoute: () => false,
   });
+  function state(): HostReceivedShareState {
+    if (unconfirmedByPolicy()) return 'unavailable';
+    const current = snapshot();
+    return current.active && current.confirmedRegions.includes(deps.authRealm()) && !current.unavailableShareIds?.length
+      ? 'confirmed' : 'unavailable';
+  }
   return {
-    start: () => guest.startProviderShareGuest({ changed: () => {}, settled: () => {} }),
+    start: (options?: { userDataDir?: string }) => guest.startProviderShareGuest({
+      changed: () => {},
+      settled: (state, preview) => deps.guestEvents?.settled(state, preview),
+      catalogChanged: deviceId => deps.guestEvents?.catalogChanged?.(deviceId),
+    }, options),
     stop: guest.stopProviderShareGuest,
     refresh: guest.refreshReceivedShares,
     refreshAfterAccessFailure: guest.refreshAfterProviderShareAccessFailure,
-    snapshot() {
-      const snapshot = guest.getReceivedSharesSnapshot();
-      if (!unconfirmedByPolicy()) return snapshot;
-      const unavailable = new Set([...snapshot.unavailableShareIds ?? [], ...snapshot.received.map(share => share.shareId)]);
-      return { ...snapshot, confirmedRegions: [], ...(unavailable.size ? { unavailableShareIds: [...unavailable] } : {}) };
-    },
-    list: (options?: { retainUnavailable: true }) => !options?.retainUnavailable && unconfirmedByPolicy() ? [] : guest.getReceivedShares(options),
+    snapshot,
+    list: (options?: { retainUnavailable: true }) => options?.retainUnavailable ? guest.getReceivedShares(options)
+      : unconfirmedByPolicy() ? [] : (hidden => guest.getReceivedShares().filter(share => !hidden(share.shareId)))(visibility()),
     accessEpoch: (shareId: string) => guest.providerShareAccessEpoch(shareId) + authority.policyEpoch(),
+    confirmedIds: (): ReadonlySet<string> | null => unconfirmedByPolicy() ? null : guest.getConfirmedReceivedShareIds(),
     onChanged: guest.onProviderShareReceivedChanged,
-    state(): HostReceivedShareState {
-      if (unconfirmedByPolicy()) return 'unavailable';
-      const snapshot = guest.getReceivedSharesSnapshot();
-      return snapshot.active && snapshot.confirmedRegions.includes(deps.authRealm()) && !snapshot.unavailableShareIds?.length
-        ? 'confirmed' : 'unavailable';
+    notifyCatalogChanged: guest.notifyReceivedShareCatalogChanged,
+    onCatalogChanged: guest.onReceivedShareCatalogChanged,
+    requests: {
+      notifies: () => deps.guestEvents !== undefined,
+      session: () => guest.requireSession(),
+      refresh: (reason: string) => guest.refreshReceivedShares(reason),
+      refreshAfterCurrent: (reason: string) => guest.refreshReceivedSharesAfterCurrent(reason),
+      find: (shareId: string) => visibility()(shareId) ? null : guest.findReceivedShare(shareId),
+      directoryRegion: (share: ProviderShareReceived) => guest.providerShareDirectoryRegion(share),
     },
+    reads: {
+      changeSequence: () => guest.providerShareReceivedChangeSequence(),
+      resolveWhenReady: (agentDeviceId: string, options: { retryDirectory: true }) =>
+        guest.resolveRemoteAgentTargetWhenReady(agentDeviceId, options),
+    },
+    state,
+    removed: (shareId: string) => guest.receivedShareRemoved(shareId)
+      || (state() === 'confirmed' && !guest.getReceivedShares({ retainUnavailable: true }).some(share => share.shareId === shareId)),
   };
 }
 

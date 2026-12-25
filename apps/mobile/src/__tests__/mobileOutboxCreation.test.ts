@@ -13,8 +13,9 @@ import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { OutboxCreationError } from '@/device-link/remoteStatus';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { createMobileOutboxCreationHandlers } from '@/session/mobileOutboxCreation';
+import { buildNewSessionProjectOptions } from '@/session/newSession';
 import { buildOutboxItem } from '@/session/sessionOutbox';
-import type { RemoteSession } from '@/session/types';
+import type { QueuedRemoteMessage, RemoteSession } from '@/session/types';
 
 function makeDraft(overrides: Partial<NonNullable<DurableOutboxRecord['creation']>['draft']> = {}) {
   return {
@@ -227,6 +228,103 @@ describe('createMobileOutboxCreationHandlers', () => {
     vi.clearAllMocks();
   });
 
+  it.each([
+    ['remote', false], ['plugin', false], ['local', true], ['unresolved', true],
+    ['retry', true], ['no-worktree', true], ['base-directory', true],
+  ] as const)('only skips unsupported atomic worktree creation for a fresh fixed target (%s)', async (mode, shouldTry) => {
+    const record = makeRecord({
+      draft: makeDraft(mode === 'plugin'
+        ? { pluginEngine: { providerId: 'acp-plugin:fixture', model: 'fixture', permissionMode: 'ask', effort: 'medium' } }
+        : mode === 'local' ? {} : { agentDeviceId: 'other-host' }),
+      ...(mode === 'retry' ? { hostCreateStarted: true } : {}),
+      ...(mode === 'unresolved' ? { modelRoute: {
+        routeId: 'route-1', isSourceRoute: false, keptModelName: 'gpt-5', resolved: false,
+      } } : {}),
+      ...(mode === 'no-worktree' ? {} : { worktree: {
+        workingDir: '/repo/app', recoveryKey: 'recovery-key-1234567890', worktreeAccountId: 'official:user-1',
+        ...(mode === 'base-directory' ? { fallbackToBaseDir: true } : {}),
+      } }),
+    });
+    const harness = makeMockHarness(record);
+    const atomic = vi.fn(async () => { throw new Error('[UNSUPPORTED_CAPABILITY] fixture'); });
+    Object.assign(harness.host, { createSessionAndEnqueue: atomic });
+    const result = await harness.handlers.createSessionAndEnqueue(record,
+      { clientId: record.item.clientId, text: 'hello' } as QueuedRemoteMessage, harness.updateRecord);
+    expect(result).toEqual({ kind: 'unsupported' });
+    expect(atomic).toHaveBeenCalledTimes(shouldTry ? 1 : 0);
+    if (!shouldTry) expect(harness.updateRecord).not.toHaveBeenCalled();
+  });
+
+  describe('accepted task times', () => {
+    const optimisticAt = '2026-01-01T00:00:00.000Z';
+    const sentAt = Date.parse('2026-01-01T00:00:04.000Z');
+    const optimistic = {
+      id: 'sess-1', deviceLinkDeviceId: 'pc-1', workspaceKind: 'project', workingDir: '/repo/app', status: 'active',
+      userSendAt: optimisticAt, createdAt: optimisticAt, updatedAt: optimisticAt,
+    } as RemoteSession;
+
+    async function accept(session: Record<string, unknown>, existing: RemoteSession[]) {
+      const record = makeRecord();
+      const harness = makeMockHarness(record);
+      harness.sessionStore.getSessions.mockReturnValue(existing);
+      Object.assign(harness.host, {
+        createSessionAndEnqueue: vi.fn(async () => ({ status: 'accepted', sessionId: 'sess-1', session })),
+      });
+      const result = await harness.handlers.createSessionAndEnqueue(record,
+        { clientId: record.item.clientId, text: 'hello' } as QueuedRemoteMessage, harness.updateRecord);
+      expect(result.kind).toBe('accepted');
+      return harness.sessionStore.upsertDeviceSession.mock.calls[0][2] as RemoteSession;
+    }
+
+    const databaseRow = {
+      id: 'sess-1', status: 'active', source: 'desktop', workspaceKind: 'project', workingDir: '/repo/app',
+      clearedAt: null, archivedAt: null,
+    };
+
+    it.each([null, sentAt])('keeps usable times when an older computer returns its database row (userSendAt=%s)', async (userSendAt) => {
+      const row = await accept({ ...databaseRow, userSendAt }, [optimistic]);
+
+      expect(row).toMatchObject({
+        createdAt: optimisticAt,
+        updatedAt: optimisticAt,
+        userSendAt: userSendAt === null ? null : '2026-01-01T00:00:04.000Z',
+        pendingLocalCreation: false,
+      });
+      expect(buildNewSessionProjectOptions({
+        sessions: [row, { ...optimistic, id: 'other', workingDir: '/repo/other' }],
+      }).map((option) => option.workingDir)).toEqual(['/repo/app', '/repo/other']);
+    });
+
+    it('falls back to the queued time when the local row is already gone', async () => {
+      const row = await accept({ ...databaseRow, userSendAt: null }, []);
+
+      expect(row).toMatchObject({ createdAt: '1970-01-01T00:00:01.000Z', updatedAt: '1970-01-01T00:00:01.000Z', userSendAt: null });
+    });
+
+    it('takes the times of a complete row from the computer', async () => {
+      const times = {
+        userSendAt: null, lastActivityAt: '2026-01-01T00:00:03.000Z',
+        createdAt: '2026-01-01T00:00:02.000Z', updatedAt: '2026-01-01T00:00:03.000Z',
+      };
+      expect(await accept({ ...databaseRow, ...times }, [optimistic])).toMatchObject(times);
+    });
+  });
+
+  it('keeps the queued draft when the task computer no longer confirms its BYOK route', async () => {
+    const selection = {
+      providerId: 'acp-plugin:fixture:droid@byok-fixture', model: 'fixture-model',
+      effort: 'max', permissionMode: 'ask',
+    };
+    const record = makeRecord({
+      draft: makeDraft({ pluginEngine: selection, firstMessage: 'Keep my draft' }),
+    }, { deviceId: 'computer-with-old-catalog' });
+    const harness = makeMockHarness(record);
+
+    await expect(harness.handlers.createMissingSession(record, harness.updateRecord)).rejects.toMatchObject({ failureKind: 'model' });
+    expect(harness.host.createSession).not.toHaveBeenCalled();
+    expect(harness.stored.creation?.draft).toMatchObject({ firstMessage: 'Keep my draft', pluginEngine: selection });
+  });
+
   it('silently falls back to the project folder when deferred worktree detection is ineligible', async () => {
     const record = makeRecord({
       originalWorkingDir: '/plain/folder',
@@ -274,6 +372,29 @@ describe('createMobileOutboxCreationHandlers', () => {
     expect(harness.stored.creation?.worktree?.fallbackToBaseDir).toBe(true);
     expect(harness.stored.creation?.originalWorkingDir).toBeUndefined();
     expect(harness.stored.creation?.hostCreateStarted).toBe(true);
+  });
+
+  it('does not write to the main directory if a queued isolated task loses its repository', async () => {
+    const harness = makeMockHarness(makeRecord({
+      originalWorkingDir: '/repo',
+      worktree: {
+        workingDir: '/repo',
+        baseRepo: '/repo',
+        onDemand: true,
+        recoveryKey: 'recovery-key-1234567890',
+        worktreeAccountId: 'official:user-1',
+      },
+    }));
+    harness.host.worktree.detectCwd.mockResolvedValueOnce({
+      isGitRepo: false,
+      isInsideWorktree: false,
+      gitInstalled: true,
+      supportsRecoveryKeyDiscard: true,
+      repoRoot: '',
+      currentBranch: '',
+    });
+    await expect(harness.handlers.createMissingSession(harness.stored, harness.updateRecord)).rejects.toThrow();
+    expect(harness.host.createSession).not.toHaveBeenCalled();
   });
 
   it('discards an uncertain started worktree, rotates recoveryKey, and rebinds host across persistCreation writes', async () => {
@@ -380,6 +501,32 @@ describe('createMobileOutboxCreationHandlers', () => {
     expect(harness.host.createSession).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['belowReserve', { modelName: 'Claude Opus', sourceName: 'Main', why: 'belowReserve' as const, reservePercent: 10 }],
+    ['zero-quota reserved', { modelName: 'Claude Opus', sourceName: 'Main', why: 'limited' as const, reservePercent: 10 }],
+  ])('throws OutboxCreationError(model) instead of falling back when smart route is unavailable due to %s', async (_label, skippedEntry) => {
+    const record = makeRecord({
+      modelRoute: {
+        routeId: 'route-1',
+        isSourceRoute: false,
+        keptModelName: 'gpt-5',
+        resolved: false,
+      },
+    });
+    const harness = makeMockHarness(record);
+    harness.resolveModelGroup.mockResolvedValueOnce({
+      outcome: 'unavailable',
+      groupName: 'Daily',
+      skipped: [skippedEntry],
+    });
+
+    await expect(
+      harness.handlers.createMissingSession(harness.stored, harness.updateRecord),
+    ).rejects.toSatisfy((error: unknown) => error instanceof OutboxCreationError && error.failureKind === 'model');
+    expect(harness.host.createSession).not.toHaveBeenCalled();
+    expect(harness.stored.creation?.modelRoute?.resolved).toBe(false);
+  });
+
   it('propagates transient errors from afterHostSessionReady without marking modelRoute.applied or collabApplied', async () => {
     const record = makeRecord({
       hostCreated: true,
@@ -428,6 +575,89 @@ describe('createMobileOutboxCreationHandlers', () => {
     await harness.handlers.afterHostSessionReady(harness.stored, harness.updateRecord);
     expect(harness.applyModelGroupResult).toHaveBeenCalledTimes(2);
     expect(harness.stored.creation?.collabApplied).toBe(true);
+  });
+
+  it('prebinds a routed model group before host.createSession and skips duplicate bind after creation', async () => {
+    const order: string[] = [];
+    const bindModelGroupSession = vi.fn(async () => {
+      order.push('bind');
+      return true;
+    });
+    const resolvedResult = {
+      outcome: 'routed' as const,
+      groupName: 'Smart',
+      decisionId: 'dec-outbox-1',
+      modelName: 'Agent',
+      sourceName: 'Plugin',
+      why: 'order',
+      quota: null,
+      limitedUntilMs: null,
+      exceptions: [],
+      route: {
+        agentKind: 'acp' as const,
+        providerId: 'acp-plugin:test:engine',
+        model: 'dsh-v1',
+        accountId: 'acct-b',
+      },
+    };
+    const record = makeRecord({
+      modelRoute: {
+        routeId: 'route-acp',
+        isSourceRoute: false,
+        keptModelName: 'dsh-v1',
+        resolved: true,
+        resolvedResult,
+      },
+    });
+    const harness = makeMockHarness(record);
+    harness.host.createSession.mockImplementationOnce(async (opts: { id?: string; workingDir?: string }) => {
+      order.push('create');
+      return {
+        sessionId: opts.id ?? 'sess-1',
+        session: {
+          id: opts.id ?? 'sess-1',
+          workingDir: opts.workingDir ?? '/repo/app',
+          status: 'active',
+          source: null,
+        },
+      };
+    });
+    const handlers = createMobileOutboxCreationHandlers({
+      ownerAccountKey: 'official:user-1',
+      isCurrent: () => true,
+      canRun: () => true,
+      hidden: () => false,
+      getRecords: () => [harness.stored],
+      connectionEpochFor: () => 1,
+      maker: harness.maker,
+      sessionStore: harness.sessionStore,
+      seedSessionHandoff: harness.seedSessionHandoff,
+      confirmAgentAuth: harness.confirmAgentAuth,
+      resolveModelGroup: harness.resolveModelGroup,
+      bindModelGroupSession,
+      applyModelGroupResult: harness.applyModelGroupResult,
+    });
+
+    expect(await handlers.createMissingSession(harness.stored, harness.updateRecord)).toBe(true);
+    expect(order).toEqual(['bind', 'create']);
+    expect(bindModelGroupSession).toHaveBeenCalledWith(
+      expect.anything(),
+      'sess-1',
+      'route-acp',
+      resolvedResult,
+      expect.objectContaining({ throwOnError: expect.any(Function) }),
+    );
+    expect(harness.stored.creation?.modelRoute?.prebound).toBe(true);
+
+    await handlers.afterHostSessionReady(harness.stored, harness.updateRecord);
+    expect(harness.applyModelGroupResult).toHaveBeenCalledWith(
+      expect.anything(),
+      'sess-1',
+      'route-acp',
+      resolvedResult,
+      expect.anything(),
+      expect.objectContaining({ skipBind: true }),
+    );
   });
 
   it('records deterministic Orca startup failure and marks collabApplied so first message can proceed', async () => {

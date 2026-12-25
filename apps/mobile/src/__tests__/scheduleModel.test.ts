@@ -62,6 +62,12 @@ describe('schedule model', () => {
     ]);
   });
 
+  it('keeps sleep catch-up history as plain result text from Desktop', () => {
+    const resultText = '检查完成\n\nCatch-up after sleep. Originally scheduled for 2026-12-14 14:05:00 UTC.';
+    const [run] = normalizeScheduleRuns([{ id: 'r1', scheduleId: 's1', status: 'success', resultText }]);
+    expect(run).toEqual({ id: 'r1', scheduleId: 's1', status: 'success', resultText });
+  });
+
   it('sorts like the desktop scheduler list', () => {
     const sorted = sortSchedulesForMobile([
       schedule({ id: 'paused-new', status: 'paused', lastFiredAt: NOW }),
@@ -71,10 +77,10 @@ describe('schedule model', () => {
     ]);
 
     expect(sorted.map((item) => item.id)).toEqual([
-      'expired-new',
       'active-old',
       'active-never',
       'paused-new',
+      'expired-new',
     ]);
   });
 

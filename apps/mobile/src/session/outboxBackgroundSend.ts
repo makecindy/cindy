@@ -15,6 +15,11 @@ export function isPendingBackgroundSend(record: DurableOutboxRecord): boolean {
     && (record.state === 'queued' || record.state === 'sending' || record.state === 'confirming');
 }
 
+export function isPendingChatSend(record: DurableOutboxRecord): boolean {
+  return !!record.chat && !record.suspended && !record.cancelRequested
+    && (record.state === 'queued' || record.state === 'sending' || record.state === 'confirming');
+}
+
 export const isPendingPlainText = isPendingBackgroundSend;
 
 export function beginOutboxBackgroundSend(record: OutboxSendIdentity, hold: () => () => void,
@@ -37,16 +42,18 @@ export function beginOutboxBackgroundSend(record: OutboxSendIdentity, hold: () =
   void requestWork(OUTBOX_BACKGROUND_SEND_BUDGET_MS).then(work => {
     if (pending.get(key) !== entry) return work.end();
     grant = work;
-    entry.until = Math.min(until, Date.now() + work.budgetMs);
+    entry.until = Math.min(until, Date.now() + Math.max(0, work.budgetMs));
     clearTimeout(timer);
-    timer = setTimeout(end, Math.max(0, entry.until - Date.now()));
+    const remaining = entry.until - Date.now();
+    if (remaining <= 0) end();
+    else timer = setTimeout(end, remaining);
   }).catch(end);
   return end;
 }
 
 export function hasOutboxBackgroundSend(record: DurableOutboxRecord): boolean {
   const entry = pending.get(keyFor(record));
-  return !!entry && entry.until > Date.now() && isPendingBackgroundSend(record);
+  return !!entry && entry.until > Date.now() && (isPendingPlainText(record) || isPendingChatSend(record));
 }
 
 export function endOutboxBackgroundSend(record: DurableOutboxRecord) {

@@ -469,6 +469,49 @@ it.each(["stale", "rotated", "cooldown"])("retains a deferred activity refresh t
   } finally { sync.dispose(); vi.useRealTimers(); }
 });
 
+it.each(["active", "background"])("retries the first live iOS registration without another native event while %s", async state => {
+  vi.useFakeTimers();
+  fixture.appState.currentState = state;
+  fixture.native.getPushRegistration.mockResolvedValue({
+    ...registration(), activityId: "live", updateToken: "initial", isStale: false,
+  });
+  fetchMock.mockRejectedValueOnce(new TypeError("offline"));
+  const opts = options();
+  const sync = startActivityPushSync(opts);
+  try {
+    await sync.sync();
+    expect(opts.onRegistered).toHaveBeenLastCalledWith(false);
+    fixture.native.getPushRegistration.mockResolvedValue({
+      ...registration(), activityId: "live", updateToken: "latest", isStale: false,
+    });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetchMock.mock.calls[1][1]!.body as string).updateToken).toBe("latest");
+    expect(opts.onRegistered).toHaveBeenLastCalledWith(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  } finally { sync.dispose(); vi.useRealTimers(); }
+});
+
+it("limits a failed initial registration to one deferred attempt after lock", async () => {
+  vi.useFakeTimers();
+  fixture.appState.currentState = "background";
+  fixture.native.getPushRegistration.mockResolvedValue({
+    ...registration(), activityId: "live", updateToken: "initial",
+  });
+  fetchMock.mockResolvedValue(new Response(null, { status: 503, headers: { "Retry-After": "5" } }));
+  const sync = startActivityPushSync(options());
+  try {
+    await sync.sync();
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  } finally { sync.dispose(); vi.useRealTimers(); }
+});
+
 it("delivers one deferred native token change after lock and resumes on foreground", async () => {
   vi.useFakeTimers();
   const sync = startActivityPushSync(options());
@@ -567,4 +610,98 @@ it.each([false, true])("orders cloud writes across a filter change (initial paus
     previous.dispose();
     current?.dispose();
   }
+});
+
+it("suppresses retries after 403, retries once on 401 with refreshed token, and skips expired JWT on unregister", async () => {
+  fixture.native.getPushRegistration.mockResolvedValue({
+    ...registration(),
+    activityId: "act-1",
+    updateToken: "upd-1",
+  });
+  const refreshAccessToken = vi.fn(async () => "fresh-credential");
+  const opts = { ...options(), refreshAccessToken };
+  fetchMock
+    .mockResolvedValueOnce({ ok: false, status: 401 } as Response)
+    .mockResolvedValueOnce({ ok: true, status: 200 } as Response);
+  const sync1 = startActivityPushSync(opts);
+  try {
+    await sync1.sync();
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(opts.onRegistered).toHaveBeenLastCalledWith(true);
+  } finally { sync1.dispose(); }
+
+  fetchMock.mockClear();
+  fetchMock.mockResolvedValue({ ok: false, status: 403 } as Response);
+  const opts2 = options();
+  const sync2 = startActivityPushSync(opts2);
+  try {
+    await sync2.sync();
+    await sync2.sync(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  } finally { sync2.dispose(); }
+
+  fetchMock.mockClear();
+  const expiredPayload = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) - 60 })).toString("base64url");
+  const expiredJwt = `eyJhbGciOiJSUzI1NiJ9.${expiredPayload}.sig`;
+  await unregisterActivityPush(expiredJwt, "global");
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it("releases an ended activity after a rejected 401 and retries only once the access token changes", async () => {
+  const refreshAccessToken = vi.fn(async (): Promise<string | null> => "test-credential");
+  const opts = { ...options(), refreshAccessToken, initiallyRegistered: true };
+  fetchMock.mockResolvedValue({ ok: false, status: 401 } as Response);
+  vi.useFakeTimers();
+  const sync = startActivityPushSync(opts);
+  try {
+    await sync.sync();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(opts.onRegistered).toHaveBeenLastCalledWith(false);
+    await sync.sync(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await sync.sync();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    opts.getAccessToken.mockResolvedValue("renewed-credential");
+    fetchMock.mockResolvedValue({ ok: true, status: 200 } as Response);
+    fixture.native.getPushRegistration.mockResolvedValue({ ...registration(), activityId: "next", updateToken: "next" });
+    await sync.sync();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][1]!.headers).toMatchObject({ Authorization: "Bearer renewed-credential" });
+    expect(opts.onRegistered).toHaveBeenLastCalledWith(true);
+  } finally { sync.dispose(); vi.useRealTimers(); }
+});
+
+it("keeps suppressing requests after 403 while still releasing an ended activity", async () => {
+  fixture.native.getPushRegistration.mockResolvedValue({ ...registration(), activityId: "live", updateToken: "update" });
+  const opts = options();
+  const sync = startActivityPushSync(opts);
+  try {
+    await sync.sync();
+    expect(opts.onRegistered).toHaveBeenLastCalledWith(true);
+    fetchMock.mockResolvedValue({ ok: false, status: 403 } as Response);
+    fixture.native.getPushRegistration.mockResolvedValue({ ...registration(), activityId: "live", updateToken: "rotated" });
+    await sync.sync();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(opts.onRegistered).toHaveBeenLastCalledWith(true);
+    fixture.native.getPushRegistration.mockResolvedValue(registration());
+    await sync.sync(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(opts.onRegistered).toHaveBeenLastCalledWith(false);
+  } finally { sync.dispose(); }
+});
+
+it("drops an ended-activity read that settles after the account switched", async () => {
+  let resolve!: (value: unknown) => void;
+  fixture.native.getPushRegistration.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  const opts = { ...options(), initiallyRegistered: true };
+  const sync = startActivityPushSync(opts);
+  try {
+    await Promise.resolve();
+    setMobileAuthOwner("b", "global");
+    resolve(registration());
+    await sync.sync();
+    expect(opts.onRegistered).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  } finally { sync.dispose(); }
 });

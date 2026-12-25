@@ -9,11 +9,12 @@ import { LocalHomeList, ResidentHomeList, ResidentHomeListProvider, useResidentH
 import { SessionRightSpinner } from '../session/SessionRightSpinner';
 import { CompanionPresenceRing } from '../session/CompanionPresenceRing';
 import { AnimationVisibilityProvider } from '../hooks/useLoopingAnimation';
+import { HomeActiveSelectionProvider, isBotGroupRowActive, isSessionRowActive, isTeammateRowActive, useHighlightedHomeSessionId, useHomeActiveSelectionValue, type HomeActiveSelection } from '../session/HomeActiveSelectionContext';
 
 const state = vi.hoisted(() => ({
   appState: 'active', appListeners: new Set<(value: string) => void>(), loops: new Set<object>(),
   pan: { handlers: {}, config: {} } as { handlers: Record<string, (...args: any[]) => any>; config: Record<string, any> }, divider: null as any,
-  deferMeasure: false, measurements: [] as (() => void)[],
+  deferMeasure: false, measurements: [] as (() => void)[], stableNativeRefs: false,
   platform: 'android', reduceMotion: true as boolean | null, segments: ['devices'], width: 1000, anchorWidth: 1000, mounts: 0, unmounts: 0,
 }));
 vi.mock('expo-constants', () => ({ default: { executionEnvironment: 'standalone' }, ExecutionEnvironment: { StoreClient: 'storeClient' } }));
@@ -77,7 +78,7 @@ vi.mock('react-native', async () => {
           const measure = () => callback(0, 80, state.anchorWidth, 720);
           if (state.deferMeasure) state.measurements.push(measure); else measure();
         },
-      }));
+      }), [state.stableNativeRefs ? null : {}]);
       React.useEffect(() => { onLayout?.(); }, [onLayout]);
       return <div data-pointer={props.pointerEvents} data-testid={props.testID}>{children}</div>;
     }),
@@ -86,6 +87,54 @@ vi.mock('react-native', async () => {
 vi.mock('react-native-reanimated', () => ({ runOnJS: (fn: unknown) => fn, default: { View: ({ children, pointerEvents, style }: any) =>
   <div data-host data-pointer={pointerEvents} data-opacity={Object.assign({}, ...[style].flat()).opacity}>{children}</div> } }));
 const roots: ReturnType<typeof createRoot>[] = [];
+it('carries current task, search, companion and group selection into the resident host', async () => {
+  state.platform = 'ios'; state.segments = ['sessions', '[sessionId]'];
+  state.stableNativeRefs = true;
+  const host = document.createElement('div'), root = createRoot(host); roots.push(root);
+  function SelectionProbe() {
+    const selection = useHomeActiveSelectionValue(value => value);
+    return <>
+      {['parent', 'child'].map(id => <button key={id} data-selected={isSessionRowActive(selection, { sessionId: id })}>{id}</button>)}
+      <button data-selected={isTeammateRowActive(selection, { botId: 'bot', deviceId: 'mac' })}>companion</button>
+      <button data-selected={isBotGroupRowActive(selection, { groupId: 'group', deviceId: 'mac' })}>group</button>
+    </>;
+  }
+  const render = (selection: HomeActiveSelection) => act(async () => root.render(<ResidentHomeListProvider>
+    <ResidentHomeList focused top={80} left={0} right={0}>
+      <HomeActiveSelectionProvider value={selection}><SelectionProbe /></HomeActiveSelectionProvider>
+    </ResidentHomeList>
+  </ResidentHomeListProvider>));
+  for (const [fields, expected] of [
+    [{ sessionId: 'parent' }, 'parent'], [{ sessionId: 'child' }, 'child'],
+    [{ sessionId: 'parent' }, 'parent'], [{ botId: 'bot' }, 'companion'], [{ groupId: 'group' }, 'group'],
+  ] as const) {
+    await render({ highlightSidebarSelection: true, deviceId: 'mac', ...fields });
+    expect([...host.querySelectorAll('[data-host] [data-selected="true"]')].map(row => row.textContent)).toEqual([expected]);
+  }
+});
+
+it.each([true, undefined])('redraws only the two rows whose selection changes when another task opens (sidebar highlight %s)', async (highlightSidebarSelection) => {
+  const host = document.createElement('div'), root = createRoot(host); roots.push(root);
+  const drawn: string[] = [];
+  const Row = memo(function Row({ id }: { id: string }) {
+    drawn.push(id);
+    return <button data-selected={useHomeActiveSelectionValue(selection => isSessionRowActive(selection, { sessionId: id }))}>{id}</button>;
+  });
+  const HighlightedRow = memo(function HighlightedRow() {
+    drawn.push('group');
+    return <i>{useHighlightedHomeSessionId()}</i>;
+  });
+  const rows = <>{Array.from({ length: 75 }, (_, index) => <Row key={index} id={`task-${index}`} />)}{highlightSidebarSelection ? null : <HighlightedRow />}</>;
+  const open = (sessionId: string) => act(async () => root.render(
+    <HomeActiveSelectionProvider value={{ highlightSidebarSelection, deviceId: 'mac', sessionId }}>{rows}</HomeActiveSelectionProvider>,
+  ));
+  await open('task-3');
+  drawn.length = 0;
+  await open('task-40');
+  expect(drawn).toEqual(['task-3', 'task-40']);
+  expect([...host.querySelectorAll('[data-selected="true"]')].map(row => row.textContent)).toEqual(['task-40']);
+});
+
 it('keeps a native-docked drawer list local when the surrounding pane changes width', () => {
   state.platform = 'ios'; state.segments = ['sessions', '[sessionId]'];
   const host = document.createElement('div'), root = createRoot(host); roots.push(root);
@@ -103,10 +152,11 @@ it('keeps a native-docked drawer list local when the surrounding pane changes wi
   }
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   act(() => roots.splice(0).forEach(root => root.unmount()));
   state.platform = 'android'; state.reduceMotion = true; state.segments = ['devices']; state.width = 1000; state.anchorWidth = 1000;
   state.mounts = 0; state.unmounts = 0;
-  state.deferMeasure = false; state.measurements = [];
+  state.deferMeasure = false; state.measurements = []; state.stableNativeRefs = false;
   state.divider = null; state.pan = { handlers: {}, config: {} };
   state.appState = 'active';
   expect(state.loops.size).toBe(0);
@@ -156,6 +206,37 @@ it.each(['ios', 'android'])('keeps the sidebar beside a wide group chat and hide
   expect(host.querySelector('[data-host]')?.getAttribute('data-pointer')).toBe('none');
 });
 
+it('resizes the narrow Android dual-pane column down to 240dp while keeping task and list mounted', () => {
+  vi.stubEnv('EXPO_OS', 'android');
+  state.segments = ['sessions', '[sessionId]'];
+  const host = document.createElement('div'), root = createRoot(host); roots.push(root);
+  const select = vi.fn();
+  const render = (safeWidth: number) => {
+    state.width = safeWidth + 80;
+    act(() => root.render(<Scene detail homeSelect={select} detailSelect={select} />));
+  };
+  render(720);
+  act(() => (host.querySelector('[data-scroll]') as HTMLButtonElement).click());
+  const list = host.querySelector('[data-select]');
+  for (const width of [700, 680, 660, 659, 390, 660]) {
+    render(width);
+    expect(host.querySelector('[data-host]')?.getAttribute('data-pointer')).toBe(width >= 660 ? 'box-none' : 'none');
+    expect(!!host.querySelector('[data-testid="session.paneDivider"]')).toBe(width >= 660);
+    expect(state.pan.config.enabled).toBe(width >= 660);
+    if (width >= 660) {
+      expect(state.divider.accessibilityValue).toMatchObject({ min: 240, max: width - 400 });
+    }
+    expect(host.querySelector('[data-select]')).toBe(list);
+    expect(list?.textContent).toBe('240');
+  }
+  render(701);
+  expect(state.pan.config.enabled).toBe(true);
+  expect(state.divider.accessibilityValue).toMatchObject({ min: 240, max: 301, now: 280 });
+  act(() => state.divider.onAccessibilityAction({ nativeEvent: { actionName: 'decrement' } }));
+  expect(state.divider.accessibilityValue.now).toBe(256);
+  expect(state.unmounts).toBe(0);
+});
+
 it('drags both panes together, clamps the bounds and retains width through route and orientation changes', () => {
   state.platform = 'ios'; state.segments = ['sessions', '[sessionId]'];
   let layout: ReturnType<typeof useSessionPaneLayout>;
@@ -193,7 +274,7 @@ it('drags both panes together, clamps the bounds and retains width through route
   state.width = 1000; render('task-b'); expect(layout!.sidebarWidth).toBe(420);
   act(() => state.pan.handlers.onStart());
   act(() => state.pan.handlers.onUpdate({ translationX: -1000 }));
-  expect(layout!.sidebarWidth).toBe(300);
+  expect(layout!.sidebarWidth).toBe(240);
   act(() => state.pan.handlers.onFinalize({}, false));
   expect(layout!.sidebarWidth).toBe(420);
   act(() => state.divider.onAccessibilityAction({ nativeEvent: { actionName: 'decrement' } }));

@@ -20,6 +20,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   getSessionDeviceId: () => undefined,
   useRemoteProjectSessions: () => [],
+  subscribeRemoteSessionRemoval: () => () => {},
 }));
 
 vi.mock('../lib/openSideChatTab', () => ({
@@ -97,7 +98,7 @@ import {
   getActiveGlobalTabId,
   requestRevealSessionTab,
 } from '../globalTabs';
-import { __resetTabGroupsForTest, getTabGroup } from '../tabGroups';
+import { __resetTabGroupsForTest, getTabGroup, setTabGroup } from '../tabGroups';
 import { toast } from '@/lib/toast';
 import { writePanelCollapsed } from '@/layout/collapsePrefs';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
@@ -821,6 +822,72 @@ describe('RightSidebarShell empty state', () => {
     return { entry, view, hide, show };
   }
 
+  it('drops pending audio work when a parked guest is released and replaced', async () => {
+    const { entry, view, show } = renderInteractionBrowser();
+    const isAudioMuted = vi.fn(() => { throw new Error('The WebView must be attached to the DOM'); });
+    const setAudioMuted = vi.fn();
+    Object.assign(entry.webview, { isAudioMuted, setAudioMuted });
+    try {
+      await screen.findByRole('button', { name: 'https://example.test/' });
+      view.rerender(null);
+      expect(isAudioMuted).toHaveBeenCalled();
+      browserWebviewPool.release('browser-a');
+      const replacement = browserWebviewPool.acquire('browser-a');
+      Object.assign(entry.webview, { isAudioMuted: () => false });
+      Object.assign(replacement.webview, {
+        getURL: () => 'https://example.test/',
+        isAudioMuted: () => true,
+        setAudioMuted,
+      });
+      entry.webview.dispatchEvent(new Event('dom-ready'));
+      show();
+      await screen.findByRole('button', { name: 'https://example.test/' });
+      expect(replacement.webview.isConnected).toBe(true);
+      expect(setAudioMuted).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      browserWebviewPool.releaseAll();
+      unregisterTabKind('web-browser');
+    }
+  });
+
+  it.each([false, true])('keeps a background page muted across settings until its task returns (initial mute: %s)', async (initialMute) => {
+    const { entry, view, hide, show } = renderInteractionBrowser();
+    let muted = initialMute;
+    const loadURL = vi.fn();
+    const reload = vi.fn();
+    Object.assign(entry.webview, {
+      isAudioMuted: () => muted,
+      setAudioMuted: (value: boolean) => { muted = value; },
+      loadURL,
+      reload,
+    });
+    try {
+      await screen.findByRole('button', { name: 'https://example.test/' });
+      hide('task switch');
+      await waitFor(() => expect(getBucket('task-b').hydrated).toBe(true));
+      expect(muted).toBe(true);
+
+      view.rerender(null);
+      expect(entry.webview.isConnected).toBe(true);
+      expect(muted).toBe(true);
+      hide('task switch');
+      expect(view.container.querySelector('[data-browser-tab-slot="browser-a"]')).toBeNull();
+      expect(muted).toBe(true);
+
+      show();
+      await screen.findByRole('button', { name: 'https://example.test/' });
+      expect(browserWebviewPool.peek('browser-a')?.webview).toBe(entry.webview);
+      expect(muted).toBe(initialMute);
+      expect(loadURL).not.toHaveBeenCalled();
+      expect(reload).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      browserWebviewPool.releaseAll();
+      unregisterTabKind('web-browser');
+    }
+  });
+
   it.each(['task switch', 'sidebar hide'] as const)(
     'cancels retained address editing on %s without background navigation', async (transition) => {
       const { entry, view, hide, show } = renderInteractionBrowser();
@@ -1011,6 +1078,74 @@ describe('RightSidebarShell empty state', () => {
     expect(tabsIpc.close).not.toHaveBeenCalled();
     expect(getBucket('s1').tabs.map(tab => tab.id)).toEqual(['old-simulator']);
     view.unmount();
+  });
+
+  it('keeps visited task trees independent and releases closed, least recent and idle pages', async () => {
+    const panel = await import('@/cindy-brain/ghostPanelBody');
+    const loadTree = vi.fn();
+    const body = vi.spyOn(panel, 'GhostWebviewBody').mockImplementation(({ query }) => {
+      useEffect(() => { loadTree(query); }, [query]);
+      return createElement('details', { 'data-testid': query });
+    });
+    installedGhostsMock.list = [{
+      manifest: { id: 'alpha', name: 'Alpha', taskView: { html: 'task.html' } },
+      enabled: true, dir: '/fixture/alpha',
+    }];
+    tabsIpc.list.mockImplementation(async ({ sessionId }: { sessionId: string }) => ({
+      tabs: [{ id: sessionId, kind: 'plugin-task', state: { instanceId: 'alpha' } }],
+      activeTabId: sessionId,
+    }));
+    const shell = (sessionId: string) => createElement(RightSidebarShell, {
+      sessionId, workdir: '/fixture', remoteHostId: null, deviceLinkDeviceId: null, isMac: true,
+    });
+    let deleted!: (sessionId: string) => void;
+    Object.assign(window.electronAPI.localDb, {
+      sessionsPush: {
+        onPatched(callback: (payload: { sessionId: string; patch: { status: string } }) => void) {
+          deleted = sessionId => callback({ sessionId, patch: { status: 'deleted' } });
+          return () => {};
+        },
+      },
+    });
+    const view = render(shell('a'));
+    try {
+      const a = await screen.findByTestId('session=a');
+      a.setAttribute('open', '');
+      a.scrollTop = 42;
+      vi.useFakeTimers();
+      const visit = async (id: string) => {
+        await act(async () => { view.rerender(shell(id)); });
+        return screen.getByTestId('session=' + id);
+      };
+      const b = await visit('b');
+      b.scrollTop = 13;
+      expect(a.closest('[aria-hidden=true]')).toBeTruthy();
+      expect(await visit('a')).toBe(a);
+      expect(a.scrollTop).toBe(42);
+      expect(a.hasAttribute('open')).toBe(true);
+      expect(b.scrollTop).toBe(13);
+      expect(b.hasAttribute('open')).toBe(false);
+      expect(loadTree).toHaveBeenCalledTimes(2);
+      const c = await visit('c');
+      await visit('d');
+      expect(b.isConnected).toBe(false);
+      expect(a.isConnected).toBe(true);
+      await act(async () => { await closeTab('c', 'c'); });
+      expect(c.isConnected).toBe(false);
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(a.isConnected).toBe(false);
+      expect(await visit('a')).not.toBe(a);
+      expect(loadTree).toHaveBeenCalledTimes(5);
+      act(() => deleted('d'));
+      expect(screen.queryByTestId('session=d')).toBeNull();
+      act(() => deleted('a'));
+      expect(screen.queryByTestId('session=a')).toBeNull();
+      expect(loadTree).toHaveBeenCalledTimes(5);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+      body.mockRestore();
+    }
   });
 
   it('mounts approved resource task UI only for a confirmed local task', async () => {
@@ -1836,6 +1971,11 @@ describe('RightSidebarShell empty state', () => {
     expect(getActiveGlobalTabId()).toBe(globalTab.id);
     act(() => requestRevealSessionTab('s1', 'tab-web'));
     expect(getActiveGlobalTabId()).toBe(globalTab.id);
+    act(() => {
+      setTabGroup('tab-left-optimistic', 'left');
+      requestRevealSessionTab('s1', 'tab-left-optimistic');
+    });
+    expect(getActiveGlobalTabId()).toBe(globalTab.id);
     act(() => __setSidebarTabWindowsStateForTest({}));
     await waitFor(() => expect(document.querySelector('[data-sortable-id="tab-web"]')).toBeTruthy());
     act(() => requestRevealSessionTab('s1', 'tab-web'));
@@ -2481,6 +2621,61 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
       Node.prototype.insertBefore = realInsertBefore;
       Node.prototype.appendChild = realAppendChild;
       browserWebviewPool.releaseAll();
+    }
+  });
+
+  it('skips idle pre-mounting for group-thread tabs and caps retained hidden thread mounts to three', async () => {
+    registerTabKind({
+      kind: 'group-thread',
+      menu: { kind: 'group-thread', labelKey: 'thread', icon: Globe, order: 3, enabled: true, hiddenFromMenu: true },
+      TabPillTitle: () => createElement('span', null, 'thread-pill'),
+      TabBody: LifecycleBody,
+      defaultState: () => ({}),
+    });
+    const idleCallbacks: Array<() => void> = [];
+    const realRequestIdle = (window as unknown as { requestIdleCallback?: unknown }).requestIdleCallback;
+    const realCancelIdle = (window as unknown as { cancelIdleCallback?: unknown }).cancelIdleCallback;
+    Object.defineProperty(window, 'requestIdleCallback', {
+      configurable: true,
+      value: (cb: () => void) => {
+        idleCallbacks.push(cb);
+        return idleCallbacks.length;
+      },
+    });
+    Object.defineProperty(window, 'cancelIdleCallback', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    try {
+      stubTaskTabs({
+        'group-1': [
+          { id: 't1', kind: 'group-thread' },
+          { id: 't2', kind: 'group-thread' },
+          { id: 't3', kind: 'group-thread' },
+          { id: 't4', kind: 'group-thread' },
+        ],
+      });
+      render(renderShell('group-1'));
+      await waitFor(() => expect(mounted('t1')).toBe(1));
+      act(() => {
+        while (idleCallbacks.length > 0) idleCallbacks.shift()?.();
+      });
+      expect([mounted('t2'), mounted('t3'), mounted('t4')]).toEqual([0, 0, 0]);
+
+      await act(async () => { await setActiveTab('group-1', 't2'); });
+      await waitFor(() => expect(mounted('t2')).toBe(1));
+      await act(async () => { await setActiveTab('group-1', 't3'); });
+      await waitFor(() => expect(mounted('t3')).toBe(1));
+      expect(unmounted('t1')).toBe(0);
+
+      await act(async () => { await setActiveTab('group-1', 't4'); });
+      await waitFor(() => expect(mounted('t4')).toBe(1));
+      await waitFor(() => expect(unmounted('t1')).toBe(1));
+      expect([unmounted('t2'), unmounted('t3'), unmounted('t4')]).toEqual([0, 0, 0]);
+    } finally {
+      unregisterTabKind('group-thread');
+      Object.defineProperty(window, 'requestIdleCallback', { configurable: true, value: realRequestIdle });
+      Object.defineProperty(window, 'cancelIdleCallback', { configurable: true, value: realCancelIdle });
     }
   });
 });

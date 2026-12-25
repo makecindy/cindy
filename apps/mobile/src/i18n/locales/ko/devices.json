@@ -1,4 +1,24 @@
 {
+  "recap": {
+    "title": "한 해 돌아보기",
+    "poster": "포스터",
+    "share": "동영상 공유",
+    "templates": "템플릿",
+    "done": "완료",
+    "saved": "사진에 저장됨",
+    "connect": "컴퓨터를 연결하여 사용 내역을 동기화하세요",
+    "partial": "일부 컴퓨터가 동기화되지 않았어요",
+    "retry": "다시 시도",
+    "failed": "권한을 확인하거나 음악을 끄고 다시 시도하세요.",
+    "hint": "위로 밀어 템플릿을, 좌우로 밀어 챕터를 선택하세요. 길게 누르면 일시 정지됩니다.",
+    "single": "선택한 컴퓨터",
+    "invite": "나의 {{year}}년 돌아보기",
+    "daysTogether": "Cindy와 함께한 {{days}}일",
+    "oneDay": "Cindy와 함께한 하루",
+    "save": "영상 저장",
+    "empty": "사용량 없음",
+    "watch": "{{year}}년 돌아보기"
+  },
   "widgetGuideAction": "위젯 추가",
   "widgetGuideIntro": "위젯은 홈 화면에 놓는 작은 카드예요. Cindy를 열지 않고도 구독 잔여량과 오늘의 토큰 사용량을 확인할 수 있어요.",
   "widgetGuideExample": "홈 화면에 Cindy 위젯과 앱 아이콘이 나란히 놓여 있습니다.",
@@ -11,6 +31,8 @@
   "widgetGuideDismiss": "확인",
   "usageOther": "기타",
   "usageTitle": "사용량 개요",
+  "usageAutomatic": "자동",
+  "usageAutomaticAway": "지금은 {{name}}에 연결할 수 없음",
   "usageAllComputers": "모든 컴퓨터",
   "usageAllWaitingNotice": "동기화 대기 중: {{names}}",
   "usageAllOutdatedNotice": "Cindy 업데이트 필요: {{names}}",
@@ -30,6 +52,7 @@
     "title": "기기 관리",
     "openDevice": "{{name}} 기기 상세 정보 보기",
     "details": "기기 상세 정보",
+    "savedDetails": "저장된 정보",
     "retry": "다시 시도",
     "unknown": "정보 없음",
     "notFound": "이 기기는 더 이상 계정에 없습니다.",
@@ -137,10 +160,30 @@
       "recheckA11y": "업데이트 다시 확인",
       "checkFailed": "업데이트를 확인할 수 없습니다.",
       "listBadgeA11y": "{{name}}의 Cindy를 {{version}}(으)로 업데이트",
+      "noAvailableNow": "현재 채널에 설치할 수 있는 업데이트가 없습니다",
+      "verifiedAt": "확인 시각 {{time}}",
+      "checkAgain": "업데이트 확인",
+      "unsupported": "이 컴퓨터는 원격 업데이트 확인을 지원하지 않습니다.",
+      "legacyChannel": "이 컴퓨터에서는 현재 채널의 최신 버전을 확인할 수 없습니다.",
+      "downloadedTitle": "버전 {{version}} 다운로드 완료",
+      "computerOffline": "컴퓨터가 오프라인입니다. 다시 연결된 후 확인하세요.",
+      "restartUnverified": "재시작 후 실행 버전을 확인할 수 없습니다. 컴퓨터가 다시 연결된 후 확인하세요.",
+      "installUnverified": "설치 완료를 확인할 수 없습니다. 대상 컴퓨터에서 시스템 권한 확인이나 수동 설치가 필요한지 확인하세요.",
+      "idleInstall": "유휴 상태일 때 업데이트 설치",
+      "windowStart": "시작 시간",
+      "anyTime": "유휴 상태일 때 언제든",
+      "windowDuration": "지속 시간",
+      "windowHours_one": "{{count}}시간",
+      "windowHours_other": "{{count}}시간",
+      "desktopTimeZone": "컴퓨터 시간대: {{zone}}",
+      "savingPolicy": "저장하고 컴퓨터에서 확인 중…",
+      "policyUnverified": "저장된 설정을 확인할 수 없습니다. 컴퓨터를 확인한 후 다시 시도하세요.",
       "confirm": {
         "title": "“{{name}}”의 Cindy를 업데이트할까요?",
         "description": "Cindy가 {{from}}에서 {{to}}(으)로 업데이트되고 해당 기기에서 재시작됩니다. 원격 연결이 잠시 끊깁니다.",
         "busyWarning": "해당 기기에서 작업이나 백그라운드 작업이 실행 중입니다. 재개 조건을 충족하는 대화 작업은 업데이트 재시작 후 자동으로 이어서 진행되지만, 백그라운드 명령과 진행 중인 생성은 중단됩니다.",
+        "interruptionHint": "재시작으로 작업이 중단될 수 있습니다. 백그라운드 명령과 진행 중인 생성이 중지될 수 있습니다.",
+        "localPermissionHint": "시스템에서 권한을 요청하는 경우 대상 컴퓨터에서 확인해야 합니다.",
         "linuxPermissionHint": "관리형 Linux 설치에서는 대상 컴퓨터에서 시스템 비밀번호를 요구할 수 있습니다.",
         "windowsPermissionHint": "보호된 폴더에 설치된 경우 대상 컴퓨터에서 시스템 권한 확인이 필요할 수 있습니다.",
         "action": "지금 업데이트"
@@ -165,8 +208,36 @@
         "proxyUpdateRequired": "Wake-on-LAN을 사용하려면 같은 LAN의 온라인 컴퓨터에서 Cindy를 업데이트하세요.",
         "rateLimited": "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
         "noLanProxy": "같은 LAN에서 이 기기를 깨울 수 있는 온라인 Cindy 컴퓨터가 없습니다.",
-        "failed": "“{{name}}”을(를) 깨우지 못했습니다."
-      }
+        "failed": "“{{name}}”을(를) 깨우지 못했습니다.",
+        "sent": "“{{name}}”에 Wake-on-LAN 패킷을 보냈습니다. 온라인 상태가 되기를 기다리는 중…",
+        "timeout": "“{{name}}”의 온라인 대기 시간이 초과되었습니다. 전원이 꺼져 있거나 Wake-on-LAN이 비활성화되었거나 {{appName}}이(가) 자동 실행되지 않았을 수 있습니다.",
+        "powerDisabled": "“{{name}}”에서 원격 전원 제어가 꺼져 있습니다.",
+        "powerUpdateRequired": "원격 절전, 다시 시작 및 시스템 종료를 사용하려면 “{{name}}”의 {{appName}}을(를) 업데이트하세요.",
+        "sleepSent": "“{{name}}”에 절전 명령을 보냈습니다.",
+        "sleepFailed": "“{{name}}”을(를) 절전 모드로 전환하지 못했습니다.",
+        "restartSent": "“{{name}}”에 재시작 명령을 보냈습니다.",
+        "restartFailed": "“{{name}}”을 재시작하지 못했습니다.",
+        "shutdownSent": "“{{name}}”에 종료 명령을 보냈습니다.",
+        "shutdownFailed": "“{{name}}” 전원을 끄지 못했습니다."
+      },
+      "powerSectionTitle": "전원 및 잠금",
+      "sleepButton": "원격 절전",
+      "sleepConfirmTitle": "“{{name}}”을(를) 절전 모드로 전환할까요?",
+      "sleepConfirmDescription": "“{{name}}”이(가) 절전 모드로 들어가고 원격 연결이 일시 중지됩니다. 실행 중인 작업이 중단될 수 있습니다.",
+      "sleepConfirmAction": "절전 모드로 전환",
+      "restartButton": "원격 재시작",
+      "restartConfirmTitle": "“{{name}}”을 재시작할까요?",
+      "restartConfirmDescription": "“{{name}}”이 즉시 재시작됩니다. 현재 원격 연결과 실행 중인 작업이 중단됩니다.",
+      "restartConfirmAction": "재시작",
+      "shutdownButton": "원격 종료",
+      "shutdownConfirmTitle": "“{{name}}” 전원을 끌까요?",
+      "shutdownConfirmDescription": "“{{name}}” 전원이 즉시 꺼지며 저장하지 않은 작업이 손실될 수 있습니다. 완전 종료(S5) 후에는 메인보드에서 종료 상태 Wake-on-LAN이 켜져 있지 않으면 원격으로 깨울 수 없을 수 있습니다.",
+      "shutdownConfirmAction": "전원 끄기",
+      "powerDisabledHint": "절전, 재시작 및 시스템 종료가 꺼져 있습니다. 해당 기기의 ‘이 기기’ 설정에서 켜세요.",
+      "powerUpdateHint": "이 기기의 {{appName}}를 업데이트하면 절전, 재시작 및 시스템 종료를 사용할 수 있습니다.",
+      "sleepShort": "절전",
+      "restartShort": "재시작",
+      "shutdownShort": "종료"
     },
     "iconEditor": {
       "title": "기기 아이콘 편집",
@@ -226,15 +297,37 @@
     "agentNetUpgrade": {
       "enableTitle": "이 컴퓨터에서 Agent-Net 활성화",
       "enableDescription": "\"{{name}}\"이(가) 기존 Device Link를 사용 중입니다. 더 빠르고 안전한 암호화 연결을 위해 Agent-Net을 켜세요.",
-      "enableManualDescription": "\"{{name}}\"이(가) 기존 Device Link를 사용 중입니다. 컴퓨터의 설정 → 원격 제어에서 Agent-Net을 켜세요.",
+      "enableManualDescription": "\"{{name}}\"이(가) 기존 Device Link를 사용 중입니다. 컴퓨터의 설정 → 원격 연결에서 Agent-Net을 켜세요.",
       "updateTitle": "Agent-Net 사용을 위해 Cindy 업데이트",
       "updateDescription": "\"{{name}}\"의 버전이 낮아 기존 Device Link를 사용 중입니다. 해당 컴퓨터에서 Cindy를 업데이트한 뒤 Agent-Net을 켜세요.",
       "openSettings": "컴퓨터에서 Agent-Net 설정 열기",
       "openSettingsShort": "열기",
       "opening": "여는 중…",
-      "openedOnComputer": "\"{{name}}\"에서 원격 제어 설정을 열었습니다.",
-      "openFailed": "설정을 열 수 없습니다. 컴퓨터에서 설정 → 원격 제어를 직접 열어 주세요.",
+      "openedOnComputer": "\"{{name}}\"에서 원격 연결 설정을 열었습니다.",
+      "openFailed": "설정을 열 수 없습니다. 컴퓨터에서 설정 → 원격 연결을 직접 열어 주세요.",
       "dismiss": "닫기"
+    },
+    "control": {
+      "beingControlledShort": "제어 중",
+      "controlledCount": "{{count}}대 연결 중",
+      "controlledByPeer": "“{{name}}”에서 제어 중",
+      "viewedByPeer": "“{{name}}”에서 보는 중",
+      "controlledByMultiple": "{{count}}대의 기기가 연결됨",
+      "disconnectAll": "제어 끊기",
+      "disconnectAndLockConfirmAction": "끊고 잠금",
+      "disconnected": "“{{name}}”의 원격 데스크톱 연결을 끊었습니다.",
+      "disconnectedAndLocked": "“{{name}}”의 연결을 끊고 화면을 잠갔습니다.",
+      "disconnectFailed": "“{{name}}”의 원격 데스크톱 연결을 끊지 못했습니다.",
+      "upgradeRequired": "원격 연결을 관리하려면 “{{name}}”의 {{appName}}를 업데이트하세요.",
+      "lockButton": "원격 잠금",
+      "locked": "“{{name}}” 화면을 잠갔습니다.",
+      "lockUnsupported": "“{{name}}”에서 원격 화면 잠금을 지원하지 않습니다. {{appName}}를 업데이트하세요.",
+      "lockFailed": "“{{name}}” 화면을 잠그지 못했습니다.",
+      "disconnectShort": "연결 끊기",
+      "disconnectActionSheetTitle": "‘{{name}}’의 원격 제어를 끊으시겠습니까?",
+      "disconnectActionSheetDescription": "현재 원격 데스크톱 연결을 즉시 종료합니다. 화면을 함께 잠글 수도 있습니다.",
+      "disconnectOnlyAction": "연결만 끊기",
+      "lockShort": "잠금"
     }
   },
   "common": {
@@ -294,9 +387,12 @@
         "never": "온라인 기록 없음",
         "unknown": "마지막 온라인 시간 알 수 없음",
         "justNow": "방금 온라인",
-        "minutesAgo": "{{count}}분 전 온라인",
-        "hoursAgo": "{{count}}시간 전 온라인",
-        "daysAgo": "{{count}}일 전 온라인",
+        "minutesAgo_one": "{{count}}분 전 온라인",
+        "minutesAgo_other": "{{count}}분 전 온라인",
+        "hoursAgo_one": "{{count}}시간 전 온라인",
+        "hoursAgo_other": "{{count}}시간 전 온라인",
+        "daysAgo_one": "{{count}}일 전 온라인",
+        "daysAgo_other": "{{count}}일 전 온라인",
         "onDate": "마지막 온라인 {{date}}"
       }
     },
@@ -703,7 +799,9 @@
         "pendingSync": "동기화 대기 중",
         "pendingArchiveSync": "컴퓨터가 온라인이 되면 자동 보관",
         "offlineCompleteRejectedDirty": "“{{title}}”을(를) 대기 중으로 되돌렸습니다: worktree에 커밋되지 않은 변경 사항이 있어 확인 후 보관해야 합니다.",
-        "offlineCompleteRejectedNewActivity": "“{{title}}”을(를) 대기 중으로 되돌렸습니다: 오프라인 동안 이 작업에 새 활동이 있었습니다.",
+        "offlineCompleteRejectedNewActivity": "“{{title}}”에 새 활동이 있어 완료로 처리하지 않았습니다.",
+        "offlineNewActivityCount": "작업 {{count}}개에 새 활동이 있어 완료로 처리하지 않았습니다.",
+        "offlineChangesSkipped": "작업 {{count}}개의 변경 사항을 동기화하지 못했습니다. 받은 편지함을 확인하세요.",
         "offlineCompleteRejectedRunning": "“{{title}}”을(를) 대기 중으로 되돌렸습니다: 작업이 현재 실행 중입니다.",
         "offlineCompleteRejectedAttached": "“{{title}}”을(를) 대기 중으로 되돌렸습니다: 연결되었거나 공유 중인 작업이라 자동 보관되지 않았습니다.",
         "offlineCompleteRejectedPreflight": "“{{title}}”을(를) 대기 중으로 되돌렸습니다: 보관 전에 worktree 상태를 확인할 수 없었습니다."
@@ -734,7 +832,9 @@
         "automations": "자동화 작업",
         "taskCreated": "다른 작업에서 만든 작업",
         "teammates": "동반자의 작업",
-        "im": "IM 작업"
+        "im": "IM 작업",
+        "taskSuggestions": "작업 추천",
+        "inboxClearedHint": "받은 편지함 비움 안내"
       },
       "taskInfoSection": {
         "identity": "작업 표시",
@@ -807,6 +907,7 @@
     },
     "viewAllConversations": "작업 {{count}}개 모두 보기",
     "viewAllRuns": "실행 {{count}}회 모두 보기",
+    "viewAllRunsEntry": "실행 모두 보기",
     "preview": {
       "needAttention": "확인 필요 {{count}}개",
       "waiting": "확인 대기 {{count}}개",
@@ -944,6 +1045,13 @@
     "child": {
       "openA11y": "자동화 작업 {{title}} 열기"
     },
+    "earlierTasks": {
+      "load": "이전 작업 불러오기",
+      "loading": "이전 작업 불러오는 중…",
+      "retry": "작업을 불러오지 못했습니다. 탭하여 다시 시도",
+      "update": "이전 작업을 불러오려면 컴퓨터에서 Cindy를 업데이트하세요.",
+      "moreOnDevice": "이 컴퓨터에 더 이전 작업이 있습니다"
+    },
     "viewAllRuns": "실행 {{count}}회 모두 보기"
   },
   "companions": {
@@ -1059,7 +1167,11 @@
     "mrCount_one": "MR {{count}}개",
     "prMrCount_one": "PR {{count}}개",
     "mrCount_other": "MR {{count}}개",
-    "prMrCount_other": "PR {{count}}개"
+    "prMrCount_other": "PR {{count}}개",
+    "pin": "맨 위에 고정",
+    "unpin": "고정 해제",
+    "pinned": "고정됨",
+    "pinFailed": "동반자 고정 상태를 변경하지 못했습니다."
   },
   "companionProfile": {
     "avatar": "아바타",
@@ -1097,6 +1209,7 @@
     "artifacts": "결과물",
     "direct": "동반자 간 메시지",
     "settings": "모델 및 권한",
+    "confirmToggleOff": "끄기",
     "search": "메시지 검색",
     "models": "모델 후보 목록",
     "permissions": "작업 권한",
@@ -1145,7 +1258,10 @@
       "discord": "Discord"
     },
     "voice": "음성 통화",
-    "wallpaper": "배경화면"
+    "wallpaper": "배경화면",
+    "keepLocalProject": "로컬 프로젝트 폴더 및 자동화 유지",
+    "deleteDescriptionPurge": "{{name}}을(를) 삭제하면 그룹 채팅과 외부 IM 연결이 해제되고 로컬 폴더, 자동화, 대화 기록 및 worktree가 모두 정리됩니다. 이 작업은 되돌릴 수 없습니다.",
+    "deleteDescriptionKeepProject": "{{name}}을(를) 삭제하고 그룹 채팅과 외부 IM 연결을 해제하지만 로컬 프로젝트 폴더, 파일 및 자동화는 일반 프로젝트로 유지합니다."
   },
   "companionImport": {
     "title": "동반자 가져오기",
@@ -1282,7 +1398,12 @@
     "switchConflict": "{{name}}의 주 컴퓨터가 이미 바뀌어 이번에는 옮기지 않았습니다",
     "homeOutdated": "주 컴퓨터 “{{device}}”의 Cindy가 이전 버전입니다. 업데이트하거나 그 컴퓨터에서 변경하세요",
     "homeUnreachable": "“{{device}}”에 연결할 수 없습니다. 온라인 상태이고 “동일 계정 기기의 이 컴퓨터 제어 허용”이 켜져 있어야 합니다",
-    "sendUnreachable": "메시지가 주 컴퓨터 “{{device}}”에 전달되지 않았습니다. 오프라인일 수 있습니다. 다른 컴퓨터에서 계속할 수 있습니다."
+    "sendUnreachable": "메시지가 주 컴퓨터 “{{device}}”에 전달되지 않았습니다. 오프라인일 수 있습니다. 다른 컴퓨터에서 계속할 수 있습니다.",
+    "deleteAction": "동반자 삭제",
+    "deleteTitle": "“{{name}}”을(를) 삭제할까요?",
+    "deleteConfirm": "동반자 삭제",
+    "deleteDescriptionPurge": "{{name}}을(를) 즉시 삭제하고 그룹 채팅과 외부 IM 연결을 해제합니다. 원래 컴퓨터가 다음에 온라인이 되면 백그라운드에서 로컬 폴더, 자동화, 대화 기록 및 worktree를 자동으로 정리합니다.",
+    "deleteDescriptionKeepProject": "{{name}}을(를) 즉시 삭제하고 그룹 채팅과 외부 IM 연결을 해제합니다. 원래 컴퓨터가 다음에 온라인이 되면 백그라운드에서 로컬 폴더, 파일 및 자동화를 일반 프로젝트로 전환해 유지합니다."
   },
   "sessionImport": {
     "entry": "다른 도구에서 가져오기",

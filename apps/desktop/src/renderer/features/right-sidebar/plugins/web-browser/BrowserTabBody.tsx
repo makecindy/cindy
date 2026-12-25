@@ -15,6 +15,13 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 
+import {
+  cancelBrowserTabNavigation,
+  clearBrowserTabNavigation,
+  consumeBrowserTabNavigation,
+  peekBrowserTabNavigation,
+  subscribeBrowserTabNavigation,
+} from '../../lib/browserTabNavigation';
 import { findNativePopupSurfaceForTab } from '../../lib/nativePopupTabs';
 import { forceKillBrowserTab, setForegroundBrowserTab } from '../../lib/rsbBrowserBridge';
 import { isLocalHtmlFileUrl } from '../../lib/openInSidebarBrowser';
@@ -25,8 +32,13 @@ import { useBrowserWebviewSwipe } from '../../hooks/useBrowserWebviewSwipe';
 import { useNativePopupSurface } from '../../hooks/useNativePopupSurface';
 import type { TabKindHostContext } from '../../types';
 
+import { BookmarkStartPage } from './BrowserBookmarks';
 import { BrowserChrome, type BrowserChromeHandle } from './BrowserChrome';
 import { BrowserCommentPopover } from './BrowserCommentPopover';
+import {
+  shouldBrowserCommentHandleHostEscape,
+  shouldFocusWebviewForCommentSelection,
+} from './lib/browserCommentEscape';
 import { useBrowserComment } from './useBrowserComment';
 import { useHiddenPageAudioMute } from './useHiddenPageAudioMute';
 import { useLocalHtmlAutoReload } from './useLocalHtmlAutoReload';
@@ -56,6 +68,7 @@ function isSameNavigationUrl(a: string, b: string): boolean {
 export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabBodyProps) {
   const { t } = useTranslation();
   const { tabId, sessionId } = ctx;
+  const { url: savedUrl, title: savedTitle, favicon: savedFavicon, isAudible: savedAudible } = state;
   const deviceLinkDeviceId = ctx.deviceLinkDeviceId;
   const tabVisible = active === true && shellVisible !== false;
   const [chromeOverlayOpen, setChromeOverlayOpen] = useState(false);
@@ -77,23 +90,30 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     nativeFocusRequest,
   );
   const browser = isNativePopup ? nativeBrowser : webviewBrowser;
+  const showBookmarks = !isNativePopup && (!state.url || state.url === 'about:blank') &&
+    !browser.crash && (!browser.url || browser.url === 'about:blank');
   useHiddenPageAudioMute(webviewBrowser.webview, tabVisible);
   useBrowserWebviewSlotSync(
     tabId,
     isNativePopup ? null : browser.wrapper,
     slotRef,
-    tabVisible && !isNativePopup,
+    tabVisible && !isNativePopup && !showBookmarks,
   );
   const wrapperRef = useRef(browser.wrapper);
   wrapperRef.current = browser.wrapper;
   const lastNavigatedWrapperRef = useRef<HTMLDivElement | null>(null);
   const stateUrlRef = useRef(state.url);
   const browserUrlRef = useRef(browser.url);
+  const crashRef = useRef(browser.crash);
   const suppressStaleUrlRef = useRef<{ targetUrl: string; staleUrl: string } | null>(null);
   const navigateRef = useRef(browser.navigate);
+  const [navSignal, setNavSignal] = useState(0);
   stateUrlRef.current = state.url;
   browserUrlRef.current = browser.url;
+  crashRef.current = browser.crash;
   navigateRef.current = browser.navigate;
+
+  useEffect(() => subscribeBrowserTabNavigation(tabId, () => setNavSignal((n) => n + 1)), [tabId]);
 
   useLocalHtmlAutoReload({
     sessionId,
@@ -105,58 +125,27 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   });
 
   useEffect(() => {
-    if (!browser.url) return;
+    if (peekBrowserTabNavigation(tabId)) return;
     const suppress = suppressStaleUrlRef.current;
-    if (suppress) {
+    if (suppress && browser.url) {
+      suppressStaleUrlRef.current = null;
       if (
         isSameNavigationUrl(browser.url, suppress.staleUrl) &&
         !isSameNavigationUrl(browser.url, suppress.targetUrl) &&
-        isSameNavigationUrl(state.url || 'about:blank', suppress.targetUrl)
-      ) {
-        suppressStaleUrlRef.current = null;
-        return;
-      }
-      suppressStaleUrlRef.current = null;
+        isSameNavigationUrl(savedUrl || 'about:blank', suppress.targetUrl)
+      ) return;
     }
-    if (browser.url === state.url) return;
-    ctx.patchState({ url: browser.url });
-  }, [browser.url, ctx, state.url]);
 
-  useEffect(() => {
-    if (browser.title === state.title) return;
-    if (!browser.title) return;
-    ctx.patchState({ title: browser.title });
-  }, [browser.title, ctx, state.title]);
-
-  useEffect(() => {
-    if (browser.favicon === null) return;
-    if (browser.favicon === '') {
-      if (state.favicon === null) return;
-      ctx.patchState({ favicon: null });
-      return;
+    const patch: Partial<WebBrowserState> = {};
+    if (browser.url && browser.url !== savedUrl) patch.url = browser.url;
+    if (browser.title && browser.title !== savedTitle) patch.title = browser.title;
+    if (browser.favicon !== null) {
+      const favicon = browser.favicon === '' ? null : normalizePersistableFavicon(browser.favicon);
+      if ((browser.favicon === '' || favicon !== null) && favicon !== savedFavicon) patch.favicon = favicon;
     }
-    const nextFavicon = normalizePersistableFavicon(browser.favicon);
-    if (nextFavicon === null) return;
-    if (nextFavicon === state.favicon) return;
-    ctx.patchState({ favicon: nextFavicon });
-  }, [browser.favicon, ctx, state.favicon]);
-
-  useEffect(() => {
-    if (browser.isAudible === state.isAudible) return;
-    ctx.patchState({ isAudible: browser.isAudible });
-  }, [browser.isAudible, ctx, state.isAudible]);
-
-  useEffect(() => {
-    const wrapper = browser.wrapper;
-    if (isNativePopup || !tabVisible || !wrapper || lastNavigatedWrapperRef.current === wrapper)
-      return;
-    lastNavigatedWrapperRef.current = wrapper;
-    const nextUrl = stateUrlRef.current || 'about:blank';
-    const currentUrl = browserUrlRef.current;
-    if (currentUrl && (currentUrl !== 'about:blank' || isSameNavigationUrl(currentUrl, nextUrl)))
-      return;
-    navigateRef.current(nextUrl);
-  }, [tabId, browser.wrapper, isNativePopup, tabVisible]);
+    if (browser.isAudible !== savedAudible) patch.isAudible = browser.isAudible;
+    if (Object.keys(patch).length > 0) ctx.patchState(patch);
+  }, [browser.url, browser.title, browser.favicon, browser.isAudible, ctx, navSignal, savedUrl, savedTitle, savedFavicon, savedAudible, tabId]);
 
   useEffect(() => {
     if (!isNativePopup || !nativeBrowser.closed) return;
@@ -165,35 +154,75 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     });
   }, [isNativePopup, nativeBrowser.closed, sessionId, tabId]);
 
+  const { goBack, goForward, stop } = browser;
+  const handleGoBack = useCallback(() => {
+    cancelBrowserTabNavigation(tabId);
+    goBack();
+  }, [goBack, tabId]);
+  const handleGoForward = useCallback(() => {
+    cancelBrowserTabNavigation(tabId);
+    goForward();
+  }, [goForward, tabId]);
+  const handleStop = useCallback(() => {
+    cancelBrowserTabNavigation(tabId);
+    stop();
+  }, [stop, tabId]);
   const reloadRef = useRef(browser.reload);
-  const goBackRef = useRef(browser.goBack);
-  const goForwardRef = useRef(browser.goForward);
+  const goBackRef = useRef(handleGoBack);
+  const goForwardRef = useRef(handleGoForward);
   const canGoBackRef = useRef(browser.canGoBack);
   const canGoForwardRef = useRef(browser.canGoForward);
   reloadRef.current = browser.reload;
-  goBackRef.current = browser.goBack;
-  goForwardRef.current = browser.goForward;
+  goBackRef.current = handleGoBack;
+  goForwardRef.current = handleGoForward;
   canGoBackRef.current = browser.canGoBack;
   canGoForwardRef.current = browser.canGoForward;
 
-  const handleNavigate = useCallback(
-    (nextUrl: string) => {
-      if (browser.url && !isSameNavigationUrl(browser.url, nextUrl)) {
-        suppressStaleUrlRef.current = {
-          targetUrl: nextUrl,
-          staleUrl: browser.url,
-        };
+  const navigateBrowser = useCallback((nextUrl: string) => {
+    const currentUrl = browserUrlRef.current;
+    if (currentUrl && !isSameNavigationUrl(currentUrl, nextUrl)) {
+      suppressStaleUrlRef.current = { targetUrl: nextUrl, staleUrl: currentUrl };
+    }
+    navigateRef.current(nextUrl);
+  }, []);
+
+  const handleNavigate = useCallback((nextUrl: string) => {
+    clearBrowserTabNavigation(tabId);
+    navigateBrowser(nextUrl);
+    ctx.patchState({ url: nextUrl, title: '', favicon: null, isAudible: false });
+  }, [ctx, navigateBrowser, tabId]);
+
+  useEffect(() => {
+    const wrapper = browser.wrapper;
+    if (isNativePopup || !tabVisible || !wrapper) return;
+    if (peekBrowserTabNavigation(tabId)?.ready === false) return;
+    const pending = consumeBrowserTabNavigation(tabId);
+    if (pending) {
+      lastNavigatedWrapperRef.current = wrapper;
+      if (crashRef.current || !webviewBrowser.reuseNavigation(pending.url, pending.reloadIfSame)) {
+        navigateBrowser(pending.url);
       }
-      navigateRef.current(nextUrl);
-      ctx.patchState({
-        url: nextUrl,
-        title: '',
-        favicon: null,
-        isAudible: false,
-      });
-    },
-    [browser.url, ctx],
-  );
+      return;
+    }
+    if (lastNavigatedWrapperRef.current === wrapper) return;
+    lastNavigatedWrapperRef.current = wrapper;
+    const nextUrl = stateUrlRef.current || 'about:blank';
+    const currentUrl = browserUrlRef.current;
+    if (currentUrl && (currentUrl !== 'about:blank' || isSameNavigationUrl(currentUrl, nextUrl)))
+      return;
+    navigateRef.current(nextUrl);
+  }, [tabId, browser.wrapper, isNativePopup, tabVisible, navSignal, navigateBrowser, webviewBrowser.reuseNavigation]);
+
+  function focusBrowserAddress() {
+    chromeRef.current?.focusAddressButton();
+  }
+
+  function openStartPageBookmark(url: string) {
+    if (slotRef.current?.contains(document.activeElement)) {
+      focusBrowserAddress();
+    }
+    handleNavigate(url);
+  }
 
   const browserShortcutGuard = (e: KeyboardEvent): boolean => {
     const target = e.target as HTMLElement | null;
@@ -295,13 +324,56 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   pageUrlRef.current = browser.url || state.url || 'about:blank';
   const getPageUrl = useCallback(() => pageUrlRef.current, []);
   const comment = useBrowserComment(tabId, sessionId, browser.webview, getPageUrl, tabVisible);
+  const commentExitRef = useRef(comment.exit);
+  commentExitRef.current = comment.exit;
+  const chromeOverlayOpenRef = useRef(chromeOverlayOpen);
+  chromeOverlayOpenRef.current = chromeOverlayOpen;
+  const previousCommentModeRef = useRef(comment.mode);
+  useEffect(() => {
+    const previousMode = previousCommentModeRef.current;
+    previousCommentModeRef.current = comment.mode;
+    if (!tabVisible || comment.mode !== 'selecting' || previousMode === 'selecting') return;
+    const webview = browser.webview;
+    if (!webview || document.activeElement === webview) return;
+    if (
+      !shouldFocusWebviewForCommentSelection({
+        root: rootRef.current,
+        wrapper: wrapperRef.current,
+        chromeOverlayOpen: chromeOverlayOpenRef.current,
+      })
+    ) {
+      return;
+    }
+    if (typeof webview.focus === 'function') {
+      webview.focus({ preventScroll: true });
+    }
+  }, [tabVisible, comment.mode, browser.webview]);
+  const canHandleHostEscape = useCallback(
+    (event: KeyboardEvent) =>
+      shouldBrowserCommentHandleHostEscape(event, {
+        root: rootRef.current,
+        wrapper: wrapperRef.current,
+        chromeOverlayOpen,
+      }),
+    [chromeOverlayOpen],
+  );
+  useEffect(() => {
+    if (!tabVisible || (comment.mode !== 'starting' && comment.mode !== 'selecting')) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!canHandleHostEscape(event)) return;
+      event.preventDefault();
+      commentExitRef.current();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [tabVisible, comment.mode, canHandleHostEscape]);
   const swipeIndicator = useBrowserWebviewSwipe({
     webview: browser.webview,
     enabled: tabVisible && comment.mode === 'off',
     canGoBack: browser.canGoBack,
     canGoForward: browser.canGoForward,
-    goBack: browser.goBack,
-    goForward: browser.goForward,
+    goBack: handleGoBack,
+    goForward: handleGoForward,
   });
   const commentSupported = !isSidebarWindow() && Boolean(sessionId) && Boolean(browser.webview);
 
@@ -367,14 +439,16 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
         ref={chromeRef}
         visible={tabVisible}
         url={state.url || 'about:blank'}
+        title={state.title}
+        favicon={state.favicon}
         isLoading={browser.isLoading}
         canGoBack={browser.canGoBack}
         canGoForward={browser.canGoForward}
         onNavigate={handleNavigate}
         onReload={browser.reload}
-        onStop={browser.stop}
-        onGoBack={browser.goBack}
-        onGoForward={browser.goForward}
+        onStop={handleStop}
+        onGoBack={handleGoBack}
+        onGoForward={handleGoForward}
         onCaptureScreenshot={handleCaptureScreenshot}
         commentActive={comment.mode !== 'off'}
         onToggleComment={comment.toggle}
@@ -391,6 +465,9 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
         data-browser-tab-slot={tabId}
         data-swipe-nav-ignore=""
       >
+        {showBookmarks && tabVisible && (
+          <BookmarkStartPage onNavigate={openStartPageBookmark} onFocusAfterRemoval={focusBrowserAddress} />
+        )}
         <BrowserResourceNotices tabId={tabId} tabVisible={tabVisible} crash={browser.crash}
           resourceAlert={browser.resourceAlert} dismissResourceAlert={browser.dismissResourceAlert} onRecover={handleRecover} />
         <SwipeNavigationIndicator state={swipeIndicator} scope="local" />
@@ -410,6 +487,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
           comment.mode === 'submitting') &&
           comment.pendingTarget && (
             <BrowserCommentPopover
+              visible={tabVisible}
               anchor={comment.pendingTarget.point}
               submitting={comment.mode !== 'pending'}
               designBaseline={comment.pendingTarget.designBaseline}
@@ -419,6 +497,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
               onCancel={comment.cancelPending}
               onPreviewDesign={comment.previewDesign}
               onResetDesign={comment.resetDesign}
+              canHandleHostEscape={canHandleHostEscape}
             />
           )}
       </div>

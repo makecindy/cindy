@@ -1,14 +1,20 @@
+import { ModelSwitchFailure } from '@/session/ModelSwitchFailure';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
+import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
 import * as modelRoute from '@cindy/maker-shared/model-route';
 import { connectedProvidersForAgent } from '@cindy/model-providers/registry';
 
-import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { __testing as authOwnerTesting, setMobileAuthOwner, getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
+import { deviceDisplayName } from '@/device-link/deviceName';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { MODEL_SELECTION_RETRY_DELAY_MS, modelSelectionCapabilityReader } from '@/session/modelSelectionCapabilities';
+import { createLatestWriteGuard, createPendingWriteTracker } from '@/session/swipeRowRegistry';
 import {
   applyHostModelGroupResult,
+  bindHostModelGroupSession,
   stageHostSessionModelGroup,
   applyHostModelGroupRoute,
   buildDraftModelGroupQuickEffort,
@@ -28,6 +34,7 @@ import {
   parseHostModelGroupSwitchOffer,
   pendingMergedRouteEffort,
   readHostModelGroups,
+  resolveHostModelGroupLocationName,
   watchMissingHostModelGroup,
   resetHostModelGroupsCacheForTests,
   resolveHostModelGroup,
@@ -335,7 +342,7 @@ describe('the host computer\'s model groups over device-link', () => {
     });
     const t = ((key: string, values?: Record<string, unknown>) =>
       (values ? `${key}${JSON.stringify(values)}` : key)) as unknown as Parameters<typeof hostModelGroupUnavailableText>[2];
-    const text = hostModelGroupUnavailableText(unavailable, 'Fallback', t, (id) => `Device(${id})`);
+    const text = hostModelGroupUnavailableText(unavailable, 'Fallback', t, (id) => `Device(${id})`, 'en');
     expect(text.startsWith('models.modelGroups.picker.switchUnavailableWhy')).toBe(true);
     expect(text).toContain('Opus · Anthropic');
     expect(text).toContain('models.modelGroups.why.limited');
@@ -343,8 +350,28 @@ describe('the host computer\'s model groups over device-link', () => {
     expect(text).toContain('models.modelGroups.why.unavailable');
     expect(text).not.toContain('Future');
     expect(text).not.toContain('Kept');
-    expect(hostModelGroupUnavailableText(parseHostModelGroupResult({ outcome: 'unavailable', groupName: '', trace: [] }), 'Fallback', t, String))
+    expect(hostModelGroupUnavailableText(parseHostModelGroupResult({ outcome: 'unavailable', groupName: '', trace: [] }), 'Fallback', t, String, 'en'))
       .toBe('models.modelGroups.picker.switchUnavailable{"name":"Fallback"}');
+  });
+
+  it('tells the user when an exhausted source recovers', () => {
+    const until = Date.UTC(2026, 11, 26, 17);
+    const parsed = parseHostModelGroupResult({
+      outcome: 'unavailable', groupName: 'Anthropic', trace: [
+        { state: 'skipped', why: 'limited', limitedUntilMs: until, modelName: 'Opus', sourceName: 'Anthropic · first' },
+        { state: 'skipped', why: 'limited', limitedUntilMs: null, modelName: 'Opus', sourceName: 'Anthropic · second' },
+        { state: 'skipped', why: 'unavailable', limitedUntilMs: until, modelName: 'Opus', sourceName: 'Anthropic · third' },
+      ],
+    });
+    const t = ((key: string, values?: Record<string, unknown>) => (key === 'models.modelGroups.picker.skippedSource'
+      ? `${String(values?.source)}: ${String(values?.reason)}`
+      : `${key.split('.').at(-1)}${values ? `(${String(values.reset)})` : ''}`)) as unknown as Parameters<typeof hostModelGroupUnavailableText>[2];
+    const reset = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(until);
+    expect(hostModelGroupUnavailableText(parsed, 'Fallback', t, String, 'en', true).split('\n')).toEqual([
+      `Opus · Anthropic · first: limitedUntil(${reset})`,
+      'Opus · Anthropic · second: limited',
+      'Opus · Anthropic · third: unavailable',
+    ]);
   });
 
   it('records which source the task uses when the host picked one', () => {
@@ -380,6 +407,40 @@ describe('the host computer\'s model groups over device-link', () => {
         throwOnError: (err) => (err as { retryable?: boolean })?.retryable === true,
       }),
     ).resolves.toBeUndefined();
+  });
+
+  it('prebinds a routed model group without committing and skips duplicate bind after creation', async () => {
+    const maker = {
+      commitModelGroupDecision: vi.fn(async () => undefined),
+      bindModelGroupSession: vi.fn(async () => undefined),
+      writeModelGroupRouteNote: vi.fn(async () => undefined),
+    };
+    const parsed = parseHostModelGroupResult({
+      ...routed,
+      decisionId: 'dec-prebind',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:test:engine', model: 'dsh-v1', accountId: 'acct-b' },
+    });
+    expect(await bindHostModelGroupSession(maker, 's-pre', 'daily', parsed)).toBe(true);
+    expect(maker.bindModelGroupSession).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 's-pre',
+      selection: { type: 'route', id: 'daily' },
+      route: { agentKind: 'acp', providerId: 'acp-plugin:test:engine', model: 'dsh-v1', accountId: 'acct-b' },
+    });
+    expect(maker.commitModelGroupDecision).not.toHaveBeenCalled();
+    expect(maker.writeModelGroupRouteNote).not.toHaveBeenCalled();
+
+    await applyHostModelGroupResult(maker, 's-pre', 'daily', parsed, { source: 'model-group' }, { skipBind: true });
+    expect(maker.bindModelGroupSession).toHaveBeenCalledTimes(1);
+    expect(maker.commitModelGroupDecision).toHaveBeenCalledExactlyOnceWith('dec-prebind');
+    expect(maker.writeModelGroupRouteNote).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 's-pre',
+      note: { source: 'model-group' },
+    });
+    expect(parseHostModelGroupSessionBinding({
+      selection: { type: 'route', id: 'daily' },
+      routeName: 'Daily',
+      currentAccountId: 'acct-b',
+    })?.currentAccountId).toBe('acct-b');
   });
 });
 
@@ -547,6 +608,69 @@ describe('host model group strategies', () => {
     expect(reason('secondaryFallback')).toBe('models.modelGroups.why.secondaryFallback');
     expect(reason('paygFallback')).toBe('models.modelGroups.why.paygFallback');
     expect(reason('tierFallback')).toBe('models.modelGroups.why.tierFallback');
+  });
+
+  it('resolves own computers and shared providers across catalogs, plugin engines, cached shares, and device options', () => {
+    const t = ((key: string, values?: Record<string, unknown>) =>
+      key === 'providerShare.picker.shareName'
+        ? `Shared by ${values?.owner}`
+        : key === 'models.modelGroups.sourceOnDevice'
+          ? `${values?.provider} · ${values?.device}`
+          : key) as never;
+    const sources = {
+      remoteAgentCatalogs: [{ deviceId: 'mac-catalog', name: 'Studio' }],
+      remotePluginEngines: [{ deviceId: 'dev-plugin', deviceName: 'Plugin Host' }],
+      cachedShares: [{ agentDeviceId: 'share:s1', ownerName: 'Alice' }],
+      devices: [
+        { deviceId: 'dev-workstation', name: 'Workstation' },
+        { deviceId: 'dev-unnamed-1', name: '' },
+        { deviceId: 'dev-unnamed-2', name: '另一台电脑' },
+      ],
+    };
+    expect(resolveHostModelGroupLocationName('mac-catalog', sources, t)).toBe('Studio');
+    expect(resolveHostModelGroupLocationName('dev-plugin', sources, t)).toBe('Plugin Host');
+    expect(resolveHostModelGroupLocationName('share:s1', sources, t)).toBe('Shared by Alice');
+    expect(resolveHostModelGroupLocationName('dev-workstation', sources, t)).toBe('Workstation');
+    expect(resolveHostModelGroupLocationName('dev-missing', sources, t)).toBe('models.modelGroups.anotherDevice');
+
+    const routedRemote = parseHostModelGroupResult({
+      outcome: 'routed',
+      groupName: 'Google Gemini',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-neon', agentDeviceId: 'share:remote-1' },
+      modelName: 'Gemini 4 Neon',
+      sourceName: 'Google Gemini',
+      why: 'secondaryFallback',
+      quota: null,
+      trace: [],
+    });
+    expect(buildHostModelGroupRouteNote(routedRemote, 'Kept', t, 'en', () => 'Google Gemini · Bob')?.modelName)
+      .toBe('Gemini 4 Neon · Google Gemini · Bob');
+  });
+
+  it('uses the first reliable name for the offered computer across catalogs and plugin engines', () => {
+    const t = ((key: string, values?: Record<string, unknown>) =>
+      key === 'models.modelGroups.sourceOnDevice' ? `${values?.provider} · ${values?.device}` : key) as never;
+    const deviceId = 'desk-b';
+    const offer = { modelName: 'GPT', sourceName: 'Work', agentDeviceId: deviceId };
+    const devices = [{ deviceId: 'desk-a', name: 'Studio' }, { deviceId, name: 'Studio' }];
+    const label = (sources: Parameters<typeof resolveHostModelGroupLocationName>[1]) =>
+      formatHostModelGroupSwitchOfferModel(offer, t, id => resolveHostModelGroupLocationName(id, sources, t));
+    const remoteAgentCatalogs = [{ deviceId, name: deviceDisplayName(deviceId) }];
+    const extraCatalogs = [{ deviceId, name: '另一台电脑 (2)' }];
+    const remotePluginEngines = [{ deviceId, deviceName: 'Unknown' }];
+
+    expect(label({ remoteAgentCatalogs, devices })).toBe('GPT · Work · Studio (2)');
+    expect(label({ extraCatalogs, devices })).toBe('GPT · Work · Studio (2)');
+    expect(label({ remotePluginEngines, devices })).toBe('GPT · Work · Studio (2)');
+    expect(label({ remoteAgentCatalogs, extraCatalogs, remotePluginEngines }))
+      .toBe('GPT · Work · models.modelGroups.anotherDevice');
+    expect(label({
+      remoteAgentCatalogs: [{ deviceId, name: deviceId }], extraCatalogs: [{ deviceId, name: 'Office' }], devices,
+    })).toBe('GPT · Work · Office');
+    expect(label({
+      remoteAgentCatalogs, extraCatalogs, remotePluginEngines: [...remotePluginEngines, { deviceId, deviceName: 'Lab' }], devices,
+    })).toBe('GPT · Work · Lab');
+    expect(label({ remoteAgentCatalogs: [{ deviceId, name: 'Office (2)' }], devices })).toBe('GPT · Work · Office (2)');
   });
 
   it('preserves route fastMode, parses sourceRoutes + expandedRoutes, and parses binding / switchOffer', async () => {
@@ -1190,17 +1314,12 @@ describe('host model group strategies', () => {
   });
 });
 
-it.each([
-  { name: 'same local ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
-  { name: 'same controlled host ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'desk', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
-  { name: 'same remote ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'share:peer', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: 'share:peer', immediate: true },
-  { name: 'other ACP provider', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:other:engine', targetDevice: undefined, immediate: false },
-  { name: 'other ACP location', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'share:peer', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: false },
-  { name: 'builtin to ACP', runningKind: 'codex', runningProvider: 'openai', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: false },
-  { name: 'builtin same source', runningKind: 'codex', runningProvider: 'openai', runningDevice: null, targetKind: 'codex', targetProvider: 'openai', targetDevice: undefined, immediate: false },
-])('chooses the existing-task route write boundary: $name', async scenario => {
+function existingTaskPicker(scenario: {
+  runningKind: string; runningProvider: string; runningDevice: string | null; runningAccount?: string;
+  targetKind: string; targetProvider: string; targetDevice?: string; targetAccount?: string;
+}) {
   const source = readFileSync(new URL('../../app/sessions/[sessionId].tsx', import.meta.url), 'utf8');
-  const start = source.indexOf('  const switchSessionByModelGroup = useCallback(');
+  const start = source.indexOf('  const refreshSessionGroupBinding = useCallback(');
   const callback = source.slice(start, source.indexOf('  const detachSessionModelGroup =', start));
   const compiled = ts.transpileModule(callback + '\nreturn switchSessionByModelGroup;', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -1208,33 +1327,233 @@ it.each([
   const result = { ...routed, supportsDeferredSessionSelection: true, route: {
     agentKind: scenario.targetKind, providerId: scenario.targetProvider, model: 'B',
     ...(scenario.targetDevice ? { agentDeviceId: scenario.targetDevice } : {}),
+    ...(scenario.targetAccount ? { accountId: scenario.targetAccount } : {}),
   } };
   const bind = vi.fn(async (request: { deferSelection?: unknown }) => request.deferSelection ? { deferred: true } : {});
-  const maker = { bindModelGroupSession: bind, commitModelGroupDecision: vi.fn(async () => {}) };
+  const readBinding = vi.fn(async (): Promise<unknown> => ({ selection: { type: 'route', id: 'r' }, routeName: 'Daily' }));
+  const maker = { bindModelGroupSession: bind, getModelGroupSessionBinding: readBinding, commitModelGroupDecision: vi.fn(async () => {}) };
   let currentModel = 'A';
   const selectComposerPluginEngine = vi.fn(async (selection: { modelId: string }) => { currentModel = selection.modelId; return true; });
   const deps = {
     ...modelRoute, useCallback: (fn: unknown) => fn,
-    currentSession: { agentKind: scenario.runningKind, providerId: scenario.runningProvider, agentDeviceId: scenario.runningDevice, model: 'A' },
+    currentSession: {
+      agentKind: scenario.runningKind,
+      providerId: scenario.runningProvider,
+      agentDeviceId: scenario.runningDevice,
+      model: 'A',
+      ...(scenario.runningAccount
+        ? { modelGroupBinding: { selection: { type: 'route', id: 'r' }, routeName: 'Daily', autoSwitch: true, currentAccountId: scenario.runningAccount } }
+        : {}),
+    },
     pluginEngineTask: scenario.runningKind === 'acp', currentPluginEngineIsRemote: !!scenario.runningDevice && scenario.runningDevice !== 'desk',
     canUseRemoteSessionControls: true, controlBusy: false, sessionHostModelGroups: [], deviceId: 'desk',
     maker, nextAgentDeviceId: null, agentLocationMovable: true, selectComposerPluginEngine,
-    selectUnifiedComposerModel: vi.fn(), sessionId: 'task', showTransientNotice: vi.fn(), t: (key: string) => key,
+    selectUnifiedComposerModel: vi.fn(), modelSelectionCapabilityReader, loadComposerAgentCapabilities: vi.fn(), modelPickerAbortRef: { current: null as AbortController | null }, sessionId: 'task', showTransientNotice: vi.fn(), t: (key: string) => key,
     deviceIdRef: { current: 'desk' }, resolveHostModelGroup: async () => result, isPluginEngineEffort: () => false,
-    stageHostSessionModelGroup, applyHostModelGroupResult, remoteAgentCatalogs: [],
-    hostModelGroupUnavailableText, isHostModelGroupTaskMissing, humanizeRemoteError: String,
+    stageHostSessionModelGroup, applyHostModelGroupResult, remoteAgentCatalogs: [], knownDevices: [], remotePluginEngines: { engines: [] },
+    resolveHostModelGroupLocationName, getCachedProviderShareCatalogs: () => undefined,
+    i18nInstance: { language: 'en', resolvedLanguage: 'en' },
+    getMobileAuthOwner, isMobileAuthOwnerCurrent,
+    hostModelGroupUnavailableText, isHostModelGroupTaskMissing, humanizeRemoteError: String, ModelSwitchFailure,
     noteSafetyRefusalModelSwitched: vi.fn(),
+    parseHostModelGroupSessionBinding,
+    sessionMetaWriteGuard: createLatestWriteGuard(), sessionPendingWrites: createPendingWriteTracker(),
+    SESSION_MODEL_SELECTION_FIELDS,
+    remoteSessionStore: {
+      noteLocalSessionMutation: vi.fn(), applySessionPatch: vi.fn(),
+      getSessionDeviceId: () => 'desk', getSessions: vi.fn<() => unknown[]>(() => []),
+    },
     safetySwitchInFlightCountRef: { current: 0 },
     setSafetySwitchSettledSeq: vi.fn(),
   };
   const pick = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
+  return { pick, bind, readBinding, result, deps, model: () => currentModel };
+}
+
+it('keeps a failed route selection and its per-source reasons inside the picker', async () => {
+  const { pick, bind, deps, result, model } = existingTaskPicker({
+    runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null,
+    targetKind: 'acp', targetProvider: 'acp-plugin:test:engine',
+  });
+  Object.assign(result, { outcome: 'unavailable', skipped: [{ why: 'unavailable', sourceName: 'Studio' }] });
+  const error = await pick('r').catch((failure: unknown) => failure);
+  expect(error).toBeInstanceOf(ModelSwitchFailure);
+  expect(error.message).toBe('models.modelGroups.picker.switchUnavailable');
+  expect(error.detail).toBe('models.modelGroups.picker.skippedSource');
+  expect(model()).toBe('A');
+  expect(bind).not.toHaveBeenCalled();
+  expect(deps.showTransientNotice).not.toHaveBeenCalled();
+});
+
+it.each(['failed', 'saved', 'changed-device'] as const)('waits for same-ACP binding acknowledgement: %s', async outcome => {
+  vi.useFakeTimers();
+  try {
+    const { pick, bind, deps } = existingTaskPicker({
+      runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null,
+      targetKind: 'acp', targetProvider: 'acp-plugin:test:engine',
+    });
+    let finish!: () => void;
+    bind.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'failed' ? reject(new Error('write failed')) : resolve({});
+    }));
+    const settled = vi.fn();
+    const selection = pick('r').then(settled);
+    await vi.advanceTimersByTimeAsync(2_001);
+    expect(bind).toHaveBeenCalledOnce();
+    expect(deps.showTransientNotice).not.toHaveBeenCalled();
+    expect(settled).not.toHaveBeenCalled();
+    if (outcome === 'changed-device') deps.deviceIdRef.current = 'other';
+    finish();
+    await selection;
+    expect(settled).toHaveBeenCalledExactlyOnceWith(outcome === 'saved');
+    expect(deps.showTransientNotice.mock.calls.some(([message]) => message === 'models.modelGroups.picker.switched'))
+      .toBe(outcome === 'saved');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['model', 'effort', 'together', 'binding-first', 'changed-model', 'changed-effort', 'changed-intent', 'new-write', 'changed-binding'] as const)(
+  'only confirms a same-ACP binding across matching runtime echoes: %s', async event => {
+    const { pick, readBinding, deps } = existingTaskPicker({
+      runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null,
+      targetKind: 'acp', targetProvider: 'acp-plugin:test:engine',
+    });
+    const binding = { selection: { type: 'route', id: 'r' }, routeName: 'Daily' };
+    const original = { id: 'task', model: 'B', effort: 'high', modelGroupBinding: event === 'binding-first' ? binding : null };
+    deps.remoteSessionStore.getSessions.mockReturnValue([original]);
+    let finish!: () => void;
+    const reading = new Promise<void>(started => {
+      readBinding.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve(binding);
+        started();
+      }));
+    });
+    const selected = pick('r');
+    await reading;
+    const patch = event === 'effort' ? { effort: 'high' }
+      : event === 'changed-effort' ? { effort: 'low' }
+      : event === 'changed-model' ? { model: 'C' }
+      : event === 'changed-intent' ? { agentSwitchIntent: { model: 'C' } }
+      : event === 'changed-binding' ? { model: 'B', modelGroupBinding: { selection: { type: 'route', id: 'new' } } }
+      : event === 'together' ? { model: 'B', effort: 'high', modelGroupBinding: binding }
+      : { model: 'B' };
+    if (event === 'new-write') deps.sessionMetaWriteGuard.begin('task', ['model']).markSettled();
+    deps.sessionMetaWriteGuard.advanceSnapshotFences('task', Object.keys(patch));
+    deps.remoteSessionStore.getSessions.mockReturnValue([{ ...original, ...patch }]);
+    finish();
+    const success = ['model', 'effort', 'together', 'binding-first'].includes(event);
+    expect(await selected).toBe(success);
+    expect(deps.showTransientNotice.mock.calls.some(([key]) => key === 'models.modelGroups.picker.switched')).toBe(success);
+    expect(deps.remoteSessionStore.applySessionPatch).toHaveBeenCalledTimes(success && event !== 'together' ? 1 : 0);
+    expect(readBinding).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(['saved', 'old-route', 'missing', 'read-error', 'wrong-effort', 'changed-device', 'superseded', 'matching-push', 'conflicting-push'] as const)(
+  'verifies an empty existing-task bind receipt against the desktop: %s', async outcome => {
+    const { pick, bind, readBinding, deps } = existingTaskPicker({
+      runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null,
+      targetKind: 'acp', targetProvider: 'acp-plugin:test:engine',
+    });
+    bind.mockResolvedValueOnce({});
+    let finish!: () => void;
+    const reading = new Promise<void>(started => {
+      readBinding.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => {
+          if (outcome === 'read-error') return reject(new Error('offline'));
+          resolve(outcome === 'missing' ? null : {
+            selection: { type: 'route', id: outcome === 'old-route' ? 'previous' : 'r' },
+            routeName: 'Daily', taskEffort: true, taskEffortLevel: outcome === 'wrong-effort' ? 'low' : 'high',
+          });
+        };
+        started();
+      }));
+    });
+    const selection = pick('r', { taskEffort: true, effort: 'high' });
+    await reading;
+    expect(readBinding).toHaveBeenCalledExactlyOnceWith('task');
+    expect(deps.showTransientNotice).not.toHaveBeenCalled();
+    if (outcome === 'changed-device') deps.deviceIdRef.current = 'other';
+    const pushed = outcome === 'matching-push' || outcome === 'conflicting-push';
+    if (pushed) {
+      deps.remoteSessionStore.getSessions.mockReturnValue([{ id: 'task', modelGroupBinding: {
+        selection: { type: 'route', id: outcome === 'matching-push' ? 'r' : 'new' },
+        routeName: 'Daily', taskEffort: true, taskEffortLevel: 'high',
+      } }]);
+    }
+    if (pushed || outcome === 'superseded') deps.sessionMetaWriteGuard.advanceSnapshotFences('task', ['modelGroupBinding']);
+    finish();
+    const success = outcome === 'saved' || outcome === 'matching-push';
+    expect(await selection).toBe(success);
+    expect(deps.showTransientNotice.mock.calls.some(([key]) => key === 'models.modelGroups.picker.switched')).toBe(success);
+    if (pushed || outcome === 'changed-device' || outcome === 'superseded') {
+      expect(deps.remoteSessionStore.applySessionPatch).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it.each([
+  { name: 'same local ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
+  { name: 'same ACP same account', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, runningAccount: 'acct-a', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, targetAccount: 'acct-a', immediate: true },
+  { name: 'same ACP other account', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, runningAccount: 'acct-a', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, targetAccount: 'acct-b', immediate: false },
+  { name: 'same ACP unknown account', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, targetAccount: 'acct-b', immediate: false },
+  { name: 'same controlled host ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'desk', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
+  { name: 'same remote ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'share:peer', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: 'share:peer', immediate: true },
+  { name: 'other ACP provider', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:other:engine', targetDevice: undefined, immediate: false },
+  { name: 'other ACP location', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'share:peer', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: false },
+  { name: 'builtin to ACP', runningKind: 'codex', runningProvider: 'openai', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: false },
+  { name: 'builtin same source', runningKind: 'codex', runningProvider: 'openai', runningDevice: null, targetKind: 'codex', targetProvider: 'openai', targetDevice: undefined, immediate: false },
+])('chooses the existing-task route write boundary: $name', async scenario => {
+  const { pick, bind, model, result } = existingTaskPicker(scenario);
   expect(await pick('r')).toBe(true);
-  expect(currentModel).toBe(scenario.immediate ? 'B' : 'A');
+  expect(model()).toBe(scenario.immediate ? 'B' : 'A');
   if (scenario.immediate) {
     expect(bind).toHaveBeenCalledWith(expect.objectContaining({ selection: { type: 'route', id: 'r' }, route: result.route }));
   } else {
     expect(bind).toHaveBeenCalledWith(expect.objectContaining({ selection: { type: 'route', id: 'r' }, deferSelection: {} }));
   }
+});
+
+it('switches an existing task on an older computer even when its first capability read is dropped', async () => {
+  vi.useFakeTimers();
+  try {
+    const { pick, bind, deps, result } = existingTaskPicker({
+      runningKind: 'codex', runningProvider: 'openai', runningDevice: null,
+      targetKind: 'codex', targetProvider: 'openai', targetDevice: 'studio',
+    });
+    result.supportsDeferredSessionSelection = false;
+    deps.loadComposerAgentCapabilities.mockRejectedValueOnce(new Error('NOT_CONNECTED')).mockResolvedValue({ hasFastMode: true });
+    deps.selectUnifiedComposerModel.mockImplementation(async (config, source, read) =>
+      !!(read ? await read(config.agent, source.deviceId) : await deps.loadComposerAgentCapabilities(config.agent, source.deviceId)));
+    const switching = pick('r').catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(MODEL_SELECTION_RETRY_DELAY_MS);
+    expect(await switching).toBe(true);
+    expect(deps.loadComposerAgentCapabilities).toHaveBeenCalledTimes(2);
+    expect(bind).toHaveBeenCalledWith(expect.objectContaining({ route: result.route }));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('stops reading an existing task\'s model capabilities once the picker is closed', async () => {
+  const { pick, bind, deps, result } = existingTaskPicker({
+    runningKind: 'codex', runningProvider: 'openai', runningDevice: null,
+    targetKind: 'codex', targetProvider: 'openai', targetDevice: 'closing-laptop',
+  });
+  result.supportsDeferredSessionSelection = false;
+  const picker = new AbortController();
+  deps.modelPickerAbortRef.current = picker;
+  let release!: (value: unknown) => void;
+  deps.loadComposerAgentCapabilities.mockReturnValue(new Promise(done => { release = done; }));
+  deps.selectUnifiedComposerModel.mockImplementation(async (config, source, read) =>
+    !!(await read(config.agent, source.deviceId)));
+  const switching = pick('r');
+  await Promise.resolve();
+  picker.abort();
+  release({ hasFastMode: true });
+  expect(await switching).toBe(false);
+  expect(bind).not.toHaveBeenCalled();
 });
 
 it('sanitizes custom route note on mobile and includes flattened note in hostModelGroupHint', () => {
@@ -1250,12 +1569,62 @@ it('sanitizes custom route note on mobile and includes flattened note in hostMod
   expect(hint).toContain('复杂架构设计 疑难排障');
 });
 
+it('uses unnumbered fallback text for Android switch offers without a known computer name', () => {
+  const t = ((key: string, values?: Record<string, unknown>) =>
+    key === 'models.modelGroups.sourceOnDevice'
+      ? `${values?.provider} · ${values?.device}`
+      : key === 'devices.cloudCompanion.unknownDevice' ? '未命名电脑' : key) as never;
+  const offer = { modelName: 'M2', sourceName: '备用来源', agentDeviceId: 'backup' };
+  for (const name of ['未命名电脑 (2)', '另一台电脑 (3)', 'Unnamed computer (2)', 'backup', '  ', undefined]) {
+    const sources = {
+      requireKnownDeviceName: true,
+      extraCatalogs: [{ deviceId: 'backup', name }],
+      devices: [{ deviceId: 'primary', name: '另一台电脑' }, { deviceId: 'backup', name: '未命名电脑' }],
+    };
+    expect(formatHostModelGroupSwitchOfferModel(offer, t, (deviceId) =>
+      resolveHostModelGroupLocationName(deviceId, sources, t))).toBe('M2 · 备用来源 · 未命名电脑');
+  }
+});
+
+it('skips placeholders in source order and keeps numbered real names on Android switch offers', () => {
+  const t = ((key: string, values?: Record<string, unknown>) =>
+    key === 'providerShare.picker.shareName' ? `Shared by ${values?.owner}` : key) as never;
+  const sources = {
+    requireKnownDeviceName: true,
+    remoteAgentCatalogs: [{ deviceId: 'backup', name: '未命名电脑 (2)' }],
+    extraCatalogs: [{ deviceId: 'backup', name: 'Studio (2)' }],
+    remotePluginEngines: [{ deviceId: 'backup', deviceName: 'Another computer (2)' }],
+    devices: [{ deviceId: 'backup', name: 'Office' }],
+  };
+  expect(resolveHostModelGroupLocationName('backup', sources, t)).toBe('Studio (2)');
+  expect(resolveHostModelGroupLocationName('backup', {
+    ...sources,
+    remoteAgentCatalogs: [
+      ...sources.remoteAgentCatalogs,
+      { deviceId: 'other', name: 'Other PC' },
+      { deviceId: 'backup', name: 'Lab (2)' },
+    ],
+  }, t)).toBe('Lab (2)');
+  expect(resolveHostModelGroupLocationName('backup', { ...sources, extraCatalogs: [] }, t)).toBe('Office');
+  expect(resolveHostModelGroupLocationName('share:s1', {
+    requireKnownDeviceName: true,
+    remotePluginEngines: [{ deviceId: 'share:s1', deviceName: '未命名电脑 (3)' }],
+    cachedShares: [{ agentDeviceId: 'share:s1', ownerName: 'Alice' }],
+  }, t)).toBe('Shared by Alice');
+});
+
 it('formats mobile switch-offer labels with remote computer or share location names', () => {
   const t = ((key: string, values?: Record<string, unknown>) =>
     key === 'models.modelGroups.sourceOnDevice'
       ? `${values?.provider} · ${values?.device}`
       : key) as never;
-  const deviceName = (id: string) => (id === 'share:s1' ? '来自 Dash 的分享' : 'Mac mini');
+  const deviceName = (id: string) => resolveHostModelGroupLocationName(id, {
+    remoteAgentCatalogs: [
+      { deviceId: 'mac-mini', name: 'Mac mini' },
+      { deviceId: 'share:s1', name: '来自 Dash 的分享' },
+      { deviceId: 'share:s2', name: '来自 Dash 的分享 (2) · 离线' },
+    ],
+  }, t);
   expect(formatHostModelGroupSwitchOfferModel(
     { modelName: 'Fable 5.2', sourceName: 'Anthropic · sub2@huang.co' },
     t,
@@ -1271,6 +1640,11 @@ it('formats mobile switch-offer labels with remote computer or share location na
     t,
     deviceName,
   )).toBe('Fable 5.2 · Anthropic · 来自 Dash 的分享');
+  expect(formatHostModelGroupSwitchOfferModel(
+    { modelName: 'Fable 5.2', sourceName: 'Anthropic', agentDeviceId: 'share:s2' },
+    t,
+    deviceName,
+  )).toBe('Fable 5.2 · Anthropic · 来自 Dash 的分享 (2) · 离线');
 });
 
 it('preserves custom automatic smart provider names on mobile without scrubbing suffixes', () => {
@@ -1360,9 +1734,11 @@ it('clears staged safety-refusal model state when detaching a mobile Smart Routi
     agentLocationMovable: true,
     selectComposerPluginEngine: vi.fn(),
     selectUnifiedComposerModel: vi.fn(),
+    modelSelectionCapabilityReader, loadComposerAgentCapabilities: vi.fn(), modelPickerAbortRef: { current: null as AbortController | null },
     sessionId: 'task',
     showTransientNotice: vi.fn(),
     t: (key: string) => key,
+    i18nInstance: { language: 'en', resolvedLanguage: 'en' },
     deviceIdRef: { current: 'desk' },
     resolveHostModelGroup: async () => ({
       ...routed,
@@ -1371,16 +1747,29 @@ it('clears staged safety-refusal model state when detaching a mobile Smart Routi
     }),
     isPluginEngineEffort: () => false,
     stageHostSessionModelGroup,
+    getMobileAuthOwner, isMobileAuthOwnerCurrent,
     applyHostModelGroupResult,
     remoteAgentCatalogs: [],
+    knownDevices: [],
+    remotePluginEngines: { engines: [] },
+    resolveHostModelGroupLocationName,
+    getCachedProviderShareCatalogs: () => undefined,
     hostModelGroupUnavailableText,
     isHostModelGroupTaskMissing,
     humanizeRemoteError: String,
     noteSafetyRefusalModelSwitched,
     clearStagedSafetyRefusalModelSwitch,
+    refreshSessionGroupBinding: vi.fn(),
     safetySwitchInFlightCountRef: { current: 0 },
     setSafetySwitchSettledSeq: vi.fn(),
-    remoteSessionStore: { applySessionPatch: vi.fn() },
+    requestPostSettleModelSync: vi.fn(),
+    sessionMetaWriteGuard: createLatestWriteGuard(),
+    sessionPendingWrites: createPendingWriteTracker(),
+    remoteSessionStore: {
+      applySessionPatch: vi.fn(),
+      noteLocalSessionMutation: vi.fn(),
+      requestReseed: vi.fn(),
+    },
   };
   const { switchSessionByModelGroup, detachSessionModelGroup } = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
 
@@ -1395,4 +1784,55 @@ it('clears staged safety-refusal model state when detaching a mobile Smart Routi
 
   expect(await detachSessionModelGroup()).toBe(true);
   expect(stagedState).toBeNull();
+});
+
+it('retains the reserve reason when earlier skipped sources fill the display limit', () => {
+  const parsed = parseHostModelGroupResult({
+    outcome: 'unavailable',
+    groupName: 'Daily',
+    trace: [
+      ...Array.from({ length: 32 }, () => ({ state: 'skipped', why: 'off' })),
+      { state: 'skipped', why: 'limited', pickWhy: 'belowReserve', reservePercent: 10 },
+    ],
+  });
+  expect(parsed?.outcome).toBe('unavailable');
+  if (parsed?.outcome !== 'unavailable') throw new Error('Expected an unavailable route');
+  expect(parsed.skipped).toHaveLength(32);
+  expect(parsed.skipped?.[31]).toMatchObject({ why: 'belowReserve', reservePercent: 10 });
+});
+
+it('decodes pickWhy belowReserve and reservePercent for unavailable routes on mobile', () => {
+  const parsed = parseHostModelGroupResult({
+    outcome: 'unavailable',
+    groupName: 'Daily',
+    trace: [
+      {
+        state: 'skipped',
+        why: 'limited',
+        pickWhy: 'belowReserve',
+        reservePercent: 15,
+        model: 'claude-opus-4-6',
+        providerId: 'anthropic',
+        modelName: 'Opus',
+        sourceName: 'Claude',
+      },
+    ],
+  });
+  expect(parsed).toEqual({
+    groupName: 'Daily',
+    outcome: 'unavailable',
+    skipped: [
+      {
+        modelName: 'Opus',
+        sourceName: 'Claude',
+        why: 'belowReserve',
+        reservePercent: 15,
+      },
+    ],
+  });
+  const t = ((key: string, values?: Record<string, unknown>) =>
+    values ? `${key}(${Object.entries(values).map(([k, v]) => `${k}=${String(v)}`).join(',')})` : key) as never;
+  expect(hostModelGroupUnavailableText(parsed, 'Daily', t, (id) => id, 'en')).toContain(
+    'models.modelGroups.why.belowReservePercent(percent=15)',
+  );
 });

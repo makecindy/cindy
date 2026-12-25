@@ -128,7 +128,8 @@ describe('clearing what the cloud kept', () => {
 let runtime: CompanionCloudRuntime | undefined;
 afterEach(() => { runtime?.dispose(); runtime = undefined; vi.useRealTimers(); });
 
-function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting; handler?: ApiHandler; retireLocalCopy?: CompanionCloudHost['retireLocalCopy'];
+function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting; installationId?: string; handler?: ApiHandler;
+  retireLocalCopy?: CompanionCloudHost['retireLocalCopy'];
   patch?: (body: unknown) => unknown; storeEnabled?: () => boolean; backgroundCheck?: () => void; backgroundIdentityGate?: (route: string) => void;
   writeCloudSync?: CompanionCloudHost['writeCloudSync'];
   rows?: Array<{ id: string; createdAt: number }> } = {}) {
@@ -152,6 +153,7 @@ function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting
     await options.writeCloudSync?.(botId, enabled, at, assertCurrent);
   });
   const rows = (options.rows ?? []).map(row => ({ ...row, clientId: `c-${row.id}`, role: 'user', content: `said ${row.id}`, agentMeta: null }));
+  const local = fakeLocal();
   const host: CompanionCloudHost = {
     homes: createCompanionHomeRegistry(), openState: () => state,
     readValues: async () => [{ key: 'companion.profile.v1', value: { name: 'Mia' } }],
@@ -159,8 +161,9 @@ function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting
     rowsAfter: async (_sid, cursor) => rows.filter(row => row.createdAt > cursor.createdAt),
     latestRows: async () => [...rows].reverse(),
     deliverToCanonical: async () => ({ ok: true }),
-    materializer: fakeLocal().host, listDevices: async () => [],
+    materializer: local.host, listDevices: async () => [],
     writeCloudSync, ...(options.retireLocalCopy ? { retireLocalCopy: options.retireLocalCopy } : {}),
+    ...(options.installationId ? { installationId: () => options.installationId! } : {}),
   };
   const refresh = vi.fn(async () => undefined);
   runtime = startCompanionCloud({ api, host, endpoint: 'https://chat', humanActorId: 'human', selfDeviceId: 'desk', current: () => true,
@@ -174,7 +177,7 @@ function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting
     bots: () => actors.filter(a => !a.disabled && a.homeDeviceId === 'desk').map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
     actors: () => actors, refresh, refreshForeground: refresh, log: { warn: vi.fn(), info: vi.fn() },
     cloudSync: { read: () => sync, set: (_botId, next) => { sync = next; }, offIds: () => sync.off ? ['bot_mia'] : [] } });
-  return { runtime, actors, calls, state, order, writeCloudSync, refresh, sync: () => sync,
+  return { runtime, actors, calls, state, order, writeCloudSync, refresh, local, sync: () => sync,
     removeProfile: () => { sync = { off: false }; } };
 }
 
@@ -450,5 +453,1688 @@ describe('turning a companion\'s cloud sync off and on', () => {
     if (actorMissing) t.actors.length = 0;
     expect(await t.runtime.setCloudSync('bot_mia', true)).toEqual({ ok: false, code: 'BUSY' });
     expect(t.writeCloudSync).not.toHaveBeenCalled();
+  });
+
+  it('supports searchOwnRoom and cached readOwnRoomHistory for local-home companions while respecting localOnly and excludeBotId', async () => {
+    let historyCalls = 0;
+    const t = setup({
+      handler: (route) => {
+        if (route.includes(`/conversations/${ROOM}/search?`)) {
+          return [{ id: 's1', seq: '1', authorId: 'actor-1', createdAt: new Date(1_000).toISOString(), content: [{ type: 'text', text: 'coffee notes' }] }];
+        }
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          historyCalls += 1;
+          if (route.includes('before=1')) return [];
+          return [{ id: 'm1', seq: '1', authorId: 'human', createdAt: new Date(2_000).toISOString(), content: [{ type: 'text', text: 'from old mac' }] }];
+        }
+        return [];
+      },
+    });
+    t.actors.push({ id: 'actor-2', kind: 'bot', externalId: 'bot_other', name: 'Other', homeDeviceId: 'laptop' });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+    t.state.update('bot_other', 'actor-2', entry => { entry.roomId = 'room-other'; });
+
+    const searched = await t.runtime.searchOwnRoom('bot_mia', 'coffee');
+    expect(searched?.hits.map(hit => [hit.teammateId, hit.messageId])).toEqual([['bot_mia', 's1']]);
+
+    const [first, second] = await Promise.all([
+      t.runtime.readOwnRoomHistory('bot_mia'),
+      t.runtime.readOwnRoomHistory('bot_mia'),
+    ]);
+    const third = await t.runtime.readOwnRoomHistory('bot_mia');
+    expect(historyCalls).toBe(1);
+    expect(first?.messages.map(m => m.id)).toEqual(['m1']);
+    expect(second?.messages.map(m => m.id)).toEqual(['m1']);
+    expect(third?.messages.map(m => m.id)).toEqual(['m1']);
+    await expect(t.runtime.readOwnRoomHistory('bot_mia', '2')).resolves.toEqual(first);
+    expect(historyCalls).toBe(1);
+    await expect(t.runtime.readOwnRoomHistory('bot_mia', '1')).resolves.toMatchObject({ messages: [], snapshotBefore: '1' });
+    await expect(t.runtime.readOwnRoomHistory('bot_mia')).resolves.toEqual(first);
+    expect(historyCalls).toBe(3);
+
+    const excluded = await t.runtime.searchOtherRooms('coffee', { excludeBotId: 'bot_other' });
+    expect(excluded.hits).toEqual([]);
+
+    const off = setup({ sync: { off: true } });
+    off.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+    expect(await off.runtime.searchOwnRoom('bot_mia', 'coffee')).toBeNull();
+    expect(await off.runtime.readOwnRoomHistory('bot_mia')).toBeNull();
+  });
+
+  it.each([false, true])('leaves a companion owned by another installation on this device untouched (clear = %s)', async clearCloud => {
+    const installRecord = { installationId: 'install-b', deviceId: 'desk' };
+    const profileRecord = { name: 'Mia' };
+    const messages = [{ id: 'm1', seq: '1', authorId: 'actor-1', createdAt: '2026-12-07T00:00:00Z' }];
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [
+            { key: COMPANION_INSTALL_KEY, value: installRecord, revision: 1 },
+            { key: 'companion.profile.v1', value: profileRecord, revision: 2 },
+          ];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud })).toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'desk' });
+    expect(t.order.filter(step => step.startsWith('PATCH'))).toEqual([]);
+    expect(t.calls.filter(call => call.method !== 'GET')).toEqual([]);
+    expect(t.calls.filter(call => call.route === '/preferences' && call.method === 'GET')).toHaveLength(1);
+    expect(t.actors[0]?.disabled).toBeFalsy();
+    expect(installRecord).toEqual({ installationId: 'install-b', deviceId: 'desk' });
+    expect(profileRecord).toEqual({ name: 'Mia' });
+    expect(messages).toHaveLength(1);
+    expect(t.sync()).toEqual({ off: false, since: 5 });
+    expect(t.writeCloudSync).toHaveBeenLastCalledWith('bot_mia', true, 5, expect.any(Function));
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud })).toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'desk' });
+    expect(t.calls.filter(call => call.route === '/preferences' && call.method === 'GET')).toHaveLength(1);
+  });
+
+  it.each([false, true])('does not claim or overwrite an installation record moved to another device while local actor is stale (clear = %s)', async clearCloud => {
+    const installRecord = { installationId: 'install-x', deviceId: 'laptop' };
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [{ key: COMPANION_INSTALL_KEY, value: installRecord, revision: 1 }];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud })).toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'desk' });
+    expect(t.calls.filter(call => call.method !== 'GET')).toEqual([]);
+    expect(installRecord).toEqual({ installationId: 'install-x', deviceId: 'laptop' });
+    expect(t.sync()).toEqual({ off: false, since: 5 });
+    expect(t.refresh).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('re-reads installation ownership instead of trusting stale cached mine (clear = %s)', async clearCloud => {
+    let owner = 'install-a';
+    const messages = [{ id: 'm1', seq: '1', authorId: 'actor-1', createdAt: '2026-12-07T00:00:00Z' }];
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [
+            { key: COMPANION_INSTALL_KEY, value: { installationId: owner, deviceId: 'desk' }, revision: owner === 'install-a' ? 1 : 2 },
+            { key: 'companion.profile.v1', value: { name: 'Mia' }, revision: 2 },
+          ];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(true);
+
+    owner = 'install-b';
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud })).toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'desk' });
+    expect(t.order.filter(step => step.startsWith('PATCH'))).toEqual([]);
+    expect(t.calls.filter(call => call.method !== 'GET')).toEqual([]);
+    expect(messages).toHaveLength(1);
+    expect(t.sync()).toEqual({ off: false, since: 5 });
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+  });
+
+  it.each([
+    ['same-device install takeover', { installationId: 'install-b', deviceId: 'desk' }],
+    ['another-device takeover with stale local actor', { installationId: 'install-x', deviceId: 'laptop' }],
+  ] as const)('keeps sync off and preserves prior cleared marker when clearing after sync is already off (%s)', async (_label, owner) => {
+    const t = setup({
+      sync: { off: true, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [
+            { key: COMPANION_INSTALL_KEY, value: owner, revision: 1 },
+            { key: 'companion.profile.v1', value: { name: 'Mia' }, revision: 2 },
+          ];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    t.actors[0]!.disabled = true;
+    t.state.update('bot_mia', 'actor-1', entry => { entry.cloudCleared = true; });
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'desk' });
+    expect(t.sync()).toEqual({ off: true, since: 5 });
+    expect(t.writeCloudSync).not.toHaveBeenCalled();
+    expect(t.calls.filter(call => call.method !== 'GET')).toEqual([]);
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+    expect(t.state.bot('bot_mia')?.cloudCleared).toBe(true);
+    expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia', cleared: true }]);
+  });
+
+  it('rejects turning cloud sync back on when another installation on this device took over', async () => {
+    const t = setup({
+      sync: { off: true, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-b', deviceId: 'desk' }, revision: 1 }];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    t.actors[0]!.disabled = true;
+    expect(await t.runtime.setCloudSync('bot_mia', true)).toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'desk' });
+    expect(t.order).toEqual([]);
+    expect(t.writeCloudSync).not.toHaveBeenCalled();
+    expect(t.sync()).toEqual({ off: true, since: 5 });
+    expect(t.actors[0]?.disabled).toBe(true);
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+  });
+
+  it.each(['values', 'disablePending', 'room'] as const)('stops background %s continuation when another installation owns the companion', async phase => {
+    vi.useFakeTimers();
+    let owner = 'install-a';
+    const messages = [{ id: 'm1', seq: '1', authorId: 'human', deleted: false }];
+    const t = setup({
+      sync: { off: true, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [
+            { key: COMPANION_INSTALL_KEY, value: { installationId: owner, deviceId: 'desk' }, revision: owner === 'install-a' ? 1 : 2 },
+            { key: 'companion.profile.v1', value: { name: 'Mia' }, revision: 2 },
+          ];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(true);
+
+    owner = 'install-b';
+    t.calls.length = 0;
+    if (phase === 'values') {
+      t.actors[0]!.disabled = true;
+      t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; entry.cloudClear = { stage: 'values' }; });
+      await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    } else if (phase === 'disablePending') {
+      t.actors[0]!.disabled = false;
+      t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; entry.cloudClear = { stage: 'room', disablePending: true }; });
+      await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    } else {
+      t.actors[0]!.disabled = true;
+      t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; entry.cloudClear = { stage: 'room' }; });
+      await vi.advanceTimersByTimeAsync(30_000);
+    }
+
+    expect(t.calls.filter(call => call.method !== 'GET')).toEqual([]);
+    expect(t.calls.some(call => call.route.includes('/messages?'))).toBe(false);
+    expect(messages).toHaveLength(1);
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+    expect(t.state.bot('bot_mia')?.cloudCleared).toBeUndefined();
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+  });
+
+  it('ignores a delayed in-flight checkInstall response after setCloudSync records an ownership conflict', async () => {
+    const delayed = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          reads += 1;
+          if (reads === 1) return delayed.promise;
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-b', deviceId: 'desk' }, revision: 2 }];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(reads).toBe(1);
+
+    expect(await t.runtime.setCloudSync('bot_mia', false)).toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'desk' });
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+    expect(t.sync()).toEqual({ off: false, since: 5 });
+
+    delayed.resolve([{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(false);
+    await t.runtime.syncNow();
+    expect(t.calls.filter(call => call.method !== 'GET')).toEqual([]);
+  });
+
+  it('fails closed when a roomClears ownership read overlaps a foreground setCloudSync read carrying cached mine', async () => {
+    vi.useFakeTimers();
+    const roomRead = Promise.withResolvers<unknown>();
+    const foregroundRead = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          reads += 1;
+          if (reads === 1) return [{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 }];
+          if (reads === 2) return roomRead.promise;
+          if (reads === 3) return foregroundRead.promise;
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-b', deviceId: 'desk' }, revision: 2 }];
+        }
+        if (route.includes('/messages?')) return [{ id: 'm1', seq: '1', authorId: 'human', deleted: false }];
+        if (method === 'DELETE') return {};
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(true);
+
+    t.actors[0]!.disabled = true;
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; entry.cloudClear = { stage: 'room' }; });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reads).toBe(2);
+
+    const foreground = t.runtime.setCloudSync('bot_mia', false, { clearCloud: true });
+    await vi.waitFor(() => expect(reads).toBe(3));
+
+    roomRead.resolve([{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+    expect(t.calls.some(call => call.route.includes('/messages?'))).toBe(false);
+
+    foregroundRead.resolve([{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-b', deviceId: 'desk' }, revision: 2 }]);
+    expect(await foreground).toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'desk' });
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+    expect(t.sync()).toEqual({ off: false, since: 5 });
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+    expect(t.calls.filter(call => call.method !== 'GET')).toEqual([]);
+  });
+
+  it.each([false, true])('fails closed and backs off for 60s on transient 503 during ownership check (disablePending = %s)', async withDisablePending => {
+    vi.useFakeTimers();
+    let available = false;
+    let reads = 0;
+    const t = setup({
+      sync: { off: !withDisablePending ? false : true, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          reads += 1;
+          if (!available) throw rejection(503, 'SERVICE_UNAVAILABLE');
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 }];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    if (withDisablePending) {
+      t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; entry.cloudClear = { stage: 'values', disablePending: true }; });
+      await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    } else {
+      expect(await t.runtime.setCloudSync('bot_mia', false)).toEqual({ ok: true });
+    }
+    expect(reads).toBe(1);
+    expect(t.actors[0]?.disabled).toBeFalsy();
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(reads).toBe(1);
+    expect(t.calls.filter(call => call.method === 'PATCH')).toEqual([]);
+
+    available = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(reads).toBe(2);
+    expect(t.actors[0]?.disabled).toBe(true);
+
+    t.state.update('bot_mia', 'actor-1', entry => { delete entry.cloudClear; });
+    await vi.advanceTimersByTimeAsync(120_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(reads).toBe(2);
+  });
+
+  it.each([
+    ['confirmed owner', [{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 }]],
+    ['legacy unclaimed companion', []],
+  ] as const)('lets the %s turn sync off and clear cloud data without writing installation records', async (_label, installRows) => {
+    const messages = [{ id: 'm1', seq: '1', authorId: 'actor-1', createdAt: '2026-12-07T00:00:00Z' }];
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [...installRows, { key: 'companion.profile.v1', value: { name: 'Mia' }, revision: 2 }];
+        }
+        if (route === '/preferences' && method === 'POST') {
+          t.order.push(`clear ${(data as { key: string }).key}`);
+          return { revision: 3 };
+        }
+        if (route === '/conversations') return { id: ROOM };
+        if (route.includes('/messages?')) return messages;
+        if (method === 'DELETE') {
+          t.order.push(`delete ${route.split('/').pop()}`);
+          messages.length = 0;
+          return {};
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
+    await vi.waitFor(() => expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia', cleared: true }]));
+    expect(t.calls.some(call => call.method === 'POST'
+      && call.route === '/preferences'
+      && (call.data as { key?: string }).key === COMPANION_INSTALL_KEY)).toBe(false);
+    expect(t.order).toContain('clear companion.profile.v1');
+    expect(t.order).toContain('delete m1');
+    expect(t.actors[0]?.disabled).toBe(true);
+  });
+
+  it('switches sync off and back on cleanly before any cloud actor is registered', async () => {
+    const t = setup({ installationId: 'install-a' });
+    t.actors.length = 0;
+    expect(await t.runtime.setCloudSync('bot_mia', false)).toEqual({ ok: true });
+    expect(t.sync()).toEqual({ off: true });
+    expect(t.calls).toEqual([]);
+    expect(await t.runtime.setCloudSync('bot_mia', true)).toEqual({ ok: true });
+    expect(t.sync().off).toBe(false);
+    expect(t.calls).toEqual([]);
+  });
+
+  it('aborts value clearing and skips re-disabling when the ownership epoch is superseded mid-clear', async () => {
+    const firstTombstone = Promise.withResolvers<{ revision: number }>();
+    let owner = 'install-a';
+    const tombstoned: string[] = [];
+    const t = setup({
+      sync: { off: true, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [
+            { key: COMPANION_INSTALL_KEY, value: { installationId: owner, deviceId: 'desk' }, revision: owner === 'install-a' ? 1 : 2 },
+            { key: 'companion.profile.v1', value: { name: 'Mia' }, revision: 2 },
+            { key: 'companion.memory.v1:notes.md', value: { filename: 'notes.md', content: 'keep' }, revision: 3 },
+          ];
+        }
+        if (route === '/preferences' && method === 'POST') {
+          const key = (data as { key: string }).key;
+          if (key === COMPANION_INSTALL_KEY) throw rejection(409, 'REVISION_CONFLICT', { revision: 2 });
+          tombstoned.push(key);
+          if (tombstoned.length === 1) return firstTombstone.promise;
+          return { revision: 4 };
+        }
+        if (route === '/conversations') return { id: ROOM };
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    t.actors[0]!.disabled = true;
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; entry.cloudClear = { stage: 'values' }; });
+    t.removeProfile();
+
+    const clearing = t.runtime.reconcile([]);
+    await vi.waitFor(() => expect(tombstoned).toEqual(['companion.profile.v1']));
+
+    owner = 'install-b';
+    await t.runtime.takeOver('bot_mia');
+
+    firstTombstone.resolve({ revision: 3 });
+    await clearing;
+
+    expect(tombstoned).toEqual(['companion.profile.v1']);
+    expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+      .not.toContain(true);
+    expect(t.actors[0]?.disabled).toBe(false);
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+  });
+
+  it('aborts value clearing before tombstoning when the full preferences read reveals another installation', async () => {
+    let reads = 0;
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          reads += 1;
+          const owner = reads === 1 ? 'install-a' : 'install-b';
+          return [
+            { key: COMPANION_INSTALL_KEY, value: { installationId: owner, deviceId: 'desk' }, revision: reads },
+            { key: 'companion.profile.v1', value: { name: 'Mia' }, revision: 2 },
+          ];
+        }
+        if (route === '/conversations') return { id: ROOM };
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true }))
+      .toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'desk' });
+    expect(t.calls.filter(call => call.route === '/preferences' && call.method === 'POST')).toEqual([]);
+    expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+      .toEqual([false]);
+    expect(t.actors[0]?.disabled).toBe(false);
+    expect(t.sync()).toEqual({ off: false, since: 5 });
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+  });
+
+  it('aborts room message deletes when the ownership epoch is superseded mid-clear', async () => {
+    vi.useFakeTimers();
+    const firstDelete = Promise.withResolvers<Record<string, never>>();
+    let owner = 'install-a';
+    const deleted: string[] = [];
+    const t = setup({
+      sync: { off: true, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [
+            { key: COMPANION_INSTALL_KEY, value: { installationId: owner, deviceId: 'desk' }, revision: owner === 'install-a' ? 1 : 2 },
+            { key: 'companion.profile.v1', value: { name: 'Mia', description: '', soul: '', systemPrompt: '', user: '' }, revision: 1 },
+          ];
+        }
+        if (route === '/preferences' && method === 'POST') {
+          if ((data as { key?: string }).key === COMPANION_INSTALL_KEY) {
+            throw rejection(409, 'REVISION_CONFLICT', { revision: 2 });
+          }
+          return { revision: 2 };
+        }
+        if (route.includes('/messages?')) {
+          return [
+            { id: 'm1', seq: '1', authorId: 'human', deleted: false },
+            { id: 'm2', seq: '2', authorId: 'human', deleted: false },
+          ];
+        }
+        if (method === 'DELETE') {
+          const id = route.split('/').pop()!;
+          deleted.push(id);
+          if (deleted.length === 1) return firstDelete.promise;
+          return {};
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    t.actors[0]!.disabled = true;
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; entry.cloudClear = { stage: 'room' }; });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(deleted).toEqual(['m2']));
+
+    owner = 'install-b';
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true }))
+      .toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'desk' });
+
+    firstDelete.resolve({});
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(deleted).toEqual(['m2']);
+    expect(t.state.bot('bot_mia')?.cloudCleared).toBeUndefined();
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+  });
+
+  it('preserves an already-off { off, since } when conflict refresh reconciles against a cross-device home', async () => {
+    const t = setup({
+      sync: { off: true, since: 5 },
+      patch: () => {
+        throw rejection(409, 'HOME_DEVICE_CONFLICT', { homeDeviceId: 'laptop' });
+      },
+    });
+    const reconciled = Promise.withResolvers<void>();
+    t.refresh.mockImplementation(async () => {
+      await Promise.resolve();
+      t.actors[0]!.homeDeviceId = 'laptop';
+      await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+      reconciled.resolve();
+    });
+
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true }))
+      .toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'laptop' });
+    await reconciled.promise;
+    expect(t.sync()).toEqual({ off: true, since: 5 });
+    expect(t.writeCloudSync).not.toHaveBeenCalled();
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+  });
+
+  it.each([[null], [{}], [[null]], [[{ value: 1 }]]] as const)('fails closed on malformed /preferences responses (%j)', async malformed => {
+    vi.useFakeTimers();
+    let reads = 0;
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          reads += 1;
+          return malformed;
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
+    expect(reads).toBe(1);
+    expect(t.calls.filter(call => call.method !== 'GET')).toEqual([]);
+    expect(t.actors[0]?.disabled).toBeFalsy();
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(reads).toBe(1);
+
+    t.actors[0]!.disabled = true;
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; entry.cloudClear = { stage: 'room' }; });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reads).toBe(2);
+    expect(t.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+    expect(t.state.bot('bot_mia')?.cloudCleared).toBeUndefined();
+  });
+
+  it.each([
+    null,
+    {},
+    { installationId: '' },
+    { installationId: '   ' },
+    { installationId: 123 },
+    { installationId: 'install-a', deviceId: '' },
+  ] as const)('fails closed when an existing installation record lacks valid identifiers (%j)', async invalidRecord => {
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [
+            { key: COMPANION_INSTALL_KEY, value: invalidRecord, revision: 1 },
+            { key: 'companion.profile.v1', value: { name: 'Mia' }, revision: 2 },
+          ];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true }))
+      .toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'desk' });
+    expect(t.calls.filter(call => call.method !== 'GET')).toEqual([]);
+    expect(t.sync()).toEqual({ off: false, since: 5 });
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(false);
+    expect(t.calls.filter(call => call.method !== 'GET')).toEqual([]);
+  });
+
+  it.each([
+    [[{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' } }]],
+    [[{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: -1 }]],
+    [[{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1.5 }]],
+  ] as const)('rejects preference rows with missing, negative, or fractional revisions (%j)', async malformedRows => {
+    vi.useFakeTimers();
+    let reads = 0;
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          reads += 1;
+          return malformedRows;
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
+    expect(reads).toBe(1);
+    expect(t.calls.filter(call => call.method !== 'GET')).toEqual([]);
+    expect(t.actors[0]?.disabled).toBeFalsy();
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(reads).toBe(1);
+  });
+
+  it.each(['malformed-row', 'invalid-json'] as const)(
+    'skips disable PATCH and invalidates the initial epoch when full GET /preferences fails decoding (%s)',
+    async failureKind => {
+      vi.useFakeTimers();
+      let reads = 0;
+      let owner = 'install-a';
+      let failFullRead = true;
+      const t = setup({
+        sync: { off: false, since: 5 },
+        installationId: 'install-a',
+        handler: (route, method) => {
+          if (route === '/preferences' && method === 'GET') {
+            reads += 1;
+            if (reads === 2 && failFullRead) {
+              if (failureKind === 'invalid-json') {
+                throw Object.assign(new Error('INVALID_CHAT_RESPONSE'), { status: 502 });
+              }
+              return [{ key: 'companion.profile.v1', value: { name: 'Mia' } }];
+            }
+            return [{ key: COMPANION_INSTALL_KEY, value: { installationId: owner, deviceId: 'desk' }, revision: owner === 'install-a' ? 1 : 2 }];
+          }
+          if (route === '/conversations') return { id: ROOM };
+          throw new Error(`unexpected ${method} ${route}`);
+        },
+      });
+
+      expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
+      expect(reads).toBe(2);
+      expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(false);
+      expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+        .toEqual([false]);
+      expect(t.actors[0]?.disabled).toBe(false);
+      expect(t.state.bot('bot_mia')?.cloudClear).toEqual({ stage: 'values', disablePending: true });
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+      expect(reads).toBe(2);
+
+      failFullRead = false;
+      owner = 'install-b';
+      await vi.advanceTimersByTimeAsync(30_000);
+      await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+      expect(reads).toBe(3);
+      expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+        .toEqual([false]);
+      expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+      expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+    },
+  );
+
+  it.each(['foreground', 'background'] as const)(
+    'stops tombstone retry and skips disable PATCH on a 409 revision conflict after a remote same-device takeover (%s)',
+    async mode => {
+      let serverOwner = 'install-a';
+      let installRevision = 1;
+      let profileValue: unknown = { name: 'Mia v2' };
+      let profileRevision = 2;
+      let memoryValue: unknown = 'note-v1';
+      let memoryRevision = 1;
+      const t = setup({
+        sync: mode === 'foreground' ? { off: false, since: 5 } : { off: true, since: 5 },
+        installationId: 'install-a',
+        handler: (route, method, data) => {
+          if (route === '/preferences' && method === 'GET') {
+            return [
+              { key: COMPANION_INSTALL_KEY, value: { installationId: serverOwner, deviceId: 'desk' }, revision: installRevision },
+              { key: 'companion.profile.v1', value: profileValue, revision: profileRevision },
+              { key: 'companion.memory.v1:a.md', value: memoryValue, revision: memoryRevision },
+            ];
+          }
+          if (route === '/conversations' && method === 'POST') return { id: ROOM };
+          if (route === '/preferences' && method === 'POST') {
+            const body = data as { key: string; expectedRevision: number; value: unknown };
+            if (body.key === 'companion.profile.v1' && body.expectedRevision === 2) {
+              serverOwner = 'install-b';
+              installRevision = 2;
+              profileValue = { name: 'Mia v3 from B' };
+              profileRevision = 3;
+              throw rejection(409, 'REVISION_CONFLICT', { revision: 3 });
+            }
+            if (body.key === 'companion.profile.v1') {
+              profileValue = body.value;
+              profileRevision = body.expectedRevision + 1;
+            } else if (body.key === 'companion.memory.v1:a.md') {
+              memoryValue = body.value;
+              memoryRevision = body.expectedRevision + 1;
+            }
+            return { revision: body.expectedRevision + 1 };
+          }
+          throw new Error(`unexpected ${method} ${route}`);
+        },
+      });
+
+      if (mode === 'foreground') {
+        await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+        await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+        expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(true);
+        expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({
+          ok: false,
+          code: 'HOME_CONFLICT',
+          homeDeviceId: 'desk',
+        });
+        expect(t.sync()).toEqual({ off: false, since: 5 });
+        expect(t.refresh).toHaveBeenCalledOnce();
+      } else {
+        t.state.update('bot_mia', 'actor-1', entry => { entry.cloudClear = { stage: 'values' }; });
+        await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+        expect(t.sync()).toEqual({ off: true, since: 5 });
+      }
+
+      const writes = t.calls
+        .filter(call => call.route === '/preferences' && call.method === 'POST')
+        .map(call => call.data as { key: string; expectedRevision: number; value: unknown });
+      expect(writes.map(write => [write.key, write.expectedRevision, write.value])).toEqual([
+        ['companion.profile.v1', 2, null],
+      ]);
+      expect(profileValue).toEqual({ name: 'Mia v3 from B' });
+      expect(profileRevision).toBe(3);
+      expect(memoryValue).toBe('note-v1');
+      expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+        .toEqual([false]);
+      expect(t.actors[0]?.disabled).toBe(false);
+      expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+      expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(false);
+      expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+    },
+  );
+
+  it('re-verifies ownership before retrying a 409 revision conflict and completes clear when still owned', async () => {
+    let profileValue: unknown = { name: 'Mia v2' };
+    let profileRevision = 2;
+    let conflicted = false;
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [
+            { key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 },
+            { key: 'companion.profile.v1', value: profileValue, revision: profileRevision },
+          ];
+        }
+        if (route === '/conversations' && method === 'POST') return { id: ROOM };
+        if (route.startsWith(`/conversations/${ROOM}/messages?`) && method === 'GET') return [];
+        if (route === '/preferences' && method === 'POST') {
+          const body = data as { key: string; expectedRevision: number; value: unknown };
+          if (body.key === 'companion.profile.v1' && !conflicted) {
+            conflicted = true;
+            profileRevision = 3;
+            throw rejection(409, 'REVISION_CONFLICT', { revision: 3 });
+          }
+          profileValue = body.value;
+          profileRevision = body.expectedRevision + 1;
+          return { revision: profileRevision };
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
+    await vi.waitFor(() => expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia', cleared: true }]));
+    const writes = t.calls
+      .filter(call => call.route === '/preferences' && call.method === 'POST')
+      .map(call => call.data as { key: string; expectedRevision: number; value: unknown });
+    expect(writes.map(write => [write.key, write.expectedRevision, write.value])).toEqual([
+      ['companion.profile.v1', 2, null],
+      ['companion.profile.v1', 3, null],
+    ]);
+    expect(profileValue).toBeNull();
+    expect(t.calls.filter(call => call.route === '/preferences' && call.method === 'GET'))
+      .toHaveLength(5);
+    expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+      .toEqual([false, true]);
+  });
+
+  it('skips tombstone retry, skips disable PATCH, and backs off for 60s when ownership recheck after a 409 fails', async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    let failRecheck = true;
+    let serverOwner = 'install-a';
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') {
+          reads += 1;
+          if (reads === 3 && failRecheck) {
+            throw Object.assign(new Error('UNAVAILABLE'), { status: 503 });
+          }
+          return [
+            { key: COMPANION_INSTALL_KEY, value: { installationId: serverOwner, deviceId: 'desk' }, revision: serverOwner === 'install-a' ? 1 : 2 },
+            { key: 'companion.profile.v1', value: { name: 'Mia v2' }, revision: 2 },
+          ];
+        }
+        if (route === '/conversations' && method === 'POST') return { id: ROOM };
+        if (route === '/preferences' && method === 'POST') {
+          const body = data as { key: string; expectedRevision: number; value: unknown };
+          if (body.expectedRevision === 2) {
+            throw rejection(409, 'REVISION_CONFLICT', { revision: 3 });
+          }
+          return { revision: body.expectedRevision + 1 };
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
+    expect(reads).toBe(3);
+    expect(t.calls.filter(call => call.route === '/preferences' && call.method === 'POST')).toHaveLength(1);
+    expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+      .toEqual([false]);
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(false);
+    expect(t.state.bot('bot_mia')?.cloudClear).toEqual({ stage: 'values', disablePending: true });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(reads).toBe(3);
+
+    failRecheck = false;
+    serverOwner = 'install-b';
+    await vi.advanceTimersByTimeAsync(30_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(reads).toBe(4);
+    expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+      .toEqual([false]);
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+  });
+
+  it('re-verifies ownership and skips disable PATCH when companion-store tombstone hits a 409 after remote takeover', async () => {
+    let serverOwner = 'install-a';
+    let storeValue: unknown = 'large-v2';
+    let storeRevision = 2;
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      storeEnabled: () => true,
+      handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: serverOwner, deviceId: 'desk' }, revision: serverOwner === 'install-a' ? 1 : 2 }];
+        }
+        if (route === '/conversations' && method === 'POST') return { id: ROOM };
+        if (route.startsWith('/companion-store/changes?') && method === 'GET') {
+          return {
+            entries: [{ key: 'companion.memory.v1:large.md', hash: storedValueHash(storeValue, 0), revision: storeRevision }],
+            cursor: '1',
+            hasMore: false,
+          };
+        }
+        if (route === '/companion-store/entry' && method === 'POST') {
+          const body = data as { expectedRevision: number; value: unknown };
+          if (body.expectedRevision === 2) {
+            serverOwner = 'install-b';
+            storeValue = 'large-v3-from-b';
+            storeRevision = 3;
+            throw rejection(409, 'REVISION_CONFLICT', { revision: 3 });
+          }
+          storeValue = body.value;
+          storeRevision = body.expectedRevision + 1;
+          return { revision: storeRevision };
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(true);
+
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({
+      ok: false,
+      code: 'HOME_CONFLICT',
+      homeDeviceId: 'desk',
+    });
+    expect(t.calls.filter(call => call.route === '/companion-store/entry' && call.method === 'POST')).toHaveLength(1);
+    expect(storeValue).toBe('large-v3-from-b');
+    expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+      .toEqual([false]);
+    expect(t.actors[0]?.disabled).toBe(false);
+    expect(t.sync()).toEqual({ off: false, since: 5 });
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(false);
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+  });
+
+  it.each([
+    ['foreground-after-full-preferences', 'foreground', false],
+    ['foreground-during-store-changes-page', 'foreground', true],
+    ['background-during-store-changes-page', 'background', false],
+  ] as const)(
+    'skips companion-store tombstones and disable PATCH without any 409 when remote takeover writes store v3 before tombstoning (%s)',
+    async (scenario, mode, paginated) => {
+      let serverOwner = 'install-a';
+      let installRevision = 1;
+      let storeValue: unknown = 'large-v2';
+      let storeRevision = 2;
+      let prefGetCount = 0;
+      const switchToB = () => {
+        serverOwner = 'install-b';
+        installRevision = 2;
+        storeValue = 'large-v3-from-b';
+        storeRevision = 3;
+      };
+      const t = setup({
+        sync: mode === 'foreground' ? { off: false, since: 5 } : { off: true, since: 5 },
+        installationId: 'install-a',
+        storeEnabled: () => true,
+        handler: (route, method, data) => {
+          if (route === '/preferences' && method === 'GET') {
+            prefGetCount += 1;
+            const rows = [
+              { key: COMPANION_INSTALL_KEY, value: { installationId: serverOwner, deviceId: 'desk' }, revision: installRevision },
+            ];
+            const fullPreferencesOrdinal = mode === 'foreground' ? 3 : 2;
+            if (scenario === 'foreground-after-full-preferences' && prefGetCount === fullPreferencesOrdinal) {
+              switchToB();
+            }
+            return rows;
+          }
+          if (route === '/conversations' && method === 'POST') return { id: ROOM };
+          if (route.startsWith('/companion-store/changes?') && method === 'GET') {
+            if (paginated && route.includes('after=0')) {
+              return {
+                entries: [{ key: 'companion.memory.v1:old.md', hash: TOMBSTONE_HASH, revision: 1 }],
+                cursor: 'page-2',
+                hasMore: true,
+              };
+            }
+            if (scenario !== 'foreground-after-full-preferences') {
+              switchToB();
+            }
+            return {
+              entries: [{ key: 'companion.memory.v1:large.md', hash: storedValueHash(storeValue, 0), revision: storeRevision }],
+              cursor: 'done',
+              hasMore: false,
+            };
+          }
+          if (route === '/companion-store/entry' && method === 'POST') {
+            const body = data as { expectedRevision: number; value: unknown };
+            if (body.expectedRevision !== storeRevision) {
+              throw rejection(409, 'REVISION_CONFLICT', { revision: storeRevision });
+            }
+            storeValue = body.value;
+            storeRevision = body.expectedRevision + 1;
+            return { revision: storeRevision };
+          }
+          throw new Error(`unexpected ${method} ${route}`);
+        },
+      });
+
+      if (mode === 'foreground') {
+        await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+        await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+        expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(true);
+        expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({
+          ok: false,
+          code: 'HOME_CONFLICT',
+          homeDeviceId: 'desk',
+        });
+        expect(t.sync()).toEqual({ off: false, since: 5 });
+        expect(t.refresh).toHaveBeenCalledOnce();
+      } else {
+        t.state.update('bot_mia', 'actor-1', entry => { entry.cloudClear = { stage: 'values' }; });
+        await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+        expect(t.sync()).toEqual({ off: true, since: 5 });
+      }
+
+      expect(t.calls.filter(call => call.route === '/companion-store/entry' && call.method === 'POST')).toEqual([]);
+      expect(storeValue).toBe('large-v3-from-b');
+      expect(storeRevision).toBe(3);
+      expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+        .toEqual([false]);
+      expect(t.actors[0]?.disabled).toBe(false);
+      expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+      expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(false);
+      expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+    },
+  );
+
+  it('skips companion-store tombstones, skips disable PATCH, and backs off for 60s when post-store-revisions ownership recheck fails', async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    let failRecheck = true;
+    let serverOwner = 'install-a';
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      storeEnabled: () => true,
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          reads += 1;
+          if (reads === 3 && failRecheck) {
+            throw Object.assign(new Error('UNAVAILABLE'), { status: 503 });
+          }
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: serverOwner, deviceId: 'desk' }, revision: serverOwner === 'install-a' ? 1 : 2 }];
+        }
+        if (route === '/conversations' && method === 'POST') return { id: ROOM };
+        if (route.startsWith('/companion-store/changes?') && method === 'GET') {
+          return {
+            entries: [{ key: 'companion.memory.v1:large.md', hash: storedValueHash('large-v3', 0), revision: 3 }],
+            cursor: '1',
+            hasMore: false,
+          };
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
+    expect(reads).toBe(3);
+    expect(t.calls.filter(call => call.route === '/companion-store/entry' && call.method === 'POST')).toEqual([]);
+    expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+      .toEqual([false]);
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(false);
+    expect(t.state.bot('bot_mia')?.cloudClear).toEqual({ stage: 'values', disablePending: true });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(reads).toBe(3);
+
+    failRecheck = false;
+    serverOwner = 'install-b';
+    await vi.advanceTimersByTimeAsync(30_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(reads).toBe(4);
+    expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+      .toEqual([false]);
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+  });
+
+  it('preserves the room clear checkpoint and finishes deleting messages after temporary actor registry invalidation', async () => {
+    vi.useFakeTimers();
+    const messages = [
+      { id: 'm1', seq: '1', authorId: 'human', createdAt: '2026-12-07T00:00:00Z', deleted: false },
+      { id: 'm2', seq: '2', authorId: 'human', createdAt: '2026-12-07T00:00:01Z', deleted: false },
+      { id: 'm3', seq: '3', authorId: 'human', createdAt: '2026-12-07T00:00:02Z', deleted: false },
+    ];
+    const deleted: string[] = [];
+    let savedActor: CompanionRuntimeActor | undefined;
+    let invalidatedOnce = false;
+    const t = setup({
+      sync: { off: true, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 }];
+        }
+        if (route.startsWith(`/conversations/${ROOM}/messages?`) && method === 'GET') {
+          const before = new URL(`https://chat.invalid${route}`).searchParams.get('before');
+          return messages.filter(message => !before || Number(message.seq) < Number(before)).reverse();
+        }
+        if (method === 'DELETE') {
+          const id = route.split('/').pop()!;
+          deleted.push(id);
+          const hit = messages.find(message => message.id === id);
+          if (hit) hit.deleted = true;
+          if (!invalidatedOnce && id === 'm3') {
+            invalidatedOnce = true;
+            savedActor = t.actors.pop();
+          }
+          return {};
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    t.actors[0]!.disabled = true;
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.cloudClear = { stage: 'room' };
+    });
+
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(deleted).toEqual(['m3']);
+    expect(t.state.bot('bot_mia')?.cloudClear).toEqual({ stage: 'room', before: '3' });
+    expect(t.runtime.isShadowed('bot_mia')).toBe(false);
+
+    t.actors.push(savedActor!);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(deleted).toEqual(['m3', 'm2', 'm1']);
+    expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia', cleared: true }]);
+  });
+
+  it('preserves pending values clear and sync-off state when the actor registry is temporarily unavailable mid-clear', async () => {
+    vi.useFakeTimers();
+    let savedActor: CompanionRuntimeActor | undefined;
+    let invalidatedOnce = false;
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [
+            { key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 },
+            { key: 'companion.profile.v1', value: { name: 'Mia' }, revision: 2 },
+          ];
+        }
+        if (route === '/conversations' && method === 'POST') {
+          if (!invalidatedOnce) {
+            invalidatedOnce = true;
+            savedActor = t.actors.pop();
+          }
+          return { id: ROOM };
+        }
+        if (route === '/preferences' && method === 'POST') return { revision: 3 };
+        if (route.startsWith(`/conversations/${ROOM}/messages?`) && method === 'GET') return [];
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
+    expect(t.sync().off).toBe(true);
+    expect(t.state.bot('bot_mia')?.cloudClear).toEqual({ stage: 'values', disablePending: true });
+    expect(t.calls.filter(call => call.route === '/preferences' && call.method === 'POST')).toEqual([]);
+
+    t.actors.push(savedActor!);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia', cleared: true }]);
+  });
+
+  it.each(['first-page', 'second-page'] as const)(
+    'skips room message DELETEs and cleared marker when remote ownership changes during message page GET (%s)',
+    async takeoverPage => {
+      vi.useFakeTimers();
+      let serverOwner = 'install-a';
+      const firstPage = Array.from({ length: 100 }, (_, index) => ({
+        id: `p1-${index + 1}`,
+        seq: String(102 + index),
+        authorId: 'human',
+        createdAt: '2026-12-07T00:00:00Z',
+        deleted: index < 2,
+      }));
+      const secondPage = [
+        { id: 'b-m1', seq: '1', authorId: 'human', createdAt: '2026-12-07T00:00:00Z', deleted: false },
+        { id: 'b-m2', seq: '2', authorId: 'human', createdAt: '2026-12-07T00:00:01Z', deleted: false },
+      ];
+      const deleted: string[] = [];
+      const t = setup({
+        sync: { off: true, since: 5 },
+        installationId: 'install-a',
+        handler: (route, method) => {
+          if (route === '/preferences' && method === 'GET') {
+            return [{ key: COMPANION_INSTALL_KEY, value: { installationId: serverOwner, deviceId: 'desk' }, revision: serverOwner === 'install-a' ? 1 : 2 }];
+          }
+          if (route.startsWith(`/conversations/${ROOM}/messages?`) && method === 'GET') {
+            const before = new URL(`https://chat.invalid${route}`).searchParams.get('before');
+            if (takeoverPage === 'first-page') {
+              serverOwner = 'install-b';
+              return secondPage;
+            }
+            if (!before) {
+              return firstPage;
+            }
+            serverOwner = 'install-b';
+            return secondPage;
+          }
+          if (method === 'DELETE') {
+            deleted.push(route.split('/').pop()!);
+            return {};
+          }
+          throw new Error(`unexpected ${method} ${route}`);
+        },
+      });
+      t.actors[0]!.disabled = true;
+      t.state.update('bot_mia', 'actor-1', entry => {
+        entry.roomId = ROOM;
+        entry.cloudClear = { stage: 'room' };
+      });
+
+      await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      if (takeoverPage === 'first-page') {
+        expect(deleted).toEqual([]);
+      } else {
+        expect(deleted).toHaveLength(98);
+        expect(deleted).not.toContain('b-m1');
+        expect(deleted).not.toContain('b-m2');
+      }
+      expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+      expect(t.state.bot('bot_mia')?.cloudCleared).toBeUndefined();
+      expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia' }]);
+      expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(false);
+      expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+    },
+  );
+
+  it('preserves room clear cursor and pending clear when post-page-read ownership recheck fails transiently', async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    let failPageRecheck = true;
+    const messages = [
+      { id: 'm3', seq: '3', authorId: 'human', createdAt: '2026-12-07T00:00:00Z', deleted: false },
+      { id: 'm4', seq: '4', authorId: 'human', createdAt: '2026-12-07T00:00:01Z', deleted: false },
+    ];
+    const deleted: string[] = [];
+    const t = setup({
+      sync: { off: true, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          reads += 1;
+          if (reads === 2 && failPageRecheck) {
+            throw Object.assign(new Error('UNAVAILABLE'), { status: 503 });
+          }
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 }];
+        }
+        if (route.startsWith(`/conversations/${ROOM}/messages?`) && method === 'GET') {
+          const before = new URL(`https://chat.invalid${route}`).searchParams.get('before');
+          return messages.filter(message => !before || Number(message.seq) < Number(before)).reverse();
+        }
+        if (method === 'DELETE') {
+          const id = route.split('/').pop()!;
+          deleted.push(id);
+          const hit = messages.find(message => message.id === id);
+          if (hit) hit.deleted = true;
+          return {};
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    t.actors[0]!.disabled = true;
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.cloudClear = { stage: 'room', before: '5' };
+    });
+
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(deleted).toEqual([]);
+    expect(t.state.bot('bot_mia')?.cloudClear).toEqual({ stage: 'room', before: '5' });
+    expect(t.state.bot('bot_mia')?.cloudCleared).toBeUndefined();
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(false);
+
+    failPageRecheck = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(deleted).toEqual(['m4', 'm3']);
+    expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia', cleared: true }]);
+  });
+
+  it('re-verifies ownership before trailing disable PATCH when remote takeover happens during a 200 tombstone POST', async () => {
+    let serverOwner = 'install-a';
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [
+            { key: COMPANION_INSTALL_KEY, value: { installationId: serverOwner, deviceId: 'desk' }, revision: serverOwner === 'install-a' ? 1 : 2 },
+            { key: 'companion.profile.v1', value: { name: 'Mia v2' }, revision: 2 },
+          ];
+        }
+        if (route === '/conversations' && method === 'POST') return { id: ROOM };
+        if (route === '/preferences' && method === 'POST') {
+          const body = data as { expectedRevision: number };
+          serverOwner = 'install-b';
+          return { revision: body.expectedRevision + 1 };
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(true);
+
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({
+      ok: false,
+      code: 'HOME_CONFLICT',
+      homeDeviceId: 'desk',
+    });
+    expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+      .toEqual([false]);
+    expect(t.actors[0]?.disabled).toBe(false);
+    expect(t.sync()).toEqual({ off: false, since: 5 });
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+  });
+
+  it('rehydrates pruned cloud history before disabling cloud sync and aborts clear if rehydration fails', async () => {
+    let failHistory = true;
+    const cloudMessages = [
+      { id: 'c2', seq: '2', authorId: 'actor-1', createdAt: '2026-10-02T00:00:00Z', content: [{ type: 'text', text: 'newer' }] },
+      { id: 'c1', seq: '1', authorId: 'human', createdAt: '2026-08-01T00:00:00Z', content: [{ type: 'text', text: 'pruned history' }] },
+    ];
+    const deletedIds: string[] = [];
+    const t = setup({
+      handler: (route, method) => {
+        if (route === '/preferences') return method === 'GET' ? [] : { revision: 1 };
+        if (route === '/conversations') return { id: ROOM };
+        if (route.includes('/messages?')) {
+          if (failHistory) throw new Error('NETWORK_DOWN');
+          return cloudMessages;
+        }
+        if (method === 'DELETE' && route.startsWith(`/conversations/${ROOM}/messages/`)) {
+          deletedIds.push(route.split('/').at(-1)!);
+          return {};
+        }
+        return {};
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = Date.parse('2026-09-01T00:00:00Z');
+    });
+
+    const failed = await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true });
+    expect(failed.ok).toBe(false);
+    expect(t.writeCloudSync).not.toHaveBeenCalled();
+    expect(deletedIds).toEqual([]);
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBe(Date.parse('2026-09-01T00:00:00Z'));
+
+    failHistory = false;
+    const succeeded = await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true });
+    expect(succeeded).toEqual({ ok: true });
+    expect(t.local.rows.map(row => row.clientId)).toEqual(['cloud-history:c1', 'cloud-history:c2']);
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBeUndefined();
+    await vi.waitFor(() => expect(deletedIds).toEqual(['c2', 'c1']));
+  });
+
+  it('blocks background roomClears deletion until pruned cloud history is rehydrated', async () => {
+    vi.useFakeTimers();
+    let failHistory = true;
+    const deletedIds: string[] = [];
+    const cloudMessages = [
+      { id: 'c1', seq: '1', authorId: 'human', createdAt: '2026-08-01T00:00:00Z', content: [{ type: 'text', text: 'archived in cloud' }] },
+    ];
+    const t = setup({
+      sync: { off: true },
+      handler: (route, method) => {
+        if (route === '/preferences') return method === 'GET' ? [] : { revision: 1 };
+        if (route.includes('/messages?')) {
+          if (failHistory) throw new Error('REHYDRATE_TEMP_FAIL');
+          return cloudMessages;
+        }
+        if (method === 'DELETE' && route.startsWith(`/conversations/${ROOM}/messages/`)) {
+          deletedIds.push(route.split('/').at(-1)!);
+          return {};
+        }
+        return {};
+      },
+    });
+    t.actors[0]!.disabled = true;
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = Date.parse('2026-09-01T00:00:00Z');
+      entry.cloudClear = { stage: 'room' };
+    });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(deletedIds).toEqual([]);
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBe(Date.parse('2026-09-01T00:00:00Z'));
+    expect(t.state.bot('bot_mia')?.cloudClear).toEqual({ stage: 'room' });
+
+    failHistory = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(t.local.rows.map(row => row.clientId)).toEqual(['cloud-history:c1']);
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBeUndefined();
+    expect(deletedIds).toEqual(['c1']);
+    expect(t.state.bot('bot_mia')?.cloudCleared).toBe(true);
+  });
+
+  it('uses incremental import for receivePrivateReport without resurrecting pruned older messages', async () => {
+    const now = Date.parse('2026-10-29T06:00:00Z');
+    let messageCalls = 0;
+    const t = setup({
+      rows: [{ id: 'local-latest', createdAt: now - 60_000 }],
+      handler: (route) => {
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          messageCalls += 1;
+          return [
+            { id: 'r-new', seq: '200', authorId: 'actor-1', createdAt: new Date(now).toISOString(), content: [{ type: 'text', text: 'fresh report' }] },
+            { id: 'r-old', seq: '100', authorId: 'human', createdAt: new Date(now - 86_400_000).toISOString(), content: [{ type: 'text', text: 'old pruned msg' }] },
+          ];
+        }
+        return [];
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = now - 3_600_000;
+    });
+
+    expect(await t.runtime.receivePrivateReport('bot_mia')).toBe(true);
+    expect(messageCalls).toBe(1);
+    expect(t.local.rows.map(row => row.clientId)).toEqual(['cloud-history:r-new']);
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBe(now - 3_600_000);
+  });
+
+  it('backfills history omitted by an incremental report before clearing its cloud room', async () => {
+    vi.useFakeTimers();
+    const now = Date.parse('2026-10-29T06:00:00Z');
+    const messages = Array.from({ length: 250 }, (_, index) => ({
+      id: `report-${250 - index}`, seq: String(250 - index), authorId: 'actor-1',
+      createdAt: new Date(now - index * 1_000).toISOString(), content: [{ type: 'text', text: 'report' }],
+    }));
+    const deleted = new Set<string>();
+    const requestedPages: string[] = [];
+    const reportPageStarted = Promise.withResolvers<void>();
+    const releaseReportPage = Promise.withResolvers<void>();
+    let pauseReportPage = true;
+    let failHistory = false;
+    const t = setup({
+      rows: [{ id: 'local-latest', createdAt: now - 300_000 }],
+      handler: (route, method) => {
+        if (route === '/preferences') return method === 'GET' ? [] : { revision: 1 };
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          requestedPages.push(route);
+          if (failHistory) throw new Error('NETWORK_DOWN');
+          const before = /before=(\d+)/.exec(route)?.[1];
+          const page = messages.filter(row => !deleted.has(row.id) && (!before || BigInt(row.seq) < BigInt(before))).slice(0, 100);
+          if (before && pauseReportPage) {
+            pauseReportPage = false;
+            reportPageStarted.resolve();
+            return releaseReportPage.promise.then(() => page);
+          }
+          return page;
+        }
+        if (method === 'DELETE' && route.startsWith(`/conversations/${ROOM}/messages/`)) {
+          expect(t.local.rows).toHaveLength(250);
+          deleted.add(route.split('/').at(-1)!);
+        }
+        return {};
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+
+    const report = t.runtime.receivePrivateReport('bot_mia');
+    await reportPageStarted.promise;
+    expect(requestedPages).toHaveLength(2);
+    const rejectedClear = t.runtime.setCloudSync('bot_mia', false, { clearCloud: true });
+    failHistory = true;
+    releaseReportPage.resolve();
+    expect(await report).toBe(true);
+    expect(t.local.rows).toHaveLength(200);
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBe(now - 199_000);
+
+    expect(await rejectedClear).toMatchObject({ ok: false });
+    expect(t.writeCloudSync).not.toHaveBeenCalled();
+    expect(deleted.size).toBe(0);
+
+    failHistory = false;
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(deleted.size).toBe(250);
+    expect(new Set(t.local.rows.map(row => row.clientId))).toEqual(new Set(messages.map(row => `cloud-history:${row.id}`)));
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBeUndefined();
+  });
+
+  it('includes pruned local-home companions in searchOtherRooms and supports searchLocalRooms while excluding localOnly', async () => {
+    const now = Date.parse('2026-10-29T06:00:00Z');
+    const t = setup({
+      handler: (route) => {
+        if (route.includes(`/conversations/${ROOM}/search?`)) {
+          return [{ id: 's-old', seq: '100', authorId: 'human', createdAt: new Date(now - 86_400_000).toISOString(), content: [{ type: 'text', text: 'cloud needle' }] }];
+        }
+        return [];
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = now - 3_600_000;
+    });
+    expect((await t.runtime.searchOtherRooms('needle', {})).hits.map(hit => [hit.teammateId, hit.messageId])).toEqual([['bot_mia', 's-old']]);
+    expect((await t.runtime.searchLocalRooms(['bot_mia'], 'needle')).hits.map(hit => [hit.teammateId, hit.messageId])).toEqual([['bot_mia', 's-old']]);
+
+    const off = setup({ sync: { off: true } });
+    off.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = now - 3_600_000;
+    });
+    expect((await off.runtime.searchOtherRooms('needle', {})).hits).toEqual([]);
+    expect((await off.runtime.searchLocalRooms(['bot_mia'], 'needle')).hits).toEqual([]);
+  });
+
+  it('skips rebuildContext when rehydrated history predates latestContextRebuildAt and clears pendingRebuild if busy', async () => {
+    const oldMs = Date.parse('2026-08-01T00:00:00Z');
+    const rebuildMs = Date.parse('2026-09-15T00:00:00Z');
+    const t = setup({
+      handler: (route) => {
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          return [
+            { id: 'm-old', seq: '1', authorId: 'human', createdAt: new Date(oldMs).toISOString(), content: [{ type: 'text', text: 'old pruned prompt' }] },
+          ];
+        }
+        return {};
+      },
+    });
+    t.local.host.latestContextRebuildAt = vi.fn(async () => rebuildMs);
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = Date.parse('2026-09-01T00:00:00Z');
+    });
+
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: false })).toEqual({ ok: true });
+    expect(t.local.rows.map(r => r.clientId)).toContain('cloud-history:m-old');
+    expect(t.local.host.rebuildContext).not.toHaveBeenCalled();
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBeUndefined();
+    expect(t.state.bot('bot_mia')?.pendingRebuild).toBeUndefined();
+  });
+
+  it('keeps independent cloud messages at the same timestamp as exact and ambiguous local removals', async () => {
+    const at = Date.parse('2026-08-10T00:00:00Z');
+    const message = (id: string, seq: number, authorId: string, time: number) =>
+      ({ id, seq: String(seq), authorId, createdAt: new Date(time).toISOString(), content: [{ type: 'text', text: id }] });
+    const t = setup({
+      handler: (route) => route.includes('/messages?') ? [
+        message('keep-before', 1, 'actor-1', at),
+        message('rewound', 2, 'human', at),
+        message('keep-same-role', 3, 'human', at),
+        message('tombstone', 4, 'actor-1', at + 1),
+        message('keep-reply', 5, 'actor-1', at + 1),
+        message('unknown-one', 6, 'human', at + 2),
+        message('unknown-two', 7, 'human', at + 2),
+      ] : {},
+    });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+    t.local.host.localMessageTimes = vi.fn(async () => [
+      { role: 'user', createdAt: at, clientId: 'cloud-history:rewound', removed: true },
+      { role: 'message_tombstone', createdAt: at + 1, clientId: 'cloud-history:tombstone', removed: true },
+      { role: 'user', createdAt: at + 2, clientId: 'legacy-rewind', removed: true },
+    ]);
+
+    const page = await t.runtime.transcript('bot_mia', '9');
+    expect(page.messages.map(row => row.id)).toEqual([
+      'keep-before', 'keep-same-role', 'keep-reply', 'unknown-one', 'unknown-two',
+    ]);
+  });
+
+  it('filters locally rewound, tombstoned, and cleared messages out of runtime.transcript for home-here companions', async () => {
+    const baseMs = Date.parse('2026-08-10T00:00:00Z');
+    const t = setup({
+      handler: (route) => {
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          return [
+            { id: 'm-keep', seq: '4', authorId: 'actor-1', createdAt: new Date(baseMs + 30_000).toISOString(), content: [{ type: 'text', text: 'visible answer' }] },
+            { id: 'm-rewound', seq: '3', authorId: 'human', createdAt: new Date(baseMs + 20_000).toISOString(), content: [{ type: 'text', text: 'rewound prompt' }] },
+            { id: 'm-tombstone', seq: '2', authorId: 'actor-1', createdAt: new Date(baseMs + 10_000).toISOString(), content: [{ type: 'text', text: 'deleted reply' }] },
+            { id: 'm-cleared', seq: '1', authorId: 'human', createdAt: new Date(baseMs).toISOString(), content: [{ type: 'text', text: 'pre-clear prompt' }] },
+          ];
+        }
+        return {};
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+    t.local.host.localMessageTimes = vi.fn(async () => [
+      { role: 'user', createdAt: baseMs + 20_000, clientId: 'local-rewound', removed: true },
+      { role: 'message_tombstone', createdAt: baseMs + 10_000, clientId: 'cloud-history:m-tombstone', removed: true },
+    ]);
+    t.local.host.sessionClearedAt = vi.fn(async () => baseMs);
+
+    const page = await t.runtime.transcript('bot_mia');
+    expect(page.messages.map(m => m.id)).toEqual(['m-keep']);
+  });
+
+  it('clamps nextBefore to undefined on home-here runtime.transcript once a full page crosses sessionClearedAt', async () => {
+    const baseMs = Date.parse('2026-08-10T00:00:00Z');
+    const clearAt = baseMs + 50_000;
+    const pageRows = Array.from({ length: 100 }, (_, i) => {
+      const seq = 200 - i;
+      const ts = baseMs + (100 - i) * 1_000;
+      return {
+        id: `m-${seq}`,
+        seq: String(seq),
+        authorId: i % 2 === 0 ? 'actor-1' : 'human',
+        createdAt: new Date(ts).toISOString(),
+        content: [{ type: 'text', text: `msg-${seq}` }],
+      };
+    });
+    const t = setup({
+      handler: (route) => route.includes(`/conversations/${ROOM}/messages?`) ? pageRows : {},
+    });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+    t.local.host.localMessageTimes = vi.fn(async () => []);
+    t.local.host.sessionClearedAt = vi.fn(async () => clearAt);
+
+    const page = await t.runtime.transcript('bot_mia');
+    expect(page.messages).toHaveLength(50);
+    expect(page.messages.every(m => m.createdAt > clearAt)).toBe(true);
+    expect(page.nextBefore).toBeUndefined();
+  });
+
+  it('filters remote companion.session-clear.v1 messages and caches clear boundary on non-home transcript paging', async () => {
+    const baseMs = Date.parse('2026-08-10T00:00:00Z');
+    let remoteClearedAt = baseMs + 15_000;
+    let prefReads = 0;
+    const fullPage = Array.from({ length: 100 }, (_, i) => {
+      const seq = 200 - i;
+      const ts = baseMs + 20_000 + (100 - i) * 1_000;
+      return {
+        id: `newer-${seq}`,
+        seq: String(seq),
+        authorId: 'actor-1',
+        createdAt: new Date(ts).toISOString(),
+        content: [{ type: 'text', text: `newer-${seq}` }],
+      };
+    });
+    const olderPage = Array.from({ length: 100 }, (_, i) => {
+      const seq = 100 - i;
+      const ts = baseMs + (100 - i) * 200;
+      return {
+        id: `older-${seq}`,
+        seq: String(seq),
+        authorId: 'human',
+        createdAt: new Date(ts).toISOString(),
+        content: [{ type: 'text', text: `older-${seq}` }],
+      };
+    });
+    const t = setup({
+      home: 'linux-host',
+      handler: (route, method) => {
+        if (route.startsWith('/preferences') && method === 'GET') {
+          prefReads += 1;
+          return [{ key: 'companion.session-clear.v1', value: { clearedAtMs: remoteClearedAt }, revision: prefReads }];
+        }
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          return route.includes('before=101') ? olderPage : fullPage;
+        }
+        return {};
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+
+    const first = await t.runtime.transcript('bot_mia');
+    expect(prefReads).toBe(1);
+    expect(first.messages).toHaveLength(100);
+    expect(first.nextBefore).toBe('101');
+
+    const second = await t.runtime.transcript('bot_mia', '101');
+    expect(prefReads).toBe(1);
+    expect(second.messages.every(m => m.createdAt > remoteClearedAt)).toBe(true);
+    expect(second.messages.length).toBeLessThan(100);
+    expect(second.nextBefore).toBeUndefined();
+
+    remoteClearedAt = baseMs + 100_000;
+    const refreshed = await t.runtime.transcript('bot_mia');
+    expect(prefReads).toBe(2);
+    expect(refreshed.messages.every(m => m.createdAt > remoteClearedAt)).toBe(true);
+    expect(refreshed.nextBefore).toBeUndefined();
   });
 });

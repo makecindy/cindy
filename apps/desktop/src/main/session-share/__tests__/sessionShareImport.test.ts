@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import Database from 'better-sqlite3';
 import JSZip from 'jszip';
+import { createCodexLocalSessions, type ImportSharedCodexThreadParams } from '../../maker-host/codexLocalSessionsCore';
 import { sanitizeClaudeProjectKey } from '@cindy/maker-core';
 import { migrationNativeContext } from '../migrationNativeContext';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -72,7 +74,7 @@ vi.mock('../../localDb/client/current.js', () => ({
     queryOne: async (sql: string, params: unknown[]) => {
       dbMock.queryCalls.push({ sql, params });
       if (dbMock.conflictForResumeId != null) {
-        return params?.[1] === dbMock.conflictForResumeId
+        return params?.slice(1).includes(dbMock.conflictForResumeId)
           ? { id: 'existing-worker-session', status: 'active' }
           : undefined;
       }
@@ -220,6 +222,7 @@ const rawCommitShareImport = sessionShareImportModule.commitShareImport;
 const commitShareImport = (
   opts: Parameters<typeof rawCommitShareImport>[0],
   migration?: Parameters<typeof rawCommitShareImport>[1]['migration'],
+  ownerStorageKey = 'a'.repeat(20),
 ) =>
   rawCommitShareImport(opts, {
     migration,
@@ -227,7 +230,7 @@ const commitShareImport = (
     assertStillValid: () => undefined,
     refCompensationScope: {
       journalDir: path.join(tmpRoot, 'ref-compensation'),
-      ownerStorageKey: 'a'.repeat(20),
+      ownerStorageKey,
       assertStillValid: () => undefined,
     },
   });
@@ -250,6 +253,7 @@ interface BundleOverrides {
   manifest?: Record<string, unknown>;
   session?: Record<string, unknown>;
   omitTranscript?: boolean;
+  toolResult?: string;
   agentKind?: 'cc' | 'codex' | 'pi' | 'acp';
   providerId?: string | null;
   imageFilenameOverride?: string;
@@ -266,6 +270,7 @@ interface BundleOverrides {
 }
 
 const WORKER_SID = 'bbbbbbbb-1111-2222-3333-555555555555';
+const sharedId = migrationNativeContext(`share-import:${'a'.repeat(20)}`, [SID, WORKER_SID, PI_SID]).id;
 
 async function buildBundle(overrides: BundleOverrides = {}): Promise<Buffer> {
   const agentKind = overrides.agentKind ?? 'cc';
@@ -317,6 +322,12 @@ async function buildBundle(overrides: BundleOverrides = {}): Promise<Buffer> {
       ...overrides.session,
     }),
   );
+  if (overrides.toolResult) {
+    messages.splice(1, 0, {
+      ...messages[0]!, id: 'tool', clientId: 'tool', role: 'tool_result', content: overrides.toolResult,
+      agentKind, createdAt: 1700000000150,
+    });
+  }
   zip.file('messages.jsonl', messages.map((m) => JSON.stringify(m)).join('\n'));
   const transcriptPath =
     agentKind === 'cc'
@@ -575,7 +586,7 @@ describe('sessionShareImport', () => {
     expect(result.fidelity).toBe('full');
 
     const key = newWorkdir.replace(/[^a-zA-Z0-9]/g, '-');
-    const jsonl = path.join(projectsRoot, key, `${SID}.jsonl`);
+    const jsonl = path.join(projectsRoot, key, `${sharedId(SID)}.jsonl`);
     expect(fs.existsSync(jsonl)).toBe(true);
 
     expect(dbMock.txCalls).toHaveLength(1);
@@ -584,7 +595,7 @@ describe('sessionShareImport', () => {
       messages: Array<{ content: string; clientId: string; agentKind: string | null }>;
     };
     expect(txArgs.session.source).toBe('shared');
-    expect(txArgs.session.sdkSessionId).toBe(SID);
+    expect(txArgs.session.sdkSessionId).toBe(sharedId(SID));
     expect(txArgs.session.workingDir).toBe(newWorkdir);
     expect(txArgs.session.id).toBe(result.sessionId);
     expect(txArgs.messages.map((m) => m.agentKind)).toEqual(['cc', 'codex']);
@@ -610,6 +621,126 @@ describe('sessionShareImport', () => {
     expect(fileSize).toBeLessThan(100_000);
     await expect(inspectShareFile(filePath, { resourceBudgetBytes: fileSize + 1000 })).rejects.toThrow('MIGRATION_NO_MEMORY');
     await expect(inspectShareFile(filePath, { resourceBudgetBytes: 200_000 })).resolves.toMatchObject({ encrypted: false });
+  });
+
+  it.each(['cc', 'codex', 'pi'] as const)('keeps %s history independent across identities and detects a repeat import', async agentKind => {
+    const zip = await JSZip.loadAsync(await buildBundle({ agentKind }));
+    const nativeFile = agentKind === 'cc' ? `transcripts/claude/${SID}.jsonl`
+      : agentKind === 'pi' ? `transcripts/pi/${PI_SID}` : `transcripts/codex/rollout-x-${SID}.jsonl`;
+    const header = agentKind === 'cc' ? { sessionId: SID } : agentKind === 'pi'
+      ? { type: 'session', id: SID, cwd: '/original' } : { type: 'session_meta', payload: { id: SID, session_id: SID } };
+    zip.file(nativeFile, JSON.stringify(header) + '\n');
+    const filePath = await writeBundleFile(await zip.generateAsync({ type: 'nodebuffer' }));
+    const restore = async (owner: string) => {
+      const draft = await inspectShareFile(filePath);
+      if (draft.encrypted) throw Error('unexpected encrypted fixture');
+      await commitShareImport({ draftId: draft.draftId, workingDir: newWorkdir, projectsRootOverride: projectsRoot,
+        piSessionsRootOverride: piSessionsRoot, sharedMediaRootOverride: sharedMediaRoot }, undefined, owner.repeat(20));
+      const tx = dbMock.txCalls.at(-1)!.args as { session: { sdkSessionId: string }; messages: { agentMeta: string }[] };
+      const id = tx.session.sdkSessionId;
+      expect(JSON.parse(tx.messages[1].agentMeta).sdkSessionId).toBe(id);
+      return id;
+    };
+    const first = await restore('a');
+    const second = await restore('b');
+    expect(second).not.toBe(first);
+    expect([first, second]).not.toContain(agentKind === 'pi' ? path.join(piSessionsRoot, PI_SID) : SID);
+    if (agentKind === 'codex') {
+      const calls = codexMock.importCalls as ImportSharedCodexThreadParams[];
+      expect(calls.map(c => c.threadId)).toEqual([first, second]);
+      expect(calls.map(c => c.stateRows.threads[0].id)).toEqual([first, second]);
+      expect(calls[0].rolloutFilename).not.toBe(calls[1].rolloutFilename);
+      const storage = createCodexLocalSessions({ getUserDataDir: () => tmpRoot });
+      const home = storage.getDesktopCodexHome();
+      await fsp.mkdir(home, { recursive: true });
+      const db = new Database(path.join(home, 'state_5.sqlite'));
+      try {
+        db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, cwd TEXT, rollout_path TEXT)');
+        db.prepare('INSERT INTO threads VALUES (?,?,?)').run(SID, 'source-dir', 'source-file');
+        const a = await storage.importSharedCodexThread(calls[0]);
+        const b = await storage.importSharedCodexThread(calls[1]);
+        expect(db.prepare('SELECT * FROM threads WHERE id = ?').get(SID)).toEqual({
+          id: SID, cwd: 'source-dir', rollout_path: 'source-file',
+        });
+        expect(a.statePresent && b.statePresent).toBe(true);
+        expect(JSON.parse(await fsp.readFile(b.rolloutPath!, 'utf8')).payload).toEqual({ id: second, session_id: second });
+        await fsp.appendFile(b.rolloutPath!, 'continued');
+        expect(await fsp.readFile(a.rolloutPath!, 'utf8')).not.toContain('continued');
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+        try {
+          expect(await restore('b')).toBe(second);
+          const reimport = await storage.importSharedCodexThread(calls[2]);
+          expect(reimport.rolloutWritten).toBe(false);
+          expect(reimport.rolloutPath).toBe(b.rolloutPath);
+          expect(await fsp.readFile(reimport.rolloutPath!, 'utf8')).toContain('continued');
+          expect(db.prepare('SELECT rollout_path FROM threads WHERE id = ?').pluck().get(second)).toBe(b.rolloutPath);
+        } finally { clock.mockRestore(); }
+      } finally { db.close(); }
+    } else {
+      const filename = (id: string) => agentKind === 'pi' ? id : path.join(projectsRoot, sanitizeClaudeProjectKey(newWorkdir), `${id}.jsonl`);
+      const a = JSON.parse(await fsp.readFile(filename(first), 'utf8'));
+      const b = JSON.parse(await fsp.readFile(filename(second), 'utf8'));
+      if (agentKind === 'pi') {
+        expect(a.id).not.toBe(b.id);
+        expect(b.cwd).toBe(newWorkdir);
+      } else expect([a.sessionId, b.sessionId]).toEqual([first, second]);
+      await fsp.appendFile(filename(second), 'continued');
+      expect(await fsp.readFile(filename(first), 'utf8')).not.toContain('continued');
+    }
+    dbMock.conflictForResumeId = second;
+    await expect(restore('b')).rejects.toMatchObject({ code: 'SHARE_CONFLICT' });
+  });
+
+  it('resumes the second Codex transcript only after confirmed overwrite', async () => {
+    const storage = createCodexLocalSessions({ getUserDataDir: () => path.join(tmpRoot, 'overwrite') });
+    const home = storage.getDesktopCodexHome();
+    await fsp.mkdir(home, { recursive: true });
+    const db = new Database(path.join(home, 'state_5.sqlite'));
+    const lookup = (id: string) => db.prepare('SELECT rollout_path FROM threads WHERE id = ?').pluck().get(id) as string;
+    const importVersion = async (markers: string[], overwrite = false) => {
+      const zip = await JSZip.loadAsync(await buildBundle({ agentKind: 'codex' }));
+      const lines = [
+        { type: 'session_meta', payload: { id: SID, session_id: SID } },
+        ...markers.map(message => ({ type: 'event_msg', payload: { type: 'user_message', message } })),
+      ];
+      zip.file(`transcripts/codex/rollout-x-${SID}.jsonl`, lines.map(line => JSON.stringify(line)).join('\n') + '\n');
+      const draft = await inspectShareFile(await writeBundleFile(await zip.generateAsync({ type: 'nodebuffer' })));
+      if (draft.encrypted) throw Error('unexpected encrypted fixture');
+      await commitShareImport({ draftId: draft.draftId, workingDir: newWorkdir, projectsRootOverride: projectsRoot,
+        sharedMediaRootOverride: sharedMediaRoot, overwrite }, undefined, 'a'.repeat(20));
+      const tx = dbMock.txCalls.at(-1)!.args as { session: { sdkSessionId: string; shareOriginId?: string }; messages: { agentMeta: string }[] };
+      const params = codexMock.importCalls.at(-1) as ImportSharedCodexThreadParams;
+      await storage.importSharedCodexThread(params);
+      expect(JSON.parse(tx.messages[1].agentMeta).sdkSessionId).toBe(tx.session.sdkSessionId);
+      return tx.session;
+    };
+    try {
+      db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, cwd TEXT, rollout_path TEXT)');
+      const first = await importVersion(['first-marker']);
+      const original = lookup(first.sdkSessionId);
+      await fsp.appendFile(original, '{"type":"event_msg","payload":{"message":"receiver-only"}}\n');
+      dbMock.conflictForResumeId = first.sdkSessionId;
+      const second = ['first-marker', 'second-marker'];
+      await expect(importVersion(second)).rejects.toMatchObject({ code: 'SHARE_CONFLICT' });
+      expect(codexMock.importCalls).toHaveLength(1);
+      expect(await fsp.readFile(original, 'utf8')).toContain('receiver-only');
+      const replaced = await importVersion(second, true);
+      const resumed = await fsp.readFile(lookup(replaced.sdkSessionId), 'utf8');
+      expect(resumed).toContain('second-marker');
+      expect(resumed).toContain('first-marker');
+      expect(resumed).not.toContain('receiver-only');
+      expect(JSON.parse(resumed.split('\n')[0]).payload.id).toBe(replaced.sdkSessionId);
+      expect(replaced.shareOriginId).toBe(`codex:${first.sdkSessionId}`);
+      expect(await fsp.readFile(original, 'utf8')).toContain('receiver-only');
+      dbMock.conflictForResumeId = replaced.shareOriginId!;
+      await expect(importVersion(second)).rejects.toMatchObject({ code: 'SHARE_CONFLICT' });
+      const repeated = await importVersion(second, true);
+      expect(repeated.shareOriginId).toBe(replaced.shareOriginId);
+      expect(repeated.sdkSessionId).not.toBe(replaced.sdkSessionId);
+      expect(await fsp.readFile(lookup(repeated.sdkSessionId), 'utf8')).toContain('second-marker');
+    } finally {
+      db.close();
+    }
   });
 
   it.each(['cc', 'codex', 'pi'] as const)('migration assigns an independent %s context without replacing the retained source', async agentKind => {
@@ -913,7 +1044,7 @@ describe('sessionShareImport', () => {
     expect(importedRef).toEqual(expect.any(String));
     expect(cindyMediaMock.removeSessionRefsCalls).toEqual([]);
     const key = newWorkdir.replace(/[^a-zA-Z0-9]/g, '-');
-    await expect(fsp.stat(path.join(projectsRoot, key, `${SID}.jsonl`))).resolves.toBeDefined();
+    await expect(fsp.stat(path.join(projectsRoot, key, `${sharedId(SID)}.jsonl`))).resolves.toBeDefined();
     await expect(
       fsp.stat(path.join(sharedMediaRoot, importedRef as string, '2-doc.pdf')),
     ).resolves.toBeDefined();
@@ -963,7 +1094,7 @@ describe('sessionShareImport', () => {
     const importedRef = cindyMediaMock.ingestCalls[0]?.refs[0]?.refId;
     expect(importedRef).toEqual(expect.any(String));
     const key = newWorkdir.replace(/[^a-zA-Z0-9]/g, '-');
-    await expect(fsp.stat(path.join(projectsRoot, key, `${SID}.jsonl`))).resolves.toBeDefined();
+    await expect(fsp.stat(path.join(projectsRoot, key, `${sharedId(SID)}.jsonl`))).resolves.toBeDefined();
     await expect(
       fsp.stat(path.join(sharedMediaRoot, importedRef as string, '2-doc.pdf')),
     ).resolves.toBeDefined();
@@ -1083,7 +1214,7 @@ describe('sessionShareImport', () => {
 
   it('reuses pre-existing transcript on disk without overwriting (deleted-session re-import)', async () => {
     const key = newWorkdir.replace(/[^a-zA-Z0-9]/g, '-');
-    const jsonl = path.join(projectsRoot, key, `${SID}.jsonl`);
+    const jsonl = path.join(projectsRoot, key, `${sharedId(SID)}.jsonl`);
     await fsp.mkdir(path.join(projectsRoot, key), { recursive: true });
     await fsp.writeFile(jsonl, 'old\n');
 
@@ -1103,7 +1234,7 @@ describe('sessionShareImport', () => {
 
   it('rollback after transcript reuse keeps the pre-existing file', async () => {
     const key = newWorkdir.replace(/[^a-zA-Z0-9]/g, '-');
-    const jsonl = path.join(projectsRoot, key, `${SID}.jsonl`);
+    const jsonl = path.join(projectsRoot, key, `${sharedId(SID)}.jsonl`);
     await fsp.mkdir(path.join(projectsRoot, key), { recursive: true });
     await fsp.writeFile(jsonl, 'old\n');
     dbMock.txError = new Error('disk full');
@@ -1185,7 +1316,7 @@ describe('sessionShareImport', () => {
 
     expect(codexMock.removeCalls).toEqual([
       {
-        threadId: SID,
+        threadId: sharedId(SID),
         written: codexMock.importResult,
       },
     ]);
@@ -1367,7 +1498,7 @@ describe('sessionShareImport', () => {
       piSessionsRootOverride: piSessionsRoot,
     });
 
-    const expectedSessionFile = path.join(piSessionsRoot, PI_SID);
+    const expectedSessionFile = path.join(piSessionsRoot, `${sharedId(PI_SID)}.jsonl`);
     expect(result.fidelity).toBe('full');
     expect(await fsp.readFile(expectedSessionFile, 'utf8')).toBe('{"line":1}\n');
     const txArgs = dbMock.txCalls[0].args as {
@@ -1380,7 +1511,20 @@ describe('sessionShareImport', () => {
       expectedSessionFile,
     );
     expect(codexMock.importCalls).toHaveLength(0);
-    expect(dbMock.queryCalls[0].params).toEqual(['pi', expectedSessionFile]);
+    expect(dbMock.queryCalls[0].params).toEqual(['pi', expectedSessionFile, path.join(piSessionsRoot, PI_SID), null, path.join(piSessionsRoot, PI_SID)]);
+  });
+
+  it.each(['cc', 'codex'] as const)('uses only the bundled messages for %s when native history is absent', async agentKind => {
+    const file = await writeBundleFile(await buildBundle({ agentKind, omitTranscript: true }));
+    const draft = await inspectShareFile(file);
+    if (draft.encrypted) throw Error('unexpected encrypted fixture');
+    const result = await commitShareImport({ draftId: draft.draftId, workingDir: newWorkdir,
+      projectsRootOverride: projectsRoot, sharedMediaRootOverride: sharedMediaRoot });
+    const tx = dbMock.txCalls[0].args as { session: { sdkSessionId: string | null }; messages: { role: string }[] };
+    expect(result.fidelity).toBe('db-only');
+    expect(tx.session.sdkSessionId).toBeNull();
+    expect(tx.messages.at(-1)?.role).toBe('context_rebuild');
+    expect(codexMock.importCalls).toHaveLength(0);
   });
 
   it('pi bundle without transcript imports as db-only without a fake resume path', async () => {
@@ -1419,7 +1563,7 @@ describe('sessionShareImport', () => {
         piSessionsRootOverride: piSessionsRoot,
       }),
     ).rejects.toMatchObject({ code: 'SHARE_IMPORT_FAILED' });
-    expect(fs.existsSync(path.join(piSessionsRoot, PI_SID))).toBe(false);
+    expect(fs.existsSync(path.join(piSessionsRoot, `${sharedId(PI_SID)}.jsonl`))).toBe(false);
   });
 
   it('useWorktree: creates worktree, session workingDir/worktreePath point at it, transcripts keyed by it', async () => {
@@ -1456,7 +1600,7 @@ describe('sessionShareImport', () => {
     expect(session.workingDir).toBe(wtPath);
     expect(session.worktreePath).toBe(wtPath);
     const key = wtPath.replace(/[^a-zA-Z0-9]/g, '-');
-    expect(fs.existsSync(path.join(projectsRoot, key, `${SID}.jsonl`))).toBe(true);
+    expect(fs.existsSync(path.join(projectsRoot, key, `${sharedId(SID)}.jsonl`))).toBe(true);
     expect(worktreeMock.removeCalls).toHaveLength(0);
   });
 
@@ -1603,6 +1747,27 @@ describe('sessionShareImport', () => {
     };
   }
 
+  it('rebuilds only the paginated Codex session that depends on unbundled history', async () => {
+    const zip = await JSZip.loadAsync(await buildBundle({ agentKind: 'codex', orcaWorker: { agentKind: 'codex' } }));
+    const base = { thread_id: 'cccccccc-1111-2222-3333-666666666666', end_ordinal_exclusive: 2, end_byte_offset: 512 };
+    const header = (id: string, historyBase: typeof base | null) => JSON.stringify({
+      type: 'session_meta', payload: { id, history_mode: 'paginated', history_base: historyBase },
+    });
+    zip.file(`transcripts/codex/rollout-x-${SID}.jsonl`, header(SID, base));
+    zip.file(`orca/workers/0/transcripts/codex/rollout-w-${WORKER_SID}.jsonl`, header(WORKER_SID, null) + '\r\n');
+    const draft = await inspectShareFile(await writeBundleFile(await zip.generateAsync({ type: 'nodebuffer' })));
+    if (draft.encrypted) throw Error('unexpected encrypted fixture');
+    const result = await commitShareImport({ draftId: draft.draftId, workingDir: newWorkdir,
+      projectsRootOverride: projectsRoot, sharedMediaRootOverride: sharedMediaRoot });
+
+    expect(result.fidelity).toBe('partial');
+    expect(codexMock.importCalls).toMatchObject([{ threadId: sharedId(WORKER_SID) }]);
+    const tx = dbMock.txCalls[0].args as OrcaTxArgs;
+    expect(tx.session).toMatchObject({ sdkSessionId: null, shareOriginId: `codex:${sharedId(SID)}` });
+    expect(tx.messages.at(-1)).toMatchObject({ role: 'context_rebuild' });
+    expect(tx.orca!.workers[0].session.sdkSessionId).toBe(sharedId(WORKER_SID));
+  });
+
   it('orca bundle: lead + codex Worker + team graph land in one tx, running→idle', async () => {
     const filePath = await writeBundleFile(
       await buildBundle({ orcaWorker: { agentKind: 'codex', status: 'running' } }),
@@ -1623,9 +1788,9 @@ describe('sessionShareImport', () => {
     expect(result.fidelity).toBe('full');
 
     const key = newWorkdir.replace(/[^a-zA-Z0-9]/g, '-');
-    expect(fs.existsSync(path.join(projectsRoot, key, `${SID}.jsonl`))).toBe(true);
+    expect(fs.existsSync(path.join(projectsRoot, key, `${sharedId(SID)}.jsonl`))).toBe(true);
     const codexCall = codexMock.importCalls.find(
-      (c) => (c as { threadId: string }).threadId === WORKER_SID,
+      (c) => (c as { threadId: string }).threadId === sharedId(WORKER_SID),
     ) as { newCwd: string; title: string } | undefined;
     expect(codexCall).toBeDefined();
     expect(codexCall!.newCwd).toBe(newWorkdir);
@@ -1648,7 +1813,7 @@ describe('sessionShareImport', () => {
     expect(worker.session.permissionMode).toBe('auto');
     expect(worker.session.agentKind).toBe('codex');
     expect(worker.session.workingDir).toBe(newWorkdir);
-    expect(worker.session.sdkSessionId).toBe(WORKER_SID);
+    expect(worker.session.sdkSessionId).toBe(sharedId(WORKER_SID));
     expect(worker.session.model).not.toBe('lead-model');
     expect(txArgs.session.model).toBe('lead-model');
     expect(worker.messages[0].content).toContain(blobUrlOf(IMG1_BYTES));
@@ -1875,8 +2040,8 @@ describe('sessionShareImport', () => {
     });
     expect(result.fidelity).toBe('full');
     const key = newWorkdir.replace(/[^a-zA-Z0-9]/g, '-');
-    expect(fs.existsSync(path.join(projectsRoot, key, `${SID}.jsonl`))).toBe(true);
-    expect(fs.existsSync(path.join(projectsRoot, key, `${WORKER_SID}.jsonl`))).toBe(true);
+    expect(fs.existsSync(path.join(projectsRoot, key, `${sharedId(SID)}.jsonl`))).toBe(true);
+    expect(fs.existsSync(path.join(projectsRoot, key, `${sharedId(WORKER_SID)}.jsonl`))).toBe(true);
     const txArgs = dbMock.txCalls[0].args as OrcaTxArgs;
     expect(txArgs.orca!.workers[0].record.status).toBe('done');
   });
@@ -1921,8 +2086,10 @@ describe('sessionShareImport', () => {
   });
 
   it('imports a plain ACP v3 bundle preserving plugin config and writing a hidden context_rebuild handoff', async () => {
+    const toolResult = JSON.stringify({ content: [{ type: 'audio', mimeType: 'audio/wav', data: 'UklGRgAAAABXQVZF', transcript: 'spoken receipt' }] });
     const filePath = await writeBundleFile(
       await buildBundle({
+        toolResult,
         agentKind: 'acp',
         providerId: 'acp-plugin:demo:codex',
         session: {
@@ -1988,6 +2155,10 @@ describe('sessionShareImport', () => {
       sourceProviderId: 'acp-plugin:demo:codex',
     });
     expect(payload.handoff).toContain('ok');
+    expect(payload.handoff).toContain('spoken receipt');
+    expect(payload.handoff).toContain('[audio omitted]');
+    expect(payload.handoff).not.toContain('UklGRgAAAABXQVZF');
+    expect(txArgs.messages.find((m) => m.role === 'tool_result')?.content).toBe(toolResult);
   });
 
   it('imports an Orca v3 bundle with CC lead and ACP worker, writing handoff only for the ACP worker', async () => {

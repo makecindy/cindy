@@ -1,6 +1,6 @@
 import { readBindingActionState } from '../lib/sessionBindingAction';
 
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -9,7 +9,6 @@ import { useCCSessions } from '@/hooks/useCCSessions';
 import { InteractionPromptSlot } from '@/components/interaction-portal';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
-import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   normalizeTaskArchiveConfirmation,
   useConfirmTaskArchive,
@@ -23,6 +22,7 @@ import {
   loadActiveBoundSchedules,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import * as sessionService from '@/lib/sessionService';
+import { sessionsStore } from '@/lib/sessionsStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { resolveDirectLocalSessionDefaults } from '../lib/directLocalSessionDefaults';
@@ -38,7 +38,7 @@ import {
   normalizeWorkingDir,
   projectIdentityKeyForSession,
 } from '../lib/projectGrouping';
-import { isOrcaLeadSession, isOrcaWorkerSession, isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isOrcaLeadSession, isOrcaWorkerSession, isArchivedOrcaWorkerSession, isTaskListSession } from '@/lib/orcaSessionIdentity';
 import { OrcaSplitView } from '../OrcaSplitView';
 import { useFileContent } from './hooks/useFileContent';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -76,7 +76,6 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   const navigate = useNavigate();
 
   const sessionsHook = useCCSessions({ includeArchived: 'all' });
-  const { confirmThree } = useConfirmDialog();
   const confirmTaskArchive = useConfirmTaskArchive();
   const fileBodyRef = useRef<FileBodyHandle>(null);
   const remoteMirrorSessions = useSyncExternalStore(
@@ -120,7 +119,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         projectIdentityKeyForSession(s) === currentProjectKey &&
         s.status === 'active' &&
         (CINDY_MAKE_ENABLED || !isCindyMakeSource(s.source)) &&
-        !isOrcaWorkerSession(s),
+        isTaskListSession(s),
     );
     return list.slice().sort((a, b) => {
       const aPinned = a.pinnedAt != null;
@@ -133,6 +132,13 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   }, [sessionsHook.sessions, browsableWorkdir, currentSession]);
 
   const selectedPath = searchParams.get('file');
+  const documentRouteSearch = searchParams.toString();
+  const createSessionNavigationOwner = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    createSessionNavigationOwner.current = Symbol();
+    return () => { createSessionNavigationOwner.current = null; };
+  }, [sessionId, browsableWorkdir, remoteHostId, deviceId, documentRouteSearch]);
+
   const { content, setLocal: setLocalContent } = useFileContent(browsableWorkdir, selectedPath, remoteHostId, deviceId);
   const rail = useChatRailResize();
   const railCollapse = useChatRailCollapsed();
@@ -163,7 +169,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     };
   }, [activeSessionIsOrcaLead, syncAgentIslandVisibleSession]);
 
-  const confirmSwitchAway = useConfirmSwitchAwayIfDirty();
+  const confirmSwitchAway = useConfirmSwitchAwayIfDirty(fileBodyRef);
 
   const handleActivate = useCallback(
     async (relPath: string) => {
@@ -193,20 +199,9 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   const handleBeforeCloseFile = useCallback(
     async (relPath: string): Promise<boolean> => {
       if (relPath !== selectedPath) return true;
-      const handle = fileBodyRef.current;
-      if (!handle || !handle.isDirty()) return true;
-      const choice = await confirmThree({
-        title: t('ccAgent.workdirBrowse.confirmSwitchAway.title'),
-        description: t('ccAgent.workdirBrowse.confirmSwitchAway.descriptionCloseTab', { path: relPath }),
-        confirmText: t('ccAgent.workdirBrowse.confirmSwitchAway.save'),
-        tertiaryText: t('ccAgent.workdirBrowse.confirmSwitchAway.tertiary'),
-        cancelText: t('ccAgent.workdirBrowse.confirmSwitchAway.cancel'),
-      });
-      if (choice === 'cancel') return false;
-      if (choice === 'tertiary') return true;
-      return await handle.save();
+      return confirmSwitchAway(relPath, null, 'close');
     },
-    [selectedPath, confirmThree, t],
+    [selectedPath, confirmSwitchAway],
   );
 
   const handleActivateSession = useCallback(
@@ -222,6 +217,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     if (!browsableWorkdir) return;
     if (deviceId) return;
     const owner = getDataOwnerGeneration();
+    const navigationOwner = createSessionNavigationOwner.current;
     try {
       const defaults = resolveDirectLocalSessionDefaults(agentKind, {
         remoteHostId: remoteHostId ?? null,
@@ -247,6 +243,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         remoteHostId: remoteHostId ?? null,
         workingDir: browsableWorkdir,
       });
+      if (!navigationOwner || navigationOwner !== createSessionNavigationOwner.current) return;
       const search = searchParams.toString();
       navigate(`/cc-agent/files/${newSession.id}${search ? `?${search}` : ''}`, { replace: true });
     } catch (err) {
@@ -318,7 +315,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
 
       makerChatStore.purgeSession(closingId);
       sessionsHook.patchLocal(closingId, { status: 'archived', pinnedAt: null });
-      void sessionsHook.refreshSessions();
+      sessionsStore.refreshInBackground('all', 'workdir-browse-archive');
 
       if (closingId === sessionId) {
         const search = searchParams.toString();

@@ -21,6 +21,7 @@ export const domesticImChannels = {
   'wechatBot:unbind': 'wechat',
   'wechatBot:set-companion': 'wechat',
   'wechatBot:reset-working-directory': 'wechat',
+  'wechatBot:set-working-directory': 'wechat',
   'wecomGroupNotification:get-state': 'wecom',
   'wecomGroupNotification:save-and-test': 'wecom',
   'wecomGroupNotification:test': 'wecom',
@@ -37,6 +38,7 @@ export interface DomesticWechatPorts {
   unbind(scope: DomesticImScope): Promise<void>;
   setCompanion(botId: string | null, allowReassign: boolean, scope: DomesticImScope): Promise<unknown>;
   resetWorkingDirectory(scope: DomesticImScope): unknown;
+  setWorkingDirectory(selected: string, scope: DomesticImScope): unknown;
 }
 export function createDomesticProviderCommands(
   platform: 'wecom' | 'dingtalk', host: IMHost,
@@ -59,11 +61,16 @@ export function createDomesticProviderCommands(
 }
 
 export interface DomesticImPorts {
-  wechat: DomesticWechatPorts;
+  wechat?: DomesticWechatPorts;
   wecom: ReturnType<typeof createDomesticProviderCommands>;
   dingtalk: ReturnType<typeof createDomesticProviderCommands>;
-  notifications: Pick<WecomGroupNotificationService, 'getState' | 'saveAndTest' | 'test' | 'clear' | 'setEnabled'>;
+  notifications?: Pick<WecomGroupNotificationService, 'getState' | 'saveAndTest' | 'test' | 'clear' | 'setEnabled'>;
   clearPersonalChannel(platform: DomesticPlatform, owner: string, assertCurrent: () => void): Promise<void>;
+}
+
+function required<T>(port: T | undefined): T {
+  if (!port) throw new Error('[UNSUPPORTED_CAPABILITY] Domestic IM service unavailable');
+  return port;
 }
 
 export async function runDomesticImOperation(
@@ -75,18 +82,18 @@ export async function runDomesticImOperation(
   let result: unknown;
   switch (channel) {
     case 'wechatBot:get-state':
-      result = ports.wechat.state();
+      result = required(ports.wechat).state();
       break;
     case 'wechatBot:authorize':
       if (!opener) throw new Error('[UNSUPPORTED_CAPABILITY] Requesting screen unavailable');
-      result = await ports.wechat.authorize(scope, url => { scope.assertCurrent(); return opener(url); });
+      result = await required(ports.wechat).authorize(scope, url => { scope.assertCurrent(); return opener(url); });
       break;
     case 'wechatBot:cancel-authorization':
-      ports.wechat.cancel(scope);
+      required(ports.wechat).cancel(scope);
       result = { ok: true };
       break;
     case 'wechatBot:unbind':
-      await ports.wechat.unbind(scope);
+      await required(ports.wechat).unbind(scope);
       result = { ok: true };
       break;
     case 'wechatBot:set-companion': {
@@ -94,39 +101,43 @@ export async function runDomesticImOperation(
       if (botId !== null && (typeof botId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(botId)))
         throw new Error('[INVALID_ARGUMENT] Invalid buddy');
       const allowReassign = !!options && typeof options === 'object' && 'allowReassign' in options && options.allowReassign === true;
-      result = await ports.wechat.setCompanion(botId, allowReassign, scope);
+      result = await required(ports.wechat).setCompanion(botId, allowReassign, scope);
       break;
     }
     case 'wechatBot:reset-working-directory':
-      result = ports.wechat.resetWorkingDirectory(scope);
+      result = required(ports.wechat).resetWorkingDirectory(scope);
+      break;
+    case 'wechatBot:set-working-directory':
+      if (typeof args[0] !== 'string' || !args[0] || args[0].length > 4096) throw new Error('[INVALID_ARGUMENT] WECHAT_WORKING_DIR_INVALID');
+      result = await required(ports.wechat).setWorkingDirectory(args[0], scope);
       break;
     case 'wecomGroupNotification:get-state':
-      result = ports.notifications.getState();
+      result = required(ports.notifications).getState();
       break;
     case 'wecomGroupNotification:save-and-test':
       if (typeof args[0] !== 'string') throw new TypeError('webhookUrl must be a string');
       if (typeof args[1] !== 'string') throw new Error('WECOM_GROUP_TEST_MESSAGE_INVALID');
-      result = await ports.notifications.saveAndTest(args[0], args[1], undefined, scope);
+      result = await required(ports.notifications).saveAndTest(args[0], args[1], undefined, scope);
       break;
     case 'wecomGroupNotification:test':
       if (typeof args[0] !== 'string') throw new Error('WECOM_GROUP_TEST_MESSAGE_INVALID');
-      await ports.notifications.test(args[0], undefined, scope);
+      await required(ports.notifications).test(args[0], undefined, scope);
       result = { ok: true };
       break;
     case 'wecomGroupNotification:set-enabled':
       if (typeof args[0] !== 'boolean') throw new TypeError('enabled must be a boolean');
-      result = ports.notifications.setEnabled(args[0], scope);
+      result = required(ports.notifications).setEnabled(args[0], scope);
       break;
     case 'wecomGroupNotification:clear':
-      result = ports.notifications.clear(scope);
+      result = required(ports.notifications).clear(scope);
       break;
     default:
       result = await ports[domesticImChannels[channel]](channel, args, scope);
   }
-  scope.assertCurrent();
   if (channel === 'wechatBot:unbind' || channel === 'dingtalkBot:clear' || channel === 'wecomBot:disconnect') {
-    await ports.clearPersonalChannel(scope.platform, scope.owner, scope.assertCurrent);
     scope.assertCurrent();
+    await ports.clearPersonalChannel(scope.platform, scope.owner, scope.assertCurrent);
   }
+  (scope.assertDelivery ?? scope.assertCurrent).call(scope);
   return result;
 }

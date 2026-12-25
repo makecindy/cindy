@@ -33,6 +33,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 
 const DEFAULT_LIMIT = 1000;
+const log = createLogger('sessionsStore');
 const startupPerfLog = createLogger('perf/startup');
 const initialFetchLogged = new Set<ListStatusFilter>();
 
@@ -41,6 +42,9 @@ let titleIndex: Map<string, string> | null = null;
 class SessionBucketCache extends Map<ListStatusFilter, Session[]> {
   override set(filter: ListStatusFilter, sessions: Session[]): this {
     titleIndex = null;
+    return super.set(filter, sessions);
+  }
+  setPreservingTitleIndex(filter: ListStatusFilter, sessions: Session[]): this {
     return super.set(filter, sessions);
   }
   override delete(filter: ListStatusFilter): boolean {
@@ -56,12 +60,85 @@ class SessionBucketCache extends Map<ListStatusFilter, Session[]> {
 const cache = new SessionBucketCache();
 interface FilterRequest {
   startedAt: number;
+  pinSummaryRevisionAtStart: number;
+  spendRevisionAtStart: number;
+  titleRevisionAtStart: number;
+  statusRevisionAtStart: number;
+  statusRowRevisionAtStart: number;
+  fromNotification: boolean;
   promise: Promise<void>;
   resolve: (replacement?: PromiseLike<void>) => void;
   reject: (reason: unknown) => void;
 }
 const inflight = new Map<ListStatusFilter, FilterRequest>();
+const hookSubscriberCounts = new Map<ListStatusFilter, number>();
+const hookManagedFilters = new Set<ListStatusFilter>();
+const lastNotificationRefreshCompletedAt = new Map<ListStatusFilter, number>();
+const consecutiveNotificationRefreshes = new Map<ListStatusFilter, number>();
+const trailingRefreshTimers = new Map<ListStatusFilter, ReturnType<typeof setTimeout>>();
+type WorkspacePatch = Partial<Pick<Session, 'workingDir' | 'projectDir' | 'workspaceKind'>>;
+const workspacePatchesByRequest = new WeakMap<FilterRequest, Map<string, WorkspacePatch>>();
+const createdSessionsByRequest = new WeakMap<FilterRequest, Map<string, Session>>();
 const hiddenSessionIds = new Set<string>();
+
+function recordWorkspacePatch(id: string, patch: WorkspacePatch): void {
+  const { workingDir, projectDir, workspaceKind } = patch;
+  if (workingDir === undefined && projectDir === undefined && workspaceKind === undefined) return;
+  for (const request of inflight.values()) {
+    let pending = workspacePatchesByRequest.get(request);
+    if (!pending) {
+      pending = new Map();
+      workspacePatchesByRequest.set(request, pending);
+    }
+    pending.set(id, {
+      ...pending.get(id),
+      ...(workingDir !== undefined ? { workingDir } : {}),
+      ...(projectDir !== undefined ? { projectDir } : {}),
+      ...(workspaceKind !== undefined ? { workspaceKind } : {}),
+    });
+  }
+}
+
+function applyPendingWorkspacePatches(rows: Session[], request: FilterRequest): Session[] {
+  const pending = workspacePatchesByRequest.get(request);
+  if (!pending) return rows;
+  return rows.map((row) => {
+    const patch = pending.get(row.id);
+    return patch ? mergeSession(row, patch) : row;
+  });
+}
+
+function recordCreatedSession(session: Session): void {
+  for (const [filter, request] of inflight) {
+    if (filter === 'archived') continue;
+    const created = createdSessionsByRequest.get(request) ?? new Map<string, Session>();
+    created.set(session.id, session);
+    createdSessionsByRequest.set(request, created);
+  }
+}
+
+function patchCreatedSession(id: string, patch: Partial<Session>): void {
+  for (const request of inflight.values()) {
+    const created = createdSessionsByRequest.get(request);
+    const session = created?.get(id);
+    if (session) created?.set(id, mergeSession(session, patch));
+  }
+}
+
+function restoreCreatedSessions(
+  rows: Session[],
+  request: FilterRequest,
+  filter: ListStatusFilter,
+): Session[] {
+  const created = createdSessionsByRequest.get(request);
+  if (!created?.size) return rows;
+  const listed = new Set(rows.map((row) => row.id));
+  const missing = [...created.values()]
+    .reverse()
+    .map((session) => sessionsStore.findById(session.id) ?? applyAutoTitlePreviews([session])[0])
+    .filter((session) => !listed.has(session.id) && belongsInFilter(session.status, filter));
+  return missing.length ? [...missing, ...rows] : rows;
+}
 
 function withoutHiddenSessions(list: Session[]): Session[] {
   if (hiddenSessionIds.size === 0) return list;
@@ -253,12 +330,148 @@ function clearPendingStatusTransition(
 }
 
 const NOTIFICATION_REFRESH_COALESCE_MAX_AGE_MS = 2_000;
+const NOTIFICATION_REFRESH_COOLDOWN_MS = 400;
 
 const trailingFilterRefreshes = new Map<ListStatusFilter, (() => boolean) | undefined>();
+
+function cancelTrailingRefreshTimer(filter: ListStatusFilter): void {
+  const timer = trailingRefreshTimers.get(filter);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    trailingRefreshTimers.delete(filter);
+  }
+}
+
+function clearAllTrailingRefreshTimers(): void {
+  for (const timer of trailingRefreshTimers.values()) {
+    clearTimeout(timer);
+  }
+  trailingRefreshTimers.clear();
+}
+
+function isUnobservedHookBucket(filter: ListStatusFilter): boolean {
+  return hookManagedFilters.has(filter) && (hookSubscriberCounts.get(filter) ?? 0) === 0;
+}
+
+function evictUnobservedHookBucket(filter: ListStatusFilter): boolean {
+  if (!isUnobservedHookBucket(filter) || inflight.has(filter)) return false;
+  cancelTrailingRefreshTimer(filter);
+  trailingFilterRefreshes.delete(filter);
+  lastNotificationRefreshCompletedAt.delete(filter);
+  consecutiveNotificationRefreshes.delete(filter);
+  cache.delete(filter);
+  return true;
+}
 
 function markTrailingFilterRefresh(filter: ListStatusFilter, isCurrent?: () => boolean): void {
   const keepUnconditional = trailingFilterRefreshes.has(filter) && !trailingFilterRefreshes.get(filter);
   trailingFilterRefreshes.set(filter, keepUnconditional ? undefined : isCurrent);
+}
+
+function doesPatchChangeSession(prev: Session, patch: Partial<Session>): boolean {
+  const prevRec = prev as unknown as Record<string, unknown>;
+  const patchRec = patch as unknown as Record<string, unknown>;
+  for (const key in patchRec) {
+    if (!Object.prototype.hasOwnProperty.call(patchRec, key)) continue;
+    const nextVal = patchRec[key];
+    if (key === '_count' && nextVal && typeof nextVal === 'object') {
+      const prevCount = prev._count as Record<string, unknown> | undefined;
+      const nextCount = nextVal as Record<string, unknown>;
+      if (!prevCount) return true;
+      for (const countKey in nextCount) {
+        if (!Object.prototype.hasOwnProperty.call(nextCount, countKey)) continue;
+        if (!Object.is(prevCount[countKey], nextCount[countKey])) return true;
+      }
+      continue;
+    }
+    if (key === 'totalMoney') {
+      if (!sameMoney(prev.totalMoney, nextVal as Session['totalMoney'])) return true;
+      continue;
+    }
+    if (!Object.is(prevRec[key], nextVal)) return true;
+  }
+  return false;
+}
+
+const MAX_SESSION_STATUS_OVERRIDES = 256;
+
+function capSessionStatusOverrides(): void {
+  if (sessionStatusOverrides.size <= MAX_SESSION_STATUS_OVERRIDES) return;
+  for (const id of sessionStatusOverrides.keys()) {
+    if (sessionStatusOverrides.size <= MAX_SESSION_STATUS_OVERRIDES) break;
+    if (pendingStatusTransitions.has(id)) continue;
+    sessionStatusOverrides.delete(id);
+  }
+}
+
+function pruneConvergedStatusOverrides(
+  filter: ListStatusFilter,
+  rawFetched: readonly Session[],
+  revisions: FetchStartRevisions,
+): void {
+  if (sessionStatusOverrides.size === 0) return;
+  let minStatusRev = revisions.statusRevisionAtStart;
+  let minStatusRowRev = revisions.statusRowRevisionAtStart;
+  for (const request of inflight.values()) {
+    if (request.statusRevisionAtStart < minStatusRev) minStatusRev = request.statusRevisionAtStart;
+    if (request.statusRowRevisionAtStart < minStatusRowRev) minStatusRowRev = request.statusRowRevisionAtStart;
+  }
+  let fetchedById: Map<string, Session> | null = null;
+  for (const [id, override] of sessionStatusOverrides) {
+    if (pendingStatusTransitions.has(id)) continue;
+    if (override.revision > minStatusRev || override.rowRevision > minStatusRowRev) continue;
+    const expectedStatus = override.patch.status;
+    if (!expectedStatus) continue;
+    if (!fetchedById) {
+      fetchedById = new Map<string, Session>();
+      for (let i = 0; i < rawFetched.length; i += 1) {
+        const row = rawFetched[i];
+        fetchedById.set(row.id, row);
+      }
+    }
+    const fetchedRow = fetchedById.get(id);
+    if (expectedStatus === 'deleted') {
+      if (!fetchedRow) sessionStatusOverrides.delete(id);
+    } else if (belongsInFilter(expectedStatus, filter) && fetchedRow?.status === expectedStatus) {
+      sessionStatusOverrides.delete(id);
+    }
+  }
+}
+
+function pruneSettledOverrides(): void {
+  capSessionStatusOverrides();
+  let minTitleRev = sessionTitleRevision;
+  let minSpendRev = sessionSpendRevision;
+  let minPinSummaryRev = sessionPinSummaryRevision;
+  for (const request of inflight.values()) {
+    if (request.titleRevisionAtStart < minTitleRev) minTitleRev = request.titleRevisionAtStart;
+    if (request.spendRevisionAtStart < minSpendRev) minSpendRev = request.spendRevisionAtStart;
+    if (request.pinSummaryRevisionAtStart < minPinSummaryRev) minPinSummaryRev = request.pinSummaryRevisionAtStart;
+  }
+  for (const pending of pendingStatusTransitions.values()) {
+    if (pending.titleRevisionAtStart < minTitleRev) minTitleRev = pending.titleRevisionAtStart;
+    if (pending.spendRevisionAtStart < minSpendRev) minSpendRev = pending.spendRevisionAtStart;
+  }
+  if (sessionTitleOverrides.size > 0) {
+    for (const [id, override] of sessionTitleOverrides) {
+      if (override.revision <= minTitleRev) sessionTitleOverrides.delete(id);
+    }
+  }
+  if (sessionSpendOverrides.size > 0) {
+    for (const [id, override] of sessionSpendOverrides) {
+      if (override.revision <= minSpendRev) sessionSpendOverrides.delete(id);
+    }
+  }
+  if (sessionPinSummaryOverrides.size > 0) {
+    for (const [id, override] of sessionPinSummaryOverrides) {
+      if (sessionStatusOverrides.has(id)) continue;
+      const pinnedSettled = !override.pinnedAt || override.pinnedAt.revision <= minPinSummaryRev;
+      const summarySettled = !override.summary || override.summary.revision <= minPinSummaryRev;
+      if (pinnedSettled && summarySettled) {
+        sessionPinSummaryOverrides.delete(id);
+      }
+    }
+  }
 }
 
 function belongsInFilter(status: Session['status'], filter: ListStatusFilter): boolean {
@@ -363,7 +576,14 @@ function applySessionStatusOverrides(
   afterRowRevision: number,
   afterPinSummaryRevision: number,
 ): Session[] {
-  if (sessionStatusOverrides.size === 0) return list;
+  if (
+    sessionStatusOverrides.size === 0 ||
+    (sessionStatusRevision <= afterRevision &&
+      sessionStatusRowRevision <= afterRowRevision &&
+      pendingStatusTransitions.size === 0)
+  ) {
+    return list;
+  }
   let next = list;
   let changed = false;
   for (const [sessionId, override] of sessionStatusOverrides) {
@@ -410,7 +630,7 @@ function applySessionStatusOverrides(
 }
 
 function applySessionTitleOverrides(list: Session[], afterRevision: number): Session[] {
-  if (sessionTitleOverrides.size === 0) return list;
+  if (sessionTitleOverrides.size === 0 || sessionTitleRevision <= afterRevision) return list;
   let changed = false;
   const next = list.map((session) => {
     const override = sessionTitleOverrides.get(session.id);
@@ -423,7 +643,7 @@ function applySessionTitleOverrides(list: Session[], afterRevision: number): Ses
 }
 
 function applySessionPinSummaryOverrides(list: Session[], afterRevision: number): Session[] {
-  if (sessionPinSummaryOverrides.size === 0) return list;
+  if (sessionPinSummaryOverrides.size === 0 || sessionPinSummaryRevision <= afterRevision) return list;
   let changed = false;
   const next = list.map((session) => {
     const override = sessionPinSummaryOverrides.get(session.id);
@@ -451,6 +671,7 @@ function applySessionPinSummaryOverrides(list: Session[], afterRevision: number)
 }
 
 function applySessionSpendOverrides(list: Session[], afterRevision: number): Session[] {
+  if (sessionSpendOverrides.size === 0 || sessionSpendRevision <= afterRevision) return list;
   let changed = false;
   const next = list.map((session) => {
     const override = sessionSpendOverrides.get(session.id);
@@ -481,25 +702,44 @@ function applyOptimisticTitle(id: string, title: string): void {
     const idx = list.findIndex((s) => s.id === id);
     if (idx === -1) continue;
     if (list[idx].title === title) continue;
-    cache.set(filter, [
-      ...list.slice(0, idx),
-      mergeSession(list[idx], { title }),
-      ...list.slice(idx + 1),
-    ]);
+    const next = list.slice();
+    next[idx] = mergeSession(list[idx], { title });
+    cache.set(filter, next);
     touched = true;
   }
   if (touched) notify();
 }
 
+interface FetchStartRevisions {
+  pinSummaryRevisionAtStart: number;
+  spendRevisionAtStart: number;
+  titleRevisionAtStart: number;
+  statusRevisionAtStart: number;
+  statusRowRevisionAtStart: number;
+}
+
+function captureFetchStartRevisions(): FetchStartRevisions {
+  return {
+    pinSummaryRevisionAtStart: sessionPinSummaryRevision,
+    spendRevisionAtStart: sessionSpendRevision,
+    titleRevisionAtStart: sessionTitleRevision,
+    statusRevisionAtStart: sessionStatusRevision,
+    statusRowRevisionAtStart: sessionStatusRowRevision,
+  };
+}
+
 async function fetchFilter(
   filter: ListStatusFilter,
+  revisions: FetchStartRevisions,
   opts?: { fresh?: boolean },
-): Promise<Session[]> {
-  const pinSummaryRevisionAtStart = sessionPinSummaryRevision;
-  const spendRevisionAtStart = sessionSpendRevision;
-  const titleRevisionAtStart = sessionTitleRevision;
-  const statusRevisionAtStart = sessionStatusRevision;
-  const statusRowRevisionAtStart = sessionStatusRowRevision;
+): Promise<{ raw: Session[]; result: Session[] }> {
+  const {
+    pinSummaryRevisionAtStart,
+    spendRevisionAtStart,
+    titleRevisionAtStart,
+    statusRevisionAtStart,
+    statusRowRevisionAtStart,
+  } = revisions;
   const startedAt = performance.now();
   const sessions = await sessionService.list(
     DEFAULT_LIMIT,
@@ -536,27 +776,103 @@ async function fetchFilter(
     initialFetchLogged.add(filter);
     startupPerfLog.info(fields);
   }
-  return result;
+  return { raw: sessions, result };
 }
 
-function runFilterBackfill(filter: ListStatusFilter, isCurrent?: () => boolean): void {
-  void sessionsStore.ensureByFilter(filter, { fresh: true, isCurrent }).catch(() => {
+function logBackgroundRefreshFailure(
+  context: string,
+  error: unknown,
+  filter?: ListStatusFilter,
+  isCurrent?: () => boolean,
+): void {
+  if (isCurrent && !isCurrent()) return;
+  log.error(
+    'background session list refresh failed',
+    filter ? { filter, context } : { context },
+    error,
+  );
+}
+
+function runFilterBackfill(
+  filter: ListStatusFilter,
+  isCurrent?: () => boolean,
+  fromNotification = false,
+): Promise<void> | undefined {
+  if (evictUnobservedHookBucket(filter)) return undefined;
+  cancelTrailingRefreshTimer(filter);
+  const backfill = sessionsStore.ensureByFilter(filter, {
+    fresh: true,
+    isCurrent,
+    fromNotification,
+    backfill: true,
   });
+  void backfill.catch(() => undefined);
+  return backfill;
+}
+
+function scheduleTrailingFilterRefresh(
+  filter: ListStatusFilter,
+  delayMs: number,
+  isCurrent?: () => boolean,
+): void {
+  markTrailingFilterRefresh(filter, isCurrent);
+  if (trailingRefreshTimers.has(filter)) return;
+  const timer = setTimeout(() => {
+    trailingRefreshTimers.delete(filter);
+    if (!trailingFilterRefreshes.has(filter)) return;
+    if (inflight.has(filter)) return;
+    const queuedIsCurrent = trailingFilterRefreshes.get(filter);
+    trailingFilterRefreshes.delete(filter);
+    if (queuedIsCurrent && !queuedIsCurrent()) return;
+    consecutiveNotificationRefreshes.set(filter, 1);
+    void runFilterBackfill(filter, queuedIsCurrent, true);
+  }, delayMs);
+  trailingRefreshTimers.set(filter, timer);
 }
 
 function requestFilterBackfill(filter: ListStatusFilter, isCurrent?: () => boolean): void {
+  if (evictUnobservedHookBucket(filter)) return;
   if (inflight.has(filter)) {
     markTrailingFilterRefresh(filter, isCurrent);
     return;
   }
-  runFilterBackfill(filter, isCurrent);
+  void runFilterBackfill(filter, isCurrent, false);
 }
 
-function runTrailingFilterBackfill(filter: ListStatusFilter): void {
-  if (!trailingFilterRefreshes.has(filter)) return;
+function runTrailingFilterBackfill(
+  filter: ListStatusFilter,
+  fromNotification: boolean,
+): Promise<void> | undefined {
+  if (!trailingFilterRefreshes.has(filter)) return undefined;
+  if (evictUnobservedHookBucket(filter)) return undefined;
   const isCurrent = trailingFilterRefreshes.get(filter);
+  if (isCurrent && !isCurrent()) {
+    trailingFilterRefreshes.delete(filter);
+    return undefined;
+  }
+  const consecutive = consecutiveNotificationRefreshes.get(filter) ?? 0;
+  if (fromNotification && cache.has(filter) && consecutive >= 2) {
+    scheduleTrailingFilterRefresh(filter, NOTIFICATION_REFRESH_COOLDOWN_MS, isCurrent);
+    return undefined;
+  }
   trailingFilterRefreshes.delete(filter);
-  runFilterBackfill(filter, isCurrent);
+  if (fromNotification) {
+    consecutiveNotificationRefreshes.set(filter, consecutive + 1);
+  }
+  return runFilterBackfill(filter, isCurrent, fromNotification);
+}
+
+async function followBackfill(
+  filter: ListStatusFilter,
+  backfill: Promise<void>,
+  firstError: unknown,
+  isCurrent?: () => boolean,
+): Promise<void> {
+  await backfill;
+  if (cache.has(filter) || (isCurrent && !isCurrent())) return;
+  const next = inflight.get(filter);
+  if (!next) throw firstError;
+  await followBackfill(filter, next.promise, firstError, isCurrent);
 }
 
 function recordSessionPinSummaryOverrides(
@@ -580,12 +896,14 @@ function recordStatusOverride(
   session: Session | null,
 ): void {
   sessionStatusRevision += 1;
+  sessionStatusOverrides.delete(sessionId);
   sessionStatusOverrides.set(sessionId, {
     revision: sessionStatusRevision,
     rowRevision: sessionStatusRowRevision,
     patch: { ...patch },
     session: patch.status === 'deleted' ? null : session,
   });
+  capSessionStatusOverrides();
 }
 
 function mergeAuthoritativePatchIntoStatusOverride(
@@ -684,6 +1002,16 @@ export const sessionsStore = {
     };
   },
 
+  retainFilter(filter: ListStatusFilter): () => void {
+    hookManagedFilters.add(filter);
+    hookSubscriberCounts.set(filter, (hookSubscriberCounts.get(filter) ?? 0) + 1);
+    return () => {
+      const next = (hookSubscriberCounts.get(filter) ?? 1) - 1;
+      if (next <= 0) hookSubscriberCounts.delete(filter);
+      else hookSubscriberCounts.set(filter, next);
+    };
+  },
+
   isAtLimit(filter: ListStatusFilter): boolean {
     return (cache.get(filter)?.length ?? 0) >= DEFAULT_LIMIT;
   },
@@ -722,7 +1050,15 @@ export const sessionsStore = {
     return null;
   },
 
-  async ensureByFilter(filter: ListStatusFilter, opts?: { fresh?: boolean; isCurrent?: () => boolean }): Promise<void> {
+  async ensureByFilter(
+    filter: ListStatusFilter,
+    opts?: {
+      fresh?: boolean;
+      isCurrent?: () => boolean;
+      fromNotification?: boolean;
+      backfill?: boolean;
+    },
+  ): Promise<void> {
     if (!opts?.fresh && cache.has(filter)) return;
     let pending = inflight.get(filter);
     if (!pending) {
@@ -732,12 +1068,23 @@ export const sessionsStore = {
         resolve = onResolve;
         reject = onReject;
       });
-      const request = { startedAt: Date.now(), promise, resolve, reject };
+      const revisions = captureFetchStartRevisions();
+      const fromNotification = opts?.fromNotification === true;
+      const request: FilterRequest = {
+        startedAt: Date.now(),
+        ...revisions,
+        fromNotification,
+        promise,
+        resolve,
+        reject,
+      };
       pending = request;
       inflight.set(filter, request);
-      void fetchFilter(filter, opts)
-        .then((fetched) => {
-          const data = withoutHiddenSessions(fetched);
+      void fetchFilter(filter, revisions, opts)
+        .then(({ raw, result: fetched }) => {
+          const data = withoutHiddenSessions(
+            restoreCreatedSessions(applyPendingWorkspacePatches(fetched, request), request, filter),
+          );
           if (inflight.get(filter) === request) {
             const current = !opts?.isCurrent || opts.isCurrent();
             let changed = false;
@@ -747,31 +1094,80 @@ export const sessionsStore = {
               if (changed) cache.set(filter, reconciled.sessions);
             }
             inflight.delete(filter);
+            if (fromNotification) {
+              lastNotificationRefreshCompletedAt.set(filter, Date.now());
+            }
+            if (current) {
+              pruneConvergedStatusOverrides(filter, raw, revisions);
+            }
+            pruneSettledOverrides();
             if (current && changed) notify();
-            runTrailingFilterBackfill(filter);
+            void runTrailingFilterBackfill(filter, fromNotification);
           }
           request.resolve();
         })
         .catch((e) => {
+          let backfill: Promise<void> | undefined;
           if (inflight.get(filter) === request) {
             inflight.delete(filter);
-            runTrailingFilterBackfill(filter);
+            if (fromNotification) {
+              lastNotificationRefreshCompletedAt.set(filter, Date.now());
+            }
+            pruneSettledOverrides();
+            backfill = runTrailingFilterBackfill(filter, fromNotification);
+            if (!backfill && opts?.backfill) {
+              logBackgroundRefreshFailure(
+                fromNotification ? 'change-notification' : 'backfill',
+                e,
+                filter,
+                opts.isCurrent,
+              );
+            }
           }
-          request.reject(e);
+          if (!backfill) {
+            request.reject(e);
+            return;
+          }
+          logBackgroundRefreshFailure('retrying-with-backfill', e, filter, opts?.isCurrent);
+          request.resolve(followBackfill(filter, backfill, e, opts?.isCurrent));
         });
     }
     await pending.promise;
   },
 
-  async forceRefresh(filter: ListStatusFilter, isCurrent?: () => boolean): Promise<Session[]> {
+  async forceRefresh(
+    filter: ListStatusFilter,
+    isCurrent?: () => boolean,
+    opts?: { fromNotification?: boolean },
+  ): Promise<Session[]> {
     if (!isCurrent) cache.delete(filter);
+    cancelTrailingRefreshTimer(filter);
     const previous = inflight.get(filter);
     inflight.delete(filter);
     trailingFilterRefreshes.delete(filter);
-    const replacement = this.ensureByFilter(filter, { fresh: true, isCurrent });
+    const fromNotification = opts?.fromNotification === true;
+    if (fromNotification) {
+      consecutiveNotificationRefreshes.set(filter, 1);
+    } else {
+      consecutiveNotificationRefreshes.delete(filter);
+    }
+    const replacement = this.ensureByFilter(filter, { fresh: true, isCurrent, fromNotification });
     previous?.resolve(replacement);
     await replacement;
     return cache.get(filter) ?? [];
+  },
+
+  refreshInBackground(
+    filter: ListStatusFilter,
+    context: string,
+    isCurrent?: () => boolean,
+  ): void {
+    const owner = getDataOwnerGeneration();
+    const keepCurrent = () =>
+      isDataOwnerIdCurrent(owner) && (!isCurrent || isCurrent());
+    void this.forceRefresh(filter, keepCurrent).catch((error: unknown) => {
+      logBackgroundRefreshFailure(context, error, filter, keepCurrent);
+    });
   },
 
   async forceRefreshAll(
@@ -779,9 +1175,12 @@ export const sessionsStore = {
     options?: { exclude?: readonly ListStatusFilter[] },
   ): Promise<void> {
     const exclude = options?.exclude?.length ? new Set(options.exclude) : null;
-    const filters = Array.from(new Set([...cache.keys(), ...inflight.keys()])).filter(
-      (f) => !exclude?.has(f),
-    );
+    const filters: ListStatusFilter[] = [];
+    for (const filter of new Set([...cache.keys(), ...inflight.keys()])) {
+      if (exclude?.has(filter)) continue;
+      if (evictUnobservedHookBucket(filter)) continue;
+      filters.push(filter);
+    }
     if (filters.length === 0) return;
     await Promise.all(filters.map((f) => this.forceRefresh(f, isCurrent)));
   },
@@ -794,12 +1193,28 @@ export const sessionsStore = {
     const exclude = options?.exclude?.length ? new Set(options.exclude) : null;
     for (const filter of new Set([...cache.keys(), ...inflight.keys()])) {
       if (exclude?.has(filter)) continue;
+      if (evictUnobservedHookBucket(filter)) continue;
       const pending = inflight.get(filter);
       if (pending && now - pending.startedAt < NOTIFICATION_REFRESH_COALESCE_MAX_AGE_MS) {
         markTrailingFilterRefresh(filter, isCurrent);
         continue;
       }
-      void this.forceRefresh(filter, isCurrent).catch(() => {
+      if (!pending) {
+        const lastCompletedAt = lastNotificationRefreshCompletedAt.get(filter);
+        if (lastCompletedAt !== undefined) {
+          const elapsed = now - lastCompletedAt;
+          if (elapsed >= 0 && elapsed < NOTIFICATION_REFRESH_COOLDOWN_MS) {
+            scheduleTrailingFilterRefresh(
+              filter,
+              NOTIFICATION_REFRESH_COOLDOWN_MS - elapsed,
+              isCurrent,
+            );
+            continue;
+          }
+        }
+      }
+      void this.forceRefresh(filter, isCurrent, { fromNotification: true }).catch((error: unknown) => {
+        logBackgroundRefreshFailure('change-notification', error, filter, isCurrent);
       });
     }
   },
@@ -927,6 +1342,7 @@ export const sessionsStore = {
     if (pending.tokens.size === 0) {
       requestPendingStatusVacancyBackfills(pending, persisted.status);
     }
+    pruneSettledOverrides();
     return true;
   },
 
@@ -940,6 +1356,7 @@ export const sessionsStore = {
         restorePendingStatusEvictions(pending, latestOverride.patch.status);
         requestPendingStatusVacancyBackfills(pending, latestOverride.patch.status);
       }
+      pruneSettledOverrides();
       return false;
     }
     if (pending.tokens.size > 0) return true;
@@ -950,6 +1367,7 @@ export const sessionsStore = {
         latestOverride.patch.status === pending.optimisticStatus)
     ) {
       requestPendingStatusVacancyBackfills(pending, pending.optimisticStatus);
+      pruneSettledOverrides();
       return true;
     }
     if (pending.sourceSession) {
@@ -977,6 +1395,7 @@ export const sessionsStore = {
       pending,
       pending.rollbackPatch.status ?? pending.sourceSession?.status ?? 'active',
     );
+    pruneSettledOverrides();
     return true;
   },
 
@@ -995,29 +1414,53 @@ export const sessionsStore = {
       }
       if (removed) notify();
       patchSubs.forEach((fn) => fn(id, patch, row ? mergeSession(row, patch) : null));
-      if (removed) void this.forceRefreshAll().catch(() => undefined);
+      if (removed) {
+        const owner = getDataOwnerGeneration();
+        const keepCurrent = () => isDataOwnerIdCurrent(owner);
+        void this.forceRefreshAll(keepCurrent).catch((error: unknown) => {
+          logBackgroundRefreshFailure('hide-session', error, undefined, keepCurrent);
+        });
+      }
       return;
     }
     if (patch.hiddenAt === null) hiddenSessionIds.delete(id);
+    recordWorkspacePatch(id, patch);
+    patchCreatedSession(id, patch);
     const pendingBeforePatch =
       patch.status !== undefined ? pendingStatusTransitions.get(id) : undefined;
     const sourceSession = patch.status !== undefined ? this.findById(id) : null;
     const migratedSession = sourceSession ? mergeSession(sourceSession, patch) : null;
     const needsTargetBackfill = statusPatchNeedsTargetBackfill(patch);
+    const shouldTrackOverrides = inflight.size > 0 || pendingStatusTransitions.size > 0;
     if (patch.status !== undefined) {
       recordStatusOverride(id, patch, migratedSession);
-    } else {
+    } else if (shouldTrackOverrides || sessionStatusOverrides.has(id)) {
       mergeAuthoritativePatchIntoStatusOverride(id, patch);
     }
-    if (patch.pinnedAt !== undefined || patch.summary !== undefined) {
+    if (
+      (shouldTrackOverrides || sessionStatusOverrides.has(id)) &&
+      (patch.pinnedAt !== undefined || patch.summary !== undefined)
+    ) {
       recordSessionPinSummaryOverrides(id, patch);
+    }
+    if (shouldTrackOverrides) {
+      if (typeof patch.title === 'string') {
+        sessionTitleRevision += 1;
+        sessionTitleOverrides.set(id, { revision: sessionTitleRevision, title: patch.title });
+      }
+      if (patch.totalCostUsd !== undefined || patch.totalMoney !== undefined) {
+        sessionSpendRevision += 1;
+        const prev = sessionSpendOverrides.get(id);
+        sessionSpendOverrides.set(id, {
+          revision: sessionSpendRevision,
+          totalCostUsdIsApproximate: patch.totalCostUsdIsApproximate ?? prev?.totalCostUsdIsApproximate,
+          totalCostUsd: patch.totalCostUsd ?? prev?.totalCostUsd,
+          totalMoney: patch.totalMoney ?? prev?.totalMoney,
+        });
+      }
     }
     if (typeof patch.title === 'string') {
       autoTitlePreviews.delete(id);
-    }
-    if (typeof patch.title === 'string') {
-      sessionTitleRevision += 1;
-      sessionTitleOverrides.set(id, { revision: sessionTitleRevision, title: patch.title });
     }
     if (patch.status === 'deleted') {
       autoTitlePreviews.delete(id);
@@ -1025,27 +1468,19 @@ export const sessionsStore = {
       sessionSpendOverrides.delete(id);
       sessionPinSummaryOverrides.delete(id);
     }
-    if (patch.totalCostUsd !== undefined || patch.totalMoney !== undefined) {
-      sessionSpendRevision += 1;
-      const prev = sessionSpendOverrides.get(id);
-      sessionSpendOverrides.set(id, {
-        revision: sessionSpendRevision,
-        totalCostUsdIsApproximate: patch.totalCostUsdIsApproximate ?? prev?.totalCostUsdIsApproximate,
-        totalCostUsd: patch.totalCostUsd ?? prev?.totalCostUsd,
-        totalMoney: patch.totalMoney ?? prev?.totalMoney,
-      });
-    }
     let touched = false;
     const toBackfill = new Set<ListStatusFilter>();
+    const preserveTitleIndex = patch.title === undefined;
     if (patch.status === undefined) {
       for (const [filter, list] of cache) {
         const idx = list.findIndex((session) => session.id === id);
         if (idx === -1) continue;
-        cache.set(filter, [
-          ...list.slice(0, idx),
-          mergeSession(list[idx], patch),
-          ...list.slice(idx + 1),
-        ]);
+        const prev = list[idx];
+        if (!doesPatchChangeSession(prev, patch)) continue;
+        const next = list.slice();
+        next[idx] = mergeSession(prev, patch);
+        if (preserveTitleIndex) cache.setPreservingTitleIndex(filter, next);
+        else cache.set(filter, next);
         touched = true;
       }
     } else {
@@ -1070,13 +1505,15 @@ export const sessionsStore = {
           continue;
         }
         if (idx !== -1) {
-          const merged = mergeSession(list[idx], patch);
-          cache.set(
-            filter,
-            needsTargetBackfill
-              ? [...list.slice(0, idx), merged, ...list.slice(idx + 1)]
-              : upsertSessionByUpdatedAt(list, merged),
-          );
+          const prev = list[idx];
+          const merged = mergeSession(prev, patch);
+          if (needsTargetBackfill) {
+            const next = list.slice();
+            next[idx] = merged;
+            cache.set(filter, next);
+          } else {
+            cache.set(filter, upsertSessionByUpdatedAt(list, merged));
+          }
           touched = true;
           continue;
         }
@@ -1100,6 +1537,7 @@ export const sessionsStore = {
       clearPendingStatusTransition(id, pendingBeforePatch);
       restorePendingStatusEvictions(pendingBeforePatch, patch.status);
       requestPendingStatusVacancyBackfills(pendingBeforePatch, patch.status);
+      pruneSettledOverrides();
     }
     if (pendingStatusTransitions.has(id)) return;
     for (const filter of toBackfill) {
@@ -1111,6 +1549,7 @@ export const sessionsStore = {
     if (!session?.id) return;
     if (!isOrdinaryTaskListSession(session)) return;
     if (hiddenSessionIds.has(session.id)) return;
+    recordCreatedSession(session);
     const [withPreview] = applyAutoTitlePreviews([session]);
     let touched = false;
     for (const [k, list] of cache) {
@@ -1128,6 +1567,7 @@ export const sessionsStore = {
     sessionSpendOverrides.delete(id);
     sessionPinSummaryOverrides.delete(id);
     sessionStatusOverrides.delete(id);
+    for (const request of inflight.values()) createdSessionsByRequest.get(request)?.delete(id);
     let touched = false;
     for (const [filter, list] of cache) {
       const next = list.filter((item) => item.id !== id);
@@ -1143,6 +1583,11 @@ export const sessionsStore = {
     previewLists = new WeakMap();
     cache.clear();
     inflight.clear();
+    clearAllTrailingRefreshTimers();
+    lastNotificationRefreshCompletedAt.clear();
+    consecutiveNotificationRefreshes.clear();
+    hookSubscriberCounts.clear();
+    hookManagedFilters.clear();
     sessionSpendOverrides.clear();
     autoTitlePreviews.clear();
     sessionTitleOverrides.clear();
@@ -1161,6 +1606,16 @@ export const sessionsStore = {
   },
 };
 
+export const __sessionsStoreTesting = {
+  getOverrideCounts: () => ({
+    status: sessionStatusOverrides.size,
+    title: sessionTitleOverrides.size,
+    spend: sessionSpendOverrides.size,
+    pinSummary: sessionPinSummaryOverrides.size,
+  }),
+  getCooldownMs: () => NOTIFICATION_REFRESH_COOLDOWN_MS,
+};
+
 function refreshAfterNotification(options?: { exclude?: readonly ListStatusFilter[] }): void {
   const owner = getDataOwnerGeneration();
   sessionsStore.refreshAllAfterChange(() => isDataOwnerIdCurrent(owner), options);
@@ -1168,7 +1623,9 @@ function refreshAfterNotification(options?: { exclude?: readonly ListStatusFilte
 
 function supersedeAfterDirectoryChange(): void {
   const owner = getDataOwnerGeneration();
-  void sessionsStore.forceRefreshAll(() => isDataOwnerIdCurrent(owner)).catch(() => {
+  const isCurrent = () => isDataOwnerIdCurrent(owner);
+  void sessionsStore.forceRefreshAll(isCurrent).catch((error: unknown) => {
+    logBackgroundRefreshFailure('task-tags-changed', error, undefined, isCurrent);
   });
 }
 

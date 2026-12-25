@@ -16,6 +16,7 @@ import { createRemoteAgentHandle } from '../../controller/proxyHandle';
 import type { RemoteAgentRunClient } from '../../controller/runClient';
 import { RemoteExecutor } from '../executor';
 import { ExecutorGate } from '../gate';
+import { resolveExecutorShell } from '../shell';
 import { ExecutorWorkspace } from '../workspace';
 
 let root: string;
@@ -70,6 +71,102 @@ describe('remote provider file paths', () => {
       expect(fs.readFileSync(path.join(workingDir, 'mapped.txt'), 'utf8')).toBe('mapped');
     } finally {
       await mappedExecutor.close();
+      await executor.close();
+    }
+  });
+
+  it('rejects URL-encoded virtual workspace paths and unmapped virtual-root paths without writing', async () => {
+    const { workingDir, workspace, executor } = setup();
+    const encodedShadow = SHADOW.replace('Application Support', 'Application%20Support');
+    const previousRoot = '/Users/agent/Library/Application Support/Cindy/remote-agent/workspaces/0123456789abcdef/prev/fs';
+    workspace.setVirtualRoot(VIRTUAL_ROOT, [previousRoot]);
+    try {
+      const encodedWrite = await executor.callTool('Write', {
+        file_path: `${encodedShadow}/readme.txt`,
+        content: 'must not write',
+      });
+      expect(encodedWrite.isError).toBe(true);
+      expect(readBack(encodedWrite)).toContain('URL-encode');
+      expect(fs.existsSync(path.join(workingDir, 'readme.txt'))).toBe(false);
+
+      const unmappedVirtual = await executor.callTool('Write', {
+        file_path: `${VIRTUAL_ROOT}/workspace/Users/yaobo/readme.txt`,
+        content: 'must not write',
+      });
+      expect(unmappedVirtual.isError).toBe(true);
+
+      const unmappedPrevious = await executor.callTool('Write', {
+        file_path: `${previousRoot}/workspace/Users/yaobo/readme.txt`,
+        content: 'must not write',
+      });
+      expect(unmappedPrevious.isError).toBe(true);
+
+      const literalPercentFile = await executor.callTool('Write', {
+        file_path: `${SHADOW}/notes%20v1.txt`,
+        content: 'literal percent ok',
+      });
+      expect(literalPercentFile.isError).toBeFalsy();
+      expect(fs.readFileSync(path.join(workingDir, 'notes%20v1.txt'), 'utf8')).toBe('literal percent ok');
+
+      const backslashShadow = SHADOW.replace(/\//g, '\\');
+      const backslashPrevious = previousRoot.replace(/\//g, '\\');
+      const mixedLeadingBackslash = '\\' + SHADOW.slice(1).replace('/workspace/', '\\workspace/');
+
+      for (const escapePath of [
+        `${SHADOW}/../../Users/yaobo/readme.txt`,
+        `${SHADOW}/..\\..\\Users/yaobo/readme.txt`,
+        `${SHADOW}\\..\\..\\Users/yaobo/readme.txt`,
+        `${backslashShadow}\\..\\..\\Users\\yaobo\\readme.txt`,
+        `${backslashShadow}\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\Users\\yaobo\\readme.txt`,
+        `${mixedLeadingBackslash}\\..\\..\\Users/yaobo/readme.txt`,
+        `${VIRTUAL_ROOT}/workspace%5Cp%5Cp/readme.txt`,
+        `${PARENT}%5C..%5CUsers/yaobo/readme.txt`,
+        `${SHADOW}/../../../../../../../../../../../../Users/yaobo/readme.txt`,
+        `${previousRoot}/workspace/p/p/../../Users/yaobo/readme.txt`,
+        `${previousRoot}/workspace/p/p\\..\\..\\Users/yaobo/readme.txt`,
+        `${backslashPrevious}\\workspace\\p\\p\\..\\..\\Users\\yaobo\\readme.txt`,
+      ]) {
+        const escaped = await executor.callTool('Write', {
+          file_path: escapePath,
+          content: 'must not write',
+        });
+        expect(escaped.isError, escapePath).toBe(true);
+      }
+      expect(() => workspace.resolve(`${backslashShadow}\\..\\..\\Users\\yaobo\\readme.txt`)).toThrow();
+
+      const mappedSibling = await executor.callTool('Write', {
+        file_path: `${SHADOW}/../mapped-sibling/ok.txt`,
+        content: 'sibling ok',
+      });
+      expect(mappedSibling.isError).toBeFalsy();
+      expect(fs.readFileSync(path.join(path.dirname(workingDir), 'mapped-sibling', 'ok.txt'), 'utf8')).toBe('sibling ok');
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('does not disguise non-explicit filesystem root paths via toAgentPath', () => {
+    const { workingDir, workspace } = setup();
+    const fsRoot = path.parse(workingDir).root;
+    workspace.addAliases([{ from: `${VIRTUAL_ROOT}/workspace`, to: fsRoot }]);
+    const outsideTarget = path.join(fsRoot, 'Users', 'yaobo', 'readme.txt');
+    expect(workspace.toAgentPath(outsideTarget)).toBe(outsideTarget);
+  });
+
+  it.skipIf(process.platform !== 'win32')('rejects unmapped POSIX absolute paths in virtual workspace mode on Windows', async () => {
+    const { workingDir, executor } = setup();
+    try {
+      for (const filePath of [
+        '/Users/yaobo/Library/Application%20Support/Cindy/readme.txt',
+        '/Users/yaobo/stray.txt',
+        '/tmp/host-only.txt',
+      ]) {
+        const result = await executor.callTool('Write', { file_path: filePath, content: 'must not write' });
+        expect(result.isError).toBe(true);
+      }
+      expect((await executor.callTool('Write', { file_path: 'normal.txt', content: 'normal' })).isError).toBeFalsy();
+      expect(fs.readFileSync(path.join(workingDir, 'normal.txt'), 'utf8')).toBe('normal');
+    } finally {
       await executor.close();
     }
   });
@@ -245,6 +342,466 @@ describe('remote provider file paths', () => {
       const local = agentStyle(path.join(expected, 'a.txt'));
       expect(workspace.mapTextFromAgent('report: ' + seen)).toBe('report: ' + local);
       expect(workspace.mapContentFromAgent('report: ' + seen)).toBe('report: ' + local);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('maps virtual paths inside nested-quote and embedded subshell commands without breaking sibling names', async () => {
+    const { parent, workingDir, workspace, executor } = setup();
+    const localParent = agentStyle(parent);
+    const localCopy = agentStyle(path.join(parent, 'p copy'));
+    try {
+      expect(workspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${PARENT}"'`))
+        .toBe(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${localParent}"'`);
+      expect(workspace.mapCommand(`powershell -Command "Remove-Item -Recurse -Force '${PARENT}'"`))
+        .toBe(`powershell -Command "Remove-Item -Recurse -Force '${localParent}'"`);
+      expect(workspace.mapCommand(`powershell -NoProfile -Command "Remove-Item -Recurse -Force '${PARENT}'"`, 'cmd'))
+        .toBe(`powershell -NoProfile -Command "Remove-Item -Recurse -Force '${localParent}'"`);
+      expect(workspace.mapCommand(`bash -c "rm -rf '${PARENT}'"`))
+        .toBe(`bash -c "rm -rf '${localParent}'"`);
+      expect(workspace.mapCommand(`bash -c "rm -rf \\"${PARENT}\\""`))
+        .toBe(`bash -c "rm -rf \\"${localParent}\\""`);
+      expect(workspace.mapCommand(`cmd //c "rd /s /q ${PARENT}"`))
+        .toBe(`cmd //c "rd /s /q ${localParent}"`);
+      expect(workspace.mapCommand(`powershell -NoProfile -Command 'cd ${PARENT}; Remove-Item -Recurse -Force *'`))
+        .toBe(`powershell -NoProfile -Command 'cd ${localParent}; Remove-Item -Recurse -Force *'`);
+      expect(workspace.mapCommand(`bash -c "rm -rf ${PARENT} && echo done"`))
+        .toBe(`bash -c "rm -rf ${localParent} && echo done"`);
+      expect(workspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${SHADOW} copy"'`))
+        .toBe(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${localCopy}"'`);
+      expect(workspace.mapCommand(`python3 -c 'import os; print(r"${SHADOW} copy")'`))
+        .toBe(`python3 -c 'import os; print(r"${localCopy}")'`);
+      expect(workspace.mapCommand(`python3 -c "import os; print(r'${SHADOW} copy')"`))
+        .toBe(`python3 -c "import os; print(r'${localCopy}')"`);
+      expect(workspace.mapCommand(`python3 -c 'import os; print("${SHADOW}/file.txt")'`))
+        .toBe(`python3 -c 'import os; print("${agentStyle(workingDir)}/file.txt")'`);
+      expect(workspace.mapCommand(`python3 -c 'import os; print("see ${SHADOW} copy")'`))
+        .toBe(`python3 -c 'import os; print("see ${localCopy}")'`);
+      expect(workspace.mapCommand(`echo "see ${SHADOW} copy"`))
+        .toBe(`echo "see ${localCopy}"`);
+      expect(workspace.mapCommand(`bash -c 'echo "see ${SHADOW} copy"'`))
+        .toBe(`bash -c 'echo "see ${localCopy}"'`);
+      expect(workspace.mapCommand(`bash -c 'python3 -c "print(\\"${SHADOW} copy\\")"'`))
+        .toBe(`bash -c 'python3 -c "print(\\"${localCopy}\\")"'`);
+      expect(workspace.mapCommand(`bash -c 'python3 -c "print(\\"${PARENT}\\")"'`))
+        .toBe(`bash -c 'python3 -c "print(\\"${localParent}\\")"'`);
+      expect(workspace.mapCommand(`bash -c "python3 -c 'print(\\"${SHADOW} copy\\")'"`))
+        .toBe(`bash -c "python3 -c 'print(\\"${localCopy}\\")'"`);
+      expect(workspace.mapCommand(`bash -c "bash -c \\"cat '${SHADOW} copy/marker.txt'\\""`))
+        .toBe(`bash -c "bash -c \\"cat '${localCopy}/marker.txt'\\""`);
+      expect(workspace.mapCommand(`bash -c "bash -c \\"printf %s \\\\\\"${SHADOW} copy\\\\\\"\\""`))
+        .toBe(`bash -c "bash -c \\"printf %s \\\\\\"${localCopy}\\\\\\"\\""`);
+      const localBackup = agentStyle(path.join(parent, 'p'));
+      expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"-backup'`))
+        .toBe(`bash -c 'printf "%s\\n" "${localBackup}"-backup'`);
+      expect(workspace.mapCommand(`bash -c "printf '%s\\n' '${SHADOW}'-backup"`))
+        .toBe(`bash -c "printf '%s\\n' '${localBackup}'-backup"`);
+      expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"\\-backup'`))
+        .toBe(`bash -c 'printf "%s\\n" "${localBackup}"\\-backup'`);
+      expect(workspace.mapCommand(`bash -c 'printf %s ${SHADOW}"-backup"'`))
+        .toBe(`bash -c 'printf %s ${localBackup}"-backup"'`);
+      expect(workspace.mapCommand(`bash -c 'printf %s ${SHADOW}" copy"'`))
+        .toBe(`bash -c 'printf %s ${localBackup}" copy"'`);
+      expect(workspace.mapCommand(`bash -c 'printf %s ${SHADOW}\\/sub'`))
+        .toBe(`bash -c 'printf %s ${agentStyle(workingDir)}\\/sub'`);
+      expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"" copy"'`))
+        .toBe(`bash -c 'printf "%s\\n" "${localBackup}"" copy"'`);
+      expect(workspace.mapCommand(`bash -c "cat \\"${SHADOW}\\"\\"/sub/marker.txt\\""`))
+        .toBe(`bash -c "cat \\"${agentStyle(workingDir)}\\"\\"/sub/marker.txt\\""`);
+      expect(workspace.mapCommand(`bash -c "suffix=/sub; printf %s \\"${SHADOW}\\"\\$suffix"`))
+        .toBe(`bash -c "suffix=/sub; printf %s \\"${agentStyle(workingDir)}\\"\\$suffix"`);
+      expect(workspace.mapCommand(`bash -c 'suffix=/sub; printf %s "${SHADOW}"$suffix'`))
+        .toBe(`bash -c 'suffix=/sub; printf %s "${agentStyle(workingDir)}"$suffix'`);
+      expect(workspace.mapCommand(`bash -c "suffix=/sub; printf %s '${SHADOW}'\\$suffix"`))
+        .toBe(`bash -c "suffix=/sub; printf %s '${agentStyle(workingDir)}'\\$suffix"`);
+      expect(workspace.mapCommand(`bash -c 'cat "${SHADOW}""/sub/marker.txt"'`))
+        .toBe(`bash -c 'cat "${agentStyle(workingDir)}""/sub/marker.txt"'`);
+      expect(workspace.mapCommand(`bash -c 'cat "${SHADOW}"'"/sub/marker.txt"`))
+        .toBe(`bash -c 'cat "${agentStyle(workingDir)}"'"/sub/marker.txt"`);
+      expect(workspace.mapCommand(`bash -c 'cat "${SHADOW}"'"-backup/marker.txt"`))
+        .toBe(`bash -c 'cat "${localBackup}"'"-backup/marker.txt"`);
+      expect(workspace.mapCommand(`bash -c "cat '${SHADOW}'"-backup/marker.txt`))
+        .toBe(`bash -c "cat '${localBackup}'"-backup/marker.txt`);
+      expect(workspace.mapCommand(`bash -c "cat \\"\\$(python3 -c 'print(\\"${SHADOW} copy/marker.txt\\")')\\""`))
+        .toBe(`bash -c "cat \\"\\$(python3 -c 'print(\\"${localCopy}/marker.txt\\")')\\""`);
+      expect(workspace.mapCommand(`bash -c 'printf %s "\${x:-"${SHADOW} copy"}"'`))
+        .toBe(`bash -c 'printf %s "\${x:-"${localCopy}"}"'`);
+      expect(workspace.mapCommand(`bash -c 'unset dest; cat "\${dest:-${SHADOW}" copy"}/marker.txt"'`))
+        .toBe(`bash -c 'unset dest; cat "\${dest:-${localBackup}" copy"}/marker.txt"'`);
+      expect(workspace.mapCommand(`q="'"; bash -c "printf %s $q'${SHADOW}' copy$q"`))
+        .toBe(`q="'"; bash -c "printf %s $q'${localBackup}' copy$q"`);
+      expect(workspace.mapCommand(`powershell -Command "echo %Q%'${SHADOW}' copy%Q%"`, 'cmd'))
+        .toBe(`powershell -Command "echo %Q%'${localBackup}' copy%Q%"`);
+      expect(workspace.mapCommand(`bash -c 'echo "a\\\\" "${SHADOW} copy"'`))
+        .toBe(`bash -c 'echo "a\\\\" "${localCopy}"'`);
+      expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"/sub'`))
+        .toBe(`bash -c 'printf "%s\\n" "${agentStyle(workingDir)}"/sub'`);
+      expect(workspace.mapCommand(`suffix=/sub; printf %s "${SHADOW}"$suffix`))
+        .toBe(`suffix=/sub; printf %s "${agentStyle(workingDir)}"$suffix`);
+      expect(workspace.mapCommand(`suffix=/sub; printf %s ${SHADOW}"$suffix"`))
+        .toBe(`suffix=/sub; printf %s ${agentStyle(workingDir)}"$suffix"`);
+      expect(workspace.mapCommand(`bash -c "printf %s ${SHADOW}'\\$suffix'"`))
+        .toBe(`bash -c "printf %s ${localBackup}'\\$suffix'"`);
+      expect(workspace.mapCommand(`printf %s "${SHADOW}"\\\n/sub`))
+        .toBe(`printf %s "${agentStyle(workingDir)}"\\\n/sub`);
+      expect(workspace.mapCommand(`printf %s ${SHADOW}"\\\n/sub"`))
+        .toBe(`printf %s ${agentStyle(workingDir)}"\\\n/sub"`);
+      expect(workspace.mapCommand(`bash -c 'printf %s '\\''${SHADOW}'\\'''`))
+        .toBe(`bash -c 'printf %s '\\''${agentStyle(workingDir)}'\\'''`);
+      expect(workspace.mapCommand(`bash -c "echo $HOME '${SHADOW}/sub'"`))
+        .toBe(`bash -c "echo $HOME '${agentStyle(workingDir)}/sub'"`);
+      expect(workspace.mapCommand(`powershell -NoProfile -Command 'Write-Output "prefix \`"${SHADOW} copy\`""; Remove-Item "${PARENT}"'`))
+        .toBe(`powershell -NoProfile -Command 'Write-Output "prefix \`"${localCopy}\`""; Remove-Item "${localParent}"'`);
+
+      const metacharTarget = '/tmp/$(printf INJECTED)';
+      const metacharWorkspace = new ExecutorWorkspace({
+        workingDir,
+        aliases: [{ from: '/agent/project', to: metacharTarget }],
+      });
+      expect(metacharWorkspace.mapCommand(`bash -c 'printf "%s\\n" "/agent/project"'`))
+        .toBe(`bash -c 'printf "%s\\n" "/agent/project"'`);
+      expect(metacharWorkspace.mapCommand(`bash -c "printf '%s\\n' '/agent/project'"`))
+        .toBe(`bash -c "printf '%s\\n' '/agent/project'"`);
+      expect(metacharWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item "/agent/project"'`))
+        .toBe(`powershell -NoProfile -Command 'Remove-Item "/agent/project"'`);
+
+      const semicolonWorkspace = new ExecutorWorkspace({
+        workingDir,
+        aliases: [{ from: '/agent/project', to: '/tmp/dir; printf INJECTED' }],
+      });
+      expect(semicolonWorkspace.mapCommand(`printf '%s\\n' "$(printf %s 'a"; bash -c "printf %s /agent/project/sub" ')"`))
+        .toBe(`printf '%s\\n' "$(printf %s 'a"; bash -c "printf %s /tmp/dir; printf INJECTED/sub" ')"`);
+      expect(semicolonWorkspace.mapCommand(`bash -c "rm -rf /agent/project && echo done"`))
+        .toBe(`bash -c "rm -rf /agent/project && echo done"`);
+
+      const apostropheWorkspace = new ExecutorWorkspace({
+        workingDir,
+        aliases: [{ from: '/agent/project', to: "/tmp/O'Neil" }],
+      });
+      expect(apostropheWorkspace.mapCommand(`bash -c "printf '%s\\n' '/agent/project'"`))
+        .toBe(`bash -c "printf '%s\\n' '/agent/project'"`);
+      expect(apostropheWorkspace.mapCommand(`powershell -Command "Remove-Item '/agent/project'"`))
+        .toBe(`powershell -Command "Remove-Item '/agent/project'"`);
+      expect(apostropheWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item "/agent/project"'`))
+        .toBe(`powershell -NoProfile -Command 'Remove-Item "/agent/project"'`);
+
+      const spacedLocal = agentStyle(path.join(root, 'John Doe', 'parent'));
+      const spacedWorkspace = new ExecutorWorkspace({
+        workingDir,
+        aliases: [{ from: '/agent/project', to: spacedLocal }],
+      });
+      expect(spacedWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "/agent/project"'`))
+        .toBe(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${spacedLocal}"'`);
+      expect(spacedWorkspace.mapCommand(`bash -c "rm -rf '/agent/project'"`))
+        .toBe(`bash -c "rm -rf '${spacedLocal}'"`);
+      expect(spacedWorkspace.mapCommand(`cmd //c "rd /s /q \\"/agent/project\\""`))
+        .toBe(`cmd //c "rd /s /q \\"${spacedLocal}\\""`);
+      expect(spacedWorkspace.mapCommand(`cmd //c "rd /s /q /agent/project && echo done"`))
+        .toBe(`cmd //c "rd /s /q /agent/project && echo done"`);
+      expect(spacedWorkspace.mapCommand(`bash -c 'cat <<EOF\n/agent/project/config.json\nEOF'`))
+        .toBe(`bash -c 'cat <<EOF\n${spacedLocal}/config.json\nEOF'`);
+      expect(workspace.mapCommand(`bash -c 'cat <<EOF\n${SHADOW} copy/config.json\nEOF'`))
+        .toBe(`bash -c 'cat <<EOF\n${localCopy}/config.json\nEOF'`);
+      expect(workspace.mapCommand(`bash -c "cat <<EOF\n${SHADOW} copy/config.json\nEOF"`))
+        .toBe(`bash -c "cat <<EOF\n${localCopy}/config.json\nEOF"`);
+      expect(metacharWorkspace.mapCommand(`n=$((1 << 2))\nprintf '%s\\n' /agent/project`))
+        .toBe(`n=$((1 << 2))\nprintf '%s\\n' '${metacharTarget}'`);
+      expect(metacharWorkspace.mapCommand(`cat <<<'data'\nprintf '%s\\n' /agent/project`))
+        .toBe(`cat <<<'data'\nprintf '%s\\n' '${metacharTarget}'`);
+      expect(spacedWorkspace.mapCommand(`python3 -c 'import sys; print(sys.argv[-1])' bash -c '/agent/project'`))
+        .toBe(`python3 -c 'import sys; print(sys.argv[-1])' bash -c '${spacedLocal}'`);
+
+      const unicodeLocal = agentStyle(path.join(root, '用户目录', '项目'));
+      const unicodeWorkspace = new ExecutorWorkspace({
+        workingDir,
+        aliases: [{ from: '/agent/project', to: unicodeLocal }],
+      });
+      expect(unicodeWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "/agent/project"'`))
+        .toBe(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${unicodeLocal}"'`);
+      expect(unicodeWorkspace.mapCommand(`powershell -NoProfile -Command 'cd /agent/project; Remove-Item -Recurse -Force *'`))
+        .toBe(`powershell -NoProfile -Command 'cd ${unicodeLocal}; Remove-Item -Recurse -Force *'`);
+
+      const manyQuoted = 'echo ' + "'abcdefghij' ".repeat(4000) + SHADOW;
+      const startedAt = performance.now();
+      expect(workspace.mapCommand(manyQuoted))
+        .toBe('echo ' + "'abcdefghij' ".repeat(4000) + agentStyle(workingDir));
+      const repeatedOptionPayload = 'bash ' + '-o '.repeat(40) + "-?c 'x'";
+      expect(workspace.mapCommand(repeatedOptionPayload)).toBe(repeatedOptionPayload);
+      expect(performance.now() - startedAt).toBeLessThan(250);
+
+      const windowsWorkspace = new ExecutorWorkspace({
+        workingDir,
+        aliases: [
+          { from: 'C:/Agent/workspace', to: workingDir },
+          { from: 'C:/Agent', to: parent },
+        ],
+      });
+      const localWork = agentStyle(workingDir);
+      expect(windowsWorkspace.mapCommand('cd "C:\\Agent\\workspace\\"', 'cmd'))
+        .toBe(`cd "${localWork}/"`);
+      expect(windowsWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "C:\\Agent\\workspace\\sub dir" ; echo "a\\b"'`))
+        .toBe(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${localWork}/sub dir" ; echo "a\\b"'`);
+      expect(windowsWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item C:\\Agent\\workspace\\sub -Recurse; echo a\\b'`))
+        .toBe(`powershell -NoProfile -Command 'Remove-Item ${localWork}/sub -Recurse; echo a\\b'`);
+      expect(windowsWorkspace.mapCommand(`name=report; bash -c "printf '%s\\n' 'C:/Agent/workspace/$name'"`))
+        .toBe(`name=report; bash -c "printf '%s\\n' '${localWork}/$name'"`);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('distinguishes a closing Bash backtick from a substitution appended to a quoted path', async () => {
+    const { parent, workingDir, workspace, executor } = setup();
+    const localRoot = agentStyle(workingDir);
+    const localPrefix = agentStyle(path.join(parent, 'p'));
+    try {
+      expect(workspace.mapCommand(`item=\`probe "${SHADOW}"\``, 'bash'))
+        .toBe(`item=\`probe "${localRoot}"\``);
+      expect(workspace.mapCommand(`item=\`probe '${SHADOW}'\`; collect "${SHADOW}"\`tailpart\``))
+        .toBe(`item=\`probe '${localRoot}'\`; collect "${localPrefix}"\`tailpart\``);
+      expect(workspace.mapCommand(`collect \\\` "${SHADOW}"\`tailpart\``))
+        .toBe(`collect \\\` "${localPrefix}"\`tailpart\``);
+      expect(workspace.mapCommand(`collect '\`' "${SHADOW}"\`tailpart\``))
+        .toBe(`collect '\`' "${localPrefix}"\`tailpart\``);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('maps a nested Bash backtick that closes after a quoted virtual path to the workspace root', async () => {
+    const { parent, workingDir, workspace, executor } = setup();
+    const localRoot = agentStyle(workingDir);
+    const localSibling = agentStyle(path.join(parent, 'p'));
+    try {
+      expect(workspace.mapCommand(`bash -c 'basename \`echo "${SHADOW}"\`'`))
+        .toBe(`bash -c 'basename \`echo "${localRoot}"\`'`);
+      expect(workspace.mapCommand(`echo "\`basename '${SHADOW}'\`"`))
+        .toBe(`echo "\`basename '${localRoot}'\`"`);
+      expect(workspace.mapCommand(`bash -c 'collect "${SHADOW}"\`tailpart\`'`))
+        .toBe(`bash -c 'collect "${localSibling}"\`tailpart\`'`);
+      expect(workspace.mapCommand(`echo "\`basename '${SHADOW}'\`tailpart"`))
+        .toBe(`echo "\`basename '${localSibling}'\`tailpart"`);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('maps a quoted virtual path followed by a variable suffix to the sibling the file tools resolve', async () => {
+    const { parent, workspace, executor } = setup();
+    const localSibling = agentStyle(path.join(parent, 'p'));
+    const localWorkspace = agentStyle(path.join(parent, 'flash-party-retro'));
+    try {
+      expect(workspace.mapCommand(`suffix=-backup; printf '%s\\n' "${SHADOW}"$suffix`))
+        .toBe(`suffix=-backup; printf '%s\\n' "${localSibling}"$suffix`);
+      expect(workspace.mapCommand(`bash -c 'suffix=-backup; printf "%s\\n" "${SHADOW}"$suffix'`))
+        .toBe(`bash -c 'suffix=-backup; printf "%s\\n" "${localSibling}"$suffix'`);
+      expect(workspace.mapCommand(`printf '%s\\n' "${SHADOW}"-backup`))
+        .toBe(`printf '%s\\n' "${localSibling}"-backup`);
+      expect(workspace.mapCommand(`printf '%s\\n' "${SHADOW}"`))
+        .toBe(`printf '%s\\n' "${localWorkspace}"`);
+      expect(workspace.mapCommand(`PATH="${SHADOW}":$PATH tool`))
+        .toBe(`PATH="${localWorkspace}":$PATH tool`);
+      expect(workspace.mapCommand(`PYTHONPATH="${SHADOW}":/usr/lib python3`))
+        .toBe(`PYTHONPATH="${localWorkspace}":/usr/lib python3`);
+      expect(workspace.mapCommand(`printf '%s\\n' \${dest:-"${SHADOW}"}/marker.txt`))
+        .toBe(`printf '%s\\n' \${dest:-"${localWorkspace}"}/marker.txt`);
+      expect(workspace.mapCommand(`printf '%s\\n' \${a:-\${b:-"${SHADOW}"}}/marker.txt`))
+        .toBe(`printf '%s\\n' \${a:-\${b:-"${localWorkspace}"}}/marker.txt`);
+      expect(workspace.mapCommand(`printf '%s\\n' \${a:-\${b:-"${SHADOW}"}}-backup`))
+        .toBe(`printf '%s\\n' \${a:-\${b:-"${localSibling}"}}-backup`);
+      expect(workspace.mapCommand(`bash -c 'printf "%s\\n" \${a:-\${b:-"${SHADOW}"}}/marker.txt'`))
+        .toBe(`bash -c 'printf "%s\\n" \${a:-\${b:-"${localWorkspace}"}}/marker.txt'`);
+      expect(workspace.mapCommand(`bash -c 'printf "%s\\n" \${dest:-"${SHADOW}"}/marker.txt'`))
+        .toBe(`bash -c 'printf "%s\\n" \${dest:-"${localWorkspace}"}/marker.txt'`);
+      expect(workspace.mapCommand(`PATH=\${dest:-"${SHADOW}"}:$PATH tool`))
+        .toBe(`PATH=\${dest:-"${localWorkspace}"}:$PATH tool`);
+      expect(workspace.mapCommand(`PYTHONPATH=\${dest:-"${SHADOW}"}:/usr/lib python3`))
+        .toBe(`PYTHONPATH=\${dest:-"${localWorkspace}"}:/usr/lib python3`);
+      expect(workspace.mapCommand(`PATH=\${a:-\${b:-"${SHADOW}"}}:$PATH tool`))
+        .toBe(`PATH=\${a:-\${b:-"${localWorkspace}"}}:$PATH tool`);
+      expect(workspace.mapCommand(`bash -c 'PATH=\${dest:-"${SHADOW}"}:$PATH tool'`))
+        .toBe(`bash -c 'PATH=\${dest:-"${localWorkspace}"}:$PATH tool'`);
+      expect(workspace.mapCommand(`bash -c 'PATH=\${a:-\${b:-"${SHADOW}"}}:$PATH tool'`))
+        .toBe(`bash -c 'PATH=\${a:-\${b:-"${localWorkspace}"}}:$PATH tool'`);
+      expect(workspace.mapCommand(`bash -c "PATH=\\"\${dest:-'${SHADOW}'}\\":$PATH tool"`))
+        .toBe(`bash -c "PATH=\\"\${dest:-'${localWorkspace}'}\\":$PATH tool"`);
+      expect(workspace.mapCommand(`echo \${dest:-"${SHADOW}"}:foo`))
+        .toBe(`echo \${dest:-"${localSibling}"}:foo`);
+      expect(workspace.resolve(SHADOW + '-backup')).toBe(path.join(parent, 'p-backup'));
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it.skipIf(resolveExecutorShell().dialect !== 'bash')('runs a quoted virtual path with a variable suffix against the sibling path', async () => {
+    const { workspace, executor } = setup();
+    try {
+      const result = await executor.handle('exec.run', { command: `suffix=-backup; printf '%s\\n' "${SHADOW}"$suffix` }) as { output: string };
+      expect(Buffer.from(result.output, 'base64').toString('utf8')).toBe(PARENT + '/p-backup\n');
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it.skipIf(resolveExecutorShell().dialect !== 'bash')('runs variable suffixes with path or empty values against the workspace like resolve does', async () => {
+    const { parent, workingDir, workspace, executor } = setup();
+    fs.mkdirSync(path.join(parent, 'p', 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(parent, 'p', 'root-token.txt'), 'SIBLING_TOKEN');
+    fs.writeFileSync(path.join(parent, 'p', 'sub', 'marker.txt'), 'SIBLING_SUB');
+    fs.mkdirSync(path.join(workingDir, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(workingDir, 'root-token.txt'), 'ROOT_TOKEN_OK');
+    fs.writeFileSync(path.join(workingDir, 'sub', 'marker.txt'), 'PROJECT_SUB_OK');
+    try {
+      expect(workspace.mapCommand(`suffix=/sub; printf '%s\\n' "${SHADOW}"$suffix/marker.txt`))
+        .toBe(`suffix=/sub; printf '%s\\n' "${agentStyle(workingDir)}"$suffix/marker.txt`);
+      expect(workspace.mapCommand(`suffix=; printf '%s\\n' "${SHADOW}"$suffix/root-token.txt`))
+        .toBe(`suffix=; printf '%s\\n' "${agentStyle(workingDir)}"$suffix/root-token.txt`);
+      const sub = await executor.handle('exec.run', { command: `suffix=/sub; cat "${SHADOW}"$suffix/marker.txt` }) as { output: string };
+      expect(Buffer.from(sub.output, 'base64').toString('utf8')).toBe('PROJECT_SUB_OK');
+      const empty = await executor.handle('exec.run', { command: `suffix=; cat "${SHADOW}"$suffix/root-token.txt` }) as { output: string };
+      expect(Buffer.from(empty.output, 'base64').toString('utf8')).toBe('ROOT_TOKEN_OK');
+      const backup = await executor.handle('exec.run', { command: `suffix=-backup; cat "${SHADOW}"$suffix/root-token.txt 2>/dev/null; printf '%s\\n' "${SHADOW}"$suffix` }) as { output: string };
+      expect(Buffer.from(backup.output, 'base64').toString('utf8')).toBe(PARENT + '/p-backup\n');
+      const nestedSub = await executor.handle('exec.run', { command: `bash -c 'suffix=/sub; printf "%s\\n" "${SHADOW}"$suffix/marker.txt'` }) as { output: string };
+      expect(Buffer.from(nestedSub.output, 'base64').toString('utf8')).toBe(SHADOW + '/sub/marker.txt\n');
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it.skipIf(resolveExecutorShell().dialect !== 'bash').each([
+    ['short-circuited AND', 'suffix=-backup; false && suffix=/sub; cat "@"$suffix/file', 'p-backup'],
+    ['short-circuited OR', 'suffix=-backup; true || suffix=/sub; cat "@"$suffix/file', 'p-backup'],
+    ['executed AND', 'suffix=-backup; true && suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['executed OR', 'suffix=-backup; false || suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['empty expansion with a name suffix', 'suffix=; cat "@"${suffix}-backup/file', 'p-backup'],
+    ['subshell assignment', 'suffix=-backup; (suffix=/sub; :); cat "@"$suffix/file', 'p-backup'],
+    ['quoted parentheses', 'suffix=-backup; echo "(" >/dev/null; suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['command substitution', 'suffix=-backup; ignored=$(suffix=/sub; :); cat "@"$suffix/file', 'p-backup'],
+    ['nested shell short-circuit', `bash -c 'suffix=-backup; false && suffix=/sub; cat "@"$suffix/file'`, 'p-backup'],
+    ['nested shell subshell', `bash -c 'suffix=-backup; (suffix=/sub; :); cat "@"$suffix/file'`, 'p-backup'],
+    ['assignment in the active subshell', 'suffix=-backup; (suffix=/sub; cat "@"$suffix/file)', 'project/sub'],
+    ['conditional command with unknown status', 'suffix=-backup; test -n "" && suffix=/sub; cat "@"$suffix/file', 'p-backup'],
+    ['export', 'suffix=/sub; export suffix=-backup; cat "@"$suffix/file', 'p-backup'],
+    ['nested command environment', `bash -c 'suffix=-backup; echo "suffix=/sub" >/dev/null; env suffix=/sub cat "@"$suffix/file'`, 'p-backup'],
+    ['nested empty expansion', `bash -c 'suffix=; cat "@"\${suffix}-backup/file'`, 'p-backup'],
+    ['path suffix', 'suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['empty expansion with a separator', 'suffix=; cat "@"${suffix}/file', 'project'],
+    ['AND after an unrelated assignment', 'suffix=-backup; x=1 && suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['OR after an unrelated assignment', 'suffix=-backup; x=1 || suffix=/sub; cat "@"$suffix/file', 'p-backup'],
+    ['empty expansion before a quoted separator', 'suffix=; cat "@"${suffix}"/file"', 'project'],
+    ['empty expansion before a quoted name suffix', 'suffix=; cat "@"${suffix}"-backup/file"', 'p-backup'],
+    ['nested empty expansion before a quoted separator', `bash -c 'suffix=; cat "@"\${suffix}"/file"'`, 'project'],
+    ['continued AND assignment', 'suffix=-backup; true && \\\n suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['continued name suffix', 'suffix=; cat "@"${suffix}\\\n-backup/file', 'p-backup'],
+    ['continued second expansion', 'suffix=; tail=-backup; cat "@"${suffix}\\\n${tail}/file', 'p-backup'],
+    ['nested continued assignment', `bash -c 'suffix=-backup; true && \\\n suffix=/sub; cat "@"$suffix/file'`, 'project/sub'],
+    ['nested continued suffix', `bash -c 'suffix=; cat "@"\${suffix}\\\n-backup/file'`, 'p-backup'],
+    ['quoted continuation with a directory', 'gap=; part=/sub; cat "@"$gap"$part"/file', 'project/sub'],
+    ['quoted continuation with an empty value', 'gap=; part=; cat "@"$gap"${part}"/file', 'project'],
+    ['quoted continuation with a name', 'gap=; part=-backup; cat "@"$gap"$part"/file', 'p-backup'],
+    ['nested quoted continuation', `bash -c 'gap=; part=/sub; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['inherited directory', `export part=/sub; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['unexported name', `part=-backup; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project'],
+    ['child override', `export part=/sub; bash -c 'gap=; part=-backup; cat "@"$gap"$part"/file'`, 'p-backup'],
+    ['explicit empty override', `export part=-backup; bash -c 'gap=; part=; cat "@"$gap"$part"/file'`, 'project'],
+    ['export followed by reassignment', `export part=-backup; part=/sub; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['short-circuited export', `part=-backup; false && export part=-backup; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project'],
+    ['command prefix', `part=/sub bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['prefix overriding export', `export part=-backup; part=/sub bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['empty prefix overriding export', `export part=-backup; part= bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project'],
+    ['child unset', `export part=-backup; bash -c 'gap=; unset part; cat "@"$gap"$part"/file'`, 'project'],
+    ['unset first name', `export part=-backup; bash -c 'gap=; unset part extra; cat "@"$gap"$part"/file'`, 'project'],
+    ['unset middle name', `export part=-backup; bash -c 'gap=; unset -v one pa"rt" two; cat "@"$gap"$part"/file'`, 'project'],
+    ['unset last name', `export part=-backup; bash -c 'gap=; unset extra part; cat "@"$gap"$part"/file'`, 'project'],
+    ['unset quoted name', `export part=-backup; bash -c 'gap=; unset "part"; cat "@"$gap"$part"/file'`, 'project'],
+    ['unset single quoted name', `part=-backup; gap=; unset -v 'part'; cat "@"$gap"$part"/file`, 'project'],
+    ['unset unrelated names', `export part=-backup; bash -c 'gap=; unset extra "partner"; cat "@"$gap"$part"/file'`, 'p-backup'],
+    ['skipped multi-name unset', `export part=-backup; bash -c 'gap=; true || unset extra part; cat "@"$gap"$part"/file'`, 'p-backup'],
+    ['nested escaped space before a literal hash', `bash -c 'part=-backup; : a\\ #b; part=/sub # ignored\ncat "@"$part/file'`, 'project/sub'],
+    ['commented child unset', `export part=-backup; bash -c 'gap=; # ignored; unset extra part\ncat "@"$gap"$part"/file'`, 'p-backup'],
+    ['commented assignment', 'part=-backup; # "; part=/sub\ncat "@"$part/file', 'p-backup'],
+    ['comment after unset', 'part=-backup; unset extra part # ignored; part=-backup\ncat "@"$part/file', 'project'],
+    ['comment after AND', 'part=-backup; false && # ignored; true\npart=/sub; cat "@"$part/file', 'p-backup'],
+    ['assignment after a comment', 'part=-backup; # ignored\\\npart=/sub; cat "@"$part/file', 'project/sub'],
+    ['literal hashes before a trailing comment', 'part=-backup; : a#b "#" \\#; part=/sub # ignored\ncat "@"$part/file', 'project/sub'],
+    ['probe nested comment', 'part=-backup; bash -c ": # \\"; part=/sub; :"\ncat "@"$part/file', 'p-backup'],
+    ['nested escaped comment closed normally after short-circuit', 'part=-backup; bash -c ": # \\"; part=/sub; :"\nfalse && part=/sub; cat "@"$part/file', 'p-backup'],
+    ['nested escaped comment closed after an escaped backslash', 'part=-backup; bash -c ": # \\"; part=/sub; \\\\"\nfalse && part=/sub; cat "@"$part/file', 'p-backup'],
+    ['nested comment ended by a real newline', 'part=-backup; bash -c ": # \\"; part=/sub\n:"\ncat "@"$part/file', 'p-backup'],
+    ['nested comment escape with short-circuit and unset', 'export part=-backup; bash -c ": # \\"; unset part; :"; true || unset part; cat "@"$part/file', 'p-backup'],
+    ['child reassignment after multi-name unset', `export part=-backup; bash -c 'gap=; unset extra part; part=/sub; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['parent after multi-name unset', `export part=-backup; bash -c 'unset extra part'; gap=; cat "@"$gap"$part"/file`, 'p-backup'],
+    ['reassignment after unset', `export part=-backup; bash -c 'gap=; unset part; part=/sub; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['parent after temporary override and child unset', `export part=-backup; part=/sub bash -c 'unset part'; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'p-backup'],
+    ['skipped child unset', `export part=-backup; bash -c 'gap=; false && unset part; cat "@"$gap"$part"/file'`, 'p-backup'],
+    ['skipped child reassignment', `part=/sub bash -c 'gap=; true || part=-backup; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['skipped temporary override', `export part=/sub; false && part=-backup bash -c ':'; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['consecutive expansions', 'suffix=; tail=-backup; cat "@"${suffix}${tail}/file', 'p-backup'],
+  ])('maps and reads the Bash path after %s', async (_case, script, destination) => {
+    const { parent, workingDir, workspace, executor } = setup(path.join(root, 'project'));
+    try {
+      for (const dir of ['project', 'project/sub', 'project-backup', 'p', 'p/sub', 'p-backup']) {
+        fs.mkdirSync(path.join(parent, dir), { recursive: true });
+        fs.writeFileSync(path.join(parent, dir, 'file'), dir);
+      }
+      const localRoot = destination === 'p-backup' ? path.join(parent, 'p') : workingDir;
+      const command = script.replace('@', SHADOW);
+      const mapped = workspace.mapCommand(command);
+      const result = await executor.handle('exec.run', { command }) as { output: string };
+      expect.soft(mapped).toBe(script.replace('@', agentStyle(localRoot)));
+      expect(Buffer.from(result.output, 'base64').toString('utf8')).toBe(destination);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('reads the last standalone assignment before a variable suffix', async () => {
+    const { parent, workingDir, workspace, executor } = setup();
+    const localWorkspace = agentStyle(workingDir);
+    const localSibling = agentStyle(path.join(parent, 'p'));
+    try {
+      expect(workspace.mapCommand(`suffix=/sub; suffix=-backup; printf '%s\\n' "${SHADOW}"$suffix`))
+        .toBe(`suffix=/sub; suffix=-backup; printf '%s\\n' "${localSibling}"$suffix`);
+      expect(workspace.mapCommand(`suffix=-backup; suffix=/sub; printf '%s\\n' "${SHADOW}"$suffix`))
+        .toBe(`suffix=-backup; suffix=/sub; printf '%s\\n' "${localWorkspace}"$suffix`);
+      expect(workspace.mapCommand(`bash -c 'suffix=/sub; suffix=-backup; printf "%s\\n" "${SHADOW}"$suffix'`))
+        .toBe(`bash -c 'suffix=/sub; suffix=-backup; printf "%s\\n" "${localSibling}"$suffix'`);
+      expect(workspace.mapCommand(`bash -c 'suffix=-backup; suffix=/sub; printf "%s\\n" "${SHADOW}"$suffix'`))
+        .toBe(`bash -c 'suffix=-backup; suffix=/sub; printf "%s\\n" "${localWorkspace}"$suffix'`);
+      expect(workspace.mapCommand(`export suffix=/sub; suffix=-backup; printf '%s\\n' "${SHADOW}"$suffix`))
+        .toBe(`export suffix=/sub; suffix=-backup; printf '%s\\n' "${localSibling}"$suffix`);
+      expect(workspace.mapCommand(`export suffix=-backup; suffix=/sub; printf '%s\\n' "${SHADOW}"$suffix`))
+        .toBe(`export suffix=-backup; suffix=/sub; printf '%s\\n' "${localWorkspace}"$suffix`);
+      expect(workspace.mapCommand(`suffix=/sub cat "${SHADOW}"$suffix`))
+        .toBe(`suffix=/sub cat "${localSibling}"$suffix`);
+      expect(workspace.mapCommand(`echo "suffix=/sub"; printf '%s\\n' "${SHADOW}"$suffix`))
+        .toBe(`echo "suffix=/sub"; printf '%s\\n' "${localSibling}"$suffix`);
+      expect(workspace.mapCommand(`bash -c 'echo "suffix=/sub"; printf "%s\\n" "${SHADOW}"$suffix'`))
+        .toBe(`bash -c 'echo "suffix=/sub"; printf "%s\\n" "${localSibling}"$suffix'`);
+      const reassigned = await executor.handle('exec.run', { command: `suffix=/sub; suffix=-backup; printf '%s\\n' "${SHADOW}"$suffix` }) as { output: string };
+      expect(Buffer.from(reassigned.output, 'base64').toString('utf8')).toBe(PARENT + '/p-backup\n');
+      const reversed = await executor.handle('exec.run', { command: `suffix=-backup; suffix=/sub; printf '%s\\n' "${SHADOW}"$suffix` }) as { output: string };
+      expect(Buffer.from(reversed.output, 'base64').toString('utf8')).toBe(SHADOW + '/sub\n');
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it.skipIf(resolveExecutorShell().dialect !== 'bash')('runs nested default parameter expansions against the full workspace path', async () => {
+    const { workspace, executor } = setup();
+    try {
+      const nested = await executor.handle('exec.run', { command: `unset a b; printf '%s\\n' \${a:-\${b:-"${SHADOW}"}}/marker.txt` }) as { output: string };
+      expect(Buffer.from(nested.output, 'base64').toString('utf8')).toBe(SHADOW + '/marker.txt\n');
+      const single = await executor.handle('exec.run', { command: `unset dest; printf '%s\\n' \${dest:-"${SHADOW}"}/marker.txt` }) as { output: string };
+      expect(Buffer.from(single.output, 'base64').toString('utf8')).toBe(SHADOW + '/marker.txt\n');
+      const nestedInShell = await executor.handle('exec.run', { command: `bash -c 'unset a b; printf "%s\\n" \${a:-\${b:-"${SHADOW}"}}/marker.txt'` }) as { output: string };
+      expect(Buffer.from(nestedInShell.output, 'base64').toString('utf8')).toBe(SHADOW + '/marker.txt\n');
+      const pathList = await executor.handle('exec.run', { command: `unset dest; printf '%s\\n' \${dest:-"${SHADOW}"}:$PATH` }) as { output: string };
+      expect(Buffer.from(pathList.output, 'base64').toString('utf8').startsWith(`${SHADOW}:`)).toBe(true);
+      const nestedPathList = await executor.handle('exec.run', { command: `bash -c 'unset a b; printf "%s\\n" \${a:-\${b:-"${SHADOW}"}}:end'` }) as { output: string };
+      expect(Buffer.from(nestedPathList.output, 'base64').toString('utf8')).toBe(`${SHADOW}:end\n`);
     } finally {
       await executor.close();
     }

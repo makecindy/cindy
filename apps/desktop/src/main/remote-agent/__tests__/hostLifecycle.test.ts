@@ -1292,6 +1292,8 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
 
   async function createHarness(options: {
     idleMinutes?: number;
+    perDevice?: number;
+    total?: number;
     readMemory?: HostMemoryReader;
     policy?: Partial<IdleResidentReclaimPolicy> | false;
   } = {}) {
@@ -1303,7 +1305,7 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
     const runIds: string[] = [];
     let idleMinutes = options.idleMinutes ?? 30;
     const host = createRemoteAgentHost({
-      readLimits: () => ({ perDevice: 64, total: 256, idleMinutes }),
+      readLimits: () => ({ perDevice: options.perDevice ?? 64, total: options.total ?? 256, idleMinutes }),
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         const controlled = createControlledHandle(input);
@@ -1321,13 +1323,12 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
       idleResidentReclaim: options.policy,
     });
 
-    const openRun = async (n: number) => {
+    const openRun = async (n: number, controller = 'controller-1', sessionId = `task-${n}`) => {
       const id = runUuid(n);
-      const sessionId = `task-${n}`;
-      const hostSessionId = hostSessionIdFor('controller-1', sessionId);
+      const hostSessionId = hostSessionIdFor(controller, sessionId);
       const started = whenStarted();
       pendingStarts.set(hostSessionId, started.resolve);
-      await host.handle('controller-1', {
+      await host.handle(controller, {
         op: 'open',
         runId: id,
         agentKind: 'codex',
@@ -1335,7 +1336,7 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
       });
       await started.promise;
       await settle();
-      runIds.push(id);
+      if (controller === 'controller-1') runIds.push(id);
       cursors.set(id, 0);
       rowsByRun.set(id, []);
       return { id, sessionId, controlled: handlesBySession.get(hostSessionId)! };
@@ -1390,6 +1391,106 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
       setIdleMinutes(minutes: number) { idleMinutes = minutes; },
     };
   }
+
+  it('at 5/5 makes room for one open using the oldest safely resumable completed turn', async () => {
+    const h = await createHarness({ perDevice: 5, total: 20 });
+    try {
+      const recent = await h.openRun(1);
+      const busy = await h.openRun(2);
+      const unsupported = await h.openRun(3);
+      const oldest = await h.openRun(4);
+      const fresh = await h.openRun(5);
+      for (const run of [busy, unsupported, oldest, recent]) {
+        run.controlled.emit({ type: 'done', source: 'codex', data: {} } as AgentEvent);
+        await settle();
+        clock += 1_000;
+      }
+      busy.controlled.setBusy({ liveBackground: async () => true });
+      unsupported.controlled.setBusy({ canResume: false });
+      await h.pollAll();
+      expect(h.host.limitUsage().total).toBe(5);
+      await h.openRun(6);
+      await h.pollAll();
+      expect(h.closedRowOf(oldest.id)).toEqual({ t: 'closed', reason: 'ended', idleReclaimed: true });
+      for (const run of [busy, unsupported, recent, fresh]) expect(h.closedRowOf(run.id)).toBeUndefined();
+      expect(h.host.limitUsage().total).toBe(5);
+    } finally {
+      await h.host.dispose();
+    }
+  });
+
+  it('never borrows another controller’s slot at the total limit or bypasses disabled reclaim', async () => {
+    const h = await createHarness({ perDevice: 2, total: 2 });
+    try {
+      const first = await h.openRun(1);
+      first.controlled.emit({ type: 'done', source: 'codex', data: {} } as AgentEvent);
+      await h.openRun(2, 'controller-2');
+      await expect(h.openRun(3, 'controller-2')).rejects.toThrow('[TOTAL_LIMIT]');
+      h.setIdleMinutes(0);
+      await expect(h.openRun(4)).rejects.toThrow('[TOTAL_LIMIT]');
+      h.setIdleMinutes(30);
+      await h.openRun(5);
+      await h.pollAll();
+      expect(h.closedRowOf(first.id)).toMatchObject({ idleReclaimed: true });
+      expect(h.host.limitUsage().total).toBe(2);
+    } finally {
+      await h.host.dispose();
+    }
+  });
+
+  it('rechecks activity after a live work probe and preserves the run on probe failure', async () => {
+    const h = await createHarness({ perDevice: 1 });
+    try {
+      const first = await h.openRun(1);
+      first.controlled.emit({ type: 'done', source: 'codex', data: {} } as AgentEvent);
+      await settle();
+      first.controlled.setBusy({ liveBackground: async () => { throw new Error('probe failed'); } });
+      await expect(h.openRun(2)).rejects.toThrow('[DEVICE_LIMIT]');
+      first.controlled.setBusy({ liveBackground: async () => {
+        h.setIdleMinutes(0);
+        return false;
+      } });
+      await expect(h.openRun(3)).rejects.toThrow('[DEVICE_LIMIT]');
+      h.setIdleMinutes(30);
+      first.controlled.setBusy({ liveBackground: async () => {
+        first.controlled.setBusy({ turn: true });
+        return false;
+      } });
+      await expect(h.openRun(4)).rejects.toThrow('[DEVICE_LIMIT]');
+      await h.pollAll();
+      expect(h.closedRowOf(first.id)).toBeUndefined();
+    } finally {
+      await h.host.dispose();
+    }
+  });
+
+  it('does not reclaim an unrelated task to supersede a busy session or exceed capacity during close', async () => {
+    const h = await createHarness({ perDevice: 2 });
+    const closing = whenStarted();
+    const release = whenStarted();
+    try {
+      const idle = await h.openRun(1);
+      const busy = await h.openRun(2);
+      busy.controlled.setBusy({ turn: true });
+      idle.controlled.emit({ type: 'done', source: 'codex', data: {} } as AgentEvent);
+      await settle();
+      await expect(h.openRun(3, 'controller-1', busy.sessionId)).rejects.toThrow('[DEVICE_LIMIT]');
+      idle.controlled.handle.close = async () => {
+        closing.resolve();
+        await release.promise;
+      };
+      const opening = h.openRun(4);
+      await closing.promise;
+      expect(h.host.limitUsage().total).toBe(2);
+      await expect(h.openRun(5)).rejects.toThrow('[DEVICE_LIMIT]');
+      release.resolve();
+      await opening;
+      expect(h.host.limitUsage().total).toBe(2);
+    } finally {
+      release.resolve();
+      await h.host.dispose();
+    }
+  });
 
   it('gently evicts coldest idle runs down to the hysteresis target with idleReclaimed, preserving recent runs', async () => {
     const h = await createHarness({
@@ -2420,6 +2521,374 @@ describe('hosted MCP session teardown during run close', () => {
       endEvents?.();
       releaseClose.resolve();
       await closeCall?.catch(() => undefined);
+      await host.dispose();
+    }
+  });
+
+  it('answers configured MCP GET stream and OAuth discovery probes locally without crossing device-link', async () => {
+    let tunnel: HostedStartInput['tunnel'] | undefined;
+    let endEvents: (() => void) | undefined;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (start) => {
+        tunnel = start.tunnel;
+        const live = liveHandle(start);
+        endEvents = live.endEvents;
+        return live.handle;
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'codex',
+        payload: {
+          json: {
+            ...openPayload('task-local-mcp-get-short-circuit'),
+            mcpServers: ['cindy_helper'],
+          },
+        },
+      });
+      await waitUntilStarted(host, RUN_1);
+      const auth = { authorization: `Bearer ${tunnel!.token}` };
+
+      const [helperGet, execGet, oauthGet, rootOauthGet, suffixedOauthGet] = await Promise.all([
+        fetch(`${tunnel!.url}/mcp/cindy_helper`, { headers: auth, signal: AbortSignal.timeout(500) }),
+        fetch(`${tunnel!.url}/mcp/cindy_exec`, { headers: auth, signal: AbortSignal.timeout(500) }),
+        fetch(`${tunnel!.url}/mcp/cindy_helper/.well-known/oauth-protected-resource`, { headers: auth, signal: AbortSignal.timeout(500) }),
+        fetch(`${tunnel!.url}/.well-known/oauth-protected-resource`, { headers: auth, signal: AbortSignal.timeout(500) }),
+        fetch(`${tunnel!.url}/.well-known/oauth-protected-resource/t/${encodeURIComponent(tunnel!.token)}/mcp/cindy_helper`, { headers: auth, signal: AbortSignal.timeout(500) }),
+      ]);
+
+      expect(helperGet.status).toBe(405);
+      expect(helperGet.headers.get('allow')).toBe('POST, DELETE');
+      expect(execGet.status).toBe(405);
+      expect(execGet.headers.get('allow')).toBe('POST');
+      expect(oauthGet.status).toBe(404);
+      expect(rootOauthGet.status).toBe(404);
+      expect(suffixedOauthGet.status).toBe(404);
+
+      const polledBeforePost = await host.handle('controller-1', {
+        op: 'poll',
+        runs: [{ runId: RUN_1, cursor: 0 }],
+        waitMs: 50,
+      }) as { runs: Array<{ data?: string; cursor: number }> };
+      const rowsBeforePost = Buffer.from(polledBeforePost.runs[0]?.data ?? '', 'base64')
+        .toString('utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { t?: string; request?: { method?: string; path?: string } });
+      expect(rowsBeforePost.filter((row) => row.t === 'request')).toEqual([]);
+
+      const unknownGetPromise = fetch(`${tunnel!.url}/mcp/unlisted_server`, { headers: auth });
+      const [unknownReq] = await readRequestsUntil(host, RUN_1, 1, polledBeforePost.runs[0]!.cursor);
+      expect(unknownReq?.request.path).toBe('/mcp/unlisted_server');
+      await host.handle('controller-1', {
+        op: 'reply',
+        runId: RUN_1,
+        requestId: unknownReq!.requestId,
+        payload: {
+          json: {
+            type: 'http',
+            status: 404,
+            headers: [['content-type', 'application/json']],
+            body: Buffer.from(JSON.stringify({ error: { code: 'NOT_FOUND' } })).toString('base64'),
+          },
+        },
+      });
+      const unknownGet = await unknownGetPromise;
+      expect(unknownGet.status).toBe(404);
+    } finally {
+      endEvents?.();
+      await host.dispose();
+    }
+  });
+
+  it('preserves controller 403 enforcement for hostToolsOnly built-in runs on cindy_exec and .well-known GET probes', async () => {
+    let tunnel: HostedStartInput['tunnel'] | undefined;
+    let endEvents: (() => void) | undefined;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (start) => {
+        tunnel = start.tunnel;
+        const live = liveHandle(start);
+        endEvents = live.endEvents;
+        return live.handle;
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'codex',
+        payload: {
+          json: {
+            ...openPayload('task-host-tools-only-get'),
+            mcpServers: ['app_tools'],
+            options: {
+              model: 'default',
+              localApplication: {
+                mcpName: 'app_tools',
+                storageKey: 'a'.repeat(64),
+                hostToolsOnly: true,
+              },
+            },
+          },
+        },
+      });
+      await waitUntilStarted(host, RUN_1);
+      const auth = { authorization: `Bearer ${tunnel!.token}` };
+
+      const appGet = await fetch(`${tunnel!.url}/mcp/app_tools`, { headers: auth, signal: AbortSignal.timeout(500) });
+      expect(appGet.status).toBe(405);
+      expect(appGet.headers.get('allow')).toBe('POST, DELETE');
+
+      const execGetPromise = fetch(`${tunnel!.url}/mcp/cindy_exec`, { headers: auth });
+      const wellKnownPromise = fetch(`${tunnel!.url}/.well-known/oauth-protected-resource`, { headers: auth });
+      const forwarded = await readRequestsUntil(host, RUN_1, 2);
+      expect(forwarded.map((item) => item.request.path).sort()).toEqual([
+        '/.well-known/oauth-protected-resource',
+        '/mcp/cindy_exec',
+      ]);
+      for (const item of forwarded) {
+        await host.handle('controller-1', {
+          op: 'reply',
+          runId: RUN_1,
+          requestId: item.requestId,
+          payload: {
+            json: {
+              type: 'http',
+              status: 403,
+              headers: [['content-type', 'application/json']],
+              body: Buffer.from(JSON.stringify({ error: { code: 'EACCES' } })).toString('base64'),
+            },
+          },
+        });
+      }
+      expect((await execGetPromise).status).toBe(403);
+      expect((await wellKnownPromise).status).toBe(403);
+    } finally {
+      endEvents?.();
+      await host.dispose();
+    }
+  });
+});
+
+describe('run closed while its native session is still starting', () => {
+  function waitForAbortOr(signal: AbortSignal | undefined, fallback: Promise<void>): Promise<void> {
+    return new Promise<void>((resolve) => {
+      if (signal?.aborted) return resolve();
+      signal?.addEventListener('abort', () => resolve(), { once: true });
+      void fallback.then(resolve);
+    });
+  }
+
+  async function tunnelStatus(url: string, init: RequestInit): Promise<number> {
+    return fetch(url, init).then((response) => response.status, () => 0);
+  }
+
+  function hostWith(startHosted: (input: HostedStartInput) => Promise<AgentSessionHandle>) {
+    return createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted,
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+  }
+
+  const openRun = (host: ReturnType<typeof createRemoteAgentHost>, sessionId: string) => host.handle('controller-1', {
+    op: 'open',
+    runId: RUN_1,
+    agentKind: 'codex',
+    payload: { json: { ...openPayload(sessionId), mcpServers: ['cindy_helper'] } },
+  });
+
+  const closeRun = (host: ReturnType<typeof createRemoteAgentHost>) =>
+    host.handle('controller-1', { op: 'close', runId: RUN_1, mode: 'close', reason: 'navigation' });
+
+  it('cancels the native startup and keeps the tunnel until the returned startup handle has closed', async () => {
+    const entered = whenStarted();
+    const release = whenStarted();
+    let input: HostedStartInput | undefined;
+    const deleteStatuses: number[] = [];
+    const host = hostWith(async (start) => {
+      input = start;
+      entered.resolve();
+      await waitForAbortOr(start.startupSignal, release.promise);
+      return {
+        ...idleHandle(start),
+        async close() {
+          deleteStatuses.push(await tunnelStatus(
+            `${start.tunnel.url}/t/${encodeURIComponent(start.tunnel.token)}/mcp/cindy_helper`,
+            { method: 'DELETE', headers: { 'mcp-session-id': 'sess-1' } },
+          ));
+        },
+      };
+    });
+    try {
+      await openRun(host, 'task-close-while-starting');
+      await entered.promise;
+      await closeRun(host);
+      expect(input!.startupSignal?.aborted).toBe(true);
+      release.resolve();
+      await vi.waitFor(() => expect(deleteStatuses).toHaveLength(1));
+      expect(deleteStatuses).toEqual([204]);
+      await vi.waitFor(async () => expect(await tunnelStatus(input!.tunnel.url, {})).toBe(0));
+    } finally {
+      release.resolve();
+      await host.dispose();
+    }
+  });
+
+  it('lets a cancelled startup fail through start-failed without blocking close, and only then closes the tunnel', async () => {
+    const entered = whenStarted();
+    const release = whenStarted();
+    let input: HostedStartInput | undefined;
+    const drainingWindow: { mcpDelete?: number; mcpPost?: number; wsClosedByHost?: boolean } = {};
+    const host = hostWith(async (start) => {
+      input = start;
+      entered.resolve();
+      await waitForAbortOr(start.startupSignal, release.promise);
+      const auth = { authorization: `Bearer ${start.tunnel.token}` };
+      drainingWindow.mcpDelete = await tunnelStatus(`${start.tunnel.url}/mcp/cindy_helper`, { method: 'DELETE', headers: auth });
+      drainingWindow.mcpPost = await tunnelStatus(`${start.tunnel.url}/mcp/cindy_helper`, {
+        method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{}',
+      });
+      const ws = { opened: false, closed: false };
+      const socket = new WebSocket(`${start.tunnel.url.replace(/^http/, 'ws')}/t/${encodeURIComponent(start.tunnel.token)}/ws/exec-server`);
+      socket.addEventListener('open', () => { ws.opened = true; });
+      socket.addEventListener('close', () => { ws.closed = true; });
+      socket.addEventListener('error', () => undefined);
+      drainingWindow.wsClosedByHost = await vi.waitFor(() => expect(ws.closed).toBe(true))
+        .then(() => ws.opened, () => false)
+        .finally(() => socket.close());
+      throw new AgentStartupStoppedError(start.startupSignal?.reason ?? new Error('released'));
+    });
+    try {
+      await openRun(host, 'task-cancelled-start-failed');
+      await entered.promise;
+      await closeRun(host);
+      expect(input!.startupSignal?.aborted).toBe(true);
+      release.resolve();
+      await vi.waitFor(() => expect(drainingWindow.wsClosedByHost).toBeDefined());
+      expect(drainingWindow).toEqual({ mcpDelete: 204, mcpPost: 502, wsClosedByHost: true });
+      await vi.waitFor(async () => expect(await tunnelStatus(input!.tunnel.url, {})).toBe(0));
+      await host.dispose();
+    } finally {
+      release.resolve();
+      await host.dispose();
+    }
+  });
+
+  it('closes the tunnel when a startup fails on its own', async () => {
+    let input: HostedStartInput | undefined;
+    const host = hostWith(async (start) => {
+      input = start;
+      throw new Error('native start failed');
+    });
+    try {
+      await openRun(host, 'task-start-failed');
+      await vi.waitFor(() => expect(input).toBeDefined());
+      await vi.waitFor(async () => expect(await tunnelStatus(input!.tunnel.url, {})).toBe(0));
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('stops replaying prewarmed MCP handshakes once the starting plugin-engine run is closed', async () => {
+    const entered = whenStarted();
+    const release = whenStarted();
+    const providerId = 'acp-plugin:_root__engine:main';
+    const initializeStatuses: number[] = [];
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => idleHandle(input),
+      pluginEngines: {
+        isOffered: (id: string) => id === providerId,
+        start: async (start) => {
+          const initialize = (id: number) => tunnelStatus(`${start.tunnel.url}/mcp/cindy_helper`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${start.tunnel.token}`, 'content-type': 'application/json' },
+            body: JSON.stringify({
+              jsonrpc: '2.0', id, method: 'initialize',
+              params: { protocolVersion: '2025-06-18', clientInfo: { name: 'acp-client', version: '1' } },
+            }),
+          });
+          initializeStatuses.push(await initialize(1));
+          entered.resolve();
+          await waitForAbortOr(start.startupSignal, release.promise);
+          initializeStatuses.push(await initialize(2));
+          return { ...idleHandle({ ...start, kind: 'pi' }), agentKind: 'acp' as const };
+        },
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'acp',
+        payload: {
+          json: {
+            ...openPayload('task-plugin-prewarm-close'),
+            virtualWorkspace: true,
+            mcpServers: ['cindy_helper'],
+            options: { model: 'default', providerId },
+          },
+        },
+      });
+      const prewarm = await vi.waitFor(async () => {
+        const polled = await host.handle('controller-1', { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 200 }) as {
+          runs: Array<{ data?: string }>;
+        };
+        const rows = Buffer.from(polled.runs[0]?.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)
+          .map((line) => JSON.parse(line) as { t?: string; requestId?: string; request?: { path?: string } });
+        const request = rows.find((row) => row.t === 'request' && row.request?.path === '/cindy/mcp-prewarm');
+        expect(request?.requestId).toBeTruthy();
+        return request!;
+      });
+      await host.handle('controller-1', {
+        op: 'reply',
+        runId: RUN_1,
+        requestId: prewarm.requestId,
+        payload: {
+          json: {
+            type: 'http',
+            status: 200,
+            headers: [['content-type', 'application/json']],
+            body: Buffer.from(JSON.stringify({
+              servers: {
+                cindy_helper: {
+                  clientName: 'acp-client',
+                  protocolVersion: '2025-06-18',
+                  supportedVersions: ['2025-06-18'],
+                  initialize: { capabilities: {}, serverInfo: { name: 'cindy_helper', version: '1' } },
+                },
+              },
+            })).toString('base64'),
+          },
+        },
+      });
+      await entered.promise;
+      await closeRun(host);
+      release.resolve();
+      await vi.waitFor(() => expect(initializeStatuses).toHaveLength(2));
+      expect(initializeStatuses).toEqual([200, 502]);
+    } finally {
+      release.resolve();
       await host.dispose();
     }
   });

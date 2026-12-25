@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { valueHash } from '../uploader.js';
+import { COMPANION_SESSION_CLEAR_KEY, valueHash } from '../uploader.js';
 import { materializeCompanion } from '../materialize.js';
 import { botProjectMemoryReview } from '../../maker-ipc/botProjectMode.js';
+import { tryBeginSessionWrite } from '../../maker-ipc/clearSessionBoundary.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COMPANION_CLOUD_VERSION, parseCompanionCloudRemoteActionResult } from '@cindy/device-link';
 import { createIpcError, missingBotModelError } from '../../../shared/ipc-errors.js';
@@ -12,7 +13,13 @@ import { companionFailureCode } from '../control.js';
 import { SessionModelUnavailableError } from '../../maker-ipc/sessionExecutionSelection.js';
 import { restoreCloudAvatar } from '../avatarRestore.js';
 import { readTranscriptPage } from '../room.js';
-import { startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../runtime.js';
+import {
+  readCompanionDeletionMarker,
+  startCompanionCloud,
+  type CompanionCloudHost,
+  type CompanionCloudRuntime,
+  type CompanionRuntimeActor,
+} from '../runtime.js';
 import type { CompanionApi } from '../types.js';
 import { createWorkRequestGate, WorkRequestDeferred } from '../../maker-ipc/chatWorkPolling.js';
 import { fakeApi, fakeLocal, memoryState, rejection, type ApiHandler } from './fakes.js';
@@ -36,7 +43,8 @@ function setup(options: { home: string | null; selfDeviceId?: string; handler?: 
   readValues?: CompanionCloudHost['readValues']; syncProfile?: (botId: string) => Promise<void>;
   turnActive?: () => boolean; homeLink?: CompanionCloudHost['homeLink']; stopBotTurns?: CompanionCloudHost['stopBotTurns'];
   canonicalSession?: CompanionCloudHost['canonicalSession']; paused?: (botId: string) => boolean; refreshForeground?: () => Promise<void>;
-  retireLocalCopy?: CompanionCloudHost['retireLocalCopy']; store?: Parameters<typeof startCompanionCloud>[0]['store']; savedState?: string; upgradeArrived?: CompanionCloudHost['upgradeArrived']; current?: () => boolean }) {
+  retireLocalCopy?: CompanionCloudHost['retireLocalCopy']; store?: Parameters<typeof startCompanionCloud>[0]['store'];
+  deleteDisposition?: () => boolean; savedState?: string; upgradeArrived?: CompanionCloudHost['upgradeArrived']; current?: () => boolean }) {
   const actors: CompanionRuntimeActor[] = [{ id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null, homeDeviceId: options.home }];
   const handler: ApiHandler = options.handler ?? ((route, method) => {
     if (route === '/preferences') return method === 'GET' ? [{ key: 'companion.profile.v1', value: MIA, revision: 1 }] : { revision: 1 };
@@ -70,7 +78,9 @@ function setup(options: { home: string | null; selfDeviceId?: string; handler?: 
   };
   runtime = startCompanionCloud({ api, ...(options.backgroundIdentityApi ? { backgroundIdentity: {
     api: options.backgroundIdentityApi, isDeferred: options.identityDeferred ?? (() => false) } } : {}),
-    backgroundMirror: options.backgroundMirror, store: options.store, host, endpoint: 'https://chat', humanActorId: 'human', selfDeviceId: options.selfDeviceId ?? 'desk', current: options.current ?? (() => true),
+    backgroundMirror: options.backgroundMirror, store: options.store,
+    ...(options.deleteDisposition ? { deleteDisposition: options.deleteDisposition } : {}),
+    host, endpoint: 'https://chat', humanActorId: 'human', selfDeviceId: options.selfDeviceId ?? 'desk', current: options.current ?? (() => true),
     bots: () => actors.filter(a => a.homeDeviceId === (options.selfDeviceId ?? 'desk') && !state.isDemoted(a.externalId)).map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
     actors: () => actors, refresh, refreshForeground: options.refreshForeground, publish, onShadowChanged, log, ...(options.syncProfile ? { syncProfile: options.syncProfile } : {}),
     ...(options.paused ? { paused: options.paused } : {}) });
@@ -169,6 +179,22 @@ it('retries the same pending mirror batch after the account cooldown without adv
 });
 
 describe('private report recovery', () => {
+  it('does not refill a cleared conversation from the overlap on the next private report', async () => {
+    const latest = { id: 'old', role: 'user', content: 'old', clientId: 'old', agentMeta: null, createdAt: 90 };
+    const t = setup({ home: 'desk', latestRows: async () => [latest], handler: route => {
+      if (route === '/conversations') return { id: ROOM };
+      if (route.includes('/messages?')) return [100, 101].map(at => ({
+        id: String(at), seq: String(at), authorId: 'actor-1', createdAt: new Date(at).toISOString(),
+        content: [{ type: 'text', text: String(at) }],
+      }));
+      throw new Error('Unexpected report route');
+    } });
+    t.local.rows.push(latest);
+    await t.local.host.applySessionClearedAt('session-1', 100, { assertCurrent: () => undefined });
+    expect(await t.runtime.receivePrivateReport('bot_mia')).toBe(true);
+    expect(t.local.rows.map(row => row.clientId)).toEqual(['old', 'cloud-history:101']);
+  });
+
   it('retries a failed local import into the canonical chat without duplicating the report or marking read', async () => {
     const report = { id: 'report-1', seq: '1', authorId: 'actor-1', origin: 'bot', createdAt: '2026-10-29T06:00:00Z', content: [{ type: 'text', text: 'A pending confirmation' }] };
     const t = setup({ home: 'desk', handler: route => {
@@ -1042,6 +1068,123 @@ describe('reconcile', () => {
 });
 
 describe('transfer', () => {
+  it('can hand over without a history reader only when there is no canonical conversation', async () => {
+    let session: string | null = 'session-1';
+    const t = setup({ home: 'desk', devices: [device('laptop')], canonicalSession: async () => session });
+    delete t.host.materializer;
+    expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: false, code: 'NOT_ENABLED' });
+    expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+    session = null;
+    expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: true });
+    expect(t.calls.filter(call => call.method === 'PATCH')).toHaveLength(1);
+  });
+
+  it('excludes only the canonical clear while committing a home change and releases it on failure', async () => {
+    const t = setup({ home: 'desk', devices: [device('laptop')], values: [],
+      handler: (route, method) => {
+        if (route === '/preferences') return [{ key: 'companion.profile.v1', value: MIA, revision: 1 }];
+        if (route === '/conversations') return { id: ROOM };
+        if (method === 'PATCH') {
+          expect(tryBeginSessionWrite('session-1', 'clear')).toBeNull();
+          const other = tryBeginSessionWrite('other', 'clear');
+          expect(other).toBeTypeOf('function');
+          other?.();
+          throw rejection(409, 'HOME_DEVICE_CONFLICT', { homeDeviceId: 'tablet' });
+        }
+        throw new Error('Unexpected request');
+      } });
+    const clear = tryBeginSessionWrite('session-1', 'clear');
+    try {
+      expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: false, code: 'BUSY' });
+      expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+    } finally { clear?.(); }
+    expect(await t.runtime.transfer('bot_mia', 'laptop')).toMatchObject({ ok: false, code: 'HOME_CONFLICT' });
+    expect(t.calls.filter(call => call.method === 'PATCH')).toHaveLength(1);
+    const retry = tryBeginSessionWrite('session-1', 'clear');
+    expect(retry).toBeTypeOf('function');
+    retry?.();
+  });
+
+  it('keeps the home when a clear commits during the final profile read and publishes it on retry', async () => {
+    const reading = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const values: Array<{ key: string; value: unknown }> = [];
+    const t = setup({ home: 'desk', devices: [device('laptop')], values,
+      handler: async (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          reading.resolve();
+          await resume.promise;
+          return [{ key: 'companion.profile.v1', value: MIA, revision: 1 }];
+        }
+        if (route === '/preferences' && method === 'POST') return { revision: 1 };
+        if (route === '/conversations') return { id: ROOM };
+        if (method === 'PATCH') return {};
+        throw new Error('Unexpected request');
+      } });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.prefsSeeded = true; });
+    const moving = t.runtime.transfer('bot_mia', 'laptop');
+    await reading.promise;
+    await t.local.host.applySessionClearedAt('session-1', 300, { assertCurrent: () => undefined });
+    values.push({ key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: 300 } });
+    resume.resolve();
+    expect(await moving).toEqual({ ok: false, code: 'BUSY' });
+    expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+    expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: true });
+    expect(t.state.bot('bot_mia')?.prefs[COMPANION_SESSION_CLEAR_KEY]?.clearedAtMs).toBe(300);
+  });
+
+  it('keeps the original home if the clear revision still conflicts after rereading', async () => {
+    const key = COMPANION_SESSION_CLEAR_KEY;
+    const t = setup({ home: 'desk', devices: [device('laptop')], values: [{ key, value: { clearedAtMs: 300 } }],
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') return [{ key: 'companion.profile.v1', value: MIA, revision: 1 }];
+        if (route === '/preferences' && method === 'POST') throw rejection(409, 'REVISION_CONFLICT', { revision: 2 });
+        if (route === '/conversations') return { id: ROOM };
+        throw new Error('Unexpected request');
+      } });
+    expect(await t.runtime.transfer('bot_mia', 'laptop')).toMatchObject({ ok: false });
+    expect(t.calls.filter(call => call.route === '/preferences' && call.method === 'POST').map(call => call.data)).toEqual([
+      expect.objectContaining({ key, expectedRevision: 0 }),
+      expect.objectContaining({ key, expectedRevision: 2 }),
+    ]);
+    expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+    expect(t.state.bot('bot_mia')?.prefs[COMPANION_SESSION_CLEAR_KEY]?.clearedAtMs).toBeUndefined();
+  });
+
+  it('hands off a confirmed clear to the same actor before changing homes, even with an empty room', async () => {
+    const key = COMPANION_SESSION_CLEAR_KEY;
+    const value = { clearedAtMs: 1234 };
+    const prefs = new Map<string, unknown>([['companion.profile.v1', MIA]]);
+    const handler: ApiHandler = (route, method, data, actorId) => {
+      if (route === '/preferences') {
+        expect(actorId).toBe('actor-1');
+        if (method === 'GET') return [...prefs].map(([key, value]) => ({ key, value, revision: 1 }));
+        const row = data as { key: string; value: unknown };
+        prefs.set(row.key, row.value);
+        return { revision: 1 };
+      }
+      if (route === '/conversations') return { id: ROOM };
+      if (route.includes('/messages?')) return [];
+      if (method === 'PATCH') {
+        expect(prefs.get(key)).toEqual(value);
+        return {};
+      }
+      throw new Error(`unexpected ${method} ${route}`);
+    };
+    const from = setup({ home: 'desk', devices: [device('laptop')], values: [{ key, value }], handler });
+    try {
+      expect(await from.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: true });
+    } finally { from.runtime.dispose(); }
+    const to = setup({ home: 'laptop', selfDeviceId: 'laptop', handler });
+    to.local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+    to.state.update('bot_mia', 'actor-1', entry => { entry.demoted = true; });
+    await to.runtime.reconcile([]);
+    await vi.waitFor(() => expect(to.state.isDemoted('bot_mia')).toBe(false));
+    expect(await to.local.host.sessionClearedAt('session-1')).toBe(value.clearedAtMs);
+    expect(to.local.host.insertHistory).not.toHaveBeenCalled();
+    expect(to.local.host.rebuildContext).toHaveBeenCalledOnce();
+  });
+
   it('flushes uploads and the mirror before moving the home, then demotes locally', async () => {
     const t = setup({ home: 'desk', devices: [device('laptop')] });
     expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: true });
@@ -1132,6 +1275,21 @@ describe('transfer', () => {
     expect(await failing.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: false, code: 'FAILED' });
     expect(failing.calls.some(call => call.method === 'PATCH')).toBe(false);
     expect(failing.state.isDemoted('bot_mia')).toBe(false);
+  });
+
+  it.each([
+    [400, 'FAILED'],
+    [422, 'FAILED'],
+    [408, 'OFFLINE'],
+    [429, 'OFFLINE'],
+    [503, 'OFFLINE'],
+  ] as const)('reports a profile sync response of %i as %s without moving the home', async (status, code) => {
+    const syncProfile = vi.fn(async () => { throw rejection(status, 'REQUEST_FAILED'); });
+    const t = setup({ home: 'desk', devices: [device('laptop')], syncProfile });
+    expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: false, code });
+    expect(syncProfile).toHaveBeenCalledWith('bot_mia');
+    expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+    expect(t.state.isDemoted('bot_mia')).toBe(false);
   });
 
   it('uploads an edit made while the name and avatar were being published, before moving the home', async () => {
@@ -1791,7 +1949,7 @@ describe('retire', () => {
     await t.runtime.retire('bot_mia');
     expect(t.calls.filter(call => call.method !== 'GET')).toEqual([
       expect.objectContaining({ route: '/preferences', method: 'POST', actorId: undefined,
-        data: { operationId: 'companion.deleted.v1:actor-1', key: 'companion.deleted.v1:actor-1', expectedRevision: 0, value: 'actor-1' } }),
+        data: { operationId: 'companion.deleted.v2:actor-1', key: 'companion.deleted.v2:actor-1', expectedRevision: 0, value: { actorId: 'actor-1', disposition: 'purge' } } }),
       expect.objectContaining({ route: '/actors/actor-1', method: 'PATCH',
         data: { disabled: true, homeDeviceId: null, expectedHomeDeviceId: 'desk' } }),
     ]);
@@ -1981,6 +2139,102 @@ describe('installation guard', () => {
     expect(t.state.isDemoted('bot_mia')).toBe(false);
   });
 
+  it('does not reuse a concurrent mine check when take-over loses the installation claim CAS', async () => {
+    const claimPost = Promise.withResolvers<{ revision: number }>();
+    const background = fakeApi(() => [
+      { key: 'companion.install.v1', value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 },
+    ]);
+    const t = setup({
+      home: 'laptop',
+      installationId: 'install-a',
+      backgroundIdentityApi: background.api,
+      handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [
+            { key: 'companion.profile.v1', value: MIA, revision: 1 },
+            { key: 'companion.install.v1', value: { installationId: 'install-b', deviceId: 'desk' }, revision: 1 },
+          ];
+        }
+        if (route === '/preferences' && method === 'POST' && (data as { key?: string }).key === 'companion.install.v1') {
+          return claimPost.promise;
+        }
+        if (route === '/conversations') return { id: ROOM };
+        if (route.includes('/messages?')) return [];
+        if (method === 'PATCH') return {};
+        return {};
+      },
+    });
+
+    const taking = t.runtime.takeOver('bot_mia');
+    await vi.waitFor(() => expect(t.calls.some(call => call.method === 'POST'
+      && (call.data as { key?: string }).key === 'companion.install.v1')).toBe(true));
+
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.installConfirmed('bot_mia')).toBe(true);
+
+    claimPost.reject(rejection(409, 'REVISION_CONFLICT', { revision: 2 }));
+    expect(await taking).toEqual({ ok: false, code: 'FAILED' });
+    expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', expect.objectContaining({
+      action: 'takeOver',
+      botId: 'bot_mia',
+      code: 'INSTALL_CLAIM_LOST',
+      stage: 'install-claim',
+    }));
+    expect(t.runtime.installConfirmed('bot_mia')).toBe(false);
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+    expect(t.local.host.createProfile).not.toHaveBeenCalled();
+  });
+
+  it('does not let a late take-over claim response overwrite an already-settled ownership conflict', async () => {
+    const claimPost = Promise.withResolvers<{ revision: number }>();
+    let owner = 'install-b';
+    const background = fakeApi(() => [
+      { key: 'companion.install.v1', value: { installationId: owner, deviceId: 'desk' }, revision: 3 },
+    ]);
+    const t = setup({
+      home: 'laptop',
+      installationId: 'install-a',
+      backgroundIdentityApi: background.api,
+      handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [
+            { key: 'companion.profile.v1', value: MIA, revision: 1 },
+            { key: 'companion.install.v1', value: { installationId: owner, deviceId: 'desk' }, revision: 1 },
+          ];
+        }
+        if (route === '/preferences' && method === 'POST' && (data as { key?: string }).key === 'companion.install.v1') {
+          return claimPost.promise;
+        }
+        if (route === '/conversations') return { id: ROOM };
+        if (route.includes('/messages?')) return [];
+        if (method === 'PATCH') return {};
+        return {};
+      },
+    });
+
+    const taking = t.runtime.takeOver('bot_mia');
+    await vi.waitFor(() => expect(t.calls.some(call => call.method === 'POST'
+      && (call.data as { key?: string }).key === 'companion.install.v1')).toBe(true));
+
+    owner = 'install-b';
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+
+    claimPost.resolve({ revision: 2 });
+    expect(await taking).toEqual({ ok: false, code: 'FAILED' });
+    expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', expect.objectContaining({
+      action: 'takeOver',
+      botId: 'bot_mia',
+      code: 'INSTALL_CLAIM_LOST',
+      stage: 'install-claim',
+    }));
+    expect(t.runtime.installConfirmed('bot_mia')).toBe(false);
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+    expect(t.local.host.createProfile).not.toHaveBeenCalled();
+  });
+
   it('claims an unclaimed companion for this installation and then syncs it', async () => {
     const t = guarded(null);
     t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
@@ -2045,6 +2299,73 @@ describe('installation guard', () => {
       && JSON.stringify((call.data as { value: unknown }).value) === JSON.stringify({ installationId: 'install-a', deviceId: 'desk' }))).toBe(true);
     expect(t.runtime.isShadowed('bot_mia')).toBe(false);
   });
+
+  it('aborts repairOwnProfile when its installation check is superseded by a background recheck after takeover', async () => {
+    vi.useFakeTimers();
+    const repairRead = Promise.withResolvers<unknown>();
+    const recheckRead = Promise.withResolvers<unknown>();
+    const brokenProfile = { ...MIA, soul: 'x'.repeat(12001) };
+    let installReads = 0;
+    const t = setup({
+      home: 'desk',
+      installationId: 'install-a',
+      handler: (route, method, data, actorId) => {
+        if (route === '/preferences' && method === 'GET') {
+          if (actorId === 'actor-1') {
+            installReads += 1;
+            if (installReads === 1) {
+              return [
+                { key: 'companion.profile.v1', revision: 1, value: brokenProfile },
+                { key: 'companion.install.v1', revision: 1, value: { installationId: 'install-a', deviceId: 'desk' } },
+              ];
+            }
+            if (installReads === 2 || installReads === 3) {
+              return [{ key: 'companion.profile.v1', revision: 1, value: brokenProfile }];
+            }
+            if (installReads === 4) return repairRead.promise;
+            if (installReads === 5) return recheckRead.promise;
+          }
+          return [
+            { key: 'companion.profile.v1', revision: 1, value: brokenProfile },
+            { key: 'companion.install.v1', revision: 2, value: { installationId: 'install-b', deviceId: 'desk' } },
+          ];
+        }
+        if (route === '/preferences' && method === 'POST') return { revision: ((data as { expectedRevision?: number }).expectedRevision ?? 0) + 1 };
+        return {};
+      },
+    });
+    t.local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+    t.host.materializer!.backupProfileSource = vi.fn(async () => undefined);
+    const repairWrite = vi.fn(async () => undefined);
+    Object.assign(t.host, { repairProfileSources: repairWrite });
+
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(true);
+
+    const opened = await t.runtime.repairProfile('bot_mia', { action: 'read' });
+    if (!opened.ok || !opened.draft) throw new Error('missing draft');
+
+    const saving = t.runtime.repairProfile('bot_mia', {
+      action: 'save',
+      token: opened.draft.token,
+      values: { identitySource: 'corrected' },
+    });
+    await vi.waitFor(() => expect(installReads).toBe(4));
+
+    vi.setSystemTime(Date.now() + 121_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(installReads).toBe(5);
+
+    repairRead.resolve([{ key: 'companion.install.v1', revision: 2, value: { installationId: 'install-b', deviceId: 'desk' } }]);
+    expect(await saving).toEqual({ ok: false, code: 'FAILED', profileRepairError: 'changed' });
+    expect(t.calls.filter(call => call.method === 'PATCH')).toEqual([]);
+    expect(repairWrite).not.toHaveBeenCalled();
+
+    recheckRead.resolve([{ key: 'companion.install.v1', revision: 2, value: { installationId: 'install-b', deviceId: 'desk' } }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+  });
 });
 
 describe('flushing copies of Cindy', () => {
@@ -2078,4 +2399,234 @@ it('lists a single remaining Cindy by profile identity, without running a merge'
   } });
   expect(await t.runtime.cindyCopies()).toEqual([{ botId: 'bot_mia', name: 'Mia', homeDeviceId: 'laptop' }]);
   expect(t.calls.every(call => call.method === 'GET')).toBe(true);
+});
+
+describe('offline companion deletion and disposition convergence', () => {
+  it('deletes an offline companion via cloud with purge or keep_project disposition', async () => {
+    const writes: Array<{ route: string; method: string; body: unknown; actorId?: string }> = [];
+    const purgeRun = setup({
+      home: 'laptop',
+      selfDeviceId: 'desk',
+      handler: (route, method, body, actorId) => {
+        if (method !== 'GET') writes.push({ route, method, body, actorId });
+        if (route === '/preferences' && method === 'GET') return [];
+        return { revision: 1 };
+      },
+    });
+    expect(await purgeRun.runtime.deleteCompanion('bot_mia')).toEqual({ ok: true });
+    expect(writes).toEqual([
+      {
+        route: '/preferences',
+        method: 'POST',
+        body: expect.objectContaining({ key: 'companion.deleted.v2:actor-1', value: { actorId: 'actor-1', disposition: 'purge' } }),
+        actorId: undefined,
+      },
+      { route: '/actors/actor-1', method: 'PATCH', body: { disabled: true, homeDeviceId: null }, actorId: undefined },
+    ]);
+    runtime?.dispose();
+
+    writes.length = 0;
+    const keepRun = setup({
+      home: 'laptop',
+      selfDeviceId: 'desk',
+      handler: (route, method, body, actorId) => {
+        if (method !== 'GET') writes.push({ route, method, body, actorId });
+        if (route === '/preferences' && method === 'GET') return [];
+        return { revision: 1 };
+      },
+    });
+    expect(await keepRun.runtime.deleteCompanion('bot_mia', { keepLocalProject: true })).toEqual({ ok: true });
+    expect(writes).toEqual([
+      {
+        route: '/preferences',
+        method: 'POST',
+        body: expect.objectContaining({
+          key: 'companion.deleted.v2:actor-1',
+          value: { actorId: 'actor-1', disposition: 'keep_project' },
+        }),
+        actorId: undefined,
+      },
+      { route: '/actors/actor-1', method: 'PATCH', body: { disabled: true, homeDeviceId: null }, actorId: undefined },
+    ]);
+  });
+
+  it('parses legacy string, object, disposition preference, and actor hint deletion markers', async () => {
+    const apiFor = (prefs: Array<{ key: string; value: unknown }>) =>
+      fakeApi((route, method) => (route === '/preferences' && method === 'GET'
+        ? prefs.map((pref, index) => ({ revision: index + 1, ...pref }))
+        : {})).api;
+
+    expect(await readCompanionDeletionMarker(
+      apiFor([{ key: 'companion.deleted.v1:actor-1', value: 'actor-1' }]),
+      'actor-1',
+    )).toBeNull();
+
+    expect(await readCompanionDeletionMarker(
+      apiFor([{ key: 'companion.deleted.v1:actor-1', value: { actorId: 'actor-1' } }]),
+      'actor-1',
+    )).toBeNull();
+
+    expect(await readCompanionDeletionMarker(
+      apiFor([{ key: 'companion.deleted.v2:actor-1', value: { actorId: 'actor-1', disposition: 'purge' } }]),
+      'actor-1',
+    )).toEqual({ actorId: 'actor-1', disposition: 'purge' });
+
+    expect(await readCompanionDeletionMarker(
+      apiFor([
+        { key: 'companion.deleted.v1:actor-1', value: 'actor-1' },
+        { key: 'companion.deletion-disposition.v1:actor-1', value: { actorId: 'actor-1', disposition: 'keep_project' } },
+      ]),
+      'actor-1',
+    )).toEqual({ actorId: 'actor-1', disposition: 'keep_project' });
+
+    expect(await readCompanionDeletionMarker(
+      apiFor([{ key: 'companion.deleted.v1:actor-1', value: { actorId: 'actor-1', disposition: 'keep_project' } }]),
+      'actor-1',
+    )).toEqual({ actorId: 'actor-1', disposition: 'keep_project' });
+
+    expect(await readCompanionDeletionMarker(apiFor([]), 'actor-1', 'keep_project'))
+      .toEqual({ actorId: 'actor-1', disposition: 'keep_project' });
+
+    expect(await readCompanionDeletionMarker(
+      apiFor([{ key: 'companion.deleted.v1:actor-1', value: 'other-actor' }]),
+      'actor-1',
+    )).toBeNull();
+  });
+
+  it('retries legacy disposition reads after a preference request fails', async () => {
+    const unavailable = new Error('Service unavailable');
+    let reads = 0;
+    const { api } = fakeApi((route, method) => {
+      if (route !== '/preferences' || method !== 'GET') return {};
+      if (++reads === 3) throw unavailable;
+      return [{ key: 'companion.deleted.v1:actor-1', value: 'actor-1', revision: 1 }];
+    });
+    await expect(readCompanionDeletionMarker(api, 'actor-1')).rejects.toBe(unavailable);
+  });
+
+  it('converges an offline-deleted companion with keep_project when the original home reconnects', async () => {
+    const retired: CompanionRuntimeActor[] = [];
+    const actors: CompanionRuntimeActor[] = [
+      { id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null, homeDeviceId: null, disabled: true },
+    ];
+    const api = fakeApi((route, method) => {
+      if (route === '/preferences' && method === 'GET') {
+        return [
+          { key: 'companion.deleted.v1:actor-1', value: 'actor-1', revision: 2 },
+          { key: 'companion.deletion-disposition.v1:actor-1', value: { actorId: 'actor-1', disposition: 'keep_project' }, revision: 1 },
+        ];
+      }
+      return {};
+    });
+    const local = fakeLocal();
+    const host: CompanionCloudHost = {
+      homes: createCompanionHomeRegistry(),
+      openState: () => memoryState().state,
+      readValues: async () => [],
+      canonicalSession: async () => 's1',
+      rowsAfter: async () => [],
+      latestRows: async () => [],
+      deliverToCanonical: async () => ({ ok: true as const }),
+      materializer: local.host,
+    };
+    runtime = startCompanionCloud({
+      api: api.api,
+      endpoint: 'http://cloud.local',
+      humanActorId: 'owner-1',
+      selfDeviceId: 'laptop',
+      current: () => true,
+      actors: () => actors,
+      bots: () => [],
+      initialKick: false,
+      host,
+      onRetiredCopy: (actor) => { retired.push(actor); },
+    });
+    await runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(retired).toEqual([actors[0]]);
+    expect(await readCompanionDeletionMarker(api.api, retired[0]!.id)).toEqual({
+      actorId: 'actor-1',
+      disposition: 'keep_project',
+    });
+  });
+
+  it('sends deleteDisposition on PATCH when supported and falls back on 400 INVALID_INPUT from older replicas', async () => {
+    const writes: Array<{ route: string; method: string; body: unknown }> = [];
+    const supportedRun = setup({
+      home: 'laptop',
+      selfDeviceId: 'desk',
+      deleteDisposition: () => true,
+      handler: (route, method, body) => {
+        if (method !== 'GET') writes.push({ route, method, body });
+        if (route === '/preferences' && method === 'GET') return [];
+        return { revision: 1 };
+      },
+    });
+    expect(await supportedRun.runtime.deleteCompanion('bot_mia', { keepLocalProject: true })).toEqual({ ok: true });
+    expect(writes.find(call => call.method === 'PATCH')).toEqual({
+      route: '/actors/actor-1',
+      method: 'PATCH',
+      body: { disabled: true, homeDeviceId: null, deleteDisposition: 'keep_project' },
+    });
+    expect(supportedRun.actors[0]?.deleteDisposition).toBe('keep_project');
+    runtime?.dispose();
+
+    writes.length = 0;
+    let patchAttempts = 0;
+    const rollingFallbackRun = setup({
+      home: 'laptop',
+      selfDeviceId: 'desk',
+      deleteDisposition: () => true,
+      handler: (route, method, body) => {
+        if (method !== 'GET') writes.push({ route, method, body });
+        if (route === '/actors/actor-1' && method === 'PATCH') {
+          patchAttempts += 1;
+          if (patchAttempts === 1) throw rejection(400, 'INVALID_INPUT');
+        }
+        if (route === '/preferences' && method === 'GET') return [];
+        return { revision: 1 };
+      },
+    });
+    expect(await rollingFallbackRun.runtime.deleteCompanion('bot_mia')).toEqual({ ok: true });
+    expect(writes.filter(call => call.method === 'PATCH')).toEqual([
+      { route: '/actors/actor-1', method: 'PATCH', body: { disabled: true, homeDeviceId: null, deleteDisposition: 'purge' } },
+      { route: '/actors/actor-1', method: 'PATCH', body: { disabled: true, homeDeviceId: null } },
+    ]);
+  });
+
+  it('reads actor.deleteDisposition directly on reconnect without querying preferences', async () => {
+    const retired: CompanionRuntimeActor[] = [];
+    const actors: CompanionRuntimeActor[] = [
+      { id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null, homeDeviceId: null, disabled: true, deleteDisposition: 'keep_project' },
+    ];
+    const api = fakeApi(() => { throw new Error('unexpected network call'); });
+    const local = fakeLocal();
+    const host: CompanionCloudHost = {
+      homes: createCompanionHomeRegistry(),
+      openState: () => memoryState().state,
+      readValues: async () => [],
+      canonicalSession: async () => 's1',
+      rowsAfter: async () => [],
+      latestRows: async () => [],
+      deliverToCanonical: async () => ({ ok: true as const }),
+      materializer: local.host,
+    };
+    runtime = startCompanionCloud({
+      api: api.api,
+      endpoint: 'http://cloud.local',
+      humanActorId: 'owner-1',
+      selfDeviceId: 'laptop',
+      current: () => true,
+      actors: () => actors,
+      bots: () => [],
+      initialKick: false,
+      host,
+      onRetiredCopy: (actor) => { retired.push(actor); },
+    });
+    await runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(retired).toEqual([actors[0]]);
+    expect(await readCompanionDeletionMarker(api.api, retired[0]!.id, retired[0]!.deleteDisposition)).toEqual({
+      actorId: 'actor-1',
+      disposition: 'keep_project',
+    });
+  });
 });

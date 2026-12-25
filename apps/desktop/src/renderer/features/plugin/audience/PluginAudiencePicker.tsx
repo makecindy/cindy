@@ -9,18 +9,20 @@ import { SearchInput } from '@/components/ui/search-input';
 import { Tip } from '@/components/ui/tooltip';
 import {
   COLLEAGUE_SEARCH_MAX_LENGTH,
-  isAudienceEmail,
   type AuthorDepartment,
   type Colleague,
   type PluginAuthorRendererApi,
 } from '../../../../shared/pluginAuthor';
 import {
+  audienceEmailCandidate,
   childDepartments,
   departmentAncestors,
   departmentParentName,
   departmentPath,
   draftItemCount,
   indexDepartments,
+  isDepartmentCovered,
+  isMemberCovered,
   memberDetail,
   memberLabel,
   removeRole,
@@ -29,7 +31,8 @@ import {
   toggleMember,
   type AudienceDraft,
   type AudienceMember,
-} from './audienceDraft';
+} from '@cindy/plugin-protocol/audience-draft';
+import { AudienceEmailImport } from './ImportAudienceEmails';
 
 const copy = 'settings.ghosts.audience.picker';
 const SEARCH_DEBOUNCE_MS = 200;
@@ -61,6 +64,7 @@ export function PluginAudiencePicker({
 }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState<AudienceDraft>(initial);
+  const [importing, setImporting] = useState(false);
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [found, setFound] = useState<Colleague[] | null>(null);
@@ -79,6 +83,7 @@ export function PluginAudiencePicker({
   useEffect(() => {
     if (!open) return;
     setDraft({ ...initial, mode: 'matchAny' });
+    setImporting(false);
     setQuery('');
     setExpanded(new Set(initial.departmentIds.flatMap((id) => departmentAncestors(id, byId))));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset only when the picker opens
@@ -150,10 +155,10 @@ export function PluginAudiencePicker({
   };
 
   const selected = new Set(draft.departmentIds);
-  const covered = (id: string) => departmentAncestors(id, byId).some((parent) => selected.has(parent));
+  const covered = (id: string) => isDepartmentCovered(id, selected, byId);
   const pickedMember = (id: string) => draft.members.some((member) => member.membershipId === id);
   const memberCovered = (member: AudienceMember) =>
-    Boolean(member.department && (selected.has(member.department.id) || covered(member.department.id)));
+    isMemberCovered(member, selected, byId);
   const count = draftItemCount(draft);
 
   const includedTag = <span className="shrink-0 text-12 text-[var(--text-tertiary)]">{t(`${copy}.included`)}</span>;
@@ -258,8 +263,7 @@ export function PluginAudiencePicker({
       );
     }
     const lower = keyword.toLowerCase();
-    const emailCandidate = isAudienceEmail(keyword) && (found !== null || searchFailed) &&
-      !found?.some((member) => member.email?.toLowerCase() === lower) ? lower : null;
+    const emailCandidate = audienceEmailCandidate(keyword, found, searchFailed);
     const matchedDepartments = (departments ?? []).filter((department) => department.name.toLowerCase().includes(lower));
     return (
       <>
@@ -363,38 +367,54 @@ export function PluginAudiencePicker({
   );
 
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
+    <Dialog.Root open={open} onOpenChange={(next) => {
+      if (next) return;
+      if (importing) setImporting(false);
+      else onCancel();
+    }}>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal-nested" />
         <Dialog.Content
           aria-describedby={undefined}
           onInteractOutside={(event) => event.preventDefault()}
           className="modal-panel fixed left-1/2 top-1/2 z-modal-nested flex h-[min(560px,85vh)] w-[calc(100vw-32px)] max-w-[720px] -translate-x-1/2 -translate-y-1/2 flex-col p-6">
-          <Dialog.Title className="text-18 font-medium text-[var(--confirm-title)]">{t(`${copy}.title`)}</Dialog.Title>
-          <div className="mt-3 grid min-h-0 flex-1 grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex min-h-0 flex-col rounded-lg border border-[var(--border-default)]">
-              <div className="p-2">
-                <SearchInput value={query} onChange={setQuery} ariaLabel={t(`${copy}.search`)} placeholder={t(`${copy}.search`)} />
+          {importing ? (
+            <AudienceEmailImport draft={draft} onCancel={() => setImporting(false)} onAdd={emails => {
+              setDraft(current => ({ ...current, emails: [...current.emails, ...emails] }));
+              setImporting(false);
+            }} />
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Dialog.Title className="text-18 font-medium text-[var(--confirm-title)]">{t(`${copy}.title`)}</Dialog.Title>
+                <Button variant="secondary" size="sm" onClick={() => setImporting(true)}>{t(`${copy}.importEmails`)}</Button>
               </div>
-              <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">{browse}</div>
-            </div>
-            <div className="flex min-h-0 flex-col rounded-lg border border-[var(--border-default)]">
-              <div className="flex min-h-11 items-center justify-between gap-2 px-3">
-                <span className="text-13 font-medium text-[var(--text-primary)]">{t(`${copy}.selected`, { count })}</span>
-                {count > 0 ? (
-                  <Button size="sm" variant="secondary" tone="quiet" compact
-                    onClick={() => setDraft((current) => ({ ...current, departmentIds: [], members: [], emails: [], roles: [] }))}>
-                    {t(`${copy}.clear`)}
-                  </Button>
-                ) : null}
+              <div className="mt-3 grid min-h-0 flex-1 grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex min-h-0 flex-col rounded-lg border border-[var(--border-default)]">
+                  <div className="p-2">
+                    <SearchInput autoFocus value={query} onChange={setQuery} ariaLabel={t(`${copy}.search`)} placeholder={t(`${copy}.search`)} />
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">{browse}</div>
+                </div>
+                <div className="flex min-h-0 flex-col rounded-lg border border-[var(--border-default)]">
+                  <div className="flex min-h-11 items-center justify-between gap-2 px-3">
+                    <span className="text-13 font-medium text-[var(--text-primary)]">{t(`${copy}.selected`, { count })}</span>
+                    {count > 0 ? (
+                      <Button size="sm" variant="secondary" tone="quiet" compact
+                        onClick={() => setDraft((current) => ({ ...current, departmentIds: [], members: [], emails: [], roles: [] }))}>
+                        {t(`${copy}.clear`)}
+                      </Button>
+                    ) : null}
+                  </div>
+                  {selectedList}
+                </div>
               </div>
-              {selectedList}
-            </div>
-          </div>
-          <div className="mt-4 flex shrink-0 justify-end gap-2">
-            <Button variant="secondary" palette="confirmation" size="lg" onClick={onCancel}>{t(`${copy}.cancel`)}</Button>
-            <Button variant="primary" palette="confirmation" size="lg" disabled={count === 0} onClick={() => onDone({ ...draft, mode: 'matchAny' })}>{t(`${copy}.confirm`)}</Button>
-          </div>
+              <div className="mt-4 flex shrink-0 justify-end gap-2">
+                <Button variant="secondary" palette="confirmation" size="lg" onClick={onCancel}>{t(`${copy}.cancel`)}</Button>
+                <Button variant="primary" palette="confirmation" size="lg" disabled={count === 0} onClick={() => onDone({ ...draft, mode: 'matchAny' })}>{t(`${copy}.confirm`)}</Button>
+              </div>
+            </>
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

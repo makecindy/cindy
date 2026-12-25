@@ -14,6 +14,7 @@ import {
 import { buildMobileModelSections, flattenProviderSections } from '@/session/providerModelSections';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
+import { quotaOverviewSources } from '@/widgets/usageQuota';
 import type { UsageWidgetStore } from '@/widgets/usageWidgetSync';
 import type {
   ShortcutBackgroundRequest,
@@ -449,7 +450,7 @@ export async function executeShortcutBackgroundRequest(
         state.deviceName ||
         store.computers.find((c) => c.id === targetId)?.name ||
         targetId;
-      const sources = state.snapshot.sources ?? [];
+      const sources = quotaOverviewSources(state.snapshot);
       const parts = sources.slice(0, 4).map((source) => {
         const value = source.value ?? source.label ?? '—';
         const unit = source.value == null ? '' : (source.unit ?? '');

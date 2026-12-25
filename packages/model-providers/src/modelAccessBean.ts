@@ -1,6 +1,7 @@
 import type { ModelDisplayPricing } from './modelDisplayPricing.js';
 import type { BaseModel, ModelMetadata } from "./modelMetadataLayers.js";
 import type { LocalModelCatalog } from "./localModelCatalog.js";
+import type { ModelIdentityConfig } from "./modelIdentity/index.js";
 
 export const MODEL_ACCESS_CATALOG_LEGACY_SCHEMA_VERSION = 1 as const;
 export const MODEL_ACCESS_CATALOG_V2_SCHEMA_VERSION = 2 as const;
@@ -31,6 +32,7 @@ export const MODEL_ACCESS_MEDIA_CAPABILITIES = [
   "image.edit",
   "video.generate",
   "video.image_to_video",
+  "audio.generate",
 ] as const;
 export type MediaCapability = (typeof MODEL_ACCESS_MEDIA_CAPABILITIES)[number];
 
@@ -42,6 +44,7 @@ export const MODEL_ACCESS_EFFORTS = [
   "xhigh",
   "max",
   "ultra",
+  "persistent",
 ] as const;
 export type ModelEffort = (typeof MODEL_ACCESS_EFFORTS)[number];
 
@@ -63,6 +66,7 @@ export const MODEL_NATIVE_APIS = [
   "openai-audio-transcriptions",
   "openai-realtime",
   "openai-embeddings",
+  "typesafe-system-one",
 ] as const;
 export type ModelNativeApi = (typeof MODEL_NATIVE_APIS)[number];
 export const MODEL_REGISTRY_STATUSES = [
@@ -187,6 +191,7 @@ export interface ModelRegistryEntry
     Pick<ModelMetadata, "mode" | "modalities" | "officialDocs">,
     Omit<ModelRegistryEntryBase, "defaultEffort" | "perAgent"> {
   supportsImageInput?: boolean;
+  supportsAudioInput?: boolean;
   defaultEffort?: ModelEffort | null;
   perAgent?: Partial<Record<ModelAgent, ModelRegistryAgentOverride>>;
   newSessionDefault?: ModelAccessV2Agent[];
@@ -225,6 +230,7 @@ export interface ModelRegistry extends ModelRegistryBase {
   models: ModelRegistryEntry[];
   nativeApiRules?: ModelNativeApiRule[];
   recommendedAgents?: ModelRecommendedAgentRule[];
+  modelIdentity?: ModelIdentityConfig;
 }
 
 export interface ModelRegistryV1 extends ModelRegistryBase {

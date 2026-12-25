@@ -16,33 +16,41 @@ private let agentIslandSoundIds: Set<String> = [
 
 final class AgentIslandSoundPlayer: NSObject, NSSoundDelegate {
   static let shared = AgentIslandSoundPlayer()
+  private static let defaultVolume: Float = 0.58
 
   private var activeSounds: [NSSound] = []
 
-  func play(soundId: String) {
+  func play(soundId: String, volume: Double? = nil) {
     guard agentIslandSoundIds.contains(soundId), let url = soundURL(soundId: soundId) else {
       return
     }
-    play(url: url)
+    play(url: url, volume: volume)
   }
 
-  func play(filePath: String) {
+  func play(filePath: String, volume: Double? = nil) {
     guard !filePath.isEmpty else { return }
     let url = URL(fileURLWithPath: filePath)
     guard FileManager.default.fileExists(atPath: url.path) else {
       return
     }
-    play(url: url)
+    play(url: url, volume: volume)
   }
 
-  private func play(url: URL) {
+  private func play(url: URL, volume: Double? = nil) {
     guard let sound = NSSound(contentsOf: url, byReference: false) else {
       return
     }
-    sound.volume = 0.58
+    sound.volume = normalizedVolume(volume)
     sound.delegate = self
     activeSounds.append(sound)
     sound.play()
+  }
+
+  private func normalizedVolume(_ volume: Double?) -> Float {
+    guard let volume, volume.isFinite, volume >= 0, volume <= 1 else {
+      return Self.defaultVolume
+    }
+    return Float(volume)
   }
 
   func sound(_ sound: NSSound, didFinishPlaying flag: Bool) {
@@ -424,7 +432,7 @@ struct PululuMascotView: View {
   }
 
   private var workScene: some View {
-    timeline(every: 0.03) { t in
+    timeline(every: 0.06) { t in
       workCanvas(t: t)
     }
   }
@@ -468,7 +476,7 @@ struct PululuMascotView: View {
           value: glowActive
         )
 
-      timeline(every: 0.03) { t in
+      timeline(every: 0.05) { t in
         alertCanvas(t: t)
       }
     }
@@ -514,7 +522,7 @@ struct PululuMascotView: View {
   }
 
   private var completionScene: some View {
-    timeline(every: 0.03) { t in
+    timeline(every: 0.05) { t in
       completionCanvas(t: t)
     }
   }
@@ -1041,7 +1049,7 @@ struct SpriteMascotView: View {
   }
 
   private var workScene: some View {
-    timeline(every: 0.03) { t in
+    timeline(every: 0.06) { t in
       workCanvas(t: t)
     }
   }
@@ -1084,7 +1092,7 @@ struct SpriteMascotView: View {
           value: glowActive
         )
 
-      timeline(every: 0.03) { t in
+      timeline(every: 0.05) { t in
         alertCanvas(t: t)
       }
     }
@@ -1125,7 +1133,7 @@ struct SpriteMascotView: View {
   }
 
   private var completionScene: some View {
-    timeline(every: 0.03) { t in
+    timeline(every: 0.05) { t in
       completionCanvas(t: t)
     }
   }
@@ -1544,6 +1552,7 @@ struct IncomingMessage: Codable {
   let statesByDisplayId: [String: AgentIslandDisplayState]?
   let soundId: String?
   let soundPath: String?
+  let volume: Double?
 }
 
 final class AgentIslandModel: ObservableObject {
@@ -5139,8 +5148,16 @@ final class AgentIslandController {
   private var localMouseUpMonitor: Any?
   private var screenParameterObserver: NSObjectProtocol?
   private var workspaceWakeObserver: NSObjectProtocol?
+  private var workspaceWillSleepObserver: NSObjectProtocol?
+  private var screensDidSleepObserver: NSObjectProtocol?
+  private var screensDidWakeObserver: NSObjectProtocol?
+  private var sessionDidResignActiveObserver: NSObjectProtocol?
+  private var sessionDidBecomeActiveObserver: NSObjectProtocol?
   private var activeSpaceObserver: NSObjectProtocol?
   private var activeApplicationObserver: NSObjectProtocol?
+  private var screenSleeping = false
+  private var sessionInactive = false
+  private var displaySuspended: Bool { screenSleeping || sessionInactive }
   private var screenMetricsTimer: Timer?
   private var pendingScreenMetricsForceRefresh = false
   private var dragInteraction: PanelDragInteraction?
@@ -5289,7 +5306,7 @@ final class AgentIslandController {
       setPanelFrame(cocoaFrame, animated: lastCocoaFrame != nil)
       lastCocoaFrame = cocoaFrame
     }
-    let nextMascotAnimationsActive = state.visible
+    let nextMascotAnimationsActive = state.visible && !displaySuspended
     let shouldRestartMascotAnimations = nextMascotAnimationsActive && !model.mascotAnimationsActive
     withAnimation(agentIslandOpenAnimation) {
       model.carrierWidth = CGFloat(frame.width)
@@ -5373,7 +5390,43 @@ final class AgentIslandController {
       object: nil,
       queue: .main
     ) { [weak self] _ in
+      self?.updateDisplaySuspension(screenSleeping: false)
       self?.scheduleScreenMetricsPublish(forceRefresh: true)
+    }
+    workspaceWillSleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.willSleepNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.updateDisplaySuspension(screenSleeping: true)
+    }
+    screensDidSleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.screensDidSleepNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.updateDisplaySuspension(screenSleeping: true)
+    }
+    screensDidWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.screensDidWakeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.updateDisplaySuspension(screenSleeping: false)
+    }
+    sessionDidResignActiveObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.sessionDidResignActiveNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.updateDisplaySuspension(sessionInactive: true)
+    }
+    sessionDidBecomeActiveObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.sessionDidBecomeActiveNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.updateDisplaySuspension(sessionInactive: false)
     }
     activeSpaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.activeSpaceDidChangeNotification,
@@ -5416,6 +5469,21 @@ final class AgentIslandController {
     if let workspaceWakeObserver {
       NSWorkspace.shared.notificationCenter.removeObserver(workspaceWakeObserver)
     }
+    if let workspaceWillSleepObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(workspaceWillSleepObserver)
+    }
+    if let screensDidSleepObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(screensDidSleepObserver)
+    }
+    if let screensDidWakeObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(screensDidWakeObserver)
+    }
+    if let sessionDidResignActiveObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(sessionDidResignActiveObserver)
+    }
+    if let sessionDidBecomeActiveObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(sessionDidBecomeActiveObserver)
+    }
     if let activeSpaceObserver {
       NSWorkspace.shared.notificationCenter.removeObserver(activeSpaceObserver)
     }
@@ -5424,10 +5492,32 @@ final class AgentIslandController {
     }
     screenParameterObserver = nil
     workspaceWakeObserver = nil
+    workspaceWillSleepObserver = nil
+    screensDidSleepObserver = nil
+    screensDidWakeObserver = nil
+    sessionDidResignActiveObserver = nil
+    sessionDidBecomeActiveObserver = nil
     activeSpaceObserver = nil
     activeApplicationObserver = nil
     screenMetricsTimer?.invalidate()
     screenMetricsTimer = nil
+  }
+
+  private func updateDisplaySuspension(screenSleeping: Bool? = nil, sessionInactive: Bool? = nil) {
+    let previousSuspended = displaySuspended
+    if let screenSleeping {
+      self.screenSleeping = screenSleeping
+    }
+    if let sessionInactive {
+      self.sessionInactive = sessionInactive
+    }
+    guard displaySuspended != previousSuspended else { return }
+    let nextActive = model.state.visible && !displaySuspended
+    let shouldRestart = nextActive && !model.mascotAnimationsActive
+    model.mascotAnimationsActive = nextActive
+    if shouldRestart {
+      model.mascotAnimationEpoch += 1
+    }
   }
 
   private func refreshGlobalMoveMonitor() {
@@ -7300,13 +7390,13 @@ final class AgentIslandAppDelegate: NSObject, NSApplicationDelegate {
       }
       if message.type == "play-sound", let soundPath = message.soundPath {
         DispatchQueue.main.async {
-          AgentIslandSoundPlayer.shared.play(filePath: soundPath)
+          AgentIslandSoundPlayer.shared.play(filePath: soundPath, volume: message.volume)
         }
         return
       }
       if message.type == "play-sound", let soundId = message.soundId {
         DispatchQueue.main.async {
-          AgentIslandSoundPlayer.shared.play(soundId: soundId)
+          AgentIslandSoundPlayer.shared.play(soundId: soundId, volume: message.volume)
         }
         return
       }

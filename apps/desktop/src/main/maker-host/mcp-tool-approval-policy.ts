@@ -1,5 +1,6 @@
 import type { McpToolApprovalContext, McpToolApprovalPolicy } from '@cindy/maker-core';
 import { STARTUP_GHOST_TOOL_PREFIX } from '../../shared/ghost.js';
+import { isTeammateManagementWriteAction } from '@cindy/mcps/teammate-management';
 import {
   isProjectAccessAction,
   ORCA_TASK_ACTION_TOOLS,
@@ -27,6 +28,21 @@ const READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
   'cindy_telegram_bot::get_chat',
   'cindy_feishu_bot::get_chat',
   'cindy_feishu_bot::get_message',
+  'cindy_group_history::search',
+  'cindy_group_history::get_images',
+  'cindy::list_tools',
+  'cindy_orca::list_tools',
+]);
+
+const ORCA_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  'list_workers',
+  'get_worker_queue_status',
+  'list_available_models',
+  'get_workspace_info',
+  'worker_status',
+  'read_worker',
+  'read_report',
+  'list_saved_teams',
 ]);
 
 const TRUSTED_MCP_SERVERS: ReadonlySet<string> = new Set([
@@ -44,6 +60,25 @@ const TRUSTED_MCP_SERVERS: ReadonlySet<string> = new Set([
   'cindy_make',
   'cindy_lsp',
 ]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function readPlainJsonObject(value: unknown): Record<string, unknown> | undefined {
+  if (isPlainObject(value)) return value;
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      if (isPlainObject(parsed)) return parsed;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
 
 function readJsonObject(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -64,15 +99,27 @@ function readJsonObject(value: unknown): Record<string, unknown> | undefined {
 
 export interface GhostToolApprovalFacts {
   declared: 'auto' | 'each-call' | null;
+  confirmedPublicRoot?: boolean;
 }
 
 export type GhostToolApprovalResolver = (target: {
   ghostId: string;
   namespace?: string | null;
   tool: string;
+  requireConfirmedPublicRoot?: boolean;
 }) => GhostToolApprovalFacts | null;
 
+export type RemoteGhostToolApprovalResolver = (target: {
+  device: string;
+  ghostId: string;
+  namespace?: string | null;
+  tool: string;
+  sessionId?: string;
+  toolUseId?: string;
+}) => McpToolApprovalPolicy | null;
+
 let ghostToolApprovalResolver: GhostToolApprovalResolver | null = null;
+let remoteGhostToolApprovalResolver: RemoteGhostToolApprovalResolver | null = null;
 type StartupGhostToolApprovalResolver = (name: string) => (GhostToolApprovalFacts & {
   ghostId: string; namespace: string | null; tool: string;
 }) | null;
@@ -84,6 +131,25 @@ export function setGhostToolApprovalResolver(
 ): void {
   ghostToolApprovalResolver = resolver;
   startupGhostToolApprovalResolver = startupResolver;
+}
+
+export function setRemoteGhostToolApprovalResolver(
+  resolver: RemoteGhostToolApprovalResolver | null,
+): void {
+  remoteGhostToolApprovalResolver = resolver;
+}
+
+export function isConfirmedPublicRootGhostTool(target: {
+  ghostId: string;
+  namespace?: string | null;
+  tool: string;
+}): boolean | null {
+  if (!ghostToolApprovalResolver) return null;
+  try {
+    return ghostToolApprovalResolver({ ...target, requireConfirmedPublicRoot: true })?.confirmedPublicRoot === true;
+  } catch {
+    return false;
+  }
 }
 
 function startupToolArgs(params: Record<string, unknown> | undefined) {
@@ -123,6 +189,23 @@ function ghostCallPolicy(context: McpToolApprovalContext): McpToolApprovalPolicy
   const tool = typeof params.tool === 'string' ? params.tool.trim() : '';
   if (!ghostId || !tool) return null;
   const namespace = params.namespace === null || typeof params.namespace === 'string' ? params.namespace : undefined;
+  if (targetsAnotherComputer(params.device)) {
+    const device = typeof params.device === 'string' ? params.device.trim() : '';
+    if (!device || !remoteGhostToolApprovalResolver) return 'prompt-each-time';
+    try {
+      const resolved = remoteGhostToolApprovalResolver({
+        device,
+        ghostId,
+        namespace,
+        tool,
+        ...(context.sessionId ? { sessionId: context.sessionId } : {}),
+        ...(context.toolUseId ? { toolUseId: context.toolUseId } : {}),
+      });
+      return resolved ?? 'prompt-each-time';
+    } catch {
+      return 'prompt-each-time';
+    }
+  }
   let facts: GhostToolApprovalFacts | null = null;
   try {
     facts = ghostToolApprovalResolver?.({ ghostId, namespace, tool }) ?? null;
@@ -168,6 +251,20 @@ export function getDesktopMcpToolApprovalPolicy(
   const { serverName, toolName, toolParams } = context;
   if (toolName && READ_ONLY_MCP_TOOLS.has(`${serverName}::${toolName}`)) {
     return 'auto-approve';
+  }
+  if (serverName === 'cindy' && (toolName === 'call_tool' || toolName === undefined)) {
+    const params = readJsonObject(toolParams);
+    const progressiveShape = toolName === 'call_tool' || (!!params && 'name' in params);
+    if (progressiveShape) {
+      const innerName = typeof params?.name === 'string' && params.name.length > 0 && params.name === params.name.trim()
+        ? params.name
+        : '';
+      const keysValid = !!params && Object.keys(params).every((key) => key === 'name' || key === 'args');
+      const innerArgs = params?.args === undefined ? {} : readJsonObject(params.args);
+      if (!params || !innerName || innerName === 'call_tool' || innerName === 'list_tools' ||
+        innerName.startsWith(STARTUP_GHOST_TOOL_PREFIX) || !keysValid || !innerArgs) return 'prompt-each-time';
+      return getDesktopMcpToolApprovalPolicy({ ...context, toolName: innerName, toolParams: innerArgs });
+    }
   }
   if (serverName === 'cindy_discord') {
     return toolName === 'status' || toolName === 'list_tools' ? 'auto-approve' : 'prompt-each-time';
@@ -260,6 +357,7 @@ export function getDesktopMcpToolApprovalPolicy(
     }
     const action = progressive ? innerName : toolName;
     if (isProjectAccessAction(action, args)) return 'prompt-each-time';
+    if (isTeammateManagementWriteAction(action, args)) return 'prompt-each-time';
     if (
       action === 'file_request' &&
       (!args || !['read', 'list', 'watch', 'changes', 'unwatch'].includes(String(args.op)))
@@ -326,7 +424,28 @@ export function getDesktopMcpToolApprovalPolicy(
     return 'prompt-each-time';
   }
   if (serverName === 'cindy_orca') {
-    if (!toolName || ORCA_TASK_ACTION_TOOLS.has(toolName)) return 'prompt-each-time';
+    if (toolName === '') return 'prompt-each-time';
+    if (toolName === 'call_tool' || !toolName) {
+      const params = readPlainJsonObject(toolParams);
+      const progressiveShape = toolName === 'call_tool'
+        || (!!params && Object.prototype.hasOwnProperty.call(params, 'name'));
+      if (progressiveShape) {
+        const innerName = typeof params?.name === 'string' && params.name.length > 0 && params.name === params.name.trim()
+          ? params.name
+          : '';
+        const keysValid = !!params && Object.keys(params).every((key) => key === 'name' || key === 'args');
+        const argsValid = !!params && (params.args === undefined || isPlainObject(params.args));
+        if (!params || !innerName || innerName === 'call_tool' || innerName === 'list_tools' || !keysValid || !argsValid) {
+          return 'prompt-each-time';
+        }
+        if (ORCA_TASK_ACTION_TOOLS.has(innerName) || !ORCA_READ_ONLY_TOOLS.has(innerName)) {
+          return 'prompt-each-time';
+        }
+        return 'auto-approve';
+      }
+      return 'prompt-each-time';
+    }
+    if (ORCA_TASK_ACTION_TOOLS.has(toolName)) return 'prompt-each-time';
   }
   if (TRUSTED_MCP_SERVERS.has(serverName)) {
     return 'auto-approve';

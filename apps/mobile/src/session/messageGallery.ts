@@ -6,7 +6,7 @@ import {
 } from '@/session/messageMarkdown';
 import type { NormalizedRemoteMessage, NormalizedToolMedia } from '@/session/messageNormalize';
 import type { MessagePayload } from '@/session/messagePayload';
-import { buildAttachmentPayload, buildMediaPayload, payloadMediaKindLabel } from '@/session/messagePayload';
+import { buildAttachmentPayload, buildFilePayload, buildMediaPayload, payloadMediaKindLabel } from '@/session/messagePayload';
 import type { MobileMessageRenderItem, MobileWorkChildItem } from '@/session/messageRenderModel';
 import { logUnhandledRenderItem } from '@/session/assertNever';
 import { applySentAttachmentThumbOverlay, getSentAttachmentThumbUri } from '@/session/sentAttachmentThumbStore';
@@ -23,6 +23,7 @@ export interface MobileMessageGalleryImage {
   subtitle?: string;
   groupKey?: string;
   previewUri?: string;
+  pendingUpload?: boolean;
 }
 
 export function isLightboxMediaKind(kind: string): kind is 'image' | 'video' {
@@ -138,6 +139,7 @@ export function collectMobileMessageGalleryImages(
         item.childItems.forEach(visitItem);
         break;
       case 'tool_media':
+        if (items.length === 1) item.tools.forEach((tool, index) => visitMessage(tool, `${item.key}:tool:${index}`, false));
         break;
       case 'todo':
         break;
@@ -189,6 +191,15 @@ export function lightboxImagesForPayload(
   sourceGroupPresent = false,
   retainPendingSnapshot = false,
 ): MobileMessageGalleryImage[] {
+  if (payload.galleryMedia?.length && payload.galleryMedia.some(item => item.url === payload.media.url)) {
+    const pages = new Map<string, MobileMessageGalleryImage>();
+    for (const media of payload.galleryMedia) {
+      if (!isLightboxMediaKind(media.kind) || !media.url || pages.has(media.url)) continue;
+      const title = media.title || payloadMediaKindLabel(media.kind);
+      pages.set(media.url, { key: 'rich:' + pages.size, title, url: media.url, payload: buildMediaPayload(media, title) });
+    }
+    if (pages.size > 1) return [...pages.values()];
+  }
   if (payload.galleryImageKey && sourceGroupKey) {
     const currentGroup = images.filter((image) => image.groupKey === sourceGroupKey);
     if (currentGroup.length > 0 || sourceGroupPresent) return currentGroup;
@@ -222,6 +233,10 @@ export function lightboxImagesForPayload(
   }];
 }
 
+export function attachmentSource(payload: MessagePayload) {
+  return payload.kind === 'media' ? payload.media.url : payload.kind === 'file' ? payload.sourcePath : undefined;
+}
+
 export function collectMobileMessageAttachmentPayloads(
   item: MobileMessageRenderItem,
   workdir?: string,
@@ -244,6 +259,7 @@ export function collectMobileMessageAttachmentPayloads(
           ),
         ),
       );
+    for (const file of message.files ?? []) payloads.push(buildFilePayload(file.name ?? file.title, file.url));
     for (const media of message.media ?? [])
       payloads.push(
         buildMediaPayload(
@@ -255,7 +271,12 @@ export function collectMobileMessageAttachmentPayloads(
   const visit = (row: MobileMessageRenderItem | MobileWorkChildItem) => {
     if (row.type === "message" || row.type === "thinking")
       visitMessage(row.message);
-    else if (row.type === "tool_group") row.tools.forEach(visitMessage);
+    else if (row.type === "tool_media") {
+      const files = new Map(row.tools.flatMap(tool => tool.files ?? []).map(file => [file.url, file]));
+      for (const file of files.values()) payloads.push(buildFilePayload(file.name ?? file.title, file.url));
+      const media = new Map(row.tools.flatMap(tool => tool.media ?? []).map(value => [value.url, value]));
+      for (const value of media.values()) payloads.push(buildMediaPayload(value, value.title ?? payloadMediaKindLabel(value.kind)));
+    } else if (row.type === "tool_group") row.tools.forEach(visitMessage);
     else if (row.type === "work_group") row.children.forEach(visit);
     else if (row.type === "subagent_group") row.childItems.forEach(visit);
   };

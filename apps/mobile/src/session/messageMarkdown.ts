@@ -10,12 +10,12 @@ import {
 import {
   classifyChatPathLinkTarget,
   findBareFilePathMatch,
-  resolveChatAbsPath,
-  toWorkdirRel,
 } from '@/session/chatPathCandidate';
 import { DEEP_LINK_SCHEME_GROUP, unescapeMarkdownLabelBrackets } from '@/session/sessionLinks';
 import i18n from 'i18next';
 import { createMarkdownRegexSearch } from './markdownRegexSearch';
+import { isMobileMarkdownImageDirectUrl, normalizeImageUrlScheme, SAFE_IMAGE_SRC_RE } from './markdownImageSource';
+export { isMobileMarkdownImageDirectUrl, mobileMarkdownImageUrlForWorkdir, mobileMarkdownManagedImagePreviewUrl } from './markdownImageSource';
 
 export type MobileMarkdownInlineMark = 'strong' | 'emphasis' | 'strikethrough';
 
@@ -462,6 +462,15 @@ export function parseMobileMarkdownDocument(
         header,
         rows,
       }, tableStart, table.endIndex + 1);
+      const followingLine = lines[index + 1];
+      if (!inHtmlComment && index + 2 < lines.length && followingLine?.trim() && !followingLine.includes('|')) {
+        checkpoints.push({
+          charOffset: lineEndOffset(index),
+          lineIndex: lineNumber(index + 1),
+          blockCount: blockNumber(),
+          ...(listIndents.length ? { listIndents: [...listIndents] } : {}),
+        });
+      }
       continue;
     }
 
@@ -699,67 +708,8 @@ export function collectMobileMarkdownImages(
   return images;
 }
 
-export function mobileMarkdownImageUrlForWorkdir(
-  url: string,
-  workdir?: string,
-  cacheKey?: string,
-  remoteHostId?: string,
-  sessionId?: string,
-): string | null {
-  if (SAFE_IMAGE_SRC_RE.test(url)) {
-    const normalized = normalizeImageUrlScheme(url);
-    if (!normalized.startsWith('xdt-file://')) return normalized;
-    try {
-      const parsed = new URL(normalized);
-      if (!parsed.searchParams.get('path')) return null;
-      parsed.searchParams.delete('v');
-      if (remoteHostId) {
-        if (!workdir || !sessionId) return null;
-        parsed.searchParams.delete('sessionId');
-        parsed.searchParams.delete('remoteHostId');
-        parsed.searchParams.delete('workdir');
-        parsed.searchParams.set('sessionId', sessionId);
-        parsed.searchParams.set('remoteHostId', remoteHostId);
-        parsed.searchParams.set('workdir', workdir);
-      } else {
-        parsed.searchParams.delete('sessionId');
-        parsed.searchParams.delete('remoteHostId');
-        parsed.searchParams.delete('workdir');
-      }
-      if (cacheKey) parsed.searchParams.set('v', cacheKey);
-      return parsed.toString();
-    } catch {
-      return null;
-    }
-  }
-  if (!workdir || !classifyChatPathLinkTarget(url)) return null;
-  const absPath = resolveChatAbsPath(url, workdir);
-  const base = `xdt-file://open?path=${encodeURIComponent(absPath)}`;
-  if (remoteHostId && !sessionId) return null;
-  const sshContext = remoteHostId && sessionId
-    ? `&sessionId=${encodeURIComponent(sessionId)}&remoteHostId=${encodeURIComponent(remoteHostId)}&workdir=${encodeURIComponent(workdir)}`
-    : '';
-  const version = cacheKey ? `&v=${encodeURIComponent(cacheKey)}` : '';
-  return `${base}${sshContext}${version}`;
-}
-
-export function mobileMarkdownManagedImagePreviewUrl(
-  url: string, workdir?: string, cacheKey?: string, remoteHostId?: string, sessionId?: string,
-): string | null {
-  const resolved = mobileMarkdownImageUrlForWorkdir(url, workdir, cacheKey, remoteHostId, sessionId);
-  if (!resolved || isMobileMarkdownImageDirectUrl(resolved)) return null;
-  if (!resolved.startsWith('xdt-file://')) return resolved;
-  if (!workdir) return null;
-  const parsed = new URL(resolved);
-  const file = parsed.searchParams.get('path');
-  if (!file || toWorkdirRel(workdir, file) === null) return null;
-  parsed.searchParams.delete('baseDir');
-  parsed.searchParams.set('baseDir', workdir);
-  return parsed.toString();
-}
-
 export type MobileMarkdownTextRunBlock =
-  Extract<MobileMarkdownBlock, { type: 'paragraph' | 'heading' | 'list_item' }>
+  Extract<MobileMarkdownBlock, { type: 'paragraph' | 'heading' | 'list_item' | 'blockquote' }>
   & { textRunContinuation?: boolean };
 
 export type MobileMarkdownBlockGroup =
@@ -767,6 +717,8 @@ export type MobileMarkdownBlockGroup =
   | { type: 'single'; key: string; block: MobileMarkdownBlock };
 
 export interface MobileMarkdownTextRunGroupingOptions {
+  includeBlockquotes?: boolean;
+  keepCompactQuotedTextTogether?: boolean;
   imageRendersPreview?: (image: MobileMarkdownImageInline) => boolean;
   maxTextRunBlocks?: number;
   maxTextRunUtf16Length?: number;
@@ -774,6 +726,36 @@ export interface MobileMarkdownTextRunGroupingOptions {
 }
 
 const MOBILE_MARKDOWN_TEXT_RUN_BLOCK_SEPARATOR_UTF16_LENGTH = 2;
+const COMPACT_QUOTED_RUN_MAX_BLOCKS = 16;
+const COMPACT_QUOTED_RUN_MAX_FRAGMENTS = 32;
+const COMPACT_QUOTED_RUN_MAX_UTF16_LENGTH = 256;
+
+function compactQuotedTextRun(
+  blocks: readonly MobileMarkdownBlock[],
+  options: MobileMarkdownTextRunGroupingOptions | undefined,
+  maxUtf16Length: number,
+): MobileMarkdownBlockGroup | undefined {
+  if (blocks.length > COMPACT_QUOTED_RUN_MAX_BLOCKS
+    || !blocks.some(block => block.type === 'blockquote')) return;
+  const run: MobileMarkdownTextRunBlock[] = [];
+  const maxLength = Math.min(maxUtf16Length, COMPACT_QUOTED_RUN_MAX_UTF16_LENGTH);
+  let length = (blocks.length - 1) * MOBILE_MARKDOWN_TEXT_RUN_BLOCK_SEPARATOR_UTF16_LENGTH;
+  let fragments = 0;
+  for (const block of blocks) {
+    if (!isTextRunBlock(block, options)) return;
+    fragments += block.inlines.length;
+    if (fragments > COMPACT_QUOTED_RUN_MAX_FRAGMENTS) return;
+    length += mobileMarkdownTextRunMarker(block).length;
+    for (const inline of block.inlines) {
+      if (inline.type === 'image') return;
+      length += inline.text.length;
+      if (length > maxLength || /[\r\u2028\u2029]/.test(inline.text)) return;
+    }
+    run.push(block);
+  }
+  return { type: 'text_run', key: `run:${run[0].key}`, blocks: run };
+}
+
 export const MOBILE_MARKDOWN_IMAGE_ALT_CHIP_MAX_UTF16_LENGTH = 256;
 
 export function groupMobileMarkdownSelectableBlocks(
@@ -799,39 +781,58 @@ export function groupMobileMarkdownSelectableBlocks(
     runTextLength = 0;
     runInlineFragmentCount = 0;
   };
-  for (const block of blocks) {
-    if (isTextRunBlock(block, options?.imageRendersPreview)) {
-      for (const chunk of splitOversizedTextRunBlock(
-        block,
-        maxTextRunUtf16Length,
-        maxTextRunInlineFragments,
-      )) {
-        const blockTextLength = mobileMarkdownTextRunBlockLength(chunk);
-        const blockInlineFragmentCount = chunk.inlines.length;
-        const separatorLength = run.length > 0 && !chunk.textRunContinuation
-          ? MOBILE_MARKDOWN_TEXT_RUN_BLOCK_SEPARATOR_UTF16_LENGTH
-          : 0;
-        if (
-          run.length > 0
-          && (
-            run.length >= maxTextRunBlocks
-            || runTextLength + separatorLength + blockTextLength > maxTextRunUtf16Length
-            || runInlineFragmentCount + blockInlineFragmentCount > maxTextRunInlineFragments
-          )
-        ) {
-          flushRun();
-        }
-        const pushedSeparatorLength = run.length > 0 && !chunk.textRunContinuation
-          ? MOBILE_MARKDOWN_TEXT_RUN_BLOCK_SEPARATOR_UTF16_LENGTH
-          : 0;
-        run.push(chunk);
-        runTextLength += pushedSeparatorLength + blockTextLength;
-        runInlineFragmentCount += blockInlineFragmentCount;
-      }
-    } else {
+  const appendBlock = (block: MobileMarkdownBlock) => {
+    if (!isTextRunBlock(block, options)) {
       flushRun();
       groups.push({ type: 'single', key: block.key, block });
+      return;
     }
+    for (const chunk of splitOversizedTextRunBlock(
+      block,
+      maxTextRunUtf16Length,
+      maxTextRunInlineFragments,
+    )) {
+      const blockTextLength = mobileMarkdownTextRunBlockLength(chunk);
+      const blockInlineFragmentCount = chunk.inlines.length;
+      const separatorLength = run.length > 0 && !chunk.textRunContinuation
+        ? MOBILE_MARKDOWN_TEXT_RUN_BLOCK_SEPARATOR_UTF16_LENGTH
+        : 0;
+      if (
+        run.length > 0
+        && (
+          run.length >= maxTextRunBlocks
+          || runTextLength + separatorLength + blockTextLength > maxTextRunUtf16Length
+          || runInlineFragmentCount + blockInlineFragmentCount > maxTextRunInlineFragments
+        )
+      ) {
+        flushRun();
+      }
+      const pushedSeparatorLength = run.length > 0 && !chunk.textRunContinuation
+        ? MOBILE_MARKDOWN_TEXT_RUN_BLOCK_SEPARATOR_UTF16_LENGTH
+        : 0;
+      run.push(chunk);
+      runTextLength += pushedSeparatorLength + blockTextLength;
+      runInlineFragmentCount += blockInlineFragmentCount;
+    }
+  };
+  const keepCompactQuotedTextTogether = options?.keepCompactQuotedTextTogether && options.includeBlockquotes;
+  for (let index = 0; index < blocks.length;) {
+    const block = blocks[index]!;
+    if (keepCompactQuotedTextTogether && isTextRunBlock(block, options)) {
+      let end = index + 1;
+      while (end < blocks.length && isTextRunBlock(blocks[end]!, options)) end += 1;
+      const compact = compactQuotedTextRun(blocks.slice(index, end), options, maxTextRunUtf16Length);
+      if (compact) {
+        flushRun();
+        groups.push(compact);
+        index = end;
+        continue;
+      }
+      for (; index < end; index += 1) appendBlock(blocks[index]!);
+      continue;
+    }
+    appendBlock(block);
+    index += 1;
   }
   flushRun();
   return groups;
@@ -839,13 +840,14 @@ export function groupMobileMarkdownSelectableBlocks(
 
 function isTextRunBlock(
   block: MobileMarkdownBlock,
-  imageRendersPreview: (image: MobileMarkdownImageInline) => boolean = (image) => isMobileMarkdownImageDirectUrl(image.url),
+  options?: MobileMarkdownTextRunGroupingOptions,
 ): block is MobileMarkdownTextRunBlock {
-  if (block.type !== 'paragraph' && block.type !== 'heading' && block.type !== 'list_item') {
+  if (block.type !== 'paragraph' && block.type !== 'heading' && block.type !== 'list_item'
+    && !(block.type === 'blockquote' && options?.includeBlockquotes)) {
     return false;
   }
   return !block.inlines.some(
-    (inline) => inline.type === 'image' && imageRendersPreview(inline),
+    (inline) => inline.type === 'image' && (options?.imageRendersPreview?.(inline) ?? isMobileMarkdownImageDirectUrl(inline.url)),
   );
 }
 
@@ -859,10 +861,7 @@ function normalizePositiveLimit(value: number | undefined): number {
 
 function mobileMarkdownTextRunBlockLength(block: MobileMarkdownTextRunBlock): number {
   const inlineLength = block.inlines.reduce((total, inline) => total + mobileMarkdownInlineTextLength(inline), 0);
-  if (block.type === 'list_item' && !block.textRunContinuation) {
-    return inlineLength + mobileMarkdownListMarkerText(block).length;
-  }
-  return inlineLength;
+  return inlineLength + mobileMarkdownTextRunMarker(block).length;
 }
 
 function mobileMarkdownInlineTextLength(inline: MobileMarkdownInline): number {
@@ -897,7 +896,7 @@ function splitOversizedTextRunBlock(
   let currentTextLength = 0;
   const currentLimit = () => Math.max(
     1,
-    maxTextRunUtf16Length - (chunks.length === 0 ? mobileMarkdownTextRunBlockPrefixLength(block) : 0),
+    maxTextRunUtf16Length - (chunks.length === 0 ? mobileMarkdownTextRunMarker(block).length : 0),
   );
   const flushCurrent = () => {
     if (current.length === 0) return;
@@ -964,9 +963,10 @@ function splitOversizedTextRunBlock(
   return chunks.map((inlines, index) => cloneTextRunBlockChunk(block, inlines, index));
 }
 
-function mobileMarkdownTextRunBlockPrefixLength(block: MobileMarkdownTextRunBlock): number {
-  if (block.type !== 'list_item' || block.textRunContinuation) return 0;
-  return mobileMarkdownListMarkerText(block).length;
+export function mobileMarkdownTextRunMarker(block: MobileMarkdownTextRunBlock): string {
+  if (block.textRunContinuation) return '';
+  if (block.type === 'blockquote') return '> ';
+  return block.type === 'list_item' ? mobileMarkdownListMarkerText(block) : '';
 }
 
 export function mobileMarkdownListMarkerText(block: Extract<MobileMarkdownBlock, { type: 'list_item' }>): string {
@@ -1460,7 +1460,7 @@ function buildMarkdownLinkLabelStarts(input: string): Map<number, number> {
 }
 
 const MARKDOWN_LINK_CLOSE_RE_SOURCE =
-  `\\]\\(((?:https?://|(?:${DEEP_LINK_SCHEME_GROUP})://(?:session|project)/)[^)\\s]+|cindy-media://blobs/[0-9a-f]{64}\\.(?:mp4|webm|mov))\\)`;
+  `\\]\\(((?:https?://|(?:${DEEP_LINK_SCHEME_GROUP})://(?:session|project)/)[^)\\s]+|cindy-media://blobs/[0-9a-f]{64}\\.(?:mp4|webm|mov)|cindy-attachment://[A-Za-z0-9][A-Za-z0-9._:-]{0,127})\\)`;
 
 function matchMarkdownLink(
   input: string,
@@ -1571,12 +1571,6 @@ function matchRegex(
 const HTML_IMG_TAG_RE = /<img(?=[\s/>])(?:"[^"]*"|'[^']*'|[^<>"'])*\/?>/gi;
 const HTML_IMG_ATTR_RE = /([A-Za-z_:][A-Za-z0-9:._-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
 const SAFE_IMAGE_DIMENSION_RE = /^\d{1,4}$/;
-const SAFE_IMAGE_SRC_RE = /^(?:https?|xdt-image|xdt-file|cindy-media):\/\//i;
-
-export function isMobileMarkdownImageDirectUrl(url: string): boolean {
-  return /^https?:\/\//i.test(url);
-}
-
 const NON_IMG_HTML_TAG_RE = /<\/?(?!img[\s/>])[A-Za-z][\w.-]*(?::[A-Za-z][\w.-]*)*(?:\s[^<>]*)?\/?>/i;
 const HTML_IMG_HINT_RE = /<img/i;
 
@@ -1722,10 +1716,6 @@ function parseHtmlImgTag(tag: string, allowLocalHtmlImages = false): MobileMarkd
   const height = attrs.get('height');
   if (height && SAFE_IMAGE_DIMENSION_RE.test(height)) inline.height = Number(height);
   return inline;
-}
-
-function normalizeImageUrlScheme(url: string): string {
-  return url.replace(/^(https?|xdt-image|xdt-file|cindy-media):\/\//i, (matched) => matched.toLowerCase());
 }
 
 const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(((?:https?|xdt-image|xdt-file|cindy-media):\/\/(?:[^()\s]|\([^()\s]*\))+)\)/gi;
@@ -1900,9 +1890,13 @@ function parseLooseTableBlock(
   };
 }
 
+const TABLE_BLOCK_INTERRUPT_RE = /^(?:#{1,6}\s+\S|[ \t]*(?:>|(?:[-*]|1[.)])\s+\S))/;
+
 function isTableDataRow(line: string): boolean {
   const trimmed = line.trim();
-  return trimmed.includes('|') && !isTableSeparator(trimmed);
+  return trimmed.includes('|')
+    && !TABLE_BLOCK_INTERRUPT_RE.test(line)
+    && !isTableSeparator(trimmed);
 }
 
 function isLooseTableDataRow(line: string): boolean {

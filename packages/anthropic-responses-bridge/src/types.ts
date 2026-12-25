@@ -26,9 +26,9 @@ export interface AnthropicTool {
 }
 
 export type AnthropicToolChoice =
-  | { type: 'auto' }
-  | { type: 'any' }
-  | { type: 'tool'; name: string }
+  | { type: 'auto'; disable_parallel_tool_use?: boolean }
+  | { type: 'any'; disable_parallel_tool_use?: boolean }
+  | { type: 'tool'; name: string; disable_parallel_tool_use?: boolean }
   | { type: 'none' };
 
 export interface AnthropicThinkingConfig {
@@ -101,7 +101,7 @@ export interface ResponsesRequest {
   include?: string[];
   prompt_cache_key?: string;
   max_output_tokens?: number;
-  reasoning?: { effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'; summary?: 'auto' | 'concise' | 'detailed' | 'none' };
+  reasoning?: { effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent'; summary?: 'auto' | 'concise' | 'detailed' | 'none' };
   service_tier?: string;
 }
 

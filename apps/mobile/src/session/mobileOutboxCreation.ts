@@ -1,3 +1,4 @@
+import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
 import {
   isPreconditionFailedRemoteError,
   type CreateSessionAndEnqueueRequest,
@@ -10,13 +11,18 @@ import {
   OutboxCreationError,
 } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
+import { fetchDeviceProvidersFresh, getCachedDeviceProviders, getDeviceFetchEpoch, markDeviceFetchEpoch } from '@/device-link/deviceProvidersCache';
+import { boundByokPickerEngines, findPluginEngine, isBoundByokRoute, isBoundByokSelectionAvailable } from './pluginEngines';
+import { isScopedPeer } from '@cindy/device-link';
 import { agentAuthGateHint, confirmNewSessionAgentAuth } from './agentAuthGate';
 import { buildAgentCapabilitiesCacheKey, getCachedAgentCapabilities } from './agentCapabilitiesCache';
 import type { DurableOutboxRecord } from './durableOutbox';
 import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
+  bindHostModelGroupSession,
   buildHostModelGroupRouteNote,
+  hostModelGroupUnavailableText,
   resolveHostModelGroup,
   type HostModelGroupResult,
 } from './hostModelGroups';
@@ -46,6 +52,7 @@ import {
   registerPendingPrecreatedWorktree,
 } from './precreatedWorktreeRecovery';
 import { remoteSessionStore } from './remoteSessionStore';
+import { withIsoSessionTimes } from './sessionTimestamps';
 
 type UpdateOutboxRecord = (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>;
 
@@ -67,6 +74,7 @@ export interface MobileOutboxCreationDeps {
   confirmAgentAuth?: typeof confirmNewSessionAgentAuth;
   getCachedCapabilities?: typeof getCachedAgentCapabilities;
   resolveModelGroup?: typeof resolveHostModelGroup;
+  bindModelGroupSession?: typeof bindHostModelGroupSession;
   applyModelGroupResult?: typeof applyHostModelGroupResult;
   enableOrca?: typeof enableOrcaTeam;
   rememberOrcaFailure?: typeof rememberOrcaStartFailure;
@@ -82,11 +90,28 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
   const confirmAgentAuth = deps.confirmAgentAuth ?? confirmNewSessionAgentAuth;
   const getCachedCapabilities = deps.getCachedCapabilities ?? getCachedAgentCapabilities;
   const resolveModelGroup = deps.resolveModelGroup ?? resolveHostModelGroup;
+  const bindModelGroupSession = deps.bindModelGroupSession ?? bindHostModelGroupSession;
   const applyModelGroupResult = deps.applyModelGroupResult ?? applyHostModelGroupResult;
   const enableOrca = deps.enableOrca ?? enableOrcaTeam;
   const rememberOrcaFailure = deps.rememberOrcaFailure ?? rememberOrcaStartFailure;
   const createSessionId = deps.createSessionId ?? createOutboxClientId;
   const now = deps.now ?? Date.now;
+
+  const confirmBoundByokCreation = async (record: DurableOutboxRecord, host: MobileMakerTransport) => {
+    const selection = record.creation?.draft.pluginEngine;
+    if (!selection) return true;
+    const unavailable = () => new OutboxCreationError('model', i18n.t('session.common.boundByokReselect'));
+    const { deviceId } = record;
+    if (isScopedPeer(deviceId) || selection.agentDeviceId || record.creation?.draft.agentDeviceId) throw unavailable();
+    const epoch = deps.connectionEpochFor(deviceId);
+    const cached = getDeviceFetchEpoch(deviceId) === epoch ? getCachedDeviceProviders(deviceId) : undefined;
+    const catalog = cached ?? await fetchDeviceProvidersFresh(deviceId, () => host.listProviders());
+    if (deps.connectionEpochFor(deviceId) !== epoch || !deps.canRun(record) || deps.hidden(record)) return false;
+    if (!cached) markDeviceFetchEpoch(deviceId, epoch);
+    const engine = findPluginEngine(boundByokPickerEngines(deviceId, catalog.mobileBoundByok), selection.providerId);
+    if (!isBoundByokSelectionAvailable(engine, selection.model, selection.effort)) throw unavailable();
+    return true;
+  };
 
   const forgetWorktreeLedger = async (
     record: DurableOutboxRecord,
@@ -166,6 +191,14 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         resolvedResult = null;
       }
       if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
+      if (resolvedResult?.outcome === 'unavailable' && resolvedResult.skipped?.some((entry) =>
+        entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined))) {
+        throw new OutboxCreationError(
+          'model',
+          hostModelGroupUnavailableText(resolvedResult, resolvedResult.groupName, i18n.t, (id) => id,
+            i18n.resolvedLanguage ?? i18n.language),
+        );
+      }
       if (resolvedResult) {
         effectiveDraft = applyHostModelGroupRoute(effectiveDraft, resolvedResult);
       }
@@ -178,10 +211,30 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         },
       });
       if (resolvedResult?.outcome === 'routed') {
+        const resolvedAgentDeviceId = effectiveDraft.pluginEngine
+          ? (effectiveDraft.pluginEngine.agentDeviceId ?? effectiveDraft.agentDeviceId ?? null)
+          : (effectiveDraft.agentDeviceId ?? null);
         sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
+          agentKind: effectiveDraft.pluginEngine
+            ? 'acp'
+            : effectiveDraft.agentKind === 'claude-code' ? 'cc' : effectiveDraft.agentKind,
           model: effectiveDraft.pluginEngine?.model ?? effectiveDraft.model,
           providerId: effectiveDraft.pluginEngine?.providerId ?? effectiveDraft.providerId ?? undefined,
           ...(effectiveDraft.effort ? { effort: effectiveDraft.effort } : {}),
+          ...(resolvedAgentDeviceId ? { agentDeviceId: resolvedAgentDeviceId } : {}),
+          modelGroupBinding: {
+            selection: { type: 'route', id: modelRoute.routeId },
+            routeName: resolvedResult.groupName,
+            ...(modelRoute.isSourceRoute ? { isSourceRoute: true as const } : {}),
+            autoSwitch: false,
+            ...(modelRoute.taskEffort
+              ? { taskEffort: true as const, taskEffortLevel: modelRoute.taskEffort }
+              : {}),
+          },
+        });
+      } else {
+        sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
+          modelGroupBinding: null,
         });
       }
     }
@@ -243,6 +296,9 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         }
         const eligibility = resolveWorktreeEligibility(detected, wt.workingDir);
         if (eligibility.status === 'ineligible') {
+          if (wt.onDemand || wt.baseRepo) {
+            throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeDetectFailed'));
+          }
           const previousWorktree = wt;
           if (previousWorktree.createStarted) {
             await discardStartedWorktree(host, currentRecord, previousWorktree);
@@ -315,6 +371,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
             }
           }
           const createRequest = buildWorktreeCreateRequest({
+            ...onDemandWorktreeRequest(wt.onDemand === true && detected.supportsOnDemand === true && !effectiveDraft.pluginEngine, effectiveDraft.agentKind, effectiveDraft.agentDeviceId),
             sessionId: currentRecord.item.sessionId,
             eligibility: { status: 'eligible', baseRepo, sourceBranch },
             sourceBranch,
@@ -374,11 +431,35 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
 
     if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
 
+    const latestModelRoute = currentRecord.creation?.modelRoute;
+    if (latestModelRoute?.resolvedResult?.outcome === 'routed' && !latestModelRoute.applied) {
+      const prebound = await bindModelGroupSession(
+        host,
+        currentRecord.item.sessionId,
+        latestModelRoute.routeId,
+        latestModelRoute.resolvedResult,
+        {
+          ...(latestModelRoute.taskEffort
+            ? { taskEffort: true, taskEffortLevel: latestModelRoute.taskEffort }
+            : {}),
+          throwOnError: isAutoRecoveringRemoteError,
+        },
+      );
+      if (prebound && !latestModelRoute.prebound) {
+        await persistCreation({
+          modelRoute: { ...latestModelRoute, prebound: true },
+        });
+      }
+      if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
+    }
+
     const deferRuntimeStart = shouldDeferDialogueRuntimeStart(effectiveDraft);
     const epochBeforeCreate = deps.connectionEpochFor(currentRecord.deviceId);
     const projectDir = currentRecord.creation?.worktree?.fallbackToBaseDir
       ? undefined
       : currentRecord.creation?.originalWorkingDir ?? currentRecord.creation?.worktree?.workingDir;
+    if (isBoundByokRoute(effectiveDraft.pluginEngine?.providerId)
+      && !await confirmBoundByokCreation(currentRecord, host)) return false;
     if (!currentRecord.creation?.hostCreateStarted) await persistCreation({ hostCreateStarted: true });
     if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
     const result = normalizeCreateSessionResult(await host.createSession({
@@ -451,6 +532,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
           ...(modelRoute.taskEffort
             ? { taskEffort: true, taskEffortLevel: modelRoute.taskEffort }
             : {}),
+          ...(modelRoute.prebound ? { skipBind: true } : {}),
           throwOnError: isAutoRecoveringRemoteError,
         },
       );
@@ -623,6 +705,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         ? {
             worktree: {
               workingDir: wt.workingDir,
+              ...onDemandWorktreeRequest(wt.onDemand === true && !effectiveDraft.pluginEngine, effectiveDraft.agentKind, effectiveDraft.agentDeviceId),
               ...(wt.baseRepo ? { baseRepo: wt.baseRepo } : {}),
               ...(wt.sourceBranch ? { sourceBranch: wt.sourceBranch } : {}),
               recoveryKey: wt.recoveryKey,
@@ -645,6 +728,13 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         : {}),
     };
 
+    if (isBoundByokRoute(effectiveDraft.pluginEngine?.providerId)
+      && !await confirmBoundByokCreation(record, deps.maker(record))) return { kind: 'paused' };
+    if (request.worktree && !request.modelRoute && !record.creation.hostCreateStarted
+      && !record.enqueueStarted && record.sendAtMs === undefined
+      && (request.agentDeviceId || request.agentKind === 'acp')) {
+      return { kind: 'unsupported' };
+    }
     let currentRecord = record;
     if (!currentRecord.creation?.hostCreateStarted) {
       currentRecord = await updateRecord({
@@ -698,16 +788,17 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
       rememberOrcaFailure(currentRecord.item.sessionId, response.orcaError);
     }
     const createdSession = response.session as RemoteSession | undefined;
+    const row = sessionStore.getSessions()
+      .find((session) => session.id === currentRecord.item.sessionId && session.deviceLinkDeviceId === currentRecord.deviceId);
     if (createdSession?.id === currentRecord.item.sessionId) {
+      const queuedAt = new Date(currentRecord.createdAt).toISOString();
       sessionStore.upsertDeviceSession(currentRecord.deviceId, currentRecord.creation?.deviceName ?? '', {
-        ...createdSession,
+        ...withIsoSessionTimes(createdSession, row ?? { userSendAt: null, createdAt: queuedAt, updatedAt: queuedAt }),
         ...(createdSession.source === undefined ? { source: null } : {}),
         pendingLocalCreation: false,
         creationPreviewOnly: false,
       });
     } else {
-      const row = sessionStore.getSessions()
-        .find((session) => session.id === currentRecord.item.sessionId && session.deviceLinkDeviceId === currentRecord.deviceId);
       sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
         pendingLocalCreation: false,
         creationPreviewOnly: false,

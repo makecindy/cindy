@@ -78,6 +78,56 @@ export function redactMessageRowForSharedGuest<T>(message: T): T {
     ? message : ({ ...record, agentMeta, content } as T);
 }
 
+function redactNavRailAutomationOriginForSharedGuest(
+  origin: Record<string, unknown>,
+): Record<string, unknown> | null {
+  if (origin.kind === 'scheduler') {
+    if (typeof origin.scheduleId === 'string' && origin.scheduleId.startsWith(HOOK_SCHEDULE_ID_PREFIX)) {
+      return origin.scheduleId === HOOK_SCHEDULE_ID_PREFIX && Object.keys(origin).length === 2
+        ? null
+        : { kind: 'scheduler', scheduleId: HOOK_SCHEDULE_ID_PREFIX };
+    }
+    return Object.keys(origin).some((key) => key !== 'kind') ? { kind: 'scheduler' } : null;
+  }
+  if (origin.kind === 'session') {
+    if (origin.orca === true) {
+      const next: Record<string, unknown> = { kind: 'session', orca: true };
+      if (typeof origin.orcaSenderLabel === 'string') next.orcaSenderLabel = origin.orcaSenderLabel;
+      if (origin.orcaAutoBridge === true) next.orcaAutoBridge = true;
+      if (typeof origin.orcaAutoBridgeBatchCount === 'number') {
+        next.orcaAutoBridgeBatchCount = origin.orcaAutoBridgeBatchCount;
+      }
+      const sameLength = Object.keys(next).length === Object.keys(origin).length;
+      const sameValues = sameLength && Object.keys(next).every((key) => origin[key] === next[key]);
+      return sameValues ? null : next;
+    }
+    return Object.keys(origin).some((key) => key !== 'kind') ? { kind: 'session' } : null;
+  }
+  return null;
+}
+
+export function redactNavRailEntryForSharedGuest<T>(entry: T): T {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+  const record = entry as Record<string, unknown>;
+  const rawSender = record.sender;
+  if (!rawSender || typeof rawSender !== 'object' || Array.isArray(rawSender)) return entry;
+  const sender = rawSender as Record<string, unknown>;
+  const hasHiddenDevice = 'sourceDevice' in sender;
+  const hasHiddenPlugin = 'sourcePlugin' in sender;
+  const origin = sender.automationOrigin;
+  const redactedOrigin =
+    origin && typeof origin === 'object' && !Array.isArray(origin)
+      ? redactNavRailAutomationOriginForSharedGuest(origin as Record<string, unknown>)
+      : null;
+  if (!hasHiddenDevice && !hasHiddenPlugin && !redactedOrigin) return entry;
+  const nextSender: Record<string, unknown> = { ...sender };
+  delete nextSender.sourceDevice;
+  delete nextSender.sourcePlugin;
+  if (hasHiddenPlugin) delete nextSender.hookSource;
+  if (redactedOrigin) nextSender.automationOrigin = redactedOrigin;
+  return { ...record, sender: nextSender } as T;
+}
+
 function orcaGuestVisibleText(entry: Record<string, unknown>, origin: Record<string, unknown>): string {
   if (typeof origin.displayText === 'string') return origin.displayText;
   const persisted = typeof entry.persistedContent === 'string' ? entry.persistedContent : '';
@@ -163,13 +213,16 @@ export function redactSessionRowForSharedGuest<T>(session: T): T {
   const record = session as Record<string, unknown>;
   const hasOrigin = record.createdBySession != null;
   const hasOrcaLead = record.orcaRemoteLead != null;
-  const hasModelGroupBinding = 'modelGroupBinding' in record;
+  const hasModelGroupBinding = 'modelGroupBinding' in record || 'modelGroupCurrentBinding' in record;
   const hasLastRouteChange = 'runtimeLastRouteChange' in record;
   if (!hasOrigin && !hasOrcaLead && !hasModelGroupBinding && !hasLastRouteChange) return session;
   const next: Record<string, unknown> = { ...record };
   if (hasOrigin) next.createdBySession = null;
   if (hasOrcaLead) next.orcaRemoteLead = null;
-  if (hasModelGroupBinding) delete next.modelGroupBinding;
+  if (hasModelGroupBinding) {
+    delete next.modelGroupBinding;
+    delete next.modelGroupCurrentBinding;
+  }
   if (hasLastRouteChange) delete next.runtimeLastRouteChange;
   return next as T;
 }

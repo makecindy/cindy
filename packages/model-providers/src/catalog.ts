@@ -1,3 +1,4 @@
+import { readPresetMedia } from './mediaDirectory.js';
 import { expandPresetModels } from './presetModels.js';
 import { projectProviderMediaModels } from './providerMediaModels.js';
 import { mimoPresetName } from './mimoPresentation.js';
@@ -22,7 +23,7 @@ import { isProviderRequestPath } from './provider-url.js';
 export { BUNDLED_CATALOG, BUILTIN_PROVIDERS, claudeSubscriptionOnlyForClaudeCode } from './builtin.js';
 
 const AGENT_KINDS: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
-const EFFORTS: readonly Effort[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const EFFORTS: readonly Effort[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
 const WIRE_PROTOCOLS = ['anthropic-messages', 'openai-responses', 'openai-chat', 'google-generative-ai'] as const;
 
 function isWireProtocol(value: unknown): value is (typeof WIRE_PROTOCOLS)[number] {
@@ -514,6 +515,9 @@ function isValidPreset(v: unknown): v is ProviderPreset {
       if (mm.supportsImageInput !== undefined && typeof mm.supportsImageInput !== 'boolean') {
         return false;
       }
+      if (mm.supportsAudioInput !== undefined && typeof mm.supportsAudioInput !== 'boolean') {
+        return false;
+      }
       if (!hasValidPresetReasoningCapability(agent, mm)) return false;
     }
     if (r.wireProtocol !== undefined && !isWireProtocol(r.wireProtocol)) return false;
@@ -597,7 +601,7 @@ function normalizePresetRuntimeOptions(p: ProviderPreset): ProviderPreset {
       changed = true;
     }
     const models = next.models.map((model) => {
-      if (p.id === 'openrouter' && agent === 'pi' && model.id === 'z-ai/glm-5.4' &&
+      if ((p.id === 'tencent-tokenhub' || (p.id === 'openrouter' && agent === 'pi' && model.id === 'z-ai/glm-5.4')) &&
           model.maxOutputTokens === undefined && 'maxOutput' in model &&
           typeof model.maxOutput === 'number' && Number.isFinite(model.maxOutput) && model.maxOutput > 0) {
         model = { ...model, maxOutputTokens: model.maxOutput };
@@ -612,6 +616,12 @@ function normalizePresetRuntimeOptions(p: ProviderPreset): ProviderPreset {
     });
     if (models.some((model, index) => model !== next.models[index])) {
       next = { ...next, models };
+    }
+    if (next.media !== undefined) {
+      const { media, ...rest } = next;
+      const parsed = agent === 'pi' ? readPresetMedia(media, next.models) : undefined;
+      next = parsed ? { ...rest, media: parsed } : rest;
+      changed = true;
     }
     if (next.modelsUrl !== undefined && !isHttpUrl(next.modelsUrl)) {
       const { modelsUrl: _drop, ...rest } = next;

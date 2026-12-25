@@ -16,6 +16,7 @@ import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from
 import {
   getBotRemoteResourceSource,
   listBotRemoteResourceSources,
+  updateBotProfile,
 } from './bots.js';
 import { RemoteResourceRegistryError, remoteResourceRegistry } from '../../device-link/remoteResourceRegistry.js';
 import { markBotReadPositions, readBotReadPosition } from '../../maker-ipc/botReadStateStore.js';
@@ -134,7 +135,7 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
       if (!source) {
         throw new RemoteResourceRegistryError('NOT_FOUND', 'remote resource does not exist');
       }
-      const resource = management && request.client.primitives.includes('form') ? await management.get(context, source.id) : management && source.invitation ? await management.getInvitation(context, source.id) : botRemoteResourceFromSource(source);
+      const resource = management && request.client.primitives.includes('form') ? await management.get(context, source.id, request.client.primitives) : management && source.invitation ? await management.getInvitation(context, source.id) : botRemoteResourceFromSource(source);
       if (management && request.client.primitives.includes('form')) {
         for (const page of ['avatar', 'skills', 'connections', 'projects'] as const) {
           const block = resource.blocks?.find(block => block.id === page);
@@ -175,6 +176,24 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
         const latest = Math.max(source.lastMessageAt ?? 0, source.lastReplyAt ?? 0);
         if (latest > 0) markBotReadPositions({ [botId]: Math.min(Math.floor(at), latest) });
         return { effects: [], lastReadAt: readBotReadPosition(botId) ?? 0 };
+      }
+      if (request.actionId === 'pin') {
+        const scope = captureDataOwnerBroadcastScope();
+        const botId = request.resourceRef?.id;
+        const pinned = request.input?.pinned;
+        if (request.resourceRef?.collectionId !== TEAMMATES_REMOTE_COLLECTION_ID || request.resourceRef.kind !== BOT_REMOTE_RESOURCE_KIND
+          || typeof botId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(botId) || typeof pinned !== 'boolean') {
+          throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid pin request');
+        }
+        const source = await readVisibleBotSource(botId);
+        if (!source || !isDataOwnerBroadcastScopeCurrent(scope)) throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy unavailable');
+        let pinnedAt: number | null = source.pinnedAt ?? null;
+        if (Boolean(source.pinnedAt) !== pinned) {
+          const updated = await updateBotProfile({ id: botId, pinned });
+          if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new RemoteResourceRegistryError('NOT_FOUND', 'Account changed');
+          pinnedAt = updated.pinnedAt ?? null;
+        }
+        return { effects: [{ kind: 'refresh-collection', collectionId: TEAMMATES_REMOTE_COLLECTION_ID }], pinned, pinnedAt };
       }
       if (management && request.actionId === BOT_SETTINGS_ACTION_ID) return management.settingsHost.invoke(context, request);
       if (management && request.actionId === 'open-agent-import' && request.resourceRef?.id === 'create') return {

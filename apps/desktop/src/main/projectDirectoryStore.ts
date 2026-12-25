@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { withCrossProcessLock } from './device-link/crossProcessLock.js';
-import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import { captureProjectRoot, resolvePersistedProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import {
   parseProjectDirectories,
   type ProjectDirectory,
@@ -17,8 +17,9 @@ interface RegisteredDirectories {
   directoryIdentities: Record<string, ProjectRootIdentity[]>;
 }
 
-const store = createOverrideSettingsFile<RegisteredDirectories>({
-  filePath: () => ownerScopedUserDataPath('project-directories.json'),
+const directoryFile = () => ownerScopedUserDataPath('project-directories.json');
+const createDirectoryStore = (filePath = directoryFile, scopeKey = activeOwnerScopeKey) => createOverrideSettingsFile<RegisteredDirectories>({
+  filePath,
   defaults: { directories: {}, roots: {}, directoryIdentities: {} },
   normalize: (raw) => {
     const directories: Record<string, ProjectDirectory[]> = {};
@@ -32,13 +33,15 @@ const store = createOverrideSettingsFile<RegisteredDirectories>({
     const stored = raw as Partial<RegisteredDirectories>;
     return { directories, roots: stored.roots ?? {}, directoryIdentities: stored.directoryIdentities ?? {} };
   },
-  scopeKey: activeOwnerScopeKey,
+  scopeKey,
   preserveUnreadableFile: true,
   logLoadedValue: false,
   maxBytes: 1024 * 1024,
   log: createLogger('project-directories'),
   label: 'project-directories',
 });
+
+const store = createDirectoryStore();
 
 export function readProjectDirectories(): Record<string, ProjectDirectory[]> {
   store.invalidateIfChanged();
@@ -73,15 +76,60 @@ export function readAtResourceRootGrants(projects: readonly string[]) {
   return allowed;
 }
 
-export async function recordProjectRoot(identity: ProjectRootIdentity, assertCurrent: () => void): Promise<boolean> {
+export async function recordProjectRoot(identity: ProjectRootIdentity, assertCurrent: () => void,
+  onWriteDispatched?: () => void): Promise<boolean> {
   const key = rootKey(identity.path);
   let recorded = false;
   await store.updateAtomic(current => {
     if (current.value.roots[key]) return null;
     recorded = true;
     return { roots: { ...current.value.roots, [key]: identity } };
-  }, { assertWritable: assertCurrent });
+  }, { assertWritable() {
+    assertCurrent();
+    if (recorded) onWriteDispatched?.();
+  } });
   return recorded;
+}
+
+export async function withProjectRootPublication(
+  identities: readonly ProjectRootIdentity[], check: () => void,
+  operation: (commit: (transaction: (publish: () => void) => void) => void) => Promise<void>,
+): Promise<void> {
+  check();
+  const file = directoryFile();
+  const scope = activeOwnerScopeKey();
+  const pinned = createDirectoryStore(() => file, () => scope);
+  await withCrossProcessLock(file + '.lock', {
+    label: 'project-directories-settings', waitMs: 12_000, beforeAttempt: check,
+  }, async status => {
+    check();
+    if (!status.held) throw new Error('Project directories are busy');
+    await operation(transaction => {
+      check();
+      const previous = pinned.readStrict().roots;
+      const roots = { ...previous };
+      let changed = false;
+      for (const root of identities) {
+        const key = rootKey(root.path);
+        if (roots[key]) continue;
+        roots[key] = root;
+        changed = true;
+      }
+      let published = false;
+      try {
+        transaction(() => {
+          check();
+          if (!changed) return;
+          pinned.writePatch({ roots });
+          published = true;
+          check();
+        });
+      } catch (error) {
+        if (published) pinned.writePatch({ roots: previous });
+        throw error;
+      }
+    });
+  });
 }
 
 export async function forgetProjectRootIdentity(dir: string, check: () => void): Promise<void> {
@@ -122,10 +170,29 @@ export async function forgetProjectRoot(dir: string, check: () => void): Promise
   }, { assertWritable: check });
 }
 
+export async function hasStaleProjectRoot(dir: string): Promise<boolean> {
+  const root = store.readStrict().roots[rootKey(dir)];
+  if (!root) return false;
+  return resolvePersistedProjectRoot(root).then(() => false, () => true);
+}
+
+export async function refreshProjectRoot(
+  identity: ProjectRootIdentity,
+  assertCurrent: () => void,
+): Promise<ProjectRootIdentity | null> {
+  const key = rootKey(identity.path);
+  let previous: ProjectRootIdentity | null = null;
+  await store.updateAtomic(current => {
+    previous = current.value.roots[key] ?? null;
+    return { roots: { ...current.value.roots, [key]: identity } };
+  }, { assertWritable: assertCurrent });
+  return previous;
+}
+
 export async function resolveAtResourceRoot(projects: string[], requested: string, check: () => void) {
   const key = rootKey(requested);
   const existing = readAtResourceRootIdentities(projects).find(root => rootKey(root.path) === key);
-  if (existing) return [existing];
+  if (existing) return [await resolvePersistedProjectRoot(existing).catch(() => existing)];
   const registered = new Set(projects.map(rootKey));
   const primary = projects.find(dir => rootKey(dir) === key);
   const includesPath = (entries: readonly ProjectDirectory[]) => entries.some(entry => rootKey(entry.path) === key);

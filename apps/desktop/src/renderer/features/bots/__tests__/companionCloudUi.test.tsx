@@ -26,10 +26,14 @@ vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: ({ cont
 vi.mock('../BotSessionContentHeader', () => ({ BotSessionContentHeaderRegistration: () => null }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => <span /> }));
 vi.mock('../BotGroupMessageAttachments', async (original) => {
-  const { BotGroupMessageAttachments } = await original<typeof import('../BotGroupMessageAttachments')>();
-  return { BotGroupMessageAttachments: (props: Parameters<typeof BotGroupMessageAttachments>[0]) => h.realAttachments
-    ? <Tooltip.Provider><BotGroupMessageAttachments {...props} /></Tooltip.Provider>
-    : <StubAttachments {...props} /> };
+  const actual = await original<typeof import('../BotGroupMessageAttachments')>();
+  const { BotGroupMessageAttachments } = actual;
+  return {
+    ...actual,
+    BotGroupMessageAttachments: (props: Parameters<typeof BotGroupMessageAttachments>[0]) => h.realAttachments
+      ? <Tooltip.Provider><BotGroupMessageAttachments {...props} /></Tooltip.Provider>
+      : <StubAttachments {...props} />,
+  };
 });
 
 const StubAttachments = ({ attachments }: { attachments: ReadonlyArray<{ name: string; state?: string; url?: string | null }> }) =>
@@ -52,6 +56,7 @@ const maker = {
   getCompanionAttachment: vi.fn(),
   takeOverCompanion: vi.fn(),
   repairCompanionProfile: vi.fn(),
+  deleteCompanion: vi.fn(),
   getCompanionHomeChoices: vi.fn(),
   switchCompanionHome: vi.fn(),
 };
@@ -975,6 +980,7 @@ describe('BotHomeComputerSetting', () => {
   const skill = { slug: 'research-paper-writing', bodyBytes: 71_560 };
   it.each([
     { target: laptop, code: 'OFFLINE', key: 'switchOffline' },
+    { target: laptop, code: 'FAILED', key: 'switchFailed' },
     { target: cloud, code: 'TARGET_OUTDATED', key: 'projectMoveRefused' },
     { target: laptop, code: 'TARGET_OUTDATED', key: 'targetOutdated' },
     { target: cloud, code: 'SKILL_TARGET_OUTDATED', key: 'skillTargetOutdated' },
@@ -1270,5 +1276,22 @@ describe('CompanionShadowBanner', () => {
     fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.missingProfileConfirm' }));
     await waitFor(() => expect(maker.takeOverCompanion).toHaveBeenLastCalledWith('mia', { allowMissingProfile: true }));
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/mia'));
+  });
+
+  it('deletes an offline companion directly from CloudCompanionOfflineView with keepLocalProject choice', async () => {
+    resetCompanionCloudStoreForTests(snapshot('laptop'));
+    maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
+    maker.deleteCompanion.mockResolvedValue({ ok: true });
+    render(<CloudCompanionOfflineView botId="mia" deviceId="laptop" name="Mia" deviceName="Laptop" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.lifecycle.delete' }));
+    expect(await screen.findByRole('alertdialog')).toBeTruthy();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox'));
+    const confirmButtons = screen.getAllByRole('button', { name: 'bots.lifecycle.delete' });
+    fireEvent.click(confirmButtons[confirmButtons.length - 1]!);
+
+    await waitFor(() => expect(maker.deleteCompanion).toHaveBeenCalledWith('mia', { keepLocalProject: true }));
+    await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots', { replace: true }));
   });
 });

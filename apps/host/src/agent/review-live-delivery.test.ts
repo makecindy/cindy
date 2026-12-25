@@ -100,6 +100,7 @@ async function replay(
     if (event.type === 'done' && event.sessionTurnGeneration === replayGeneration) completed.resolve();
   });
   const coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     emitProjection() {}, isTurnRunning: () => false, hasPendingInteraction: () => false,
     getAgentKind: () => 'codex', getSdkSessionId: async () => session.sdkSessionId,
     loadQueueSnapshot: loadAgentInputQueueSnapshot, persistQueueSnapshot: saveAgentInputQueueSnapshot,
@@ -142,7 +143,8 @@ async function replay(
       isAutoResumeEnabled: () => readInterruptedTurnAutoResumeSettingsFrom(root).enabled,
       listCandidates: () => listInterruptedResumeCandidateRows(() => false),
       isEligible: async () => true, isStillEligible: async () => true, isAutoResumeStopped: async () => false,
-      probeConnectivity: async () => true, resumeSessionNow: entry.online, parkForNetworkRecovery: entry.offline,
+      probeConnectivity: async () => true, resumeSessionNow: id => entry.online(id), parkForNetworkRecovery: entry.offline,
+      now: () => Date.now(),
       setTimer: setTimeout, clearTimer: handle => clearTimeout(handle as NodeJS.Timeout), log() {},
     });
     const cancel = () => {

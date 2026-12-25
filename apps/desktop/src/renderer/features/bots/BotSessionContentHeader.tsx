@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { isLiveBlackCatAvatar } from './botAvatarIdentity';
 import { companionPresenceKey, useIsCompanionVisibleInSidebar } from './companionSidebarVisibility';
 import { LiveCompanionAvatar } from './LiveCompanionAvatar';
-import { useBotProfiles } from './botStore';
 import { useRemoteBots } from './useRemoteBots';
-import { Settings2 } from 'lucide-react';
+import { MessagesSquare, Settings2 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -15,13 +14,25 @@ import {
   useRightSidebarHost,
   type RightSidebarHostBridge,
 } from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { useAgentIslandActivitySelection } from '@/state/agentIslandActivity';
+import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import { useRegisterContentHeader } from '../feature-context';
 import { BotAddToGroupMenu } from './BotAddToGroupMenu';
 import { BotAvatar } from './BotAvatar';
+import {
+  companionAvatarOwnerKey,
+  type CompanionAvatarActivity,
+} from './animated-avatar/companionAvatarState';
+import { companionPortraitHubKey, sameCompanionActivity } from './animated-avatar/companionPortraitRuntime';
+import { RemoteCompanionAvatar } from './animated-avatar/RemoteCompanionAvatar';
 import { BotChatContentActions } from './BotChatContentActions';
 import { BotGlanceButton } from './BotGlancePopover';
 import { preloadBotSettingsDrawer } from './botRoutePreload';
+import { useBotProfiles } from './botStore';
 import { useCompanionCloud } from './companionCloudStore';
+import { useBotDmThreads } from './botDmThreadsContext';
+import { localCompanionAvatarActivity } from './teammateRosterStatus';
+import { PartnerTaskDoneVisit } from './PartnerTaskDoneVisit';
 
 export interface BotChatIdentity {
   id: string;
@@ -47,9 +58,11 @@ function useOpenBotSettings() {
 
 function BotSessionActions({
   bot,
+  toggleIndex,
   rightSidebarHost,
 }: {
   bot: BotChatIdentity;
+  toggleIndex?: () => void;
   rightSidebarHost?: RightSidebarHostBridge | null;
 }) {
   const { t } = useTranslation();
@@ -60,7 +73,11 @@ function BotSessionActions({
     cloud.actors.some((actor) => actor.externalId === bot.id && !!actor.homeDeviceId);
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1 text-[hsl(var(--titlebar-icon))]">
-      {bot.canonicalChat && !bot.deviceId ? <BotAddToGroupMenu botId={bot.id} /> : null}
+      {toggleIndex && <ChromeIconButton tooltip={t('bots.groupChat.server.thread.openIndex')}
+        aria-label={t('bots.groupChat.server.thread.openIndex')} style={WINDOW_NO_DRAG_STYLE} onClick={toggleIndex}>
+        <MessagesSquare size={15} aria-hidden />
+      </ChromeIconButton>}
+      {bot.canonicalChat ? <BotAddToGroupMenu botId={bot.id} deviceId={bot.deviceId} name={bot.name} /> : null}
       {bot.sessionId ? (
         <BotGlanceButton bot={bot} cloudHome={homeKnown} rightSidebarHost={rightSidebarHost} />
       ) : null}
@@ -79,17 +96,46 @@ function BotSessionActions({
   );
 }
 
+function useHeaderCompanionActivity(bot: BotChatIdentity): CompanionAvatarActivity | null {
+  const profiles = useBotProfiles();
+  const profile = useMemo(
+    () => (bot.deviceId ? null : profiles.find((candidate) => candidate.id === bot.id) ?? null),
+    [bot.deviceId, bot.id, profiles],
+  );
+  const select = useCallback(
+    (activities: ReadonlyMap<string, AgentIslandSessionActivity>) => {
+      if (bot.deviceId) return null;
+      return profile
+        ? localCompanionAvatarActivity(profile, activities)
+        : activities.get(bot.sessionId ?? '') ?? null;
+    },
+    [bot.deviceId, bot.sessionId, profile],
+  );
+  return useAgentIslandActivitySelection(select, sameCompanionActivity);
+}
+
 export function BotSessionContentHeader({
   bot,
   showActions = true,
+  toggleIndex,
   rightSidebarHost,
 }: {
   bot: BotChatIdentity;
   showActions?: boolean;
+  toggleIndex?: () => void;
   rightSidebarHost?: RightSidebarHostBridge | null;
 }) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
+  const activity = useHeaderCompanionActivity(bot);
+  const remoteSession = bot.deviceId && bot.sessionId
+    ? {
+        deviceId: bot.deviceId,
+        sessionId: bot.sessionId,
+        ownerId: bot.id,
+        hubKey: companionPortraitHubKey(companionAvatarOwnerKey(bot), bot.sessionId),
+      }
+    : null;
   const localProfiles = useBotProfiles();
   const remoteBots = useRemoteBots();
   const effectiveBot = useMemo<BotChatIdentity>(() => {
@@ -158,16 +204,35 @@ export function BotSessionContentHeader({
         className="flex min-w-0 items-center gap-2 rounded-full px-2 py-1 text-13 font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
         style={WINDOW_NO_DRAG_STYLE}
       >
-        {!isLiveCat && <BotAvatar bot={effectiveBot} size="xs" />}
+        {isLiveCat ? null : remoteSession ? (
+          <RemoteCompanionAvatar
+            deviceId={remoteSession.deviceId}
+            sessionId={remoteSession.sessionId}
+            ownerId={remoteSession.ownerId}
+            name={effectiveBot.name}
+            avatar={effectiveBot.avatar ?? null}
+            avatarColor={effectiveBot.avatarColor ?? null}
+            ownerKey={remoteSession.hubKey}
+            size="xs"
+            animateWhenIdle
+          />
+        ) : (
+          <BotAvatar
+            bot={effectiveBot}
+            size="xs"
+            motion={{ ownerKey: companionAvatarOwnerKey(bot), activity, animateWhenIdle: true }}
+          />
+        )}
         <span className="min-w-0 truncate">{effectiveBot.name}</span>
       </button>
-      {showActions && <BotSessionActions bot={effectiveBot} rightSidebarHost={rightSidebarHost} />}
+      {showActions && <BotSessionActions bot={effectiveBot} toggleIndex={toggleIndex} rightSidebarHost={rightSidebarHost} />}
     </div>
   );
 }
 
 export function BotSessionContentHeaderRegistration(props: { bot: BotChatIdentity }) {
   const { bot } = props;
+  const toggleIndex = useBotDmThreads()?.toggleIndex;
   const rightSidebarHost = useRightSidebarHost();
   const actionsInContent = window.electronAPI?.platform === 'win32';
   useRegisterContentHeader(useMemo(
@@ -175,14 +240,16 @@ export function BotSessionContentHeaderRegistration(props: { bot: BotChatIdentit
       <BotSessionContentHeader
         bot={bot}
         showActions={!actionsInContent}
+        toggleIndex={toggleIndex}
         rightSidebarHost={rightSidebarHost}
       />
     ),
-    [bot, actionsInContent, rightSidebarHost],
+    [bot, actionsInContent, rightSidebarHost, toggleIndex],
   ));
-  return actionsInContent ? (
-    <BotChatContentActions>
-      <BotSessionActions bot={bot} rightSidebarHost={rightSidebarHost} />
-    </BotChatContentActions>
-  ) : null;
+  return <>
+    <PartnerTaskDoneVisit bot={bot} />
+    {actionsInContent && <BotChatContentActions>
+      <BotSessionActions bot={bot} toggleIndex={toggleIndex} rightSidebarHost={rightSidebarHost} />
+    </BotChatContentActions>}
+  </>;
 }

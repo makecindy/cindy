@@ -8,7 +8,7 @@ import {
   type ProviderGroupRebalanceSuggestion,
   type ProviderGroupSessionGroup,
 } from '../../shared/providerGroup.js';
-import { captureProviderShareGroupRecovery, getReceivedShares, providerShareAccessEpoch } from '../device-link/providerShareGuest.js';
+import { captureProviderShareGroupRecovery, getReceivedShares, providerShareAccessEpoch, receivedShareRemoved } from '../device-link/providerShareGuest.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import { onRemotePushChannel, remoteBackgroundInvoke, getDeviceLinkStatus, getRemoteLinkCloseEpoch, getSelfDeviceId, hasOfflineDirectPath } from '../device-link/index.js';
 import { captureProviderMetadataContinuityScope, isTemporaryProviderMetadataFailure } from '../device-link/providerMetadataContinuity.js';
@@ -47,6 +47,7 @@ const runtime = createProviderGroupRuntime({
   readSubscriptionPoolModelAvailability: (...args) => readSubscriptionPoolModelAvailability(...args),
   getReceivedShares: (...args) => getReceivedShares(...args),
   providerShareAccessEpoch: (shareId) => providerShareAccessEpoch(shareId),
+  receivedShareRemoved: (shareId) => receivedShareRemoved(shareId),
   captureCatalogAccess: null,
   listLocalProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
   localDeviceName: () => deviceName(),
@@ -168,8 +169,11 @@ export function getProviderGroupRemoteGroups(): ProviderGroupRemoteGroups {
     },
     readSnapshotGroup: async (ownerDeviceId, providerId) => continuityClient!.readConfig(ownerDeviceId, providerId),
     pick: (ownerDeviceId, input) => continuityClient!.pick(ownerDeviceId, input),
+    boundReserve: (device, providerId, sessionId, model, reservePercent) =>
+      client.boundReserve(device, providerId, sessionId, model, reservePercent),
     cool: (ownerDeviceId, input) => client.cool(ownerDeviceId, input),
-    view: (ownerDeviceId, providerId, model, agentKind) => client.view(ownerDeviceId, providerId, agentKind ? { model, agentKind } : model),
+    view: (ownerDeviceId, providerId, model, agentKind, reservePercent) =>
+      client.view(ownerDeviceId, providerId, agentKind || reservePercent ? { model, agentKind, reservePercent } : model),
     invalidate: (ownerDeviceId) => directoryFacade.invalidate(ownerDeviceId),
   };
 }

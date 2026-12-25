@@ -4,6 +4,7 @@ import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastC
 import { ProvidersSection } from '../../../src/renderer/components/settings/ProvidersSection';
 import { mountPage, subscription, forbid } from '../../ui-page/harness';
 import type { ModelGroupCandidate, ModelGroupSelection, ModelGroupsConfig } from '../../../src/shared/modelGroups';
+import type { ModelGroupDecision } from '../../../src/shared/modelGroupDecisions';
 import type { SubscriptionAccountCommand } from '../../../src/shared/subscriptionAccounts';
 
 if (!crypto.randomUUID) {
@@ -71,22 +72,31 @@ const effective = (stored: ModelGroupsConfig): ModelGroupsConfig => {
         { providerId: ENGINE_ID, sameModelsOnly: true as const }],
       ...(Object.keys(set).length > 0 ? { modelShown: set } : {}),
       stoppedModels: STOPPED }],
-    routes: ROUTE_MODELS.map((item) => ({
+    routes: [...stored.routes.filter((route) => !route.parent), ...ROUTE_MODELS.map((item) => ({
       id: `src:${item.id}`, name: item.name, strategy: 'expiring' as const,
       parent: { id: 'auto:openai', name: 'OpenAI · work@example.com', model: item.id },
       candidates: [...OPENAI_ACCOUNTS.map((accountId) => ({ ...gpt('openai', item.id), accountId })), ...(item.id === 'gpt-6-luna' ? [] : [gpt('byok-1', item.id)]),
         ...(LENT.includes(item.id) ? [{ agentKind: 'acp' as const, providerId: ENGINE_ID, model: item.id }] : [])],
       ...(set[item.id] === false ? { hidden: true as const } : {}),
       ...(set[item.id] === true ? { shown: true as const } : {}),
-    })),
+    }))],
   };
 };
-let config: ModelGroupsConfig = effective({ routes: [] });
+let config: ModelGroupsConfig = effective({ routes: [{
+  id: 'demo-route', name: 'Demo project', note: 'Contact note-operator@example.com', strategy: 'order',
+  candidates: [{ ...gpt('byok-1', 'gpt-6-sol'), merged: { id: 'auto:openai', model: 'gpt-6-sol' } }],
+}] });
 const USED: Record<string, number> = { openai: 24, 'byok-1': 40, [ENGINE_ID]: 30 };
 
-const calls: { commands: SubscriptionAccountCommand[] } = { commands: [] };
+const makeDecision = (model: string, modelName: string): ModelGroupDecision => ({
+  at: Date.now(), outcome: 'routed', groupType: 'route', groupId: `src:${model}`, groupName: 'OpenAI · work@example.com',
+  ...gpt('openai', model), accountId: 'default', modelName, sourceName: 'demo-operator',
+});
+const decisions = [makeDecision('gpt-6-sol', 'GPT-6-Sol')];
+const calls = { commands: [] as SubscriptionAccountCommand[], decisionReads: 0 };
 Object.assign(window, { providerSourcesFixture: {
   snapshot, engines, calls,
+  recordDecision: () => decisions.unshift(makeDecision('gpt-6-luna', 'GPT-6-Luna')),
   get config() { return config; },
   devices: [] as unknown[], catalogs: new Map<string, unknown>(), received: { received: [], loaded: true },
 } });
@@ -121,7 +131,10 @@ void mountPage({
     modelGroups: {
       get: async () => config,
       set: async (next: ModelGroupsConfig) => { config = effective(next); return config; },
-      decisions: async () => [],
+      decisions: async () => {
+        calls.decisionReads += 1;
+        return [...decisions];
+      },
       resolve: async ({ selection }: { selection: ModelGroupSelection }) => {
         const route = config.routes.find((item) => item.id === selection.id);
         return { outcome: 'routed', trace: (route?.candidates ?? []).map((candidate) => ({ ...candidate, modelName: candidate.model, sourceName: candidate.providerId,

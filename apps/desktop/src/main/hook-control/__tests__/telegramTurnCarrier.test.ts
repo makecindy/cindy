@@ -180,6 +180,35 @@ describe('官方 Telegram 进度载体(msg.op)', () => {
     expect(texts).not.toContain('第 3 帧');
   });
 
+  it('25s 429 退避期间 15 次连续进度更新绝不齐射重复 edit，仅在退避完成后尾沿补发 1 次最新帧', async () => {
+    const h = harness();
+    h.carrier.update('第 0 帧');
+    await advance(THROTTLE_MS);
+    h.reply({ ok: true, messageId: '1' });
+    await flushMicrotasks();
+
+    h.carrier.update('第 1 帧');
+    await advance(THROTTLE_MS);
+    expect(h.sent).toHaveLength(2);
+    h.reply({ ok: false, channelErrorCode: 429, retryAfterMs: 25_000, error: 'Too Many Requests' });
+    await flushMicrotasks();
+
+    for (let i = 2; i <= 16; i += 1) {
+      h.carrier.update(`第 ${i} 帧`);
+      await advance(THROTTLE_MS);
+    }
+    expect(h.sent).toHaveLength(2);
+
+    await advance(2_500);
+    expect(h.sent).toHaveLength(3);
+    expect(h.last().payload.action).toMatchObject({ kind: 'edit', messageId: '1', text: '第 16 帧' });
+    h.reply({ ok: true });
+    await flushMicrotasks();
+
+    await advance(THROTTLE_MS * 10);
+    expect(h.sent).toHaveLength(3);
+  });
+
   it('回执未知(超时)时首帧 send 原样重发(同 opId 同正文), 对账成功后补 edit 到最新帧', async () => {
     const h = harness({ resultTimeoutMs: 5_000 });
     h.carrier.update('A');
@@ -572,6 +601,246 @@ describe('官方 Telegram 终稿由客户端发布(turn-final)', () => {
     await advance(0);
     await expect(done).resolves.toBe(true);
     expect(h.sent.filter((m) => m.payload.purpose === 'turn-final')).toHaveLength(1);
+  });
+});
+
+function editQuotaPerMinute(limit: number) {
+  const accepted: number[] = [];
+  return (): { ok: boolean; channelErrorCode?: number; retryAfterMs?: number } => {
+    const now = Date.now();
+    while (accepted.length > 0 && accepted[0]! <= now - 60_000) accepted.shift();
+    if (accepted.length < limit) {
+      accepted.push(now);
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      channelErrorCode: 429,
+      retryAfterMs: Math.ceil((accepted[0]! + 60_000 - now) / 1000) * 1000,
+    };
+  };
+}
+
+describe('官方 Telegram 进度限流反馈', () => {
+  const editsOf = (sent: HookMessageOpMessage[]) =>
+    sent.filter((m) => m.payload.purpose === 'turn-progress' && m.payload.action.kind === 'edit');
+
+  it('持续更新遇到限流后降低本轮刷新频率, 不在冷却后立刻回到原频率', async () => {
+    const quota = editQuotaPerMinute(20);
+    let rejected = 0;
+    const h = autoHarness((p) => {
+      if (p.action.kind !== 'edit') return okWithId();
+      const result = quota();
+      if (!result.ok) rejected += 1;
+      return result;
+    });
+    for (let second = 0; second < 600; second += 1) {
+      h.carrier.update(`第 ${second} 帧`);
+      await advance(1_000);
+    }
+    expect(rejected).toBeGreaterThan(0);
+    expect(rejected).toBeLessThanOrEqual(2);
+    await advance(12_000);
+    expect(editsOf(h.sent).at(-1)!.payload.action).toMatchObject({ text: '第 599 帧' });
+    h.carrier.close();
+  });
+
+  it('重复 429 时每次都等满服务端给的时间, 冷却后只发最新一帧', async () => {
+    let limitedLeft = 3;
+    const at: number[] = [];
+    const h = autoHarness((p) => {
+      if (p.action.kind !== 'edit') return okWithId();
+      at.push(Date.now());
+      limitedLeft -= 1;
+      return limitedLeft >= 0
+        ? { ok: false, channelErrorCode: 429, retryAfterMs: 20_000 }
+        : { ok: true };
+    });
+    h.carrier.update('首帧');
+    await advance(THROTTLE_MS);
+    for (let second = 0; second < 70; second += 1) {
+      h.carrier.update(`第 ${second} 帧`);
+      await advance(1_000);
+    }
+    expect(at.slice(1, 4).map((t, i) => t - at[i]!)).toEqual([20_000, 20_000, 20_000]);
+    const texts = editsOf(h.sent).map((m) => (m.payload.action as { text: string }).text);
+    expect(new Set(texts).size).toBe(texts.length);
+    h.carrier.close();
+  });
+
+  it('短等待连续拒绝且没有新内容: 只自动补发一次, 有新内容才恢复并合并到最新', async () => {
+    let limited = true;
+    const at: number[] = [];
+    const h = autoHarness((p) => {
+      if (p.action.kind !== 'edit') return okWithId();
+      at.push(Date.now());
+      return limited ? { ok: false, channelErrorCode: 429, retryAfterMs: 1_000 } : { ok: true };
+    });
+    h.carrier.update('开始');
+    await advance(THROTTLE_MS);
+    h.carrier.update('唯一进度');
+    await advance(60_000);
+    expect(at).toHaveLength(2);
+    expect(at[1]! - at[0]!).toBe(THROTTLE_MS * 2);
+    expect(vi.getTimerCount()).toBe(0);
+
+    limited = false;
+    h.carrier.update('恢复 1');
+    h.carrier.update('恢复 2');
+    await advance(60_000);
+    expect(at).toHaveLength(3);
+    expect(editsOf(h.sent).at(-1)!.payload.action).toMatchObject({ text: '恢复 2' });
+    expect(vi.getTimerCount()).toBe(0);
+    h.carrier.close();
+  });
+
+  it('短等待连续拒绝且持续更新: 间隔逐次放宽到上限, 不按短等待高频重试', async () => {
+    const at: number[] = [];
+    const h = autoHarness((p) => {
+      if (p.action.kind !== 'edit') return okWithId();
+      at.push(Date.now());
+      return { ok: false, channelErrorCode: 429, retryAfterMs: 1_000 };
+    });
+    h.carrier.update('开始');
+    await advance(THROTTLE_MS);
+    for (let second = 0; second < 60; second += 1) {
+      h.carrier.update(`第 ${second} 帧`);
+      await advance(1_000);
+    }
+    expect(at.slice(1).map((t, i) => t - at[i]!)).toEqual([3_000, 6_000, 12_000, 12_000, 12_000, 12_000]);
+    h.carrier.close();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['send', 'edit'] as const)(
+    '等待在途进度 %s 时才收到越过交接期限的限流: 不发终稿, 立即交回服务端',
+    async (kind) => {
+      const h = harness();
+      h.carrier.update('首帧');
+      await advance(THROTTLE_MS);
+      if (kind === 'edit') {
+        h.reply({ ok: true, messageId: '1' });
+        await flushMicrotasks();
+        h.carrier.update('第二帧');
+        await advance(THROTTLE_MS);
+      }
+      const count = h.sent.length;
+      expect(h.last().payload.action.kind).toBe(kind);
+      const completed = vi.fn();
+      const done = h.carrier.publishFinal({ status: 'ok', finalText: '完整答案' }).then(completed);
+      await advance(0);
+      expect(completed).not.toHaveBeenCalled();
+      h.reply({ ok: false, errorCode: MESSAGE_OP_ERROR_RATE_LIMITED, retryAfterMs: 937_000 });
+      await advance(0);
+      expect(completed).toHaveBeenCalledWith(false);
+      await done;
+      await advance(3_600_000);
+      expect(h.sent).toHaveLength(count);
+    },
+  );
+
+  it('等待在途进度时收到短限流: 终稿随即发布, 不等这段冷却', async () => {
+    const h = harness();
+    h.carrier.update('首帧');
+    await advance(THROTTLE_MS);
+    const done = h.carrier.publishFinal({ status: 'ok', finalText: '完整答案' });
+    await advance(0);
+    h.reply({ ok: false, errorCode: MESSAGE_OP_ERROR_RATE_LIMITED, retryAfterMs: 22_000 });
+    await advance(0);
+    expect(h.last().payload.purpose).toBe('turn-final');
+    h.reply({ ok: true, messageId: '9' });
+    await advance(0);
+    await expect(done).resolves.toBe(true);
+    expect(h.sent).toHaveLength(2);
+  });
+
+  it('进度冷却期间收到最终结果: 立即发布一次, 冷却结束后不再补旧进度', async () => {
+    const h = autoHarness((p) =>
+      p.action.kind === 'edit'
+        ? { ok: false, channelErrorCode: 429, retryAfterMs: 22_000 }
+        : okWithId(),
+    );
+    h.carrier.update('首帧');
+    await advance(THROTTLE_MS);
+    h.carrier.update('第二帧');
+    await advance(THROTTLE_MS);
+    expect(editsOf(h.sent)).toHaveLength(1);
+    const completed = vi.fn();
+    const done = h.carrier.publishFinal({ status: 'ok', finalText: '完整答案' }).then(completed);
+    await advance(0);
+    expect(completed).toHaveBeenCalledWith(true);
+    await done;
+    await advance(120_000);
+    expect(h.sent.filter((m) => m.payload.purpose === 'turn-final')).toHaveLength(1);
+    expect(editsOf(h.sent)).toHaveLength(1);
+  });
+
+  it.each(['finish', 'close'] as const)('冷却期间 %s: 不提前请求, 也不留后台重试', async (end) => {
+    const h = autoHarness((p) =>
+      p.action.kind === 'edit'
+        ? { ok: false, channelErrorCode: 429, retryAfterMs: 22_000 }
+        : okWithId(),
+    );
+    h.carrier.update('首帧');
+    await advance(THROTTLE_MS);
+    h.carrier.update('第二帧');
+    await advance(THROTTLE_MS);
+    h.carrier.update('第三帧');
+    const count = h.sent.length;
+    h.carrier[end]();
+    await advance(120_000);
+    expect(h.sent).toHaveLength(count);
+  });
+
+  it('一轮被限流不影响另一聊天或另一轮次的刷新频率', async () => {
+    const limited = autoHarness((p) =>
+      p.action.kind === 'edit'
+        ? { ok: false, channelErrorCode: 429, retryAfterMs: 22_000 }
+        : okWithId(),
+    );
+    const other = autoHarness(() => okWithId());
+    for (const h of [limited, other]) h.carrier.update('首帧');
+    await advance(THROTTLE_MS);
+    for (let i = 0; i < 4; i += 1) {
+      for (const h of [limited, other]) h.carrier.update(`第 ${i} 帧`);
+      await advance(THROTTLE_MS);
+    }
+    expect(editsOf(limited.sent)).toHaveLength(1);
+    expect(editsOf(other.sent)).toHaveLength(4);
+    limited.carrier.close();
+    other.carrier.close();
+  });
+
+  it('首帧对账后的补写被限流: 冷却后补到最新帧, 终稿仍撤掉这条过程消息', async () => {
+    let sends = 0;
+    let edits = 0;
+    const h = autoHarness((p) => {
+      if (p.purpose === 'turn-final') return okWithId();
+      if (p.action.kind === 'send') {
+        sends += 1;
+        return sends === 1
+          ? { ok: false, errorCode: MESSAGE_OP_ERROR_OUTCOME_UNKNOWN }
+          : { ok: true, messageId: '42' };
+      }
+      if (p.action.kind !== 'edit') return { ok: true };
+      edits += 1;
+      return edits === 1 ? { ok: false, channelErrorCode: 429, retryAfterMs: 20_000 } : { ok: true };
+    });
+    h.carrier.update('A');
+    await advance(THROTTLE_MS);
+    h.carrier.update('A 继续');
+    await advance(THROTTLE_MS);
+    expect(edits).toBe(1);
+    await advance(20_000);
+    expect(sends).toBe(2);
+    expect(editsOf(h.sent).at(-1)!.payload.action).toMatchObject({
+      messageId: '42',
+      text: 'A 继续',
+    });
+    const done = h.carrier.publishFinal({ status: 'ok', finalText: '答案' });
+    await advance(0);
+    await expect(done).resolves.toBe(true);
+    expect(h.sent.at(-1)!.payload.action).toMatchObject({ kind: 'delete', messageId: '42' });
   });
 });
 

@@ -6,9 +6,9 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { retainComposerAttachmentFile } from './durableOutboxFiles';
 import * as ImagePicker from 'expo-image-picker';
-import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
+import { isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
-import { attachmentFailureDiagnostic, attachmentUploadFailureKey } from '@/session/attachmentUploadFailure';
+import { AttachmentCopyError, attachmentFailureDiagnostic, attachmentFailureMessage } from '@/session/attachmentUploadFailure';
 import { pickDeferredLibraryPhotos } from '@/session/deferredPhotoLibrary';
 import {
   MOBILE_MAX_ATTACHMENTS,
@@ -55,6 +55,7 @@ export interface UseMobileLocalAttachmentsOptions {
   ) => void;
   onError: (message: string | null, context?: { uploadLocalId?: string }) => void;
   onPicked?: () => void;
+  onPickerSettled?: () => void;
 }
 
 const PASTE_PLACEHOLDER_TIMEOUT_MS = 60_000;
@@ -233,7 +234,8 @@ export function useMobileLocalAttachments(
         if (candidate.cleanupLocalUris) void candidate.cleanupLocalUris(localUris).catch(() => undefined);
         return;
       }
-      const stageUri = await retainComposerAttachmentFile(stagingOwnerRef.current, attachment.id, uploadedUri, attachment.size);
+      const stageUri = await retainComposerAttachmentFile(stagingOwnerRef.current, attachment.id, uploadedUri, attachment.size)
+        .catch((cause: unknown) => { throw new AttachmentCopyError(i18n.t('composer.upload.copyFailed'), { cause }); });
       stagingUrisRef.current.add(stageUri);
       if (!isActive()) {
         await FileSystem.deleteAsync(stageUri, { idempotent: true });
@@ -271,9 +273,8 @@ export function useMobileLocalAttachments(
           stage: 'composer',
         });
       }
-      const failureKey = attachmentUploadFailureKey(err);
       optionsRef.current.onError(
-        failureKey ? i18n.t(failureKey) : formatRemoteError(err),
+        attachmentFailureMessage(err, (key) => i18n.t(key)),
         { uploadLocalId: localId },
       );
     },
@@ -383,6 +384,11 @@ export function useMobileLocalAttachments(
     return claimed;
   };
 
+  const endPick = () => {
+    pickerBusyRef.current = false;
+    if (!disposedRef.current && isAttachmentScopeActive()) optionsRef.current.onPickerSettled?.();
+  };
+
   const addImages = async (source: 'library' | 'camera'): Promise<void> => {
     const begun = beginPick();
     if (!begun) return;
@@ -460,10 +466,10 @@ export function useMobileLocalAttachments(
       unclaimedPickerUris = unclaimedPickerUris.slice(limit);
       optionsRef.current.onPicked?.();
     } catch (err) {
-      if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
+      if (isAttachmentScopeActive()) optionsRef.current.onError(attachmentFailureMessage(err, (key) => t(key)));
     } finally {
       void deletePickerCacheCopies(unclaimedPickerUris, 'ImagePicker');
-      pickerBusyRef.current = false;
+      endPick();
     }
   };
 
@@ -487,9 +493,21 @@ export function useMobileLocalAttachments(
         optionsRef.current.onError(t('composer.upload.noFileRead'));
         return;
       }
-      const size = typeof asset.size === 'number' && Number.isFinite(asset.size) && asset.size > 0
+      let size = typeof asset.size === 'number' && Number.isFinite(asset.size) && asset.size > 0
         ? asset.size
         : 0;
+      try {
+        const FileSystem = await import('expo-file-system/legacy');
+        const info = await FileSystem.getInfoAsync(uri);
+        if (!info.exists || info.isDirectory) {
+          optionsRef.current.onError(t('composer.upload.noFileRead'));
+          return;
+        }
+        if (typeof info.size === 'number' && Number.isFinite(info.size) && info.size > 0) {
+          size = info.size;
+        }
+      } catch {
+      }
       if (!isAttachmentScopeActive()) return;
       if (getRemainingSlots() <= 0) {
         optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
@@ -504,11 +522,16 @@ export function useMobileLocalAttachments(
       }], { token: optionsRef.current.getAccessToken() });
       unclaimedPickerUris = unclaimedPickerUris.slice(1);
       optionsRef.current.onPicked?.();
-    } catch (err) {
-      if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
+    } catch (error) {
+      if (!isAttachmentScopeActive()) return;
+      const diagnostic = attachmentFailureDiagnostic(error, key => i18n.t(key));
+      if (diagnostic.report) {
+        recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'file', stage: 'composer' });
+      }
+      optionsRef.current.onError(attachmentFailureMessage(error, key => t(key), 'composer.upload.noFileRead'));
     } finally {
       void deletePickerCacheCopies(unclaimedPickerUris, 'DocumentPicker');
-      pickerBusyRef.current = false;
+      endPick();
     }
   };
 
@@ -543,15 +566,15 @@ export function useMobileLocalAttachments(
           name: buildPastedImageFileName(index, classified.ext),
           size: 0,
           mimeType: mimeTypeForPastedImageExt(classified.ext),
-          resolve: async () => {
-            const resolved = await resolvePastedImageAsset(uri, index);
+          resolve: async (signal) => {
+            const resolved = await resolvePastedImageAsset(uri, index, { signal });
             return { uri: resolved.uri, name: resolved.fileName, mimeType: resolved.mimeType };
           },
           cleanupLocalUris: ownsLocalFile ? cleanupPastedImageLocalUris : undefined,
         };
       }), { token: optionsRef.current.getAccessToken() }, replacesPastePlaceholder);
     } catch (err) {
-      if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
+      if (isAttachmentScopeActive()) optionsRef.current.onError(attachmentFailureMessage(err, (key) => t(key)));
     }
   };
 

@@ -1,12 +1,12 @@
 import type { HistoryMessageSource, HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
-import { historyWorkSummaries, isHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
+import { historyDetailRevision, historyWorkSummaries, isHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 
 export function currentRemoteHistoryDetails<T extends HistoryMessageSource>(snapshot: HistoryViewSnapshot<T>) {
   const summaries = new Map(historyWorkSummaries(snapshot.items).map((summary) => [summary.key, summary]));
   return new Map([...snapshot.details].filter(([key, detail]) => {
     const summary = summaries.get(key);
     return summary && detail.complete && !detail.loading && !detail.error
-      && detail.revision === summary.revision && detail.lastMessageId === summary.lastMessageId;
+      && detail.revision === historyDetailRevision(summary) && detail.lastMessageId === summary.lastMessageId;
   }));
 }
 
@@ -135,6 +135,7 @@ export function encodeRemoteHistory<T extends HistoryMessageSource>(
     (key, value) => {
       if (key === 'isStreaming' || key === 'streaming') return false;
       if (
+        key === 'hasRunningTools' ||
         key === 'retryFiles' ||
         key === 'localSendPrecedingClientIds' ||
         key === 'isPendingPersist'

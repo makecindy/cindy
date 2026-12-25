@@ -16,7 +16,9 @@ import { CINDY_SUBAGENT_RUNNER_SOURCE } from '../../../../../packages/maker-core
 import type { WorktreeMeta } from '../worktree/types';
 import { formatDirectoryIdentity, formatLegacyDirectoryIdentity } from '../worktree/resourceSafety';
 
-const state = vi.hoisted(() => ({ root: '', refs: [] as unknown[], runtimePaths: new Set<string>(), registry: new Map<string, WorktreeMeta>() }));
+const state = vi.hoisted(() => ({
+  root: '', refs: [] as unknown[], runtimePaths: new Set<string>(), realRuntimeLeases: false, registry: new Map<string, WorktreeMeta>(),
+}));
 const managerMocks = vi.hoisted(() => ({ copy: vi.fn(), create: vi.fn() }));
 vi.mock('../userDataPath', () => ({ getUserDataDir: () => state.root, getAppDataDir: () => state.root }));
 vi.mock('../worktree/WorktreeManager', async (original) => ({
@@ -36,10 +38,15 @@ vi.mock('../worktree/worktreeStore', () => ({
   del: async (id: string) => { state.registry.delete(id); },
 }));
 vi.mock('../localDb/client/current', () => ({ getDbClient: () => ({ readLocalWorktreeReferences: async () => state.refs }) }));
-vi.mock('../worktree/runtimeLeases', async (original) => ({
-  ...await original<typeof import('../worktree/runtimeLeases')>(),
-  readWorktreeRuntimePaths: async () => state.runtimePaths,
-}));
+vi.mock('../worktree/runtimeLeases', async (original) => {
+  const actual = await original<typeof import('../worktree/runtimeLeases')>();
+  return {
+    ...actual,
+    readWorktreeRuntimePaths: async (options?: Parameters<typeof actual.readWorktreeRuntimePaths>[0]) => (
+      state.realRuntimeLeases ? actual.readWorktreeRuntimePaths(options) : state.runtimePaths
+    ),
+  };
+});
 vi.mock('../worktree/gitExec', async (original) => {
   const actual = await original<typeof import('../worktree/gitExec')>();
   return { ...actual, gitExec: vi.fn<typeof actual.gitExec>(async (args, cwd, options) => {
@@ -68,7 +75,7 @@ vi.mock('../worktree/gitExec', async (original) => {
 import { checkpointWorktreeForReuse, recycleManagedWorktree, requestWorktreeRecycle } from '../worktree/managedRecycle';
 import { restoreRecordedWorktreeWith } from '../worktree/restoreRecoveryCore';
 import * as recoveryArchive from '../worktree/recoveryArchive';
-import { restoreRecordedWorktree } from '../worktree/restoreRecovery';
+import { restoreRecordedWorktree, restoreRecordedWorktreeOutcome } from '../worktree/restoreRecovery';
 import { newRecycleRecord, readRecycleRecord, writeRecycleRecord } from '../worktree/recycleJournal';
 import { auditRegisteredWorktrees, releaseObsoleteRecoverySnapshots } from '../worktree/recycleMaintenance';
 import { listWorktreeRecycleStatus } from '../worktree/recycleControls';
@@ -79,14 +86,14 @@ import { acquireWorktree, releaseWorktree, parkAll } from '../worktree/WorktreeP
 import { commitVolatileAppSession } from '../appSessionState';
 import { createRecoveryArchive } from '../worktree/recoveryArchive';
 import { physicalWorktreeKey, worktreeResourceId } from '../worktree/resourceLock';
-import { releaseWorktreeRuntimeLease } from '../worktree/runtimeLeases';
+import { acquireWorktreeRuntimeLease, releaseWorktreeRuntimeLease } from '../worktree/runtimeLeases';
 import { seedLegacySharedRuntimeLease } from './fixtures/legacySharedRuntimeLease';
 
 const exec = promisify(execFile);
 describe('worktree recovery with real Git', () => {
   let repo: string;
   const git = async (cwd: string, ...args: string[]) => (await exec('git', args, {
-    cwd, windowsHide: true, env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(state.root, 'git-global'), GIT_CONFIG_NOSYSTEM: '1' },
+    cwd, windowsHide: true, env: { ...process.env, GIT_EDITOR: 'true', GIT_CONFIG_GLOBAL: path.join(state.root, 'git-global'), GIT_CONFIG_NOSYSTEM: '1' },
   })).stdout.trim();
   beforeAll(async () => {
     state.root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-recovery-git-')));
@@ -388,6 +395,26 @@ process.stdin.on('end', () => process.exit(0));
     } finally {
       vi.mocked(gitExec).mockImplementation(execute);
       await fs.rm(config, { force: true });
+    }
+  }, 30_000);
+
+  it('restores a recycled worktree the same task already reopened, but not one another task is using', async () => {
+    const meta = await createFixture('reopened-by-engine-switch');
+    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+    await fs.mkdir(path.join(state.root, '.dev-instances'), { recursive: true });
+    state.realRuntimeLeases = true;
+    const own = (await acquireWorktreeRuntimeLease(meta.sessionId, meta.path))!;
+    const borrower = (await acquireWorktreeRuntimeLease('other-task', meta.path))!;
+    try {
+      expect(await restoreRecordedWorktreeOutcome(meta.sessionId, meta.path)).toBe('in-use');
+      await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+      await releaseWorktreeRuntimeLease(borrower);
+      expect(await restoreRecordedWorktreeOutcome(meta.sessionId, meta.path)).toBe(true);
+      expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('reopened-by-engine-switch contents\n');
+    } finally {
+      state.realRuntimeLeases = false;
+      await releaseWorktreeRuntimeLease(borrower);
+      await releaseWorktreeRuntimeLease(own);
     }
   }, 30_000);
 

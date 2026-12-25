@@ -1,6 +1,8 @@
 import {
+  ASR_NETWORK_RECOVERY_MAX_ATTEMPTS,
   BufferedAsrProvider,
   DictationRefiner,
+  HybridAsrProvider,
   RecordingSoundDetector,
   FailedVoiceAudioAccumulator,
   buildAsrRecognitionHints,
@@ -15,15 +17,19 @@ import {
   type AudioTrace,
   type DictationRefinementContext,
   type EditableRange,
+  type HybridAsrStatus,
   type RefineRequestBudget,
   type RefinementResult,
   type RetainedFailedVoiceAudio,
   type VoiceInputErrorCode,
   type VoiceInputDraftSource,
   type VoiceInputState,
+  type VoiceInputStopOptions,
   type VoiceTimelineEvent,
 } from '@cindy/voice-input-core';
 import { i18n } from '@/i18n';
+import { mobileDebugEnabled } from '@/debug/mobileDebugLog';
+import { recordMobileHealth } from '@/debug/structuredDiagnosticEvents';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
 import { redactMobileVoiceCredentialText } from '@/session/mobileVoiceCredentialRedaction';
 import { createMobileAsrProvider } from '@/session/mobileRealtimeAsrProvider';
@@ -33,7 +39,6 @@ import {
 } from '@/session/mobileCindyVoiceSession';
 import {
   appendVoiceTranscriptDraftWithRange,
-  insertVoiceTranscriptDraftWithRange,
   type MobileVoiceSelection,
   buildMobileVoiceRefinementContext,
   makeMobileRefinerPromptCacheKey,
@@ -44,8 +49,11 @@ import {
   mobileVoiceTranscriptKeptError,
   type MobileVoiceDraftInsertion,
 } from '@/session/mobileVoiceInput';
+import { insertVoiceTranscriptDraftWithRange } from '@/session/voiceDraftText';
+import { keepScreenAwake } from '@/platform/keepScreenAwake';
 import { startMobileRealtimeAudio, type MobileRealtimeAudioChunk } from '@/session/mobileRealtimeAudio';
 import { MobileVoiceAudioLevels } from '@/session/mobileVoiceAudioLevels';
+import { publishVoiceRecordingLevel } from '@/session/voiceRecordingLevel';
 import { MobilePendingAudioGate } from '@/session/mobilePendingAudioGate';
 import { readCachedMobileVoiceDictionary } from '@/session/mobileVoiceDictionaryCache';
 import {
@@ -53,12 +61,14 @@ import {
   createMobileVoiceTimelineRecorder,
   logMobileVoice,
   shortRunId,
+  tryMobileVoiceDiagnostics,
 } from '@/session/mobileVoiceDiagnostics';
 
 type StartRealtimeAudio = (options: {
   sampleRate: number;
   onChunk: (chunk: MobileRealtimeAudioChunk) => boolean | void;
   onError?: (error: Error) => void;
+  signal?: AbortSignal;
 }) => Promise<(stoppedAt?: number) => Promise<void>>;
 
 type MobileDictationRefiner = {
@@ -70,9 +80,14 @@ type MobileDictationRefiner = {
   }): Promise<RefinementResult>;
 };
 
+export type MobileVoiceStopOptions = VoiceInputStopOptions & {
+  interrupted?: boolean;
+  cloudFlushBudgetMs?: number;
+};
+
 export type MobileVoiceControllerSession = {
   start(): Promise<void>;
-  stop(): Promise<string>;
+  stop(options?: MobileVoiceStopOptions): Promise<string>;
   cancel(): Promise<void>;
   currentDraft(): string;
 };
@@ -84,8 +99,10 @@ type MobileVoiceControllerOptions = {
   refinementContext?: DictationRefinementContext;
   localVoiceInputHistory?: MobileVoiceInputHistorySource;
   asr?: AsrProvider;
+  onDeviceAsr?: AsrProvider | null;
+  cloudFlushBudgetMs?: number;
   refiner?: MobileDictationRefiner | null;
-  connectionProvider?: (provider: string) => Promise<MobileCindyVoiceAsrConnection>;
+  connectionProvider?: (provider: string, signal?: AbortSignal) => Promise<MobileCindyVoiceAsrConnection>;
   refinerTargetProvider?: (provider: string, options?: { refreshAccessToken?: boolean }) => Promise<{
     url: string;
     authorization: string;
@@ -100,9 +117,14 @@ type MobileVoiceControllerOptions = {
   startAudio?: StartRealtimeAudio;
   readCurrentDraft?: () => string;
   onDraftChanged: (draft: string, selection?: MobileVoiceSelection, replacement?: MobileVoiceDraftInsertion) => void;
+  onLiveTranscript?: (input: { settled: string; pending: string; source: 'local' | 'cloud' }) => void;
+  onAudioLevel?: (level: number) => void;
+  onHybridStatusChanged?: (status: HybridAsrStatus) => void;
+  onCloudTranscriptObserved?: (text: string) => void;
   onStateChanged?: (state: VoiceInputState) => void;
   onError?: (message: string) => void;
   onRetainedFailedAudio?: (audio: RetainedFailedVoiceAudio) => void;
+  onRefinementOverdue?: (refinedText: Promise<string | undefined>) => void;
   onReadyForStartCue?: () => void;
   onReadyForEndCue?: () => void;
   recordHistory?: (text: string) => string | null | void | Promise<string | null | void>;
@@ -122,28 +144,72 @@ type MobileVoiceControllerOptions = {
 type MobileVoiceInputHistorySource = readonly string[] | (() => readonly string[] | undefined);
 
 const PARTIAL_DRAFT_PUBLISH_INTERVAL_MS = 80;
+const START_CUE_DURATION_MS = 110;
+const START_CUE_ECHO_TAIL_MS = 280;
+const LEADING_ZERO_SCAN_LIMIT_MS = 2_000;
+const MAX_DIAGNOSTIC_SAMPLE_RATE = 192_000;
 
 export function createMobileVoiceControllerSession(
   options: MobileVoiceControllerOptions,
 ): MobileVoiceControllerSession {
-  const startAudio = options.startAudio ?? ((input) => startMobileRealtimeAudio(input));
+  const enableStartCue = options.credential.settings?.playInteractionSound === true;
+  const startAudio = options.startAudio ?? (async (input) => {
+    const allowScreenSleep = keepScreenAwake('voice-input');
+    try {
+      const stopCapture = await startMobileRealtimeAudio({
+        ...input,
+        ...(enableStartCue ? { enableStartCue } : {}),
+      });
+      return (stoppedAt?: number) => stopCapture(stoppedAt).finally(allowScreenSleep);
+    } catch (error) {
+      allowScreenSleep();
+      throw error;
+    }
+  });
   const recognitionHints = buildMobileAsrRecognitionHints(
     options.credential.hostDeviceId,
     options.localVoiceInputHistory,
   );
-  const asr = new BufferedAsrProvider(options.asr ?? createMobileAsrProvider(options.credential, {
+  const cloudAsr = options.asr ?? createMobileAsrProvider(options.credential, {
     connectionProvider: options.connectionProvider,
     recognitionHints,
-  }));
+  });
+  const bufferedCloud = new BufferedAsrProvider(cloudAsr, ASR_NETWORK_RECOVERY_MAX_ATTEMPTS);
+  const onDeviceAsr = options.onDeviceAsr ?? null;
+  let startedSuccessfully = false;
+  let managedRefinerWarmed = false;
+  const hybridAsr = onDeviceAsr
+    ? new HybridAsrProvider({
+      cloud: bufferedCloud,
+      local: onDeviceAsr,
+      cloudFlushBudgetMs: options.cloudFlushBudgetMs,
+      onStatusChanged: (status) => {
+        options.onHybridStatusChanged?.(status);
+        if (status.cloudReady && !status.cloudFailed) {
+          maybeWarmManagedRefinerPromptCache();
+        }
+      },
+      onCloudTranscriptObserved: options.onCloudTranscriptObserved,
+    })
+    : null;
+  const asr = hybridAsr ?? bufferedCloud;
   const refiner = options.refiner === undefined
     ? createMobileRefiner(options.credential, {
       refinementContext: options.refinementContext,
       localVoiceInputHistory: options.localVoiceInputHistory,
       refinerTargetProvider: options.refinerTargetProvider,
+      shouldAbortRefinement: () => Boolean(hybridAsr?.getStatus().cloudFailed),
     })
     : options.refiner ?? undefined;
-  const warmManagedRefinerPromptCache = (): void => {
+  const maybeWarmManagedRefinerPromptCache = (): void => {
+    if (managedRefinerWarmed || !startedSuccessfully || !voiceInsertion) return;
+    if (currentRunPhase() !== 'running') return;
+    if (hybridAsr) {
+      const status = hybridAsr.getStatus();
+      if (!status.cloudReady || status.cloudFailed) return;
+    }
     if (!options.warmRefiner || !(refiner instanceof DictationRefiner)) return;
+    managedRefinerWarmed = true;
     try {
       const request = refiner.buildWarmupRequest();
       const promptCacheKey = makeMobileRefinerPromptCacheKey({
@@ -174,6 +240,7 @@ export function createMobileVoiceControllerSession(
   let stopAudio: ((stoppedAt?: number) => Promise<void>) | null = null;
   let audioOpening: Promise<void> | null = null;
   let audioStopping: Promise<void> | null = null;
+  let captureAbort: AbortController | null = null;
   let captureStopRequestedAt: number | undefined;
   let state: VoiceInputState = 'idle';
   let controllerError: Error | null = null;
@@ -181,6 +248,9 @@ export function createMobileVoiceControllerSession(
   const currentRunPhase = (): typeof runPhase => runPhase;
   const captureTornDown = (): boolean => runPhase === 'stopping' || runPhase === 'cancelled' || runPhase === 'failed';
   let captureLive = false;
+  let captureLiveSampleAt = 0;
+  let leadingZeroPcmMs = 0;
+  let leadingZeroPending = false;
   let listeningPendingCaptureLive = false;
   let soundDetected = false;
   const soundDetector = new RecordingSoundDetector();
@@ -189,6 +259,22 @@ export function createMobileVoiceControllerSession(
     sampleRate: options.credential.asr.pcmSampleRate ?? 16_000,
   });
   let failedAudioRetainedEmitted = false;
+  let speechLost = false;
+  let failureReported = false;
+  const reportFailure = (phase: 'microphone' | 'asr' | 'recognition', action: string): void => {
+    if (failureReported || currentRunPhase() === 'cancelled') return;
+    if (action === 'permission' || action === 'cancelled') return;
+    failureReported = true;
+    recordMobileHealth({
+      code: speechLost || action === 'empty_transcript' ? 'MOBILE_VOICE_RESULT_LOST' : 'MOBILE_VOICE_INPUT_FAILED',
+      action,
+      phase,
+      durationMs: Date.now() - runStartedAt,
+      engine: asr.activeProviderKind ?? 'unknown',
+      retryCount: asr.retryCount,
+      capturedAudioMs: audioLevels.summary().capturedAudioMs,
+    });
+  };
   const emitRetainedFailedAudioIfEligible = (flags?: { captureFailed?: boolean; cancelled?: boolean }): void => {
     if (failedAudioRetainedEmitted) return;
     const eligible = shouldRetainFailedVoiceAudio({
@@ -197,6 +283,7 @@ export function createMobileVoiceControllerSession(
       cancelled: Boolean(flags?.cancelled || currentRunPhase() === 'cancelled'),
       captureFailed: Boolean(flags?.captureFailed || audioFailureError),
     });
+    speechLost ||= eligible;
     const snapshot = eligible
       ? failedAudioAccumulator.snapshot(controller.id || `mobile-voice-${Date.now()}`)
       : null;
@@ -210,6 +297,7 @@ export function createMobileVoiceControllerSession(
   const recordTimeline = createMobileVoiceTimelineRecorder({ provider: options.credential.asr.provider });
   let asrStartPromise: Promise<void> | null = null;
   let asrStartError: unknown = null;
+  let asrReady = false;
   let audioFailureError: Error | null = null;
   let voiceInsertion: MobileVoiceDraftInsertion | null = null;
   let voiceInsertionReplacementRange: { start: number; end: number } | null = null;
@@ -227,6 +315,8 @@ export function createMobileVoiceControllerSession(
     start: number;
     end: number;
   } | null = null;
+  let lastStableLiveText = '';
+  let lastAudioLevelAt = 0;
   const doneWaiters: Array<() => void> = [];
 
   const readCurrentDraft = (): string => {
@@ -287,6 +377,9 @@ export function createMobileVoiceControllerSession(
   };
 
   const notifyReadyForStartCue = (): void => {
+    tryMobileVoiceDiagnostics(() => logMobileVoice('debug', 'capture start cue ready', {
+      runId: runTag(), elapsedMs: Date.now() - runStartedAt, captureLive,
+    }));
     try {
       options.onReadyForStartCue?.();
     } catch {
@@ -303,17 +396,45 @@ export function createMobileVoiceControllerSession(
   const markCaptureLive = (trace: AudioTrace, timestampSource?: 'hardware' | 'delivery'): void => {
     if (captureLive) return;
     captureLive = true;
-    logMobileVoice('debug', 'capture live', {
+    captureLiveSampleAt = trace.capturedAt;
+    tryMobileVoiceDiagnostics(() => logMobileVoice('debug', 'capture live', {
       runId: runTag(), elapsedMs: Date.now() - runStartedAt,
       timestampSource: timestampSource ?? 'delivery',
       ...(timestampSource === 'hardware' ? {
         firstSampleAfterRequestMs: trace.capturedAt - runStartedAt,
         deliveryDelayMs: Date.now() - trace.capturedAt,
       } : {}),
-    });
+    }));
     if (listeningPendingCaptureLive && state === 'listening') {
       listeningPendingCaptureLive = false;
       options.onStateChanged?.('listening');
+    }
+  };
+
+  const finishLeadingZeroScan = (scanCapped: boolean): void => {
+    leadingZeroPending = false;
+    tryMobileVoiceDiagnostics(() => logMobileVoice('debug', 'capture leading digital silence', {
+      runId: runTag(), leadingZeroPcmMs, scanCapped,
+    }));
+  };
+
+  const observeLeadingZeroPcm = (chunk: MobileRealtimeAudioChunk): void => {
+    const sampleRate = chunk.trace.sampleRate ?? options.credential.asr.pcmSampleRate ?? 16_000;
+    if (!Number.isFinite(sampleRate) || sampleRate <= 0 || sampleRate > MAX_DIAGNOSTIC_SAMPLE_RATE) {
+      leadingZeroPending = false;
+      return;
+    }
+    const remainingSamples = Math.round((LEADING_ZERO_SCAN_LIMIT_MS - leadingZeroPcmMs) * sampleRate / 1000);
+    const limit = Math.min(Math.floor(chunk.pcm16.byteLength / Int16Array.BYTES_PER_ELEMENT), remainingSamples);
+    const samples = new Int16Array(chunk.pcm16, 0, limit);
+    let zeroSamples = 0;
+    while (zeroSamples < limit && samples[zeroSamples] === 0) zeroSamples++;
+    leadingZeroPcmMs += zeroSamples * 1000 / sampleRate;
+    if (zeroSamples === remainingSamples) {
+      leadingZeroPcmMs = LEADING_ZERO_SCAN_LIMIT_MS;
+      finishLeadingZeroScan(true);
+    } else if (zeroSamples < limit) {
+      finishLeadingZeroScan(false);
     }
   };
 
@@ -430,9 +551,32 @@ export function createMobileVoiceControllerSession(
       },
       onDraftChanged(text, segment, source: VoiceInputDraftSource) {
         publishText(text, [segment.id], source === 'partial' ? 'deferred' : 'immediate');
+        maybeWarmManagedRefinerPromptCache();
+        const trimmed = text.trim();
+        const status = hybridAsr?.getStatus();
+        const activeSource = status ? status.activeSource : 'cloud';
+        const provisionalLocal = Boolean(status && activeSource === 'local' && !status.cloudFailed);
+        if (source !== 'partial' && !provisionalLocal) {
+          lastStableLiveText = trimmed;
+          options.onLiveTranscript?.({ settled: trimmed, pending: '', source: activeSource });
+        } else if (!provisionalLocal && lastStableLiveText && trimmed.startsWith(lastStableLiveText)) {
+          options.onLiveTranscript?.({
+            settled: lastStableLiveText,
+            pending: trimmed.slice(lastStableLiveText.length),
+            source: activeSource,
+          });
+        } else {
+          options.onLiveTranscript?.({ settled: '', pending: trimmed, source: activeSource });
+        }
       },
       onSubmitted(text, segment) {
         const range = publishText(text, [segment.id], 'immediate');
+        const activeSource = hybridAsr ? hybridAsr.getStatus().activeSource : 'cloud';
+        lastStableLiveText = text.trim();
+        options.onLiveTranscript?.({ settled: lastStableLiveText, pending: '', source: activeSource });
+        if (!hybridAsr && text.trim()) {
+          options.onCloudTranscriptObserved?.(text);
+        }
         if (range) {
           failedAudioAccumulator.clear();
           submittedTextForLearning = segment.basedOnText ?? text;
@@ -457,6 +601,11 @@ export function createMobileVoiceControllerSession(
         pendingPreRefinedSubmission = null;
         const applied = publishText(refinedText, range.segmentIds, 'immediate') !== undefined;
         if (applied) {
+          options.onLiveTranscript?.({
+            settled: refinedText.trim(),
+            pending: '',
+            source: hybridAsr ? hybridAsr.getStatus().activeSource : 'cloud',
+          });
           updateSubmittedHistory(refinedText);
           if (voiceInsertion && submittedTextForLearning) {
             options.onRefinementApplied?.({
@@ -470,6 +619,7 @@ export function createMobileVoiceControllerSession(
         }
         return applied;
       },
+      onRefinementOverdue: options.onRefinementOverdue,
       isRangeUserTouched(range) {
         if (range.userTouched || voiceInsertionTouched) return true;
         if (!voiceInsertion) return false;
@@ -486,6 +636,7 @@ export function createMobileVoiceControllerSession(
           : cause;
         controllerError = new Error(localizedMessage);
         emitRetainedFailedAudioIfEligible();
+        if (code || asrReady) reportFailure('recognition', code ?? classifyMobileVoiceFailure(message));
         options.onError?.(localizedMessage);
       },
     },
@@ -495,24 +646,36 @@ export function createMobileVoiceControllerSession(
     async start() {
       submittedTextForLearning = null;
       pendingPreRefinedSubmission = null;
+      lastStableLiveText = '';
+      lastAudioLevelAt = 0;
       captureLive = false;
+      leadingZeroPcmMs = 0;
+      leadingZeroPending = process.env.EXPO_OS === 'ios' && (__DEV__ || mobileDebugEnabled());
       listeningPendingCaptureLive = false;
       soundDetected = false;
       soundDetector.reset();
       audioLevels = new MobileVoiceAudioLevels();
       failedAudioAccumulator.clear();
       failedAudioRetainedEmitted = false;
+      speechLost = false;
+      failureReported = false;
       audioStopping = null;
       captureStopRequestedAt = undefined;
       runStartedAt = options.requestedAt ?? Date.now();
       runPhase = 'running';
+      captureAbort?.abort();
+      captureAbort = new AbortController();
+      const startSignal = captureAbort.signal;
       asrStartError = null;
+      asrReady = false;
       audioFailureError = null;
       controllerError = null;
       asrStartPromise = controller.start().then(() => {
+        if (startSignal.aborted) return;
+        asrReady = true;
         logMobileVoice('debug', 'asr ready', { runId: runTag(), elapsedMs: Date.now() - runStartedAt });
       }, (error: unknown) => {
-        asrStartError = error;
+        if (!startSignal.aborted) asrStartError = error;
       });
       logMobileVoice('info', 'start', {
         runId: runTag(),
@@ -520,35 +683,90 @@ export function createMobileVoiceControllerSession(
         sampleRate: options.credential.asr.pcmSampleRate ?? 16_000,
         refinement: Boolean(refiner),
       });
+      let cueStartedAt: number | undefined;
       try {
         audioOpening = startAudio({
           sampleRate: options.credential.asr.pcmSampleRate ?? 16_000,
+          signal: startSignal,
           onChunk: (chunk) => {
             if (captureTornDown() && !(runPhase === 'stopping' && chunk.drained)) return false;
-            audioLevels.append(chunk.pcm16, chunk.trace.sampleRate ?? options.credential.asr.pcmSampleRate ?? 16_000);
+            const firstLiveChunk = !captureLive && runPhase === 'running' && chunk.pcm16.byteLength > 0;
+            const inCueEchoWindow = cueStartedAt !== undefined
+              && chunk.trace.capturedAt + chunk.trace.durationMs > cueStartedAt
+              && chunk.trace.capturedAt < cueStartedAt + START_CUE_DURATION_MS + START_CUE_ECHO_TAIL_MS;
+            const trace = inCueEchoWindow ? { ...chunk.trace, startCueEchoWindow: true } : chunk.trace;
+            audioLevels.append(chunk.pcm16, trace.sampleRate ?? options.credential.asr.pcmSampleRate ?? 16_000);
+            if (runPhase === 'running') {
+              const now = Date.now();
+              if (now - lastAudioLevelAt >= 50) {
+                lastAudioLevelAt = now;
+                const level = computePcm16AudioLevel(chunk.pcm16);
+                publishVoiceRecordingLevel(level);
+                options.onAudioLevel?.(level);
+              }
+            }
             if (!recordingGate) failedAudioAccumulator.append(chunk.pcm16);
-            if (!soundDetected && soundDetector.append(chunk.pcm16)) soundDetected = true;
-            if (runPhase === 'running') markCaptureLive(chunk.trace, chunk.timestampSource);
-            controller.appendAudio(chunk.pcm16, chunk.trace);
+            const firstSound = !soundDetected && soundDetector.append(chunk.pcm16, trace.startCueEchoWindow ? {
+              durationMs: trace.durationMs,
+              sampleRate: trace.sampleRate,
+              startCueEchoWindow: true,
+            } : undefined);
+            if (firstSound) soundDetected = true;
+            if (firstLiveChunk) markCaptureLive(chunk.trace, chunk.timestampSource);
+            if (firstSound && captureLive && process.env.EXPO_OS === 'ios') {
+              tryMobileVoiceDiagnostics(() => logMobileVoice('debug', 'capture first sound', {
+                runId: runTag(),
+                soundAfterCaptureLiveMs: Math.max(0, chunk.trace.capturedAt - captureLiveSampleAt),
+                timestampSource: chunk.timestampSource ?? 'delivery',
+              }));
+            }
+            if (leadingZeroPending && captureLive && !tryMobileVoiceDiagnostics(() => observeLeadingZeroPcm(chunk))) {
+              leadingZeroPending = false;
+            }
+            controller.appendAudio(chunk.pcm16, trace);
+            if (firstLiveChunk && currentRunPhase() === 'running' && !asrStartError) {
+              const playStartCue = enableStartCue ? chunk.playStartCue : undefined;
+              if (!playStartCue && options.onReadyForStartCue) notifyReadyForStartCue();
+              if (playStartCue && currentRunPhase() === 'running') {
+                if (!tryMobileVoiceDiagnostics(() => {
+                  void playStartCue(() => {
+                    if (currentRunPhase() !== 'running' || asrStartError) return false;
+                    cueStartedAt = Date.now();
+                    notifyReadyForStartCue();
+                    return true;
+                  }).then(played => {
+                    if (!played) cueStartedAt = undefined;
+                  }, () => { cueStartedAt = undefined; });
+                })) cueStartedAt = undefined;
+              }
+            }
           },
           onError: (error) => {
             void handleAudioFailure(error);
           },
-        }).then((stop) => { stopAudio = stop; });
+        }).then(async (stop) => {
+          if (startSignal.aborted) await stop();
+          else stopAudio = stop;
+        });
         await audioOpening;
       } catch (error) {
+        if (currentRunPhase() === 'cancelled' || startSignal.aborted) return;
         runPhase = 'failed';
         await controller.cancel().catch(() => undefined);
         logMobileVoiceFailure('start failed', 'microphone', error);
+        reportFailure('microphone', classifyMobileVoiceFailure(error));
         throw redactMobileVoiceError(error, options.credential);
       }
+      if (startSignal.aborted) return;
       if (captureTornDown() && stopAudio) {
         await stopNativeCapture();
       }
-      await asrStartPromise;
       if (currentRunPhase() === 'cancelled') {
+        await controller.cancel().catch(() => undefined);
         return;
       }
+      await asrStartPromise;
+      if (currentRunPhase() === 'cancelled' || startSignal.aborted) return;
       if (asrStartError) {
         runPhase = 'failed';
         if (stopAudio) {
@@ -559,6 +777,7 @@ export function createMobileVoiceControllerSession(
         emitRetainedFailedAudioIfEligible();
         await controller.cancel().catch(() => undefined);
         logMobileVoiceFailure('start failed', 'asr', asrStartError);
+        reportFailure('asr', classifyMobileVoiceFailure(asrStartError));
         throw redactMobileVoiceError(asrStartError, options.credential);
       }
       if (currentRunPhase() === 'failed') {
@@ -567,11 +786,30 @@ export function createMobileVoiceControllerSession(
           options.credential,
         );
       }
-      warmManagedRefinerPromptCache();
-      notifyReadyForStartCue();
+      startedSuccessfully = true;
+      maybeWarmManagedRefinerPromptCache();
     },
-    async stop() {
+    async stop(stopOptions?: MobileVoiceStopOptions) {
       if (runPhase === 'running') runPhase = 'stopping';
+      if (stopOptions?.interrupted && runPhase === 'stopping') {
+        captureStopRequestedAt = Date.now();
+        failedAudioAccumulator.clear();
+        if (!asrReady || !stopAudio) {
+          runPhase = 'cancelled';
+          captureAbort?.abort();
+          void controller.cancel().catch(() => undefined);
+          void stopNativeCapture();
+        } else {
+          await controller.interrupt(stopNativeCapture, stopOptions.cloudFlushBudgetMs ?? 250, stopOptions.stableWaitMs ?? 50);
+          runPhase = 'cancelled';
+        }
+        publishPendingDraftNow();
+        cancelPendingDraftPublish();
+        return latestDraft;
+      }
+      if (stopOptions?.cloudFlushBudgetMs !== undefined && hybridAsr) {
+        hybridAsr.setFlushBudget(stopOptions.cloudFlushBudgetMs);
+      }
       const stopRequestedAt = Date.now();
       captureStopRequestedAt = stopRequestedAt;
       logMobileVoice('debug', 'stop requested', {
@@ -582,8 +820,12 @@ export function createMobileVoiceControllerSession(
         ...audioLevels.summary(),
         hasTranscript: Boolean(voiceInsertion),
       });
+      if (runPhase === 'stopping' && voiceInsertion && stopOptions?.refinementDeadlineMs !== 0) {
+        controller.prepareStopRefinement();
+      }
       if (!stopAudio && !audioStopping) await audioOpening?.catch(() => undefined);
       await stopNativeCapture();
+      if (leadingZeroPending && leadingZeroPcmMs > 0) finishLeadingZeroScan(false);
       if (currentRunPhase() === 'stopping' && !soundDetected && !soundDetector.hasSound && !voiceInsertion) {
         logMobileVoice('info', 'silent recording ended without ASR finalization', {
           runId: runTag(),
@@ -611,7 +853,10 @@ export function createMobileVoiceControllerSession(
         );
       }
       notifyReadyForEndCue();
-      await controller.stop();
+      await controller.stop({
+        refinementDeadlineMs: stopOptions?.refinementDeadlineMs,
+        stableWaitMs: stopOptions?.stableWaitMs,
+      });
       if (state === 'error' || controllerError) {
         runPhase = 'failed';
         emitRetainedFailedAudioIfEligible();
@@ -625,16 +870,13 @@ export function createMobileVoiceControllerSession(
     async cancel() {
       cancelPendingDraftPublish();
       runPhase = 'cancelled';
+      captureAbort?.abort();
+      captureAbort = null;
       failedAudioAccumulator.clear();
-      try {
-        if (stopAudio) {
-          const stop = stopAudio;
-          stopAudio = null;
-          await stop();
-        }
-      } finally {
-        await controller.cancel();
-      }
+      const cancel = controller.cancel();
+      const stop = stopAudio;
+      stopAudio = null;
+      await Promise.all([cancel, stop?.()]);
     },
     currentDraft() {
       return readCurrentDraft();
@@ -647,17 +889,14 @@ export function createMobileVoiceControllerSession(
     audioFailureError = error;
     failedAudioAccumulator.clear();
     logMobileVoiceFailure('capture failed', 'microphone', error);
+    reportFailure('microphone', classifyMobileVoiceFailure(error));
     cancelPendingDraftPublish();
     state = 'error';
     options.onStateChanged?.('error');
     options.onError?.(redactMobileVoiceCredentialText(error, options.credential));
     const stop = stopAudio;
     stopAudio = null;
-    try {
-      await stop?.();
-    } finally {
-      await controller.cancel().catch(() => undefined);
-    }
+    await Promise.all([controller.cancel().catch(() => undefined), stop?.()]);
   }
 
   async function stopNativeCapture(): Promise<void> {
@@ -777,6 +1016,7 @@ function createMobileRefiner(
       url: string;
       authorization: string;
     }>;
+    shouldAbortRefinement?: () => boolean;
   },
 ): DictationRefiner | undefined {
   if (credential.settings?.refinementEnabled === false) return undefined;
@@ -786,8 +1026,12 @@ function createMobileRefiner(
   }
   return new DictationRefiner({
     client: new MobileLiteLlmTextModelClient({
-      requestTargetProvider: (requestOptions) =>
-        refinerTargetProvider(CINDY_MANAGED_REFINER_PROVIDER, requestOptions),
+      requestTargetProvider: (requestOptions) => {
+        if (options.shouldAbortRefinement?.()) {
+          return Promise.reject(new Error('Cloud voice service unavailable'));
+        }
+        return refinerTargetProvider(CINDY_MANAGED_REFINER_PROVIDER, requestOptions);
+      },
     }),
     model: CINDY_MANAGED_REFINER_PROVIDER,
     promptCacheScope: mobileRefinerPromptCacheScope(credential),
@@ -805,6 +1049,20 @@ function waitForDone(waiters: Array<() => void>): Promise<void> {
   return new Promise((resolve) => {
     waiters.push(resolve);
   });
+}
+
+function computePcm16AudioLevel(pcm16: ArrayBuffer): number {
+  const samples = new Int16Array(pcm16, 0, Math.floor(pcm16.byteLength / Int16Array.BYTES_PER_ELEMENT));
+  if (samples.length === 0) return 0;
+  let sumSq = 0;
+  for (let index = 0; index < samples.length; index += 1) {
+    const normalized = samples[index] / 32_768;
+    sumSq += normalized * normalized;
+  }
+  const rms = Math.sqrt(sumSq / samples.length);
+  if (rms <= 0) return 0;
+  const db = 20 * Math.log10(rms);
+  return Math.max(0, Math.min(1, (db + 50) / 40));
 }
 
 function buildMobileAsrRecognitionHints(
@@ -853,6 +1111,7 @@ export async function replayMobileVoiceAudio(
   };
   const session = createMobileVoiceControllerSession({
     ...options,
+    onDeviceAsr: null,
     startAudio,
     onStateChanged: (next) => {
       options.onStateChanged?.(next === 'listening' ? 'submitting' : next);

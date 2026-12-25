@@ -1,0 +1,11 @@
+{
+  "replyChannels": [
+    "ghosts:library-delete",
+    "ghosts:library-overview",
+    "ghosts:library-pick-location",
+    "ghosts:library-reattach-legacy",
+    "ghosts:library-relocate",
+    "ghosts:library-revert-default",
+    "ghosts:library-unbind"
+  ]
+}

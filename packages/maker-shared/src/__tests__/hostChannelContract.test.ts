@@ -117,6 +117,17 @@ it('maps ack-interrupted and dismiss-error to their Host routes', () => {
   const clear = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'notification:clear-session-attention')!;
   expect(clear.hostPath).toBe('/api/notifications/clear-session-attention');
   expect(clear.body?.(['s1', 'explicit'])).toEqual({ sessionId: 's1', intent: 'explicit' });
+  expect(clear.body?.(['s1', 'explicit', 'manual:tok-1'])).toEqual({
+    sessionId: 's1',
+    intent: 'explicit',
+    expectedCompletionToken: 'manual:tok-1',
+  });
+  const markUnread = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'notification:mark-session-unread')!;
+  expect(markUnread.hostPath).toBe('/api/notifications/mark-session-unread');
+  expect(markUnread.body?.(['s1'])).toEqual({ sessionId: 's1' });
+  const listManualUnread = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'notification:list-manual-unread')!;
+  expect(listManualUnread.hostPath).toBe('/api/notifications/list-manual-unread');
+  expect(listManualUnread.body?.([])).toBeNull();
   const retry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:retry-last-error')!;
   expect(retry.body?.(['s1'])).toEqual({ sessionId: 's1' });
   expect(retry.body?.(['s1', { ownerConfirmed: true }])).toEqual({ sessionId: 's1' });
@@ -175,5 +186,23 @@ it('maps session runtime-control and around-client-id routes with trustedRendere
   const around = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'local-db:messages:around-client-id')!;
   expect(around.body?.(['s1', 'c1', { before: 10, after: 10 }])).toEqual({
     sessionId: 's1', clientId: 'c1', opts: { before: 10, after: 10 },
+  });
+});
+
+describe('local-db:sessions:update', () => {
+  const body = (patch?: unknown) =>
+    HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'local-db:sessions:update')!.body?.(['s', patch]);
+
+  it.each(['side-chat', 'task'])('sends the %s delete target beside the patch', deleteTarget => {
+    const patch = { status: 'deleted', deleteTarget };
+    expect(body(patch)).toEqual({ sessionId: 's', patch: { status: 'deleted' }, deleteTarget });
+    expect(patch).toEqual({ status: 'deleted', deleteTarget });
+  });
+
+  it('leaves a request without a delete target unchanged', () => {
+    const patch = { title: 'Renamed' };
+    expect(body(patch)).toEqual({ sessionId: 's', patch });
+    expect(body(patch)).not.toHaveProperty('deleteTarget');
+    expect(body()).toEqual({ sessionId: 's', patch: {} });
   });
 });

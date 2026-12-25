@@ -1,8 +1,10 @@
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { extractWWWAuthenticateParams } from '@modelcontextprotocol/sdk/client/auth.js';
+import type { McpOAuth } from './oauth.js';
+import type { FetchLike, Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { SSEClientTransport, SseError } from '@modelcontextprotocol/sdk/client/sse.js';
 import {
   ToolListChangedNotificationSchema,
   ResourceListChangedNotificationSchema,
@@ -44,6 +46,101 @@ export interface AppServerConfig {
     createTransport(): Transport;
   };
   headers?: Record<string, string>;
+  oauth?: McpOAuth;
+}
+
+function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
+  if (!value || typeof value !== 'object') return value;
+  const target = value as object;
+  if (seen.has(target) || Object.isFrozen(target)) return value;
+  seen.add(target);
+  if (Array.isArray(target)) {
+    for (const item of target) deepFreeze(item, seen);
+  } else {
+    for (const prop of Object.values(target as Record<string, unknown>)) {
+      deepFreeze(prop, seen);
+    }
+  }
+  return Object.freeze(value);
+}
+
+export type McpAppInitializeFailureCategory =
+  | 'unauthorized'
+  | 'http_client_error'
+  | 'http_server_error'
+  | 'http_redirect'
+  | 'network_error';
+
+export interface McpAppInitializeDiagnostic {
+  httpStatus?: number;
+  category: McpAppInitializeFailureCategory;
+  hasAuthChallenge: boolean;
+}
+
+const bearerChallenges = new WeakSet<object>();
+
+function includesBearerScheme(header: string): boolean {
+  let quoted = false;
+  let start = 0;
+  for (let i = 0; i <= header.length; i++) {
+    if (quoted && header[i] === '\\') i++;
+    else if (header[i] === '"') quoted = !quoted;
+    else if (!quoted && (header[i] === ',' || i === header.length)) {
+      if (/^\s*Bearer(?!\s*=)(?:\s|$)/i.test(header.slice(start, i))) return true;
+      start = i + 1;
+    }
+  }
+  return false;
+}
+
+export function hasBearerChallenge(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && bearerChallenges.has(error);
+}
+
+const initializeDiagnostics = new WeakMap<object, McpAppInitializeDiagnostic>();
+
+function categoryForHttpStatus(status: number): McpAppInitializeFailureCategory | undefined {
+  if (status === 401) return 'unauthorized';
+  if (status >= 400 && status < 500) return 'http_client_error';
+  if (status >= 500 && status < 600) return 'http_server_error';
+  if (status >= 300 && status < 400) return 'http_redirect';
+  return undefined;
+}
+
+function diagnosticFromInitializeFailure(
+  error: unknown,
+  recordedStatus: number | undefined,
+  recordedHasAuthChallenge: boolean,
+  networkFailed: boolean,
+): McpAppInitializeDiagnostic | undefined {
+  const errorCode =
+    error instanceof StreamableHTTPError || error instanceof SseError ? error.code : undefined;
+  if (errorCode !== undefined && Number.isInteger(errorCode)) {
+    const category = categoryForHttpStatus(errorCode);
+    if (category) {
+      return {
+        httpStatus: errorCode,
+        category,
+        hasAuthChallenge: recordedStatus === errorCode ? recordedHasAuthChallenge : false,
+      };
+    }
+  }
+  if (networkFailed || (error instanceof SseError && (errorCode === 0 || errorCode === undefined))) {
+    return { category: 'network_error', hasAuthChallenge: false };
+  }
+  if (recordedStatus !== undefined) {
+    const category = categoryForHttpStatus(recordedStatus);
+    if (category) {
+      return { httpStatus: recordedStatus, category, hasAuthChallenge: recordedHasAuthChallenge };
+    }
+  }
+  return undefined;
+}
+
+export function mcpAppInitializeDiagnostic(error: unknown): McpAppInitializeDiagnostic | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const attached = initializeDiagnostics.get(error);
+  return attached ? { ...attached } : undefined;
 }
 
 export class AppConnection {
@@ -87,6 +184,14 @@ export class AppConnection {
   private client?: Client;
   private connecting?: Promise<Client>;
   private closed = false;
+  private toolsVersion = 0;
+  private cachedTools?: { client: Client; tools: readonly Tool[] };
+  private toolsInFlight?: {
+    client: Client;
+    promise: Promise<Tool[]>;
+    controller: AbortController;
+    waiters: Set<symbol>;
+  };
   private readonly listeners = new Set<(message: AppServerNotification) => void>();
   get isClosed(): boolean {
     return this.closed;
@@ -98,7 +203,45 @@ export class AppConnection {
       capabilities(): ClientCapabilities;
       request: NonNullable<Client['fallbackRequestHandler']>;
     },
+    private onClosed?: () => void,
   ) {}
+
+  private invalidateTools(abortInFlight?: Error): void {
+    this.toolsVersion += 1;
+    this.cachedTools = undefined;
+    const inFlight = this.toolsInFlight;
+    this.toolsInFlight = undefined;
+    if (abortInFlight && inFlight && !inFlight.controller.signal.aborted) {
+      inFlight.controller.abort(abortInFlight);
+    }
+  }
+
+  private canCacheTools(client: Client): boolean {
+    if (this.config.plugin) return true;
+    return client.getServerCapabilities?.()?.tools?.listChanged === true;
+  }
+
+  private challenge?: ReturnType<typeof extractWWWAuthenticateParams>;
+
+  async authorize(): Promise<void> {
+    const { oauth, url, plugin, headers } = this.config;
+    if (!oauth || plugin || Object.keys(headers ?? {}).length) throw new Error('MCP_OAUTH_UNAVAILABLE');
+    let canRetryAfterGrantCleared = !this.challenge && Boolean(oauth.read());
+    while (!this.challenge) {
+      try {
+        await this.getClient();
+        return;
+      } catch {
+        if (this.challenge) break;
+        if (!canRetryAfterGrantCleared || oauth.read()) throw new Error('MCP_OAUTH_UNAVAILABLE');
+        canRetryAfterGrantCleared = false;
+      }
+    }
+    const challenge = this.challenge;
+    this.challenge = undefined;
+    await oauth.login(new URL(url), oauth, challenge);
+    await this.getClient();
+  }
 
   async getClient(signal?: AbortSignal): Promise<Client> {
     this.config.plugin?.assertCurrent();
@@ -109,24 +252,63 @@ export class AppConnection {
       this.client = client;
       const requestInit = { headers: this.config.headers };
       const url = this.config.plugin ? undefined : new URL(this.config.url);
+      let initializeHttpStatus: number | undefined;
+      let initializeHasAuthChallenge = false;
+      let initializeNetworkFailed = false;
+      let initializePending = true;
+      let bearerChallenge = false;
+      const trackedFetch: FetchLike = async (input, init) => {
+        try {
+          const oauth = !this.config.plugin && !Object.keys(this.config.headers ?? {}).length && this.config.oauth;
+          const response = oauth && url ? await oauth.fetch(url, oauth, input, init) : await fetch(input, init);
+          if (oauth && response.status === 401 && !response.redirected) {
+            this.challenge = extractWWWAuthenticateParams(response);
+          }
+          if (initializePending) {
+            const method = init?.method?.toUpperCase() ?? 'GET';
+            const tolerated405 = this.config.transport === 'http' && method === 'GET' && response.status === 405;
+            if (!response.ok && !tolerated405) {
+              initializeHttpStatus = response.status;
+              const challenge = response.headers.get('www-authenticate');
+              initializeHasAuthChallenge = challenge !== null;
+              bearerChallenge = response.status === 401 && includesBearerScheme(challenge ?? '');
+            } else {
+              initializeHttpStatus = undefined;
+              initializeHasAuthChallenge = false;
+            }
+            initializeNetworkFailed = false;
+          }
+          return response;
+        } catch (error) {
+          if (initializePending) {
+            initializeHttpStatus = undefined;
+            initializeHasAuthChallenge = false;
+            initializeNetworkFailed = true;
+          }
+          throw error;
+        }
+      };
       const transport =
         this.config.plugin ? this.config.plugin.createTransport() : this.config.transport === 'sse'
           ? new SSEClientTransport(url!, {
               requestInit,
+              fetch: trackedFetch,
               eventSourceInit: {
                 fetch: (input, init) =>
-                  fetch(input, { ...init, headers: { ...this.config.headers, ...init?.headers } }),
+                  trackedFetch(input, { ...init, headers: { ...this.config.headers, ...init?.headers } }),
               },
             })
-          : new StreamableHTTPClientTransport(url!, { requestInit });
+          : new StreamableHTTPClientTransport(url!, { requestInit, fetch: trackedFetch });
       const retire = () => {
         if (this.client !== client) return;
         this.client = undefined;
         this.connecting = undefined;
+        this.invalidateTools(new Error('MCP_APP_CONNECTION_CLOSED'));
       };
       client.onclose = retire;
       this.connecting = client.connect(transport, { timeout: 30_000 }).then(() => {
         if (this.closed || this.client !== client) throw new Error('MCP_APP_CONNECTION_CLOSED');
+        initializePending = false;
         for (const schema of [
           ToolListChangedNotificationSchema,
           ResourceListChangedNotificationSchema,
@@ -136,6 +318,9 @@ export class AppConnection {
           TaskStatusNotificationSchema,
         ]) {
           client.setNotificationHandler(schema, (message) => {
+            if (schema === ToolListChangedNotificationSchema) {
+              this.invalidateTools();
+            }
             this.listeners.forEach((listener) => listener(message));
           });
         }
@@ -146,6 +331,22 @@ export class AppConnection {
       }).catch(async (error) => {
         retire();
         await client.close().catch(() => {});
+        if (
+          !this.config.plugin &&
+          error &&
+          typeof error === 'object' &&
+          !(error instanceof Error && error.message === 'MCP_APP_CONNECTION_CLOSED')
+        ) {
+          const diagnostic = diagnosticFromInitializeFailure(
+            error,
+            initializeHttpStatus,
+            initializeHasAuthChallenge,
+            initializeNetworkFailed,
+          );
+          if (diagnostic) initializeDiagnostics.set(error, diagnostic);
+          if (diagnostic?.httpStatus === 401 && diagnostic.hasAuthChallenge && bearerChallenge)
+            bearerChallenges.add(error);
+        }
         throw error;
       });
     }
@@ -171,8 +372,7 @@ export class AppConnection {
     });
   }
 
-  async tools(signal?: AbortSignal): Promise<Tool[]> {
-    const client = await this.getClient(signal);
+  private async fetchTools(client: Client, signal: AbortSignal): Promise<Tool[]> {
     const tools: Tool[] = [];
     let cursor: string | undefined;
     const seen = new Set<string>();
@@ -187,9 +387,105 @@ export class AppConnection {
     return tools;
   }
 
+  async tools(signal?: AbortSignal): Promise<Tool[]> {
+    const client = await this.getClient(signal);
+    this.config.plugin?.assertCurrent();
+    signal?.throwIfAborted();
+    if (this.closed || (this.client !== undefined && this.client !== client)) {
+      throw new Error('MCP_APP_CONNECTION_CLOSED');
+    }
+    if (this.cachedTools && this.cachedTools.client === client) {
+      return this.cachedTools.tools.slice();
+    }
+    let flight = this.toolsInFlight;
+    if (!flight || flight.client !== client) {
+      const version = this.toolsVersion;
+      const controller = new AbortController();
+      const waiters = new Set<symbol>();
+      const promise = this.fetchTools(client, controller.signal)
+        .then((tools) => {
+          if (
+            !this.closed &&
+            (this.client === undefined || this.client === client) &&
+            this.toolsVersion === version &&
+            this.canCacheTools(client)
+          ) {
+            const frozenTools = tools.map((tool) => deepFreeze(tool));
+            this.cachedTools = { client, tools: Object.freeze(frozenTools) };
+          }
+          return tools;
+        })
+        .finally(() => {
+          if (this.toolsInFlight?.promise === promise) {
+            this.toolsInFlight = undefined;
+          }
+        });
+      flight = { client, promise, controller, waiters };
+      this.toolsInFlight = flight;
+    }
+    const token = Symbol('tools-waiter');
+    const activeFlight = flight;
+    activeFlight.waiters.add(token);
+    const leaveWaiter = (abortUpstreamIfLast: boolean) => {
+      activeFlight.waiters.delete(token);
+      if (abortUpstreamIfLast && activeFlight.waiters.size === 0 && !activeFlight.controller.signal.aborted) {
+        if (this.toolsInFlight === activeFlight) {
+          this.toolsInFlight = undefined;
+        }
+        activeFlight.controller.abort(signal?.reason);
+      }
+    };
+    if (!signal) {
+      try {
+        const tools = await activeFlight.promise;
+        this.config.plugin?.assertCurrent();
+        return tools.slice();
+      } finally {
+        leaveWaiter(false);
+      }
+    }
+    return new Promise<Tool[]>((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        leaveWaiter(true);
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      activeFlight.promise.then(
+        (tools) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          leaveWaiter(false);
+          try {
+            this.config.plugin?.assertCurrent();
+            resolve(tools.slice());
+          } catch (error) {
+            reject(error);
+          }
+        },
+        (error: unknown) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          leaveWaiter(false);
+          reject(error);
+        },
+      );
+      if (signal.aborted) onAbort();
+    });
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     this.listeners.clear();
+    this.invalidateTools(new Error('MCP_APP_CONNECTION_CLOSED'));
+    const onClosed = this.onClosed;
+    this.onClosed = undefined;
+    onClosed?.();
     await this.client?.close();
   }
 
@@ -227,6 +523,22 @@ export function sharedPluginConnection(config: AppServerConfig, owner: object): 
   if (!entries) pluginConnections.set(owner, entries = new Map());
   const key = JSON.stringify([config.id, config.plugin?.revision, config.plugin?.packageSha256, config.plugin?.directory]);
   let connection = entries.get(key);
-  if (!connection || connection.isClosed) entries.set(key, connection = new AppConnection(config));
+  if (!connection || connection.isClosed) {
+    const ownerEntries = entries;
+    const created = new AppConnection(config, undefined, () => {
+      if (ownerEntries.get(key) === created) {
+        ownerEntries.delete(key);
+        if (ownerEntries.size === 0 && pluginConnections.get(owner) === ownerEntries) {
+          pluginConnections.delete(owner);
+        }
+      }
+    });
+    ownerEntries.set(key, created);
+    connection = created;
+  }
   return connection;
+}
+
+export function sharedPluginConnectionCount(owner: object): number {
+  return pluginConnections.get(owner)?.size ?? 0;
 }

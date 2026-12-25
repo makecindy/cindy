@@ -12,7 +12,7 @@ export interface LocalCliScanDeps {
   isDirectory(path: string): Promise<boolean>;
   isFile(path: string): Promise<boolean>;
   hasClaudeLogin(): boolean;
-  isCredentialSharedWithCindy(cli: LocalCliId): boolean;
+  isCredentialSharedWithCindy(cli: Exclude<LocalCliId, 'pi-cli'>): boolean;
 }
 
 export async function scanLocalCliAuth(deps: LocalCliScanDeps): Promise<LocalCliDetection[]> {

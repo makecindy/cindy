@@ -6,72 +6,26 @@
       "file": "apps/desktop/src/main/localDb/nativeAbiProbe.ts",
       "check": "sqlite",
       "reason": "打包后的原生模块 ABI 探针在隔离临时库执行写入，验证 SQLite 和向量扩展能正常工作。"
+    },
+    {
+      "file": "apps/desktop/src/main/linux-wayland-shortcuts/WaylandGlobalShortcutsService.ts",
+      "check": "profile",
+      "reason": "Linux Wayland 桌面专属全局快捷键门户（xdg-desktop-portal GlobalShortcuts）本地绑定标记，仅用于本机桌面重启与重连时静默恢复已绑定的系统快捷键，与无头 Host 无关。"
     }
   ],
-  "adoptable": [
-    {
-      "channel": "ghosts:task-archive-status",
-      "access": "read",
-      "entry": "apps/desktop/src/main/cindy-brain/index.ts",
-      "conditions": "只读当前账号的任务绑定与 PR 状态；读远端结果后、返回前重查绑定与 owner；不改绑定、不写观察记录，归档仍走原来的通道。"
-    },
-    {
-      "channel": "plugin-contributions:status",
-      "access": "read",
-      "entry": "apps/desktop/src/main/plugin-contributions/registerIpc.ts",
-      "conditions": "只向持有该传输的原执行者查询并核对 owner；不重试、不取消、不清理待提交记录；原执行者不提供查询时返回不可用，不能用本进程的空状态代替。"
-    },
-    {
-      "channel": "maker:mark-orca-role",
-      "access": "write",
-      "entry": "apps/desktop/src/main/maker-ipc/register.ts",
-      "conditions": "#17480 经设计评审放行，已接 Host 合同。只写会话编排角色，经共用核心与成员写围栏提交，提交前复核授权代次，撤权后拒绝新写；新旧版本共用数据目录不在支持范围，纳入阶段 5「旧版桌面排他与写权交接」验收（新旧两端并存零第二写方）。"
-    },
-    {
-      "channel": "maker:worker:project-context",
-      "access": "read",
-      "entry": "apps/desktop/src/main/maker-ipc/register.ts",
-      "conditions": "#17480 经设计评审放行，已接 Host 合同。只读成员登记目录与项目列表，显式目录只走只读 Git，授权失败时零次 Git 调用；返回前复核账号未变。"
-    },
-    {
-      "channel": "maker:worker:switch-focus",
-      "access": "write",
-      "entry": "apps/desktop/src/main/maker-ipc/orcaTeamUiHandlers.ts",
-      "conditions": "#17480 经设计评审放行，已接 Host 合同。只改团队焦点，经成员写围栏在同一事务提交并复核授权代次，撤权后拒绝新写；阶段 5 验收覆盖新旧两端并存零第二写方。"
-    },
-    {
-      "channel": "maker:worker:update",
-      "access": "write",
-      "entry": "apps/desktop/src/main/maker-ipc/orcaWorkerControlHandlers.ts",
-      "conditions": "#17480 经设计评审放行，已接 Host 合同。只改成员职责与标签，编辑目标在打开表单时固定，经成员写围栏提交并复核授权代次，撤权后拒绝新写；阶段 5 验收覆盖新旧两端并存零第二写方。"
-    },
-    {
-      "channel": "maker:get-new-maker-worktree-branch-pref",
-      "access": "read",
-      "entry": "apps/desktop/src/main/maker-ipc/newMakerWorktreeBranchPreferenceHandler.ts",
-      "conditions": "只按规范化后的 baseRepo 读 userData/new-maker-worktree-branch-preferences.json；Host 已在 agent/worktree-branch-preferences.ts 读同一文件并在设备互联注册同名处理器。不改偏好，apply 仍走原通道。"
-    },
-    {
-      "channel": "maker:bot-direct-message-thread:get",
-      "access": "read",
-      "entry": "apps/desktop/src/main/maker-ipc/register.ts",
-      "conditions": "只用 SELECT 读伙伴私信线程、消息与伙伴名称，观看方不是线程一方时返回 NOT_FOUND；手机经设备互联调用，迁移时一并接 Host 的设备路由。"
-    },
-    {
-      "channel": "maker:worker:project-label",
-      "access": "read",
-      "entry": "apps/desktop/src/main/maker-ipc/orcaWorkerProjectHandlers.ts",
-      "conditions": "只读成员与团队会话记录，用只读目录探测取项目名，设备互联调用一律拒绝；与已接 Host 合同的 maker:worker:project-context 同在 orcaWorkerProjectHandlers.ts、共用同一个目录探测依赖，返回前复核账号未变。"
-    }
-  ],
+  "adoptable": [],
   "pending": [
     {
-      "channel": "local-db:messages:around",
-      "conditions": "现有查询会在读取旧助手消息时导入任务图片并回写 messages.content。先把图片补写移出读路径，交给唯一写入方；验收含旧图片引用的查询仍按 clearedAt 过滤、不导入媒体、不写库，再接入 Host 的设备路由，并在返回前复核会话仍属当前账号。"
+      "channel": "plugin-contributions:prepare",
+      "conditions": "从不触发恢复写的安装快照核对原目录、批准修订、命名空间及真实发布来源。旧端退役后仅原执行者可打包，提交前复核写租约、账号代次、原文档及安装修订。preparedId 和制品绑定原发布实例与原窗。验未完成安装零恢复写、来源不明拒绝、新旧端无双写、跨窗与过期拒绝、固定中制品不误删、提交后仅 hold 正常交付且不重传。"
     },
     {
-      "channel": "plugin-contributions:prepare",
-      "conditions": "Host 必须从不会触发插件管理器恢复写入的安装快照读取插件信息；与仍在运行的旧桌面准备流程并存时不产生第二个写入方；preparedId、批准记录与制品要绑定到实际执行发布的一方，并补上未完成安装记录下零恢复写、新旧两端并存和 preparedId 交接的验收用例。"
+      "channel": "provider-group:command",
+      "conditions": "切换包须单独成包且先于 provider-share:command，读写 20 个动作同包切换，不拆读写。依赖从现有服务经独立 assembly 域与 wiring 组装，不经 main.ts。切换前客户端模式下桌面端 registerProviderGroupIpc、远控管理与转分享处理同步退役，组文件与绑定只有一个写入方。写入经原窗新授权，原窗、账号代次或 hold 失效即拒绝且不写。验 16 处调用逐一可用或有明确回退路径、含共享电脑成员的组不缩窄、设备对端与非原生调用拒绝、新旧端无双写，并改写 batch4g6b 守卫与 reply-scope 断言为已接入断言。"
+    },
+    {
+      "channel": "provider-share:command",
+      "conditions": "切换包须单独成包，排在 provider-group:command 切换之后，34 个动作同包切换。先在 Host 补齐本机动作核心（运行限额已由 providerShareRunLimitsCore 共用），再接分享宿主、来宾目录与成员管理；依赖经独立 assembly 域与 wiring 组装，不经 main.ts。切换前客户端模式下桌面端 registerProviderShareIpc 与分享轮询同步退役，链接、成员和限额文件只有一个写入方。写入经原窗新授权，原窗、账号代次或 hold 失效即拒绝且不写；用量等运行时数据缺源时拒绝，不给默认值。验现有调用逐一可用或有回退路径、设备对端与非原生调用拒绝、新旧端无双写。"
     }
   ]
 }
