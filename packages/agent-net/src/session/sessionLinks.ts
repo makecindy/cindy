@@ -1137,7 +1137,6 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       for (const topic of changedTopics) {
         if (peer.pendingSubscriptions.get(topic) === originalId) peer.pendingSubscriptions.delete(topic);
       }
-      this.listingReadCoalescer.onInvokeSettled(dst, channel);
       peer.pendingInvokes = Math.max(0, peer.pendingInvokes - 1);
       if (!outcome.ok && peer.pendingInvokes <= 0 && (this.live(dst)?.bufferedAmount ?? 0) <= 0) {
         this.clearDirectStallWatch(peer);

@@ -1068,15 +1068,21 @@ it('probes and terminates a wedged relay send queue after the bounded stall time
   socket.send(JSON.stringify({ tag: 1, count: 1, size: 16 * 1024 }));
   while (socket.bufferedAmount > 0) await tick();
   expect(pending).toHaveLength(1);
-  const pingsBeforeStall = pings;
-
   now += 25;
   socket.send(JSON.stringify({ tag: 2, count: 2, size: 1024 }));
   while (socket.bufferedAmount > 0) await tick();
+  expect(pings).toBeGreaterThan(0);
+  pending.splice(0).forEach(flush => flush());
+
+  socket.send(JSON.stringify({ tag: 3, count: 1, size: 16 * 1024 }));
+  while (socket.bufferedAmount > 0) await tick();
+  now += 25;
+  socket.send(JSON.stringify({ tag: 4, count: 2, size: 1024 }));
+  while (socket.bufferedAmount > 0) await tick();
 
   await vi.waitFor(() => {
-    expect(pings).toBeGreaterThan(pingsBeforeStall);
     expect(terminated).toBe(true);
   }, { timeout: 2_000 });
   expect(warnings.some((line) => line.includes('remained stalled for 80ms'))).toBe(true);
+  expect(warnings.filter(line => line.includes('send queue has not moved'))).toHaveLength(1);
 });

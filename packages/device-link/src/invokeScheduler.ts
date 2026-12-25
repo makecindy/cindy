@@ -322,7 +322,7 @@ export class InvokeScheduler {
 
   private scheduleSlowBgWake(deviceId: string, state: PeerQueue, now: number): void {
     this.clearSlowBgTimer(state);
-    if (state.background < MAX_BACKGROUND_ACTIVE || state.background >= MAX_BACKGROUND_ACTIVE + BACKGROUND_FAST_EXTRA_ACTIVE) return;
+    if (state.background >= MAX_BACKGROUND_ACTIVE + BACKGROUND_FAST_EXTRA_ACTIVE) return;
     if (state.active >= MAX_ACTIVE + FOREGROUND_SLOW_BG_EXTRA_ACTIVE) return;
     const hasWaitingCandidate = state.jobs.some((job) =>
       (job.priority === 'foreground' && !job.file && state.active >= MAX_ACTIVE)

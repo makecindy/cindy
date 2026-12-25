@@ -564,8 +564,8 @@ describe('outbound invoke admission', () => {
     try {
       h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
       const timings = vi.fn(() => { throw new TypeError('diagnostic unavailable'); });
-      const replies = Array.from({ length: 12 }, () => h.client.invoke('dev-b', {
-        channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'reply', payload: { json: { type: 'http' } } }],
+      const requests = Array.from({ length: 12 }, () => h.client.invoke('dev-b', {
+        channel: 'maker:remote-resources:invoke', args: [{ actionId: 'test' }],
       }));
       const push = h.client.invoke('dev-b', {
         channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'push', frames: [{ data: 'PRIVATE' }] }],
@@ -576,7 +576,7 @@ describe('outbound invoke admission', () => {
       await vi.advanceTimersByTimeAsync(1500);
       expect(sent()).toHaveLength(12);
       sent().forEach(respond);
-      await Promise.all(replies);
+      await Promise.all(requests);
       await vi.advanceTimersByTimeAsync(580);
       expect(sent()).toHaveLength(13);
       respond(sent()[12]);
@@ -17205,6 +17205,30 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
     await expect(result).rejects.toMatchObject({ code: 'BACKPRESSURE' });
     expect(admit).toHaveBeenCalledTimes(1);
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('keeps catalog reads coalesced after an account read but invalidates them after an account write settles', async () => {
+    const coalescer = new RemoteListingReadCoalescer(() => 0);
+    const flights: Array<{ resolve: (result: InvokeResultPayload) => void }> = [];
+    const read = () => coalescer.run(
+      'scope', 'desktop', { channel: 'maker:list-plugin-engines', args: [] }, 'foreground', 5_000, undefined,
+      (_priority, _budget, execute) => execute(),
+      () => new Promise(resolve => flights.push({ resolve })),
+    )!;
+
+    const first = read();
+    coalescer.onInvokeSettled('desktop', 'maker:subscription-accounts', [{ action: 'read', providerId: 'openai' }]);
+    const shared = read();
+    expect(flights).toHaveLength(1);
+
+    coalescer.onInvokeSettled('desktop', 'maker:subscription-accounts', [{ action: 'switch', providerId: 'openai' }]);
+    const fresh = read();
+    flights[0]!.resolve({ ok: true, result: ['before-switch'] });
+    await expect(first).resolves.toEqual({ ok: true, result: ['before-switch'] });
+    await expect(shared).resolves.toEqual({ ok: true, result: ['before-switch'] });
+    await vi.waitFor(() => expect(flights).toHaveLength(2));
+    flights[1]!.resolve({ ok: true, result: ['after-switch'] });
+    await expect(fresh).resolves.toEqual({ ok: true, result: ['after-switch'] });
   });
 
   it('keeps a longer listing read queued after the shorter read expires before dispatch', async () => {

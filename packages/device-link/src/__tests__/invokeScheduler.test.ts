@@ -816,6 +816,29 @@ it('prevents slow background reads from starving a 30-request foreground waterfa
   await Promise.all(slowDone);
 });
 
+it('wakes a queued foreground request after one slow background request crosses the age threshold', async () => {
+  vi.useFakeTimers();
+  let mono = 0;
+  const scheduler = new InvokeScheduler(() => false, undefined, () => mono);
+  const background = deferred();
+  const foreground = Array.from({ length: 12 }, deferred);
+  const started: number[] = [];
+  const backgroundDone = scheduler.run('host', 'background', 30_000, () => background.promise, {
+    channel: 'maker:subscription-accounts', request: 'slow-bg',
+  });
+  const foregroundDone = foreground.map((gate, i) => scheduler.run('host', 'foreground', 30_000, () => {
+    started.push(i);
+    return gate.promise;
+  }, { channel: 'local-db:messages:view', request: `fg-${i}` }));
+  expect(started).toHaveLength(11);
+  mono = 1_001;
+  await vi.advanceTimersByTimeAsync(1_001);
+  expect(started).toHaveLength(12);
+  foreground.forEach(gate => gate.resolve());
+  background.resolve();
+  await Promise.all([...foregroundDone, backgroundDone]);
+});
+
 it('enforces per-channel background fairness so one slow channel cannot monopolize all four slots', async () => {
   const scheduler = new InvokeScheduler();
   const gates = Array.from({ length: 4 }, deferred);

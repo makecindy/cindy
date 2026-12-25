@@ -770,14 +770,19 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     let queue = this.relayQueues.get(ws);
     if (!queue) {
       queue = new DatagramSendQueue(ws, {
+        stateChanged: (stalled) => {
+          if (stalled) {
+            this.probeRelayConnection(ws, 'a stalled relay send queue');
+            this.armRelayStallWatchdog(ws);
+          } else {
+            this.clearRelayStallTimer(ws);
+          }
+        },
         stalled: (waitedMs, bufferedBytes) => {
           this.options.log?.warn(`agent-net relay send queue has not moved for ${Math.round(waitedMs)}ms`
             + ` (${bufferedBytes} bytes waiting); dropping new datagrams until it does, the transport resends them`);
-          this.probeRelayConnection(ws, 'a stalled relay send queue');
-          this.armRelayStallWatchdog(ws);
         },
         moving: (dropped, droppedBytes, bufferedBytes) => {
-          this.clearRelayStallTimer(ws);
           if (!this.closed) this.options.log?.info(`agent-net relay send queue moving again; dropped ${dropped} datagrams`
             + ` (${Math.round(droppedBytes / 1024)} KiB, ${bufferedBytes} bytes still waiting)`);
         },
