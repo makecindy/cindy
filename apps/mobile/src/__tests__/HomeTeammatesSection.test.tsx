@@ -1319,3 +1319,73 @@ it('attempts failed fallback pin cleanup only once per owner and scopes in-fligh
     await Promise.resolve();
   });
 });
+
+it('renders a single pin divider between pinned and unpinned avatars in the strip and removes it when uniform or unpinned', async () => {
+  const pinnedBot = {
+    key: 'host:bot-pinned',
+    host: { deviceId: 'host', deviceName: 'Mac' },
+    item: {
+      ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-pinned' },
+      revision: '1',
+      links: [],
+      display: { title: 'PinnedBot', timestamp: 100, pinned: true, pinnedAt: 2_000 },
+    },
+  };
+  const unpinnedBot = {
+    key: 'host:bot-plain',
+    host: { deviceId: 'host', deviceName: 'Mac' },
+    item: {
+      ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-plain' },
+      revision: '1',
+      links: [],
+      display: { title: 'PlainBot', timestamp: 500, pinned: false },
+    },
+  };
+  const pinnedGroup = {
+    key: 'chat:grp-pinned',
+    host: { deviceId: '', deviceName: '' },
+    item: {
+      ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'grp-pinned' },
+      revision: '1',
+      links: [],
+      display: { title: 'PinnedGroup', timestamp: 50 },
+    },
+  };
+  roster.error = null;
+  roster.items = [unpinnedBot];
+  groups.items = [pinnedGroup];
+
+  await render(0, { viewMode: 'icons' });
+  expect(byId('home.teammatesStrip.pinDivider')).toBeNull();
+
+  await act(async () => {
+    await setMobileBotGroupPinned('owner', 'grp-pinned', true, 3_000);
+  });
+  roster.items = [unpinnedBot, pinnedBot];
+  await render(0, { viewMode: 'icons' });
+
+  const strip = byId('home.teammatesStrip')!;
+  const divider = byId('home.teammatesStrip.pinDivider')!;
+  expect(divider).not.toBeNull();
+  expect(divider.getAttribute('data-fill')).toBe(palettes.dark.border);
+  const stripChildIds = Array.from(strip.children).map((node) => node.getAttribute('data-testid'));
+  expect(stripChildIds).toEqual([
+    'home.teammatesStrip.menu.group..grp-pinned',
+    'home.teammatesStrip.menu.bot.host.bot-pinned',
+    'home.teammatesStrip.pinDivider',
+    'home.teammatesStrip.menu.bot.host.bot-plain',
+  ]);
+
+  roster.items = [pinnedBot];
+  await render(0, { viewMode: 'icons' });
+  expect(byId('home.teammatesStrip.pinDivider')).toBeNull();
+
+  roster.items = [unpinnedBot];
+  await render(0, { viewMode: 'icons' });
+  expect(byId('home.teammatesStrip.pinDivider')).not.toBeNull();
+
+  const groupAvatar = byId('home.teammatesStrip.group..grp-pinned')!;
+  await act(async () => groupAvatar.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
+  await act(async () => byId('home.teammatesStrip.menu.group..grp-pinned.menu.item.unpin')!.click());
+  expect(byId('home.teammatesStrip.pinDivider')).toBeNull();
+});

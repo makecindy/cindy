@@ -27,12 +27,23 @@ export function writeTeammatesViewMode(ownerId: string | null, mode: TeammatesVi
 
 const COLLAPSED_AVATARS_KEY = 'sidebar.teammatesCollapsedAvatars.v1';
 
-export function readCollapsedTeammateAvatars(ownerId: string | null): boolean {
-  return readSidebarOwnerStorage(COLLAPSED_AVATARS_KEY, ownerId) === 'true';
+export function readCollapsedTeammateAvatarsPreference(ownerId: string | null): boolean | null {
+  const raw = readSidebarOwnerStorage(COLLAPSED_AVATARS_KEY, ownerId);
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  return null;
 }
 
-export function writeCollapsedTeammateAvatars(ownerId: string | null, enabled: boolean): void {
-  writeSidebarOwnerStorage(COLLAPSED_AVATARS_KEY, ownerId, String(enabled));
+export function readCollapsedTeammateAvatars(ownerId: string | null): boolean {
+  return readCollapsedTeammateAvatarsPreference(ownerId) === true;
+}
+
+export function writeCollapsedTeammateAvatars(ownerId: string | null, enabled: boolean): boolean {
+  return writeSidebarOwnerStorage(COLLAPSED_AVATARS_KEY, ownerId, String(enabled));
+}
+
+export function isCollapsedTeammateAvatarsStorageEvent(event: StorageEvent, ownerId: string | null): boolean {
+  return Boolean(ownerId) && (event.key === null || event.key === sidebarOwnerStorageKey(COLLAPSED_AVATARS_KEY, ownerId!));
 }
 
 const HIDDEN_REMOTE_BOTS_KEY = 'sidebar.hiddenRemoteBots.v1';
