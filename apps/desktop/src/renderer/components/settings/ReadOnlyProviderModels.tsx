@@ -1,10 +1,6 @@
-/**
- * 另一台电脑上的供应商(自己其他电脑的远程供应商、别人分享给我的供应商)在设置右栏里的
- * 只读模型清单：开关与排序都由那台电脑决定，这里只列出它开放的模型。
- */
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, SlidersHorizontal } from 'lucide-react';
 
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 
@@ -20,7 +16,6 @@ export interface ReadOnlyProviderModel {
 
 const AGENT_ORDER: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
 
-/** 那台电脑上这个供应商开放的模型：去掉停用与隐藏的，按 Agent 顺序去重。 */
 export function readOnlyProviderModels(
   provider: ProviderView | null,
   overrides: Record<string, boolean> | undefined,
@@ -39,7 +34,6 @@ export function readOnlyProviderModels(
   return rows;
 }
 
-/** 「可用的模型」一节；note 非空时以一句说明代替清单(读取中、读不到、暂停等)，action 跟在说明下面。 */
 export function ReadOnlyProviderModelSection({
   title,
   models,
@@ -47,6 +41,8 @@ export function ReadOnlyProviderModelSection({
   action,
   onRefresh,
   refreshing = false,
+  onConfigure,
+  configureLabel,
   testId,
 }: {
   title: string;
@@ -55,6 +51,8 @@ export function ReadOnlyProviderModelSection({
   action?: ReactNode;
   onRefresh?: () => void;
   refreshing?: boolean;
+  onConfigure?: (model: ReadOnlyProviderModel) => void;
+  configureLabel?: string;
   testId?: string;
 }) {
   const { t } = useTranslation();
@@ -106,7 +104,10 @@ export function ReadOnlyProviderModelSection({
           {models.map((model) => (
             <li
               key={model.id}
-              className="flex items-center gap-3 rounded-lg px-3 py-2 text-13"
+              className={cn(
+                'flex items-center gap-3 rounded-lg px-3 py-2 text-13',
+                onConfigure && 'transition-colors hover:bg-[var(--surface-hover)]',
+              )}
               style={{ color: 'var(--text-primary)' }}
             >
               <span className="min-w-0 flex-1">
@@ -117,6 +118,20 @@ export function ReadOnlyProviderModelSection({
                   </span>
                 )}
               </span>
+              {onConfigure && (
+                <Tip text={configureLabel ?? t('providerShare.received.modelSettings.configureAction')}>
+                  <button
+                    type="button"
+                    data-testid="provider-share-model-configure"
+                    data-settings-search-action="Open local context window and auto-compaction settings for this shared model"
+                    onClick={() => onConfigure(model)}
+                    aria-label={`${model.name} · ${configureLabel ?? t('providerShare.received.modelSettings.configureAction')}`}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--settings-menu-bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
+                  >
+                    <SlidersHorizontal size={14} aria-hidden />
+                  </button>
+                </Tip>
+              )}
             </li>
           ))}
         </ul>

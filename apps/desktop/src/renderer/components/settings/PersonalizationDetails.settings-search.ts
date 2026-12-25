@@ -1,7 +1,6 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 import { getComposerModifierShortcutLabel } from '@/voice-input/composerShortcut';
 
-/** Search metadata for cards rendered inside the long settings pages. */
 export const personalizationDetailsSettings = defineSettings({
   composerSendShortcutLabel: {
     id: 'settings.composer.sendShortcut.label',
@@ -11,11 +10,23 @@ export const personalizationDetailsSettings = defineSettings({
     titleKey: 'settings.composer.sendShortcut.label',
     sectionKey: 'settings.sections.composer',
     descriptionKey: 'settings.composer.sendShortcut.hint',
+    keywordKeys: [
+      'settings.composer.sendShortcut.hintSmart',
+      'settings.composer.sendShortcut.hintModifierEnter',
+      'settings.composer.sendShortcut.ariaLabel',
+    ],
+    options: [
+      { value: 'enter', labelKey: 'settings.composer.sendShortcut.options.enter' },
+      { value: 'smart', labelKey: 'settings.composer.sendShortcut.options.smart' },
+      { value: 'modifier-enter', labelKey: 'settings.composer.sendShortcut.options.modifierEnter' },
+    ],
     textValues: (context) => ({ shortcut: getComposerModifierShortcutLabel(context?.platform) }),
     aliases: [
       'send shortcut',
       'enter to send',
+      'smart send',
       '发送快捷键',
+      '智能发送',
       'Ctrl+Enter',
       'Ctrl Enter',
       'Cmd+Enter',
@@ -58,6 +69,16 @@ export const personalizationDetailsSettings = defineSettings({
     descriptionKey: 'settings.memory.maker.description',
     aliases: ['maker memory', '记忆'],
   },
+  memoryEntriesTitle: {
+    id: 'settings.memory.entries.title',
+    fallbackTargetId: 'settings-search-target-personalization-memory',
+    tab: 'personalization',
+    targetId: 'settings-search-target-personalization-memory',
+    titleKey: 'settings.memory.entries.title',
+    sectionKey: 'settings.sections.memory',
+    descriptionKey: 'settings.memory.entries.description',
+    aliases: ['view memories', 'saved memories', 'edit memory', 'delete memory', '查看记忆', '已存的记忆', '删除记忆'],
+  },
   memoryAgentsClaudeCodeLabel: {
     id: 'settings.memory.agents.claude-code.label',
     fallbackTargetId: 'settings-search-target-personalization-memory',
@@ -75,15 +96,6 @@ export const personalizationDetailsSettings = defineSettings({
     titleKey: 'settings.memory.agents.codex.label',
     sectionKey: 'settings.sections.memory',
     descriptionKey: 'settings.memory.agents.codex.description',
-  },
-  memoryAgentsPiLabel: {
-    id: 'settings.memory.agents.pi.label',
-    fallbackTargetId: 'settings-search-target-personalization-memory',
-    tab: 'personalization',
-    targetId: 'settings-search-target-personalization-memory',
-    titleKey: 'settings.memory.agents.pi.label',
-    sectionKey: 'settings.sections.memory',
-    descriptionKey: 'settings.memory.agents.pi.description',
   },
   memoryTidyLabel: {
     id: 'settings.memory.tidy.label',
@@ -111,7 +123,13 @@ export const personalizationDetailsSettings = defineSettings({
     sectionKey: 'settings.sections.auxiliaryModels',
     descriptionKey: 'settings.auxiliaryModels.description',
     aliases: ['auxiliary model', '辅助模型'],
-    keywordKeys: ['settings.auxiliaryModels.testingHint'],
+    keywordKeys: [
+      'settings.auxiliaryModels.testingHint',
+      'settings.auxiliaryModels.claudeSubscriptionHint',
+      'settings.auxiliaryModels.compatibilityHint',
+      'settings.auxiliaryModels.autoReviewBillingHint',
+      'settings.auxiliaryModels.autoReviewDisableCindyHint',
+    ],
   },
   auxiliaryModelsPreferredLabel: {
     id: 'settings.auxiliaryModels.preferred.label',
@@ -174,6 +192,36 @@ export const personalizationDetailsSettings = defineSettings({
       { value: 'external', labelKey: 'settings.linkOpen.options.external' },
     ],
     descriptionKey: 'settings.linkOpen.local.description',
+  },
+  linkOpenPreviewLabel: {
+    id: 'settings.linkOpen.preview.label',
+    fallbackTargetId: 'settings-search-target-personalization-link-open',
+    tab: 'personalization',
+    targetId: 'settings-link-open-preview',
+    titleKey: 'settings.linkOpen.preview.label',
+    sectionKey: 'settings.sections.linkOpen',
+    keywordKeys: ['settings.linkOpen.preview.ariaLabel'],
+    aliases: [
+      'media preview',
+      'file preview',
+      'popup preview',
+      'open in sidebar',
+      '图片',
+      '视频',
+      '音频',
+      '文档',
+      '表格',
+      'PDF',
+      'Mermaid',
+      '3D',
+      '弹窗预览',
+      '侧边栏',
+    ],
+    options: [
+      { value: 'modal', labelKey: 'settings.linkOpen.preview.options.modal' },
+      { value: 'sidebar', labelKey: 'settings.linkOpen.preview.options.sidebar' },
+    ],
+    descriptionKey: 'settings.linkOpen.preview.description',
   },
   compatModeTitle: {
     id: 'settings.compatMode.title',

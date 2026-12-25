@@ -1,15 +1,13 @@
 // @vitest-environment jsdom
-// Unit: real invitation hook, bot-group-chat §10 account/explicit-accept contract.
-// No earlier mobile hook existed. Minimal failures: double tap, late owner result, lost POST receipt.
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ fetch: vi.fn(), owner: 'one', preview: vi.fn(), accept: vi.fn(), close: vi.fn(), joined: vi.fn(), view: vi.fn(), uuid: 0 }));
+const h = vi.hoisted(() => ({ fetch: vi.fn(), owner: 'one', preview: vi.fn(), accept: vi.fn(), withdraw: vi.fn(), close: vi.fn(), joined: vi.fn(), view: vi.fn(), uuid: 0 }));
 vi.mock('@/config/env', () => ({ getActiveMobileSessionRealm: () => 'global', getMobileEndpointForRealm: (realm: string, key: string) => realm === 'global' && key === 'shareBaseUrl' ? 'https://own-share.example.test' : '' }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => `operation-${++h.uuid}` }));
 vi.mock('@/chat/useChatServer', () => ({ useChatClient: () => {
   const owner = h.owner;
-  return { owner, enabled: true, current: () => owner === h.owner, client: { previewInvite: h.preview, acceptInvite: h.accept } };
+  return { owner, enabled: true, current: () => owner === h.owner, client: { previewInvite: h.preview, acceptInvite: h.accept, withdrawJoinRequest: h.withdraw } };
 } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('@/chat/ChatInviteView', () => ({ ChatInviteView: (props: unknown) => { h.view(props); return null; } }));
@@ -115,9 +113,13 @@ it('opens an existing membership without acceptance and bounds a hung request', 
   await act(async () => vi.advanceTimersByTimeAsync(15_001)); expect(model.error).toBe('network');
   expect(h.preview.mock.calls.at(-1)?.[1].aborted).toBe(true);
 });
-it.each([['INVITATION_UNAVAILABLE', 'invalid'], ['FORBIDDEN', 'forbidden'], ['AUTH_REQUIRED', 'auth']])('shows the %s refusal without accepting', async (code, expected) => {
+it.each([['INVITATION_UNAVAILABLE', 'invalid'], ['ADDRESS_NOT_FOUND', 'invalid'], ['FORBIDDEN', 'forbidden'], ['AUTH_REQUIRED', 'auth']])('shows the %s refusal without accepting', async (code, expected) => {
   h.preview.mockRejectedValueOnce(Object.assign(new Error('redacted'), { code })); await render();
   expect(model.error).toBe(expected); expect(model.preview).toBeUndefined(); expect(h.accept).not.toHaveBeenCalled();
+});
+it('ends a join refused by ADDRESS_UNAVAILABLE as invalid instead of uncertain', async () => {
+  await render(); h.accept.mockRejectedValueOnce(Object.assign(new Error('redacted'), { code: 'ADDRESS_UNAVAILABLE' }));
+  await act(async () => model.accept()); expect(model.error).toBe('invalid'); expect(model.preview).toBeUndefined();
 });
 it('does not use a late acceptance receipt after account replacement', async () => {
   await render(); const old = deferred<{ groupId: string }>(); h.accept.mockReturnValue(old.promise);
@@ -125,8 +127,6 @@ it('does not use a late acceptance receipt after account replacement', async () 
   await act(async () => old.resolve({ groupId: 'old-group' })); expect(model.phase).toBe('preview'); expect(h.close).not.toHaveBeenCalled();
   props.visible = false; await render(); await act(async () => model.closed()); expect(h.joined).not.toHaveBeenCalled();
 });
-// Review regression: native controls can deliver a queued callback after an
-// owner change or before the joining-disabled state reaches the native view.
 it.each(['close', 'edit', 'read', 'setInput'] as const)('ignores stale %s controls from the previous account', async control => {
   props.link = undefined; await render();
   await act(async () => model.setInput(token)); await act(async () => model.read());
@@ -160,7 +160,6 @@ it('keeps an empty input idle and rejects malformed manual input before HTTP', a
   expect(model.error).toBe('format'); expect(h.preview).not.toHaveBeenCalled();
 });
 
-// The external-link surface remains read-only even when token parsing fails.
 it.each([false, true])('keeps malformed invitation entry editable only for manual paste (manual=%s)', async manual => {
   props.link = manual ? undefined : 'https://example.invalid/broken';
   await act(async () => root.render(createElement(ChatInviteSheet, props)));
@@ -194,8 +193,6 @@ it('retains a manual target through authentication hiding, but re-reads it for t
   expect(h.joined).not.toHaveBeenCalled();
 });
 
-// D5/D11: shared IDs must resolve within the original 15s read window, and the
-// actual invitation hook must fence cancellation/account changes before preview.
 it('resolves a shared link at its own endpoint and reuses the normalized token during acceptance retry', async () => {
   const link = `https://untrusted.example.test/chat-invite/${'s'.repeat(32)}`;
   props.link = undefined; props.onTargetChange = vi.fn(); await render();
@@ -237,4 +234,30 @@ it.each([[404, 'invalid'], [503, 'network'], [200, 'network']])('handles share l
   h.fetch.mockResolvedValueOnce(Response.json({ token: 'invalid' }, { status: Number(status) }));
   props.link = `https://other.example.test/chat-invite/${'s'.repeat(32)}`; await render();
   expect(model.error).toBe(expected); expect(h.preview).not.toHaveBeenCalled(); expect(h.accept).not.toHaveBeenCalled();
+});
+it.each([
+  ['ORG_MEMBERSHIP_REQUIRED', 'org_required'],
+  ['MEMBER_BANNED', 'banned'],
+  ['JOIN_DISABLED', 'join_disabled'],
+  ['JOIN_APPROVAL_REQUIRED', 'approval_required'],
+])('classifies %s as %s instead of network or uncertain', async (code, expected) => {
+  h.preview.mockRejectedValueOnce(Object.assign(new Error(code), { code }));
+  await render();
+  expect(model.phase).toBe('error');
+  expect(model.error).toBe(expected);
+});
+it('submits an approval request with note, stays in preview pending state, and withdraws it', async () => {
+  h.preview.mockResolvedValueOnce({ ...preview, requiresApproval: true, pendingRequest: null });
+  h.accept.mockResolvedValueOnce({ groupId: 'group', status: 'pending', requestId: 'req-1', expiresAt: null });
+  h.withdraw.mockResolvedValueOnce(undefined);
+  await render();
+  await act(async () => model.setNote('External vendor'));
+  await act(async () => model.accept());
+  expect(h.accept).toHaveBeenCalledWith(token, expect.any(String), expect.any(AbortSignal), { mode: 'request', note: 'External vendor' });
+  expect(h.close).not.toHaveBeenCalled();
+  expect(model.phase).toBe('preview');
+  expect(model.preview?.pendingRequest?.id).toBe('req-1');
+  await act(async () => model.withdraw());
+  expect(h.withdraw).toHaveBeenCalledWith('group', expect.any(String), expect.any(AbortSignal));
+  expect(model.preview?.pendingRequest).toBeNull();
 });

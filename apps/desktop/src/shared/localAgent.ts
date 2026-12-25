@@ -1,4 +1,5 @@
-/** Local settings projection. This does not expose bearer credentials or native session ids. */
+export type LocalAppToolPolicy = 'native' | 'client-only';
+
 export interface LocalAgentConnection {
   id: string;
   name: string;
@@ -17,7 +18,6 @@ export interface LocalAgentSettingsApi {
   answerConfirmation(requestId: string, confirmed: boolean): Promise<boolean>;
 }
 
-/** Main-owned display copy. No grant, token or permission decision is sent here. */
 export interface LocalAgentConfirmation {
   requestId: string;
   title: string;
@@ -27,7 +27,6 @@ export interface LocalAgentConfirmation {
   cancelText: string;
 }
 
-/** Unauthenticated build self-description; never proof of a publisher or an app grant. */
 export interface LocalAgentInstanceInfo {
   kind: 'installed' | 'development';
   region: 'global' | 'cn' | 'dev';
@@ -37,7 +36,6 @@ export type LocalAgentDeveloperConnection =
   | { state: 'ready'; code: string }
   | { state: 'starting' | 'owner-unavailable' | 'host-in-use' | 'failed' | 'stopped' };
 
-/** A locator for this API generation, not a credential. No persistent mapping is needed. */
 export function formatLocalAgentConnectionCode(rpc: { port: number; instance: string }): string {
   if (
     !Number.isInteger(rpc.port) ||

@@ -1,7 +1,6 @@
 import { parseSharedTaskInvitation, SHARED_TASK_INVITATION_PATH, type SharedTaskHostCommand } from '@cindy/device-link';
 import type { LiziMcpSessionContext, XdtHelperMcpDeps } from '@cindy/mcps';
 
-/** Host facts only: account, live instance, accepted input and permission generation. */
 export interface SharedTaskCaller {
   key: string;
   current: boolean;
@@ -32,7 +31,6 @@ const rejections: Record<string, string> = {
   DEVICE_LINK_NOT_CONNECTED: '共享连接不可用，请恢复连接后查询状态。',
 };
 
-/** Only prepares a native invitation. Notifications and recipient selection belong to consumers. */
 export function createSharedTaskTools(deps: Deps): NonNullable<XdtHelperMcpDeps['sharedTask']> {
   return async (context, action) => {
     let mutationStarted = false;
@@ -85,7 +83,6 @@ export function createSharedTaskTools(deps: Deps): NonNullable<XdtHelperMcpDeps[
       const invitation = object(await run({ action: 'invite', sharedTaskId }));
       if (invitation?.sharedTaskId !== sharedTaskId || typeof invitation.invitationLink !== 'string' ||
           typeof invitation.invitation !== 'string') throw new Error('SHARED_TASK_INVALID_RECEIPT');
-      // The trusted Host builds the endpoint. Reuse the native parser, including loopback dev URLs.
       const link = new URL(invitation.invitationLink);
       const parsed = parseSharedTaskInvitation(invitation.invitationLink,
         link.origin + link.pathname.slice(0, -SHARED_TASK_INVITATION_PATH.length));
@@ -94,12 +91,9 @@ export function createSharedTaskTools(deps: Deps): NonNullable<XdtHelperMcpDeps[
       return { ok: true, ...identity, available: true, sharedTaskId, invitationLink: invitation.invitationLink };
     } catch (error) {
       const code = object(error)?.code;
-      // A definite first-write refusal is actionable. Later failures cannot undo
-      // an already opened share; network errors and stale receipts remain unknown.
       if (!writeCompleted && code === 'SHARED_TASK_HOST_LIMIT') {
         return failure(code, rejections[code]!);
       }
-      // Once a write was admitted, even a later definite rejection cannot prove the whole operation failed.
       if (mutationStarted) return failure('SHARED_TASK_RESULT_UNKNOWN', '未取得有效邀请回执，共享或邀请可能已生成。请先查询共享状态，再决定是否重试；不会自动重发。');
       if (typeof code === 'string' && Object.hasOwn(rejections, code)) return failure(code, rejections[code]!);
       return failure('SHARED_TASK_UNAVAILABLE', '无法确认当前任务的共享状态，未生成邀请。请检查账号与共享连接后再查询。');

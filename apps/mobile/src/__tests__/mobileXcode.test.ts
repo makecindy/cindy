@@ -127,9 +127,6 @@ describe('mobile:xcode workspace 选择', () => {
 });
 
 describe('mobile:xcode 完整开发链路', () => {
-  // Execute main with only filesystem/process boundaries injected. The former
-  // source checks could not prove that region survives the Xcode-to-Metro bridge
-  // or that an occupied 8081 refuses before changing the generated project.
   it.each([
     { name: 'defaults to global despite a stale cn shell', argv: [], region: 'global', owner: 'free', sameEnv: false },
     { name: 'forwards explicit cn', argv: ['--region=cn'], region: 'cn', owner: 'free', sameEnv: false },
@@ -163,7 +160,7 @@ describe('mobile:xcode 完整开发链路', () => {
       existsSync: (target) => files.has(target), readFileSync: (target) => files.get(target), writeFileSync,
       portInUse, listenerPid: () => '4242', cwdOfPid: () => owner === 'local' ? mobileDir : resolve('/other-checkout/apps/mobile'),
       isInside: (root, cwd) => cwd === mobileDir && root === worktreeRoot,
-      execFileSync, podInstallBounded, withUserGemPodOnPath: ({ env }: { env: object }) => env, readdirSync: () => ['Pods.xcworkspace', 'Cindy.xcworkspace'],
+      execFileSync, podInstallBounded, withUserGemPodOnPath: ({ env }: { env: object }) => env, withUserCargoOnPath: ({ env }: { env: object }) => env, readdirSync: () => ['Pods.xcworkspace', 'Cindy.xcworkspace'],
       selectMobileXcodeWorkspace, mobileXcodeGeneratedDir,
     });
     if (error) {

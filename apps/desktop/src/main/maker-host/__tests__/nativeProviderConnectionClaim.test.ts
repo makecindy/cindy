@@ -1,12 +1,3 @@
-/**
- * 连接态读取路径上的 native provider 绑定自愈(anthropic / xai)。
- *
- * 回归的是 #294 同族缺陷的另一半:本机 CLI 凭证的自动继承只在「cloud 模式 + 持有
- * legacy 命名空间认领」时才由一次性迁移建立,local 模式 owner 与没跑到迁移的 cloud
- * owner 永远拿不到 —— 设置页与聊天门禁于是各说各话。anthropic 还多一层:启动期的磁盘
- * 清单加载因未绑定而早退,绑定建立后要补一次,否则只剩 Registry presence。Claude 订阅的
- * 登录态来自内置 CLI(`claude auth status`),Cindy 不读凭证、也不带凭证拉清单。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,6 +26,18 @@ const h = vi.hoisted(() => ({
   readNativeLogin: vi.fn(),
   codexIdentity: undefined as string | undefined,
   codexWorkspace: 'workspace-a',
+  piBinaryPath: undefined as string | undefined,
+  piUltraAuthFile: undefined as string | undefined,
+  piUltraCachedByBinary: new Map<string, Array<{
+    id: string;
+    name: string;
+    reasoning: boolean;
+    thinkingLevelMap?: Record<string, string | null>;
+    input: Array<'text' | 'image'>;
+    contextWindow: number;
+    maxTokens: number;
+  }>>(),
+  readPiGoogleAiUltraModels: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -62,14 +65,10 @@ vi.mock('../../ownerContext.js', () => ({
   activeDataOwnerId: () => h.dataOwnerId,
   isOwnerBoundaryPending: () => false,
   ownerGeneration: () => h.generation,
-  // model-disable-store(经 createDesktopProviderService 引入)按 owner 定位 override
-  // 文件;指到本用例的临时 userData 即可(store 是惰性读,文件缺席 = 全启用)。
   ownerScopedPath: (...segments: string[]) => path.join(h.userDataDir, ...segments),
   hasCommittedOwner: () => Boolean(h.dataOwnerId),
 }));
 
-// 本机 CLI 登录态:*Unbound 是「CLI 登没登录」,无绑定语义;带绑定的读取叠加 owner 校验,
-// 与真实实现(claude-native-auth / hasGrokOAuthLogin)的分层一致。
 vi.mock('../claude-native-auth.js', () => ({
   hasClaudeNativeLoginUnbound: () => h.claudeCredentialPresent,
   hasClaudeNativeLogin: () => h.claudeCredentialPresent && isBoundToCurrentOwner('anthropic'),
@@ -87,6 +86,9 @@ vi.mock('../claude-native-cli.desktop.js', () => ({
     h.readClaudeStatus();
     return { loggedIn: h.claudeCredentialPresent };
   },
+}));
+vi.mock('../claude-native-cli-status.js', () => ({
+  peekClaudeCliLoginStatus: () => ({ loggedIn: h.claudeCredentialPresent, email: 'claude@example.test' }),
 }));
 vi.mock('../grok-oauth-login.desktop.js', () => ({
   grokAccountIdentity: () => 'grok@example.test',
@@ -122,8 +124,6 @@ vi.mock('../active-catalog.js', async () => {
   };
 });
 
-// hasCodexOAuthLogin 在真实实现里会经 getAccessToken 触发 reconcile(建硬链 + 写绑定);
-// ReadOnly 变体是它的纯读同侪。这里用计数区分两条路径分别被谁调用。
 vi.mock('../auth-adapters.js', () => ({
   readClaudeApiKey: () => null,
   desktopCodexAuthAdapter: {
@@ -163,13 +163,25 @@ vi.mock('../../secrets/providerSecretStore.js', () => ({
   setProviderSecretsClearedListener: () => {},
   addProviderSecretsClearedListener: () => {},
   readCustomProviderKey: () => null,
-  // builtinApiKeyConnected(gemini)在 listProviders 里读 key 存在性;本测试不关心
-  // 该供应商,恒返回 null = 未配置。
   getProviderSecretStore: () => ({ get: () => null, has: () => h.grokCredentialPresent }),
+}));
+
+vi.mock('../../agent-binaries/index.js', () => ({
+  getReadyBinaryPath: (kind: string) => (kind === 'pi' ? h.piBinaryPath : undefined),
+}));
+vi.mock('../pi-google-ai-ultra.desktop.js', () => ({
+  piGoogleAiUltraAuthFile: () => h.piUltraAuthFile,
+}));
+vi.mock('../piNativeProvidersCore.js', () => ({
+  getCachedPiGoogleAiUltraModels: (binaryPath?: string | null) =>
+    binaryPath ? h.piUltraCachedByBinary.get(binaryPath) : undefined,
+  readPiGoogleAiUltraModels: (binaryPath: string) => h.readPiGoogleAiUltraModels(binaryPath),
 }));
 
 import {
   getDesktopProviderService,
+  getDesktopSelectableCatalog,
+  refreshPiGoogleAiUltraModels,
   setNativeProviderClaimListener,
 } from '../createDesktopProviderService.js';
 import {
@@ -245,7 +257,7 @@ describe('native provider connection claim on read', () => {
     expect(h.codexLoginWithSideEffects).not.toHaveBeenCalled();
     await service.listProviders({ allowSideEffects: false });
     expect(h.readClaudeStatus).toHaveBeenCalledTimes(1);
-    expect(h.readNativeLogin).toHaveBeenCalledTimes(1);
+    expect(h.readNativeLogin).not.toHaveBeenCalled();
   });
   it('read-only service acquisition skips legacy migration even for eligible cloud owners', async () => {
     h.legacyCloudOwner = true;
@@ -253,7 +265,6 @@ describe('native provider connection claim on read', () => {
     expect(isNativeProviderAuthBound('anthropic')).toBe(false);
     expect(isNativeProviderAuthBound('xai')).toBe(false);
     expect(fs.existsSync(path.join(h.userDataDir, 'native-provider-auth.json'))).toBe(false);
-    // A later trusted acquisition of the same singleton still performs migration.
     getDesktopProviderService();
     expect(isNativeProviderAuthBound('anthropic')).toBe(true);
     expect(isNativeProviderAuthBound('xai')).toBe(true);
@@ -273,12 +284,16 @@ describe('native provider connection claim on read', () => {
     expect(after.find((p) => p.id === 'xai')?.subscriptionAccount).toEqual({
       source: 'oauth', identity: 'grok@example.test',
     });
+    expect(after.find((p) => p.id === 'xai')?.subscriptionAccountKeys).toEqual(['xai:grok@example.test']);
+    const snap = await getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true });
+    expect(snap.find((p) => p.id === 'xai')?.subscriptionAccountKeys).toEqual(['xai:grok@example.test']);
     h.dataOwnerId = 'owner-b';
     h.generation += 1;
     const switched = await listProviders(false);
     for (const id of ['anthropic', 'xai']) {
       expect(switched.find((p) => p.id === id)?.subscriptionAccount?.identity).toBeUndefined();
     }
+    expect(switched.find((p) => p.id === 'xai')?.subscriptionAccountKeys).toBeUndefined();
   });
   it('认领本机 anthropic 登录并补载一次磁盘清单(修「已连接 + 零模型」)', async () => {
     expect(isNativeProviderAuthBound('anthropic')).toBe(false);
@@ -286,12 +301,9 @@ describe('native provider connection claim on read', () => {
     expect((await connectedMap()).anthropic).toBe(true);
     expect(isNativeProviderAuthBound('anthropic')).toBe(true);
     expect(getNativeProviderAuthSource('anthropic')).toBe('native-harness-inherited');
-    // 启动期那次磁盘清单加载因未绑定而早退了,绑定刚建立时必须补一次(PR #548 review)。
     await vi.waitFor(() => expect(h.loadAnthropicDiskCache).toHaveBeenCalledTimes(1));
-    // 成员只来自 SDK 清单:补载缓存后还要主动读一次最新清单(新账号可能没有缓存)。
     await vi.waitFor(() => expect(h.requestAnthropicModelProbe).toHaveBeenCalledTimes(1));
 
-    // 已绑定后不再重复认领,也不再重复加载。
     await connectedMap();
     expect(h.loadAnthropicDiskCache).toHaveBeenCalledTimes(1);
     expect(h.requestAnthropicModelProbe).toHaveBeenCalledTimes(1);
@@ -445,13 +457,10 @@ describe('native provider connection claim on read', () => {
     expect((await connectedMap()).xai).toBe(true);
     expect(getNativeProviderAuthSource('xai')).toBe('explicit-provider-oauth');
     expect(h.refreshXaiModels).not.toHaveBeenCalled();
-    // Explicit OAuth/login owns discovery refresh. Merely reading connection state after
-    // a durable binding must stay side-effect free and must not re-run media discovery.
     expect(h.refreshXaiMediaModels).not.toHaveBeenCalled();
   });
 
   it('认领成功要广播:其它窗口与 device-link 对端只认这条推送来失效快照', async () => {
-    // Claude 本机凭证自愈后要广播；xAI 不走本机凭证认领。
     h.grokCredentialPresent = false;
     const onClaimed = vi.fn();
     setNativeProviderClaimListener(onClaimed);
@@ -460,7 +469,6 @@ describe('native provider connection claim on read', () => {
       expect(isNativeProviderAuthBound('anthropic')).toBe(true);
       expect(onClaimed).toHaveBeenCalledTimes(1);
 
-      // 已绑定后不再重复广播。
       await connectedMap();
       expect(onClaimed).toHaveBeenCalledTimes(1);
     } finally {
@@ -469,7 +477,7 @@ describe('native provider connection claim on read', () => {
   });
 
   it('认领等待期间 owner generation 切换时不向新 owner 广播旧 claim', async () => {
-    h.grokCredentialPresent = false; // 只观察 Anthropic 的异步认领广播
+    h.grokCredentialPresent = false;
     let releaseCache!: () => void;
     h.loadAnthropicDiskCache.mockImplementationOnce(
       () =>
@@ -504,23 +512,17 @@ describe('native provider connection claim on read', () => {
   });
 
   it('不受信 sender(含 device-link 合成 event)只读,不触发认领与清单拉取', async () => {
-    // 这条通道也服务 device-link 与可能不受信的渲染上下文:它们只该拿到只读快照,
-    // 不该顺带写绑定文件、改动清单(PR #548 review)。
     const connected = await connectedMap(false);
     expect(connected.anthropic).toBe(false);
     expect(connected.xai).toBe(false);
     expect(isNativeProviderAuthBound('anthropic')).toBe(false);
     expect(h.loadAnthropicDiskCache).not.toHaveBeenCalled();
 
-    // 本机主页面读一次即恢复自愈。
     expect((await connectedMap(true)).anthropic).toBe(true);
     await vi.waitFor(() => expect(h.loadAnthropicDiskCache).toHaveBeenCalledTimes(1));
   });
 
   it('openai 同样按 sender 分流:不受信只读,不触发 reconcile 的硬链与绑定写入', async () => {
-    // hasCodexOAuthLogin 会经 getAccessToken 走 reconcileWithSystemCodex —— 建凭证硬链 +
-    // 为首个 owner 补写绑定。判据不是「有没有发上游请求」,而是「不受信 sender 能不能引发
-    // 特权状态变更」(PR #548 review)。
     await connectedMap(false);
     expect(h.codexLoginReadOnly).toHaveBeenCalled();
     expect(h.codexLoginWithSideEffects).not.toHaveBeenCalled();
@@ -568,5 +570,170 @@ describe('native provider connection claim on read', () => {
     expect(connected.anthropic).toBe(false);
     expect(isNativeProviderAuthBound('anthropic')).toBe(false);
     expect(h.loadAnthropicDiskCache).not.toHaveBeenCalled();
+  });
+
+  it('已预填充 Pi Ultra 缓存时首次 warm 仍对比静态基线并触发刷新通知', async () => {
+    const newerModels = [
+      {
+        id: 'gemini-5-preview',
+        name: 'Gemini 5 Preview',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 2_000_000,
+        maxTokens: 131_072,
+      },
+    ];
+    h.claudeCredentialPresent = false;
+    h.grokCredentialPresent = false;
+    h.piBinaryPath = '/fixture/pi/1.12.0/pi';
+    h.piUltraAuthFile = '/fixture/ultra/auth.json';
+    h.piUltraCachedByBinary.set(h.piBinaryPath, newerModels);
+    h.readPiGoogleAiUltraModels.mockResolvedValue(newerModels);
+    const onClaimed = vi.fn();
+    setNativeProviderClaimListener(onClaimed);
+    try {
+      await getDesktopProviderService({ allowSideEffects: true }).listProviders({
+        allowSideEffects: true,
+        picker: { scope: 'available' },
+      });
+      await vi.waitFor(() => expect(onClaimed).toHaveBeenCalledTimes(1));
+      const ultra = getDesktopSelectableCatalog().providers.find(p => p.id === 'google-ai-ultra');
+      expect(ultra?.models.pi?.map(m => m.id)).toEqual(['gemini-5-preview']);
+    } finally {
+      setNativeProviderClaimListener(null);
+      h.piBinaryPath = undefined;
+      h.piUltraAuthFile = undefined;
+      h.piUltraCachedByBinary.clear();
+      h.readPiGoogleAiUltraModels.mockReset();
+    }
+  });
+
+  it('refreshPiGoogleAiUltraModels 在新二进制返回新模型时返回 true，且忽略过期的二进制切换竞态', async () => {
+    const binaryA = '/fixture/pi/1.13.0/pi';
+    const binaryB = '/fixture/pi/1.14.0/pi';
+    const modelsA = [
+      {
+        id: 'gemini-5-next',
+        name: 'Gemini 5 Next',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+    ];
+    h.piBinaryPath = binaryA;
+    h.readPiGoogleAiUltraModels.mockResolvedValue(modelsA);
+    try {
+      await expect(refreshPiGoogleAiUltraModels()).resolves.toBe(true);
+      await expect(refreshPiGoogleAiUltraModels()).resolves.toBe(false);
+
+      h.readPiGoogleAiUltraModels.mockImplementationOnce(async () => {
+        h.piBinaryPath = binaryB;
+        return modelsA;
+      });
+      await expect(refreshPiGoogleAiUltraModels()).resolves.toBe(false);
+    } finally {
+      h.piBinaryPath = undefined;
+      h.piUltraCachedByBinary.clear();
+      h.readPiGoogleAiUltraModels.mockReset();
+    }
+  });
+
+  it('服务端目录声明 google-ai-ultra 显式空清单时不误报变更，且非空目录与 Pi 模型合并展示', async () => {
+    const binary = '/fixture/pi/1.15.0/pi';
+    const piModels = [
+      {
+        id: 'gemini-5-pi',
+        name: 'Gemini 5 Pi',
+        reasoning: true,
+        thinkingLevelMap: { off: null, low: 'low', medium: 'medium', high: 'high', minimal: null, xhigh: null, max: null },
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+    ];
+    const previousCatalog = h.catalog;
+    h.piBinaryPath = binary;
+    h.piUltraCachedByBinary.set(binary, piModels);
+    h.readPiGoogleAiUltraModels.mockResolvedValue(piModels);
+    try {
+      h.catalog = {
+        version: 'server-ultra-empty',
+        providers: [
+          {
+            id: 'google-ai-ultra',
+            name: 'Google AI Ultra (Pi)',
+            source: 'builtin',
+            agents: ['pi'],
+            auth: { method: 'oauth' },
+            routing: { pi: { upstream: 'https://generativelanguage.googleapis.com/v1beta', authStrategy: 'oauth-passthrough' } },
+            models: { pi: [] },
+          },
+        ],
+      };
+      await expect(refreshPiGoogleAiUltraModels()).resolves.toBe(false);
+      expect(getDesktopSelectableCatalog().providers.find(p => p.id === 'google-ai-ultra')?.models.pi).toEqual([]);
+
+      h.catalog = {
+        version: 'server-ultra-non-empty',
+        providers: [
+          {
+            id: 'google-ai-ultra',
+            name: 'Google AI Ultra (Pi)',
+            source: 'builtin',
+            agents: ['pi'],
+            auth: { method: 'oauth' },
+            routing: { pi: { upstream: 'https://generativelanguage.googleapis.com/v1beta', authStrategy: 'oauth-passthrough' } },
+            models: {
+              pi: [
+                {
+                  id: 'gemini-5-server',
+                  name: 'Gemini 5 Server',
+                  contextWindow: 2_000_000,
+                  maxOutput: 131_072,
+                  efforts: ['low', 'medium', 'high'],
+                  defaultEffort: 'medium',
+                  reasoning: true,
+                  defaultEnabled: true,
+                },
+              ],
+            },
+          },
+        ],
+      };
+      expect(
+        getDesktopSelectableCatalog().providers.find(p => p.id === 'google-ai-ultra')?.models.pi?.map(m => m.id),
+      ).toEqual(['gemini-5-pi', 'gemini-5-server']);
+
+      const binaryC = '/fixture/pi/1.16.0/pi';
+      const binaryD = '/fixture/pi/1.17.0/pi';
+      const onClaimed = vi.fn();
+      setNativeProviderClaimListener(onClaimed);
+      h.claudeCredentialPresent = false;
+      h.grokCredentialPresent = false;
+      h.catalog = null;
+      h.piBinaryPath = binaryC;
+      h.piUltraAuthFile = '/fixture/ultra/auth.json';
+      h.readPiGoogleAiUltraModels.mockImplementationOnce(async () => {
+        h.piBinaryPath = binaryD;
+        return piModels;
+      });
+      await getDesktopProviderService({ allowSideEffects: true }).listProviders({
+        allowSideEffects: true,
+        picker: { scope: 'available' },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(onClaimed).not.toHaveBeenCalled();
+    } finally {
+      setNativeProviderClaimListener(null);
+      h.catalog = previousCatalog;
+      h.piBinaryPath = undefined;
+      h.piUltraAuthFile = undefined;
+      h.piUltraCachedByBinary.clear();
+      h.readPiGoogleAiUltraModels.mockReset();
+    }
   });
 });

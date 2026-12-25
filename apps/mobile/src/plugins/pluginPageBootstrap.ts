@@ -7,7 +7,6 @@ export interface PageConfig {
   colors: Record<string, string>;
 }
 
-/** This bootstrap runs only in the isolated WebView; no native credential/IPC object. */
 export function bootstrap(config: PageConfig) {
   const native = (
     window as unknown as {
@@ -426,7 +425,6 @@ export function bootstrap(config: PageConfig) {
     channels.clear();
   });
   resolveImages();
-  // Read acknowledgement belongs to the native focused page, after it has rendered.
   const ready = () => requestAnimationFrame(() => send({ type: "ready" }));
   if (document.readyState === "complete") ready();
   else window.addEventListener("load", ready, { once: true });

@@ -5,16 +5,55 @@ import {
   MAX_CLIPBOARD_PNG_EDGE,
   MAX_CLIPBOARD_PNG_PIXELS,
 } from '../shared/pngClipboard.js';
+import { createLogger } from './logger.js';
 import { requireObject, throwIpcError } from './utils/ipcValidate.js';
 
-/** Native clipboard dependencies keep validation testable without Electron. */
 interface PngClipboardDependencies {
   assertTrustedSender: (event: IpcMainInvokeEvent) => void;
   decode: (bytes: Buffer) => NativeImage;
   write: (data: { image: NativeImage; text?: string }) => void;
 }
 
-/** Validate before decoding; a small PNG must not allocate an unbounded bitmap. */
+const log = createLogger('clipboard');
+
+function validatePngDimensions(width: number, height: number) {
+  if (
+    !width ||
+    !height ||
+    width > MAX_CLIPBOARD_PNG_EDGE ||
+    height > MAX_CLIPBOARD_PNG_EDGE ||
+    width * height > MAX_CLIPBOARD_PNG_PIXELS
+  ) {
+    throwIpcError('INVALID_PARAMS', 'Clipboard PNG dimensions exceed export limits');
+  }
+}
+
+export function readImageFromClipboard(
+  event: IpcMainInvokeEvent,
+  args: readonly unknown[],
+  deps: {
+    assertTrustedSender: (event: IpcMainInvokeEvent) => void;
+    isFocusedSender: (event: IpcMainInvokeEvent) => boolean;
+    readImage: () => NativeImage;
+  },
+): ArrayBuffer | null {
+  deps.assertTrustedSender(event);
+  if (!deps.isFocusedSender(event)) throwIpcError('PERMISSION_DENIED', 'Window is not focused');
+  if (args.length) throwIpcError('INVALID_PARAMS', 'Unexpected clipboard read arguments');
+  try {
+    const image = deps.readImage();
+    if (image.isEmpty()) return null;
+    const { width, height } = image.getSize(1);
+    validatePngDimensions(width, height);
+    const png = image.toPNG({ scaleFactor: 1 });
+    if (!png.byteLength || png.byteLength > MAX_CLIPBOARD_PNG_BYTES) return null;
+    return Uint8Array.from(png).buffer;
+  } catch {
+    log.warn('clipboard:read-image stage=read code=NATIVE_READ_FAILED');
+    return null;
+  }
+}
+
 export function copyPngToClipboard(
   event: IpcMainInvokeEvent,
   input: unknown,
@@ -45,16 +84,7 @@ export function copyPngToClipboard(
   }
   const width = bytes.readUInt32BE(16);
   const height = bytes.readUInt32BE(20);
-  // Export uses a 4096² pixel budget; leave room for integer canvas rounding.
-  if (
-    !width ||
-    !height ||
-    width > MAX_CLIPBOARD_PNG_EDGE ||
-    height > MAX_CLIPBOARD_PNG_EDGE ||
-    width * height > MAX_CLIPBOARD_PNG_PIXELS
-  ) {
-    throwIpcError('INVALID_PARAMS', 'Clipboard PNG dimensions exceed export limits');
-  }
+  validatePngDimensions(width, height);
   let image: NativeImage;
   try {
     image = deps.decode(bytes);
@@ -67,7 +97,6 @@ export function copyPngToClipboard(
     throwIpcError('INVALID_PARAMS', 'Unexpected clipboard PNG dimensions');
   }
   try {
-    // One write preserves image + source text together, without a focus check.
     deps.write({ image, ...(plainText ? { text: plainText } : {}) });
   } catch {
     throwIpcError('INTERNAL', 'Unable to write PNG to clipboard');

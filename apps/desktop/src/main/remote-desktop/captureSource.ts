@@ -1,4 +1,18 @@
-/** Bound both offer and fallback enumeration; late results have no side effects. */
+export function desktopDisplayList(
+  displays: readonly { id: number; label?: string; size: { width: number; height: number } }[],
+  primaryId: number | undefined,
+) {
+  const ordered = [...displays];
+  const index = ordered.findIndex(display => display.id === primaryId);
+  if (index > 0) ordered.unshift(...ordered.splice(index, 1));
+  return ordered.map((display, i) => ({
+    id: String(display.id),
+    name: display.label?.trim() || `Display ${i + 1}`,
+    width: display.size.width,
+    height: display.size.height,
+  }));
+}
+
 export async function enumerateDesktopSources<T>(
   enumerate: () => Promise<T>,
   timeoutMs: number,
@@ -16,7 +30,6 @@ export async function enumerateDesktopSources<T>(
   }
 }
 
-/** A display can remain attached while its capture source is temporarily unavailable. */
 export function desktopCaptureSource<T extends { display_id: string }>(
   sources: readonly T[],
   displayId: string,
@@ -24,6 +37,5 @@ export function desktopCaptureSource<T extends { display_id: string }>(
 ): T | null {
   if (!displays.some(display => String(display.id) === displayId))
     throw new Error('DESKTOP_DISPLAY_MISSING');
-  // Never substitute another monitor or guess a mapping from source ordering.
   return sources.find(source => source.display_id === displayId) ?? null;
 }

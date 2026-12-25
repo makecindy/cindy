@@ -5,6 +5,7 @@ import { View } from "react-native";
 import {
   accessibilityElement,
   accessibilityLabel,
+  accessibilityValue as nativeAccessibilityValue,
   disabled as disabledModifier,
   frame,
   font,
@@ -15,6 +16,7 @@ import { iconSize, navigationChrome, useTheme } from "@/theme";
 
 export function NativeChromeButton({
   label,
+  accessibilityValue,
   systemImage,
   children,
   onPress,
@@ -34,6 +36,7 @@ export function NativeChromeButton({
   size?: number;
   artworkSize?: number;
   label: string;
+  accessibilityValue?: string;
   onPress(): void;
 }) {
   const { colors, mode } = useTheme();
@@ -57,6 +60,7 @@ export function NativeChromeButton({
           labelStyle("iconOnly"),
           accessibilityElement("ignore"),
           accessibilityLabel(label),
+          ...(accessibilityValue ? [nativeAccessibilityValue(accessibilityValue)] : []),
           disabledModifier(disabled),
           font({ size: artworkSize }),
           ...glassStyle,

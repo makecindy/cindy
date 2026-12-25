@@ -1,11 +1,7 @@
 import { useEffect } from 'react';
 import { Dimensions, Platform } from 'react-native';
 
-/** Four edges are independent on resizable displays. The old rotation workaround
- * is opt-in for legacy phone layouts, never inferred from an inset's shape alone. */
-
 export interface ScreenEdgeInsetsInput {
-  /** 残留形态下 top 的兜底值(最近一次稳定竖屏 top);不传则残留帧 top 为 0。 */
   fallbackPortraitTop?: number;
   legacyPhoneLayout?: boolean;
   insets: { top: number; left: number; right: number };
@@ -13,8 +9,6 @@ export interface ScreenEdgeInsetsInput {
   windowWidth: number;
 }
 
-/** Only a compact, full-display Android window uses the legacy phone workaround.
- * Split/freeform windows and tablet/foldable interiors retain independent edges. */
 export function isLegacyPhoneWindow(input: {
   platform: string; iosPad: boolean; version: string | number;
   windowWidth: number; windowHeight: number;
@@ -25,7 +19,6 @@ export function isLegacyPhoneWindow(input: {
   const { screenWidth, screenHeight, windowWidth, windowHeight } = input;
   return Math.min(screenWidth, screenHeight) > 0 && Math.min(screenWidth, screenHeight) < 600
     && Math.abs(windowWidth - screenWidth) < 1
-    // Android may exclude status/navigation bars from the application window.
     && screenHeight >= windowHeight && screenHeight - windowHeight <= 96;
 }
 
@@ -35,7 +28,6 @@ export interface ScreenEdgePadding {
   paddingTop: number;
 }
 
-/** 模块级「最近一次稳定竖屏 top」记忆,跨页面实例存活(见文件头注释)。 */
 let stablePortraitTopMemory = 0;
 
 export function resolveScreenEdgePadding(input: ScreenEdgeInsetsInput): ScreenEdgePadding {
@@ -54,7 +46,6 @@ export function resolveScreenEdgePadding(input: ScreenEdgeInsetsInput): ScreenEd
   return { paddingLeft: left, paddingRight: right, paddingTop: top };
 }
 
-/** 竖屏且 top 有效时记入模块级记忆;横屏与残留形态(top=0)天然不满足条件,不会污染。 */
 export function recordStablePortraitTop(input: {
   top: number;
   windowHeight: number;
@@ -73,10 +64,6 @@ export function resetStablePortraitTopMemoryForTests(): void {
   stablePortraitTopMemory = 0;
 }
 
-/**
- * 页面容器三边 padding hook:commit 后记录稳定竖屏 top(残留过渡帧读到的必然是
- * 此前正常帧或上一个页面实例记入的值),渲染期解析当前 insets。
- */
 export function useScreenEdgePadding(input: {
   insets: { top: number; left: number; right: number };
   legacyPhoneLayout?: boolean;

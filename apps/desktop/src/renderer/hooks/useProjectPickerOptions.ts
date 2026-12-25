@@ -11,12 +11,6 @@ function toPosixPath(p: string): string {
   return p.replace(/\\/g, '/');
 }
 
-/**
- * Shared project picker source for creation surfaces.
- *
- * The persistent recent_workdirs table is independent of live sessions, so a
- * project remains selectable after all sessions under it are archived/deleted.
- */
 export function useProjectPickerOptions(): FolderPickerOption[] {
   const { entries } = useRecentWorkdirs();
   const { aliases } = useProjectAliases();
@@ -63,4 +57,22 @@ export function getProjectPickerEmptyLabelKey(mode: ProjectPickerEmptyLabelMode)
   return mode === 'generic'
     ? 'newChat.folderPicker.dialogueOrSelectProject'
     : 'newChat.folderPicker.dialogue';
+}
+
+export function useDraftProjectDisplayName(
+  cwd: string | null | undefined,
+  projectOptions: readonly FolderPickerOption[] | undefined,
+  deviceLinkDeviceId: string | null,
+  remoteHostId: string | null,
+): string | null {
+  const { aliases } = useProjectAliases();
+  if (!cwd || deviceLinkDeviceId || !remoteHostId) {
+    return getProjectPickerDisplayName(cwd, projectOptions, deviceLinkDeviceId);
+  }
+  const localPlatform = window.electronAPI.platform;
+  const projectKey = projectIdentityKey('remote', cwd, remoteHostId);
+  const alias = normalizeProjectAliases(aliases, localPlatform).get(
+    projectKeyComparisonKey(projectKey, localPlatform) ?? projectKey,
+  );
+  return alias ?? getProjectPickerDisplayName(cwd, undefined);
 }

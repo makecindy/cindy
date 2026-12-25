@@ -1,21 +1,4 @@
 #!/usr/bin/env node
-/**
- * 渲染 trace 组件级归因(配合 render-trace.mjs,dev-only 排查工具)。
- * ---------------------------------------------------------------------------
- * 用法:
- *   node apps/mobile/scripts/render-trace-analyze.mjs <trace.json> [--component HomeSessionRow]
- * 输出:
- *  1. 各组件总渲染耗时 / 次数 top-20(b/e 配对求和,嵌套父含子);
- *  2. 目标组件的 renders/秒时间线(风暴 = 持续高值;健康 = 接近全零);
- *  3. Changed Props 供词 top-10(React DevTools 标注的重渲染原因,
- *     "referentially unequal but deeply equal" = 引用不稳定,优先修)。
- *
- * 判定基准(2026-07-18 风暴修复实测,~2 分钟采样、桌面端流式输出场景):
- *  - 病态:HomeSessionRow 7586 次、SectionList 全列表 37 次 × ~1.4s;
- *  - 修复后:HomeSessionRow ~70 次、壳层 pass 收敛到变化行。
- * 重构后跑同场景对比这两组量级即可判定回归。大 trace 建议
- * node --max-old-space-size=8192 运行。
- */
 import { readFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
@@ -40,7 +23,6 @@ for (const ev of traceEvents) {
 }
 console.log(`窗口时长 ${((tMax - tMin) / 1e6).toFixed(1)}s,事件 ${traceEvents.length} 条`);
 
-// b/e 配对:按 name|id 记 open 时刻,配对求和(React 组件 span 嵌套良好,父含子)
 const open = new Map();
 const total = new Map();
 const count = new Map();
@@ -86,7 +68,6 @@ for (const ev of traceEvents) {
     const key = `${clean(ev.name)} :: ${JSON.stringify(props).slice(0, 110)}`;
     reasons.set(key, (reasons.get(key) ?? 0) + 1);
   } catch {
-    // detail 非 JSON 的事件直接跳过
   }
 }
 [...reasons.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).forEach(([key, n]) => {

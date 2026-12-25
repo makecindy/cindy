@@ -3,6 +3,12 @@ import { invokeOpenPath } from '../openPath';
 import { shouldShowOpenPathError } from '../../shared/openPathResult';
 
 describe('openPath IPC result boundary', () => {
+  it('adds the selected editor only to an explicit task directory request', async () => {
+    const invoke = vi.fn().mockResolvedValue({ success: true });
+    await expect(invokeOpenPath(invoke, '/project', 'vscode')).resolves.toEqual({ success: true });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('shell:open-path', '/project', 'vscode');
+  });
+
   it.each([
     { success: true },
     { success: false, error: 'Path must be absolute' },
@@ -11,7 +17,6 @@ describe('openPath IPC result boundary', () => {
     { success: false, error: 'reply was never sent' },
   ])('preserves main result %j', async (result) => {
     const invoke = vi.fn().mockResolvedValue(result);
-    // The preload transports an opaque target; it does not resolve filesystem paths.
     expect(await invokeOpenPath(invoke, 'target')).toBe(result);
     expect(invoke).toHaveBeenCalledExactlyOnceWith('shell:open-path', 'target');
     expect(shouldShowOpenPathError(result)).toBe(!result.success);

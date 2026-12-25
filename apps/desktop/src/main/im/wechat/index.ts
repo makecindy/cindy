@@ -1,3 +1,4 @@
+import { broadcastMessageRow } from '../../localDb/ipc/messages';
 import type { ImOrchestratorConfig } from '../shared/types';
 import { createImOrchestrator } from '../shared/orchestrator';
 import { resetImSessionToChannelDefaults } from '../shared/channelDefaultRouteSync';
@@ -11,6 +12,15 @@ export function wireWechatOrchestrator(wechatIm: WechatIM, config: ImOrchestrato
   });
   wechatIm.attachTurnRuntime({
     runner: orchestrator.turnRunner,
+    publishExpiry(rows) {
+      for (const row of rows) {
+        broadcastMessageRow(row.sessionId, {
+          id: row.id, clientId: row.id, rowid: row.rowid, sessionId: row.sessionId,
+          role: 'assistant', content: row.text, toolUseId: null, agentMeta: null,
+          createdAt: new Date(row.createdAt).toISOString(),
+        });
+      }
+    },
     repo: orchestrator.repo,
     config,
     resetSessionToDefaults: (sessionId, nextConfig, prepared) =>

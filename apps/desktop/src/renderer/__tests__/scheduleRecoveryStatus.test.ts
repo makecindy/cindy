@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
 import { projectScheduleSidebarIndex } from '@/features/scheduler/lib/projectScheduleSidebarIndex';
 import type { ScheduleSidebarIndexRun } from '@/features/scheduler/lib/scheduleSidebarIndexRuns';
 import { projectSidebarSessionActivity, resolveSidebarRightStatus } from '@/features/cc-agent/sidebar/sidebarRightStatus';
@@ -40,6 +41,15 @@ describe('task status after schedule recovery', () => {
     expect(dot).toBe('time');
   });
 
+  it('omits a quiet precheck from the task banner and retains an earlier execution failure', () => {
+    const quiet: ScheduleSidebarIndexRun = {
+      ...failure, runId: 'quiet', firedAt: 2, readAt: 3, preRunBlocked: true, preRunTransientQuiet: true,
+    };
+    expect(status([quiet]).info.hasFailedRun).toBe(false);
+    expect(status([quiet]).info.latestFailedRun).toBeUndefined();
+    expect(status([failure, quiet]).info.latestFailedRun?.runId).toBe(failure.runId);
+  });
+
   it('honors host recovery even when the successful run is absent from the lightweight snapshot', () => {
     expect(status([{ ...failure, failureRecovered: true }]).dot).toBe('time');
   });
@@ -53,5 +63,25 @@ describe('task status after schedule recovery', () => {
 
   it('does not clear the actual task error when its background schedule recovers', () => {
     expect(status([failure, success], true).dot).toBe('error');
+  });
+
+  it('propagates expired scheduleStatus onto latestFailedRun so newer clean turns retire the notice', () => {
+    const expiredRun: ScheduleSidebarIndexRun = {
+      ...failure,
+      scheduleStatus: 'expired',
+      firedAt: 100,
+      finishedAt: 200,
+      readAt: 201,
+      errorMsg: 'schedule route unavailable: Antigravity 当前没有开放这个模型。请重新选择模型。',
+    };
+    const { info } = status([expiredRun]);
+    expect(info.latestFailedRun?.scheduleStatus).toBe('expired');
+    const baseNotice = {
+      latestFailedRun: info.latestFailedRun,
+      readOnly: false, tailError: false, interrupted: false, continuationPending: false,
+      error: false, credentialWait: false, streaming: false, running: false,
+    };
+    expect(shouldShowFailedScheduleNotice({ ...baseNotice, activeTurnStartedAt: 50, lastTurnEndedAt: 90 })).toBe(true);
+    expect(shouldShowFailedScheduleNotice({ ...baseNotice, activeTurnStartedAt: 205, lastTurnEndedAt: 290 })).toBe(false);
   });
 });

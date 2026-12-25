@@ -75,8 +75,6 @@ describe('FallbackAsrProvider', () => {
     resetVoiceInputProviderHealthForTests();
   });
 
-  // Continuous-input contract: capability and timing must belong to the
-  // candidate that actually won, and late loser events cannot end its turn.
   it('forwards only the winning provider capability and endpoint metadata', async () => {
     const first = makeMockProvider({ startError: new Error('unavailable'), endpointing: 'semantic' });
     const winner = makeMockProvider({ endpointing: 'acoustic' });
@@ -161,13 +159,29 @@ describe('FallbackAsrProvider', () => {
     expect(isVoiceInputProviderCoolingDown('asr', 'litellm-qwen3-asr-flash-realtime')).toBe(false);
     if (phase === 'start') await vi.waitFor(() => expect(first.dispose).toHaveBeenCalledOnce());
 
-    // A subsequent user attempt can use the primary immediately, without
-    // waiting for a provider cooldown introduced by this failed run.
     const retry = new FallbackAsrProvider([
       candidate('litellm-volcengine-sauc-asr', makeMockProvider()),
     ], { sharedAccountRateLimit: true });
     await retry.start();
     expect(retry.activeProviderKind).toBe('litellm-volcengine-sauc-asr');
+  });
+
+  it('tries only the on-device last resort after a shared account rate limit', async () => {
+    const error = accountRateLimit();
+    const cloudBackup = vi.fn(async () => makeMockProvider());
+    const offline = makeMockProvider();
+    const fallback = new FallbackAsrProvider([
+      candidate('litellm-volcengine-sauc-asr', makeMockProvider({ startError: error })),
+      candidate('litellm-qwen3-asr-flash-realtime', cloudBackup),
+      { ...candidate('local-sherpa-onnx', offline), lastResort: true },
+    ], { hedgeDelayMs: null, sharedAccountRateLimit: true });
+
+    await fallback.start();
+    expect(fallback.activeProviderKind).toBe('local-sherpa-onnx');
+    expect(offline.start).toHaveBeenCalledOnce();
+    expect(cloudBackup).not.toHaveBeenCalled();
+    expect(isVoiceInputProviderCoolingDown('asr', 'litellm-volcengine-sauc-asr')).toBe(false);
+    await fallback.dispose();
   });
 
   it('preserves earlier real failures but surfaces the later account rate limit unchanged', async () => {
@@ -277,8 +291,6 @@ describe('FallbackAsrProvider', () => {
     const callbacks: Array<(event: AsrEvent) => void> = [];
     const provider: AsrProvider = {
       start: vi.fn(async () => {
-        // Real providers emit `connected` from inside start(), before the
-        // wrapper has committed them as active.
         for (const callback of callbacks) callback({ type: 'connected', at: 7 });
       }),
       stop: vi.fn(async () => {}),
@@ -347,12 +359,10 @@ describe('FallbackAsrProvider', () => {
 
     expect(fallback.activeProviderKind).toBe('litellm-qwen3-asr-flash-realtime');
     expect(first.dispose).toHaveBeenCalled();
-    // Events leaking from the abandoned attempt must not reach the controller.
     first.emit({ type: 'error', message: 'late failure', at: 2 });
     expect(events).toEqual([]);
     second.emit({ type: 'connected', at: 3 });
     expect(events).toEqual([{ type: 'connected', at: 3 }]);
-    // Sticky failover: the failed provider entered cooldown.
     expect(isVoiceInputProviderCoolingDown('asr', 'litellm-volcengine-sauc-asr')).toBe(true);
     expect(isVoiceInputProviderCoolingDown('asr', 'litellm-qwen3-asr-flash-realtime')).toBe(false);
   });
@@ -396,8 +406,6 @@ describe('FallbackAsrProvider', () => {
     expect(startError!.message).toContain(
       '[litellm-gpt-realtime-whisper start] Realtime ASR handshake failed: HTTP 404 (gw.example.com/openai/passthrough/v1/realtime)',
     );
-    // Original error objects (stack/cause, e.g. ECONNREFUSED) must survive
-    // aggregation for logging/telemetry.
     expect(startError).toBeInstanceOf(AggregateError);
     expect((startError as AggregateError).errors).toEqual([volcengineError, qwenError, whisperError]);
     expect(fallback.activeProviderKind).toBeNull();
@@ -447,8 +455,6 @@ describe('FallbackAsrProvider', () => {
     releaseCreate();
 
     await expect(startPromise).rejects.toThrow('disposed during start');
-    // The provider was created after disposal: it must be disposed without
-    // start() ever being invoked.
     expect(provider.start).not.toHaveBeenCalled();
     expect(provider.dispose).toHaveBeenCalled();
     expect(fallback.activeProviderKind).toBeNull();
@@ -464,9 +470,6 @@ describe('FallbackAsrProvider', () => {
     const fallback = new FallbackAsrProvider([candidate('litellm-volcengine-sauc-asr', provider)]);
 
     const startPromise = fallback.start();
-    // Let the loop pass the create/pre-start guards and suspend inside
-    // provider.start() before disposing — this exercises the post-connect
-    // guard, not the cheaper pre-dial ones.
     while ((provider.start as ReturnType<typeof vi.fn>).mock.calls.length === 0) {
       await Promise.resolve();
     }
@@ -474,7 +477,6 @@ describe('FallbackAsrProvider', () => {
     releaseStart();
 
     await expect(startPromise).rejects.toThrow('disposed during start');
-    // The late connection must be shut down, not leaked as a live session.
     expect(provider.stop).toHaveBeenCalled();
     expect(provider.dispose).toHaveBeenCalled();
     expect(fallback.activeProviderKind).toBeNull();
@@ -521,6 +523,25 @@ describe('FallbackAsrProvider', () => {
     expect(primary.dispose).toHaveBeenCalled();
     releasePrimary();
     await startPromise;
+  });
+
+  it('never hedges into a last-resort candidate and uses it only after the cloud fails', async () => {
+    let failPrimary!: (error: Error) => void;
+    const primaryStarted = new Promise<void>((_resolve, reject) => { failPrimary = reject; });
+    const primary = makeMockProvider({ startGate: primaryStarted });
+    const offline = makeMockProvider();
+    const fallback = new FallbackAsrProvider([
+      candidate('litellm-volcengine-sauc-asr', primary),
+      { ...candidate('local-sherpa-onnx', offline), lastResort: true },
+    ], { hedgeDelayMs: 10 });
+
+    const startPromise = fallback.start();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(offline.start).not.toHaveBeenCalled();
+    failPrimary(new Error('network unreachable'));
+    await startPromise;
+    expect(offline.start).toHaveBeenCalledTimes(1);
+    expect(fallback.activeProviderKind).toBe('local-sherpa-onnx');
   });
 
   it('launches the next candidate immediately after an explicit start failure', async () => {

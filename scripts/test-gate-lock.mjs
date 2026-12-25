@@ -14,6 +14,7 @@ const WAIT_REPORT_INTERVAL_MS = 60_000;
 const HEAVY_TEST_TIERS = new Set(["unit", "db", "git-integration", "integration", "e2e"]);
 const BIND_DENIED_ERROR_CODES = new Set(["EACCES", "EPERM"]);
 
+export const TEST_GATE_LOCK_ENV = "CINDY_TEST_GATE_LOCK";
 export const TEST_GATE_LOCK_TIMEOUT_EXIT_CODE = 75;
 export const DEFAULT_TEST_GATE_LOCK_TIMEOUT_MS = 15 * 60_000;
 
@@ -37,9 +38,13 @@ function enabledEnvironmentFlag(value) {
 
 export function isTestGateCiEnvironment(env = process.env) {
 	return (
-		enabledEnvironmentFlag(env.CI) ||
-		enabledEnvironmentFlag(env.GITHUB_ACTIONS)
+		enabledEnvironmentFlag(env?.CI) ||
+		enabledEnvironmentFlag(env?.GITHUB_ACTIONS)
 	);
+}
+
+export function isTestGateLockEnvEnabled(env = process.env) {
+	return enabledEnvironmentFlag(env?.[TEST_GATE_LOCK_ENV]);
 }
 
 export function shouldUseTestGateLock({
@@ -49,7 +54,8 @@ export function shouldUseTestGateLock({
 	noLock = false,
 	env = process.env,
 } = {}) {
-	if (!lock || noLock || isTestGateCiEnvironment(env)) return false;
+	if (isTestGateCiEnvironment(env) || noLock) return false;
+	if (!lock && !isTestGateLockEnvEnabled(env)) return false;
 	return all || HEAVY_TEST_TIERS.has(tier);
 }
 
@@ -192,16 +198,10 @@ function close(server) {
 
 async function listenForLock(port, banner) {
 	const server = net.createServer((socket) => {
-		// Probes can reset as soon as they recognize the banner. Their socket
-		// failure must not terminate the lock holder or release its test budget.
 		socket.on("error", () => socket.destroy());
 		socket.end(`${banner}\n`);
 	});
 	await listen(server, port);
-	// The lock lives only as long as its holder has real work in flight (a child
-	// test process, a timer, a pending file operation). Keeping the listener
-	// unref'd means a holder that forgets to release still exits instead of
-	// hanging its runner until the CI job times out.
 	server.unref();
 	return {
 		port,
@@ -230,10 +230,6 @@ function createTimeoutError(waitedMs, owner) {
 	);
 }
 
-/**
- * Acquires one repository-wide local test budget. Every deterministic port is
- * probed before listening so an owner on a fallback port cannot be missed.
- */
 export async function acquireTestGateLock({
 	repoRoot,
 	owner,
@@ -310,7 +306,7 @@ export async function acquireTestGateLock({
 		}
 		if (now() - lastReportAt >= waitReportIntervalMs) {
 			output(
-				`WAIT test gate (--lock): ${describeOwner(decision.owner)}; waited ${formatWaitDuration(waitedMs)} (timeout ${formatWaitDuration(timeoutMs)}). Run without --lock to use independent test processes.`,
+				`WAIT test gate (--lock / ${TEST_GATE_LOCK_ENV}): ${describeOwner(decision.owner)}; waited ${formatWaitDuration(waitedMs)} (timeout ${formatWaitDuration(timeoutMs)}). Pass --no-lock (or omit --lock and unset ${TEST_GATE_LOCK_ENV}) to use independent test processes.`,
 			);
 			lastReportAt = now();
 		}

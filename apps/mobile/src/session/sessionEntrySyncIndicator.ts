@@ -4,7 +4,6 @@ import type { RemoteMessage } from './types';
 
 const inline = (text: string | null | undefined) => (text ?? '').replace(/\s+/g, ' ').trim();
 
-/** Presentation only: unknown or folded content is not evidence of stale history. */
 export function hasSessionEntryPreviewMismatch(
   sessionId: string,
   homeLoadedPreview: string | undefined,
@@ -26,9 +25,6 @@ export function hasSessionEntryPreviewMismatch(
     return !!actual && actual !== expected;
   }
 
-  // Server previews are plain user/assistant text, capped at 140 characters.
-  // Rich/structured messages have a different projection; leave those on the
-  // ordinary delay instead of guessing that formatting means stale content.
   const row = messages.findLast((message) => message.role === 'user' || message.role === 'assistant');
   if (!row || typeof row.content !== 'string'
     || /[\[\]{}<>*`#_~\\&]|^\s*(?:[-+] |\d+[.)] )/m.test(row.content)) return false;

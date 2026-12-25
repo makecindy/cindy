@@ -1,13 +1,7 @@
-/**
- * 已建立任务实际在用的订阅账号(subscription-account-pools.md「任务的账号」，2026-11-11 用户要求)。
- * 账号池里的任务固定在一个账号上：输入框下方的用量、模型列表里这个供应商(含供应商组那一项)的账号名与
- * 用量都按这个账号显示，不拿默认账号或下一个待分配的账号顶替。账号在执行这个任务的电脑上：本机任务问
- * 本机，远程 Agent、远程控制与供应商组问那台。没有账号池或池前未绑定的旧任务沿用原来的读取；
- * 旧执行端通过已有的原生会话用量查询兼容，不借用默认账号的身份。
- */
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import { actualSourceIdForModel, isCodexGatewayWireModel, type ProviderView } from '@cindy/model-providers';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
 
 import {
@@ -17,6 +11,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { useDocumentVisible } from '@/hooks/useWindowVisible';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
+import { localDeviceControl } from '@/features/device-link/localDeviceControl';
 import { useDeviceLinkReconnectEpoch } from '@/features/device-link/useDeviceLinkReconnectEpoch';
 import type { RateLimitSnapshot } from '@/hooks/useAccountUsage';
 import type { RemoteCodexAccountUsagePayload } from '@/hooks/useRemoteDeviceUsage';
@@ -31,13 +26,8 @@ import {
   type SubscriptionSessionAccountView,
 } from '../../../shared/subscriptionAccounts';
 
-/** 账号用量在宿主有短缓存，与供应商详情页账号区一样约每分钟重读。 */
 const REFRESH_MS = 60_000;
 
-/**
- * 执行任务的电脑版本较旧、不认识账号查询时，用它已有的「按原生会话读所在账号用量」读到的结果：
- * 用量是这个任务的账号，读不到账号名(不拿默认账号的名字凑)。usage 为 null = 那份账号暂无用量或已不可用。
- */
 type TaskUsageOnly = {
   providerId: SubscriptionProvider;
   state: 'usage-only';
@@ -46,11 +36,9 @@ type TaskUsageOnly = {
 export type SessionSubscriptionAccountState =
   | SubscriptionSessionAccountView
   | TaskUsageOnly
-  /** 第一次还没读到：不显示默认账号的名字与用量。 */
   | { providerId: SubscriptionProvider; state: 'loading' };
 type ReadResult = SessionSubscriptionAccountState;
 
-/** 2026-11-07 起的执行端都认这个附加参数(任务额度重置查询同一个)，返回这个原生会话所在账号的窗口。 */
 async function readOlderHostTaskUsage(
   deviceId: string,
   providerId: SubscriptionProvider,
@@ -101,18 +89,12 @@ async function readOlderHostTaskUsage(
 
 interface ContextValue {
   providerId: string | null;
-  /** 执行任务的电脑；null = 本机。 */
   deviceId: string | null;
   account: SessionSubscriptionAccountState;
 }
 
 const Context = createContext<ContextValue | null>(null);
 
-/**
- * 这一轮会不会经账号池选账号：与执行端 subscription-accounts/agent.ts 的 providerFor 同口径——
- * Claude Code 显式选 Anthropic，或三种引擎显式选 OpenAI；SSH 不进账号池。
- * 已建立的空来源任务可显式开启绑定探测。Claude 仅查询本机任务的已保存绑定。
- */
 export function sessionSubscriptionPoolProvider(
   agent: 'cc' | 'codex' | 'pi',
   providerId: string | null | undefined,
@@ -123,11 +105,7 @@ export function sessionSubscriptionPoolProvider(
 ): SubscriptionProvider | null {
   if (remoteHostId) return null;
   if (agent === 'cc' && providerId == null && implicitRoute?.probeLocalClaude) return 'anthropic';
-  // Old Codex tasks may retain a null display route after the executor bound an account.
-  // This only enables a task-scoped query, not an OpenAI/default-account classification.
   if (probeImplicitCodex && agent === 'codex' && providerId == null) {
-    // Match historicalCodexAccount: a recorded binding cannot override a model's
-    // gateway/bridge credentials or a connected non-OpenAI default source.
     if (!implicitRoute?.catalogReady) return null;
     const model = implicitRoute.modelId?.trim() ?? '';
     if (isCodexGatewayWireModel(model) || model.startsWith('xai/') || model.startsWith('chatgpt/'))
@@ -143,14 +121,10 @@ export function sessionSubscriptionPoolProvider(
   return kind === 'openai' ? kind : null;
 }
 
-// 切回同一个任务时先显示上次读到的账号，再在后台刷新。
+const noControl = () => () => {};
+
 const lastKnown = new Map<string, { owner: DataOwnerGeneration; view: ReadResult }>();
 
-/**
- * 执行端明确不认识账号查询(旧版本回 `Invalid account command`，或通道不在它的允许清单里)时记下来，
- * 在那台电脑重连(升级必然重连)或 30 分钟内不再发这条注定失败的查询，直接走旧版本兼容读取。
- * 2026-11 实测：新版控制端每分钟向 0.1.136 执行端重发，两天约 1500 次被拒。
- */
 const UNSUPPORTED_QUERY_TTL_MS = 30 * 60_000;
 const unsupportedSessionQuery = new Map<string, number>();
 const unsupportedQueryKey = (deviceId: string, reconnectEpoch: unknown) => `${deviceId}\n${String(reconnectEpoch)}`;
@@ -180,24 +154,19 @@ export function SessionSubscriptionAccountProvider({
   viewVisible = true,
   children,
 }: {
-  /** Subscription family; the actual source may be an independent account provider. */
   providerId: string | null | undefined;
-  /** null probes a task with no saved source; undefined keeps the named-pool route. */
   routeProviderId?: string | null;
-  /** 执行任务的另一台电脑；null = 本机(不传本机自己的 id)。 */
   deviceId: string | null;
   sessionId: string | null | undefined;
   nativeSessionId: string | null | undefined;
-  /** 变化时重读(例如一轮开始与结束)。 */
   refreshKey?: unknown;
-  /** A collapsed chat rail stays mounted. Pause its local Claude binding reads. */
   viewVisible?: boolean;
   children: ReactNode;
 }) {
   const pool =
     isSubscriptionProvider(providerId) && (sessionId || nativeSessionId) ? providerId : null;
   const remoteDeviceId = deviceId || null;
-  // Keep an unsaved route distinct so browsing a named source cannot inherit the task's account.
+  const sharedTaskGuest = isSharedTaskPeer(remoteDeviceId);
   const bindingOnly = pool === 'anthropic' && routeProviderId === null && !remoteDeviceId;
   const implicit = routeProviderId === null && (pool === 'openai' || bindingOnly);
   const route = implicit ? null : routeProviderId || pool;
@@ -211,6 +180,11 @@ export function SessionSubscriptionAccountProvider({
     setWindowHidden(isWindowHidden());
     return unsubscribe;
   }, [bindingOnly, viewVisible]);
+  const control = pool && remoteDeviceId && !sharedTaskGuest ? localDeviceControl() : null;
+  const controlOff = useSyncExternalStore(
+    control?.subscribe ?? noControl,
+    () => !!remoteDeviceId && !!control?.disabled.has(remoteDeviceId),
+  );
   const reconnectEpoch = useDeviceLinkReconnectEpoch(
     pool && remoteDeviceId ? remoteDeviceId : undefined,
   );
@@ -224,7 +198,7 @@ export function SessionSubscriptionAccountProvider({
   } | null>(null);
 
   useEffect(() => {
-    if (!pool || !readEnabled) return;
+    if (!pool || controlOff || !readEnabled) return;
     let disposed = false;
     let latest = 0;
     const owner = getDataOwnerGeneration();
@@ -241,12 +215,15 @@ export function SessionSubscriptionAccountProvider({
       setLoaded({ key, owner, view });
     };
     const refresh = async () => {
-      // A native hide can arrive before React has cleaned up this effect.
       if (disposed || (bindingOnly && (document.hidden || isWindowHidden()))) return;
       const request = ++latest;
       let view: ReadResult | null = null;
+      let refused = false;
+      const controlEpoch = remoteDeviceId && control ? control.epoch(remoteDeviceId) : null;
+      const noteRefusal = (error: unknown) =>
+        !disposed && !!remoteDeviceId && !!control?.denied(remoteDeviceId, controlEpoch, error);
       const unsupportedKey = remoteDeviceId ? unsupportedQueryKey(remoteDeviceId, reconnectEpoch) : '';
-      if (!remoteDeviceId || !sessionQueryKnownUnsupported(unsupportedKey)) {
+      if (!sharedTaskGuest && (!remoteDeviceId || !sessionQueryKnownUnsupported(unsupportedKey))) {
         try {
           const raw = remoteDeviceId
             ? await window.electronAPI.deviceLink.invoke(
@@ -259,16 +236,19 @@ export function SessionSubscriptionAccountProvider({
           if (implicit ? view?.routeProviderId !== undefined : route !== pool && view?.routeProviderId !== route)
             view = null;
         } catch (error) {
-          // 旧执行端或临时读取失败，先尝试已有的原生会话查询；明确不支持的记下，不再重发。
+          refused = noteRefusal(error);
           if (remoteDeviceId && isUnsupportedSessionAccountQuery(error))
             rememberUnsupportedSessionQuery(unsupportedKey);
         }
       }
-      // 旧版本仍能按原生会话读出这个任务所在账号的用量；原来的读取只读那台的默认账号，不能沿用。
-      if (!view && route === pool && remoteDeviceId && nativeSessionId)
-        view = await readOlderHostTaskUsage(remoteDeviceId, pool, nativeSessionId).catch(() => null);
+      if (disposed) return;
+      if (!view && !refused && !sharedTaskGuest && route === pool && remoteDeviceId && nativeSessionId
+        && !control?.disabled.has(remoteDeviceId))
+        view = await readOlderHostTaskUsage(remoteDeviceId, pool, nativeSessionId).catch((error) => {
+          noteRefusal(error);
+          return null;
+        });
       if (!view) {
-        // 读取失败不能证明任务用的是默认账号；保留已知结果，否则保持未知并继续重试。
         const previous = lastKnown.get(key);
         view =
           previous && isDataOwnerGenerationCurrent(previous.owner)
@@ -279,7 +259,11 @@ export function SessionSubscriptionAccountProvider({
       remember(view);
     };
     void refresh();
-    // 没有账号池的任务不轮询；账号池变化时本机有推送，远端靠下一轮或回到窗口时重读。
+    if (sharedTaskGuest) {
+      return () => {
+        disposed = true;
+      };
+    }
     const timer = foreground
       ? window.setInterval(() => {
           if (lastKnown.get(key)?.view.state !== 'legacy') void refresh();
@@ -298,7 +282,7 @@ export function SessionSubscriptionAccountProvider({
       offChanged?.();
       window.removeEventListener('focus', onFocus);
     };
-  }, [pool, route, key, remoteDeviceId, sessionId, nativeSessionId, foreground, refreshKey, reconnectEpoch, ownerGeneration, implicit, bindingOnly, readEnabled]);
+  }, [pool, route, key, remoteDeviceId, sharedTaskGuest, sessionId, nativeSessionId, foreground, refreshKey, reconnectEpoch, ownerGeneration, implicit, bindingOnly, readEnabled, control, controlOff]);
 
   const loading = useMemo<SessionSubscriptionAccountState | null>(
     () => (pool ? { providerId: pool, state: 'loading' } : null),
@@ -319,10 +303,6 @@ export function SessionSubscriptionAccountProvider({
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 
-/**
- * 这个供应商、这台电脑是不是当前任务实际在用的那份账号；不是返回 null(按原来的读取显示)。
- * remoteDeviceId 为 null 表示本机；调用方先把本机自己的 id 换成 null。
- */
 export function useSessionSubscriptionAccount(
   providerId: string | null | undefined,
   remoteDeviceId: string | null,
@@ -334,23 +314,24 @@ export function useSessionSubscriptionAccount(
   return (remoteDeviceId || null) === value.deviceId ? value.account : null;
 }
 
+export function isMovedCodexSubscriptionAccount(
+  providerId: string | null | undefined,
+  account: SessionSubscriptionAccountState | null,
+): boolean {
+  return providerId === 'openai' && account?.state === 'bound'
+    && !!account.account.ownerProviderId && account.account.ownerProviderId !== providerId;
+}
+
 export interface SessionAccountDisplay {
-  /** 跟在供应商后面的账号名；null = 还不知道，不借用默认账号的名字。 */
   identity: string | null;
   plan?: string;
   planTier?: string;
   planDisplayName?: string;
   planType?: string;
-  /** False only for an older host or a task with no account binding. */
   replacesUsage: boolean;
-  /** replacesUsage 时这个账号自己的用量；null = 暂无。 */
   usage: SubscriptionAccountUsage | null;
 }
 
-/**
- * 用量读谁：null = 原来的读取就是这个账号(没有账号池、池前旧任务)；否则只用这个账号自己的
- * 用量，还没读到或账号不可用时为 null，不借用默认账号。
- */
 export function sessionAccountUsage(
   account: SessionSubscriptionAccountState | null,
 ): { usage: SubscriptionAccountUsage | null } | null {
@@ -360,7 +341,6 @@ export function sessionAccountUsage(
   return { usage: account.account.usage ?? null };
 }
 
-/** null = 按原来的读取显示。 */
 export function sessionAccountDisplay(
   account: SessionSubscriptionAccountState | null,
   t: TFunction,
@@ -385,10 +365,6 @@ export function sessionAccountDisplay(
   };
 }
 
-/**
- * 账号池里一个账号的 Codex 桶表，整理成远程用量的组合形状，交给原有的选桶逻辑
- * (selectRemoteCodexAccountUsage / remoteCodexQuotaView)。
- */
 export function sessionAccountCodexPayload(
   usage: SubscriptionAccountUsage | null,
 ): RemoteCodexAccountUsagePayload | null {
@@ -403,7 +379,6 @@ export function sessionAccountCodexPayload(
     planType: general?.planType ?? codex.planType,
     source: 'codex-app-server',
     appServerBuckets: buckets,
-    // 账号池仅有原生桶，不伪造 WHAM；桥接模型同样按实际模型选择原生桶。
     webSnapshot: null,
   };
 }

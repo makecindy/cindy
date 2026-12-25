@@ -1,10 +1,3 @@
-/**
- * Main-owned explicit Stop ledger for prompt prediction.
- *
- * Every local/Device Link `maker:input:stop` passes through the same IPC handler, so this
- * set is the cross-window authority. A real next turn clears the marker at the central
- * maker-core turn-start boundary. Nothing is persisted across app restarts.
- */
 const explicitlyStoppedSessions = new Set<string>();
 const cancelledRevisions = new Map<string, { revision: number; ownerScope: string }>();
 
@@ -20,7 +13,6 @@ export function wasPromptPredictionSessionStopped(sessionId: string): boolean {
   return explicitlyStoppedSessions.has(sessionId);
 }
 
-/** Preference changes cancel an in-flight prediction without pretending the user stopped a turn. */
 export function notePromptPredictionSessionCancelled(
   sessionId: string, revision: number, ownerScope: string,
 ): void {

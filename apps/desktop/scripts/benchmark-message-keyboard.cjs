@@ -1,8 +1,3 @@
-/** Production viewport + MarkdownRenderer, synthetic long history in a verified
- * isolated --mock instance. No database or clipboard writes. Native selection
- * and focus must stay correct; run both revisions with this exact fixture.
- * node benchmark-message-keyboard.cjs <label> <outside-repo-output-dir> [cdp-port]
- */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -66,8 +61,6 @@ async function main() {
           for (const [element, inert] of previous) element.inert = inert;
         };
         root.render(h(Fixture));
-        // Measure wall time + browser long tasks. An event listener registered
-        // after production capture listeners misses their synchronous work.
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         observer.observe({ type: 'longtask' });
       });

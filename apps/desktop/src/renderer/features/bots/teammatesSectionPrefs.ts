@@ -4,10 +4,6 @@ import {
   writeSidebarOwnerStorage,
 } from '@/lib/sidebarOwnerStorage';
 
-/**
- * 侧栏「伙伴」段的收起状态,按账号存在本机。默认展开:只有用户点过收起才写入
- * override(`collapsed`);再次展开时写回 `expanded`,不复制默认值以外的状态。
- */
 const KEY = 'sidebar.teammatesSection.v1';
 
 export function readTeammatesSectionCollapsed(ownerId: string | null): boolean {
@@ -60,4 +56,72 @@ export function writeHiddenRemoteBotKeys(ownerId: string | null, keys: readonly 
 
 export function isHiddenRemoteBotsStorageEvent(event: StorageEvent, ownerId: string | null): boolean {
   return Boolean(ownerId) && (event.key === null || event.key === sidebarOwnerStorageKey(HIDDEN_REMOTE_BOTS_KEY, ownerId!));
+}
+
+const LOCALLY_HIDDEN_BOT_GROUPS_KEY = 'sidebar.locallyHiddenBotGroups.v1';
+
+export function readLocallyHiddenBotGroupIds(ownerId: string | null): string[] {
+  const raw = readSidebarOwnerStorage(LOCALLY_HIDDEN_BOT_GROUPS_KEY, ownerId);
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return [...new Set(parsed.filter((item): item is string => typeof item === 'string' && item.length > 0))];
+  } catch {
+    return [];
+  }
+}
+
+export function writeLocallyHiddenBotGroupIds(ownerId: string | null, ids: readonly string[]): boolean {
+  const unique = [...new Set(ids.filter((item) => typeof item === 'string' && item.length > 0))];
+  if (!ownerId || !writeSidebarOwnerStorage(LOCALLY_HIDDEN_BOT_GROUPS_KEY, ownerId, JSON.stringify(unique))) return false;
+  window.dispatchEvent(new StorageEvent('storage', { key: sidebarOwnerStorageKey(LOCALLY_HIDDEN_BOT_GROUPS_KEY, ownerId) }));
+  return true;
+}
+
+export function isLocallyHiddenBotGroupsStorageEvent(event: StorageEvent, ownerId: string | null): boolean {
+  return Boolean(ownerId) && (event.key === null || event.key === sidebarOwnerStorageKey(LOCALLY_HIDDEN_BOT_GROUPS_KEY, ownerId!));
+}
+
+const PINNED_BOT_GROUPS_KEY = 'sidebar.pinnedBotGroups.v1';
+
+function normalizePinnedGroups(value: unknown): Record<string, number> {
+  const pins: Record<string, number> = Object.create(null);
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    for (const [id, timestamp] of Object.entries(value)) {
+      if (id && typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp > 0) {
+        pins[id] = timestamp;
+      }
+    }
+  }
+  return pins;
+}
+
+export function readPinnedBotGroups(ownerId: string | null): Record<string, number> {
+  const raw = readSidebarOwnerStorage(PINNED_BOT_GROUPS_KEY, ownerId);
+  try {
+    return normalizePinnedGroups(raw && JSON.parse(raw));
+  } catch {
+    return normalizePinnedGroups(null);
+  }
+}
+
+export function writePinnedBotGroups(
+  ownerId: string | null,
+  pinnedById: Readonly<Record<string, number>>,
+): boolean {
+  if (!ownerId || !writeSidebarOwnerStorage(PINNED_BOT_GROUPS_KEY, ownerId, JSON.stringify(normalizePinnedGroups(pinnedById)))) return false;
+  window.dispatchEvent(new StorageEvent('storage', { key: sidebarOwnerStorageKey(PINNED_BOT_GROUPS_KEY, ownerId) }));
+  return true;
+}
+
+export function unpinBotGroup(ownerId: string | null, groupId: string): boolean {
+  const pins = readPinnedBotGroups(ownerId);
+  if (!pins[groupId]) return true;
+  delete pins[groupId];
+  return writePinnedBotGroups(ownerId, pins);
+}
+
+export function isPinnedBotGroupsStorageEvent(event: StorageEvent, ownerId: string | null): boolean {
+  return Boolean(ownerId) && (event.key === null || event.key === sidebarOwnerStorageKey(PINNED_BOT_GROUPS_KEY, ownerId!));
 }

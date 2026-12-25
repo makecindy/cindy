@@ -1,3 +1,4 @@
+import type { OllamaThinking } from './ollamaClient.js';
 import { isDeepStrictEqual } from 'node:util';
 import type {
   AgentKind,
@@ -78,9 +79,6 @@ export function emptyClaudeRuntime(
 export function emptyCodexRuntime(
   models: ProviderRuntimeModelConfig[] = [],
 ): CustomProviderRuntimeConfig {
-  // Real Codex turns send ~400KB Responses payloads. Ollama's native
-  // /v1/responses can sit silent past the proxy's 10-minute socket timeout.
-  // Chat Completions via the existing local bridge streams first tokens sooner.
   return { baseUrl: OLLAMA_OPENAI_BASE_URL, wireProtocol: 'openai-chat', models };
 }
 
@@ -97,7 +95,6 @@ export function buildEmptyManagedOllamaProvider(): CustomProviderConfig {
   };
 }
 
-/** Keep the repository identity and quantization visible without the HF transport prefix. */
 function localModelDisplayName(name: string, savedName?: string, nameExplicit?: boolean): string {
   if (savedName !== undefined && (nameExplicit || (savedName && savedName !== name))) {
     return savedName;
@@ -113,11 +110,24 @@ function localModelDisplayName(name: string, savedName?: string, nameExplicit?: 
 export function toPlainRuntimeModel(
   name: string,
   contextLength?: number,
+  thinking?: OllamaThinking,
 ): ProviderRuntimeModelConfig {
+  const levels = thinking?.kind === 'levels' ? thinking : undefined;
   return {
     id: name,
     name: localModelDisplayName(name),
-    reasoning: false,
+    reasoning: !!levels || thinking?.kind === 'toggle',
+    ...(levels && {
+      reasoningEfforts: levels.efforts,
+      ...(levels.defaultEffort && { reasoningDefaultEffort: levels.defaultEffort }),
+    }),
+    ...(thinking?.kind === 'toggle' && {
+      thinkingToggle: true,
+      discoveredMetadata: { supportsReasoning: true, reasoningOffEffort: 'none' as const },
+    }),
+    ...(thinking?.kind === 'unsupported' && {
+      discoveredMetadata: { supportsReasoning: false, efforts: [] },
+    }),
     ...(contextLength && contextLength > 0 ? { contextWindow: contextLength } : {}),
   };
 }
@@ -152,6 +162,7 @@ function toAgentModel(
     ...(named.nameExplicit !== undefined ? { nameExplicit: named.nameExplicit } : {}),
     ...(named.contextWindow ? { contextWindow: named.contextWindow } : {}),
     ...(named.supportsImageInput ? { supportsImageInput: true } : {}),
+    ...(named.discoveredMetadata && { discoveredMetadata: named.discoveredMetadata }),
     ...(named.reasoning
       ? {
           reasoning: true,
@@ -164,8 +175,6 @@ function toAgentModel(
   };
 }
 
-/** Old imports saved the execution ID as the name. Repair only that fallback,
- * without probing Ollama or changing saved capabilities and agent membership. */
 function restoreManagedModelNames(provider: CustomProviderConfig): CustomProviderConfig {
   let next = provider;
   for (const agent of ['pi', 'claude-code', 'codex'] as const) {
@@ -211,15 +220,12 @@ export function migrateManagedOllamaProvider(
     ...existing,
     runtimes: {
       pi: emptyPiRuntime(piModels),
-      // Migration has no capability evidence. Imports populate coding runtimes
-      // only after probing each model; offline legacy models remain Pi-only.
       'claude-code': emptyClaudeRuntime(),
       codex: emptyCodexRuntime(),
     },
   };
 }
 
-/** Catalog 加载前调用：离线也补齐旧名称，并把旧 Responses 行迁成 Chat 桥。 */
 export async function migrateManagedOllamaOnCatalogLoad(
   stillCurrent: () => boolean = () => true,
 ): Promise<boolean> {
@@ -238,7 +244,6 @@ export async function migrateManagedOllamaOnCatalogLoad(
   });
 }
 
-/** 把 Pi 已有模型补到 CC / Codex。legacy 会先迁成三 runtime。返回是否写过库。 */
 export async function syncManagedOllamaAgentProjections(
   agents: readonly ManagedOllamaAgent[] = ['pi', 'claude-code', 'codex'],
   opts?: ManagedOllamaWriteOpts,

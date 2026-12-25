@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import type { MakerVendor } from '@/lib/ccAgent.types';
 import type { NewMakerDraft, VendorPrefs } from '@/state/newMakerDraft';
+import type { ModelGroupSelection } from '../../../shared/modelGroups';
 import { NEW_MAKER_DRAFT_KEY } from './newMakerDraftKeys';
 
 export interface AlternateDraftModel {
@@ -10,26 +11,25 @@ export interface AlternateDraftModel {
   prefs: Pick<VendorPrefs, 'model' | 'providerId' | 'effort'>;
   fast: boolean | 'ultrafast';
   favoriteUid: string | null;
+  recentScope?: 'effort-only';
   agentDevice?: { deviceId: string; name: string } | null;
+  modelGroup?: ModelGroupSelection | null;
 }
 
-/**
- * Overlay a one-task built-in model override onto the saved draft without mutating it.
- * Clear alternate routing modes (plugin model, model group, plugin engine) for this task
- * so stale saved choices cannot hijack or block submission of the selected built-in model.
- */
 export function applyAlternateDraftModel(
   savedDraft: NewMakerDraft,
   alternate: AlternateDraftModel | null,
 ): NewMakerDraft {
   if (!alternate) return savedDraft;
+  const attachedGroup = alternate.modelGroup ?? null;
   return {
     ...savedDraft,
     vendor: alternate.vendor,
     agentDeviceId: alternate.agentDevice?.deviceId ?? null,
     agentDeviceName: alternate.agentDevice?.name ?? null,
     pluginModel: null,
-    modelGroup: null,
+    modelGroup: attachedGroup,
+    sourcePinned: !attachedGroup,
     pluginEngine: null,
     lastByVendor: {
       ...savedDraft.lastByVendor,
@@ -38,12 +38,180 @@ export function applyAlternateDraftModel(
   };
 }
 
-// One window's unfinished drafts survive page navigation, without changing saved defaults.
+export type DraftModelRouteSource =
+  | 'saved-default'
+  | 'calibrated'
+  | 'alternate'
+  | 'model-group'
+  | 'plugin-model'
+  | 'plugin-engine'
+  | 'workdir-memory';
+
+export interface DraftModelRouteProvenanceInput {
+  savedVendor: MakerVendor;
+  savedModel: string;
+  savedProviderId: string | null;
+  effectiveVendor: MakerVendor;
+  effectiveModel: string;
+  effectiveProviderId: string | null;
+  effectiveAgentDeviceId: string | null;
+  hasLocalAlternate: boolean;
+  inheritedRemoteAlternate: boolean;
+  hasActiveModelGroup: boolean;
+  hasActivePluginModel: boolean;
+  hasActivePluginEngine: boolean;
+  hasActiveRestoredWorkdir: boolean;
+  usedDeviceCatalogCalibration: boolean;
+}
+
+export interface DraftModelRouteProvenance {
+  routeSource: DraftModelRouteSource;
+  savedVendor: MakerVendor;
+  savedModel: string;
+  savedProviderId: string | null;
+  effectiveVendor: MakerVendor;
+  effectiveModel: string;
+  effectiveProviderId: string | null;
+  agentDeviceId: string | null;
+  inheritedRemoteAlternate: boolean;
+  deviceCatalogCalibrated: boolean;
+  defaultRouteSubstituted: boolean;
+}
+
+export function buildRecoveredRemoteAlternateLogFields(args: {
+  savedVendor: MakerVendor;
+  savedModel: string;
+  savedProviderId: string | null;
+  releasedAlternate: AlternateDraftModel;
+  inheritedRemoteAlternate: boolean;
+}): Record<string, unknown> {
+  return {
+    savedVendor: args.savedVendor,
+    savedModel: args.savedModel,
+    savedProviderId: args.savedProviderId,
+    releasedVendor: args.releasedAlternate.vendor,
+    releasedModel: args.releasedAlternate.prefs.model,
+    releasedProviderId: args.releasedAlternate.prefs.providerId ?? null,
+    releasedAgentDeviceId: args.releasedAlternate.agentDevice?.deviceId ?? null,
+    inheritedRemoteAlternate: args.inheritedRemoteAlternate,
+  };
+}
+
+export function shouldReleaseRemoteAlternateForRecoveredDefault(args: {
+  hasRemoteAlternate: boolean;
+  inheritedRemoteAlternate: boolean;
+  isLocalTaskTarget: boolean;
+  canCheckSavedLocalDefault: boolean;
+  savedDefaultIssue: 'loading' | 'checkFailed' | 'engine' | 'source' | 'model' | null;
+  localEnginesLoaded: boolean;
+  localProvidersLoading: boolean;
+  localProvidersLoadFailed: boolean;
+}): boolean {
+  if (
+    !args.hasRemoteAlternate ||
+    !args.inheritedRemoteAlternate ||
+    !args.isLocalTaskTarget ||
+    !args.canCheckSavedLocalDefault
+  ) {
+    return false;
+  }
+  if (!args.localEnginesLoaded || args.localProvidersLoading || args.localProvidersLoadFailed) return false;
+  return args.savedDefaultIssue === null;
+}
+
+export function resolveDraftModelRouteProvenance(
+  input: DraftModelRouteProvenanceInput,
+): DraftModelRouteProvenance {
+  const tupleChanged =
+    input.effectiveModel !== '' &&
+    (input.effectiveVendor !== input.savedVendor ||
+      input.effectiveModel !== input.savedModel ||
+      (input.savedProviderId !== null && input.effectiveProviderId !== input.savedProviderId));
+  let routeSource: DraftModelRouteSource;
+  if (input.hasActivePluginEngine) routeSource = 'plugin-engine';
+  else if (input.hasActivePluginModel) routeSource = 'plugin-model';
+  else if (input.hasActiveModelGroup && !input.hasLocalAlternate) routeSource = 'model-group';
+  else if (input.hasLocalAlternate) routeSource = 'alternate';
+  else if (input.hasActiveRestoredWorkdir) routeSource = 'workdir-memory';
+  else if (tupleChanged) {
+    routeSource = 'calibrated';
+  } else {
+    routeSource = 'saved-default';
+  }
+  const defaultRouteSubstituted =
+    routeSource === 'alternate'
+      ? input.effectiveModel !== '' && (tupleChanged || input.effectiveAgentDeviceId !== null)
+      : routeSource === 'calibrated' || (routeSource === 'workdir-memory' && tupleChanged);
+  return {
+    routeSource,
+    savedVendor: input.savedVendor,
+    savedModel: input.savedModel,
+    savedProviderId: input.savedProviderId,
+    effectiveVendor: input.effectiveVendor,
+    effectiveModel: input.effectiveModel,
+    effectiveProviderId: input.effectiveProviderId,
+    agentDeviceId: input.effectiveAgentDeviceId,
+    inheritedRemoteAlternate: input.hasLocalAlternate && input.inheritedRemoteAlternate,
+    deviceCatalogCalibrated: input.usedDeviceCatalogCalibration,
+    defaultRouteSubstituted,
+  };
+}
+
+export function resolveDraftModelRouteProvenanceForSavedDraft(args: {
+  savedDraft: Pick<NewMakerDraft, 'vendor' | 'agentDeviceId' | 'remoteModelChoice'>;
+  savedDraftPrefs: Pick<VendorPrefs, 'model' | 'providerId'>;
+  localAlternate: AlternateDraftModel | null;
+  effectiveVendor: MakerVendor;
+  effectiveModel: string;
+  effectiveProviderId: string | null;
+  effectiveAgentDeviceId: string | null;
+  inheritedRemoteAlternate: boolean;
+  hasActiveModelGroup: boolean;
+  hasActivePluginModel: boolean;
+  hasActivePluginEngine: boolean;
+  hasActiveRestoredWorkdir: boolean;
+  usedDeviceCatalogCalibration: boolean;
+}): DraftModelRouteProvenance {
+  const savedDefaultChoice =
+    !args.localAlternate &&
+    args.savedDraft.remoteModelChoice &&
+    args.savedDraft.agentDeviceId === args.savedDraft.remoteModelChoice.deviceId
+      ? args.savedDraft.remoteModelChoice
+      : null;
+  return resolveDraftModelRouteProvenance({
+    savedVendor: savedDefaultChoice?.vendor ?? args.savedDraft.vendor,
+    savedModel: savedDefaultChoice?.model ?? args.savedDraftPrefs.model,
+    savedProviderId: savedDefaultChoice?.providerId ?? args.savedDraftPrefs.providerId ?? null,
+    effectiveVendor: args.effectiveVendor,
+    effectiveModel: args.effectiveModel,
+    effectiveProviderId: args.effectiveProviderId,
+    effectiveAgentDeviceId: args.effectiveAgentDeviceId,
+    hasLocalAlternate: Boolean(args.localAlternate),
+    inheritedRemoteAlternate: args.inheritedRemoteAlternate,
+    hasActiveModelGroup: args.hasActiveModelGroup,
+    hasActivePluginModel: args.hasActivePluginModel,
+    hasActivePluginEngine: args.hasActivePluginEngine,
+    hasActiveRestoredWorkdir: args.hasActiveRestoredWorkdir,
+    usedDeviceCatalogCalibration: args.usedDeviceCatalogCalibration,
+  });
+}
+
 const drafts = new Map<string, AlternateDraftModel>();
-// 保存的默认暂时用不了时选的另一台电脑 / 分享来的模型(2026-11-26 用户裁决)：与正常选远程模型
-// 一样在本次运行内沿用到之后的新建任务，保存的默认不变，重启后不恢复。发送完成、另起新建只清掉
-// 这份草稿自己的那一条；用户明确改选别的模型时由 forgetRemoteAlternateDraftModel 清掉。
 let lastRemoteAlternate: AlternateDraftModel | null = null;
+
+export function isInheritedRemoteAlternate(
+  key: string,
+  ownerGeneration: number,
+  isLocalDraft: boolean,
+): boolean {
+  const value = drafts.get(key);
+  if (value?.ownerGeneration === ownerGeneration) return false;
+  return (
+    isLocalDraft &&
+    key === NEW_MAKER_DRAFT_KEY &&
+    lastRemoteAlternate?.ownerGeneration === ownerGeneration
+  );
+}
 
 export function alternateDraftModelFor(key: string, ownerGeneration: number, isLocalDraft: boolean): AlternateDraftModel | null {
   const value = drafts.get(key);
@@ -51,7 +219,12 @@ export function alternateDraftModelFor(key: string, ownerGeneration: number, isL
   return isLocalDraft && key === NEW_MAKER_DRAFT_KEY && lastRemoteAlternate?.ownerGeneration === ownerGeneration
     ? lastRemoteAlternate : null;
 }
-export function setAlternateDraftModel(key: string, value: AlternateDraftModel | null, isLocalDraft: boolean): void {
+export function setAlternateDraftModel(
+  key: string,
+  value: AlternateDraftModel | null,
+  isLocalDraft: boolean,
+  options?: { forgetRemote?: boolean },
+): void {
   if (value) {
     drafts.set(key, value);
     if (isLocalDraft && key === NEW_MAKER_DRAFT_KEY) {
@@ -59,18 +232,48 @@ export function setAlternateDraftModel(key: string, value: AlternateDraftModel |
     }
   } else {
     drafts.delete(key);
+    if (options?.forgetRemote) {
+      forgetRemoteAlternateDraftModel(key, isLocalDraft);
+    }
   }
 }
-/** 用户明确改选了别的模型(插件模型 / 插件引擎 / 模型组 / 正常模型)：之后的新建不再沿用远程替代。 */
 export function forgetRemoteAlternateDraftModel(key: string, isLocalDraft: boolean): void {
   if (isLocalDraft && key === NEW_MAKER_DRAFT_KEY) lastRemoteAlternate = null;
 }
+export function attachAlternateDraftModelGroup(
+  key: string,
+  ownerGeneration: number,
+  selection: ModelGroupSelection,
+  isLocalDraft: boolean,
+): AlternateDraftModel | null {
+  const current = alternateDraftModelFor(key, ownerGeneration, isLocalDraft);
+  if (!current || current.ownerGeneration !== ownerGeneration) return null;
+  const next: AlternateDraftModel = { ...current, modelGroup: selection };
+  setAlternateDraftModel(key, next, isLocalDraft);
+  return next;
+}
 export function useAlternateDraftModel(key: string, ownerGeneration: number, isLocalDraft: boolean) {
-  const [value, setValue] = useState(() => alternateDraftModelFor(key, ownerGeneration, isLocalDraft));
-  const set = useCallback((next: AlternateDraftModel | null) => {
-    setAlternateDraftModel(key, next, isLocalDraft);
-    setValue(next);
-  }, [key, isLocalDraft]);
+  const [state, setState] = useState<{
+    value: AlternateDraftModel | null;
+    inherited: boolean;
+  }>(() => ({
+    value: alternateDraftModelFor(key, ownerGeneration, isLocalDraft),
+    inherited: isInheritedRemoteAlternate(key, ownerGeneration, isLocalDraft),
+  }));
+  const set = useCallback(
+    (next: AlternateDraftModel | null, options?: { forgetRemote?: boolean }) => {
+      setAlternateDraftModel(key, next, isLocalDraft, options);
+      setState({ value: next, inherited: false });
+    },
+    [key, isLocalDraft],
+  );
+  const attachModelGroup = useCallback((selection: ModelGroupSelection): boolean => {
+    const next = attachAlternateDraftModelGroup(key, ownerGeneration, selection, isLocalDraft);
+    if (!next) return false;
+    setState({ value: next, inherited: false });
+    return true;
+  }, [key, ownerGeneration, isLocalDraft]);
   const forget = useCallback(() => forgetRemoteAlternateDraftModel(key, isLocalDraft), [key, isLocalDraft]);
-  return [value?.ownerGeneration === ownerGeneration ? value : null, set, forget] as const;
+  const active = state.value?.ownerGeneration === ownerGeneration ? state.value : null;
+  return [active, set, forget, attachModelGroup, active !== null && state.inherited] as const;
 }

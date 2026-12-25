@@ -1,15 +1,6 @@
-/**
- * Process-wide built-in provider model refresh coordination.
- *
- * Automatic hints are intentionally cheap for callers: Main filters disconnected
- * providers, applies a per-provider cooldown, joins in-flight work, and swallows
- * source failures after logging. Manual refresh bypasses only the cooldown; it
- * still joins an existing request so two windows cannot refresh the same source
- * concurrently.
- */
-
 import type { ProviderView } from '@cindy/model-providers';
 
+import { isIpcError } from '../../shared/ipc-errors.js';
 import {
   BUILTIN_REFRESHABLE_PROVIDER_IDS,
   isBuiltinRefreshableProviderId,
@@ -24,24 +15,39 @@ import { refreshModelsWithCatalog } from './provider-model-refresh.js';
 export const PROVIDER_MODEL_AUTO_REFRESH_COOLDOWN_MS = 30 * 60_000;
 export const PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS = 5 * 60_000;
 export const PROVIDER_MODEL_FOREGROUND_BACKGROUND_THRESHOLD_MS = 15 * 60_000;
+export const PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS = 4 * 60 * 60_000;
+export const PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_JITTER_MS = 30 * 60_000;
+
+export type CatalogRefreshOutcome = void | { changed: boolean };
+
+export interface BackgroundCatalogCheckOutcome {
+  checked: boolean;
+  changed: boolean;
+  nextDelayMs: number;
+}
 
 export interface ProviderModelAutoRefreshDeps {
   listProviders(options: { allowSideEffects: true }): Promise<ProviderView[]>;
   refreshProvider(providerId: BuiltinRefreshableProviderId): Promise<void>;
-  /** Refresh the shared public Catalog independently of any provider connection state. */
-  refreshCatalog?: () => Promise<void>;
+  refreshStandaloneCodex?(providerId: string, assertCurrent: () => void): Promise<boolean>;
+  refreshCatalog?: () => Promise<CatalogRefreshOutcome>;
   getScopeKey?: () => string | number;
   now(): number;
   log: Pick<Logger, 'debug' | 'warn'>;
 }
 
+export type ProviderModelRefreshExecution = Pick<ProviderModelAutoRefreshDeps,
+  'listProviders' | 'refreshProvider' | 'refreshStandaloneCodex' | 'refreshCatalog'> & { assertCurrent(): void; assertStandaloneCurrent?(): void };
+
 export interface ProviderModelRefreshCoordinator {
   requestAutoRefresh(
     trigger: ProviderModelAutoRefreshTrigger,
     providerIds?: readonly BuiltinRefreshableProviderId[],
+    execution?: ProviderModelRefreshExecution,
   ): Promise<void>;
-  refreshManually(providerId: BuiltinRefreshableProviderId): Promise<void>;
-  resetCooldowns(providerId?: BuiltinRefreshableProviderId): void;
+  checkCatalogInBackground(minIntervalMs?: number): Promise<BackgroundCatalogCheckOutcome>;
+  refreshManually(providerId: BuiltinRefreshableProviderId, execution?: ProviderModelRefreshExecution): Promise<void>;
+  resetCooldowns(providerId?: string): void;
 }
 
 export function createProviderModelRefreshCoordinator(
@@ -50,21 +56,21 @@ export function createProviderModelRefreshCoordinator(
   failureCooldownMs = PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS,
 ): ProviderModelRefreshCoordinator {
   const inFlight = new Map<
-    BuiltinRefreshableProviderId,
+    string,
     {
       promise: Promise<void>;
       scopeGeneration: number;
       providerGeneration: number;
-      /** 这次在途请求是否无视冷却(见 refresh 里 forced-follow-up 分支的理由)。 */
       forced: boolean;
+      retryFailed: boolean;
+      retired(): boolean;
     }
   >();
-  /** 排在非强制在途请求之后的强制补跑链(按 provider 去重,见 refresh)。 */
-  const forcedFollowUp = new Map<BuiltinRefreshableProviderId, Promise<void>>();
-  const lastAttemptAt = new Map<BuiltinRefreshableProviderId, number>();
-  const lastFailureAt = new Map<BuiltinRefreshableProviderId, number>();
-  const providerGenerations = new Map<BuiltinRefreshableProviderId, number>();
-  let catalogInflight: { promise: Promise<void>; scopeGeneration: number } | null = null;
+  const forcedFollowUp = new Map<string, Promise<void>>();
+  const lastAttemptAt = new Map<string, number>();
+  const lastFailureAt = new Map<string, number>();
+  const providerGenerations = new Map<string, number>();
+  let catalogInflight: { promise: Promise<boolean>; scopeGeneration: number } | null = null;
   let catalogLastAttemptAt: number | undefined;
   let catalogLastFailureAt: number | undefined;
   let catalogStartupGraceUntil: number | undefined;
@@ -79,8 +85,6 @@ export function createProviderModelRefreshCoordinator(
     lastAttemptAt.clear();
     lastFailureAt.clear();
     inFlight.clear();
-    // 补跑链跟着在途请求一起作废:它排在**上一个 scope** 的那次请求之后,把新 scope 的
-    // 强制请求 join 进去等于让它等一件与自己无关的事。
     forcedFollowUp.clear();
     providerGenerations.clear();
     catalogInflight = null;
@@ -90,7 +94,7 @@ export function createProviderModelRefreshCoordinator(
     deps.log.debug('provider model auto-refresh scope changed', { scopeGeneration });
   }
 
-  function resetCooldowns(providerId?: BuiltinRefreshableProviderId): void {
+  function resetCooldowns(providerId?: string): void {
     if (providerId) {
       lastAttemptAt.delete(providerId);
       lastFailureAt.delete(providerId);
@@ -111,22 +115,23 @@ export function createProviderModelRefreshCoordinator(
 
   async function refreshCatalogAutomatically(
     trigger: ProviderModelAutoRefreshTrigger,
-  ): Promise<void> {
-    if (!deps.refreshCatalog) return;
+    execution?: ProviderModelRefreshExecution,
+  ): Promise<boolean> {
+    const catalog = (execution ?? deps).refreshCatalog?.bind(execution ?? deps);
+    if (!catalog) return false;
     syncScope();
-    // splash 已经 await ensureActiveCatalogLoaded；startup 不重复请求。加载器对 bundled
-    // 兜底同样返回成功，故这里不能武断地压 30 分钟——只给 5 分钟启动宽限，服务器刚
-    // 恢复时不必等半小时；首次后续成功再进入正常 30 分钟冷却。
     if (trigger === 'startup') {
       catalogStartupGraceUntil =
         deps.now() + PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS;
-      return;
+      return false;
+    }
+    if (trigger === 'catalog-updated') {
+      return false;
     }
     if (catalogInflight?.scopeGeneration === scopeGeneration) {
       return catalogInflight.promise;
     }
     const now = deps.now();
-    // Network recovery: the startup load may have fallen back to a saved copy while offline.
     const retryFailed = isFailureRetryProviderModelAutoRefreshTrigger(trigger);
     if (catalogStartupGraceUntil !== undefined) {
       if (now < catalogStartupGraceUntil && !retryFailed) {
@@ -134,7 +139,7 @@ export function createProviderModelRefreshCoordinator(
           trigger,
           remainingMs: catalogStartupGraceUntil - now,
         });
-        return;
+        return false;
       }
       catalogStartupGraceUntil = undefined;
     }
@@ -152,16 +157,17 @@ export function createProviderModelRefreshCoordinator(
         cooldown: catalogLastFailureAt === undefined ? 'normal' : 'failure-retry',
         remainingMs: cooldownMs - (now - cooldownStartedAt),
       });
-      return;
+      return false;
     }
 
     const generation = scopeGeneration;
     catalogLastAttemptAt = now;
     const flight = Promise.resolve()
-      .then(() => deps.refreshCatalog!())
+      .then(() => { execution?.assertCurrent(); return catalog(); })
       .then(
-        () => {
+        (outcome) => {
           if (scopeGeneration === generation) catalogLastFailureAt = undefined;
+          return outcome?.changed === true;
         },
         (error: unknown) => {
           if (scopeGeneration === generation) catalogLastFailureAt = deps.now();
@@ -169,28 +175,104 @@ export function createProviderModelRefreshCoordinator(
             trigger,
             error: error instanceof Error ? error.message : String(error),
           });
+          return false;
         },
       )
       .finally(() => {
         if (catalogInflight?.promise === flight) catalogInflight = null;
       });
     catalogInflight = { promise: flight, scopeGeneration: generation };
-    await flight;
+    return flight;
   }
 
-  /**
-   * @param bypassJoin 跳过「合并到在途请求」这一步,直接发起新的一次刷新。只由下方
-   *   forced-follow-up 链内部使用(它已经等过那次在途请求),外部调用方一律不传 ——
-   *   传了就会绕过 in-flight 合并、可能并发起两个 codex app-server。
-   * @param retryFailed 只跳过失败冷却:上次失败的来源立刻重试,上次成功的仍服从正常冷却。
-   */
+  async function refreshConnectedProviders(
+    trigger: ProviderModelAutoRefreshTrigger,
+    providerIds?: readonly BuiltinRefreshableProviderId[],
+    catalogRefresh?: Promise<boolean>,
+    execution?: ProviderModelRefreshExecution,
+  ): Promise<void> {
+    const generation = scopeGeneration;
+    let providers: ProviderView[];
+    try {
+      providers = await (execution ?? deps).listProviders({ allowSideEffects: true });
+    } catch (err) {
+      deps.log.warn('provider model auto-refresh could not list providers', {
+        trigger,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      await catalogRefresh;
+      execution?.assertCurrent();
+      return;
+    }
+
+    const catalogChanged = catalogRefresh ? await catalogRefresh : false;
+    execution?.assertCurrent();
+    syncScope();
+    if (generation !== scopeGeneration) return;
+    const connectedIds = new Set<BuiltinRefreshableProviderId>();
+    const standaloneIds = new Set<string>();
+    for (const provider of providers) {
+      if (!provider.connected) continue;
+      const subscription = provider.subscriptionAccountPool ?? provider.subscriptionPool;
+      const refreshId = subscription ?? provider.id;
+      if (
+        (provider.source === 'builtin' || subscription === 'anthropic' || subscription === 'openai') &&
+        isBuiltinRefreshableProviderId(refreshId)
+      ) {
+        connectedIds.add(refreshId);
+      } else if (
+        (execution ?? deps).refreshStandaloneCodex && !providerIds && !subscription &&
+        provider.source === 'user' && provider.auth?.native === 'codex' && !isBuiltinRefreshableProviderId(provider.id)
+      ) {
+        standaloneIds.add(provider.id);
+      }
+    }
+
+    const ids: string[] = (providerIds ?? BUILTIN_REFRESHABLE_PROVIDER_IDS).filter((id) => connectedIds.has(id));
+    ids.push(...standaloneIds);
+    const force = isForcedProviderModelAutoRefreshTrigger(trigger) || catalogChanged;
+    const retryFailed = isFailureRetryProviderModelAutoRefreshTrigger(trigger);
+    const results = await Promise.allSettled(
+      ids.map((id) => refresh(id, force, false, retryFailed, execution)),
+    );
+    if (results.some(result => result.status === 'rejected')) execution?.assertCurrent();
+    results.forEach((result, index) => {
+      if (result.status === 'fulfilled') return;
+      deps.log.warn('provider model auto-refresh failed', {
+        trigger,
+        providerId: ids[index],
+        error:
+          result.reason instanceof Error
+            ? result.reason.message
+            : String(result.reason),
+      });
+    });
+  }
+
   function refresh(
-    providerId: BuiltinRefreshableProviderId,
+    providerId: string,
     force: boolean,
     bypassJoin = false,
     retryFailed = false,
+    execution?: ProviderModelRefreshExecution,
   ): Promise<void> {
+    execution?.assertCurrent();
     syncScope();
+    const generation = scopeGeneration;
+    const assertAdmitted = () => {
+      if (!isBuiltinRefreshableProviderId(providerId) && execution?.assertStandaloneCurrent) execution.assertStandaloneCurrent();
+      else execution?.assertCurrent();
+    };
+    const retired = () => {
+      if (isBuiltinRefreshableProviderId(providerId) || !execution) return false;
+      try { assertAdmitted(); return false; } catch { return true; }
+    };
+    const assertCurrent = () => {
+      assertAdmitted();
+      if (generation !== scopeGeneration || deps.getScopeKey?.() !== scopeKey) {
+        throw new Error('Account changed during model discovery');
+      }
+    };
     const providerGeneration = providerGenerations.get(providerId) ?? 0;
     const existing = inFlight.get(providerId);
     if (
@@ -198,24 +280,26 @@ export function createProviderModelRefreshCoordinator(
       existing?.scopeGeneration === scopeGeneration &&
       existing.providerGeneration === providerGeneration
     ) {
-      // 同语义(都不强制,或在途那次本来就是强制的)→ 合并,这是 in-flight 去重的本意。
-      if (!force || existing.forced) return existing.promise;
-      // 强制请求撞上**非强制**在途:不能就这么合并。那次在途可能正是启动早期发起的
-      // ——owner 绑定还没认领、网关凭证还没下发,它什么都发现不到 —— 合并进去等于这次
-      // 强制刷新从未发生,首启清单不全的问题原样保留到下一个触发时机(PR #1076 review)。
-      // 正确做法是排在它后面真跑一次:等它 settle(成败都算 settle),再发起新的一次。
+      if (!force || existing.forced) {
+        return existing.promise.catch(error => {
+          if (!existing.retired() || (providerGenerations.get(providerId) ?? 0) !== providerGeneration) throw error;
+          return refresh(providerId, force, false, retryFailed || existing.retryFailed, execution);
+        });
+      }
       const pendingFollowUp = forcedFollowUp.get(providerId);
       if (pendingFollowUp) return pendingFollowUp;
       const followUp = existing.promise
         .catch(() => undefined)
-        .then(() => refresh(providerId, true, true))
+        .then(() => {
+          assertCurrent();
+          return refresh(providerId, true, true, false, execution);
+        })
         .finally(() => {
           if (forcedFollowUp.get(providerId) === followUp) forcedFollowUp.delete(providerId);
         });
       forcedFollowUp.set(providerId, followUp);
       return followUp;
     }
-    const generation = scopeGeneration;
 
     const now = deps.now();
     const previousAttempt = lastAttemptAt.get(providerId);
@@ -238,7 +322,15 @@ export function createProviderModelRefreshCoordinator(
 
     lastAttemptAt.set(providerId, now);
     const flight = Promise.resolve()
-      .then(() => deps.refreshProvider(providerId))
+      .then(async () => {
+        assertCurrent();
+        if (isBuiltinRefreshableProviderId(providerId)) return (execution ?? deps).refreshProvider(providerId);
+        const source = execution ?? deps;
+        if (!source.refreshStandaloneCodex) throw new Error('Unsupported provider model refresh');
+        const applied = await source.refreshStandaloneCodex(providerId, assertCurrent);
+        assertCurrent();
+        if (!applied) throw new Error('Codex model discovery did not produce a current snapshot');
+      })
       .then(
         () => {
           if (
@@ -253,7 +345,8 @@ export function createProviderModelRefreshCoordinator(
             scopeGeneration === generation &&
             (providerGenerations.get(providerId) ?? 0) === providerGeneration
           ) {
-            lastFailureAt.set(providerId, deps.now());
+            if (retired()) lastAttemptAt.delete(providerId);
+            else lastFailureAt.set(providerId, deps.now());
           }
           throw error;
         },
@@ -266,96 +359,216 @@ export function createProviderModelRefreshCoordinator(
       scopeGeneration: generation,
       providerGeneration,
       forced: force,
+      retryFailed,
+      retired,
     });
     return flight;
   }
 
   return {
-    async requestAutoRefresh(trigger, providerIds): Promise<void> {
+    async requestAutoRefresh(trigger, providerIds, execution): Promise<void> {
       syncScope();
-      const catalogRefresh = refreshCatalogAutomatically(trigger);
-      let providers: ProviderView[];
-      try {
-        providers = await deps.listProviders({ allowSideEffects: true });
-      } catch (err) {
-        deps.log.warn('provider model auto-refresh could not list providers', {
-          trigger,
-          error: err instanceof Error ? err.message : String(err),
-        });
-        await catalogRefresh;
-        return;
-      }
-
-      // Provider discovery may use the public registry to fill context windows and effort
-      // defaults omitted by the provider response. Apply the catalog snapshot first so a
-      // concurrent discovery cannot permanently derive capabilities from the previous one.
-      await catalogRefresh;
-      syncScope();
-      const connectedIds = new Set<BuiltinRefreshableProviderId>();
-      for (const provider of providers) {
-        const subscription = provider.subscriptionAccountPool ?? provider.subscriptionPool;
-        const refreshId = subscription ?? provider.id;
-        if (
-          (provider.source === 'builtin' || subscription === 'anthropic' || subscription === 'openai') &&
-          provider.connected &&
-          isBuiltinRefreshableProviderId(refreshId)
-        ) {
-          connectedIds.add(refreshId);
-        }
-      }
-
-      const requestedIds = providerIds ?? BUILTIN_REFRESHABLE_PROVIDER_IDS;
-      // Public Catalog refreshes metadata; each connected account still refreshes its own
-      // authoritative membership independently, including xAI `/user` → `/models`.
-      const ids = requestedIds.filter((id) => connectedIds.has(id));
-      // 启动期无视冷却（见 `'startup'` trigger 注释）；in-flight 合并仍生效，所以并发的
-      // 启动触发与手动刷新不会各起一次 codex app-server。
-      const force = isForcedProviderModelAutoRefreshTrigger(trigger);
-      const retryFailed = isFailureRetryProviderModelAutoRefreshTrigger(trigger);
-      const results = await Promise.allSettled(
-        ids.map((id) => refresh(id, force, false, retryFailed)),
-      );
-      results.forEach((result, index) => {
-        if (result.status === 'fulfilled') return;
-        deps.log.warn('provider model auto-refresh failed', {
-          trigger,
-          providerId: ids[index],
-          error:
-            result.reason instanceof Error
-              ? result.reason.message
-              : String(result.reason),
-        });
-      });
+      execution?.assertCurrent();
+      const catalogRefresh = refreshCatalogAutomatically(trigger, execution);
+      await refreshConnectedProviders(trigger, providerIds, catalogRefresh, execution);
     },
 
-    async refreshManually(providerId): Promise<void> {
-      // Subscription media declarations can change independently of chat discovery.
-      // Automatic refresh already loads the shared catalog before calling the provider hook.
-      if ((providerId === 'xai' || providerId === 'openai') && deps.refreshCatalog) {
+    async checkCatalogInBackground(
+      minIntervalMs = PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS,
+    ): Promise<BackgroundCatalogCheckOutcome> {
+      syncScope();
+      if (!deps.refreshCatalog) {
+        return { checked: false, changed: false, nextDelayMs: minIntervalMs };
+      }
+      if (catalogInflight?.scopeGeneration === scopeGeneration) {
+        return { checked: false, changed: false, nextDelayMs: minIntervalMs };
+      }
+      const now = deps.now();
+      if (
+        catalogLastAttemptAt !== undefined &&
+        now >= catalogLastAttemptAt &&
+        now - catalogLastAttemptAt < minIntervalMs
+      ) {
+        const remainingMs = minIntervalMs - (now - catalogLastAttemptAt);
+        deps.log.debug('background model catalog check skipped by recent refresh', {
+          remainingMs,
+        });
+        return { checked: false, changed: false, nextDelayMs: remainingMs };
+      }
+
+      const generation = scopeGeneration;
+      catalogLastAttemptAt = now;
+      let disabled = false;
+      const flight = Promise.resolve()
+        .then(() => deps.refreshCatalog!())
+        .then(
+          (outcome) => {
+            if (scopeGeneration === generation) catalogLastFailureAt = undefined;
+            return outcome?.changed === true;
+          },
+          (error: unknown) => {
+            if (isIpcError(error) && error.code === 'MODEL_CATALOG_FETCH_DISABLED') {
+              disabled = true;
+              deps.log.debug('background model catalog check skipped because fetch is disabled');
+              return false;
+            }
+            if (scopeGeneration === generation) catalogLastFailureAt = deps.now();
+            deps.log.warn('background model catalog check failed', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return false;
+          },
+        )
+        .finally(() => {
+          if (catalogInflight?.promise === flight) catalogInflight = null;
+        });
+      catalogInflight = { promise: flight, scopeGeneration: generation };
+      const changed = await flight;
+      if (disabled) {
+        return { checked: false, changed: false, nextDelayMs: minIntervalMs };
+      }
+      if (changed) {
+        syncScope();
+        if (scopeGeneration === generation) {
+          await refreshConnectedProviders('catalog-updated');
+        }
+      }
+      return { checked: true, changed, nextDelayMs: minIntervalMs };
+    },
+
+    async refreshManually(providerId, execution): Promise<void> {
+      execution?.assertCurrent();
+      const catalog = (execution ?? deps).refreshCatalog?.bind(execution ?? deps);
+      if ((providerId === 'xai' || providerId === 'openai') && catalog) {
         return refreshModelsWithCatalog({
-          refreshCatalog: deps.refreshCatalog,
-          refreshModels: () => refresh(providerId, true),
+          refreshCatalog: async () => {
+            syncScope();
+            const generation = scopeGeneration;
+            catalogLastAttemptAt = deps.now();
+            try {
+              execution?.assertCurrent();
+              const result = await catalog();
+              if (scopeGeneration === generation) catalogLastFailureAt = undefined;
+              return result;
+            } catch (error) {
+              if (scopeGeneration === generation) catalogLastFailureAt = deps.now();
+              throw error;
+            }
+          },
+          refreshModels: () => refresh(providerId, true, false, false, execution),
           getScopeKey: () => deps.getScopeKey?.(),
         });
       }
-      await refresh(providerId, true);
+      await refresh(providerId, true, false, false, execution);
     },
     resetCooldowns,
   };
 }
 
+export interface BackgroundCatalogCheckScheduler {
+  start(): void;
+  stop(): void;
+}
+
+export function createBackgroundCatalogCheckScheduler(deps: {
+  check(): Promise<BackgroundCatalogCheckOutcome>;
+  intervalMs?: number;
+  jitterMs?: number;
+  random?: () => number;
+  setTimer?: (callback: () => void, delayMs: number) => ReturnType<typeof setTimeout>;
+  clearTimer?: (handle: ReturnType<typeof setTimeout>) => void;
+  log?: Pick<Logger, 'warn'>;
+}): BackgroundCatalogCheckScheduler {
+  const intervalMs = deps.intervalMs ?? PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS;
+  const jitterMs = deps.jitterMs ?? PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_JITTER_MS;
+  const random = deps.random ?? Math.random;
+  const setTimer = deps.setTimer ?? ((cb, delay) => setTimeout(cb, delay));
+  const clearTimer = deps.clearTimer ?? ((handle) => clearTimeout(handle));
+  let running = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  function computeDelay(baseMs: number): number {
+    const floorMs = Math.min(intervalMs, PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS);
+    const clampedBase = Number.isFinite(baseMs) ? Math.max(floorMs, baseMs) : intervalMs;
+    const rawRandom = random();
+    const factor = Number.isFinite(rawRandom) ? Math.min(1, Math.max(0, rawRandom)) : 0;
+    return clampedBase + Math.floor(factor * Math.max(0, jitterMs));
+  }
+
+  function scheduleNext(baseMs: number): void {
+    if (!running) return;
+    if (timer) {
+      clearTimer(timer);
+      timer = null;
+    }
+    const handle = setTimer(() => {
+      timer = null;
+      if (!running) return;
+      void deps
+        .check()
+        .then(
+          (outcome) => {
+            if (running) scheduleNext(outcome.nextDelayMs);
+          },
+          (error: unknown) => {
+            deps.log?.warn('background model catalog check scheduler error', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+            if (running) scheduleNext(intervalMs);
+          },
+        );
+    }, computeDelay(baseMs));
+    handle.unref?.();
+    timer = handle;
+  }
+
+  return {
+    start(): void {
+      if (running) return;
+      running = true;
+      scheduleNext(intervalMs);
+    },
+    stop(): void {
+      running = false;
+      if (timer) {
+        clearTimer(timer);
+        timer = null;
+      }
+    },
+  };
+}
+
 let configuredCoordinator: ProviderModelRefreshCoordinator | null = null;
+let backgroundCatalogScheduler: BackgroundCatalogCheckScheduler | null = null;
 const log = createLogger('provider-model-auto-refresh');
 
 export function configureProviderModelAutoRefresh(
   deps: Omit<ProviderModelAutoRefreshDeps, 'now' | 'log'> &
     Partial<Pick<ProviderModelAutoRefreshDeps, 'now' | 'log'>>,
 ): void {
+  backgroundCatalogScheduler?.stop();
+  backgroundCatalogScheduler = null;
   configuredCoordinator = createProviderModelRefreshCoordinator({
     ...deps,
     now: deps.now ?? Date.now,
     log: deps.log ?? log,
   });
+}
+
+export function startProviderModelBackgroundCatalogChecks(): void {
+  if (!configuredCoordinator) return;
+  if (!backgroundCatalogScheduler) {
+    const coordinator = configuredCoordinator;
+    backgroundCatalogScheduler = createBackgroundCatalogCheckScheduler({
+      check: () => coordinator.checkCatalogInBackground(),
+      log,
+    });
+  }
+  backgroundCatalogScheduler.start();
+}
+
+export function stopProviderModelBackgroundCatalogChecks(): void {
+  backgroundCatalogScheduler?.stop();
 }
 
 export function resetProviderModelAutoRefreshCooldowns(
@@ -364,10 +577,6 @@ export function resetProviderModelAutoRefreshCooldowns(
   configuredCoordinator?.resetCooldowns(providerId);
 }
 
-/**
- * Safe during early bootstrap: focus events can arrive before Maker IPC has
- * configured provider services, in which case the hint is simply ignored.
- */
 export async function requestProviderModelAutoRefresh(
   trigger: ProviderModelAutoRefreshTrigger,
   providerIds?: readonly BuiltinRefreshableProviderId[],
@@ -388,10 +597,6 @@ export interface AppFocusAutoRefreshTracker {
   sync(appFocused: boolean): void;
 }
 
-/**
- * Converts global app-focus transitions into a single foreground refresh hint.
- * The first observation establishes state and never refreshes.
- */
 export function createAppFocusAutoRefreshTracker(deps: {
   now(): number;
   onMeaningfulForeground(): void;

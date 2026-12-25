@@ -2,16 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { imageParameterSchema, normalizeImageParameters } from '../imageParameters.js';
 
 describe('image options use the selected channel and model', () => {
-  // #8673 / unit: native options must survive the production normalizer used
-  // at each dispatch boundary. The old tests only cover convenience fields.
   it.each(['openai', 'gemini', 'xai'] as const)('preserves unenumerated %s native options', (protocol) => {
     const nativeParameters = { seed: 0, future_option: { enabled: false, values: ['native', 1] } };
     expect(normalizeImageParameters(protocol, 'account/future-image', { nativeParameters })).toEqual({ nativeParameters });
     expect(() => normalizeImageParameters(undefined, 'legacy-image', { nativeParameters })).toThrow('not supported');
   });
 
-  // The current media result contract delivers one final image. Opening body
-  // options must not pay for a stream/batch and then silently lose its results.
   it.each([
     ['openai', { n: 2 }],
     ['openai', { stream: true }],

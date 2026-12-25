@@ -1,7 +1,3 @@
-/**
- * importSharedCodexThread / removeSharedCodexThread:
- * 用 temp desktop codex home + 真 state sqlite 验证落位、列交集容忍、回滚清理。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
@@ -30,7 +26,6 @@ let rootDir = '';
 let codexHome = '';
 let stateDbPath = '';
 
-/** 直接查 state DB 断言 thread 行存在与否(原 hasDesktopCodexThread 已随生产调用方清零而删除)。 */
 function desktopThreadExists(threadId: string): boolean {
   const db = new Database(stateDbPath, { readonly: true });
   try {
@@ -80,7 +75,6 @@ describe('importSharedCodexThread', () => {
         source: 'desktop',
         created_at: '2026-01-01T00:00:00Z',
         updated_at: '2026-01-02T00:00:00Z',
-        // 目标表没有的列:必须被列交集丢弃而不是报错
         future_column: 'ignored',
       },
     ],
@@ -192,7 +186,7 @@ describe('importSharedCodexThread', () => {
       threadId: evilThreadId,
       stateRows: { threads: [], threadDynamicTools: [], threadSpawnEdges: [] },
       rolloutBuffer: Buffer.from('{}\n'),
-      rolloutFilename: null, // 触发 threadId 兜底分支
+      rolloutFilename: null,
       newCwd: '/new/proj',
       title: 't',
       updatedAt: Date.now(),
@@ -214,9 +208,6 @@ describe('importSharedCodexThread', () => {
     expect(first.rolloutWritten).toBe(true);
     expect(first.stateWritten).toBe(true);
 
-    // 同一分享包重导(Maker 会话已删但盘上残留),且用户换了 workingDir:
-    // 文件不覆盖、child 表不重插,但 threads 行的 cwd / rollout_path 要刷新
-    // (codex resume 读 state DB,不刷新会跑回旧目录——review bot P2)
     const second = await importSharedCodexThread({
       threadId: THREAD_ID,
       stateRows: stateRows(),
@@ -228,7 +219,7 @@ describe('importSharedCodexThread', () => {
     });
     expect(second.rolloutPath).toBe(first.rolloutPath);
     expect(second.rolloutWritten).toBe(false);
-    expect(second.stateWritten).toBe(false); // 无新插入行
+    expect(second.stateWritten).toBe(false);
     expect(second.previousState).toMatchObject({
       dbPath: stateDbPath,
       values: {
@@ -236,8 +227,8 @@ describe('importSharedCodexThread', () => {
         rollout_path: first.rolloutPath,
       },
     });
-    expect(second.statePresent).toBe(true); // 行仍在,不该触发降档提示
-    expect(fs.readFileSync(second.rolloutPath!, 'utf-8')).toBe('{"v":1}\n'); // 未被覆盖
+    expect(second.statePresent).toBe(true);
+    expect(fs.readFileSync(second.rolloutPath!, 'utf-8')).toBe('{"v":1}\n');
 
     const db = new Database(stateDbPath, { readonly: true });
     const row = db.prepare('SELECT cwd, rollout_path FROM threads WHERE id = ?').get(THREAD_ID) as {
@@ -246,11 +237,10 @@ describe('importSharedCodexThread', () => {
     };
     const toolCount = db.prepare('SELECT COUNT(*) AS n FROM thread_dynamic_tools WHERE thread_id = ?').get(THREAD_ID) as { n: number };
     db.close();
-    expect(row.cwd).toBe('/new/proj-relocated'); // 可变字段已刷新
+    expect(row.cwd).toBe('/new/proj-relocated');
     expect(row.rollout_path).toBe(second.rolloutPath);
-    expect(toolCount.n).toBe(1); // child 表未翻倍
+    expect(toolCount.n).toBe(1);
 
-    // 第二次导入失败回滚:不得误删第一次落下的文件/state 行，并恢复更新前的可变字段。
     await removeSharedCodexThread(THREAD_ID, second);
     expect(fs.existsSync(first.rolloutPath!)).toBe(true);
     expect(desktopThreadExists(THREAD_ID)).toBe(true);

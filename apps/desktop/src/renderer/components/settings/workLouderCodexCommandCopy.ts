@@ -1,18 +1,7 @@
-/**
- * Localized names and descriptions for the commands a Codex Micro key can fire.
- *
- * The board itself carries no lettering, so this copy is the only place a user
- * finds out what a key does — it feeds the hover tooltip on the layout as well
- * as the action pickers.
- */
 import type { TFunction } from 'i18next';
 
 const COMMAND_COPY_PREFIX = 'settings.shortcuts.workLouderCodex.commands';
 
-/**
- * Falls back to the command id split into words. Only reachable if a command
- * ships without copy, which the i18n gate would normally catch first.
- */
 function humanizeCommandId(commandId: string): string {
   return commandId
     .split('.')

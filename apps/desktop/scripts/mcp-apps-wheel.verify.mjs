@@ -1,10 +1,3 @@
-/**
- * U10 regression, explicit Electron tier (§3.2): a 3000px App with no inner
- * overflow must pass real wheel input to chat; a 6000px App scrolls inside, then
- * chains to chat at its boundary. jsdom cannot exercise Chromium/OOPIF scrolling.
- * --compare REF uses that clean Git tree's production source/styles, not dirty
- * worktree versions; fixture and installed dependencies are held constant.
- */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -17,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { _electron } from 'playwright-core';
 import { build } from 'esbuild';
 import { buildPage, root, desktop } from './ui-page/build.mjs';
-import { pageResponse } from './ui-page/run.mjs';
+import { origin, pageResponse } from './ui-page/run.mjs';
 
 const ref = process.argv.includes('--compare')
   ? process.argv[process.argv.indexOf('--compare') + 1]
@@ -87,7 +80,7 @@ const bundle = await buildPage(
   overlay,
 );
 const server = http.createServer((req, res) => {
-  const result = pageResponse('http://cindy-ui.test' + req.url, bundle, {
+  const result = pageResponse(origin + req.url, bundle, {
     case: 'default',
     theme: 'light',
     locale: 'zh-CN',

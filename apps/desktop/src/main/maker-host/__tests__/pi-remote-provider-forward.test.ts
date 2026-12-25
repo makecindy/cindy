@@ -3,9 +3,6 @@ import type { RemoteForward } from '@cindy/maker-remote-ssh';
 
 import { createPiRemoteProviderForwardLease, probePiRemoteProviderEndpoint } from '../pi-remote-provider-forward';
 
-// #9148: unit coverage for the production SSH probe boundary. Previously no probe
-// existed. Verify credential stripping, bounded/no-redirect execution and failure
-// semantics here; a separate local integration executes this command against HTTP.
 describe('Pi remote provider reachability', () => {
   it.each(['http://127.0.0.1:23425', 'http://127.0.0.2:23425', 'https://[::1]:23425', 'http://localhost:23425'])(
     'probes only the configured execution-host origin: %s', async (origin) => {

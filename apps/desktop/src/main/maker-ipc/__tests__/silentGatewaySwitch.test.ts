@@ -1,24 +1,10 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：createSilentGatewaySwitchForSend（register.ts 的发送前钩子）；任务是否切到
- *   目录指定的引擎、发送是否被拒、同一任务之后的发送是否还会再判定。
- * - Bug／规则依据：docs/dev-rules/protocol-compatibility/model-access-silent-switch.md；review 发现
- *   目录按数组引用比较导致内容不变的刷新中断发送、切换失败让该任务每次发送都失败、无需切换时
- *   仍因选择器变化拒绝发送；PR #13427 review 要求取消「每任务只判定一次」：任务忙或切换失败时
- *   消耗掉唯一一次机会，之后的发送永远不再切换；复审要求仍需切换但交接失败时停住本次发送，
- *   留给用户重试同一条输入，而不是让原引擎发出。
- * - 现有覆盖缺口：modelsSyncRefresh.test.ts 只覆盖目标解析 resolveSilentGatewaySwitchTarget，
- *   不覆盖发送前的判定、目录复核与失败回退。
- * - 最小失败输入：交接期间 setXdGatewayModels 以相同内容重写目录；performSessionAgentSwitch 抛错；
- *   无目标时等待期间出现待回答问题；首次发送时回合仍在进行。
- * - tier：unit（进程内 fake 依赖 + 真实 active-catalog 目录 setter）。
- * - 实测耗时：单文件墙钟约 1.6 秒（pnpm --filter desktop exec vitest run 本文件）。
- */
 import type { AgentKind } from '@cindy/maker-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  getActiveCatalog,
   getXdGatewayModelAccessSnapshot,
   markXdGatewayModelAccessUnknown,
+  setActiveCatalogChangedListener,
   setXdGatewayModels,
   type XdGatewayModelInfo,
 } from '../../maker-host/active-catalog.js';
@@ -56,7 +42,6 @@ function harness(options: {
       return { switched: true };
     }),
   );
-  // Like performSessionAgentSwitch, a completed switch persists the new engine on the task.
   const persistSwitch = async (params: Parameters<SilentGatewaySwitchDeps['switchAgent']>[0]) => {
     const result = await switchAgent(params);
     if (result.switched && !result.deferred) row.agentKind = params.targetAgentKind;
@@ -81,6 +66,7 @@ function harness(options: {
 }
 
 afterEach(() => {
+  setActiveCatalogChangedListener(null);
   setXdGatewayModels([], { authoritative: false });
 });
 
@@ -94,13 +80,11 @@ describe('silent Cindy AI engine switch on send', () => {
       sessionId: 'task-1', targetAgentKind: 'pi', model: 'auto', effort: 'medium',
     });
     expect(h.row.agentKind).toBe('pi');
-    // Each send re-checks the task against the catalog; it is already on the allowed engine.
     expect(h.getSessionRow).toHaveBeenCalledTimes(2);
     expect(h.log.warn).not.toHaveBeenCalled();
   });
 
   it.each([
-    // Cheap path: accounts without any flagged entry never read the task.
     ['the directory has no silentSwitch entry', { models: [{ ...AUTO, silentSwitch: undefined }] }, 0],
     ['the task already runs on the allowed engine', { row: { agentKind: 'pi' } }, 2],
   ])('does not switch when %s', async (_label, options, rowReads) => {
@@ -135,7 +119,6 @@ describe('silent Cindy AI engine switch on send', () => {
   it('keeps switching when a refresh rewrites the same directory content during the handoff', async () => {
     const h = harness({
       switchAgent: async (params) => {
-        // Production sync: revoke authority, then write the response twice (chat list + media rebuild).
         markXdGatewayModelAccessUnknown();
         setXdGatewayModels([{ ...AUTO }], { authoritative: true });
         setXdGatewayModels([{ ...AUTO }]);
@@ -198,14 +181,35 @@ describe('silent Cindy AI engine switch on send', () => {
     expect(h.switchAgent).toHaveBeenCalledTimes(2);
   });
 
-  it('defers the decision while the directory is not authoritative', async () => {
+  it('withdraws the published preview while the directory is not authoritative and restores it on success', async () => {
     const h = harness();
+    const projectedModel = () => getActiveCatalog().providers.find(provider => provider.id === 'xd')
+      ?.models.pi?.find(model => model.id === AUTO.id);
+    expect(projectedModel()?.silentSwitch).toBe(true);
+    const onCatalogChanged = vi.fn(() => projectedModel());
+    setActiveCatalogChangedListener(onCatalogChanged);
+
     markXdGatewayModelAccessUnknown();
+    markXdGatewayModelAccessUnknown();
+    expect(onCatalogChanged).toHaveBeenCalledOnce();
+    expect(onCatalogChanged.mock.results[0]?.value?.id).toBe(AUTO.id);
+    expect(onCatalogChanged.mock.results[0]?.value?.silentSwitch).toBeUndefined();
     await h.send('task-1');
     expect(h.getSessionRow).not.toHaveBeenCalled();
     expect(h.switchAgent).not.toHaveBeenCalled();
+
     setXdGatewayModels([AUTO], { authoritative: true });
+    expect(onCatalogChanged.mock.results[1]?.value?.silentSwitch).toBe(true);
     await h.send('task-1');
     expect(h.switchAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish an extra directory update when the account has no silent switch preview', () => {
+    harness({ models: [{ ...AUTO, silentSwitch: undefined }] });
+    const onCatalogChanged = vi.fn();
+    setActiveCatalogChangedListener(onCatalogChanged);
+    markXdGatewayModelAccessUnknown();
+    expect(getXdGatewayModelAccessSnapshot().authoritative).toBe(false);
+    expect(onCatalogChanged).not.toHaveBeenCalled();
   });
 });

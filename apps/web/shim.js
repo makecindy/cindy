@@ -1,22 +1,11 @@
-/**
- * Browser shim for the renderer's `window.electronAPI`.
- *
- * The renderer is reused unchanged: this module publishes the same shape and
- * forwards the channels the host implements to the loopback HTTP API, using the
- * HttpOnly cookie obtained through explicit browser pairing. Unknown actions
- * reject with `HOST_CHANNEL_UNSUPPORTED`; optional reads retain fallback shapes
- * for renderer boot. Shared routes are defined by host-channel-contract.
- */
-
 import { createHostChannelHandlers, unsupportedHostChannel } from '@cindy/maker-shared/host-channel-contract';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils';
 import { TAPDB_EVENT_URL_BY_REGION } from '../desktop/src/shared/endpoints.ts';
 import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
 
 (function installCindyHostShim() {
-  // Polyfill Web Crypto randomUUID in insecure contexts (e.g. plain HTTP over LAN IP).
-  // Modern browsers (Firefox, Chromium) gate crypto.randomUUID behind [SecureContext],
-  // leaving it undefined when Cindy Host is accessed over LAN http://<ip>:<port>.
   if (typeof window !== 'undefined') {
     if (!window.crypto) {
       window.crypto = {};
@@ -37,7 +26,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     }
   }
 
-  // Polyfill clipboard copy in insecure contexts where navigator.clipboard is unavailable.
   if (typeof navigator !== 'undefined') {
     try {
       if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
@@ -69,7 +57,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
             writable: true,
           });
         } catch {
-          // If defineProperty fails on navigator, attach to fallback object
           navigator.clipboard = fallbackClipboard;
         }
       }
@@ -78,14 +65,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
 
   const pending = new Map();
 
-  /**
-   * The Desktop's own settings, inlined when the host serves this page. They
-   * come from the same files the Desktop main process reads, so the browser and
-   * the client show one copy instead of two. Writes below go back to those same
-   * files through the host, which is why this is a mirror and not a store.
-   */
   const boot = window.__cindyBoot ?? {};
-  // 甲-1: the prebuilt renderer's usage statistics leave only for the account's own region.
   installAnalyticsRegionGuard({
     target: window,
     eventUrlByRegion: TAPDB_EVENT_URL_BY_REGION,
@@ -99,15 +79,128 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     sidebar: boot.sidebar ?? { pinnedOrder: [], hiddenProjectKeys: [], hiddenMainViewGhostIds: [] },
     voiceInput: boot.voiceInput ?? { settings: {}, history: [] },
   };
+  let ownerGeneration = 1;
+  let ownerGenerationKnown = false;
+  let ownerDataStale = false;
+  let ownerRead = null;
+  const ownerReadFailures = new Set();
   const ownerStamp = () => ({
-    dataOwnerId: boot.auth?.ownerId ?? null,
-    ownerGeneration: 1,
+    dataOwnerId: window.__cindyBoot?.auth?.ownerId ?? null,
+    ownerGeneration,
   });
   const pinnedOrder = () => Array.from(settingsMirror.sidebar.pinnedOrder ?? []);
-  function saveSidebar(next) {
-    settingsMirror.sidebar = { ...settingsMirror.sidebar, ...next };
-    return rpc('/settings/sidebar/set', { value: settingsMirror.sidebar }).then((saved) => {
+  function copySidebar({ pinnedOrder: order, hiddenProjectKeys, hiddenMainViewGhostIds }) {
+    return {
+      pinnedOrder: Array.from(order ?? []),
+      hiddenProjectKeys: Array.from(hiddenProjectKeys ?? []),
+      hiddenMainViewGhostIds: Array.from(hiddenMainViewGhostIds ?? []),
+    };
+  }
+  function publishSidebar({ pinnedOrder: order, hiddenProjectKeys, hiddenMainViewGhostIds } = copySidebar(settingsMirror.sidebar)) {
+    emit('sidebarSettings.onPinnedOrderChanged', order, ownerStamp());
+    emit('sidebarSettings.onHiddenProjectKeysChanged', hiddenProjectKeys, ownerStamp());
+    emit('sidebarSettings.onHiddenMainViewGhostIdsChanged', hiddenMainViewGhostIds, ownerStamp());
+  }
+  const sameOwner = (a, b) => a.dataOwnerId === b.dataOwnerId && a.ownerGeneration === b.ownerGeneration;
+  function adoptOwnerData(profile) {
+    const { sidebar } = profile;
+    if (!Array.isArray(sidebar.pinnedOrder) || !Array.isArray(sidebar.hiddenProjectKeys) ||
+        !Array.isArray(sidebar.hiddenMainViewGhostIds)) {
+      throw new Error('Invalid sidebar settings');
+    }
+    const publication = copySidebar(sidebar);
+    settingsMirror.sidebar = sidebar;
+    ownerDataStale = false;
+    publishSidebar(publication);
+    if (settingsMirror.voiceInput || !profile.voiceInput?.settings) return;
+    settingsMirror.voiceInput = profile.voiceInput;
+    syncSnapshots.delete('voiceInput.getDataSnapshot\u0000[]');
+    emit('voiceInput.onDataChanged', { ...profile.voiceInput, history: [] });
+  }
+  function recordRpcFailure(path, error) {
+    (window.__cindyRpcFailures ??= []).push({ path, error });
+    if (window.__cindyRpcFailures.length > 200) window.__cindyRpcFailures.shift();
+  }
+  function ownerReadFailureCode(error) {
+    if (error instanceof SyntaxError) return 'INVALID_JSON';
+    const code = error?.code;
+    return typeof code === 'string' && /^(?:PRECONDITION_FAILED|HTTP_[1-5]\d\d)$/.test(code) ? code : 'REQUEST_FAILED';
+  }
+  function recordOwnerReadFailure(stage, error) {
+    const code = ownerReadFailureCode(error);
+    const key = `${stage}:${code}`;
+    if (ownerReadFailures.has(key)) return;
+    ownerReadFailures.add(key);
+    recordRpcFailure(`ownerData.${stage}`, code);
+  }
+  async function readOwnerData(read) {
+    do {
+      read.again = false;
+      let stage = 'profile';
+      try {
+        const profile = await rpc('/profile');
+        if (ownerRead !== read) return;
+        stage = 'confirm';
+        const confirmed = await rpc('/auth/state');
+        if (ownerRead !== read) return;
+        stage = 'apply';
+        if (read.again) continue;
+        if (!confirmed || !sameOwner(confirmed, read.stamp)) break;
+        if (profile?.sidebar && typeof profile.sidebar === 'object') adoptOwnerData(profile);
+        ownerReadFailures.clear();
+      } catch (error) {
+        if (ownerRead !== read) return;
+        recordOwnerReadFailure(stage, error);
+      }
+    } while (read.again);
+    ownerRead = null;
+  }
+  function refreshOwnerData() {
+    const stamp = ownerStamp();
+    if (!stamp.dataOwnerId) return;
+    ownerDataStale = true;
+    if (ownerRead && sameOwner(ownerRead.stamp, stamp)) {
+      ownerRead.again = true;
+      return;
+    }
+    ownerRead = { stamp, again: false };
+    void readOwnerData(ownerRead);
+  }
+  function applyAuthState(state) {
+    const previous = ownerStamp();
+    (window.__cindyBoot ??= {}).auth = { user: state.user, ownerId: state.dataOwnerId, realm: signedInRealm(state) };
+    if (Number.isInteger(state.ownerGeneration)) ownerGeneration = state.ownerGeneration;
+    const owner = ownerStamp();
+    const ownerChanged = previous.dataOwnerId !== owner.dataOwnerId;
+    const stampChanged = ownerChanged || previous.ownerGeneration !== owner.ownerGeneration;
+    const sessionReplaced = ownerChanged || (stampChanged && ownerGenerationKnown);
+    if (Number.isInteger(state.ownerGeneration)) ownerGenerationKnown = true;
+    if (stampChanged) {
+      ownerRead = null;
+      syncSnapshots.delete('sidebarSettings.loadSnapshot\u0000[]');
+      syncSnapshots.delete('maker.claimLegacyModelVisibilityOwner\u0000[]');
+    }
+    if (ownerChanged) {
+      settingsMirror.sidebar = {};
+      settingsMirror.voiceInput = null;
+      ownerDataStale = false;
+      ownerReadFailures.clear();
+      syncSnapshots.delete('voiceInput.getDataSnapshot\u0000[]');
+    }
+    emit('onAuthStateChange', state);
+    if (stampChanged) publishSidebar();
+    if (sessionReplaced || ownerDataStale) refreshOwnerData();
+  }
+  function saveSidebar(change) {
+    const stamp = ownerStamp();
+    const generationKnown = ownerGenerationKnown;
+    return rpc('/settings/sidebar/set', { value: { ...change, dataOwnerId: stamp.dataOwnerId } }).then((saved) => {
+      const current = ownerStamp();
+      if (generationKnown ? !sameOwner(current, stamp) : current.dataOwnerId !== stamp.dataOwnerId) {
+        throw new Error('sidebar change was made for another account');
+      }
       if (saved && typeof saved === 'object') settingsMirror.sidebar = saved;
+      if (ownerRead) ownerRead.again = true;
       return settingsMirror.sidebar;
     });
   }
@@ -115,13 +208,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     if (!ownerStamp().dataOwnerId) throw new Error('sidebar settings require an active account');
   }
 
-  /**
-   * A typed Host error body as the desktop window receives it: `[CODE] message`, with `code` set, so
-   * the renderer's shared decoders (ipcError.ts, the send-failure banner) read it the same way.
-   * `{ error: 'CODE', message }` is a typed handler error (server.mjs); a start refused because a
-   * Cindy desktop app running on its own uses this data answers `owner_runtime_unavailable` with a
-   * reason (host-ipc-proxy.ts does the same for the window). Any other body stays as before.
-   */
   function typedHostError(detail) {
     let body;
     try { body = JSON.parse(detail); } catch { return null; }
@@ -159,11 +245,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
   const rpc = (path, args) => requestHost(`/api${path}`, args);
   const hostChannels = createHostChannelHandlers(requestHost);
 
-  /**
-   * Frozen singletons for the channels the host answers with a constant.
-   * Several renderer stores compare snapshots by identity; a fresh object per
-   * read makes React re-render forever (#185).
-   */
   const STATIC = Object.freeze({
     remoteDesktopState: Object.freeze({ enabled: false, active: null }),
     ghosts: Object.freeze({ ghosts: [] }),
@@ -281,12 +362,12 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     };
   }
 
-  // Channel table: electronAPI paths the host actually implements.
   const routes = {
-    // Browser Files have no privileged host path. Keep the synchronous preload
-    // shape so the composer reports its existing unsupported-upload message,
-    // rather than sending a Promise as a filesystem path.
     'getFilePath': () => '',
+    'workerPrefsOwnerScopeKey': ([ownerId]) => {
+      if (typeof ownerId !== 'string' || !ownerId || ownerId.length > 256) throw new Error('Invalid owner id');
+      return bytesToHex(sha256(ownerId)).slice(0, 20);
+    },
     'maker.openSessionInNewWindow': ([sessionId, deviceId]) => {
       if (typeof sessionId !== 'string' || !sessionId || deviceId) {
         return unsupported('maker.openSessionInNewWindow');
@@ -297,19 +378,16 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     },
     ...hostChannels,
     'hostConnection.retry': () => eventConnection?.reconnect(),
-    // Host-side telemetry sink: the browser already logs to its console.
     'logToMain': (args) => {
       const [, scope, message] = args ?? [];
       window.__cindyErrors?.push(`${scope}: ${String(message).slice(0, 400)}`);
       return undefined;
     },
-    // Startup diagnostics are telemetry: the preload sends them and ignores the
-    // result, so the browser must not answer with a rejected promise.
     'reportStartupGateStall': () => undefined,
-    // Boot-time snapshot; the host has no microphone permission surface.
-    // Voice settings/history come from owners/<key>/voice-input-data.v1.json.
-    'voiceInput.getDataSnapshot': () => settingsMirror.voiceInput,
-    // Renderer boot gates: answer with the host defaults instead of stalling.
+    'voiceInput.getDataSnapshot': () => {
+      if (!settingsMirror.voiceInput) throw new Error('voice input data is not loaded for this account');
+      return settingsMirror.voiceInput;
+    },
     'maker.send': async (args) => {
       const [sessionId, message, createOpts] = args ?? [];
       const prompt = typeof message === 'string' ? message : (message?.content ?? '');
@@ -344,14 +422,12 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
             if (!line) continue;
             const payload = line.slice(6);
             if (payload === '{}') continue;
-            try { emit('maker.onEvent', JSON.parse(payload)); } catch { /* ignore partial */ }
+            try { emit('maker.onEvent', JSON.parse(payload)); } catch { }
           }
         }
       })();
       return { accepted: true };
     },
-    // The host has no provider-sharing service: report "not ready" in the real
-    // shapes instead of fabricating shares.
     'providerShare.command': (args) => {
       const action = args?.[0]?.action ?? '';
       switch (action) {
@@ -371,8 +447,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       }
     },
     'maker.getCapabilities': (args) => {
-      // Store consumers compare the descriptor by identity; a fresh object on
-      // every read can keep a subscribing component re-rendering forever.
       const key = String(args?.[0] ?? '');
       capabilitiesCache ??= new Map();
       if (!capabilitiesCache.has(key)) {
@@ -396,16 +470,12 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     },
     'maker.input.updateContent': (args) => rpc('/input/update-content', { sessionId: args?.[0], clientId: args?.[1], item: args?.[2] }),
     'maker.input.updateText': (args) => rpc('/input/update-text', { sessionId: args?.[0], clientId: args?.[1], newText: args?.[2] }),
-    'maker.input.move': (args) => rpc('/input/move', { sessionId: args?.[0], clientId: args?.[1], targetIndex: args?.[2] }),
+    'maker.input.move': (args) => rpc('/input/move', { sessionId: args?.[0], clientId: args?.[1], targetIndex: args?.[2], opts: args?.[3] }),
     'maker.input.setExpanded': (args) => rpc('/input/set-expanded', { sessionId: args?.[0], expanded: args?.[1] }),
     'maker.input.setInteractionLock': (args) => rpc('/input/set-interaction-lock', { sessionId: args?.[0], lockId: args?.[1], locked: args?.[2] }),
     'maker.input.setEditLock': (args) => rpc('/input/set-edit-lock', { sessionId: args?.[0], clientId: args?.[1], locked: args?.[2] }),
     'maker.input.clearSession': (args) => rpc('/input/clear-session', { sessionId: args?.[0] }),
-    // The desktop's set-permission-mode and set-plan-mode, with their IPC arguments (the Host runs the
-    // shared bodies: argument checks, the task's permission queue, rollback, grant revocation).
     'maker.setPermissionMode': (args) => rpc('/sessions/set-permission-mode', { sessionId: args?.[0], mode: args?.[1] }),
-    // The desktop's set-model with its own arguments; the answer is the Host's (a user's pick is an
-    // intent until the next send: { deferred: true, pendingUntilSend: true }).
     'maker.setModel': (args) => {
       const [sessionId, model, providerId, revision, selection] = args ?? [];
       if (!sessionId) return Promise.resolve({ deferred: false });
@@ -416,8 +486,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       if (!sessionId || !model) {
         return { switched: false, agentKind: targetAgentKind, model, engineReady: true };
       }
-      // The desktop IPC's arguments, including its options (agentDeviceId, confirmedContextWindow) and
-      // the thinking choice.
       return rpc('/sessions/switch-agent', {
         sessionId,
         targetAgentKind,
@@ -429,16 +497,13 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
         thinking,
       });
     },
-    // The desktop's set-effort and set-fast-mode, with their IPC arguments (the Host runs the shared
-    // handler bodies: a live change, or a change staged into a pending pick).
     'maker.setEffort': (args) => rpc('/sessions/set-effort', { sessionId: args?.[0], effort: args?.[1] }),
     'maker.setFastMode': (args) => rpc('/sessions/set-fast-mode', { sessionId: args?.[0], fastMode: args?.[1] }),
     'maker.setPlanMode': (args) => rpc('/sessions/set-plan-mode', { sessionId: args?.[0], enabled: args?.[1] }),
     'maker.setThinkingEnabled': (args) => rpc('/sessions/set-thinking-enabled', { sessionId: args?.[0], enabled: args?.[1] }),
     'maker.listDesktopCommands': () => ({ success: true, commands: STATIC.emptyList }),
     'maker.claimLegacyModelVisibilityOwner': () => ({
-      dataOwnerId: window.__cindyBoot?.auth?.ownerId ?? null,
-      ownerGeneration: 1,
+      ...ownerStamp(),
       canWriteOwnerScoped: Boolean(window.__cindyBoot?.auth?.ownerId),
       claimed: false,
       claimedByOtherOwner: false,
@@ -506,19 +571,15 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'localDb.sessionImport.relocate': () => null,
     'maker.gitSafetyGet': () => STATIC.gitSafetyOff,
     'maker.gitSafetySet': () => unsupported('maker.gitSafetySet'),
-    // The host already opened and migrated the owner database before serving.
     'localDb.ensureReady': () => ({ ready: true }),
-    // The browser cannot create a local identity; querying auth is not entry.
     'authEnterLocal': () => unsupported('authEnterLocal'),
     'authExitLocal': () => routes['authInitialize'](),
-    // The Host exposes no cloud login surface; keep the signed-out entry step.
     'authGetLoginState': () => ({ success: true, state: { step: 'entry' } }),
     'authInitialize': () => hostChannels['auth.getState'](),
     'authRefresh': () => hostChannels['auth.refresh'](),
     'checkEnvironment': () => {
       const harness = window.__cindyBoot?.harness ?? {};
       const entry = (ready) => (ready ? { status: 'passed' } : { status: 'failed', error: 'not installed' });
-      // A Host release may bundle only some agents (build --harnesses); any ready one is enough.
       const allPassed = Boolean(harness['claude-code'] || harness.codex || harness.pi);
       return {
         claudeCode: entry(harness['claude-code']),
@@ -531,7 +592,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     },
     'localThemes.listSync': () => STATIC.localThemes,
     'authHasPersistedSessionHintSync': () => Boolean(boot.auth?.user),
-    // Appearance comes from <dataDir>/appearance-settings.json, the Desktop's file.
+    'authGetOrgSplashSync': () => null,
     'appearanceSettings.getSync': () => settingsMirror.appearance,
     'appearanceSettings.get': () => Promise.resolve({ value: settingsMirror.appearance, overrides: {} }),
     'appearanceSettings.setPatch': async (args) => {
@@ -544,7 +605,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       emit('appearanceSettings.onChanged', settingsMirror.appearance);
       return settingsMirror.appearance;
     },
-    // Consent + opt-out live in <dataDir>/analytics-settings.json.
     'getAnalyticsSettings': () => ({
       ...settingsMirror.analytics,
       allowed:
@@ -554,13 +614,15 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     }),
     'voiceInput.setGlobalShortcut': () => ({ ok: false }),
     'worktreeListAll': () => STATIC.emptyList,
-    'localDb.bots.list': () => STATIC.emptyList,
+    'localDb.bots.list': (args) => rpc('/bots/list', args?.[0] ?? null),
+    'localDb.bots.get': (args) => rpc('/bots/get', { botId: args?.[0] }),
     'localDb.bots.getModelChainSettings': () => ({ chain: [] }),
     'maker.silentEncryptedRetryGet': () => ({ enabled: true }),
     'maker.chatEmbeddingGet': () => ({ enabled: false }),
     'maker.lspModeGet': () => ({ enabled: false }),
     'rsbBrowserBridge.snapshot': () => ({ tabs: [], activeTabId: null }),
     'localDb.maintenance.getStartupProgress': () => null,
+    'localDb.migration.getStartupProgress': () => null,
     'legacyMigration.getState': () => ({ status: 'none' }),
     'getUpdateStatus': () => ({ status: 'idle' }),
     'checkAppUpdate': () => ({ hasUpdate: false }),
@@ -573,7 +635,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'gitContext.watch': () => undefined,
     'gitContext.unwatch': () => undefined,
     'gitContext.onChanged': () => () => {},
-    // Layout tree comes from <dataDir>/layout.v1.json.
     'layout.getStateSync': () => ({ layout: settingsMirror.layout }),
     'layout.set': async (args) => {
       const { layout } = await hostChannels['layout.set'](args);
@@ -587,10 +648,8 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       emit('layout.onChanged', { layout });
       return { layout, persisted: true };
     },
-    // Preloaded at boot (sync channel): the desktop answers this from memory too.
     'ghosts.listSync': () => ({ ghosts: ghostsCache ?? [] }),
     'ghosts.recommendationsSync': () => STATIC.ghostRecommendations,
-    // Sidebar identity state comes from owners/<key>/sidebar-settings.json.
     'sidebarSettings.loadSnapshot': () => ({
       ...ownerStamp(),
       pinnedOrderIsAuthoritative: true,
@@ -600,16 +659,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     }),
     'sidebarSettings.mutatePinnedOrder': async (args) => {
       requireOwner();
-      const mutation = args?.[0] ?? {};
-      let next = pinnedOrder();
-      if (mutation.kind === 'reorder' || mutation.kind === 'migrate-legacy') {
-        next = Array.from(mutation.order ?? []).filter((entry) => typeof entry === 'string');
-      } else if (mutation.kind === 'promote' && typeof mutation.entryId === 'string') {
-        next = [mutation.entryId, ...next.filter((entry) => entry !== mutation.entryId)];
-      } else if (mutation.kind === 'remove' && typeof mutation.entryId === 'string') {
-        next = next.filter((entry) => entry !== mutation.entryId);
-      }
-      const saved = await saveSidebar({ pinnedOrder: next });
+      const saved = await saveSidebar({ op: 'pinnedOrder', mutation: args?.[0] ?? {} });
       const order = Array.from(saved.pinnedOrder ?? []);
       emit('sidebarSettings.onPinnedOrderChanged', order, ownerStamp());
       return order;
@@ -619,11 +669,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       const projectKey = typeof args?.[0] === 'string' ? args[0] : '';
       const hidden = args?.[1] === true;
       if (!projectKey) return false;
-      const current = Array.from(settingsMirror.sidebar.hiddenProjectKeys ?? []);
-      const next = hidden
-        ? [...current.filter((key) => key !== projectKey), projectKey]
-        : current.filter((key) => key !== projectKey);
-      const saved = await saveSidebar({ hiddenProjectKeys: next });
+      const saved = await saveSidebar({ op: 'projectHidden', projectKey, hidden });
       emit('sidebarSettings.onHiddenProjectKeysChanged', Array.from(saved.hiddenProjectKeys ?? []), ownerStamp());
       return hidden;
     },
@@ -632,36 +678,24 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       const ghostId = typeof args?.[0] === 'string' ? args[0] : '';
       const hidden = args?.[1] === true;
       if (!ghostId) return Array.from(settingsMirror.sidebar.hiddenMainViewGhostIds ?? []);
-      const current = Array.from(settingsMirror.sidebar.hiddenMainViewGhostIds ?? []);
-      const next = hidden
-        ? [...current.filter((id) => id !== ghostId), ghostId]
-        : current.filter((id) => id !== ghostId);
-      const saved = await saveSidebar({ hiddenMainViewGhostIds: next });
+      const saved = await saveSidebar({ op: 'mainViewHidden', ghostId, hidden });
       const ids = Array.from(saved.hiddenMainViewGhostIds ?? []);
       emit('sidebarSettings.onHiddenMainViewGhostIdsChanged', ids, ownerStamp());
       return ids;
     },
-    // Application shortcut overrides come from <dataDir>/app-shortcuts.v1.json.
     'appShortcuts.getState': () => settingsMirror.appShortcuts,
     'appShortcuts.setOverride': async (args) => {
-      const id = String(args?.[0] ?? '');
-      const combo = args?.[1] ?? null;
-      const overrides = { ...(settingsMirror.appShortcuts.overrides ?? {}) };
-      if (id) overrides[id] = combo;
-      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { overrides });
+      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { op: 'set', id: args?.[0], combo: args?.[1] ?? null });
       emit('appShortcuts.onChanged', settingsMirror.appShortcuts);
       return { overrides: settingsMirror.appShortcuts.overrides ?? {} };
     },
     'appShortcuts.clearOverride': async (args) => {
-      const id = String(args?.[0] ?? '');
-      const overrides = { ...(settingsMirror.appShortcuts.overrides ?? {}) };
-      delete overrides[id];
-      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { overrides });
+      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { op: 'clear', id: args?.[0] });
       emit('appShortcuts.onChanged', settingsMirror.appShortcuts);
       return { overrides: settingsMirror.appShortcuts.overrides ?? {} };
     },
     'appShortcuts.resetAll': async () => {
-      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { overrides: {} });
+      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { op: 'reset' });
       emit('appShortcuts.onChanged', settingsMirror.appShortcuts);
       return { overrides: {} };
     },
@@ -758,10 +792,10 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'workLouderCodex.publishTasks': () => undefined,
     'notificationClearSessionAttention': () => undefined,
     'notificationMarkSessionAttention': () => undefined,
-    // Task lifecycle presentation only; there is no native notification surface.
     'notificationShowSessionEvent': () => undefined,
     'maker.autoTitle': (args) => rpc('/sessions/auto-title', args?.[0] ?? {}),
     'notificationSetAppAttentionCount': () => undefined,
+    'menubarSetDeviceIconPrefs': () => undefined,
     'localDb.orcaWorkflows.getCollaborationSettings': () => ({ enabled: false }),
     'maker.agentResourceSettingsGet': () => ({ maxProcesses: 4, memoryLimitMb: 4096 }),
     'remoteSsh.list': () => STATIC.remoteSshHosts,
@@ -960,27 +994,22 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'learn.listRuns': () => [],
   };
 
-  /**
-   * Channels the preload answers synchronously (sendSync or an in-memory read).
-   * Getting this wrong hands the renderer a Promise where it expects a value,
-   * which makes snapshot stores re-render forever.
-   */
   const SYNC_CHANNEL = /(Sync$|getSync$|listSync$|getDataSnapshot$)/;
   const SYNC_CHANNELS = {
     'getFilePath': true,
+    'workerPrefsOwnerScopeKey': true,
     'sidebarSettings.loadSnapshot': true,
     'layout.getStateSync': true,
     'appearanceSettings.getSync': true,
     'appShortcuts.getState': true,
     'voiceInput.getReadinessCached': true,
+    'voiceInput.getHistory': true,
+    'voiceInput.getHistoryForRefinement': true,
     'voiceInput.getSystemPermissionsCached': true,
   };
 
   function unsupported(path) {
-    (window.__cindyRpcFailures ??= []).push({ path, error: 'unsupported' });
-    if (window.__cindyRpcFailures.length > 200) window.__cindyRpcFailures.shift();
-    // Read-only fallback shapes keep optional desktop panels from breaking boot.
-    // Match the method, not its namespace (settings.set must remain a write).
+    recordRpcFailure(path, 'unsupported');
     const method = path.split('.').at(-1);
     if (/^(list|get|load|read|fetch|find|search|scan|query|check|status|state|preview|connections|hosts|devices|models|items|tabs|providers|records)/i.test(method)) {
       if (/(list|all|items|rows|history|notes|channels|devices|tasks|runs|sessions|plugins|commands|skills|refs|scopes|candidates|prompts|updates|shares|connections|hosts|tabs|records)/i.test(path)) {
@@ -1003,13 +1032,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     locale: window.__cindyBoot?.locale ?? navigator.language,
   };
 
-  /**
-   * One long-lived SSE connection carries every runtime event; `maker.onEvent`
-   * subscribers receive them through the same fan-out the preload provides.
-   */
   let eventConnection = null;
-  // 甲-1: the account realm only while signed in (as the boot values); signed out blocks every
-  // usage-statistics collector. Host auth states always carry the stored realm.
   const signedInRealm = (state) => (state?.authenticated === true ? state.realm ?? null : null);
   let connectionState = { status: 'connecting', connection: 0, recovery: 0 };
   function ensureEventStream() {
@@ -1020,21 +1043,20 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       beforeEvents: async (signal) => {
         const auth = await requestHost('/api/auth/state', null, 'POST', signal);
         if (signal.aborted) return;
-        (window.__cindyBoot ??= {}).auth = { user: auth.user, ownerId: auth.dataOwnerId, realm: signedInRealm(auth) };
-        emit('onAuthStateChange', auth);
+        ownerRead = null;
+        applyAuthState(auth);
       },
       onState: (state) => {
+        const lostEvents = state.recovery > 1 && state.recovery !== connectionState.recovery && state.reason !== 'legacy';
         connectionState = state;
+        if (lostEvents && ownerGenerationKnown && !ownerRead) refreshOwnerData();
         emit('hostConnection.onStateChanged', state);
       },
       onEvent: (parsed) => {
         (window.__hostEvents ??= []).push(parsed);
         if (window.__hostEvents.length > 200) window.__hostEvents.shift();
-        // Interaction traffic has its own preload channels; everything
-        // else stays on the shared event stream.
         if (parsed.type === 'auth_changed') {
-          (window.__cindyBoot ??= {}).auth = { user: parsed.user, ownerId: parsed.dataOwnerId, realm: signedInRealm(parsed) };
-          emit('onAuthStateChange', parsed);
+          applyAuthState(parsed);
         } else if (parsed.type === 'interaction_request') {
           emit('maker.onInteractionRequest', { sessionId: parsed.sessionId, request: parsed.request });
         } else if (parsed.type === 'interaction_dismissed') {
@@ -1077,14 +1099,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
             settingsMirror.appShortcuts = parsed.value;
             emit('appShortcuts.onChanged', parsed.value);
           } else if (parsed.domain === 'sidebar') {
-            settingsMirror.sidebar = parsed.value;
-            syncSnapshots.delete('sidebarSettings.loadSnapshot\u0000[]');
-            if (Array.isArray(parsed.value?.pinnedOrder)) {
-              emit('sidebarSettings.onPinnedOrderChanged', parsed.value.pinnedOrder, ownerStamp());
-            }
-            if (Array.isArray(parsed.value?.hiddenProjectKeys)) {
-              emit('sidebarSettings.onHiddenProjectKeysChanged', parsed.value.hiddenProjectKeys, ownerStamp());
-            }
+            refreshOwnerData();
           }
         } else if (parsed.type === 'appearance_changed') {
           settingsMirror.appearance = parsed.appearance;
@@ -1092,15 +1107,20 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
         } else if (parsed.type === 'task_tags_changed') {
           emit('localDb.taskTags.onChanged', parsed.payload, parsed.ownerStamp);
         } else if (parsed.type === 'session_changed') {
+          if (parsed.ownerStamp && parsed.ownerStamp.dataOwnerId !== (window.__cindyBoot?.auth?.ownerId ?? null)) return;
+          const sessionId = parsed.sessionId ?? parsed.session?.id;
           if (parsed.action === 'create') {
-            emit('localDb.sessions.onCreated', parsed.session);
-          } else if (parsed.action === 'update' || parsed.patch) {
-            emit('localDb.sessions.onPatched', { sessionId: parsed.sessionId, patch: parsed.patch });
-          } else if (parsed.action === 'discard_provisional' || parsed.status === 'deleted') {
-            emit('localDb.sessions.onPatched', { sessionId: parsed.sessionId, patch: { status: 'deleted' } });
-          } else if (parsed.status) {
-            emit('localDb.sessions.onPatched', { sessionId: parsed.sessionId, patch: { status: parsed.status } });
+            emit('localDb.sessionsPush.onCreated', {
+              sessionId,
+              ...(parsed.session ? { session: parsed.session } : {}),
+              ...(parsed.includeArchived ? { includeArchived: true } : {}),
+            });
+            return;
           }
+          const deleted = ['delete', 'discard_provisional'].includes(parsed.action) || parsed.status === 'deleted';
+          const status = deleted ? 'deleted' : parsed.status;
+          const patch = parsed.patch ?? (status ? { status } : {});
+          if (parsed.action === 'update' || parsed.patch || status) emit('localDb.sessionsPush.onPatched', { sessionId, patch });
         } else if (parsed.type === 'message_created') {
           emit('localDb.messages.onCreated', { sessionId: parsed.sessionId, message: parsed.message });
         } else if (parsed.type === 'message_deleted') {
@@ -1112,9 +1132,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
         } else if (parsed.type === 'input_projection') {
           emit('maker.onInputProjection', parsed.projection);
         } else if (parsed.type === 'input_receipt') {
-          // /chat uses this transport receipt to end an interrupted input's
-          // stream. The renderer already receives the queue projection; this
-          // is not a model event and must not flush or alter its text stream.
           return;
         } else if (parsed.type === 'project_aliases_changed') {
           emit('localDb.projectAliases.onChanged');
@@ -1142,10 +1159,8 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     });
   }
 
-  /** Event listeners registered through `onX` members. */
   const listeners = new Map();
   function emit(channel, ...args) {
-    // Both local writes and SSE events invalidate before notifying subscribers.
     const snapshot = channel === 'appearanceSettings.onChanged' ? 'appearanceSettings.getSync'
       : channel === 'layout.onChanged' ? 'layout.getStateSync'
         : channel === 'appShortcuts.onChanged' ? 'appShortcuts.getState'
@@ -1156,13 +1171,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     }
   }
 
-  /**
-   * React's useSyncExternalStore compares snapshots by identity. A shim that
-   * builds a fresh array on every call never settles, so sync reads keep the
-   * first value they produced for the same channel and arguments.
-   */
   const syncSnapshots = new Map();
-  /** Installed plugins, fetched once at boot for the synchronous list channel. */
   let ghostsCache = null;
   void (async () => {
     try {
@@ -1174,9 +1183,9 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
   })();
   let capabilitiesCache = null;
 
-  /** Non-function members the preload exposes as plain values. */
   const VALUE_CHANNELS = Object.freeze({
     'hostConnection.client': 'browser',
+    'localDb.migration.observeHost': undefined,
     'osRelease': window.__cindyBoot?.osRelease ?? '',
     'clientEndpoints.websiteUrl': 'https://cindy.app',
     'appDisplayVersion': appVersion,
@@ -1184,12 +1193,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'preferredSystemLocale': 'zh-CN',
   });
 
-  /**
-   * The preload exposes plain objects with stable identities; renderer code
-   * memoizes on them (`useMemo([api, …])`, store subscriptions). Building a new
-   * Proxy per property read makes every one of those memo keys change on each
-   * render, which re-subscribes external stores forever.
-   */
   const nodeCache = new Map();
 
   function makeNode(path) {
@@ -1200,7 +1203,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       if (!handler) return unsupported(path);
       const sync = SYNC_CHANNEL.test(path) || SYNC_CHANNELS[path] === true
         || path === 'maker.claimLegacyModelVisibilityOwner';
-      const cacheKey = sync ? `${path}\u0000${JSON.stringify(args)}` : null;
+      const cacheKey = sync && path !== 'workerPrefsOwnerScopeKey' ? `${path}\u0000${JSON.stringify(args)}` : null;
       if (cacheKey !== null && syncSnapshots.has(cacheKey)) return syncSnapshots.get(cacheKey);
       let value;
       try {
@@ -1208,12 +1211,10 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
         (window.__cindyRpc ??= []).push({ path, ok: true });
         if (window.__cindyRpc.length > 200) window.__cindyRpc.shift();
       } catch (error) {
-        (window.__cindyRpcFailures ??= []).push({ path, error: String(error && error.message ? error.message : error) });
-        if (window.__cindyRpcFailures.length > 200) window.__cindyRpcFailures.shift();
+        recordRpcFailure(path, String(error && error.message ? error.message : error));
         throw error;
       }
       if (cacheKey !== null) syncSnapshots.set(cacheKey, value);
-      // Mirror the preload: sync channels return values, the rest are promises.
       return sync ? value : Promise.resolve(value);
     };
     const proxy = new Proxy(node, {
@@ -1224,12 +1225,9 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
         if (path === '' && full in VALUE_CHANNELS) return VALUE_CHANNELS[full];
         if (prop === 'then') return undefined;
         if (typeof prop === 'symbol') return undefined;
-        // Keep Function.prototype members intact: callers legitimately use
-        // `fn.call(...)` on the preload functions.
         if (prop === 'call' || prop === 'apply' || prop === 'bind' || prop === 'name' || prop === 'length') {
           return Reflect.get(_target, prop, _target);
         }
-        // Event registrations return an unsubscribe function, like the preload.
         if (prop.startsWith('on') && prop.length > 2 && prop[2] === prop[2].toUpperCase()) {
           const channel = path ? `${path}.${String(prop)}` : String(prop);
           return (callback) => {
@@ -1250,12 +1248,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
 
   window.electronAPI = makeNode('');
   window.__cindyShim = true;
-  /**
-   * A browser tab has the browser's own window chrome. Renderer code checks this
-   * flag to skip the desktop minimize/maximize/close cluster; the style below is
-   * the same rule for bundles built before that check existed, which the host
-   * serves from the Desktop's last build.
-   */
   window.__CINDY_HOST_WEB__ = true;
   {
     const style = document.createElement('style');
@@ -1274,7 +1266,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     window.__cindyErrors.push('rejection: ' + String(event.reason));
   });
 
-  // Renderer diagnostics land in the browser console; the host never sees them.
   window.addEventListener('error', (event) => {
     console.error('[cindy-web] renderer error', event.error ?? event.message);
   });
@@ -1290,7 +1281,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
   }
   window.addEventListener('pagehide', event => { if (!event.persisted) eventConnection?.stop(); });
   window.addEventListener('pageshow', event => { if (event.persisted) eventConnection?.reconnect(); });
-  // Start event stream immediately on boot
   ensureEventStream();
   void pending;
 })();

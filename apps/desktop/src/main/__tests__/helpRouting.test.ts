@@ -48,12 +48,9 @@ describe('pickHelpAgent', () => {
   }) as unknown as Parameters<typeof pickHelpAgent>[0];
 
   it('never selects Pi for the help oneShot even when it is the most recent / only-authed agent', async () => {
-    // PiAgent 未实现 oneShot;选中它会让 HELP_ASK 抛 not-implemented 而 no-answer。
-    // 即便 Pi 是最近会话(preferred)且已鉴权,只要 Claude/Codex 兜底可用就应选它们。
     await expect(
       pickHelpAgent(makeMaker(['pi', 'codex'], ['pi', 'codex']), 'pi'),
     ).resolves.toBe('codex');
-    // 机器上只有 Pi(且已鉴权)时,宁可返回 null 走 no-answer,也不选会抛错的 Pi。
     await expect(
       pickHelpAgent(makeMaker(['pi'], ['pi']), 'pi'),
     ).resolves.toBeNull();
@@ -76,8 +73,6 @@ describe('buildRouterPrompt', () => {
 });
 
 describe('HELP_KNOWLEDGE invariants', () => {
-  // Mirror of ALLOWED_TABS in maker-ipc/help.ts (and HelpTabId in
-  // shared/helpTypes.ts). Keep in sync when the deep-link whitelist changes.
   const ALLOWED = new Set([
     'general',
     'appearance',
@@ -90,6 +85,8 @@ describe('HELP_KNOWLEDGE invariants', () => {
     'im-bot',
     'about',
     'ghosts',
+    'builtin-tools',
+    'computer-use',
     'remote-control',
   ]);
 
@@ -118,9 +115,28 @@ describe('HELP_KNOWLEDGE invariants', () => {
     expect(providers?.title).toContain('Cindy AI');
     expect(providers?.summary).toContain('Settings > Providers');
 
-    // 「工具密钥」(api-keys) 面板已于 2026-07-13 下架:Mivo / 搜索 key 改由
-    // 对应意识详情页收单,帮助文档随面板一并退役。
     expect(HELP_KNOWLEDGE.find((d) => d.id === 'api-keys')).toBeUndefined();
+  });
+
+  it('explains automatic tool updates for supported running sessions, including MCP removal', () => {
+    const topic = HELP_KNOWLEDGE.find((d) => d.id === 'tools')!;
+    expect(topic.tab).toBe('builtin-tools');
+    const tools = topic.content;
+    const [builtIn, external] = tools.split('**Settings > Tools > External tools (custom MCP):**');
+
+    expect(builtIn).toMatch(/supported running sessions.*when idle or on the next turn/i);
+    expect(external).toMatch(/supported running sessions.*(?:remov|delet).*when idle or on the next turn/i);
+    expect(tools).not.toMatch(/new or restarted|sessions already running aren't affected|then start a new session/i);
+  });
+
+  it('routes device automation help to its own settings page', () => {
+    const automation = HELP_KNOWLEDGE.find((d) => d.id === 'computer-use');
+    expect(automation?.tab).toBe('computer-use');
+    expect(automation?.content).toContain('**Settings > Automation:**');
+    expect(automation?.content).toContain('**Android automation**');
+    expect(automation?.content).not.toMatch(/only to sessions started afterward/i);
+    expect(automation?.content).toMatch(/supported running sessions.*when idle or on the next turn/i);
+    expect(automation?.content).toMatch(/Computer and Android automation.*across all projects on this computer/i);
   });
 
   it('collaboration guidance includes Pi as a lead and worker, locally or over SSH (round 42)', () => {
@@ -128,7 +144,6 @@ describe('HELP_KNOWLEDGE invariants', () => {
 
     expect(collaboration?.content).toContain('Claude Code, Codex, and Pi sessions can lead, locally or over SSH');
     expect(collaboration?.content).toContain('Claude Code, Codex, or Pi');
-    // 轮 42:Pi SSH remote 能力落地后「local-only」表述已过时,不得再出现。
     expect(collaboration?.content).not.toContain('Pi sessions are local-only');
     expect(collaboration?.content).not.toContain('SSH remote leads currently use Claude Code or Codex');
   });

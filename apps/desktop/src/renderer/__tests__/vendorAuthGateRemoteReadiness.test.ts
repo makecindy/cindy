@@ -1,11 +1,3 @@
-/**
- * vendorAuthGateRemoteReadiness.test.ts
- * ---------------------------------------------------------------------------
- * device-link:新建 / 发送远程会话时,vendor 就绪态必须以**被控端**为准
- * (控制端本机有没有连 XD Gateway / 连 Codex 无关)。这里覆盖纯函数
- * deriveRemoteReadiness:来源判定以被控端 provider 目录(sourceReady,与本地 /
- * 手机端同源)为唯一真相;maker:agent:status 的 authReady 只是老被控端回退口径。
- */
 import { describe, it, expect } from 'vitest';
 
 import type { ProviderView } from '@cindy/model-providers';
@@ -19,7 +11,6 @@ import {
 import { readinessFromBinaryStatus } from '@/hooks/useVendorReadiness';
 
 describe('readinessFromBinaryStatus（本地运行时就绪推导）', () => {
-  // 断网首装后 Claude Code 也可能尚未安装,三个 agent 同一规则。
   it('任一 agent 缺少本地二进制时都返回 binary-missing', () => {
     expect(readinessFromBinaryStatus('cc', false)).toBe('binary-missing');
     expect(readinessFromBinaryStatus('codex', false)).toBe('binary-missing');
@@ -35,15 +26,12 @@ describe('readinessFromBinaryStatus（本地运行时就绪推导）', () => {
 
 describe('deriveRemoteReadiness（被控端就绪推导）', () => {
   it('sourceReady 可用时是唯一真相(cc / codex 同构),authReady 不参与', () => {
-    // 核心回归:被控端没登 Codex(authReady=false)但 provider 目录里有已连接的
-    // 其他来源(sourceReady=true)→ ready,不再误弹「被控端 Codex 未登录」。
     expect(
       deriveRemoteReadiness('codex', { binaryReady: true, sourceReady: true, authReady: false }),
     ).toBe('ready');
     expect(
       deriveRemoteReadiness('cc', { binaryReady: true, sourceReady: true, authReady: false }),
     ).toBe('ready');
-    // 反向:OAuth 口径 ready 但 provider 目录无已连接来源 → 以 provider 目录为准。
     expect(
       deriveRemoteReadiness('codex', { binaryReady: true, sourceReady: false, authReady: true }),
     ).toBe('unauthenticated');
@@ -99,7 +87,6 @@ describe('deriveRemoteReadiness（被控端就绪推导）', () => {
 });
 
 describe('sourceReadyFromProviderList（隧道 provider:list 响应解析）', () => {
-  // 与被控端 dispatch 剥离执行字段后的回显结构一致,判定只消费 connected + agents。
   const provider = (over: Partial<ProviderView>): ProviderView =>
     ({
       id: 'p',

@@ -1,4 +1,5 @@
-import type { Topic } from '@cindy/device-link';
+import { isBotGroupViewTopic, type Topic } from '@cindy/device-link';
+import { recoveryDeviceOrder, recoveryTopicOrder } from './foregroundRecovery';
 
 export interface RehydratePlan {
   deviceId: string;
@@ -8,21 +9,11 @@ export interface RehydratePlan {
 
 export type RemoteTopicAckMap = Map<string, Set<Topic>>;
 
-/**
- * Tracks controller intent that must survive mobile foreground/background WS
- * churn. It is not a data cache; remote data remains host-authoritative.
- */
+export type SubscriptionOptions = { backgroundSessions?: boolean };
+
 export class DeviceLinkTopicRegistry {
   private readonly openLinks = new Set<string>();
-  // Per-device topic *ownership*: deviceId → (topic → set of owner ids holding it).
-  // Each mounted consumer (a screen, keyed by a stable ownerId) declares the topics it
-  // needs; a topic stays alive while ANY owner holds it. This models the codebase's
-  // idempotent "ensure-subscribed" usage — the same screen may (re)subscribe many times
-  // across resync/retry, but adding an owner is idempotent (a Set), so it never
-  // over-counts. A topic is only released (server unsubscribe) when its LAST owner drops
-  // it, so one screen unmounting can't tear down a topic another screen still needs, and
-  // reconnect rehydration keeps every still-owned topic.
-  private readonly topicOwners = new Map<string, Map<Topic, Set<string>>>();
+  private readonly topicOwners = new Map<string, Map<Topic, Map<string, boolean>>>();
 
   trackOpenLink(deviceId: string): void {
     if (deviceId) this.openLinks.add(deviceId);
@@ -32,25 +23,18 @@ export class DeviceLinkTopicRegistry {
     this.openLinks.delete(deviceId);
   }
 
-  /** Register `owner` as a holder of each topic for this device. Idempotent per (owner, topic). */
-  trackSubscribe(owner: string, deviceId: string, topics: readonly string[]): void {
+  trackSubscribe(owner: string, deviceId: string, topics: readonly string[], options?: SubscriptionOptions): void {
     const clean = normalizeDeviceLinkTopics(topics);
     if (!owner || !deviceId || clean.length === 0) return;
-    const byTopic = this.topicOwners.get(deviceId) ?? new Map<Topic, Set<string>>();
+    const byTopic = this.topicOwners.get(deviceId) ?? new Map<Topic, Map<string, boolean>>();
     for (const topic of clean) {
-      const owners = byTopic.get(topic) ?? new Set<string>();
-      owners.add(owner);
+      const owners = byTopic.get(topic) ?? new Map<string, boolean>();
+      owners.set(owner, topic === 'sessions' && options?.backgroundSessions === true);
       byTopic.set(topic, owners);
     }
     this.topicOwners.set(deviceId, byTopic);
   }
 
-  /**
-   * Release `owner`'s hold on the given topics (or, when `topics` is omitted, every topic
-   * it holds on this device — convenient for unmount cleanup). Returns only the topics
-   * whose last owner just released them; callers should send the server unsubscribe for
-   * exactly these. Topics still held by another owner are retained.
-   */
   untrackSubscribe(owner: string, deviceId: string, topics?: readonly string[]): Topic[] {
     const byTopic = this.topicOwners.get(deviceId);
     if (!byTopic || !owner) return [];
@@ -68,30 +52,35 @@ export class DeviceLinkTopicRegistry {
     return released;
   }
 
+  allowsBackgroundSubscription(deviceId: string, topics: readonly Topic[]): boolean {
+    if (topics.length !== 1 || topics[0] !== 'sessions') return false;
+    const owners = this.topicOwners.get(deviceId)?.get('sessions');
+    return owners !== undefined && [...owners.values()].some(Boolean);
+  }
+
+  backgroundSessionDevices(targetDeviceId?: string): string[] {
+    const candidates = targetDeviceId ? [targetDeviceId] : [...this.topicOwners.keys()];
+    return candidates.filter(id => this.allowsBackgroundSubscription(id, ['sessions']));
+  }
+
   snapshot(): RehydratePlan[] {
     return this.deviceIds().map((deviceId) => this.snapshotDevice(deviceId)!);
   }
 
-  /** Current recovery intent for one peer; null means this peer has no held work. */
   snapshotDevice(deviceId: string): RehydratePlan | null {
     const openLink = this.openLinks.has(deviceId);
     const topics = [...(this.topicOwners.get(deviceId)?.keys() ?? [])].sort();
     if (!openLink && topics.length === 0) return null;
-    return { deviceId, openLink, topics };
+    return { deviceId, openLink, topics: recoveryTopicOrder(deviceId, topics) };
   }
 
-  /**
-   * Stable peer order used to seed the fair recovery scheduler. Peers with visible
-   * topic work go first; historical open-link-only intent must not delay the machine
-   * whose Home/session content is currently on screen.
-   */
   deviceIds(): string[] {
-    return [...new Set<string>([...this.openLinks, ...this.topicOwners.keys()])].sort((a, b) => {
+    return recoveryDeviceOrder([...new Set<string>([...this.openLinks, ...this.topicOwners.keys()])].sort((a, b) => {
       const aHasTopics = (this.topicOwners.get(a)?.size ?? 0) > 0;
       const bHasTopics = (this.topicOwners.get(b)?.size ?? 0) > 0;
       if (aHasTopics !== bHasTopics) return aHasTopics ? -1 : 1;
       return a < b ? -1 : a > b ? 1 : 0;
-    });
+    }));
   }
 
   hasTopic(deviceId: string, topic: string): boolean {
@@ -110,8 +99,8 @@ export function normalizeDeviceLinkTopics(topics: readonly string[]): Topic[] {
   return topics.filter((topic): topic is Topic =>
     topic === 'sessions'
     || topic.startsWith('session:')
-    // 文件浏览的目录变更订阅(被控端 watch 引擎由该 topic 的订阅/释放驱动)。
-    || topic.startsWith('fs-watch:'));
+    || topic.startsWith('fs-watch:')
+    || isBotGroupViewTopic(topic));
 }
 
 export function topicsMissingRemoteAck(
@@ -158,12 +147,6 @@ export function markRemoteTopicsUnsubscribed(
   else acked.set(deviceId, current);
 }
 
-/**
- * Combines durable screen/topic intent with a transient transport-forced reopen.
- * ACK reset can happen after the final topic owner has already released, while a reliable
- * request is still pending in the client. In that case the synthetic open-only plan is the
- * only way to thaw the peer without rebuilding the shared WSS.
- */
 export function resolvePeerRecoveryPlan(
   deviceId: string,
   durablePlan: RehydratePlan | null,

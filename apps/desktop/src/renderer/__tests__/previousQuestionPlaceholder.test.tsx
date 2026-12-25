@@ -7,8 +7,6 @@ import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { usePrevUserMessageInView } from '../components/chat/usePrevUserMessageInView';
 
-// Render the actual placeholder expression: the navigation hook and click handler
-// must find a user message even while its body is outside the mounted viewport.
 const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
   resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

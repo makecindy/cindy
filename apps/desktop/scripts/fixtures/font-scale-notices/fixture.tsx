@@ -37,7 +37,6 @@ function Fixture({ uiSize }: { uiSize: number }) {
 const uiSizeFor = (testCase: string) => (testCase === 'ui-24' ? 24 : DEFAULT_APPEARANCE_SETTINGS.uiSize);
 
 void mountPage({
-  // 字号走产品同一条路径:外观设置快照 → applyFontSettings 改写 --text-*,不改根字号。
   host: (ctx) => ({
     appearanceSettings: {
       getSync: () => ({ ...DEFAULT_APPEARANCE_SETTINGS, uiSize: uiSizeFor(ctx.case) }),

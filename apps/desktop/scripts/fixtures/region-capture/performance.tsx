@@ -1,5 +1,3 @@
-// Explicit benchmark/E2E fixture: actual overlay, Canvas and keyboard export.
-// Only the native bridge is replaced. No captured user pixels or clipboard writes.
 import { flushSync } from 'react-dom';
 import { mountPage } from '../../ui-page/harness';
 import { RegionScreenshotOverlay } from '../../../src/renderer/features/region-screenshot/RegionScreenshotOverlay';
@@ -54,8 +52,6 @@ Object.assign(window, { screenshotPerf: {
     selection = crop ?? { x: 0, y: 0, width: width / scale, height: height / scale };
     const painted = new Promise<void>(resolve => { onPaint = resolve; });
     frameWrites = 0;
-    // Start each sample at the same compositor phase; otherwise faster export
-    // shifts the next sample across a vsync boundary and biases paintedMs.
     await new Promise(requestAnimationFrame);
     const start = performance.now();
     flushSync(() => begin({ token: String(++sequence), locale: 'en', frame,
@@ -97,7 +93,6 @@ Object.assign(window, { screenshotPerf: {
     const raw: number[] = [], synchronous: number[] = [];
     let drawingMs = 0, drawScale = 2, translate = 0;
     let hash = 2166136261;
-    // Force raster completion in both versions, not merely Canvas command enqueue.
     const render = (list: Annotation[], cached = true, draft: Annotation | null = null) => {
       ctx.resetTransform(); ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.setTransform(drawScale, 0, 0, drawScale, translate, translate);
       const started = performance.now();
@@ -120,7 +115,6 @@ Object.assign(window, { screenshotPerf: {
         }
       }
     }
-    // Edit, undo, reorder, source replacement and coordinate changes all preserve pixels.
     const regression: number[] = [];
     const verify = (list: Annotation[]) => {
       const actual = render(list), expected = render(list, false);
@@ -151,8 +145,6 @@ Object.assign(window, { screenshotPerf: {
     const raw: number[] = [];
     const recorder = new CaptureRecorder(canvas, 'gif', () => { throw new Error('Unexpected size limit'); });
     for (let i = 0; i < count; i++) {
-      // Move all colors without changing their distribution. This is deliberately
-      // separate from the existing changing-distribution stress scenario.
       const data = new Uint8ClampedArray(original.length), shift = i * 4 * 97;
       data.set(original.subarray(shift)); data.set(original.subarray(0, shift), original.length - shift);
       ctx.putImageData(new ImageData(data, width, height), 0, 0);
@@ -163,8 +155,6 @@ Object.assign(window, { screenshotPerf: {
     return { raw, bytes: bytes.length, hash: hash >>> 0 };
   },
   async pipeline(count: number) {
-    // Deterministic opaque texture, with independent rows to avoid ambiguous
-    // scrolling matches. Generation and putImageData are outside encode timing.
     const texture = (width: number, height: number, offset = 0): RegionScreenshotBitmap => {
       const data = new Uint8Array(width * height * 4);
       for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
@@ -206,8 +196,6 @@ Object.assign(window, { screenshotPerf: {
       ctx.putImageData(pixels, 0, 0);
       ctx.fillStyle = 'white'; ctx.fillRect(20 + i * 2, 30, 10, 20);
       const started = performance.now();
-      // Same-thread timer cannot run until synchronous encoding returns. Worker
-      // completion is awaited separately, preserving the production backpressure.
       const responsive = new Promise<void>(resolve => setTimeout(() => { timerDelay.push(performance.now() - started); resolve(); }, 0));
       const pending = recorder.add(i * 100);
       mainThread.push(performance.now() - started);
@@ -226,8 +214,6 @@ Object.assign(window, { screenshotPerf: {
     const canvas = document.createElement('canvas'); canvas.width = 64; canvas.height = 48;
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
     const recorder = new CaptureRecorder(canvas, 'gif', () => { throw new Error('Unexpected GIF limit'); });
-    // No timing mocks: actual worker + canvas. Fixed supplied times make the
-    // complete old/new GIF comparable, including identical frames and pause.
     ctx.fillStyle = 'white'; ctx.fillRect(0, 0, 64, 48);
     ctx.fillStyle = 'black'; ctx.fillText('GIF 文字', 2, 20);
     await recorder.add(0); await recorder.add(100);
@@ -256,8 +242,6 @@ Object.assign(window, { screenshotPerf: {
     exported = null;
     exportStart = performance.now();
     key('Enter');
-    // Failed host export is deliberately retryable, allowing repeated samples
-    // without conflating capture/setup and export timing.
     await Promise.resolve();
     if (!exported) throw new Error('Overlay did not export');
     return exportMs;
@@ -267,7 +251,6 @@ Object.assign(window, { screenshotPerf: {
     const actual = (exported as RegionScreenshotExport).image;
     if (actual.width !== Math.round(selection.width * scaleFactor)
       || actual.height !== Math.round(selection.height * scaleFactor)) throw new Error('Export dimensions changed');
-    // Independent Canvas oracle, including scaling and alpha round-tripping.
     const rgba = new ImageData(frame.width, frame.height);
     for (let i = 0; i < frame.data.length; i += 4) {
       rgba.data[i] = frame.data[i + 2]; rgba.data[i + 1] = frame.data[i + 1];
@@ -278,8 +261,6 @@ Object.assign(window, { screenshotPerf: {
     source.getContext('2d')!.putImageData(rgba, 0, 0);
     const visible = document.querySelector('canvas')!;
     if (visible.width !== frame.width || visible.height !== frame.height) throw new Error('Frozen canvas dimensions changed');
-    // The direct export must not mask an empty/stale first paint. Inspect the
-    // actual displayed canvas independently of the in-memory export path.
     for (const [x, y] of [[0, 0], [13, 17], [frame.width - 1, frame.height - 1]]) {
       const actualPixel = visible.getContext('2d')!.getImageData(x, y, 1, 1).data;
       const expectedPixel = source.getContext('2d')!.getImageData(x, y, 1, 1).data;
@@ -296,9 +277,6 @@ Object.assign(window, { screenshotPerf: {
     let differences = 0;
     let firstDifference = '';
     let hash = 2166136261;
-    // Canvas GPU/CPU unpremultiplication may differ by one colour level at low
-    // alpha (also in the untouched baseline). Compare the represented pixels
-    // in premultiplied space, exactly; opaque screenshots remain byte-exact.
     const premultiply = (value: number, alpha: number) => Math.round(value * alpha / 255);
     for (let i = 0; i < expected.length; i += 4) {
       const alpha = actual.data[i + 3], expectedAlpha = expected[i + 3];
@@ -310,9 +288,6 @@ Object.assign(window, { screenshotPerf: {
         firstDifference ||= `pixel=${i / 4} actualBGRA=${actual.data.slice(i, i + 4)} expectedRGBA=${expected.slice(i, i + 4)}`;
       }
     }
-    // A composited source canvas can use a different resampling backend from
-    // this detached oracle. Scaling is instead checked against the actual old
-    // product's export hash by the runner, never against a copied resampler.
     const resampled = rx !== scaleFactor || ry !== scaleFactor;
     if (annotated ? differences === 0 : !resampled && differences !== 0) throw new Error(`Pixel mismatch: ${differences} (annotated=${annotated}); ${firstDifference}`);
     return { width: actual.width, height: actual.height, oracle: resampled ? 'baseline' : 'canvas', hash: hash >>> 0 };

@@ -45,10 +45,6 @@ export function readJson(file) {
 const blocked = () => Object.assign(new Error('CLOUD_MAINTENANCE_RETRY: maintenance is in progress; request was not queued'),
   { code: 'CLOUD_MAINTENANCE_RETRY', retryable: true });
 
-/** All admissions and the final seal check are synchronous on the Host thread.
- * No accepted new-request queue: callers receive an explicit retryable rejection.
- * The durable ledger is on the PVC, outside rollbackable business databases.
- */
 export function createMaintenanceGate({ binding, podUid, ledgerFile, now = Date.now,
   bootId = randomUUID(), save = atomicJson, load = readJson, coverage = [] }) {
   if (!validBinding(binding) || !id(podUid) || !id(bootId)) throw new Error('MAINTENANCE_IDENTITY_INVALID');
@@ -63,11 +59,9 @@ export function createMaintenanceGate({ binding, podUid, ledgerFile, now = Date.
       || (saved.command !== null && (!validCommand(saved.command) || digest(saved.command) !== saved.commandDigest))
       || (saved.command === null && saved.phase !== 'open')) throw new Error('MAINTENANCE_LEDGER_INVALID');
     state = saved;
-    // Preparing on another boot is not authority to reopen or to seal it.
     if (state.phase === 'preparing' && state.command?.sourceBootId !== bootId) fault = true;
   } catch (e) { if (e.code !== 'ENOENT') fault = true; }
   function persist(next) {
-    // Close admission before attempting I/O; failure never opens the gate.
     fault = true;
     save(ledgerFile, next);
     state = next; fault = false; activityRevision++; quietSinceMs = null;
@@ -109,7 +103,7 @@ export function createMaintenanceGate({ binding, podUid, ledgerFile, now = Date.
   function accept(command) {
     if (!validCommand(command) || bindingKeys.some(k => command[k] !== binding[k])) throw blocked();
     const cmdDigest = digest(command), previous = state.command;
-    if (!fault && cmdDigest === state.commandDigest) return; // projection retries are idempotent
+    if (!fault && cmdDigest === state.commandDigest) return;
     if (command.expiresAt <= now() || command.expiresAt > now() + 15 * 60_000
       || command.expectedReceiptDigest !== stateDigest()) throw blocked();
     if (previous && (command.epoch < previous.epoch || (command.epoch === previous.epoch
@@ -128,36 +122,27 @@ export function createMaintenanceGate({ binding, podUid, ledgerFile, now = Date.
       persist({ ...state, phase: 'sealed', command, commandDigest: cmdDigest }); return;
     }
     if (command.action === 'cancel') {
-      // Never cancel a sealed operation on the replacement Pod.
       if (!['preparing', 'sealed'].includes(state.phase) || command.sourcePodUid !== podUid
         || command.sourceBootId !== bootId || fault) throw blocked();
       persist({ ...state, phase: 'cancelled', command, commandDigest: cmdDigest }); return;
     }
     if (state.phase !== 'sealed' || fault || command.sourceBootId === bootId || command.sourcePodUid === podUid) throw blocked();
-    // The controller checks actual candidate image/identity before issuing release.
     persist({ ...state, phase: 'released', command, commandDigest: cmdDigest });
   }
   return {
     hold() { fault = true; touch(); },
-    // Scheduler housekeeping may be async without starting a task. Track it so
-    // seal cannot overtake a DB claim/replan, without manufacturing busy forever
-    // on an otherwise idle periodic tick. A scan crossing an observation still
-    // invalidates that observation via the activity revision.
     async scan(fn) {
       if (closed()) return;
       inFlight++; activityRevision++;
       try { return await fn(); } finally { inFlight--; activityRevision++; }
     },
     run, admit, phase, accept, observe, revision: () => activityRevision,
-    // The replacement boot starts sealed. Preserve a valid persisted due fire
-    // instead of startup normalization advancing it past the maintenance outage.
-    // Invalid/manual/completed one-shot schedules still use the scheduler's result.
     restoreScheduleWake(schedule, computed, at) {
       return !fault && state.phase === 'sealed' && computed !== undefined
         && integer(schedule.nextFireAt) && schedule.nextFireAt <= at
         ? schedule.nextFireAt : computed;
     },
-    schedulerAllowed() { return !closed(); }, // protect: do not suppress due work during prepare
+    schedulerAllowed() { return !closed(); },
     receipt() {
       if (!fault && state.phase === 'preparing' && now() >= state.command.expiresAt) {
         persist({ ...state, phase: 'cancelled' });
@@ -175,10 +160,6 @@ export function createMaintenanceGate({ binding, podUid, ledgerFile, now = Date.
 }
 
 export const shutdownReasons = Object.freeze(['before-quit', 'signal:SIGTERM']);
-/** Clean-shutdown evidence, or null. Issued only after every registered quit
- * step finished in time without error, for a sealed operation with nothing in
- * flight, and only for an orderly quit. A crash, SIGKILL or timed-out step
- * leaves no evidence, so a stopped volume without it is never backed up. */
 export function shutdownEvidence(receipt, { reason, faults, now }) {
   if (!shutdownReasons.includes(reason) || faults !== 0 || receipt?.phase !== 'sealed' || !id(receipt.operationId)
     || !sha(receipt.commandDigest) || !integer(receipt.epoch) || receipt.epoch < 1 || receipt.counts?.inFlight !== 0) return null;
@@ -188,8 +169,6 @@ export function shutdownEvidence(receipt, { reason, faults, now }) {
     reason, completedAtMs: now };
 }
 
-/** Maintenance protects actual work; the ordinary idle/suspend probe still
- * treats an imminent wake as a blocker. Keep all unknown/queue/input evidence. */
 export function maintenanceActivitySample(observation) {
   const blockers = observation?.idle?.blockers ?? ['activity-unknown'];
   return {

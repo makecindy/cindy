@@ -1,9 +1,10 @@
-/** Official CLI login/control APIs only. No Claude credential access. */
+import { getUserDataDir } from '../userDataPath.js';
+import { prepareCodexAccountReadCatalog } from '../maker-host/codex-custom-context-catalog.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { codexAccountDisplayKey, codexWorkspaceIdFromTokens } from '../maker-host/codex-auth-identity.js';
+import { codexAccountDisplayKey, codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../maker-host/codex-auth-identity.js';
 import { open } from 'node:fs/promises';
 import { statSync, type Stats } from 'node:fs';
 import { cleanProcessEnv, type AccountRateLimitsResponse, type AuthState } from '@cindy/maker-core';
@@ -15,13 +16,14 @@ import {
   runClaudeCliLogin,
   runClaudeCliLongLivedToken,
 } from '../maker-host/claude-native-cli.desktop.js';
+import { claudeCliPlanUsageStartedAt } from '../maker-host/claude-native-cli.js';
 import type { ClaudeLongLivedTokenSource } from '@cindy/maker-core/claude-cli-login-status';
 import { parseClaudeOAuthUsageResponse } from '../../shared/claudeSubscriptionUsage.js';
 import { providerGroupCodexUsageFromReads } from '../provider-group/usage.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
-import { AccountServiceUnreachableError, isAccountServiceUnreachable } from './accountServiceError.js';
+import { AccountServiceUnreachableError, CodexAccountReadClosedError, isAccountServiceUnreachable } from './accountServiceError.js';
+import { codexResetCreditExpiries } from './codexResetCredits.js';
 
-/** Preserve the old adapter's owner/revocation checks; do not adopt ~/.codex on upgrade. */
 export async function readLegacyCodexAccount(): Promise<AuthState> {
   const { desktopCodexAuthAdapter } = await import('../maker-host/auth-adapters.js');
   return desktopCodexAuthAdapter.readAccountPresentationState();
@@ -42,14 +44,9 @@ export async function loginLegacyCodexAccount(signal: AbortSignal): Promise<void
   }
 }
 
-/** Imported connections keep their original revocation checks and native login lifecycle. */
 export async function readLegacyCodexProviderAccount(providerId: string, directory: string) {
   const { codexAccountState } = await import('../maker-host/codex-account-auth.desktop.js');
   const state = codexAccountState(providerId);
-  // Right after a restart the connection may not be in the provider catalog yet (custom providers
-  // load once the database is ready). That says nothing about the login: report a failed read, so
-  // the snapshot retries within seconds instead of caching "requires login" and failing the
-  // interrupted task's automatic resume (2026-11-18).
   if (state.errorReason === 'provider_unavailable') throw new Error('Codex connection is not loaded');
   return state.authenticated ? readNativeAccount('openai', directory) : state;
 }
@@ -68,15 +65,43 @@ export async function loginLegacyCodexProviderAccount(providerId: string, signal
   }
 }
 
-// Only used to classify; the CLI's own wording never leaves this module.
 const UNREACHABLE_CLI_ERROR = /time(?:d)?\s*out|timeout|network|connect|dns|unreachable|sending request|tls|certificate|proxy|offline/i;
+
+function logCodexFailure(reason: string): void {
+  desktopMakerLogger.warn('Codex subscription account operation failed', { reason });
+}
+
+function codexFailure(reason: string, connectionClosed = false): Error {
+  logCodexFailure(reason);
+  if (reason === 'codex_unreachable') return new AccountServiceUnreachableError('Codex account request failed');
+  return connectionClosed ? new CodexAccountConnectionClosedError(reason) : new Error(reason);
+}
+
+function classifyCodexDiagnostic(message: string): string | undefined {
+  if (/error loading config|failed to (?:load|parse|read) (?:codex )?config|invalid (?:codex )?config|toml parse error/i.test(message))
+    return 'codex_config_invalid';
+  if (/\b(?:auth_mode\s*[:=]\s*["']?apikey|api[ _-]?key (?:authentication|mode|login)|requires chatgpt (?:login|authentication))\b/i.test(message))
+    return 'codex_auth_mode_apikey';
+  if (UNREACHABLE_CLI_ERROR.test(message)) return 'codex_unreachable';
+  return undefined;
+}
+
+function collectCodexDiagnostic(stderr: NodeJS.ReadableStream): () => string | undefined {
+  let reason: string | undefined;
+  let tail = '';
+  stderr.on('data', (chunk: Buffer) => {
+    const text = tail + chunk.subarray(0, 8192).toString('utf8');
+    const detected = classifyCodexDiagnostic(text);
+    if (detected && (!reason || reason === 'codex_unreachable')) reason = detected;
+    tail = chunk.length <= 8192 ? text.slice(-160) : chunk.subarray(-160).toString('utf8');
+  });
+  return () => reason;
+}
 
 function codexRequestError(error: unknown): Error {
   const message = typeof (error as { message?: unknown })?.message === 'string'
     ? (error as { message: string }).message : '';
-  return UNREACHABLE_CLI_ERROR.test(message)
-    ? new AccountServiceUnreachableError('Codex account request failed')
-    : new Error('Codex account request failed');
+  return codexFailure(classifyCodexDiagnostic(message) ?? 'codex_rpc_error');
 }
 
 function codexProfileEnv(directory: string): Record<string, string> {
@@ -98,16 +123,11 @@ function codexProfileEnv(directory: string): Record<string, string> {
 
 export type NativeAccountState = AuthState & {
   plan?: string; planTier?: string; planDisplayName?: string; planType?: string; loginExpiresAt?: string;
-  /**
-   * Claude: tasks run on a long-lived token. Identity, plan and `loginExpiresAt` then come from the
-   * ordinary login kept beside it; `storedLogin` says whether that login is still signed in.
-   */
   longLivedToken?: { source: ClaudeLongLivedTokenSource; storedLogin?: boolean; version?: string };
 };
 
 const claudeConfigDir = (directory: string) => directory === path.join(homedir(), '.claude') ? undefined : directory;
 
-/** Run the official `claude setup-token` for this account and keep its token in the account directory. */
 export async function createNativeLongLivedToken(directory: string, signal: AbortSignal): Promise<void> {
   const result = await runClaudeCliLongLivedToken(signal, claudeConfigDir(directory));
   if (!result.ok) throw new Error(result.reason);
@@ -146,10 +166,16 @@ export async function readNativeAccount(
         : {}),
     };
   }
-  return parseNativeCodexAccount(await codexAccountRpc(directory, 'account/read', { refreshToken: false }, options?.codexCanDispatch));
+  try {
+    const state = parseNativeCodexAccount(await codexAccountRpc(directory, 'account/read', { refreshToken: false }, options?.codexCanDispatch));
+    if (state.errorReason === 'codex_auth_mode_apikey') logCodexFailure(state.errorReason);
+    return state;
+  } catch (error) {
+    if (error instanceof CodexAccountConnectionClosedError) throw new CodexAccountReadClosedError(error.reason);
+    throw error;
+  }
 }
 
-/** Verify the current CLI identity without fetching quota or opening a browser. */
 export async function readExistingLogin(provider: SubscriptionProvider, directory: string) {
   const auth = await readNativeAccount(provider, directory, { force: true });
   const identity = auth.identity?.trim();
@@ -176,15 +202,12 @@ function parseNativeCodexAccount(value: unknown): AuthState & { plan?: string; p
     plan: result.account?.planType,
     planType: result.account?.planType,
     authSource: 'oauth',
-    // The CLI can hide an existing ChatGPT login when its active provider owns
-    // authentication. Repeating login cannot make that provider expose the account.
     ...(result.account === null && result.requiresOpenaiAuth === false
       ? { errorReason: 'codex_provider_managed_auth' }
-      : {}),
+      : result.account?.type === 'apiKey' ? { errorReason: 'codex_auth_mode_apikey' } : {}),
   };
 }
 
-/** The initial identity and quota can share startup while the selected credential stays current. */
 export async function readNativeCodexAccountAndRateLimits(
   directory: string,
   assertCurrent: () => void | Promise<void>,
@@ -215,13 +238,28 @@ export async function readNativeCodexAccountAndRateLimits(
   };
 }
 
-export async function readNativeAccountUsage(provider: SubscriptionProvider, directory: string) {
+export interface NativeAccountUsageRead {
+  claudeUsage?: ReturnType<typeof parseClaudeOAuthUsageResponse>;
+  probeStartedAt?: number;
+  codexUsage?: ReturnType<typeof providerGroupCodexUsageFromReads>;
+  codexCredits?: ReturnType<typeof codexCredits>;
+  codexResetCreditExpiries?: number[];
+  codexPlan?: string;
+}
+
+export async function readNativeAccountUsage(
+  provider: SubscriptionProvider,
+  directory: string,
+): Promise<NativeAccountUsageRead> {
   if (provider === 'anthropic') {
     const usage = await readClaudeCliPlanUsage(
       directory === path.join(homedir(), '.claude') ? undefined : directory,
     );
+    const probeStartedAt = claudeCliPlanUsageStartedAt(usage);
+    const claudeUsage = usage ? parseClaudeOAuthUsageResponse(usage.rateLimits, Date.now()) : null;
     return {
-      claudeUsage: usage ? parseClaudeOAuthUsageResponse(usage.rateLimits, Date.now()) : null,
+      claudeUsage,
+      ...(claudeUsage && probeStartedAt !== undefined ? { probeStartedAt } : {}),
     };
   }
   const rateLimits = await codexAccountRpc(directory, 'account/rateLimits/read', {}) as {
@@ -230,14 +268,12 @@ export async function readNativeAccountUsage(provider: SubscriptionProvider, dir
   return {
     codexUsage: providerGroupCodexUsageFromReads(null, rateLimits, Date.now()),
     codexCredits: codexCredits(rateLimits),
-    // Legacy auth adapters expose identity but no plan. Preserve metadata from
-    // this same profile's quota response before the scheduler sanitizes it.
+    codexResetCreditExpiries: codexResetCreditExpiries(rateLimits),
     codexPlan: typeof rateLimits?.rateLimits?.planType === 'string'
       ? rateLimits.rateLimits.planType.trim() || undefined : undefined,
   };
 }
 
-/** Settings shows the balance line of the provider usage card; scheduling ignores it. */
 function codexCredits(raw: unknown) {
   const credits = (raw as { rateLimits?: { credits?: unknown } } | null)?.rateLimits?.credits;
   if (!credits || typeof credits !== 'object') return null;
@@ -253,7 +289,6 @@ function codexCredits(raw: unknown) {
 
 const codexRefreshes = new Map<string, Promise<unknown>>();
 
-/** Codex's existing external-auth bridge. Never used for Claude or returned through IPC. */
 export async function readNativeCodexTokens(directory: string, refresh = false) {
   if (refresh) {
     let pending = codexRefreshes.get(directory);
@@ -272,7 +307,6 @@ export async function readNativeCodexTokens(directory: string, refresh = false) 
   return { ...tokens, accessToken: tokens.accessToken, chatgptAccountId: tokens.chatgptAccountId };
 }
 
-/** WHAM can read usage without a workspace header; the external-auth bridge requires one. */
 export function readCodexWebTokens(directory: string) {
   return readCodexTokenFile(directory, true);
 }
@@ -308,10 +342,18 @@ async function readCodexTokenFile(directory: string, webUsage: boolean) {
     }
     if (typeof raw.tokens?.access_token !== 'string' || !raw.tokens.access_token)
       throw new Error('Codex account authentication bridge is unavailable');
+    const jwtSource = typeof raw.tokens.id_token === 'string' && raw.tokens.id_token
+      ? raw.tokens.id_token
+      : raw.tokens.access_token;
+    const claims = readChatgptIdTokenClaims(jwtSource);
+    const identity = typeof claims?.email === 'string' && claims.email.trim().length > 0
+      ? claims.email.trim()
+      : undefined;
     return {
       accessToken: raw.tokens.access_token as string,
       chatgptAccountId: webUsage ? codexWorkspaceIdFromTokens(raw.tokens)
         : typeof raw.tokens.account_id === 'string' ? raw.tokens.account_id as string : null,
+      identity,
       canDispatch,
     };
   } finally {
@@ -319,7 +361,6 @@ async function readCodexTokenFile(directory: string, webUsage: boolean) {
   }
 }
 
-/** Short-lived app-server control connection: no thread or model request is made. */
 export function codexAccountRpc(
   directory: string,
   method: string,
@@ -331,7 +372,49 @@ export function codexAccountRpc(
     .then(([result]) => result);
 }
 
-function runCodexAccountRpc(
+const CODEX_RPC_RETRY_DELAY_MS = 150;
+
+class CodexAccountConnectionClosedError extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+    this.name = 'CodexAccountConnectionClosedError';
+  }
+}
+
+function isReadOnlyCodexAccountRpc(
+  requests: ReadonlyArray<{ method: string; params: unknown }>,
+): boolean {
+  return requests.length > 0 && requests.every((request) => {
+    if (request.method === 'account/rateLimits/read' || request.method === 'model/list') return true;
+    if (request.method === 'account/read') {
+      const params = request.params as { refreshToken?: unknown } | null | undefined;
+      return params?.refreshToken !== true;
+    }
+    return false;
+  });
+}
+
+let accountCatalogUnavailable = false;
+
+async function accountReadCatalogArgs(): Promise<string[]> {
+  try {
+    const args = await prepareCodexAccountReadCatalog(getUserDataDir());
+    if (accountCatalogUnavailable) desktopMakerLogger.info('Codex account read catalog available again');
+    accountCatalogUnavailable = false;
+    return args;
+  } catch {
+    if (!accountCatalogUnavailable) {
+      desktopMakerLogger.warn('Codex account read falling back to the default catalog', {
+        code: 'ACCOUNT_CATALOG_UNAVAILABLE',
+      });
+    }
+    accountCatalogUnavailable = true;
+    return [];
+  }
+}
+
+async function runCodexAccountRpcOnce(
+  binary: string,
   directory: string,
   requests: ReadonlyArray<{ method: string; params: unknown; checkPrevious?: (result: unknown) => void }>,
   { canDispatch, refreshId, checkCredential }: {
@@ -339,18 +422,25 @@ function runCodexAccountRpc(
     refreshId?: string;
     checkCredential?: () => void;
   },
+  attempt: number,
+  willRetryOnClose: boolean,
 ): Promise<unknown[]> {
-  const binary = getReadyBinaryPath('codex');
-  if (!binary) return Promise.reject(new Error('Codex CLI unavailable'));
+  const args = ['app-server'];
+  const accountOnly = requests.length > 0 && requests.every(request => request.method === 'account/rateLimits/read'
+    || (request.method === 'account/read' && (request.params as { refreshToken?: unknown } | null)?.refreshToken === false));
+  if (accountOnly) {
+    args.push('--disable', 'plugins', '--disable', 'remote_plugin');
+    if (attempt === 1) args.push(...await accountReadCatalogArgs());
+  }
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, ['app-server'], {
+    const child = spawn(binary, args, {
       cwd: homedir(),
       env: codexProfileEnv(directory),
-      stdio: ['pipe', 'pipe', 'ignore'],
+      stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
-    // Codex's own model-manager log identifies each probe by process id.
-    if (refreshId) desktopMakerLogger.debug('Codex model/list probe started', { refreshId, pid: child.pid });
+    const diagnostic = collectCodexDiagnostic(child.stderr);
+    if (refreshId) desktopMakerLogger.debug('Codex model/list probe started', { refreshId, pid: child.pid, attempt });
     let settled = false;
     let buffer = '';
     const results: unknown[] = [];
@@ -363,9 +453,11 @@ function runCodexAccountRpc(
       if (error) reject(error);
       else resolve(results);
     };
-    // A stalled read is almost always the CLI waiting on its account service (startup refreshes).
     const startTimeout = () => setTimeout(
-      () => finish(new AccountServiceUnreachableError('Codex account read timed out')), 15_000);
+      () => {
+        logCodexFailure('codex_unreachable');
+        finish(new AccountServiceUnreachableError('Codex account read timed out'));
+      }, 15_000);
     let timer = startTimeout();
     const send = (message: unknown) => child.stdin.write(JSON.stringify(message) + '\n');
     const dispatch = async () => {
@@ -374,13 +466,10 @@ function runCodexAccountRpc(
         request.checkPrevious?.(results.at(-1));
         if (canDispatch) {
           const allowed = canDispatch();
-          // Existing synchronous proofs and the write must stay in the same synchronous segment.
           if (!(typeof allowed === 'boolean' ? allowed : await allowed))
             return finish(new Error('Codex account changed before dispatch'));
         }
-        // An asynchronous credential/source check can outlive this control connection.
         if (!settled) {
-          // Check the file again synchronously after an asynchronous owner/source check.
           checkCredential?.();
           expectedId = results.length + 2;
           send({ id: expectedId, method: request.method, params: request.params });
@@ -389,9 +478,41 @@ function runCodexAccountRpc(
         finish(new Error('Codex account changed before dispatch'));
       }
     };
-    child.stdin.on('error', () => finish(new Error('Codex account connection closed')));
-    child.on('error', () => finish(new Error('Codex CLI unavailable')));
-    child.on('close', () => finish(new Error('Codex account connection closed')));
+    const finishClosed = () => {
+      const reason = diagnostic() ?? 'codex_cli_exited';
+      if (willRetryOnClose) {
+        logCodexFailure(reason);
+        finish(new CodexAccountConnectionClosedError(reason));
+      } else {
+        finish(codexFailure(reason, true));
+      }
+    };
+    child.stdin.on('error', (error: NodeJS.ErrnoException) => {
+      if (settled) return;
+      desktopMakerLogger.warn('Codex account app-server stdin closed unexpectedly', {
+        methods: requests.map((request) => request.method),
+        completed: results.length,
+        code: error?.code ?? null,
+        attempt,
+        willRetry: willRetryOnClose,
+      });
+      finishClosed();
+    });
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      if (!settled) finish(codexFailure(error.code === 'ENOENT' ? 'codex_binary_missing' : 'codex_cli_exited'));
+    });
+    child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
+      if (settled) return;
+      desktopMakerLogger.warn('Codex account app-server exited before completing RPC', {
+        methods: requests.map((request) => request.method),
+        completed: results.length,
+        exitCode: code,
+        signal,
+        attempt,
+        willRetry: willRetryOnClose,
+      });
+      finishClosed();
+    });
     child.stdout.on('data', (chunk: Buffer) => {
       buffer += chunk.toString('utf8');
       if (buffer.length > 1_048_576) return finish(new Error('Codex account response too large'));
@@ -405,13 +526,11 @@ function runCodexAccountRpc(
         } catch {
           continue;
         }
-        if (message.error) return finish(codexRequestError(message.error));
         if (expectedId === undefined || message.id !== expectedId) continue;
+        if (message.error) return finish(codexRequestError(message.error));
         expectedId = undefined;
         if (message.id === 1) {
           send({ method: 'initialized', params: {} });
-          // Startup may await configuration/auth refresh. A reset must still use
-          // the exact credential observed before spawning this control connection.
           void dispatch();
         } else {
           results.push(message.result);
@@ -435,6 +554,50 @@ function runCodexAccountRpc(
   });
 }
 
+function runCodexAccountRpc(
+  directory: string,
+  requests: ReadonlyArray<{ method: string; params: unknown; checkPrevious?: (result: unknown) => void }>,
+  options: {
+    canDispatch?: () => boolean | Promise<boolean>;
+    refreshId?: string;
+    checkCredential?: () => void;
+  },
+): Promise<unknown[]> {
+  const binary = getReadyBinaryPath('codex');
+  if (!binary) return Promise.reject(codexFailure('codex_binary_missing'));
+  const retryable = isReadOnlyCodexAccountRpc(requests);
+  const firstAttempt = runCodexAccountRpcOnce(binary, directory, requests, options, 1, retryable);
+  if (!retryable) return firstAttempt;
+  return firstAttempt.catch(async (error) => {
+    if (!(error instanceof CodexAccountConnectionClosedError)) throw error;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, CODEX_RPC_RETRY_DELAY_MS);
+      timer.unref?.();
+    });
+    try {
+      if (options.canDispatch) {
+        const allowed = options.canDispatch();
+        if (!(typeof allowed === 'boolean' ? allowed : await allowed)) {
+          throw new Error('Codex account changed before dispatch');
+        }
+      }
+      options.checkCredential?.();
+    } catch {
+      throw new Error('Codex account changed before dispatch');
+    }
+    const retryBinary = getReadyBinaryPath('codex');
+    if (!retryBinary) throw codexFailure('codex_binary_missing');
+    try {
+      return await runCodexAccountRpcOnce(retryBinary, directory, requests, options, 2, false);
+    } catch (retryError) {
+      if (retryError instanceof Error && retryError.message === 'codex_cli_exited'
+        && error.reason !== 'codex_cli_exited')
+        throw codexFailure(error.reason, retryError instanceof CodexAccountConnectionClosedError);
+      throw retryError;
+    }
+  });
+}
+
 export async function loginNativeAccount(
   provider: SubscriptionProvider,
   directory: string,
@@ -451,15 +614,16 @@ export async function loginNativeAccount(
     return;
   }
   const binary = getReadyBinaryPath('codex');
-  if (!binary) throw new Error('Codex CLI unavailable');
+  if (!binary) throw codexFailure('codex_binary_missing');
   if (signal.aborted) throw new Error('login_cancelled');
   await new Promise<void>((resolve, reject) => {
     const child = spawn(binary, ['login'], {
       cwd: homedir(),
       env: codexProfileEnv(directory),
-      stdio: 'ignore',
+      stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
     });
+    const diagnostic = collectCodexDiagnostic(child.stderr);
     const stop = () => child.kill();
     const timer = setTimeout(stop, 5 * 60_000);
     signal.addEventListener('abort', stop, { once: true });
@@ -468,14 +632,15 @@ export async function loginNativeAccount(
       clearTimeout(timer);
       signal.removeEventListener('abort', stop);
     };
-    child.once('error', () => {
+    child.once('error', (error: NodeJS.ErrnoException) => {
       cleanup();
-      reject(new Error('Codex CLI unavailable'));
+      reject(signal.aborted ? new Error('login_cancelled')
+        : codexFailure(error.code === 'ENOENT' ? 'codex_binary_missing' : 'codex_cli_exited'));
     });
     child.once('close', (code) => {
       cleanup();
       if (signal.aborted) reject(new Error('login_cancelled'));
-      else if (code !== 0) reject(new Error('login_failed'));
+      else if (code !== 0) reject(codexFailure(diagnostic() ?? 'login_failed'));
       else resolve();
     });
   });
@@ -483,15 +648,13 @@ export async function loginNativeAccount(
   try {
     state = await readNativeAccount(provider, directory);
   } catch (error) {
-    // The CLI finished its browser login; only this follow-up read could not reach the service.
-    // The caller confirms the sign-in itself and reports the connection problem if it persists.
     if (isAccountServiceUnreachable(error)) return;
     throw error;
   }
   if (!state.authenticated)
     throw new Error(
-      state.errorReason === 'codex_provider_managed_auth'
-        ? 'codex_provider_managed_auth'
+      state.errorReason === 'codex_provider_managed_auth' || state.errorReason === 'codex_auth_mode_apikey'
+        ? state.errorReason
         : 'not_a_subscription',
     );
 }

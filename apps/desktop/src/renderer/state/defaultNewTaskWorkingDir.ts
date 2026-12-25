@@ -14,12 +14,10 @@ function normalizeDefaultDir(path: string | null | undefined): string | null {
   return normalized ? (getManagedWorktreeBasePath(normalized) ?? normalized) : null;
 }
 
-/** This preference is local to this computer and isolated by data owner. */
 export function getDefaultNewTaskWorkingDir(ownerId: string | null): string | null {
   if (!ownerId) return null;
   try {
     const value = normalizeDefaultDir(localStorage.getItem(keyForOwner(ownerId)));
-    // Only absolute paths selected on this computer can become a task target.
     return value && (/^\//.test(value) || /^[A-Za-z]:\//.test(value)) ? value : null;
   } catch {
     return null;

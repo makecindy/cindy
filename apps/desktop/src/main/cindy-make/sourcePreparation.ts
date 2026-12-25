@@ -40,14 +40,9 @@ async function persistSourceStatus(root: string, status: MakeSourceStatus): Prom
     };
     await writeFile(sourceStatusPath(root), `${JSON.stringify(persisted)}\n`, 'utf8');
   } catch {
-    // Status is auxiliary UI state; a failed write must not block source preparation.
   }
 }
 
-/**
- * An official update was adopted: the personal version is now on this official ref,
- * so Settings names it (and resolves its commit) instead of the ref it was created from.
- */
 export async function recordCindySourceRef(root: string, ref: string): Promise<void> {
   if (!/^(?:main|v\d[0-9A-Za-z.+-]{0,63})$/.test(ref)) return;
   const status = await readCindySourceStatus(root);
@@ -55,7 +50,6 @@ export async function recordCindySourceRef(root: string, ref: string): Promise<v
   await persistSourceStatus(root, { ...status, ref });
 }
 
-/** Read the last managed checkout summary without invoking Git or exposing arbitrary paths. */
 export async function readCindySourceStatus(root: string): Promise<MakeSourceStatus> {
   const fallback: MakeSourceStatus = { status: 'missing', path: path.resolve(root, 'source') };
   try {
@@ -82,7 +76,6 @@ export async function readCindySourceStatus(root: string): Promise<MakeSourceSta
       ...(parsed.phase ? { phase: parsed.phase } : {}),
     };
   } catch {
-    // Checkouts created before the status file was introduced remain visible.
     try {
       await access(path.join(fallback.path, '.git'));
       return { status: 'ready', path: fallback.path };
@@ -111,10 +104,6 @@ export function subscribeCindySourceStatus(
   });
 }
 
-/**
- * Status for the Settings card: live progress while a job runs; otherwise the
- * persisted file, where a leftover "preparing" can only be an interrupted run.
- */
 export async function readCurrentCindySourceStatus(
   root: string,
   env?: MakeToolchainEnvironment,
@@ -169,7 +158,6 @@ export async function readCurrentCindySourceStatus(
   return status;
 }
 
-/** Stop the running source operation, whichever window or workflow started it. */
 export function cancelCindySourcePreparation(): boolean {
   return cindyMakeManager.cancelSource();
 }
@@ -215,7 +203,6 @@ export interface SourcePreparationResult extends SourceRevisions {
   status: 'ready' | 'failed' | 'cancelled';
   path: string;
   target: CindySourceTarget;
-  /** HEAD of the checkout: the personal baseline branch. */
   commit?: string;
   branch?: string;
   error?: MakeSourceStatus['error'];
@@ -234,7 +221,6 @@ export interface SourcePreparationProgress extends SourceRevisions {
   dependencies?: MakeSourceStatus['dependencies'];
 }
 
-/** Resolve the two allowed release refs. A dev build always follows main. */
 export function sourceTarget(identity: CindyBuildIdentity): CindySourceTarget {
   if (identity.channel === 'dev') {
     return { channel: 'dev', version: identity.version, ref: 'main', candidates: ['main'] };
@@ -313,13 +299,6 @@ async function resolveRemoteRef(
   throw Object.assign(new Error('tagNotFound'), { code: 'tagNotFound' });
 }
 
-/**
- * Delete a Cindy-owned tree. Electron's asar-aware `fs` opens any `*.asar` it
- * walks past (the checkout's node_modules/electron ships default_app.asar) and
- * then cannot unlink the file it is holding itself, so deletion must go through
- * `original-fs`. Windows still reports EBUSY/EPERM while another process holds a
- * file inside; retry briefly, then report the lock instead of a generic failure.
- */
 async function removeManagedTree(dir: string): Promise<void> {
   try {
     await originalFs.promises.rm(dir, {
@@ -329,7 +308,6 @@ async function removeManagedTree(dir: string): Promise<void> {
       retryDelay: 200,
     });
   } catch {
-    // Fall through to the existence check: partial removal is still a lock.
   }
   if (await exists(dir)) throw Object.assign(new Error('locked'), { code: 'locked' });
 }
@@ -384,13 +362,6 @@ function gitErrorCode(error: unknown): SourcePreparationResult['error'] {
   return 'gitFailed';
 }
 
-/**
- * Prepare (or clear) the managed checkout. The operation is global: a caller
- * arriving while the same kind of operation runs (Settings and the /cindy-make
- * workflow both prepare) receives its progress and result instead of starting a
- * second Git pipeline on the same directory, and any participant's abort stops
- * the shared job. A different kind waits for the running one to settle first.
- */
 export async function prepareCindySource(
   env: MakeToolchainEnvironment,
   root: string,
@@ -459,8 +430,6 @@ async function prepareCindySourceInternal(
         throw Object.assign(new Error('gitUnavailable'), { code: 'gitUnavailable' });
     }
 
-    // Clearing is deliberately local: it never resolves a remote ref, fetches, or
-    // re-clones. Only a verified Cindy checkout may be removed.
     if (options.clearOnly) {
       if (!(await exists(sourcePath))) {
         await persistSourceStatus(root, { status: 'missing', path: sourcePath });
@@ -478,9 +447,6 @@ async function prepareCindySourceInternal(
       const remote = await git(env, ['remote', 'get-url', 'origin'], sourcePath, signal);
       if (remote !== CINDY_SOURCE_REPOSITORY)
         throw Object.assign(new Error('gitFailed'), { code: 'gitFailed' });
-      // The personal branch and task worktrees legitimately hold local work; the
-      // settings dialog states that clearing discards them. Only a verified Cindy
-      // checkout is removed, together with the worktrees it owns.
       await removeManagedTree(path.resolve(root, 'worktrees'));
       await removeManagedTree(sourcePath);
       await persistSourceStatus(root, { status: 'missing', path: sourcePath });
@@ -538,8 +504,6 @@ async function prepareCindySourceInternal(
             progress,
           }),
       );
-      // Successful personal builds intentionally leave uncommitted content here.
-      // Never carry those files across a branch switch.
       await emitProgress({
         status: 'preparing',
         path: sourcePath,
@@ -558,8 +522,6 @@ async function prepareCindySourceInternal(
       if (await exists(sourcePath)) {
         const info = await stat(sourcePath);
         if (!info.isDirectory()) throw Object.assign(new Error('gitFailed'), { code: 'gitFailed' });
-        // A directory without .git is the remainder of an interrupted clear (a file
-        // was locked mid-delete). Git refuses to clone into it; finish the removal.
         await removeManagedTree(sourcePath);
       }
       await emitProgress({
@@ -612,9 +574,6 @@ async function prepareCindySourceInternal(
           }),
       );
     }
-    // The personal baseline is created once from the upstream ref and then left
-    // alone: updating it to a newer upstream is a separate, explicit action, so
-    // every task starts from the version the user last verified.
     const baseRef = resolvedRef === 'main' ? 'origin/main' : `refs/tags/${resolvedRef}`;
     await emitProgress({
       status: 'preparing',
@@ -631,7 +590,6 @@ async function prepareCindySourceInternal(
     );
     if (!hasPersonal.trim()) {
       await git(env, ['branch', CINDY_PERSONAL_BRANCH, upstreamCommit], sourcePath, signal);
-      // Sync, combine and upload all read the official base of the personal version here.
       await git(
         env,
         ['update-ref', PERSONAL_UPSTREAM_REF, upstreamCommit.trim(), ''],
@@ -659,20 +617,10 @@ async function prepareCindySourceInternal(
       phase: 'caching',
     });
     const processEnvironment = await resolveMakeToolEnvironment(env, ['node', 'pnpm'], signal);
-    // Cache warming never executes content-controlled configuration: refused
-    // settings (`configDependencies` runs code, path keys redirect writes) or a
-    // config symlink skip the warming entirely — the install paths run their own
-    // full check (see `pnpmWriteRoots`), and a skipped warm costs only downloads.
-    // When it does run, it sees the same credential-free environment as an
-    // unverified install (see `unverifiedPnpmEnv`): a content `.npmrc` must not
-    // expand an inherited `${NPM_TOKEN}` into a credential sent to its registry.
     const warmable = await assertPnpmConfigContained(sourcePath).then(
       () => true,
       () => false,
     );
-    // Settings and preflight warm the same pnpm store. Check the current lockfile
-    // and cache each time, filling changed or evicted packages without trusting a
-    // stale ready marker. The personal baseline needs no installed dependencies.
     if (warmable)
       await withUnverifiedPnpmEnv(processEnvironment, (environment) => runSourcePnpm(
       environment,
@@ -682,14 +630,7 @@ async function prepareCindySourceInternal(
         '--prefer-offline',
         '--prod=false',
         '--ignore-scripts',
-        // Pure cache warming from the lockfile: no content-controlled hook runs here
-        // either. Unverified synced content must not get code execution out of the
-        // silent preparation; worktree installs of verified content still honour
-        // the repository's own `.pnpmfile.cjs`.
         '--ignore-pnpmfile',
-        // The hoisted linker imports packages even with modules disabled. Override
-        // only this command; worktree installs keep the repository's linker and
-        // run the required lifecycle scripts as usual.
         '--config.node-linker=isolated',
         '--config.enable-modules-dir=false',
         '--config.strict-ssl=true',

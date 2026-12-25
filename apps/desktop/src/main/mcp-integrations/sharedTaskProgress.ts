@@ -47,7 +47,6 @@ function progressEvent(row: Record<string, unknown>): ProgressEvent[] {
   }];
 }
 
-/** Uses the same three task-scoped reads as the guest UI. The owner validates membership on every result. */
 export function createSharedTaskProgressReader(deps: SharedTaskCallerAccess & { invoke: Invoke }): ProgressReader {
   return async ({ task_link, before }, context) => {
     const target = parseSharedTaskTarget(task_link);
@@ -87,7 +86,6 @@ export function createSharedTaskProgressReader(deps: SharedTaskCallerAccess & { 
           !rows.every(row => record(row)?.sessionId === sessionId && typeof row.id === 'string')) {
         return failure('INVALID_RESPONSE', '未取得有效的共享任务进度。');
       }
-      // messages:list is newest first. Advance on raw rows even if the page contains only hidden events.
       const page: Record<string, unknown>[] = rows.slice(0, PAGE_SIZE);
       const more = rows.length > PAGE_SIZE || page.some(row => record(row.agentMeta)?.remoteRowsTrimmed === true);
       const lastId = page.at(-1)?.id;

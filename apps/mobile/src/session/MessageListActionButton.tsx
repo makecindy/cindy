@@ -23,7 +23,6 @@ export function MessageListActionButton({
   hitSlop?: number;
 }) {
   const interactionDisabled = disabled || !onPress;
-  // Animate only when reduced motion is explicitly disabled.
   const reduceMotionEnabled = useReduceMotionEnabled();
   const appear = useRef(new Animated.Value(reduceMotionEnabled === false ? 0 : 1)).current;
   useEffect(() => {
@@ -38,14 +37,12 @@ export function MessageListActionButton({
       toValue: 1,
       useNativeDriver: true,
     }).start();
-    // 仅 mount 播一次:reduceMotionEnabled 运行中翻转不重放入场。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const appearStyle = {
     opacity: appear,
     transform: [{ scale: appear.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1] }) }],
   };
-  // AnimatedPressable cannot resolve Animated.Value inside a style callback.
   const [pressed, setPressed] = useState(false);
   return (
     <AnimatedPressable

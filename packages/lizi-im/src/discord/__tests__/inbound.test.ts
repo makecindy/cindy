@@ -54,19 +54,12 @@ describe('normalizeInboundMessage', () => {
   });
 
   it('returns null when channel id is missing so the transport suppresses it', async () => {
-    // `channelId: ''` flows through the helper because `'' ?? 'dm-1'` is `''`
-    // (only null/undefined triggers the default). Asserts an explicit empty
-    // string is treated as a missing channel.
     const emptyString = await normalizeInboundMessage(
       message({ content: 'hello', channelId: '' }),
       { contextId: 'app-1', download: vi.fn() },
     );
     expect(emptyString).toBeNull();
 
-    // A genuinely channel-less event (no channelId and no channel.id) —
-    // e.g. a partial presence update or a guild event leaking past the DM
-    // filter — must also be suppressed. The `message()` helper defaults a
-    // missing channelId to 'dm-1', so construct the raw object directly.
     const channelLess = await normalizeInboundMessage(
       {
         id: 'msg-x',
@@ -196,7 +189,6 @@ describe('normalizeInboundMessage', () => {
       },
     ]);
     expect(event.unsupported).toEqual([]);
-    // staged file + both cacheMedia entries hand back rollback handles for config switches.
     expect(stagedDiscards).toHaveLength(3);
     await Promise.all(stagedDiscards.map((discard) => discard()));
     expect(files.discards).toHaveLength(1);
@@ -243,7 +235,6 @@ describe('normalizeInboundMessage', () => {
       { type: 'audio', label: 'voice.ogg' },
     ]);
 
-    // host.media without cacheMedia: images still go to the store, audio/video stay unsupported.
     const imageOnlyMedia: IMHostMediaCache = { ...makeMedia(), cacheMedia: undefined };
     const partial = (await normalizeInboundMessage(message({ attachments }), {
       contextId: 'app-1',
@@ -406,7 +397,6 @@ describe('normalizeInboundMessage', () => {
       { contextId: 'app-1', download, media },
     ))!;
 
-    // Without platform attachment ids the token falls back to `msgId-index`.
     expect(media.cacheImage.mock.calls.map((c) => c[0].token)).toEqual(['msg-a-0', 'msg-a-1']);
     expect(event.attachments.map((a) => a.absPath)).toEqual(['/blobs/msg-a-0.png', '/blobs/msg-a-1.png']);
     expect(event.attachments.map((a) => a.originalName)).toEqual(['image.png', 'image.png']);
@@ -484,8 +474,6 @@ describe('DiscordIM inbound pipeline', () => {
     im.registerIpc();
     await im.init();
 
-    // Simulate the active account's persisted preference changing after init,
-    // leaving the runtime cache stale until the next explicit lifecycle load.
     expect(host.secrets.write('discord-bot-lifecycle-announcement', 'true')).toBe(true);
     rejectLifecycleWrites = true;
 
@@ -529,6 +517,7 @@ describe('DiscordIM inbound pipeline', () => {
     const releaseFirstFetch = deferred();
     const allReceived = deferred();
     const received: string[] = [];
+    const respondents: Array<string | undefined> = [];
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => {
@@ -542,6 +531,7 @@ describe('DiscordIM inbound pipeline', () => {
     );
     im.onMessage((event) => {
       received.push(event.messageId);
+      respondents.push(event.verifiedOwnerRespondentId);
       if (received.length === 2) allReceived.resolve();
     });
 
@@ -572,10 +562,10 @@ describe('DiscordIM inbound pipeline', () => {
     await firstEmit;
 
     expect(received).toEqual(['dm-1|msg-1', 'dm-1|msg-2']);
+    expect(respondents).toEqual([im.getOwnerUserId(), im.getOwnerUserId()]);
     expect(media.cacheImage).toHaveBeenCalledWith(
       expect.objectContaining({ integration: 'discord', token: 'att-1', mimeType: 'image/png' }),
     );
-    // The frozen legacy media dir is never written.
     expect(fs.readdirSync(host.paths.discordMediaDir!)).toEqual([]);
   });
 
@@ -719,7 +709,6 @@ describe('DiscordIM inbound pipeline', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(received.map((event) => event.messageId)).toEqual(['dm-1|msg-new']);
-    // The stale DM's staged file is rolled back instead of leaking to the new account.
     expect(files.stage).toHaveBeenCalledTimes(1);
     expect(files.discards[0]).toHaveBeenCalledTimes(1);
     expect(fs.readdirSync(host.paths.discordMediaDir!)).toEqual([]);
@@ -764,6 +753,42 @@ describe('DiscordIM inbound pipeline', () => {
     });
 
     expect(channel.send).toHaveBeenCalledWith('localized:linked');
+  });
+
+  it('keeps lifecycle notices off after a manual link when the runtime silences automatic notices', async () => {
+    for (const preference of [undefined, 'true']) {
+      const channel = makeChannel('dm-1');
+      const gateway = makeGateway({ client: makeClient(channel) });
+      gateway.connect.mockImplementation(async () => {
+        gateway.emitStatus({ kind: 'connecting' });
+        gateway.emitStatus({ kind: 'connected', appId: 'bot#0000' });
+      });
+      const host = makeHost({
+        initialSecrets: preference ? [['discord-bot-lifecycle-announcement', preference]] : [],
+      });
+      const im = new DiscordIM(host, {
+        ownerNoticeText: (phase) => `localized:${phase}`,
+        lifecycleAnnouncementDefault: false,
+        automaticLifecycleNotices: false,
+        gatewayFactory: (handlers) => {
+          gateway.setHandlers(handlers);
+          return gateway;
+        },
+      });
+
+      await im.init();
+      await im.setConfig({ token: 'new-token', ownerUserId: 'user-1' });
+      await flushMicrotasks();
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+      gateway.emitStatus({ kind: 'connecting' });
+      gateway.emitStatus({ kind: 'connected', appId: 'bot#0000' });
+      await flushMicrotasks();
+      await im.dispose();
+
+      expect(channel.send.mock.calls.map(([payload]) => payload)).toEqual(['localized:linked']);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+      expect(host.readSecret('discord-bot-lifecycle-announcement')).toBe(preference ?? null);
+    }
   });
 
   it('bounds owner linked notice before returning from set-config', async () => {
@@ -1277,6 +1302,299 @@ describe('DiscordIM inbound pipeline', () => {
     expect(channel.send).toHaveBeenNthCalledWith(1, 'localized:offlineNotice');
     expect(channel.send).toHaveBeenNthCalledWith(2, 'localized:online');
     expect(host.readSecret('discord-bot-runtime-active')).toBeTruthy();
+  });
+
+  describe('lifecycle notices by start source', () => {
+    function setup(options: { preference?: string; automatic?: boolean; dirty?: boolean } = {}) {
+      const channel = makeChannel('dm-1');
+      const gateway = makeGateway({ client: makeClient(channel) });
+      gateway.connect.mockImplementation(async () => {
+        gateway.emitStatus({ kind: 'connecting' });
+        gateway.emitStatus({ kind: 'connected', appId: 'bot#0000' });
+      });
+      const host = makeHost({
+        initialSecrets: [
+          ['discord-bot-token', 'token'],
+          ['discord-owner-user-id', 'user-1'],
+          ...(options.dirty ? [['discord-bot-runtime-active', 'previous-run'] as [string, string]] : []),
+          ...(options.preference ? [['discord-bot-lifecycle-announcement', options.preference] as [string, string]] : []),
+        ],
+      });
+      const im = new DiscordIM(host, {
+        ownerNoticeText: (phase) => `localized:${phase}`,
+        ...(options.automatic === undefined ? {} : { automaticLifecycleNotices: options.automatic }),
+        gatewayFactory: (handlers) => {
+          gateway.setHandlers(handlers);
+          return gateway;
+        },
+      });
+      const sent = () => channel.send.mock.calls.map(([payload]) => payload);
+      const resume = async () => {
+        gateway.emitStatus({ kind: 'connecting' });
+        gateway.emitStatus({ kind: 'connected', appId: 'bot#0000' });
+        await flushMicrotasks();
+      };
+      return { host, im, sent, channel, gateway, resume };
+    }
+
+    it('keeps an explicit automatic start and stop silent and clears a dirty marker even with the preference on', async () => {
+      const { host, im, sent } = setup({ preference: 'true', dirty: true });
+
+      await im.init({ announce: false });
+      await flushMicrotasks();
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+      await im.dispose({ announce: false });
+
+      expect(sent()).toEqual([]);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+      expect(host.readSecret('discord-bot-lifecycle-announcement')).toBe('true');
+    });
+
+    it('treats a start and stop with no source as automatic when the runtime says so', async () => {
+      const { host, im, sent } = setup({ preference: 'true', dirty: true, automatic: false });
+
+      await im.init();
+      await flushMicrotasks();
+      await im.dispose();
+      await im.init(true);
+      await flushMicrotasks();
+      await im.dispose(true);
+
+      expect(sent()).toEqual([]);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+    });
+
+    it('announces a manual reconnect and a manual stop after a silent automatic start when the preference is on', async () => {
+      const { host, im, sent } = setup({ preference: 'true', automatic: false });
+
+      await im.init();
+      await flushMicrotasks();
+      expect(sent()).toEqual([]);
+
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online']);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online', 'localized:online']);
+
+      await im.dispose({ announce: true });
+      expect(sent()).toEqual(['localized:online', 'localized:online', 'localized:offline']);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+    });
+
+    it('goes silent again for an automatic stop after a manual reconnect', async () => {
+      const { host, im, sent } = setup({ preference: 'true', automatic: false });
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+
+      await im.dispose();
+
+      expect(sent()).toEqual(['localized:online']);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+    });
+
+    it('lets a manual reconnect announce only its own connection, not a later gateway resume', async () => {
+      const { im, sent, resume } = setup({ preference: 'false', automatic: false });
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(im.setLifecycleAnnouncement(true)).toBe(true);
+      await resume();
+      expect(sent()).toEqual([]);
+
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online']);
+      expect(im.setLifecycleAnnouncement(false)).toBe(true);
+      expect(im.setLifecycleAnnouncement(true)).toBe(true);
+      await resume();
+      await resume();
+
+      expect(sent()).toEqual(['localized:online']);
+    });
+
+    it('does not retry a failed manual online notice on a later gateway resume', async () => {
+      const { host, im, sent, channel, resume } = setup({ preference: 'true', automatic: false });
+      channel.send.mockRejectedValueOnce(new Error('online notice failed'));
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online']);
+      await resume();
+      await resume();
+
+      expect(sent()).toEqual(['localized:online']);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+    });
+
+    it('still sends the online notice for a manual reconnect that overlaps the previous one', async () => {
+      const { host, im, sent, channel, gateway } = setup({ preference: 'true', automatic: false });
+      let releaseFirst!: (value: { id: string }) => void;
+      channel.send.mockImplementationOnce(() => new Promise((resolve) => { releaseFirst = resolve; }));
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online']);
+
+      let openDm!: (dm: typeof channel) => void;
+      const next = makeClient(channel);
+      next.users.fetch.mockImplementationOnce(async () => ({
+        createDM: vi.fn(() => new Promise<typeof channel>((resolve) => { openDm = resolve; })),
+      }));
+      gateway.setClient(next);
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      releaseFirst({ id: 'm-first' });
+      await flushMicrotasks();
+      openDm(channel);
+      await flushMicrotasks();
+
+      expect(sent()).toEqual(['localized:online', 'localized:online']);
+      await im.dispose();
+      expect(sent()).toEqual(['localized:online', 'localized:online']);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+    });
+
+    it('keeps a gateway resume silent when the preference is toggled while the manual notice is still sending', async () => {
+      const { host, im, sent, channel, resume } = setup({ preference: 'true', automatic: false });
+      let releaseManual!: (value: { id: string }) => void;
+      channel.send.mockImplementationOnce(() => new Promise((resolve) => { releaseManual = resolve; }));
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online']);
+      expect(im.setLifecycleAnnouncement(false)).toBe(true);
+      expect(im.setLifecycleAnnouncement(true)).toBe(true);
+      await resume();
+      expect(sent()).toEqual(['localized:online']);
+      releaseManual({ id: 'm-manual' });
+      await flushMicrotasks();
+      await resume();
+
+      expect(sent()).toEqual(['localized:online']);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+    });
+
+    it('keeps the manual permission for a reconnect still connecting when the earlier notice finishes', async () => {
+      const { im, sent, channel, gateway } = setup({ preference: 'true', automatic: false });
+      let releaseFirst!: (value: { id: string }) => void;
+      channel.send.mockImplementationOnce(() => new Promise((resolve) => { releaseFirst = resolve; }));
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      let finishConnect!: () => void;
+      gateway.connect.mockImplementationOnce(async () => {
+        gateway.emitStatus({ kind: 'connecting' });
+        await new Promise<void>((resolve) => { finishConnect = resolve; });
+        gateway.emitStatus({ kind: 'connected', appId: 'bot#0000' });
+      });
+      const reconnecting = im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      releaseFirst({ id: 'm-first' });
+      await flushMicrotasks();
+      finishConnect();
+      await reconnecting;
+      await flushMicrotasks();
+
+      expect(sent()).toEqual(['localized:online', 'localized:online']);
+    });
+
+    it('waits for an earlier online notice that is still sending before a manual stop sends offline', async () => {
+      const { host, im, sent, channel } = setup({ preference: 'true', automatic: false });
+      let releaseFirst!: (value: { id: string }) => void;
+      channel.send.mockImplementationOnce(() => new Promise((resolve) => { releaseFirst = resolve; }));
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online', 'localized:online']);
+
+      const stopping = im.dispose({ announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online', 'localized:online']);
+      releaseFirst({ id: 'm-first' });
+      await stopping;
+
+      expect(sent()).toEqual(['localized:online', 'localized:online', 'localized:offline']);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+    });
+
+    it('waits for an earlier online notice that is still sending before unbinding sends disconnected', async () => {
+      const { im, sent, channel } = setup({ preference: 'true', automatic: false });
+      let releaseFirst!: (value: { id: string }) => void;
+      channel.send.mockImplementationOnce(() => new Promise((resolve) => { releaseFirst = resolve; }));
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online', 'localized:online']);
+
+      const unbinding = im.disconnect();
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online', 'localized:online']);
+      releaseFirst({ id: 'm-first' });
+      await unbinding;
+
+      expect(sent()).toEqual(['localized:online', 'localized:online', 'localized:disconnected']);
+    });
+
+    it('drops a manual permission when the manual reconnect fails before it connects', async () => {
+      const { im, sent, gateway, resume } = setup({ preference: 'true', automatic: false });
+
+      await im.init();
+      await flushMicrotasks();
+      gateway.connect.mockImplementationOnce(async () => {
+        gateway.emitStatus({ kind: 'connecting' });
+        gateway.emitStatus({ kind: 'error', reason: 'gateway closed' });
+      });
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      await resume();
+
+      expect(sent()).toEqual([]);
+    });
+
+    it('sends nothing on manual or automatic starts and stops when the preference is off', async () => {
+      const { host, im, sent } = setup({ preference: 'false', automatic: false });
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      await im.dispose({ announce: true });
+      await im.init({ announce: true });
+      await flushMicrotasks();
+      await im.dispose();
+
+      expect(sent()).toEqual([]);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+    });
+
+    it('reads an unset preference as the runtime default and lets the user turn it on', async () => {
+      const host = makeHost();
+      const im = new DiscordIM(host, { lifecycleAnnouncementDefault: false });
+      im.registerIpc();
+
+      expect(im.getLifecycleAnnouncement()).toBe(false);
+      await expect(host.invoke('discordBot:get-status')).resolves.toMatchObject({ lifecycleAnnouncement: false });
+      expect(im.setLifecycleAnnouncement(true)).toBe(true);
+      expect(host.readSecret('discord-bot-lifecycle-announcement')).toBe('true');
+      await expect(host.invoke('discordBot:get-status')).resolves.toMatchObject({ lifecycleAnnouncement: true });
+      expect(new DiscordIM(makeHost()).getLifecycleAnnouncement()).toBe(true);
+    });
   });
 
   it('keeps dirty runtime marker until offlineNotice succeeds', async () => {
@@ -2115,7 +2433,6 @@ function tempDir(): string {
   return dir;
 }
 
-/** Fake cindy-media store: images → `/blobs/<token>.png`, other media → `/blobs/<token>.bin`. */
 function makeMedia() {
   const discards: Array<ReturnType<typeof vi.fn>> = [];
   return {
@@ -2139,7 +2456,6 @@ function makeMedia() {
   };
 }
 
-/** Fake host file staging: `/staged/<fileName>` with a per-file discard spy. */
 function makeFiles() {
   const discards: Array<ReturnType<typeof vi.fn>> = [];
   return {
@@ -2228,10 +2544,13 @@ function makeGateway(options: { client?: unknown } = {}) {
   let onDmMessage: ((m: never) => void) | null = null;
   let onStatus: ((s: IMStatus) => void) | null = null;
   let appId = 'app-1';
-  const client = options.client ?? null;
+  let client: unknown = options.client ?? null;
   return {
     get client() {
       return client as never;
+    },
+    setClient(next: unknown) {
+      client = next;
     },
     get appId() {
       return appId;

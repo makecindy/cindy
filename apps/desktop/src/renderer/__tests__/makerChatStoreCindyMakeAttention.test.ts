@@ -88,8 +88,21 @@ afterEach(() => {
 });
 
 describe('Make result dots at the real message ingress', () => {
-  // 同一主进程广播只允许一个 renderer 落页签；原有消息点测试不覆盖插件开页。
-  // 最小失败输入：副任务窗口收到 taskView/preview 广播（unit，无真实窗口）。
+  it('forwards task-view usage to the tab owner only within the original owner generation', () => {
+    const recordViewActivation = vi.fn(async () => {});
+    window.electronAPI.ghosts.recordViewActivation = recordViewActivation;
+    const owner = { dataOwnerId: 'make-owner', ownerGeneration: 1 };
+    const usageActivation = { eventId: '78b1bb39-21ef-46fd-b525-5c38ab3ea4dc', instanceId: 'sim', kind: 'task-view',
+      source: 'user', revision: 'd11380ed-5774-459d-b93e-b7ab6779c18f', owner };
+    const push = { instanceId: 'sim', sessionId, focus: true, usageActivation };
+    const open = vi.mocked(openPluginTaskTab);
+    taskView(push, owner);
+    expect(recordViewActivation).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledExactlyOnceWith(sessionId, 'sim', { userInitiated: true, usageActivation });
+    setDataOwnerGeneration('other-owner', 2);
+    taskView(push, owner);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
   it.each(['primary', 'secondary', 'sidebar'] as const)('routes plugin page broadcasts only in the primary renderer: %s', async (role) => {
     windowRole.secondary = role === 'secondary'; windowRole.sidebar = role === 'sidebar';
     taskView({ instanceId: 'sim', sessionId });
@@ -160,5 +173,33 @@ describe('Make result dots at the real message ingress', () => {
     });
     created({ sessionId, message: message('failed') });
     expect(getSessionAttentionKind(sessionId)).toBeUndefined();
+  });
+
+  it('treats ghosts.onTaskViewOpen as optional when omitted by a secondary preload', () => {
+    makerChatStore.__teardownGlobalListeners();
+    const logToMain = vi.fn();
+    const subscribe = () => () => {};
+    vi.stubGlobal('window', {
+      electronAPI: {
+        logToMain,
+        ghosts: {},
+        maker: {
+          onEvent: subscribe,
+          onStatusChanged: subscribe,
+          onInputProjection: subscribe,
+          onInteractionRequest: subscribe,
+          onInteractionDismissed: subscribe,
+        },
+        localDb: { messages: { onCreated: subscribe } },
+        deviceLink: { onRemotePush: subscribe },
+        onUsageMessageTurnCost: subscribe,
+      },
+    });
+    makerChatStore.initGlobalListeners();
+    expect(logToMain).not.toHaveBeenCalledWith(
+      'warn',
+      'CcAgentChatStore',
+      expect.stringContaining('ghosts-task-view-open'),
+    );
   });
 });

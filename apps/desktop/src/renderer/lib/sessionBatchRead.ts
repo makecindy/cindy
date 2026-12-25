@@ -1,4 +1,3 @@
-/** Shared bounded metadata reads. Transport selection never changes query semantics. */
 import type { Session } from './ccAgent.types';
 import type { RemoteSessionListSessionLike } from '@cindy/maker-shared/session-list';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
@@ -109,7 +108,6 @@ async function readChunk(ids: string[], deviceId?: string): Promise<SessionReadR
       const ipcError = extractIpcError(error);
       const code = ipcError?.code;
       const oversized = code === 'PRECONDITION_FAILED' && ipcError?.message === 'REMOTE_SESSION_BATCH_TOO_LARGE';
-      // Only transport compatibility failures permit bounded single-read fallback.
       if (!deviceId || (code !== 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' && !oversized)) {
         return ids.map((sessionId) => ({ sessionId, errorCode: code === 'NOT_FOUND' ? undefined : code }));
       }
@@ -127,7 +125,6 @@ async function readChunk(ids: string[], deviceId?: string): Promise<SessionReadR
   }));
 }
 
-/** One target per batch, sequential bounded chunks, no persistent result cache. */
 export async function readSessionBatch(ids: readonly string[], deviceId?: string): Promise<SessionReadResult[]> {
   const unique = [...new Set(ids)];
   const results: SessionReadResult[] = [];
@@ -137,7 +134,6 @@ export async function readSessionBatch(ids: readonly string[], deviceId?: string
   return results;
 }
 
-/** Capture ownership before starting I/O; never read a remote id from the local database. */
 export async function readSessionBatchFor(ids: readonly string[]): Promise<SessionReadResult[]> {
   const groups = new Map<string | undefined, string[]>();
   for (const id of new Set(ids)) {

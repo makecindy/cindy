@@ -1,10 +1,7 @@
 import type { AuthFetch } from '@cindy/auth-client';
 import { redact } from './log-upload/redact';
 
-/** Untrusted proxy pages can echo credentials in HTML, URLs or plain text. */
 function safeExcerpt(value: string, limit: number): string {
-  // Bound synchronous diagnostic work, not just its output. Omit oversized
-  // values whole: slicing before redaction could expose a partial credential.
   if (value.length > 16 * 1024) return '[omitted: exceeds diagnostic limit]';
   return redact(value
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"']+/gi, '[url]')
@@ -17,9 +14,6 @@ function safeExcerpt(value: string, limit: number): string {
     .replace(/\s+/g, ' ').trim().slice(0, limit);
 }
 
-/** Only the public, credential-free providers GET is eligible for body diagnostics.
- * Keep the same fetch, timeout and response semantics; never issue a second request.
- */
 export function withProviderResponseDiagnostics(
   fetch: AuthFetch,
   report: (diagnostic: { status: number; server: string; via: string; bodyPrefix: string }) => void,
@@ -36,7 +30,6 @@ export function withProviderResponseDiagnostics(
       status: response.status,
       headers: response.headers,
       async json() {
-        // Read exactly once, within CindyAuthClient's existing body-read deadline.
         const body = await response.text!();
         try {
           return JSON.parse(body) as unknown;
@@ -48,8 +41,7 @@ export function withProviderResponseDiagnostics(
               via: safeExcerpt(response.headers?.get('via') ?? '', 120) || 'unknown',
               bodyPrefix: safeExcerpt(body, 512) || '(empty)',
             });
-          } catch { /* Diagnostics must not replace the HTTP failure. */ }
-          // JSON.parse errors can contain raw body excerpts; never propagate those.
+          } catch { }
           throw new SyntaxError('Invalid JSON response');
         }
       },

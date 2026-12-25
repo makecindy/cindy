@@ -7,6 +7,10 @@ import { PLUGIN_ATTACHMENT_MAX_BYTES, PLUGIN_ATTACHMENT_MAX_ITEM_BYTES } from '.
 import type { AgentInputSerializedFile } from '../../../shared/agentInputQueue.js';
 
 const state = vi.hoisted(() => ({ owner: { client: { drizzle: {} } }, ingest: vi.fn(), root: '' }));
+const logs = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({ trace() {}, debug() {}, info() {}, warn: logs.warn, error() {}, fatal() {} }),
+}));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => state.owner }));
 vi.mock('../blobStore.desktop.js', () => ({
   extForMime: (mime: string) => ({ 'image/png': '.png', 'image/jpeg': '.jpg', 'video/mp4': '.mp4' } as Record<string, string>)[mime],
@@ -15,7 +19,6 @@ vi.mock('../blobStore.desktop.js', () => ({
   resolveSafe: (url: string) => ({ absPath: `/media/${url.slice('cindy-media://blobs/'.length)}` }),
 }));
 vi.mock('../ingest.js', () => ({ ingestMedia: state.ingest }));
-// The IM file tree, rooted in a temporary folder: staging, then the task's own folder.
 vi.mock('../../im/shared/inboundFileStaging.js', async () => {
   const { default: nodeFs } = await import('node:fs');
   const { default: nodePath } = await import('node:path');
@@ -44,7 +47,6 @@ const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const base64 = bytes.toString('base64');
 const hash = createHash('sha256').update(bytes).digest('hex');
 const url = `cindy-media://blobs/${hash}.png`;
-// Minimal ISO BMFF header: ftyp isom/mp41 → video/mp4.
 const video = Buffer.from([0, 0, 0, 24, ...Buffer.from('ftypisom'), 0, 0, 2, 0, ...Buffer.from('isommp41')]);
 const document = Buffer.from('%PDF-1.7 quarterly report');
 const withImages = <T>(deliver: (files: AgentInputSerializedFile[]) => Promise<T>) =>
@@ -57,13 +59,13 @@ const ingested = (input: { buffer: Buffer; mimeType: string }) => {
 };
 afterEach(() => {
   state.ingest.mockReset();
+  logs.warn.mockReset();
   if (state.root) fs.rmSync(state.root, { recursive: true, force: true });
   state.root = '';
   expect(collectPluginAttachmentPayloadTexts()).toEqual([]);
 });
 
 describe('plugin message attachment delivery', () => {
-  // Production boundary: withParsedPluginMessageAttachments. No URL/path reads or caller MIME trust.
   it.each([
     [{ url }], [{ path: '/private/window.png', base64 }], [{ base64, mimeType: 'image/png' }],
     [{ base64: 'not image===' }], [{ base64: 'AB==' }],
@@ -89,8 +91,6 @@ describe('plugin message attachment delivery', () => {
     expect(result).toBe('persisted');
     expect(state.ingest).toHaveBeenCalledWith(expect.objectContaining({ refs: [], isCache: false }), state.owner.client.drizzle);
   });
-  // Like Cindy's IM channels: media enters cindy-media, other bytes are files in the task folder,
-  // and model-only references stay reclaimable (media cache, staging files).
   it('routes video and documents like IM inbound attachments, keeping context reclaimable', async () => {
     state.root = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-attachments-'));
     state.ingest.mockImplementation(async (input: { buffer: Buffer; mimeType: string }) => ingested(input));
@@ -129,7 +129,6 @@ describe('plugin message attachment delivery', () => {
     const deliver = vi.fn(async () => { throw new Error(code); });
     await expect(withImages(deliver)).rejects.toThrow(code);
     expect(deliver).toHaveBeenCalledOnce();
-    // Any adopted queue/message is protected by the existing queue and chat ref owners.
     expect(collectPluginAttachmentPayloadTexts()).toEqual([]);
   });
   it('rejects a stale owner after ingestion and never submits to the new account', async () => {
@@ -150,12 +149,10 @@ describe('plugin message attachment delivery', () => {
     expect(await withImages(deliver)).toBe('accepted');
     expect(deliver).toHaveBeenCalledOnce();
   });
-  // Hold the real production boundary before receipt admission, without importing or sending.
   it('bounds aggregate decoding before allocation and releases successful and failed requests', async () => {
     const large = Buffer.alloc(PLUGIN_ATTACHMENT_MAX_BYTES / 2);
     bytes.copy(large);
     const encoded = large.toString('base64');
-    // Each request carries the whole per-send budget, split across shown and context attachments.
     const value = [{ base64: encoded }];
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
@@ -185,5 +182,58 @@ describe('plugin message attachment delivery', () => {
     expect(await Promise.all([1, 2].map(() => withParsedPluginMessageAttachments(value, async (items, context) =>
       items[0]!.buffer.length + context[0]!.buffer.length, value))))
       .toEqual([PLUGIN_ATTACHMENT_MAX_BYTES, PLUGIN_ATTACHMENT_MAX_BYTES]);
+  });
+  it.each([
+    ['data URL prefix', [{ base64: `data:image/png;base64,${base64}`, name: 'photo.png' }], 'BASE64_NOT_CANONICAL'],
+    ['line-wrapped base64', [{ base64: `${base64.slice(0, 4)}\n${base64.slice(4)}`, name: 'photo.png' }], 'BASE64_NOT_CANONICAL'],
+    ['URL-safe characters', [{ base64: 'AAA-', name: 'photo.png' }], 'BASE64_NOT_CANONICAL'],
+    ['an extra field', [{ base64, name: 'photo.png', mimeType: 'image/png' }], 'UNKNOWN_FIELD'],
+    ['a relative name with a separator', [{ base64, name: 'private/photo.png' }], 'NAME_INVALID'],
+    ['a missing base64 value', [{ name: 'photo.png' }], 'BASE64_MISSING'],
+    ['a non-object item', [base64], 'ITEM_NOT_OBJECT'],
+    ['too many items', Array.from({ length: 11 }, () => ({ base64 })), 'TOO_MANY'],
+    ['a non-array list', { base64 }, 'NOT_ARRAY'],
+  ] as const)('records a fixed validation reason for %s without payload details', async (_name, value, reason) => {
+    await expect(withParsedPluginMessageAttachments(value, vi.fn())).rejects.toMatchObject({ code: 'INVALID_ATTACHMENTS' });
+    expect(logs.warn).toHaveBeenCalledExactlyOnceWith('plugin attachment rejected', { stage: 'validate', reason });
+    const logged = JSON.stringify(logs.warn.mock.calls);
+    expect(logged).not.toContain('data:image');
+    expect(logged).not.toContain('photo.png');
+    expect(logged).not.toContain('private');
+  });
+  it('marks rejections from context attachments and keeps the error code unchanged', async () => {
+    await expect(withParsedPluginMessageAttachments([{ base64 }], vi.fn(), [{ base64, name: 'a/b.png' }]))
+      .rejects.toMatchObject({ code: 'INVALID_ATTACHMENTS' });
+    expect(logs.warn).toHaveBeenCalledExactlyOnceWith('plugin attachment rejected', { stage: 'validate', reason: 'CONTEXT_NAME_INVALID' });
+    await expect(withParsedPluginMessageAttachments([{ base64 }], vi.fn(), { base64 }))
+      .rejects.toMatchObject({ code: 'INVALID_ATTACHMENTS' });
+    expect(logs.warn).toHaveBeenLastCalledWith('plugin attachment rejected', { stage: 'validate', reason: 'CONTEXT_NOT_ARRAY' });
+  });
+  it('distinguishes canonical-looking base64 whose padding bits do not round-trip', async () => {
+    await expect(withParsedPluginMessageAttachments([{ base64: 'AB==', name: 'photo.png' }], vi.fn()))
+      .rejects.toMatchObject({ code: 'INVALID_ATTACHMENTS' });
+    expect(logs.warn).toHaveBeenCalledExactlyOnceWith('plugin attachment rejected', { stage: 'decode', reason: 'BASE64_ROUNDTRIP' });
+    expect(JSON.stringify(logs.warn.mock.calls)).not.toContain('photo.png');
+  });
+  it('distinguishes a non-media file rejected for a missing delivery session', async () => {
+    await expect(withParsedPluginMessageAttachments([{ base64: document.toString('base64'), name: 'report.pdf' }],
+      items => withPluginMessageAttachments(items, () => {}, async () => 'delivered')))
+      .rejects.toMatchObject({ code: 'INVALID_ATTACHMENTS' });
+    expect(logs.warn).toHaveBeenCalledExactlyOnceWith('plugin attachment rejected', { stage: 'deliver', reason: 'SESSION_UNAVAILABLE' });
+    expect(JSON.stringify(logs.warn.mock.calls)).not.toContain('report.pdf');
+  });
+  it.each([
+    ['image/jpeg', Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, ...Buffer.from('JFIF')])],
+    ['image/gif', Buffer.from('GIF89a\x01\x00\x01\x00', 'latin1')],
+    ['image/webp', Buffer.from([0x52, 0x49, 0x46, 0x46, 8, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20])],
+  ] as const)('accepts a compliant %s attachment without recording a rejection', async (mimeType, bytes) => {
+    state.ingest.mockImplementation(async (input: { buffer: Buffer; mimeType: string }) => ({
+      url: `cindy-media://blobs/${createHash('sha256').update(input.buffer).digest('hex')}.png`,
+      mimeType: input.mimeType, ext: '.png', bytes: input.buffer.length,
+    }));
+    const result = await withParsedPluginMessageAttachments([{ base64: Buffer.from(bytes).toString('base64'), name: 'qq-image.jpg' }],
+      images => withPluginMessageAttachments(images, () => {}, async files => files));
+    expect(result).toMatchObject([{ category: 'image', mimeType, name: 'qq-image.jpg' }]);
+    expect(logs.warn).not.toHaveBeenCalled();
   });
 });

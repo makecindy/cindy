@@ -1,6 +1,5 @@
 import { AuthApiError } from '@cindy/auth-client';
 
-/** Definitive credential rejection; transport outages must not sign out an account. */
 export function isDefinitiveRefreshError(error: unknown): boolean {
   return (
     error instanceof AuthApiError &&

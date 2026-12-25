@@ -1,25 +1,3 @@
-/**
- * remarkTruncateCjkUrls — 把 GFM autolink literal 误吞的 CJK / 全角字符 /
- * 引号 / 未配对括号说明从 url 里切回去。
- *
- * 背景：remark-gfm 的 autolink literal 走 GFM spec，规则在 domain 段会按
- * Unicode punctuation 截断，但进入 path 段后就只判 EOL/EOF/whitespace，导致
- * 中文场景下「裸 URL + 中文标点」会把后面的中文一起当成 URL 路径吃进去：
- *
- *   `https://x.com/foo/93（含说明）` → href: `https://x.com/foo/93（含说明）`
- *
- * 用户点击 → 404。Spec 是 GFM 故意的（GitHub 行为），上游不会改，所以我们
- * 在 ast 层后处理一刀：扫描 link 节点，url 命中 CJK / 全角范围就在那里切断，
- * 把切掉的尾巴作为 text 节点放回 link 后面，保持 visible text 与 href 一致。
- *
- * 切边规则在 `@cindy/maker-shared/url-text-boundary`：本插件只负责认出
- * GFM autolink literal、把尾巴拆回 text，并在 query 后补回被拆开的括号。
- *
- * 仅处理「children 只有一个 text 且 value === url」这种 autolink literal 形态；
- * 显式 `[text](url)` / `<https://...>` 因为 parser 自带闭合括号/尖括号边界，
- * 本身没有这个 bug，不动。
- */
-
 import type { Plugin } from 'unified';
 import type { Root, Link, Text, PhrasingContent } from 'mdast';
 import { visit, SKIP } from 'unist-util-visit';

@@ -21,14 +21,12 @@ try {
     writeFileSync(file, json);
     execFileSync(executable, [file, String(expected)], { stdio: 'inherit' });
   }
-  // Same wire payload and boundary decisions in JavaScript and compiled Swift.
   for (const unit of ['a', '中', 'あ', '😀', 'e\u0301']) {
     const length = CLIPBOARD_MAX_CHARS - JSON.stringify({ text: '' }).length;
     const text = unit.repeat(Math.floor(length / unit.length)) + 'x'.repeat(length % unit.length);
     check(JSON.stringify({ text }), true);
     check(JSON.stringify({ text: text + 'x' }), false);
   }
-  // Prove this catches the original byte-count guard, not just constant drift.
   const oldSource = join(directory, 'OldClipboardSize.swift');
   writeFileSync(oldSource, readFileSync(source, 'utf8').replace('string.utf16.count', 'string.utf8.count'));
   const oldExecutable = join(directory, 'old-clipboard-tests');

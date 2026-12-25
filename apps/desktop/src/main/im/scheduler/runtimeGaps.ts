@@ -4,10 +4,6 @@ import { compareSchedulerStrings } from './state';
 const MAX_RESOLVED_RUNTIME_GENERATIONS = MAX_RUNTIME_GAPS * 4;
 const MAX_SATURATED_RUNTIME_BINDINGS = MAX_RUNTIME_GAPS * 4;
 
-/**
- * Bounded, deterministic runtime-gap state. This is deliberately a data
- * structure only; Discord offline notices and Gateway lifecycle stay in PR-B.
- */
 export class RuntimeGapSet {
   private readonly gaps = new Map<string, SchedulerRuntimeFrame>();
   private readonly resolved = new Map<
@@ -121,11 +117,6 @@ export class RuntimeGapSet {
   ): void {
     if (this.resolved.size <= MAX_RESOLVED_RUNTIME_GENERATIONS) return;
 
-    // Runtime generations are opaque random values, so evicting one exact
-    // tombstone would make a delayed dirty frame indistinguishable from new
-    // work. Collapse the overflowing current binding into one fail-closed
-    // barrier instead. A binding reset clears that barrier and starts a fresh
-    // lifecycle, while both collections remain bounded.
     this.saturateBinding(newest);
     while (this.resolved.size > MAX_RESOLVED_RUNTIME_GENERATIONS) {
       const oldest = this.resolved.values().next().value;

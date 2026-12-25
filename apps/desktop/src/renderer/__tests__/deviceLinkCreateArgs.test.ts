@@ -1,14 +1,3 @@
-/**
- * deviceLinkCreateArgs.test.ts —— device-link 远程建会话参数组装(「归属一致」行为断言)。
- *
- * 锁住历史上真实出过的 bug:控制端在远程项目下建会话,被控端却把它建成项目外的独立会话。
- * 根因是 create 参数 workspaceKind 没传 'project'。这里直接对组装函数做行为断言(而非 grep
- * 源码接线),确保带项目目录时 workspaceKind 必为 'project' → 两端归属一致。
- *
- * 2026-07(#807)起 workingDir 可缺省:「在对端设备上开不绑项目的对话」是合法意图。
- * 归属一致的断言因此变成**双向**的 —— 有目录必 'project',无目录必 'dialogue',
- * 且无目录时不能把 workingDir 塞进 payload(否则被控端会拿空串去校验路径)。
- */
 import { describe, it, expect } from 'vitest';
 
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
@@ -37,7 +26,6 @@ function catalogModel(
   } as CatalogModel;
 }
 
-/** 被控端供应商目录的最小形态(与 draftModelCalibration.test.ts 同款构造)。 */
 function deviceProvider(
   id: string,
   connected: boolean,
@@ -122,8 +110,6 @@ describe('buildDeviceLinkCreateArgs', () => {
     expect(args.effort).toBe('');
   });
 
-  // [12] 远程 create 透传 extraDirs:被控端 bootstrapSession 再按 set-extra-dirs 同款校验,
-  // 这里只锁「控制端是否把草稿 extraDirs 带进 create args」这一接线。
   it('非空 extraDirs 透传进 args', () => {
     const args = buildDeviceLinkCreateArgs({
       agentKind: 'cc',
@@ -151,7 +137,6 @@ describe('buildDeviceLinkCreateArgs', () => {
     expect('extraDirs' in buildDeviceLinkCreateArgs(base)).toBe(false);
   });
 
-  // P2:草稿选定的来源(被控端供应商)透传进 create args,被控端 bootstrapSession 落 provider_id。
   const base = {
     agentKind: 'codex' as const,
     workingDir: '/host/repo',
@@ -171,8 +156,6 @@ describe('buildDeviceLinkCreateArgs', () => {
     expect('providerId' in buildDeviceLinkCreateArgs(base)).toBe(false);
   });
 
-  // 远程 worktree:控制端先经隧道调被控端 worktree:create(以预生成 id 登记绑定),
-  // 再以同一 id + worktree 路径建会话 —— id 两步同值,被控端 close-session 才能按绑定回收。
   it('预生成 id 透传进 args(远程 worktree 流程:与 worktree:create 登记的绑定同 id)', () => {
     const args = buildDeviceLinkCreateArgs({
       ...base,
@@ -188,7 +171,6 @@ describe('buildDeviceLinkCreateArgs', () => {
     expect('id' in buildDeviceLinkCreateArgs(base)).toBe(false);
   });
 
-  // #807:跨设备纯对话。每台设备都有自己的一批对话,「在对端开个不绑项目的对话」必须走通。
   describe('无项目目录 = 在该设备上建 standalone dialogue', () => {
     const noDir = {
       agentKind: 'cc' as const,
@@ -255,8 +237,6 @@ describe('buildProvisionalRemoteSession', () => {
   });
 
   it('workingDir 取被控端 create 响应的 workDir —— 纯对话的运行目录控制端根本猜不到', () => {
-    // 这条是整个临时行存在的理由:SessionView 的 delayed-create 交接要求 workingDir 非空,
-    // 而 dialogue 的运行目录由被控端分配,只能从响应里拿。
     const row = buildProvisionalRemoteSession({
       sessionId: 's-1',
       workDir: '/peer/.cindy/dialogues/s-1',
@@ -313,7 +293,6 @@ describe('buildProvisionalRemoteSession', () => {
     expect(row.clearedAt).toBeNull();
     expect(row.sdkSessionId).toBeNull();
     expect(row.totalTokenUsage).toBe(0);
-    // 被控端 create 出来的标题正是 'New Maker'(auto-title 的覆写判据也认这个值)。
     expect(row.title).toBe('New Maker');
   });
 
@@ -341,7 +320,6 @@ describe('buildProvisionalRemoteSession', () => {
   });
 });
 
-// 远程控制下新建任务,Agent 在同账号第三台电脑运行(与手机新建任务同一个 create-session 参数)。
 describe('Agent 在另一台电脑运行', () => {
   const NOW = '2026-10-09T03:00:00.000Z';
   const candidate = {
@@ -350,7 +328,6 @@ describe('Agent 在另一台电脑运行', () => {
     permissionMode: 'default' as const,
     fastMode: false,
   };
-  // 模型目录是运行 Agent 的那台电脑的:来源在那份目录里解析。
   const agentComputerCatalog = [deviceProvider('c-open', true, ['c-model'])];
 
   it('agentDeviceId 交给被控电脑,来源按那台电脑的目录解析', () => {
@@ -407,14 +384,6 @@ describe('Agent 在另一台电脑运行', () => {
   });
 });
 
-/**
- * resolveDeviceLinkSubmission —— 远程建会话参数的**唯一入口**。
- *
- * 这组断言存在的理由是结构性的:在它之前,「普通发送」与「新建目标」各自推导这组值,于是任何
- * 一条校准规则漏加在一边就长出一个只在其中一条路径上复现的缺陷 —— 第 25 轮的 providerId
- * 正是如此(发送有 ChatInput 兜底、建目标直接把未认证来源写进被控端 sessions.provider_id)。
- * 最后一条断言把「两条路径必须等价」本身变成可执行的检查。
- */
 describe('resolveDeviceLinkSubmission', () => {
   const AGENT = 'claude-code' as const;
   const candidate = {
@@ -433,7 +402,6 @@ describe('resolveDeviceLinkSubmission', () => {
       capabilityAgentKind: AGENT,
     });
     expect(args.providerId).toBe('anthropic');
-    // 转调底层组装:归属一致的派生不受影响。
     expect(args.workspaceKind).toBe('project');
     expect(args.workingDir).toBe('/peer/proj');
   });
@@ -626,9 +594,6 @@ describe('resolveDeviceLinkSubmission', () => {
   });
 
   it('同一组候选值:发送路径与建目标路径的输出必须完全一致', () => {
-    // 两条路径的差别只在候选值**从哪来**(ChatInput 回传 / 组件派生),不在如何校准与组装。
-    // 喂同一组值就必须得到同一份 args —— 这正是第 25 轮那类「只在一条路径上复现」的缺陷
-    // 在结构上不可能再出现的原因。
     const shared = {
       agentKind: 'cc' as const,
       workingDir: '/peer/proj',
@@ -645,16 +610,9 @@ describe('resolveDeviceLinkSubmission', () => {
       candidate: { ...candidate, providerId: 'stale-source' },
     });
     expect(fromGoal).toEqual(fromSend);
-    // 且两者都已被校准(不是「一致地都错」)。
     expect(fromSend.providerId).toBe('stale-source');
   });
 
-  // 生产入口与可观察结果：resolveDeviceLinkSubmission + buildProvisionalRemoteSession；在 A 电脑切到 B 电脑新建
-  // 插件引擎任务时，生成发往 B 电脑 maker:create-session 的 acp 参数与乐观临时任务行。
-  // 规则依据：acp-plugin-bridge 远程控制建任务协议(agentKind='acp', providerId='acp-plugin:...', fastMode=false，
-  // 不带内置 extraDirs / planMode / agentDeviceId)。
-  // 覆盖缺口：此前 Desktop 的 resolveDeviceLinkSubmission 只允许内置 cc/codex/pi，切到 B 电脑工作时无法创建插件引擎会话。
-  // 最小失败输入与 tier：unit；传 pluginEngine(含空模型回落 'default')时混入内置 provider 校准、漏掉 'acp' 或临时行丢失 'acp'。
   it('被控电脑插件引擎新建任务：走唯一入口组装 acp 参数，且乐观临时行保持 agentKind=acp', () => {
     const args = resolveDeviceLinkSubmission({
       agentKind: 'cc',

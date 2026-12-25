@@ -1,8 +1,3 @@
-/**
- * Regression: Hermes has no dependable global text codec. Exercise the actual
- * shared binary/message codecs without Node's TextEncoder/TextDecoder globals.
- * Unit tier; deterministic bytes, no sockets, credentials or native library.
- */
 import { afterEach, expect, it, vi } from 'vitest';
 import { decodeDatagrams, encodeDatagrams } from '@cindy/agent-net-protocol';
 import { concatBytes, decodeUtf8, fromBase64Url, toBase64Url, utf8 } from '../portableBytes.js';

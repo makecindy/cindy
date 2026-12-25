@@ -1,10 +1,3 @@
-/**
- * 新建群聊：云端群先填写群名，个人伙伴从群内邀请；本地群在建群时选择本机伙伴。
- *
- * 表单弹窗遵循 DESIGN.md §4 Dialog & Modal：无右上角 ×，点遮罩不关闭（误触不能丢掉
- * 填了一半的表单），Esc 与底部「取消」关闭，打开时聚焦群名称。成员数与群名长度由
- * main 最终校验，这里先挡住明显不成立的提交并把焦点送到第一个出错的字段。
- */
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useTranslation } from 'react-i18next';
@@ -12,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
 import { BOT_GROUP_NAME_MAX_CHARS } from '../../../shared/botGroupChat';
 import { BotAvatar } from './BotAvatar';
@@ -27,7 +20,6 @@ function pickableBots(bots: readonly BotProfile[]): BotProfile[] {
     .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
 }
 
-/** Whether a teammate can join a group right now (shared with entry points outside this dialog). */
 export function isSelectable(bot: Pick<BotProfile, 'status' | 'enabled'>): boolean {
   return (bot.status ?? 'active') === 'active' && bot.enabled !== false;
 }
@@ -52,13 +44,17 @@ export function BotGroupCreateDialog({
     if (privateChatBotId) return;
     let disposed = false;
     const owner = getDataOwnerGeneration();
-    const current = () => !disposed && isDataOwnerGenerationCurrent(owner);
+    const settle = (mode: 'shared' | 'local' | 'unavailable') => {
+      if (disposed) return;
+      if (isDataOwnerGenerationCurrent(owner)) setGroupMode(mode);
+      else setStatusAttempt(attempt => attempt + 1);
+    };
     void (async () => {
       try {
         const status = await botGroupApi()?.chatServer?.status();
-        if (current()) setGroupMode(status?.enabled ? 'shared' : 'local');
+        settle(status?.enabled ? 'shared' : 'local');
       } catch {
-        if (current()) setGroupMode('unavailable');
+        settle('unavailable');
       }
     })();
     return () => { disposed = true; };
@@ -70,10 +66,20 @@ export function BotGroupCreateDialog({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const submittingOwner = useRef<ReturnType<typeof getDataOwnerGeneration> | null>(null);
+  useEffect(() => {
+    const stop = subscribeDataOwnerGeneration(() => {
+      const owner = submittingOwner.current;
+      if (owner && !isDataOwnerIdCurrent(owner)) submittingOwner.current = null;
+    });
+    return () => {
+      submittingOwner.current = null;
+      stop();
+    };
+  }, []);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const firstMemberRef = useRef<HTMLInputElement>(null);
 
-  // Speaking order follows the picker's order, not the click order.
   const orderedSelection = privateChatBotId ? [privateChatBotId] : candidates
     .filter((bot) => selectedIds.includes(bot.id))
     .map((bot) => bot.id);
@@ -111,19 +117,21 @@ export function BotGroupCreateDialog({
     setBusy(true);
     setSubmitError(null);
     const owner = getDataOwnerGeneration();
+    submittingOwner.current = owner;
+    const current = () => submittingOwner.current === owner
+      && (isDataOwnerGenerationCurrent(owner) || (owner.dataOwnerId !== null && isDataOwnerIdCurrent(owner)));
     try {
       if (!api) throw new Error('Bot group IPC is unavailable');
-      // This flow must create a shared group: a local-only group cannot invite people.
       if (privateChatBotId) {
         const status = await api.chatServer?.status();
-        if (!isDataOwnerGenerationCurrent(owner)) return;
+        if (!current()) return;
         if (!status?.enabled) {
           setSubmitError(t('bots.groupChat.errors.chatUnavailable'));
           return;
         }
       }
       const result = await api.createBotGroup({ name: trimmed, botIds: orderedSelection });
-      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (!current()) return;
       if (!result.ok) {
         setSubmitError(t(botGroupErrorKey(result.errorCode, 'bots.groupChat.create.failed')));
         return;
@@ -131,8 +139,9 @@ export function BotGroupCreateDialog({
       refreshBotGroups();
       onCreated(result.groupId, groupMode === 'shared');
     } catch {
-      if (isDataOwnerGenerationCurrent(owner)) setSubmitError(t('bots.groupChat.create.failed'));
+      if (current()) setSubmitError(t('bots.groupChat.create.failed'));
     } finally {
+      submittingOwner.current = null;
       busyRef.current = false;
       setBusy(false);
     }
@@ -149,7 +158,6 @@ export function BotGroupCreateDialog({
         <Dialog.Content
           onPointerDownOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {
-            // CJK IME: Escape during composition only cancels the candidate.
             if (event.isComposing || event.keyCode === 229 || busyRef.current) event.preventDefault();
           }}
           onOpenAutoFocus={(event) => {
@@ -166,7 +174,6 @@ export function BotGroupCreateDialog({
               {t(showMemberPicker ? 'bots.groupChat.create.description' : 'bots.groupChat.server.createDescription')}
             </Dialog.Description>
 
-            {/* Leave room for outer input rings inside the scroll container. */}
             <div className="mt-4 -mx-1 -mb-1 flex min-h-0 flex-col gap-4 overflow-y-auto px-1 pb-1">
               <FormField
                 label={t('bots.groupChat.nameLabel')}
@@ -187,7 +194,6 @@ export function BotGroupCreateDialog({
                       setSubmitError(null);
                     }}
                     onKeyDown={(event) => {
-                      // Confirming an IME candidate must not submit the form.
                       if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) {
                         event.preventDefault();
                       }
@@ -242,7 +248,6 @@ export function BotGroupCreateDialog({
                               )}
                             </span>
                           ) : null}
-                          {/* Shared Checkbox (DESIGN.md §4, B-10); the row label toggles it. */}
                           <Checkbox
                             ref={index === 0 ? firstMemberRef : undefined}
                             checked={checked}

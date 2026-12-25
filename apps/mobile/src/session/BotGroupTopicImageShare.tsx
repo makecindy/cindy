@@ -1,21 +1,92 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Image, useWindowDimensions } from 'react-native';
+import { Image, useWindowDimensions } from 'react-native';
+import { presentNativeInformationalAlert } from './nativeInformationalAlert';
 import { useTranslation } from 'react-i18next';
-import type { BotGroupAttachment, BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
+import type { BotGroupAttachment, BotGroupMemberView, BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
 import { useTheme } from '@/theme';
 import { ShareSelectionBar } from './ShareSelectionBar';
 import { ConversationShareSvg, type ConversationShareSvgHandle } from './ConversationShareSvg';
-import { buildConversationShareContentWidth, type ConversationShareMessage, type ConversationShareWebViewColors } from './conversationShareWebViewHtml';
+import {
+  buildConversationShareContentWidth,
+  type ConversationShareAuthor,
+  type ConversationShareAvatarPreset,
+  type ConversationShareMessage,
+  type ConversationShareWebViewColors,
+} from './conversationShareWebViewHtml';
 import { prepareConversationShareImages } from './conversationShareImages';
 import { cleanupConversationSharePngTemps, deleteConversationSharePngTemp, writeConversationSharePngTemp } from './ConversationShareWebView';
 import { withDownloadedRemoteMediaFile } from './remoteMediaDiskCacheExpo';
 import { shareSelectionStore, useShareSelectionActive } from './shareSelectionStore';
+import { groupShareSpeaker } from '@cindy/maker-shared/botGroupPresentation';
+import type { BotGroupIdentity } from './BotGroupAvatars';
 
-/** Exports selected messages through the system image share sheet. */
-export function BotGroupTopicImageShare({ messages, allIds, resolveMedia, selectionScope, onBusyChange }: {
+const AVATAR_PRESET_BY_SENTINEL: Readonly<Record<string, ConversationShareAvatarPreset>> = {
+  'cindy://avatar/preset/cindy': 'cindy',
+  'cindy://avatar/preset/dash': 'dash',
+  'cindy://avatar/preset/lizi': 'lizi',
+};
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+
+function detectImageMimeFromBase64(data: string): string {
+  if (data.startsWith('/9j/')) return 'image/jpeg';
+  if (data.startsWith('R0lGOD')) return 'image/gif';
+  if (data.startsWith('UklGR')) return 'image/webp';
+  return 'image/png';
+}
+
+function isPublicHttpsUrl(value: string | null | undefined): value is string {
+  if (!value || !value.startsWith('https://')) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+
+function resolveGroupShareAuthor(
+  message: Pick<BotGroupMessageView, 'authorKind' | 'authorBotId' | 'authorName' | 'maskAttribution'>,
+  isSelf: boolean,
+  member: BotGroupMemberView | undefined,
+  identityFor?: (botId: string, fallbackName?: string, member?: Pick<BotGroupMemberView, 'name' | 'avatar' | 'avatarColor' | 'avatarUrl'>) => BotGroupIdentity,
+): ConversationShareAuthor {
+  const speaker = groupShareSpeaker(message, member);
+  if (message.maskAttribution) {
+    const maskSelf = message.maskAttribution.self;
+    const maskName = speaker.name;
+    const maskUri = isPublicHttpsUrl(maskSelf.avatarUrl) ? maskSelf.avatarUrl : undefined;
+    return {
+      key: `${isSelf ? 'self:' : ''}mask:${maskSelf.id}:${message.maskAttribution.companion.id}`,
+      name: maskName,
+      isBuddy: speaker.isBuddy,
+      ...(maskUri ? { avatarUri: maskUri } : {}),
+      avatarText: Array.from(maskName)[0] || '?',
+    };
+  }
+  const displayName = speaker.name;
+  const identity = identityFor ? identityFor(member?.botId ?? message.authorBotId ?? '', displayName, member) : undefined;
+  const rawAvatarValue = (identity?.avatar?.value ?? member?.avatar ?? '').trim();
+  const avatarPreset = AVATAR_PRESET_BY_SENTINEL[rawAvatarValue.toLowerCase()];
+  const avatarUri = [identity?.avatarUrl, member?.avatarUrl, rawAvatarValue].find(isPublicHttpsUrl);
+  const emoji = !avatarUri && !avatarPreset && identity?.avatar?.kind === 'emoji' && rawAvatarValue ? rawAvatarValue : '';
+  const fallbackText = emoji || identity?.avatar?.fallbackText || Array.from(displayName)[0] || '?';
+  return {
+    key: isSelf
+      ? `self:${message.authorBotId || member?.botId || displayName}`
+      : `${message.authorKind}:${message.authorBotId || member?.botId || displayName}`,
+    name: displayName,
+    isBuddy: speaker.isBuddy,
+    ...(avatarUri ? { avatarUri } : avatarPreset ? { avatarPreset } : {}),
+    avatarText: fallbackText,
+  };
+}
+
+export function BotGroupTopicImageShare({ messages, allIds, members = [], identityFor, resolveMedia, selectionScope, onBusyChange }: {
   messages: BotGroupMessageView[]; allIds: string[];
+  members?: readonly BotGroupMemberView[];
+  identityFor?: (botId: string, fallbackName?: string, member?: Pick<BotGroupMemberView, 'name' | 'avatar' | 'avatarColor' | 'avatarUrl'>) => BotGroupIdentity;
   selectionScope: string; onBusyChange(busy: boolean): void;
   resolveMedia?: (id: string, signal?: AbortSignal) => Promise<BotGroupAttachment>;
 }) {
@@ -26,7 +97,7 @@ export function BotGroupTopicImageShare({ messages, allIds, resolveMedia, select
   const selectionActive = useShareSelectionActive(selectionScope);
   const svg = useRef<ConversationShareSvgHandle>(null);
   const job = useRef<{ controller: AbortController; owner: ReturnType<typeof getMobileAuthOwner>; handedOff: boolean } | null>(null);
-  const signature = JSON.stringify(messages);
+  const signature = messages.map((message) => message.id).join('\0');
   const currentSignature = useRef(signature); currentSignature.current = signature;
   const stop = () => { job.current?.controller.abort(); job.current = null; };
   useEffect(() => stop, [selectionScope]);
@@ -45,38 +116,79 @@ export function BotGroupTopicImageShare({ messages, allIds, resolveMedia, select
       && signature === currentSignature.current && shareSelectionStore.isActive(selectionScope);
     try {
       const authorized = new Map<string, BotGroupAttachment>();
+      const publicAvatars = new Set<string>();
       const projected: ConversationShareMessage[] = [];
+      const memberById = new Map(members.map(member => [member.botId, member]));
+      const selfMember = members.find(member => member.isSelf);
       for (const message of messages) {
         if (!valid()) return;
         const source = message.threadShare;
         if (message.deleted || source && source.status !== 'available') continue;
         const attachments = [];
-        for (const attachment of source?.attachments ?? message.attachments ?? []) {
-          // Reauthorize each media ID at the user's export action; never export a saved signed URL.
-          const media = resolveMedia ? await resolveMedia(attachment.id, active.controller.signal) : attachment;
+        const resolved = [...(source?.attachments ?? message.attachments ?? [])];
+        if (resolveMedia && resolved.length) {
+          let next = 0;
+          await Promise.all(Array.from({ length: Math.min(3, resolved.length) }, async () => {
+            while (valid() && next < resolved.length) {
+              const index = next++;
+              resolved[index] = await resolveMedia(resolved[index].id, active.controller.signal);
+            }
+          }));
           if (!valid()) return;
+        }
+        for (const media of resolved) {
           const image = media.mimeType.startsWith('image/');
           if (image && resolveMedia && media.url) authorized.set(media.url, media);
           attachments.push({ kind: image ? 'image' as const : 'file' as const, name: media.name,
             ...(image && resolveMedia && media.url ? { uri: media.url } : {}) });
         }
-        projected.push({ clientId: message.id, kind: message.authorKind === 'user' ? 'user' : 'assistant',
-          ownUserBubble: message.isSelf === true, body: source?.content ?? message.content, attachments });
+        const forwarded = source && !source.sharedByAuthor ? source : undefined;
+        const speaker = forwarded ?? message;
+        const member = speaker.authorBotId ? memberById.get(speaker.authorBotId) : undefined;
+        const isSelf = speaker.authorKind === 'user' && (forwarded ? member?.isSelf === true : message.isSelf !== false);
+        const author = resolveGroupShareAuthor(speaker, isSelf, member ?? (isSelf ? selfMember : undefined), identityFor);
+        if (author.avatarUri) publicAvatars.add(author.avatarUri);
+        projected.push({
+          clientId: message.id,
+          kind: speaker.authorKind === 'bot' ? 'assistant' : 'user',
+          ownUserBubble: isSelf,
+          author,
+          body: source?.content ?? message.content,
+          attachments,
+        });
       }
       const result = await prepareConversationShareImages(projected, async url => {
+        if (!valid()) return null;
         const media = authorized.get(url);
-        if (!valid() || !media || media.size <= 0 || media.size > 8 * 1024 * 1024) return null;
-        return withDownloadedRemoteMediaFile(url, media.mimeType, 8 * 1024 * 1024, async file => {
-          if (!valid()) return null;
-          const size = await Image.getSize(file.uri);
-          if (!valid()) return null;
-          const data = await file.base64();
-          return valid() ? { ...size, uri: `data:${media.mimeType};base64,${data}` } : null;
-        }, active.controller.signal);
-      }, {}, valid);
+        if (media) {
+          if (media.size <= 0 || media.size > 8 * 1024 * 1024) return null;
+          return withDownloadedRemoteMediaFile(url, media.mimeType, 8 * 1024 * 1024, async file => {
+            if (!valid()) return null;
+            const size = await Image.getSize(file.uri);
+            if (!valid()) return null;
+            const data = await file.base64();
+            return valid() ? { ...size, uri: `data:${media.mimeType};base64,${data}` } : null;
+          }, active.controller.signal);
+        }
+        if (publicAvatars.has(url)) {
+          try {
+            return await withDownloadedRemoteMediaFile(url, 'image/png', MAX_AVATAR_BYTES, async file => {
+              if (!valid()) return null;
+              const size = await Image.getSize(file.uri);
+              if (!valid()) return null;
+              const data = await file.base64();
+              const mime = detectImageMimeFromBase64(data);
+              return valid() ? { ...size, uri: `data:${mime};base64,${data}` } : null;
+            }, active.controller.signal);
+          } catch {
+            return null;
+          }
+        }
+        return null;
+      }, { allShareableIds: allIds }, valid);
       if (valid()) setPrepared(result);
     } catch {
-      if (valid()) { stop(); setBusy(false); Alert.alert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed')); }
+      if (valid()) { stop(); setBusy(false); presentNativeInformationalAlert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed')); }
     }
   };
   useEffect(() => {
@@ -96,7 +208,7 @@ export function BotGroupTopicImageShare({ messages, allIds, resolveMedia, select
         active.handedOff = true;
         restoreSelection = shareSelectionStore.exitForShare();
         await sharing.shareAsync(uri, { mimeType: 'image/png' }); shared = true;
-      } catch { if (valid() && (!restoreSelection || restoreSelection())) Alert.alert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed')); }
+      } catch { if (valid() && (!restoreSelection || restoreSelection())) presentNativeInformationalAlert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed')); }
       finally { if (!shared && uri) await deleteConversationSharePngTemp(uri); if (valid()) { stop(); setBusy(false); setPrepared(null); } }
     })();
   }, [prepared]);

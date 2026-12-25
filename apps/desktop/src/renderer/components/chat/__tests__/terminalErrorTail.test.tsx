@@ -3,9 +3,10 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as ReactI18next from 'react-i18next';
-import { findErrorTailMessage } from '@/lib/errorTailMessage';
+import { findDismissedErrorTailMessage, findErrorTailMessage, hasSavedPiInterruptedReply, isLocalPiExecution } from '@/lib/errorTailMessage';
 import { makerChatStore, remoteErrorMessageForBanner, type ChatMessage } from '@/lib/makerChatStore';
 import type { Message } from '@/lib/ccAgent.types';
+import { ErrorBanner } from '../ErrorBanner';
 import { ErrorTailErrorBanner } from '../InterruptedTurnBanner';
 
 vi.mock('react-i18next', async importOriginal => ({
@@ -19,9 +20,6 @@ vi.mock('@/hooks/useCodexRuntimeRoute', () => ({
   useCodexRuntimeRoute: () => ({ authInjection: 'env-key' }),
 }));
 
-// #10744, unit/jsdom: existing banner tests start with an already selected error.
-// Exercise real DB-row projection + tail selection + the recovery component for
-// the missing input: user, reconnect timeout, agent_switch, with no assistant output.
 const raw = 'The model connection has been retrying for 120s without making progress; the turn was interrupted automatically.';
 function restoredRows(): ChatMessage[] {
   const row = (clientId: string, role: Message['role'], content: unknown, time: number): Message => ({
@@ -72,11 +70,111 @@ describe('terminal error tail across noninteractive boundaries', () => {
     expect(findErrorTailMessage([...messages, progress, messages.at(-1)!])).toBeNull();
   });
 
+  it('keeps an IM dispatch diagnostic visible without resuming an older request', () => {
+    const [diagnostic] = makerChatStore.__mapServerMessagesForTest([{
+      id: 'dispatch', clientId: 'dispatch', sessionId: 'terminal-tail', role: 'error',
+      content: { message: 'Resend in chat', reason: 'unknown_startup_failure', diagnosticOnly: true },
+      createdAt: new Date().toISOString(),
+    } as Message]);
+    expect(diagnostic).toMatchObject({ role: 'error', content: 'Resend in chat', diagnosticOnly: true });
+    const messages = [...restoredRows(), diagnostic!];
+    expect(findErrorTailMessage(messages)).toBeNull();
+    expect(findDismissedErrorTailMessage(messages, 'dispatch')).toBeNull();
+  });
+
   it('does not scan past dismissed or disposed failures to revive an older error', () => {
     const messages = restoredRows();
     const earlier = { ...messages[1]!, clientId: 'earlier' };
     const dismissed = messages.map(message => message.role === 'error' ? { ...message, errorDismissed: true } : message);
     expect(findErrorTailMessage([earlier, ...dismissed])).toBeNull();
     expect(findErrorTailMessage([earlier, ...messages], 'timeout')).toBeNull();
+    expect(findDismissedErrorTailMessage([earlier, ...dismissed])?.clientId).toBe('timeout');
+    expect(findDismissedErrorTailMessage([earlier, ...messages], 'timeout')?.clientId).toBe('timeout');
+    expect(findDismissedErrorTailMessage(messages)).toBeNull();
+    expect(findDismissedErrorTailMessage([...dismissed, { clientId: 'next', role: 'user', content: 'New task' }])).toBeNull();
   });
+});
+
+it('keeps the live retry action for a saved Pi reply', () => {
+  const retry = vi.fn();
+  render(<ErrorBanner error="Stream ended without finish_reason" agentKind="pi" retryText="original"
+    savedInterruptedReply onRetry={retry} />);
+  expect(screen.getByText('chat.errorBanner.streamInterruptedSavedReply')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+  expect(retry).toHaveBeenCalledWith('original');
+});
+
+it.each([
+  { name: 'local Pi interrupted', showsSavedReply: true },
+  { name: 'blank reply', content: '  ' },
+  { name: 'unconfirmed assistant', assistantId: '' },
+  { name: 'unconfirmed error', errorId: '' },
+  { name: 'different request', replyToClientId: 'previous-request' },
+  { name: 'normally completed reply', turnCompleted: true },
+  { name: 'SSH Pi', remoteHostId: 'ssh-host' },
+  { name: 'device-link Pi', deviceLinkDeviceId: 'task-device' },
+  { name: 'remote agent Pi', agentDeviceId: 'agent-device' },
+  { name: 'local Codex', isCodex: true },
+])('shows saved text only for the interrupted local Pi reply ($name)', ({
+  content = 'Received text', assistantId = 'partial', errorId = 'failure',
+  replyToClientId = 'request', turnCompleted = false, deviceLinkDeviceId = null,
+  remoteHostId, agentDeviceId, isCodex = false, showsSavedReply = false,
+}) => {
+  const agentKind = isCodex ? 'codex' : 'pi';
+  const messages = makerChatStore.__mapServerMessagesForTest([
+    {
+      id: assistantId, clientId: 'partial', sessionId: 'pi-tail', role: 'assistant', agentKind,
+      content, createdAt: new Date(1000).toISOString(),
+      agentMeta: { replyToClientId, turnCompleted },
+    },
+    {
+      id: errorId, clientId: 'failure', sessionId: 'pi-tail', role: 'error', agentKind,
+      content: { message: 'Stream ended without finish_reason' }, createdAt: new Date(2000).toISOString(),
+      agentMeta: { replyToClientId: 'request' },
+    },
+  ] as Message[]);
+  expect(messages[0]).toMatchObject({ role: 'assistant', content, turnCompleted });
+  const error = findErrorTailMessage(messages);
+  const resume = vi.fn();
+  render(<ErrorTailErrorBanner
+    errorText={error!.content}
+    savedInterruptedReply={isLocalPiExecution({ agentKind, remoteHostId, agentDeviceId }, deviceLinkDeviceId)
+      && hasSavedPiInterruptedReply(messages, error ?? undefined)}
+    agentKind={agentKind}
+    onContinue={resume}
+    onDismiss={() => {}}
+  />);
+  expect(Boolean(screen.queryByText('chat.errorBanner.streamInterruptedSavedReply'))).toBe(showsSavedReply);
+  fireEvent.click(screen.getByRole('button', {
+    name: showsSavedReply ? 'chat.interruptedBanner.continueAction' : 'chat.errorBanner.retry',
+  }));
+  expect(resume).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['Codex history after switching to Pi', 'codex', 'codex', 3, false],
+  ['missing error origin', 'pi', null, 0, false],
+  ['missing reply origin', undefined, 'pi', 0, false],
+  ['mixed engines', 'codex', 'pi', 0, false],
+  ['switch between reply and error', 'pi', 'pi', 2, false],
+  ['remote Pi switched back to local Pi', 'pi', 'pi', 3, false],
+  ['new local Pi turn after switching', 'pi', 'pi', 1, true],
+] as const)('checks the persisted turn origin: %s', (_, replyKind, errorKind, boundary, expected) => {
+  const row = (id: string, role: Message['role'], content: unknown, time: number, agentKind?: Message['agentKind']): Message => ({
+    id, clientId: id, sessionId: 'history', role, content, agentKind, toolUseId: null,
+    agentMeta: { replyToClientId: 'request', turnCompleted: false },
+    createdAt: new Date(time * 1000).toISOString(),
+  });
+  const messages = makerChatStore.__mapServerMessagesForTest([
+    row('reply', 'assistant', 'saved text', 3, replyKind),
+    row('failure', 'error', { message: 'Interrupted', reason: 'upstream-stream-interrupted' }, 5, errorKind),
+    ...(boundary ? [row('switch', 'agent_switch', {
+      fromAgentKind: boundary === 1 ? 'codex' : replyKind, toAgentKind: 'pi',
+      fromAgentDeviceId: boundary === 3 && replyKind === 'pi' ? 'remote' : null, toAgentDeviceId: null,
+    }, boundary * 2)] : []),
+  ]);
+  const error = findErrorTailMessage(messages);
+  expect(error?.clientId).toBe('failure');
+  expect(isLocalPiExecution({ agentKind: 'pi' }, null)
+    && hasSavedPiInterruptedReply(messages, error ?? undefined)).toBe(expected);
 });

@@ -1,9 +1,7 @@
-/** Unit: restart diagnosis must not prompt on expected exits, disclose marker paths,
- * collect before consent, or lose the exit summary when logs are unavailable. */
 import { describe, expect, it, vi } from 'vitest';
 import type { PreviousRunReport } from '../startup-diagnostics';
-const mocks = vi.hoisted(() => ({ handle: vi.fn(), trust: vi.fn() }));
-vi.mock('electron', () => ({ ipcMain: { handle: mocks.handle } }));
+const mocks = vi.hoisted(() => ({ handle: vi.fn(), trust: vi.fn(), getPath: vi.fn(() => '/tmp/cindy-test-user-data') }));
+vi.mock('electron', () => ({ app: { getPath: mocks.getPath }, ipcMain: { handle: mocks.handle } }));
 vi.mock('../startup-diagnostics', () => ({ getPreviousRunReports: () => [] }));
 vi.mock('../log-upload/collectRuntime', () => ({ collectLogsFromDisk: vi.fn() }));
 vi.mock('../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: mocks.trust }));
@@ -43,6 +41,25 @@ describe('restart diagnosis', () => {
     expect(service.summary()).toBeNull();
   });
 
+  it('classifies a previous run whose main renderer was killed externally', () => {
+    const killed = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
+      report('crash-exit', 'render-process-gone:killed'),
+    ] });
+    expect(killed.summary()).toMatchObject({ count: 1, cause: 'window-process-killed' });
+
+    const abnormal = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
+      report('abnormal'),
+    ] });
+    expect(abnormal.summary()).toMatchObject({ count: 1 });
+    expect(abnormal.summary()?.cause).toBeUndefined();
+
+    const uncaught = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
+      report('crash-exit', 'uncaughtException'),
+    ] });
+    expect(uncaught.summary()).toMatchObject({ count: 1 });
+    expect(uncaught.summary()?.cause).toBeUndefined();
+  });
+
   it('keeps diagnosis usable without logs, and never reads arbitrary recent logs for a corrupt marker', async () => {
     const collect = vi.fn().mockRejectedValue(new Error('unreadable'));
     const service = createCrashDiagnosisService({ collect, currentRunStartedAt: Date.parse(at) + 1000, reports: () => [report('abnormal')] });
@@ -59,7 +76,7 @@ describe('restart diagnosis', () => {
     initCrashDiagnosisService();
     const denied = new Error('untrusted');
     mocks.trust.mockImplementation(() => { throw denied; });
-    expect(mocks.handle.mock.calls).toHaveLength(3);
+    expect(mocks.handle.mock.calls).toHaveLength(4);
     for (const [, handler] of mocks.handle.mock.calls) {
       expect(() => handler({})).toThrow(denied);
     }

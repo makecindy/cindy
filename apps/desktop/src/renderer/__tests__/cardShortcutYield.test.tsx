@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 替代输入框的交互卡片（授权 / 计划审批 / 提问）在 window 上挂着回车、Esc、数字键快捷键。
- * 这些按键只在「无人认领」时才能替用户做决定：
- * - 焦点在「拒绝」上按回车，结果必须是拒绝（按钮自己激活），不能变成「允许一次」；
- * - 在下拉菜单里用回车选项、用 Esc 关菜单，不能顺带批准或取消计划；
- * - 在侧栏搜索等别处的输入框里打数字，不能替用户选中提问的选项。
- * 以及 Mermaid 源码编辑器：点遮罩不能丢掉未保存的修改。
- */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createElement } from 'react';
@@ -27,7 +19,6 @@ import type { PendingPermission } from '@/lib/makerChatStore';
 
 afterEach(cleanup);
 
-/** 页面上另一处的下拉菜单与输入框，模拟侧栏搜索、Radix 菜单等卡片外的焦点。 */
 function Elsewhere() {
   return createElement(
     'div',
@@ -90,9 +81,6 @@ describe('shouldCardShortcutYield', () => {
   });
 });
 
-// #12342 评审 PRRT_kwDOTgdRUs67KjKu：消息列表的翻页键、分享栏的 Esc / ⌘A、设置页的 Esc 用它判断
-// 焦点控件是否自己要这个键。勾选框从 button 换成原生 input 后，只有真正收文字的控件才整键吞掉；
-// 复选框只要空格，单选还要方向键，其余按键与焦点在按钮上时一样交给页面。
 describe('editableTargetConsumesKey', () => {
   const input = (type: string) => Object.assign(document.createElement('input'), {type});
   it.each([
@@ -117,6 +105,92 @@ function permission(suggestions?: unknown[]): PendingPermission {
 }
 
 describe('PermissionPrompt 快捷键不替用户误批', () => {
+  it.each([
+    ['Enter', {}], ['Enter', { ctrlKey: true }], ['Enter', { metaKey: true }], ['Escape', {}],
+  ] as const)('换卡后按住 %s %j 不会继续处理下一项', (key, modifiers) => {
+    const onRespond = vi.fn();
+    const card = (requestId: string) => createElement(PermissionPrompt, {
+      permission: { ...permission([{ destination: 'session' }]), requestId }, onRespond,
+    });
+    const { rerender } = render(card('b'));
+    keyOn(document.body, key, modifiers);
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    rerender(card('a'));
+    keyOn(document.body, key, { ...modifiers, repeat: true });
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    keyOn(document.body, key, modifiers);
+    expect(onRespond).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['deny', 'allowOnce'])('鼠标按下后换卡，松开时不会点击下一项的 %s 按钮', async (name) => {
+    const user = userEvent.setup();
+    const onRespond = vi.fn();
+    const card = (requestId: string) => createElement(PermissionPrompt, {
+      permission: { ...permission(), requestId }, onRespond,
+    });
+    const { rerender } = render(card('b'));
+    const action = () => screen.getByRole('button', { name: new RegExp(name) });
+    const before = action();
+    await user.pointer({ target: before, keys: '[MouseLeft>]' });
+    rerender(card('a'));
+    expect(action()).not.toBe(before);
+    await user.pointer({ target: action(), keys: '[/MouseLeft]' });
+    expect(onRespond).not.toHaveBeenCalled();
+    await user.click(action());
+    expect(onRespond).toHaveBeenCalledOnce();
+  });
+
+  it.each(['Bash', 'mcp_url'])('焦点留在拒绝按钮时，切到 %s 后按回车仍然拒绝新请求', async (toolName) => {
+    const user = userEvent.setup();
+    const respond = vi.fn();
+    const card = (requestId: string) => createElement(PermissionPrompt, {
+      permission: { ...permission(), requestId, ...(requestId === 'b' ? { toolName, input: { url: 'https://example.org' } } : {}) },
+      onRespond: (result) => respond(requestId, result),
+    });
+    const { rerender } = render(card('a'));
+    const deny = screen.getByRole('button', { name: /agentIsland\.native\.deny/ });
+    deny.focus();
+    rerender(card('b'));
+    expect(document.activeElement).toBe(deny);
+    await user.keyboard('{Enter}');
+    expect(respond).toHaveBeenCalledExactlyOnceWith('b', expect.objectContaining({ behavior: 'deny' }));
+  });
+
+  it('按住空格时换卡，松开时不会激活新请求', async () => {
+    const user = userEvent.setup();
+    const onRespond = vi.fn();
+    const card = (requestId: string) => createElement(PermissionPrompt, {
+      permission: { ...permission(), requestId }, onRespond,
+    });
+    const { rerender } = render(card('a'));
+    const allow = () => screen.getByRole('button', { name: /agentIsland\.native\.allowOnce/ });
+    allow().focus();
+    await user.keyboard('[Space>]');
+    rerender(card('b'));
+    await user.keyboard('[/Space]');
+    expect(onRespond).not.toHaveBeenCalled();
+    allow().focus();
+    await user.keyboard('[Space]');
+    expect(onRespond).toHaveBeenCalledExactlyOnceWith({ behavior: 'allow' });
+  });
+
+  it('拖出卡片松开鼠标后，切换请求保留重新选中的拒绝按钮', async () => {
+    const user = userEvent.setup();
+    const onRespond = vi.fn();
+    const card = (requestId: string) => createElement(PermissionPrompt, {
+      permission: { ...permission(), requestId }, onRespond,
+    });
+    const { rerender } = render(card('a'));
+    const allow = screen.getByRole('button', { name: /agentIsland\.native\.allowOnce/ });
+    await user.pointer([{ target: allow, keys: '[MouseLeft>]' }, { target: document.body, keys: '[/MouseLeft]' }]);
+    const deny = screen.getByRole('button', { name: /agentIsland\.native\.deny/ });
+    deny.focus();
+    rerender(card('b'));
+    expect(document.activeElement).toBe(deny);
+    await user.keyboard('{Enter}');
+    expect(onRespond).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ behavior: 'deny' }));
+  });
+
   it('焦点在「拒绝」上按回车，由按钮原生激活并执行拒绝', async () => {
     const user = userEvent.setup();
     const onRespond = vi.fn();

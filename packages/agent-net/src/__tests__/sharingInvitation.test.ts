@@ -1,34 +1,27 @@
-/** Unit: explicit V2 invitations pin an external relay/root/resource; the V1
- * configured-server restriction must not be widened. Minimal malformed inputs
- * cover credential URLs, scope confusion and ambiguous handoffs. No I/O. */
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { createHash, randomBytes } from 'node:crypto';
-import { AgentNetClient, openEncryptedMedia, uploadEncryptedMedia } from '@cindy/agent-net-relay/client';
-import { startAgentNetRelay } from '@cindy/agent-net-relay';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { parseSharedTaskInvitation } from '@cindy/device-link';
 import { encodeAgentNetSharingInvitation, decodeAgentNetSharingInvitation, buildAgentNetSharingInvitation,
   parseAgentNetSharingInvitation, type AgentNetSharingInvitation } from '../sharingInvitation.js';
 import { toBase64Url, utf8 } from '../portableBytes.js';
 import { syncAgentNetSharingOrigins } from '../sharingOrigins.js';
-import { createPrivateNetwork, createDelegation, generateIdentity, issueCertificate, signature, verifyCertificate, verifySignature, verifyDelegation } from '@cindy/agent-net-relay';
-import { sharingOriginsPayload } from '@cindy/agent-net-protocol';
+import { createPrivateNetwork, createDelegation, generateIdentity, issueCertificate, signature, verifyCertificate, verifySignature, verifyDelegation, verifyRequestProof } from '@cindy/agent-net-relay';
+import { AgentNetClient } from '@cindy/agent-net-relay/client';
+import { resetAgentNetClockOffsets, sharingOriginsPayload, sharingOriginsPolicyValid, type SharingOrigins } from '@cindy/agent-net-protocol';
 import { AgentNetSharingClient } from '../sharingClient.js';
-import { AgentNetSharingTransport } from '../sharingTransport.js';
+import { AgentNetSharingTransport, isAgentNetDelegationExpired, isAgentNetGuestAuthRejection } from '../sharingTransport.js';
+
+afterEach(() => {
+  vi.useRealTimers();
+  resetAgentNetClockOffsets();
+});
 
 const receipt: AgentNetSharingInvitation = { v: 2, kind: 'shared-task', invitation: 'A'.repeat(43), networkId: 'private:unit-network',
   rootPublicKey: toBase64Url(new Uint8Array(32).fill(17)), resourceId: 'unit-resource', hostDeviceId: 'unit-host', region: 'global' };
-/** Identity-card shape the account service issues (JWT with iat/exp); the client never verifies its signature. */
 const unitCard = (iat: number, exp: number) => ['e30', toBase64Url(utf8(JSON.stringify({ iat, exp }))), 'unit-signature'].join('.');
 const issuedCard = (skewMs = 0, lifetimeSec = 300) => {
   const iat = Math.floor((Date.now() + skewMs) / 1000);
   return { card: unitCard(iat, iat + lifetimeSec), expiresAt: new Date((iat + lifetimeSec) * 1000).toISOString() };
 };
-// Unit: a same-account relay may return public endpoints, but cannot forge
-// another device's origin signature or substitute its root. The previous URL
-// parser tests do not cover origin recovery. Real keys, memory HTTP port.
 it('syncs only device-signed public origins from the pinned own-account network', async () => {
   const { identity, root, bootstrap } = createPrivateNetwork('Own network'), other = generateIdentity('other-device');
   const cert = issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: other, role: 'member' });
@@ -47,9 +40,26 @@ it('syncs only device-signed public origins from the pinned own-account network'
     origins: [origin], assertCurrent() {}, verifyCertificate, verifySignature });
   expect(found).toEqual([origin]); expect(request).toHaveBeenCalledTimes(2);
 });
-// Unit: a still-valid 50-second response is an old lease, not a fresh renewal.
-// Returning it caused repeated socket restarts once per second. Real host
-// signatures + fake HTTP/time isolate this untested lease boundary.
+it('deduplicates published sharing origins deterministically while preserving first-seen order', async () => {
+  const { identity, bootstrap } = createPrivateNetwork('Origin dedupe');
+  const first = { server: 'https://alpha.example.test', networkId: 'private:alpha', rootPublicKey: bootstrap.rootPublicKey, region: 'global' as const };
+  const second = { server: 'https://beta.example.test', networkId: 'private:beta', rootPublicKey: bootstrap.rootPublicKey, region: 'cn' as const };
+  const reorderedFirst = { region: 'global' as const, rootPublicKey: bootstrap.rootPublicKey, networkId: 'private:alpha', server: 'https://alpha.example.test' };
+  const invalid = { server: 'http://insecure.example.test', networkId: 'private:bad', rootPublicKey: bootstrap.rootPublicKey, region: 'global' as const };
+  let posted: unknown;
+  const request = vi.fn(async (method: string, _resource: string, body?: any): Promise<any> => {
+    if (method === 'POST') { posted = body; return { ok: true }; }
+    return { origins: [] };
+  });
+  await syncAgentNetSharingOrigins({
+    client: { certificate: bootstrap.ownerCertificate, rootPublicKey: bootstrap.rootPublicKey, request },
+    signer: { identity, sign: async text => signature(identity.signingPrivateKey, text), random: async () => '' },
+    origins: [first, invalid, second, ...Array.from({ length: 130 }, (_, i) => (i % 2 === 0 ? reorderedFirst : { ...second }))],
+    assertCurrent() {}, verifyCertificate, verifySignature,
+  });
+  expect(sharingOriginsPolicyValid(posted)).toBe(true);
+  expect((posted as { origins: unknown[] }).origins).toEqual([first, second]);
+});
 it('waits for a fresh host signature instead of accepting the expiring lease again', async () => {
   vi.useFakeTimers();
   const { identity: host, bootstrap } = createPrivateNetwork('Lease fixture'), guest = generateIdentity('guest');
@@ -67,12 +77,111 @@ it('waits for a fresh host signature instead of accepting the expiring lease aga
   try { const pending = lease.acquire(); await vi.advanceTimersByTimeAsync(251); expect(await pending).toEqual(fresh); expect(calls).toBe(2); }
   finally { lease.close(); client.close(); vi.useRealTimers(); }
 });
-// Unit: 2026-11-26 a Windows device whose clock ran 15s slow rejected every
-// identity card locally (INVALID_AGENT_NET_IDENTITY_CARD): the issuer's absolute
-// expiry looked like 315s away. Share links and the roster export failed before
-// any request, and each retry fetched a new card until the account service
-// rate-limited it. Other tests issue cards on the test's own clock, so they
-// never cross the skew. Minimal input: issuer clock 15s ahead of this device.
+it.each([
+  { limitedStep: 'post', retryAfter: '90', stop: true, serverWaitMs: 90_000 },
+  { limitedStep: 'status', retryAfter: new Date(90_000).toUTCString(), serverWaitMs: 90_000 },
+  { limitedStep: 'post', retryAfter: '601', serverWaitMs: 601_000, localWaitMs: 600_000 },
+  { limitedStep: 'post', retryAfter: '90', serverWaitMs: 90_000, localWaitMs: 90_000, rollbackMs: 3_600_000 },
+  { limitedStep: 'post', retryAfter: 'invalid' },
+  { limitedStep: 'post', retryAfter: undefined },
+])('handles a 429 from $limitedStep with Retry-After $retryAfter (rollback: $rollbackMs)', async ({
+  limitedStep, retryAfter, stop, serverWaitMs, localWaitMs, rollbackMs,
+}) => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const { identity: host, bootstrap } = createPrivateNetwork('Rate limited lease');
+  const guest = generateIdentity('guest');
+  const membership = { memberId: 'member', guestSubject: 'guest-account', memberVersion: 1 };
+  const scope = { kind: 'shared-task', resourceId: 'task', networkId: bootstrap.networkId,
+    rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: host.deviceId, ...membership } as const;
+  const delegation = createDelegation(host, bootstrap.ownerCertificate, { ...scope, guest, scope: membership });
+  const signer = { identity: guest, sign: async (value: string) => signature(guest.signingPrivateKey, value),
+    random: async () => toBase64Url(new Uint8Array(18).fill(5)) };
+  const old = createDelegation(host, bootstrap.ownerCertificate, { ...scope, guest, scope: membership, lifetimeMs: 61_000 });
+  const reply = { id: delegation.id, networkId: scope.networkId, rootPublicKey: scope.rootPublicKey,
+    certificate: bootstrap.ownerCertificate };
+  const renew = limitedStep === 'status';
+  const now = Date.now();
+  const initialPollDelay = renew ? 250 : 0;
+  const deadline = now + (renew ? 1000 : 0) + initialPollDelay + (serverWaitMs ?? 90_000);
+  const headers = new Headers();
+  if (retryAfter !== undefined) headers.set('Retry-After', retryAfter);
+  if (renew) headers.set('Date', new Date(0).toUTCString());
+  let current = true;
+  const fetch = vi.fn(async (url: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+    if (String(init?.body).includes('"resourceId":"independent"')) {
+      return Response.json({ error: { code: 'PERMISSION_DENIED' } }, { status: 403 });
+    }
+    if (renew && Date.now() === now) {
+      return Response.json({ ...reply, id: old.id, status: 'ready', delegation: old });
+    }
+    if (Date.now() >= deadline) {
+      return Response.json({ ...reply, status: 'ready', delegation });
+    }
+    if (limitedStep === 'status' && !String(url).endsWith('/status')) {
+      return Response.json({ ...reply, status: 'pending' });
+    }
+    return Response.json({ error: { code: 'TOO_MANY_REQUESTS' } }, { status: 429, headers });
+  });
+  const client = new AgentNetSharingClient({ base: 'https://relay.example.test', networkId: scope.networkId,
+    rootPublicKey: scope.rootPublicKey, signer, assertCurrent() {}, hash: bytes => bytes, fetch,
+    getIdentityCard: async () => issuedCard() });
+  const options = { client, applicant: signer, scope, verifyCertificate, verifyDelegation,
+    assertCurrent() { if (!current) throw new Error('AGENT_NET_OWNER_CHANGED'); } };
+  const lease = new AgentNetSharingTransport(options);
+  const initialCalls = renew ? 3 : 1;
+  try {
+    if (renew) {
+      await expect(lease.acquire()).resolves.toEqual(old);
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    const first = expect(lease.acquire()).rejects.toMatchObject({
+      status: 429, retryAt: serverWaitMs === undefined ? undefined : deadline,
+    });
+    await vi.advanceTimersByTimeAsync(initialPollDelay);
+    await first;
+    if (serverWaitMs === undefined) {
+      await expect(lease.acquire()).rejects.toMatchObject({ status: 429, retryAt: undefined });
+      expect(fetch).toHaveBeenCalledTimes(initialCalls + 1);
+      return;
+    }
+    if (rollbackMs !== undefined) vi.setSystemTime(Date.now() - rollbackMs);
+    await vi.advanceTimersByTimeAsync((localWaitMs ?? serverWaitMs) - 1);
+    const blocked = lease.acquire().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledTimes(initialCalls);
+    await expect(blocked).resolves.toMatchObject({ status: 429, retryAt: deadline });
+    const independent = new AgentNetSharingTransport({ ...options, scope: { ...scope, resourceId: 'independent' } });
+    await expect(independent.acquire()).rejects.toMatchObject({ status: 403, code: 'PERMISSION_DENIED' });
+    independent.close();
+    current = false;
+    expect(() => lease.acquire()).toThrow('AGENT_NET_OWNER_CHANGED');
+    current = true;
+    if (stop) {
+      lease.close();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(() => lease.acquire()).toThrow('AGENT_NET_SHARING_CLOSED');
+      expect(fetch).toHaveBeenCalledTimes(initialCalls + 1);
+      return;
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    if (localWaitMs !== undefined) {
+      const retryAt = Date.now() + serverWaitMs;
+      await expect(lease.acquire()).rejects.toMatchObject({ status: 429, retryAt });
+      expect(fetch).toHaveBeenCalledTimes(initialCalls + 2);
+      await expect(lease.acquire()).rejects.toMatchObject({ status: 429, retryAt });
+      expect(fetch).toHaveBeenCalledTimes(initialCalls + 2);
+      return;
+    }
+    await expect(lease.acquire()).resolves.toEqual(delegation);
+    await expect(lease.acquire()).resolves.toEqual(delegation);
+    expect(fetch).toHaveBeenCalledTimes(initialCalls + 2);
+    lease.close();
+    expect(() => lease.acquire()).toThrow('AGENT_NET_SHARING_CLOSED');
+  } finally {
+    lease.close(); client.close(); vi.useRealTimers();
+  }
+});
+
 it('uses the card lifetime, not this clock, to accept, reuse and refresh identity cards', async () => {
   vi.useFakeTimers();
   const { identity, bootstrap } = createPrivateNetwork('Card fixture');
@@ -93,10 +202,8 @@ it('uses the card lifetime, not this clock, to accept, reuse and refresh identit
     await skewed.list(); await skewed.list();
     expect(skewed.cards).toHaveBeenCalledTimes(1); expect(skewed.sent).toHaveLength(2);
     expect(skewed.sent[1]).toBe(skewed.sent[0]);
-    // A card is renewed 30s before its own five minutes elapse here, whatever the issuer's clock says.
     vi.advanceTimersByTime(269_000); await skewed.list(); expect(skewed.cards).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(2_000); await skewed.list(); expect(skewed.cards).toHaveBeenCalledTimes(2);
-    // The relay rejects cards longer than five minutes and anything that is not a card; neither leaves this device.
     for (const card of [() => issuedCard(0, 301), () => ({ card: 'opaque-token', expiresAt: new Date(Date.now() + 300_000).toISOString() })]) {
       const rejected = make(card);
       await expect(rejected.list()).rejects.toThrow('INVALID_AGENT_NET_IDENTITY_CARD'); expect(rejected.sent).toEqual([]);
@@ -128,68 +235,278 @@ it('rejects altered receipt shape, mismatched kind and insecure or ambiguous han
   expect(() => buildAgentNetSharingInvitation(receipt, 'http://192.168.10.2')).toThrow('SECURE_SHARING_INVITATION_REQUIRED');
 });
 
-// Integration: exercise real member and guest HTTP proofs on a self-hosted relay with no account service.
-// The existing invitation and transport tests substitute HTTP responses and cannot detect a wire mismatch.
-it('creates, joins and revokes private shares using only the selected relay', async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'agent-net-private-share-'));
-  const { bootstrap, identity } = createPrivateNetwork('private sharing');
-  const relay = await startAgentNetRelay({ dataDir: directory, bootstrap });
+it('invalidates cached delegations selectively by grant identity and classifies guest auth and expiry rejections', async () => {
+  const { identity: host, bootstrap } = createPrivateNetwork('Invalidate fixture'), guest = generateIdentity('guest');
+  const scope = { memberId: 'member', guestSubject: 'guest-account', memberVersion: 1 };
+  const first = createDelegation(host, bootstrap.ownerCertificate, { kind: 'shared-task', resourceId: 'task', guest, scope, lifetimeMs: 300_000 });
+  const second = createDelegation(host, bootstrap.ownerCertificate, { kind: 'shared-task', resourceId: 'task', guest, scope, lifetimeMs: 360_000 });
+  const third = createDelegation(host, bootstrap.ownerCertificate, { kind: 'shared-task', resourceId: 'task', guest, scope, lifetimeMs: 420_000 });
+  const signer = { identity: guest, sign: async (text: string) => signature(guest.signingPrivateKey, text), random: async () => toBase64Url(new Uint8Array(18).fill(7)) };
+  const issued = [first, second, third];
+  let fetchCalls = 0;
+  const client = new AgentNetSharingClient({
+    base: 'https://relay.example.test', networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey,
+    signer, assertCurrent() {}, hash: bytes => bytes, getIdentityCard: async () => issuedCard(),
+    fetch: async () => {
+      const next = issued[Math.min(fetchCalls++, issued.length - 1)]!;
+      return Response.json({ id: next.id, status: 'ready', networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate, delegation: next });
+    },
+  });
+  const lease = new AgentNetSharingTransport({
+    client, applicant: signer, assertCurrent() {}, verifyCertificate, verifyDelegation,
+    scope: { kind: 'shared-task', resourceId: 'task', networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey,
+      hostDeviceId: host.deviceId, memberId: scope.memberId, guestSubject: scope.guestSubject },
+  });
   try {
-    const member = new AgentNetClient(relay.url, identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey);
-    const noCard = vi.fn(async (): Promise<never> => { throw new Error('Account service offline'); });
-    const make = (owner: boolean) => {
-      const signerIdentity = generateIdentity(owner ? identity.deviceId : 'external');
-      return new AgentNetSharingClient({ base: relay.url, networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey,
-        privateSharing: true, signer: { identity: signerIdentity, sign: async value => signature(signerIdentity.signingPrivateKey, value),
-          random: async () => randomBytes(18).toString('base64url') }, hash: bytes => createHash('sha256').update(bytes).digest(),
-        assertCurrent() {}, getIdentityCard: noCard, memberAuthorization: owner ? (m, p, b) => member.header(m, p, b) : undefined,
-        fetch: (url, options) => {
-          expect(new URL(String(url)).origin).toBe(relay.url);
-          const authorization = new Headers(options?.headers).get('authorization')!;
-          const proof = JSON.parse(Buffer.from(authorization.slice('AgentNetPrivate '.length), 'base64url').toString());
-          expect(Object.keys(proof).sort()).toEqual(['networkId', 'proof', 'signingKey']);
-          return fetch(url, options);
-        } });
-    };
-    const host = make(true), guest = make(false), base = '/api/device-link/shared-tasks';
-    const { sharedTaskId } = await host.request<{ sharedTaskId: string }>(base, { method: 'POST', body: { sessionId: 'session', title: 'Private task' } });
-    const resource = base + '/' + sharedTaskId;
-    const { invitation } = await host.request<{ invitation: string }>(resource + '/invites', { method: 'POST', body: {} });
-    const { memberId } = await guest.request<{ memberId: string }>(base + '/join', { method: 'POST', body: { invitation, displayName: 'Guest' } });
-    await expect(guest.request(resource, { method: 'GET' })).resolves.toBeTruthy();
-    const transportId = 'guest:' + guest.options.signer.identity.signingKey;
-    const transportIdentity = generateIdentity(transportId);
-    const applicant = { identity: transportIdentity, sign: async (value: string) => signature(transportIdentity.signingPrivateKey, value),
-      random: async () => randomBytes(18).toString('base64url') };
-    const pending = await guest.request<{ id: string }>('/api/agent-net/sharing/transport', { method: 'POST', applicant,
-      body: { kind: 'shared-task', resourceId: sharedTaskId, memberId, signingKey: transportIdentity.signingKey, transportKey: transportIdentity.transportKey } });
-    const listing = await member.request<{ delegationRequests: import('@cindy/agent-net-protocol').DelegationRequest[] }>('GET', '/directory');
-    const request = listing.delegationRequests.find(r => r.id === pending.id)!;
-    const grant = await member.acceptDelegationRequest(request, () => undefined);
-    const visiting = new AgentNetClient(relay.url, transportIdentity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, grant);
-    const uplink = await visiting.connect();
-    uplink.close();
-    const plain = randomBytes(8192);
-    const uploaded = await uploadEncryptedMedia(visiting, identity.deviceId, identity.transportKey, plain.length,
-      async (offset, length) => plain.subarray(offset, offset + length));
-    const opened = await openEncryptedMedia(member, uploaded.id, uploaded.headerSha256, undefined, 'application/octet-stream');
-    expect(Buffer.from(await opened.arrayBuffer())).toEqual(plain);
-    await expect(make(false).request(resource, { method: 'GET' })).rejects.toThrow();
-    await host.request(resource + '/members/' + memberId + '/remove', { method: 'POST', body: {} });
-    await expect(guest.request(resource, { method: 'GET' })).rejects.toThrow();
-    await expect(visiting.directory()).rejects.toThrow();
-    const providers = '/api/device-link/provider-shares';
-    const link = await host.request<{ invitation: string; shareId: string }>(providers + '/links', { method: 'POST',
-      body: { providerId: 'local-provider', providerLabel: 'Provider', deviceName: 'Host', identityCard: 'private-device' } });
-    const proposed = await guest.request<{ requestId: string; status: string }>(providers + '/requests', { method: 'POST',
-      body: { invitation: link.invitation, identityCard: 'private-device' } });
-    expect(proposed.status).toBe('pending');
-    await expect(guest.request(providers + '/requests/' + proposed.requestId + '/approve', { method: 'POST', body: {} })).rejects.toThrow();
-    const approved = await host.request<{ shareId: string }>(providers + '/requests/' + proposed.requestId + '/approve', { method: 'POST', body: {} });
-    expect(approved.shareId).toBe(link.shareId);
-    expect(noCard).not.toHaveBeenCalled();
+    await expect(lease.acquire()).resolves.toEqual(first);
+    expect(fetchCalls).toBe(1);
+    lease.invalidate({ id: 'unrelated-grant', expiresAt: first.expiresAt });
+    lease.invalidate({ id: first.id, expiresAt: first.expiresAt + 1 });
+    await expect(lease.acquire()).resolves.toEqual(first);
+    expect(fetchCalls).toBe(1);
+
+    lease.invalidate({ id: first.id, expiresAt: first.expiresAt });
+    await expect(lease.acquire()).resolves.toEqual(second);
+    expect(fetchCalls).toBe(2);
+
+    lease.invalidate();
+    await expect(lease.acquire()).resolves.toEqual(third);
+    expect(fetchCalls).toBe(3);
+
+    for (const code of ['AGENT_NET_UPGRADE_401', 'AGENT_NET_UPGRADE_403', 'AGENT_NET_CLOSED_4401', 'AGENT_NET_CLOSED_4403', 'AGENT_NET_CLOSED_4410', 'GRANT_INVALID']) {
+      expect(isAgentNetGuestAuthRejection(new Error(code))).toBe(true);
+    }
+    for (const code of ['AGENT_NET_UPGRADE_503', 'AGENT_NET_CLOSED_4408', 'AGENT_NET_DELEGATION_EXPIRED', 'NETWORK_DOWN']) {
+      expect(isAgentNetGuestAuthRejection(new Error(code))).toBe(false);
+    }
+    expect(isAgentNetDelegationExpired(new Error('AGENT_NET_DELEGATION_EXPIRED'))).toBe(true);
+    expect(isAgentNetDelegationExpired(new Error('AGENT_NET_CLOSED_4408'))).toBe(true);
+    expect(isAgentNetDelegationExpired(new Error('AGENT_NET_UPGRADE_401'))).toBe(false);
   } finally {
-    await relay.close();
-    await rm(directory, { recursive: true, force: true });
+    lease.close();
+    client.close();
   }
+});
+
+it.each([60_000, 135_000] as const)('syncs sharing origins on cold start with at most one retry when local clock is %ims fast', async skewMs => {
+  vi.useFakeTimers();
+  const serverNow = new Date('2026-12-23T03:00:00.000Z').getTime();
+  vi.setSystemTime(serverNow);
+  try {
+    const { identity, bootstrap } = createPrivateNetwork('Origins skew');
+    vi.setSystemTime(serverNow + skewMs);
+    const origin = { server: 'https://friend.example.test', networkId: 'private:friend', rootPublicKey: bootstrap.rootPublicKey, region: 'global' as const };
+    const relayUrl = `https://origins-skew-${skewMs}.example.test`;
+    const stored: SharingOrigins[] = [];
+    const postStatuses: number[] = [];
+    const fetchStub: typeof globalThis.fetch = vi.fn(async (url, init) => {
+      const target = new URL(String(url));
+      const method = init?.method ?? 'GET';
+      const bodyText = typeof init?.body === 'string' ? init.body : '';
+      const auth = new Headers(init?.headers).get('authorization') ?? '';
+      const decoded = JSON.parse(Buffer.from(auth.slice('AgentNet '.length), 'base64url').toString('utf8')) as { proof: unknown };
+      const headers = { date: new Date(serverNow).toUTCString() };
+      if (!verifyRequestProof(identity.signingKey, decoded.proof, method, target.pathname, bodyText, serverNow)) {
+        if (method === 'POST') postStatuses.push(401);
+        return Response.json({ error: { code: 'PROOF_INVALID' } }, { status: 401, headers });
+      }
+      if (method === 'POST') {
+        const doc = JSON.parse(bodyText) as SharingOrigins;
+        if (!sharingOriginsPolicyValid(doc, serverNow) || Math.abs(serverNow - doc.issuedAt) > 30_000
+          || !verifyCertificate(bootstrap.rootPublicKey, doc.certificate, doc.issuedAt)
+          || !verifySignature(doc.certificate.signingKey, sharingOriginsPayload(doc), doc.signature)) {
+          postStatuses.push(400);
+          return Response.json({ error: { code: 'INVALID_SHARING_ORIGINS' } }, { status: 400, headers });
+        }
+        stored.splice(0, stored.length, doc);
+        postStatuses.push(200);
+        return Response.json({ ok: true }, { headers });
+      }
+      return Response.json({ origins: stored }, { headers });
+    });
+    const client = new AgentNetClient(relayUrl, identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchStub });
+    const found = await syncAgentNetSharingOrigins({
+      client,
+      signer: { identity, sign: async text => signature(identity.signingPrivateKey, text), random: async () => '' },
+      origins: [origin],
+      assertCurrent() {},
+      verifyCertificate,
+      verifySignature,
+    });
+    expect(found).toEqual([origin]);
+    expect(postStatuses).toEqual([skewMs > 90_000 ? 401 : 400, 200]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('syncs AgentNetSharingClient proof clock offset on cold start when clock is 135s fast and reuses it across clients', async () => {
+  vi.useFakeTimers();
+  const serverNow = new Date('2026-12-23T04:00:00.000Z').getTime();
+  vi.setSystemTime(serverNow + 135_000);
+  const { identity, bootstrap } = createPrivateNetwork('Sharing client skew');
+  const signer = {
+    identity,
+    sign: async (text: string) => signature(identity.signingPrivateKey, text),
+    random: async () => toBase64Url(new Uint8Array(18).fill(9)),
+  };
+  const relayUrl = 'https://sharing-client-skew.example.test';
+  const statuses: number[] = [];
+  const fetchStub: typeof globalThis.fetch = vi.fn(async (_url, init) => {
+    const auth = new Headers(init?.headers).get('authorization') ?? '';
+    const decoded = JSON.parse(Buffer.from(auth.slice('AgentNetIdentity '.length), 'base64url').toString('utf8')) as { proof: { at: number } };
+    const headers = { date: new Date(serverNow).toUTCString() };
+    if (Math.abs(decoded.proof.at - serverNow) > 90_000) {
+      statuses.push(401);
+      return Response.json({ error: { code: 'ACCOUNT_AUTH_INVALID' } }, { status: 401, headers });
+    }
+    statuses.push(200);
+    return Response.json({ sharedTasks: [] }, { headers });
+  });
+  const makeClient = () => new AgentNetSharingClient({
+    base: relayUrl,
+    networkId: bootstrap.networkId,
+    rootPublicKey: bootstrap.rootPublicKey,
+    signer,
+    assertCurrent() {},
+    hash: bytes => bytes,
+    getIdentityCard: async () => issuedCard(),
+    fetch: fetchStub,
+  });
+  const first = makeClient();
+  const second = makeClient();
+  try {
+    await expect(first.request('/api/device-link/shared-tasks', { method: 'GET' })).resolves.toEqual({ sharedTasks: [] });
+    await expect(second.request('/api/device-link/shared-tasks', { method: 'GET' })).resolves.toEqual({ sharedTasks: [] });
+    expect(statuses).toEqual([401, 200, 200]);
+  } finally {
+    first.close();
+    second.close();
+    vi.useRealTimers();
+  }
+});
+
+it('clamps sharing origins issuedAt to [certificate.issuedAt, Date.now()] even if relay sends a future or ancient Date header', async () => {
+  vi.useFakeTimers();
+  const certTime = new Date('2026-12-23T04:00:00.000Z').getTime();
+  vi.setSystemTime(certTime);
+  const { identity, bootstrap } = createPrivateNetwork('Origins bounds');
+  const localNow = certTime + 300_000;
+  vi.setSystemTime(localNow);
+  const origin = { server: 'https://friend.example.test', networkId: 'private:friend', rootPublicKey: bootstrap.rootPublicKey, region: 'global' as const };
+  const postedIssuedAt: number[] = [];
+  const makeFetch = (): typeof globalThis.fetch => vi.fn(async (_url, init) => {
+    const method = init?.method ?? 'GET';
+    if (method === 'POST') {
+      const doc = JSON.parse(String(init?.body ?? '{}')) as SharingOrigins;
+      postedIssuedAt.push(doc.issuedAt);
+      return Response.json({ ok: true });
+    }
+    return Response.json({ origins: [] });
+  });
+  const futureClient = new AgentNetClient('https://future-relay.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: makeFetch() });
+  futureClient.syncClockOffsetFromDate(new Date(localNow + 365 * 24 * 60 * 60_000).toUTCString());
+  await syncAgentNetSharingOrigins({
+    client: futureClient,
+    signer: { identity, sign: async text => signature(identity.signingPrivateKey, text), random: async () => '' },
+    origins: [origin],
+    assertCurrent() {},
+    verifyCertificate,
+    verifySignature,
+  });
+  expect(postedIssuedAt[0]).toBe(localNow);
+
+  const pastClient = new AgentNetClient('https://past-relay.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: makeFetch() });
+  pastClient.syncClockOffsetFromDate(new Date(certTime - 10 * 24 * 60 * 60_000).toUTCString());
+  await syncAgentNetSharingOrigins({
+    client: pastClient,
+    signer: { identity, sign: async text => signature(identity.signingPrivateKey, text), random: async () => '' },
+    origins: [origin],
+    assertCurrent() {},
+    verifyCertificate,
+    verifySignature,
+  });
+  expect(postedIssuedAt[1]).toBe(certTime);
+});
+
+it('starts AgentNetSharingClient 15s timeout only at first fetch dispatch and shares remaining monotonic budget on retry', async () => {
+  vi.useFakeTimers();
+  const serverNow = new Date('2026-12-23T04:30:00.000Z').getTime();
+  vi.setSystemTime(serverNow);
+  const { identity, bootstrap } = createPrivateNetwork('Sharing timeout');
+  const signer = {
+    identity,
+    sign: async (text: string) => signature(identity.signingPrivateKey, text),
+    random: async () => toBase64Url(new Uint8Array(18).fill(11)),
+  };
+  const abortableDelay = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    const onAbort = () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+
+  const slowCardClient = new AgentNetSharingClient({
+    base: 'https://sharing-slow-card.example.test',
+    networkId: bootstrap.networkId,
+    rootPublicKey: bootstrap.rootPublicKey,
+    signer,
+    assertCurrent() {},
+    hash: bytes => bytes,
+    getIdentityCard: async () => {
+      await abortableDelay(11_000);
+      return issuedCard();
+    },
+    fetch: vi.fn(async (_url, init) => {
+      await abortableDelay(5_000, init?.signal ?? undefined);
+      return Response.json({ sharedTasks: ['ok'] });
+    }),
+  });
+  const slowCardPromise = slowCardClient.request('/api/device-link/shared-tasks', { method: 'GET' });
+  await vi.advanceTimersByTimeAsync(11_000);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await expect(slowCardPromise).resolves.toEqual({ sharedTasks: ['ok'] });
+  slowCardClient.close();
+
+  vi.setSystemTime(serverNow + 135_000);
+  let attempt = 0;
+  let retryAbortedAt = 0;
+  let firstDispatchAt = 0;
+  const retryClient = new AgentNetSharingClient({
+    base: 'https://sharing-retry-budget.example.test',
+    networkId: bootstrap.networkId,
+    rootPublicKey: bootstrap.rootPublicKey,
+    signer,
+    assertCurrent() {},
+    hash: bytes => bytes,
+    getIdentityCard: async () => issuedCard(),
+    fetch: vi.fn(async (_url, init) => {
+      attempt++;
+      if (attempt === 1) {
+        firstDispatchAt = performance.now();
+        await abortableDelay(10_000, init?.signal ?? undefined);
+        vi.setSystemTime(Date.now() + 120_000);
+        return Response.json(
+          { error: { code: 'ACCOUNT_AUTH_INVALID' } },
+          { status: 401, headers: { date: new Date(serverNow).toUTCString() } },
+        );
+      }
+      try {
+        await abortableDelay(10_000, init?.signal ?? undefined);
+      } catch (error) {
+        retryAbortedAt = performance.now();
+        throw error;
+      }
+      return Response.json({ sharedTasks: [] });
+    }),
+  });
+  const retryPromise = retryClient.request('/api/device-link/shared-tasks', { method: 'GET' });
+  const caught = retryPromise.catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(await caught).toBeInstanceOf(Error);
+  expect(attempt).toBe(2);
+  expect(retryAbortedAt - firstDispatchAt).toBe(15_000);
+  retryClient.close();
 });

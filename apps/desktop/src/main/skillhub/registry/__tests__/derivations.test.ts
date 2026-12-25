@@ -1,11 +1,7 @@
-/**
- * derivations.test.ts — deriveScope / deriveProjectWorkingDir / sanitizeSkillName 单测
- */
 import { describe, it, expect } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
 
-// 直接 import（无副作用，不需要 mock）
 import { deriveScope, deriveProjectWorkingDir, sanitizeSkillName } from '../derivations.js';
 
 const home = os.homedir();
@@ -32,13 +28,12 @@ describe('deriveScope', () => {
   });
 
   it('Windows-style path normalized → global', () => {
-    // path.normalize 会处理 \\ 分隔符（Windows）
     const winPath = path.join(globalBase, 'my-skill');
     expect(deriveScope(winPath)).toBe('global');
   });
 
   it('path that looks like global but is not under .claude → project', () => {
-    const p = path.join(home, 'skills', 'my-skill'); // 没有 .claude
+    const p = path.join(home, 'skills', 'my-skill');
     expect(deriveScope(p)).toBe('project');
   });
 });

@@ -15,8 +15,6 @@ vi.mock('@/components/chat/McpAppCard', () => ({ McpAppCard: ({ contextSource }:
 } }));
 import { PluginUiView } from '../PluginUiView';
 
-// Opus F3：显式展示流式正文时，每个 token 都触发全文传输；旧覆盖只测试卡片自身。
-// 真实 View 的上下文订阅边界，替换 iframe presenter；分散 token 和同值重渲染。tier: unit。
 afterEach(() => { cleanup(); vi.useRealTimers(); presenter.active = true; presenter.updates = []; });
 const ghost: InstalledGhost = { enabled: true, dir: '/fixture',
   approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'planner', name: 'Planner',

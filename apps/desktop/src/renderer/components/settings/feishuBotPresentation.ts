@@ -2,18 +2,15 @@ import i18next from 'i18next';
 
 import type { FeishuBotStatus } from '@/hooks/useFeishuBot';
 
-/** 传输层的连接错误文案随界面语言（imBot.text.transport.feishu.connection.*），先按当前语言原文比对，再用协议关键字兜底。 */
 function isTransportText(error: string, key: string): boolean {
   const text = i18next.t(key);
   return Boolean(error) && text !== key && error.trim() === text.trim();
 }
 
-/** Saved credentials are binding state; transient transport status must not reopen the form. */
 export function shouldShowSavedCredentialsCard(hasSavedCredentials: boolean): boolean {
   return hasSavedCredentials;
 }
 
-/** Maps the live transport state to an actionable explanation inside the bound card. */
 export function savedCredentialsNoteKey(status: FeishuBotStatus, error?: string | null): string {
   switch (status) {
     case 'connected':

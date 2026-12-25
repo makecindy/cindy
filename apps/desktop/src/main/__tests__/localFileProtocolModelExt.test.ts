@@ -1,17 +1,3 @@
-/**
- * localFileProtocolModelExt.test.ts
- * ---------------------------------------------------------------------------
- * The xdt-file:// whitelist gained glTF model extensions (.glb/.gltf) so the
- * in-app ModelLightbox (model-viewer fetch) can pull bytes for chat file-chip
- * previews. Guard both directions:
- *   - .glb/.gltf serve 200 with the right Content-Type
- *   - .fbx is deliberately NOT whitelisted (no in-app FBX preview — the chip
- *     reveals the file in Finder instead) and stays 415 like any other
- *     non-whitelisted binary (.exe)
- *
- * Mirrors the mock setup of localFileProtocolDoubleDecode.test.ts.
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('electron', () => ({
@@ -25,8 +11,6 @@ vi.mock('electron', () => ({
 vi.mock('node:fs/promises', () => ({
   stat: vi.fn(),
   readFile: vi.fn(),
-  // Sandbox realpath (identity here): /tmp targets aren't inside any sensitive
-  // root, so confinement is a no-op and prior behavior is preserved.
   realpath: vi.fn(async (p: string) => p),
 }));
 
@@ -65,7 +49,6 @@ describe('localFileProtocol — 3D model extensions', () => {
   it.each([
     ['model.glb', 'model/gltf-binary'],
     ['scene.gltf', 'model/gltf+json'],
-    // 大小写不敏感(ext 判定统一 toLowerCase)
     ['SCENE.GLB', 'model/gltf-binary'],
   ])('serves %s as 200 with %s', async (filename, mime) => {
     mockExistingFile('FAKE_MODEL_BYTES');

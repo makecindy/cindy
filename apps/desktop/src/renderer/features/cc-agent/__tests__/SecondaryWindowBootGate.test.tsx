@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SecondaryWindowAssignment } from '../../../../shared/secondaryWindow';
 
 const mocks = vi.hoisted(() => ({
   getBootDeviceId: vi.fn<() => string | null>(),
@@ -10,30 +11,84 @@ const mocks = vi.hoisted(() => ({
   getBootMessageClientId: vi.fn<() => string | null>(),
   getVisibleMergedRemoteSessions: vi.fn<() => Array<Record<string, unknown>>>(),
   getSessionFor: vi.fn(),
+  getLocalSession: vi.fn(),
   navigate: vi.fn(),
   addSessionDetail: vi.fn(),
   resolveSessionRoute: vi.fn(),
+  syncActiveTurnsFromMain: vi.fn(),
+  reloadMessages: vi.fn(),
+  cancelRemoteOptimisticSendsForDataOwnerBoundary: vi.fn(),
+  clearDesktopRemoteOutboxRuntimeState: vi.fn(),
+  hydrateDesktopRemoteOutbox: vi.fn(async () => {}),
+  getSessionDeviceId: vi.fn<() => string | undefined>(() => undefined),
+  isRemoteDeviceMarkedDisconnected: vi.fn<() => boolean>(() => false),
+  waitingForAssignment: false,
+  hotAssignment: null as SecondaryWindowAssignment | null,
+  assignmentListeners: new Set<() => void>(),
+}));
+
+vi.mock('@/features/bots/botStore', () => ({
+  getBotProfiles: () => [],
+  ensureBotProfilesLoaded: async () => [{
+    id: 'buddy',
+    sessions: [
+      { id: 'main', role: 'canonical' },
+      { id: 'topic', role: 'thread', status: 'active', threadRoot: { rootClientId: 'root', rootSessionId: 'main' } },
+    ],
+  }],
 }));
 
 vi.mock('@/lib/sessionService', async (original) => ({
   ...await original<typeof import('@/lib/sessionService')>(),
+  get: mocks.getLocalSession,
   resolveReferences: async ([sessionId]: string[]) => [{ sessionId, state: 'missing' }],
 }));
 vi.mock('react-router-dom', () => ({
   useNavigate: () => mocks.navigate,
 }));
 
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    syncActiveTurnsFromMain: mocks.syncActiveTurnsFromMain,
+    reloadMessages: mocks.reloadMessages,
+    cancelRemoteOptimisticSendsForDataOwnerBoundary: mocks.cancelRemoteOptimisticSendsForDataOwnerBoundary,
+  },
+}));
+
+vi.mock('@/lib/desktopRemoteOutbox', () => ({
+  clearDesktopRemoteOutboxRuntimeState: mocks.clearDesktopRemoteOutboxRuntimeState,
+  hydrateDesktopRemoteOutbox: mocks.hydrateDesktopRemoteOutbox,
+}));
+
 vi.mock('@/lib/secondaryWindow', () => ({
   getBootDeviceId: mocks.getBootDeviceId,
   getBootSessionId: mocks.getBootSessionId,
   getBootMessageClientId: mocks.getBootMessageClientId,
+  getSecondaryWindowAssignment: () => mocks.hotAssignment,
+  isSecondaryWindowWaitingForAssignment: () => mocks.waitingForAssignment,
+  subscribeSecondaryWindowAssignment: (listener: () => void) => {
+    mocks.assignmentListeners.add(listener);
+    return () => {
+      mocks.assignmentListeners.delete(listener);
+    };
+  },
+  applySecondaryWindowAssignment: (payload: SecondaryWindowAssignment) => {
+    mocks.hotAssignment = payload;
+    mocks.waitingForAssignment = false;
+    mocks.getBootSessionId.mockReturnValue(payload.sessionId);
+    mocks.getBootDeviceId.mockReturnValue(payload.deviceId ?? null);
+    mocks.getBootMessageClientId.mockReturnValue(payload.messageClientId ?? null);
+    for (const listener of mocks.assignmentListeners) listener();
+  },
 }));
 
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
-  getSessionDeviceId: () => undefined,
+  getSessionDeviceId: mocks.getSessionDeviceId,
+  isRemoteDeviceMarkedDisconnected: mocks.isRemoteDeviceMarkedDisconnected,
   remoteProjectsStore: {
     getDeviceList: () => [{ deviceId: 'device-remote', deviceName: 'Remote Mac' }],
     getDeviceName: () => 'Host',
+    getSessionDeviceId: mocks.getSessionDeviceId,
     captureSessionRead: () => Object.assign(() => true, { mergeActivity: (row: unknown) => row }),
     getDeviceSessions: mocks.getVisibleMergedRemoteSessions,
     getVisibleMergedRemoteSessions: mocks.getVisibleMergedRemoteSessions,
@@ -68,6 +123,16 @@ describe('SecondaryWindowBootGate', () => {
     mocks.navigate.mockReset();
     mocks.addSessionDetail.mockReset();
     mocks.resolveSessionRoute.mockReset();
+    mocks.syncActiveTurnsFromMain.mockReset();
+    mocks.reloadMessages.mockReset();
+    mocks.cancelRemoteOptimisticSendsForDataOwnerBoundary.mockReset();
+    mocks.clearDesktopRemoteOutboxRuntimeState.mockReset();
+    mocks.hydrateDesktopRemoteOutbox.mockReset().mockResolvedValue(undefined);
+    mocks.getSessionDeviceId.mockReset().mockReturnValue(undefined);
+    mocks.isRemoteDeviceMarkedDisconnected.mockReset().mockReturnValue(false);
+    mocks.waitingForAssignment = false;
+    mocks.hotAssignment = null;
+    mocks.assignmentListeners.clear();
     mocks.getBootSessionId.mockReturnValue('worker-remote');
     mocks.getBootDeviceId.mockReturnValue('device-remote');
     mocks.getVisibleMergedRemoteSessions.mockReturnValue([]);
@@ -79,13 +144,22 @@ describe('SecondaryWindowBootGate', () => {
     setDataOwnerGeneration(null);
   });
 
-  // 测试价值:
-  // - 生产入口与可观察结果: SecondaryWindowBootGate；验证 `?bootSession=/cc-agent/new` 的副窗直接落到
-  //   `/cc-agent/new` 并还原通用新建的路由状态（上次创建工作区、本机继承或远程设备继承），不触发会话解析。
-  // - Bug／规则依据: 左侧导航「新建」支持在新窗口打开，新建副窗需与同窗点击「新建」保持一致的默认工作区行为。
-  // - 现有覆盖缺口: 此前仅覆盖任务与 /bots/* 副窗，未覆盖 /cc-agent/new 启动目标与 bootDevice 透传。
-  // - 最小失败输入: bootSession='/cc-agent/new' 且 bootDevice 为 null / 'local' / 'device-remote'。
-  // - tier: unit（jsdom）。
+  it('restores the local thread and reply when a new window has no cached buddies', async () => {
+    mocks.getBootSessionId.mockReturnValue('topic');
+    mocks.getBootDeviceId.mockReturnValue(null);
+    mocks.getBootMessageClientId.mockReturnValue('reply-2');
+    mocks.getLocalSession.mockResolvedValueOnce({ id: 'topic', source: 'bot', status: 'active' });
+    mocks.resolveSessionRoute.mockResolvedValue('/cc-agent/topic');
+    render(<SecondaryWindowBootGate />);
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/buddy/session/main?thread=topic', {
+      replace: true,
+      state: { searchJump: {
+        kind: 'conversation-search', sessionId: 'topic', messageId: 'reply-2',
+        messageIdKind: 'clientId', messageClientId: 'reply-2',
+      } },
+    }));
+  });
+
   it('opens /cc-agent/new directly and preserves generic workspace and device inheritance state', async () => {
     mocks.getBootSessionId.mockReturnValue('/cc-agent/new');
     mocks.getBootDeviceId.mockReturnValue(null);
@@ -143,7 +217,6 @@ describe('SecondaryWindowBootGate', () => {
     );
     expect(mocks.getSessionFor).not.toHaveBeenCalled();
 
-    // Carried remote draft workspace hints reconstruct route state on clean `/cc-agent/new` and fall back to hint deviceName.
     cleanup();
     mocks.navigate.mockReset();
     mocks.getBootSessionId.mockReturnValue(
@@ -188,7 +261,6 @@ describe('SecondaryWindowBootGate', () => {
     expect(mocks.getSessionFor).not.toHaveBeenCalled();
   });
 
-  // Unit regression: these sidebar targets have no local task row at window boot.
   it.each([
     '/bots/mate',
     '/bots/groups/group-1',
@@ -254,5 +326,382 @@ describe('SecondaryWindowBootGate', () => {
         },
       ),
     );
+  });
+
+  it('waits in spare mode, subscribes before reporting renderer-ready, and emits presentation-ready even after unmount', async () => {
+    mocks.waitingForAssignment = true;
+    mocks.getBootSessionId.mockReturnValue(null);
+    mocks.getBootDeviceId.mockReturnValue(null);
+    mocks.resolveSessionRoute.mockResolvedValue('/cc-agent/hot-task-1');
+
+    let assignHandler: ((payload: SecondaryWindowAssignment) => void) | null = null;
+    const onSecondaryWindowAssign = vi.fn((cb: (payload: SecondaryWindowAssignment) => void) => {
+      assignHandler = cb;
+      return () => {
+        assignHandler = null;
+      };
+    });
+    const notifySecondaryWindowRendererReady = vi.fn();
+    const notifySecondaryWindowPresentationReady = vi.fn();
+    const prevElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+    (window as unknown as { electronAPI?: unknown }).electronAPI = {
+      maker: {
+        onSecondaryWindowAssign,
+        notifySecondaryWindowRendererReady,
+        notifySecondaryWindowPresentationReady,
+      },
+    };
+
+    try {
+      const view = render(<SecondaryWindowBootGate />);
+      expect(onSecondaryWindowAssign).toHaveBeenCalledOnce();
+      expect(notifySecondaryWindowRendererReady).toHaveBeenCalledOnce();
+      expect(onSecondaryWindowAssign.mock.invocationCallOrder[0]).toBeLessThan(
+        notifySecondaryWindowRendererReady.mock.invocationCallOrder[0]!,
+      );
+      expect(mocks.navigate).not.toHaveBeenCalled();
+
+      act(() => {
+        assignHandler?.({
+          assignmentId: 7,
+          sessionId: 'hot-task-1',
+          deviceId: null,
+          messageClientId: null,
+        });
+      });
+
+      expect(mocks.syncActiveTurnsFromMain).toHaveBeenCalledOnce();
+      expect(mocks.reloadMessages).toHaveBeenCalledExactlyOnceWith('hot-task-1');
+      expect(mocks.reloadMessages.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.syncActiveTurnsFromMain.mock.invocationCallOrder[0]!,
+      );
+      expect(mocks.cancelRemoteOptimisticSendsForDataOwnerBoundary).toHaveBeenCalledExactlyOnceWith({
+        finalizeSessions: false,
+      });
+      expect(mocks.clearDesktopRemoteOutboxRuntimeState).toHaveBeenCalledOnce();
+      expect(mocks.hydrateDesktopRemoteOutbox).toHaveBeenCalledOnce();
+      await waitFor(() =>
+        expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/hot-task-1', { replace: true }),
+      );
+      expect(mocks.reloadMessages).toHaveBeenCalledOnce();
+
+      view.unmount();
+      await waitFor(() =>
+        expect(notifySecondaryWindowPresentationReady).toHaveBeenCalledExactlyOnceWith(7),
+      );
+    } finally {
+      (window as unknown as { electronAPI?: unknown }).electronAPI = prevElectronApi;
+    }
+  });
+
+  it('reconciles authoritative remote messages on hot assignment after offline/reconnect without keeping stale pre-assignment state (#18224)', async () => {
+    mocks.waitingForAssignment = true;
+    mocks.getBootSessionId.mockReturnValue(null);
+    mocks.getBootDeviceId.mockReturnValue(null);
+    setDataOwnerGeneration('owner-online', 2);
+    const remoteRow = { id: 'remote-task-1', orcaRole: null };
+    mocks.getSessionFor.mockResolvedValue(remoteRow);
+    mocks.resolveSessionRoute.mockResolvedValue('/cc-agent/remote-task-1');
+
+    let assignHandler: ((payload: SecondaryWindowAssignment) => void) | null = null;
+    const prevElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+    (window as unknown as { electronAPI?: unknown }).electronAPI = {
+      maker: {
+        onSecondaryWindowAssign: (cb: (payload: SecondaryWindowAssignment) => void) => {
+          assignHandler = cb;
+          return () => {
+            assignHandler = null;
+          };
+        },
+        notifySecondaryWindowRendererReady: vi.fn(),
+        notifySecondaryWindowPresentationReady: vi.fn(),
+      },
+    };
+
+    try {
+      render(<SecondaryWindowBootGate />);
+
+      act(() => {
+        assignHandler?.({
+          assignmentId: 12,
+          sessionId: 'remote-task-1',
+          deviceId: 'device-remote',
+          messageClientId: null,
+        });
+      });
+
+      expect(mocks.cancelRemoteOptimisticSendsForDataOwnerBoundary).toHaveBeenCalledExactlyOnceWith({
+        finalizeSessions: false,
+      });
+      expect(mocks.clearDesktopRemoteOutboxRuntimeState).toHaveBeenCalledOnce();
+      expect(mocks.hydrateDesktopRemoteOutbox).toHaveBeenCalledExactlyOnceWith('owner-online');
+      expect(mocks.reloadMessages).not.toHaveBeenCalled();
+
+      await waitFor(() =>
+        expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/remote-task-1', { replace: true }),
+      );
+
+      expect(mocks.getSessionFor).toHaveBeenCalledExactlyOnceWith('remote-task-1', 'device-remote');
+      expect(mocks.reloadMessages).toHaveBeenCalledExactlyOnceWith('remote-task-1', {
+        allowCacheHydrate: true,
+      });
+      expect(mocks.getSessionFor.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.reloadMessages.mock.invocationCallOrder[0]!,
+      );
+      expect(mocks.reloadMessages.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.navigate.mock.invocationCallOrder[0]!,
+      );
+    } finally {
+      (window as unknown as { electronAPI?: unknown }).electronAPI = prevElectronApi;
+    }
+  });
+
+  it('preserves offline mirror cache on hot assignment when the assigned remote device is currently disconnected', async () => {
+    mocks.waitingForAssignment = true;
+    mocks.getBootSessionId.mockReturnValue(null);
+    mocks.getBootDeviceId.mockReturnValue(null);
+    mocks.isRemoteDeviceMarkedDisconnected.mockReturnValue(true);
+    mocks.getVisibleMergedRemoteSessions.mockReturnValue([{ id: 'remote-offline-1', orcaRole: null }]);
+    mocks.resolveSessionRoute.mockResolvedValue('/cc-agent/remote-offline-1');
+
+    let assignHandler: ((payload: SecondaryWindowAssignment) => void) | null = null;
+    const prevElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+    (window as unknown as { electronAPI?: unknown }).electronAPI = {
+      maker: {
+        onSecondaryWindowAssign: (cb: (payload: SecondaryWindowAssignment) => void) => {
+          assignHandler = cb;
+          return () => {
+            assignHandler = null;
+          };
+        },
+        notifySecondaryWindowRendererReady: vi.fn(),
+        notifySecondaryWindowPresentationReady: vi.fn(),
+      },
+    };
+
+    try {
+      render(<SecondaryWindowBootGate />);
+      act(() => {
+        assignHandler?.({
+          assignmentId: 13,
+          sessionId: 'remote-offline-1',
+          deviceId: 'device-remote',
+          messageClientId: null,
+        });
+      });
+
+      await waitFor(() =>
+        expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/remote-offline-1', { replace: true }),
+      );
+      expect(mocks.reloadMessages).not.toHaveBeenCalled();
+    } finally {
+      (window as unknown as { electronAPI?: unknown }).electronAPI = prevElectronApi;
+    }
+  });
+
+  it('uses non-destructive cache-hydrating reload on hot assignment while a mirrored remote device is still connecting', async () => {
+    mocks.waitingForAssignment = true;
+    mocks.getBootSessionId.mockReturnValue(null);
+    mocks.getBootDeviceId.mockReturnValue(null);
+    mocks.isRemoteDeviceMarkedDisconnected.mockReturnValue(false);
+    mocks.getVisibleMergedRemoteSessions.mockReturnValue([
+      { id: 'remote-connecting-worker', orcaRole: 'worker', deviceLinkConnectionStatus: 'connecting' },
+      { id: 'remote-connecting-lead', orcaRole: 'lead', deviceLinkConnectionStatus: 'connecting' },
+    ]);
+    mocks.getSessionDeviceId.mockImplementation((sessionId?: string) =>
+      sessionId === 'remote-connecting-lead' ? 'device-remote' : undefined,
+    );
+    mocks.resolveSessionRoute.mockResolvedValue(
+      '/cc-agent/remote-connecting-lead?worker=remote-connecting-worker',
+    );
+
+    let assignHandler: ((payload: SecondaryWindowAssignment) => void) | null = null;
+    const prevElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+    (window as unknown as { electronAPI?: unknown }).electronAPI = {
+      maker: {
+        onSecondaryWindowAssign: (cb: (payload: SecondaryWindowAssignment) => void) => {
+          assignHandler = cb;
+          return () => {
+            assignHandler = null;
+          };
+        },
+        notifySecondaryWindowRendererReady: vi.fn(),
+        notifySecondaryWindowPresentationReady: vi.fn(),
+      },
+    };
+
+    try {
+      render(<SecondaryWindowBootGate />);
+      act(() => {
+        assignHandler?.({
+          assignmentId: 15,
+          sessionId: 'remote-connecting-worker',
+          deviceId: 'device-remote',
+          messageClientId: null,
+        });
+      });
+
+      await waitFor(() =>
+        expect(mocks.navigate).toHaveBeenCalledWith(
+          '/cc-agent/remote-connecting-lead?worker=remote-connecting-worker',
+          { replace: true },
+        ),
+      );
+      expect(mocks.getSessionFor).not.toHaveBeenCalled();
+      expect(mocks.reloadMessages.mock.calls).toEqual([
+        ['remote-connecting-worker', { allowCacheHydrate: true }],
+        ['remote-connecting-lead', { allowCacheHydrate: true }],
+      ]);
+    } finally {
+      (window as unknown as { electronAPI?: unknown }).electronAPI = prevElectronApi;
+    }
+  });
+
+  it('does not trigger hot-assignment reload on cold secondary window opens or non-session targets', async () => {
+    mocks.getBootSessionId.mockReturnValue('cold-local-task');
+    mocks.getBootDeviceId.mockReturnValue(null);
+    mocks.resolveSessionRoute.mockResolvedValue('/cc-agent/cold-local-task');
+
+    render(<SecondaryWindowBootGate />);
+    await waitFor(() =>
+      expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/cold-local-task', { replace: true }),
+    );
+    expect(mocks.reloadMessages).not.toHaveBeenCalled();
+    expect(mocks.cancelRemoteOptimisticSendsForDataOwnerBoundary).not.toHaveBeenCalled();
+    expect(mocks.clearDesktopRemoteOutboxRuntimeState).not.toHaveBeenCalled();
+
+    cleanup();
+    mocks.navigate.mockReset();
+    mocks.waitingForAssignment = true;
+    mocks.getBootSessionId.mockReturnValue(null);
+    mocks.getBootDeviceId.mockReturnValue(null);
+    let assignHandler: ((payload: SecondaryWindowAssignment) => void) | null = null;
+    const prevElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+    (window as unknown as { electronAPI?: unknown }).electronAPI = {
+      maker: {
+        onSecondaryWindowAssign: (cb: (payload: SecondaryWindowAssignment) => void) => {
+          assignHandler = cb;
+          return () => {
+            assignHandler = null;
+          };
+        },
+        notifySecondaryWindowRendererReady: vi.fn(),
+        notifySecondaryWindowPresentationReady: vi.fn(),
+      },
+    };
+
+    try {
+      render(<SecondaryWindowBootGate />);
+      act(() => {
+        assignHandler?.({
+          assignmentId: 14,
+          sessionId: '/bots/mate',
+          deviceId: null,
+          messageClientId: null,
+        });
+      });
+      await waitFor(() =>
+        expect(mocks.navigate).toHaveBeenCalledWith('/bots/mate', { replace: true }),
+      );
+      expect(mocks.reloadMessages).not.toHaveBeenCalled();
+    } finally {
+      (window as unknown as { electronAPI?: unknown }).electronAPI = prevElectronApi;
+    }
+  });
+
+  it('reloads resolved Orca lead session on hot assignment while guarding unregistered remote lead origins', async () => {
+    mocks.waitingForAssignment = true;
+    mocks.getBootSessionId.mockReturnValue(null);
+    mocks.getBootDeviceId.mockReturnValue(null);
+    mocks.resolveSessionRoute.mockResolvedValue('/cc-agent/local-lead?worker=local-worker');
+
+    let assignHandler: ((payload: SecondaryWindowAssignment) => void) | null = null;
+    const prevElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+    (window as unknown as { electronAPI?: unknown }).electronAPI = {
+      maker: {
+        onSecondaryWindowAssign: (cb: (payload: SecondaryWindowAssignment) => void) => {
+          assignHandler = cb;
+          return () => {
+            assignHandler = null;
+          };
+        },
+        notifySecondaryWindowRendererReady: vi.fn(),
+        notifySecondaryWindowPresentationReady: vi.fn(),
+      },
+    };
+
+    try {
+      render(
+        <StrictMode>
+          <SecondaryWindowBootGate />
+        </StrictMode>,
+      );
+      act(() => {
+        assignHandler?.({
+          assignmentId: 21,
+          sessionId: 'local-worker',
+          deviceId: null,
+          messageClientId: null,
+        });
+      });
+
+      await waitFor(() =>
+        expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/local-lead?worker=local-worker', {
+          replace: true,
+        }),
+      );
+      expect(mocks.reloadMessages.mock.calls).toEqual([['local-worker'], ['local-lead']]);
+      expect(mocks.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+    } finally {
+      (window as unknown as { electronAPI?: unknown }).electronAPI = prevElectronApi;
+    }
+
+    cleanup();
+    mocks.navigate.mockReset();
+    mocks.reloadMessages.mockReset();
+    mocks.syncActiveTurnsFromMain.mockReset();
+    mocks.getSessionFor.mockReset().mockResolvedValue({ id: 'remote-worker', orcaRole: 'worker' });
+    mocks.resolveSessionRoute.mockReset().mockResolvedValue('/cc-agent/remote-lead?worker=remote-worker');
+    mocks.getSessionDeviceId.mockReset().mockReturnValue(undefined);
+    mocks.waitingForAssignment = true;
+    mocks.hotAssignment = null;
+    mocks.getBootSessionId.mockReturnValue(null);
+    mocks.getBootDeviceId.mockReturnValue(null);
+    assignHandler = null;
+    (window as unknown as { electronAPI?: unknown }).electronAPI = {
+      maker: {
+        onSecondaryWindowAssign: (cb: (payload: SecondaryWindowAssignment) => void) => {
+          assignHandler = cb;
+          return () => {
+            assignHandler = null;
+          };
+        },
+        notifySecondaryWindowRendererReady: vi.fn(),
+        notifySecondaryWindowPresentationReady: vi.fn(),
+      },
+    };
+
+    try {
+      render(<SecondaryWindowBootGate />);
+      act(() => {
+        assignHandler?.({
+          assignmentId: 22,
+          sessionId: 'remote-worker',
+          deviceId: 'device-remote',
+          messageClientId: null,
+        });
+      });
+
+      await waitFor(() =>
+        expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/remote-lead?worker=remote-worker', {
+          replace: true,
+        }),
+      );
+      expect(mocks.reloadMessages.mock.calls).toEqual([
+        ['remote-worker', { allowCacheHydrate: true }],
+      ]);
+    } finally {
+      (window as unknown as { electronAPI?: unknown }).electronAPI = prevElectronApi;
+    }
   });
 });

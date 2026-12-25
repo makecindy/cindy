@@ -1,5 +1,22 @@
-import { normalizeRealtimeVoicePreferences, type RealtimeVoiceSelection } from './realtimeVoice.js';
-import { normalizeVoiceConversationPreferences, normalizeVoiceConversationSelection, normalizeSentencePlaybackOverrides, type VoiceConversationSelection } from './voiceConversation';
+import {
+  normalizeRealtimeTierVoicePreferences,
+  normalizeRealtimeVoicePreferences,
+  normalizeRealtimeVoiceSelection,
+  normalizeRealtimeVoiceTier,
+  type RealtimeVoiceSelection,
+  type RealtimeVoiceTier,
+  type RealtimeVoiceTierVoicePreferences,
+} from './realtimeVoice.js';
+import {
+  normalizeCompanionVoiceOverrides,
+  normalizeVoiceCallMode,
+  normalizeVoiceConversationPreferences,
+  normalizeVoiceConversationSelection,
+  normalizeSentencePlaybackOverrides,
+  type CompanionVoiceOverride,
+  type VoiceCallMode,
+  type VoiceConversationSelection,
+} from './voiceConversation';
 import type {
   DictationDictionaryAdviceInput,
   DictationDictionaryLearningAction,
@@ -29,18 +46,12 @@ import { CURRENT_CINDY_REGION } from './brandRegion';
 import { SUPPORTED_LOCALES, type SupportedLocale } from './locale';
 import type { IpcErrorCode } from './ipc-errors';
 
-/** 同步 voice-input IPC 不能通过 Promise reject 传错时使用的可解码结果。 */
 export type VoiceInputSyncErrorResult = {
   ok: false;
   code: IpcErrorCode;
   message: string;
 };
 
-/**
- * Dictation-only languages: speakable languages the recognition service can be
- * hinted with, which are NOT client UI locales. Dictation language is decoupled
- * from the UI language so a speaker is not limited to the UI locales.
- */
 export const VOICE_INPUT_EXTRA_LANGUAGES = ['es'] as const;
 export type VoiceInputExtraLanguage = (typeof VOICE_INPUT_EXTRA_LANGUAGES)[number];
 export type VoiceInputLanguage = 'auto' | SupportedLocale | VoiceInputExtraLanguage;
@@ -93,13 +104,18 @@ export interface VoiceInputDictionaryCandidate {
 }
 
 export interface VoiceInputSettings {
-  /** Explicit speech selection; absent means follow the available catalog. */
+  voiceCallMode?: VoiceCallMode | null;
+  defaultRealtimeTier?: RealtimeVoiceTier | null;
+  realtimeTierVoicePreferences?: RealtimeVoiceTierVoicePreferences;
+  defaultRealtimeSelection?: RealtimeVoiceSelection | null;
+  previousDefaultRealtimeSelection?: RealtimeVoiceSelection | null;
+  defaultSentencePlaybackOverride?: boolean | null;
+  defaultOpeningGreetingOverride?: boolean | null;
+  companionVoiceOverrides?: Record<string, CompanionVoiceOverride>;
   conversationSelection?: VoiceConversationSelection | null;
-  /** Per-companion overrides; absence inherits the default without copying it. */
   conversationSelections?: Record<string, VoiceConversationSelection | null>;
   realtimeSelections?: Record<string, RealtimeVoiceSelection>;
   previousRealtimeSelections?: Record<string, RealtimeVoiceSelection>;
-  /** Missing entries follow the enabled default; false waits for the complete reply. */
   conversationSentencePlayback?: Record<string, boolean>;
   language: VoiceInputLanguage;
   microphoneDeviceId: string | null;
@@ -109,44 +125,15 @@ export interface VoiceInputSettings {
   refinementEnabled: boolean;
   refinementInstructions: string;
   autoDictionaryEnabled: boolean;
-  /**
-   * 是否在本账号的桌面设备之间自动同步词典(**有效值** = 默认 + 用户 override)。
-   *
-   * 刻意不复用 device-link 的「允许被控」开关:那个开关的语义是「允许别的设备操作
-   * 我这台电脑」,而词典同步是自己设备之间的数据流动,两者该分开决定。
-   *
-   * 读这个字段即可;写请走 {@link dictionarySyncEnabledOverride}。
-   */
   dictionarySyncEnabled: boolean;
-  /**
-   * 用户对上面那个开关的显式选择;`undefined` = 从未自定义,跟随当前版本默认值。
-   *
-   * 按 `docs/dev-rules/configuration-and-overrides.md` §2,持久化只记录 override,
-   * 不把默认值固化进用户配置 —— 否则任何一次无关的设置保存都会把所有用户永久钉死
-   * 在当时的默认值上,以后改默认值也带不动他们,「恢复默认」也失去意义。
-   */
   dictionarySyncEnabledOverride?: boolean | null;
-  /**
-   * 是否允许在输入框里按住鼠标左键呼出语音输入(**有效值** = 默认 + 用户 override)。
-   * 输入框不显示任何提示,只在设置里打开后生效。
-   *
-   * 读这个字段即可;写请走 {@link composerLongPressEnabledOverride}。
-   */
   composerLongPressEnabled: boolean;
-  /** 用户对上面那个开关的显式选择;`undefined` = 从未自定义,跟随当前版本默认值。 */
   composerLongPressEnabledOverride?: boolean | null;
-  /**
-   * 「识别我的声音」:听写时按本机录入的声纹静音旁人。需要先下载模型并录入声纹;
-   * 声纹缺失或模型未就绪时即使为 true 也不过滤。按设备、按账号保存,不跨设备同步。
-   */
   speakerFilterEnabled: boolean;
-  /**
-   * 声纹过滤的灵敏度(**有效值** = 默认 + 用户 override)。阈值随验证数据会调,
-   * 未自定义的用户跟随版本默认。写请走 {@link speakerFilterStrictnessOverride}。
-   */
   speakerFilterStrictness: SpeakerGateStrictness;
-  /** 用户对灵敏度的显式选择;`undefined` = 从未自定义,跟随当前版本默认值。 */
   speakerFilterStrictnessOverride?: SpeakerGateStrictness | null;
+  offlineAsrEnabled: boolean;
+  offlineAsrAlwaysLocal: boolean;
   dictionaryEntries: VoiceInputDictionaryEntry[];
   dictionaryCandidates: VoiceInputDictionaryCandidate[];
   suppressedAutomaticDictionaryTexts: string[];
@@ -156,9 +143,13 @@ export interface VoiceInputSettings {
 export interface VoiceInputHistoryEntry {
   id: string;
   text: string;
-  /** Local-only raw ASR transcript before refinement, when different from `text`. Never sent to refiner or cloud. */
   rawText?: string;
   createdAt: number;
+}
+
+export interface VoiceInputHistoryWriteReceipt {
+  id: string;
+  ownerGeneration: number;
 }
 
 export interface VoiceInputDataSnapshot {
@@ -166,13 +157,6 @@ export interface VoiceInputDataSnapshot {
   history: VoiceInputHistoryEntry[];
 }
 
-/**
- * settings 写入 patch。两个带 override 语义的开关额外接受 `null`:
- * **不是**写入「关闭」,而是「恢复默认」—— 删除 override、重新跟随当前版本默认值
- * (`docs/dev-rules/configuration-and-overrides.md` §4)。传 `undefined` 做不到这件事:
- * patch 是展开合并的,`undefined` 会被现有值盖掉。main 侧 VoiceInputDataStore
- * 按同一规则转写成 `*Override = null`。
- */
 export type VoiceInputSettingsPatch = Partial<
   Omit<VoiceInputSettings, 'dictionarySyncEnabled' | 'composerLongPressEnabled' | 'speakerFilterStrictness'>
 > & {
@@ -186,13 +170,8 @@ export type VoiceInputDictionaryLearningEvidence = Pick<
   'source' | 'rawTranscriptText' | 'beforeText' | 'afterText' | 'context'
 >;
 
-/** 词典跨设备同步的系统默认值。改这里即可让未自定义的用户随版本跟随。 */
 export const DEFAULT_DICTIONARY_SYNC_ENABLED = true;
 
-/**
- * 长按输入框语音输入默认开启。设置页不展示开关；手动配置仍可通过
- * composerLongPressEnabledOverride 显式关闭，删除 override 恢复默认。
- */
 export const DEFAULT_COMPOSER_LONG_PRESS_ENABLED = true;
 
 export const MAX_VOICE_INPUT_REFINEMENT_INSTRUCTIONS_CHARS = 1_000;
@@ -305,8 +284,108 @@ export const DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS = [
   '遇到“不对”“不是”“我的意思是”等自我修正，以后面的说法为准。',
 ].join('\n');
 
-export function getDefaultVoiceInputShortcut(platform?: string): VoiceInputShortcut | null {
-  if (platform === 'linux') {
+export interface VoiceInputNormalizationOptions {
+  linuxX11Supported?: boolean;
+}
+
+export function isLinuxX11GlobalVoiceSupported(
+  platform?: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): boolean {
+  if (platform !== 'linux' || !env) return false;
+  const display = typeof env.DISPLAY === 'string' ? env.DISPLAY.trim() : '';
+  if (!display) return false;
+  const sessionType = typeof env.XDG_SESSION_TYPE === 'string'
+    ? env.XDG_SESSION_TYPE.trim().toLowerCase()
+    : '';
+  if (sessionType === 'wayland') return false;
+  const waylandDisplay = typeof env.WAYLAND_DISPLAY === 'string' ? env.WAYLAND_DISPLAY.trim() : '';
+  if (waylandDisplay) return false;
+  const waylandSocket = typeof env.WAYLAND_SOCKET === 'string' ? env.WAYLAND_SOCKET.trim() : '';
+  if (waylandSocket) return false;
+  const xwaylandDisplay = typeof env.XWAYLAND_DISPLAY === 'string' ? env.XWAYLAND_DISPLAY.trim() : '';
+  if (xwaylandDisplay) return false;
+  return true;
+}
+
+export function supportsGlobalVoiceShortcut(
+  platform?: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): boolean {
+  if (platform === 'darwin' || platform === 'win32') return true;
+  return isLinuxX11GlobalVoiceSupported(platform, env);
+}
+
+const VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT = '--cindy-voice-global-shortcut-supported=';
+
+export function createVoiceGlobalShortcutSupportedArgument(supported: boolean): string {
+  return `${VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT}${supported ? '1' : '0'}`;
+}
+
+const VOICE_OVERLAY_OS_RELEASE_ARGUMENT = '--cindy-voice-overlay-os-release=';
+const VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT = '--cindy-voice-overlay-preferred-locale=';
+const VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT = '--cindy-voice-overlay-auth-persisted-hint=';
+
+export function createVoiceOverlayOsReleaseArgument(release: string): string {
+  return `${VOICE_OVERLAY_OS_RELEASE_ARGUMENT}${release}`;
+}
+
+export function readVoiceOverlayOsReleaseFromArgv(argv: readonly string[]): string {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_OVERLAY_OS_RELEASE_ARGUMENT)) continue;
+    return argument.slice(VOICE_OVERLAY_OS_RELEASE_ARGUMENT.length);
+  }
+  return '';
+}
+
+export function createVoiceOverlayPreferredLocaleArgument(locale: string): string {
+  return `${VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT}${locale}`;
+}
+
+export function readVoiceOverlayPreferredLocaleFromArgv(argv: readonly string[]): string | null {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT)) continue;
+    const raw = argument.slice(VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT.length).trim();
+    return raw || null;
+  }
+  return null;
+}
+
+export function createVoiceOverlayAuthPersistedHintArgument(persisted: boolean): string {
+  return `${VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT}${persisted ? '1' : '0'}`;
+}
+
+export function readVoiceOverlayAuthPersistedHintFromArgv(argv: readonly string[]): boolean {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT)) continue;
+    return argument.slice(VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT.length) === '1';
+  }
+  return false;
+}
+
+export function readVoiceGlobalShortcutSupportedFromArgv(
+  argv: readonly string[],
+  platform?: string,
+): boolean {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT)) continue;
+    const raw = argument.slice(VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT.length);
+    if (raw === '1') return true;
+    if (raw === '0') return false;
+    break;
+  }
+  return platform === 'darwin' || platform === 'win32';
+}
+
+export function getDefaultVoiceInputShortcut(
+  platform?: string,
+  options?: VoiceInputNormalizationOptions,
+): VoiceInputShortcut | null {
+  if (platform === 'linux' && !options?.linuxX11Supported) {
     return null;
   }
   if (platform === 'darwin') {
@@ -384,6 +463,10 @@ export function isVoiceInputModifierShortcutCode(code: string): code is VoiceInp
   return (VOICE_INPUT_MODIFIER_SHORTCUT_CODES as readonly string[]).includes(code);
 }
 
+export function supportsFocusedVoiceInputShortcut(shortcut: VoiceInputShortcut): boolean {
+  return shortcut.trigger !== 'modifier' && !shortcut.modifiers.fn;
+}
+
 export function isVoiceInputModifierShortcut(
   shortcut: VoiceInputShortcut | null | undefined,
 ): shortcut is VoiceInputShortcut & { trigger: 'modifier' } {
@@ -409,7 +492,7 @@ export function isVoiceInputMacNativeKeyboardShortcut(
 ): shortcut is VoiceInputShortcut & { trigger: 'keyboard' } {
   if (!shortcut || shortcut.trigger === 'modifier') return false;
   if (isVoiceInputBareFunctionKeyShortcut(shortcut)) return true;
-  if (!shortcut.modifiers.fn) return false;
+  if (!shortcut.modifiers.fn) return /^F2[1-4]$/.test(shortcut.code);
   return (
     shortcut.code in VOICE_INPUT_CODE_TO_MAC_NATIVE_KEY_CODE ||
     VOICE_INPUT_FUNCTION_KEY_CODE_PATTERN.test(shortcut.code)
@@ -430,7 +513,25 @@ export function voiceInputShortcutNeedsWindowsNativeListener(
   shortcut: VoiceInputShortcut | null | undefined,
   platform: string,
 ): boolean {
-  return platform === 'win32' && isVoiceInputBareFunctionKeyShortcut(shortcut);
+  if (platform !== 'win32' || !shortcut) return false;
+  return windowsVoiceInputNativeAccelerator(shortcut) !== null;
+}
+
+export function windowsVoiceInputNativeAccelerator(shortcut: VoiceInputShortcut): string | null {
+  const { ctrl, alt, shift, meta } = shortcut.modifiers;
+  if (!(ctrl || alt || shift || meta) && !isVoiceInputBareFunctionKeyShortcut(shortcut)) return null;
+  return voiceInputAccelerator(shortcut, 'win32');
+}
+
+export function voiceInputShortcutNeedsLinuxX11NativeListener(
+  shortcut: VoiceInputShortcut | null | undefined,
+  platform: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): boolean {
+  return (
+    isLinuxX11GlobalVoiceSupported(platform, env) &&
+    isVoiceInputBareFunctionKeyShortcut(shortcut)
+  );
 }
 
 export function createVoiceInputShortcutFromMacNativeKeys(keys: readonly string[]): VoiceInputShortcut | null {
@@ -525,11 +626,9 @@ function getMacNativeShortcutKey(shortcut: VoiceInputShortcut): string | null {
 export function getDefaultVoiceInputSettings(
   platform?: string,
   region: CindyRegion = CURRENT_CINDY_REGION,
+  options?: VoiceInputNormalizationOptions,
 ): VoiceInputSettings {
   return {
-    // Global cannot assume a spoken language; the Mainland China build uses
-    // Chinese as its product default. A persisted user choice still wins in
-    // normalizeVoiceInputSettings below.
     language: region === 'cn' ? 'zh-CN' : 'auto',
     microphoneDeviceId: null,
     muteSystemAudio: true,
@@ -538,15 +637,16 @@ export function getDefaultVoiceInputSettings(
     refinementEnabled: true,
     refinementInstructions: DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS,
     autoDictionaryEnabled: true,
-    // 有效值 = 默认;override 缺省不写(见 dictionarySyncEnabledOverride 注释)。
     dictionarySyncEnabled: DEFAULT_DICTIONARY_SYNC_ENABLED,
     composerLongPressEnabled: DEFAULT_COMPOSER_LONG_PRESS_ENABLED,
     speakerFilterEnabled: false,
     speakerFilterStrictness: DEFAULT_SPEAKER_GATE_STRICTNESS,
+    offlineAsrEnabled: false,
+    offlineAsrAlwaysLocal: false,
     dictionaryEntries: [],
     dictionaryCandidates: [],
     suppressedAutomaticDictionaryTexts: [],
-    shortcut: getDefaultVoiceInputShortcut(platform),
+    shortcut: getDefaultVoiceInputShortcut(platform, options),
   };
 }
 
@@ -554,10 +654,31 @@ export function normalizeVoiceInputSettings(
   raw: unknown,
   platform?: string,
   region: CindyRegion = CURRENT_CINDY_REGION,
+  options?: VoiceInputNormalizationOptions,
 ): VoiceInputSettings {
-  const defaults = getDefaultVoiceInputSettings(platform, region);
+  const defaults = getDefaultVoiceInputSettings(platform, region, options);
   if (!raw || typeof raw !== 'object') return defaults;
   const candidate = raw as Partial<VoiceInputSettings>;
+  const voiceCallMode = normalizeVoiceCallMode(candidate.voiceCallMode);
+  const rawRealtimeTier = normalizeRealtimeVoiceTier(candidate.defaultRealtimeTier);
+  const defaultRealtimeTier = rawRealtimeTier === 'pro' ? 'pro' : undefined;
+  const realtimeTierVoicePreferences = normalizeRealtimeTierVoicePreferences(
+    candidate.realtimeTierVoicePreferences,
+  );
+  const defaultRealtimeSelection = normalizeRealtimeVoiceSelection(candidate.defaultRealtimeSelection);
+  const previousDefaultRealtimeSelection = normalizeRealtimeVoiceSelection(
+    candidate.previousDefaultRealtimeSelection,
+  );
+  const defaultSentencePlaybackOverride =
+    typeof candidate.defaultSentencePlaybackOverride === 'boolean'
+      ? candidate.defaultSentencePlaybackOverride
+      : undefined;
+  const defaultOpeningGreetingOverride =
+    typeof candidate.defaultOpeningGreetingOverride === 'boolean'
+      ? candidate.defaultOpeningGreetingOverride
+      : undefined;
+  const companionVoiceOverrides = normalizeCompanionVoiceOverrides(candidate.companionVoiceOverrides);
+  const conversationSelection = normalizeVoiceConversationSelection(candidate.conversationSelection);
   const conversationSelections = normalizeVoiceConversationPreferences(candidate.conversationSelections);
   const realtimeSelections = normalizeRealtimeVoicePreferences(candidate.realtimeSelections);
   const previousRealtimeSelections = normalizeRealtimeVoicePreferences(candidate.previousRealtimeSelections);
@@ -568,8 +689,15 @@ export function normalizeVoiceInputSettings(
       ? normalizeVoiceInputShortcut(candidate.shortcut)
       : defaults.shortcut;
   return {
-    ...(normalizeVoiceConversationSelection(candidate.conversationSelection)
-      ? { conversationSelection: normalizeVoiceConversationSelection(candidate.conversationSelection) } : {}),
+    ...(voiceCallMode ? { voiceCallMode } : {}),
+    ...(defaultRealtimeTier ? { defaultRealtimeTier } : {}),
+    ...(Object.keys(realtimeTierVoicePreferences).length ? { realtimeTierVoicePreferences } : {}),
+    ...(defaultRealtimeSelection ? { defaultRealtimeSelection } : {}),
+    ...(previousDefaultRealtimeSelection ? { previousDefaultRealtimeSelection } : {}),
+    ...(defaultSentencePlaybackOverride !== undefined ? { defaultSentencePlaybackOverride } : {}),
+    ...(defaultOpeningGreetingOverride !== undefined ? { defaultOpeningGreetingOverride } : {}),
+    ...(Object.keys(companionVoiceOverrides).length ? { companionVoiceOverrides } : {}),
+    ...(conversationSelection ? { conversationSelection } : {}),
     ...(Object.keys(conversationSelections).length ? { conversationSelections } : {}),
     ...(Object.keys(realtimeSelections).length ? { realtimeSelections } : {}),
     ...(Object.keys(previousRealtimeSelections).length ? { previousRealtimeSelections } : {}),
@@ -605,9 +733,6 @@ export function normalizeVoiceInputSettings(
       typeof candidate.autoDictionaryEnabled === 'boolean'
         ? candidate.autoDictionaryEnabled
         : defaults.autoDictionaryEnabled,
-    // 只认 override 字段。历史数据里可能存过有效值(本 PR 早期版本),那时无法
-    // 区分「用户选的」和「当时的默认」——按规则 §3 只做一次性兼容:仅当它与当前
-    // 默认不同时才当作用户的显式选择,相同则视为未自定义。
     ...normalizeDictionarySyncOverride(candidate),
     ...normalizeComposerLongPressOverride(candidate),
     speakerFilterEnabled:
@@ -615,6 +740,14 @@ export function normalizeVoiceInputSettings(
         ? candidate.speakerFilterEnabled
         : defaults.speakerFilterEnabled,
     ...normalizeSpeakerFilterStrictnessOverride(candidate),
+    offlineAsrEnabled:
+      typeof candidate.offlineAsrEnabled === 'boolean'
+        ? candidate.offlineAsrEnabled
+        : defaults.offlineAsrEnabled,
+    offlineAsrAlwaysLocal:
+      typeof candidate.offlineAsrAlwaysLocal === 'boolean'
+        ? candidate.offlineAsrAlwaysLocal
+        : defaults.offlineAsrAlwaysLocal,
     dictionaryEntries: normalizeVoiceInputDictionaryEntries(
       candidate.dictionaryEntries ?? (candidate as { customDictionary?: unknown }).customDictionary,
     ),
@@ -622,23 +755,24 @@ export function normalizeVoiceInputSettings(
     suppressedAutomaticDictionaryTexts: normalizeSuppressedAutomaticDictionaryTexts(
       candidate.suppressedAutomaticDictionaryTexts,
     ),
-    shortcut: platform === 'linux' ? null : shortcut,
+    shortcut,
   };
 }
 
 export function normalizeVoiceInputDataSnapshot(
   raw: unknown,
   platform?: string,
+  options?: VoiceInputNormalizationOptions,
 ): VoiceInputDataSnapshot {
   if (!raw || typeof raw !== 'object') {
     return {
-      settings: getDefaultVoiceInputSettings(platform),
+      settings: getDefaultVoiceInputSettings(platform, undefined, options),
       history: [],
     };
   }
   const candidate = raw as Partial<VoiceInputDataSnapshot>;
   return {
-    settings: normalizeVoiceInputSettings(candidate.settings, platform),
+    settings: normalizeVoiceInputSettings(candidate.settings, platform, undefined, options),
     history: normalizeVoiceInputHistory(candidate.history),
   };
 }
@@ -678,133 +812,6 @@ export interface VoiceInputDictionaryCsvMergeResult {
   importedCount: number;
   duplicateExistingCount: number;
   capacitySkippedCount: number;
-}
-
-export interface VoiceInputDictionaryExportEntry {
-  text: string;
-  source: VoiceInputDictionaryEntrySource;
-  aliases: string[];
-}
-
-export interface VoiceInputDictionaryJsonExport {
-  version: 1;
-  exportedAt: string;
-  entries: VoiceInputDictionaryExportEntry[];
-}
-
-export interface VoiceInputDictionaryImportItem {
-  text: string;
-  aliases: string[];
-}
-
-export type VoiceInputDictionaryImportParseResult =
-  | {
-      ok: true;
-      format: 'json' | 'csv';
-      items: VoiceInputDictionaryImportItem[];
-      duplicateRowCount: number;
-      skippedTooLongCount: number;
-    }
-  | {
-      ok: false;
-      reason: 'empty' | 'invalidFormat';
-    };
-
-export interface VoiceInputDictionaryImportMergeResult {
-  entries: VoiceInputDictionaryEntry[];
-  importedCount: number;
-  duplicateExistingCount: number;
-  capacitySkippedCount: number;
-}
-
-export function serializeVoiceInputDictionaryJson(
-  entries: ReadonlyArray<VoiceInputDictionaryEntry>,
-  exportedAt = new Date().toISOString(),
-): string {
-  const normalized = normalizeVoiceInputDictionaryEntries(entries);
-  const payload: VoiceInputDictionaryJsonExport = {
-    version: 1,
-    exportedAt,
-    entries: normalized.map((entry) => ({
-      text: entry.text,
-      source: entry.source,
-      aliases: entry.aliases.map((alias) => alias.text),
-    })),
-  };
-  return `${JSON.stringify(payload, null, 2)}\n`;
-}
-
-export function serializeVoiceInputDictionaryCsv(
-  entries: ReadonlyArray<VoiceInputDictionaryEntry>,
-): string {
-  const normalized = normalizeVoiceInputDictionaryEntries(entries);
-  const lines = ['term,aliases,source'];
-  for (const entry of normalized) {
-    // JSON array is reversible even when an alias contains CSV or legacy alias separators.
-    const aliases = JSON.stringify(entry.aliases.map((alias) => alias.text));
-    lines.push([
-      escapeCsvField(entry.text),
-      escapeCsvField(aliases),
-      escapeCsvField(entry.source),
-    ].join(','));
-  }
-  return `${lines.join('\r\n')}\r\n`;
-}
-
-export function parseVoiceInputDictionaryImport(
-  text: string,
-  fileName?: string,
-): VoiceInputDictionaryImportParseResult {
-  const stripped = text.replace(/^\uFEFF/, '');
-  const trimmed = stripped.trim();
-  if (!trimmed) return { ok: false, reason: 'empty' };
-  const looksJson = Boolean(fileName?.trim().toLowerCase().endsWith('.json'))
-    || trimmed.startsWith('{')
-    || trimmed.startsWith('[');
-  if (looksJson) {
-    return parseVoiceInputDictionaryJsonImport(trimmed);
-  }
-  return parseVoiceInputDictionaryCsvImport(stripped);
-}
-
-export function mergeVoiceInputDictionaryImportItems(
-  existingEntries: ReadonlyArray<VoiceInputDictionaryEntry>,
-  items: ReadonlyArray<VoiceInputDictionaryImportItem>,
-): VoiceInputDictionaryImportMergeResult {
-  const entries = normalizeVoiceInputDictionaryEntries(existingEntries);
-  const seen = new Set(entries.map((entry) => dictionaryTextKey(entry.text)));
-  let importedCount = 0;
-  let duplicateExistingCount = 0;
-  let capacitySkippedCount = 0;
-  const now = Date.now();
-
-  for (const item of items) {
-    const term = normalizeVoiceInputDictionaryCsvTerm(item.text);
-    if (!term) continue;
-    const key = dictionaryTextKey(term);
-    if (seen.has(key)) {
-      duplicateExistingCount += 1;
-      continue;
-    }
-    if (entries.length >= MAX_VOICE_INPUT_DICTIONARY_ENTRIES) {
-      capacitySkippedCount += 1;
-      continue;
-    }
-    seen.add(key);
-    importedCount += 1;
-    const aliases = normalizeImportAliases(item.aliases, key, now);
-    entries.push(createVoiceInputDictionaryEntry(term, 'manual', now, {
-      frequency: 1,
-      aliases,
-    }));
-  }
-
-  return {
-    entries,
-    importedCount,
-    duplicateExistingCount,
-    capacitySkippedCount,
-  };
 }
 
 export function parseVoiceInputDictionaryCsv(text: string): VoiceInputDictionaryCsvParseResult {
@@ -1117,16 +1124,9 @@ export function createVoiceInputHistoryEntry(
   };
 }
 
-/**
- * 把持久化里的 override 归一成 { 有效值, override? }。
- *
- * 返回的对象直接展开进 settings:没有 override 时**不产生该字段**,这样它不会被
- * 写回用户配置。
- */
 function normalizeDictionarySyncOverride(
   candidate: Partial<VoiceInputSettings>,
 ): Pick<VoiceInputSettings, 'dictionarySyncEnabled'> & { dictionarySyncEnabledOverride?: boolean } {
-  // null = 用户要求恢复默认:丢掉 override,重新跟随当前版本默认值。
   if (candidate.dictionarySyncEnabledOverride === null) {
     return { dictionarySyncEnabled: DEFAULT_DICTIONARY_SYNC_ENABLED };
   }
@@ -1137,21 +1137,11 @@ function normalizeDictionarySyncOverride(
   return { dictionarySyncEnabled: override, dictionarySyncEnabledOverride: override };
 }
 
-/**
- * 一次性兼容:本 PR 早期版本把有效值直接写进了配置,没有自定义标记。
- * 规则 §3 不允许靠旧值猜意图,所以只在它与当前默认**不同**时才认作显式选择——
- * 那种值只可能来自用户主动关闭;与默认相同的一律当作未自定义。
- */
 function legacyDictionarySyncOverride(value: unknown): boolean | undefined {
   if (typeof value !== 'boolean') return undefined;
   return value === DEFAULT_DICTIONARY_SYNC_ENABLED ? undefined : value;
 }
 
-/**
- * 长按输入框开关的 override 归一。只认 override 字段:持久化里的有效值只是投影,
- * 读它等于把写盘那一刻的默认值当成用户选择。该开关从一开始就带 override,没有
- * 需要兼容的历史格式。
- */
 function normalizeComposerLongPressOverride(
   candidate: Partial<VoiceInputSettings>,
 ): Pick<VoiceInputSettings, 'composerLongPressEnabled'> & { composerLongPressEnabledOverride?: boolean } {
@@ -1489,210 +1479,6 @@ function normalizeVoiceInputHistoryEntry(raw: unknown): VoiceInputHistoryEntry |
   };
 }
 
-function escapeCsvField(value: string): string {
-  if (/[",\r\n]/.test(value)) {
-    return `"${value.replace(/"/g, '""')}"`;
-  }
-  return value;
-}
-
-const IMPORT_TERM_HEADERS = new Set(['term', 'text', 'word', 'entry', '词条', '术语']);
-const IMPORT_ALIAS_HEADERS = new Set(['aliases', 'alias', '别名', '误识别']);
-const IMPORT_OPTIONAL_HEADERS = new Set(['source', 'frequency', '来源', '频次', 'createdat', 'updatedat']);
-
-function parseVoiceInputDictionaryJsonImport(rawText: string): VoiceInputDictionaryImportParseResult {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch {
-    return { ok: false, reason: 'invalidFormat' };
-  }
-  let rawItems: unknown[];
-  if (Array.isArray(parsed)) {
-    rawItems = parsed;
-  } else if (
-    parsed
-    && typeof parsed === 'object'
-    && Array.isArray((parsed as { entries?: unknown }).entries)
-  ) {
-    rawItems = (parsed as { entries: unknown[] }).entries;
-  } else {
-    return { ok: false, reason: 'invalidFormat' };
-  }
-
-  const items: VoiceInputDictionaryImportItem[] = [];
-  const byKey = new Map<string, VoiceInputDictionaryImportItem>();
-  let duplicateRowCount = 0;
-  let skippedTooLongCount = 0;
-
-  for (const rawItem of rawItems) {
-    let rawTerm: unknown;
-    let rawAliases: unknown;
-    if (typeof rawItem === 'string') {
-      rawTerm = rawItem;
-      rawAliases = [];
-    } else if (rawItem && typeof rawItem === 'object' && !Array.isArray(rawItem)) {
-      const record = rawItem as { text?: unknown; term?: unknown; aliases?: unknown };
-      rawTerm = typeof record.text === 'string' ? record.text : record.term;
-      rawAliases = record.aliases;
-    } else {
-      return { ok: false, reason: 'invalidFormat' };
-    }
-    if (typeof rawTerm !== 'string' || rawTerm.includes('\0')) {
-      return { ok: false, reason: 'invalidFormat' };
-    }
-    if (!rawTerm.trim()) continue;
-    const term = normalizeVoiceInputDictionaryCsvTerm(rawTerm);
-    if (!term) {
-      skippedTooLongCount += 1;
-      continue;
-    }
-    const aliasTexts = extractImportAliasStrings(rawAliases);
-    if (aliasTexts === null) return { ok: false, reason: 'invalidFormat' };
-    const key = dictionaryTextKey(term);
-    const cleanedAliases = cleanImportAliasList(aliasTexts, key);
-    const existing = byKey.get(key);
-    if (existing) {
-      duplicateRowCount += 1;
-      existing.aliases = cleanImportAliasList([...existing.aliases, ...cleanedAliases], key);
-      continue;
-    }
-    const item: VoiceInputDictionaryImportItem = { text: term, aliases: cleanedAliases };
-    byKey.set(key, item);
-    items.push(item);
-  }
-
-  return items.length > 0
-    ? { ok: true, format: 'json', items, duplicateRowCount, skippedTooLongCount }
-    : { ok: false, reason: 'empty' };
-}
-
-function parseVoiceInputDictionaryCsvImport(rawText: string): VoiceInputDictionaryImportParseResult {
-  const rows = parseSingleFileCsvRows(rawText);
-  if (!rows) return { ok: false, reason: 'invalidFormat' };
-  const nonEmptyRows = rows.filter((row) => {
-    if (row.some((field) => field.includes('\0'))) return true;
-    return row.some((field) => field.trim().length > 0);
-  });
-  if (nonEmptyRows.some((row) => row.some((field) => field.includes('\0')))) {
-    return { ok: false, reason: 'invalidFormat' };
-  }
-  if (nonEmptyRows.length === 0) return { ok: false, reason: 'empty' };
-
-  const headerCells = nonEmptyRows[0].map((cell) => cell.trim().toLowerCase());
-  const termCol = headerCells.findIndex((cell) => IMPORT_TERM_HEADERS.has(cell));
-  const aliasCol = headerCells.findIndex((cell) => IMPORT_ALIAS_HEADERS.has(cell));
-  const hasRecognizedHeader = termCol >= 0 && headerCells.every(
-    (cell) => !cell || IMPORT_TERM_HEADERS.has(cell) || IMPORT_ALIAS_HEADERS.has(cell) || IMPORT_OPTIONAL_HEADERS.has(cell),
-  );
-
-  const dataRows = hasRecognizedHeader ? nonEmptyRows.slice(1) : nonEmptyRows;
-  const effectiveTermCol = hasRecognizedHeader ? termCol : 0;
-  const effectiveAliasCol = hasRecognizedHeader ? aliasCol : -1;
-
-  const items: VoiceInputDictionaryImportItem[] = [];
-  const byKey = new Map<string, VoiceInputDictionaryImportItem>();
-  let duplicateRowCount = 0;
-  let skippedTooLongCount = 0;
-
-  for (const row of dataRows) {
-    if (!hasRecognizedHeader) {
-      const filled = row.map((field) => field.trim()).filter((field) => field.length > 0);
-      if (filled.length === 0) continue;
-      if (filled.length > 1) return { ok: false, reason: 'invalidFormat' };
-    }
-    const rawTerm = (row[effectiveTermCol] ?? '').trim();
-    if (!rawTerm) continue;
-    const term = normalizeVoiceInputDictionaryCsvTerm(rawTerm);
-    if (!term) {
-      skippedTooLongCount += 1;
-      continue;
-    }
-    const rawAliasCell = effectiveAliasCol >= 0 ? (row[effectiveAliasCol] ?? '').trim() : '';
-    let rawAliases: string[] = [];
-    let parsedExportAliases = false;
-    if (rawAliasCell.startsWith('[')) {
-      try {
-        const parsed: unknown = JSON.parse(rawAliasCell);
-        if (Array.isArray(parsed) && parsed.every((alias) => typeof alias === 'string')) {
-          rawAliases = parsed;
-          parsedExportAliases = true;
-        }
-      } catch {
-        // An older human-authored alias may start with '['; use legacy parsing.
-      }
-    }
-    if (!parsedExportAliases && rawAliasCell) {
-      // Accept CSV files authored before the reversible export format.
-      rawAliases = rawAliasCell.split(/[|;；、\r\n,]+/).map((part) => part.trim()).filter(Boolean);
-    }
-    const key = dictionaryTextKey(term);
-    const cleanedAliases = cleanImportAliasList(rawAliases, key);
-    const existing = byKey.get(key);
-    if (existing) {
-      duplicateRowCount += 1;
-      existing.aliases = cleanImportAliasList([...existing.aliases, ...cleanedAliases], key);
-      continue;
-    }
-    const item: VoiceInputDictionaryImportItem = { text: term, aliases: cleanedAliases };
-    byKey.set(key, item);
-    items.push(item);
-  }
-
-  return items.length > 0
-    ? { ok: true, format: 'csv', items, duplicateRowCount, skippedTooLongCount }
-    : { ok: false, reason: 'empty' };
-}
-
-function extractImportAliasStrings(rawAliases: unknown): string[] | null {
-  if (rawAliases === undefined || rawAliases === null) return [];
-  if (typeof rawAliases === 'string') {
-    return rawAliases.split(/[|;；、\r\n,]+/).map((part) => part.trim()).filter(Boolean);
-  }
-  if (!Array.isArray(rawAliases)) return null;
-  const out: string[] = [];
-  for (const alias of rawAliases) {
-    if (typeof alias === 'string') {
-      if (alias.includes('\0')) return null;
-      out.push(alias);
-    } else if (alias && typeof alias === 'object' && typeof (alias as { text?: unknown }).text === 'string') {
-      const text = (alias as { text: string }).text;
-      if (text.includes('\0')) return null;
-      out.push(text);
-    } else {
-      return null;
-    }
-  }
-  return out;
-}
-
-function cleanImportAliasList(rawAliases: readonly string[], termKey: string): string[] {
-  const seen = new Set<string>();
-  const aliases: string[] = [];
-  for (const raw of rawAliases) {
-    const normalized = normalizeVoiceInputDictionaryCsvTerm(raw);
-    if (!normalized) continue;
-    const key = dictionaryTextKey(normalized);
-    if (!key || key === termKey || seen.has(key)) continue;
-    seen.add(key);
-    aliases.push(normalized);
-    if (aliases.length >= MAX_VOICE_INPUT_DICTIONARY_ALIASES) break;
-  }
-  return aliases;
-}
-
-function normalizeImportAliases(
-  rawAliases: readonly string[],
-  termKey: string,
-  timestamp: number,
-): VoiceInputDictionaryAlias[] {
-  return cleanImportAliasList(rawAliases, termKey).map((text) => ({
-    text,
-    count: 1,
-    lastSeenAt: timestamp,
-  }));
-}
-
 function createId(prefix: string, timestamp = Date.now(), seed = ''): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return globalThis.crypto.randomUUID();
@@ -1700,3 +1486,41 @@ function createId(prefix: string, timestamp = Date.now(), seed = ''): string {
   const suffix = seed ? `-${seed}` : `-${Math.random().toString(36).slice(2)}`;
   return `${prefix}-${timestamp}${suffix}`;
 }
+
+export function voiceInputAccelerator(shortcut: VoiceInputShortcut, platform: string): string | null {
+  if (shortcut.trigger === 'modifier' || shortcut.modifiers.fn) return null;
+  const key = toAcceleratorKey(shortcut);
+  if (!key) return null;
+
+  const modifiers: string[] = [];
+  if (shortcut.modifiers.ctrl) modifiers.push('Ctrl');
+  if (shortcut.modifiers.alt) modifiers.push('Alt');
+  if (shortcut.modifiers.shift) modifiers.push('Shift');
+  if (shortcut.modifiers.meta) modifiers.push(platform === 'darwin' ? 'Command' : 'Super');
+  return [...modifiers, key].join('+');
+}
+
+function toAcceleratorKey(shortcut: VoiceInputShortcut): string | null {
+  const { code, key } = shortcut;
+  const keyFromCode = code.match(/^Key([A-Z])$/)?.[1] ?? code.match(/^Digit([0-9])$/)?.[1];
+  if (keyFromCode) return keyFromCode;
+  if (/^F(?:[1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
+
+  const mapped = KEY_CODE_TO_ACCELERATOR[code];
+  if (mapped) return mapped;
+  if (key && key.length === 1 && /^[A-Za-z0-9]$/.test(key)) return key.toUpperCase();
+  return null;
+}
+
+const KEY_CODE_TO_ACCELERATOR: Record<string, string> = {
+  Backspace: 'Backspace',
+  Delete: 'Delete',
+  Enter: 'Enter',
+  Escape: 'Esc',
+  Space: 'Space',
+  Tab: 'Tab',
+  ArrowUp: 'Up',
+  ArrowDown: 'Down',
+  ArrowLeft: 'Left',
+  ArrowRight: 'Right',
+};

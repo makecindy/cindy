@@ -4,10 +4,6 @@ import { fetchRemoteGhostCard } from '../remoteCardFetch';
 import { parseMailCard, readMailCard } from '@cindy/maker-shared/ghost-card-form';
 import { renderMailCard } from '../mailCards';
 
-// Unit (security boundary): a controlled computer's markup is not trusted here. This computer's
-// sanitizer runs again, an older host is recognised so the task keeps its tool rows, and mail cards
-// (which rely on host-only markers) are never shown from markup: they are rebuilt here from the
-// validated mail data the host already sends to phones.
 const reply = (data: Record<string, unknown> | undefined) => async () =>
   ({ ok: true, result: { blocks: data ? [{ id: 'actions', primitive: 'plugin-card-actions', fallbackMarkdown: '', data }] : [] } });
 
@@ -29,8 +25,6 @@ describe('fetchRemoteGhostCard', () => {
     expect(result.card?.html).not.toMatch(/onclick|<script|steal\(\)<\/script>/i);
   });
 
-  // Regression #10734: the real main-process invoke wraps resources, including failures.
-  // Existing fixtures returned bare blocks; unit tier, minimal input is a failed invoke envelope.
   it('does not mark transport failures as an unsupported host', async () => {
     expect(await fetchRemoteGhostCard(async () => ({ ok: false, error: 'OFFLINE' }), 'host', 's', 'c'))
       .toEqual({ card: null, failed: true });
@@ -49,8 +43,6 @@ describe('fetchRemoteGhostCard', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  // Regression: remote desktop dropped every mail card, so a draft confirmed and sent from another
-  // computer never showed there. Minimal input: the host's existing mail projection without markup.
   it('rebuilds a mail card from its validated data, never from the host markup', async () => {
     const result = await fetchRemoteGhostCard(reply({ pluginId: 'google-gmail', revision: 'r2', mail: { ...mailData, from: '<img src=x onerror=steal()>' }, mailUpload: true }), 'host', 's', 'c');
     expect(result.card).toMatchObject({ ghostId: 'google-gmail', revision: 'r2', mailUpload: true, externalLinks: false });

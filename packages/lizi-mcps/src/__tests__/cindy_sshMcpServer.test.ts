@@ -1,12 +1,3 @@
-/**
- * cindy_ssh MCP server tests
- * ---------------------------------------------------------------------------
- * 两种风格（照 cindy_schedulerMcpServer.test.ts）：
- *  1. 直测：fake SshPoolLike + registry.call()，覆盖名字解析 / exec 行为 /
- *     错误分类 / 截断 / cwd 包装 / 红线（error payload 不含 command 原文）。
- *  2. e2e smoke：真 McpServer + InMemoryTransport，走通 list_tools → call_tool。
- */
-
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -22,8 +13,6 @@ import {
 } from '../ssh/index.js';
 import { OUTPUT_CAP_CHARS } from '../ssh/_shared.js';
 import type { SshHostSnapshotLike, SshMcpDeps, SshPoolLike } from '../types.js';
-
-// ── Fakes ───────────────────────────────────────────────────────────────────
 
 function snapshot(partial: {
   id: string;
@@ -152,8 +141,6 @@ async function callParsed(
   };
 }
 
-// ── ssh_list_hosts ──────────────────────────────────────────────────────────
-
 describe('ssh_list_hosts', () => {
   it('maps pool snapshots to host briefs', async () => {
     const { pool } = makeFakePool([
@@ -214,8 +201,6 @@ describe('ssh_list_hosts', () => {
   });
 });
 
-// ── host resolution（经 ssh_host_status / ssh_exec 走 resolveHost） ─────────
-
 describe('host resolution', () => {
   const hosts = [
     snapshot({ id: 'web-1', hostname: '10.0.0.5' }),
@@ -272,14 +257,12 @@ describe('host resolution', () => {
   });
 });
 
-// ── ssh_exec ────────────────────────────────────────────────────────────────
-
 describe('ssh_exec', () => {
   it('runs command via ensureReady + exec, returns stdout/exitCode', async () => {
     const { pool, execCalls } = makeFakePool([snapshot({ id: 'web-1', hostname: '10.0.0.5' })]);
     const { deps, ensureReadyCalls } = makeDeps(pool);
     const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_exec', {
-      host: '10.0.0.5', // hostname 输入也要解析回 alias 再 ensureReady
+      host: '10.0.0.5',
       command: 'uname -a',
     });
 
@@ -290,7 +273,6 @@ describe('ssh_exec', () => {
     expect(execCalls[0].cmd).toBe('uname -a');
     expect(execCalls[0].opts?.timeoutMs).toBe(60_000);
     expect(execCalls[0].opts?.label).toContain('web-1');
-    // 源头字节 cap 必须透传给 RemoteHost.exec(PR #874 review:防无上限输出攒爆内存)。
     expect(execCalls[0].opts?.maxOutputBytes).toBe(512 * 1024);
   });
 
@@ -318,8 +300,37 @@ describe('ssh_exec', () => {
       command: 'pwd # print working directory',
       cwd: `/srv/it's dir`,
     });
-    // This is the command sent to the remote shell, where # consumes the rest of its line.
     expect(execCalls[0].cmd).toBe(`cd '/srv/it'\\''s dir' && (pwd # print working directory\n)`);
+  });
+
+  it.each([
+    ['with cwd', { cwd: '/srv/app' }],
+    ['without cwd', {}],
+  ])('normalizes CRLF in multiline commands while passing stdin through unchanged (%s)', async (_label, extra) => {
+    const { pool, execCalls } = makeFakePool([snapshot({ id: 'web-1' })]);
+    const { deps } = makeDeps(pool);
+    const command = [
+      '{',
+      '  printf \'%s\\n\' ok',
+      '}',
+      'find . \\( -name \'*.log\' -o -name \'*.txt\' \\)',
+      '',
+    ].join('\r\n');
+    const input = 'line1\r\nline2\r\n';
+    const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_exec', {
+      host: 'web-1',
+      command,
+      input,
+      ...extra,
+    });
+
+    expect(isError).toBe(false);
+    expect(payload).toMatchObject({ ok: true, exitCode: 0 });
+    const normalized = command.replace(/\r\n/g, '\n');
+    expect(execCalls[0].cmd).toBe(
+      'cwd' in extra ? `cd '/srv/app' && (${normalized}\n)` : normalized,
+    );
+    expect(execCalls[0].opts?.input).toBe(input);
   });
 
   it('truncates oversized stdout head+tail and sets stdoutTruncated', async () => {
@@ -338,7 +349,6 @@ describe('ssh_exec', () => {
     expect(payload.stdoutTruncated).toBe(true);
     expect(payload.stderrTruncated).toBeUndefined();
     const stdout = payload.stdout as string;
-    // 截断后的长度是对外上限契约:含 marker 在内严格不超过 cap。
     expect(stdout.length).toBeLessThanOrEqual(OUTPUT_CAP_CHARS);
     expect(stdout).toContain('[truncated');
   });
@@ -394,7 +404,6 @@ describe('ssh_exec', () => {
     const hint = String((payload.data as Record<string, unknown>).hint);
     expect(hint).toContain('ssh-copy-id');
     expect(hint).toContain('重试无效');
-    // 红线:error payload 任何位置都不得携带 command 原文。
     expect(rawText).not.toContain('MY_SECRET_TOKEN');
     expect(rawText).not.toContain('deploy.sh');
   });
@@ -412,6 +421,28 @@ describe('ssh_exec', () => {
     });
     expect(isError).toBe(true);
     expect(payload.errorCode).toBe('SSH_CONNECT_FAILED');
+  });
+
+  it.each([
+    ['SSH_CONNECT_TIMEOUT', 'SSH connection to 203.0.113.10:2222 timed out before the TCP connection was established', '防火墙'],
+    ['SSH_HANDSHAKE_TIMEOUT', 'SSH handshake with 203.0.113.10:2222 timed out after the TCP connection opened', 'sshd'],
+    ['SSH_AUTH_TIMEOUT', 'SSH authentication with 203.0.113.10:2222 timed out after the handshake completed', 'ssh-agent'],
+  ])('ensureReady %s keeps the dial stage and target in the hint', async (code, detail, marker) => {
+    const { pool } = makeFakePool([snapshot({ id: 'web-1' })]);
+    const { deps } = makeDeps(pool, {
+      ensureReady: async () => {
+        throw new Error(`[${code}] ${detail}`);
+      },
+    });
+    const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_exec', {
+      host: 'web-1',
+      command: 'true',
+    });
+    expect(isError).toBe(true);
+    expect(payload.errorCode).toBe(code);
+    const hint = String((payload.data as Record<string, unknown>).hint);
+    expect(hint).toContain('203.0.113.10:2222');
+    expect(hint).toContain(marker);
   });
 
   it.each([
@@ -434,6 +465,35 @@ describe('ssh_exec', () => {
     if (code === 'SSH_CONFIG_AUTH_UNSUPPORTED') {
       expect(String((payload.data as Record<string, unknown>).hint)).toContain('条件 Include');
     }
+  });
+
+  it('includes explicit # xdt-maker:auth=key opt-in recovery guidance for SSH_AGENT_UNAVAILABLE', async () => {
+    const { pool } = makeFakePool([snapshot({ id: 'st' })]);
+    const { deps } = makeDeps(pool, {
+      ensureReady: async () => {
+        throw new Error('[SSH_AGENT_UNAVAILABLE] OpenSSH agent named pipe not available');
+      },
+    });
+    const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_exec', {
+      host: 'st',
+      command: 'echo NO_AGENT_OK',
+    });
+    expect(isError).toBe(true);
+    expect(payload.errorCode).toBe('SSH_AGENT_UNAVAILABLE');
+    const hint = String((payload.data as Record<string, unknown>).hint);
+    expect(hint).toContain('ssh-agent');
+    expect(hint).toContain('ssh-add');
+    expect(hint).toContain('~/.ssh/config');
+    expect(hint).toContain('~/.ssh/cindy.conf');
+    expect(hint).toContain('Include');
+    expect(hint).toContain('不要在 Include 后追加同名 Host 块');
+    expect(hint).toContain('# xdt-maker:auth=agent');
+    expect(hint).toContain('# xdt-maker:auth=key');
+    expect(hint).toContain('替换');
+    expect(hint).toContain('IdentityFile');
+    expect(hint).toContain('重新读取 ~/.ssh/config');
+    expect(hint).toContain('进程内存');
+    expect(hint).toContain('未加密');
   });
 
   it('redacts local credential paths from ensureReady errors', async () => {
@@ -521,8 +581,6 @@ describe('ssh_exec', () => {
     expect(payload.errorCode).toBe('SSH_CONNECT_FAILED');
   });
 });
-
-// ── ssh_add_host / ssh_reload_config ────────────────────────────────────────
 
 describe('ssh_add_host', () => {
   function makeAddDeps(overrides?: Partial<SshMcpDeps>) {
@@ -633,8 +691,6 @@ describe('ssh_reload_config', () => {
   });
 });
 
-// ── registry-level 语义 ─────────────────────────────────────────────────────
-
 describe('registry semantics', () => {
   it('unknown tool → UNKNOWN_TOOL with available list', async () => {
     const { pool } = makeFakePool([]);
@@ -677,8 +733,6 @@ describe('registry semantics', () => {
   });
 });
 
-// ── session-stable plugin policy ───────────────────────────────────────────
-
 describe('session-stable plugin policy', () => {
   async function makeServerClient(
     deps: SshMcpDeps,
@@ -700,8 +754,6 @@ describe('session-stable plugin policy', () => {
     const { pool } = makeFakePool([snapshot({ id: 'web-1' })]);
     const { deps } = makeDeps(pool);
     const liveGate = vi.fn(() => false);
-    // Simulate the legacy host dependency without adding it back to SshMcpDeps.
-    // A running server must rely on the policy frozen by its host runtime.
     const legacyDeps = {
       ...deps,
       isEnabledForWorkdir: liveGate,
@@ -720,8 +772,6 @@ describe('session-stable plugin policy', () => {
     await cleanup();
   });
 });
-
-// ── e2e smoke: real MCP server over in-memory transport ────────────────────
 
 describe('cindy_ssh MCP server (in-process smoke)', () => {
   let client: Client;
@@ -763,8 +813,6 @@ describe('cindy_ssh MCP server (in-process smoke)', () => {
   });
 });
 
-// Unit, actual MCP transport: a display-only rename must be discoverable and
-// must not require/read back the existing private-key path.
 it('lists, renames and removes SSH hosts through native tools with safe receipts', async () => {
   const original = snapshot({ id: 'home', identityFile: '/private/key', hostname: 'host.example' });
   const { pool } = makeFakePool([original]);

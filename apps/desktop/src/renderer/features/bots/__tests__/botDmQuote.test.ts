@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { botReplyQuoteDisplay, botReplyQuoteFor } from '../botDmQuote';
 import { formatForwardedRequest } from '../../../../shared/forwardedRequest';
+import { installBundledForwardedRequestCopyTable } from '../../../../test/vitest/forwardedRequestCopyFixture';
 
-// Unit: reply previews/live originals re-exposed serialized paragraph escapes.
-// These production quote entry points had no forwarded-message coverage.
+installBundledForwardedRequestCopyTable();
+
 describe('forwarded companion reply quotes', () => {
   const content = formatForwardedRequest({ userText: '只检查' }, '第一段\n\n第二段，保留 `\\n`', 'zh-CN');
   const message = { clientId: 'forwarded', role: 'user' as const, content,

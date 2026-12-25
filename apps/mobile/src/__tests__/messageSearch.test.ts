@@ -61,6 +61,27 @@ describe('messageSearch', () => {
     ]);
   });
 
+  it('matches visible attachment metadata without searching inline image bytes', () => {
+    const items = buildMobileMessageRenderItems([
+      message({
+        id: 'photo', role: 'user', createdAt: at(1),
+        content: { text: '请核对结果', images: [{ name: '会议截图.png', mimeType: 'image/png', base64: 'QUJDREVGR0g=' }] },
+      }),
+      message({
+        id: 'reference', role: 'user', createdAt: at(2),
+        content: { text: 'literal data: in the message', images: [{ name: 'reference.png', url: 'https://example.test/sample-name.png' }] },
+      }),
+    ]);
+
+    expect(findMobileMessageSearchHits(items, 'revgr0g')).toEqual([]);
+    expect(findMobileMessageSearchHits(items, 'data:').map(hit => hit.sourceKey)).toEqual(['reference']);
+    expect(findMobileMessageSearchHits(items, 'sample-name.png').map(hit => hit.sourceKey)).toEqual(['reference']);
+    expect(findMobileMessageSearchHits(items, 'image/png').map(hit => hit.sourceKey)).toEqual(['photo', 'reference']);
+    const hit = findMobileMessageSearchHits(items, '会议截图')[0];
+    expect(hit?.sourceKey).toBe('photo');
+    expect(hit?.preview).not.toContain('QUJDREVGR0g');
+  });
+
   it('returns the parent work group key when a folded child matches', () => {
     const items = buildMobileMessageRenderItems([
       message({ id: 'user', role: 'user', content: 'run tests', createdAt: at(1) }),
@@ -103,8 +124,6 @@ describe('messageSearch', () => {
       message({ id: 'answer', role: 'assistant', content: 'done', createdAt: at(5) }),
     ]);
 
-    // 采用桌面共享实现后,todo 卡为顶层独立项(itemKey 即其自身 key),剩余 Edit 工具组单独成组
-    // (组 key 取首个子项 tool_group 的 `work-edit-1`)。
     expect(findMobileMessageSearchHits(items, 'remote screenshots')[0]).toMatchObject({
       itemKey: 'todo-todo-1',
       sourceKey: 'todo-todo-1',
@@ -135,7 +154,6 @@ describe('messageSearch — 子 agent 卡内可见文本可被搜索(回归)', (
     return group;
   }
 
-  // 顶层 user + 一个 Agent 子 agent(内层子消息 CHILDTOKEN + 终稿 SUMMARYTOKEN + 派活描述 DESCTOKEN)。
   function buildItemsWithSubagent(): MobileMessageRenderItem[] {
     return buildMobileMessageRenderItems([
       message({ id: 'user', role: 'user', content: 'TOPLEVELTOKEN', createdAt: at(1) }),
@@ -186,9 +204,30 @@ describe('messageSearch — 子 agent 卡内可见文本可被搜索(回归)', (
   it('每个 subagent_group 至多产一个 hit', () => {
     const items = buildItemsWithSubagent();
     const group = firstSubagentGroup(items);
-    // “子 agent” 同时出现在 childItems 与 summary,但同一张卡只应产一个 hit(取第一处命中)。
     const hits = findMobileMessageSearchHits(items, '子 agent');
     expect(hits.filter((hit) => hit.itemKey === group.key)).toHaveLength(1);
+  });
+
+  it('嵌套卡片首个命中后跳过剩余子树，继续搜索下一条顶层消息', () => {
+    const inner = firstSubagentGroup(buildItemsWithSubagent());
+    let laterReads = 0;
+    const later = {
+      ...inner,
+      key: 'later',
+      get childItems() {
+        laterReads += 1;
+        return inner.childItems;
+      },
+    };
+    const outer = { ...inner, key: 'outer', childItems: [inner, later] };
+    const next = buildMobileMessageRenderItems([
+      message({ id: 'next', role: 'assistant', content: 'Another CHILDTOKEN' }),
+    ]);
+    expect(findMobileMessageSearchHits([outer, ...next], 'CHILDTOKEN')).toMatchObject([
+      { itemKey: 'outer', sourceKey: 'child' },
+      { itemKey: 'message-next', sourceKey: 'next' },
+    ]);
+    expect(laterReads).toBe(0);
   });
 
   it('无匹配返回空', () => {

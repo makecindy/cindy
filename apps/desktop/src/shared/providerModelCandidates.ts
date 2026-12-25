@@ -23,8 +23,6 @@ export function presetCandidateRoute(preset: ProviderPreset, agent: AgentKind, b
   };
 }
 
-/** Coverage belongs to this endpoint and wire language, including withdrawn
- * profiles. A partially migrated product must retain its other legacy runtimes. */
 export function presetRouteHasInterfaceProfiles(
   preset: ProviderPreset, registry: ModelRegistry | undefined, route: ProviderModelRouteConfig,
 ): boolean {
@@ -33,9 +31,6 @@ export function presetRouteHasInterfaceProfiles(
     && [...profile.inputBaseUrls, profile.baseUrl].some(url => cleanUrl(url) === cleanUrl(route.baseUrl)));
 }
 
-/** Combine inventory evidence with the existing interface resolver. A shared
- * inventory alone does not declare a second protocol; explicit denials must not
- * become an invitation to fall back to the older offline inventory. */
 export function presetModelCandidate(
   preset: ProviderPreset,
   agent: AgentKind,
@@ -50,8 +45,6 @@ export function presetModelCandidate(
     .filter(route => route.providerId === preset.id && route.modelId === model.id)
     .map(route => ({ entry, route }))) : [];
   if (matches.length > 1 || matches.some(({ entry, route }) => entry.status === 'retired' || route.interfaces?.length === 0)) return;
-  // A compatible interface cannot grant CC/Codex membership denied by an exact
-  // Registry route. Pi's membership is maintained separately in its inventory.
   if (agent !== 'pi' && matches.some(({ route }) => !route.agents.includes(agent))) return;
   const hasBinding = matches.some(({ route }) => route.interfaces !== undefined);
   const profiles = registry?.schemaVersion === 6 ? (registry.interfaceProfiles ?? []).filter(profile =>
@@ -67,8 +60,6 @@ export function presetModelCandidate(
   }
   const selected = choices.find(choice => choice.preferred) ?? (hasBinding ? choices[0] : undefined);
   if (selected) {
-    // Auto is an existing reference, not a saved API/URL override. Non-default
-    // interfaces need an explicit reference so Chat-only models remain runnable.
     return { ...model, interfaceId: selected.preferred ? 'auto' : selected.profileId };
   }
   if (hasBinding || (sourceCovered && !sourceAvailable)) return;
@@ -77,9 +68,6 @@ export function presetModelCandidate(
   return sameRoute(runtimeRoute, sourceRoute) ? model : { ...model, route: sourceRoute };
 }
 
-/** Offline suggestions stay scoped to an exact endpoint. Enumerating a product's
- * accepted profiles finds inventory rows on its other APIs without copying a
- * sibling engine's membership or changing the maintained recommendations. */
 export function presetSupplementalModels(
   preset: ProviderPreset, agent: AgentKind, registry: ModelRegistry | undefined, baseUrl?: string,
 ): ProviderRuntimeModelConfig[] {
@@ -94,8 +82,6 @@ export function presetSupplementalModels(
       ...(profile.requestPath ? { requestPath: profile.requestPath } : {}) });
   }
   const candidates = new Map<string, ProviderRuntimeModelConfig>();
-  // A global V6 registry may still leave this product on its legacy Pi adapter.
-  // Declared (including retired) profiles keep the stricter interface resolver.
   const hasInterfaceProfiles = presetRouteHasInterfaceProfiles(preset, registry, route);
   for (const source of sources) {
     const protocol = agent === 'pi' && !hasInterfaceProfiles ? undefined : source.wireProtocol;

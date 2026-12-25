@@ -1,8 +1,9 @@
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import type { DeviceLinkInvokeOptions } from '@/device-link/DeviceLinkContext';
+import type { localNetworkStore } from '@/device-link/localNetworkStatus';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { cindyMakeOutboxPolicy } from './cindyMakeOutboxPolicy';
-import { isDurableOutboxHandedOff, isDurableOutboxSettled, type DurableOutboxRecord } from './durableOutbox';
+import { hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isInterruptedCreationDraft, type DurableOutboxRecord } from './durableOutbox';
 import { sessionFromCreateResult } from './newSession';
 import type { remoteSessionStore } from './remoteSessionStore';
 import { outboxItemAttachments } from './sessionOutbox';
@@ -22,17 +23,25 @@ export function outboxSessionKey(record: DurableOutboxRecord): string {
   return JSON.stringify([record.deviceId, record.item.sessionId]);
 }
 
-/** Delivery follows the record's connection, including an independent official shared-task route. */
 export function canConnectOutboxPeer(link: {
   status: string;
-  getConnectionState?(deviceId: string): { status: string };
+  getConnectionState?(deviceId: string): { status: string; usingRetainedDirect?: boolean };
   getPresenceAvailability(deviceId: string): boolean | null;
-}, deviceId: string): boolean {
-  return (link.getConnectionState?.(deviceId).status ?? link.status) === 'online'
-    && link.getPresenceAvailability(deviceId) !== false;
+}, deviceId: string, options?: {
+  localNetwork: ReturnType<typeof localNetworkStore.getSnapshot>;
+  isDeviceUnresponsive(deviceId: string): boolean;
+  isDeviceRevoked(deviceId: string): boolean;
+}): boolean {
+  const network = options?.localNetwork;
+  if (network?.status === 'unavailable' && network.connectedType === undefined) return false;
+  if (options?.isDeviceUnresponsive(deviceId) || options?.isDeviceRevoked(deviceId)) return false;
+  const route = link.getConnectionState?.(deviceId);
+  if ((route?.status ?? link.status) !== 'online') return false;
+  const presence = link.getPresenceAvailability(deviceId);
+  if (presence === false) return false;
+  return network?.status !== 'unavailable' || presence === true || route?.usingRetainedDirect === true;
 }
 
-/** Accepted hidden sends stay durable without pinning their raw history window. */
 export function outboxNeedsReconciliation(record: DurableOutboxRecord, isHistoryActive: boolean): boolean {
   return !isDurableOutboxHandedOff(record) || !!record.cancelRequested || isHistoryActive;
 }
@@ -68,7 +77,6 @@ function pruneHandedOffOutboxSessions(now: number): void {
   }
 }
 
-/** Share the authoritative session row just read by new-session creation with the immediate outbox handoff. */
 export function seedOutboxSessionHandoff(entry: OutboxSessionHandoffEntry, now = Date.now()): void {
   if (!entry.accountKey || !entry.deviceId || !entry.sessionId || !entry.clientId) return;
   if (entry.session.id !== entry.sessionId) return;
@@ -78,7 +86,6 @@ export function seedOutboxSessionHandoff(entry: OutboxSessionHandoffEntry, now =
   pruneHandedOffOutboxSessions(now);
 }
 
-/** Peek the never-cleared boundary from a fresh creation handoff on the same connection epoch. */
 export function peekOutboxSessionClearBoundary(
   query: OutboxSessionHandoffKey,
   now = Date.now(),
@@ -93,7 +100,6 @@ export function peekOutboxSessionClearBoundary(
   return entry.session.clearedAt == null ? null : undefined;
 }
 
-/** Consume the handed-off session once so delivery skips a duplicate `local-db:sessions:get` round trip. */
 export function takeOutboxSessionHandoff(
   query: OutboxSessionHandoffKey,
   now = Date.now(),
@@ -133,7 +139,6 @@ export interface OutboxSessionAccessDeps {
   needsReconciliation(record: DurableOutboxRecord): boolean;
 }
 
-/** The bridge and tests use the same ownership, visibility and delivery decisions. */
 export function createOutboxSessionAccess(deps: OutboxSessionAccessDeps) {
   const knownSession = (record: DurableOutboxRecord) => findOutboxSession(record, deps.getSessions());
   const hidden = (record: DurableOutboxRecord) => outboxSessionIsHidden(record, deps.getSessions());
@@ -155,7 +160,6 @@ export function createOutboxSessionAccess(deps: OutboxSessionAccessDeps) {
       guardRecord();
       return result as never;
     };
-  // Existing per-attempt reuse: policy and preparation share one guarded read.
   const sessionReads = new Map<string, { at: number; read: Promise<RemoteSession> }>();
   const readSessionOnce = (record: DurableOutboxRecord): Promise<RemoteSession> => {
     const key = JSON.stringify([record.deviceId, record.item.sessionId, record.item.clientId]);
@@ -213,10 +217,9 @@ export interface OutboxMessageLeaseDeps {
   needsReconciliation(record: DurableOutboxRecord): boolean;
   restoreEditable(record: DurableOutboxRecord): boolean;
   dismissCancelled(record: { sessionId: string; deviceId: string }): void;
-  store: Pick<typeof remoteSessionStore, 'getSessions' | 'upsertDeviceSession' | 'acquireSessionMessageWork'>;
+  store: Pick<typeof remoteSessionStore, 'getSessions' | 'upsertDeviceSession' | 'applySessionPatch' | 'acquireSessionMessageWork'>;
 }
 
-/** Restore the existing creation projection and retain only message work still in use. */
 export function createOutboxMessageLeases(deps: OutboxMessageLeaseDeps) {
   const leases = new Map<string, OutboxLease>();
   const refresh = () => {
@@ -224,7 +227,14 @@ export function createOutboxMessageLeases(deps: OutboxMessageLeaseDeps) {
     const keys = new Set<string>();
     for (const record of deps.getRecords()) {
       if (record.chat) continue;
-      if (isDurableOutboxSettled(record) || deps.hidden(record)) continue;
+      if (deps.hidden(record)) continue;
+      if (isDurableOutboxSettled(record)) {
+        if (record.cleanupOutcome === 'cancelled' && record.cancelRequested && record.creation
+          && !record.creation.hostCreated && !record.prepared && !record.template) {
+          deps.dismissCancelled({ sessionId: record.item.sessionId, deviceId: record.deviceId });
+        }
+        continue;
+      }
       if (deps.isCreationHeld?.(record.item.sessionId)) continue;
       if (deps.restoreEditable(record)) continue;
       if (record.creation?.cancelled) {
@@ -234,17 +244,27 @@ export function createOutboxMessageLeases(deps: OutboxMessageLeaseDeps) {
         });
         continue;
       }
-      if (record.creation && !deps.store.getSessions().some((session) => session.id === record.item.sessionId)) {
+      const existing = record.creation && !record.creation.hostCreated
+        ? deps.store.getSessions().find(session => session.id === record.item.sessionId)
+        : undefined;
+      if (existing?.cacheSeeded && !existing.creationPreviewOnly && existing.deviceLinkDeviceId === record.deviceId
+        && hasUncreatedHostSession(record)) {
+        deps.store.applySessionPatch(record.deviceId, existing.id, { creationPreviewOnly: true });
+      } else if (record.creation && !record.creation.hostCreated && !isInterruptedCreationDraft(record) && !existing) {
+        const projectDir = record.creation.worktree?.fallbackToBaseDir
+          ? undefined
+          : (record.creation.originalWorkingDir ?? record.creation.worktree?.workingDir);
         deps.store.upsertDeviceSession(
           record.deviceId,
           record.creation.deviceName,
-          sessionFromCreateResult(
-            { sessionId: record.item.sessionId },
-            {
+          {
+            ...sessionFromCreateResult({ sessionId: record.item.sessionId }, {
               ...record.creation.draft,
               attachments: outboxItemAttachments(record.item),
-            },
-          ),
+            }),
+            ...(projectDir ? { projectDir } : {}),
+            creationPreviewOnly: hasUncreatedHostSession(record),
+          },
         );
       }
       if (!deps.needsReconciliation(record)) continue;

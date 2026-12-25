@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// Production UI boundary: connection remains user initiated; unavailable deployments hide the entry.
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { GithubAppCard } from '../features/cc-agent/GithubAppCard';
@@ -74,7 +73,7 @@ it.each(['connect', 'repositories'])('waits for the browser return after %s and 
   fireEvent.click(await screen.findByText(prefix + action));
   await screen.findByText(prefix + 'finishInBrowser');
   expect(openBrowser).toHaveBeenCalledOnce();
-  expect(githubAppStatus).toHaveBeenCalledOnce(); // Opening the browser does not finish installation.
+  expect(githubAppStatus).toHaveBeenCalledOnce();
   expect(screen.queryByText(prefix + 'connected')).toBeNull();
   fireEvent(window, new Event('focus'));
   fireEvent(window, new Event('focus'));
@@ -97,10 +96,6 @@ it('hides unconfigured service but makes a connection failure visible', async ()
   expect(await screen.findByText(prefix + 'error')).toBeTruthy();
 });
 
-// Automation setup must not offer account-wide disconnect or imply that an
-// account login confirms this task's subscription. Existing card tests only
-// exercise plugin settings. Minimal input: connected login, unrelated denied repo.
-// Tier: unit/jsdom, production GithubAppCard automation entry.
 it('limits automation setup to account connection and relevant repository authorization', async () => {
   window.electronAPI = { gitContext: { githubAppStatus: async () => ({ available: true,
     login: 'example-user', repositories: ['example/project'], unavailable: ['other/private'] }) } } as unknown as typeof window.electronAPI;
@@ -112,8 +107,6 @@ it('limits automation setup to account connection and relevant repository author
   expect(screen.queryByText(prefix + 'missing')).toBeNull();
 });
 
-// Settings-only installation reads must not run for a scheduler or sign-in dialog,
-// or repeat on ordinary focus; returning from installation settings must refresh.
 it('loads installation access only on the plugin settings page and on return from GitHub', async () => {
   const githubAppAccess = vi.fn(async () => ({ status: 'ready', installations: [] }));
   const githubAppStatus = vi.fn(async () => ({ available: true, login: 'person', repositories: [] }));
@@ -132,9 +125,6 @@ it('loads installation access only on the plugin settings page and on return fro
   expect(githubAppAccess).toHaveBeenCalledTimes(2);
 });
 
-// Unit/jsdom: the production settings card must preserve installation details
-// and avoid a new installation request after a transient event-status failure.
-// The existing focus test only covers successful refreshes.
 it('preserves installation access across a failed focus refresh and recovery', async () => {
   const githubAppAccess = vi.fn(async () => ({ status: 'ready', installations: [] }));
   const githubAppStatus = vi.fn(async () => ({ available: true, login: 'person', repositories: [] }));
@@ -154,9 +144,6 @@ it('preserves installation access across a failed focus refresh and recovery', a
   expect(githubAppAccess).toHaveBeenCalledOnce();
 });
 
-// Unit/jsdom, production settings card. The previous return test did not
-// simulate the OAuth notification that precedes repository installation.
-// An empty pre-install response would otherwise persist after browser return.
 it('waits for browser return when OAuth completes before repository installation', async () => {
   let onConnected!: () => void;
   let installed = false;

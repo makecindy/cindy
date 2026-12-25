@@ -4,21 +4,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { fetchWithSsrFGuard, isSameRedirectOrigin } from '../shim/ssrf-runtime.js';
 
-/**
- * Regression net for the redirect-following logic in the OUR-code SSRF fetch shell
- * (shim/ssrf-runtime.ts) — the part most likely to silently regress on a vendored
- * re-sync. These run against real loopback HTTP servers; loopback is a private IP,
- * so the origin must be explicitly allowed via the policy (same shape the CDP
- * control-plane uses). Each hop still re-runs the vendored `guardHop`, so a
- * redirect to a blocked target is re-guarded — that per-hop block is covered by
- * the single-hop tests in ssrf-guard.test.ts; here we lock the shell's
- * follow / header-stripping / cap behavior.
- */
 const POLICY = { allowedHostnames: ['127.0.0.1'], dangerouslyAllowPrivateNetwork: true };
 
-// `listen(0)` may return a Fetch-standard blocked port (for example 6000).
-// Undici rejects such URLs before connecting, which makes these real-server tests
-// flaky even though the SSRF behavior under test is unrelated to the port number.
 const FETCH_BLOCKED_PORTS = new Set([
   1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87,
   95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143,
@@ -72,8 +59,6 @@ describe('fetchWithSsrFGuard redirect handling', () => {
     });
     await release();
 
-    // Different host:port ⇒ sensitive headers must not leak to the new origin —
-    // including the browser-control loopback auth header.
     expect(received?.authorization).toBeUndefined();
     expect(received?.cookie).toBeUndefined();
     expect(received?.['x-openclaw-password']).toBeUndefined();
@@ -119,7 +104,6 @@ describe('isSameRedirectOrigin (credential-preservation gate)', () => {
     expect(isSameRedirectOrigin(u('https://x.com/a'), u('https://x.com/b'))).toBe(true);
   });
   it('strips on an https→http scheme downgrade to the same host:port (cleartext leak)', () => {
-    // host:port match but scheme differs — the bug a host-only compare missed.
     expect(isSameRedirectOrigin(u('https://x.com:443/a'), u('http://x.com:443/a'))).toBe(false);
     expect(isSameRedirectOrigin(u('https://x.com/a'), u('http://x.com/a'))).toBe(false);
   });

@@ -1,4 +1,3 @@
-// Compare item identities without reading passwords or writing account names to CI logs.
 import Foundation
 import Security
 

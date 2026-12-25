@@ -136,4 +136,43 @@ describe('useAutomaticHistoryLoadBudget', () => {
     expect(view.result.current.viewportAttemptsRef.current).toBe(0);
     expect(view.result.current.navRailRoundsRef.current).toBe(0);
   });
+
+  it('counts a rejected automatic load as not advanced without leaking the rejection', async () => {
+    const view = renderHook(
+      ({ firstMessageClientId }) =>
+        useAutomaticHistoryLoadBudget(SESSION_ID, 5, 3, {
+          ...LOADED_WINDOW,
+          firstMessageClientId,
+        }),
+      { initialProps: { firstMessageClientId: 'oldest-a' } },
+    );
+    view.result.current.viewportAttemptsRef.current = 5;
+    view.result.current.navRailRoundsRef.current = 3;
+    const busyPeer = (): Promise<boolean> =>
+      Promise.reject(new Error('[DEVICE_LINK_TIMEOUT] no invoke-result within 30000ms after first socket write'));
+    const unhandled: unknown[] = [];
+    const track = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', track);
+    try {
+      let rejectLoad!: (error: Error) => void;
+      void view.result.current.runAutomaticLoad(
+        () =>
+          new Promise<boolean>((_resolve, reject) => {
+            rejectLoad = reject;
+          }),
+      );
+      act(() => view.rerender({ firstMessageClientId: 'authoritative-head' }));
+      rejectLoad(new Error('[DEVICE_LINK_BUSY] request expired before socket write within 10000ms'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(unhandled).toEqual([]);
+      expect(view.result.current.viewportAttemptsRef.current).toBe(0);
+      expect(view.result.current.navRailRoundsRef.current).toBe(0);
+      await expect(view.result.current.runAutomaticLoad(busyPeer)).resolves.toBe(false);
+    } finally {
+      process.off('unhandledRejection', track);
+    }
+  });
 });

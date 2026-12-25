@@ -15,7 +15,6 @@ const resetKeys: Record<string, readonly (keyof AppearanceOverrides)[]> = {
 };
 export const APPEARANCE_RESET_FIELDS = [...new Set([...Object.keys(resetKeys), ...Object.values(resetKeys).flat(), 'desktopVisibility'])];
 
-/** One translation into the Host settings model for theme defaults and fixed writes. */
 export function appearanceDefinitionToOverrides(
   current: AppearanceOverrides,
   patch: AppearanceDefinition & Pick<PluginAppearancePatch, 'theme'>,
@@ -56,7 +55,6 @@ export function appearanceDefinitionToOverrides(
   return next;
 }
 
-/** Removing overrides follows the active theme, rather than pinning old defaults. */
 export function appearanceResetPatch(fields: readonly string[]): AppearanceOverrides {
   const next: AppearanceOverrides = {};
   for (const field of fields) {

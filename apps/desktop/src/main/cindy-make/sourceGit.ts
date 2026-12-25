@@ -30,7 +30,6 @@ export function parseSourceGitProgress(line: string): MakeSourceGitProgress | un
   return { stage: stages[match[1]], percent: Number(match[2]) };
 }
 
-/** Drain progress without buffering an entire clone log or passing raw Git output to the UI. */
 export async function runSourceGit(
   env: NodeJS.ProcessEnv,
   args: string[],
@@ -42,7 +41,7 @@ export async function runSourceGit(
   return new Promise((resolve, reject) => {
     const child = spawn('git', args, {
       cwd,
-      env: { ...env, LC_ALL: 'C', LANG: 'C', GIT_TERMINAL_PROMPT: '0' },
+      env: { ...env, LC_ALL: 'C', LANG: 'C', GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' },
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
       signal,
@@ -99,7 +98,6 @@ export async function runSourceGit(
       failed = true;
       spawnCode = error.code;
     });
-    // Wait for close, including abort/error paths, before another operation can touch the checkout.
     child.on('close', (code, exitSignal) => {
       if (signal.aborted || failed || code !== 0) {
         const diagnostic = stderrTruncated ? `[stderr truncated] ${stderr}` : stderr;

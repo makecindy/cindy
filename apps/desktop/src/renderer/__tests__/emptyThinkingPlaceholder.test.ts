@@ -1,14 +1,3 @@
-/**
- * emptyThinkingPlaceholder.test.ts
- * ---------------------------------------------------------------------------
- * Opus 4.8+ / Fable 5 默认 thinking display='omitted':SDK 只回空文本 + 加密
- * signature 的 thinking 块,无 delta → translator durationMs=0。这种占位块
- * 不应渲染成 "Thought for 1s" 噪音卡片。锁两条路径:
- *   1. live:handleStreamEvent thinking final(无 start 先行)不建卡;
- *   2. restore:mapServerMessages 过滤历史空占位行(redacted 除外)。
- * 纯 reducer,node env。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -50,8 +39,6 @@ describe('isNonAnchorHistoryRow — 历史初始页 backfill 判定', () => {
   const isNonAnchor = makerChatStore.__isNonAnchorHistoryRowForTest;
 
   it('被隐藏的 thinking 行算无锚点(否则整页被过滤后不会触发补页)', () => {
-    // 一轮搜索密集、产出可见正文前就失败的会话,最新 50 行可能全是加密推理:
-    // 映射结果为空 → MessageStream 不自动翻页 → 更老的消息再也拉不回来。
     expect(isNonAnchor(thinkingRow('t-red', { kind: 'thinking', text: '', durationMs: 0, isRedacted: true }))).toBe(true);
     expect(isNonAnchor(thinkingRow('t-pi-legacy', {
       kind: 'thinking',
@@ -82,18 +69,14 @@ describe('isNonAnchorHistoryRow — 历史初始页 backfill 判定', () => {
   });
 
   it('合成指令行算无锚点(渲染 null),否则混进一条就会提前停止回填', () => {
-    // 与 loadOlderMessages 的可见锚点判定同口径。string 与 {text} 两种 content 形态都要覆盖。
     const synthetic = (content: unknown): Message =>
       ({ id: 'r', clientId: 'c', sessionId: SESSION_ID, role: 'user', content, createdAt: '2026-07-02T00:00:00.000Z' } as unknown as Message);
     expect(isNonAnchor(synthetic('[UI_ACTION_TRIGGER] retry'))).toBe(true);
     expect(isNonAnchor(synthetic({ text: '[UI_ACTION_TRIGGER] retry' }))).toBe(true);
-    // 真实用户消息仍是锚点。
     expect(isNonAnchor(synthetic('帮我查一下'))).toBe(false);
     expect(isNonAnchor(synthetic({ text: '帮我查一下' }))).toBe(false);
   });
 
-  // Bug (PR #9727 review): a hidden answer row counted as a visible anchor, so a latest page made of
-  // such rows and other hidden rows rendered nothing and never paged back to the question card.
   it('已在提问卡上展示的回答行算无锚点,普通回答行仍是锚点', () => {
     const reply = (clientId: string): Message =>
       ({ id: 'r', clientId, sessionId: SESSION_ID, role: 'user', content: '> Q?\n\nA', createdAt: '2026-07-02T00:00:00.000Z' } as unknown as Message);
@@ -102,7 +85,6 @@ describe('isNonAnchorHistoryRow — 历史初始页 backfill 判定', () => {
   });
 
   it('子代理内部行算无锚点(buildRenderItems 整体剔除,漏登记会渲染 0 项)', () => {
-    // 子代理密集的会话最新一页可能全部是这类行(实测本机库单会话上万条)。
     const subagentRow = (parentUuid: string, role = 'assistant'): Message =>
       ({
         id: 'r',
@@ -121,8 +103,6 @@ describe('isNonAnchorHistoryRow — 历史初始页 backfill 判定', () => {
   });
 
   it('legacy transcript 链边不算子代理,仍是可见锚点', () => {
-    // 旧 Claude 导入把普通 transcript 链边存在同一个 agentMeta.parentUuid 上。
-    // 误判会让父会话自己的正文被当成无锚点行,触发无谓的整页回填。
     const legacyRow = (parentUuid: string): Message =>
       ({
         id: 'r',
@@ -197,7 +177,6 @@ describe('handleStreamEvent — omitted thinking placeholder (live)', () => {
       data: { stage: 'redacted', blockId: 'tb-red' },
     });
     expect(next.messages.find((m) => m.role === 'thinking')).toBeUndefined();
-    // 不产生任何消息,也不改动既有 state。
     expect(next.messages).toEqual(EMPTY_SESSION_STATE.messages);
   });
 
@@ -230,7 +209,6 @@ describe('handleStreamEvent — omitted thinking placeholder (live)', () => {
       data: { stage: 'redacted', blockId: 'tb-red-meta' },
       agentMeta: { model: 'xai/grok-4.5', parentUuid: 'parent-1' },
     });
-    // 消息列表仍不新增,但 mid-turn 抢救用的 lastAgentMeta 不能被静默吞掉。
     expect(next.messages).toEqual(EMPTY_SESSION_STATE.messages);
     expect(next.lastAgentMeta).toEqual({ model: 'xai/grok-4.5', parentUuid: 'parent-1' });
   });
@@ -260,7 +238,6 @@ describe('mapServerMessages — omitted thinking placeholder (restore)', () => {
     expect(ids).not.toContain('t-empty');
     expect(ids).toContain('t-text');
     expect(ids).toContain('t-dur');
-    // 历史里的加密推理行同样不复原(与 live 路径同判定);DB 行本身保留不动。
     expect(ids).not.toContain('t-red');
     expect(ids).not.toContain('t-pi-legacy');
     expect(ids).toContain('t-non-pi-marker');
@@ -283,9 +260,6 @@ describe('mapServerMessages — 隐藏 thinking 仍是活动边界', () => {
     clientId, 'thinking', { kind: 'thinking', text: '', durationMs: 0 }, createdAt,
   );
 
-  // #8655 review P2: 主进程 canonicalReplyVisibility 仍把 thinking 行算作「后续活动」，
-  // 但映射阶段已经把它从渲染序列里删掉。边界必须挂到相邻可见消息上，否则收尾回复
-  // 判定会把中断前的过程文字提升成正式回复。
   it('marks the following visible row when a thinking placeholder is dropped', () => {
     const mapped = mapServer([
       row('u', 'user', 'Check the inbox', '2026-11-05T00:00:00.000Z'),
@@ -316,8 +290,6 @@ describe('mapServerMessages — 未确认采样透传', () => {
     content: 'Opening the second mailbox', agentMeta, createdAt: '2026-11-05T00:02:00.000Z',
   } as unknown as Message);
 
-  // #8655 review P2: 主进程 canonicalReplyVisibility 排除 `samplingAttemptPending` 的记录，
-  // 映射层必须把这层状态透传出去，否则收尾判定会把未确认输出当成正式回复。
   it('passes a pending sampling attempt through to the ChatMessage', () => {
     const mapped = mapServer([assistantRow('pending', { samplingAttemptPending: { runtimeId: 'rt-1' } })]);
     expect(mapped[0]).toMatchObject({ samplingAttemptPending: true });
@@ -325,7 +297,6 @@ describe('mapServerMessages — 未确认采样透传', () => {
 
   it('maps a settled sampling attempt as an explicit false', () => {
     const mapped = mapServer([assistantRow('settled', { samplingAttemptPending: false })]);
-    // 必须是显式 false(而不是省略):确认广播靠它覆盖内存里旧的 true。
     expect(mapped[0]).toMatchObject({ samplingAttemptPending: false });
     expect(Object.hasOwn(mapped[0] as object, 'samplingAttemptPending')).toBe(true);
   });

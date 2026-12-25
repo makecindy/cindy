@@ -1,15 +1,3 @@
-/**
- * patchMessageAgentMeta.test.ts
- * ---------------------------------------------------------------------------
- * agent_meta 的 read-merge-write 补丁(per-turn 费用挂载用)。命门是 merge 语义:
- * 整列覆盖会丢 uuid / model 等 rewind / fork 锚点字段,这里逐条覆盖:
- *   - 已有 meta 的字段在 patch 后保留,patch 字段合并进去;
- *   - agent_meta 为 null / 损坏 JSON → 以 {} 为底,patch 字段仍写入;
- *   - 行不存在 → 返回 false 且不发 UPDATE(调用方据此跳过广播)。
- *
- * drizzle 链 mock 方式对齐 fork.test.ts(thenable chain + selectQueue)。
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const { mockSend } = vi.hoisted(() => ({ mockSend: vi.fn() }));
@@ -18,6 +6,9 @@ vi.mock('electron', () => ({
   BrowserWindow: {
     getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: mockSend } }],
   },
+}));
+vi.mock('../maker-ipc/broadcastTargets', () => ({
+  selectMakerBroadcastTargets: (windows: unknown[]) => windows,
 }));
 vi.mock('../../shared/brandRegion', () => ({
   CURRENT_CINDY_REGION: 'cn',
@@ -36,7 +27,6 @@ vi.mock('../embedders/chat-history-embedder', () => ({
   onMessageCreated: vi.fn(async () => undefined),
 }));
 
-// fake drizzle:select 链按 selectQueue 顺序吐行;update 链捕获 set 的 payload。
 type SelectChain = Record<string, unknown> & {
   then: (resolve: (v: unknown) => unknown) => Promise<unknown>;
 };
@@ -52,15 +42,15 @@ function makeSelectChain(rows: unknown[]): SelectChain {
   return chain;
 }
 
-function makeUpdateChain(): SelectChain {
-  const chain = {} as SelectChain;
-  chain.set = vi.fn((payload: Record<string, unknown>) => {
-    updateSetCalls.push(payload);
-    return chain;
-  });
-  chain.where = vi.fn(() => chain);
-  chain.then = (resolve: (v: unknown) => unknown) => Promise.resolve(undefined).then(resolve);
-  return chain;
+const runUpdate = vi.fn(async () => ({ changes: 1 }));
+
+function makeUpdateChain() {
+  return {
+    set(payload: Record<string, unknown>) {
+      updateSetCalls.push(payload);
+      return { where: () => ({ run: runUpdate }) };
+    },
+  };
 }
 
 const fakeDb = {
@@ -81,6 +71,7 @@ import {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  runUpdate.mockReset();
   selectQueue.length = 0;
   updateSetCalls.length = 0;
 });
@@ -104,7 +95,7 @@ describe('patchMessageAgentMeta', () => {
   });
 
   it('merge:保留已有 meta 字段(uuid 等 fork/rewind 锚点),合并 patch 字段', async () => {
-    selectQueue.push([{ agentMeta: JSON.stringify({ uuid: 'sdk-u1', model: 'claude-fable-5' }) }]);
+    selectQueue.push([{ id: 'row-1', agentMeta: JSON.stringify({ uuid: 'sdk-u1', model: 'claude-fable-5' }) }]);
     const ok = await patchMessageAgentMeta('s1', 'm1', {
       turnCostUsd: 0.05,
       turnCostIsEstimate: false,
@@ -120,17 +111,40 @@ describe('patchMessageAgentMeta', () => {
   });
 
   it('agent_meta 为 null → 以 {} 为底写入 patch 字段', async () => {
-    selectQueue.push([{ agentMeta: null }]);
+    selectQueue.push([{ id: 'row-1', agentMeta: null }]);
     const ok = await patchMessageAgentMeta('s1', 'm1', { turnCostUsd: 0.01 });
     expect(ok).toBe(true);
     expect(JSON.parse(updateSetCalls[0].agentMeta as string)).toEqual({ turnCostUsd: 0.01 });
   });
 
   it('agent_meta 是损坏 JSON → 不抛错,以 {} 为底重建', async () => {
-    selectQueue.push([{ agentMeta: '{broken' }]);
+    selectQueue.push([{ id: 'row-1', agentMeta: '{broken' }]);
     const ok = await patchMessageAgentMeta('s1', 'm1', { turnCostUsd: 0.02 });
     expect(ok).toBe(true);
     expect(JSON.parse(updateSetCalls[0].agentMeta as string)).toEqual({ turnCostUsd: 0.02 });
+  });
+
+  it('并发写入导致首次更新未命中时,重新读取并保留其他写入方的字段', async () => {
+    runUpdate.mockResolvedValueOnce({ changes: 0 });
+    selectQueue.push(
+      [{ id: 'row-1', agentMeta: null }],
+      [{ id: 'row-1', agentMeta: JSON.stringify({ turnCompleted: true }) }],
+    );
+
+    await expect(patchMessageAgentMeta('s1', 'm1', { turnCostUsd: 0.03 })).resolves.toBe(true);
+    expect(runUpdate).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(updateSetCalls[1].agentMeta as string)).toEqual({
+      turnCompleted: true,
+      turnCostUsd: 0.03,
+    });
+  });
+
+  it('重试时同一个 clientId 已换成新行,不得写入旧的补丁', async () => {
+    runUpdate.mockResolvedValueOnce({ changes: 0 });
+    selectQueue.push([{ id: 'row-1', agentMeta: null }], [{ id: 'row-2', agentMeta: null }]);
+
+    await expect(patchMessageAgentMeta('s1', 'm1', { turnCostUsd: 0.03 })).resolves.toBe(false);
+    expect(runUpdate).toHaveBeenCalledTimes(1);
   });
 
   it('行不存在(rewind 已删)→ 返回 false 且不 UPDATE', async () => {

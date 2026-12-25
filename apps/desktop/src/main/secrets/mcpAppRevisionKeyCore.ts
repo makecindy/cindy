@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 
-/** Same encrypted owner key and exclusive creation, shared by both launchers. */
 export function createMcpAppRevisionKeyStore(ports: {
   filePath(): string;
   available(): boolean;
@@ -21,7 +20,6 @@ function get(): string {
       const encrypted = ports.encrypt(created);
       fs.mkdirSync(path.dirname(filepath), { recursive: true });
       try {
-        // Concurrent instances must adopt the winner, never overwrite its key.
         fs.writeFileSync(filepath, encrypted, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
         key = created;
       } catch (error) {
@@ -33,7 +31,6 @@ function get(): string {
     mcpAppRevisionKeyCache = { path: filepath, key };
     return key;
   } catch {
-    // Never fall back to a public hash, replace unreadable vault data or expose it.
     throw new Error('MCP_APP_REVISION_KEY_UNAVAILABLE');
   }
 }

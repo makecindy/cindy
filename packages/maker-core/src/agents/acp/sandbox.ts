@@ -1,16 +1,3 @@
-/**
- * Filesystem boundary verification for ACP tool permission requests.
- *
- * Keeps external ACP harnesses aligned with Cindy's built-in engine boundaries:
- * - Outside `bypassPermissions` (Full access), routine auto-approval of
- *   write/delete/move requests outside the task working directory and current
- *   `writableDirs` (or targeting sensitive credential paths / read-only library
- *   roots / dangling symlinks) is never granted automatically.
- * - Read-only `/review` mode permits only `read` / `search` tool calls whose
- *   targets resolve inside the granted review read scope and do not touch
- *   sensitive credential paths or escape via globs/symlinks/hard links.
- */
-
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -93,7 +80,7 @@ export function isAcpWriteToolKind(kind: string | undefined): boolean {
   return typeof kind === 'string' && WRITE_TOOL_KINDS.has(kind);
 }
 
-function isPathInsideRoot(candidate: string, root: string): boolean {
+export function isAcpPathInsideRoot(candidate: string, root: string): boolean {
   const compareRoot = process.platform === 'win32' ? root.toLowerCase() : root;
   const compareCandidate = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
   const relative = path.relative(compareRoot, compareCandidate);
@@ -105,7 +92,7 @@ function isPathInsideRoot(candidate: string, root: string): boolean {
   );
 }
 
-function normalizeLocalPath(rawPath: string, cwd: string): string | null {
+export function normalizeAcpLocalPath(rawPath: string, cwd: string): string | null {
   const value = rawPath.trim();
   if (!value || value.includes('\0')) return null;
   if (path.isAbsolute(value)) return path.normalize(value);
@@ -116,23 +103,16 @@ function normalizeLocalPath(rawPath: string, cwd: string): string | null {
       return null;
     }
   }
-  // Refuse URL-like schemes instead of letting path.resolve turn them into misleading local paths.
   if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return null;
   return path.resolve(cwd, value);
 }
 
-/**
- * Resolves the canonical filesystem target a write/delete/move would touch.
- * Existing paths resolve through `realpath`; missing paths walk up to the
- * nearest existing ancestor and fail closed on dangling/circular symlinks.
- */
-async function resolveWriteTargetPath(candidate: string): Promise<string | null> {
+export async function resolveAcpWriteTargetPath(candidate: string): Promise<string | null> {
   if (!candidate || candidate.includes('\0')) return null;
   try {
     return await fs.realpath(candidate);
   } catch {
     try {
-      // Target exists lexically (for example a dangling symlink) yet failed realpath: fail closed.
       await fs.lstat(candidate);
       return null;
     } catch (lstatError) {
@@ -232,11 +212,6 @@ export function extractAcpToolCallPaths(
   return { paths: [...new Set(paths)], unverifiable };
 }
 
-/**
- * Verifies every target path of a write/delete/move tool call resolves inside
- * `cwd` or one of the currently granted `writableDirs`, excluding sensitive
- * credential paths and any read-only plugin library root.
- */
 export async function isAcpWriteWithinAllowedDirs(
   toolCall: Pick<AcpToolCallFields, 'kind' | 'locations' | 'rawInput'>,
   cwd: string,
@@ -246,35 +221,35 @@ export async function isAcpWriteWithinAllowedDirs(
   const { paths, unverifiable } = extractAcpToolCallPaths(toolCall);
   if (unverifiable || paths.length === 0) return false;
 
-  const normalizedCwd = normalizeLocalPath(cwd, cwd);
+  const normalizedCwd = normalizeAcpLocalPath(cwd, cwd);
   if (!normalizedCwd) return false;
-  const realCwd = await resolveWriteTargetPath(normalizedCwd);
+  const realCwd = await resolveAcpWriteTargetPath(normalizedCwd);
   if (!realCwd) return false;
 
   const allowedRoots: string[] = [realCwd];
   for (const dir of writableDirs) {
-    const normalizedDir = normalizeLocalPath(dir, cwd);
+    const normalizedDir = normalizeAcpLocalPath(dir, cwd);
     if (!normalizedDir) continue;
-    const realDir = await resolveWriteTargetPath(normalizedDir);
+    const realDir = await resolveAcpWriteTargetPath(normalizedDir);
     if (realDir) allowedRoots.push(realDir);
   }
 
   let realLibraryRoot: string | null = null;
   if (typeof libraryRoot === 'string' && libraryRoot.trim()) {
-    const normalizedLib = normalizeLocalPath(libraryRoot, cwd);
+    const normalizedLib = normalizeAcpLocalPath(libraryRoot, cwd);
     if (normalizedLib) {
-      realLibraryRoot = (await resolveWriteTargetPath(normalizedLib)) ?? normalizedLib;
+      realLibraryRoot = (await resolveAcpWriteTargetPath(normalizedLib)) ?? normalizedLib;
     }
   }
 
   for (const raw of paths) {
     if (isSensitiveCredentialPath(raw)) return false;
-    const candidate = normalizeLocalPath(raw, cwd);
+    const candidate = normalizeAcpLocalPath(raw, cwd);
     if (!candidate || isSensitiveCredentialPath(candidate)) return false;
-    const resolved = await resolveWriteTargetPath(candidate);
+    const resolved = await resolveAcpWriteTargetPath(candidate);
     if (!resolved || isSensitiveCredentialPath(resolved)) return false;
-    if (realLibraryRoot && isPathInsideRoot(resolved, realLibraryRoot)) return false;
-    if (!allowedRoots.some((root) => isPathInsideRoot(resolved, root))) return false;
+    if (realLibraryRoot && isAcpPathInsideRoot(resolved, realLibraryRoot)) return false;
+    if (!allowedRoots.some((root) => isAcpPathInsideRoot(resolved, root))) return false;
   }
   return true;
 }
@@ -301,16 +276,6 @@ function isFileFinderSearchTool(toolCall: Pick<AcpToolCallFields, 'name' | 'titl
   return /\b(glob|find_by_name|find_files|find|ls|list_dir|list_files)\b/i.test(label);
 }
 
-/**
- * Mandatory read-only `/review` permission check for ACP tool calls.
- *
- * External ACP `permissionGate` runs only before tool execution and cannot inject
- * negative exclude globs or post-filter search hits returned by an external harness.
- * Therefore `/review` permits `read` / `search` only when every target resolves to a
- * concrete regular file inside `ReviewReadGrant[]` (never a directory-wide search or
- * implicit `cwd` scan that could leak credential files such as `private.key` / `.env`
- * or traverse escaping symlinks/hard links).
- */
 export async function isAcpReviewToolCallAllowed(
   toolCall: Pick<AcpToolCallFields, 'kind' | 'name' | 'title' | 'locations' | 'rawInput'>,
   cwd: string,

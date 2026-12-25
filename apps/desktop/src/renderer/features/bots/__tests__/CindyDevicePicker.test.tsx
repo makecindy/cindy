@@ -99,8 +99,6 @@ it.each([
     const view = render(renderSurface(makeOptions(false, false)));
     fireEvent.keyDown(screen.getByRole('combobox'), { key: 'ArrowDown' });
     await screen.findByRole('option', { name: /Mac mini/ });
-    // Cached unknown → known offline → online → unknown (including cached online)
-    // → legacy offline → unknown again, without closing the shared device menu.
     for (const [online, connectionKnown, offline] of [
       [false, false, false],
       [false, true, true],
@@ -115,8 +113,6 @@ it.each([
       expect(screen.queryByText(en.bots.remote.unknown)).toBeNull();
       expect(screen.queryByText(en.bots.remote.online)).toBeNull();
       if (surface === 'row') {
-        // Unit regression: remote unread without an exact count used to add a second
-        // blue point on the row. Menu unread and accurate row counts must remain.
         const row = within(screen.getByTestId('cindy-device-row'));
         expect(row.queryByLabelText(en.bots.devicePicker.unread)).toBeNull();
         if (unreadCount > 1) {
@@ -189,7 +185,6 @@ it.each([true, false])(
       selected ? 'bg-sidebar-item-active' : 'text-[var(--sidebar-nav-text)]',
     );
     const trigger = screen.getByRole('combobox');
-    // The compact row must retain the picker's 24px click/focus target.
     expect(trigger.className.split(/\s+/)).toContain('h-6');
     expect(trigger.className).toContain('text-inherit');
     expect(trigger.className).toContain('[--button-face-bg:transparent]');

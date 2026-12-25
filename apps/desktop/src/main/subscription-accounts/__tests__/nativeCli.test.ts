@@ -1,6 +1,3 @@
-/** Standard tier: real native control transport with in-memory CLI pipes.
- * Protects profile separation, bounded subprocess lifetime and sanitized errors, without real credentials.
- */
 import { EventEmitter } from 'node:events';
 import { mkdtemp, writeFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   binary: '/fixture/codex' as string | null,
   spawn: vi.fn(),
+  catalog: vi.fn<() => Promise<string[]>>(),
   error: false,
   errorMessage: 'fixture-secret-must-not-leak',
   hold: false,
@@ -18,6 +16,7 @@ const h = vi.hoisted(() => ({
   oldLogin: vi.fn<(...args: unknown[]) => Promise<{ ok: boolean; reason?: string }>>(async () => ({ ok: true })),
   oldCancel: vi.fn(),
 }));
+vi.mock('../../maker-host/codex-custom-context-catalog.js', () => ({ prepareCodexAccountReadCatalog: h.catalog }));
 vi.mock('node:child_process', () => ({ spawn: h.spawn }));
 vi.mock('@cindy/maker-core', () => ({
   cleanProcessEnv: () => ({
@@ -49,11 +48,12 @@ import {
   readLegacyCodexProviderAccount,
   loginLegacyCodexProviderAccount,
 } from '../nativeCli.js';
-import { isAccountServiceUnreachable } from '../accountServiceError.js';
+import { CodexAccountReadClosedError, isAccountServiceUnreachable } from '../accountServiceError.js';
 import { readClaudeCliPlanUsage, refreshClaudeCliLoginStatus, runClaudeCliLogin } from '../../maker-host/claude-native-cli.desktop.js';
+import { desktopMakerLogger } from '../../maker-host/logger-adapter.js';
+import { getUserDataDir } from '../../userDataPath.js';
 import { subscriptionUsageView } from '../usageView.js';
 
-// #12425, standard tier: the native reader previously discarded credits without a time window.
 it('retains an extra-usage-only reading without publishing a synthetic time window', async () => {
   vi.mocked(readClaudeCliPlanUsage).mockResolvedValueOnce({
     rateLimits: { extra_usage: { is_enabled: true, used_credits: 0 } },
@@ -84,8 +84,6 @@ const children: (EventEmitter & {
   kill: ReturnType<typeof vi.fn>;
 })[] = [];
 
-// Unit regression: account replacement during CLI startup must prevent the
-// reset request itself, not merely reject its already-consumed response.
 it('does not dispatch a reset after its credential guard expires during startup', async () => {
   await expect(codexAccountRpc('/second', 'account/rateLimitResetCredit/consume',
     { idempotencyKey: 'key' }, () => false)).rejects.toThrow('changed before dispatch');
@@ -93,7 +91,6 @@ it('does not dispatch a reset after its credential guard expires during startup'
   expect(methods).toEqual(['initialize', 'initialized']);
 });
 
-// Existing pooled accounts use synchronous proofs. Do not insert a new yield between proof and write.
 it('preserves synchronous guarded dispatch before the next microtask', async () => {
   let methodsAtNextMicrotask: string[] = [];
   await codexAccountRpc('/second', 'account/rateLimitResetCredit/consume', { idempotencyKey: 'key' }, () => {
@@ -105,8 +102,6 @@ it('preserves synchronous guarded dispatch before the next microtask', async () 
   expect(methodsAtNextMicrotask).toEqual(['initialize', 'initialized', 'account/rateLimitResetCredit/consume']);
 });
 
-// #10408, unit: filesystem/source checks are asynchronous. A Promise is not authorization;
-// inspect actual CLI writes, including connection termination while the proof is pending.
 it.each([true, false])('waits for an asynchronous dispatch proof (allowed: %s)', async (allowed) => {
   let decide!: (allowed: boolean) => void;
   let entered!: () => void;
@@ -134,7 +129,7 @@ it('does not dispatch after the connection closes while an asynchronous proof is
   const started = new Promise<void>(resolve => { entered = resolve; });
   const proof = new Promise<boolean>(resolve => { decide = resolve; });
   const pending = expect(codexAccountRpc('/second', 'account/rateLimitResetCredit/consume',
-    { idempotencyKey: 'key' }, () => { entered(); return proof; })).rejects.toThrow('connection closed');
+    { idempotencyKey: 'key' }, () => { entered(); return proof; })).rejects.toThrow('codex_cli_exited');
   await started;
   children[0].emit('close', null);
   await pending;
@@ -152,7 +147,11 @@ it('rejects a failed asynchronous proof without sending or exposing its error de
     .toEqual(['initialize', 'initialized']);
 });
 
+const accountArgs = ['app-server', '--disable', 'plugins', '--disable', 'remote_plugin'];
+const localCatalogArgs = ['-c', 'model_catalog_json="/fixture/shared catalog.json"'];
+
 beforeEach(() => {
+  h.catalog.mockReset().mockResolvedValue(localCatalogArgs);
   h.binary = '/fixture/codex';
   h.error = false;
   h.errorMessage = 'fixture-secret-must-not-leak';
@@ -167,6 +166,7 @@ beforeEach(() => {
     const child = Object.assign(new EventEmitter(), {
       stdin: Object.assign(new EventEmitter(), { write: vi.fn() }),
       stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
       kill: vi.fn(),
     });
     child.kill.mockImplementation(() => {
@@ -205,8 +205,6 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.useRealTimers());
-// Standard: expiry and renewal belong to the selected native profile, never the
-// system default. Previous coverage exercised only Codex's RPC account reader.
 describe('Claude profile renewal', () => {
   it('reads the selected profile expiry and forwards a verified renewal request', async () => {
     vi.mocked(refreshClaudeCliLoginStatus).mockResolvedValueOnce({ loggedIn: true,
@@ -227,9 +225,6 @@ describe('Claude profile renewal', () => {
   });
 });
 describe('official Codex profiles', () => {
-  // #12390, standard: the automatic read used separate CLI startups for identity and
-  // quota. Exercise both writes on one control connection and replace auth between
-  // requests to verify that a connection carrying the earlier login cannot read quota.
   it.each([false, true])('uses one bounded probe and rejects a replaced credential (%s)', async replace => {
     const profile = await mkdtemp(path.join(tmpdir(), 'codex-reset-profile-'));
     const authFile = path.join(profile, 'auth.json');
@@ -250,6 +245,7 @@ describe('official Codex profiles', () => {
       else await expect(read).resolves.toMatchObject({
         identity: { email: profile + '@example.test', accountId: 'fixture-account' },
       });
+      expect(h.spawn.mock.calls[0][1]).toEqual([...accountArgs, ...localCatalogArgs]);
       expect(children).toHaveLength(1);
       const requests = children[0].stdin.write.mock.calls.map(([line]) => JSON.parse(line).method);
       expect(requests).toEqual(replace
@@ -261,8 +257,61 @@ describe('official Codex profiles', () => {
     }
   });
 
-  // #10110 review, unit: legacy auth has no plan. Keep the plan returned by the
-  // selected profile's quota RPC; the old test fixtures only read account/read.
+  it('skips plugin catalogs for an identity-only probe of the selected Codex profile', async () => {
+    await expect(readNativeAccount('openai', '/fixture/second')).resolves.toMatchObject({
+      authenticated: true, identity: '/fixture/second@example.test', plan: 'plus', planType: 'plus',
+    });
+    expect(h.spawn).toHaveBeenCalledExactlyOnceWith(
+      h.binary, [...accountArgs, ...localCatalogArgs],
+      expect.objectContaining({ env: { PATH: '/fixture/bin', CODEX_HOME: '/fixture/second' } }),
+    );
+    expect(children[0].stdin.write.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+      expect.objectContaining({ id: 1, method: 'initialize' }),
+      { method: 'initialized', params: {} },
+      { id: 2, method: 'account/read', params: { refreshToken: false } },
+    ]);
+    expect(children[0].kill).toHaveBeenCalledOnce();
+  });
+
+  it('uses the app directory for the account catalog and recovers when preparation failed', async () => {
+    const warn = vi.spyOn(desktopMakerLogger, 'warn').mockImplementation(() => {});
+    const info = vi.spyOn(desktopMakerLogger, 'info').mockImplementation(() => {});
+    try {
+      const unavailable = new Error('private catalog path must not escape');
+      h.catalog.mockRejectedValueOnce(unavailable).mockRejectedValueOnce(unavailable);
+      for (let i = 0; i < 3; i++) {
+        await expect(readNativeAccount('openai', '/fixture/second')).resolves.toMatchObject({ authenticated: true });
+      }
+      expect(h.catalog).toHaveBeenCalledTimes(3);
+      expect(h.catalog).toHaveBeenCalledWith(getUserDataDir());
+      expect(h.spawn.mock.calls.map(([, args]) => args)).toEqual([accountArgs, accountArgs, [...accountArgs, ...localCatalogArgs]]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(info).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify([warn.mock.calls, info.mock.calls])).not.toContain(unavailable.message);
+    } finally {
+      warn.mockRestore();
+      info.mockRestore();
+    }
+  });
+
+  it('does not pin a catalog while refreshing credentials', async () => {
+    await codexAccountRpc('/fixture/second', 'account/read', { refreshToken: true });
+    expect(h.catalog).not.toHaveBeenCalled();
+    expect(h.spawn.mock.calls[0][1]).toEqual(['app-server']);
+  });
+
+  it('keeps ordinary startup when account/read omits the refresh policy', async () => {
+    await codexAccountRpc('/fixture/second', 'account/read', {});
+    expect(h.spawn.mock.calls[0][1]).toEqual(['app-server']);
+  });
+
+  it('returns the model list with the ordinary app-server startup', async () => {
+    h.accountResult = { data: [{ id: 'fixture-model' }], nextCursor: null };
+    await expect(codexAccountRpc('/fixture/second', 'model/list', {})).resolves.toEqual(h.accountResult);
+    expect(h.catalog).not.toHaveBeenCalled();
+    expect(h.spawn.mock.calls[0][1]).toEqual(['app-server']);
+  });
+
   it('preserves the selected profile plan alongside its sanitized Codex quota', async () => {
     h.accountResult = { rateLimits: { planType: 'pro', primary: {
       usedPercent: 20, windowDurationMins: 300, resetsAt: Date.now() / 1000 + 3600,
@@ -270,10 +319,28 @@ describe('official Codex profiles', () => {
     expect(await readNativeAccountUsage('openai', '/fixture/legacy')).toMatchObject({
       codexPlan: 'pro', codexUsage: { appServerBuckets: { __default__: { primary: { usedPercent: 20 } } } },
     });
+    expect(h.spawn.mock.calls[0][1]).toEqual([...accountArgs, ...localCatalogArgs]);
     expect(h.spawn.mock.calls[0][2].env.CODEX_HOME).toBe('/fixture/legacy');
   });
-  // Upgrade 2026-11-11, standard: a revoked imported login cannot be resurrected
-  // by reading its still-present token file; successful reads keep the old native profile.
+
+  it('keeps only the expiry times of available expiring Codex reset cards', async () => {
+    const card = (id: string, status: string, expiresAt: number | null) => ({
+      id, resetType: 'codexRateLimits', status, grantedAt: 1_795_000_000, expiresAt, title: null, description: null,
+    });
+    h.accountResult = {
+      rateLimits: { planType: 'pro', primary: { usedPercent: 54, windowDurationMins: 10080, resetsAt: Date.now() / 1000 + 86400 } },
+      rateLimitResetCredits: { availableCount: 3, credits: [
+        card('card-late', 'available', 1_798_276_455),
+        card('card-redeemed', 'redeemed', 1_797_000_000),
+        card('card-soon', 'available', 1_797_121_320),
+        card('card-forever', 'available', null),
+      ] },
+    };
+    const usage = await readNativeAccountUsage('openai', '/fixture/second');
+    expect(usage).toMatchObject({ codexResetCreditExpiries: [1_797_121_320_000, 1_798_276_455_000] });
+    expect(JSON.stringify(usage)).not.toContain('card-');
+  });
+
   it('honors the old connection revocation before reading its native account', async () => {
     expect(await readLegacyCodexProviderAccount('openai-old', '/fixture/imported')).toMatchObject({ authenticated: false, errorReason: 'oauth_expired' });
     expect(h.spawn).not.toHaveBeenCalled();
@@ -282,11 +349,6 @@ describe('official Codex profiles', () => {
     expect(h.spawn.mock.calls[0][2].env.CODEX_HOME).toBe('/fixture/imported');
   });
 
-  // 2026-11-18 personal restart, unit: an interrupted task's automatic resume failed with
-  // "requires login" because the account was read before custom providers reached the catalog.
-  // Entry: readLegacyCodexProviderAccount, whose rejection the pool caches for seconds as
-  // unavailable (runtime.test "re-reads a failed account snapshot"); a returned signed-out state
-  // is cached for 30 s as LOGIN_REQUIRED. Minimal input: catalog lookup reports provider_unavailable.
   it('reports a connection missing from the catalog as a failed read, not a signed-out account', async () => {
     h.oldReason = 'provider_unavailable';
     await expect(readLegacyCodexProviderAccount('openai-old', '/fixture/imported')).rejects.toThrow('not loaded');
@@ -303,8 +365,6 @@ describe('official Codex profiles', () => {
     await expect(loginLegacyCodexProviderAccount('openai-old', controller.signal)).rejects.toThrow('login_cancelled');
     expect(h.oldCancel).toHaveBeenCalledWith('openai-old');
   });
-  // #9517, unit: the real account reader must distinguish provider-managed
-  // authentication from a signed-out ChatGPT account; older tests only returned ChatGPT.
   it.each([
     { account: null, requiresOpenaiAuth: false, reason: 'codex_provider_managed_auth' },
     { account: null, requiresOpenaiAuth: true, reason: undefined },
@@ -323,6 +383,16 @@ describe('official Codex profiles', () => {
       .rejects.toThrow('codex_provider_managed_auth');
   });
 
+  it('distinguishes an unavailable component from an unconfirmed ChatGPT login', async () => {
+    const login = () => loginNativeAccount('openai', '/fixture/second', new AbortController().signal);
+    h.binary = null;
+    await expect(login()).rejects.toThrow('codex_binary_missing');
+    expect(h.spawn).not.toHaveBeenCalled();
+    h.binary = '/fixture/codex';
+    h.accountResult = { account: null, requiresOpenaiAuth: true };
+    await expect(login()).rejects.toThrow('not_a_subscription');
+  });
+
   it('expires a selected-profile dispatch proof when that profile is replaced or removed', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-subscription-proof-'));
     const authPath = path.join(dir, 'auth.json');
@@ -338,6 +408,7 @@ describe('official Codex profiles', () => {
         readNativeCodexTokens(dir, true),
       ]);
       expect(h.spawn).toHaveBeenCalledTimes(1);
+      expect(h.spawn.mock.calls[0][1]).toEqual(['app-server']);
       expect(concurrent.accessToken).toBe(first.accessToken);
       expect(first.chatgptAccountId).toBe('fixture-account-a');
       expect(first.canDispatch()).toBe(true);
@@ -386,16 +457,46 @@ describe('official Codex profiles', () => {
     ]);
     expect(children.every((c) => c.kill.mock.calls.length === 1)).toBe(true);
   });
+  it('classifies API-key account replies without interrupting sign-in preflight', async () => {
+    h.accountResult = { account: { type: 'apiKey' }, requiresOpenaiAuth: true };
+    await expect(readNativeAccount('openai', '/fixture/second')).resolves.toMatchObject({
+      authenticated: false, errorReason: 'codex_auth_mode_apikey',
+    });
+    await expect(loginNativeAccount('openai', '/fixture/second', new AbortController().signal))
+      .rejects.toThrow('codex_auth_mode_apikey');
+  });
+
+  it('classifies failed login stderr without exposing credentials or paths', async () => {
+    const warn = vi.spyOn(desktopMakerLogger, 'warn').mockImplementation(() => {});
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    h.hold = true;
+    h.spawn.mockImplementationOnce((binary, args, options) => {
+      const child = baseSpawn(binary, args, options);
+      queueMicrotask(() => {
+        child.stderr.emit('data', Buffer.from('Error loading con'));
+        child.stderr.emit('data', Buffer.from('fig.toml: /fixture/secret-path fixture-secret-key'));
+        child.emit('close', 1);
+      });
+      return child;
+    });
+    try {
+      await expect(loginNativeAccount('openai', '/fixture/second', new AbortController().signal))
+        .rejects.toThrow('codex_config_invalid');
+      expect(warn.mock.calls).toContainEqual(['Codex subscription account operation failed',
+        { reason: 'codex_config_invalid' }]);
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/secret-path|secret-key/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('never returns CLI response details in errors and closes failed control processes', async () => {
     h.error = true;
     await expect(codexAccountRpc('/fixture/second', 'account/read', {})).rejects.toThrow(
-      'Codex account request failed',
+      'codex_rpc_error',
     );
     expect(children[0].kill).toHaveBeenCalledTimes(1);
   });
-  // 2026-11-18 user report, unit: Codex answered `workspace routing discovery timed out` because
-  // chatgpt.com resolved to a wrong address. It surfaced as a generic failure, so a valid login
-  // looked lost. The earlier case only covers a non-network error. Classify, never forward text.
   it.each([
     { message: 'workspace routing discovery timed out', unreachable: true },
     { message: 'error sending request for url (https://chatgpt.com/backend-api/x)', unreachable: true },
@@ -405,18 +506,16 @@ describe('official Codex profiles', () => {
     h.errorMessage = message;
     const error = await codexAccountRpc('/fixture/second', 'account/read', {}).catch((e: unknown) => e);
     expect(isAccountServiceUnreachable(error)).toBe(unreachable);
-    expect((error as Error).message).toBe('Codex account request failed');
+    expect((error as Error).message).toBe(unreachable ? 'Codex account request failed' : 'codex_rpc_error');
   });
 
-  // Same report: the browser login finished, then its confirming read hit the network failure and
-  // the whole sign-in was reported as failed. The caller re-reads and shows the account as unknown.
   it('does not fail a finished browser login when only the confirming read is unreachable', async () => {
     h.error = true;
     h.errorMessage = 'workspace routing discovery timed out';
     await expect(loginNativeAccount('openai', '/fixture/second', new AbortController().signal)).resolves.toBeUndefined();
     h.errorMessage = 'fixture-secret-must-not-leak';
     await expect(loginNativeAccount('openai', '/fixture/second', new AbortController().signal))
-      .rejects.toThrow('Codex account request failed');
+      .rejects.toThrow('codex_rpc_error');
   });
 
   it('bounds a stalled CLI read and cancels a browser login without querying another profile', async () => {
@@ -435,5 +534,116 @@ describe('official Codex profiles', () => {
     await login;
     expect(h.spawn.mock.calls.map((c) => c[1])).toEqual([['app-server'], ['login']]);
     expect(children.every((c) => c.kill.mock.calls.length === 1)).toBe(true);
+  });
+
+  it('retries a read-only quota RPC once on unexpected app-server close and succeeds on attempt 2', async () => {
+    vi.useFakeTimers();
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    let spawns = 0;
+    h.spawn.mockImplementation((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      if (++spawns === 1) {
+        child.stdin.write.mockImplementationOnce(() => {
+          queueMicrotask(() => child.emit('close', 1, null));
+        });
+      }
+      return child;
+    });
+    const pending = codexAccountRpc('/fixture/second', 'account/rateLimits/read', {});
+    await vi.advanceTimersByTimeAsync(150);
+    await expect(pending).resolves.toMatchObject({
+      account: { email: '/fixture/second@example.test' },
+    });
+    expect(h.catalog).toHaveBeenCalledTimes(1);
+    expect(h.spawn.mock.calls.map(([, args]) => args)).toEqual([[...accountArgs, ...localCatalogArgs], accountArgs]);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(children.every((c) => c.kill.mock.calls.length === 1)).toBe(true);
+  });
+
+  it('aborts read-only retry without spawning a second process if credential proof flips during backoff', async () => {
+    vi.useFakeTimers();
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    let allowed = true;
+    h.spawn.mockImplementationOnce((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      child.stdin.write.mockImplementationOnce(() => {
+        queueMicrotask(() => child.emit('close', 1, null));
+      });
+      return child;
+    });
+    const pending = expect(
+      codexAccountRpc('/fixture/second', 'account/rateLimits/read', {}, () => allowed),
+    ).rejects.toThrow('Codex account changed before dispatch');
+    await Promise.resolve();
+    allowed = false;
+    await vi.advanceTimersByTimeAsync(150);
+    await pending;
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['', 'codex_cli_exited'],
+    ['Error loading config.toml: /fixture/private-config', 'codex_config_invalid'],
+  ])('classifies unexpected app-server closes as %s → %s', async (stderr, reason) => {
+    vi.useFakeTimers();
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementation((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      const write = child.stdin.write.getMockImplementation()!;
+      child.stdin.write.mockImplementation((line: string) => {
+        if (JSON.parse(line).method !== 'account/read') return write(line);
+        queueMicrotask(() => {
+          child.stderr.emit('data', Buffer.from(stderr));
+          child.emit('close', 1, null);
+        });
+      });
+      return child;
+    });
+    const pending = readNativeAccount('openai', '/fixture/second').catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(children.every((child) => child.kill.mock.calls.length === 1)).toBe(true);
+    const error = await pending;
+    expect(error).toBeInstanceOf(CodexAccountReadClosedError);
+    expect(error).toMatchObject({ message: reason });
+  });
+
+  it('rejects with connection closed after both read-only attempts close unexpectedly', async () => {
+    vi.useFakeTimers();
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementation((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      child.stdin.write.mockImplementationOnce(() => {
+        queueMicrotask(() => child.emit('close', 1, null));
+      });
+      return child;
+    });
+    const pending = expect(
+      codexAccountRpc('/fixture/second', 'account/rateLimits/read', {}),
+    ).rejects.toThrow('codex_cli_exited');
+    await vi.advanceTimersByTimeAsync(150);
+    await pending;
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(children.every((c) => c.kill.mock.calls.length === 1)).toBe(true);
+  });
+
+  it.each([
+    ['account/rateLimitResetCredit/consume', { idempotencyKey: 'key' }],
+    ['account/read', { refreshToken: true }],
+  ])('never retries mutating RPC %s on unexpected app-server close', async (method, params) => {
+    vi.useFakeTimers();
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementationOnce((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      child.stdin.write.mockImplementationOnce(() => {
+        queueMicrotask(() => child.emit('close', 1, null));
+      });
+      return child;
+    });
+    const pending = expect(codexAccountRpc('/fixture/second', method, params))
+      .rejects.toThrow('codex_cli_exited');
+    await vi.advanceTimersByTimeAsync(500);
+    await pending;
+    expect(h.spawn).toHaveBeenCalledTimes(1);
   });
 });

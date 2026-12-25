@@ -1,3 +1,4 @@
+import { withDesktopSubscriptionWriter } from './quotaWriterCore.js';
 import { randomUUID } from 'node:crypto';
 import { opendir, realpath, stat } from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
@@ -9,12 +10,9 @@ import { readExistingLogin } from './nativeCli.js';
 import { loginDirectoryKey, loginIdentityKey, readPool } from './store.js';
 import { alreadyUsesLogin, attachExternalLogin, offerSystemLogin, runSubscriptionAccountCommand } from './runtime.js';
 
-// Only the execution host can mint a selection. Never accept a directory from an attach request.
 const reviews = new Map<string, { owner: string; provider: SubscriptionProvider; login: LinkedLogin; until: number }>();
 const cliHome = (provider: SubscriptionProvider) => provider === 'anthropic' ? '.claude' : '.codex';
 
-/** The native/default profile has its own explicit binding; Cindy-managed homes belong to
- * their original owner. Resolve links before classifying a user-selected external profile. */
 async function externalDirectory(input: string) {
   if (!path.isAbsolute(input)) throw new Error('Invalid profile');
   const directory = await realpath(input);
@@ -75,7 +73,6 @@ export function existingLoginSession(provider: SubscriptionProvider) {
           if (!seen.has(key)) candidates.push(review(result));
           seen.add(key);
         }
-        // Bound CLI launches for one settings visit. Other locations remain selectable.
         if (++probes >= 12) break;
       }
       assertCurrent();
@@ -86,7 +83,8 @@ export function existingLoginSession(provider: SubscriptionProvider) {
       if (!result) throw new Error('No verified subscription');
       return [{ ...review(result), connected: alreadyUsesLogin(provider, result.login) }];
     },
-    async attach(receipt: string) {
+    attach: (receipt: string) => withDesktopSubscriptionWriter(async () => {
+      assertCurrent();
       const reviewed = reviews.get(receipt);
       if (!reviewed || reviewed.provider !== provider || reviewed.owner !== owner || reviewed.until <= Date.now())
         throw new Error('Invalid review');
@@ -102,7 +100,7 @@ export function existingLoginSession(provider: SubscriptionProvider) {
         await attachExternalLogin(provider, result.login, assertCurrent);
       }
       assertCurrent();
-    },
+    }),
   };
 
   function review(result: NonNullable<Awaited<ReturnType<typeof inspect>>>): ExistingLogin {

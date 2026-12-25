@@ -1,0 +1,339 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { eq } from 'drizzle-orm';
+import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { botProfiles, botProfileVersions, botSessionLinks, botRuntimeSnapshots, messages, sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
+import { botProfileDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.ts';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createHostBotDirectory } from '../agent/bot-directory.ts';
+import { hasProviderDependentAutoRoute } from '../agent/bot-model-projection.ts';
+import { holdError } from '../agent/profile-hold.ts';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createHostServer } from '../server.mjs';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createHostIpcBindings } from './index.ts';
+
+const OWNER = 'bot-roster-owner';
+const LIST = 'local-db:bots:list';
+const SCOPES = 'local-db:bots:workbench:follow-scopes';
+const READ = 'local-db:bots:read-state:get';
+const UPDATE = 'local-db:bots:read-state:update';
+const INSTANCE = 'bot-profiles-fixture';
+const TOKEN = 'local-fixture';
+const ROUTE = { harness: 'claude', model: 'fixture-model', providerId: null, effort: '', fastMode: false };
+const log = { info() {}, debug() {}, warn() {}, error() {} };
+
+async function fixture(t) {
+  t = lifoCleanup(t);
+  const profileDir = fs.mkdtempSync(path.join(tmpdir(), 'cindy-bot-profiles-'));
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
+  delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
+  t.after(() => { if (sharedProfile !== undefined) process.env.XDT_OFFICIAL_SHARED_PROFILE = sharedProfile; });
+  configureUserDataDir(profileDir);
+  configureAppDataDir(profileDir);
+  configureHostOwner({ userDataDir: profileDir, ownerId: OWNER });
+  t.after(() => configureHostOwner({ userDataDir: profileDir, ownerId: null }));
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({ userDataDir: profileDir, ownerId: OWNER,
+    isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  const client = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => opened.db.close() });
+  setCurrentDbClient(client, OWNER);
+  t.after(async () => { clearCurrentDbClient(client); await client.dispose(); });
+  const ownerRoot = ownerScopedUserDataPath();
+  let held = false;
+  let holdGeneration = 0;
+  let modelProjection = async () => [ROUTE];
+  let providerViews = async () => [];
+  const changes = [];
+  const createDirectory = () => createHostBotDirectory({
+    profileDir, canProvision: () => !held, holdGeneration: () => holdGeneration,
+    isTurnRunning: () => true,
+    readProviderViews: () => providerViews(),
+    modelProjection: (config, options) => modelProjection(config, options),
+    readEffectiveBotModelChain: async () => { throw new Error('Expected read-only model projection'); },
+    validateTaskModel: async () => false, closeSession: async () => {},
+    onProjectAliasesChanged() {}, onChanged: id => changes.push(id), log,
+  });
+  const botDirectory = createDirectory();
+  const assertWritable = () => { if (held) throw holdError('desktop-handover'); };
+  const events = [], replies = [];
+  const getAuthState = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
+  const ipcRoute = createHostIpcRoute({
+    instanceId: INSTANCE, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
+    log: event => events.push(event),
+    bindings: createHostIpcBindings({
+      botDirectory, assertWritable, isOwnerBoundaryPending: () => false,
+      capturePushStamp: getActiveDataOwnerPushStamp, profileHoldGeneration: () => holdGeneration,
+      isOwnerCurrent(stamp) {
+        const active = getActiveDataOwnerPushStamp();
+        return stamp.dataOwnerId === active.dataOwnerId && stamp.ownerGeneration === active.ownerGeneration;
+      },
+      broadcastBotReadStateChanged() {},
+      skillhub: { getMaker: () => null },
+    }, testAssemblyContext({ profileDir, assertWritable })),
+  });
+  const server = createHostServer({ token: TOKEN, instanceId: INSTANCE, getAuthState,
+    ipcRoute, probe: () => ({ runtime: { state: 'ready' } }), isOwnerReady: () => true });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  const proxy = createHostIpcProxy({
+    baseUrl: `http://127.0.0.1:${server.address().port}`, token: TOKEN, instanceId: INSTANCE,
+    readOwner: getAuthState, applyAuthState() {},
+    async fetch(input, options) {
+      const response = await fetch(input, options);
+      if (String(input).includes('/api/ipc/')) replies.push({ status: response.status, body: await response.clone().json() });
+      return response;
+    },
+  });
+  function profileFacts() {
+    const files = fs.existsSync(profileDir) ? fs.readdirSync(profileDir, { recursive: true }).sort() : [];
+    return {
+      files: files.map(file => {
+        const absolute = path.join(profileDir, file);
+        const stat = fs.statSync(absolute);
+        return stat.isFile() ? [file, stat.mtimeMs, createHash('sha256').update(fs.readFileSync(absolute)).digest('hex')] : [file];
+      }),
+      writes: opened.db.prepare('SELECT total_changes() count').get().count,
+    };
+  }
+  return {
+    ownerRoot, profileDir, botDirectory, createDirectory, sqlite: opened.db, db: client.drizzle, changes, replies, profileFacts,
+    hold(value) { held = value; holdGeneration++; },
+    useModelProjection(fn) { modelProjection = fn; },
+    useProviderViews(fn) { providerViews = fn; },
+    changeOwner() {
+      configureHostOwner({ userDataDir: profileDir, ownerId: 'next-bot-roster-owner' });
+      setCurrentDbClient(client, 'next-bot-roster-owner');
+    },
+    invoke: (channel, ...args) => proxy.invoke(findHostIpcEntry(channel), args),
+    assertShape: () => assert.deepEqual(events.filter(event => event.outcome === 'result_mismatch'), []),
+  };
+}
+
+const addProfile = (h, id, fields = {}) => h.db.insert(botProfiles).values({
+  id, displayName: id, createdAt: 1, updatedAt: 2, ...fields,
+}).run();
+const addTask = (h, id, source = 'bot') => h.db.insert(sessions).values({
+  id, source, title: id, createdAt: 1, updatedAt: 2,
+}).run();
+const writeScope = (h, botId, tasks) => {
+  const dir = botProfileDir(h.ownerRoot, botId);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'task-responsibility.v1.json'), JSON.stringify({ version: 1, tasks }));
+};
+const responsibility = (responsible = true) => ({ responsible, created: true, updatedAt: '2026-01-02T00:00:00Z' });
+
+import { createHostProviderConfig, isProviderProjectionBoundaryError } from '../agent/provider-config.ts';
+import { createCredentialStore } from '../credentials/store.mjs';
+import { getBaseOfficialCatalog, setActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.ts';
+import { createCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
+import { createBotModelChainStore } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.ts';
+import { readExplicitBotModelChain } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.ts';
+
+const diffFiles = (a,b) => {
+  const x = new Map(a.files.map(r=>[r[0],JSON.stringify(r)]));
+  const y = new Map(b.files.map(r=>[r[0],JSON.stringify(r)]));
+  return [...new Set([...x.keys(),...y.keys()])].filter(p => x.get(p)!==y.get(p));
+};
+import { isNativeProviderAuthBound } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
+import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.ts';
+import { providerSecretStorageKey } from '../../../desktop/src/shared/providerSecrets.ts';
+import { publishClaudeCliLoginStatus } from '../../../desktop/src/main/maker-host/claude-native-cli-status.ts';
+import { hasClaudeNativeLoginReadOnly } from '../../../desktop/src/main/maker-host/claude-native-auth.ts';
+import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.ts';
+import fsp from 'node:fs/promises';
+
+for(const held of [true,false]) for(const scenario of ['backup','corrupt-primary','revoked','decrypt-unavailable','linux-corrupt-ciphertext']) test('credential read '+scenario+' held='+held,async t=>{
+  const h=await fixture(t);
+  await addProfile(h,'explicit-route');
+  await h.db.insert(botProfileVersions).values({id:'version',botId:'explicit-route',version:1,identitySource:'test',createdAt:1,capabilitiesJson:JSON.stringify({ modelChainOverride:[{harness:'pi',model:'fixed-model',providerId:'xd',effort:'',fastMode:false}] })}).run();
+  const marker=path.join(h.profileDir,'native-provider-auth.json');
+  const providers=['anthropic','openai','xai'];
+  const binding=Object.fromEntries(providers.map(id=>[id,OWNER]));
+  if(scenario==='revoked')binding.revoked=Object.fromEntries(providers.map(id=>[id,true]));
+  fs.writeFileSync(marker+'.bak',JSON.stringify(binding));
+  if(scenario==='corrupt-primary')fs.writeFileSync(marker,'{');
+  const ops=[];
+  const credentials=scenario==='linux-corrupt-ciphertext' ? await createCredentialStore({userDataDir:h.profileDir,platform:'linux',keyPromise:Promise.resolve(Buffer.alloc(16,7))}) : await createCredentialStore({userDataDir:h.profileDir,platform:'darwin',electronBinary:'/fixture/no-process',run:(_bin,_args,options)=>{
+    const op=JSON.parse(options.input).operation; ops.push(op);
+    assert.equal(op,'decrypt');
+    if(scenario==='decrypt-unavailable')return {status:1,stdout:''};
+    return {status:0,stdout:JSON.stringify({value:JSON.stringify({access_token:'synthetic-do-not-use'})})};
+  }});
+  const dir=path.join(h.profileDir,'safe-storage');
+  fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(path.join(dir,'owner_'+dataOwnerStorageKey(OWNER)+'_'+providerSecretStorageKey('xai')+'.enc'),'synthetic');
+  publishClaudeCliLoginStatus({ loggedIn:true });
+  const config=createHostProviderConfig({profileDir:h.profileDir,ownerId:OWNER,credentials,isProfileHeld:()=>held,openExternal:async()=>assert.fail()});
+  const store=createBotModelChainStore({legacyUserDataDir:()=>h.profileDir,readProviders:()=>assert.fail(),availableAgents:()=>new Set(['cc','codex','pi']),modelVisibilityOverride:()=>undefined,log});
+  h.useModelProjection(async modelConfig=>{
+    const explicit=readExplicitBotModelChain(modelConfig);
+    if(explicit!==null)return explicit;
+    const views=await config.publicViewsReadOnly(false);
+    return store.readEffectiveBotModelChain(modelConfig,{providers:views});
+  });
+  try {
+    h.hold(held);
+    await h.invoke(SCOPES);
+    const before=h.profileFacts();
+    const bound=providers.map(id=>isNativeProviderAuthBound(id, { repair: false }));
+    const expected=scenario!=='corrupt-primary' && scenario!=='revoked';
+    assert.deepEqual(bound,providers.map(()=>expected));assert.equal(hasClaudeNativeLoginReadOnly(),expected);
+    let returned;
+    try {returned=await h.invoke(LIST);} catch {}
+    const after=h.profileFacts();
+    const reply=h.replies.at(-1);
+    console.log(JSON.stringify({scenario,held,http:reply.status,wire:reply.body.error?.code,bound,credentialHelperOps:ops,delta:diffFiles(before,after),sqlWrites:after.writes-before.writes,rows:returned?.length??null}));
+    assert.deepEqual(after,before);
+    assert.deepEqual(ops,[]);
+    assert.equal(reply.status,200); assert.equal(returned.length,1);
+  } finally {await config.close();}
+});
+
+for (const xaiNative of [false, true]) test(`default model isolates a broken xAI connection (native subscription: ${xaiNative})`, async t => {
+  const h = await fixture(t);
+  if (xaiNative) {
+    const catalog = getBaseOfficialCatalog();
+    setActiveCatalog({ ...catalog, providers: catalog.providers.map(provider => provider.id === 'xai'
+      ? { ...provider, auth: { ...provider.auth, native: 'xai' } }
+      : provider) });
+    t.after(() => setActiveCatalog(catalog));
+  }
+  await addProfile(h, 'default-route');
+  await h.db.insert(botProfileVersions).values({ id: 'default-version', botId: 'default-route', version: 1,
+    identitySource: 'test', createdAt: 1, capabilitiesJson: JSON.stringify({}) }).run();
+  const marker = path.join(h.profileDir, 'native-provider-auth.json');
+  fs.writeFileSync(`${marker}.bak`, JSON.stringify({ anthropic: OWNER, openai: OWNER, xai: OWNER }));
+  const ops = [];
+  const credentials = await createCredentialStore({ userDataDir: h.profileDir, platform: 'darwin', electronBinary: '/fixture/no-process',
+    run: (_bin, _args, options) => { ops.push(JSON.parse(options.input).operation); return { status: 1, stdout: '' }; } });
+  const safe = path.join(h.profileDir, 'safe-storage'); fs.mkdirSync(safe, { recursive: true });
+  fs.writeFileSync(path.join(safe, `owner_${dataOwnerStorageKey(OWNER)}_${providerSecretStorageKey('xai')}.enc`), 'synthetic');
+  publishClaudeCliLoginStatus({ loggedIn: true });
+  const config = createHostProviderConfig({ profileDir: h.profileDir, ownerId: OWNER, credentials,
+    isProfileHeld: () => false, openExternal: async () => assert.fail() });
+  const store = createBotModelChainStore({ legacyUserDataDir: () => h.profileDir,
+    readProviders: () => assert.fail(), availableAgents: () => new Set(['cc', 'codex', 'pi']),
+    modelVisibilityOverride: () => undefined, log });
+  h.useModelProjection(async modelConfig => {
+    const views = await config.publicViewsReadOnly(false);
+    return store.readEffectiveBotModelChain(modelConfig, { providers: views });
+  });
+  try {
+    await h.invoke(SCOPES);
+    const before = h.profileFacts();
+    const [row] = await h.invoke(LIST);
+    const reply = h.replies.at(-1);
+    assert.equal(reply.status, 200);
+    assert.equal(row.id, 'default-route');
+    assert.ok(row.capabilities.model);
+    assert.deepEqual(h.profileFacts(), before);
+    assert.deepEqual(ops, xaiNative ? ['decrypt', 'decrypt'] : ['decrypt']);
+  } finally { await config.close(); }
+});
+
+test('default roster projection shares one lazy provider snapshot per list request', async t => {
+  const h = await fixture(t);
+  let providerReads = 0;
+  let providerReadStarted;
+  const providerReadStartedPromise = new Promise(resolve => { providerReadStarted = resolve; });
+  let releaseProviderRead;
+  const providerRead = new Promise(resolve => { releaseProviderRead = resolve; });
+  h.useProviderViews(async () => {
+    providerReads++;
+    providerReadStarted();
+    await providerRead;
+    return [];
+  });
+  h.useModelProjection(async (_config, { readProviders }) => {
+    await readProviders();
+    return [ROUTE];
+  });
+  for (let i = 0; i < 8; i++) {
+    const id = `default-${i}`;
+    await addProfile(h, id);
+    await h.db.insert(botProfileVersions).values({ id: `version-${i}`, botId: id, version: 1,
+      identitySource: 'test', createdAt: 1, capabilitiesJson: JSON.stringify({}) }).run();
+  }
+  const pending = h.invoke(LIST);
+  await providerReadStartedPromise;
+  releaseProviderRead();
+  const rows = await pending;
+  assert.equal(rows.length, 8);
+  assert.equal(providerReads, 1);
+});
+
+test('explicit Cindy Auto routes still follow the provider source migration', async t => {
+  const h = await fixture(t);
+  const provider = (id, source, models) => ({ id, name: id, source, connected: true, agents: ['pi'],
+    auth: { method: 'managed' }, access: { kind: 'managed' },
+    routing: { pi: { upstream: 'https://example.invalid', authStrategy: 'api-key-header' } },
+    models: { pi: models.map(model => ({ id: model, name: model, contextWindow: 200_000, efforts: [], defaultEffort: null })) } });
+  const providers = [provider('xd', 'builtin', ['auto', 'auto/group-1']), provider('org-pool', 'organization', ['pool-model'])];
+  const store = createBotModelChainStore({ legacyUserDataDir: () => h.profileDir, readProviders: async () => providers,
+    availableAgents: () => new Set(['cc', 'codex', 'pi']), modelVisibilityOverride: () => undefined, log });
+  h.useProviderViews(async () => providers);
+  h.useModelProjection(async (config, { readProviders }) => store.readEffectiveBotModelChain(config, { providers: await readProviders() }));
+  await addProfile(h, 'auto-route');
+  await h.db.insert(botProfileVersions).values({ id: 'auto-version', botId: 'auto-route', version: 1,
+    identitySource: 'test', createdAt: 1, capabilitiesJson: JSON.stringify({ modelChainOverride: [{ harness: 'pi', model: 'auto/group-1', providerId: 'org-pool', effort: '', fastMode: false }] }) }).run();
+  const [row] = await h.invoke(LIST);
+  assert.equal(hasProviderDependentAutoRoute([{ harness: 'pi', model: 'auto/group-1', providerId: 'org-pool', effort: '', fastMode: false }]), true);
+  assert.equal(row.capabilities.modelChain[0].providerId, 'xd');
+});
+
+for (const [label, failure, status] of [
+  ['abort', Object.assign(new Error('aborted'), { name: 'AbortError' }), 500],
+  ['hold', holdError('desktop-handover'), 409],
+]) test(`provider projection preserves ${label} boundary errors`, async t => {
+  const h = await fixture(t);
+  await addProfile(h, `boundary-${label}`);
+  await h.db.insert(botProfileVersions).values({ id: `boundary-version-${label}`, botId: `boundary-${label}`, version: 1,
+    identitySource: 'test', createdAt: 1, capabilitiesJson: JSON.stringify({}) }).run();
+  h.useProviderViews(async () => { throw failure; });
+  h.useModelProjection(async (_config, { readProviders }) => { await readProviders(); return [ROUTE]; });
+  assert.equal(isProviderProjectionBoundaryError(failure), true);
+  await assert.rejects(h.invoke(LIST));
+  assert.equal(h.replies.at(-1).status, status);
+});
+
+for (const boundary of ['hold-resume','switch','control']) test('receipt lock wait '+boundary,async t=>{
+  const h=await fixture(t); await addProfile(h,'existing');
+  const file=path.join(h.ownerRoot,'bots','.initial-companion');
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  let releaseWait;
+  const blocked=new Promise(resolve=>{releaseWait=resolve;});
+  const open=fsp.open.bind(fsp);
+  t.mock.method(fsp,'open',async function(name,...args){
+    try{return await open(name,...args);}catch(err){
+      if(name===file+'.lock' && args[0]==='wx' && err.code==='EEXIST') releaseWait();
+      throw err;
+    }
+  });
+  let work;
+  await withCrossProcessLock(file+'.lock',{label:'fixture'},async lock=>{
+    assert.ok(lock.held);work=h.botDirectory.prepareDefault();
+    await blocked;
+    if(boundary==='switch')h.changeOwner();
+    if(boundary==='hold-resume'){h.hold(true);h.hold(false);}
+  });
+  await work;
+  console.log(JSON.stringify({boundary,oldOwnerReceipt:fs.existsSync(file)}));
+  assert.equal(fs.existsSync(file),boundary==='control');
+});

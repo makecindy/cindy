@@ -1,10 +1,3 @@
-/**
- * Voice input for the mobile question card's free-text answer.
- *
- * The composer owns the full press-and-hold path. This hook starts the same
- * dictation session against the answer string, and only loads the native audio
- * modules when the user actually taps the microphone.
- */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { i18n } from '@/i18n';
@@ -30,7 +23,6 @@ export function useAskCardVoice(input: {
   busy: boolean;
   stopping: boolean;
   error: string | null;
-  /** The voiceprint filter just muted someone else's speech. */
   speakerFiltered: boolean;
   canRetry: boolean;
   toggle: () => void;
@@ -69,8 +61,6 @@ export function useAskCardVoice(input: {
     const ready = runReadyRef.current;
     setStopping(true);
     const finishing = (async () => {
-      // The handle is published after module/permission/speaker-filter setup,
-      // before the service handshake. A submit during setup must not be lost.
       const run = runRef.current ?? await ready?.promise;
       if (!run || abort?.signal.aborted) return false;
       await run.stop();
@@ -93,8 +83,6 @@ export function useAskCardVoice(input: {
     return finishing;
   }, []);
 
-  // The card unmounts when the answer is submitted, skipped or the request
-  // disappears — the recording must not outlive it.
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -119,11 +107,8 @@ export function useAskCardVoice(input: {
   }, [input.deviceId]);
 
   const toggle = useCallback(() => {
-    // A session that is still closing must finish first; starting a new one
-    // now would race the microphone teardown.
     if (stoppingRef.current || retryingRef.current) return;
     if (startingRef.current && !runRef.current) {
-      // A second mic tap cancels setup; submit calls stop() directly and waits.
       startAbortRef.current?.abort();
       runReadyRef.current?.resolve(null);
       startingRef.current = false;
@@ -151,8 +136,6 @@ export function useAskCardVoice(input: {
     runReadyRef.current = ready;
     const abort = new AbortController();
     startAbortRef.current = abort;
-    // Opening permissions/dismissing the keyboard can move native selection.
-    // Dictation belongs to the caret the user had when they pressed the mic.
     const selection = { ...inputRef.current.getSelection() };
     void (async () => {
       try {
@@ -217,7 +200,6 @@ export function useAskCardVoice(input: {
         startingRef.current = false;
         runRef.current = null;
         setListening(false);
-        // Stopping during startup is a normal outcome, not a failure.
         if (!(error instanceof Error && error.name === 'AskCardVoiceCancelledError')) {
           setError(error instanceof Error ? error.message : String(error));
         }

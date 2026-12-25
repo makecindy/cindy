@@ -2,8 +2,9 @@ import { EventEmitter } from 'node:events';
 import {
   Menu,
   shell,
-  type BrowserWindow,
+  BrowserWindow,
   type ContextMenuParams,
+  type WebContents,
 } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,12 +13,14 @@ import {
   buildSelectionContextMenuTemplate,
   buildSelectionSearchUrl,
   frameSelectionSupportsAddToChat,
+  installGhostContextMenu,
   installSelectionContextMenu,
 } from '../selection-context-menu';
 import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../../shared/selectionContextMenu';
 
 vi.mock('electron', () => ({
   app: { getPreferredSystemLanguages: () => ['en-US'] },
+  BrowserWindow: { fromWebContents: vi.fn() },
   Menu: { buildFromTemplate: vi.fn() },
   shell: { openExternal: vi.fn(async () => undefined) },
 }));
@@ -150,9 +153,93 @@ function editableParams(
 
 const editableActions = () => ({ lookUp: vi.fn(), searchWeb: vi.fn() });
 
-// Feature #10646: template-only tests missed the Linux early return. Exercise
-// the installed context-menu listener with a selected message or empty editor
-// and inspect the native menu actually shown (unit tier, no real clipboard).
+describe('plugin guest context menu', () => {
+  afterEach(() => vi.clearAllMocks());
+
+  function setup() {
+    const host = { isDestroyed: vi.fn(() => false), paste: vi.fn(), copy: vi.fn() };
+    const win = { isDestroyed: () => false } as BrowserWindow;
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(win);
+    const popup = vi.fn();
+    const build = vi.fn((_template: Parameters<typeof Menu.buildFromTemplate>[0]) => ({ popup } as unknown as Menu));
+    vi.mocked(Menu.buildFromTemplate).mockImplementation(build);
+    const frame = { isDestroyed: vi.fn(() => false), detached: false };
+    const guest = Object.assign(new EventEmitter(), {
+      hostWebContents: host, isDestroyed: vi.fn(() => false), isFocused: vi.fn(() => true),
+      focusedFrame: frame, copy: vi.fn(), paste: vi.fn(), selectAll: vi.fn(),
+      pasteAndMatchStyle: vi.fn(), cut: vi.fn(), undo: vi.fn(), redo: vi.fn(),
+    });
+    const current = vi.fn(() => true);
+    installGhostContextMenu(host as unknown as WebContents, guest as unknown as WebContents, 'helper', current);
+    const emit = (params: Partial<ContextMenuParams>) => guest.emit('context-menu', {}, {
+      isEditable: false, frame, ...editableParams(), ...params,
+    });
+    const items = () => build.mock.lastCall![0];
+    const click = (label: string) => (items().find(item => item.label === label)!.click as () => void)();
+    return { host, win, frame, guest, current, emit, items, click, popup };
+  }
+
+  it('copies a selection only in its originating guest without host actions', () => {
+    const first = setup();
+    first.emit({ selectionText: 'selected' });
+    expect(first.popup).toHaveBeenCalledExactlyOnceWith({ window: first.win });
+    expect(first.items().map(item => item.label)).toEqual(['Copy', 'Select All']);
+    expect(first.items().every(item => !item.role)).toBe(true);
+    const second = setup();
+    second.emit({ isEditable: true });
+    first.click('Copy');
+    first.click('Select All');
+    expect(first.guest.copy).toHaveBeenCalledOnce();
+    expect(first.guest.selectAll).toHaveBeenCalledOnce();
+    expect(first.host.copy).not.toHaveBeenCalled();
+    expect(second.guest.copy).not.toHaveBeenCalled();
+  });
+
+  it('pastes without a selection and honors the editor flags', () => {
+    const menu = setup();
+    menu.emit({ isEditable: true, ...editableParams({ canCut: false, canCopy: false, canEditRichly: false }) });
+    expect(menu.items().map(item => item.label ?? item.type)).toEqual([
+      'Undo', 'Redo', 'separator', 'Cut', 'Copy', 'Paste', 'separator', 'Select All',
+    ]);
+    expect(menu.items().filter(item => item.enabled === false).map(item => item.label)).toEqual(['Cut', 'Copy']);
+    menu.click('Paste');
+    expect(menu.guest.paste).toHaveBeenCalledOnce();
+    expect(menu.host.paste).not.toHaveBeenCalled();
+    menu.emit({ isEditable: true, ...editableParams({ canPaste: false }, 'text') });
+    expect(menu.items().filter(item => item.enabled === false).map(item => item.label)).toEqual([
+      'Paste', 'Paste as Plain Text',
+    ]);
+    menu.click('Paste as Plain Text');
+    expect(menu.guest.pasteAndMatchStyle).not.toHaveBeenCalled();
+    expect(menu.items().at(-1)?.label).toBe('Select All');
+  });
+
+  it('leaves blank areas and plugin media to the renderer even with selected link text', () => {
+    const menu = setup();
+    menu.emit({});
+    menu.emit({ selectionText: 'link', linkURL: 'cindy-ghost://helper/preview/file.png' });
+    menu.emit({ isEditable: true, srcURL: 'cindy-ghost://helper/media/file.mp4' });
+    expect(menu.popup).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'host', 'guest', 'frame', 'focus', 'replaced'] as const)(
+    'ignores stale actions and further requests after losing the %s', reason => {
+      const menu = setup();
+      menu.emit({ isEditable: true });
+      if (reason === 'owner') menu.current.mockReturnValue(false);
+      if (reason === 'host') menu.host.isDestroyed.mockReturnValue(true);
+      if (reason === 'guest') menu.guest.isDestroyed.mockReturnValue(true);
+      if (reason === 'frame') menu.frame.detached = true;
+      if (reason === 'focus') menu.guest.isFocused.mockReturnValue(false);
+      if (reason === 'replaced') menu.guest.focusedFrame = { ...menu.frame };
+      menu.click('Paste');
+      menu.emit({ isEditable: true });
+      expect(menu.guest.paste).not.toHaveBeenCalled();
+      expect(menu.popup).toHaveBeenCalledOnce();
+    },
+  );
+});
+
 describe('installed context menu', () => {
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
 

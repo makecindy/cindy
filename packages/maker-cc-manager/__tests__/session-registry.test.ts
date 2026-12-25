@@ -1,11 +1,3 @@
-/**
- * Phase 2 unit tests: SessionRegistry with a fake SDK Query factory.
- *
- * Fake Query emits a scripted sequence of SDKMessage-shaped events, then
- * yields whatever the consumer pushes via inputQueue. Control methods record
- * invocations so we can assert they were called.
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -15,12 +7,6 @@ import {
   type SdkQueryLike,
 } from '../src/session-registry.js';
 
-/**
- * Build a fake Query that:
- *   1. Yields a scripted "init" system message (so we capture sdkSessionId)
- *   2. Yields each user message echoed back as assistant text
- *   3. Records calls to control methods
- */
 function buildFakeFactory(opts: { sdkSessionId: string } = { sdkSessionId: 'fake-sdk-uuid' }): {
   factory: SdkQueryFactory;
   controlCalls: Array<{ method: string; args: unknown[] }>;
@@ -88,7 +74,6 @@ describe('SessionRegistry', () => {
     });
     registry.attach('s1', (kind: string, payload: unknown) => events.push({ kind, payload }));
 
-    // Wait for init event to arrive.
     await waitFor(() => events.length >= 1);
     expect(events[0]).toMatchObject({
       kind: 'event',
@@ -103,7 +88,6 @@ describe('SessionRegistry', () => {
 
     registry.sendMessage('s1', { type: 'user', text: 'hi' });
 
-    // Echo + result = 2 more events.
     await waitFor(() => events.length >= 3);
     expect(events[1]).toMatchObject({
       kind: 'event',
@@ -182,7 +166,6 @@ describe('SessionRegistry', () => {
           denialMessage: 'Use the Cindy Feishu source.',
         },
       ],
-      // A serialized caller cannot replace the daemon-owned guard.
       extraOptions: { hooks: { PreToolUse: [] } },
     });
     registry.attach('s-guard', (kind, payload) =>
@@ -214,7 +197,6 @@ describe('SessionRegistry', () => {
         permissionDecisionReason: 'Use the Cindy Feishu source.',
       },
     });
-    // A user MCP with the ordinary server name is a different source.
     await expect(
       preToolUse!({
         hook_event_name: 'PreToolUse',
@@ -767,19 +749,16 @@ describe('SessionRegistry', () => {
       eventsB.push({ kind, payload: p });
     });
     registry.attach('s1', notifyA);
-    await waitFor(() => eventsA.length >= 1); // init event
+    await waitFor(() => eventsA.length >= 1);
 
     registry.attach('s1', notifyB);
-    // notifyA should have received a 'replaced' notification.
     expect(eventsA.some((e) => e.kind === 'replaced')).toBe(true);
 
-    // Subsequent events go to B only.
     registry.sendMessage('s1', { type: 'user', text: 'x' });
-    await waitFor(() => eventsB.length >= 2); // echo + result
-    // A only sees init + replaced; B sees echo + result.
+    await waitFor(() => eventsB.length >= 2);
     const aEventKinds = eventsA.filter((e) => e.kind === 'event').length;
     const bEventKinds = eventsB.filter((e) => e.kind === 'event').length;
-    expect(aEventKinds).toBe(1); // only the init
+    expect(aEventKinds).toBe(1);
     expect(bEventKinds).toBeGreaterThanOrEqual(2);
   });
 
@@ -828,7 +807,6 @@ describe('SessionRegistry', () => {
 });
 
 describe('SessionRegistry getOAuthToken (subscription token refresh)', () => {
-  /** 包一层捕获 factory 实际收到的 SdkQueryFactoryOptions。 */
   function captureFactory(): {
     factory: SdkQueryFactory;
     captured: SdkQueryFactoryOptions[];
@@ -900,8 +878,6 @@ describe('SessionRegistry getOAuthToken (subscription token refresh)', () => {
   });
 });
 
-// Regression: remote AskUserQuestion returned behavior:'allow' with empty answers even when
-// the desktop host dismissed the question (dismissed:true / behavior:'deny').
 describe('SessionRegistry AskUserQuestion dismissal', () => {
   it('denies dismissed AskUserQuestion and allows answered questions', async () => {
     const { factory: baseFactory } = buildFakeFactory();
@@ -946,8 +922,6 @@ describe('SessionRegistry AskUserQuestion dismissal', () => {
     });
   });
 });
-
-/* ============================== helpers ============================== */
 
 async function waitFor(
   predicate: () => boolean,

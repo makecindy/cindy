@@ -1,12 +1,5 @@
-/**
- * get_task_digest 的宿主侧组装(纯逻辑,依赖全部注入,便于单测)。
- *
- * 优先用观察层的状态行(phase / 等什么 / 错误 / 谁开的 / 谁在跟,与工作台和事件同一口径);
- * 观察层没有这一行时按活动快照推一个保守的 phase。其余字段各自尽力读取,读不到就是 null,
- * 不因 PR、队列、候选链任一项失败而让整份摘要失败。输出合同(≤300 字 / ≤2KB)由工具层的
- * boundTaskDigest 保证;这里只负责事实。
- */
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { visibleSessionQueueBlock } from '@cindy/maker-shared/queue';
 import { redactLocalPathText } from '../maker-ipc/coldPiRehydrationFailure.js';
 import type {
   TaskDigestCurrentRoute,
@@ -26,8 +19,8 @@ export interface TaskDigestSessionFacts {
   title: string;
   status: string;
   route: TaskDigestCurrentRoute | null;
+  runtimeGeneration?: number | null;
   lastRouteChange?: TaskDigestRouteChange | null;
-  /** 共享给访客的任务(来源 shared):摘要不带对话原文与宿主来源细节。 */
   shared?: boolean;
   clearedAt?: number | null;
   startedAtMs?: number | null;
@@ -36,6 +29,9 @@ export interface TaskDigestSessionFacts {
 
 export interface TaskDigestActivity {
   phase: string;
+  queueBlock?: TaskDigestWire['queue_block'];
+  currentTurnActive?: boolean;
+  currentActionSummary?: string | null;
   source?: string;
   interactionKind?: string | null;
   startedAtMs?: number | null;
@@ -43,6 +39,7 @@ export interface TaskDigestActivity {
   runtimeGeneration?: number | null;
   route?: TaskDigestCurrentRoute | null;
   lastRouteChange?: TaskDigestRouteChange | null;
+  provisioningError?: string | null;
 }
 
 export interface TaskDigestExchange {
@@ -50,7 +47,6 @@ export interface TaskDigestExchange {
   lastAssistantLine: string | null;
 }
 
-/** 要换模型的那次失败:相位与观察层记下的错误(摘要文案 + 稳定原因)。 */
 export interface TaskDigestFailure {
   phase: 'errored' | 'usage-limit';
   error: string | null;
@@ -59,7 +55,6 @@ export interface TaskDigestFailure {
 
 export interface TaskDigestDeps {
   now(): number;
-  /** 观察层状态行;本机裸 id,另一台电脑 deviceId::sessionId。 */
   watched(sessionKey: string): WatchedSession | null;
   local: {
     readSession(sessionId: string): Promise<TaskDigestSessionFacts | null>;
@@ -69,11 +64,6 @@ export interface TaskDigestDeps {
     queuedCount(sessionId: string): Promise<number | null>;
     queuePaused?(sessionId: string): boolean | undefined;
     prStatus(sessionId: string): Promise<string | null>;
-    /**
-     * 出错 / 撞上用量上限时,调用方伙伴候选链里下一条可用路线(跳过当前与已试过的)。
-     * 换模型解决不了这次失败、任务当前路线不在候选链里、或换过去装不下当前上下文时返回 null;
-     * 非伙伴调用方返回 null。
-     */
     suggestRoute(params: {
       callerSessionId?: string;
       targetSessionId: string;
@@ -83,18 +73,21 @@ export interface TaskDigestDeps {
   };
   remote?: {
     deviceName(deviceId: string): Promise<string | null>;
-    /** 读不到(离线 / 未授权)时抛错 → REMOTE_UNAVAILABLE;任务不存在返回 null。 */
     readSession(deviceId: string, sessionId: string): Promise<TaskDigestSessionFacts | null>;
     readActivity(deviceId: string, sessionId: string): Promise<TaskDigestActivity | null>;
     readLastExchange(deviceId: string, sessionId: string): Promise<TaskDigestExchange>;
     readError?(deviceId: string, sessionId: string, activity: TaskDigestActivity | null, facts: TaskDigestSessionFacts): Promise<string | null>;
+    readRuntime?(deviceId: string, sessionId: string, callerSessionId?: string): Promise<TaskDigestActivity | null>;
+    readQueueState?(deviceId: string, sessionId: string): Promise<{ queuedCount: number | null; queuePaused?: boolean }>;
     prStatus(deviceId: string, sessionId: string): Promise<string | null>;
   };
 }
 
-/** 观察层没有状态行时的保守推断:与 phase.ts 同一方向,不猜 usage-limit。 */
 export function fallbackDigestPhase(activity: TaskDigestActivity | null): TaskDigestPhase {
+  if (activity?.currentTurnActive === true && activity.phase !== 'needs-interaction') return 'running';
   switch (activity?.phase) {
+    case 'provisioning':
+      return 'provisioning';
     case 'running':
       return 'running';
     case 'needs-interaction':
@@ -108,11 +101,6 @@ export function fallbackDigestPhase(activity: TaskDigestActivity | null): TaskDi
   }
 }
 
-/**
- * 观察层是否看到有前台工具调用在途(长时间构建 / 测试时任务看起来像卡住)。观察层只对本机任务
- * 掌握这个事实(另一台电脑的行缺省为 false,并不代表没有),所以只有本机且字段存在时才给出;
- * 否则返回 undefined,摘要里不出现 tool_in_flight,伙伴按「不确定」处理。
- */
 export function watchedToolInFlight(watched: WatchedSession | null, local: boolean): boolean | undefined {
   return local && typeof watched?.toolInFlight === 'boolean' ? watched.toolInFlight : undefined;
 }
@@ -122,7 +110,6 @@ function minutesSince(now: number, since: number | null | undefined): number | n
   return Math.max(0, Math.floor((now - since) / 60_000));
 }
 
-/** 一句 PR 状态:最多三个,「PR #12 open,3 条评审未解决」。 */
 export function formatPrStatuses(
   results: ReadonlyArray<
     | {
@@ -188,6 +175,27 @@ const settle = async <T>(read: () => Promise<T>, fallback: T): Promise<T> => {
   }
 };
 
+const RECOVERABLE_LIST_FAILURES = new Set(['INVOKE_TIMEOUT', 'PEER_RESET', 'BACKPRESSURE', 'REMOTE_SHAPE']);
+
+function isRecoverableListFailure(error: unknown): boolean {
+  if (!(error instanceof Error) || error.cause != null) return false;
+  const { code } = error as { code?: unknown };
+  if (typeof code !== 'string' || !RECOVERABLE_LIST_FAILURES.has(code)) return false;
+  for (const [embedded] of error.message.matchAll(/\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/gi)) {
+    if (embedded.toUpperCase() !== code) return false;
+  }
+  return true;
+}
+
+function reusableRuntimeActivity(runtime: TaskDigestActivity, facts: TaskDigestSessionFacts): TaskDigestActivity | null {
+  if (runtime.phase === 'error' && !runtime.currentTurnActive) {
+    const at = runtime.lastActivityAtMs;
+    if (typeof at !== 'number' || !Number.isFinite(at) || at <= (facts.clearedAt ?? 0)
+      || at < Math.max(facts.startedAtMs ?? 0, runtime.startedAtMs ?? 0)) return null;
+  }
+  return { ...runtime, currentActionSummary: null };
+}
+
 export function createTaskDigestReader(deps: TaskDigestDeps) {
   return async (args: { sessionId: string; callerSessionId?: string }): Promise<
     { ok: true; digest: TaskDigestWire } | Failure
@@ -215,14 +223,32 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
         };
       }
       if (!facts || facts.status === 'deleted') return { ok: false, errorCode: 'NOT_FOUND', message: '那台电脑上没有这件任务' };
-      const [activity, exchange, prStatus, deviceName] = await Promise.all([
-        settle(() => remote.readActivity(deviceId, sessionId), null),
+      let recoverFromQueue = false;
+      const [listed, exchange, prStatus, deviceName, queueState] = await Promise.all([
+        settle(() => remote.readActivity(deviceId, sessionId).catch((error: unknown) => {
+          recoverFromQueue = isRecoverableListFailure(error);
+          return null;
+        }), null),
         settle(() => remote.readLastExchange(deviceId, sessionId), { lastUserAsk: null, lastAssistantLine: null }),
         settle(() => remote.prStatus(deviceId, sessionId), null),
         settle(() => remote.deviceName(deviceId), null),
+        settle(
+          () => remote.readQueueState?.(deviceId, sessionId) ?? Promise.resolve({ queuedCount: null }),
+          { queuedCount: null },
+        ),
       ]);
+      const checkIdle = !facts.shared && !watched && !!args.callerSessionId
+        && listed?.phase === 'idle' && !listed.currentTurnActive && !listed.currentActionSummary;
+      const checkQueue = !facts.shared && !queueState.queuePaused && !!queueState.queuedCount;
+      const runtime = checkIdle || checkQueue
+        ? await settle(() => remote.readRuntime?.(deviceId, sessionId, args.callerSessionId) ?? Promise.resolve(null), null)
+        : null;
+      const reused = checkQueue && runtime && !watched && args.callerSessionId && recoverFromQueue
+        ? reusableRuntimeActivity(runtime, facts)
+        : null;
+      const activity = checkIdle && runtime ? runtime : listed ?? reused;
       const phase = watched?.phase ?? fallbackDigestPhase(activity);
-      const error = !facts.shared && (phase === 'errored' || (activity?.phase === 'idle' && !watched))
+      const error = !facts.shared && !reused && (phase === 'errored' || (activity?.phase === 'idle' && !watched))
         ? await settle(() => remote.readError?.(deviceId, sessionId, activity, facts) ?? Promise.resolve(null), null)
         : null;
       const remoteRoute = facts.route ? { ...facts.route } : null;
@@ -237,6 +263,7 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
             : await settle(() => remote.deviceName(remoteRoute.provider_device_id!), null);
         }
       }
+      const queueBlock = checkQueue ? runtime?.queueBlock : undefined;
       const remoteFacts = remoteRoute === facts.route ? facts : { ...facts, route: remoteRoute };
       return {
         ok: true,
@@ -246,16 +273,17 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
           exchange, prStatus, error,
           local: false,
           device: watched?.deviceName ?? deviceName ?? deviceId,
-          queuedCount: null,
-          // 跨电脑换模型没有 expected_generation,set_session_runtime 只支持本机:不给建议。
+          queuedCount: queueState.queuedCount, queueBlock,
+          queuePaused: facts.shared ? undefined : queueState.queuePaused,
           suggestedRoute: null,
-          runtimeGeneration: null,
+          runtimeGeneration: activity?.runtimeGeneration ?? facts.runtimeGeneration ?? null,
         }),
       };
     }
 
     const facts = await deps.local.readSession(key);
-    if (!facts || facts.status === 'deleted') return { ok: false, errorCode: 'NOT_FOUND', message: '找不到这件任务,它可能已被删除' };
+    if (!facts) return { ok: false, errorCode: 'NOT_FOUND', message: '没有找到这件任务，请先核对任务 ID。' };
+    if (facts.status === 'deleted') return { ok: false, errorCode: 'NOT_FOUND', message: '这件任务已删除。' };
     const [activity, exchange, prStatus, queuedCount] = await Promise.all([
       settle(() => deps.local.readActivity(key), null),
       settle(() => deps.local.readLastExchange(key), { lastUserAsk: null, lastAssistantLine: null }),
@@ -267,8 +295,7 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
     const error = !facts.shared && phase === 'errored'
       ? await settle(() => deps.local.readError?.(key, activity, facts) ?? Promise.resolve(null), null)
       : null;
-    // 换模型只用来救出错和用量上限(跟进规则也只在这两种相位用它);其余相位不给建议。
-    const suggestedRoute = current && current.harness !== 'acp' && (phase === 'errored' || phase === 'usage-limit')
+    const suggestedRoute = current && current.harness !== 'acp' && !activity?.provisioningError && (phase === 'errored' || phase === 'usage-limit')
       ? await settle(() => deps.local.suggestRoute({
         callerSessionId: args.callerSessionId,
         targetSessionId: key,
@@ -276,10 +303,14 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
         failure: { phase, error: watched?.error ?? null, errorReason: watched?.errorReason ?? null },
       }), null)
       : null;
+    const currentBlock = activity?.queueBlock && !facts.shared && queuedCount !== 0
+      ? (await settle(() => deps.local.readActivity(key), null))?.queueBlock
+      : undefined;
     return {
       ok: true,
       digest: assemble({
         key, now, watched, facts, activity, exchange, prStatus, queuedCount, suggestedRoute, error,
+        queueBlock: currentBlock,
         queuePaused: facts.shared ? undefined : deps.local.queuePaused?.(key),
         local: true,
         device: null,
@@ -300,9 +331,9 @@ function assemble(input: {
   prStatus: string | null;
   queuedCount: number | null;
   queuePaused?: boolean;
+  queueBlock?: TaskDigestWire['queue_block'];
   suggestedRoute: TaskDigestRoute | null;
   runtimeGeneration: number | null;
-  /** 本机任务;另一台电脑上的任务为 false。 */
   local: boolean;
   device: string | null;
 }): TaskDigestWire {
@@ -315,9 +346,9 @@ function assemble(input: {
       ? (activity?.startedAtMs ?? activity?.lastActivityAtMs)
       : activity?.lastActivityAtMs;
   const rawRoute = activity?.route ?? input.facts.route;
-  const currentRoute = rawRoute && input.facts.shared && 'provider_device_name' in rawRoute
+  const currentRoute = rawRoute && input.facts.shared && ('provider_device_name' in rawRoute || 'model_group' in rawRoute)
     ? (() => {
-        const { provider_device_name: _omitted, ...safeRoute } = rawRoute;
+        const { provider_device_name: _omitted, model_group: _omittedGroup, ...safeRoute } = rawRoute;
         return safeRoute;
       })()
     : rawRoute;
@@ -326,15 +357,23 @@ function assemble(input: {
     : (activity && 'lastRouteChange' in activity
       ? activity.lastRouteChange ?? null
       : input.facts.lastRouteChange ?? null);
+  const queueBlock = !input.facts.shared && input.queuedCount !== 0 && !input.queuePaused
+    ? visibleSessionQueueBlock(input.queueBlock)
+    : undefined;
+  const currentActionSummary = queueBlock?.code === 'STARTUP_FAILED' && (phase === 'finished' || phase === 'idle')
+    ? '任务启动失败，队首消息待处理'
+    : !input.facts.shared && typeof activity?.currentActionSummary === 'string'
+      ? activity.currentActionSummary.trim()
+      : undefined;
   return {
     session_id: input.key,
     device: input.device,
     ...(input.facts.pinned !== undefined && { pinned: input.facts.pinned }),
     title: watched?.title || input.facts.title,
     phase,
+    ...(currentActionSummary ? { current_action_summary: currentActionSummary } : {}),
     elapsed_minutes: minutesSince(input.now, since),
     idle_minutes: minutesSince(input.now, watched?.lastActivityAt ?? activity?.lastActivityAtMs),
-    // 共享任务里最近一句「用户」可能是访客写的:不交给伙伴当指令看。
     last_user_ask: input.facts.shared ? null : input.exchange.lastUserAsk,
     last_assistant_line: input.facts.shared ? null : input.exchange.lastAssistantLine,
     pending_question: watched?.pendingQuestion ?? null,
@@ -345,6 +384,7 @@ function assemble(input: {
     suggested_route: input.suggestedRoute,
     pr_status: input.prStatus,
     queued_count: input.queuedCount,
+    ...(queueBlock && { queue_block: queueBlock }),
     ...(input.queuePaused === undefined ? {} : { queue_paused: input.queuePaused }),
     follower_bot_id: watched?.followerBotId ?? null,
     creator_bot_id: watched?.creatorBotId ?? null,
@@ -353,7 +393,6 @@ function assemble(input: {
   };
 }
 
-/** 历史消息 content(已 JSON 解析)里的纯文字。 */
 export function historyContentText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
@@ -383,7 +422,6 @@ const VALID_ROUTE_CHANGE_ACTORS = new Set<TaskDigestRouteChange['by']>([
 ]);
 const SAFE_DIGEST_REASON = /^[A-Za-z0-9_.:-]{1,64}$/;
 
-/** Parse internal or wire route-change attribution into the bounded digest shape. */
 export function parseTaskDigestRouteChange(value: unknown): TaskDigestRouteChange | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
@@ -420,7 +458,6 @@ export function parseTaskDigestRouteChange(value: unknown): TaskDigestRouteChang
   return { at, by, reason, from, to };
 }
 
-/** RendererSession(本机或跨电脑 local-db:sessions:get)→ 摘要用的任务事实。 */
 export function sessionFactsFromRow(row: unknown): TaskDigestSessionFacts | null {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
   const record = row as Record<string, unknown>;
@@ -441,7 +478,6 @@ export function sessionFactsFromRow(row: unknown): TaskDigestSessionFacts | null
         : 'device';
   const shared = text(record.source) === 'shared';
   const lastRouteChange = shared ? null : parseTaskDigestRouteChange(record.runtimeLastRouteChange);
-  // local DB rows use unix ms; the existing remote session mapper returns ISO.
   const clearedAt = typeof record.clearedAt === 'number' ? record.clearedAt
     : typeof record.clearedAt === 'string' ? Date.parse(record.clearedAt) : NaN;
   return {
@@ -451,6 +487,7 @@ export function sessionFactsFromRow(row: unknown): TaskDigestSessionFacts | null
     ...(Number.isFinite(clearedAt) ? { clearedAt } : {}),
     ...(typeof record.activeTurnStartedAt === 'number' && Number.isFinite(record.activeTurnStartedAt) ? { startedAtMs: record.activeTurnStartedAt } : {}),
     ...(typeof record.lastTurnEndedAt === 'number' && Number.isFinite(record.lastTurnEndedAt) ? { endedAtMs: record.lastTurnEndedAt } : {}),
+    ...(typeof record.runtimeGeneration === 'number' && Number.isFinite(record.runtimeGeneration) ? { runtimeGeneration: record.runtimeGeneration } : {}),
     ...(shared ? { shared: true } : {}),
     ...(lastRouteChange ? { lastRouteChange } : {}),
     route: harness && model
@@ -471,7 +508,6 @@ export function sessionFactsFromRow(row: unknown): TaskDigestSessionFacts | null
   };
 }
 
-/** Redact before bounding: a truncated credential must never become unrecognizable. */
 export function taskDigestErrorSummary(value: unknown): string | null {
   if (typeof value !== 'string' || !value.trim()) return null;
   const text = redactLocalPathText(redactSensitiveText(value));

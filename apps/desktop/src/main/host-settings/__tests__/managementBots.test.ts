@@ -5,7 +5,6 @@ import { configureCloudHookManagement, listOfficialBotManagement } from '../mana
 const caller = { key: 'isolated-cloud-owner', assertCurrent() {} };
 afterEach(() => vi.useRealTimers());
 function setup() {
-  // A partial Slack hook view the manager double hands to the real handlers.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const view: any = {
     url: 'https://hook.example.invalid',
@@ -57,8 +56,6 @@ function setup() {
   return { view, manager, execution, action, cancel: () => cancel() };
 }
 describe('official cloud bot native binding branches', () => {
-  // Unit regression: a retained multi-workspace connection restores the same team,
-  // so waiting exclusively for a new team leaves the remote authorization running forever.
   it('finishes when enabling a retained Slack connection without another authorization', async () => {
     vi.useFakeTimers();
     const s = setup();
@@ -77,7 +74,6 @@ describe('official cloud bot native binding branches', () => {
     expect(s.execution.prompt).not.toHaveBeenCalled();
   });
 
-  // Restoring Slack communications may need OAuth but must not take over the workspace bot.
   it('projects and completes communications authorization for only the chosen Slack team', async () => {
     vi.useFakeTimers();
     const s = setup();
@@ -172,9 +168,6 @@ describe('official cloud bot native binding branches', () => {
   });
 });
 
-// Unit: remote official authorization omitted Feishu, and enabling an unbound provider
-// already starts a native attempt. The ticket must follow that attempt, not replace its URL.
-// Prior coverage only exercised Slack; a disabled Feishu lane is the minimal missing case.
 describe('official provider authorization tickets', () => {
   function providerSetup(provider: 'telegram' | 'x' | 'feishu') {
     vi.useFakeTimers();

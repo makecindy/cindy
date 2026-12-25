@@ -1,6 +1,8 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
+import { exitWhenEventLoopIdle } from './utilityProcessIdleExit.js';
+
 interface ParentPortLike {
   postMessage(message: unknown): void;
 }
@@ -29,8 +31,8 @@ try {
     value: undefined,
   });
 } catch {
-  // The host accepts only the fixed ready frame; leaving an inaccessible port is harmless.
 }
 
 process.argv = [process.argv[0], runnerFile, configFile];
+exitWhenEventLoopIdle();
 createRequire(__filename)(runnerFile);

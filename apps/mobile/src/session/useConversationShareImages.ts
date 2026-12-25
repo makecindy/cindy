@@ -23,8 +23,6 @@ import {
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
-/** Decode one bounded first frame only when the user exports. Reuse the player
- * and image encoder already shipped with the app; no persistent thumbnail store. */
 async function loadShareVideoCover(
   url: string,
   resolve: ResolveRemoteMediaFn,
@@ -55,21 +53,19 @@ async function loadShareVideoCover(
   let image: import("expo-image-manipulator").ImageRef | undefined;
   let savedUri: string | undefined;
   const deleteSavedFile = (uri: string) => {
-    try { new File(uri).delete(); } catch { /* OS cache cleanup */ }
+    try { new File(uri).delete(); } catch { }
   };
   const release = () => {
     const resources = [image, context, thumbnail, player];
     image = undefined; context = undefined; thumbnail = undefined; player = undefined;
     for (const resource of resources) {
-      try { resource?.release(); } catch { /* Already disposed by native cancellation. */ }
+      try { resource?.release(); } catch { }
     }
     const releaseFile = releaseSource;
     releaseSource = undefined;
     releaseFile?.();
     if (savedUri) { deleteSavedFile(savedUri); savedUri = undefined; }
   };
-  // Adopt a native result before completing the await. Cancellation owns all
-  // adopted resources; results arriving after it are disposed without adoption.
   const take = <T,>(read: () => Promise<T>, adopt: (value: T) => void, discard: (value: T) => void) =>
     readWithShareImageCancellation(() => read().then(value => {
       if (signal.aborted) discard(value);
@@ -129,7 +125,6 @@ async function readWithShareImageCancellation<T>(
     signal.addEventListener("abort", onAbort, { once: true });
   });
   try {
-    // Native IO may outlive this export; let its owner clean up on cancellation.
     return await Promise.race([read(), cancelled]);
   } finally {
     signal.removeEventListener("abort", onAbort);
@@ -147,7 +142,6 @@ async function readShareImageFile(
   const file = new File(uri);
   if (!file.exists || file.size <= 0 || file.size > MAX_IMAGE_BYTES)
     return null;
-  // Android's encoded-image size reader accepts file:// but rejects data:.
   const size = await readWithShareImageCancellation(
     () => Image.getSize(uri),
     signal,
@@ -158,7 +152,6 @@ async function readShareImageFile(
   return canRead() ? { uri: dataUri, ...size } : null;
 }
 
-/** Stage Base64 only for sizing; retain other inline formats supported natively. */
 async function readShareImageDataUri(
   uri: string,
   canRead: () => boolean,
@@ -167,8 +160,6 @@ async function readShareImageDataUri(
   if (!canRead()) return null;
   const header = /^data:(image\/[^;,]+)(?:;[^,]*)?;base64,/i.exec(uri);
   if (!header) {
-    // iOS can size other data-image encodings. Preserve that existing support;
-    // an unsupported native format still follows the usual placeholder path.
     const size = await readWithShareImageCancellation(
       () => Image.getSize(uri),
       signal,
@@ -184,7 +175,6 @@ async function readShareImageDataUri(
     try {
       file?.delete();
     } catch {
-      // Best-effort cleanup within the OS cache, including partial writes.
     }
   };
   try {
@@ -198,8 +188,6 @@ async function readShareImageDataUri(
       const write = FileSystem.writeAsStringAsync(targetUri, base64, {
         encoding: FileSystem.EncodingType.Base64,
       });
-      // Cancellation cannot stop this native write. Clean up again if a late
-      // completion recreates the file after the immediate finally cleanup.
       const cleanupLateWrite = () => {
         if (signal.aborted) cleanup();
       };
@@ -218,7 +206,6 @@ async function loadShareImage(
   canRead: () => boolean,
   signal: AbortSignal,
 ): Promise<ConversationShareImage | null> {
-  // The existing store owns both OSS and desktop-media upload thumbnails.
   await ensureSentAttachmentThumbsHydrated();
   if (!canRead()) return null;
   const localThumb = getSentAttachmentThumbUri(url);
@@ -254,8 +241,6 @@ async function loadShareImage(
       return null;
     uri = media.url;
     mimeType = media.mimeType;
-    // Only download objects whose size the controlled desktop resolver knows.
-    // Arbitrary HTTP sources have no trusted pre-transfer bound: keep alt text.
     if (/^https?:\/\//i.test(uri)) {
       return withDownloadedRemoteMediaFile(
         uri,
@@ -266,7 +251,6 @@ async function loadShareImage(
     }
   }
   if (uri.startsWith("file://") && isDesktopLocalMediaUrl(url)) {
-    // Other local files must come from the controlled media resolver.
     return readShareImageFile(uri, mimeType, canRead, signal);
   }
   if (
@@ -285,7 +269,6 @@ interface ShareImageJob {
   finish: (messages: readonly ConversationShareMessage[]) => void;
 }
 
-/** Prepare one click-time snapshot; live message updates cannot replace it. */
 export function useConversationShareImages(
   messages: readonly ConversationShareMessage[],
   resolve: ResolveRemoteMediaFn,
@@ -326,8 +309,6 @@ export function useConversationShareImages(
   useEffect(() => {
     if (!job) return;
     const { sourceMessages, resolve, context } = job;
-    // The existing media queue removes this export's still-queued waiter.
-    // Effect-local ownership also gives StrictMode replays a fresh signal.
     const controller = new AbortController();
     let active = true;
     activeJob.current = job;
@@ -343,8 +324,6 @@ export function useConversationShareImages(
     }, 20_000);
     void prepareConversationShareImages(
       sourceMessages,
-      // Keep completed images and all message text when the shared deadline
-      // expires. Remaining images become placeholders without starting more IO.
       (url, kind) =>
         timedOut
           ? Promise.resolve(null)
@@ -380,7 +359,6 @@ export function useConversationShareImages(
       clearTimeout(timer);
       finishImageWait(null);
       activeJob.current = null;
-      // StrictMode immediately replays this effect with the same job.
       queueMicrotask(() => {
         if (activeJob.current !== job) job.finish([]);
       });

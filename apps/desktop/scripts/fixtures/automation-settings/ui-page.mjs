@@ -9,10 +9,14 @@ export default {
     'Real IPC, browser discovery and device permissions; timeout and stale response behavior is covered by ComputerUseSection.browserHealth.test.tsx',
   cases: {
     default: { about: 'All settings loaded' },
+    'local-default': { about: 'The browser switch describes the local default and where to edit remote project settings' },
     'mac-control-permission': { about: 'macOS 27.3 opens the missing control permission for CuaDriver.' },
     'driver-rate-limited': {
       about:
         'cua-driver installed, update check rate-limited by GitHub: the row names the rate limit instead of a generic failure',
+    },
+    'driver-auto-updated': {
+      about: 'Driver updated in the background to the tested mirror version: the row says it was automatic',
     },
     loading: {
       about:
@@ -40,6 +44,11 @@ export default {
       () => !document.querySelector('#automation-browser button[role="switch"]')?.disabled,
     );
     assert.ok(await browser.isEnabled());
+    if (ui.case === 'local-default') {
+      const scopeHint = await ui.t('settings.computerUse.browser.userDefaultScopeHint');
+      assert.ok(await page.getByText(scopeHint).isVisible());
+      assert.equal(await page.getByText(await ui.t('settings.computerUse.browser.toggleHint'), { exact: true }).count(), 0);
+    }
     assert.ok(
       await page
         .getByText(await ui.t('settings.computerUse.android.title'), { exact: true })
@@ -110,6 +119,22 @@ export default {
             name: await ui.t('settings.computerUse.directControl.update.retry'),
           })
           .isVisible(),
+      );
+    }
+    if (ui.case === 'driver-auto-updated') {
+      await page
+        .getByText(
+          await ui.t('settings.computerUse.directControl.update.autoUpdated', { version: '0.28.2' }),
+          { exact: true },
+        )
+        .waitFor();
+      assert.equal(
+        await page
+          .getByText(await ui.t('settings.computerUse.directControl.update.upToDate'), {
+            exact: true,
+          })
+          .count(),
+        0,
       );
     }
     if (ui.case === 'loading') {

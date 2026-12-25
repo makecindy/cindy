@@ -12,10 +12,6 @@ import {
 } from '../createProjectFromTask.js';
 import type { ProjectsRootState } from '../../shared/projectsRoot.js';
 
-// Rule (#8259): one host transaction for "New project…" — check, create the folder,
-// move the managed dialogue files, register, move the task — and never leave the task
-// and its files in different places. Unit with a real temp filesystem; the DB-backed
-// steps are injected exactly where production wires them.
 describe('createProjectFromTask', () => {
   let base: string;
   let dialogue: string;
@@ -64,8 +60,6 @@ describe('createProjectFromTask', () => {
     expect(deps.hideProject).toHaveBeenCalledWith(path.join(projects, 'my-app'));
   });
 
-  // Review (#8339): the task move can commit and then fail its post-write account check.
-  // Rolling the files back then would split the task from its files.
   it.each([
     ['already committed', async () => ({ title: 'Plan', workingDir: path.join(projects, 'my-app'), workspaceKind: 'project' }), 'resolves'],
     ['committed with a worktree', async () => ({ title: 'Plan', workingDir: '/repo/.cindy-worktrees/task', projectDir: path.join(projects, 'my-app'), workspaceKind: 'project' }), 'resolves'],
@@ -77,6 +71,23 @@ describe('createProjectFromTask', () => {
     if (outcome === 'resolves') await expect(create()).resolves.toMatchObject({ movedEntries: 2 });
     else await expect(create()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect((await readdir(path.join(projects, 'my-app'))).sort()).toEqual(['design.md', 'docs']);
+    expect(deps.hideProject).not.toHaveBeenCalled();
+  });
+
+  it.each(['registerProject', 'moveTask'] as const)('keeps the files in the new folder when the calling lease retires during %s', async (step) => {
+    let current = true;
+    const retired = new Error('original document retired');
+    const assertCurrent = () => { if (!current) throw retired; };
+    const scope = { document: {}, assertCurrent, assertDelivery: assertCurrent };
+    if (step === 'registerProject') {
+      deps.registerProject.mockImplementation(async (_id: string, workingDir: string) => { current = false; return { ok: true as const, workingDir }; });
+    } else {
+      deps.moveTask.mockImplementation(async () => { current = false; return { ok: false, errorCode: 'PRECONDITION_FAILED', message: 'retired' }; });
+    }
+    await expect(createProjectFromTask(deps, { sessionId: 'task-1', name: 'my-app', parentDir: projects, createParent: false }, scope))
+      .rejects.toBe(retired);
+    expect((await readdir(path.join(projects, 'my-app'))).sort()).toEqual(['design.md', 'docs']);
+    expect(await readdir(dialogue)).toEqual([]);
     expect(deps.hideProject).not.toHaveBeenCalled();
   });
 
@@ -99,8 +110,6 @@ describe('createProjectFromTask', () => {
     expect(deps.withTaskLock).not.toHaveBeenCalled();
   });
 
-  // Security boundary: the renderer may only choose the suggested root or a folder
-  // returned by Main's own picker; only that choice is ever stored as the root.
   it('accepts only the suggested root or a picker-approved location, and stores it when asked', async () => {
     const picked = path.join(base, 'picked');
     await mkdir(picked);

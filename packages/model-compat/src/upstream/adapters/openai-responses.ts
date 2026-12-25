@@ -1,15 +1,6 @@
-// Pure protocol helpers extracted verbatim from the pinned upstream adapter.
 import { EMPTY_TOOL_OUTPUT_ANNOTATION, isWhitespaceOnlyTextPartArray } from "./empty-tool-output-annotation";
 export const CANONICAL_ONLY_TOOL_FIELDS: readonly { field: string; toolTypes?: ReadonlySet<string>; capabilityGated?: boolean }[] = [
-  // ChatGPT's browsing policy bit. The public hosted tool is enabled by its presence alone.
-  // OWNERSHIP: official OpenAI API-key traffic and unclassified gateways ACCEPT this field, so
-  // it is only stripped when the provider capability denies it (supportsOpenAiWebSearchToolFields
-  // === false), matching stripOpenAiOnlyWebSearchFields; see
-  // tests/responses/responses-routed-web-search-fields.test.ts.
   { field: "external_web_access", toolTypes: new Set(["web_search", "web_search_preview"]), capabilityGated: true },
-  // Deferred-discovery marker. `activateDeferredTool` clears it only for tools a `tool_search_output`
-  // already loaded, so a still-deferred declaration — including one promoted out of a namespace
-  // group — otherwise reaches the wire carrying it.
   { field: "defer_loading" },
 ];
 
@@ -61,16 +52,8 @@ export function isPlainObject(v: unknown): v is Record<string, unknown> {
 export function isToolOutputEmpty(output: unknown): boolean {
   if (typeof output === "string") return output.trim() === "";
   if (Array.isArray(output)) {
-    // Mirror the Chat wire rule through the shared contract: only a pure
-    // text/refusal part array whose joined content trims empty is annotated.
-    // input_image, encrypted_content, input_file and any other non-text part is
-    // real output and must never be replaced.
     return isWhitespaceOnlyTextPartArray(output);
   }
-  // A missing or null `output` is not a present-but-empty result: it is an
-  // incomplete payload. Leave it untouched so the upstream contract fails
-  // closed, and the orphan repair can surface it honestly instead of claiming
-  // the tool ran with no output.
   return false;
 }
 
@@ -93,31 +76,22 @@ export function backfillWebSearchQueries(body: unknown): unknown {
     if (!isPlainObject(item) || item.type !== "web_search_call") return item;
     const action = item.action;
     if (!isPlainObject(action) || action.type !== "search") return item;
-    // Repair whichever side is missing so both strict parsers pass:
-    // DeepSeek native Responses requires `queries`; Console Go requires `query`.
     const rep: Record<string, unknown> = { ...action };
     let itemChanged = false;
     const hasQuery = typeof action.query === "string";
     const queries = Array.isArray(action.queries) ? action.queries : undefined;
     if (queries !== undefined && queries.length === 0) {
-      // An empty array satisfies neither validator. Canonicalize to the empty-search
-      // shape the bridge emits, keeping an existing query rather than discarding it.
       const query = hasQuery ? action.query as string : "";
       rep.query = query;
       rep.queries = [query];
       itemChanged = true;
     } else if (!hasQuery && queries !== undefined) {
-      // A plural array is only a usable source for the singular field when EVERY member
-      // is a string: deriving `query` from a partly-malformed array would satisfy Console
-      // Go while leaving DeepSeek to reject the same replay. Wholly malformed arrays are
-      // left untouched — coercing or dropping members would invent semantics the stored
-      // item never had.
       if (queries.every(entry => typeof entry === "string")) {
-        rep.query = queries[0];            // multi-query item recorded before the fix
+        rep.query = queries[0];
         itemChanged = true;
       }
     } else if (hasQuery && queries === undefined) {
-      rep.queries = [action.query];        // single-query item recorded before the fix
+      rep.queries = [action.query];
       itemChanged = true;
     }
     if (itemChanged) changed = true;
@@ -162,9 +136,6 @@ export function normalizeResponsesToolResultAdjacency(body: unknown): unknown {
     if (outputIndex <= callIndex) return body;
     pairs.push({ callIndex, outputIndex });
   }
-  // Reject any collected output that lacks exactly one matching call. A lone or
-  // duplicated output is ambiguous, and normalizing on top of it could sever a
-  // result from the reasoning-bearing call turn it belongs to.
   for (const [key, outputIndices] of outputs) {
     const callIndices = calls.get(key);
     if (!callIndices || callIndices.length !== 1 || outputIndices.length !== 1) return body;
@@ -183,9 +154,6 @@ export function normalizeResponsesToolResultAdjacency(body: unknown): unknown {
       next += 1;
     }
 
-    // Within one reasoning turn the outputs must appear in the same order as their
-    // calls. If they are reversed, normalizing would fabricate a new output order;
-    // leave the ambiguous history untouched instead.
     for (let groupIndex = 1; groupIndex < group.length; groupIndex += 1) {
       if (group[groupIndex]!.outputIndex < group[groupIndex - 1]!.outputIndex) return body;
     }

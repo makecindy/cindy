@@ -1,7 +1,6 @@
 import type { ProviderView } from './registry.js';
 import { PROVIDER_MEDIA_FIELDS } from './providerMediaModels.js';
 
-/** Selection views consume the source host's budget; settings retain the catalog default. */
 export function withEffectiveModelContextWindows(provider: ProviderView): ProviderView {
   let changed = false;
   const models = Object.fromEntries(Object.entries(provider.models ?? {}).map(([agent, rows]) => [
@@ -9,13 +8,21 @@ export function withEffectiveModelContextWindows(provider: ProviderView): Provid
       const limit = model.contextWindowOverride;
       if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0 || limit === model.contextWindow) return model;
       changed = true;
-      return { ...model, contextWindow: limit };
+      const preservedMax = model.contextWindowMax !== undefined
+        ? model.contextWindowMax
+        : model.contextWindowVerified === true && Number.isFinite(model.contextWindow) && model.contextWindow > 0
+          ? model.contextWindow
+          : undefined;
+      return {
+        ...model,
+        contextWindow: limit,
+        ...(preservedMax !== undefined ? { contextWindowMax: preservedMax } : {}),
+      };
     }),
   ]));
   return changed ? { ...provider, models } : provider;
 }
 
-/** Remote Agent selection only. A remote-control view of the computer itself retains its full catalog. */
 export function remoteInvocationModels(provider: ProviderView): ProviderView {
   provider = withEffectiveModelContextWindows(provider);
   if (provider.remoteModelIds === undefined) return provider;

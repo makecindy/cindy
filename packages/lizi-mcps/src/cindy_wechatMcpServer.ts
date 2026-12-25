@@ -3,28 +3,21 @@ import path from 'node:path';
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { jsonObjectArg } from './json-object-arg.js';
 
 import type { WechatBotMcpHostDeps } from './types.js';
 
 const MAX_MESSAGE_CHARS = 30_000;
 const MAX_DISPLAY_NAME_CHARS = 180;
+const MAX_DELIVERED_ARTIFACTS = 8;
+const MAX_DELIVERED_ARTIFACT_CHARS = 4_096;
 
 type WechatMcpDeps = WechatBotMcpHostDeps & {
   getPeerId: () => Promise<string | null> | string | null;
   workingDir?: string;
-  /** Authoritative per-call directory for shared Pi/Codex bridges. */
   getWorkingDir?: () => string | undefined;
 };
 
-/**
- * In-process MCP bridge for proactive personal WeChat messages.
- *
- * The host resolves the receiver from the current WeChat session or the most
- * recent peer seen by the active binding. The model never supplies an
- * arbitrary peer id. Images follow the chat rule: any local image Cindy can show
- * in its own chat may be sent. Other files stay confined to the session working
- * directory after resolving symlinks.
- */
 export function createWechatMcpServer(deps: WechatMcpDeps): McpServer {
   const server = new McpServer({ name: 'cindy_wechat', version: '1.0.0' });
 
@@ -46,7 +39,7 @@ export function createWechatMcpServer(deps: WechatMcpDeps): McpServer {
               {
                 name: 'send_file_to_user',
                 description:
-                  '向当前个人微信联系人发送不超过 5 MB 的图片（本机任意路径）或文件（须在当前工作目录内）。参数：{ absPath: 绝对路径, displayName?: 展示文件名 }。',
+                  '向当前个人微信联系人发送图片（本机任意路径）或文件（须在当前工作目录内），大小以微信实际接收能力为准。参数：{ absPath: 绝对路径, displayName?: 展示文件名, deliveredArtifacts?: 已成功交付给用户的成品路径或标识列表 }。发送压缩副本时可用 deliveredArtifacts 指认对应的原始成品（绝对路径或 xdt-image:// 等标识），最终回复将不再自动附带这些成品。',
               },
             ],
           }),
@@ -60,11 +53,12 @@ export function createWechatMcpServer(deps: WechatMcpDeps): McpServer {
     '调用个人微信工具。先使用 list_tools 获取工具名。',
     {
       name: z.string(),
-      args: z.record(z.string(), z.unknown()).default({}),
+      args: jsonObjectArg('工具参数(JSON 对象)。不确定 schema 时可先传 {} 触发错误反馈。'),
     },
     async ({ name, args }) => {
-      if (name === 'send_message_to_user') return sendMessageToUser(deps, args);
-      if (name === 'send_file_to_user') return sendFileToUser(deps, args);
+      const inner = args ?? {};
+      if (name === 'send_message_to_user') return sendMessageToUser(deps, inner);
+      if (name === 'send_file_to_user') return sendFileToUser(deps, inner);
       return result({ ok: false, errorCode: 'UNKNOWN_TOOL', error: name }, true);
     },
   );
@@ -101,6 +95,7 @@ async function sendFileToUser(deps: WechatMcpDeps, args: Record<string, unknown>
     .object({
       absPath: z.string().min(1),
       displayName: z.string().min(1).max(MAX_DISPLAY_NAME_CHARS).optional(),
+      deliveredArtifacts: z.array(z.string().min(1).max(MAX_DELIVERED_ARTIFACT_CHARS)).max(MAX_DELIVERED_ARTIFACTS).optional(),
     })
     .safeParse(args);
   if (!parsed.success) {
@@ -112,8 +107,6 @@ async function sendFileToUser(deps: WechatMcpDeps, args: Record<string, unknown>
   let safePath: string;
   try {
     const workingDir = deps.getWorkingDir ? deps.getWorkingDir() : deps.workingDir;
-    // An authoritative resolver may reject a non-local context. Do this before
-    // even probing the path: the image exception must not read an SSH path locally.
     if (deps.getWorkingDir && workingDir === undefined) {
       throw new WechatFilePathError('WORKING_DIR_UNAVAILABLE');
     }
@@ -137,6 +130,9 @@ async function sendFileToUser(deps: WechatMcpDeps, args: Record<string, unknown>
         sent: {
           displayName: parsed.data.displayName ?? path.basename(safePath),
         },
+        ...(parsed.data.deliveredArtifacts?.length
+          ? { deliveredArtifacts: parsed.data.deliveredArtifacts }
+          : {}),
       });
     }
     return result(
@@ -162,7 +158,6 @@ async function resolveFileWithinWorkingDir(
   workingDir: string | undefined,
 ): Promise<string> {
   if (!path.isAbsolute(candidate)) throw new WechatFilePathError('PATH_MUST_BE_ABSOLUTE');
-  // Same rule as the chat and channel replies: a regular image file may come from any local path.
   const real = await fs.realpath(candidate);
   if (await isRegularImageFile(real)) return real;
   if (!workingDir) throw new WechatFilePathError('WORKING_DIR_UNAVAILABLE');
@@ -174,7 +169,6 @@ async function resolveFileWithinWorkingDir(
   return file;
 }
 
-/** PNG / JPEG / GIF / WebP by content, not by name, so a renamed document is not treated as an image. */
 async function isRegularImageFile(file: string): Promise<boolean> {
   const handle = await fs.open(file, 'r');
   try {

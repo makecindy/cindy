@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-// Unified non-composer voice input regression: covers the shared VoiceInputButton
-// visual/accessibility contract, single-owner arbitration across multiple mounted
-// fields, Escape-to-cancel inside Radix AlertDialog without dismissing the dialog,
-// and submit-while-recording returning the finalized transcript.
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useRef, useState } from 'react';
@@ -86,6 +82,7 @@ vi.mock('@/voice-input/captureSession', () => ({
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => ({ ...mocks.owner }),
   isDataOwnerGenerationCurrent: (owner: typeof mocks.owner) => owner.generation === mocks.owner.generation,
+  subscribeDataOwnerGeneration: () => () => {},
 }));
 vi.mock('@/lib/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }) }));
 
@@ -94,6 +91,7 @@ import { FieldVoiceInputNotice } from '../FieldVoiceInputNotice';
 import { useFieldVoiceInput } from '../useFieldVoiceInput';
 import { VoiceInputButton } from '../VoiceInputButton';
 import { PlanActionCard } from '@/components/new-chat/PlanActionCard';
+import { ImageLightbox } from '@/components/chat/ImageLightbox';
 
 type Trigger = { id: string; phase?: 'start' | 'tap' | 'end' };
 const events = new Set<(event: VoiceInputRendererEvent) => void>();
@@ -180,6 +178,7 @@ beforeEach(() => {
   mocks.onSamples = null;
   mocks.captureVoiced = true;
   mocks.captureStarts = 0;
+  mocks.settings.shortcut = null;
   mocks.owner.generation = 1;
   mocks.guards.mockResolvedValue({ ok: true, permission: { ok: true }, readiness: { ok: true } });
   voiceApi.start.mockResolvedValue({ ok: true, runId: 'run-1', transport: 'direct' });
@@ -225,7 +224,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     expect(button.getAttribute('aria-pressed')).toBe('false');
     expect(button.getAttribute('aria-busy')).toBe('false');
 
-    // Submitting keeps full strength (no opacity-40) and delays spinner by 150ms.
     rerender(
       <Tooltip.Provider>
         <VoiceInputButton
@@ -244,7 +242,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     });
     expect(button.className).not.toContain('opacity-40');
 
-    // Truly disabled control dims with opacity-40.
     rerender(
       <Tooltip.Provider>
         <VoiceInputButton
@@ -258,6 +255,49 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     );
     expect(button.className).toContain('opacity-40');
   });
+
+  it('consumes repeats of the shortcut alone and ends a pending press on blur', async () => {
+    mocks.settings.shortcut = {
+      trigger: 'keyboard', code: 'Space', key: ' ',
+      modifiers: { ctrl: true, shift: true, alt: false, meta: false, fn: false },
+    };
+    render(<Tooltip.Provider><FieldHarness id="keyboard" /></Tooltip.Provider>);
+    const field = screen.getByRole('textbox', { name: 'keyboard' });
+    field.focus();
+    const chord = { code: 'Space', key: ' ', ctrlKey: true, shiftKey: true };
+    await act(async () => { expect(fireEvent.keyDown(field, chord)).toBe(false); });
+    expect(fireEvent.keyDown(field, { ...chord, repeat: true })).toBe(false);
+    await act(async () => { fireEvent.blur(window); });
+    expect(voiceApi.start).toHaveBeenCalledTimes(1);
+    expect(voiceApi.stop).toHaveBeenCalledTimes(1);
+    expect((field as HTMLTextAreaElement).value).toBe('Hello world.');
+  });
+
+  it.each([{ code: 'KeyA', key: 'a' }, { code: 'AltLeft', key: 'Alt', altKey: true }])(
+    'stops a short press when $code joins without consuming the extra key',
+    async (extra) => {
+      mocks.settings.shortcut = {
+        trigger: 'keyboard', code: 'Space', key: ' ',
+        modifiers: { ctrl: true, shift: true, alt: false, meta: false, fn: false },
+      };
+      const onSubmitted = vi.fn();
+      render(<Tooltip.Provider><FieldHarness id="keyboard" onSubmitted={onSubmitted} /></Tooltip.Provider>);
+      const field = screen.getByRole('textbox', { name: 'keyboard' });
+      field.focus();
+      const modifiers = { ctrlKey: true, shiftKey: true };
+      const chord = { code: 'Space', key: ' ', ...modifiers };
+      await act(async () => { fireEvent.keyDown(field, chord); });
+      fireEvent.keyDown(field, { code: 'ControlRight', key: 'Control', ...modifiers });
+      fireEvent.keyUp(field, { code: 'ControlRight', key: 'Control', ...modifiers });
+      expect(voiceApi.stop).not.toHaveBeenCalled();
+      await act(async () => { expect(fireEvent.keyDown(field, { ...modifiers, ...extra })).toBe(true); });
+      expect(voiceApi.stop).toHaveBeenCalledTimes(1);
+      expect(fireEvent.keyDown(field, { ...chord, repeat: true })).toBe(false);
+      fireEvent.keyUp(field, chord);
+      expect(voiceApi.start).toHaveBeenCalledTimes(1);
+      expect(onSubmitted).not.toHaveBeenCalled();
+    },
+  );
 
   it('arbitrates single active voice owner across mounted fields and returns finalized text on stop()', async () => {
     const onSubmittedA = vi.fn();
@@ -273,28 +313,24 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     });
     expect(screen.getByTestId('first-voice').getAttribute('aria-pressed')).toBe('true');
 
-    // Live PCM samples reach ComposerRecordingBars while listening.
     expect(mocks.onSamples).not.toBeNull();
     const loudPcm = new Int16Array(640).fill(12000).buffer;
     act(() => {
       mocks.onSamples?.(loudPcm);
     });
 
-    // Second field cannot hijack recording while first owns it.
     await act(async () => {
       fireEvent.click(screen.getByTestId('second-voice'));
     });
     expect(screen.getByTestId('second-voice').getAttribute('aria-pressed')).toBe('false');
     expect(voiceApi.start).toHaveBeenCalledTimes(1);
 
-    // Submitting while recording awaits stop() and receives the refined text.
     await act(async () => {
       fireEvent.click(screen.getByText('submit-first'));
     });
     expect(onSubmittedA).toHaveBeenCalledWith('Hello world.');
     expect((screen.getByRole('textbox', { name: 'first' }) as HTMLTextAreaElement).value).toBe('Hello world.');
 
-    // Once first is idle, second field can claim voice ownership.
     await act(async () => {
       fireEvent.click(screen.getByTestId('second-voice'));
     });
@@ -349,7 +385,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     });
     expect(screen.getByTestId('dialog-voice').getAttribute('aria-pressed')).toBe('true');
 
-    // First Escape cancels dictation and keeps the dialog open.
     await act(async () => {
       fireEvent.keyDown(screen.getByRole('textbox', { name: 'goal-input' }), { key: 'Escape' });
     });
@@ -372,14 +407,12 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     const input = screen.getByRole('textbox') as HTMLTextAreaElement;
     expect(screen.getByTestId('plan-feedback-voice').getAttribute('aria-pressed')).toBe('true');
 
-    // Escape cancels dictation without collapsing the feedback editor.
     await act(async () => {
       fireEvent.keyDown(input, { key: 'Escape' });
     });
     expect(voiceApi.cancel).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('textbox')).toBeTruthy();
 
-    // Start again and press Enter while recording -> stops dictation and submits finalized text.
     await act(async () => {
       fireEvent.click(screen.getByTestId('plan-feedback-voice'));
     });
@@ -474,8 +507,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     });
     expect(screen.getByTestId('switch-voice').getAttribute('aria-pressed')).toBe('true');
 
-    // Click submit for A so stop() reaches IPC and blocks awaiting refinement,
-    // then switch to B before stop resolves.
     await act(async () => {
       fireEvent.click(screen.getByText('submit-active'));
     });
@@ -501,14 +532,12 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     await act(async () => {
       fireEvent.pointerDown(buttonBefore, { button: 0, pointerId: 1, clientX: 10, clientY: 10 });
     });
-    // Expanded editor mounted while preserving the exact same VoiceInputButton node.
     expect(screen.getByRole('textbox')).toBeTruthy();
     expect(screen.getByTestId('plan-feedback-voice')).toBe(buttonBefore);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
     });
-    // Release away from SendButton (jsdom default rect is 0,0,0,0 with 10px hit padding): stops without sending.
     await act(async () => {
       fireEvent.pointerUp(buttonBefore, { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
     });
@@ -569,7 +598,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     });
     expect(screen.getByTestId('expandable-voice').getAttribute('aria-pressed')).toBe('true');
 
-    // Expanding swaps the textarea DOM node without cancelling dictation.
     await act(async () => {
       fireEvent.click(screen.getByText('toggle-expand'));
     });
@@ -603,7 +631,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     });
     expect(textarea.value).toBe('前文：Hello world.');
 
-    // User fixes a misrecognized word inside the voice-inserted range.
     await act(async () => {
       fireEvent.change(textarea, { target: { value: '前文：Hello Notion.' } });
     });
@@ -642,7 +669,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     });
     expect(textarea.value).toBe('Hello world.');
 
-    // Edit then undo back to baseline -> must not publish on timeout or clear.
     await act(async () => {
       fireEvent.change(textarea, { target: { value: 'Hello Notion.' } });
     });
@@ -654,7 +680,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     });
     expect(mocks.adviseDictionaryLearning).not.toHaveBeenCalled();
 
-    // Edit again after a fresh utterance and clear input (as when submitting a form) -> flushes immediately.
     await act(async () => {
       fireEvent.change(textarea, { target: { value: '' } });
     });
@@ -677,7 +702,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
       afterText: 'Hello PostgreSQL.',
     }));
 
-    // Owner switch before timeout must discard pending evidence without leaking across accounts.
     mocks.adviseDictionaryLearning.mockClear();
     await act(async () => {
       fireEvent.click(screen.getByTestId('dict-undo-voice'));
@@ -753,7 +777,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     expect(screen.getByText('connect failed')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'voiceInputOverlay.retryRecognition' })).toBeNull();
 
-    // Explicit cancel on a voiced recording must not leave retry audio behind.
     mocks.captureVoiced = true;
     await act(async () => {
       fireEvent.click(screen.getByTestId('silent-field-voice'));
@@ -762,5 +785,122 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
       fireEvent.keyDown(window, { key: 'Escape' });
     });
     expect(screen.queryByRole('button', { name: 'voiceInputOverlay.retryRecognition' })).toBeNull();
+  });
+
+  it('closes an open ImageLightbox on Escape before cancelling field dictation', async () => {
+    const onClose = vi.fn();
+    function FieldWithImageLightbox() {
+      const [imageOpen, setImageOpen] = useState(false);
+      return (
+        <Tooltip.Provider>
+          <FieldHarness id="with-image" />
+          <button type="button" onClick={() => setImageOpen(true)}>open-image</button>
+          {imageOpen ? (
+            <ImageLightbox
+              src="data:image/png;base64,AA=="
+              onClose={() => {
+                onClose();
+                setImageOpen(false);
+              }}
+            />
+          ) : null}
+        </Tooltip.Provider>
+      );
+    }
+
+    render(<FieldWithImageLightbox />);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('with-image-voice'));
+    });
+    expect(screen.getByTestId('with-image-voice').getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('open-image'));
+      vi.advanceTimersByTime(200);
+    });
+    expect(document.querySelector('[data-lightbox-layer]')).not.toBeNull();
+
+    await act(async () => {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+      vi.advanceTimersByTime(250);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-lightbox-layer]')).toBeNull();
+    expect(voiceApi.cancel).not.toHaveBeenCalled();
+    expect(screen.getByTestId('with-image-voice').getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+    });
+    expect(voiceApi.cancel).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('with-image-voice').getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('defers cue AudioContext creation until voice input actually starts', async () => {
+    const previousPlaySound = mocks.settings.playInteractionSound;
+    mocks.settings.playInteractionSound = true;
+    const createdContexts: Array<{ state: string }> = [];
+    const createdOscillators: Array<{
+      disconnect: ReturnType<typeof vi.fn>;
+      onended: (() => void) | null;
+    }> = [];
+    const parameter = {
+      setValueAtTime: vi.fn(),
+      exponentialRampToValueAtTime: vi.fn(),
+      setValueCurveAtTime: vi.fn(),
+    };
+    const audioContextCtor = vi.fn(function () {
+      const ctx = {
+        state: 'running',
+        currentTime: 0,
+        destination: {},
+        createOscillator: () => {
+          const osc = {
+            type: '',
+            frequency: parameter,
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+            start: vi.fn(),
+            stop: vi.fn(),
+            onended: null as (() => void) | null,
+          };
+          createdOscillators.push(osc);
+          return osc;
+        },
+        createGain: () => ({ gain: parameter, connect: vi.fn(), disconnect: vi.fn() }),
+        resume: vi.fn().mockResolvedValue(undefined),
+      };
+      createdContexts.push(ctx);
+      return ctx;
+    });
+    vi.stubGlobal('AudioContext', audioContextCtor);
+    let view: ReturnType<typeof render> | null = null;
+    try {
+      view = render(
+        <Tooltip.Provider>
+          <FieldHarness id="lazy-cue" />
+        </Tooltip.Provider>,
+      );
+      expect(audioContextCtor).not.toHaveBeenCalled();
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('lazy-cue-voice'));
+      });
+      expect(audioContextCtor).toHaveBeenCalledTimes(1);
+      expect(createdOscillators).toHaveLength(1);
+
+      const timersBeforeCueEnd = vi.getTimerCount();
+      await act(async () => {
+        createdOscillators[0].onended?.();
+        await Promise.resolve();
+      });
+      expect(createdOscillators[0].disconnect).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(timersBeforeCueEnd - 1);
+    } finally {
+      view?.unmount();
+      mocks.settings.playInteractionSound = previousPlaySound;
+      for (const ctx of createdContexts) ctx.state = 'closed';
+      vi.unstubAllGlobals();
+    }
   });
 });

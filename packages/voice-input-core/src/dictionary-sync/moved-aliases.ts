@@ -20,13 +20,6 @@ interface AliasAncestor {
   incarnation: DictionaryIncarnation;
 }
 
-/**
- * 解析改名链上属于同一化身的别名状态。
- *
- * State v1 没有单独的 move-op，但「原 tag 的墓碑 + 目标键上的确定性派生 tag」足以
- * 还原搬移边。这里只合并别名这类随化身搬运的状态，不改写 CRDT 正本，因此底层
- * merge 仍保持纯逐字段 join，不会因左右结合顺序产生不同结果。
- */
 export function createMovedAliasResolver(
   state: VoiceDictionarySyncState,
 ): ResolveMovedAliases {
@@ -50,7 +43,6 @@ export function createMovedAliasResolver(
   const resolve: ResolveMovedAliases = (recordKey, incarnation) => {
     const cached = memo.get(recordKey)?.get(incarnation.tag);
     if (cached) return cached;
-    // 派生 tag 理论上不会成环；异常状态或哈希碰撞下仍要 fail-safe，避免物化递归挂死。
     if (visiting.has(incarnation)) return incarnation.aliases;
     visiting.add(incarnation);
 

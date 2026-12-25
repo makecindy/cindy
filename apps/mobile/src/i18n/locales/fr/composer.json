@@ -15,7 +15,10 @@
     "removeFailed": "Retirer la pièce jointe en échec {{name}}",
     "cancelUpload": "Annuler l'envoi de {{name}}",
     "uploadFailed": "{{name}} · Échec de l'envoi",
-    "uploadInProgressHint": "Envoi en cours. Quitter cette conversation, changer d'application ou verrouiller l'écran interrompra l'envoi.",
+    "preparing": "Préparation…",
+    "uploadingPercent": "Envoi {{percent}} %",
+    "uploadPercent": "{{percent}} %",
+    "processing": "Traitement…",
     "collapsedBadge": "{{count}} pièces jointes, touchez pour développer",
     "imageNotAnnotatable": "Cette image ne peut pas être annotée ni transférée.",
     "downloadOriginalFailed": "Impossible de télécharger l'image d'origine. Réessayez plus tard (HTTP {{status}}).",
@@ -34,7 +37,7 @@
     "mediaFetchCancelled": "Récupération du média distant annulée",
     "fileMenu": {
       "openBrowser": "Parcourir les fichiers",
-      "sendToSession": "Envoyer à la session",
+      "sendToSession": "Envoyer à la tâche",
       "copyPath": "Copier le chemin",
       "quickPreview": "Aperçu rapide",
       "revealInBrowser": "Afficher dans les fichiers",
@@ -44,7 +47,10 @@
     }
   },
   "upload": {
-    "shareReceiveFailed": "Impossible de terminer la réception des fichiers partagés. Libérez de l'espace de stockage, puis rouvrez cet écran pour réessayer.",
+    "shareReceiveFailed": "Impossible de terminer la réception du contenu partagé. Rouvrez cet écran pour réessayer.",
+    "shareReceiveBusy": "Le contenu partagé est temporairement occupé. Patientez un instant, puis rouvrez cet écran pour réessayer.",
+    "shareReceiveDataLost": "Le contenu partagé est endommagé ou n’est plus disponible. Partagez-le à nouveau depuis l’application d’origine.",
+    "shareReceiveSystemCancelled": "Le système a annulé la réception du contenu partagé. Rouvrez cet écran pour réessayer.",
     "emptyFile": "Ce fichier est vide et ne peut pas être envoyé en pièce jointe.",
     "fileTooLarge": "Le fichier dépasse {{limit}} : il ne peut être envoyé que via une connexion directe à l'ordinateur, actuellement indisponible. Vérifiez que Cindy est à jour sur l'ordinateur, gardez cette app ouverte et réessayez.",
     "cancelled": "Envoi de la pièce jointe annulé.",
@@ -72,7 +78,8 @@
     "simulatorNoCamera": "Le simulateur n’a pas d’appareil photo. Utilisez « Photos et vidéos » pour choisir dans la photothèque.",
     "cameraPermission": "L'accès à l'appareil photo est désactivé. Autorisez {{appName}} à utiliser l'appareil photo dans les réglages du système.",
     "photoPermission": "L'accès aux photos est désactivé. Autorisez {{appName}} à accéder aux photos dans les réglages du système.",
-    "noFileRead": "Aucun fichier envoyable n'a été lu."
+    "noFileRead": "Aucun fichier envoyable n'a été lu.",
+    "copyFailed": "Impossible de copier la pièce jointe. Sélectionnez à nouveau le fichier et réessayez."
   },
   "voice": {
     "cancelled": "Saisie vocale annulée.",
@@ -103,7 +110,6 @@
     "missingRefinerTargetProvider": "L'affinage vocal est indisponible. Reconnectez-vous à {{appName}} et réessayez.",
     "emptyTranscript": "La reconnaissance vocale n'a renvoyé aucun texte. Enregistrez à nouveau.",
     "speakerFiltered": "Voix d'une autre personne ignorée",
-    "undoRefinement": "Rétablir l'original",
     "connectionInterrupted": "La connexion vocale a été interrompue. Vérifiez votre réseau et réessayez.",
     "recognitionStalled": "La reconnaissance vocale ne renvoie plus de résultats. Réessayez.",
     "transcriptKept": "{{message}} Le texte reconnu jusqu'ici a été conservé : vous pouvez le modifier directement.",
@@ -127,6 +133,28 @@
     "retry": "Impossible de tout charger. Touchez pour réessayer.",
     "noMatches": "Aucune destination correspondante",
     "clearSearch": "Effacer la recherche",
-    "loadingDevices": "Chargement des ordinateurs…"
+    "loadingDevices": "Chargement des ordinateurs…",
+    "openFailedTitle": "Impossible de recevoir ce partage",
+    "openFailedMessage": "Réessayez de partager depuis l’application d’origine."
+  },
+  "holdToTalk": {
+    "releaseToSend": "Relâchez pour envoyer",
+    "releaseToCancel": "Relâchez pour annuler",
+    "releaseToEdit": "Relâchez pour modifier",
+    "tapToSend": "Touchez « Envoyer » quand vous avez fini",
+    "minimize": "Réduire",
+    "expand": "Développer",
+    "listeningInComposer": "Écoute en cours…",
+    "cancel": "Annuler",
+    "edit": "Modifier",
+    "send": "Envoyer",
+    "listening": "Écoute en cours",
+    "preparing": "Préparation de la reconnaissance vocale…",
+    "accessibilityAction": "Maintenir pour parler",
+    "notice": {
+      "micDenied": "Autorisez d’abord l’accès au micro",
+      "unsupported": "La reconnaissance vocale sur l’appareil n’est pas disponible ici",
+      "failed": "Impossible de commencer l’écoute. Maintenez à nouveau"
+    }
   }
 }

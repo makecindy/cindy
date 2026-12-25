@@ -1,7 +1,3 @@
-/** #11032 opt-in integration: real CodexAgent + native binary + loopback model.
- * Unlike unit fixtures this verifies native's structured 502 reaches the 120s
- * watchdog. Real retry timing belongs in this opt-in tier, not default unit.
- */
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -24,7 +20,7 @@ it.skipIf(!binaryPath)('retains native upstream 502 through watchdog and accepts
   let requests = 0;
   const delays = new Set<ReturnType<typeof setTimeout>>();
   const server = createServer(async (req, res) => {
-    for await (const _chunk of req) { /* Drain without retaining user content. */ }
+    for await (const _chunk of req) { }
     requests += 1;
     if (fail) {
       // real-wait: Match the proven 4s upstream failure cadence with unmodified native retries.

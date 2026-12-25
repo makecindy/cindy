@@ -61,11 +61,6 @@ async function translateSequence(
   return events;
 }
 
-// Regression (2026-11-10): CLI 2.1.312 emits command_lifecycle outside SDK
-// 0.3.292's SDKMessage union. Existing task_updated tests do not cover these
-// command receipts. Unit tier: exercise the real translator with queued →
-// started → completed (minimal old failure: a queued frame logs an unknown type),
-// preserving text/tools and the result-owned turn boundary in either ordering.
 describe('Claude Code translator — command lifecycle', () => {
   function lifecycle(state: string): Record<string, unknown> {
     return { type: 'command_lifecycle', command_uuid: 'command-1', state };
@@ -308,7 +303,6 @@ describe('Claude Code translator — workflow / task_updated', () => {
       taskId: 'wf-task-1',
       status: 'completed',
     });
-    // task_updated 无 tool_use_id → 不带 parentToolUseId(靠下游按 taskId 合并)
     expect((events[0].data as Record<string, unknown>).parentToolUseId).toBeUndefined();
   });
 
@@ -407,7 +401,6 @@ describe('Claude Code translator — workflow / task_updated', () => {
     });
     expect(events.map((e) => e.type)).toEqual(['agent_task_update']);
     const data = events[0].data as Record<string, unknown>;
-    // 缺失 = 沿用上一帧:payload 里连 key 都不能有,交给下游 merge 保留旧树
     expect('workflowProgress' in data).toBe(false);
   });
 
@@ -418,10 +411,10 @@ describe('Claude Code translator — workflow / task_updated', () => {
       subtype: 'task_progress',
       task_id: 'wf-task-1',
       workflow_progress: [
-        { type: 'not_a_workflow_row', index: 0 }, // 非法 type → 跳过
-        { type: 'workflow_agent' }, // 缺 index → 跳过
-        { type: 'workflow_agent', index: Number.NaN }, // index 非有限数 → 跳过
-        'garbage', // 非对象 → 跳过
+        { type: 'not_a_workflow_row', index: 0 },
+        { type: 'workflow_agent' },
+        { type: 'workflow_agent', index: Number.NaN },
+        'garbage',
         {
           type: 'workflow_agent',
           index: 1,
@@ -436,7 +429,6 @@ describe('Claude Code translator — workflow / task_updated', () => {
     expect(progress[0].type).toBe('workflow_agent');
     expect(progress[0].index).toBe(1);
     expect(progress[0].label).toBe('ok');
-    // lastToolSummary 收窄上限 160(截断后以 … 结尾)
     expect((progress[0].lastToolSummary as string).length).toBe(160);
     expect((progress[0].lastToolSummary as string).endsWith('…')).toBe(true);
   });

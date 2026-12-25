@@ -1,14 +1,11 @@
 #!/usr/bin/env node
-// 按所选 region(默认 global)读取 self-host-regions.json,重新生成 iOS 原生工程、安装 Pods，
-// 然后打开 app 的 .xcworkspace。
-// 这是本地开发入口：不 archive、不上传 NPKG/OSS，也不写任何发版记录。
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mobileClientBundleEnv } from '../../../scripts/shared/client-endpoint-build-env.mjs';
-import { podInstallBounded, withUserGemPodOnPath } from './sim-pod-install.mjs';
+import { podInstallBounded, withUserCargoOnPath, withUserGemPodOnPath } from './sim-pod-install.mjs';
 import { cwdOfPid, isInside, listenerPid, portInUse } from './sim-metro.mjs';
 import { withLocalMobileRegionConfig } from './lib/mobile-dev-region.mjs';
 import {
@@ -52,8 +49,6 @@ async function main() {
   const nextEnv = updateMobileXcodeEnvContent(previousEnv, buildEnv);
   const envChanged = nextEnv !== previousEnv;
 
-  // 已运行的 Metro 会把 EXPO_PUBLIC_* 固化在它生成的 JS bundle 中。切 region 时不能
-  // 静默复用旧进程，否则 native 工程虽已切到 global/cn，JS 仍会走上一个地区。
   if (await portInUse(metroPort)) {
     const pid = listenerPid(metroPort);
     const ownerCwd = pid ? cwdOfPid(pid) : null;
@@ -83,15 +78,16 @@ async function main() {
   console.log(`\n› 准备 Cindy iOS Xcode 工程(region=${args.region})`);
   console.log(`  bundle: ${builtInBundleId}`);
   console.log(`  已同步 apps/mobile/.env；原生构建与 Metro 将读取 self-host-regions.json 的 ${args.region}。`);
+  const buildToolsEnv = withUserCargoOnPath({ env: withUserGemPodOnPath({ env }) });
   console.log('› clean prebuild(重新生成 ios/，避免沿用另一地区的 bundle/scheme)…');
   execFileSync('pnpm', ['exec', 'expo', 'prebuild', '-p', 'ios', '--clean', '--no-install'], {
     cwd: mobileDir,
-    env,
+    env: buildToolsEnv,
     stdio: 'inherit',
   });
 
   console.log('› pod install(本地 specs 优先，输出空转看门狗兜底)…');
-  await podInstallBounded({ iosDir, env: withUserGemPodOnPath({ env }) });
+  await podInstallBounded({ iosDir, env: buildToolsEnv });
 
   const workspace = selectMobileXcodeWorkspace(iosDir, readdirSync(iosDir));
   console.log(`› 打开 ${workspace}`);

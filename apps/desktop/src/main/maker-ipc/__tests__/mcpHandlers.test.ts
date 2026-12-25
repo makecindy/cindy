@@ -1,7 +1,3 @@
-/**
- * mcp:custom:* IPC handlers —— 内存 db + IpcHarness 直接 invoke handler body。
- */
-
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, describe, it, expect, vi } from 'vitest';
@@ -20,6 +16,11 @@ import {
 } from '../../mcp-integrations/custom-mcp-registry.desktop.js';
 import type { CustomMcpConfig } from '../../../shared/customMcp.js';
 import { MAKER_INVOKE } from '../channels.js';
+import { createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
+import {
+  acceptSessionRuntimeMutation, clearSessionRuntimeControlState, getSessionRuntimeControlSnapshot,
+  settlePendingSessionRuntimeMutation,
+} from '../sessionRuntimeControl.js';
 import { createCustomMcpServerForSetup, createCustomMcpServerFromMain, registerMcpHandlers, type McpHandlerDeps } from '../mcpHandlers.js';
 import { refreshCodexMcpEnvironment } from '../codexMcpRefresh.js';
 import { DeferredCodexRestartService } from '../deferredCodexRestart.js';
@@ -29,7 +30,6 @@ import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer
 
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 
-// This suite uses isolated SQLite fixtures; OS encryption is covered by the store suite.
 vi.mock('electron', async (importOriginal) => {
   const actual = await importOriginal<typeof import('electron')>();
   return { ...actual, safeStorage: {
@@ -41,7 +41,10 @@ vi.mock('electron', async (importOriginal) => {
   } };
 });
 
-vi.mock('../../secrets/providerSecretStore.js', () => ({ readCustomMcpToken: () => null }));
+vi.mock('../../secrets/providerSecretStore.js', () => ({
+  readCustomMcpToken: () => null,
+  customMcpOAuthStorage: () => ({ read: () => '', write: vi.fn() }),
+}));
 
 const CREATE_SQL = `
   CREATE TABLE custom_mcp_servers (
@@ -102,8 +105,21 @@ afterEach(() => {
 });
 
 describe('mcp:custom:* CRUD handlers', () => {
-  // PR #9055: unit IPC boundary; valid payload from an untrusted sender must neither
-  // disclose connections nor persist a choice. The shared guard has its own frame tests.
+  it('only authorizes from a trusted local renderer and refreshes tools on success', async () => {
+    const harness = new IpcHarness();
+    const authorizeMcp = vi.fn(async () => {});
+    const deps = makeDeps({ authorizeMcp });
+    registerMcpHandlers(harness, deps);
+    const { id, url, transport } = validConfig;
+    const input = { id, url, transport };
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('PERMISSION_DENIED'); });
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_AUTHORIZE, input)).rejects.toThrow('PERMISSION_DENIED');
+    expect(authorizeMcp).not.toHaveBeenCalled();
+    expect(await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_AUTHORIZE, input)).toBe(true);
+    expect(authorizeMcp).toHaveBeenCalledOnce();
+    expect(deps.refreshProviders).toHaveBeenCalledOnce();
+    expect(deps.broadcastChanged).toHaveBeenCalledOnce();
+  });
   it('rejects untrusted duplicate reads and writes before accessing preferences', async () => {
     const harness = new IpcHarness();
     const deps = makeDeps({ listDuplicates: vi.fn(), chooseDuplicate: vi.fn() });
@@ -115,8 +131,6 @@ describe('mcp:custom:* CRUD handlers', () => {
     expect(deps.chooseDuplicate).not.toHaveBeenCalled();
     expect(deps.broadcastChanged).not.toHaveBeenCalled();
   });
-  // #8902, unit: the production IPC validates choices, detects stale candidates,
-  // and broadcasts only after persistence; existing CRUD tests have no such path.
   it('validates duplicate choices and reports configuration drift without broadcasting success', async () => {
     const harness = new IpcHarness();
     const chooseDuplicate = vi.fn(async () => true);
@@ -133,6 +147,21 @@ describe('mcp:custom:* CRUD handlers', () => {
     await expect(harness.invoke(MAKER_INVOKE.MCP_DUPLICATES_CHOOSE, input)).rejects.toThrow(/NOT_FOUND/);
     expect(deps.broadcastChanged).toHaveBeenCalledOnce();
   });
+  it('only attaches temporary initialization issues to the settings list', async () => {
+    mountDb();
+    await createCustomMcpServer(validConfig);
+    const harness = new IpcHarness();
+    const issue = { category: 'oauth', httpStatus: 401 } as const;
+    registerMcpHandlers(harness, makeDeps({ readInitializeIssue: id => id === validConfig.id ? issue : undefined }));
+    expect(await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST)).toEqual({
+      servers: [{ ...validConfig, initializeIssue: issue }],
+    });
+    expect(await listCustomMcpServers()).toEqual([validConfig]);
+    expect(await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, { agentKind: 'codex' })).toEqual({
+      agentKind: 'codex', servers: [{ ...validConfig, available: false }],
+    });
+  });
+
   it.each(['claude-code', 'codex', 'pi'] as const)(
     'projects registered MCP availability for %s while preserving the configuration list',
     async (agentKind) => {
@@ -146,7 +175,6 @@ describe('mcp:custom:* CRUD handlers', () => {
         { ...validConfig, id: '__proto__' },
         { ...validConfig, id: 'bad-headers', headers: { 'X-Test': 'line\nbreak' } },
       ];
-      // Legacy rows bypass CRUD validation, as they would in an upgraded database.
       for (const config of configs) {
         raw!.prepare(`INSERT INTO custom_mcp_servers
           (id, name, transport, url, headers, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 1)`)
@@ -170,7 +198,6 @@ describe('mcp:custom:* CRUD handlers', () => {
       const result = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, { agentKind });
       expect(deps.listMcpServers).toHaveBeenCalledWith({ agentKind });
       expect(result).toEqual({ agentKind, servers: rawList.map((server) => ({
-        // Registered custom MCPs now use the Main-owned Apps facade for every harness.
         ...server, available: ['mytools', 'local-http', 'events', 'public-http'].includes(server.id),
       })) });
     },
@@ -190,6 +217,34 @@ describe('mcp:custom:* CRUD handlers', () => {
     expect(deps.refreshProviders).not.toHaveBeenCalled();
   });
 
+  it.each(['acp', 'codex'] as const)('accepts a legacy chain with %s first and returns its skill engine', async (first) => {
+    mountDb();
+    const ipc = new IpcHarness();
+    const acp = { harness: 'acp', model: 'plugin-model', providerId: 'acp-plugin:example:engine', effort: '', fastMode: false };
+    const codex = { ...acp, harness: 'codex', providerId: null };
+    const chain = first === 'acp' ? [acp, codex] : [codex, acp];
+    const deps = makeDeps({ resolveBotContext: vi.fn(async () => ({ agentKind: first })) });
+    registerMcpHandlers(ipc, deps);
+    expect(await ipc.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, {
+      agentKind: 'acp', botSessionId: 'canonical', modelChain: chain,
+    })).toEqual(first === 'acp'
+      ? { agentKind: 'pi', engineKind: 'acp', servers: [] }
+      : { agentKind: 'codex', servers: [] });
+    expect(deps.resolveBotContext).toHaveBeenCalledWith('canonical', chain);
+    expect(deps.listMcpServers).toHaveBeenCalledWith({ agentKind: first === 'acp' ? 'pi' : 'codex' });
+  });
+
+  it('uses local Pi discovery for shared skills when the canonical ACP engine is on another device', async () => {
+    mountDb();
+    const ipc = new IpcHarness();
+    const deps = makeDeps({ resolveBotContext: async () => ({ agentKind: 'acp', agentDeviceId: 'other-computer' }) });
+    registerMcpHandlers(ipc, deps);
+    expect(await ipc.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, {
+      agentKind: 'acp', botSessionId: 'canonical',
+      modelChain: [{ harness: 'codex', model: 'saved', providerId: null, effort: '', fastMode: false }],
+    })).toEqual({ agentKind: 'pi', servers: [] });
+  });
+
   it('does not fall back to a renderer hint for a missing canonical task', async () => {
     mountDb();
     const harness = new IpcHarness();
@@ -199,6 +254,44 @@ describe('mcp:custom:* CRUD handlers', () => {
       agentKind: 'claude-code', botSessionId: 'other-task',
     })).rejects.toThrow(/NOT_FOUND/);
     expect(deps.listMcpServers).not.toHaveBeenCalled();
+  });
+
+  it('keeps the local ACP catalog after a switch settles and the default chain becomes empty', async ({ onTestFinished }) => {
+    mountDb();
+    const harness = new IpcHarness();
+    const sessionId = 'canonical';
+    onTestFinished(() => clearSessionRuntimeControlState(sessionId));
+    const profile = { agentKind: 'acp', model: 'plugin-model', providerId: 'acp-plugin:example:engine', effort: null, fastMode: false } as const;
+    const generation = acceptSessionRuntimeMutation({ sessionId, source: 'agent', profile, deferred: true });
+    const apply = vi.fn();
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read: async (id) => {
+        if (id !== sessionId) return null;
+        const { pending, effectiveOverride } = getSessionRuntimeControlSnapshot(id);
+        return {
+          chain: [], followsCindyDefault: true,
+          current: pending ? { ...profile, agentKind: 'pi' } : profile,
+          hasRuntimeOverride: !!(pending || effectiveOverride),
+          next: pending?.profile ?? effectiveOverride ?? undefined,
+        };
+      },
+      apply,
+    });
+    const deps = makeDeps({ resolveBotContext: (id, chain) => reconcile.preview(id, chain, 'mcp-catalog') });
+    registerMcpHandlers(harness, deps);
+    const list = () => harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, { agentKind: 'codex', botSessionId: sessionId });
+    const catalog = { agentKind: 'pi', engineKind: 'acp', servers: [] };
+    await expect(list()).resolves.toEqual(catalog);
+    expect(settlePendingSessionRuntimeMutation(sessionId, generation)).toBe(true);
+    expect(getSessionRuntimeControlSnapshot(sessionId)).toMatchObject({ pending: null, effectiveOverride: null });
+    await expect(list()).resolves.toEqual(catalog);
+    await expect(list()).resolves.toEqual(catalog);
+    expect(deps.listMcpServers).toHaveBeenCalledTimes(3);
+    expect(deps.listMcpServers).toHaveBeenCalledWith({ agentKind: 'pi' });
+    await expect(reconcile.preview(sessionId)).resolves.toBeNull();
+    await expect(reconcile(sessionId)).rejects.toThrow('[PRECONDITION_FAILED]');
+    expect(apply).not.toHaveBeenCalled();
   });
 
   it.each(['claude-code', 'codex', 'pi'] as const)('evaluates the trusted SSH target for %s capability settings', async (agentKind) => {
@@ -225,7 +318,8 @@ describe('mcp:custom:* CRUD handlers', () => {
 
   it.each([null, {}, { agentKind: 'unknown' },
     { agentKind: 'codex', modelChain: [] },
-    { agentKind: 'codex', botSessionId: 'canonical', modelChain: [{ harness: 'unknown', model: 'x' }] },
+    { agentKind: 'codex', botSessionId: 'canonical', modelChain: [{ harness: 'unknown', model: 'x', providerId: null, effort: '', fastMode: false }] },
+    { agentKind: 'acp', botSessionId: 'canonical', modelChain: [{ harness: 'acp', model: 'x', providerId: null, effort: '', fastMode: false }] },
   ])('rejects an invalid catalog context: %j', async (context) => {
     mountDb();
     const harness = new IpcHarness();
@@ -254,12 +348,9 @@ describe('mcp:custom:* CRUD handlers', () => {
     expect(await listCustomMcpServers()).toHaveLength(1);
     expect(deps.refreshProviders).toHaveBeenCalledOnce();
     expect(deps.broadcastChanged).toHaveBeenCalledOnce();
-    // Codex 侧失效:让新 codex 会话按新 MCP 配置重 spawn。
     expect(deps.invalidateCodex).toHaveBeenCalledOnce();
   });
 
-  // P1 integration: both production write handlers reject the engine-owned id
-  // before storing or refreshing it; the config validator is not mocked.
   it('rejects native Apps collisions on create and update before side effects', async () => {
     mountDb();
     const harness = new IpcHarness();
@@ -283,7 +374,6 @@ describe('mcp:custom:* CRUD handlers', () => {
       }),
     });
     registerMcpHandlers(harness, deps);
-    // CRUD 已落库,Codex 失效抛错被吞,仍返回 ok。
     await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig)).resolves.toEqual({
       ok: true,
     });
@@ -378,7 +468,6 @@ describe('mcp:custom:* CRUD handlers', () => {
     const res = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DELETE, 'mytools');
     expect(res).toEqual({ ok: true });
     expect(await listCustomMcpServers()).toEqual([]);
-    // 再删一次(不存在)仍 ok。
     await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DELETE, 'mytools')).resolves.toEqual({
       ok: true,
     });
@@ -394,9 +483,6 @@ describe('mcp:custom:* CRUD handlers', () => {
   });
 });
 
-// #6473 B2: Main setup must distinguish saved configuration from token/refresh failure.
-// Existing public CRUD tests miss the Main-only receipt; unit tier, in-memory SQLite.
-// Minimal input: one valid row and a failing injected writer/refresher. Not run in edit window.
 describe('MCP setup creation receipt', () => {
   it.each([
     ['false', 'ok', 'failed', null],

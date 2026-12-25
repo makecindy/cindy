@@ -2,10 +2,6 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import config from '../../../tailwind.config';
 
-// Independent pre-DS-8 expectations (4f03ea9a7b): Tailwind 3 defaults,
-// globals.css motion values, and Input's approved 40px / 12px geometry.
-// Never generate these expectations from DTCG. Approved style changes must
-// explicitly update this ledger under design-governance §1.1 and §6.
 const SPACING = {
   '0': '0px', '1': '0.25rem', '2': '0.5rem', '3': '0.75rem',
   '4': '1rem', '5': '1.25rem', '6': '1.5rem', '7': '1.75rem',
@@ -39,8 +35,6 @@ const theme = config.theme!.extend!;
 
 function resolveVariables(value: string): string {
   return value.replace(/var\(--([\w-]+)(?:,\s*[^)]+)?\)/g, (expression, name: string) => {
-    // The user radius must stay symbolic; its default/null fallback is covered
-    // by registry freezes and theme compatibility tests, not a fixed CSS value.
     if (name === 'radius') return expression;
     expect(variables[name], `Missing CSS variable --${name}`).toBeDefined();
     return variables[name];

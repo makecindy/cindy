@@ -3,9 +3,10 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  type CodexAuthLinkBackoff,
   codexAuthPathsShareEntry,
   inspectCodexAuthLink,
-  relinkSharedCodexAuth,
+  reconcileSharedCodexAuth,
   removeLegacyCodexAuthAlias,
 } from '../../../desktop/src/main/maker-host/codex-auth-link.js';
 import {
@@ -15,6 +16,7 @@ import {
   shouldSuppressLocalCodexAuth,
 } from '../../../desktop/src/main/maker-host/codex-auth-invalidation.js';
 import { codexWorkspaceIdFromTokens } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
+import { haveSameStableFileIdentity } from '../../../desktop/src/main/maker-host/localCliCredentialShare.js';
 import {
   claimDetectedNativeProviderAuth,
   isNativeProviderAuthBound,
@@ -32,19 +34,8 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 
 const log = createLogger('host-codex-system-login');
 
-/**
- * Source runs only: the system login file to reconcile with, for tests in an isolated HOME.
- * A path, not a switch, so a test can never turn reconciliation on against the real ~/.codex.
- */
 export const HOST_TEST_SYSTEM_CODEX_AUTH_ENV = 'CINDY_HOST_TEST_SYSTEM_CODEX_AUTH';
 
-/**
- * The system Codex login the Host reconciles with, as the installed desktop does
- * (codex-shared-auth.ts getPreferredSharedCodexAuthPath, packaged branch: ~/.codex/auth.json).
- * Only an installed Host does this. A source run (development, tests, sandboxes) never reads
- * the system login, as an unpackaged desktop never links ~/.codex; it reconciles only with
- * the file a test names in HOST_TEST_SYSTEM_CODEX_AUTH_ENV. Unknown means source run.
- */
 export function resolveHostSystemCodexAuthPath(
   layout: { packaged: boolean } = hostRuntimeLayout(),
   env: NodeJS.ProcessEnv = process.env,
@@ -54,7 +45,6 @@ export function resolveHostSystemCodexAuthPath(
   return override && path.isAbsolute(override) ? override : null;
 }
 
-/** auth-adapters.ts readCodexAccountId / codexAccountIdFromAuthJson. */
 async function readCodexAccountId(authPath: string): Promise<string | null> {
   try {
     const obj = JSON.parse(await fsp.readFile(authPath, 'utf-8')) as { tokens?: { account_id?: unknown; id_token?: unknown } };
@@ -64,17 +54,10 @@ async function readCodexAccountId(authPath: string): Promise<string | null> {
   }
 }
 
-/** auth-adapters.ts haveSameStableFileIdentity (that module loads Electron). */
-function haveSameStableFileIdentity(left: { dev: bigint; ino: bigint }, right: { dev: bigint; ino: bigint }): boolean {
-  return left.ino !== 0n && right.ino !== 0n && left.dev === right.dev && left.ino === right.ino;
-}
-
-/** auth-adapters.ts pathsReferToSameFileSync. */
 function pathsReferToSameFileSync(left: string, right: string): boolean {
   return haveSameStableFileIdentity(fs.statSync(left, { bigint: true }), fs.statSync(right, { bigint: true }));
 }
 
-/** auth-adapters.ts hasCodexOAuthLoginUnbound (the Host has no read-only detached state). */
 export function hasCodexOAuthLoginUnbound(codexHome: string): boolean {
   try {
     const parsed = JSON.parse(fs.readFileSync(path.join(codexHome, 'auth.json'), 'utf-8')) as { tokens?: { access_token?: unknown } };
@@ -84,7 +67,6 @@ export function hasCodexOAuthLoginUnbound(codexHome: string): boolean {
   }
 }
 
-/** auth-adapters.ts detectCodexCredentialScope, with this runtime's system login path. */
 export function detectHostCodexCredentialScope(codexHome: string, systemAuth: string | null): 'system-shared' | 'instance-isolated' | 'unknown' {
   try {
     const localAuth = path.join(codexHome, 'auth.json');
@@ -100,39 +82,28 @@ export function detectHostCodexCredentialScope(codexHome: string, systemAuth: st
   }
 }
 
-/**
- * The desktop Codex adapter's reconciliation with the system login (auth-adapters.ts
- * reconcileWithSystemCodex, runReconcileWithSystemCodex, claimDetectedCodexOAuthBinding),
- * for one runtime. The desktop keeps the suppression in memory and restores it from the
- * marker at startup; the Host reads the same marker on every run (restoreInvalidationStateOnStartup),
- * which is what a restarted desktop reads. Writes stay inside the profile's codex-home: the
- * system login file is only read and linked to.
- */
 export function createHostCodexSystemLogin(options: {
   codexHome: string;
-  /** resolveHostSystemCodexAuthPath(); null: this runtime never reconciles. */
   systemAuthPath: string | null;
-  /** A native login of this connection is in progress or being cancelled. */
   loginActive(): boolean;
-  /** A non-client desktop owns the shared files until the Host releases its hold. */
   isProfileHeld?(): boolean;
-  /** The desktop's onOAuthBindingClaimed. */
   onBindingClaimed?: () => unknown;
 }) {
   const myAuth = path.join(options.codexHome, 'auth.json');
   let pending: Promise<void> | null = null;
-  /**
-   * The desktop's sharedAuthLinkUnavailable: the system login is signed in but this
-   * runtime could not link to it (Windows without symlink privilege). The desktop
-   * reports it as its own reason, so the Host has to report the same one.
-   */
+  let pendingIgnoresBackoff = false;
   let sharedAuthLinkUnavailable = false;
+  let linkBackoff: CodexAuthLinkBackoff | undefined;
 
-  /** runReconcileWithSystemCodex, steps 2 to 9 (auth-adapters.ts 1172–1353). */
-  async function run(systemAuth: string, profileAllowsWrite: () => boolean): Promise<void> {
-    // Every pass judges again: only this pass failing to link counts as unreachable.
+  async function run(
+    systemAuth: string,
+    profileAllowsWrite: () => boolean,
+    generation: number,
+    ignoreBackoff = false,
+  ): Promise<void> {
+    const previous = linkBackoff;
+    linkBackoff = undefined;
     sharedAuthLinkUnavailable = false;
-    // Step 2: an explicit disconnect or an invalidation still covering the system login.
     if (restoreInvalidationStateOnStartup(options.codexHome, systemAuth, myAuth).suppressReconcile) {
       if (!options.loginActive() && profileAllowsWrite()) {
         const marker = getActiveInvalidatedSystemCodexAuthMarker(options.codexHome, systemAuth, myAuth);
@@ -142,18 +113,14 @@ export function createHostCodexSystemLogin(options: {
       }
       return;
     }
-    // Step 3.
     if (!fs.existsSync(systemAuth)) return;
-    // Step 4: already the same entry.
     if (codexAuthPathsShareEntry(systemAuth, myAuth)) return;
-    // Step 5: a healthy hardlink is marked shared and replaced by a file symlink below.
     const topology = await inspectCodexAuthLink(systemAuth, myAuth);
     if (topology.healthy && topology.linkType === 'hardlink') {
       if (!profileAllowsWrite()) return;
       markNativeProviderAuthSharedSystemCredential('openai');
     }
     if (topology.healthy && topology.linkType === 'symlink') return;
-    // Step 6: a login made explicitly in Cindy stays the instance's own.
     const hasLocalEntry = topology.linkType !== 'missing';
     const wasSharedLegacyCredential = topology.linkType === 'file' && isNativeProviderAuthSharedSystemCredential('openai');
     const explicitIsolatedOwner = topology.linkType === 'file' && !wasSharedLegacyCredential
@@ -165,7 +132,6 @@ export function createHostCodexSystemLogin(options: {
         { ownerMatchesActive: explicitIsolatedOwner === getActiveAppSession().dataOwnerId });
       return;
     }
-    // Step 7: accounts.
     const sysAccount = await readCodexAccountId(systemAuth);
     if (!sysAccount && topology.linkType !== 'hardlink') return;
     const myAccount = hasLocalEntry ? await readCodexAccountId(myAuth) : null;
@@ -176,31 +142,31 @@ export function createHostCodexSystemLogin(options: {
         { provenanceMigrated: migrated, ownerMatchesActive: legacyExplicitOwner === getActiveAppSession().dataOwnerId });
       return;
     }
-    // Step 8: Windows keeps a standalone file (no Release snapshot on the Host).
     if (process.platform === 'win32' && topology.linkType === 'file') {
       if (legacyExplicitOwner && profileAllowsWrite())
         migrateLegacyExplicitNativeProviderAuthToInstanceIsolated('openai', legacyExplicitOwner);
       return;
     }
+    if (options.loginActive() || !profileAllowsWrite()) return;
     if (hasLocalEntry) {
       log.warn('unproven Codex auth is an orphan repair candidate',
         { linkType: topology.linkType, accountMatch: myAccount ? myAccount === sysAccount : 'unknown', dryRunCandidate: true });
     }
-    // Step 9: the reads above crossed awaits; a login may have started since.
-    if (options.loginActive() || !profileAllowsWrite()) return;
     await fsp.mkdir(options.codexHome, { recursive: true }).catch(() => undefined);
     if (!profileAllowsWrite()) return;
-    const { kind, error, linkType } = await relinkSharedCodexAuth(systemAuth, myAuth);
+    const { kind, error, linkType, backoff, deferred } = await reconcileSharedCodexAuth(
+      systemAuth, myAuth, topology, generation, previous, { ignoreBackoff },
+    );
+    linkBackoff = backoff;
     if (kind === 'linked') log.info('codex auth.json linked with shared OpenAI login', { linkType });
     else if (kind === 'link-unsupported') {
-      log.warn('shared OpenAI auth link unavailable; use independent login', { error: error?.message });
+      if (!deferred) log.warn('shared OpenAI auth link unavailable; use independent login', { error: error?.message });
       sharedAuthLinkUnavailable = true;
     } else if (kind === 'swap-failed-intact') log.warn('reconcile swap failed, auth.json left intact', { error: error?.message });
     else if (kind === 'recovered') log.warn('reconcile swap failed but auth.json recovered from shared source', { error: error?.message });
     else if (kind === 'lost') log.error('reconcile swap failed and auth.json lost; user must re-login', { error: error?.message });
   }
 
-  /** claimDetectedCodexOAuthBinding (auth-adapters.ts 1061–1135), step 10. */
   function claim(systemAuth: string, sessionAtStart: { generation: number; dataOwnerId: string | null }): void {
     if (options.loginActive() || options.isProfileHeld?.()) return;
     const session = getActiveAppSession();
@@ -236,33 +202,40 @@ export function createHostCodexSystemLogin(options: {
 
   return {
     systemAuthPath: options.systemAuthPath,
-    /** The desktop's sharedAuthLinkUnavailable (auth-adapters.ts). */
     sharedAuthLinkUnavailable(): boolean { return sharedAuthLinkUnavailable; },
-    /** reconcileWithSystemCodex: deduplicated; skipped during a login unless the login runs it. */
-    reconcile(opts?: { allowCurrentLogin?: boolean }): Promise<void> {
+    reconcile(opts?: { allowCurrentLogin?: boolean; ignoreBackoff?: boolean }): Promise<void> {
       const systemAuth = options.systemAuthPath;
       if (!systemAuth) return Promise.resolve();
       if (options.isProfileHeld?.()) return Promise.resolve();
       if (!opts?.allowCurrentLogin && options.loginActive()) return Promise.resolve();
-      if (pending) return pending;
+      const ignoreBackoff = opts?.ignoreBackoff === true;
+      if (pending) {
+        if (!ignoreBackoff || pendingIgnoresBackoff) return pending;
+        const inflight = pending;
+        return inflight.catch(() => undefined).then(() => this.reconcile(opts));
+      }
       const sessionAtStart = getActiveAppSession();
-      // As on desktop, the filesystem link is independent of which account gets the binding.
-      // An observed profile hold ends this pass; only a later pass can resume writing.
       let sawProfileHold = false;
       const profileAllowsWrite = () => {
         sawProfileHold ||= options.isProfileHeld?.() === true;
         return !sawProfileHold;
       };
-      const current = run(systemAuth, profileAllowsWrite)
+      pendingIgnoresBackoff = ignoreBackoff;
+      const current = run(systemAuth, profileAllowsWrite, sessionAtStart.generation, ignoreBackoff)
         .then(() => { if (profileAllowsWrite()) claim(systemAuth, sessionAtStart); })
-        .finally(() => { if (pending === current) pending = null; });
+        .finally(() => {
+          if (pending === current) {
+            pending = null;
+            pendingIgnoresBackoff = false;
+          }
+        });
       pending = current;
       return current;
     },
-    /** reconcileWithSystemCodexAfterLogin. */
     async reconcileAfterLogin(): Promise<void> {
       const inflight = pending;
       if (inflight) await inflight.catch(() => undefined);
+      linkBackoff = undefined;
       await this.reconcile();
     },
   };

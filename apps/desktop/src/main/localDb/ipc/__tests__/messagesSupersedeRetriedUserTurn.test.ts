@@ -1,10 +1,3 @@
-/**
- * retry-supersede:supersedeRetriedUserTurn 的窗口定位、守卫与广播契约。
- *
- * 场景背景:零产出失败 turn 被「重试」克隆重发后,历史里会留下两条一模一样的
- * user 行(旧行 + 克隆行)与夹在中间的 error 行。本函数把旧 user 行与窗口内的
- * error 行软删(置 rewind_at),经 messages:deleted 广播让各端移除。
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -127,8 +120,6 @@ describe('supersedeRetriedUserTurn', () => {
     expect(rewindAtOf(sqlite, 'user-0')).toEqual(expect.any(Number));
     expect(rewindAtOf(sqlite, 'error-0')).toEqual(expect.any(Number));
     expect(rewindAtOf(sqlite, 'user-1')).toBeNull();
-    // 广播复用消息删除通道:本机窗口(mock 为空)之外,device-link 转发必须带上
-    // 单值兼容位(clientId)与整批 clientIds。
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:messages:deleted', {
       sessionId: SESSION,
       clientId: 'user-0',
@@ -139,7 +130,6 @@ describe('supersedeRetriedUserTurn', () => {
   it('keeps rows outside the (created_at, rowid) window and non-error rows inside it', async () => {
     insertRow(sqlite, { clientId: 'error-before', role: 'error', createdAt: 50 });
     insertRow(sqlite, { clientId: 'user-0', role: 'user', createdAt: 100 });
-    // 防御:窗口内非 error 行绝不触碰(零产出场景本不该有,误闯的产出行也要保住)。
     insertRow(sqlite, { clientId: 'assistant-mid', role: 'assistant', createdAt: 150 });
     insertRow(sqlite, { clientId: 'error-mid', role: 'error', createdAt: 160 });
     insertRow(sqlite, { clientId: 'user-1', role: 'user', createdAt: 200 });
@@ -157,8 +147,6 @@ describe('supersedeRetriedUserTurn', () => {
   });
 
   it('breaks created_at ties with rowid on both window edges', async () => {
-    // error 行的 createdAt 被设计成"本轮最后行 + 1",但历史数据/时钟边缘仍可能
-    // 与相邻 user 行同毫秒 —— 窗口两端都必须退回 rowid 比插入序。
     insertRow(sqlite, { clientId: 'user-0', role: 'user', createdAt: 100 });
     insertRow(sqlite, { clientId: 'error-0', role: 'error', createdAt: 100 });
     insertRow(sqlite, { clientId: 'user-1', role: 'user', createdAt: 100 });

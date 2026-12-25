@@ -1,10 +1,3 @@
-/**
- * Cindy GitHub 用户身份提交适配器。
- *
- * PAT 只由 Ghost network slot 注入；本模块仅经 call_tool 调 get_current_user /
- * create_issue。身份在确认前解析，并在真正创建前再次核对，防止确认期间切号。
- */
-
 import type { GithubIssuePostBody, GithubIssuePostResponse } from './githubIssueSubmitService';
 import type { IssueSubmissionChoices, IssueSubmissionIdentity } from './issueConfirmBridge';
 
@@ -21,7 +14,6 @@ type GhostToolCallResult =
   { ok: true; result: unknown } | { ok: false; errorCode: string; message: string };
 
 export interface GithubUserIssueSubmitterDeps {
-  /** Exact approved, enabled installation with an available declared credential source. */
   resolveInstanceId: (workdir?: string | null, instanceId?: string) => string | null | Promise<string | null>;
   callGhostTool: (request: {
     ghostId: string;
@@ -42,23 +34,10 @@ export interface GithubOperationFailure {
   message: string;
 }
 
-/**
- * 本模块对外开放的只读操作名。收成联合类型而不是 string,是为了让拼错的 tool name
- * 在编译期就挂掉 —— 否则 `search_issues_and_prs` 少个字母要等运行到插件通道才失败,
- * 而那条路径的失败又是**静默降级**(可选增强拿不到就当没配),几乎不会被发现。
- */
 export type CindyGithubReadOperation = 'get_current_user' | 'search_issues_and_prs';
 
-/**
- * 插件通道支持的全部操作名 = 只读操作 + 提交。**通道函数一律用它,不要放宽成 string**:
- * 加新操作时改这一处,拼错立刻是编译错误。
- */
 type CindyGithubOperation = CindyGithubReadOperation | 'create_issue';
 
-/**
- * 经插件通道调一个只读 GitHub 操作。失败返回结构化 failure(不抛),
- * 响应形状不对时才抛 —— 与提交路径共用同一个通道与解包逻辑。
- */
 export function callCindyGithubOperation(
   deps: GithubUserIssueSubmitterDeps,
   name: CindyGithubReadOperation,
@@ -68,11 +47,6 @@ export function callCindyGithubOperation(
   return callGithubOperation(deps, name, args, options);
 }
 
-/**
- * 平台 Bot 始终作为默认身份返回。GitHub 插件只负责提供一个可选增强：当前配置
- * 完整且身份验证成功时追加本人账号；任何插件、凭证、网络或响应异常都只隐藏
- * 这个可选项，绝不能阻断官方反馈入口。
- */
 export async function resolveGithubIssueSubmissionChoices(
   deps: GithubUserIssueSubmitterDeps,
   workdir?: string | null,
@@ -112,7 +86,6 @@ export async function resolveGithubIssueSubmissionChoices(
   }
 }
 
-/** 按确认过的用户身份创建 issue；任何失败都原样报错，绝不降级到平台身份。 */
 export async function postGithubIssueAsUser(
   deps: GithubUserIssueSubmitterDeps,
   identity: Extract<IssueSubmissionIdentity, { kind: 'github-user' }>,
@@ -262,7 +235,6 @@ function logOptionalIdentityUnavailable(
       meta,
     );
   } catch {
-    // 可选身份的诊断日志也不能反过来阻断平台 Bot 提交。
   }
 }
 

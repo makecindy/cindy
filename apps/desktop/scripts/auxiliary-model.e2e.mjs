@@ -1,8 +1,3 @@
-// Desktop E2E: real renderer, settings IPC, local persistence and title dispatcher.
-// With this checkout’s Desktop Dev renderer running (pnpm dev:desktop:remote):
-//   node apps/desktop/scripts/auxiliary-model.e2e.mjs
-// Launches its own Electron against the compiled Dev entry, with an empty HOME,
-// a unique local profile and mock keychain. Never attaches to an existing app.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
@@ -114,7 +109,7 @@ try {
       if (event.notify) window.auxiliaryE2ENotices++;
     });
   });
-  assert.equal((await title()).title, null); // Local-only profile: no Cindy AI plan or session-agent fallback.
+  assert.equal((await title()).title, null);
   assert.deepEqual(await health(), []);
   assert.equal(await notices(), 0);
 
@@ -127,9 +122,11 @@ try {
     assert.deepEqual((await settings()).models, [pins[0]]);
   }
   await page.evaluate(() => { location.hash = '#/settings?tab=personalization&section=personalization.auxiliaryModels'; });
-  await page.locator('[data-setting-id="settings.auxiliaryModels.fallback1.label"]').click();
+  const fallbackPicker = page.locator('[data-setting-id="settings.auxiliaryModels.fallback1.label"]');
+  const modelSearch = page.getByRole('textbox', { name: translations.newChat.modelSelector.search.placeholderAll, exact: true });
+  await fallbackPicker.click();
   const option = page.getByRole('option', { name: new RegExp(backup) });
-  await page.getByRole('textbox', { name: translations.newChat.modelSelector.search.placeholderAll, exact: true }).fill(backup);
+  await modelSearch.fill(backup);
   await option.click();
   const action = page.locator('[data-settings-search-action="Test and save the selected auxiliary models"]');
   replies.set(backup, 'denied');
@@ -165,6 +162,19 @@ try {
   await banner.waitFor();
   assert.equal(await banner.locator('p').last().textContent(), notice.unavailableBody);
   await page.screenshot({ path: path.join(out, 'outage.png') });
+  await page.getByRole('button', { name: notice.settings, exact: true }).click();
+  await fallbackPicker.click();
+  await modelSearch.waitFor();
+  await page.getByTestId('provider-list-scroll').getByText('Auxiliary E2E', { exact: true }).click();
+  await page.getByTestId('provider-detail-scroll').waitFor();
+  const back = page.getByRole('button', { name: translations.settings.back, exact: true });
+  assert.ok(await back.evaluate(button => {
+    const rect = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  }), 'The closed auxiliary model picker must not cover Back');
+  await back.click();
+  await banner.waitFor();
+  assert.equal(await page.evaluate(() => location.hash), '#/cc-agent/' + sessionId);
   await page.getByRole('button', { name: notice.details, exact: true }).click();
   const detailId = await page.getByRole('button', { name: notice.details, exact: true }).getAttribute('aria-controls');
   const details = page.locator('[id="' + detailId + '"]');
@@ -186,7 +196,6 @@ try {
   assert.equal((await title(otherSessionId)).title, null);
   await banner.waitFor();
 
-  // Use the real retry interval. Sleeping does not trigger any model request.
   replies.set(primary, 'success');
   const pausedCount = requests.length;
   await delay(Math.max(0, Math.max(...rows.map(r => r.lastErrorAt)) + 60_100 - Date.now()));

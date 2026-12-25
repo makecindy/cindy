@@ -4,7 +4,6 @@ import { formatRemoteError } from '@/device-link/remoteStatus';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { filterRemoteDirectoryEntries, normalizeRemoteDirectoryDrives, shouldRetryRemoteBrowseDrives } from './newSession';
 
-/** Browse only the chosen Worker's host; dismissal/target changes invalidate pending reads. */
 export function useOrcaWorkerDirectoryPicker(params: {
   deviceId?: string;
   maker: MobileMakerTransport;
@@ -86,7 +85,6 @@ export function useOrcaWorkerDirectoryPicker(params: {
       if (!current()) return;
       setDirectory(result);
       setLoading(false);
-      // Windows can deliver the folder list before its drive enumeration completes.
       for (let attempt = 0; shouldRetryRemoteBrowseDrives(result.drivesPending, attempt); attempt += 1) {
         try { result = await list(result.resolvedPath); }
         catch { return; }

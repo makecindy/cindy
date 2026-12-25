@@ -1,17 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果:useTabGroupPanes(主窗口挂载的边组在场维护);可观察的是
- *   某组第一次有可见页签时 `tab-group:<边>` 进入面板注册表且布局树经 layout.set 多出
- *   它的 pane;页签移走后 kind 注销(树不动);窗口不能承载边组(enabled=false)时全部注销;
- *   路由离开聊天视图(onChatRoute=false)时在聊天页出现过的组「停放」而不注销(#8081),
- *   从未出现过的组不挂载,且停放不改变组空了 / 页签弹出 / 整栏分离时的注销。
- * - Bug / 规则依据:页签组模型——组的 pane 只在有页签时在场,树数据保留
- *   (architecture-invariants §3「未注册的面板允许保留在存档中但不渲染」)。
- * - 现有覆盖缺口:新 hook。
- * - 最小失败输入:一个全局页签 setTabGroup('left') + renderHook。
- * - tier:unit(jsdom,localStorage 全局页签 + stub layout 桥)。
- */
 
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -37,6 +24,7 @@ import {
   isPanelKindParked,
 } from '@/panels/registry';
 import { __resetGlobalTabsForTest, addGlobalPluginTab, removeGlobalTab } from '../globalTabs';
+import { setFileTabUnsaved } from '../lib/unsavedFileTabs';
 import { _resetStore } from '../store';
 import { useTabGroupPanes } from '../tabGroupPanes';
 import { __resetTabGroupsForTest, setTabGroup } from '../tabGroups';
@@ -81,9 +69,6 @@ afterEach(() => {
 });
 
 describe('useTabGroupPanes', () => {
-  // #9496/#9987 regression, unit: named global pages can be opened from /plugins.
-  // Existing cases only cover legacy tabs parked after leaving a task. A named
-  // page must make its actual group present without granting a task or changing layout.
   it.each(['right', 'left', 'top', 'bottom'] as const)(
     'shows an explicitly opened global resource on a non-task route in the %s group', group => {
       installedGhostsMock.list = [{ enabled: true, approval: { state: 'approved', revision: 'one' },
@@ -151,19 +136,105 @@ describe('useTabGroupPanes', () => {
     ).children.map((c) => c.node.panelKind);
     expect(kinds).toEqual(['tab-group:left', 'chat-main', 'right-tabs']);
 
-    // 移回右侧组:kind 注销,树不动(位置记忆保留)。
     act(() => setTabGroup(tab.id, 'right'));
     expect(hasPanelKind('tab-group:left')).toBe(false);
     expect(setLayout).toHaveBeenCalledTimes(1);
 
-    // 再移到左侧:pane 已在树里,不再写树。
     act(() => setTabGroup(tab.id, 'left'));
     expect(hasPanelKind('tab-group:left')).toBe(true);
     expect(setLayout).toHaveBeenCalledTimes(1);
 
-    // 离开聊天视图:全部注销。
     rerender({ enabled: false });
     expect(hasPanelKind('tab-group:left')).toBe(false);
+  });
+
+  it('组里没有当前页签但有未保存文件时停放，保存后注销', () => {
+    const tab = addGlobalPluginTab('alpha')!;
+    act(() => {
+      setTabGroup(tab.id, 'left');
+      setTabGroup('file-tab', 'left');
+    });
+    renderHook(() => useTabGroupPanes({ sessionId: null, enabled: true, remoteHostId: null }));
+    act(() => setFileTabUnsaved('file-tab', true));
+    expect(isPanelKindParked('tab-group:left')).toBe(false);
+
+    act(() => removeGlobalTab(tab.id));
+    expect(hasPanelKind('tab-group:left')).toBe(true);
+    expect(isPanelKindParked('tab-group:left')).toBe(true);
+
+    act(() => setFileTabUnsaved('file-tab', false));
+    expect(hasPanelKind('tab-group:left')).toBe(false);
+  });
+
+  it('伙伴核验时只保留已显示的全局主视图，离开聊天后仍停放', () => {
+    installedGhostsMock.list = [{ enabled: true, manifest: {
+      id: 'alpha', name: 'Alpha', mainView: { html: 'index.html', open: 'sidebar', side: 'left' },
+    } }];
+    const tab = addGlobalPluginTab('alpha', { view: 'main', groupId: 'left' })!;
+    const { result, rerender } = renderHook(
+      ({ chat, pending }) => useTabGroupPanes({
+        sessionId: null, enabled: true, onChatRoute: chat, companionVerificationPending: pending, remoteHostId: null,
+      }),
+      { initialProps: { chat: false, pending: true } },
+    );
+    expect(hasPanelKind('tab-group:left')).toBe(false);
+    rerender({ chat: true, pending: false });
+    expect(hasPanelKind('tab-group:left')).toBe(true);
+    rerender({ chat: false, pending: true });
+    expect(isPanelKindParked('tab-group:left')).toBe(false);
+    expect(result.current).toBe(false);
+    rerender({ chat: true, pending: false });
+    expect(isPanelKindParked('tab-group:left')).toBe(false);
+    rerender({ chat: false, pending: false });
+    expect(isPanelKindParked('tab-group:left')).toBe(true);
+    rerender({ chat: false, pending: true });
+    expect(isPanelKindParked('tab-group:left')).toBe(true);
+    rerender({ chat: true, pending: false });
+    rerender({ chat: false, pending: true });
+    act(() => removeGlobalTab(tab.id));
+    expect(hasPanelKind('tab-group:left')).toBe(false);
+    expect(setLayout).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, 'right'] as const)(
+    '伙伴核验时保留右组全局主视图的右栏可用性（side=%s），核验结束后恢复', (side) => {
+      installedGhostsMock.list = [{ enabled: true, manifest: {
+        id: 'right-view', name: 'Right',
+        mainView: { html: 'index.html', open: 'sidebar', ...(side ? { side } : {}) },
+      } }];
+      const tab = addGlobalPluginTab('right-view', { view: 'main', groupId: 'right' })!;
+      const { result, rerender } = renderHook(
+        ({ chat, pending, enabled }) => useTabGroupPanes({
+          sessionId: null, enabled, onChatRoute: chat, companionVerificationPending: pending, remoteHostId: null,
+        }),
+        { initialProps: { chat: true, pending: false, enabled: true } },
+      );
+      expect(result.current).toBe(false);
+      rerender({ chat: false, pending: true, enabled: true });
+      expect(result.current).toBe(true);
+      rerender({ chat: true, pending: false, enabled: true });
+      expect(result.current).toBe(false);
+      rerender({ chat: false, pending: true, enabled: true });
+      expect(result.current).toBe(true);
+      rerender({ chat: false, pending: true, enabled: false });
+      expect(result.current).toBe(false);
+      rerender({ chat: false, pending: true, enabled: true });
+      expect(result.current).toBe(true);
+      act(() => removeGlobalTab(tab.id));
+      expect(result.current).toBe(false);
+    },
+  );
+
+  it('伙伴核验时右组的停靠面板视图不保留右栏可用性', () => {
+    installedGhostsMock.list = [{ enabled: true, manifest: {
+      id: 'right-panel', name: 'Right Panel',
+      panel: { html: 'panel.html', title: 'Right Panel', position: 'right' },
+    } }];
+    addGlobalPluginTab('right-panel', { view: 'panel', groupId: 'right' });
+    const { result } = renderHook(() => useTabGroupPanes({
+      sessionId: null, enabled: true, onChatRoute: false, companionVerificationPending: true, remoteHostId: null,
+    }));
+    expect(result.current).toBe(false);
   });
 
   describe('离开聊天路由(onChatRoute=false)', () => {

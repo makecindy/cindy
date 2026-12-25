@@ -14,6 +14,7 @@ const lifecycle = vi.hoisted(() => ({ listen: vi.fn() }));
 vi.mock("./mobileDebugFiles", () => ({
   appendMobileDebugFile: files.append,
   clearMobileDebugFiles: files.clear,
+  clearInterruptedDiagnosticUploads: vi.fn(),
   copyMobileDebugFiles: files.copy,
   pruneMobileDebugFiles: files.prune,
 }));
@@ -25,6 +26,7 @@ vi.mock("expo-file-system", () => ({
     uri = "file:///cache/cindy-diagnostics.json";
     exists = true;
     write = files.write;
+    writeSync = files.write;
     delete = files.remove;
   },
   Paths: { cache: "file:///cache" },
@@ -56,8 +58,62 @@ beforeEach(() => {
   files.available.mockReset().mockResolvedValue(true);
 });
 describe("local journal persistence", () => {
-  // Unit: unchanged 2-second render snapshots dominated the field log. Keep
-  // heartbeat, changed counters and stall/lifecycle evidence through the sink.
+  it("restores an unexpired card deadline and stops at the deadline", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    storage.getItem.mockResolvedValue(JSON.stringify({
+      enabled: true, cardOpenedAt: now - 1000, cardRequestId: "card",
+      autoCloseAt: now + 2000, events: [],
+    }));
+    const log = await import("./localDiagnostics");
+    const stop = log.startLocalDiagnostics();
+    try {
+      await log.hydrateDiagnostics();
+      expect(log.diagnosticsEnabled()).toBe(true);
+      expect(log.diagnosticCardOpenedAt("card")).toBe(now - 1000);
+      expect(log.diagnosticCardOpenedAt("other")).toBeUndefined();
+      const states: Array<{ enabled: boolean; openedAt: number | undefined }> = [];
+      const unsubscribe = log.subscribeDiagnosticsRecording(() => states.push({
+        enabled: log.diagnosticsEnabled(), openedAt: log.diagnosticCardOpenedAt("card"),
+      }));
+      await vi.advanceTimersByTimeAsync(2000);
+      await log.flushDiagnostics();
+      expect(log.diagnosticsEnabled()).toBe(false);
+      expect(JSON.parse(storage.setItem.mock.calls.at(-1)![1])).toMatchObject({ enabled: false });
+      expect(log.diagnosticCardOpenedAt("card")).toBeUndefined();
+      expect(states).toEqual([{ enabled: false, openedAt: undefined }]);
+      unsubscribe();
+    } finally { stop(); }
+  });
+  it("does not record when a persisted deadline expired while the app was stopped", async () => {
+    storage.getItem.mockResolvedValue(JSON.stringify({
+      enabled: true, cardOpenedAt: Date.now() - 86400_000, cardRequestId: "card",
+      autoCloseAt: Date.now() - 1, events: [],
+    }));
+    const log = await import("./localDiagnostics");
+    await log.hydrateDiagnostics();
+    expect(log.diagnosticsEnabled()).toBe(false);
+    expect(log.diagnosticCardOpenedAt("card")).toBeUndefined();
+  });
+  it("manual settings remove the card deadline and recording-range origin", async () => {
+    vi.useFakeTimers();
+    const log = await import("./localDiagnostics");
+    const stop = log.startLocalDiagnostics();
+    try {
+      await log.hydrateDiagnostics();
+      await log.setDiagnosticsEnabled(false);
+      await log.setDiagnosticsEnabled(true, { autoClose: true, requestId: "card" });
+      const saved = JSON.parse(storage.setItem.mock.calls.at(-1)![1]);
+      expect(saved.autoCloseAt - saved.cardOpenedAt).toBe(86400_000);
+      await log.setDiagnosticsEnabled(true);
+      const manual = JSON.parse(storage.setItem.mock.calls.at(-1)![1]);
+      expect(manual.autoCloseAt).toBeUndefined();
+      expect(log.diagnosticCardOpenedAt("card")).toBeUndefined();
+      vi.setSystemTime(saved.autoCloseAt + 1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(log.diagnosticsEnabled()).toBe(true);
+    } finally { stop(); }
+  });
   it('deduplicates render snapshots while retaining changes, periodic samples and stalls', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
     const log = await import('./localDiagnostics');
@@ -143,7 +199,6 @@ describe("local journal persistence", () => {
         files.append.mock.calls.map(([batch]) => batch).join(""),
       ).not.toContain("after opt-out");
       expect(await log.diagnosticSnapshot()).toEqual(before);
-      // Stall tick and JS loop-lag sampler.
       expect(vi.getTimerCount()).toBe(fails ? 2 : 0);
       stop();
     },
@@ -198,7 +253,6 @@ describe("local journal persistence", () => {
     await log.hydrateDiagnostics();
     expect(vi.getTimerCount()).toBe(0);
     await log.setDiagnosticsEnabled(true);
-    // Stall tick and JS loop-lag sampler.
     expect(vi.getTimerCount()).toBe(2);
     await vi.advanceTimersByTimeAsync(2000);
     expect(
@@ -209,6 +263,56 @@ describe("local journal persistence", () => {
     await log.setDiagnosticsEnabled(false);
     expect(vi.getTimerCount()).toBe(0);
     stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("records native interruptions only during enabled diagnostics and detaches when stopped", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("EXPO_PUBLIC_CINDY_DIAGNOSTICS", "0");
+    const diagnostics = await import("./holdToTalkDiagnostics");
+    const subscribe = diagnostics.startHoldToTalkDiagnostics;
+    const remove = vi.fn();
+    const addListener = vi.fn((_name: string, _callback: (event: unknown) => void) => ({ remove }));
+    const spy = vi.spyOn(diagnostics, "startHoldToTalkDiagnostics").mockImplementation(() =>
+      subscribe(() => ({ holdInterruptionDiagnosticsSupported: true, addListener })),
+    );
+    const log = await import("./localDiagnostics");
+    const stop = log.startLocalDiagnostics();
+    try {
+      await log.hydrateDiagnostics();
+      expect(addListener).not.toHaveBeenCalled();
+      await log.setDiagnosticsEnabled(true);
+      await log.setDiagnosticsEnabled(true);
+      expect(addListener).toHaveBeenCalledOnce();
+      const emit = addListener.mock.calls[0]![1];
+      emit({ source: "windowChanged", holdId: "1234ABCD" });
+      await log.setDiagnosticsEnabled(false);
+      expect(remove).toHaveBeenCalledOnce();
+      emit({ source: "gestureCancelled" });
+      await log.flushDiagnostics();
+      const batch = files.append.mock.calls.map(([value]) => value).join("");
+      expect(batch).toContain("windowChanged");
+      expect(batch).not.toContain("gestureCancelled");
+      await log.setDiagnosticsEnabled(true);
+      expect(addListener).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+      spy.mockRestore();
+    }
+    expect(remove).toHaveBeenCalledTimes(2);
+  });
+  it("pauses foreground-only loop sampling while the app is not active", async () => {
+    vi.useFakeTimers();
+    const log = await import("./localDiagnostics");
+    const stop = log.startLocalDiagnostics();
+    try {
+      await log.hydrateDiagnostics();
+      expect(vi.getTimerCount()).toBe(2);
+      const change = lifecycle.listen.mock.calls[0][1];
+      change("background");
+      expect(vi.getTimerCount()).toBe(1);
+      change("active");
+      expect(vi.getTimerCount()).toBe(2);
+    } finally { stop(); }
     expect(vi.getTimerCount()).toBe(0);
   });
   it("persists detailed local errors but exposes only the whitelist to upload", async () => {
@@ -250,7 +354,7 @@ describe("local journal persistence", () => {
           release = resolve;
         }),
     );
-    mobileDebugLog("debug", "recovery", "start");
+    mobileDebugLog("info", "lifecycle", "app active");
     const first = log.flushDiagnostics();
     await Promise.resolve();
     for (let i = 0; i < 180; i++)
@@ -262,6 +366,20 @@ describe("local journal persistence", () => {
     expect(files.append).toHaveBeenCalledTimes(2);
     expect(files.append.mock.calls[1][0].length).toBeLessThan(513 * 1024);
     expect(files.append.mock.calls[1][0]).toContain("debug records lost");
+  });
+  it("skips rewriting AsyncStorage on debug-file-only flushes when events and override are unchanged", async () => {
+    const log = await import("./localDiagnostics");
+    const { mobileDebugLog } = await import("./mobileDebugLog");
+    await log.hydrateDiagnostics();
+    storage.setItem.mockClear();
+    files.append.mockClear();
+    mobileDebugLog("debug", "performance", "render metrics", { count: 1 });
+    await log.flushDiagnostics();
+    expect(files.append).toHaveBeenCalledTimes(1);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    mobileDebugLog("info", "lifecycle", "app active");
+    await log.flushDiagnostics();
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
   });
   it("recovers after file failure and reports a gap without blocking the opt-out", async () => {
     const log = await import("./localDiagnostics");
@@ -396,5 +514,190 @@ describe("local journal persistence", () => {
     await expect(log.flushDiagnostics()).rejects.toThrow("disk full");
     await log.flushDiagnostics();
     expect(storage.setItem).toHaveBeenCalledTimes(2);
+  });
+  it("throttles periodic AsyncStorage snapshot writes while continuing 2s debug file appends", async () => {
+    vi.useFakeTimers();
+    const log = await import("./localDiagnostics");
+    const { mobileDebugLog } = await import("./mobileDebugLog");
+    const stop = log.startLocalDiagnostics();
+    try {
+      await log.hydrateDiagnostics();
+      await log.flushDiagnostics();
+      storage.setItem.mockClear();
+      files.append.mockClear();
+
+      for (let i = 0; i < 10; i += 1) {
+        mobileDebugLog("error", "device-link", "relay connection error");
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
+      expect(files.append.mock.calls.length).toBeGreaterThanOrEqual(10);
+      expect(storage.setItem).not.toHaveBeenCalled();
+      expect((await log.diagnosticSnapshot()).filter((event) => event.event === "relay connection error")).toHaveLength(10);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(storage.setItem).toHaveBeenCalledTimes(1);
+      const saved = JSON.parse(storage.setItem.mock.calls[0]![1]);
+      expect(saved.events.filter((event: { event: string }) => event.event === "relay connection error")).toHaveLength(10);
+    } finally {
+      stop();
+    }
+  });
+  it("flushes throttled AsyncStorage snapshots immediately on backgrounding, preference change, or explicit flush", async () => {
+    vi.useFakeTimers();
+    const log = await import("./localDiagnostics");
+    const { mobileDebugLog } = await import("./mobileDebugLog");
+    const stop = log.startLocalDiagnostics();
+    try {
+      await log.hydrateDiagnostics();
+      await log.flushDiagnostics();
+      storage.setItem.mockClear();
+      files.append.mockClear();
+
+      mobileDebugLog("error", "device-link", "relay connection error");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(files.append).toHaveBeenCalledTimes(1);
+      expect(storage.setItem).not.toHaveBeenCalled();
+
+      const change = lifecycle.listen.mock.calls[0]![1];
+      change("background");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(storage.setItem).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(storage.setItem.mock.calls[0]![1]).events.some((event: { event: string }) => event.event === "relay connection error")).toBe(true);
+
+      storage.setItem.mockClear();
+      mobileDebugLog("error", "device-link", "relay connection error");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(storage.setItem).not.toHaveBeenCalled();
+
+      await log.setDiagnosticsEnabled(false);
+      expect(storage.setItem).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(storage.setItem.mock.calls[0]![1]).enabled).toBe(false);
+    } finally {
+      stop();
+    }
+  });
+
+  it("includes stored native crashes in upload snapshot and export even when debug recording is off, and clears them on clearDiagnostics", async () => {
+    vi.stubEnv("EXPO_PUBLIC_CINDY_DIAGNOSTICS", "");
+    const native = await import("./nativeCrashDiagnostics");
+    const clearNative = vi.fn(async () => true);
+    const crashAt = Date.now() - 5_000;
+    native.setCrashDiagnosticsTestOverrides({
+      nativeModule: () => ({
+        readCrashRecords: async () =>
+          JSON.stringify([
+            {
+              id: "exit:1:700",
+              source: "exit_info",
+              timestampMs: crashAt,
+              pid: 700,
+              reason: "native_crash",
+              status: 11,
+              foreground: true,
+              pssBucket: "256m-512m",
+              detailTrace: "native-tombstone: SIGSEGV, libhermes.so",
+              autoReported: false,
+            },
+          ]),
+        clearStoredCrashes: clearNative,
+      }),
+      launchStorage: null,
+    });
+    try {
+      const log = await import("./localDiagnostics");
+      const snapshot = await log.diagnosticSnapshot();
+      expect(log.diagnosticsEnabled()).toBe(false);
+      expect(snapshot).toEqual([
+        {
+          at: crashAt,
+          event: "native crash",
+          fields: {
+            exitId: "exit:1:700",
+            source: "exit_info",
+            reason: "native_crash",
+            status: 11,
+            foreground: "true",
+            sizeBucket: "256m-512m",
+            trace: "native-tombstone: SIGSEGV, libhermes.so",
+          },
+        },
+      ]);
+
+      await log.exportDiagnostics();
+      expect(files.write).toHaveBeenCalledTimes(1);
+      expect(String(files.write.mock.calls[0]![0])).toContain("native-tombstone: SIGSEGV, libhermes.so");
+
+      await log.clearDiagnostics();
+      expect(clearNative).toHaveBeenCalledTimes(1);
+    } finally {
+      native.setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage: null });
+    }
+  });
+
+  it("retains distinct native exits with the same timestamp and reason", async () => {
+    const native = await import("./nativeCrashDiagnostics");
+    const timestampMs = Date.now() - 5000;
+    native.setCrashDiagnosticsTestOverrides({
+      nativeModule: () => ({
+        readCrashRecords: async () => JSON.stringify([1, 2, 2].map(pid => ({
+          id: `exit:${timestampMs}:${pid}`, pid, timestampMs, source: "exit_info", reason: "signaled", status: 9,
+        }))),
+      }),
+    });
+    try {
+      const log = await import("./localDiagnostics");
+      expect((await log.diagnosticSnapshot()).map(item => item.fields.exitId)).toEqual([
+        `exit:${timestampMs}:1`, `exit:${timestampMs}:2`,
+      ]);
+    } finally {
+      native.setCrashDiagnosticsTestOverrides({ nativeModule: null });
+    }
+  });
+
+  it("retains older stored crashes in diagnosticSnapshot even when 500 newer routine events exist", async () => {
+    const now = Date.now();
+    const crashAt = now - 60_000;
+    storage.getItem.mockResolvedValue(
+      JSON.stringify({
+        enabled: true,
+        events: Array.from({ length: 500 }, (_, index) => ({
+          at: now - 10_000 + index,
+          event: "app active",
+          fields: {},
+        })),
+      }),
+    );
+    const native = await import("./nativeCrashDiagnostics");
+    native.setCrashDiagnosticsTestOverrides({
+      nativeModule: () => ({
+        readCrashRecords: async () =>
+          JSON.stringify([
+            {
+              id: "exit:old:701",
+              source: "exit_info",
+              timestampMs: crashAt,
+              pid: 701,
+              reason: "anr",
+              status: 0,
+              foreground: true,
+              autoReported: false,
+            },
+          ]),
+      }),
+      launchStorage: null,
+    });
+    try {
+      const log = await import("./localDiagnostics");
+      const snapshot = await log.diagnosticSnapshot();
+      expect(snapshot).toHaveLength(500);
+      expect(snapshot[0]).toMatchObject({
+        at: crashAt,
+        event: "native crash",
+        fields: { reason: "anr" },
+      });
+    } finally {
+      native.setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage: null });
+    }
   });
 });

@@ -1,14 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：createPluginHarnessUsageReader 的 read / retainReportingEngines（桌面
- *   hooks/pluginEngineUsage.ts 与手机 session/pluginEngines.ts 共用）；看引擎列表刷新后，正在进行的读取
- *   是否仍交回用量。
- * - Bug／规则依据：#12242 评审：多账号插件引擎按任务读用量（键 `<engine>|task:<id>`），引擎列表刷新时
- *   按引擎键精确匹配，把任务的读取当成已移除的引擎删掉，输入框用量随之消失。
- * - 现有覆盖缺口：这个读取器此前没有单测。
- * - 最小失败输入：一个仍在上报用量的引擎，一个读到一半的任务用量；引擎列表刷新。
- * - tier：unit（内存对象，无计时器推进）。
- */
 import { describe, expect, it } from 'vitest';
 import { createPluginHarnessUsageReader } from '../pluginHarnessUsageReader.js';
 
@@ -32,5 +21,40 @@ describe('plugin engine usage reads', () => {
     reader.retainReportingEngines(owner, null, [{ key: ENGINE }]);
     late(usage);
     expect(await dropped.result).toBeNull();
+  });
+
+  it('supports synchronous peek, retains SWR value on refresh error, and clears via invalidate', async () => {
+    const reader = createPluginHarnessUsageReader();
+    const owner = {};
+    expect(reader.peek(owner, null, ENGINE)).toBeNull();
+
+    const first = reader.read(owner, null, ENGINE, async () => usage);
+    expect(await first.result).toEqual(usage);
+    expect(reader.peek(owner, null, ENGINE)).toEqual(usage);
+
+    const failedRefresh = reader.read(
+      owner,
+      null,
+      ENGINE,
+      async () => {
+        throw new Error('transient');
+      },
+      { force: true },
+    );
+    expect(await failedRefresh.result).toEqual(usage);
+    expect(reader.peek(owner, null, ENGINE)).toEqual(usage);
+
+    reader.invalidate(owner, null, ENGINE);
+    expect(reader.peek(owner, null, ENGINE)).toBeNull();
+  });
+
+  it.each([null, {}, { balances: 'broken' }])('keeps the last good reading when a refresh answers %j', async (empty) => {
+    const reader = createPluginHarnessUsageReader();
+    const owner = {};
+    expect(await reader.read(owner, null, ENGINE, async () => usage).result).toEqual(usage);
+
+    const refreshed = reader.read(owner, null, ENGINE, async () => empty, { force: true });
+    expect(await refreshed.result).toEqual(usage);
+    expect(reader.peek(owner, null, ENGINE)).toEqual(usage);
   });
 });

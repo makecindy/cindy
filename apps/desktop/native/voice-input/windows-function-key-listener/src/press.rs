@@ -1,12 +1,3 @@
-//! One owner for a single physical target-key press.
-//!
-//! Hold-lock and swallow are different jobs:
-//! - any non-idle press stays locked until the real key-up, so auto-repeat
-//!   cannot `start` after other keys are released;
-//! - swallow only happens after Cindy claimed the key-down (`Active` /
-//!   `Canceled`). A rejected press, including its auto-repeats, stays with
-//!   the foreground app.
-
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetPress {
@@ -14,6 +5,7 @@ pub enum TargetPress {
     Rejected = 1,
     Active = 2,
     Canceled = 3,
+    Released = 4,
 }
 
 impl TargetPress {
@@ -22,6 +14,7 @@ impl TargetPress {
             1 => Self::Rejected,
             2 => Self::Active,
             3 => Self::Canceled,
+            4 => Self::Released,
             _ => Self::Idle,
         }
     }
@@ -69,8 +62,8 @@ pub fn on_target_keydown(current: TargetPress, exact_chord: bool) -> KeydownEffe
             swallow: true,
             emit_pressed: None,
         },
-        TargetPress::Canceled => KeydownEffect {
-            next: TargetPress::Canceled,
+        TargetPress::Canceled | TargetPress::Released => KeydownEffect {
+            next: current,
             swallow: true,
             emit_pressed: None,
         },
@@ -100,15 +93,15 @@ pub fn initial_target_press(target_already_down: bool) -> TargetPress {
 
 pub fn on_target_keyup(current: TargetPress) -> KeyupEffect {
     match current {
-        TargetPress::Idle => KeyupEffect {
+        TargetPress::Idle | TargetPress::Rejected => KeyupEffect {
             next: TargetPress::Idle,
             swallow: false,
             emit_pressed: None,
         },
-        TargetPress::Rejected => KeyupEffect {
+        TargetPress::Released => KeyupEffect {
             next: TargetPress::Idle,
-            swallow: false,
-            emit_pressed: Some(false),
+            swallow: true,
+            emit_pressed: None,
         },
         TargetPress::Active | TargetPress::Canceled => KeyupEffect {
             next: TargetPress::Idle,
@@ -234,7 +227,7 @@ mod tests {
 
         let release = on_target_keyup(after_other_release.next);
         assert!(!release.swallow);
-        assert_eq!(release.emit_pressed, Some(false));
+        assert_eq!(release.emit_pressed, None);
         assert_eq!(release.next, TargetPress::Idle);
     }
 
@@ -258,7 +251,7 @@ mod tests {
             KeyupEffect {
                 next: TargetPress::Idle,
                 swallow: false,
-                emit_pressed: Some(false),
+                emit_pressed: None,
             }
         );
         assert!(on_target_keyup(TargetPress::Active).swallow);

@@ -18,7 +18,6 @@ describe('Pi global context snapshot', () => {
     try {
       await fs.symlink(target, path.join(home, 'AGENTS.md'));
     } catch (error) {
-      // Windows runners without symlink privilege still exercise ordinary files.
       if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
       await fs.copyFile(target, path.join(home, 'AGENTS.md'));
     }

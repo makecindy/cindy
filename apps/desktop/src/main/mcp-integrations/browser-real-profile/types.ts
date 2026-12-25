@@ -1,9 +1,3 @@
-/**
- * Real-profile browsing: copy the user's Chromium-family login databases into a
- * Cindy-managed snapshot directory, then launch the same browser binary against
- * that copy. This is consent-gated convenience, not an isolation boundary.
- */
-
 import type { BrowserProfileCopyWarning } from '../../../shared/browserBackend.js';
 
 export type ChromiumKind = 'chrome' | 'edge' | 'brave' | 'chromium';
@@ -17,6 +11,7 @@ export type RealProfileErrorCode =
   | 'HEADLESS_FORBIDDEN'
   | 'COPY_FAILED'
   | 'STOP_FAILED'
+  | 'BROWSER_STATUS_UNAVAILABLE'
   | 'FOREIGN_AGENT_BROWSER'
   | 'REAL_PROFILE_READ_DENIED'
   | 'APP_BOUND_ENCRYPTION_UNSUPPORTED';
@@ -47,6 +42,7 @@ export interface SnapshotResult {
   sourceProfile: string;
   filesCopied: string[];
   warnings?: BrowserProfileCopyWarning[];
+  discard?: () => void;
 }
 
 export interface RealProfileStatusHint {

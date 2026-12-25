@@ -74,16 +74,6 @@ function routedCatalogApis(catalog: Catalog, providerId: string, modelId: string
   return apis;
 }
 
-/**
- * Resolve the Pi protocol declared by Cindy Server's downloaded Catalog.
- *
- * Only Registry-linked provider routes are identity proof. A matching model string in an unrelated
- * preset/provider is not enough: aggregators and native providers can expose the same wire id over
- * different protocols. Bare-id and standalone namespaced-id matching are therefore both forbidden.
- *
- * `null` means the server Catalog contains conflicting declarations for the same proven identity;
- * callers must fail closed instead of falling through to a lower-priority source.
- */
 function catalogPiGatewayRegistryEntries(catalog: Catalog, gatewayModelId: string) {
   const normalized = normalizeModelId(gatewayModelId);
   return (
@@ -93,7 +83,6 @@ function catalogPiGatewayRegistryEntries(catalog: Catalog, gatewayModelId: strin
   );
 }
 
-/** True only for an exact XD Registry tombstone from Cindy Server. */
 export function isCatalogPiGatewayModelRetired(catalog: Catalog, gatewayModelId: string): boolean {
   return catalogPiGatewayRegistryEntries(catalog, gatewayModelId).some(
     (entry) => entry.status === 'retired',
@@ -141,8 +130,6 @@ const gatewayCatalogIdentityOverrides = new Map<string, { provider: string; mode
   ]),
   ['openai-codex/gpt-5.5:auto', { provider: 'openai', modelId: 'gpt-5.5' }],
   ['codex/gpt-5.5:auto', { provider: 'openai', modelId: 'gpt-5.5' }],
-  // DeepSeek serves every Flash alias (including the retired V4 names) with V4.1 Flash as
-  // `deepseek-flash`; Pi 1.4 only catalogs that ID, so map the aliases to its compat row.
   ...['deepseek-flash', 'deepseek-v4.1-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'].map(
     (id) => [`deepseek/${id}`, { provider: 'deepseek', modelId: 'deepseek-flash' }] as const,
   ),
@@ -162,7 +149,6 @@ const gatewayCatalogIdentityOverrides = new Map<string, { provider: string; mode
   ]),
 ]);
 
-/** Preferred exact provider/model identity in Pi's complete bundled catalog. */
 export function resolveBundledPiGatewayCatalogIdentity(
   modelId: string,
 ): { provider: string; modelId: string } | undefined {
@@ -179,14 +165,6 @@ export function resolveBundledPiGatewayCatalogIdentity(
   return direct ? { provider: direct.provider, modelId: direct.id } : undefined;
 }
 
-/**
- * Resolve the current Gateway model through Cindy's version-matched Pi table.
- *
- * Cindy Server's downloaded Catalog is checked before this function. This local table is the
- * second authority: canonical APIs and route rules in model-registry.json. Gateway metadata
- * is a last-resort hint after both higher-priority sources are absent. Unknown identities fail
- * closed instead of guessing a provider or protocol.
- */
 export function resolveBundledPiGatewayModelProfile(
   modelId: string,
 ): BundledPiGatewayModelProfile | undefined {
@@ -204,9 +182,6 @@ export function resolveBundledPiGatewayModelProfile(
   )
     return undefined;
   const compatible = matched?.api === api ? matched : undefined;
-  // Never borrow compat by bare ID across providers. An allowlisted Gateway identity may still
-  // use its locally selected API, but provider-specific serialization metadata requires an exact
-  // canonical provider/model row (or the exact binary probe in pi-host).
   return {
     api,
     ...(compatible?.compat ? { compat: structuredClone(compatible.compat) } : {}),

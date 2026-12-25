@@ -53,23 +53,12 @@ import {
 const TASK_SLOT_REFRESH_DEBOUNCE_MS = 250;
 const AGENT_KEY_DOUBLE_TAP_MS = 350;
 const ENCODER_LONG_PRESS_MS = 500;
-/** How long the window-reopen greeting stays on the board. */
 const WINDOW_REVEAL_MS = 2_000;
-/**
- * How long a held stick may go silent before we give up on it.
- *
- * Measured against the hardware: a stick held still reports nothing at all,
- * with gaps of two seconds and more between updates. Release has its own
- * signal (distance drops to zero), so this is only a backstop for the device
- * going away mid-push — unplugged, asleep, or a dropped packet. It has to sit
- * well above the silent gaps or it would read "held" as "let go".
- */
 const JOYSTICK_RELEASE_TIMEOUT_MS = 10_000;
 type Timer = ReturnType<typeof setTimeout>;
 
 export interface WorkLouderCodexLightingSink {
   update(frame: WorkLouderCodexLightingFrame): void;
-  /** Legacy Agent-only hook retained for old host fakes and compatibility tests. */
   setAgentKeyPressHandler(handler: ((slot: number) => void) | null): void;
   setDeviceActivityHandler(handler: (() => void) | null): void;
   setConnectionStatusHandler(
@@ -97,14 +86,9 @@ export interface WorkLouderCodexLightingSink {
 
 type TaskCatalogLoader = () => Promise<WorkLouderCodexTaskCatalog | readonly string[]>;
 
-/** Keeps task LEDs, physical controls, and the settings projection on one state machine. */
 export class WorkLouderCodexLightingController {
   private lastFrameKey = '';
   private slotSessionIds: string[] = [];
-  /**
-   * Agent Island activity. Orca Workers never appear here; a Lead whose team is
-   * still working stays `running` because Agent Island defers its completion.
-   */
   private latestActivity: readonly WorkLouderCodexSessionActivity[] = [];
   private taskCatalog: WorkLouderCodexTaskCatalog = { sidebar: [], lastSent: [], options: [] };
   private agentSlots: WorkLouderCodexAgentSlotState[] = emptyAgentSlots();
@@ -139,7 +123,6 @@ export class WorkLouderCodexLightingController {
   private inputActionsEnabled = false;
   private joystickNeedsCenter = false;
   private voicePressed = false;
-  /** First switch down under a 2U cap; its release ends the press. The other switch is ignored. */
   private mergeWinner = new Map<string, string>();
 
   constructor(
@@ -225,17 +208,9 @@ export class WorkLouderCodexLightingController {
     this.emitState();
   }
 
-  /**
-   * Flash a greeting when Cindy's window comes back after being hidden.
-   *
-   * Status lighting is paused for the duration so a running task's snake
-   * does not overwrite the hello mid-sweep. Device activity or a settings
-   * change also ends it early.
-   */
   playWindowReveal(): void {
     this.lightingDimmed = false;
     this.clearWindowRevealTimer();
-    // Same greeting twice in a row would otherwise be dropped as a duplicate.
     this.lastFrameKey = '';
     this.windowRevealTimer = setTimeout(() => {
       this.windowRevealTimer = null;
@@ -417,7 +392,6 @@ export class WorkLouderCodexLightingController {
       this.executeAction(action, true);
     }
     void this.refreshTaskSlots().catch(() => {
-      // The current press always uses the published mapping; refresh affects later presses only.
     });
   }
 
@@ -434,8 +408,6 @@ export class WorkLouderCodexLightingController {
     if (merge && (event.act === 0 || event.act === 1)) {
       if (!this.claimMergeSwitch(merge.origin, event.key, event.act === 1)) return;
     }
-    // Voice speaks through a printed MIC keycap (Codex) or a bound voice
-    // action (Creator's blank caps). A short click starts and stays recording.
     if (isWorkLouderCodexVoiceAssignment(assignment)) {
       if (event.act === 1) {
         if (this.voicePressed) return;
@@ -485,11 +457,6 @@ export class WorkLouderCodexLightingController {
           });
           break;
         case 'session-switch':
-          // The knob follows the list on screen: left walks up the sidebar,
-          // right walks down. Note ENC_CW is the *up* direction on this
-          // hardware — `conversation-scroll` above maps it to scrollUp for the
-          // same reason. The firmware's naming is not a guide to which way the
-          // user is actually turning.
           this.dispatchRendererAction({
             type: 'command',
             commandId: clockwise ? 'session.selectPrevious' : 'session.selectNext',
@@ -553,9 +520,6 @@ export class WorkLouderCodexLightingController {
     if (this.layoutPreviewActive || !this.inputActionsEnabled) return;
     if (this.joystickNeedsCenter) return;
 
-    // Scrolling follows the stick continuously — held means keep scrolling, and
-    // pushing further means faster — so it cannot go through the one-shot path
-    // below, which only fires as the stick crosses into a direction.
     const scrollDirection = direction ? this.scrollDirectionFor(direction) : null;
     if (scrollDirection) {
       this.joystickDirection = direction;
@@ -569,7 +533,6 @@ export class WorkLouderCodexLightingController {
       return;
     }
 
-    // Anything else (including the stick returning to centre) ends a scroll.
     this.stopJoystickScroll();
 
     if (direction === this.joystickDirection) return;
@@ -578,11 +541,6 @@ export class WorkLouderCodexLightingController {
     this.executeNullableAction(this.settings.layout.analogStick[direction], true);
   }
 
-  /**
-   * The scroll direction this stick axis drives, or null if it is bound to
-   * something else. Rebinding up/down to an ordinary command keeps the
-   * one-shot behaviour — only actual scrolling wants to repeat.
-   */
   private scrollDirectionFor(direction: WorkLouderCodexAnalogDirection): 'up' | 'down' | null {
     const action = this.settings.layout.analogStick[direction];
     if (action?.type !== 'command') return null;
@@ -591,14 +549,6 @@ export class WorkLouderCodexLightingController {
     return null;
   }
 
-  /**
-   * Stop scrolling if the stick goes quiet.
-   *
-   * The SDK hook is `onJoystickMove`, so a stick held perfectly still may stop
-   * reporting entirely — and a release event can be missed outright if the
-   * device sleeps or is unplugged mid-push. Without this the page would scroll
-   * forever.
-   */
   private armJoystickReleaseWatchdog(): void {
     if (this.joystickReleaseTimer) clearTimeout(this.joystickReleaseTimer);
     this.joystickReleaseTimer = setTimeout(() => {
@@ -639,7 +589,6 @@ export class WorkLouderCodexLightingController {
     this.dispatchRendererAction({ type: 'voice', phase: 'release' });
   }
 
-  /** First switch under a 2U cap wins; its release counts. The other switch is dropped. */
   private claimMergeSwitch(origin: string, hidKey: string, down: boolean): boolean {
     const winner = this.mergeWinner.get(origin);
     if (down) {
@@ -673,8 +622,6 @@ export class WorkLouderCodexLightingController {
       const resolved = WORKLOUDER_CODEX_KEYCAP_ACTIONS[action.keycapId];
       if (resolved) this.executeAction(resolved, focusTask);
     } else if (action.type === 'voice') {
-      // Voice is hold-to-talk: it is driven by key press/release events in
-      // handleCommandKeyInput, never by a one-shot action execution.
     } else {
       this.dispatchRendererAction(action);
     }
@@ -698,7 +645,6 @@ export class WorkLouderCodexLightingController {
     });
     const sessionIdsByTaskSlot = this.agentSlots.map((slot) => slot.sessionId ?? '');
     if (workLouderUsesFactoryKeymap(this.device)) {
-      // Factory codes: thread N lights the physical key named AG0N.
       const taskKeys = normalizeWorkLouderCreatorTaskKeys(this.settings.layout.taskKeys);
       this.slotSessionIds = WORKLOUDER_HID_AG_CODES.slice(0, WORKLOUDER_CODEX_AGENT_SLOT_COUNT).map(
         (physical) => {
@@ -709,7 +655,6 @@ export class WorkLouderCodexLightingController {
       );
       return;
     }
-    // Cindy's keymap gives task key N the AG code for thread N.
     this.slotSessionIds = Array.from(
       { length: WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT },
       (_, slot) => sessionIdsByTaskSlot[slot] ?? '',
@@ -763,8 +708,6 @@ export class WorkLouderCodexLightingController {
   }
 
   private updateLightingFrame(wakeOnBaseFrameChange = false): WorkLouderCodexLightingFrame {
-    // Every thread of Cindy's keymap, so a key that stops being a task key loses its
-    // last colour. A factory keymap only binds AG00–AG05.
     const threadCount = workLouderUsesFactoryKeymap(this.device)
       ? WORKLOUDER_CODEX_AGENT_SLOT_COUNT
       : WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT;
@@ -841,9 +784,6 @@ export class WorkLouderCodexLightingController {
       }
     } else if (status === 'not-detected') {
       this.devicePresent = false;
-      // Drop live telemetry so the settings card does not keep a stale battery
-      // next to "Not detected". Keep firmware identity: occupancy keys off it,
-      // and wiping it here would disable HID on the next accessories sync.
       this.device = {
         ...WORKLOUDER_CODEX_EMPTY_DEVICE_STATE,
         deviceType: this.device.deviceType,
@@ -851,9 +791,6 @@ export class WorkLouderCodexLightingController {
         inputMonitoringPermission: this.device.inputMonitoringPermission,
       };
     } else if (status !== 'disabled') {
-      // HID contention reports as `error` / `device-in-use`. Occupancy keys
-      // off firmware identity, so wiping it here would disable the host and
-      // restart the bind loop. Drop live telemetry only.
       this.device = {
         ...WORKLOUDER_CODEX_EMPTY_DEVICE_STATE,
         deviceType: this.device.deviceType,

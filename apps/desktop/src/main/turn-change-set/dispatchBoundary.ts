@@ -2,7 +2,6 @@ import type { EngineKind } from '@cindy/maker-core';
 
 import { beginTurnChangeSet, finalizeTurnChangeSet, waitForTurnChangeSetSeal } from './store.js';
 
-/** The session fields the dispatch boundary reads. */
 export interface TurnChangeSetDispatchSession {
   id: string;
   agentKind: EngineKind;
@@ -10,7 +9,6 @@ export interface TurnChangeSetDispatchSession {
   remoteHostId: string | null;
 }
 
-/** Starts exact turn capture at the accepted, durable user-message boundary. */
 export async function beginTurnChangeSetAtDispatch(
   session: TurnChangeSetDispatchSession,
   anchorClientId: string,

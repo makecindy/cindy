@@ -12,14 +12,10 @@ import {
   remotePluginEngineChoices,
   type PluginEngineChoice,
 } from '@/lib/pluginEngineSelection';
+import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 
-/**
- * 本地设置页(IM 新对话配置 / 飞书按群设置)共用的本机 + 同账号远程插件引擎列表。
- * 与新任务草稿 / 会话页同源：本机无需安装对应插件即可列出其他在线电脑或分享开放的插件引擎，
- * 并自动回读已保存的远程插件引擎目录以便 trigger 立即展示真实名称。
- */
 export function useSettingsPluginEngines(rememberedDeviceId?: string | null): {
   engines: readonly PluginEngineChoice[];
   readCatalogue: () => void;
@@ -77,15 +73,17 @@ export function useSettingsPluginEngines(rememberedDeviceId?: string | null): {
     }
   }, [rememberedDeviceId, pluginEngineDeviceIds, readDevicePluginEngines]);
 
+  const remoteDisable = useRemoteProviderDisable();
   const engines = useMemo<readonly PluginEngineChoice[]>(() => {
     const remoteChoices = remotePluginEngineChoices(
       pluginEngineDevices,
       devicePluginEngines,
       deviceDisplayName,
       localPluginEngines,
+      remoteDisable,
     );
     return remoteChoices.length ? [...localPluginEngines, ...remoteChoices] : localPluginEngines;
-  }, [pluginEngineDevices, devicePluginEngines, localPluginEngines]);
+  }, [pluginEngineDevices, devicePluginEngines, localPluginEngines, remoteDisable]);
 
   const hasLocalRef = useRef(false);
   hasLocalRef.current = localPluginEngines.length > 0;

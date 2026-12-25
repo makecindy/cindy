@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-// Unit: a created subscription provider must read its task binding, never the default pool.
 import { act, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { SessionSubscriptionAccountProvider, useSessionSubscriptionAccount, sessionSubscriptionPoolProvider } from '../components/new-chat/SessionSubscriptionAccount';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 import type { ProviderView } from '@cindy/model-providers';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => getDataOwnerGeneration() }));
 const connection = vi.hoisted(() => ({ epoch: 0, visible: false, nativeHidden: false }));
 vi.mock('@/hooks/useWindowVisible', () => ({ useDocumentVisible: () => connection.visible }));
@@ -35,6 +35,23 @@ it.each([true, false])('requires the host to confirm the independent route (conf
   expect(output).toContain(confirmed ? 'right@example.test' : 'loading');
   if (!confirmed) expect(output).not.toContain('right@example.test');
 });
+it('keeps a shared-task host account loading without asking the host on mount, focus or reconnect', async () => {
+  const peer = sharedTaskHostPeer('shared-task', 'host-device');
+  function SharedProbe() {
+    return <div data-testid="shared-account">{JSON.stringify(useSessionSubscriptionAccount('openai', peer))}</div>;
+  }
+  const view = render(<SessionSubscriptionAccountProvider providerId="openai" routeProviderId="openai" deviceId={peer}
+    sessionId="shared-session" nativeSessionId="native"><SharedProbe /></SessionSubscriptionAccountProvider>);
+  await act(async () => {});
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  connection.epoch = 1;
+  view.rerender(<SessionSubscriptionAccountProvider providerId="openai" routeProviderId="openai" deviceId={peer}
+    sessionId="shared-session" nativeSessionId="native"><SharedProbe /></SessionSubscriptionAccountProvider>);
+  await act(async () => {});
+  expect(screen.getByTestId('shared-account').textContent).toBe(JSON.stringify({ providerId: 'openai', state: 'loading' }));
+  expect(invoke).not.toHaveBeenCalled();
+});
+
 it('uses pool metadata for independent sources, never another catalog entry or SSH', () => {
   const provider = { id: 'openai-sub-own', subscriptionAccountPool: 'openai' } as ProviderView;
   expect(sessionSubscriptionPoolProvider('codex', provider.id, null, provider)).toBe('openai');
@@ -42,8 +59,6 @@ it('uses pool metadata for independent sources, never another catalog entry or S
   expect(sessionSubscriptionPoolProvider('codex', provider.id, 'ssh', provider)).toBeNull();
 });
 
-// #10111 (unit): the null route is only a probe of an already-established Codex task;
-// other engines, SSH, explicit custom routes and named-source consumers keep their boundaries.
 it('only probes old implicit Codex tasks when the task view explicitly opts in', () => {
   expect(sessionSubscriptionPoolProvider('codex', null)).toBeNull();
   expect(sessionSubscriptionPoolProvider('codex', null, null, undefined, true, { providers: [], catalogReady: true })).toBe('openai');
@@ -71,7 +86,6 @@ it('keeps the implicit task account separate from named sources and other comput
   invoke.mockResolvedValue({ providerId: 'openai', state: 'unassigned' });
   rerender(<SessionSubscriptionAccountProvider providerId="openai" routeProviderId={null}
     deviceId="peer" sessionId="new-unassigned-10111" nativeSessionId={null}><ImplicitProbe /></SessionSubscriptionAccountProvider>);
-  // No frame may reuse the previous task's second account.
   expect(screen.getByTestId('implicit-account').textContent).not.toContain('second@example.test');
   await act(async () => {});
   output = screen.getByTestId('implicit-account').textContent!;
@@ -133,8 +147,6 @@ it('updates the local implicit account after a pool change and unsubscribes on u
   expect(off).toHaveBeenCalledOnce();
 });
 
-// #11192 review (unit): do not spend a task-account query on a route whose
-// executor cannot consume the historical OAuth binding, including remote peers.
 it.each([
   { modelId: 'codex/gpt-5.5', source: null, catalogReady: true },
   { modelId: 'openai-codex/gpt-5.5', source: null, catalogReady: true },
@@ -161,8 +173,6 @@ it.each([
   expect(screen.getByTestId('implicit-account').textContent).not.toContain('wrong@example.test');
 });
 
-
-// #12403 review (unit): a collapsed file-browser chat stays mounted in a visible window.
 it('pauses local Claude binding reads while its chat rail is collapsed', async () => {
   vi.useFakeTimers();
   connection.visible = true;
@@ -206,9 +216,6 @@ it('pauses local Claude binding reads while its chat rail is collapsed', async (
   }
 });
 
-
-// #12403 review (unit): disabled background throttling leaves the DOM visible
-// through a native hide. A mounted Claude probe still follows the native signal.
 it('handles initial native hiding, reveal and cleanup for local Claude binding reads', async () => {
   vi.useFakeTimers();
   connection.visible = true;

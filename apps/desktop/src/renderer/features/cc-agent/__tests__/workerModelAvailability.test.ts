@@ -84,6 +84,27 @@ describe('selectWorkerModels', () => {
     ).toEqual(['claude-sonnet-4-6']);
   });
 
+  it('offers local models from connected hidden providers only when explicitly selected and enabled', () => {
+    const sonnet = model('claude-sonnet-4-6');
+    const hiddenProvider = { ...provider('anthropic', true, 'claude-code', [sonnet]), hidden: true } as ProviderView;
+    const options = {
+      agent: 'claude-code' as const,
+      capabilities: capabilities([sonnet]),
+      providers: [hiddenProvider],
+      providersLoading: false,
+      providersError: null,
+      isVisible: () => true,
+    };
+
+    expect(selectWorkerModels(options)).toEqual([]);
+    expect(
+      selectWorkerModels({
+        ...options,
+        selectedSource: { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' },
+      }).map((entry) => entry.id),
+    ).toEqual(['claude-sonnet-4-6']);
+  });
+
   it('excludes ignored local models while retaining a model enabled by another provider', () => {
     const hidden = model('hidden-model');
     const shared = model('shared-model');
@@ -102,6 +123,32 @@ describe('selectWorkerModels', () => {
           entry.id === 'shared-model' && providerId === 'provider-b',
       }).map((entry) => entry.id),
     ).toEqual(['shared-model']);
+  });
+
+  it('retains only the explicitly selected local model from a hidden provider', () => {
+    const agent = 'claude-code' as const;
+    const selected = model('selected');
+    const other = model('other');
+    const models = [selected, other];
+    const hidden = { ...provider('source', true, agent, models), hidden: true };
+    const options = {
+      agent,
+      capabilities: capabilities(models),
+      providers: [hidden],
+      providersLoading: false,
+      providersError: null,
+    };
+    const explicit = { ...options, selectedSource: { providerId: hidden.id, modelId: selected.id } };
+
+    expect(selectWorkerModels(explicit)).toEqual([selected]);
+    expect(selectWorkerModels(options)).toEqual([]);
+    expect(selectWorkerModels({ ...explicit, providers: [{ ...hidden, id: 'another' }] })).toEqual([]);
+    expect(selectWorkerModels({ ...explicit, deviceId: 'remote' })).toEqual([]);
+    expect(selectWorkerModels({ ...explicit, isVisible: () => false })).toEqual([]);
+    expect(selectWorkerModels({ ...explicit, providers: [{ ...hidden, connected: false }] })).toEqual([]);
+    expect(selectWorkerModels({ ...explicit, providers: [{ ...hidden, suspended: true }] })).toEqual([]);
+    const disabled = hidden.models[agent]!.map((entry) => ({ ...entry, disabled: true }));
+    expect(selectWorkerModels({ ...explicit, providers: [{ ...hidden, models: { [agent]: disabled } }] })).toEqual([]);
   });
 
   it('uses each controlled device provider snapshot without leaking models across devices', () => {
@@ -168,8 +215,6 @@ describe('selectWorkerModels', () => {
   });
 
   it('hides subscription-direct models for SSH remote leads (main-side guard would reject them)', () => {
-    // codex review R28:chatgpt/ 与 xai/ 经本地 compat-proxy 翻译,SSH 远端
-    // 不经它 — 提交前就不该出现在可提交清单里(与 ChatInput 同口径)。
     const chatgpt = model('chatgpt/gpt-5.5');
     const grok = model('xai/grok-4.3');
     const capsWithSub = capabilities([standard, chatgpt, grok]);
@@ -186,7 +231,6 @@ describe('selectWorkerModels', () => {
       }).map((entry) => entry.id),
     ).toEqual(['gpt-5.5']);
 
-    // 不开关:维持原样(本地 Lead 可提交订阅直连)。
     expect(
       selectWorkerModels({
         agent: 'codex',
@@ -206,8 +250,6 @@ describe('selectWorkerModels', () => {
     const direct = provider('openai', true, 'codex', [standard, model('shared-model')]);
     const capsAll = capabilities([model('deepseek-chat'), model('shared-model'), standard]);
 
-    // 桥接供应商整条剔除;shared-model 由非桥接来源补上(与 selectVisibleModels
-    // 的 excludeProvider 语义一致),deepseek-chat 无处可路由 → 消失。
     expect(
       selectWorkerModels({
         agent: 'codex',
@@ -219,7 +261,6 @@ describe('selectWorkerModels', () => {
       }).map((entry) => entry.id),
     ).toEqual(['shared-model', 'gpt-5.5']);
 
-    // 排除只对 codex 生效:claude-code 不受 wireProtocol 影响。
     const opus = model('claude-opus-4-8');
     expect(
       selectWorkerModels({

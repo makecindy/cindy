@@ -1,5 +1,3 @@
-/** workspaceSlot.test — 工作区会话槽(workspace)的假 deps 单测。 */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import type { InstalledGhost } from '../../../shared/ghost';
@@ -418,7 +416,6 @@ describe('workspaceSlot · dir 流(callId 上下文凭证 + 两档钳制)', () =
         return id;
       }),
     });
-    // 两个不同插件(各自频控互不影响),同目录、workdir 内免确认路径。
     const { slot } = makeSlot(
       {
         getGhost: (id) =>
@@ -487,7 +484,6 @@ describe('workspaceSlot · 骚扰钳制与失败面', () => {
       ok: false,
       errorCode: 'INTERNAL',
     });
-    // 在场标记已释放:下一单(过频控后)不会被误判 BUSY。
     let clock = 10 * 60_000;
     const next = makeSlot({ now: () => (clock += 60_000) });
     expect((await next.slot.handleRequest('ws-ghost', PICK_REQ)).ok).toBe(true);

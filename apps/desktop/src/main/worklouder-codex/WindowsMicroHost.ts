@@ -19,7 +19,6 @@ interface WindowsMicroHostDeps {
   spawn(binary: string): ChildProcessWithoutNullStreams;
 }
 
-/** Adapts native NDJSON to the existing utility-host lifecycle; no separate retry loop. */
 export class WindowsMicroHost extends EventEmitter implements WorkLouderCodexChildLike {
   readonly whenReady: Promise<void>;
   private child: ChildProcessWithoutNullStreams | null = null;
@@ -56,12 +55,10 @@ export class WindowsMicroHost extends EventEmitter implements WorkLouderCodexChi
               const message: unknown = JSON.parse(line);
               if (isWorkLouderCodexHostMessage(message)) this.emit('message', message);
             } catch {
-              /* Ignore malformed device-host output. */
             }
           }
           if (!this.ended && buffer.length > 65_536) this.fail();
         });
-        // Drain stderr; native diagnostics are intentionally not forwarded with raw paths.
         child.stderr.resume();
         child.stdin.on('error', () => this.fail());
         child.on('error', () => this.fail());
@@ -82,15 +79,12 @@ export class WindowsMicroHost extends EventEmitter implements WorkLouderCodexChi
     }
     const kind =
       message && typeof message === 'object' ? (message as { kind?: unknown }).kind : undefined;
-    // Stopping during preparation must never replay obsolete input/lighting work.
     if (kind === 'stop') {
       this.queued.clear();
       this.queued.set('stop', line);
       return;
     }
     if (this.queued.has('stop')) return;
-    // Pollers and lighting may run throughout a slow Cargo build. Keep the latest
-    // desired state per idempotent command, rather than charging them to a FIFO limit.
     const key =
       typeof kind === 'string' && PREPARATION_STATE_REQUESTS.has(kind)
         ? kind

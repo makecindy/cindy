@@ -52,9 +52,6 @@ describe('mobile schedule delete model', () => {
   });
 
   it('buildScheduleDeletePreview excludes the hand-bound targetSessionId from the mobile preview', () => {
-    // mobile 删除确认(runDeleteSchedule)用 preview.sessionIds 批量 patchSessionMeta 改状态,
-    // 手绑的用户既有会话(schedule.targetSessionId)必须从预览里排除,否则会被误软删
-    // (apps/mobile/app/automations/[deviceId].tsx 透传 schedule.targetSessionId 作 excludeSessionId)。
     const boundId = 'user-session-bound';
     const preview = buildScheduleDeletePreview([
       run({ id: 'r1', sessionId: boundId }),
@@ -91,14 +88,9 @@ describe('mobile schedule delete model', () => {
 });
 
 describe('hand-bound targetSessionId exclusion', () => {
-  // Bug 复现:手绑任务(runner.ts 把 schedule.targetSessionId 当每轮 run 的 sessionId
-  // 落进 schedule_runs)删除时,收集"本任务生成的会话"必须排除这个手绑的用户既有会话,
-  // 否则 applyGeneratedSessionDisposition 会把它 status='deleted' 软删。
-  // 硬不变量:删除 schedule 时绝不能软删/归档一个不是本任务生成的会话。
   const boundId = 'user-session-bound';
 
   it('excludes the bound targetSessionId even when it appears in run history', () => {
-    // run 历史里 sessionId===boundId(心跳 run 沿用用户既有会话)+ knownSessionIds 也含它
     const runs = [
       run({ id: 'r1', sessionId: boundId }),
       run({ id: 'r2', sessionId: 'gen-1' }),

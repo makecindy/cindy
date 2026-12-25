@@ -1,9 +1,3 @@
-// Unit: iOS app icon choice (Settings > Appearance), new with the shared icon list.
-// Entry points: readAppIconState/applyAppIcon as the settings row calls them, and the
-// config plugin's icon set writer as prebuild calls it.
-// Gap: nothing else exercises the JavaScript/native version skew or the plugin output.
-// Minimal failing inputs: a binary compiled without an icon the JavaScript list has;
-// an icon name the binary no longer has; an icon set whose Contents.json names no file.
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -70,7 +64,6 @@ describe('app icon state', () => {
 describe('with-app-icons config plugin', () => {
   it('compiles one icon set per shared choice under the name JavaScript asks for', () => {
     const icons = readAlternateIcons();
-    // The name is the contract between the shared list and the binary.
     expect(icons.map((icon) => icon.name)).toEqual(alternates);
 
     const catalog = mkdtempSync(join(tmpdir(), 'cindy-app-icons-'));

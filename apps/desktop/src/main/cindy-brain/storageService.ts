@@ -8,8 +8,6 @@ import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 export interface StorageSnapshot { name: string; bytes: Uint8Array }
 export interface StorageSource { provider: string; path?: string; ref?: string; key?: string }
 
-/** Host provider seam: implementations keep their own IO, persistence and
- * lifecycle. This service only routes; it never mirrors their data. */
 export interface HostStorageProvider {
   readonly id: string;
   readonly operations: readonly string[];
@@ -33,8 +31,6 @@ function shareBoundary(ghost: InstalledGhost): string | null {
     : typeof ghost.namespace === 'string' ? `organization:${ghost.namespace}` : null;
 }
 
-/** Snapshots extend the existing handoff copies, without a live cross-plugin
- * mount, an ACL table or authority to read a different plugin's storage. */
 export class HostStorageService {
   private readonly providers = new Map<string, HostStorageProvider>();
   private readonly sharing = new Set<string>();
@@ -117,8 +113,6 @@ export class HostStorageService {
           checkShare();
           return { ok: true, op: 'share', targetPluginId: targetId, files: copies };
         } catch {
-          // Use the captured original root for compensation after owner change.
-          // Failed import can already have published a copy; never invite replay.
           if (copies) await Promise.allSettled(copies.map(file => this.ports.handoff.delete(targetId, file.ref, root)));
           return { ...fail('SHARE_RESULT_UNKNOWN'), targetPluginId: targetId,
             file: { name: snapshot.name, size: snapshot.bytes.byteLength, sha256: digest } };

@@ -32,6 +32,14 @@ describe('buildSubagentConversation', () => {
     expect(conversation.system.map((item) => item.id)).toEqual(['b']);
   });
 
+  it('pairs tool results within the child that executed the call', () => {
+    const tool = (id: string, childId: string, toolPhase: 'start' | 'end') =>
+      entry({ id, childId, role: 'tool', toolPhase, toolCallId: '1', content: id });
+    const { items } = buildSubagentConversation([tool('a', 'x', 'start'), tool('b', 'y', 'start'),
+      tool('result-a', 'x', 'end'), tool('result-b', 'y', 'end')]);
+    expect(items).toMatchObject([{ id: 'a', result: 'result-a' }, { id: 'b', result: 'result-b' }]);
+  });
+
   it('pairs a tool call by toolCallId into one settled card', () => {
     const conversation = buildSubagentConversation([
       entry({
@@ -108,9 +116,6 @@ describe('buildSubagentConversation', () => {
   });
 
   it('folds a legacy phase-less tool entry body behind the card instead of into its header', () => {
-    // Older device-link hosts serialize the whole harness event into `content`.
-    // It must land in the expandable body, or the row is an unreadable truncated
-    // one-liner with nothing to open.
     const conversation = buildSubagentConversation([
       entry({ id: 'legacy', role: 'tool', toolName: 'read', content: '{"type":"tool_execution_start"}' }),
     ]);

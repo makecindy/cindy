@@ -12,7 +12,6 @@ function run(command, args) {
     throw new Error(`Linux capture build failed: ${command}: ${result.stderr || result.error}`);
   return result.stdout.trim();
 }
-/** pkg-config flags, or null when a development package is absent. */
 function optional(...packages) {
   const result = spawnSync('pkg-config', ['--cflags', '--libs', ...packages], {
     encoding: 'utf8',
@@ -39,13 +38,8 @@ for (const name of protocols) {
   ]);
 }
 const flags = run('pkg-config', ['--cflags', '--libs', 'wayland-client', 'libpng']).split(/\s+/);
-// X11 capture needs XFIXES for the separate cursor; MIT-SHM (libXext) only
-// speeds it up. Builders without these headers keep the Wayland helper and
-// report X11 capture unavailable at runtime.
 const x11 = optional('x11', 'xfixes');
 const shm = x11 && optional('xext');
-// Composite lets X11 capture keep Cindy's local-only notice out of the picture
-// (x11.h). Without it the helper refuses such captures, and the notice stays off.
 const composite = x11 && optional('xcomposite');
 const binary = path.join(output, 'cindy-linux-desktop-capture');
 run('cc', [
@@ -66,15 +60,12 @@ run('cc', [
   ...(shm ?? []),
   ...(composite ?? []),
   '-lm',
-  // JPEG backends are loaded at runtime (jpeg.h); none is a link dependency.
   '-ldl',
   '-o',
   binary + '.tmp',
 ]);
 fs.renameSync(binary + '.tmp', binary);
 
-// GNOME (Mutter) capture is a separate binary so a missing PipeWire library
-// can never stop the Wayland/X11 helper above from loading.
 const gnome = path.join(output, 'cindy-linux-gnome-capture');
 fs.rmSync(gnome, { force: true });
 const gnomeFlags = optional('gio-2.0', 'libpipewire-0.3', 'xcursor', 'libpng');
@@ -84,7 +75,6 @@ if (gnomeFlags) {
     '-Wall',
     '-Wextra',
     '-Werror',
-    // PipeWire's inline SPA helpers trip these in their own headers.
     '-Wno-missing-field-initializers',
     '-Wno-unused-parameter',
     '-O2',

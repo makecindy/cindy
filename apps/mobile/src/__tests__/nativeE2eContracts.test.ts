@@ -2,11 +2,6 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-// guard: credentials-and-local-storage.md requires legacy keys to be removed at startup/logout.
-// The storage unit suite tests actual deletion; this cross-module check prevents dropping AuthContext callers.
-// mobile-development.md native boundary: register Android capture while retaining ExpoAudio
-// for older native packages. JS guards check the registration and fallback order;
-// actual recording is covered in mobileRealtimeAudio and native device verification.
 describe('native e2e security and native boundary contracts', () => {
 it('clears local mobile voice credentials on logout and at auth startup', () => {
     const authContext = readFileSync(resolve(process.cwd(), 'src/auth/AuthContext.tsx'), 'utf8');
@@ -15,8 +10,6 @@ it('clears local mobile voice credentials on logout and at auth startup', () => 
       "from '@/session/mobileVoiceCredentialStore'",
     );
     expect(authContext).toContain("from '@/session/mobileVoiceHistoryStore'");
-    // BYOK/穿透存储模块已删除:清理统一收敛进 clearAllMobileVoiceCredentials
-    // (含 serviceMode 与 LiteLLM key 的存量键)。
     expect(authContext).not.toContain('mobileVoiceLiteLlmSettings');
     expect(authContext).not.toContain('mobileVoiceServiceMode');
     expect(authContext).toContain(
@@ -25,8 +18,6 @@ it('clears local mobile voice credentials on logout and at auth startup', () => 
     expect(authContext).toContain(
       'await clearAllMobileVoiceInputHistories().catch(() => undefined);',
     );
-    // Scope the ordering check to the shared local-session cleanup: both logout and confirmed
-    // account deletion use it, and refresh-token deletion remains serialized against refresh.
     const cleanupStart = authContext.indexOf('const clearLocalSession = useCallback(async (');
     const cleanupBody = authContext.slice(cleanupStart, authContext.indexOf('}, [', cleanupStart));
     const refreshTokenDelete = cleanupBody.indexOf('await serializeRefreshTokenMutation(() =>');
@@ -43,8 +34,6 @@ it('clears local mobile voice credentials on logout and at auth startup', () => 
     expect(logoutBody).toContain(
       'await clearLocalSession({ persistedAuthAlreadyCleared: true });',
     );
-    // 启动(auth 初始化)也要做一次存量清理,防旧版本留下的桌面 key 继续躺在
-    // secure storage(与 LEGACY_* token 清理同一批)。
     expect(authContext).toContain('clearAllMobileVoiceCredentials().catch(() => undefined),');
   });
   it('prefers Android native realtime voice and keeps Expo AudioStream for older builds', () => {
@@ -55,8 +44,6 @@ it('clears local mobile voice credentials on logout and at auth startup', () => 
     const realtimeAudio = readFileSync(resolve(process.cwd(), 'src/session/mobileRealtimeAudio.ts'), 'utf8');
     const appJson = readFileSync(resolve(process.cwd(), 'app.json'), 'utf8');
 
-    // New Android binaries use AudioRecord; older binaries retain the existing
-    // Expo AudioStream path so an OTA update does not break microphone access.
     expect(expoModuleConfig.platforms).toEqual(['apple', 'android']);
     expect(expoModuleConfig.android?.modules).toContain('com.xdtmaker.realtimeaudio.XdtMobileRealtimeAudioModule');
     expect(appJson).toContain('"recordAudioAndroid": true');
@@ -71,7 +58,6 @@ it('clears local mobile voice credentials on logout and at auth startup', () => 
     expect(realtimeAudio).toContain('EXPO_PUBLIC_XDT_MOBILE_E2E_MOCK_AUDIO');
   });
 
-  // The old credential relay must not become reachable through a local developer command.
   it('keeps the retired voice credential relay out of developer entry points', () => {
     const scripts = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')).scripts;
     expect(Object.keys(scripts).some((key) => key.includes('voice:credential:') || ['test:voice-cloud:doctor', 'test:voice-cloud:device', 'test:voice-cloud:local-desktop-relay'].includes(key))).toBe(false);

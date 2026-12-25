@@ -1,21 +1,5 @@
-/**
- * Shared high-confidence sensitive relative path detection.
- *
- * This is intentionally conservative: callers use it to avoid automatically
- * publishing or committing local credential stores, not as a full secret scanner.
- */
-
 export interface SensitivePathOptions {
-  /**
-   * Git snapshots allow checked-in env templates; package publishers can choose
-   * to reject all `.env*` files by setting this to false.
-   */
   allowEnvTemplates?: boolean;
-  /**
-   * Skill packages should exclude whole credential config trees because they
-   * are rarely intentional fixtures. Git snapshots keep this narrow so ordinary
-   * checked-in CLI examples under `.config/` can still be committed.
-   */
   excludeCredentialConfigDirs?: boolean;
 }
 
@@ -61,7 +45,6 @@ function basenameOf(relativePath: string): string {
   return idx >= 0 ? relativePath.slice(idx + 1) : relativePath;
 }
 
-/** Returns a detector name when a relative path is too sensitive for automation. */
 export function detectSensitivePath(
   relativePath: string,
   options: SensitivePathOptions = {},

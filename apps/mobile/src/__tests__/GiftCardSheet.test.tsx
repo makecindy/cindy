@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// 契约：手机端兑换面板与桌面端弹窗走同一套步骤（输入 → 看到卡 → 确认 → 到账），并且
-// 「结果未知」时留在确认步骤、绝不显示成功。此前没有覆盖手机端兑换流程的用例。
-// 组件层：原生容器、图片与接口换成替身，验证的是面板自己的状态机与文案选择，不是真机渲染。
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -42,7 +39,6 @@ vi.mock('@/gift-card/useGiftCardClient', () => ({
 import { GiftCardSheet, type GiftCardSheetProps } from '@/gift-card/GiftCardSheet';
 
 const CODE = 'G0123456789ABCDE';
-// 服务端随卡下发的卡面（底图与金额印法），手机端不用发版就能画新卡面。
 const catFace = {
   code: 'cat', names: { en: 'Black Cat · Night' }, imageUrl: 'https://model-access.example.com/api/public/gift-cards/faces/cat.webp?v=0123456789ab',
   amount: { x: 80, baseline: 676, size: 228, maxWidth: 480, color: '#F3EDE2' },
@@ -73,7 +69,6 @@ it('shows the card for a linked code, redeems only after confirmation and report
 
   expect(h.preview).toHaveBeenCalledWith(CODE, expect.anything());
   expect(host.querySelector('h1')!.textContent).toBe('giftCard.confirmTitle');
-  // 金额印在卡面上：面板把面额与本区域币种交给卡面，下方只写来源、留言与条款。
   expect(h.face).toMatchObject({ faceCode: 'cat', face: catFace, amount: '20.000000000', currency: 'USD', label: 'giftCard.cardLabel:{"amount":"$20"}' });
   expect(host.textContent).toContain('giftCard.from:{"sender":"Cindy Team"}');
   expect(host.textContent).toContain('Enjoy');
@@ -83,7 +78,6 @@ it('shows the card for a linked code, redeems only after confirmation and report
 
   await click('primary');
   expect(h.redeem).toHaveBeenCalledWith(CODE, expect.anything());
-  // 领取在途：不可关闭、不可重复提交，也不接收另一张卡。
   expect(props.onBusyChange).toHaveBeenLastCalledWith(true);
   expect(h.sheet.preventDismiss).toBe(true);
   expect(node('primary')!.disabled).toBe(true);
@@ -100,7 +94,6 @@ it('shows the card for a linked code, redeems only after confirmation and report
   expect(props.onClose).toHaveBeenCalledOnce();
 });
 
-// 用户自己买的卡进充值余额、永久有效：不能照搬后台卡「有效 N 天 / 领取截止 / 赠送余额」的条款。
 it('states top-up balance and no expiry for a card someone bought', async () => {
   const purchased = { ...card, destination: 'PURCHASED' as const, claimDeadline: null, validityDays: null };
   h.preview.mockResolvedValue({ ok: true, card: purchased });
@@ -127,7 +120,6 @@ it('accepts a pasted gift page link, and rejects other text without asking the s
   await type('not a code'); await click('primary');
   expect(h.preview).not.toHaveBeenCalled();
   expect(node('problem')!.textContent).toBe('giftCard.errors.notFound');
-  // 改动输入即清掉上一次的提示。
   await type('https://share.cindy.app/gift?face=cat#G012-3456-789A-BCDE');
   expect(node('problem')).toBeNull();
   await act(async () => h.input.onSubmitEditing());
@@ -144,23 +136,18 @@ it('explains which edition a card belongs to and keeps the input for another try
   expect(h.redeem).not.toHaveBeenCalled();
 });
 
-// 规则：礼品卡的钱进个人账户，组织身份领不了。此前组织身份输入兑换码后只看到「暂时无法兑换，
-// 请稍后重试」，重试多少次都不会成功。
 it('tells an organization identity that gift cards are for personal accounts, without asking the server', async () => {
   h.personal = false;
   await render();
-  // 一打开就能看到。
   expect(node('problem')!.textContent).toBe('giftCard.errors.personalRequired');
   await type(CODE); await click('primary');
   expect(node('problem')!.textContent).toBe('giftCard.errors.personalRequired');
   expect(h.preview).not.toHaveBeenCalled();
 
-  // 从礼品卡链接进来也一样。
   props = { ...props, code: CODE }; await render();
   expect(node('problem')!.textContent).toBe('giftCard.errors.personalRequired');
   expect(h.preview).not.toHaveBeenCalled();
 
-  // 服务端也会拒绝组织身份（比如身份在途中切换）：同样的提示，而不是「稍后重试」。
   h.personal = true; h.preview.mockResolvedValue({ ok: false, reason: 'PERSONAL_REQUIRED' });
   props = { ...props, code: undefined }; await render();
   await type(CODE); await click('primary');
@@ -177,7 +164,6 @@ it('names the state of a card that can no longer be redeemed', async () => {
   }
 });
 
-// 买来的卡作废可能只是退款或拒付还在处理，之后还会恢复：只说目前不能领取，不说已作废。
 it('tells the recipient a voided bought card cannot be redeemed right now', async () => {
   const bought = { ...card, destination: 'PURCHASED' as const, claimDeadline: null, validityDays: null };
   h.preview.mockResolvedValue({ ok: true, card: { ...bought, status: 'VOIDED' } });
@@ -185,7 +171,6 @@ it('tells the recipient a voided bought card cannot be redeemed right now', asyn
   props = { ...props, visible: true }; await render();
   expect(node('problem')!.textContent).toBe('giftCard.errors.voidedPurchased');
 
-  // 确认期间被作废也一样。
   h.preview.mockResolvedValue({ ok: true, card: bought });
   h.redeem.mockResolvedValue({ ok: false, reason: 'VOIDED' });
   props = { ...props, visible: false }; await render();
@@ -206,7 +191,6 @@ it('stays on confirmation when the redeem outcome is unknown, so retrying is saf
   expect(props.onBusyChange).toHaveBeenLastCalledWith(false);
 
   await click('primary');
-  // 入账仍在途中：说明已领取、无需重复领取，而不是报失败。
   expect(host.querySelector('h1')!.textContent).toBe('giftCard.pendingTitle');
   expect(node('result')!.textContent).toBe('giftCard.pendingDescription:{"amount":"$20"}');
 });

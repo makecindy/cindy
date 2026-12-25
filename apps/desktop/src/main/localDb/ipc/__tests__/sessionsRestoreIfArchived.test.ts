@@ -1,9 +1,4 @@
-/**
- * sessionsRestoreIfArchived.test.ts — 批量恢复的持久层 compare-and-set 回归测试。
- *
- * 确认框期间会话可能被删除、由其他入口恢复或移动项目；真实 IPC handler 必须用
- * 一条条件 UPDATE 同时校验 archived 状态和项目身份，不能用 get + update 两步校验。
- */
+import { providerShareGuestPeer } from '@cindy/device-link';
 import Database from 'better-sqlite3';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +16,7 @@ const h = vi.hoisted(() => ({
   db: null as ReturnType<typeof drizzle> | null,
   sqlite: null as InstanceType<typeof import('better-sqlite3')> | null,
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
+  listPluginSessionStatuses: vi.fn<typeof import('../../../maker-ipc/pluginObserveTasks.js').listPluginSessionStatuses>(),
   tapWindowBroadcast: vi.fn(),
   captureOwner: false,
   ownerCurrent: true,
@@ -31,7 +27,6 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
-  // 导入链会静态引到 WorktreeManager → workdir-probe-host,后者在模块顶层读 app.once。
   app: { getPath: () => os.tmpdir(), once: vi.fn() },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
@@ -103,13 +98,17 @@ function createDb(): void {
     CREATE TABLE bot_profiles(id TEXT, status TEXT, hidden_at INTEGER);
     CREATE TABLE task_tags(id TEXT PRIMARY KEY,name TEXT,color TEXT,favorite_order INTEGER,sort_order INTEGER,revision INTEGER,name_customized INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE session_task_tags(session_id TEXT,tag_id TEXT);
+    CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New CCS',
+      title_source TEXT,
+      im_channel TEXT,
       working_dir TEXT,
       project_dir TEXT,
       model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
       scheduled_model_baseline TEXT,
+      pending_model_choice TEXT,
       effort TEXT NOT NULL DEFAULT 'high',
       permission_mode TEXT NOT NULL DEFAULT 'ask',
       status TEXT NOT NULL DEFAULT 'active',
@@ -125,7 +124,7 @@ function createDb(): void {
       context_window_runtime INTEGER,
       fast_mode INTEGER NOT NULL DEFAULT 0,
       cleared_at INTEGER,
-      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER,
+      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, inbox_handled_at INTEGER,
       hidden_at INTEGER,
       notifications_muted INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
@@ -162,6 +161,7 @@ function createDb(): void {
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       list_preview TEXT,
       list_preview_role TEXT,
       list_message_count INTEGER
@@ -211,7 +211,7 @@ beforeEach(() => {
   h.handlers.clear();
   createDb();
   setSessionRouteLockImplementation(h.routeLock);
-  registerSessionIpc();
+  registerSessionIpc(undefined, { readSessionStatuses: h.listPluginSessionStatuses });
 });
 
 afterEach(() => {
@@ -220,10 +220,6 @@ afterEach(() => {
 });
 
 describe('local-db:sessions:restore-if-archived', () => {
-  // #10310, db tier: one old archived task restored through the bulk-restore IPC.
-  // Existing CAS tests cover status/project races, but not retention persistence.
-  // Activation must wait for retention; a failed save or owner change must leave
-  // the task archived and must not publish a successful restore.
   it('waits for restore retention to be saved before making the task active', async () => {
     let entered!: () => void;
     const saving = new Promise<void>((resolve) => { entered = resolve; });
@@ -253,7 +249,6 @@ describe('local-db:sessions:restore-if-archived', () => {
   it('keeps the task archived if saving restore retention fails', async () => {
     setSessionRestoreObserver(async () => { throw new Error('RETENTION_WRITE_FAILED'); });
 
-    // The existing lifecycle wrapper maps persistence failures to this IPC code.
     await expect(restore()).rejects.toThrow('[PRECONDITION_FAILED]');
     expect(readStatus()).toBe('archived');
     expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
@@ -311,7 +306,6 @@ describe('local-db:sessions:restore-if-archived', () => {
       tail = next;
       return next;
     });
-    // Hold the first lock holder long enough to enqueue both the restore and a later recycler.
     const blocker = h.resourceLock([], async () => { entered(); await gate; });
     await waiting;
     const restoring = restore('target', identity);
@@ -323,14 +317,33 @@ describe('local-db:sessions:restore-if-archived', () => {
     await expect(canRecycle).resolves.toBe(false);
   });
 
-  it('restores when archived status and the full project identity still match', async () => {
-    const updated = (await restore()) as { id: string; status: string };
+  it.each([
+    { agentKind: 'cc', providerId: null },
+    { agentKind: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy' },
+  ])('restores when archived status and the full project identity still match ($agentKind)', async ({ agentKind, providerId }) => {
+    h.sqlite!.prepare("UPDATE sessions SET agent_kind = ?, sdk_session_id = 'native-history', provider_id = ?, last_turn_inbox_policy = 'silent' WHERE id = 'target'")
+      .run(agentKind, providerId);
+    const updated = (await restore()) as {
+      id: string;
+      status: string;
+      agentKind: string;
+      sdkSessionId: string;
+      providerId: string | null;
+    };
 
-    expect(updated).toMatchObject({ id: 'target', status: 'active' });
+    expect(updated).toMatchObject({
+      id: 'target',
+      status: 'active',
+      agentKind,
+      sdkSessionId: 'native-history',
+      providerId,
+    });
     expect(readStatus()).toBe('active');
+    expect(h.sqlite!.prepare("SELECT sdk_session_id, provider_id, last_turn_inbox_policy FROM sessions WHERE id = 'target'").get())
+      .toEqual({ sdk_session_id: 'native-history', provider_id: providerId, last_turn_inbox_policy: null });
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'target',
-      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null },
+      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null },
     });
   });
 
@@ -461,18 +474,125 @@ describe('bounded reconciliation read', () => {
     const result = await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'local-db:sessions:get-many' },
       () => batch({}, ['target', 'missing', 'target']));
     expect(result).toEqual([expected]);
-    // A controller that missed the clear push must still drop any cached route attribution.
     h.sqlite!.prepare("UPDATE sessions SET cleared_at = 100 WHERE id = 'target'").run();
     const afterClear = await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'local-db:sessions:get-many' },
       () => batch({}, ['target'])) as Array<Record<string, unknown>>;
     expect(afterClear[0]).toHaveProperty('runtimeLastRouteChange', null);
   });
+  it('reads tagged batches of up to 200 ids over an account-owned link without querying previews', async () => {
+    const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
+    const channel = 'local-db:sessions:get-many';
+    const batch = h.handlers.get(channel)!;
+    const read = (ids: string[], controllerDeviceId = 'desktop') => runDeviceLinkInvokeContext({ controllerDeviceId, channel },
+      () => batch({}, { projection: 'sidebar-status', ids }));
+    const sessions = [{ id: 'target', status: 'awaiting' as const }];
+    h.listPluginSessionStatuses.mockResolvedValueOnce(sessions);
+    const select = vi.spyOn(getDbClient().drizzle, 'select');
+    try {
+      await expect(read(['target', ...Array<string>(199).fill('missing')])).resolves.toEqual({ sessions });
+      await expect(read(Array<string>(201).fill('target'))).rejects.toThrow('[INVALID_PARAMS]');
+      await expect(read(['target'], providerShareGuestPeer('share', 'member', 'desktop'))).rejects.toThrow('[PERMISSION_DENIED]');
+      expect(h.listPluginSessionStatuses).toHaveBeenCalledExactlyOnceWith(['target', 'missing']);
+      expect(select).not.toHaveBeenCalled();
+    } finally {
+      select.mockRestore();
+    }
+  });
+
+  it('returns no running elapsed time for a deleted task with an unmatched start', async () => {
+    const get = h.handlers.get('local-db:sessions:get')!;
+    h.sqlite!.prepare("UPDATE sessions SET status = 'deleted', active_turn_started_at = 301, last_turn_ended_at = 300 WHERE id = 'target'").run();
+    expect(await get({}, 'target')).toMatchObject({ status: 'deleted', turnElapsedMs: null });
+  });
+
   it('rejects untrusted local callers and oversized remote batches before querying', async () => {
     const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
     const batch = h.handlers.get('local-db:sessions:get-many')!;
     await expect(batch({}, ['target'])).rejects.toThrow();
     await expect(runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'local-db:sessions:get-many' },
       () => batch({}, Array.from({ length: 33 }, () => 'target')))).rejects.toThrow('INVALID_PARAMS');
+  });
+});
+
+describe('account device task pages', () => {
+  async function page(options: Record<string, unknown>, controllerDeviceId = 'phone', limit = 200) {
+    const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
+    const channel = 'local-db:sessions:list';
+    return runDeviceLinkInvokeContext({ controllerDeviceId, channel }, () =>
+      h.handlers.get(channel)!({}, limit, 'active', { fresh: true, taskPage: true, ...options })) as Promise<{
+        sessions: Array<{ id: string; updatedAt: string }>;
+        nextCursor: { id: string; updatedAt: number } | null;
+      }>;
+  }
+
+  it('continues across tied timestamps without skipping rows or using an appended pin as the cursor', async () => {
+    const insert = h.sqlite!.prepare("INSERT INTO sessions (id,status,source,created_at,updated_at,list_preview,list_message_count,pinned_at) VALUES (?,'active','desktop',1,?,'cached',0,?)");
+    const ids = Array.from({ length: 1001 }, (_, n) => `task-${String(n).padStart(4, '0')}`);
+    for (const [index, id] of ids.entries()) insert.run(id, Math.floor(index / 11), null);
+    insert.run('pin-old', 0, 50);
+    insert.run('pin-new', 1000, 51);
+    h.sqlite!.prepare("INSERT INTO sessions (id,status,source,created_at,updated_at) VALUES ('hidden','active','bot',1,2000)").run();
+    let result = await page({ includePinned: true });
+    expect(result.sessions.map(row => row.id)).toEqual([...ids.slice(-200).reverse(), 'pin-new', 'pin-old']);
+    expect(result.nextCursor).toEqual({ id: 'task-0801', updatedAt: Math.floor(801 / 11) });
+    const rest: string[] = [];
+    for (let index = 0; index < 5; index++) {
+      expect(result.nextCursor).not.toBeNull();
+      result = await page({ before: result.nextCursor });
+      rest.push(...result.sessions.map(row => row.id));
+    }
+    expect(rest).toEqual(ids.slice(0, -200).reverse());
+    expect(result.nextCursor).toBeNull();
+    const legacy = await page({ taskPage: false, includePinned: true });
+    expect(Array.isArray(legacy)).toBe(true);
+    expect(legacy).toHaveLength(201);
+  });
+
+  it('uses visible rows to decide whether a full page is the last one', async () => {
+    const { setRemoteBotSessionLookup } = await import('../../../device-link/remoteBotSessionBoundary.js');
+    const insert = h.sqlite!.prepare("INSERT INTO sessions (id,status,source,created_at,updated_at) VALUES (?,'active','desktop',1,?)");
+    for (let n = 0; n < 7; n++) insert.run('row-' + n, n);
+    setRemoteBotSessionLookup(async id => ['row-4', 'row-5', 'row-6'].includes(id) ? 'hidden' : 'ordinary');
+    try {
+      const first = await page({ includePinned: true }, 'phone', 2);
+      expect(first.sessions.map(row => row.id)).toEqual(['row-3', 'row-2']);
+      expect(first.nextCursor).toEqual({ id: 'row-2', updatedAt: 2 });
+      const last = await page({ before: first.nextCursor }, 'phone', 2);
+      expect(last.sessions.map(row => row.id)).toEqual(['row-1', 'row-0']);
+      expect(last.nextCursor).toBeNull();
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
+  it('does not return a page after a change of account while checking visibility', async () => {
+    const { setRemoteBotSessionLookup } = await import('../../../device-link/remoteBotSessionBoundary.js');
+    h.captureOwner = true;
+    h.sqlite!.prepare("INSERT INTO sessions (id,status,source,created_at,updated_at) VALUES ('visible','active','desktop',1,2)").run();
+    setRemoteBotSessionLookup(async () => {
+      h.ownerCurrent = false;
+      return 'ordinary';
+    });
+    try {
+      await expect(page({ includePinned: true })).rejects.toThrow('PRECONDITION_FAILED');
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
+  it('does not enable scoped peers, untrusted callers, ID lookups, or malformed cursors', async ({ onTestFinished }) => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', '');
+    vi.stubGlobal('MAIN_WINDOW_VITE_NAME', 'main_window');
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const before = { updatedAt: 1, id: 'target' };
+    await expect(page({ before }, providerShareGuestPeer('share', 'member', 'desktop'))).rejects.toThrow('PERMISSION_DENIED');
+    await expect(page({ before, taskPage: false })).rejects.toThrow('PERMISSION_DENIED');
+    await expect(page({ ids: ['target'] })).rejects.toThrow('PERMISSION_DENIED');
+    await expect(page({ usageHistory: true })).rejects.toThrow('PERMISSION_DENIED');
+    await expect(h.handlers.get('local-db:sessions:list')!({}, 200, 'active', { taskPage: true, before })).rejects.toThrow('PERMISSION_DENIED');
+    for (const options of [{ before, includePinned: true }, { before: {} }, { before: { id: '', updatedAt: 1 } }, { before: { id: 'target', updatedAt: -1 } }]) {
+      await expect(page(options)).rejects.toThrow('INVALID_PARAMS');
+    }
   });
 });
 

@@ -23,8 +23,6 @@ private struct ChannelPacket: Codable {
   let body: Data
 }
 
-/// One native security session, independent of media leases and relay retries.
-/// Owners serialize access to this object; it is deliberately not Sendable.
 final class NativeChannel {
   private let local: ChannelIdentity
   private let remote: ChannelIdentity
@@ -92,8 +90,6 @@ final class NativeChannel {
         validIdentityID(value.nonce), value.expiresAt > instant, value.expiresAt - instant <= 120_000,
         localOffer.expiresAt > instant else { throw CredentialError.invalidIdentity }
       _ = try value.ephemeral.securityKey()
-      // Both independently signed offers contribute fresh entropy. A recorded
-      // peer offer cannot establish an old session with our new ephemeral key.
       let offers = [localOffer, value].sorted { $0.from < $1.from }
       let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
       session = Data(SHA256.hash(data: try encoder.encode(offers))).base64URL

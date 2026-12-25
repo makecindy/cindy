@@ -129,6 +129,49 @@ describe('Gateway media billing', () => {
     expect(mocks.schedulePush).toHaveBeenCalledExactlyOnceWith('schedule-1');
   });
 
+  it.each([
+    { status: 500, settlementState: 'pending' },
+    { status: 202, settlementState: '' },
+    { status: 202, settlementState: 'complete' },
+  ])('hands final video creation ($status, $settlementState) to its recorder without treating estimates as spend', async ({ status, settlementState }) => {
+    const onVideoFinal = vi.fn(async () => undefined);
+    const db = { tx: mocks.tx } as unknown as DbClient;
+    const record = await prepareGatewayMediaBilling({
+      model: 'video-model', onVideoFinal, db, sessionId: 'session-1',
+      estimatedBilling: () => ({ amount: 2, currency: 'CNY' }),
+    });
+    const res = new Response(null, { status, headers: {
+      'X-Nova-AIGateway-Billing': encode({ cost: 3 }),
+      'X-Xindong-Billing-Mode': 'final',
+      'X-Xindong-Settlement-Ref': 'stable-ref',
+      'X-Xindong-Settlement-State': settlementState,
+      'X-Xindong-Currency': 'CNY',
+    } });
+    mocks.owner = 'owner-b';
+    mocks.captureTurn.mockResolvedValue({ clientId: 'another-user' });
+    await record(res);
+    await record(res);
+    expect(onVideoFinal).toHaveBeenCalledExactlyOnceWith({
+      mode: 'final', settlement: { state: 'pending', ref: 'stable-ref', currency: 'CNY' },
+    }, {
+      db, dbOwnerId: 'owner-a', model: 'video-model', providerName: undefined,
+      sessionId: 'session-1', userClientId: 'original-user', scheduleId: 'schedule-1',
+      createdAt: expect.any(Number),
+    });
+    expect(mocks.tx).not.toHaveBeenCalled();
+    expect(res.bodyUsed).toBe(false);
+  });
+
+  it('keeps the legacy charge when video mode is absent or legacy', async () => {
+    const onVideoFinal = vi.fn(async () => undefined);
+    const legacy = await prepareGatewayMediaBilling({ model: 'legacy-video', onVideoFinal });
+    await legacy(response({ cost: 1 }));
+    expect(mocks.tx).toHaveBeenCalledExactlyOnceWith(
+      'usage.recordMediaSpend', expect.objectContaining({ model: 'legacy-video', amount: 1 }),
+    );
+    expect(onVideoFinal).not.toHaveBeenCalled();
+  });
+
   it('uses the submitted model when the header omits it', async () => {
     await (
       await prepareGatewayMediaBilling({ model: 'request-model' })
@@ -188,8 +231,6 @@ describe('Gateway media billing', () => {
     );
   });
 
-// Unit: token estimates are a fallback; an explicit stable Gateway bill remains authoritative.
-// Existing tests only exercised header billing and could not detect estimate-overrides-actual.
 it('prefers exact Gateway billing over a supplied token estimate', async () => {
   const record = await prepareGatewayMediaBilling({ model: 'example-rerank', estimatedBilling: () => ({ amount: 1, currency: 'USD' }) });
   await record(response({ cost: 0.25 }));

@@ -11,11 +11,6 @@ import { discoverImportSkills } from '../skills.js';
 import { readImportSkillManifest, scanImportSkillReferences } from '../skillFileStreams.js';
 import type { ImportItem } from '../types.js';
 
-// Unit: real discovery/capture/vault/publication, isolated temp data and injected
-// OS cipher. Regression: a resource or aggregate above 128 MiB could never
-// migrate. The >128 MiB disk matrix lives in skillArchive.integration.test.ts;
-// this unit suite keeps a small multi-chunk smoke. Existing tests could not test bounded reads,
-// archive corruption or recovery without the source. No native accounts/servers.
 let root: string;
 let maxCryptoInput = 0;
 const key = randomBytes(32);
@@ -40,8 +35,6 @@ const io: SkillArchiveIo = {
 };
 beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-skill-archive-')); maxCryptoInput = 0; });
 afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
-// Unit #9583: directory order must not let dependencies or large sibling code
-// displace the entry point. Capture real encrypted records with SKILL.md last.
 it.each([96000, 4000])('preserves the manifest within a %i-character planning budget', async limit => {
   const files = ['.venv/lib/dependency.py', 'nested/node_modules/package/index.js', 'venv/lib/library.py',
     'scripts/query.py', 'scripts/extra.py', 'scripts/more.py', 'SKILL.md'].map(name => ({
@@ -139,8 +132,6 @@ it('keeps the last complete ciphertext and removes staging when capture loses it
   expect((await fs.readdir(root)).some(name => name.endsWith('.tmp'))).toBe(false);
 });
 
-// Unit: discovery must not apply the old whole-file bound to a manifest body,
-// and dependency scanning must not select credentials for unrelated identifiers.
 it('previews large manifest bodies and scans exact dependency identifiers across chunk boundaries', async () => {
   const { directory } = await source();
   const manifest = path.join(directory, 'SKILL.md');
@@ -149,7 +140,6 @@ it('previews large manifest bodies and scans exact dependency identifiers across
   await fs.writeFile(manifest, '---\n---\n# Report');
   await fs.truncate(manifest, 16 * 1024 * 1024 + 1);
   expect(await readImportSkillManifest(directory)).toBe('---\n---\n');
-  // Closing delimiters can straddle a read boundary (including CRLF).
   for (const newline of ['\n', '\r\n']) {
     const prefix = '---' + newline + 'description: ';
     const header = prefix + 'x'.repeat(32766 - prefix.length) + newline + '---' + newline;
@@ -181,8 +171,6 @@ it('rejects a resource edited between inspection and capture without publishing 
   expect((await fs.readdir(root)).filter(name => name.endsWith('.enc') || name.endsWith('.tmp'))).toEqual([]);
 });
 
-// Unit #9583: planning must retain useful code without loading whole resources,
-// exposing a partially cut credential, or returning text before the footer verifies.
 it('bounds authenticated planning excerpts and masks credentials before truncation', async () => {
   const { directory, item } = await source();
   const secret = 'fixture-secret-spanning-the-prefix-limit';

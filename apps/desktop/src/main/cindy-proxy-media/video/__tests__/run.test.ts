@@ -1,11 +1,3 @@
-/**
- * run.test.ts
- * ---------------------------------------------------------------------------
- * submitAndAwaitVideo 的画面参数契约(2026-07 放开细调):不传落型号出厂
- * 默认(与放开前逐字节同形)、传了透传、型号不支持即抛(不做最近似降级)、
- * 返回值里的实际生效参数以上游上报值优先。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 import { VideoProviderRegistry } from '../registry.js';
 import { submitAndAwaitVideo } from '../run.js';
@@ -18,10 +10,8 @@ import type {
 
 function makeProvider(opts: {
   submitted: VideoGenerationRequest[];
-  /** succeeded 时上游上报的 meta(留空 = 上游什么都没报)。 */
   meta?: VideoResultMeta;
   maxImagesByRefMode?: Partial<Record<'first_and_last_frame' | 'reference_image', number>>;
-  /** 缺省 = 有音频开关(不表态的 fixture 走"支持"这条,音频用例才好写)。 */
   supportsAudio?: boolean;
   audioDefault?: boolean;
 }): VideoProvider {
@@ -73,7 +63,6 @@ describe('submitAndAwaitVideo · 画面参数', () => {
       ratio: '16:9',
       fps: 24,
     });
-    // 上游没报 meta → 回执回落我们提交的值。
     expect(r.effectiveParams).toEqual({
       duration: 4,
       resolution: '720p',
@@ -116,7 +105,6 @@ describe('submitAndAwaitVideo · 画面参数', () => {
     const registry = makeRegistry(
       makeProvider({
         submitted,
-        // 上游只报了时长与分辨率(实际产出与请求不同,以上游为准)。
         meta: { durationSec: 6, resolution: '1080p' },
       }),
     );
@@ -139,8 +127,6 @@ describe('submitAndAwaitVideo · 画面参数', () => {
     const submitted: VideoGenerationRequest[] = [];
     const registry = makeRegistry(makeProvider({ submitted, audioDefault: true }));
     await submitAndAwaitVideo(registry, { alias: 'fake-fast', prompt: 'p' });
-    // 关键:不是 audio:false,也不是 audio:undefined —— 是这个键压根不存在。
-    // 请求体里一旦出现它,就等于替调用方对音轨表了态。
     expect('audio' in submitted[0]).toBe(false);
   });
 
@@ -154,20 +140,16 @@ describe('submitAndAwaitVideo · 画面参数', () => {
   });
 
   it('回执:不传音频时报该型号登记的上游默认,登记缺席就不报', async () => {
-    // 登记了上游默认(如 Seedance 的 generate_audio 默认 true):
-    // 不传也如实告诉调用方这片是有声的。
     const withDefault = makeRegistry(
       makeProvider({ submitted: [], audioDefault: true }),
     );
     const r1 = await submitAndAwaitVideo(withDefault, { alias: 'fake-fast', prompt: 'p' });
     expect(r1.effectiveParams.audio).toBe(true);
 
-    // 没登记 = 说不上来:回执不带这个键,别把"不知道"写成 false。
     const noDefault = makeRegistry(makeProvider({ submitted: [] }));
     const r2 = await submitAndAwaitVideo(noDefault, { alias: 'fake-fast', prompt: 'p' });
     expect('audio' in r2.effectiveParams).toBe(false);
 
-    // 显式表态盖过型号默认。
     const r3 = await submitAndAwaitVideo(withDefault, {
       alias: 'fake-fast',
       prompt: 'p',
@@ -198,7 +180,6 @@ describe('submitAndAwaitVideo · 画面参数', () => {
     const r = await submitAndAwaitVideo(registry, { alias: 'fake-fast', prompt: 'p' });
     expect(submitted).toHaveLength(1);
     expect('audio' in submitted[0]).toBe(false);
-    // 没有音频能力的型号不报音轨状态(报了就是编)。
     expect('audio' in r.effectiveParams).toBe(false);
   });
 

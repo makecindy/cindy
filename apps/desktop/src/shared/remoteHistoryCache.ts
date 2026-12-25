@@ -1,20 +1,17 @@
 import type { HistoryMessageSource, HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
-import { historyWorkSummaries, isHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
+import { historyDetailRevision, historyWorkSummaries, isHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 
-/** One eligibility rule for write admission, serialization and old cache reads. */
 export function currentRemoteHistoryDetails<T extends HistoryMessageSource>(snapshot: HistoryViewSnapshot<T>) {
   const summaries = new Map(historyWorkSummaries(snapshot.items).map((summary) => [summary.key, summary]));
   return new Map([...snapshot.details].filter(([key, detail]) => {
     const summary = summaries.get(key);
     return summary && detail.complete && !detail.loading && !detail.error
-      && detail.revision === summary.revision && detail.lastMessageId === summary.lastMessageId;
+      && detail.revision === historyDetailRevision(summary) && detail.lastMessageId === summary.lastMessageId;
   }));
 }
 
-/** Same bounded, versioned snapshot in Main's existing account-scoped mirror file. */
 export const MAX_HISTORY_CACHE_CHARS = 512 * 1024;
 
-/** Reserve space for StoredMessages metadata; historyView is itself a JSON string. */
 export function fitsRemoteHistoryCache(text: string): boolean {
   return text.length <= MAX_HISTORY_CACHE_CHARS
     && new TextEncoder().encode(JSON.stringify(text)).byteLength + 256 <= 512 * 1024;
@@ -136,9 +133,9 @@ export function encodeRemoteHistory<T extends HistoryMessageSource>(
       readReceipt: snapshot.readReceipt,
     },
     (key, value) => {
-      // A cached transcript may be read offline. Never revive a live indicator or send payload.
       if (key === 'isStreaming' || key === 'streaming') return false;
       if (
+        key === 'hasRunningTools' ||
         key === 'retryFiles' ||
         key === 'localSendPrecedingClientIds' ||
         key === 'isPendingPersist'

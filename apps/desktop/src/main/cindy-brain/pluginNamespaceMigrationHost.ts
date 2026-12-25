@@ -1,8 +1,3 @@
-/**
- * Process-local wiring for the namespace census: market evidence, offline
- * resident retries, and unconfirmed confirmation facts. GhostManager stays
- * unaware of auth, the market ledger, and runtime slots.
- */
 import path from 'node:path';
 
 import { GHOST_INSTALL_MANIFEST_MAX_BYTES } from '../../shared/ghost.js';
@@ -76,12 +71,10 @@ export interface NamespaceMigrationHostDeps {
   nodeRuntimeRunning(instanceKey: string): boolean;
   stopRuntime(instanceKey: string): void;
   stopNodeRuntime(instanceKey: string): Promise<void>;
-  /** Restart a resident that was stopped for a commit which then did not land. */
   spawnIfResident?(ghostId: string): void;
   captureGhostMutationOwner(): unknown;
   beginGhostMutation(owner: unknown): () => void;
   log: { warn(message: string, meta?: Record<string, unknown>): void };
-  /** Test seam. Production uses the host's own set. */
   offlineResidentIdsForActiveScope?: () => Set<string>;
   pendingResidentMigrationRetryTimers?: Map<string, { unref?: () => void }>;
   pendingResidentMigrationRetryAttempts?: Map<string, number>;
@@ -154,8 +147,6 @@ export function createNamespaceMigrationHost(deps: NamespaceMigrationHostDeps): 
   }
 
   function schedulePendingResidentMigrationRetry(ghostId: string): void {
-    // Touch the scope so an account switch clears stale timers. An online
-    // resident is not in the offline set, but it still needs a retry.
     offlineResidentIdsForActiveScope();
     if (retryTimers.has(ghostId)) return;
     const ownerScopeKey = deps.activeOwnerScopeKey();
@@ -242,7 +233,6 @@ export function createNamespaceMigrationHost(deps: NamespaceMigrationHostDeps): 
         isResidentBrowserGhost(ghost.manifest as GhostManifest) ||
         ghost.manifest.node?.lifecycle === 'resident'
       );
-      // A panel the user has open is not a resident. Leave it running and retry.
       if (running && !resident) return false;
       if (!running) return true;
       if (deps.hasPendingWork(ghostId)) return false;
@@ -301,7 +291,6 @@ export function createNamespaceMigrationHost(deps: NamespaceMigrationHostDeps): 
       try {
         approved = deps.getGhostManager().approvedInstallEvidence(record.contentRelId);
       } catch {
-        // Unreadable approval cannot supply recovery evidence.
       }
       try {
         forgeSelfTest = deps.getGhostManager().readApprovedInstallOriginStrict(record.contentRelId) === 'agent-forge';
@@ -327,7 +316,6 @@ export function createNamespaceMigrationHost(deps: NamespaceMigrationHostDeps): 
             identity: snapshot.ok && snapshot.snapshot ? installedMarketManifestIdentity(snapshot.snapshot) : null,
           });
         } catch {
-          // Preserve the old installation until independent evidence is readable.
         }
       }
       return buildUnconfirmedConfirmationEvidence({

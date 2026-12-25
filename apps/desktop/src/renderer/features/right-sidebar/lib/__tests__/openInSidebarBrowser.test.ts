@@ -1,13 +1,19 @@
 // @vitest-environment jsdom
 
-/**
- * openInSidebarBrowser — 覆盖两块确定性逻辑:
- *  - pathToFileUrl:Windows 盘符 / POSIX / 空格 / 中文 / `#` `?` 的 file:// 编码
- *  - openUrlInSidebarBrowser:addTab(web-browser, 正确 initialState) +
- *    requestRightSidebarVisibility('open', {sessionId}) 的调用次序与参数
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const messages = vi.hoisted(() => ({ warn: vi.fn(), error: vi.fn() }));
+vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
+vi.mock('@/lib/toast', () => ({ toast: { error: messages.error } }));
+vi.mock('@/lib/logger', async (importOriginal) => {
+  const logger = await importOriginal<typeof import('@/lib/logger')>();
+  return {
+    ...logger,
+    createLogger: (scope: string) => scope === 'rightSidebar.pluginPreview'
+      ? { ...logger.createLogger(scope), warn: messages.warn }
+      : logger.createLogger(scope),
+  };
+});
 
 vi.mock('../../store', async (importOriginal) => {
   const store = await importOriginal<typeof import('../../store')>();
@@ -20,11 +26,15 @@ vi.mock('../detachedSidebarRouting', () => ({
   routeSidebarCommand: vi.fn(async () => 'attached'),
 }));
 
-import { _resetStore, addTab, ensureHydrated, getBucket, patchTabState } from '../../store';
+import { _resetStore, addTab, ensureHydrated, getBucket, patchTabState, reorderTabs, setActiveTab } from '../../store';
+import { __setSidebarTabWindowsStateForTest } from '@/lib/sidebarTabWindowState';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { consumeBrowserTabNavigation, peekBrowserTabNavigation } from '../browserTabNavigation';
 import { requestRightSidebarVisibility } from '../sidebarCommands';
 import { routeSidebarCommand } from '../detachedSidebarRouting';
+import { getPendingTabHandoff, trackTabHandoff } from '../tabHosting';
 import {
+  openPluginPreviewInSidebar,
   openUrlInSidebarBrowser,
   pathToFileUrl,
   fileUrlToAbsPath,
@@ -79,16 +89,18 @@ describe('fileUrlToAbsPath / isLocalHtmlFileUrl', () => {
 });
 
 describe('openUrlInSidebarBrowser', () => {
+  const closeRemotePreview = vi.fn(async (_url: string) => {});
   beforeEach(() => {
     _resetStore();
+    __setSidebarTabWindowsStateForTest({});
     setDataOwnerGeneration('owner-a', 1);
     vi.clearAllMocks();
     vi.mocked(routeSidebarCommand).mockResolvedValue('attached');
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { ghosts: { closeRemotePreview } } });
   });
 
   it('adds a fresh web-browser tab with the canonical initial state, then requests visibility', async () => {
     await openUrlInSidebarBrowser('s1', 'https://example.com/');
-    // hydrate 竞态防护:addTab 前必须先 ensureHydrated(同一 session)。
     expect(ensureHydrated).toHaveBeenCalledWith('s1');
     expect(vi.mocked(ensureHydrated).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(addTab).mock.invocationCallOrder[0],
@@ -119,7 +131,6 @@ describe('openUrlInSidebarBrowser', () => {
     });
   });
 
-  // unit：原测试只记录开页调用。同任务同实例同 URL 并发打开是最小失败输入，真实任务桶应只新增一页。
   const previewOptions = (instanceId = 'preview-ghost', reuseExisting = true) => ({
     userInitiated: false,
     pluginPreview: {
@@ -152,6 +163,283 @@ describe('openUrlInSidebarBrowser', () => {
     expect(getBucket('s1').activeTabId).not.toBe(first.id);
   });
 
+  it('reuses a single plugin slot tab across URL changes, adopts legacy tabs, and queues reload', async () => {
+    const legacyUrl = 'http://localhost:8792/_studio/?view=single&preset=iphone&mode=sandbox';
+    const wallUrl = 'http://localhost:8792/_studio/?view=wall&preset=iphone&mode=sandbox';
+    const nextPortUrl = 'http://localhost:8794/_studio/?game=abc123&view=single&preset=fit&mode=sandbox';
+
+    await openUrlInSidebarBrowser('s1', legacyUrl, previewOptions('_root__taptap-play', true));
+    expect(getBucket('s1').tabs).toHaveLength(1);
+    const [tab] = getBucket('s1').tabs;
+
+    const slotPreview = (reload = true) => ({
+      userInitiated: false,
+      pluginPreview: {
+        instanceId: '_root__taptap-play',
+        reuseExisting: true as const,
+        slot: 'studio',
+        ...(reload ? { reload: true as const } : {}),
+        ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+      },
+    });
+
+    await openUrlInSidebarBrowser('s1', wallUrl, slotPreview());
+    expect(getBucket('s1').tabs).toHaveLength(1);
+    expect(getBucket('s1').activeTabId).toBe(tab.id);
+    expect(getBucket('s1').tabs[0].state).toMatchObject({
+      url: wallUrl,
+      pluginPreview: { instanceId: '_root__taptap-play', dataOwnerId: 'owner-a', slot: 'studio' },
+    });
+    expect(consumeBrowserTabNavigation(tab.id)).toMatchObject({ url: wallUrl, reloadIfSame: true });
+
+    await openUrlInSidebarBrowser('s1', nextPortUrl, slotPreview(false));
+    expect(getBucket('s1').tabs).toHaveLength(1);
+    expect(getBucket('s1').tabs[0].state).toMatchObject({ url: nextPortUrl });
+    expect(consumeBrowserTabNavigation(tab.id)).toMatchObject({ url: nextPortUrl, reloadIfSame: false });
+
+    await openUrlInSidebarBrowser('s1', nextPortUrl, slotPreview(true));
+    expect(getBucket('s1').tabs).toHaveLength(1);
+    expect(peekBrowserTabNavigation(tab.id)).toMatchObject({ url: nextPortUrl, reloadIfSame: true });
+
+    await openUrlInSidebarBrowser('s2', legacyUrl, slotPreview());
+    expect(getBucket('s1').tabs).toHaveLength(1);
+    expect(getBucket('s2').tabs).toHaveLength(1);
+    expect(getBucket('s2').tabs[0].id).not.toBe(tab.id);
+  });
+
+  it('protects the optimistic URL during persistence and restores the saved URL if the write fails', async () => {
+    let failWrite!: (error: Error) => void;
+    const blockedWrite = new Promise<void>((_, reject) => { failWrite = reject; });
+    const upsert = vi.fn(async () => {});
+    window.electronAPI.localDb = { rightSidebarTabs: {
+      list: vi.fn(async () => ({ tabs: [], activeTabId: null })),
+      upsert,
+      setActive: vi.fn(async () => {}),
+    } } as unknown as Window['electronAPI']['localDb'];
+    const options = previewOptions('_root__taptap-play');
+    const preview = { ...options, pluginPreview: { ...options.pluginPreview, slot: 'studio' } };
+    const first = 'https://example.com/single';
+    const next = 'https://example.com/wall';
+    await openUrlInSidebarBrowser('s1', first, preview);
+    const [tab] = getBucket('s1').tabs;
+
+    upsert.mockReturnValueOnce(blockedWrite);
+    const opening = openUrlInSidebarBrowser('s1', next, preview);
+    const rejected = expect(opening).rejects.toThrow('write failed');
+    await vi.waitFor(() => expect(getBucket('s1').tabs[0].state).toMatchObject({ url: next }));
+    expect(peekBrowserTabNavigation(tab.id)).toMatchObject({ url: next, ready: false });
+    const pending = peekBrowserTabNavigation(tab.id);
+    await openUrlInSidebarBrowser('s1', next, {
+      pluginPreview: { ...preview.pluginPreview, reload: true },
+    });
+    expect(peekBrowserTabNavigation(tab.id)).toBe(pending);
+    expect(consumeBrowserTabNavigation(tab.id)).toBeUndefined();
+    failWrite(new Error('write failed'));
+    await rejected;
+    expect(consumeBrowserTabNavigation(tab.id)).toMatchObject({ url: first, reloadIfSame: false });
+    expect(getBucket('s1').tabs[0].state).toMatchObject({ url: first });
+  });
+
+  it.each(['saved', 'in flight', 'same-address reload'] as const)(
+    'recovers the saved preview after a failed replacement when the previous request is %s',
+    async (previousRequest) => {
+      let finishPrevious!: () => void;
+      const previousWrite = new Promise<void>((resolve) => { finishPrevious = resolve; });
+      let failReplacement!: (error: Error) => void;
+      const failedWrite = new Promise<void>((_, reject) => { failReplacement = reject; });
+      const upsert = vi.fn(async () => {});
+      window.electronAPI.localDb = { rightSidebarTabs: {
+        list: vi.fn(async () => ({ tabs: [], activeTabId: null })),
+        upsert,
+        setActive: vi.fn(async () => {}),
+      } } as unknown as Window['electronAPI']['localDb'];
+
+      const first = 'https://example.com/initial';
+      const previous = previousRequest === 'same-address reload' ? first : 'https://example.com/saved';
+      const replacement = 'https://example.com/rejected';
+      const options = previewOptions('_root__taptap-play');
+      const pluginPreview = { ...options.pluginPreview, slot: 'studio', reload: true as const };
+      await openUrlInSidebarBrowser('s1', first, { pluginPreview });
+      const [tab] = getBucket('s1').tabs;
+
+      if (previousRequest === 'in flight') upsert.mockReturnValueOnce(previousWrite);
+      const preparing = openUrlInSidebarBrowser('s1', previous, { pluginPreview });
+      if (previousRequest !== 'in flight') await preparing;
+      else await vi.waitFor(() => expect(peekBrowserTabNavigation(tab.id)).toMatchObject({ url: previous, ready: false }));
+
+      upsert.mockReturnValueOnce(failedWrite);
+      const failure = expect(openUrlInSidebarBrowser('s1', replacement, { pluginPreview })).rejects.toThrow('replacement failed');
+      await vi.waitFor(() => expect(peekBrowserTabNavigation(tab.id)).toMatchObject({ url: replacement, ready: false }));
+      finishPrevious();
+      await preparing;
+      failReplacement(new Error('replacement failed'));
+      await failure;
+      expect(getBucket('s1').tabs[0].state).toMatchObject({ url: previous });
+      expect(consumeBrowserTabNavigation(tab.id)).toMatchObject({
+        url: previous,
+        ...(previousRequest === 'same-address reload' ? { reloadIfSame: true } : {}),
+      });
+    },
+  );
+
+  it('routes changed URLs and repeated reloads to the assigned tab window', async () => {
+    const options = previewOptions('_root__taptap-play');
+    const pluginPreview = { ...options.pluginPreview, slot: 'studio', reload: true as const };
+    const first = 'https://example.com/single';
+    const next = 'https://example.com/wall';
+    await openUrlInSidebarBrowser('s1', first, { pluginPreview });
+    const [tab] = getBucket('s1').tabs;
+    __setSidebarTabWindowsStateForTest({
+      [tab.id]: { windowId: 'popup', sessionId: 's1', open: true },
+    });
+    const focus = vi.fn(async () => true);
+    window.electronAPI.sidebarTabWindow = { focus } as unknown as Window['electronAPI']['sidebarTabWindow'];
+    for (const url of [next, next]) {
+      await expect(openUrlInSidebarBrowser('s1', url, { pluginPreview })).resolves.toBe('routed');
+      expect(focus).toHaveBeenLastCalledWith(tab.id, {
+        userInitiated: false,
+        statePatch: { pluginPreviewNavigation: { sessionId: 's1', url, pluginPreview } },
+      });
+    }
+    expect(focus).toHaveBeenCalledTimes(2);
+    expect(peekBrowserTabNavigation(tab.id)).toBeUndefined();
+    expect(getBucket('s1').tabs).toEqual([tab]);
+  });
+
+  it.each(['opened', 'failed'] as const)('routes a preview arriving during a popout after the window has %s', async (result) => {
+    const { pluginPreview: preview } = previewOptions('_root__taptap-play');
+    const pluginPreview = { ...preview, slot: 'studio', reload: true as const };
+    const initial = 'https://example.com/initial';
+    const next = 'https://example.com/updated';
+    await openUrlInSidebarBrowser('s1', initial, { pluginPreview });
+    const [tab] = getBucket('s1').tabs;
+    const focus = vi.fn(async () => true);
+    window.electronAPI.sidebarTabWindow = { focus } as unknown as Window['electronAPI']['sidebarTabWindow'];
+    let finishPopout!: () => void;
+    const barrier = new Promise<void>((resolve) => { finishPopout = resolve; });
+    const popout = trackTabHandoff(tab.id, async () => {
+      await barrier;
+      if (result === 'failed') throw new Error('window failed to open');
+      __setSidebarTabWindowsStateForTest({ [tab.id]: { windowId: 'popup', sessionId: 's1', open: true } });
+    });
+    const settled = Promise.allSettled([popout]);
+    vi.mocked(ensureHydrated).mockClear();
+    const updating = openUrlInSidebarBrowser('s1', next, { pluginPreview });
+
+    await vi.waitFor(() => expect(ensureHydrated).toHaveBeenCalledWith('s1'));
+    expect(focus).not.toHaveBeenCalled();
+    expect(getBucket('s1').tabs).toEqual([tab]);
+    finishPopout();
+    await settled;
+
+    if (result === 'opened') {
+      await expect(updating).resolves.toBe('routed');
+      expect(focus).toHaveBeenCalledWith(tab.id, {
+        userInitiated: false,
+        statePatch: { pluginPreviewNavigation: { sessionId: 's1', url: next, pluginPreview } },
+      });
+    } else {
+      await expect(updating).resolves.toBe('opened');
+      expect(focus).not.toHaveBeenCalled();
+      expect(getBucket('s1').tabs[0]).toMatchObject({ id: tab.id, state: { url: next } });
+    }
+  });
+
+  it.each([false, true])('runs the next handoff after a pending return settles, failed=%s', async (fails) => {
+    const tabId = 'returning-tab';
+    let finishReturn!: () => void;
+    let finishPopout!: () => void;
+    const returning = trackTabHandoff(tabId, () => new Promise<void>((resolve, reject) => {
+      finishReturn = () => fails ? reject(new Error('return failed')) : resolve();
+    }));
+    const settled = Promise.allSettled([returning]);
+    const popout = vi.fn(() => new Promise<void>((resolve) => { finishPopout = resolve; }));
+    const popped = trackTabHandoff(tabId, popout);
+    expect(popout).not.toHaveBeenCalled();
+    expect(getPendingTabHandoff(tabId)).toBe(popped);
+
+    finishReturn();
+    await settled;
+    expect(popout).toHaveBeenCalledOnce();
+    expect(getPendingTabHandoff(tabId)).toBe(popped);
+    finishPopout();
+    await popped;
+    expect(getPendingTabHandoff(tabId)).toBeUndefined();
+  });
+
+  it('reuses the claimed popped-out tab and opens only one tab for a concurrent competing slot', async () => {
+    const options = previewOptions('_root__taptap-play');
+    const start = 'https://example.com/legacy';
+    await openUrlInSidebarBrowser('s1', start, options);
+    const [legacy] = getBucket('s1').tabs;
+    __setSidebarTabWindowsStateForTest({
+      [legacy.id]: { windowId: 'popup', sessionId: 's1', open: true },
+    });
+    const focus = vi.fn(async (_tabId, opts) =>
+      opts.statePatch.pluginPreviewNavigation.pluginPreview.slot === 'alpha' ? true : 'preview-slot-conflict',
+    );
+    window.electronAPI.sidebarTabWindow = { focus } as unknown as Window['electronAPI']['sidebarTabWindow'];
+    const open = (slot: string, url: string) =>
+      openUrlInSidebarBrowser('s1', url, { pluginPreview: { ...options.pluginPreview, slot } });
+
+    await expect(Promise.all([
+      open('alpha', 'https://example.com/alpha'),
+      open('beta', 'https://example.com/beta'),
+      open('beta', 'https://example.com/beta-next'),
+    ])).resolves.toEqual(['routed', 'opened', 'opened']);
+    expect(getBucket('s1').tabs).toMatchObject([
+      { id: legacy.id, state: { url: start } },
+      { state: { url: 'https://example.com/beta-next', pluginPreview: { slot: 'beta' } } },
+    ]);
+  });
+
+  it('matches the published popup claim even after another unslotted tab is selected and reordered', async () => {
+    const options = previewOptions('_root__taptap-play');
+    const oldUrl = 'https://example.com/legacy';
+    const sessionId = 's1';
+    await openUrlInSidebarBrowser(sessionId, oldUrl, options);
+    await openUrlInSidebarBrowser(sessionId, 'https://example.com/legacy-popup', options);
+    const [other, popped] = getBucket(sessionId).tabs;
+    const entry = { windowId: 'popup', sessionId, open: true };
+    __setSidebarTabWindowsStateForTest({ [popped.id]: entry });
+    const { instanceId, ownerStamp } = options.pluginPreview;
+    const previewSlot = { instanceId, ownerStamp, slot: 'alpha' };
+    const focus = vi.fn(async (_tabId: string) => {
+      __setSidebarTabWindowsStateForTest({ [popped.id]: { ...entry, previewSlot } });
+      return true;
+    });
+    window.electronAPI.sidebarTabWindow = { focus } as unknown as Window['electronAPI']['sidebarTabWindow'];
+    const open = (url: string) => openUrlInSidebarBrowser(sessionId, url, { pluginPreview: previewSlot });
+    await expect(open('https://example.com/first')).resolves.toBe('routed');
+
+    await setActiveTab(sessionId, other.id);
+    await reorderTabs(sessionId, [popped.id, other.id]);
+    await expect(open('https://example.com/latest')).resolves.toBe('routed');
+    expect(focus.mock.calls.map(([tabId]) => tabId)).toEqual([popped.id, popped.id]);
+    expect(getBucket(sessionId).tabs).toEqual([popped, other]);
+  });
+
+  it('keeps one tab for concurrent slot preview requests in the same session', async () => {
+    const slotPreview = {
+      userInitiated: false,
+      pluginPreview: {
+        instanceId: '_root__taptap-play',
+        reuseExisting: true as const,
+        slot: 'studio',
+        reload: true as const,
+        ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+      },
+    };
+    await Promise.all([
+      openUrlInSidebarBrowser('s1', 'http://localhost:8792/_studio/?view=single', slotPreview),
+      openUrlInSidebarBrowser('s1', 'http://localhost:8792/_studio/?view=wall', slotPreview),
+    ]);
+    expect(getBucket('s1').tabs).toHaveLength(1);
+    expect(getBucket('s1').tabs[0].state).toMatchObject({
+      url: 'http://localhost:8792/_studio/?view=wall',
+    });
+  });
+
   it('keeps instance, task and account boundaries', async () => {
     const url = 'https://example.com/';
     await openUrlInSidebarBrowser('s1', url, previewOptions());
@@ -163,10 +451,85 @@ describe('openUrlInSidebarBrowser', () => {
     expect(getBucket('s2').tabs).toHaveLength(1);
   });
 
+  it('does not write a tab when the account changes while its sidebar is loading', async () => {
+    vi.mocked(ensureHydrated).mockImplementationOnce(async () => {
+      setDataOwnerGeneration('owner-b', 2);
+    });
+    await openUrlInSidebarBrowser('s1', 'https://example.com/', previewOptions());
+    expect(addTab).not.toHaveBeenCalled();
+    expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('releases a task-canceled preview while hydrating its sidebar (forwarded=%s)', async (forwarded) => {
+    const preview = { ...previewOptions().pluginPreview, remoteCard: 'relay' as const };
+    const url = 'http://127.0.0.1:5555/relay/';
+    let current = true;
+    vi.mocked(ensureHydrated).mockImplementationOnce(async () => { current = false; });
+    const result = await openPluginPreviewInSidebar('s1', url, preview, {
+      ...(forwarded ? { forwarded: true } : {}), isCurrent: () => current,
+    });
+    expect(result).toBe('stale-context');
+    expect(addTab).not.toHaveBeenCalled();
+    expect(closeRemotePreview).toHaveBeenCalledExactlyOnceWith(url);
+    expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
+  it('rolls back the newly created tab if the task leaves before delivery completes', async () => {
+    const preview = { ...previewOptions().pluginPreview, remoteCard: 'relay' as const };
+    const url = 'http://127.0.0.1:5555/relay/';
+    let current = true;
+    const createTab = vi.mocked(addTab).getMockImplementation()!;
+    vi.mocked(addTab).mockImplementationOnce(async (...args) => {
+      const tab = await createTab(...args);
+      current = false;
+      return tab;
+    });
+    await expect(openPluginPreviewInSidebar('s1', url, preview, { isCurrent: () => current })).resolves.toBe('stale-context');
+    expect(getBucket('s1').tabs).toEqual([]);
+    expect(closeRemotePreview).toHaveBeenCalledExactlyOnceWith(url);
+    expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
+  it('lets the receiving window settle a forwarded preview even when the sender leaves', async () => {
+    const preview = { ...previewOptions().pluginPreview, remoteCard: 'relay' as const };
+    const url = 'http://127.0.0.1:5555/relay/';
+    let current = true;
+    vi.mocked(routeSidebarCommand).mockImplementationOnce(async () => {
+      current = false;
+      return 'routed';
+    });
+    await expect(openPluginPreviewInSidebar('s1', url, preview, { isCurrent: () => current })).resolves.toBe('routed');
+    expect(addTab).not.toHaveBeenCalled();
+    expect(closeRemotePreview).not.toHaveBeenCalled();
+    expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
   it('does not request visibility when addTab rejects (caller surfaces the error)', async () => {
     vi.mocked(addTab).mockRejectedValueOnce(new Error('boom'));
     await expect(openUrlInSidebarBrowser('s1', 'https://example.com/')).rejects.toThrow('boom');
     expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
+  it('reports a full sidebar as a failed plugin preview and limits duplicate diagnostics', async () => {
+    await ensureHydrated('s1');
+    for (let index = 0; index < 20; index++) {
+      await addTab('s1', 'web-browser', { url: `https://example.com/${index}` });
+    }
+    const pluginPreview = { ...previewOptions().pluginPreview, remoteCard: 'relay' as const };
+    const url = 'http://127.0.0.1:5555/preview/';
+    await expect(openPluginPreviewInSidebar('s1', url, pluginPreview, { forwarded: true })).resolves.toBe('failed');
+    await expect(openPluginPreviewInSidebar('s1', url, pluginPreview)).resolves.toBe('failed');
+
+    expect(getBucket('s1').tabs).toHaveLength(20);
+    expect(closeRemotePreview.mock.calls).toEqual([[url], [url]]);
+    expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+    expect(messages.error.mock.calls).toEqual([
+      ['ipcError.RIGHT_SIDEBAR_TOO_MANY_TABS'],
+      ['ipcError.RIGHT_SIDEBAR_TOO_MANY_TABS'],
+    ]);
+    expect(messages.warn.mock.calls).toEqual([
+      ['preview open failed', { stage: 'sidebar', code: 'RIGHT_SIDEBAR_TOO_MANY_TABS' }],
+    ]);
   });
 
   it('routes detached open to the sidebar window without touching the main renderer store', async () => {

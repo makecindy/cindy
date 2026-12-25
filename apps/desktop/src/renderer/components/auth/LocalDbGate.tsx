@@ -1,4 +1,10 @@
 import { isDataOwnerPushStamp } from '../../../shared/dataOwnerPush';
+import {
+  GUEST_ADOPTION_DECISION_REQUIRED,
+  GUEST_ADOPTION_FAILED,
+  GUEST_ADOPTION_OBSERVE,
+  type GuestAdoptionDecision,
+} from '../../../shared/guestAdoption';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Outlet, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -6,50 +12,49 @@ import { useTranslation } from 'react-i18next';
 import { useAppShellCover } from '@/contexts/AppShellCoverContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { LocalDbFatalScreen } from '@/components/error/LocalDbFatalScreen';
+import { GuestAdoptionPrompt, type GuestAdoptionView } from '@/components/auth/GuestAdoptionPrompt';
+import { BetaRecoveryStartup } from '@/components/beta-recovery/BetaRecoveryHistory';
+import { useOptionalConfirmDialog, type ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
+import { hasLocalRunningTask, promptRunningTaskInterruption } from '@/lib/accountLeaveNotice';
 import { createLogger } from '@/lib/logger';
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 
 const log = createLogger('LocalDbGate');
 const shownDbSlimmingResultIds = new Set<string>();
 
-/**
- * 路由层 localDb 就绪门（前身 MigrationGate；chat-data 云端迁移已随主 server
- * 退役，本组件只保留"库就绪"职责）：
- *
- * - 入口已经过 ProtectedRoute（已认证）；这里只判断"主功能区是否可进入"。
- * - 调 `localDb.ensureReady(userId)`——按 userId 切换 / 兜底恢复 / 跑 schema
- *   migration。成功后渲染主功能 Outlet；失败：渲染 LocalDbFatalScreen 全屏
- *   恢复界面（MIGRATE_FAILED 时 main 不再弹 OS 对话框，恢复路径是安装已暂存
- *   的应用更新；其余 code 原生对话框照旧，本界面兜底展示错误详情）。
- * - ensureReady 成功后向 main 发 appReadyForBot 信号（IM bot 连接安全上线的
- *   前置条件），fire-and-forget。
- */
 type GateDecision =
   | { phase: 'checking' }
   | { phase: 'ready' }
-  | { phase: 'fatal'; code?: string; message?: string };
+  | { phase: 'guest-adoption'; view: GuestAdoptionView }
+  | { phase: 'fatal'; code?: string; message?: string; pendingRecovery?: boolean };
 
-/**
- * decision 失败的有限重试。fatal 会切到全屏恢复界面、阻断整棵主功能 UI 树,必须
- * 只留给确定性失败;而这里的失败常常是 transient —— 2026-07-15 实锤过一例:
- * 跨系统睡眠的 db worker RPC 假超时把 ensureReady 打挂,一次挫折直接白屏到手动
- * Cmd+R。重试 2 次(间隔 1s)可消化这类瞬时故障,真死的 DbClient 依然会在
- * 第 3 次失败后落 fatal,保住"不永久停在 checking"的原有保证。
- */
 const MAX_DECISION_RETRIES = 2;
 const DECISION_RETRY_DELAY_MS = 1_000;
+const GUEST_ADOPTION_WAIT_MS = 1_500;
+const ADOPTION_STARTED: Extract<GuestAdoptionView, { kind: 'adopting' }> = { kind: 'adopting', phase: null, fraction: 0, resumed: false };
+
+function isDerivedWindow(): boolean {
+  return isSecondaryWindow() || isSidebarWindow();
+}
+
+function acceptsAdoptionProgress(decision: GateDecision): boolean {
+  return decision.phase === 'checking'
+    || (decision.phase === 'guest-adoption' && decision.view.kind === 'adopting');
+}
 const CHECKING_DECISION: GateDecision = { phase: 'checking' };
 
 export function LocalDbGate() {
   const { t } = useTranslation();
-  const { dataOwnerId, dataOwnerGeneration, mode, logout, exitLocalMode } = useAuth();
+  const { dataOwnerId, dataOwnerGeneration, mode, logout, exitLocalMode, user } = useAuth();
   const { reportLocalDbGate } = useAppShellCover();
+  const confirmDialog = useOptionalConfirmDialog();
   const navigate = useNavigate();
   const [result, setResult] = useState<{
     dataOwnerId: string | null; generation: number; decision: GateDecision;
   } | null>(null);
-  // Mask old results during render, before effects for a new owner have run.
   const decision = result && result.dataOwnerId === dataOwnerId && result.generation === dataOwnerGeneration
     ? result.decision : CHECKING_DECISION;
   const setDecision = useCallback((next: GateDecision) => {
@@ -59,6 +64,30 @@ export function LocalDbGate() {
   const retryCountRef = useRef(0);
   const recoveryRequestRef = useRef<import('../../../shared/dataOwnerPush').DataOwnerPushStamp | undefined>(undefined);
   const previousOwnerRef = useRef<{ id: string | null; generation: number } | null>(null);
+  const guestAdoptionRequestRef = useRef<GuestAdoptionDecision | undefined>(undefined);
+  const guestAdoptionRanRef = useRef(false);
+  const leavingFatalRef = useRef(false);
+
+  useEffect(() => {
+    if (!dataOwnerId || isDerivedWindow()) return undefined;
+    return window.electronAPI.localDb.onGuestAdoptionProgress?.((progress) => {
+      if (progress.dataOwnerId !== dataOwnerId || progress.ownerGeneration !== dataOwnerGeneration) return;
+      guestAdoptionRanRef.current = true;
+      setResult((previous) => {
+        const current = previous && previous.dataOwnerId === dataOwnerId && previous.generation === dataOwnerGeneration
+          ? previous.decision : CHECKING_DECISION;
+        if (!acceptsAdoptionProgress(current)) return previous;
+        return {
+          dataOwnerId,
+          generation: dataOwnerGeneration,
+          decision: {
+            phase: 'guest-adoption',
+            view: { kind: 'adopting', phase: progress.phase, fraction: progress.fraction, resumed: progress.resumed },
+          },
+        };
+      });
+    });
+  }, [dataOwnerId, dataOwnerGeneration]);
 
   useEffect(() => {
     let cancelled = false;
@@ -75,10 +104,10 @@ export function LocalDbGate() {
     const ownerChanged = previousOwnerRef.current?.id !== ownerId
       || previousOwnerRef.current?.generation !== dataOwnerGeneration;
     previousOwnerRef.current = { id: ownerId, generation: dataOwnerGeneration };
-    // user 变化 = 一次全新决策,重试额度整体归零;只有 retryNonce 驱动的重跑才
-    // 继承计数(否则重试永远数不满,fatal 不可达)。
     if (ownerChanged) {
       recoveryRequestRef.current = undefined;
+      guestAdoptionRequestRef.current = undefined;
+      guestAdoptionRanRef.current = false;
       retryCountRef.current = 0;
       setDecision({ phase: 'checking' });
     }
@@ -91,17 +120,52 @@ export function LocalDbGate() {
 
     (async () => {
      const attemptStartedAt = performance.now();
+     const recovery = recoveryRequestRef.current;
+     recoveryRequestRef.current = undefined;
+     const submittedGuestAdoption = isDerivedWindow() ? undefined : guestAdoptionRequestRef.current;
+     const guestAdoption = isDerivedWindow() ? GUEST_ADOPTION_OBSERVE : submittedGuestAdoption;
+     guestAdoptionRequestRef.current = undefined;
      try {
-      // ensureReady（按 userId 切换 db；失败 main 已弹对话框）
-      const recovery = recoveryRequestRef.current;
-      recoveryRequestRef.current = undefined;
-      const ready = await (recovery
-        ? window.electronAPI.localDb.ensureReady(ownerId, recovery)
-        : window.electronAPI.localDb.ensureReady(ownerId));
+      const ready = await (guestAdoption
+        ? window.electronAPI.localDb.ensureReady(ownerId, recovery, guestAdoption)
+        : recovery
+          ? window.electronAPI.localDb.ensureReady(ownerId, recovery)
+          : window.electronAPI.localDb.ensureReady(ownerId));
       if (cancelled || runtimeCorrupted) return;
       if (!ready.ready) {
+        const waitingOnGuestAdoption = 'guestAdoption' in ready
+          || ready.error.code === GUEST_ADOPTION_FAILED
+          || ready.error.code === GUEST_ADOPTION_DECISION_REQUIRED;
+        if (waitingOnGuestAdoption && isDerivedWindow()) {
+          retryTimer = setTimeout(() => setRetryNonce((n) => n + 1), GUEST_ADOPTION_WAIT_MS);
+          return;
+        }
+        if ('guestAdoption' in ready) {
+          log.info('guest content adoption needs a decision', { event: 'renderer.local-db-gate.guest-adoption' });
+          setDecision({ phase: 'guest-adoption', view: { kind: 'choose', offer: ready.guestAdoption } });
+          return;
+        }
+        if (ready.error.code === GUEST_ADOPTION_FAILED) {
+          setDecision({ phase: 'guest-adoption', view: { kind: 'failed' } });
+          return;
+        }
+        const hasPendingRecovery =
+          recovery !== undefined &&
+          recovery.dataOwnerId === ownerId &&
+          recovery.ownerGeneration === dataOwnerGeneration;
+        if (hasPendingRecovery && recoveryRequestRef.current === undefined) {
+          recoveryRequestRef.current = recovery;
+        }
+        if (submittedGuestAdoption !== undefined && guestAdoptionRequestRef.current === undefined) {
+          guestAdoptionRequestRef.current = submittedGuestAdoption;
+        }
         log.error('ensureReady failed', ready.error);
-        setDecision({ phase: 'fatal', code: ready.error.code, message: ready.error.message });
+        setDecision({
+          phase: 'fatal',
+          code: ready.error.code,
+          message: ready.error.message,
+          ...(hasPendingRecovery ? { pendingRecovery: true } : {}),
+        });
         return;
       }
 
@@ -111,48 +175,58 @@ export function LocalDbGate() {
         rendererUptimeMs: Math.round(performance.now()),
       });
 
-      try {
-        const maintenanceResult = await window.electronAPI.localDb.maintenance.getLastResult();
-        if (cancelled || runtimeCorrupted) return;
-        if (
-          maintenanceResult &&
-          !shownDbSlimmingResultIds.has(maintenanceResult.id)
-        ) {
-          shownDbSlimmingResultIds.add(maintenanceResult.id);
-          if (maintenanceResult.status === 'completed') {
-            toast.success(
-              t('settings.about.storage.dbSlimmingToastCompleted', {
-                size: formatBytes(maintenanceResult.reclaimedBytes),
-              }),
-            );
-          } else {
-            toast.error(
-              t(`settings.about.storage.dbSlimmingFailure.${maintenanceResult.reason}`, {
-                defaultValue: t('settings.about.storage.dbSlimmingFailure.unknown'),
-              }),
-            );
-          }
-        }
-      } catch (error) {
-        log.warn('database slimming result read failed (non-fatal)', error);
-      }
-      if (cancelled || runtimeCorrupted) return;
-
-      // Signal main "user logged in + localDb is open" so account integrations can
-      // come online after provider discovery. Gated and idempotent in main — re-mounts
-      // and account switches are no-ops after the first call.
-      // Fire-and-forget: the gate decision below MUST NOT block on bot startup.
-      void window.electronAPI.appReadyForBot().catch((err) => {
-        log.warn('appReadyForBot signal failed (non-fatal)', err);
-      });
-
       retryCountRef.current = 0;
       setDecision({ phase: 'ready' });
+      if (guestAdoptionRanRef.current && !isDerivedWindow()) {
+        guestAdoptionRanRef.current = false;
+        toast.success(t('localDbGate.guestAdoption.done'));
+      }
+
+      if (!isDerivedWindow()) {
+        void window.electronAPI.localDb.maintenance
+          ?.getLastResult()
+          .then((maintenanceResult) => {
+            if (cancelled || runtimeCorrupted) return;
+            if (
+              maintenanceResult &&
+              !shownDbSlimmingResultIds.has(maintenanceResult.id)
+            ) {
+              shownDbSlimmingResultIds.add(maintenanceResult.id);
+              if (maintenanceResult.status === 'completed') {
+                toast.success(
+                  t('settings.about.storage.dbSlimmingToastCompleted', {
+                    size: formatBytes(maintenanceResult.reclaimedBytes),
+                  }),
+                );
+              } else {
+                toast.error(
+                  t(`settings.about.storage.dbSlimmingFailure.${maintenanceResult.reason}`, {
+                    defaultValue: t('settings.about.storage.dbSlimmingFailure.unknown'),
+                  }),
+                );
+              }
+            }
+          })
+          .catch((error) => {
+            log.warn('database slimming result read failed (non-fatal)', error);
+          });
+
+        void window.electronAPI.appReadyForBot().catch((err) => {
+          log.warn('appReadyForBot signal failed (non-fatal)', err);
+        });
+      }
      } catch (err) {
-       // ensureReady IPC reject（典型：DbClient 未就绪）不能让 async 异常静默
-       // 冒泡、decision 永远停在 'checking' → 永久黑屏。但一次挫折也不能直接
-       // fatal(见 MAX_DECISION_RETRIES 注释):先有限重试,耗尽才 fatal。
        if (cancelled || runtimeCorrupted) return;
+       if (submittedGuestAdoption !== undefined && guestAdoptionRequestRef.current === undefined) {
+         guestAdoptionRequestRef.current = submittedGuestAdoption;
+       }
+       const hasPendingRecovery =
+         recovery !== undefined &&
+         recovery.dataOwnerId === ownerId &&
+         recovery.ownerGeneration === dataOwnerGeneration;
+       if (hasPendingRecovery && recoveryRequestRef.current === undefined) {
+         recoveryRequestRef.current = recovery;
+       }
        if (retryCountRef.current < MAX_DECISION_RETRIES) {
          retryCountRef.current += 1;
          log.warn(
@@ -163,7 +237,11 @@ export function LocalDbGate() {
          return;
        }
        log.error('local-db gate decision failed after retries', err);
-       setDecision({ phase: 'fatal', message: err instanceof Error ? err.message : String(err) });
+       setDecision({
+         phase: 'fatal',
+         message: err instanceof Error ? err.message : String(err),
+         ...(hasPendingRecovery ? { pendingRecovery: true } : {}),
+       });
      }
     })();
 
@@ -172,8 +250,6 @@ export function LocalDbGate() {
       unsubscribeCorruption?.();
       if (retryTimer !== undefined) clearTimeout(retryTimer);
     };
-    // 依赖 user.id——切账号 blank;同账号 refresh 不因对象引用变化卸载 Outlet。
-    // retryNonce 驱动失败后的有限重试重跑。
   }, [dataOwnerId, dataOwnerGeneration, retryNonce, t, setDecision]);
 
   useEffect(() => {
@@ -181,6 +257,8 @@ export function LocalDbGate() {
       reportLocalDbGate('pending');
     } else if (decision.phase === 'fatal') {
       reportLocalDbGate('fatal');
+    } else if (decision.phase === 'guest-adoption') {
+      reportLocalDbGate('decision');
     } else {
       reportLocalDbGate('ready');
     }
@@ -190,39 +268,105 @@ export function LocalDbGate() {
   }, [dataOwnerId, dataOwnerGeneration, decision, reportLocalDbGate]);
 
   if (!dataOwnerId || decision.phase === 'checking') {
-    // 主界面还不能画。视觉盖由 AppShellCover + Splash / 品牌层承接
-    // (DESIGN.md §10),这里返回 null 避免先露出空壳再盖上。
     return null;
   }
 
-  if (decision.phase === 'fatal') {
-    // 全屏恢复界面接管：阻断主功能区渲染，并给出「重启并安装更新」等恢复路径。
+  if (decision.phase === 'guest-adoption') {
+    const resume = (request: GuestAdoptionDecision | undefined, view: GuestAdoptionView) => {
+      guestAdoptionRequestRef.current = request;
+      retryCountRef.current = 0;
+      if (request?.accept !== false) guestAdoptionRanRef.current = true;
+      setDecision({ phase: 'guest-adoption', view });
+      setRetryNonce((n) => n + 1);
+    };
     return (
-      <LocalDbFatalScreen
-        code={decision.code}
-        message={decision.message}
-        onRetry={() => {
-          recoveryRequestRef.current = decision.code === 'DB_RUNTIME_CORRUPT'
-            ? { dataOwnerId, ownerGeneration: dataOwnerGeneration } : undefined;
+      <GuestAdoptionPrompt
+        user={user}
+        view={decision.view}
+        onDecide={(choice) => {
+          if (choice.accept) {
+            resume(choice, ADOPTION_STARTED);
+          } else {
+            guestAdoptionRanRef.current = false;
+            guestAdoptionRequestRef.current = choice;
+            retryCountRef.current = 0;
+            setDecision({ phase: 'checking' });
+            setRetryNonce((n) => n + 1);
+          }
+        }}
+        onRetry={() => resume(undefined, { ...ADOPTION_STARTED, resumed: true })}
+        onSkip={() => {
+          guestAdoptionRanRef.current = false;
+          guestAdoptionRequestRef.current = { accept: false };
           retryCountRef.current = 0;
           setDecision({ phase: 'checking' });
           setRetryNonce((n) => n + 1);
-        }}
-        onBackToLogin={() => {
-          const leave = mode === 'local' ? exitLocalMode() : logout();
-          void leave.then(
-            () => navigate('/login', { replace: true }),
-            (err) => {
-              // The fatal screen must always have an escape hatch. A failed
-              // teardown is still logged, but must not trap the user here.
-              log.warn('failed to leave the current session from local-db fatal screen', err);
-              navigate('/login', { replace: true });
-            },
-          );
         }}
       />
     );
   }
 
-  return <Outlet />;
+  if (decision.phase === 'fatal') {
+    return (
+      <LocalDbFatalScreen
+        code={decision.code}
+        message={decision.message}
+        retryInPlace={decision.pendingRecovery}
+        onRetry={() => {
+          if (decision.code === 'DB_RUNTIME_CORRUPT') {
+            recoveryRequestRef.current = { dataOwnerId, ownerGeneration: dataOwnerGeneration };
+          } else if (
+            recoveryRequestRef.current &&
+            (recoveryRequestRef.current.dataOwnerId !== dataOwnerId ||
+              recoveryRequestRef.current.ownerGeneration !== dataOwnerGeneration)
+          ) {
+            recoveryRequestRef.current = undefined;
+          }
+          retryCountRef.current = 0;
+          setDecision({ phase: 'checking' });
+          setRetryNonce((n) => n + 1);
+        }}
+        onBackToLogin={() => {
+          if (leavingFatalRef.current) return;
+          leavingFatalRef.current = true;
+          void (async () => {
+            try {
+              if (mode === 'local') {
+                let cancelled = false;
+                try {
+                  if (await hasLocalRunningTask()) {
+                    if (!confirmDialog) {
+                      cancelled = true;
+                    } else {
+                      const confirmLeave = (options: ConfirmOptions) =>
+                        confirmDialog.confirm({ ...options, blocking: true });
+                      cancelled = !(await promptRunningTaskInterruption(confirmLeave, t));
+                    }
+                  }
+                } catch (err) {
+                  log.warn('failed to check running tasks from local-db fatal screen', err);
+                }
+                if (cancelled) return;
+              }
+              try {
+                await (mode === 'local' ? exitLocalMode() : logout());
+              } catch (err) {
+                log.warn('failed to leave the current session from local-db fatal screen', err);
+              }
+              navigate('/login', { replace: true });
+            } finally {
+              leavingFatalRef.current = false;
+            }
+          })();
+        }}
+      />
+    );
+  }
+
+  return (
+    <>
+      <Outlet />
+      {!isDerivedWindow() && <BetaRecoveryStartup />}
+    </>
+  );
 }

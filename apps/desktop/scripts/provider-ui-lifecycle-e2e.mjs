@@ -1,5 +1,4 @@
 import { assertProviderE2EProfile } from './provider-e2e-profile.mjs';
-// Real Desktop UI, IPC, SQLite and loopback server; fake keys only.
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -108,7 +107,6 @@ try{
   assert.equal(new Set(created).size,created.length);
  }
  if(process.env.E2E_ONLY!=='id'){
- // Existing multi-engine connection is seeded through the real create IPC.
  const id='e2e-independent-'+Date.now(),name='E2E independent '+Date.now();
  const config={id,name,auth:{method:'apiKey'},runtimes:Object.fromEntries(['claude-code','codex','pi'].map(agent=>[agent,{baseUrl:origin+'/'+agent+'/v1',wireProtocol:'openai-chat',headers:{'X-E2E-Engine':agent},models:[{id:model,name:model}]}]))};
  await page.evaluate(({config})=>window.electronAPI.maker.createCustomProvider(config,{'claude-code':'fake-claude','codex':'fake-codex','pi':'fake-pi'}),{config});created.push(id);await persist();

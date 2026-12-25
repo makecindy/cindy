@@ -1,8 +1,3 @@
-// Links the user clicks elsewhere can be delivered by macOS to the managed
-// browser (same app, other profile). The handoff must reopen exactly those in
-// the user's browser before any request leaves, and never take a tab the agent
-// or the user opened inside the managed browser.
-
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -18,6 +13,7 @@ interface CdpCommand {
 }
 
 const APP = '/Applications/Google Chrome.app';
+const APP_EXECUTABLE = `${APP}/Contents/MacOS/Google Chrome`;
 const servers: Server[] = [];
 const sockets: WebSocket[] = [];
 const handoffs: ExternalLinkHandoff[] = [];
@@ -28,7 +24,6 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
 });
 
-/** Reports `existingTargets` the way Chrome does: before the discover reply. */
 const USER_DATA_DIR = '/Users/me/Library/Application Support/Cindy/browser/Cindy/user-data';
 
 async function createFakeBrowser(
@@ -84,6 +79,9 @@ async function createFakeBrowser(
 async function connectedHandoff(options: {
   agentOpening?: boolean;
   openFails?: boolean;
+  reopenFails?: boolean;
+  userBrowserRunning?: boolean | undefined;
+  isUserBrowserRunning?: (executablePath: string) => Promise<boolean | undefined>;
   existingTargets?: Array<Record<string, unknown>>;
   browserUserDataDir?: string;
 } = {}) {
@@ -91,12 +89,21 @@ async function connectedHandoff(options: {
   const openInUserBrowser = vi.fn(async () => {
     if (options.openFails) throw new Error('open failed');
   });
+  const reopenUserBrowser = vi.fn(async () => {
+    if (options.reopenFails) throw new Error('reopen failed');
+  });
+  const isUserBrowserRunning = vi.fn(
+    options.isUserBrowserRunning ?? (async () => options.userBrowserRunning ?? false),
+  );
+  const logger = { warn: vi.fn() };
   const handoff = new ExternalLinkHandoff({
     cdpHttpUrl: () => browser.cdpHttpUrl,
     managedUserDataDir: () => USER_DATA_DIR,
     isAgentOpeningTab: () => options.agentOpening === true,
-    logger: { warn: vi.fn() },
+    logger,
     openInUserBrowser,
+    reopenUserBrowser,
+    isUserBrowserRunning,
     appExists: () => true,
   });
   handoffs.push(handoff);
@@ -104,10 +111,9 @@ async function connectedHandoff(options: {
   if (options.browserUserDataDir === undefined) {
     await vi.waitFor(() => expect(browser.commands.map((c) => c.method)).toContain('Fetch.enable'));
   }
-  return { browser, openInUserBrowser, handoff };
+  return { browser, openInUserBrowser, reopenUserBrowser, isUserBrowserRunning, logger, handoff };
 }
 
-/** Sends a new tab and its first document request; returns how it was resolved. */
 async function openTab(
   browser: Awaited<ReturnType<typeof createFakeBrowser>>,
   targetInfo: Record<string, unknown> | undefined,
@@ -126,7 +132,6 @@ async function openTab(
   await vi.waitFor(() => expect(
     browser.commands.some((c) => c.method === 'Fetch.continueRequest' || c.method === 'Fetch.failRequest'),
   ).toBe(true));
-  // Let a handoff's closing command land too.
   await new Promise((resolve) => setTimeout(resolve, 20));
   return browser.commands
     .filter((c) => c.method === 'Fetch.continueRequest' || c.method === 'Fetch.failRequest' || c.method === 'Target.closeTarget')
@@ -142,7 +147,6 @@ describe('ExternalLinkHandoff', () => {
     const resolved = await openTab(browser, externalTab);
 
     expect(openInUserBrowser).toHaveBeenCalledWith(APP, 'https://login.example/magic?token=1');
-    // The request is failed, not continued: a one-time link must stay unused.
     expect(resolved).toEqual(['Fetch.failRequest', 'Target.closeTarget']);
   });
 
@@ -167,7 +171,6 @@ describe('ExternalLinkHandoff', () => {
   });
 
   it('does not install interception on a browser that is not the managed one', async () => {
-    // Another Cindy or the user's Chrome may hold the configured CDP port.
     const { browser } = await connectedHandoff({ browserUserDataDir: '/Users/me/Library/Application Support/Cindy/browser/Cindy-other/user-data' });
 
     await vi.waitFor(() => expect(browser.commands.map((c) => c.method)).toContain('SystemInfo.getInfo'));
@@ -187,5 +190,192 @@ describe('ExternalLinkHandoff', () => {
 
     expect(await openTab(browser, externalTab)).toEqual(['Fetch.failRequest', 'Target.closeTarget']);
     expect(openInUserBrowser).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands off a LaunchServices reopen new-tab window when the user browser is not running and handles repeated reopens', async () => {
+    const { browser, reopenUserBrowser, isUserBrowserRunning } = await connectedHandoff({
+      existingTargets: [
+        { targetId: 'sw-1', type: 'service_worker', url: 'chrome-extension://ext/sw.js' },
+        { targetId: 'ext-page', type: 'page', url: 'chrome-extension://ext/bg.html' },
+      ],
+    });
+
+    browser.send({
+      method: 'Target.targetCreated',
+      params: { targetInfo: { targetId: 'reopen-1', type: 'page', url: 'chrome://newtab/' } },
+    });
+
+    await vi.waitFor(() => expect(
+      browser.commands.some((c) => c.method === 'Target.closeTarget' && c.params?.targetId === 'reopen-1'),
+    ).toBe(true));
+    expect(isUserBrowserRunning).toHaveBeenCalledWith(APP_EXECUTABLE);
+    expect(reopenUserBrowser).toHaveBeenCalledWith(APP);
+
+    browser.send({ method: 'Target.targetDestroyed', params: { targetId: 'reopen-1' } });
+    browser.send({
+      method: 'Target.targetCreated',
+      params: { targetInfo: { targetId: 'reopen-2', type: 'page', url: 'chrome://newtab/' } },
+    });
+
+    await vi.waitFor(() => expect(
+      browser.commands.some((c) => c.method === 'Target.closeTarget' && c.params?.targetId === 'reopen-2'),
+    ).toBe(true));
+    expect(reopenUserBrowser).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['edge://newtab/'],
+    ['brave://newtab/'],
+    ['chrome://new-tab-page/'],
+  ])('hands off a LaunchServices reopen for %s', async (url) => {
+    const { browser, reopenUserBrowser } = await connectedHandoff();
+
+    browser.send({
+      method: 'Target.targetCreated',
+      params: { targetInfo: { targetId: 'reopen-tab', type: 'page', url } },
+    });
+
+    await vi.waitFor(() => expect(
+      browser.commands.some((c) => c.method === 'Target.closeTarget' && c.params?.targetId === 'reopen-tab'),
+    ).toBe(true));
+    expect(reopenUserBrowser).toHaveBeenCalledWith(APP);
+  });
+
+  it('hands off a reopen target that initially reports an empty url before navigating to chrome://newtab/', async () => {
+    const { browser, reopenUserBrowser } = await connectedHandoff();
+
+    browser.send({
+      method: 'Target.targetCreated',
+      params: { targetInfo: { targetId: 'reopen-late', type: 'page', url: '' } },
+    });
+    browser.send({
+      method: 'Target.targetInfoChanged',
+      params: { targetInfo: { targetId: 'reopen-late', type: 'page', url: 'chrome://newtab/' } },
+    });
+
+    await vi.waitFor(() => expect(
+      browser.commands.some((c) => c.method === 'Target.closeTarget' && c.params?.targetId === 'reopen-late'),
+    ).toBe(true));
+    expect(reopenUserBrowser).toHaveBeenCalledWith(APP);
+  });
+
+  it.each([
+    ['the user default browser is already running', { userBrowserRunning: true }, { targetId: 'tab-nt', type: 'page', url: 'chrome://newtab/' }],
+    ['the user browser running state is unknown', { isUserBrowserRunning: async () => undefined }, { targetId: 'tab-nt', type: 'page', url: 'chrome://newtab/' }],
+    ['the managed browser already has an open window tab (Cmd+T / Cmd+N)', { existingTargets: [{ targetId: 'existing-1', type: 'page', url: 'https://app.example/' }] }, { targetId: 'tab-nt', type: 'page', url: 'chrome://newtab/' }],
+    ['an agent open is creating a tab', { agentOpening: true }, { targetId: 'tab-nt', type: 'page', url: 'chrome://newtab/' }],
+    ['about:blank is opened for login or agent bootstrap', {}, { targetId: 'login-tab', type: 'page', url: 'about:blank' }],
+    ['the new-tab target has an opener', {}, { targetId: 'popup-nt', type: 'page', url: 'chrome://newtab/', openerId: 'tab-0' }],
+  ])('does not intercept reopen when %s', async (_case, options, targetInfo) => {
+    const { browser, reopenUserBrowser } = await connectedHandoff(options);
+
+    browser.send({ method: 'Target.targetCreated', params: { targetInfo } });
+    browser.send({
+      method: 'Fetch.requestPaused',
+      params: { requestId: 'flush-reopen-skip', frameId: 'flush-frame', resourceType: 'Document', request: { url: 'https://flush.example/', headers: {} } },
+    });
+    await vi.waitFor(() => expect(
+      browser.commands.some((c) => c.method === 'Fetch.continueRequest' && c.params?.requestId === 'flush-reopen-skip'),
+    ).toBe(true));
+
+    expect(reopenUserBrowser).not.toHaveBeenCalled();
+    expect(browser.commands.some((c) => c.method === 'Target.closeTarget')).toBe(false);
+  });
+
+  it('allows Cmd+T inside a managed window opened after attach, and does not close on reopen failure', async () => {
+    const { browser, reopenUserBrowser, logger } = await connectedHandoff({ reopenFails: true });
+
+    browser.send({
+      method: 'Target.targetCreated',
+      params: { targetInfo: { targetId: 'reopen-fail', type: 'page', url: 'chrome://newtab/' } },
+    });
+    await vi.waitFor(() => expect(logger.warn).toHaveBeenCalled());
+    expect(reopenUserBrowser).toHaveBeenCalledWith(APP);
+    expect(browser.commands.some((c) => c.method === 'Target.closeTarget')).toBe(false);
+
+    reopenUserBrowser.mockClear();
+    browser.send({
+      method: 'Target.targetCreated',
+      params: { targetInfo: { targetId: 'cmd-t', type: 'page', url: 'chrome://newtab/' } },
+    });
+    browser.send({
+      method: 'Fetch.requestPaused',
+      params: { requestId: 'flush-cmd-t', frameId: 'flush-frame', resourceType: 'Document', request: { url: 'https://flush.example/', headers: {} } },
+    });
+    await vi.waitFor(() => expect(
+      browser.commands.some((c) => c.method === 'Fetch.continueRequest' && c.params?.requestId === 'flush-cmd-t'),
+    ).toBe(true));
+    expect(reopenUserBrowser).not.toHaveBeenCalled();
+  });
+
+  it('aborts reopen handoff if the target navigates away from newtab while checking processes', async () => {
+    let resolveRunning!: (running: boolean | undefined) => void;
+    const { browser, reopenUserBrowser } = await connectedHandoff({
+      isUserBrowserRunning: () => new Promise((resolve) => {
+        resolveRunning = resolve;
+      }),
+    });
+
+    browser.send({
+      method: 'Target.targetCreated',
+      params: { targetInfo: { targetId: 'nav-tab', type: 'page', url: 'chrome://newtab/' } },
+    });
+    await vi.waitFor(() => expect(resolveRunning).toBeTypeOf('function'));
+
+    browser.send({
+      method: 'Target.targetInfoChanged',
+      params: { targetInfo: { targetId: 'nav-tab', type: 'page', url: 'https://example.com/' } },
+    });
+    browser.send({
+      method: 'Fetch.requestPaused',
+      params: { requestId: 'flush-nav', frameId: 'flush-frame', resourceType: 'Document', request: { url: 'https://flush.example/', headers: {} } },
+    });
+    await vi.waitFor(() => expect(
+      browser.commands.some((c) => c.method === 'Fetch.continueRequest' && c.params?.requestId === 'flush-nav'),
+    ).toBe(true));
+
+    resolveRunning(false);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(reopenUserBrowser).not.toHaveBeenCalled();
+    expect(browser.commands.some((c) => c.method === 'Target.closeTarget')).toBe(false);
+  });
+
+  it('reconnects automatically when managed browser CDP identity changes on ensure()', async () => {
+    const firstDir = `${USER_DATA_DIR}-a`;
+    const secondDir = `${USER_DATA_DIR}-b`;
+    const first = await createFakeBrowser([], firstDir);
+    const second = await createFakeBrowser([], secondDir);
+    let currentUrl = first.cdpHttpUrl;
+    let currentDir = firstDir;
+    const reopenUserBrowser = vi.fn(async () => {});
+    const handoff = new ExternalLinkHandoff({
+      cdpHttpUrl: () => currentUrl,
+      managedUserDataDir: () => currentDir,
+      isAgentOpeningTab: () => false,
+      logger: { warn: vi.fn() },
+      reopenUserBrowser,
+      isUserBrowserRunning: async () => false,
+      appExists: () => true,
+    });
+    handoffs.push(handoff);
+
+    handoff.ensure();
+    await vi.waitFor(() => expect(first.commands.map((c) => c.method)).toContain('Fetch.enable'));
+
+    currentUrl = second.cdpHttpUrl;
+    currentDir = secondDir;
+    handoff.ensure();
+    await vi.waitFor(() => expect(second.commands.map((c) => c.method)).toContain('Fetch.enable'));
+
+    second.send({
+      method: 'Target.targetCreated',
+      params: { targetInfo: { targetId: 'reopen-second', type: 'page', url: 'chrome://newtab/' } },
+    });
+    await vi.waitFor(() => expect(
+      second.commands.some((c) => c.method === 'Target.closeTarget' && c.params?.targetId === 'reopen-second'),
+    ).toBe(true));
+    expect(reopenUserBrowser).toHaveBeenCalledWith(APP);
   });
 });

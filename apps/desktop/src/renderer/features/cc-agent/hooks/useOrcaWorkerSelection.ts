@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getSessionDeviceId, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useSearchParams } from 'react-router-dom';
 
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { orcaWorkflowsFor, orcaWorkflowsForDevice } from '@/lib/makerTransport';
-import { assertRemoteWorkerModelGroupSupported } from '../remoteCollabHandoff';
+import { createSingleOrcaWorker } from '../createSingleOrcaWorker';
+import { archiveOrcaWorker } from '../workerArchive';
 import { extractIpcError } from '@/utils/ipcError';
 import {
   parseConversationSearchJump,
@@ -13,14 +16,17 @@ import {
 } from '../../../../shared/conversationSearchJump';
 import type { CreateWorkerForm } from '../CreateWorkerPopover';
 import type { EditWorkerForm } from '../EditWorkerPopover';
-import {
-  executionDeviceErrorMessage,
-  getCollaborationStartErrorMessage,
-  workerAgentDeviceErrorMessage,
-} from '../collaborationErrors';
-import { createWorkerLabel } from '../workerLabel';
 import { useWorkers } from './useWorkers';
 import { clearWorkerAttention } from '../lib/workerAttentionStore';
+import { switchOrcaWorkerFocus } from '../lib/workerSelectionActions';
+import { getWorkerDisplayIdentity } from '../workerLabel';
+
+export interface WorkerFocusSync {
+  workerId: string;
+  status: 'pending' | 'failed';
+}
+
+type FocusSelection = WorkerFocusSync & { scope: string };
 
 const log = createLogger('OrcaWorkerSelection');
 
@@ -32,7 +38,6 @@ function parseSearchJump(state: unknown): ConversationSearchJump | null {
 export interface UseOrcaWorkerSelectionOptions {
   leadSessionId: string;
   deviceId?: string;
-  /** Whether the worker conversation is actually visible to the user. */
   viewVisible: boolean;
   focusWorkerSessionId?: string | null;
   focusWorkerHintRevision?: number;
@@ -63,7 +68,53 @@ export function useOrcaWorkerSelection({
     refresh,
     refreshCreationState,
   } = useWorkers(leadSessionId);
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const readLeadRoute = useCallback(() => getSessionDeviceId(leadSessionId) ?? null, [leadSessionId]);
+  const leadRoute = useSyncExternalStore(remoteProjectsStore.subscribe, readLeadRoute);
+  const focusScope = JSON.stringify([leadSessionId, deviceId ?? null, leadRoute, owner.dataOwnerId, owner.generation]);
+  const [focusSelection, setFocusSelection] = useState<FocusSelection | null>(null);
+  const focusIntent = useRef<FocusSelection | null>(null);
+  const focusErrorToastIdRef = useRef<string | null>(null);
+  const lastFocusedWorkerId = useRef(focusedWorker?.workerId);
+  const dismissFocusErrorToast = useCallback(() => {
+    const id = focusErrorToastIdRef.current;
+    focusErrorToastIdRef.current = null;
+    if (id !== null) toast.dismiss(id);
+  }, []);
+  const clearFocusSelection = useCallback(() => {
+    focusIntent.current = null;
+    setFocusSelection(null);
+    dismissFocusErrorToast();
+  }, [dismissFocusErrorToast]);
+  const focusSync: WorkerFocusSync | null = focusSelection?.scope === focusScope && workers.some(
+    worker => worker.workerId === focusSelection.workerId,
+  ) ? { workerId: focusSelection.workerId, status: focusSelection.status } : null;
+  const optimisticWorkerId = focusSync?.workerId;
+  const focusedWorkerId = focusedWorker?.workerId;
+
+  useLayoutEffect(() => () => {
+    focusIntent.current = null;
+    dismissFocusErrorToast();
+  }, [dismissFocusErrorToast, focusScope]);
+
+  useLayoutEffect(() => {
+    if (focusSelection && !optimisticWorkerId) clearFocusSelection();
+  }, [clearFocusSelection, focusSelection, optimisticWorkerId]);
+
+  useLayoutEffect(() => {
+    const changed = lastFocusedWorkerId.current !== focusedWorkerId;
+    lastFocusedWorkerId.current = focusedWorkerId;
+    if (changed && focusedWorkerId && focusIntent.current?.status === 'failed') clearFocusSelection();
+  }, [clearFocusSelection, focusedWorkerId]);
+
   const [createOpen, setCreateOpen] = useState(false);
+  const editIntent = useRef<{
+    leadId: string;
+    workerId: string;
+    workflows: ReturnType<typeof orcaWorkflowsFor>;
+    current(): boolean;
+    dispose(): void;
+  } | null>(null);
   const [editWorkerId, setEditWorkerId] = useState<string | null>(null);
   const [searchJumpPinnedWorkerSessionId, setSearchJumpPinnedWorkerSessionId] = useState<
     string | null
@@ -188,8 +239,6 @@ export function useOrcaWorkerSelection({
       ) {
         return;
       }
-      // refreshWorkersSnapshot 会把 superseded 请求接到当前最新请求；只有这里拿到
-      // applied 才能确认目标已出现，或最新列表已明确不含目标并允许 fallback。
       setPendingFocusWorkerSessionId(null);
       if (result.workers.some((worker) => worker.sessionId === targetSessionId)) {
         setFocusWorkerPinnedSessionId(targetSessionId);
@@ -209,8 +258,6 @@ export function useOrcaWorkerSelection({
   useEffect(() => {
     if (!pendingFocusWorkerSessionId) return;
     if (workers.some((worker) => worker.sessionId === pendingFocusWorkerSessionId)) {
-      // 目标已经由事件刷新/其它请求写入；取消该 intent 启动的旧 refresh/timeout，
-      // 但保留 pin，避免旧异步稍后把已出现的目标清掉。
       selectionIntentGenerationRef.current += 1;
       if (pendingFocusTimeoutRef.current !== null) {
         window.clearTimeout(pendingFocusTimeoutRef.current);
@@ -234,6 +281,10 @@ export function useOrcaWorkerSelection({
         pendingFocusWorkerSessionId === focusWorkerHintSessionId;
       if (shouldWaitForPendingFocusWorker) return null;
     }
+    if (optimisticWorkerId) {
+      const optimisticWorker = workers.find(worker => worker.workerId === optimisticWorkerId);
+      if (optimisticWorker) return optimisticWorker;
+    }
     if (focusedWorker) return focusedWorker;
     if (urlWorkerSessionId) {
       const explicitWorkerRecord = workers.find((w) => w.sessionId === urlWorkerSessionId);
@@ -244,6 +295,7 @@ export function useOrcaWorkerSelection({
     effectiveSearchJumpWorkerSessionId,
     focusWorkerHintSessionId,
     focusedWorker,
+    optimisticWorkerId,
     pendingFocusWorkerSessionId,
     urlWorkerSessionId,
     workers,
@@ -269,11 +321,11 @@ export function useOrcaWorkerSelection({
 
   const acknowledgeDoneWorker = useCallback(
     async (workerId: string): Promise<boolean> => {
-      if (acknowledgingDoneWorkerIdsRef.current.has(workerId)) return false;
-      acknowledgingDoneWorkerIdsRef.current.add(workerId);
+      const key = JSON.stringify([focusScope, workerId]);
+      if (acknowledgingDoneWorkerIdsRef.current.has(key)) return false;
+      acknowledgingDoneWorkerIdsRef.current.add(key);
       try {
         await orcaWorkflowsFor(leadSessionId).idleWorker(leadSessionId, workerId, 'done');
-        clearWorkerAttention(workerId);
         return true;
       } catch (err) {
         const errorCode = extractIpcError(err)?.code;
@@ -283,167 +335,148 @@ export function useOrcaWorkerSelection({
         }
         throw err;
       } finally {
-        acknowledgingDoneWorkerIdsRef.current.delete(workerId);
+        acknowledgingDoneWorkerIdsRef.current.delete(key);
       }
     },
-    [leadSessionId],
+    [focusScope, leadSessionId],
   );
 
   const visibleDoneWorkerId =
-    viewVisible && selectedWorkerRecord?.status === 'done' ? selectedWorkerRecord.workerId : null;
+    viewVisible && !focusSync && selectedWorkerRecord?.status === 'done' ? selectedWorkerRecord.workerId : null;
 
   useEffect(() => {
     if (!visibleDoneWorkerId) return;
+    let current = true;
+    const stillVisible = () => current && !focusIntent.current && isDataOwnerGenerationCurrent(owner) && readLeadRoute() === leadRoute;
     void acknowledgeDoneWorker(visibleDoneWorkerId)
       .then((acknowledged) => {
-        if (acknowledged) return refresh();
+        if (acknowledged && stillVisible()) {
+          clearWorkerAttention(visibleDoneWorkerId);
+          return refresh();
+        }
         return undefined;
       })
       .catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        toast.error(msg);
+        if (stillVisible()) toast.error(err instanceof Error ? err.message : String(err));
       });
-  }, [acknowledgeDoneWorker, refresh, visibleDoneWorkerId]);
+    return () => { current = false; };
+  }, [acknowledgeDoneWorker, leadRoute, owner, readLeadRoute, refresh, visibleDoneWorkerId]);
 
-  const handleCreateWorker = useCallback(
-    async (form: CreateWorkerForm) => {
-      const existingLabels = workers
-        .map((w) => w.label)
-        .filter((label): label is string => label !== null);
-      const allocatedLabels = [...existingLabels];
-      for (let attempt = 0; attempt < 1000; attempt += 1) {
-        const label = createWorkerLabel(form.role, allocatedLabels);
-        try {
-          if (deviceId && form.modelGroup) await assertRemoteWorkerModelGroupSupported(deviceId);
-          const workflows = deviceId ? orcaWorkflowsForDevice(deviceId) : orcaWorkflowsFor(leadSessionId);
-          await workflows.createWorker({
-            leadSessionId,
-            role: form.role,
-            agent: form.agent,
-            model: form.model,
-            ...(form.modelGroup ? { modelGroup: form.modelGroup } : {}),
-            effort: form.effort,
-            fast: form.fast,
-            // null(未显式选来源)不传字段:IPC 侧只认非空 string 为显式来源。
-            providerId: form.providerId ?? undefined,
-            workerPermissionMode: form.workerPermissionMode,
-            ...(form.executionDeviceId
-              ? {
-                  executionDeviceId: form.executionDeviceId,
-                }
-              : {}),
-            ...(form.workingDir !== undefined ? {workingDir: form.workingDir} : {}),
-            ...(form.worktree ? {worktree: form.worktree} : {}),
-            ...(form.projectPath ? {projectPath: form.projectPath} : {}),
-            // Worker 的 Agent 所在电脑(远程供应商)；面板只在任务所在电脑支持时才带。
-            ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
-            label,
-            initialTask: form.initialTask || undefined,
-          });
-          setCreateOpen(false);
-          await refresh();
-          return;
-        } catch (err) {
-          if (err instanceof Error && err.message.includes('DUPLICATE_LABEL')) {
-            // archived worker 不在可见列表，但 label 在 team 生命周期内永久占用。
-            allocatedLabels.push(label);
-            continue;
-          }
-          toast.error(
-            (form.executionDeviceId &&
-              executionDeviceErrorMessage(err, t, form.executionDeviceName, Boolean(form.workingDir)))
-              || (form.agentDeviceId && workerAgentDeviceErrorMessage(err, t))
-              || getCollaborationStartErrorMessage(err, t, { remoteDevice: Boolean(deviceId) }),
-          );
-          return;
-        }
-      }
-      toast.error(
-        getCollaborationStartErrorMessage(
-          new Error('[DUPLICATE_LABEL] no unique worker label available'),
-          t,
-          { remoteDevice: Boolean(deviceId) },
-        ),
-      );
-    },
-    [deviceId, leadSessionId, refresh, t, workers],
-  );
+  const handleCreateWorker = useCallback(async (form: CreateWorkerForm) => {
+    if (!await createSingleOrcaWorker({ leadSessionId, deviceId, form, workers, t })) return;
+    setCreateOpen(false);
+    void refresh().catch(() => undefined);
+  }, [deviceId, leadSessionId, refresh, t, workers]);
 
-  const handleSwitchFocus = useCallback(
-    (workerId: string) => {
-      clearSelectionHints();
-      const worker = workersRef.current.find((item) => item.workerId === workerId);
-      const isDone = worker?.status === 'done';
-      // 只有对话真的可见才算看过结果；看不到对话(如分离窗只显示占位)时选中不确认、
-      // 不清提醒，等对话可见后由 visibleDoneWorkerId 的 effect 确认。
-      const acknowledgeDone = isDone && viewVisible;
-      void (async () => {
-        try {
-          const workflows = orcaWorkflowsFor(leadSessionId);
-          await workflows.switchFocus({
-            leadSessionId,
-            workerIdOrLabel: workerId,
-          });
-          let acknowledged = false;
-          if (acknowledgeDone) {
-            try {
-              acknowledged = await acknowledgeDoneWorker(workerId);
-            } catch (err: unknown) {
-              const msg = err instanceof Error ? err.message : String(err);
-              toast.error(msg);
-            }
-          }
-          if (!isDone || acknowledged) clearWorkerAttention(workerId);
-          await refresh();
-        } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : String(err);
-          toast.error(msg);
-        }
-      })();
-    },
-    [acknowledgeDoneWorker, clearSelectionHints, leadSessionId, refresh, viewVisible],
-  );
+  const handleSwitchFocus = useCallback((workerId: string) => {
+    clearSelectionHints();
+    if (!isDataOwnerGenerationCurrent(owner) || readLeadRoute() !== leadRoute) return;
+    const worker = workersRef.current.find(item => item.workerId === workerId);
+    if (!worker) return;
+    const previous = focusIntent.current;
+    if (previous?.status === 'pending' && previous.workerId === workerId) return;
+    const retry = previous?.workerId === workerId && previous.status === 'failed';
+    const pendingOther = previous?.status === 'pending' && previous.workerId !== workerId;
+    if (!retry && !pendingOther && workerId === focusedWorkerId) {
+      clearFocusSelection();
+      return;
+    }
+
+    dismissFocusErrorToast();
+    const intent: FocusSelection = { scope: focusScope, workerId, status: 'pending' };
+    focusIntent.current = intent;
+    setFocusSelection(intent);
+    const current = (selection: FocusSelection) => focusIntent.current === selection
+      && isDataOwnerGenerationCurrent(owner) && readLeadRoute() === leadRoute
+      && workersRef.current.some(item => item.workerId === workerId);
+    void switchOrcaWorkerFocus(leadSessionId, workerId, {
+      isCurrent: () => current(intent),
+      isDone: worker.status === 'done',
+      acknowledgeDone: viewVisible ? acknowledgeDoneWorker : undefined,
+      refresh: async () => {
+        const result = await refresh();
+        if (result?.status === 'failed') throw new Error('focus-refresh-failed');
+      },
+    }).then(() => {
+      if (current(intent)) clearFocusSelection();
+    }).catch(() => {
+      if (!current(intent)) return;
+      const failed = { ...intent, status: 'failed' as const };
+      focusIntent.current = failed;
+      setFocusSelection(failed);
+      const { name } = getWorkerDisplayIdentity(worker, workersRef.current, t);
+      dismissFocusErrorToast();
+      const id = toast.error(t('orca.rolePill.focusSyncFailed', { name }), {
+        action: { label: t('commonUi.retry'), onClick: () => {
+          if (current(failed)) handleSwitchFocusRef.current(workerId);
+        } },
+        onClose: () => {
+          if (focusErrorToastIdRef.current === id) focusErrorToastIdRef.current = null;
+        },
+      });
+      focusErrorToastIdRef.current = id;
+    });
+  }, [
+    acknowledgeDoneWorker, clearFocusSelection, clearSelectionHints, dismissFocusErrorToast, focusedWorkerId, focusScope,
+    leadRoute, leadSessionId, owner, readLeadRoute, refresh, t, viewVisible,
+  ]);
+  const handleSwitchFocusRef = useRef(handleSwitchFocus);
+  handleSwitchFocusRef.current = handleSwitchFocus;
 
   const handleArchiveWorker = useCallback(
     (workerId: string) => {
-      void orcaWorkflowsFor(leadSessionId)
-        .archiveWorker(leadSessionId, workerId)
-        .then(() => refresh())
-        .catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          toast.error(msg);
-        });
+      void archiveOrcaWorker(leadSessionId, workerId, refresh);
     },
     [leadSessionId, refresh],
   );
 
   const handleOpenEditWorker = useCallback((workerId: string) => {
+    editIntent.current?.dispose();
+    const owner = getDataOwnerGeneration();
+    const route = getSessionDeviceId(leadSessionId);
+    let valid = true;
+    const check = () => { if (getSessionDeviceId(leadSessionId) !== route) valid = false; };
+    editIntent.current = {
+      leadId: leadSessionId, workerId, workflows: deviceId ? orcaWorkflowsForDevice(deviceId) : orcaWorkflowsFor(leadSessionId),
+      current: () => valid && isDataOwnerGenerationCurrent(owner) && route === getSessionDeviceId(leadSessionId),
+      dispose: remoteProjectsStore.subscribe(check),
+    };
     setEditWorkerId(workerId);
-  }, []);
+  }, [leadSessionId, deviceId]);
+
+  useEffect(() => () => {
+    editIntent.current?.dispose();
+    editIntent.current = null;
+  }, [leadSessionId, deviceId]);
 
   const handleCloseEditWorker = useCallback(() => {
+    editIntent.current?.dispose();
+    editIntent.current = null;
     setEditWorkerId(null);
   }, []);
 
   const handleUpdateWorker = useCallback(
     async (form: EditWorkerForm): Promise<boolean> => {
-      if (!editWorkerId) return false;
-      // 只发用户实际改过的字段：全量提交会把期间 Lead 经 update_worker 改过的
-      // role / label 静默回滚（服务端串行锁拦不住请求自带的旧值）。
+      const intent = editIntent.current;
+      if (!editWorkerId || !intent || intent.workerId !== editWorkerId || intent.leadId !== leadSessionId || !intent.current()) {
+        toast.error(t('orca.editWorker.saveFailed'));
+        return false;
+      }
       const payload: { role?: string; label?: string } = {};
       if (form.role !== undefined) payload.role = form.role.trim();
       if (form.label !== undefined) payload.label = form.label.trim();
       if (payload.role === undefined && payload.label === undefined) {
-        setEditWorkerId(null);
+        handleCloseEditWorker();
         return true;
       }
       try {
-        await orcaWorkflowsFor(leadSessionId).updateWorker({
+        await intent.workflows.updateWorker({
           leadSessionId,
           workerId: editWorkerId,
           ...payload,
         });
-        setEditWorkerId(null);
+        if (editIntent.current !== intent || !intent.current()) return false;
+        handleCloseEditWorker();
         await refresh();
         return true;
       } catch (err) {
@@ -460,7 +493,7 @@ export function useOrcaWorkerSelection({
         return false;
       }
     },
-    [deviceId, editWorkerId, leadSessionId, refresh, t],
+    [deviceId, editWorkerId, handleCloseEditWorker, leadSessionId, refresh, t],
   );
 
   return {
@@ -473,6 +506,7 @@ export function useOrcaWorkerSelection({
     refreshCreationState,
     selectedWorkerRecord,
     selectedWorkerId,
+    focusSync,
     workerSessionId,
     createOpen,
     setCreateOpen,

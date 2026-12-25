@@ -5,17 +5,8 @@ import { AppState, Platform } from 'react-native';
 
 import { cindyHandheld, type HandheldVoiceKeyPhase } from '../../modules/cindy-handheld/src';
 
-/*
- * 掌机模式(Android 游戏掌机 / 寨机):本机偏好 + 手柄语音键的页面分发。
- *
- * 偏好属于这台设备而不是账号,存一份 AsyncStorage;原生侧(cindy-handheld)负责按键拦截、
- * 焦点框、滚动与换屏,这里只决定开关、语音键和是否放到副屏,并把语音键及任务页
- * Start 回执分发给当前聚焦的页面。
- */
-
 const STORAGE_KEY = 'cindy.mobile.handheld.v1';
 
-/** Android KeyEvent 键码(KEYCODE_BUTTON_*)。 */
 export const HANDHELD_KEY_CODES = {
   A: 96,
   B: 97,
@@ -33,7 +24,6 @@ export const HANDHELD_KEY_CODES = {
 
 export const DEFAULT_HANDHELD_VOICE_KEY = HANDHELD_KEY_CODES.X;
 
-/** 设置页可直接选的语音键,按掌机上常见的顺序排列。 */
 export const HANDHELD_VOICE_KEY_OPTIONS: readonly number[] = [
   HANDHELD_KEY_CODES.X,
   HANDHELD_KEY_CODES.Y,
@@ -67,7 +57,6 @@ const KEY_LABELS: Record<number, string> = {
   110: 'Mode',
 };
 
-/** 键码的显示名;录入到的少见键(BUTTON_1…)退回 Android 的 KEYCODE_ 名去前缀。 */
 export function handheldKeyLabel(keyCode: number, nativeName?: string): string {
   const known = KEY_LABELS[keyCode];
   if (known) return known;
@@ -78,9 +67,7 @@ export function handheldKeyLabel(keyCode: number, nativeName?: string): string {
 export type HandheldModeSettings = {
   enabled: boolean;
   voiceKeyCode: number;
-  /** 键码不在 KEY_LABELS 里时,录入那一刻原生给的名字,供显示。 */
   voiceKeyName?: string;
-  /** 开启时把 Cindy 放到副屏(双屏掌机的下屏);没有副屏时无效果。 */
   useSecondaryDisplay: boolean;
 };
 
@@ -142,7 +129,6 @@ export function hydrateHandheldSettings(): Promise<void> {
   if (!isHandheldModeSupported()) return Promise.resolve();
   hydration ??= AsyncStorage.getItem(STORAGE_KEY)
     .then((raw) => {
-      // 读取期间用户已改过设置时以用户这次的为准。
       if (!snapshot.hydrated) {
         overrides = parseHandheldOverrides(raw);
         emitSettings({ hydrated: true, settings: { ...DEFAULT_HANDHELD_SETTINGS, ...overrides } });
@@ -154,7 +140,6 @@ export function hydrateHandheldSettings(): Promise<void> {
   return hydration;
 }
 
-/** 立即生效并落盘;写盘失败抛给调用方提示,内存里的选择保持(本次运行仍有效)。 */
 export async function updateHandheldSettings(patch: Partial<HandheldModeSettings>): Promise<void> {
   overrides = { ...overrides, ...patch };
   if (patch.voiceKeyCode !== undefined && patch.voiceKeyName === undefined) delete overrides.voiceKeyName;
@@ -164,7 +149,6 @@ export async function updateHandheldSettings(patch: Partial<HandheldModeSettings
   await settingsWriteQueue;
 }
 
-/** 删除自定义值,后续版本可以继续演进默认设置。 */
 export async function resetHandheldSettings(): Promise<void> {
   overrides = {};
   emitSettings({ hydrated: true, settings: DEFAULT_HANDHELD_SETTINGS });
@@ -175,11 +159,6 @@ export async function resetHandheldSettings(): Promise<void> {
 export function useHandheldSettings(): SettingsSnapshot {
   return useSyncExternalStore(subscribeHandheldSettings, getHandheldSettingsSnapshot, getHandheldSettingsSnapshot);
 }
-
-// ── 语音键分发 ────────────────────────────────────────────────────────────
-//
-// 只有栈顶(最近聚焦)的页面收到语音键。按住期间换页(首页长按 → 打开新建页)时,
-// 新页面一注册就补发 start,松手的 end 也交给它,从而做到「任何页长按 X 都能说话」。
 
 export type HandheldVoiceKeyHandler = {
   start(): void;
@@ -217,14 +196,12 @@ export function dispatchHandheldVoiceKey(phase: HandheldVoiceKeyPhase): void {
     return;
   }
   if (phase === 'tap') return;
-  // end / cancel:都按松手收尾,已说的内容保留在输入框里。
   voiceHeld = false;
   const owner = voiceOwner;
   voiceOwner = null;
   owner?.end();
 }
 
-/** 页面聚焦期间接收手柄语音键。handlers 每次渲染更新,不需要稳定引用。 */
 export function useHandheldVoiceKey(handlers: HandheldVoiceKeyHandler, enabled = true): void {
   const handlersRef = useRef(handlers);
   handlersRef.current = handlers;
@@ -237,8 +214,6 @@ export function useHandheldVoiceKey(handlers: HandheldVoiceKeyHandler, enabled =
   }, [enabled]));
 }
 
-// Each focus has its own receipt: an event queued on the native/JS bridge must
-// never submit a different page's draft after navigation or an in-place switch.
 let sessionControlSequence = 0;
 let sessionControlOwner: string | null = null;
 
@@ -259,7 +234,6 @@ export function registerHandheldSessionControls(sendTarget: string, onSend: () =
   const setActive = (next: boolean) => {
     if (sessionControlOwner !== scope) return;
     active = next;
-    // Also invalidate bridge events queued before a system dialog or background.
     scope = `${sendTarget}:${++sessionControlSequence}`;
     sessionControlOwner = scope;
     syncNative();
@@ -279,7 +253,6 @@ export function registerHandheldSessionControls(sendTarget: string, onSend: () =
   };
 }
 
-/** Start shares the real send button's guards; native also checks its visible hit target. */
 export function useHandheldSessionControls(sessionId: string, onSend: () => void, unobstructed = true): string {
   const targetRef = useRef<string | null>(null);
   targetRef.current ??= `handheld-send-${++sessionControlSequence}`;
@@ -292,8 +265,6 @@ export function useHandheldSessionControls(sessionId: string, onSend: () => void
   const { settings } = useHandheldSettings();
   useFocusEffect(useCallback(() => {
     if (!settings.enabled || !isHandheldModeSupported()) return undefined;
-    // Keep Start consumed on the task while a sheet/drawer is open, but give
-    // native no send target and invalidate receipts from before the obstruction.
     return registerHandheldSessionControls(unobstructed ? targetRef.current! : '', () => {
       if (sessionIdRef.current === sessionId && unobstructedRef.current) handlerRef.current();
     });
@@ -301,7 +272,6 @@ export function useHandheldSessionControls(sessionId: string, onSend: () => void
   return targetRef.current;
 }
 
-/** 测试用:清空分发状态。 */
 export function resetHandheldVoiceKeyForTests(): void {
   voiceHandlers.length = 0;
   voiceHeld = false;

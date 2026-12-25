@@ -1,16 +1,113 @@
+const fs = require("node:fs");
 const path = require("node:path");
 const { readAlternateIcons } = require("./plugins/with-app-icons");
 
-// Keep beta-only EAS profiles out of the native runtime fingerprint.
-// Production profiles remain transparent: any production EAS/app config change
-// still changes the fingerprint and must be handled intentionally.
-//
-// Self-host package versions are release metadata, not native capability. The
-// CN and Global self-host packages share app.json, so a buildNumber bump made
-// while publishing one region must not change the runtime fingerprint used to
-// check the other region. Keep the existing package-script skip and add the
-// Expo version skip only for self-host commands (they set this env explicitly),
-// leaving EAS/TestFlight fingerprint semantics unchanged.
+const MOBILE_NATIVE_PATCH_FILE_RE =
+  /(?:\.(?:m|mm|h|hh|hpp|c|cc|cpp|cxx|swift|kt|kts|java|gradle|podspec|plist|xcprivacy|metal|modulemap)$|(?:^|\/)(?:CMakeLists\.txt|Podfile|AndroidManifest\.xml|app\.plugin\.(?:js|cjs)|expo-module\.config\.json|react-native\.config\.js)$)/i;
+
+const MOBILE_PACKAGE_PREFIXES = [
+  "react-native",
+  "@react-native",
+  "expo-",
+  "@expo/",
+];
+
+function parsePatchedDependenciesFromYaml(yamlText) {
+  const entries = [];
+  const lines = String(yamlText ?? "").split(/\r?\n/);
+  let inBlock = false;
+  for (const rawLine of lines) {
+    if (!inBlock) {
+      if (/^patchedDependencies:\s*$/.test(rawLine)) {
+        inBlock = true;
+      }
+      continue;
+    }
+    if (!rawLine.trim() || /^\s*#/.test(rawLine)) continue;
+    if (!/^\s+/.test(rawLine)) break;
+    const match = rawLine.match(
+      /^\s+(?:'([^']+)'|"([^"]+)"|([^:\s]+))\s*:\s*(?:'([^']+)'|"([^"]+)"|([^\s#]+))/,
+    );
+    if (!match) continue;
+    const spec = match[1] ?? match[2] ?? match[3];
+    const patchPath = match[4] ?? match[5] ?? match[6];
+    if (spec && patchPath) entries.push({ spec, patchPath });
+  }
+  return entries;
+}
+
+function splitPackageSpec(spec) {
+  const atIndex = spec.startsWith("@")
+    ? spec.indexOf("@", 1)
+    : spec.indexOf("@");
+  if (atIndex < 0) return { name: spec, version: null };
+  return { name: spec.slice(0, atIndex), version: spec.slice(atIndex + 1) };
+}
+
+function patchTouchesNativeFiles(patchText) {
+  const regex = /^(?:diff --git a\/(.+?) b\/(.+)|\+\+\+ b\/(.+))$/gm;
+  let match;
+  while ((match = regex.exec(patchText)) !== null) {
+    const filePath = match[2] || match[3] || match[1];
+    if (filePath && MOBILE_NATIVE_PATCH_FILE_RE.test(filePath)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function readMobileNativePatchSources(mobileDir = __dirname) {
+  const repoRoot = path.resolve(mobileDir, "../..");
+  const workspacePath = path.join(repoRoot, "pnpm-workspace.yaml");
+  if (!fs.existsSync(workspacePath)) return [];
+
+  let mobileDeps = {};
+  const mobilePkgPath = path.join(mobileDir, "package.json");
+  if (fs.existsSync(mobilePkgPath)) {
+    const mobilePkg = JSON.parse(fs.readFileSync(mobilePkgPath, "utf8"));
+    mobileDeps = {
+      ...(mobilePkg.dependencies || {}),
+      ...(mobilePkg.devDependencies || {}),
+    };
+  }
+
+  const entries = parsePatchedDependenciesFromYaml(
+    fs.readFileSync(workspacePath, "utf8"),
+  );
+  const sources = [];
+  for (const { spec, patchPath } of entries) {
+    const { name, version } = splitPackageSpec(spec);
+    const inMobilePkg = Object.prototype.hasOwnProperty.call(mobileDeps, name);
+    const matchesPrefix = MOBILE_PACKAGE_PREFIXES.some(
+      (prefix) => name === prefix || name.startsWith(prefix),
+    );
+    if (!inMobilePkg && !matchesPrefix) continue;
+
+    if (inMobilePkg && version) {
+      const pinned = String(mobileDeps[name] ?? "").trim();
+      if (/^\d+\.\d+\.\d+(?:[-+].+)?$/.test(pinned) && pinned !== version) {
+        continue;
+      }
+    }
+
+    const absPatchPath = path.resolve(repoRoot, patchPath);
+    if (!fs.existsSync(absPatchPath)) continue;
+    const patchText = fs.readFileSync(absPatchPath, "utf8");
+    if (!patchTouchesNativeFiles(patchText)) continue;
+
+    const relFromMobile = path
+      .relative(mobileDir, absPatchPath)
+      .split(path.sep)
+      .join("/");
+    sources.push({
+      type: "file",
+      filePath: relFromMobile,
+      reasons: ["mobile native dependency patch"],
+    });
+  }
+  return sources.sort((a, b) => a.filePath.localeCompare(b.filePath));
+}
+
 const sourceSkips = [
   "PackageJsonAndroidAndIosScriptsIfNotContainRun",
   ...(process.env.EXPO_PUBLIC_XDT_OTA_SELFHOST === "1"
@@ -26,16 +123,17 @@ const appIconSources = [
 ].map((file) => `../../packages/maker-shared/app-icons/${file}`);
 
 module.exports = {
-  // Hash patched native sources, not just dependency versions.
   preset: "strict",
   sourceSkips,
-  // These entry points are outside the iOS podspec's source glob, and these
-  // six core files are wholly guarded by #if os(macOS). Keep this an explicit
-  // list: new/shared Swift files and Resources must still change the runtime.
-  // fingerprintConfig.test.ts checks the platform guards and real hash effects.
-  // Adopting this boundary changes legacy hashes once; ship with a planned
-  // native release, never label old installations compatible by overriding it.
   ignorePaths: [
+    "../../packages/agent-net-native/dist/**/*",
+    "../../packages/agent-net-native/target/**/*",
+    "../../packages/agent-net-native/node/target/**/*",
+    "../../node_modules/**/android/build/**/*",
+    "../../node_modules/**/android/.gradle/**/*",
+    "../../node_modules/**/android/.cxx/**/*",
+    "../../node_modules/**/ios/build/**/*",
+    "../../packages/remote-credentials-native/.build/**/*",
     "../../packages/remote-credentials-native/Sources/CredentialHost/**/*",
     "../../packages/remote-credentials-native/Sources/UnlockInspect/**/*",
     "../../packages/remote-credentials-native/Sources/DesktopNativeCaller/**/*",
@@ -51,7 +149,6 @@ module.exports = {
         `../../packages/remote-credentials-native/Sources/CindyRemoteCredentials/${name}.swift`,
     ),
   ],
-  // These images are compiled into the native catalog, not delivered by Metro.
   extraSources: [
     "cindy-message-square-plus",
     "cindy-link-2",
@@ -65,9 +162,6 @@ module.exports = {
       reasons: ["native message menu assets"],
     }))
     .concat([
-      // Compiled into the iOS asset catalog by plugins/with-app-icons.js. Only
-      // the manifest and the artwork it names: the notes and the generation
-      // record beside them never reach the binary.
       ...appIconSources.map((filePath) => ({
         type: "file",
         filePath,
@@ -80,8 +174,6 @@ module.exports = {
       })),
       { type: "dir", filePath: "../../packages/agent-net-core/src", reasons: ["Agent-Net native state machine"] },
       { type: "file", filePath: "../../packages/agent-net-core/Cargo.toml", reasons: ["Agent-Net native core dependency contract"] },
-      // These files are read by config plugins, then compiled/bundled into
-      // the share extension. Metro cannot update them on an installed binary.
       ...[
         "plugins/incoming-share-formats.swift",
         "plugins/incoming-share-feedback.swift",
@@ -101,7 +193,12 @@ module.exports = {
       {
         type: "dir",
         filePath: "plugins/usage-widgets",
-        reasons: ["home-screen widget extension native source"],
+        reasons: ["home-screen widget and action-button control extension native source"],
+      },
+      {
+        type: "dir",
+        filePath: "plugins/shortcuts",
+        reasons: ["iOS App Intents and App Shortcuts native source and localizations"],
       },
       ...[
         "../desktop/native/menubar/BarlowCondensed-Medium.ttf",
@@ -111,6 +208,9 @@ module.exports = {
         "../desktop/src/renderer/assets/bot-presets/cindy.png",
         "../desktop/resources/legacy-teammate-avatars/dash.png",
         "../desktop/resources/legacy-teammate-avatars/lizi.png",
+        "assets/bot-presets/cindy.webp",
+        "assets/bot-presets/dash.webp",
+        "assets/bot-presets/lizi.webp",
       ].map((filePath) => ({ type: "file", filePath, reasons: ["notification sender portraits"] })),
       {
         type: "dir",
@@ -123,6 +223,7 @@ module.exports = {
           "../../packages/remote-credentials-native/CindyRemoteCredentials.podspec",
         reasons: ["remote credentials native dependencies"],
       },
+      ...readMobileNativePatchSources(),
     ]),
   fileHookTransform(source, chunk, isEndOfFile) {
     if (source.type !== "file" || source.filePath !== "eas.json") {
@@ -156,3 +257,4 @@ function stripBetaProfiles(eas) {
 }
 
 module.exports.stripBetaProfiles = stripBetaProfiles;
+module.exports.readMobileNativePatchSources = readMobileNativePatchSources;

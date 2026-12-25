@@ -1,7 +1,3 @@
-/**
- * Narrow legacy provider contracts. New generic integrations use their installed
- * declaration; these restrictions cannot be overridden by plugin/CLI output.
- */
 export const builtinAuthorizationTargets: Readonly<Record<string, (url: URL) => boolean>> =
   Object.freeze({
     'cindy-github': (url) =>

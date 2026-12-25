@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ComponentRef, type Ref } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { AppState, View, type StyleProp, type ViewStyle } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+import { useWebViewLifetime } from './useWebViewLifetime';
 import {
   buildMediaPlayerWebViewCommand,
   buildMediaPlayerWebViewHtml,
   parseMediaPlayerWebViewMessage,
+  resolveMediaPlayerBaseUrl,
   type MobileMediaPlayerKind,
   type MobileMediaPlayerStatus,
 } from '@/session/mediaPlayerWebViewHtml';
@@ -44,23 +46,28 @@ export function RemoteMediaPlayerWebView({
   testID?: string;
   title?: string;
   url: string;
-  /** 所在页是否为当前可见页:失活(翻页/压栈)时暂停播放,回到本页不自动续播。缺省 true(消息卡片等无翻页场景)。 */
   visible?: boolean;
 }) {
   const { colors } = useTheme();
   const webViewRef = useRef<ComponentRef<typeof WebView>>(null);
   const externalAudioControls = kind === 'audio' && audioControlsRef != null;
-  // Theme changes affect the visible controls, without reloading the audio document.
   const surface = externalAudioControls ? undefined : colors.surface;
   const chip = externalAudioControls ? undefined : colors.surfaceChip;
   const source = useMemo(() => ({
     html: buildMediaPlayerWebViewHtml({ kind, mimeType, title, url, surface, chip, externalAudioControls, audioRouteLabel }),
-    baseUrl: 'https://xdt-maker-mobile.local',
+    baseUrl: resolveMediaPlayerBaseUrl(url),
   }), [kind, mimeType, title, url, surface, chip, externalAudioControls, audioRouteLabel]);
   const lifecycleRef = useRef(createMediaPlayerWebViewLifecycle());
   const mountedRef = useRef(true);
   const [reloadGeneration, setReloadGeneration] = useState(0);
-  useEffect(() => registerMobileMessageWebView('media'), []);
+  const renderer = useWebViewLifetime(source, reloadGeneration);
+  const [terminated, setTerminated] = useState(false);
+  const renderProcessRetried = useRef(false);
+  useLayoutEffect(() => {
+    renderProcessRetried.current = false;
+    setTerminated(false);
+  }, [kind, url]);
+  useEffect(() => terminated ? undefined : registerMobileMessageWebView('media'), [terminated]);
   const lastLoggedStateRef = useRef<string | null>(null);
   const loggedAudioProgress = useRef(false);
   const loadStartedAtRef = useRef(Date.now());
@@ -91,19 +98,18 @@ export function RemoteMediaPlayerWebView({
     webViewRef.current?.stopLoading();
   }, [pausePlayback]);
 
-  // Swipe previews keep adjacent pages mounted, so pause explicitly when the page is hidden.
   useEffect(() => {
     if (lifecycleRef.current.onVisibilityChange(visible)) pausePlayback();
   }, [pausePlayback, visible]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => {
-      if (state !== 'active') {
+      if (state === 'background') {
         lifecycleRef.current.onBackground();
         stopPlaybackAndLoading();
         return;
       }
-      if (lifecycleRef.current.consumeReloadOnActive()) {
+      if (state === 'active' && lifecycleRef.current.consumeReloadOnActive()) {
         setReloadGeneration(generation => generation + 1);
       }
     });
@@ -149,7 +155,7 @@ export function RemoteMediaPlayerWebView({
 
   return (
     <View style={style} testID={testID}>
-      <WebView
+      {!terminated && <WebView
         key={reloadGeneration}
         ref={webViewRef}
         allowsInlineMediaPlayback
@@ -157,35 +163,45 @@ export function RemoteMediaPlayerWebView({
         javaScriptEnabled
         mediaPlaybackRequiresUserAction={false}
         onLoadEnd={() => {
+          if (!renderer.isCurrent()) return;
           lifecycleRef.current.onLoadEnd();
-          // A cached audio source can fire its ready events before the native bridge sees them.
           if (externalAudioControls) webViewRef.current?.postMessage(buildMediaPlayerWebViewCommand('status'));
         }}
         onLoadStart={() => {
+          if (!renderer.isCurrent()) return;
           lifecycleRef.current.onLoadStart();
           if (externalAudioControls) onStatusChange?.({ type: 'xdt-media-player/status', state: 'waiting', paused: true });
         }}
         onError={(event) => {
+          if (!renderer.isCurrent()) return;
           logPlayerFailure('media player load error', {
             code: event.nativeEvent.code, domain: event.nativeEvent.domain,
             description: sanitizeDiagnosticText(String(event.nativeEvent.description ?? '')),
           });
-          if (kind === 'audio') onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
+          onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
         }}
         onContentProcessDidTerminate={() => {
-          logPlayerFailure('media player process terminated', {});
-          if (externalAudioControls) onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
-        }}
-        onRenderProcessGone={externalAudioControls ? () => {
+          if (!renderer.finish()) return;
           logPlayerFailure('media player process terminated', {});
           onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
-        } : undefined}
-        onMessage={handleMessage}
+        }}
+        onRenderProcessGone={() => {
+          if (!renderer.finish()) return;
+          logPlayerFailure('media player process terminated', {});
+          if (kind === 'video' && !renderProcessRetried.current) {
+            renderProcessRetried.current = true;
+            setReloadGeneration(generation => generation + 1);
+            return;
+          }
+          setTerminated(true);
+          onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
+        }}
+        onMessage={event => { if (renderer.isCurrent()) handleMessage(event); }}
         originWhitelist={['*']}
         scrollEnabled={false}
         source={source}
         style={{ backgroundColor: 'transparent', flex: 1 }}
-      />
+      />}
     </View>
   );
 }

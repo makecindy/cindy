@@ -1,8 +1,3 @@
-/**
- * 「识别我的声音」设置的落盘契约:开关是普通布尔值;灵敏度只记录用户 override,
- * 不把默认档位固化进用户配置(docs/dev-rules/configuration-and-overrides.md §2)。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -46,7 +41,6 @@ function readPersistedSettings(): Record<string, unknown> {
   return JSON.parse(fs.readFileSync(dataFilePath(), 'utf-8')).settings;
 }
 
-/** 两个 store 都按 ownerId 缓存内存状态,每个用例都要从磁盘重新读。 */
 function resetStoreCaches(): void {
   (voiceDictionarySyncStore as unknown as { data: unknown; dataOwnerId: unknown }).data = null;
   (voiceDictionarySyncStore as unknown as { data: unknown; dataOwnerId: unknown }).dataOwnerId = null;

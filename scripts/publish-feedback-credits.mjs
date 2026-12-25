@@ -1,4 +1,3 @@
-// Runs on the trusted main checkout. Release trees supply data only.
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { collect, git, replyDestination, wall } from './feedback-credits.mjs';
@@ -73,7 +72,6 @@ export async function publish(rows, { receipts, save }, env, send = fetch) {
       problems.push('#' + key + ': missing credentials for ' + replyDestination(row.replyTo).service);
       continue;
     }
-    // Claim durably before POST. A timeout or crash after acceptance must not send twice.
     receipts[key] = { status: 'sending' };
     persist();
     try {

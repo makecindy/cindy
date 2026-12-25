@@ -1,4 +1,3 @@
-/** Shared remote-stream rules. Stores, notifications and clocks belong to adapters. */
 type RecordValue = Record<string, unknown>;
 const record = (value: unknown): RecordValue | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : undefined;
@@ -21,7 +20,6 @@ export function readRemoteTextSnapshot(event: unknown): { text: string; createdA
     truncated: value.__deviceLinkTruncated === true || data.__deviceLinkTruncated === true };
 }
 
-/** A repair replaces the prefix; it cannot overwrite a durable row or use a truncated prefix. */
 export function reconcileRemoteText(current: string, incoming: string, options: {
   snapshot: boolean; durable: boolean; truncated?: boolean;
 }): string {
@@ -35,7 +33,6 @@ export function consumeRemoteSessionSync(payload: unknown, adapter: {
 }): void {
   const value = record(payload);
   if (!value || typeof value.sessionId !== 'string' || !value.sessionId) return;
-  // Keep this order: older local batches flush before the snapshot, then history reconciles.
   const snapshot = readRemoteTextSnapshot(value.event);
   if (snapshot && !snapshot.truncated && typeof value.persistId === 'string' && value.persistId.trim()) {
     adapter.applyEvent(value);

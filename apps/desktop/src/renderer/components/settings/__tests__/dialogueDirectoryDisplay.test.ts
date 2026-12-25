@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { dialogueDirectoryDisplayParts } from '../dialogueDirectoryDisplay';
 
 describe('chat workspace path summary across platforms', () => {
-  // These are inputs for the explicitly named target platform, not host filesystem paths.
   it.each([
     ['win32', 'C:\\Users\\me\\AppData\\Roaming\\Cindy\\owners\\49011892028b05fbb1ef\\dialogues', ['Cindy', 'dialogues']],
     ['win32', 'D:/My Files/dialogues/49011892028b05fbb1ef', ['My Files', 'dialogues']],

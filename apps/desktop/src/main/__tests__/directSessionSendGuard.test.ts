@@ -152,7 +152,7 @@ describe('direct Session.send guard', () => {
     const violations = findDirectSendViolations(program);
 
     expect(violations).toEqual([]);
-  }, 15_000);
+  }, 45_000);
 });
 
 function findDirectSendViolations(program: ts.Program): SendViolation[] {
@@ -407,15 +407,8 @@ function createProgramWithSources(
   const options: ts.CompilerOptions = {
     noEmit: true,
     skipLibCheck: true,
-    // Only ES globals (not auto-discovered @types or DOM) participate in the
-    // fixture-backed receiver types. Keep Promise/Map inference without loading
-    // unrelated ambient packages for every runtime file in this guard.
     types: [],
     lib: ['lib.es2022.d.ts'],
-    // 这个 guard 只扫描直接忽略 Session.send outcome 的语法形态。
-    // strict=false + noResolve=true 是为了把全量并发下的 TS Program 限在
-    // 最小虚拟文件图；如果后续扩展到依赖严格空值传播的判断，必须先补
-    // 对应 fixture，确认宽松配置仍能抓到违规。
     strict: false,
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext,
@@ -423,8 +416,6 @@ function createProgramWithSources(
     noResolve: true,
   };
   const defaultHost = ts.createCompilerHost(options, true);
-  // This guard needs receiver type information, not JSDoc diagnostics. Let
-  // TypeScript skip comment ASTs while preserving type info and every root.
   defaultHost.jsDocParsingMode = ts.JSDocParsingMode.ParseForTypeInfo;
   const originalFileExists = defaultHost.fileExists.bind(defaultHost);
   const originalReadFile = defaultHost.readFile.bind(defaultHost);
@@ -441,8 +432,6 @@ function createProgramWithSources(
   };
 
   return ts.createProgram({
-    // 这个 guard 只需要当前 root 文件里的 AST 与 maker-core Session 类型；
-    // 不解析 desktop tsconfig 依赖图，避免 full vitest 并发下的 TS Program 超时。
     rootNames: [
       makerCoreSessionFixturePath,
       ambientModulesFixturePath,

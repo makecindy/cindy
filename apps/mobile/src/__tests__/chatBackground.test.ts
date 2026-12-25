@@ -1,4 +1,3 @@
-// Unit: automatic fallback and persisted explicit opt-out were missing from the old switch.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({ stored: null as string | null, paused: false, region: 'global', country: 'US', timeZone: 'America/New_York' }));
 const native = vi.hoisted(() => ({ stop: vi.fn(), resume: vi.fn(async () => { state.paused = false; }), isPaused: vi.fn(async () => state.paused) }));
@@ -29,7 +28,6 @@ describe('automatic Android notification delivery', () => {
     expect(await readChatBackgroundEnabled()).toBe(true);
     sdk.getDevicePushTokenAsync.mockResolvedValue({ type: 'android', data: 'token' });
     await notifications.getDevicePushTokenAsync();
-    // A token alone is insufficient; only successful server registration changes the hint.
     expect(readAndroidPushAvailability()).toBe('unknown');
     setAndroidPushAvailability('available');
     expect(await readChatBackgroundEnabled()).toBe(false);
@@ -67,5 +65,19 @@ describe('automatic Android notification delivery', () => {
     sdk.getDevicePushTokenAsync.mockResolvedValueOnce({ type: 'android', data: 'new-token' });
     await notifications.getDevicePushTokenAsync();
     expect(readAndroidPushAvailability()).toBe('unavailable');
+  });
+  it('serializes overlapping chat background writes and waits for them before reading', async () => {
+    let releaseFirstStop!: () => void;
+    native.stop.mockImplementationOnce(() => new Promise<void>(resolve => { releaseFirstStop = resolve; }));
+    const first = writeChatBackgroundMode('off');
+    const second = writeChatBackgroundMode('on');
+    const pendingRead = readChatBackgroundMode();
+    await vi.waitFor(() => {
+      expect(releaseFirstStop).toBeTypeOf('function');
+    });
+    releaseFirstStop();
+    await Promise.all([first, second]);
+    expect(state.stored).toBe('1');
+    expect(await pendingRead).toBe('on');
   });
 });

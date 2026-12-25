@@ -10,8 +10,6 @@ import { taskTagsPageTitle, useTaskTagsNativePage } from './taskTagsNativePage';
 import { SheetModal } from './SheetModal';
 import type { RemoteSession } from './types';
 
-// Present only after the previous sheet has fully dismissed. In particular, do
-// not forward the parent's onClosed while temporarily handing off to tags.
 export function useTaskTagsSheet(visible: boolean, onClosed?: () => void) {
   const [phase, setPhase] = useState<'idle' | 'opening' | 'open' | 'closing'>('idle');
   useEffect(() => {
@@ -72,8 +70,6 @@ export function TaskTagsSheet({
       <ComposerSheet
         visible={visible}
         title={taskTagsPageTitle(page, t)}
-        // This sheet opens from task details, so the list's back arrow closes it and lets
-        // the parent reopen; the editor pages step back within the sheet.
         onBack={page === 'list' ? onClose : tagPage.back}
         backDisabled={page === 'list' ? false : tagPage.backDisabled}
         backLabel={t('taskTags.back')}

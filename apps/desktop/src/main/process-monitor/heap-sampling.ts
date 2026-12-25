@@ -1,22 +1,7 @@
-/**
- * process-monitor/heap-sampling —— 主进程堆采样诊断(只在开发版、显式开启时运行)。
- *
- * 为什么需要它:`memory-usage` 只能说明主进程在涨,说不出涨的是谁。完整堆快照在 GB 级
- * 主进程上会冻结一两分钟、再吃掉同等内存,不能在用户正在用的实例上拍。V8 的采样式堆分析
- * (`HeapProfiler.startSampling`)开销小、可以常驻几小时,`getSamplingProfile` 只含仍存活
- * 的采样对象,按分配调用栈聚合——持续变大的分配位置就是泄漏点。
- *
- * 开启:开发版日志目录(`apps/desktop/logs/`)的 `log-config.json` 写
- * `"mainHeapSampling": true`,重启生效。每个周期把原始 profile 写进 `<logs>/heap-sampling/`
- * (`.heapprofile` 可在 Chrome DevTools 的 Memory 面板载入),并写一份按大小排序的摘要。
- * 文件只留本机:调用栈里有本机代码路径,`heap-sampling` 不在日志上报白名单里。
- */
-
 import fs from 'node:fs';
 import { Session } from 'node:inspector';
 import path from 'node:path';
 
-/** HeapProfiler.SamplingHeapProfile 里本模块用到的子集。 */
 export interface SamplingHeapProfileNode {
   callFrame: { functionName: string; url: string; lineNumber: number; columnNumber: number };
   selfSize: number;
@@ -34,9 +19,7 @@ export interface HeapSiteTotal {
 
 export interface HeapProfileSummary {
   totalBytes: number;
-  /** 按分配发生的那一帧聚合。 */
   byAllocationFrame: HeapSiteTotal[];
-  /** 归到调用栈上最近的一帧应用代码:叶子常是 JSON.parse / Array.push 这类通用帧。 */
   byAppFrame: HeapSiteTotal[];
 }
 
@@ -58,7 +41,6 @@ function top(totals: Map<string, number>, n: number): HeapSiteTotal[] {
     .slice(0, n);
 }
 
-/** 主进程打包产物里的帧算应用代码;node_modules 外置依赖与 V8/Node 内部帧不算。 */
 export function isMainBundleFrame(url: string): boolean {
   return url.includes('/.vite/build/') && !url.includes('/node_modules/');
 }
@@ -99,7 +81,6 @@ export function formatHeapProfileSummary(summary: HeapProfileSummary): string {
   );
 }
 
-/** 读开发版日志目录 `log-config.json` 的 `mainHeapSampling` 开关;缺失或损坏视为关闭。 */
 export function readMainHeapSamplingFlag(logDir: string): boolean {
   try {
     const raw = fs.readFileSync(path.join(logDir, 'log-config.json'), 'utf-8');
@@ -137,7 +118,6 @@ async function pruneOldProfiles(dir: string, keep: number): Promise<void> {
   }
 }
 
-/** 开始采样并按周期落盘;返回停止函数。 */
 export function startMainHeapSampling(options: MainHeapSamplingOptions): () => void {
   const session = new Session();
   let stopped = false;

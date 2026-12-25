@@ -1,17 +1,9 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果:`RoutedDeviceLinkClient` —— Desktop 与 Mobile 唯一的连接入口,断言每帧实际写进哪条
- *   socket、host 收到哪些帧、两条连接断开时对方的状态。
- * - Bug/规则依据:docs/self-hosted-relay-plan.md §7(跨账号帧走官方中转、同账号帧不能借这条连接绕过自建中转)、
- *   docs/dev-rules/remote-and-mobile-adaptation.md 故障半径三问。
- * - 现有覆盖缺口:新增路由层;client.test.ts 只覆盖单连接。
- * - 最小失败输入:见各用例(官方线路误开第二条连接、同账号 invoke 进入业务层、中转移除设备连带停掉官方连接)。
- * - tier:unit,fake WebSocket,无真实等待。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DeviceLinkClientOptions, WsLike } from '../client.js';
+import { DeviceLinkClient, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, type DeviceLinkClientOptions, type WsLike } from '../client.js';
 import { RoutedDeviceLinkClient } from '../routedClient.js';
-import { PROTOCOL_VERSION, SHARED_TASK_RELAY_CAPABILITY, sharedTaskHostPeer, type Envelope } from '../protocol.js';
+import { PROTOCOL_VERSION, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, providerShareGuestPeer, sharedTaskHostPeer, type Envelope } from '../protocol.js';
+import { RELAY_AUTH_CHANNEL } from '../selfHostedRelayAuth.js';
+import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES } from '../transport.js';
 
 type Handler = (...args: unknown[]) => void;
 
@@ -83,11 +75,22 @@ async function onlineSelfHosted() {
 describe('RoutedDeviceLinkClient', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
-  // PR #9937: Host history bases subscribe to the routed facade, not its inner
-  // clients. Existing routing tests did not observe inbound release events.
-  // Minimal regression: kick an old controller on the compatibility connection.
-  // Unit, fake sockets; also cover primary, cross-account, late resource pins,
-  // timeout retention and observer disposal without touching another peer.
+  it('observes hold expiry for both active relay connections even when the observer fails', async () => {
+    const h = await onlineSelfHosted();
+    const onHoldExpired = vi.fn(() => { throw new Error('diagnostics unavailable'); });
+    try {
+      const connected = h.sockets.length;
+      h.client.suspendConnectionsForSystemSleep('system-suspend', onHoldExpired);
+      await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS - 1);
+      expect(onHoldExpired).not.toHaveBeenCalled();
+      expect(h.sockets.length).toBe(connected);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onHoldExpired).toHaveBeenCalledTimes(2);
+      expect(h.sockets.length).toBe(connected + 2);
+    } finally {
+      h.client.stop();
+    }
+  });
   it('forwards inbound releases from every connection and disposes late subscriptions', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -117,9 +120,6 @@ describe('RoutedDeviceLinkClient', () => {
     expect(released).toEqual(peers);
     retire(); client.stop();
   });
-  // Official V2 must not open two V1 sockets with the same physical identity:
-  // they would continuously evict each other. Existing tests use distinct origins.
-  // Unit, fake socket; observable routing includes old and new scoped resources.
   it('shares the official compatibility socket between legacy devices and old scoped resources', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({ getWsUrl: () => url, getToken: async () => 'unit-token',
@@ -129,7 +129,7 @@ describe('RoutedDeviceLinkClient', () => {
       options: options(OFFICIAL) }, { active: () => true, useForPeer: () => true, options: options(OFFICIAL) });
     client.start(); await vi.advanceTimersByTimeAsync(1);
     expect(sockets.filter(s => s.url === OFFICIAL)).toHaveLength(1);
-    for (const socket of sockets) socket.ack([SHARED_TASK_RELAY_CAPABILITY]);
+    for (const socket of sockets) socket.ack([SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY]);
     await vi.advanceTimersByTimeAsync(1);
     const compatibility = client.connectionFor(SHARED_PEER);
     expect(client.connectionFor('old-device')).toBe(compatibility);
@@ -137,12 +137,26 @@ describe('RoutedDeviceLinkClient', () => {
     client.registerScopedConnection({ kind: 'shared-task', resourceId: 'new-task' }, 'primary');
     expect(client.connectionFor(sharedTaskHostPeer('new-task', 'host-device'))).toBe(client);
     expect(client.connectionFor(SHARED_PEER)).toBe(compatibility);
+    const mistaken = { kind: 'provider-share' as const, resourceId: 'legacy-v1' };
+    const guestPeer = providerShareGuestPeer('legacy-v1', 'm1', 'guest');
+    const received: Envelope[] = [];
+    client.onFrame(frame => received.push(frame));
+    client.registerScopedConnection(mistaken, 'primary');
+    expect(client.connectionFor(guestPeer)).toBe(client);
+    const officialWs = sockets.find(s => s.url === OFFICIAL)!;
+    const inbound = {
+      v: PROTOCOL_VERSION, kind: 'push' as const, src: 'guest', dst: 'dev-self',
+      providerShare: { shareId: 'legacy-v1', source: { role: 'guest' as const, memberId: 'm1' }, target: { role: 'host' as const } },
+      payload: { channel: 'provider-share:test', payload: 'v1' },
+    };
+    officialWs.push(inbound);
+    expect(received).toHaveLength(0);
+    client.releaseScopedConnectionPin(mistaken);
+    expect(client.connectionFor(guestPeer)).toBe(compatibility);
+    officialWs.push(inbound);
+    expect(received).toHaveLength(1);
     client.stop();
   });
-  // V2 self-hosted parity: a resource pin overrides the official V1 route.
-  // Existing tests only know static account-wide routes. Minimal failure: two
-  // tasks with separate relays, registered after observers/start; a retired pin
-  // must fail closed. Unit tier, fake sockets, no real waits.
   it('pins scoped resources independently, joins late events and never falls back after retirement', async () => {
     const h = await onlineSelfHosted();
     const received: Envelope[] = [];
@@ -174,11 +188,10 @@ describe('RoutedDeviceLinkClient', () => {
     expect(received.filter(frame => frame.kind === 'push')).toHaveLength(1);
     h.socketTo(RELAY).close(4410); h.socketTo(OFFICIAL).close(4410); await h.tick();
     expect(h.client.getStatus()).toBe('stopped');
-    expect(h.client.hasOnlineConnection()).toBe(true); // Private task B still supports foreground recovery.
+    expect(h.client.hasOnlineConnection()).toBe(true);
     retireB(); expect(h.client.hasOnlineConnection()).toBe(false);
     h.client.stop();
   });
-  // A directory outage is not permission to send business data in cleartext; only an authenticated peer handshake can select V1.
   it.each([false, true])('probes only the link handshake and chooses the peer\'s confirmed transport (V2=%s)', async (newer) => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -211,8 +224,59 @@ describe('RoutedDeviceLinkClient', () => {
     expect(legacy.sent.some((f) => f.kind === 'invoke')).toBe(!newer);
     client.stop();
   });
-  // 2026-11-17: a peer probed during its restart attests the newer transport before it is reachable there; the host opens the link
-  // on its own channel to that peer (Agent-Net sessions) instead of queueing a link-open frame on the main connection.
+  it.each(['inbound', 'outbound'])('renegotiates an unsigned %s V2 hint after the peer returns to Device Link', async (direction) => {
+    const sockets: FakeWs[] = [];
+    const options = (url: string): DeviceLinkClientOptions => ({
+      getWsUrl: () => url, getToken: async () => 'unit-token',
+      getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: (address, headers) => { const socket = new FakeWs(address, headers); sockets.push(socket); return socket; },
+    });
+    const peer = 'never-enrolled';
+    let directoryReady = direction === 'outbound';
+    const client = new RoutedDeviceLinkClient(options(RELAY), undefined, {
+      active: () => true, useForPeer: id => directoryReady && id === peer, probeForPeer: () => false,
+      primaryCapability: 'agent-net-node-v2', options: options(OFFICIAL),
+      openOnPrimary: async () => { throw new Error('session unavailable'); },
+    });
+    client.onFrame(frame => {
+      if (frame.kind === 'link-open' && frame.src && frame.id) client.sendLinkAccept(frame.src, frame.id, { appVersion: '1', allowlistHash: 'unit' });
+    });
+    client.start();
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const legacy = sockets.find(socket => socket.url === OFFICIAL)!;
+      for (const socket of sockets) socket.ack();
+      if (direction === 'outbound') {
+        const first = expect(client.openLink(peer, {})).rejects.toThrow('session unavailable');
+        await vi.advanceTimersByTimeAsync(1);
+        const initial = legacy.sent.find(frame => frame.kind === 'link-open')!;
+        legacy.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: initial.id, src: peer,
+          payload: { appVersion: '1', allowlistHash: 'unit', capabilities: ['agent-net-node-v2'] } });
+        await first;
+      } else {
+        legacy.push({ v: PROTOCOL_VERSION, kind: 'link-open', id: 'incoming', src: peer,
+          payload: { controllerName: 'peer', protocolVersion: PROTOCOL_VERSION, appVersion: '1', capabilities: ['agent-net-node-v2'] } });
+        expect(legacy.sent.some(frame => frame.kind === 'link-accept' && frame.id === 'incoming')).toBe(true);
+        directoryReady = true;
+      }
+      const probeCount = legacy.sent.filter(frame => frame.kind === 'link-open').length;
+      const restored = client.openLink(peer, {});
+      void restored.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(1);
+      const probes = legacy.sent.filter(frame => frame.kind === 'link-open');
+      expect(probes).toHaveLength(probeCount + 1);
+      legacy.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: probes[probeCount].id, src: peer,
+        payload: { appVersion: '1', allowlistHash: 'unit' } });
+      await restored;
+      const read = client.invoke(peer, { channel: 'local-db:sessions:list', args: [] });
+      await vi.advanceTimersByTimeAsync(1);
+      const invokes = sockets.flatMap(socket => socket.sent.filter(frame => frame.kind === 'invoke'));
+      expect(invokes).toHaveLength(1);
+      expect(legacy.sent).toContain(invokes[0]);
+      legacy.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', src: peer, id: invokes[0].id, payload: { ok: true, result: ['session'] } });
+      await expect(read).resolves.toMatchObject({ ok: true, result: ['session'] });
+    } finally { client.stop(); }
+  });
   it('lets the host re-open a peer that prefers the main connection on its own channel, or fall back to the main connection', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -253,8 +317,6 @@ describe('RoutedDeviceLinkClient', () => {
     expect(seen).toEqual(['restarting-peer', 'other-peer']);
     client.stop();
   });
-  // 2026-11-17 audit: presence arriving on the compatibility socket never reached the host, so phones without the newer
-  // transport and older Desktops no longer updated online/allow-control live while it was on.
   it('marks a legacy-only phone offline when its connection drops and leaves primary presence alone', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -275,7 +337,6 @@ describe('RoutedDeviceLinkClient', () => {
     const presence = (socket: FakeWs, deviceId: string, online: boolean, busy = false) => socket.push({ v: PROTOCOL_VERSION,
       kind: 'presence-changed', payload: { deviceId, online, busy, deviceName: deviceId, platform: 'test', appVersion: '1', lastSeenAt: 1,
         remoteControlEnabled: true } });
-    // A phone only the compatibility socket knows.
     presence(legacy, 'phone', true);
     presence(primary, 'desktop', true, true);
     presence(legacy, 'desktop', false);
@@ -283,7 +344,6 @@ describe('RoutedDeviceLinkClient', () => {
     legacy.close(1006); await vi.advanceTimersByTimeAsync(1);
     expect(seen).toEqual(['phone:true:false', 'desktop:true:true', 'phone:false:false']);
     client.stop();
-    // Compatibility connection not running (the newer transport off): exactly the main connection's presence.
     compatibility = false; sockets.length = 0; seen.length = 0;
     client.start(); await vi.advanceTimersByTimeAsync(1);
     const mainOnly = sockets.find((s) => s.url === 'ws://v2-node')!;
@@ -293,8 +353,6 @@ describe('RoutedDeviceLinkClient', () => {
     expect(seen).toEqual(['desktop:false:false', 'desktop:true:true']);
     client.stop();
   });
-  // 2026-11-20 真机：手机换网时连 Agent-Net 主连接一起重建，所有会话被关掉、从头再连，约 12 秒才恢复（Device Link 1.8 秒）。
-  // 失效后果：keepPrimary 不生效时主连接被换掉（第二条 v2 socket）；兼容连接不重建时它停在已失效的线路上。
   it.each([true, false])('restarts the compatibility connection after a network change and the main one only without keepPrimary (%s)', async (keepPrimary) => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -315,7 +373,6 @@ describe('RoutedDeviceLinkClient', () => {
     expect(client.getStatus()).toBe(keepPrimary ? 'online' : 'connecting');
     client.stop();
   });
-  // 2026-11-17：Node Host 没有单独的跨账号连接，兼容连接的 401 没人听，令牌一直不刷新、手机一直连不上它，状态里也看不到原因。
   it('reports a problem of the compatibility connection on its own, and leaves the main connection clear', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -364,13 +421,6 @@ describe('RoutedDeviceLinkClient', () => {
     client.stop();
   });
 
-  // 2026-11-17: a Desktop slept overnight; after wake a peer carried by the
-  // compatibility connection stayed "offline" in the UI for 40+ minutes while its
-  // invokes succeeded. Only the primary's presence reached the host, so the
-  // compatibility relay's real online presence for that peer was dropped and the
-  // host had to rely on a directory REST read that failed at wake. Presence must
-  // come from the connection that actually carries the peer; the primary's view of
-  // such a peer is not authoritative, and peers on the primary are unaffected.
   it('reports each peer\'s presence from the connection that carries it', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -390,10 +440,10 @@ describe('RoutedDeviceLinkClient', () => {
       kind: 'presence-changed', payload: { deviceId, deviceName: deviceId, online, remoteControlEnabled: online,
         platform: 'darwin', appVersion: '1', busy: false, lastSeenAt: 1 } });
 
-    presence(primary, 'old-device', false); // the primary has no route to it: not authoritative
+    presence(primary, 'old-device', false);
     presence(legacy, 'old-device', true);
     presence(primary, 'new-device', true);
-    presence(legacy, 'new-device', false); // carried by the primary: the compatibility view is ignored
+    presence(legacy, 'new-device', false);
     expect(seen).toEqual(['old-device:true', 'new-device:true']);
 
     off();
@@ -402,10 +452,6 @@ describe('RoutedDeviceLinkClient', () => {
     client.stop();
   });
 
-  // PR #11052 review: the compatibility relay can report a peer online before the
-  // route to it is known (the Agent-Net roster arrives later). That presence must be
-  // handed over once the route is decided, and again after the primary reconnects,
-  // because the host clears its presence view on every primary disconnect.
   it('hands over presence that arrived before the peer\'s route was known', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -469,8 +515,6 @@ describe('RoutedDeviceLinkClient', () => {
     h.client.stop();
   });
 
-  // New read channel must negotiate support, stay on the selected self-hosted route,
-  // and return the host result without exposing it to the official connection.
   it('negotiates GitHub reads and completes them on the self-hosted relay', async () => {
     const h = await onlineSelfHosted();
     const peer = 'same-account-device';
@@ -483,7 +527,6 @@ describe('RoutedDeviceLinkClient', () => {
     socket.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: request.id, src: peer,
       payload: { appVersion: '1', allowlistHash: 'hash', capabilities: ['github-read-v1'] } });
     await opening;
-    // 远程连接拓扑:路由客户端的快照经基类读自建中转那条连接;这里的对端没声明可靠传输,是 legacy 链路,不算拓扑里的链路。
     expect(h.client.getPeerLinkSnapshots()).toEqual([]);
     expect(h.client.getRelayRttMs()).toBeNull();
     const result = h.client.invoke(peer, payload);
@@ -494,6 +537,41 @@ describe('RoutedDeviceLinkClient', () => {
       payload: { ok: true, result: { head_sha: 'current', source_device: peer } } });
     expect(await result).toMatchObject({ ok: true, result: { head_sha: 'current' } });
     expect(h.socketTo(OFFICIAL).sent.some(frame => frame.kind === 'invoke')).toBe(false);
+    h.client.stop();
+  });
+
+  it('forwards Orca member writes to peers that omit orca-member-write-v1 from link-accept capabilities', async () => {
+    const h = await onlineSelfHosted();
+    const peer = 'same-account-device';
+    const socket = h.socketTo(RELAY);
+    const opening = h.client.openLink(peer, { controllerName: 'Test', protocolVersion: 1, appVersion: '1' });
+    await h.tick();
+    const request = socket.sent.filter(frame => frame.kind === 'link-open').at(-1)!;
+    socket.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: request.id, src: peer,
+      payload: { appVersion: '0.1.173', allowlistHash: 'hash', capabilities: ['history-view-v1', 'github-read-v1'] } });
+    await opening;
+
+    const memberWrites = [
+      { channel: 'maker:worker:switch-focus', args: [{ leadSessionId: 'lead-1', workerIdOrLabel: 'w-1' }] },
+      { channel: 'maker:worker:update', args: [{ leadSessionId: 'lead-1', workerId: 'w-1', label: 'review' }] },
+      { channel: 'maker:mark-orca-role', args: ['s-1', 'worker'] },
+    ];
+    for (const payload of memberWrites) {
+      const pending = h.client.invoke(peer, payload);
+      await h.tick();
+      const invoke = socket.sent.filter(frame => frame.kind === 'invoke').at(-1)!;
+      expect(invoke.payload).toMatchObject(payload);
+      socket.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', id: invoke.id, src: peer,
+        payload: { ok: true, result: { ok: true, channel: payload.channel } } });
+      expect(await pending).toMatchObject({ ok: true, result: { ok: true, channel: payload.channel } });
+    }
+
+    const rejected = h.client.invoke(peer, { channel: 'maker:worker:update', args: [{ leadSessionId: 'lead-1', workerId: 'w-1', label: 'old' }] });
+    await h.tick();
+    const rejectedInvoke = socket.sent.filter(frame => frame.kind === 'invoke').at(-1)!;
+    socket.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', id: rejectedInvoke.id, src: peer,
+      payload: { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: "channel 'maker:worker:update' not allowed remotely" } } });
+    expect(await rejected).toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
     h.client.stop();
   });
 
@@ -579,5 +657,959 @@ describe('RoutedDeviceLinkClient', () => {
     expect(presence(h.socketTo(OFFICIAL))).toMatchObject({ remoteControlEnabled: false });
     expect(presence(h.socketTo(RELAY))).toMatchObject({ remoteControlEnabled: false });
     h.client.stop();
+  });
+
+  it('connectAllNow after stop starts the legacy connection once without a duplicate connectNow race', async () => {
+    const sockets: FakeWs[] = [];
+    const common: Pick<DeviceLinkClientOptions, 'getHello' | 'createWebSocket'> = {
+      getHello: () => ({ capabilities: [], deviceName: 'phone', platform: 'ios', appVersion: '1', remoteControlEnabled: false, busy: false }),
+      createWebSocket: (url, headers) => {
+        const socket = new FakeWs(url, headers as Record<string, string>);
+        sockets.push(socket);
+        return socket;
+      },
+    };
+    const legacyConnectCalls: string[] = [];
+    const client = new RoutedDeviceLinkClient(
+      { ...common, getWsUrl: () => 'ws://agent-net', getToken: async () => 't' },
+      undefined,
+      {
+        active: () => true,
+        options: {
+          ...common,
+          getWsUrl: () => 'ws://legacy',
+          getToken: async () => 't',
+          logger: {
+            debug: (message) => { if (typeof message === 'string' && message.includes('connecting')) legacyConnectCalls.push(message); },
+            info: (message) => { if (typeof message === 'string' && message.includes('connecting')) legacyConnectCalls.push(message); },
+            warn: () => {},
+            error: () => {},
+          },
+        },
+        useForPeer: () => false,
+      },
+    );
+    client.start();
+    await vi.advanceTimersByTimeAsync(1);
+    client.stop();
+    const before = sockets.length;
+    legacyConnectCalls.length = 0;
+
+    client.connectAllNow('appstate-active');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sockets.slice(before).filter((socket) => socket.url === 'ws://legacy')).toHaveLength(1);
+    expect(legacyConnectCalls).toHaveLength(1);
+    client.stop();
+  });
+
+  it('closes the probed legacy link immediately when prefersPrimary hands the peer off to primary', async () => {
+    const sockets: FakeWs[] = [];
+    const common: Pick<DeviceLinkClientOptions, 'getHello' | 'createWebSocket'> = {
+      getHello: () => ({ capabilities: ['agent-net-v2'], deviceName: 'phone', platform: 'ios', appVersion: '1', remoteControlEnabled: false, busy: false }),
+      createWebSocket: (url, headers) => {
+        const socket = new FakeWs(url, headers as Record<string, string>);
+        sockets.push(socket);
+        return socket;
+      },
+    };
+    const client = new RoutedDeviceLinkClient(
+      { ...common, getWsUrl: () => 'ws://agent-net', getToken: async () => 't' },
+      undefined,
+      {
+        active: () => true,
+        options: { ...common, getWsUrl: () => 'ws://legacy', getToken: async () => 't' },
+        useForPeer: () => false,
+        probeForPeer: () => true,
+        primaryCapability: 'agent-net-v2',
+      },
+    );
+    client.start();
+    await vi.advanceTimersByTimeAsync(1);
+    const primary = sockets.find((s) => s.url === 'ws://agent-net')!;
+    const legacy = sockets.find((s) => s.url === 'ws://legacy')!;
+    primary.ack();
+    legacy.ack();
+    await vi.advanceTimersByTimeAsync(1);
+
+    const opening = client.openLink('mac-1', { capabilities: ['agent-net-v2'] });
+    await vi.advanceTimersByTimeAsync(1);
+    const legacyOpen = legacy.sent.find((frame) => frame.kind === 'link-open' && frame.dst === 'mac-1')!;
+    expect(legacyOpen).toBeDefined();
+    legacy.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-accept',
+      id: legacyOpen.id,
+      src: 'mac-1',
+      dst: 'dev-self',
+      payload: { appVersion: '1', allowlistHash: 'unit', capabilities: ['agent-net-v2'] },
+    });
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(legacy.sent.some((frame) => frame.kind === 'link-close' && frame.dst === 'mac-1')).toBe(true);
+    const primaryOpen = primary.sent.find((frame) => frame.kind === 'link-open' && frame.dst === 'mac-1')!;
+    expect(primaryOpen).toBeDefined();
+    primary.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-accept',
+      id: primaryOpen.id,
+      src: 'mac-1',
+      dst: 'dev-self',
+      payload: { appVersion: '1', allowlistHash: 'unit', capabilities: ['agent-net-v2'] },
+    });
+    await expect(opening).resolves.toMatchObject({ capabilities: ['agent-net-v2'] });
+    client.stop();
+  });
+
+  it.each([
+    ['closes a V1 probe revoked at accept exactly once without business frames', true, 'none', 'none'],
+    ['closes a revoked V1 re-probe after the earlier legacy link was closed', true, 'closed-legacy', 'none'],
+    ['closes a revoked V1 re-probe after an earlier upgrade to primary', true, 'primary-upgrade', 'none'],
+    ['keeps a concurrent V1 link open and completes its current waiter when another waiter is revoked', true, 'none', 'pending'],
+    ['keeps an already-ready V1 link open when a revoked probe accept arrives later', true, 'none', 'ready'],
+    ['keeps an already-ready reliable V1 link open when a revoked probe accept arrives later', true, 'none', 'ready-reliable'],
+    ['keeps a half-open inbound V1 offer when a revoked probe accept arrives', true, 'none', 'inbound-offer'],
+    ['sends nothing for a revoked V1 accept that would stay on legacy', false, 'none', 'none'],
+  ] as const)('%s', async (_scenario, prefersPrimary, prior, concurrent) => {
+    const sockets: FakeWs[] = [];
+    const options = (url: string): DeviceLinkClientOptions => ({
+      getWsUrl: () => url,
+      getToken: async () => 'unit-test-token',
+      getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: (address, headers) => {
+        const socket = new FakeWs(address, headers);
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    const openOnPrimary = vi.fn(async (_peer, _payload, _timeout, primaryOpen) => primaryOpen());
+    const client = new RoutedDeviceLinkClient(options('ws://v2-node'), undefined, {
+      active: () => true,
+      useForPeer: () => false,
+      probeForPeer: () => true,
+      primaryCapability: 'agent-net-v2',
+      openOnPrimary,
+      options: options('ws://v1-relay'),
+    });
+    client.start();
+    await vi.advanceTimersByTimeAsync(1);
+    const primary = sockets.find((s) => s.url === 'ws://v2-node')!;
+    const legacy = sockets.find((s) => s.url === 'ws://v1-relay')!;
+    primary.ack();
+    legacy.ack();
+    await vi.advanceTimersByTimeAsync(1);
+    const opensOn = (socket: FakeWs) => socket.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'mac-1');
+    const accept = (socket: FakeWs, id: string | undefined, capabilities: string[], stream?: string) => socket.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-accept',
+      id,
+      src: 'mac-1',
+      dst: 'dev-self',
+      payload: { appVersion: '1', allowlistHash: 'unit', capabilities, ...(stream ? { transportStreamId: stream, transportBaseSeq: 1 } : {}) },
+    });
+
+    if (prior !== 'none') {
+      const earlier = client.openLink('mac-1', { capabilities: ['agent-net-v2'] });
+      await vi.advanceTimersByTimeAsync(1);
+      accept(legacy, opensOn(legacy).at(-1)!.id, prior === 'primary-upgrade' ? ['agent-net-v2'] : []);
+      await vi.advanceTimersByTimeAsync(1);
+      if (prior === 'primary-upgrade') accept(primary, opensOn(primary).at(-1)!.id, ['agent-net-v2']);
+      await earlier;
+      if (prior === 'closed-legacy') client.closeLink('mac-1', 'user');
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    const primaryCallsBefore = openOnPrimary.mock.calls.length;
+    const primaryOpensBefore = opensOn(primary).length;
+    const legacyOpensBefore = opensOn(legacy).length;
+
+    let authorized = true;
+    const opening = client.openLink('mac-1', { capabilities: ['agent-net-v2'] }, undefined, {
+      preSend: () => { if (!authorized) throw new Error('PLUGIN_REVOKED'); },
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(opensOn(legacy)).toHaveLength(legacyOpensBefore + 1);
+    const legacyOpen = opensOn(legacy).at(-1)!;
+
+    const concurrentOpening = concurrent === 'pending' || concurrent === 'ready' || concurrent === 'ready-reliable'
+      ? client.openLink('mac-1', { capabilities: [] })
+      : undefined;
+    if (concurrent === 'inbound-offer') {
+      legacy.push({ v: PROTOCOL_VERSION, kind: 'link-open', id: 'inbound-offer', src: 'mac-1', dst: 'dev-self',
+        payload: { controllerName: 'mac', protocolVersion: PROTOCOL_VERSION, appVersion: '1', capabilities: [] } });
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    const acceptConcurrent = async () => {
+      const concurrentOpen = opensOn(legacy).at(-1)!;
+      expect(concurrentOpen.id).not.toBe(legacyOpen.id);
+      const reliable = concurrent === 'ready-reliable';
+      const capabilities = reliable ? [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT] : [];
+      accept(legacy, concurrentOpen.id, capabilities, reliable ? 'mac-stream' : undefined);
+      await expect(concurrentOpening).resolves.toMatchObject({ capabilities });
+      if (reliable) expect(client.isLinkReady('mac-1')).toBe(true);
+    };
+    if (concurrent === 'ready' || concurrent === 'ready-reliable') await acceptConcurrent();
+
+    authorized = false;
+    const legacySentBefore = legacy.sent.length;
+    const primarySentBefore = primary.sent.length;
+    accept(legacy, legacyOpen.id, prefersPrimary ? ['agent-net-v2'] : []);
+    await expect(opening).rejects.toThrow('PLUGIN_REVOKED');
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(legacy.sent.slice(legacySentBefore).map(({ kind, dst }) => ({ kind, dst })))
+      .toEqual(prefersPrimary && concurrent === 'none' ? [{ kind: 'link-close', dst: 'mac-1' }] : []);
+    expect(primary.sent.slice(primarySentBefore)).toEqual([]);
+    if (concurrent === 'pending') await acceptConcurrent();
+    if (concurrentOpening) {
+      expect(legacy.sent.filter((frame) => frame.kind === 'link-close')).toEqual([]);
+      expect(client.connectionFor('mac-1')).toBe(client.legacyConnection());
+    }
+    expect(openOnPrimary).toHaveBeenCalledTimes(primaryCallsBefore);
+    expect(opensOn(primary)).toHaveLength(primaryOpensBefore);
+    client.stop();
+  });
+
+  it.each([true, false])(
+    'rechecks openLink preSend when draining the relay peerChallenge auth queue (revoked=%s)',
+    async (revoked) => {
+      const sockets: FakeWs[] = [];
+      let ready = false;
+      const session = {};
+      const client = new DeviceLinkClient({
+        getWsUrl: () => 'ws://self-hosted-relay',
+        getToken: async () => 'unit-test-token',
+        getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: (address, headers) => {
+          const socket = new FakeWs(address, headers);
+          sockets.push(socket);
+          return socket;
+        },
+        frameAuth: () => ({
+          sign: () => ({ signature: 'unit' }),
+          verify: () => true,
+          peerChallenge: { session, state: () => (ready ? 'ready' : 'needed') },
+        }),
+      });
+      client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = sockets[0]!;
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(1);
+
+      let authorized = true;
+      const opening = client.openLink('legacy-peer', { controllerName: 'unit', protocolVersion: 1, appVersion: '1' }, 30_000, {
+        preSend: () => { if (!authorized) throw new Error('PLUGIN_REVOKED'); },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(0);
+
+      if (revoked) authorized = false;
+      ready = true;
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        id: 'auth-resp-1',
+        src: 'legacy-peer',
+        payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } },
+      });
+
+      if (revoked) {
+        await expect(opening).rejects.toThrow('PLUGIN_REVOKED');
+        expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(0);
+      } else {
+        const sentOpen = ws.sent.find((frame) => frame.kind === 'link-open' && frame.dst === 'legacy-peer')!;
+        expect(sentOpen).toBeDefined();
+        ws.push({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: sentOpen.id,
+          src: 'legacy-peer',
+          payload: { appVersion: '1', allowlistHash: 'unit' },
+        });
+        await expect(opening).resolves.toMatchObject({ appVersion: '1' });
+      }
+      client.stop();
+    },
+  );
+
+  it.each(['revoked-before-recover', 'revoked-before-recovery-flush', 'still-valid'] as const)(
+    'rechecks openLink preSend during relay signature recovery resend (%s)',
+    async (mode) => {
+      const sockets: FakeWs[] = [];
+      let ready = true;
+      const session = {};
+      const client = new DeviceLinkClient({
+        getWsUrl: () => 'ws://self-hosted-relay',
+        getToken: async () => 'unit-test-token',
+        getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: (address, headers) => {
+          const socket = new FakeWs(address, headers);
+          sockets.push(socket);
+          return socket;
+        },
+        frameAuth: () => ({
+          sign: () => ({ signature: 'unit' }),
+          verify: () => true,
+          peerChallenge: { session, state: () => (ready ? 'ready' : 'needed') },
+        }),
+      });
+      client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = sockets[0]!;
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(1);
+
+      let authorized = true;
+      const opening = client.openLink('legacy-peer', { controllerName: 'unit', protocolVersion: 1, appVersion: '1' }, 30_000, {
+        preSend: () => { if (!authorized) throw new Error('PLUGIN_REVOKED'); },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(1);
+
+      ready = false;
+      if (mode === 'revoked-before-recover') authorized = false;
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        id: 'peer-auth-req-1',
+        src: 'legacy-peer',
+        payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'request' } },
+      });
+
+      if (mode === 'revoked-before-recover') {
+        await expect(opening).rejects.toThrow('PLUGIN_REVOKED');
+        expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(1);
+      } else {
+        if (mode === 'revoked-before-recovery-flush') authorized = false;
+        ready = true;
+        ws.push({
+          v: PROTOCOL_VERSION,
+          kind: 'push',
+          id: 'peer-auth-resp-1',
+          src: 'legacy-peer',
+          payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } },
+        });
+        if (mode === 'revoked-before-recovery-flush') {
+          await expect(opening).rejects.toThrow('PLUGIN_REVOKED');
+          expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(1);
+        } else {
+          const opens = ws.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'legacy-peer');
+          expect(opens).toHaveLength(2);
+          ws.push({
+            v: PROTOCOL_VERSION,
+            kind: 'link-accept',
+            id: opens[1]!.id,
+            src: 'legacy-peer',
+            payload: { appVersion: '1', allowlistHash: 'unit' },
+          });
+          await expect(opening).resolves.toMatchObject({ appVersion: '1' });
+        }
+      }
+      client.stop();
+    },
+  );
+
+  it.each(['standalone-cold-start', 'shared-with-revoked-openLink', 'frames-only-revoked'] as const)(
+    'retains standalone relay auth probe retries across delayed cert readiness while still blocking revoked openLink (%s)',
+    async (mode) => {
+      const sockets: FakeWs[] = [];
+      let certReady = false;
+      let ready = false;
+      const session = {};
+      const client = new DeviceLinkClient({
+        getWsUrl: () => 'ws://self-hosted-relay',
+        getToken: async () => 'unit-test-token',
+        getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: (address, headers) => {
+          const socket = new FakeWs(address, headers);
+          sockets.push(socket);
+          return socket;
+        },
+        frameAuth: () => ({
+          sign: () => ({ signature: 'unit' }),
+          verify: () => certReady,
+          peerChallenge: { session, state: () => (ready ? 'ready' : 'needed') },
+        }),
+      });
+      client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = sockets[0]!;
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(1);
+
+      const authProbes = () =>
+        ws.sent.filter(
+          (frame) =>
+            frame.kind === 'push'
+            && frame.dst === 'peer-cold'
+            && (frame.payload as { channel?: unknown; payload?: { type?: unknown } } | undefined)?.channel === RELAY_AUTH_CHANNEL
+            && (frame.payload as { payload?: { type?: unknown } } | undefined)?.payload?.type === 'request',
+        );
+
+      let authorized = true;
+      let openingOutcome: Promise<{ ok: true } | { ok: false; error: unknown }> | undefined;
+      if (mode !== 'standalone-cold-start') {
+        openingOutcome = client.openLink('peer-cold', { controllerName: 'unit', protocolVersion: 1, appVersion: '1' }, 30_000, {
+          preSend: () => { if (!authorized) throw new Error('PLUGIN_REVOKED'); },
+        }).then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      if (mode !== 'frames-only-revoked') {
+        ws.push({
+          v: PROTOCOL_VERSION,
+          kind: 'link-open',
+          id: 'inbound-cold-1',
+          src: 'peer-cold',
+          payload: { controllerName: 'peer', protocolVersion: 1, appVersion: '1' },
+        });
+      }
+      expect(authProbes().length).toBeGreaterThanOrEqual(1);
+      const initialProbeCount = authProbes().length;
+
+      if (mode !== 'standalone-cold-start') {
+        authorized = false;
+      }
+
+      await vi.advanceTimersByTimeAsync(1_100);
+      if (openingOutcome) {
+        expect(await openingOutcome).toMatchObject({ ok: false, error: expect.objectContaining({ message: 'PLUGIN_REVOKED' }) });
+      }
+
+      if (mode === 'frames-only-revoked') {
+        expect(authProbes().length).toBe(initialProbeCount);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(authProbes().length).toBe(initialProbeCount);
+      } else {
+        expect(authProbes().length).toBeGreaterThan(initialProbeCount);
+        const afterFirstRetry = authProbes().length;
+        await vi.advanceTimersByTimeAsync(1_100);
+        expect(authProbes().length).toBeGreaterThan(afterFirstRetry);
+
+        certReady = true;
+        ready = true;
+        ws.push({
+          v: PROTOCOL_VERSION,
+          kind: 'push',
+          id: 'auth-resp-delayed',
+          src: 'peer-cold',
+          payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } },
+        });
+        const settledProbeCount = authProbes().length;
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(authProbes().length).toBe(settledProbeCount);
+      }
+
+      expect(ws.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'peer-cold')).toHaveLength(0);
+      client.stop();
+    },
+  );
+
+  it.each(['still-authorized', 'revoked-during-backpressure'] as const)(
+    'retains queued preSendAsync openLink across transient BACKPRESSURE after relay auth (%s)',
+    async (mode) => {
+      const sockets: FakeWs[] = [];
+      let ready = false;
+      const session = {};
+      const client = new DeviceLinkClient({
+        getWsUrl: () => 'ws://self-hosted-relay',
+        getToken: async () => 'unit-test-token',
+        getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: (address, headers) => {
+          const socket = new FakeWs(address, headers);
+          sockets.push(socket);
+          return socket;
+        },
+        frameAuth: () => ({
+          sign: () => ({ signature: 'unit' }),
+          verify: () => true,
+          peerChallenge: { session, state: () => (ready ? 'ready' : 'needed') },
+        }),
+      });
+      client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = sockets[0]!;
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(1);
+
+      let authorized = true;
+      let asyncChecks = 0;
+      let settled: { ok: true; value: unknown } | { ok: false; error: unknown } | null = null;
+      const opening = client
+        .openLink('bp-peer', { controllerName: 'unit', protocolVersion: 1, appVersion: '1' }, 30_000, {
+          preSendAsync: async () => {
+            asyncChecks += 1;
+            if (!authorized) throw new Error('PLUGIN_REVOKED');
+          },
+        })
+        .then(
+          (value) => { settled = { ok: true, value }; return value; },
+          (error) => { settled = { ok: false, error }; throw error; },
+        );
+      opening.catch(() => {});
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(asyncChecks).toBe(1);
+      expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(0);
+      const accounting = client as unknown as { relayChallengeFrames: number; relayChallengeBytes: number };
+      expect(accounting.relayChallengeFrames).toBe(1);
+      expect(accounting.relayChallengeBytes).toBeGreaterThan(0);
+
+      ws.bufferedAmount = MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES;
+      ready = true;
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        id: 'auth-resp-bp',
+        src: 'bp-peer',
+        payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(asyncChecks).toBe(2);
+      expect(settled).toBeNull();
+      expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(0);
+      expect(accounting.relayChallengeFrames).toBe(1);
+      expect(accounting.relayChallengeBytes).toBeGreaterThan(0);
+
+      if (mode === 'revoked-during-backpressure') {
+        authorized = false;
+      }
+      ws.bufferedAmount = 0;
+
+      await vi.advanceTimersByTimeAsync(30);
+
+      if (mode === 'revoked-during-backpressure') {
+        await expect(opening).rejects.toThrow('PLUGIN_REVOKED');
+        expect(asyncChecks).toBe(3);
+        expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(0);
+        expect(accounting.relayChallengeFrames).toBe(0);
+        expect(accounting.relayChallengeBytes).toBe(0);
+      } else {
+        expect(asyncChecks).toBe(3);
+        const sentOpen = ws.sent.find((frame) => frame.kind === 'link-open' && frame.dst === 'bp-peer');
+        expect(sentOpen).toBeDefined();
+        expect(accounting.relayChallengeFrames).toBe(0);
+        expect(accounting.relayChallengeBytes).toBe(0);
+        ws.push({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: sentOpen!.id,
+          src: 'bp-peer',
+          payload: { appVersion: '1', allowlistHash: 'unit' },
+        });
+        await expect(opening).resolves.toMatchObject({ appVersion: '1' });
+      }
+      client.stop();
+    },
+  );
+
+  it.each(['allowed', 'revoked', 'session-changed'] as const)(
+    'bounds post-auth preSendAsync wait by the entry own deadline after crossing original queue age (%s)',
+    async (mode) => {
+      const sockets: FakeWs[] = [];
+      let ready = false;
+      let session = {};
+      let verifyOk = false;
+      const client = new DeviceLinkClient({
+        getWsUrl: () => 'ws://self-hosted-relay',
+        getToken: async () => 'unit-test-token',
+        getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: (address, headers) => {
+          const socket = new FakeWs(address, headers);
+          sockets.push(socket);
+          return socket;
+        },
+        frameAuth: () => ({
+          sign: () => ({ signature: 'unit' }),
+          verify: () => verifyOk,
+          peerChallenge: { session, state: () => (ready ? 'ready' : 'needed') },
+        }),
+        timing: { pingIntervalMs: 600_000, requestTimeoutMs: 30_000, transportRetryIntervalMs: 1_000 },
+      });
+      client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = sockets[0]!;
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(1);
+
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'cold-peer-open',
+        src: 'late-peer',
+        payload: { controllerName: 'peer', protocolVersion: 1, appVersion: '1' },
+      });
+      const accounting = client as unknown as { relayChallengeFrames: number; relayChallengeBytes: number };
+      expect(accounting.relayChallengeFrames).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(29_000);
+
+      let asyncChecks = 0;
+      let resolveSecondCheck: (() => void) | null = null;
+      let rejectSecondCheck: ((err: Error) => void) | null = null;
+      let settled: { ok: true; value: unknown } | { ok: false; error: unknown } | null = null;
+      const opening = client
+        .openLink('late-peer', { controllerName: 'unit', protocolVersion: 1, appVersion: '1' }, 30_000, {
+          preSendAsync: () => {
+            asyncChecks += 1;
+            if (asyncChecks === 1) return Promise.resolve();
+            return new Promise<void>((resolve, reject) => {
+              resolveSecondCheck = resolve;
+              rejectSecondCheck = reject;
+            });
+          },
+        })
+        .then(
+          (value) => { settled = { ok: true, value }; return value; },
+          (error) => { settled = { ok: false, error }; throw error; },
+        );
+      opening.catch(() => {});
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(asyncChecks).toBe(1);
+      expect(accounting.relayChallengeFrames).toBe(1);
+      expect(accounting.relayChallengeBytes).toBeGreaterThan(0);
+
+      await vi.advanceTimersByTimeAsync(949);
+      verifyOk = true;
+      ready = true;
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        id: 'late-auth-resp',
+        src: 'late-peer',
+        payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(asyncChecks).toBe(2);
+      expect(resolveSecondCheck).not.toBeNull();
+      expect(ws.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'late-peer')).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(69);
+      expect(settled).toBeNull();
+      expect(accounting.relayChallengeFrames).toBe(1);
+      expect(accounting.relayChallengeBytes).toBeGreaterThan(0);
+
+      if (mode === 'session-changed') {
+        session = {};
+        resolveSecondCheck!();
+        await expect(opening).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+        expect(ws.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'late-peer')).toHaveLength(0);
+        expect(accounting.relayChallengeFrames).toBe(0);
+        expect(accounting.relayChallengeBytes).toBe(0);
+      } else if (mode === 'revoked') {
+        rejectSecondCheck!(new Error('PLUGIN_REVOKED'));
+        await expect(opening).rejects.toThrow('PLUGIN_REVOKED');
+        expect(ws.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'late-peer')).toHaveLength(0);
+        expect(accounting.relayChallengeFrames).toBe(0);
+        expect(accounting.relayChallengeBytes).toBe(0);
+      } else {
+        resolveSecondCheck!();
+        await vi.advanceTimersByTimeAsync(1);
+        const sentOpen = ws.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'late-peer');
+        expect(sentOpen).toHaveLength(1);
+        expect(accounting.relayChallengeFrames).toBe(0);
+        expect(accounting.relayChallengeBytes).toBe(0);
+        ws.push({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: sentOpen[0]!.id,
+          src: 'late-peer',
+          payload: { appVersion: '1', allowlistHash: 'unit' },
+        });
+        await expect(opening).resolves.toMatchObject({ appVersion: '1' });
+      }
+      client.stop();
+    },
+  );
+
+  it('drops an expired one-way link-close when an auth response triggers flushRelayChallenge before timer prune', async () => {
+    const sockets: FakeWs[] = [];
+    let ready = false;
+    const session = {};
+    let verifyOk = false;
+    const client = new DeviceLinkClient({
+      getWsUrl: () => 'ws://self-hosted-relay',
+      getToken: async () => 'unit-test-token',
+      getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: (address, headers) => {
+        const socket = new FakeWs(address, headers);
+        sockets.push(socket);
+        return socket;
+      },
+      frameAuth: () => ({
+        sign: () => ({ signature: 'unit' }),
+        verify: () => verifyOk,
+        peerChallenge: { session, state: () => (ready ? 'ready' : 'needed') },
+      }),
+      timing: { pingIntervalMs: 600_000, requestTimeoutMs: 30_000, transportRetryIntervalMs: 1_000 },
+    });
+    client.start();
+    await vi.advanceTimersByTimeAsync(1);
+    const ws = sockets[0]!;
+    ws.ack();
+    await vi.advanceTimersByTimeAsync(1);
+
+    ws.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'cold-close-peer-open',
+      src: 'close-peer',
+      payload: { controllerName: 'peer', protocolVersion: 1, appVersion: '1' },
+    });
+    const accounting = client as unknown as { relayChallengeFrames: number; relayChallengeBytes: number };
+
+    await vi.advanceTimersByTimeAsync(29_000);
+    client.closeLink('close-peer', 'user');
+    expect(accounting.relayChallengeFrames).toBe(1);
+    expect(accounting.relayChallengeBytes).toBeGreaterThan(0);
+    expect(ws.sent.filter((frame) => frame.kind === 'link-close' && frame.dst === 'close-peer')).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(953);
+    ws.bufferedAmount = MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES;
+    verifyOk = true;
+    ready = true;
+    ws.push({
+      v: PROTOCOL_VERSION,
+      kind: 'push',
+      id: 'close-auth-resp-1',
+      src: 'close-peer',
+      payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } },
+    });
+    expect(ws.sent.filter((frame) => frame.kind === 'link-close' && frame.dst === 'close-peer')).toHaveLength(0);
+    expect(accounting.relayChallengeFrames).toBe(1);
+    expect(accounting.relayChallengeBytes).toBeGreaterThan(0);
+
+    await vi.advanceTimersByTimeAsync(29_048);
+    expect(accounting.relayChallengeFrames).toBe(1);
+
+    ws.bufferedAmount = 0;
+    ws.push({
+      v: PROTOCOL_VERSION,
+      kind: 'push',
+      id: 'close-auth-resp-2',
+      src: 'close-peer',
+      payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } },
+    });
+
+    expect(ws.sent.filter((frame) => frame.kind === 'link-close' && frame.dst === 'close-peer')).toHaveLength(0);
+    expect(accounting.relayChallengeFrames).toBe(0);
+    expect(accounting.relayChallengeBytes).toBe(0);
+    client.stop();
+  });
+
+  it('logs rate-limited warnings and emits onTransportAttestationRejected across legacy connection without weakening refusal', async () => {
+    const sockets = new Map<string, FakeWs>();
+    const warnings: Array<{ message: string; data: unknown }> = [];
+    const rejections: Array<{ deviceId: string; kind: string; hasProof: boolean; proofEnabled: boolean | null }> = [];
+    let allowAttestation = false;
+
+    const logger = {
+      debug: () => {},
+      info: () => {},
+      warn: (message: string, data?: unknown) => { warnings.push({ message, data }); },
+      error: () => {},
+    };
+    const makeOptions = (url: string): DeviceLinkClientOptions => ({
+      getWsUrl: () => url,
+      getToken: async () => 'unit-token',
+      getHello: () => ({ deviceName: 'win', platform: 'win32', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: (address, headers) => {
+        const socket = new FakeWs(address, headers);
+        sockets.set(address, socket);
+        return socket;
+      },
+      verifyTransportAttestation: () => allowAttestation,
+      logger,
+    });
+    const client = new RoutedDeviceLinkClient(
+      makeOptions('ws://agent-net-primary'),
+      undefined,
+      {
+        active: () => true,
+        useForPeer: (peer) => peer === 'mac-peer',
+        options: makeOptions('ws://device-link-legacy'),
+      },
+    );
+    client.onTransportAttestationRejected((event) => {
+      rejections.push({
+        deviceId: event.deviceId,
+        kind: event.kind,
+        hasProof: event.hasProof,
+        proofEnabled: event.proofEnabled,
+      });
+    });
+
+    client.start();
+    await vi.advanceTimersByTimeAsync(1);
+    const primaryWs = sockets.get('ws://agent-net-primary')!;
+    const legacyWs = sockets.get('ws://device-link-legacy')!;
+    primaryWs.ack();
+    legacyWs.ack();
+    await vi.advanceTimersByTimeAsync(1);
+
+    const opening = client.openLink('mac-peer', { controllerName: 'win', protocolVersion: 1, appVersion: '1' }, 5_000);
+    await vi.advanceTimersByTimeAsync(1);
+    const openFrame = legacyWs.sent.find((f) => f.kind === 'link-open' && f.dst === 'mac-peer')!;
+    expect(openFrame).toBeDefined();
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-accept',
+      id: openFrame.id,
+      src: 'mac-peer',
+      payload: { appVersion: '1', allowlistHash: 'unit' },
+    });
+    await expect(opening).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED', message: 'Untrusted transport mode' });
+
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-accept',
+      id: 'unsolicited-accept-id',
+      src: 'mac-peer',
+      payload: { appVersion: '1', allowlistHash: 'unit' },
+    });
+    expect(rejections).toHaveLength(1);
+
+    const frames: Envelope[] = [];
+    client.onFrame((env) => frames.push(env));
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'mac-open-1',
+      src: 'mac-peer',
+      payload: { controllerName: 'mac', protocolVersion: 1, appVersion: '1' },
+    });
+    expect(frames.filter((f) => f.kind === 'link-open' && f.src === 'mac-peer')).toHaveLength(0);
+
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'mac-open-2',
+      src: 'mac-peer',
+      payload: { controllerName: 'mac', protocolVersion: 1, appVersion: '1' },
+    });
+    expect(rejections).toEqual([
+      { deviceId: 'mac-peer', kind: 'link-accept', hasProof: false, proofEnabled: null },
+      { deviceId: 'mac-peer', kind: 'link-open', hasProof: false, proofEnabled: null },
+      { deviceId: 'mac-peer', kind: 'link-open', hasProof: false, proofEnabled: null },
+    ]);
+    const attestationWarns = warnings.filter((w) => w.message.startsWith('device-link transport attestation rejected '));
+    expect(attestationWarns).toHaveLength(2);
+    expect(attestationWarns[0]!.message).toContain('kind=link-accept');
+    expect(attestationWarns[0]!.message).toContain('hasProof=false');
+    expect(attestationWarns[0]!.message).toContain('proofEnabled=none');
+    expect(attestationWarns[1]!.message).toContain('kind=link-open');
+
+    await vi.advanceTimersByTimeAsync(31_000);
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'mac-open-3',
+      src: 'mac-peer',
+      payload: { controllerName: 'mac', protocolVersion: 1, appVersion: '1' },
+    });
+    const afterWindowWarns = warnings.filter((w) => w.message.startsWith('device-link transport attestation rejected '));
+    expect(afterWindowWarns).toHaveLength(3);
+    expect(afterWindowWarns[2]!.message).toContain('kind=link-open');
+    expect(afterWindowWarns[2]!.message).toContain('suppressed=1');
+
+    allowAttestation = true;
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'mac-open-ok',
+      src: 'mac-peer',
+      payload: { controllerName: 'mac', protocolVersion: 1, appVersion: '1' },
+    });
+    expect(frames.filter((f) => f.kind === 'link-open' && f.src === 'mac-peer')).toHaveLength(1);
+    client.stop();
+  });
+
+  it('replies on primary and clears stale legacy routing when a peer switches to primary even while useForPeer still returns true', async () => {
+    const sockets: FakeWs[] = [];
+    const options = (url: string): DeviceLinkClientOptions => ({
+      getWsUrl: () => url,
+      getToken: async () => 'unit-test-token',
+      getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: (address, headers) => { const socket = new FakeWs(address, headers); sockets.push(socket); return socket; },
+    });
+    const client = new RoutedDeviceLinkClient(options('ws://v2-node'), undefined, {
+      active: () => true,
+      useForPeer: (peer) => peer === 'phone-peer',
+      options: options('ws://v1-relay'),
+    });
+    client.onFrame((frame) => {
+      if (frame.kind === 'link-open' && frame.src && frame.id) {
+        client.sendLinkAccept(frame.src, frame.id, { appVersion: '1', allowlistHash: 'unit' });
+      }
+      if (frame.kind === 'invoke' && frame.src && frame.id) {
+        client.sendInvokeResult(frame.src, frame.id, { ok: true, result: { id: frame.id } });
+      }
+    });
+    client.start();
+    await vi.advanceTimersByTimeAsync(1);
+    const primary = sockets.find((s) => s.url === 'ws://v2-node')!;
+    const legacy = sockets.find((s) => s.url === 'ws://v1-relay')!;
+    primary.ack();
+    legacy.ack();
+    await vi.advanceTimersByTimeAsync(1);
+
+    legacy.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      src: 'phone-peer',
+      id: 'legacy-open-1',
+      payload: { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1' },
+    });
+    expect(legacy.sent.some((f) => f.kind === 'link-accept' && f.id === 'legacy-open-1')).toBe(true);
+    expect(primary.sent.some((f) => f.kind === 'link-accept' && f.id === 'legacy-open-1')).toBe(false);
+
+    primary.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      src: 'phone-peer',
+      id: 'primary-open-1',
+      payload: { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1' },
+    });
+    primary.push({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      src: 'phone-peer',
+      id: 'primary-invoke-1',
+      payload: { channel: 'local-db:sessions:list', args: [] },
+    });
+    client.sendPush('phone-peer', 'local-db:sessions:patched', { sessionId: 's1' });
+
+    expect(primary.sent.some((f) => f.kind === 'link-accept' && f.id === 'primary-open-1')).toBe(true);
+    expect(legacy.sent.some((f) => f.kind === 'link-accept' && f.id === 'primary-open-1')).toBe(false);
+    expect(primary.sent.some((f) => f.kind === 'invoke-result' && f.id === 'primary-invoke-1')).toBe(true);
+    expect(legacy.sent.some((f) => f.kind === 'invoke-result' && f.id === 'primary-invoke-1')).toBe(false);
+    expect(primary.sent.some((f) => f.kind === 'push' && f.dst === 'phone-peer')).toBe(true);
+    expect(legacy.sent.some((f) => f.kind === 'push' && f.dst === 'phone-peer')).toBe(false);
+
+    const seenCloses: string[] = [];
+    client.onFrame((frame) => {
+      if (frame.kind === 'link-close' && frame.src) {
+        seenCloses.push(`${frame.src}:${(frame.payload as { reason?: string } | undefined)?.reason}`);
+      }
+    });
+    legacy.push({ v: PROTOCOL_VERSION, kind: 'link-close', src: 'phone-peer', payload: { reason: 'user' } });
+    legacy.push({ v: PROTOCOL_VERSION, kind: 'link-close', src: 'phone-peer', payload: { reason: 'transport-timeout' } });
+    expect(seenCloses).toEqual([]);
+    primary.push({ v: PROTOCOL_VERSION, kind: 'link-close', src: 'phone-peer', payload: { reason: 'user' } });
+    expect(seenCloses).toEqual(['phone-peer:user']);
+
+    legacy.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      src: 'phone-peer',
+      id: 'legacy-open-2',
+      payload: { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1' },
+    });
+    expect(legacy.sent.some((f) => f.kind === 'link-accept' && f.id === 'legacy-open-2')).toBe(true);
+    expect(primary.sent.some((f) => f.kind === 'link-accept' && f.id === 'legacy-open-2')).toBe(false);
+    client.stop();
   });
 });

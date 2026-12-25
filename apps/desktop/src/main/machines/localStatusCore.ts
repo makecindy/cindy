@@ -1,4 +1,3 @@
-/** Read-only machine facts shared by the two runtimes. Unavailable samples return null independently. */
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -41,7 +40,7 @@ async function readCpu(): Promise<MachineStatus['cpu']> {
 }
 
 async function availableMemory(): Promise<number | null> {
-  if (process.platform !== 'darwin') return os.freemem(); // MemAvailable on Linux, available physical memory on Windows.
+  if (process.platform !== 'darwin') return os.freemem();
   return parseVmStatAvailableBytes((await run('/usr/bin/vm_stat', { timeout: 2_000 })).stdout);
 }
 

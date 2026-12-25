@@ -1,6 +1,3 @@
-// The owner-boundary projection roots, moved unchanged out of ownerNamespaceMigration.ts so the Node
-// Host can load them (that file imports Electron). The desktop's account boundary (suspendAllGhosts)
-// and `cindy-host login`'s owner transition revoke the Ghost Skill links of every root listed here.
 import fsSync from 'node:fs';
 import path from 'node:path';
 
@@ -12,7 +9,6 @@ export function sharedLegacyGhostRootDirs(userDataDir: string): string[] {
 
 const OWNER_STORAGE_KEY_RE = /^[a-f0-9]{20}$/;
 
-/** All legacy/content and approval projection roots that must be revoked at an owner boundary. */
 export function listLegacyOwnerProjectionRoots(userDataDir: string): string[] {
   const ownersRoot = path.join(userDataDir, 'owners');
   const roots = [
@@ -30,8 +26,6 @@ export function listLegacyOwnerProjectionRoots(userDataDir: string): string[] {
     const ownerRoot = path.join(ownersRoot, entry.name);
     let ownerStat: fsSync.Stats;
     try {
-      // Dirent.d_type is not authoritative on network/special filesystems. A
-      // missed owner directory would bypass the next account-boundary retry.
       ownerStat = fsSync.lstatSync(ownerRoot);
     } catch (error) {
       if (isMissing(error)) continue;

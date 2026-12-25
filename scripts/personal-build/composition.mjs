@@ -1,4 +1,3 @@
-/** Resumable worktree composition. Conflict resolutions use Git rerere in the user's source repository. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { run } from '../personal-build.mjs';
@@ -13,7 +12,7 @@ export function resumableCompose(repo, selection, worktree, stateFile, exec = ru
     check(state.repository === repo.repository && state.worktree === worktree, 'Composition state belongs to a different repository');
     if (state.pending) {
       let merging = false;
-      try { git(worktree, 'rev-parse', '--verify', 'MERGE_HEAD'); merging = true; } catch { /* Merge committed. */ }
+      try { git(worktree, 'rev-parse', '--verify', 'MERGE_HEAD'); merging = true; } catch { }
       check(!merging && git(worktree, 'status', '--porcelain', '--untracked-files=no') === '', `Resolve and commit the merge in ${worktree}, then continue`);
       git(worktree, 'merge-base', '--is-ancestor', state.pending.sha, 'HEAD');
       git(worktree, 'merge-base', '--is-ancestor', state.before, 'HEAD');
@@ -40,15 +39,13 @@ export function resumableCompose(repo, selection, worktree, stateFile, exec = ru
         exec(process.execPath, ['scripts/design-inventory.mjs'], worktree);
         git(worktree, 'add', '--', conflicts);
       } else if (conflicts) throw new Error(`${step.label} conflicts. Resolve and commit in ${worktree}; run continue with the same report.`);
-      // A command failure without a merge in progress must never be called resolved.
       try { git(worktree, 'rev-parse', '--verify', 'MERGE_HEAD'); } catch { throw error; }
     }
     let merging = false;
-    try { git(worktree, 'rev-parse', '--verify', 'MERGE_HEAD'); merging = true; } catch { /* Already an ancestor. */ }
+    try { git(worktree, 'rev-parse', '--verify', 'MERGE_HEAD'); merging = true; } catch { }
     if (merging) git(worktree, '-c', 'commit.gpgsign=false', 'commit', '-m', `Personal build: ${step.label}\n\nSigned-off-by: ${state.name} <${state.email}>`);
     state.completed.push(step); state.pending = null; save(stateFile, state);
   }
-  // This file is generated from the combined source; multiple independent PRs may each update it.
   if (fs.existsSync(path.join(worktree, 'scripts/design-inventory.mjs'))) {
     try { exec(process.execPath, ['scripts/design-inventory.mjs', '--check'], worktree); }
     catch {

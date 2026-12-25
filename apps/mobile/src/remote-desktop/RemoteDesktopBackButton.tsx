@@ -19,7 +19,6 @@ export function RemoteDesktopBackButton({
       testID="remoteDesktop.back"
       style={({ pressed }) => [styles.button, pressed && mobileInteractionStyles.pressed]}
     >
-      {/* 与共享 ScreenBackButton 同档:iconSize.action + iconStroke.regular。 */}
       <ChevronLeft size={iconSize.action} strokeWidth={iconStroke.regular} color={colors.textPrimary} />
     </Pressable>
   );

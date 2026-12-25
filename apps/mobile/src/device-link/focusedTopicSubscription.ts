@@ -8,16 +8,6 @@ interface FocusedTopicSubscriptionParams {
 
 let nextFocusedTopicSubscriptionId = 0;
 
-/**
- * Holds a heavy device-link topic only while its screen is focused.
- * If blur happens before subscribe resolves, cleanup releases the local owner
- * immediately and then sends one more unsubscribe after the subscribe
- * acknowledgement so the target cannot retain a stale heavy stream due to
- * unsubscribe-before-subscribe delivery.
- *
- * Each focus interval gets a unique local owner so a slow blur cleanup from a
- * previous focus cannot release a newer focus interval's hold on the same topic.
- */
 export function startFocusedTopicSubscription({
   deviceId,
   owner,

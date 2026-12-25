@@ -1,19 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * Layout contract for the update-notice dialog after the single-column rework.
- *
- * These lock the behaviours the rework exists to guarantee — every one of them
- * was a visible defect before:
- *   1. the contributor list is rendered ONCE per version (it used to appear in
- *      the dialog chrome AND in the version subheader simultaneously);
- *   2. thanks is anchored to the end of its own version block, so with several
- *      versions on screen each list belongs to an unambiguous version;
- *   3. legacy (author-grouped) payloads render in the same single column as v2
- *      topic payloads instead of a two-column split;
- *   4. a version that is merely queued (idle) does not claim to be loading.
- */
-
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -96,8 +82,6 @@ describe('UpdateNoticeDialog 单栏版式', () => {
     const lines = screen.getAllByText(thanksLabel);
     expect(lines).toHaveLength(2);
 
-    // 每条感谢行所在的块里,必须同时能找到该版本号与该版本的名单,
-    // 且不含另一个版本的任何一项——这样才能证明名单没有跨版本漂移。
     const blockOf = (el: HTMLElement) => el.closest('div.flex.flex-col') as HTMLElement;
     const first = blockOf(lines[0].parentElement as HTMLElement);
     expect(within(first).getByText('v0.1.21')).toBeTruthy();
@@ -145,15 +129,12 @@ describe('UpdateNoticeDialog 单栏版式', () => {
     renderDialog([notes]);
     expect(screen.getByText('Performance')).toBeTruthy();
     expect(screen.getByText('Docs')).toBeTruthy();
-    // 「新功能」只出现一次(仅 New Features 那一节),不会因多个非修复小节重复。
     expect(screen.getAllByText(i18n.t('update.notice.newFeatures'))).toHaveLength(1);
   });
 
   it('单版本 auto 模式:版本号出现在标题栏右上角与内容块两处', () => {
     renderDialog([topicNotes('0.1.21', ['Kafeifei'])]);
-    // v0.1.21 同时出现在标题栏 VersionBadge 和内容块 VersionBlock 的徽标中。
     expect(screen.getAllByText('v0.1.21')).toHaveLength(2);
-    // 标题栏右侧不再显示版本计数。
     expect(screen.queryByText(i18n.t('update.notice.versionsSpan', { count: 1 }))).toBeNull();
   });
 
@@ -210,6 +191,35 @@ describe('UpdateNoticeDialog 单栏版式', () => {
   });
 });
 
+describe('UpdateNoticeDialog 窗口拖动', () => {
+  it('遮罩和标题栏可拖动，居中的公告内容和版本菜单保留交互，关闭后移除拖动区', () => {
+    const props = {
+      mode: 'manual' as const,
+      releaseNotes: [topicNotes('0.1.21', ['Dash'])],
+      allVersions: ['0.1.21', '0.1.20'],
+      loadVersion: vi.fn().mockResolvedValue(null),
+      onDismiss: vi.fn(),
+    };
+    const { rerender } = render(<UpdateNoticeDialog open {...props} />);
+    const dialog = screen.getByRole('alertdialog');
+    const overlay = dialog.parentElement!;
+    const title = within(dialog).getByRole('heading', { name: i18n.t('update.notice.title') });
+    const header = title.parentElement!;
+    const trigger = within(header).getByRole('button');
+
+    expect(overlay.style).toMatchObject({ WebkitAppRegion: 'drag' });
+    expect(dialog.style).toMatchObject({ WebkitAppRegion: 'no-drag' });
+    expect(dialog.className).not.toContain('translate-');
+    expect(header.style).toMatchObject({ WebkitAppRegion: 'drag' });
+    expect(header.className).toContain('mb-3.5');
+    expect(header.className).not.toContain('pb-');
+    expect(trigger.style).toMatchObject({ WebkitAppRegion: 'no-drag' });
+
+    rerender(<UpdateNoticeDialog open={false} {...props} />);
+    expect(document.body.contains(overlay)).toBe(false);
+  });
+});
+
 describe('UpdateNoticeDialog 关闭方式', () => {
   it('点遮罩不关闭,只能用「知道了」或 Esc 关闭', () => {
     const onDismiss = vi.fn();
@@ -224,7 +234,7 @@ describe('UpdateNoticeDialog 关闭方式', () => {
       />,
     );
     const dialog = screen.getByRole('alertdialog');
-    const overlay = dialog.previousElementSibling;
+    const overlay = dialog.closest('.modal-scrim');
     expect(overlay).not.toBeNull();
     fireEvent.pointerDown(overlay!, { button: 0, pointerType: 'mouse' });
     fireEvent.pointerUp(overlay!, { button: 0, pointerType: 'mouse' });

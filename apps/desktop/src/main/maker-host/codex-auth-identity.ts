@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 
-/** Non-secret presentation equality; an email alone cannot identify a ChatGPT workspace. */
 export function codexAccountDisplayKey(email: string, workspaceId: string): string | undefined {
   if (!email.trim() || !workspaceId.trim()) return undefined;
   return createHash('sha256').update(JSON.stringify(['openai', email.trim().toLowerCase(), workspaceId])).digest('hex');
 }
 interface ChatgptIdTokenClaims {
   chatgpt_account_id?: unknown;
+  email?: unknown;
   sub?: unknown;
   'https://api.openai.com/auth'?: { chatgpt_account_id?: unknown };
 }
@@ -22,7 +22,6 @@ export function readChatgptIdTokenClaims(idToken: string): ChatgptIdTokenClaims 
   }
 }
 
-/** Workspace identity for reconciliation/recovery; JWT sub cannot identify a workspace. */
 export function codexWorkspaceIdFromTokens(
   tokens: { account_id?: unknown; id_token?: unknown } | undefined,
 ): string | null {
@@ -44,7 +43,6 @@ export interface AccountIdentity {
 }
 
 
-/** Pure parser: never return tokens through account status or IPC. */
 export function parseCodexAccountIdentity(raw: string): AccountIdentity | null {
   try {
     const value = JSON.parse(raw);

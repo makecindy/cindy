@@ -1,7 +1,7 @@
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import { resolveWechatWorkingDir } from './channelSettings';
 import { ui } from './uiText';
-import { sessionIdFor, type WechatIM } from './WechatIM';
+import { MAX_REPLY_IMAGES, sessionIdFor, type WechatIM } from './WechatIMCore.js';
 
 function ensureWorkingDir(botId: string): string {
   return resolveWechatWorkingDir(botId);
@@ -17,6 +17,7 @@ export function buildWechatAdapter(
     output: {
       kind: 'chunked-text',
       im: wechatIm,
+      maxReplyImages: MAX_REPLY_IMAGES,
       commitFinal: (output) => wechatIm.commitFinal(output),
     },
     config,

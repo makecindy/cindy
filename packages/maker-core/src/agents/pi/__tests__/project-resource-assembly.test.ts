@@ -476,8 +476,6 @@ describe('Pi approved project resource assembly', () => {
       vi.spyOn(fsPromises, 'open').mockImplementation(async (candidate, flags, mode) => {
         if (String(candidate) === skillFile) {
           sourceSkillOpenCount += 1;
-          // Two opens establish the pre-copy fingerprint; the copy itself is
-          // the third. Swap on the first post-copy source fingerprint open.
           if (sourceSkillOpenCount === 4) {
             renameSync(skillPath, oldSkillPath);
             mkdirSync(skillPath);

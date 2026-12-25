@@ -1,4 +1,3 @@
-//! 归档用：换网场景的恢复时间、新路径速度和攻击下的结果，按最终代码重跑一遍打印出来。
 use agent_net_core::Config;
 use agent_net_sim::LinkProfile;
 use agent_net_sim::migration::{Attack, Move, Report, Scenario, random_scenario, run_moves};

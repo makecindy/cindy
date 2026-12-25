@@ -11,6 +11,15 @@ describe('personal WeChat turn permission policy', () => {
       channel: 'wechat',
       taskId: 'task-1',
     });
+    expect(policy.autoReviewContext).toEqual({ requesterAuthority: 'unknown', source: 'direct' });
+    expect(createWechatTurnPermissionPolicy('task-owner', { isOwner: true }).autoReviewContext).toEqual({
+      requesterAuthority: 'owner',
+      source: 'direct',
+    });
+    expect(createWechatTurnPermissionPolicy('task-guest', { isOwner: false }).autoReviewContext).toEqual({
+      requesterAuthority: 'guest',
+      source: 'direct',
+    });
     expect(
       policy.forceConfirmToolCall('Bash', { command: 'rm -rf build' }),
     ).toBe(true);

@@ -26,20 +26,19 @@ describe('hookTaskCardHeading', () => {
     ).toEqual({
       label:
         'chat.threadContext.memberFromGroup:{"name":"Ann","platform":"settings.tina.prefs.providerTelegram","group":"Hulu Report"}',
-      title: 'user_id: 7',
+      title: '7',
     });
     expect(
       hookTaskCardHeading('telegram', { chat: { kind: 'group' }, sender: { id: '7', isOwner: false } }, t),
     ).toEqual({
       label: 'chat.threadContext.memberFromPlatform:{"name":"7","platform":"settings.tina.prefs.providerTelegram"}',
-      title: 'user_id: 7',
+      title: '7',
     });
     expect(
       hookTaskCardHeading('feishu', { chat: { kind: 'direct' }, sender: { name: 'Bob', isOwner: false } }, t),
     ).toEqual({
       label: 'chat.threadContext.guestFromDm:{"name":"Bob","platform":"settings.feishuBot.services.feishu"}',
     });
-    // 早落库只有发言人、还没有群 / 私聊时按群成员显示, 不冒充主人。
     expect(hookTaskCardHeading('telegram', { sender: { isOwner: false } }, t).label).toBe(
       'chat.threadContext.memberFromPlatform:{"name":"chat.threadContext.unknownSender","platform":"settings.tina.prefs.providerTelegram"}',
     );

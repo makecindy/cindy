@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  BYOK_PLUGIN_ENGINES_CAPABILITY,
+  BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY,
   parseByokCredentialsResponse,
   parseByokProvidersResponse,
 } from "../byok.js";
@@ -44,8 +46,38 @@ const credentials = {
 };
 
 describe("BYOK wire contract", () => {
-  // Unit: the BYOK v2 member directory adds a bounded icon and ignores future display
-  // fields at the three directory levels. A single extra field previously rejected the snapshot.
+  it("accepts a plugin-only chat model only when negotiated and drops malformed bindings without losing built-in models", () => {
+    const provider = directory.providers[0]!;
+    const binding = { market: "organization", pluginId: "c" + "a".repeat(24), ghostId: "droid", name: "Droid" };
+    const model = { ...provider.models[0], id: "plugin-only", nativeApi: "anthropic-messages", agents: [], perAgent: {}, pluginEngine: { wireProtocol: "anthropic-messages" } };
+    const response = { ...directory, schemaVersion: 3, providers: [{ ...provider, pluginEngine: binding, models: [...provider.models, model] }] };
+    const capabilities = [BYOK_PLUGIN_ENGINES_CAPABILITY];
+    expect(parseByokProvidersResponse(response, capabilities)).toMatchObject({
+      ok: true, value: { providers: [{ pluginEngine: binding, models: [{ id: provider.models[0]!.id }, { id: "plugin-only", agents: [], pluginEngine: model.pluginEngine }] }] },
+    });
+    expect(parseByokProvidersResponse(response).ok).toBe(false);
+    const malformed = { ...response, providers: [{ ...response.providers[0], pluginEngine: { ...binding, market: "public" } }] };
+    const result = parseByokProvidersResponse(malformed, capabilities);
+    expect(result).toMatchObject({ ok: true, value: { providers: [{ models: [{ id: provider.models[0]!.id }, { id: "plugin-only", invalidPluginEngineModel: true }] }] } });
+    if (result.ok) {
+      expect(result.value.providers[0]).not.toHaveProperty("pluginEngine");
+      expect(result.value.providers[0]?.invalidPluginEngine).toMatchObject({ ghostId: "droid" });
+    }
+    expect(parseByokProvidersResponse({ ...response, providers: [{ ...provider, pluginEngine: binding, models: [{ ...provider.models[0], pluginEngine: model.pluginEngine }] }] }).ok).toBe(false);
+  });
+
+  it.each([
+    { nativeApi: "openai-responses", mode: "chat" },
+    { nativeApi: "openai-images", mode: "image_generation", agents: [], perAgent: {} },
+  ])("pauses a binding for incompatible plugin model metadata (%#)", patch => {
+    const provider = directory.providers[0]!;
+    const binding = { market: "organization", pluginId: "c" + "a".repeat(24), ghostId: "droid", name: "Droid" };
+    const model = { ...provider.models[0], id: "other", ...patch, pluginEngine: { wireProtocol: "anthropic-messages" } };
+    const result = parseByokProvidersResponse({ ...directory, schemaVersion: 3, providers: [{ ...provider, pluginEngine: binding, models: [...provider.models, model] }] }, [BYOK_PLUGIN_ENGINES_CAPABILITY]);
+    expect(result).toMatchObject({ ok: true, value: { providers: [{ pluginEngine: binding, invalidPluginEngine: { ghostId: "droid" }, models: [{ id: provider.models[0]!.id }, { id: "other" }] }] } });
+    if (result.ok) expect(result.value.providers[0]!.models[1]).not.toHaveProperty("pluginEngine");
+  });
+
   it("reads v2 artwork and drops unknown directory, provider and image-binding fields", () => {
     const icon = '<svg>' + 'a'.repeat(6133) + '</svg>';
     const imageBinding = {
@@ -95,6 +127,51 @@ describe("BYOK wire contract", () => {
       ok: true, value: { providers: [{ icon: "<svg/>" }] },
     });
     expect(parseByokProvidersResponse(response)).toEqual(parseByokProvidersResponse(directory));
+  });
+
+  const v3 = (upstreamAccess?: unknown, schemaVersion = 3) => ({
+    ...directory,
+    schemaVersion,
+    providers: [{
+      ...directory.providers[0],
+      icon: "<svg/>",
+      ...(upstreamAccess === undefined ? {} : { upstreamAccess }),
+    }],
+  });
+  it.each([
+    { state: "requires_application", reason: "not_listed" },
+    { state: "requires_application", reason: "revoked", applyUrl: "https://apply.example.test/22" },
+    { state: "requires_application", reason: "not_listed", applyUrl: "https://a.example.test/" + "a".repeat(1000) },
+  ])("reads a v3 upstream lock and keeps v2 artwork (valid fixture %#)", (upstreamAccess) => {
+    expect(parseByokProvidersResponse(v3(upstreamAccess))).toMatchObject({
+      ok: true,
+      value: { schemaVersion: 3, providers: [{ icon: "<svg/>", upstreamAccess }] },
+    });
+  });
+
+  it("treats a v3 provider without upstreamAccess as open", () => {
+    const parsed = parseByokProvidersResponse(v3());
+    expect(parsed).toMatchObject({ ok: true, value: { schemaVersion: 3, providers: [{ icon: "<svg/>" }] } });
+    if (parsed.ok) expect(parsed.value.providers[0]).not.toHaveProperty("upstreamAccess");
+  });
+
+  it.each([
+    ["null", null],
+    ["wrong state", { state: "approved", reason: "not_listed" }],
+    ["unknown reason", { state: "requires_application", reason: "idle" }],
+    ["missing reason", { state: "requires_application" }],
+    ["extra key", { state: "requires_application", reason: "revoked", note: "x" }],
+    ["http link", { state: "requires_application", reason: "revoked", applyUrl: "http://apply.example.test" }],
+    ["unparseable link", { state: "requires_application", reason: "revoked", applyUrl: "apply" }],
+    ["non-string link", { state: "requires_application", reason: "revoked", applyUrl: 1 }],
+    ["oversized link", { state: "requires_application", reason: "revoked", applyUrl: "https://a.example.test/" + "a".repeat(1002) }],
+  ])("rejects a malformed v3 upstream lock (%s)", (_name, upstreamAccess) => {
+    expect(parseByokProvidersResponse(v3(upstreamAccess)).ok).toBe(false);
+  });
+
+  it.each([1, 2])("rejects upstreamAccess in a v%i directory", (schemaVersion) => {
+    const access = { state: "requires_application", reason: "not_listed" };
+    expect(parseByokProvidersResponse(v3(access, schemaVersion)).ok).toBe(false);
   });
 
   it("preserves a full Provider-prefixed model ID and rejects oversized IDs", () => {
@@ -350,5 +427,70 @@ describe("BYOK wire contract", () => {
       expect(result.ok).toBe(false);
       expect(JSON.stringify(result)).not.toContain("invalid-test-key");
     }
+  });
+});
+
+describe("BYOK upstream guide copy", () => {
+  const plugin = BYOK_PLUGIN_ENGINES_CAPABILITY;
+  const guide = BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY;
+  const both = [plugin, guide];
+  const access = { state: "requires_application", reason: "revoked" };
+  const provider = directory.providers[0]!;
+  const parse = (upstreamGuide: unknown) => parseByokProvidersResponse({ ...directory,
+    schemaVersion: 3, capabilities: [guide], providers: [{ ...provider, upstreamAccess: access, upstreamGuide }],
+  }, both);
+
+  it.each([1, 2, 3])("negotiates known capabilities in canonical order on v%i", schemaVersion => {
+    for (const [requested, echoed, confirmed] of [
+      [[], [], []], [both, [], []], [both, [plugin], [plugin]], [both, [guide], [guide]],
+      [both, both, both], [both, [guide, "future", guide, plugin, plugin], both],
+      [[plugin], both, [plugin]], [[guide], both, [guide]], [[], both, []],
+    ]) {
+      const capabilities = schemaVersion === 3 && confirmed!.length ? confirmed : undefined;
+      for (const providers of [[], [{ ...provider, upstreamGuide: { hint: "Ignored without a lock" } }]]) {
+        const result = parseByokProvidersResponse({ ...directory, schemaVersion, capabilities: echoed, providers }, requested);
+        expect(result.ok).toBe(true);
+        if (!result.ok) continue;
+        expect(result.value.capabilities).toEqual(capabilities);
+        expect(result.value.providers).toHaveLength(providers.length);
+        if (providers.length) expect(result.value.providers[0]).not.toHaveProperty("upstreamGuide");
+      }
+    }
+  });
+
+  it.each([
+    [[], [guide]], [[plugin], [guide, plugin]], [both, undefined], [both, [plugin]], [both, "invalid"],
+  ] as const)("retains the lock without a negotiated guide (%j, %j)", (requested, echoed) => {
+    const parsed = parseByokProvidersResponse({ ...directory, schemaVersion: 3, capabilities: echoed,
+      providers: [{ ...provider, upstreamAccess: access, upstreamGuide: { hint: "Custom" } }],
+    }, requested);
+    expect(parsed).toMatchObject({ ok: true, value: { providers: [{ upstreamAccess: access }] } });
+    if (parsed.ok) expect(parsed.value.providers[0]).not.toHaveProperty("upstreamGuide");
+  });
+
+  it("normalizes both fields, preserves LF in descriptions and counts Unicode code points", () => {
+    const hint = "🧪".repeat(100);
+    const description = "🧪".repeat(496) + "\na\nb";
+    expect(parse({ hint: " " + hint + "  ", description: " \r\n" + "🧪".repeat(496) + "\r\na\rb " }))
+      .toMatchObject({ ok: true, value: { providers: [{ upstreamGuide: { hint, description } }] } });
+  });
+
+  it.each(["\0", "\t", "\x1f", "\x7f", "\x85", "\u2028", "\u2029", "\u061c", "\u200e", "\u202e", "\u2067", "\ud800", "\udc00"])(
+    "drops a malformed field and retains its valid sibling and original lock (%j)", forbidden => {
+      const bad = "first" + forbidden + "second";
+      for (const field of ["hint", "description"] as const) {
+        const other = field === "hint" ? "description" : "hint";
+        const parsed = parse({ [field]: bad, [other]: "Keep me" });
+        expect(parsed).toMatchObject({ ok: true, value: { providers: [{ upstreamAccess: access }] } });
+        if (parsed.ok) expect(parsed.value.providers[0]?.upstreamGuide).toEqual({ [other]: "Keep me" });
+      }
+    },
+  );
+
+  it.each([null, [], true, {}, { hint: " ", description: 0 }, { hint: "Long\r\nhint", description: "🧪".repeat(501) },
+    { hint: "🧪".repeat(101), description: "\n" }, { hint: "\rLeading", description: "Text\t" }])("omits guide copy when no field is usable (%j)", upstreamGuide => {
+    const parsed = parse(upstreamGuide);
+    expect(parsed).toMatchObject({ ok: true, value: { providers: [{ upstreamAccess: access }] } });
+    if (parsed.ok) expect(parsed.value.providers[0]).not.toHaveProperty("upstreamGuide");
   });
 });

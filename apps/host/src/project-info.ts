@@ -17,7 +17,7 @@ export function createHostProjectInfoUpdate(deps: {
     let authorization: ProjectInfoAuthorization | undefined = { kind: 'host', assertCurrent };
     if (source.desktopRequest) {
       const requestId = source.desktopRequest;
-      authorization = { kind: 'renderer', assertCurrent, async check(check) {
+      authorization = { kind: 'renderer', assertCurrent, assertBackgroundCurrent: assertCurrent, async check(check) {
         if (!platform || !platform.status().attached) throw Error('Desktop project window unavailable');
         try {
           const answer = await platform.call({ method: 'project.check', requestId, check });
@@ -28,11 +28,12 @@ export function createHostProjectInfoUpdate(deps: {
         }
       } };
     } else if (source.legacyDesktop) {
-      // Legacy windows supply no project grants. Preserve that admission rule.
       authorization = undefined;
     }
     const result = await updateProjectInfo(input, authorization);
-    deps.changed(!!result.createdProjectKey);
+    if (!result.importJob) {
+      deps.changed(!!result.createdProjectKey);
+    }
     return result;
   };
 }

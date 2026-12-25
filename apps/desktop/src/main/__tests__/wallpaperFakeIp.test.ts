@@ -4,10 +4,6 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DownloadOptions } from '../downloader/types';
 
-// #9208, unit tier: existing wallpaper tests replace the downloader. This fixture
-// exercises image/video -> real single-attempt transport -> real outbound/DNS guard
-// -> size/SHA check -> media sink. DNS and HTTP are synthetic, never actual TUN.
-// Minimal failing inputs: benchmark DNS, or a DNS Error hidden by NETWORK wrapping.
 const m = vi.hoisted(() => ({
   dir: '',
   answers: [{ address: '43.174.128.71', family: 4 }],

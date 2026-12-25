@@ -83,8 +83,6 @@ with tempfile.TemporaryDirectory(prefix='cindy-x11-test-') as temp:
                 elif e.type in (2,3):
                     if e.type==2 and (pause_next_key[0] or pause_each_key[0]):
                         pause=pause_next_key[0] or pause_each_key[0];pause_next_key[0]=0.0
-                        # real-wait: this integration receiver must genuinely stop
-                        # translating while the independent helper/server run.
                         time.sleep(pause)
                     symbol=U();buffer=C.create_string_buffer(64)
                     X.XLookupString(C.byref(e.key),buffer,64,C.byref(symbol),None)
@@ -123,7 +121,6 @@ with tempfile.TemporaryDirectory(prefix='cindy-x11-test-') as temp:
                     X.XSync(display,False);observed+=drain();return observed
             raise AssertionError('helper acknowledgement timed out')
         p=start()
-        # The host's private text-check must not alter even a supported prefix.
         seen=send(p,[dict(kind='text-check',text='ab')]);assert not seen and before==mapping()
         seen=send(p,[dict(kind='text-check',text='a中🙂')]);assert not seen and before==mapping()
         send(p,[dict(kind='move',x=1,y=1)])
@@ -136,22 +133,15 @@ with tempfile.TemporaryDirectory(prefix='cindy-x11-test-') as temp:
         seen=send(p,[dict(kind='text',text='a中🙂')])
         assert [v for t,v in seen if t==2]==[97,0x1004e2d,0x101f642],seen
         assert before==mapping(), 'text changed persistent keymap'
-        # Regression: the old helper restores/reuses its key while this client
-        # is paused, so XLookupKeysym observes the wrong symbol or NoSymbol.
         pause_next_key[0]=0.15
         seen=send(p,[dict(kind='text',text='中🙂中')])
         assert [v for t,v in seen if t==2]==[0x1004e2d,0x101f642,0x1004e2d],seen
         assert before==mapping(), 'delayed text changed persistent keymap'
-        # Reuse the same helper/connection: no stale fence or keyboard cache may
-        # acknowledge the next commit before that commit has been consumed.
         for text,expected in [('ab',[97,98]),('中文',[0x1004e2d,0x1006587]),('🙂中',[0x101f642,0x1004e2d])]*3:
             pause_next_key[0]=0.15
             seen=send(p,[dict(kind='text',text=text)])
             assert [v for t,v in seen if t==2]==expected,seen
             assert before==mapping(), 'consecutive text leaked a mapping'
-        # Host now ACKs one code point at a time. The logical paste lasts longer
-        # than six seconds, while every client reply is timely. Keep the same
-        # helper alive throughout and verify all 64 characters plus cleanup.
         pause_each_key[0]=0.15
         long_seen=[];started=time.monotonic()
         for char in '中🙂'*32:
@@ -160,13 +150,9 @@ with tempfile.TemporaryDirectory(prefix='cindy-x11-test-') as temp:
         assert time.monotonic()-started>6
         assert [v for t,v in long_seen if t==2]==[0x1004e2d,0x101f642]*32,long_seen
         assert p.poll() is None and before==mapping(), 'long paste lost helper or mapping'
-        # Legacy clients still receive stable current-layout keys, without a
-        # timing-dependent fallback for characters absent from that layout.
         X.XSetWMProtocols(display,win,advertised,0);X.XSync(display,False)
         seen=send(p,[dict(kind='text',text='ab')])
         assert [v for t,v in seen if t==2]==[97,98],seen
-        # Same serialized host sequence: preflight + queued per-character text.
-        # A rejection must terminate processing before the queued "a" command.
         p.stdin.write('[{"kind":"text-check","text":"a中"}]\n[{"kind":"text","text":"a"}]\n[{"kind":"text","text":"中"}]\n'.encode());p.stdin.flush()
         assert p.wait(timeout=3)==2 and p.stdout.read()==b'', 'unsupported text acknowledged'
         assert not drain() and before==mapping(), 'unsupported text partly injected or remapped'
@@ -184,11 +170,7 @@ with tempfile.TemporaryDirectory(prefix='cindy-x11-test-') as temp:
         assert p.wait(timeout=8)==0 and not any(keys()),'heartbeat timeout left key held'
         wrong=subprocess.run([binary,'--x11','--check'],env={**os.environ,'XDG_SESSION_TYPE':'wayland'},capture_output=True,timeout=3)
         assert wrong.returncode==2,'XWayland probe accepted'
-        # Real current-layout fallback: legacy keysyms and level-three selectors
-        # must not require a client ping or any temporary global remapping.
         X.XSetWMProtocols(display,win,advertised,0);X.XSync(display,False)
-        # XLookupString's raw keysyms must be ordinary punctuation, not keypad
-        # aliases; application-keypad terminals treat those aliases differently.
         p=start();seen=send(p,[dict(kind='text-check',text='+*'),dict(kind='text',text='+*')])
         punctuation=[v for t,v in seen if t==2 and XKB.xkb_keysym_to_utf32(v)]
         assert punctuation==[ord('+'),ord('*')],seen
@@ -196,8 +178,6 @@ with tempfile.TemporaryDirectory(prefix='cindy-x11-test-') as temp:
         for layout,text in [('ru','а'),('gr','α'),('ara','ش'),('il','א'),('de','@Ω')]:
             subprocess.run(['setxkbmap','-display',os.environ['DISPLAY'],layout],check=True,timeout=3)
             if layout=='de':
-                # Private four-level fixture: real AltGr and Shift+AltGr actions,
-                # with a legacy Greek keysym in level four.
                 fixture='''xkb_keymap {
                   xkb_keycodes { include "evdev+aliases(qwerty)" };
                   xkb_types { include "complete" };

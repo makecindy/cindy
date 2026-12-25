@@ -4,7 +4,6 @@ import { AuthApiError, reduceAuthFlow, type ProviderConfig } from '@cindy/auth-c
 import { describe, expect, it, vi } from 'vitest';
 import { loginPreparingErrorState, parseDesktopLoginAction } from '../../shared/authIpc';
 
-// Exercise production flow functions without initializing Electron or credentials.
 const source = readFileSync(new URL('../authManager.ts', import.meta.url), 'utf8');
 const instanceHostSource = readFileSync(new URL('../instance-runtime/host.ts', import.meta.url), 'utf8');
 const identityGuardSource = instanceHostSource.slice(
@@ -44,18 +43,18 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
     reduceAuthFlow,
     parseDesktopLoginAction,
     loginPreparingErrorState,
-    // These Back cases exercise a local client, while retaining the real cloud-identity guard.
     getInstanceConfig: () => null,
     createAuthClient: () => ({ getProviders }),
     awaitLoginProvidersWithPreparingGate: (promise: Promise<ProviderConfig>) => promise,
     browserAuthorizationSlot: { cancelActive },
     isLoginFlowCommitSealed: () => sealed,
     isOwnerChangeShellPending: () => false,
-    // Not client mode: the refusal while a Host did not start is covered by authColdStartRecovery.test.ts.
     hostNotStartedInClientMode: () => false,
     stopColdStartRecovery: () => {},
     coldStartAuthInFlight: null,
     readPersistedAuthSession: () => null,
+    hasPotentiallyPersistedAuthCredentials: () => false,
+    notifyRenderer: () => {},
     credentialStoreUnavailable,
     log: { warn: vi.fn() },
     cachedProviders: cached ? providers : null,
@@ -65,6 +64,7 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
     let loginFlowEpoch = 1, loginFlowState = { step: 'error', code: 'REQUEST_TIMEOUT', recoverTo: 'identifier' };
     let providerConfig = cachedProviders, sessionInvalidationPromise = null;
     let loginActionPromise = null, loginActionPromiseEpoch = null, accessToken = null;
+    let authRefreshOverride = null;
     const session = null;
     ${identityGuardSource}
     const AUTH_REGION = 'global', activeAuthRealm = 'global';

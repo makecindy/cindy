@@ -5,14 +5,15 @@ import { RealProfileError } from '../../browser-real-profile/types.js';
 import {
   classifyChromiumProcessEntries,
   classifyChromiumProcesses,
+  classifyMacBrowserWindows,
+  hasDefaultProfileMacBrowserProcess,
   inspectUserBrowserProcesses,
+  isDefaultProfileMacBrowserRunning,
   isUserBrowserRunning,
   openExtensionStoreInUserBrowser,
   startUserBrowser,
 } from '../open-extension-store.js';
 
-// Settings installs the My browser extension from the store page opened in the user's own
-// browser, instead of sending them to the plugin page first.
 describe('openExtensionStoreInUserBrowser', () => {
   it('opens the store page in the running macOS browser app', async () => {
     const launch = vi.fn(async () => undefined);
@@ -47,10 +48,6 @@ describe('openExtensionStoreInUserBrowser', () => {
   });
 });
 
-// Regression (P0-1): macOS previously passed `-n --args --start-minimized` unconditionally,
-// colliding with an already-running normal Chrome profile (ProcessSingleton crash / Dock flash)
-// and sending a Windows-only flag on macOS.
-// Production entries: classifyChromiumProcesses / isUserBrowserRunning / startUserBrowser (unit tier).
 describe('classifyChromiumProcesses', () => {
   it('distinguishes normal macOS Chrome from Cindy dedicated-profile Chrome and helpers', () => {
     const browser = {
@@ -58,7 +55,6 @@ describe('classifyChromiumProcesses', () => {
       executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       userDataDir: '/Users/alice/Library/Application Support/Google/Chrome',
     };
-    // Only Cindy's dedicated external browser + helper processes running: normal profile is NOT running.
     expect(
       classifyChromiumProcesses(
         [
@@ -70,7 +66,6 @@ describe('classifyChromiumProcesses', () => {
       ),
     ).toEqual({ normalRunning: false, customProfileRunning: true });
 
-    // Normal Chrome without --user-data-dir (or explicitly pointing to default dir) is detected.
     expect(
       classifyChromiumProcesses(
         ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --flag-switches-begin'],
@@ -190,9 +185,6 @@ describe('startUserBrowser', () => {
     expect(launch).not.toHaveBeenCalled();
   });
 
-  // Regression: macOS keeps Chrome alive in the Dock at 0 windows while Chromium's
-  // DestroyProfileOnBrowserClose unloads the Profile & all extensions. Reopening with
-  // `open -g -a` (without `-n`) wakes the Profile safely without a ProcessSingleton collision.
   it('wakes a macOS 0-window normal browser with open -g -a and never passes -n', async () => {
     const launch = vi.fn(async () => undefined);
     const resolveBrowser = () => ({
@@ -257,7 +249,6 @@ describe('startUserBrowser', () => {
       hasWindow: false,
     });
 
-    // On non-macOS platforms, window probing is skipped and hasWindow stays undefined.
     const winProbe = vi.fn(async () => false);
     const winState = await inspectUserBrowserProcesses({
       platform: 'win32',
@@ -299,6 +290,121 @@ describe('startUserBrowser', () => {
     ).toBe(true);
   });
 
+  it('wakes a macOS browser with no visible windows via open -g -a without -n and skips visible windows', async () => {
+    const launch = vi.fn(async () => undefined);
+    const resolveBrowser = () => ({
+      kind: 'chrome' as const,
+      executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      userDataDir: '/Users/alice/Library/Application Support/Google/Chrome',
+    });
+    await startUserBrowser({
+      platform: 'darwin',
+      launch,
+      inspectProcesses: async () => ({
+        normalRunning: true,
+        customProfileRunning: true,
+        normalPids: [1672],
+        hasWindow: true,
+        hasVisibleWindow: true,
+      }),
+      resolveBrowser,
+    });
+    expect(launch).not.toHaveBeenCalled();
+
+    await startUserBrowser({
+      platform: 'darwin',
+      launch,
+      inspectProcesses: async () => ({
+        normalRunning: true,
+        customProfileRunning: true,
+        normalPids: [1672],
+        hasWindow: true,
+        hasVisibleWindow: false,
+      }),
+      resolveBrowser,
+    });
+    expect(launch).toHaveBeenCalledWith('/usr/bin/open', [
+      '-g',
+      '-a',
+      '/Applications/Google Chrome.app',
+    ]);
+  });
+
+  it('ignores macOS AppKit 500x500 hidden offscreen windows while preserving real minimized and visible windows', () => {
+    expect(
+      classifyMacBrowserWindows(
+        [
+          { onScreen: false, name: '', x: 0, y: 0, width: 1, height: 1 },
+          { onScreen: false, name: '', x: 0, y: 0, width: 2560, height: 30 },
+          { onScreen: false, name: '', x: 0, y: 940, width: 500, height: 500 },
+        ],
+        1440,
+      ),
+    ).toEqual({ hasWindow: false, hasVisibleWindow: false });
+
+    expect(
+      classifyMacBrowserWindows(
+        [{ onScreen: false, name: null, x: 0, y: 940, width: 500, height: 500 }],
+        1440,
+      ),
+    ).toEqual({ hasWindow: false, hasVisibleWindow: false });
+
+    expect(
+      classifyMacBrowserWindows(
+        [
+          { onScreen: false, name: '', x: 0, y: 940, width: 500, height: 500 },
+          { onScreen: false, name: '[Cindy] Example', x: 135, y: 74, width: 1560, height: 1160 },
+        ],
+        1440,
+      ),
+    ).toEqual({ hasWindow: true, hasVisibleWindow: false });
+
+    expect(
+      classifyMacBrowserWindows(
+        [
+          { onScreen: false, name: null, x: 0, y: 940, width: 500, height: 500 },
+          { onScreen: false, name: null, x: 135, y: 74, width: 1560, height: 1160 },
+        ],
+        1440,
+      ),
+    ).toEqual({ hasWindow: true, hasVisibleWindow: false });
+
+    expect(
+      classifyMacBrowserWindows(
+        [
+          { onScreen: false, name: '', x: 0, y: 940, width: 500, height: 500 },
+          { onScreen: true, name: 'Google Chrome', x: 113, y: 52, width: 1560, height: 1160 },
+        ],
+        1440,
+      ),
+    ).toEqual({ hasWindow: true, hasVisibleWindow: true });
+  });
+
+  it('propagates inspectBrowserWindows summary through inspectUserBrowserProcesses on macOS', async () => {
+    const browser = {
+      kind: 'chrome' as const,
+      executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      userDataDir: '/Users/alice/Library/Application Support/Google/Chrome',
+    };
+    const inspectBrowserWindows = vi.fn(async () => ({ hasWindow: true, hasVisibleWindow: false }));
+    const macState = await inspectUserBrowserProcesses({
+      platform: 'darwin',
+      resolveBrowser: () => browser,
+      listProcesses: async () => [
+        { pid: 10388, commandLine: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' },
+      ],
+      inspectBrowserWindows,
+    });
+    expect(inspectBrowserWindows).toHaveBeenCalledWith([10388], browser, 'darwin');
+    expect(macState).toEqual({
+      normalRunning: true,
+      customProfileRunning: false,
+      normalPids: [10388],
+      hasWindow: true,
+      hasVisibleWindow: false,
+    });
+  });
+
   it('reports launch failure instead of claiming the extension connected', async () => {
     await expect(
       startUserBrowser({
@@ -310,5 +416,81 @@ describe('startUserBrowser', () => {
         },
       }),
     ).rejects.toThrow('未能启动浏览器');
+  });
+});
+
+describe('macOS default-profile browser process detection', () => {
+  const home = '/Users/alice';
+  const chromeExecutable = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+
+  it('distinguishes default-profile Chrome from managed custom-profile Chrome and helpers', () => {
+    expect(
+      hasDefaultProfileMacBrowserProcess(
+        [
+          `${chromeExecutable} --remote-debugging-port=18800 --user-data-dir=/Users/alice/Library/Application Support/Cindy/browser/Cindy/user-data --silent-launch`,
+          '/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper --type=renderer',
+          '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+        ],
+        chromeExecutable,
+        home,
+      ),
+    ).toBe(false);
+
+    expect(
+      hasDefaultProfileMacBrowserProcess(
+        [`${chromeExecutable} -psn_0_123456`],
+        chromeExecutable,
+        home,
+      ),
+    ).toBe(true);
+
+    expect(
+      hasDefaultProfileMacBrowserProcess(
+        [`${chromeExecutable} --user-data-dir="/Users/alice/Library/Application Support/Google/Chrome/"`],
+        chromeExecutable,
+        home,
+      ),
+    ).toBe(true);
+  });
+
+  it('supports Edge, Brave, and unknown Chromium app bundles without false positives', () => {
+    const edgeExecutable = '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge';
+    expect(
+      hasDefaultProfileMacBrowserProcess(
+        [`${edgeExecutable} --user-data-dir="/Users/alice/Library/Application Support/Microsoft Edge"`],
+        edgeExecutable,
+        home,
+      ),
+    ).toBe(true);
+
+    const canaryExecutable = '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary';
+    expect(
+      hasDefaultProfileMacBrowserProcess(
+        [`${canaryExecutable} --user-data-dir=/tmp/cindy-managed`],
+        canaryExecutable,
+        home,
+      ),
+    ).toBe(false);
+    expect(
+      hasDefaultProfileMacBrowserProcess([canaryExecutable], canaryExecutable, home),
+    ).toBe(true);
+  });
+
+  it('returns undefined when macOS process inspection fails so handoff fails safe', async () => {
+    await expect(
+      isDefaultProfileMacBrowserRunning(chromeExecutable, {
+        listProcesses: async () => null,
+        home,
+      }),
+    ).resolves.toBeUndefined();
+
+    await expect(
+      isDefaultProfileMacBrowserRunning(chromeExecutable, {
+        listProcesses: async () => [
+          { pid: 1, commandLine: `${chromeExecutable} --user-data-dir=/tmp/cindy` },
+        ],
+        home,
+      }),
+    ).resolves.toBe(false);
   });
 });

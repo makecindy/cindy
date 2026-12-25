@@ -1,16 +1,15 @@
-/**
- * active-catalog 的 discovered augment 单测 —— 验证同一份 Codex 快照同时投影原生 Codex 与
- * Claude bridge:新 id 被加入、名称/排序同源、legacy 静态 id first-wins、空/清空安全。
- *
- * 2026-07-19 统一重构后 bundled 的 openai 是动态清单供应商(零静态模型):codex 注册表
- * 快照就是清单本身;「静态 first-wins」语义只对 legacy 远端目录(仍带静态条目的 v1
- * OSS 文件)生效,用 fixture 模拟。
- */
 import { afterEach, describe, expect, it } from 'vitest';
+import { applyCustomModelEdit } from '../../../shared/customModelEdit.js';
+import { mapCodexModelsToCatalog } from '../codexModelMapping.js';
 
 import {
   BUNDLED_CATALOG,
   buildUserProvider,
+  loadCatalogWithSource,
+  mergeWithBundled,
+  parseCatalog,
+  providerPresetOAuth,
+  providerPresetOAuthRuntimes,
   type AgentKind,
   type Catalog,
   type CatalogModel,
@@ -21,6 +20,8 @@ import {
   getCindyModelContextWindow,
   getCindyModelEffortBaseline,
   setActiveCatalog,
+  setCustomProviderConfigs,
+  setCustomProviders,
   setAnthropicDiscoveredModels,
   setDiscoveredCodexModels,
   setXaiDiscoveredModels,
@@ -46,18 +47,12 @@ const fake = (id: string, sortOrder = 16.999): CatalogModel => ({
   defaultEnabled: true,
 });
 
-/**
- * 去 registry 的 bundled 目录:本文件多数用例只验 discovery/投影**机制**,用
- * registry-free 基线隔离——registry overlay 层(显式字段压过 discovery;2026-09-27 起
- * 只作用于供应商返回的型号，不再补入账号没返回的型号)由 modelPlane.test.ts 专测。
- */
 function bundledWithoutRegistry(): Catalog {
   const catalog = JSON.parse(JSON.stringify(BUNDLED_CATALOG)) as Catalog;
   delete catalog.modelRegistry;
   return catalog;
 }
 
-/** legacy v1 远端目录形态:openai 仍带静态 codex/bridge 条目(过渡期兼容)。 */
 function legacyCatalog(): Catalog {
   const legacy = bundledWithoutRegistry();
   const openai = legacy.providers.find((p) => p.id === 'openai');
@@ -90,6 +85,254 @@ function legacyCatalog(): Catalog {
 }
 
 describe('active-catalog discovered augment', () => {
+  it('uses MiniMax plan specs offline and honors only declarations from the published preset', async () => {
+    const id = 'MiniMax-M2.7';
+    const highspeed = 'MiniMax-M2.7-highspeed';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const runtimes = providerPresetOAuthRuntimes(preset);
+    const agents = ['claude-code', 'codex', 'pi'] as const;
+    const config = {
+      id: 'minimax-plan-specs', name: 'MiniMax',
+      auth: { method: 'oauth' as const, oauth: providerPresetOAuth(preset.id)! },
+      runtimes,
+    };
+    const projected = () => getActiveCatalog().providers
+      .find(provider => provider.id === config.id)!.models;
+    const planModel = (agent: AgentKind, modelId = id) => projected()[agent]!.find(model => model.id === modelId);
+    const assertOffline = () => {
+      for (const agent of agents) {
+        for (const modelId of [id, highspeed]) {
+          expect(planModel(agent, modelId)).toMatchObject({
+            contextWindow: 1_000_000, maxOutput: 524_288, supportsImageInput: true,
+          });
+        }
+      }
+    };
+    const published = {
+      ...BUNDLED_CATALOG,
+      presets: [{ ...preset, runtimes: { codex: {
+        ...preset.runtimes.codex!,
+        models: [{ id, name: id, discoveredMetadata: { maxOutputTokens: 131_072, supportsImageInput: false } }],
+      } } }],
+    };
+    try {
+      setActiveCatalog(BUNDLED_CATALOG);
+      setCustomProviderConfigs([config]);
+      assertOffline();
+      setActiveCatalog(mergeWithBundled(published), { authorityCatalog: published });
+      expect(planModel('codex')).toMatchObject({
+        contextWindow: 1_000_000, maxOutput: 131_072, supportsImageInput: false,
+      });
+      expect(planModel('pi')).toMatchObject({ contextWindow: 1_000_000, supportsImageInput: true });
+      expect(planModel('claude-code')).toMatchObject({ maxOutput: 524_288, supportsImageInput: true });
+      const fallback = { ...published, presets: [{ ...preset, runtimes: { 'claude-code': {
+        ...runtimes['claude-code']!,
+        models: [{ id, name: id, maxOutputTokens: 131_072, supportsImageInput: false }],
+      } } }] };
+      for (const [requestPath, expected] of [
+        ['/v1/messages', { maxOutput: 131_072, supportsImageInput: false }],
+        ['/v1/custom-messages', { maxOutput: 524_288, supportsImageInput: true }],
+      ] as const) {
+        const explicit = parseCatalog({
+          ...fallback, presets: [{ ...preset, runtimes: { 'claude-code': {
+            ...fallback.presets[0].runtimes['claude-code'], requestPath,
+          } } }],
+        });
+        setActiveCatalog(mergeWithBundled(explicit), { authorityCatalog: explicit });
+        expect(planModel('claude-code')).toMatchObject(expected);
+      }
+      for (const cache of [false, true]) {
+        const result = await loadCatalogWithSource({
+          baseUrl: 'https://primary.example.com', fallbackBaseUrl: 'https://cdn.example.com',
+        }, {
+          fetchText: async url => {
+            if (cache || !url.startsWith('https://cdn.example.com/')) throw new Error('offline');
+            return JSON.stringify(fallback);
+          },
+          readCache: async url => cache && url.startsWith('https://cdn.example.com/')
+            ? JSON.stringify(fallback) : null,
+        });
+        expect(result.source).toBe(cache ? 'cache' : 'remote');
+        expect(result.authorityCatalog).toBeNull();
+        setActiveCatalog(result.catalog, result);
+        expect(planModel('claude-code')).toMatchObject({ maxOutput: 131_072, supportsImageInput: false });
+      }
+      for (const agent of ['codex', 'pi'] as const) {
+        const messagesOnly = { ...published, presets: [{ ...preset, runtimes: { [agent]: {
+          ...runtimes[agent]!,
+          models: [{ id, name: id, maxOutputTokens: 131_072, supportsImageInput: false }],
+        } } }] };
+        setActiveCatalog(mergeWithBundled(messagesOnly), { authorityCatalog: messagesOnly });
+        expect(planModel('claude-code')).toMatchObject({
+          contextWindow: 1_000_000, maxOutput: 131_072, supportsImageInput: false,
+        });
+      }
+      const ceilingOnly = parseCatalog({
+        ...published,
+        presets: [{ ...preset, runtimes: { 'claude-code': {
+          ...runtimes['claude-code']!,
+          models: [{ id, name: id, discoveredMetadata: { contextWindowMax: 262_144 } }],
+        } } }],
+      });
+      setActiveCatalog(mergeWithBundled(ceilingOnly), { authorityCatalog: ceilingOnly });
+      expect(planModel('claude-code')).toMatchObject({
+        contextWindow: 262_144, contextWindowMax: 262_144,
+      });
+      const runtime = runtimes['claude-code']!;
+      const registry = BUNDLED_CATALOG.modelRegistry!;
+      const explicitPathCatalog = parseCatalog({
+        ...BUNDLED_CATALOG,
+        presets: [],
+        modelRegistry: {
+          ...registry,
+          updatedAt: new Date(Date.parse(registry.updatedAt) + 1).toISOString(),
+          interfaceProfiles: registry.interfaceProfiles!.map(profile => profile.id === 'minimax-cn-anthropic-messages'
+            ? { ...profile, defaults: { ...profile.defaults, maxOutputTokens: 131_072, supportsImageInput: false } }
+            : profile),
+        },
+      });
+      setActiveCatalog(mergeWithBundled(explicitPathCatalog), { authorityCatalog: explicitPathCatalog });
+      setCustomProviderConfigs([{ ...config, runtimes: {
+        ...runtimes,
+        'claude-code': { ...runtime, requestPath: '/v1/messages' },
+      } }]);
+      expect(planModel('claude-code')).toMatchObject({
+        maxOutput: 131_072, supportsImageInput: false,
+      });
+      expect(getActiveCatalog().providers.find(provider => provider.id === config.id)?.routing['claude-code'])
+        .toMatchObject({ requestPath: '/v1/messages' });
+      setCustomProviderConfigs([{ ...config, runtimes: {
+        ...runtimes,
+        'claude-code': { ...runtime, requestPath: '/v1/custom-messages' },
+      } }]);
+      expect(planModel('claude-code')?.maxOutput).not.toBe(131_072);
+      expect(getActiveCatalog().providers.find(provider => provider.id === config.id)?.routing['claude-code'])
+        .toMatchObject({ requestPath: '/v1/custom-messages' });
+      const explicitModelRoute = {
+        baseUrl: 'https://api.minimaxi.com/anthropic',
+        wireProtocol: 'anthropic-messages',
+        requestPath: '/v1/messages',
+      } as const;
+      setCustomProviderConfigs([{ ...config, runtimes: {
+        ...runtimes,
+        'claude-code': { ...runtime, requestPath: undefined, models: runtime.models.map(model =>
+          model.id === 'MiniMax-M2.7' ? { ...model, route: explicitModelRoute } : model) },
+      } }]);
+      expect(planModel('claude-code')).toMatchObject({
+        maxOutput: 131_072, supportsImageInput: false, userModelConfig: { route: explicitModelRoute },
+      });
+      setCustomProviderConfigs([config]);
+      setActiveCatalog(BUNDLED_CATALOG);
+      assertOffline();
+      expect(planModel('codex')?.userModelConfig?.contextWindow).toBeUndefined();
+      expect(planModel('codex')?.userModelConfig?.supportsImageInput).toBeUndefined();
+
+      const legacyRuntimes = Object.fromEntries(agents.map(agent => [agent, {
+        ...runtimes[agent]!,
+        models: runtimes[agent]!.models.map(model =>
+          model.id === id || model.id === highspeed
+            ? { ...model, contextWindow: 204_800, supportsImageInput: false }
+            : model,
+        ),
+      }]));
+      const legacyConfig = { ...config, runtimes: legacyRuntimes };
+      setCustomProviderConfigs([legacyConfig]);
+      assertOffline();
+      expect(planModel('codex')?.userModelConfig).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
+
+      setCustomProviderConfigs([{ ...legacyConfig, runtimes: {
+        ...legacyRuntimes,
+        'claude-code': { ...legacyRuntimes['claude-code']!, models: legacyRuntimes['claude-code']!.models.map(model =>
+          model.id === id ? { ...model, contextWindow: 163_840 }
+            : model.id === highspeed ? { ...model, discoveredMetadata: { supportsImageInput: false } } : model,
+        ) },
+      } }]);
+      expect(planModel('claude-code')).toMatchObject({ contextWindow: 163_840, supportsImageInput: false });
+      expect(planModel('claude-code', highspeed)).toMatchObject({ contextWindow: 1_000_000, supportsImageInput: false });
+
+      const editedLegacy = structuredClone(legacyConfig);
+      expect(applyCustomModelEdit(editedLegacy, 'claude-code', id, {
+        kind: 'interface', api: 'auto', profile: false,
+      })).toBe(true);
+      setCustomProviderConfigs([editedLegacy]);
+      expect(planModel('claude-code')).toMatchObject({
+        contextWindow: 1_000_000, supportsImageInput: true, userModelConfig: { interfaceId: 'auto' },
+      });
+      expect(planModel('claude-code')?.userModelConfig?.contextWindow).toBeUndefined();
+      expect(planModel('claude-code')?.userModelConfig?.supportsImageInput).toBeUndefined();
+
+      for (const manualWindow of [204_800, 163_840] as const) {
+        const handConfigured = { ...config, runtimes: { 'claude-code': {
+          ...runtime,
+          models: [{ id, name: id, contextWindow: manualWindow, supportsImageInput: false }],
+        } } };
+        setCustomProviderConfigs([handConfigured]);
+        expect(planModel('claude-code')).toMatchObject({ contextWindow: manualWindow, supportsImageInput: false });
+
+        for (const edit of [
+          { kind: 'interface' as const, api: 'auto', profile: false },
+          { kind: 'interface' as const, api: 'minimax-cn-anthropic-messages', profile: true },
+          { kind: 'interface' as const, api: 'minimax-cn-openai-responses', profile: true },
+        ]) {
+          const withInterface = structuredClone(handConfigured);
+          expect(applyCustomModelEdit(withInterface, 'claude-code', id, edit)).toBe(true);
+          setCustomProviderConfigs([withInterface]);
+          expect(planModel('claude-code')).toMatchObject({ contextWindow: manualWindow, supportsImageInput: false });
+        }
+      }
+
+      setActiveCatalog({
+        ...BUNDLED_CATALOG,
+        modelRegistry: {
+          ...BUNDLED_CATALOG.modelRegistry!,
+          interfaceProfiles: (BUNDLED_CATALOG.modelRegistry?.interfaceProfiles ?? [])
+            .filter(profile => profile.providerId !== 'minimax-cn'),
+        },
+      });
+      const piManual = { ...config, runtimes: { pi: {
+        ...runtimes.pi!,
+        models: [{ id, name: id, interfaceId: 'auto', contextWindow: 204_800, supportsImageInput: false }],
+      } } };
+      expect(applyCustomModelEdit(piManual, 'pi', id, {
+        kind: 'interface', api: 'openai-completions', profile: false,
+      })).toBe(true);
+      expect(applyCustomModelEdit(piManual, 'pi', id, {
+        kind: 'interface', api: 'anthropic-messages', profile: false,
+      })).toBe(true);
+      setCustomProviderConfigs([piManual]);
+      expect(planModel('pi')).toMatchObject({
+        contextWindow: 204_800,
+        contextWindowExplicit: true,
+        supportsImageInput: false,
+        maxOutput: 524_288,
+        efforts: ['minimal', 'low', 'medium', 'high'],
+        defaultEffort: 'high',
+      });
+      expect(applyCustomModelEdit(piManual, 'pi', id, {
+        kind: 'interface', api: 'auto', profile: true,
+      })).toBe(true);
+      setCustomProviderConfigs([piManual]);
+      expect(planModel('pi')).toMatchObject({
+        contextWindow: 204_800,
+        contextWindowExplicit: true,
+        supportsImageInput: false,
+      });
+
+      const piLegacyEdited = structuredClone(legacyConfig);
+      expect(applyCustomModelEdit(piLegacyEdited, 'pi', id, {
+        kind: 'interface', api: 'anthropic-messages', profile: false,
+      })).toBe(true);
+      setCustomProviderConfigs([piLegacyEdited]);
+      expect(planModel('pi')).toMatchObject({
+        contextWindow: 1_000_000,
+        supportsImageInput: true,
+      });
+    } finally {
+      setCustomProviders([]);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
   it('keeps a future subscription model inherited window unverified', () => {
     setActiveCatalog(structuredClone(BUNDLED_CATALOG));
     setDiscoveredCodexModels([{ ...fake('gpt-7-sol'), discoveredMetadata: {}, contextWindowVerified: false }]);
@@ -108,7 +351,6 @@ describe('active-catalog discovered augment', () => {
       ...model,
       group: 'claude',
     }));
-    // 远端目录形态:仍给 Claude 订阅声明 codex / pi 路由与清单。
     builtin.agents = ['claude-code', 'codex', 'pi'];
     builtin.routing = {
       ...builtin.routing,
@@ -228,7 +470,6 @@ describe('active-catalog discovered augment', () => {
   });
 
   it('独立 ChatGPT 账号同样按账号返回顺序排，不被 Registry sortOrder 改写', () => {
-    // Registry 里 Luna 排在 Sol 前；账号按 Sol、Luna 返回。
     const account = buildUserProvider(
       {
         id: 'openai-order',
@@ -253,7 +494,6 @@ describe('active-catalog discovered augment', () => {
     expect(ids.indexOf('gpt-5.6-luna')).toBe(1);
   });
   afterEach(() => {
-    // 复位全局状态,避免测试间串扰
     setActiveCatalog(BUNDLED_CATALOG);
     clearDiscoveredProviderModels();
     setDiscoveredCodexModels([]);
@@ -292,7 +532,6 @@ describe('active-catalog discovered augment', () => {
           supportsFastMode: false,
         });
       }
-      // Independent Pi metadata does not acquire Codex-only native limits.
       expect(
         openai.models.pi!.find((model) => model.id.endsWith('gpt-6-astra'))?.contextWindowMax,
       ).not.toBe(872000);
@@ -384,7 +623,6 @@ describe('active-catalog discovered augment', () => {
       expect(provider.models.pi ?? []).toEqual([]);
       expect(provider.models.codex ?? []).toEqual([]);
       if (kind === 'independent') {
-        // 独立 Claude 账号已停用:不向任何 agent 提供模型。
         expect(provider.agents).toEqual([]);
       }
     },
@@ -410,7 +648,6 @@ describe('active-catalog discovered augment', () => {
     openai.models.pi = [
       {
         ...fake('chatgpt/gpt-5.7'),
-        // Parsed server windows are verified by parseCatalog/withVerifiedStaticWindows.
         contextWindowVerified: true,
         piApi: 'openai-responses',
       },
@@ -452,15 +689,15 @@ describe('active-catalog discovered augment', () => {
     expect(xai?.models.pi).not.toEqual(xai?.models['claude-code']);
     expect(xai?.models['claude-code']?.find((model) => model.id === 'xai/grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high', 'xhigh'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high', 'xhigh'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.3')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -468,13 +705,11 @@ describe('active-catalog discovered augment', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     setXaiDiscoveredModels([{ id: 'xai/grok-4.5' }, { id: 'xai/grok-4.6' }]);
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
-    // 非空账号快照即 Claude/Codex 成员:Registry 只给返回的型号补资料，不补 grok-4.7 等。
     expect(xai?.models['claude-code']?.map((model) => model.id)).toEqual([
       'xai/grok-4.5',
       'xai/grok-4.6',
     ]);
     expect(xai?.models.codex?.map((model) => model.id)).toEqual(['xai/grok-4.5', 'xai/grok-4.6']);
-    // Pi 名单逻辑不变:随包 Pi 声明 + 账号新型号。
     expect(xai?.models.pi?.map((model) => model.id)).toEqual([
       'grok-4.3',
       'grok-4.5',
@@ -490,17 +725,16 @@ describe('active-catalog discovered augment', () => {
       contextWindow: 500_000,
       supportsImageInput: true,
       efforts: ['low', 'medium', 'high', 'xhigh'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models['claude-code']?.find((model) => model.id === 'xai/grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high', 'xhigh'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
   it('adds a newly discovered Grok model to Pi without a bundled model or public declaration', () => {
     setActiveCatalog(BUNDLED_CATALOG);
-    // Keep the discovery fixture independent of future bundled model releases.
     const modelId = 'grok-discovery-only';
     const models = () => getActiveCatalog().providers.find((p) => p.id === 'xai')!.models.pi!;
     expect(models().some((model) => model.id === modelId)).toBe(false);
@@ -564,14 +798,13 @@ describe('active-catalog discovered augment', () => {
       { id: 'xai/grok-4.6', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
     ]);
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
-    // 同一账号的实报能力覆盖三个 Harness 的目录默认。
     expect(xai?.models['claude-code']?.find((model) => model.id === 'xai/grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -592,14 +825,11 @@ describe('active-catalog discovered augment', () => {
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
   it('SuperGrok discovery 下发降序档位时目录吐规范升序(Grok 4.5 滑轴反向回归)', () => {
-    // 降序数组此前只有 Grok 4.6 经 mergeKnownXaiEfforts 顺带归一,其余条目原样透传 ——
-    // 滑杆按下标画轴,4.5 的轴整条反向(Chris 2026-08-19 实测)。合并层现在对所有 xAI
-    // 条目统一 canonicalEffortOrder;本用例模拟旧降序磁盘缓存直进合并层的形态。
     setActiveCatalog(BUNDLED_CATALOG);
     setXaiDiscoveredModels([
       { id: 'xai/grok-4.5', efforts: ['high', 'medium', 'low'], defaultEffort: 'high' },
@@ -607,11 +837,11 @@ describe('active-catalog discovered augment', () => {
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
     expect(xai?.models['claude-code']?.find((model) => model.id === 'xai/grok-4.5')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.5')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -624,15 +854,15 @@ describe('active-catalog discovered augment', () => {
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
     expect(xai?.models['claude-code']?.find((model) => model.id === 'xai/grok-4.5')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.5')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -642,7 +872,6 @@ describe('active-catalog discovered augment', () => {
     const withoutSnapshot = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
     setXaiDiscoveredModels([]);
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
-    // 成功但为空的快照与「尚无快照」同路:静态兼容成员 + Registry 实体化，不是权威空清单。
     for (const agent of ['claude-code', 'codex', 'pi'] as const) {
       expect(xai?.models[agent]).toEqual(withoutSnapshot?.models[agent]);
     }
@@ -671,14 +900,12 @@ describe('active-catalog discovered augment', () => {
     const staticIds = getActiveCatalog()
       .providers.find((provider) => provider.id === 'xai')
       ?.models.codex?.map((model) => model.id);
-    // 前提:无快照时静态/Registry 路径确实有别的 Grok 型号。
     expect(staticIds).toEqual(expect.arrayContaining(['xai/grok-4.7', 'xai/grok-4.6']));
 
     setXaiDiscoveredModels([{ id: 'xai/grok-4.7' }]);
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
     for (const agent of ['claude-code', 'codex'] as const) {
       expect(xai?.models[agent]?.map((model) => model.id)).toEqual(['xai/grok-4.7']);
-      // Registry 仍为返回的型号补资料。
       expect(xai?.models[agent]?.[0]).toMatchObject({
         efforts: ['low', 'medium', 'high', 'xhigh'],
         defaultEffort: 'high',
@@ -764,6 +991,32 @@ describe('active-catalog discovered augment', () => {
     expect(xai?.videoModels).toEqual([]);
   });
 
+  it('keeps persistent exclusive to Codex when projecting subscription models', () => {
+    setActiveCatalog(structuredClone(BUNDLED_CATALOG));
+    const shared = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+    const entries = [
+      { slug: 'gpt-6.3-astra', declared: 'medium', codex: 'high', claude: 'high' },
+      { slug: 'fixture-astra', declared: 'persistent', codex: 'persistent', claude: 'high' },
+      { slug: 'fixture-standard', declared: 'medium', codex: 'medium', claude: 'medium' },
+    ] as const;
+    setDiscoveredCodexModels(mapCodexModelsToCatalog({
+      models: entries.map(({ slug, declared }) => ({
+        slug, visibility: 'list', supported_in_api: true,
+        supported_reasoning_levels: [...shared, 'persistent'].map(effort => ({ effort })),
+        default_reasoning_level: declared,
+      })),
+    }));
+    const models = getActiveCatalog().providers.find(p => p.id === 'openai')!.models;
+    for (const { slug, codex, claude } of entries) {
+      expect(models.codex?.find(m => m.id === slug)).toMatchObject({
+        efforts: [...shared, 'persistent'], defaultEffort: codex,
+      });
+      expect(models['claude-code']?.find(m => m.id === `chatgpt/${slug}`)).toMatchObject({
+        efforts: shared, defaultEffort: claude,
+      });
+    }
+  });
+
   it('bridge 投影保留上游声明的 max/ultra,由实际通道能力控制传参', () => {
     setActiveCatalog(bundledWithoutRegistry());
     setDiscoveredCodexModels([
@@ -778,10 +1031,8 @@ describe('active-catalog discovered augment', () => {
     const bridge = (openai?.models['claude-code'] ?? []).find(
       (m) => m.id === 'chatgpt/gpt-5.6-sol',
     );
-    // codex 侧完整保留(该模型确实支持 max/ultra)。
     expect(codex?.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
     expect(codex?.defaultEffort).toBe('ultra');
-    // bridge 已支持按模型能力传参，无需在目录层丢弃高档。
     expect(bridge?.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
     expect(bridge?.defaultEffort).toBe('ultra');
   });
@@ -792,13 +1043,11 @@ describe('active-catalog discovered augment', () => {
     setDiscoveredCodexModels([fake('gpt-5.7', 17), fake('gpt-5.5', 20)]);
     expect(openaiIds('codex')).toEqual(['gpt-5.7', 'gpt-5.5']);
     expect(openaiIds('claude-code')).toEqual(['chatgpt/gpt-5.7', 'chatgpt/gpt-5.5']);
-    // Pi 成员来自 Pi 目录并补上账号新型号；顺序与 Codex 共用账号顺序，目录独有的接在后面。
     expect(openaiIds('pi')).toEqual([
       'chatgpt/gpt-5.7',
       'chatgpt/gpt-5.5',
       ...piBeforeDiscovery.filter((id) => id !== 'chatgpt/gpt-5.5'),
     ]);
-    // 动态快照决定存在性，且明确返回的运行时能力高于 registry 基线。
     const openai = getActiveCatalog().providers.find((p) => p.id === 'openai');
     expect((openai?.models.codex ?? []).find((m) => m.id === 'gpt-5.5')?.contextWindow).toBe(
       272000,
@@ -807,13 +1056,11 @@ describe('active-catalog discovered augment', () => {
 
   it('legacy v1 远端目录的静态段被忽略(清单来源唯一化:注册表快照就是全部)', () => {
     setActiveCatalog(legacyCatalog());
-    // Match mapCodexModelsCache: an explicitly reported context_window is verified.
     setDiscoveredCodexModels([{ ...fake('gpt-5.5'), contextWindowVerified: true }]);
     const ids = openaiIds('codex');
     expect(ids).toEqual(['gpt-5.5']);
     const openai = getActiveCatalog().providers.find((p) => p.id === 'openai');
     const m55 = (openai?.models.codex ?? []).find((m) => m.id === 'gpt-5.5');
-    // 动态快照决定存在性和明确能力；legacy 静态条目不复活。
     expect(m55).toMatchObject({ contextWindow: 272000, contextWindowMax: 400000 });
   });
 
@@ -827,7 +1074,6 @@ describe('active-catalog discovered augment', () => {
     expect(bridge?.sortOrder).toBe(codex?.sortOrder);
     expect(bridge?.name).not.toContain('订阅');
 
-    // sortOrder 17 的 5.7 排在 18 的 5.8 之前(与注入顺序无关)。
     expect(openaiIds('codex')).toEqual(['gpt-5.7', 'gpt-5.8']);
     expect(openaiIds('claude-code')).toEqual(['chatgpt/gpt-5.7', 'chatgpt/gpt-5.8']);
   });
@@ -870,7 +1116,6 @@ describe('active-catalog discovered augment', () => {
     expect(openaiIds('claude-code')).toEqual(
       expect.arrayContaining(['chatgpt/gpt-5.6-sol', 'chatgpt/gpt-5.6-sol[1m]']),
     );
-    // 变体不进 canonical Codex root。
     expect(openaiIds('codex')).not.toContain('gpt-5.6-sol[1m]');
 
     setDiscoveredCodexModels([fake('gpt-5.5', 2)]);
@@ -879,7 +1124,6 @@ describe('active-catalog discovered augment', () => {
   });
 });
 
-/** anthropic 发现条目 fixture(模拟订阅通道返回的家族级命名 + 捕获序 sortOrder)。 */
 const anthro = (id: string, name: string, sortOrder: number): CatalogModel => ({
   id,
   name,
@@ -938,7 +1182,6 @@ describe('anthropic 发现条目的 modelRegistry 元数据基线', () => {
       ['claude-haiku-4-5', 'Claude Haiku 4.5'],
       ['claude-sonnet-4-5', 'Claude Sonnet 4.5'],
     ]);
-    // Registry 独有的 claude-opus-5-5 / claude-fable-5-1 / claude-mythos-5 账号没返回，不出现。
     expect(anthropicList().map((m) => m.sortOrder)).toEqual([...Array(10).keys()]);
     expect(
       anthropicList('claude-code')
@@ -946,7 +1189,6 @@ describe('anthropic 发现条目的 modelRegistry 元数据基线', () => {
         .map((model) => model.id)
         .sort(),
     ).toEqual(['claude-haiku-4-5', 'claude-sonnet-5']);
-    // Claude 订阅只供 Claude Code:不投影 Codex bridge,也不给 Pi。
     expect(anthropicList('codex')).toEqual([]);
     expect(anthropicList('pi')).toEqual([]);
     expect(
@@ -967,35 +1209,35 @@ describe('anthropic 发现条目的 modelRegistry 元数据基线', () => {
     ).toEqual({
       'claude-fable-5': {
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-opus-5': {
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-opus-4-8': {
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-opus-4-7': {
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-opus-4-6': {
         efforts: ['low', 'medium', 'high', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-opus-4-5': {
         efforts: ['low', 'medium', 'high'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-sonnet-5': {
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-sonnet-4-6': {
         efforts: ['low', 'medium', 'high', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-sonnet-4-5': {
         efforts: [],
@@ -1016,7 +1258,6 @@ describe('anthropic 发现条目的 modelRegistry 元数据基线', () => {
     expect(anthropicList()).toEqual([]);
 
     setAnthropicDiscoveredModels([anthro('claude-fable-5-1', 'Claude Fable 5.1', 0)]);
-    // Registry 登记的 claude-fable-5 / claude-mythos-5 等账号没返回，不补入。
     expect(anthropicList().map((m) => m.id)).toEqual(['claude-fable-5-1']);
     expect(anthropicList('codex')).toEqual([]);
     expect(anthropicList('pi')).toEqual([]);
@@ -1047,8 +1288,6 @@ describe('anthropic 发现条目的 modelRegistry 元数据基线', () => {
       anthro('claude-unknown', 'Unknown Raw', 1),
     ]);
     const known = anthropicList().find((m) => m.id === 'claude-known');
-    // 旧契约「上游显式能力优先」已反转:local > registry 显式 > discovery 显式。
-    // registry 是策展权威,能力字段在场即胜出;discovery 降为可用性证据层。
     expect(known).toMatchObject({
       name: 'Known Pro',
       defaultEnabled: false,

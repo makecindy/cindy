@@ -1,7 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Mock the vendored in-process dispatcher so we can drive controlled
-// (status, body) responses and assert WHERE the brand scrubber applies.
 const dispatchMock = vi.fn();
 vi.mock('../_generated/extension/src/browser/local-dispatch.runtime.js', () => ({
   dispatchBrowserControlRequest: (...args: unknown[]) => dispatchMock(...args),
@@ -13,8 +11,6 @@ describe('runtime sanitization scope', () => {
   beforeEach(() => dispatchMock.mockReset());
 
   it('returns SUCCESS data verbatim — does not scrub page content containing the vendored brand', async () => {
-    // A page/extract result that legitimately mentions the brand must reach the
-    // agent unchanged; scrubbing it here corrupts real data.
     dispatchMock.mockResolvedValue({ status: 200, body: { text: 'See openclaw 🦞 for details' } });
     const rt = createBrowserControlRuntime({ config: { browser: { enabled: true } } });
 
@@ -36,8 +32,6 @@ describe('runtime sanitization scope', () => {
   });
 
   it('scrubs the brand from SUCCESS bodies of runtime-owned diagnostics (profiles/status/doctor)', async () => {
-    // Unlike page content, profiles/status/doctor success bodies are the runtime's
-    // own identity text — driver labels, fix hints — which carry the vendored name.
     const rt = createBrowserControlRuntime({ config: { browser: { enabled: true } } });
 
     dispatchMock.mockResolvedValue({ status: 200, body: { profiles: [{ name: 'XDMaker', driver: 'openclaw' }] } });
@@ -50,5 +44,32 @@ describe('runtime sanitization scope', () => {
     expect(doctor.ok).toBe(true);
     expect(JSON.stringify(doctor.data)).not.toContain('openclaw');
     expect(JSON.stringify(doctor.data)).toContain('browser runtime');
+  });
+});
+
+describe('dedicated browser scroll dispatch', () => {
+  beforeEach(() => dispatchMock.mockReset());
+
+  it('returns the scroll position alongside the route target without changing evaluate results', async () => {
+    const result = { scrolled: true, target: 'element', scroll: { y: 300, movedY: 300, atBottom: false } };
+    const body = { ok: true, targetId: 't1', result };
+    dispatchMock.mockResolvedValue({ status: 200, body });
+    const runtime = createBrowserControlRuntime();
+
+    expect(await runtime.call({ action: 'act', targetId: 't1', request: { kind: 'scroll' } })).toEqual({
+      ok: true, action: 'act', status: 200, data: { ok: true, targetId: 't1', ...result },
+    });
+    expect(await runtime.call({ action: 'act', targetId: 't1', request: { kind: 'evaluate', fn: '() => null' } }))
+      .toMatchObject({ ok: true, data: body });
+  });
+
+  it('preserves unsuccessful scroll responses', async () => {
+    const body = { error: 'EVAL_BLOCKED_BY_PAGE', result: { scroll: { y: 300 } } };
+    dispatchMock.mockResolvedValue({ status: 400, body });
+    const runtime = createBrowserControlRuntime();
+
+    expect(await runtime.call({ action: 'act', targetId: 't1', request: { kind: 'scroll' } })).toEqual({
+      ok: false, action: 'act', status: 400, data: body, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', message: body.error,
+    });
   });
 });

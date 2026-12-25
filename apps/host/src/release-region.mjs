@@ -1,11 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-/**
- * A Host release is built for one edition, as the desktop is (region-and-editions.md §2.4: the
- * installed build decides the region). The edition is fixed when the release is built and cannot be
- * changed at startup.
- */
 export const RELEASE_REGIONS = Object.freeze(['cn', 'global']);
 
 /**
@@ -21,10 +16,7 @@ export function selectReleaseRegion(value) {
   throw new Error(`A Host release needs --region cn or --region global; received ${value === undefined ? 'none' : JSON.stringify(value)}`);
 }
 
-// The desktop renderer reads its region as `import.meta.env?.VITE_CINDY_AUTH_REGION`
-// (shared/brandRegion.ts); for that optional access Vite inlines the whole env object, so every renderer
-// build carries one `VITE_CINDY_AUTH_REGION:"<region>"`.
-const WEB_REGION_MARKER = /VITE_CINDY_AUTH_REGION:"([a-z]+)"/g;
+const WEB_REGION_MARKER = /\bVITE_CINDY_AUTH_REGION\s*:\s*(["'`])([a-z]+)\1/g;
 
 function scriptFiles(dir) {
   const files = [];
@@ -45,7 +37,7 @@ function scriptFiles(dir) {
 export function readWebRegions(webDir) {
   const regions = new Set();
   for (const file of scriptFiles(webDir)) {
-    for (const match of fs.readFileSync(file, 'utf8').matchAll(WEB_REGION_MARKER)) regions.add(match[1]);
+    for (const match of fs.readFileSync(file, 'utf8').matchAll(WEB_REGION_MARKER)) regions.add(match[2]);
   }
   return [...regions].sort();
 }
@@ -65,7 +57,6 @@ export function assertWebRegion(webDir, region) {
     : `The renderer build in ${webDir} is for ${regions.join(', ')}, not ${region}; build it with VITE_CINDY_AUTH_REGION=${region}`);
 }
 
-/** Reject production service origins before a development Host can receive an enterprise device grant. */
 export function validateDevelopmentEndpoints(dev, productionManifests) {
   for (const key of ['authApiBaseUrl', 'deviceLinkApiBaseUrl', 'modelAccessApiBaseUrl', 'cdnBaseUrl']) {
     const url = new URL(dev[key]);

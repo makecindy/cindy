@@ -2,14 +2,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { AppShortcutStore } from '../../app-shortcuts/AppShortcutStore.js';
 import { createOverrideSettingsFile, portableOverrideSettings } from '../../maker-host/override-settings-file.js';
 import type { GhostManifest } from '../../../shared/ghost.js';
 import type { GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent.js';
 import type { SetupMigrationProgress } from '../../../shared/setupMigration.js';
 import { applySetupPlan, type InstalledGhostRef, type SetupApplyDeps } from '../apply.js';
 import { buildSetupPlan } from '../plan.js';
+import { captureSetupExecution } from '../setupExecutionCore.js';
 import { installFacts, planInputs, plugin, snapshot } from './fixtures.js';
 
 const manifest = (id: string) => ({ id, name: id, version: '1.0.0' }) as unknown as GhostManifest;
@@ -75,7 +77,6 @@ describe('applySetupPlan', () => {
     const plan = buildSetupPlan(
       planInputs({
         snapshot: source,
-        // The user saw permissions for another host than the package will request.
         catalog: new Map([['plg_gmail', { pluginId: 'plg_gmail', releaseId: 'r', version: '1.0.0', consent: installFacts('gmail', 'old') }]]),
       }),
     );
@@ -139,8 +140,6 @@ describe('applySetupPlan', () => {
   });
 
   it('keeps a value another process changed after the preview, deciding inside the write lock', async () => {
-    // Review repro (PR #6473): the preview saw no local value, then another store instance
-    // on the same file wrote limit 9; applying must keep it instead of writing the source's 3.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-apply-'));
     try {
       const file = path.join(dir, 'settings.json');
@@ -174,6 +173,159 @@ describe('applySetupPlan', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  describe('same-source shortcut migration', () => {
+    const key = 'settings:appShortcuts';
+    const combo = { code: 'KeyJ', ctrl: true, alt: true, shift: true, meta: false };
+    const edited = { ...combo, code: 'KeyU' };
+
+    function shortcuts(values: Record<string, unknown>) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-shortcuts-'));
+      onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const onChanged = vi.fn();
+      const target = new AppShortcutStore({ getFilePath: () => path.join(dir, 'target.json'), platform: 'darwin', onChanged });
+      const source = snapshot({ settings: [{ id: 'appShortcuts', values }] });
+      const migrate = async ({ interrupt = false, beforeWrite }: { interrupt?: boolean; beforeWrite?: () => void } = {}) => {
+        const settings = target.portableSettings();
+        const plan = buildSetupPlan(planInputs({
+          snapshot: source, settings: [{ id: 'appShortcuts', samePlatformOnly: true, customized: settings.readCustomized() }],
+        }));
+        const execute = await captureSetupExecution(() => dir, () => {});
+        return execute(plan.source.deviceId, async () => async publish => publish?.(), async execution => {
+          const { deps } = harness({ execution, settingsGroup: () => settings });
+          const result = await applySetupPlan(
+            { plan, snapshot: source, keys: new Set([key]), approvedPluginKeys: new Set(), emit: progress => {
+              if (progress.phase === 'running') beforeWrite?.();
+            } }, deps,
+          );
+          if (interrupt) throw new Error('interrupted before summary');
+          await execution.finishSummary(publish => publish(() => {}));
+          return result.results;
+        });
+      };
+      expect(target.setOverride('open-terminal', combo)).toBeNull();
+      onChanged.mockClear();
+      return { target, onChanged, migrate };
+    }
+
+    it.each([1, 2])('retries only missing shortcuts after %i conflicting attempts', async attempts => {
+      const { target, onChanged, migrate } = shortcuts({ 'toggle-sidebar': combo });
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        expect(await migrate()).toEqual([{ key, outcome: 'skipped' }]);
+        expect(onChanged).not.toHaveBeenCalled();
+        expect(target.getOverrides()).toEqual({ 'open-terminal': combo });
+      }
+      target.clearOverride('open-terminal');
+      onChanged.mockClear();
+      expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+      expect(target.getOverrides()).toEqual({ 'toggle-sidebar': combo });
+      expect(await migrate()).toEqual([{ key, outcome: 'skipped' }]);
+      expect(target.getOverrides()).toEqual({ 'toggle-sidebar': combo });
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a user edit when completing a partial shortcut import', async () => {
+      const { target, onChanged, migrate } = shortcuts({ 'toggle-sidebar': combo, 'save-file': null });
+      expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+      expect(target.getOverrides()).toEqual({ 'open-terminal': combo, 'save-file': null });
+      expect(target.setOverride('save-file', edited)).toBeNull();
+      target.clearOverride('open-terminal');
+      onChanged.mockClear();
+      expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+      expect(await migrate()).toEqual([{ key, outcome: 'skipped' }]);
+      expect(target.getOverrides()).toEqual({ 'toggle-sidebar': combo, 'save-file': edited });
+      expect(onChanged).toHaveBeenCalledTimes(1);
+      target.clearOverride('save-file');
+      onChanged.mockClear();
+      expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+      expect(target.getOverrides()).toEqual({ 'toggle-sidebar': combo });
+      expect(onChanged).not.toHaveBeenCalled();
+    });
+
+    it('rejects a second edit between readback and the retry without overwriting it', async () => {
+      const { target, onChanged, migrate } = shortcuts({ 'toggle-sidebar': combo, 'save-file': null });
+      expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+      expect(target.setOverride('save-file', edited)).toBeNull();
+      target.clearOverride('open-terminal');
+      const newer = { ...edited, code: 'KeyY' };
+      const result = await migrate({ beforeWrite: () => {
+        expect(target.setOverride('save-file', newer)).toBeNull();
+        onChanged.mockClear();
+      } });
+      expect(result).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+      expect(target.getOverrides()).toEqual({ 'save-file': newer });
+      expect(onChanged).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { completed: false, reset: 'save-file' },
+      { completed: true, reset: 'save-file' },
+      { completed: true, reset: 'toggle-sidebar' },
+    ])('protects $reset after repeated partial imports (completed: $completed)', async ({ completed, reset }) => {
+      const { target, onChanged, migrate } = shortcuts({ 'toggle-sidebar': combo, 'save-file': null });
+      expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+      onChanged.mockClear();
+      expect(await migrate()).toEqual([{ key, outcome: 'skipped' }]);
+      expect(await migrate()).toEqual([{ key, outcome: 'skipped' }]);
+      expect(onChanged).not.toHaveBeenCalled();
+      target.clearOverride('open-terminal');
+      if (completed) expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+      target.clearOverride(reset);
+      const before = target.getOverrides();
+      expect(before).not.toHaveProperty(reset);
+      onChanged.mockClear();
+      expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+      expect(target.getOverrides()).toEqual(before);
+      expect(onChanged).not.toHaveBeenCalled();
+    });
+
+    it('keeps the partial receipt if interrupted between readback and the next write', async () => {
+      const { target, onChanged, migrate } = shortcuts({ 'toggle-sidebar': combo, 'save-file': null });
+      expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+      await expect(migrate({ beforeWrite: () => { throw new Error('before write'); } })).rejects.toThrow('before write');
+      target.clearOverride('save-file');
+      onChanged.mockClear();
+      expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+      expect(target.getOverrides()).toEqual({ 'open-terminal': combo });
+      expect(onChanged).not.toHaveBeenCalled();
+    });
+
+    it('rejects a reset between readback and the shortcut write lock', async () => {
+      const { target, onChanged, migrate } = shortcuts({ 'toggle-sidebar': combo, 'save-file': null });
+      expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+      target.clearOverride('open-terminal');
+      const result = await migrate({ beforeWrite: () => {
+        target.clearOverride('save-file');
+        onChanged.mockClear();
+      } });
+      expect(result).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+      expect(target.getOverrides()).toEqual({});
+      expect(onChanged).not.toHaveBeenCalled();
+    });
+
+    it('does not replay an imported shortcut that the user reset to its default', async () => {
+      const { target, onChanged, migrate } = shortcuts({ 'toggle-sidebar': combo });
+      target.clearOverride('open-terminal');
+      expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+      target.clearOverride('toggle-sidebar');
+      onChanged.mockClear();
+      expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+      expect(target.getOverrides()).toEqual({});
+      expect(onChanged).not.toHaveBeenCalled();
+    });
+
+    it('requires an exact readback when a partial import was interrupted', async () => {
+      const { target, onChanged, migrate } = shortcuts({ 'toggle-sidebar': combo, 'save-file': null });
+      await expect(migrate({ interrupt: true })).rejects.toThrow('interrupted before summary');
+      expect(target.getOverrides()).toEqual({ 'open-terminal': combo, 'save-file': null });
+      expect(target.setOverride('save-file', edited)).toBeNull();
+      target.clearOverride('open-terminal');
+      onChanged.mockClear();
+      expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+      expect(target.getOverrides()).toEqual({ 'save-file': edited });
+      expect(onChanged).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps going after one failure and installs disabled skills as disabled', async () => {
@@ -263,5 +415,78 @@ describe('applySetupPlan', () => {
     expect(result.checklist).toEqual([
       { id: 'plugin-setup:_root__gmail', kind: 'plugin-setup', label: 'gmail', ref: '_root__gmail', details: ['Gmail account'] },
     ]);
+  });
+
+  it('requests transfer confirmation before installing plugins, writes plugin secrets after install, and preserves builtin OAuth sign-in hints', async () => {
+    const order: string[] = [];
+    const source = snapshot({
+      transfer: 2,
+      plugins: [plugin({ ghostId: 'gmail', hasUserSecrets: true })],
+      hints: {
+        builtinKeys: [],
+        builtinOAuthProviders: [{ id: 'anthropic', name: 'Claude' }],
+        imChannels: [],
+        sshHostCount: 0,
+      },
+    });
+    const plan = buildSetupPlan(
+      planInputs({
+        snapshot: source,
+        catalog: new Map([
+          ['plg_gmail', { pluginId: 'plg_gmail', releaseId: 'r', version: '1.0.0', consent: installFacts('gmail') }],
+        ]),
+      }),
+    );
+    const { deps } = harness({
+      installPlugin: vi.fn(async () => {
+        order.push('install-plugin');
+        return { instanceKey: '_root__gmail', enabled: true, approval: 'a' };
+      }),
+      transfer: {
+        transfer: vi.fn(async ({ onCode }) => {
+          order.push('transfer-confirm');
+          onCode('123456');
+          return {
+            secrets: {
+              providers: [],
+              mcpServers: [],
+              builtinKeys: [],
+              plugins: [{ ghostId: 'gmail', namespace: null, secrets: { API_KEY: 'secret' } }],
+            },
+            ssh: null,
+          };
+        }),
+        createProvider: vi.fn(),
+        createMcpServer: vi.fn(),
+        hasBuiltinKey: () => false,
+        storeBuiltinKey: vi.fn(),
+        pluginInstanceKey: () => '_root__gmail',
+        storePluginSecrets: vi.fn(() => {
+          order.push('store-plugin-secrets');
+          return 1;
+        }),
+        generateSshKey: vi.fn(),
+        addSshHost: vi.fn(),
+      },
+    });
+    const events: Array<{ key: string; confirmCode?: string; confirmDeadlineAt?: number }> = [];
+    const result = await applySetupPlan(
+      {
+        plan,
+        snapshot: source,
+        keys: new Set(['plugin:_root:gmail', 'secrets']),
+        approvedPluginKeys: new Set(['plugin:_root:gmail']),
+        emit: (p) => events.push({ key: p.key, confirmCode: p.confirmCode, confirmDeadlineAt: p.confirmDeadlineAt }),
+      },
+      deps,
+    );
+    expect(order).toEqual(['transfer-confirm', 'install-plugin', 'store-plugin-secrets']);
+    expect(events.some((e) => e.confirmCode === '123456' && typeof e.confirmDeadlineAt === 'number')).toBe(true);
+    expect(result.checklist).toContainEqual({
+      id: 'provider-sign-in:anthropic',
+      kind: 'provider-sign-in',
+      label: 'Claude',
+      ref: 'anthropic',
+    });
   });
 });

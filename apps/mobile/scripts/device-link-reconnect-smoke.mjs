@@ -14,8 +14,6 @@ if (args.some((arg) => !allowed.has(arg))) {
   );
   process.exit(2);
 }
-// Keep the existing mobile package script without changing its runtime fingerprint.
-// --start-server now means an ephemeral loopback contract fixture, not dev:server.
 const interop = args.includes("--interop");
 if (interop && args.includes("--start-server")) {
   console.error(

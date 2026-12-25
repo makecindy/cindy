@@ -1,17 +1,22 @@
-/**
- * 把其它设备(device-link「我控制它」)任务的实时活动同步给 main,供本机灵动岛与
- * 桌面通知使用。
- * ---------------------------------------------------------------------------
- * 范围跟侧栏「任务范围」走:只同步当前范围内、侧栏会展示的远程任务;断线设备的快照
- * 可能停在旧状态,不同步。状态跃迁的判定(何时弹出 / 响铃 / 发通知)在 main 的岛状态机。
- * 伙伴属于账号、不受任务范围限制:主力电脑在那台设备上的伙伴,聊天活动也同步过来。
- */
-
-import { useEffect, useRef } from 'react';
-import { AGENT_ISLAND_REMOTE_SESSIONS_MAX, type AgentIslandRemoteSessionInput } from '../../../shared/agentIsland';
-import type { Session } from '@/lib/ccAgent.types';
+import { useEffect, useMemo, useRef } from 'react';
+import {
+  AGENT_ISLAND_REMOTE_SESSIONS_MAX,
+  AGENT_ISLAND_SIDEBAR_VISIBILITY_MAX_SESSIONS,
+  type AgentIslandRemoteSessionInput,
+  type AgentIslandSidebarVisibilityInput,
+} from '../../../shared/agentIsland';
+import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush';
 import type { RemoteBot } from '@/features/bots/remoteBotRoster';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
+import { useSidebarVisibilityContext } from '@/features/cc-agent/hooks/useSidebarVisibilityContext';
+import {
+  createSidebarVisibilityMatcher,
+  type SidebarTaskAttentionSignals,
+  type SidebarVisibilityContext,
+} from '@/features/cc-agent/lib/sidebarTaskFilters';
+import { useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
+import type { Session } from '@/lib/ccAgent.types';
+import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { useRemoteProjectSessions } from './remoteProjectsStore';
 import {
   getRemoteSessionActivity,
@@ -26,11 +31,9 @@ export function buildAgentIslandRemoteSessionInputs(
   selection: MachineSelection,
   readActivity: (sessionId: string, deviceId: string) => RemoteSessionActivity | undefined,
   remoteBots: readonly RemoteBot[] = [],
+  isSessionSidebarHidden?: (session: Session) => boolean,
 ): AgentIslandRemoteSessionInput[] {
   const inputs: AgentIslandRemoteSessionInput[] = [];
-  // Companions belong to the account, not to a task scope: a companion whose main computer is
-  // another device reports its chat here whatever machine the sidebar is scoped to. Its chat is
-  // a hidden Session, so it is never also in the remote task list.
   for (const bot of remoteBots) {
     if (inputs.length >= AGENT_ISLAND_REMOTE_SESSIONS_MAX) break;
     if (!bot.sessionId || !bot.online) continue;
@@ -51,18 +54,14 @@ export function buildAgentIslandRemoteSessionInputs(
   const companionSessionIds = new Set(inputs.map((input) => input.sessionId));
   for (const session of selectVisibleSessions([], remoteSessions, selection)) {
     const deviceId = session.deviceLinkDeviceId;
-    // Archived tasks stay in history, but the island must forget them: a turn closed before
-    // its terminal event leaves a truncation error behind that outlives the archive (#13473).
-    if (session.status === 'archived') continue;
-    // `connecting` rows are cached/unverified (cold start, relay reconnect): their retained
-    // activity may be stale, so it must not be presented as live in the island.
+    if (session.status === 'archived' || isOrcaWorkerSession(session) || session.orcaLeadSessionId) continue;
     const status = session.deviceLinkConnectionStatus;
     if (!deviceId || status === 'disconnected' || status === 'connecting') continue;
     if (companionSessionIds.has(session.id)) continue;
-    // Companions were added first, so the cap trims tasks, never a companion.
     if (inputs.length >= AGENT_ISLAND_REMOTE_SESSIONS_MAX) break;
     const activity = readActivity(session.id, deviceId);
     if (!activity) continue;
+    const sidebarHidden = isSessionSidebarHidden?.(session) === true;
     inputs.push({
       sessionId: session.id,
       deviceId,
@@ -72,10 +71,74 @@ export function buildAgentIslandRemoteSessionInputs(
       ...(session.projectDir !== undefined ? { projectDir: session.projectDir } : {}),
       workspaceKind: session.workspaceKind,
       agentKind: session.agentKind,
+      ...(sidebarHidden ? { sidebarHidden: true } : {}),
       ...remoteActivityInput(activity),
     });
   }
   return inputs;
+}
+
+function rendererOnlyLocalAttentionSignals(
+  attention?: SidebarTaskAttentionSignals,
+): SidebarTaskAttentionSignals | undefined {
+  if (!attention) return undefined;
+  return {
+    ...(attention.orcaLeadAttentionKinds ? { attentionKinds: attention.orcaLeadAttentionKinds } : {}),
+    ...(attention.urgentSessionIds ? { urgentSessionIds: attention.urgentSessionIds } : {}),
+    ...(attention.failedWorktreeSessionIds ? { failedWorktreeSessionIds: attention.failedWorktreeSessionIds } : {}),
+    ...(attention.pendingIssueConfirmSessionIds
+      ? { pendingIssueConfirmSessionIds: attention.pendingIssueConfirmSessionIds }
+      : {}),
+  };
+}
+
+export function buildAgentIslandSidebarVisibilityInput(
+  localSessions: readonly Session[],
+  context: SidebarVisibilityContext,
+  ownerStamp: DataOwnerPushStamp,
+): AgentIslandSidebarVisibilityInput {
+  const localAttention = rendererOnlyLocalAttentionSignals(context.attention);
+  const isHidden = createSidebarVisibilityMatcher({
+    ...context,
+    attention: localAttention,
+  });
+  const isHiddenWithoutTaskCreated = context.rules.hideTaskCreated
+    ? createSidebarVisibilityMatcher({
+      ...context,
+      attention: undefined,
+      rules: { ...context.rules, hideTaskCreated: false },
+    })
+    : null;
+  const hiddenSessionIds: string[] = [];
+  const taskCreatedOnlyHiddenSessionIds: string[] = [];
+  const knownSessionIds: string[] = [];
+  const seen = new Set<string>();
+  for (const session of localSessions) {
+    if (knownSessionIds.length >= AGENT_ISLAND_SIDEBAR_VISIBILITY_MAX_SESSIONS) break;
+    if (session.status !== 'active' || isOrcaWorkerSession(session)) continue;
+    if (seen.has(session.id)) continue;
+    seen.add(session.id);
+    knownSessionIds.push(session.id);
+    if (isHidden(session)) {
+      hiddenSessionIds.push(session.id);
+      if (isHiddenWithoutTaskCreated && !isHiddenWithoutTaskCreated(session)) {
+        taskCreatedOnlyHiddenSessionIds.push(session.id);
+      }
+    }
+  }
+  return {
+    dataOwnerId: ownerStamp.dataOwnerId,
+    ownerGeneration: ownerStamp.ownerGeneration,
+    hiddenSessionIds,
+    knownSessionIds,
+    ...(taskCreatedOnlyHiddenSessionIds.length > 0 ? { taskCreatedOnlyHiddenSessionIds } : {}),
+    fallbackRules: {
+      hideAutomations: context.rules.hideAutomations,
+      hideIm: context.rules.hideIm === true,
+      hideTaskCreated: context.rules.hideTaskCreated,
+      hideTeammates: context.rules.creators === 'none',
+    },
+  };
 }
 
 function remoteActivityInput(activity: RemoteSessionActivity): Pick<
@@ -98,29 +161,53 @@ function remoteActivityInput(activity: RemoteSessionActivity): Pick<
   };
 }
 
-/** 主窗常驻挂载一次(MainLayout)。内容未变时不发 IPC。 */
 export function useAgentIslandRemoteSessionsSync(): void {
+  const localSessions = useCCSessionsAllStatuses();
   const remoteSessions = useRemoteProjectSessions();
   const remoteBots = useRemoteBots();
   const selection = useEffectiveSelectedMachineId();
   const activityRevision = useRemoteSessionActivityRevision();
-  const lastSignatureRef = useRef<string | null>(null);
+  const allVisibilitySessions = useMemo(
+    () => [...localSessions, ...remoteSessions],
+    [localSessions, remoteSessions],
+  );
+  const { visibilityContext, ownerStamp } = useSidebarVisibilityContext(allVisibilitySessions);
+
+  const lastRemoteSignatureRef = useRef<string | null>(null);
+  const lastVisibilitySignatureRef = useRef<string | null>(null);
 
   useEffect(() => {
     const setRemoteSessions = window.electronAPI?.agentIsland?.setRemoteSessions;
     if (!setRemoteSessions) return;
+    const isHidden = createSidebarVisibilityMatcher({ ...visibilityContext, now: Date.now() });
     const inputs = buildAgentIslandRemoteSessionInputs(
       remoteSessions,
       selection,
       getRemoteSessionActivity,
       remoteBots,
+      isHidden,
     );
     const signature = JSON.stringify(inputs);
-    if (signature === lastSignatureRef.current) return;
-    lastSignatureRef.current = signature;
+    if (signature === lastRemoteSignatureRef.current) return;
+    lastRemoteSignatureRef.current = signature;
     void setRemoteSessions(inputs).catch(() => {
-      // 下一次变化时重发完整列表。
-      lastSignatureRef.current = null;
+      lastRemoteSignatureRef.current = null;
     });
-  }, [remoteSessions, remoteBots, selection, activityRevision]);
+  }, [remoteSessions, remoteBots, selection, activityRevision, visibilityContext]);
+
+  useEffect(() => {
+    const setSidebarVisibility = window.electronAPI?.agentIsland?.setSidebarVisibility;
+    if (!setSidebarVisibility) return;
+    const snapshot = buildAgentIslandSidebarVisibilityInput(
+      localSessions,
+      { ...visibilityContext, now: Date.now() },
+      ownerStamp,
+    );
+    const signature = JSON.stringify(snapshot);
+    if (signature === lastVisibilitySignatureRef.current) return;
+    lastVisibilitySignatureRef.current = signature;
+    void setSidebarVisibility(snapshot).catch(() => {
+      lastVisibilitySignatureRef.current = null;
+    });
+  }, [localSessions, visibilityContext, ownerStamp]);
 }

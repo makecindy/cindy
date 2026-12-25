@@ -1,5 +1,6 @@
 import { app, powerMonitor, screen, type BrowserWindow, type Rectangle } from 'electron';
 import { createLogger } from './logger.js';
+import { onPowerMonitorEvent } from './powerMonitorHub.js';
 import {
   inspectMacWindowFullscreen,
   type MacWindowFullscreenInspection,
@@ -7,11 +8,9 @@ import {
 
 const defaultLog = createLogger('mac-fullscreen-recovery');
 
-/** CoreGraphics Space types (CGSSpaceGetType). */
 export const CGS_SPACE_TYPE_USER = 0;
 export const CGS_SPACE_TYPE_FULLSCREEN = 4;
 
-/** Fallback bounds divergence threshold when CGS Space SPIs are unavailable. */
 const CG_BOUNDS_MISMATCH_TOLERANCE_PX = 16;
 
 const DEFAULT_ENTER_SETTLE_MS = 2_000;
@@ -107,11 +106,6 @@ export interface MacFullscreenRecoveryOptions {
   maxRecoveryAttempts?: number;
 }
 
-/**
- * Classifies whether a settled native-fullscreen macOS window has desynced from
- * WindowServer (dropped onto a regular Desktop Space while AppKit still keeps
- * NSWindowStyleMaskFullScreen and hides native traffic lights).
- */
 export function classifyMacFullscreenDesync(
   inspection: MacWindowFullscreenInspection | null,
   appBounds: Rectangle,
@@ -119,10 +113,6 @@ export function classifyMacFullscreenDesync(
   if (!inspection) return null;
   if (!inspection.styleMaskFullScreen || !inspection.visible) return null;
 
-  // Primary signal (authoritative when CGS Space SPIs are available):
-  // A settled native fullscreen window (including Split View tiles) belongs to
-  // a fullscreen space (type 4). An empty list means ordered-out/transitioning
-  // and must never be treated as desync.
   if (inspection.spaceTypes !== null) {
     if (inspection.spaceTypes.length === 0) return null;
     if (inspection.spaceTypes.includes(CGS_SPACE_TYPE_FULLSCREEN)) return null;
@@ -132,10 +122,6 @@ export function classifyMacFullscreenDesync(
     return null;
   }
 
-  // Fallback signal (public CGWindowListCopyWindowInfo only, if CGS Space SPIs
-  // become unavailable on a future macOS): on-screen window whose WindowServer
-  // bounds diverge substantially from AppKit's frame while AppKit still thinks
-  // it is fullscreen.
   if (inspection.cgOnScreen === true && inspection.cgBounds) {
     const cg = inspection.cgBounds;
     if (
@@ -151,11 +137,6 @@ export function classifyMacFullscreenDesync(
   return null;
 }
 
-/**
- * Fits a recovered windowed rectangle cleanly inside the display work area when
- * it extends past any edge (e.g. a fullscreen-sized window shifted off-screen).
- * Returns null if the rectangle is already completely inside the work area.
- */
 export function fitBoundsInsideWorkArea(
   bounds: Rectangle,
   workArea: Rectangle,
@@ -191,16 +172,38 @@ export function fitBoundsInsideWorkArea(
   return { x, y, width, height };
 }
 
-/**
- * Installs automatic detection and self-healing for macOS native fullscreen
- * Space desyncs, where WindowServer drops a fullscreen window back onto a
- * regular Desktop Space while AppKit keeps NSWindowStyleMaskFullScreen set
- * (leaving native traffic lights hidden and the window clipped off-screen).
- *
- * Uses a two-step confirmation delay longer than macOS's native fullscreen
- * transition animation and strictly ignores simpleFullScreen, hidden/minimized
- * windows, and mid-transition windows to avoid false positives.
- */
+interface SharedEmitter<E extends string> {
+  on(event: E, listener: () => void): unknown;
+  removeListener(event: E, listener: () => void): unknown;
+}
+const sharedListeners = new WeakMap<
+  object,
+  Map<string, { dispatch: () => void; listeners: Set<() => void> }>
+>();
+function subscribeShared<E extends string>(
+  emitter: SharedEmitter<E>,
+  event: E,
+  listener: () => void,
+): () => void {
+  let events = sharedListeners.get(emitter);
+  if (!events) sharedListeners.set(emitter, (events = new Map()));
+  let entry = events.get(event);
+  if (!entry) {
+    const listeners = new Set<() => void>();
+    entry = { listeners, dispatch: () => [...listeners].forEach((notify) => notify()) };
+    events.set(event, entry);
+    emitter.on(event, entry.dispatch);
+  }
+  const current = entry;
+  current.listeners.add(listener);
+  return () => {
+    if (!current.listeners.delete(listener) || current.listeners.size) return;
+    events.delete(event);
+    if (typeof emitter.removeListener === 'function')
+      emitter.removeListener(event, current.dispatch);
+  };
+}
+
 function readOptionalElectronExport<T>(reader: () => T | undefined): T | null {
   try {
     return reader() ?? null;
@@ -371,7 +374,6 @@ export function installMacFullscreenDesyncRecovery(
       return;
     }
 
-    // `leave-full-screen` may have fired synchronously during setFullScreen(false).
     if (!recovering || disposed || win.isDestroyed()) return;
 
     recoveryTimer = setTimer(() => {
@@ -389,8 +391,6 @@ export function installMacFullscreenDesyncRecovery(
         return;
       }
 
-      // Keep pendingRecoveryFinalization armed: a slow native exit that emits
-      // leave-full-screen after the timeout still needs button/bounds recovery.
       log.warn('macOS fullscreen desync recovery attempt did not exit fullscreen', {
         windowLabel,
         attempt: recoveryAttempts,
@@ -434,7 +434,6 @@ export function installMacFullscreenDesyncRecovery(
       return;
     }
 
-    // Do not reset an already-armed confirmation timer when rapid events arrive.
     if (confirmTimer !== null) return;
     confirmTimer = setTimer(() => {
       confirmTimer = null;
@@ -518,17 +517,22 @@ export function installMacFullscreenDesyncRecovery(
   win.on('move', onMove);
   win.on('resize', onResize);
 
+  const unsubscribe: Array<() => void> = [];
   if (screenApi && typeof screenApi.on === 'function') {
-    screenApi.on('display-added', onDisplayChanged);
-    screenApi.on('display-removed', onDisplayChanged);
-    screenApi.on('display-metrics-changed', onDisplayChanged);
+    unsubscribe.push(
+      subscribeShared(screenApi, 'display-added', onDisplayChanged),
+      subscribeShared(screenApi, 'display-removed', onDisplayChanged),
+      subscribeShared(screenApi, 'display-metrics-changed', onDisplayChanged),
+    );
   }
   if (powerMonitorApi && typeof powerMonitorApi.on === 'function') {
-    powerMonitorApi.on('resume', onResume);
-    powerMonitorApi.on('unlock-screen', onUnlockScreen);
+    unsubscribe.push(
+      onPowerMonitorEvent('resume', onResume, { source: powerMonitorApi }),
+      onPowerMonitorEvent('unlock-screen', onUnlockScreen, { source: powerMonitorApi }),
+    );
   }
   if (appApi && typeof appApi.on === 'function') {
-    appApi.on('activate', onAppActivate);
+    unsubscribe.push(subscribeShared(appApi, 'activate', onAppActivate));
   }
 
   if (
@@ -550,18 +554,7 @@ export function installMacFullscreenDesyncRecovery(
     recoveryTimer = clearHandle(recoveryTimer, clearTimer);
     stopPolling();
 
-    if (screenApi && typeof screenApi.removeListener === 'function') {
-      screenApi.removeListener('display-added', onDisplayChanged);
-      screenApi.removeListener('display-removed', onDisplayChanged);
-      screenApi.removeListener('display-metrics-changed', onDisplayChanged);
-    }
-    if (powerMonitorApi && typeof powerMonitorApi.removeListener === 'function') {
-      powerMonitorApi.removeListener('resume', onResume);
-      powerMonitorApi.removeListener('unlock-screen', onUnlockScreen);
-    }
-    if (appApi && typeof appApi.removeListener === 'function') {
-      appApi.removeListener('activate', onAppActivate);
-    }
+    unsubscribe.splice(0).forEach((stop) => stop());
 
     if (!win.isDestroyed()) {
       win.removeListener('enter-full-screen', onEnterFullScreen);

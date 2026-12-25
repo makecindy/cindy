@@ -129,7 +129,6 @@ describe('market cloud detail view model', () => {
       { name: 'other-installing', isMine: false, cardState: 'installing' as const },
     ];
 
-    // 我发的但本地未装(mine-not-installed)也应入选 —— 换机器后可重新下载。
     expect(filterAvailableMarketItems(items).map((item) => item.name)).toEqual([
       'mine-not-installed',
       'other-new',

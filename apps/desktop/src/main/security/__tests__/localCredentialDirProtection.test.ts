@@ -12,19 +12,6 @@ import {
   resetLocalCredentialDirHardeningCacheForTests,
 } from '../localCredentialDirProtection.js';
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：hardenLocalCredentialDirectory（创建/收紧 0o700 权限、按需写入
- *   CACHEDIR.TAG 与 .metadata_never_index、调用 macOS xattr Time Machine 排除与 Windows icacls /
- *   attrib +I、失败时降级不抛错且不缓存失败状态）。
- * - Bug／规则依据：docs/dev-rules/credentials-and-local-storage.md（本地文件型多账号凭证目录隔离，
- *   防止备份工具、桌面索引和同机其他账户读取）。
- * - 现有覆盖缺口：新模块；plugin-engine-accounts/paths.ts 此前只做 mkdir(0o700)，无备份/索引排除与 Windows ACL。
- * - 最小失败输入：已存在 0o755 宽权限目录、macOS 带/不带 writeMarkers、Windows 主体 ACL 含域账户、
- *   execFile 抛出 ENOENT。
- * - tier：unit（临时目录 + 注入 execFile，不执行外部系统命令）。实测耗时：< 1s。
- */
-
 describe('hardenLocalCredentialDirectory', () => {
   let root: string;
 

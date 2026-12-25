@@ -1,34 +1,36 @@
-/**
- * useSignInToCindy — 从应用内发起 Cindy 登录的唯一正确通路。
- *
- * local 模式下直接 navigate('/login') 会被 GuestRoute 弹回首页(它对
- * mode==='local' 一律 redirect),必须先 exitLocalMode() 把会话切回 signed-out
- * 再进登录页——与 settings/UserProfileCard 的既有做法同通路(2026-07-24 实踩:
- * 引导卡/banner/供应商页三处直跳 /login 全部无效)。
- *
- * 数据语义:exitLocalMode 不删除 local 命名空间(local-v1)的任何数据;登录后
- * data owner 切到账号命名空间,local 数据保留在盘上但不合并、不可见(再次进入
- * 本地模式可找回)。
- */
-
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 
+import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { checkAccountLeave } from '@/lib/accountLeaveNotice';
+import { toast } from '@/lib/toast';
 import { useAuth } from '@/contexts/AuthContext';
 
 export function useSignInToCindy(returnTo?: string): () => Promise<void> {
   const { mode, exitLocalMode } = useAuth();
+  const confirmDialog = useOptionalConfirmDialog();
+  const confirm = confirmDialog?.confirm;
+  const { t } = useTranslation();
   const navigate = useNavigate();
+  const leavingRef = useRef(false);
 
-  return useCallback(async () => {
-    if (mode === 'local') {
+  return useCallback(() => {
+    if (leavingRef.current) return Promise.resolve();
+    leavingRef.current = true;
+    const navigateAfterExit = async () => {
       try {
-        await exitLocalMode();
-      } catch {
-        // The login route is also the recovery surface when the durable owner
-        // transition is pending. Do not leave the sign-in action as a no-op.
+        if (mode === 'local') {
+          if ((await checkAccountLeave(confirm, t, 'add-account')) === 'cancelled') return;
+          await exitLocalMode();
+        }
+        navigate('/login', returnTo ? { state: { returnTo } } : undefined);
+      } finally {
+        leavingRef.current = false;
       }
-    }
-    navigate('/login', returnTo ? { state: { returnTo } } : undefined);
-  }, [mode, exitLocalMode, navigate, returnTo]);
+    };
+    const navigation = navigateAfterExit();
+    void navigation.catch(() => { toast.error(t('login.errors.AUTH_REQUEST_FAILED')); });
+    return navigation;
+  }, [mode, exitLocalMode, confirm, navigate, returnTo, t]);
 }

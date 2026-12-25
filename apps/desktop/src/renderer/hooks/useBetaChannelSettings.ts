@@ -27,8 +27,6 @@ function normalize(payload: BetaChannelSettingsPayload): BetaChannelSettingsStat
 
 type StateSubscriber = (payload: BetaChannelSettingsPayload) => void;
 
-// 设置页开关与侧栏徽标位于同一 renderer，但会各自调用一次 hook。
-// 写入成功后只在 renderer 内同步这份 UI 状态，不让纯展示逻辑侵入更新服务。
 const stateSubscribers = new Set<StateSubscriber>();
 
 function publishState(payload: BetaChannelSettingsPayload): void {
@@ -37,10 +35,6 @@ function publishState(payload: BetaChannelSettingsPayload): void {
   }
 }
 
-/**
- * beta 测试渠道(设备级)开关的状态与写操作。
- * 语义与 auto-update-settings 一致:默认值 + override,恢复默认只删 override。
- */
 export function useBetaChannelSettings(): {
   state: BetaChannelSettingsState;
   setEnableBeta: (enabled: boolean) => Promise<void>;

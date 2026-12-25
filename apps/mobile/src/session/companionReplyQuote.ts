@@ -1,8 +1,3 @@
-/**
- * 伙伴私聊的引用回复（docs/product-rules/cindy-bots-runtime.md「私聊引用回复」「回复对应的消息」），
- * 与 Desktop 同一份信封字段：长按「回复」先在输入框上方放一条待发引用（按任务记在本次运行中），
- * 发送时随消息写进 `replyQuote`；气泡与「回复对应的消息」都画成群聊同款引用块。
- */
 import { useSyncExternalStore } from 'react';
 import type { BotGroupQuoteDisplay } from '@cindy/maker-shared/botGroupChat';
 import { chatReplyQuoteExcerpt, type ChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
@@ -27,7 +22,6 @@ export function getPendingCompanionReplyQuote(scope: string | null | undefined):
   return scope ? pending.get(scope) ?? null : null;
 }
 
-/** Drop the quote that was just sent, unless another one replaced it meanwhile. */
 export function clearSentCompanionReplyQuote(scope: string, sent: ChatReplyQuote): void {
   if (pending.get(scope) === sent) setPendingCompanionReplyQuote(scope, null);
 }
@@ -45,7 +39,6 @@ export type QuotableMessage = Pick<NormalizedRemoteMessage, 'kind' | 'body' | 'a
   source: Pick<NormalizedRemoteMessage['source'], 'clientId' | 'id'>;
 };
 
-/** What the user reads: a companion reply's components as their visible text, not their source. */
 function readableText(message: QuotableMessage): string {
   return message.kind === 'assistant' ? richAnswerText(message.body) : message.body;
 }
@@ -55,7 +48,6 @@ function attachmentSummary(message: QuotableMessage | undefined): { count: numbe
   return { count: names.length, name: names[0] ?? null };
 }
 
-/** The quote a reply on `message` carries; only owner and companion messages can be quoted. */
 export function companionReplyQuoteFor(message: QuotableMessage): ChatReplyQuote | null {
   if (message.kind !== 'user' && message.kind !== 'assistant') return null;
   const clientId = message.source.clientId ?? message.source.id;
@@ -64,7 +56,6 @@ export function companionReplyQuoteFor(message: QuotableMessage): ChatReplyQuote
   return { clientId, role: message.kind, excerpt: excerpt || attachmentSummary(message).name || '' };
 }
 
-/** From the original while it is loaded here, otherwise from the snapshot taken when sending. */
 export function companionReplyQuoteDisplay(
   quote: ChatReplyQuote,
   original: QuotableMessage | undefined,

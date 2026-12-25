@@ -2,7 +2,6 @@ import { mountPage } from '../../ui-page/harness';
 import { RunningTokenRatePopover } from '../../../src/renderer/features/cc-agent/RunningTokenRatePopover';
 import { emptyRateHistory, type RateHistory, type RateSample } from '../../../src/renderer/features/cc-agent/lib/runningTokenRateHistory';
 
-/** A speed history with `requests` finished model requests: mostly quick, a deep think now and then. */
 function fixtureHistory(requests: number, unreported: boolean): RateHistory {
   const samples = Array.from({ length: 60 }, (_, i): RateSample => ({
     durationMs: (i + 1) * 2_000,
@@ -21,7 +20,6 @@ function fixtureHistory(requests: number, unreported: boolean): RateHistory {
     markStartedAt: 1,
     ...(unreported ? {} : {
       turnThinkingTokens: marks.reduce((sum, mark) => sum + (mark.thinkingTokens ?? 0), 0),
-      // Each request also writes a few hundred tokens of answer or tool call.
       turnThinkingOutputTokens: marks.reduce((sum, _mark, i) => sum + thinkingOf(i) + 420 + 80 * (i % 5), 0),
     }),
   };

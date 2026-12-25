@@ -42,7 +42,6 @@ async function openForm(hosts: RemoteHostSnapshot[] = []) {
       add,
     },
   });
-  // The host bridge lives on window; jsdom shares the global property.
   render(<RemoteSection />);
   await act(async () => {});
   fireEvent.click(screen.getByRole('button', { name: 'settings.remote.button.add' }));
@@ -54,6 +53,141 @@ async function openForm(hosts: RemoteHostSnapshot[] = []) {
   });
   return add;
 }
+
+async function clickButton(name: string) {
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name }));
+  });
+}
+
+it('explains the client mode limit before and after reloading hosts and keeps connection controls usable', async () => {
+  const remoteSsh = {
+    list: vi.fn(async () => ({ hosts: [] })),
+    reloadConfig: vi.fn(async () => ({ hosts: [legacyHost] })),
+    onStatusChanged: () => () => {},
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+    add: vi.fn(),
+    update: vi.fn(),
+    remove: vi.fn(),
+  };
+  vi.stubGlobal('electronAPI', { hostClientMode: true, remoteSsh });
+  await act(async () => {
+    render(<RemoteSection showTitle={false} />);
+  });
+
+  expect(remoteSsh.list).toHaveBeenCalledOnce();
+  expect(screen.getByText('settings.remote.empty.title')).toBeTruthy();
+  expect(screen.queryByText('settings.remote.empty.hint')).toBeNull();
+  expect(screen.getByText('settings.remote.clientModeHint')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'settings.remote.button.add' })).toBeNull();
+
+  await clickButton('settings.remote.button.reload');
+  expect(screen.getByText(legacyHost.config.id)).toBeTruthy();
+  expect(screen.getByText('settings.remote.clientModeHint')).toBeTruthy();
+  for (const action of ['add', 'edit', 'remove']) {
+    expect(screen.queryByRole('button', { name: `settings.remote.button.${action}` })).toBeNull();
+  }
+  await clickButton('settings.remote.button.connect');
+  expect(remoteSsh.connect).toHaveBeenCalledWith(legacyHost.config.id);
+  await clickButton('settings.remote.button.disconnect');
+  expect(remoteSsh.disconnect).toHaveBeenCalledWith(legacyHost.config.id);
+  expect(remoteSsh.add).not.toHaveBeenCalled();
+  expect(remoteSsh.update).not.toHaveBeenCalled();
+  expect(remoteSsh.remove).not.toHaveBeenCalled();
+});
+
+it('submits edits and removes a managed host on the standalone desktop', async () => {
+  const remoteSsh = {
+    list: async () => ({ hosts: [legacyHost] }),
+    onStatusChanged: () => () => {},
+    update: vi.fn(),
+    remove: vi.fn(),
+  };
+  vi.stubGlobal('electronAPI', { hostClientMode: false, remoteSsh });
+  await act(async () => {
+    render(<RemoteSection showTitle={false} />);
+  });
+  expect(screen.queryByText('settings.remote.clientModeHint')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'settings.remote.button.edit' }));
+  fireEvent.change(screen.getByLabelText('settings.remote.add.displayName'), { target: { value: 'Studio' } });
+  await clickButton('settings.remote.edit.submit');
+  expect(remoteSsh.update).toHaveBeenCalledWith(expect.objectContaining({ id: legacyHost.config.id, displayName: 'Studio' }));
+  await clickButton('settings.remote.button.remove');
+  expect(remoteSsh.remove).toHaveBeenCalledWith(legacyHost.config.id);
+  expect(screen.getByText('settings.remote.empty.hint')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'settings.remote.button.add' })).toBeTruthy();
+});
+
+const mismatchHost = (autoConnect: boolean): RemoteHostSnapshot => ({
+  ...legacyHost,
+  status: 'failed',
+  autoConnect,
+  hostKeyMismatch: { host: 'example.com:22', trusted: 'SHA256:old', presented: 'SHA256:new' },
+});
+
+async function renderMismatch(hostClientMode: boolean, autoConnect: boolean) {
+  const remoteSsh = {
+    list: async () => ({ hosts: [mismatchHost(autoConnect)] }),
+    onStatusChanged: () => () => {},
+    connect: vi.fn(),
+    reviewHostKey: vi.fn(async () => ({ updated: false })),
+    setAutoConnect: vi.fn(),
+  };
+  vi.stubGlobal('electronAPI', { hostClientMode, remoteSsh });
+  await act(async () => {
+    render(<RemoteSection showTitle={false} />);
+  });
+  return remoteSsh;
+}
+
+async function hoverAutoConnect() {
+  await act(async () => {
+    fireEvent.pointerMove(screen.getByText('settings.remote.button.autoConnect'), { pointerType: 'mouse' });
+  });
+  return (await screen.findByRole('tooltip')).textContent;
+}
+
+it.each([true, false])('keeps saved auto-connect=%s read-only in client mode and says where to change it', async (saved) => {
+  const remoteSsh = await renderMismatch(true, saved);
+  const toggle = screen.getByRole('switch', { name: 'settings.remote.button.autoConnect' });
+  expect(toggle.hasAttribute('disabled')).toBe(true);
+  expect(toggle.getAttribute('aria-checked')).toBe(String(saved));
+  expect(toggle.getAttribute('aria-description')).toBe('settings.remote.button.autoConnectClientModeTip');
+  await act(async () => {
+    fireEvent.click(toggle);
+  });
+  expect(toggle.getAttribute('aria-checked')).toBe(String(saved));
+  expect(remoteSsh.setAutoConnect).not.toHaveBeenCalled();
+  expect(await hoverAutoConnect()).toBe('settings.remote.button.autoConnectClientModeTip');
+});
+
+it('hides the unavailable host key review in client mode and keeps the warning and connect', async () => {
+  const remoteSsh = await renderMismatch(true, true);
+  expect(screen.queryByRole('button', { name: 'settings.remote.hostKey.review' })).toBeNull();
+  expect(screen.getByText('settings.remote.hostKey.explanation')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'settings.remote.button.setupKey' })).toBeNull();
+  expect(remoteSsh.connect).not.toHaveBeenCalled();
+  await clickButton('settings.remote.button.connect');
+  expect(remoteSsh.connect).toHaveBeenCalledExactlyOnceWith(legacyHost.config.id);
+  expect(remoteSsh.reviewHostKey).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('keeps host key review and auto-connect=%s editable on the standalone desktop', async (saved) => {
+  const remoteSsh = await renderMismatch(false, saved);
+  const toggle = screen.getByRole('switch', { name: 'settings.remote.button.autoConnect' });
+  expect(toggle.hasAttribute('aria-description')).toBe(false);
+  expect(await hoverAutoConnect()).toBe('settings.remote.button.autoConnectTip');
+  expect(screen.getByText('settings.remote.hostKey.explanation')).toBeTruthy();
+  await clickButton('settings.remote.hostKey.review');
+  expect(remoteSsh.reviewHostKey).toHaveBeenCalledExactlyOnceWith(legacyHost.config.id);
+  expect(remoteSsh.connect).not.toHaveBeenCalled();
+  await act(async () => {
+    fireEvent.click(toggle);
+  });
+  expect(remoteSsh.setAutoConnect).toHaveBeenCalledExactlyOnceWith(legacyHost.config.id, !saved);
+  expect(toggle.getAttribute('aria-checked')).toBe(String(!saved));
+});
 
 it('explains an SSH alias conflict while keeping the existing edit and remove boundaries', async () => {
   const conflict = { ...legacyHost, config: {
@@ -151,10 +285,6 @@ it('keeps an existing Chinese alias editable through its display name', async ()
   expect(alias.hasAttribute('aria-invalid')).toBe(false);
 });
 
-// SSH access to the person's own devices (decision 6): a host Cindy keeps for one of their devices says so
-// (「来自我的设备」), adds 「主机指纹已核对」 only where main reports its key pinned (not for every device host), shows
-// when it cannot be used, and its connection fields stay read-only in the edit form (main refuses such edits too).
-// An ordinary Cindy host is unchanged.
 it('labels a host of the person\'s own device, marks it unavailable and keeps its connection read-only', async () => {
   const deviceHost: RemoteHostSnapshot = {
     ...legacyHost,
@@ -181,10 +311,6 @@ it('labels a host of the person\'s own device, marks it unavailable and keeps it
   expect((screen.getByLabelText('settings.remote.add.displayName') as HTMLInputElement).disabled).toBe(false);
 });
 
-// The row of a device host offers its terminal command next to the alias, with the same compact button and feedback
-// as the device's card in 我的设备 (spec decision 6, approved mock). Entry: RemoteSection with the host list from the
-// bridge; observable: the copy button only on that row, the clipboard text and the toasts. Gap: the device card test
-// covers its own button only. Minimal failing input: one device host and one ordinary host. Unit tier (jsdom).
 it('copies a device host\'s terminal command from its row, with the device card\'s feedback', async () => {
   const deviceHost: RemoteHostSnapshot = {
     ...legacyHost,

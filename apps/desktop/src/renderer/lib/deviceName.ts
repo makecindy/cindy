@@ -1,5 +1,4 @@
 import { deviceDisplayName as displayName, type DeviceNameSource } from '@cindy/maker-shared/device-list';
-// The renderer initializes this singleton; display helpers do not initialize React bindings.
 import i18n from 'i18next';
 import enCommon from '@/i18n/locales/en/common.json';
 

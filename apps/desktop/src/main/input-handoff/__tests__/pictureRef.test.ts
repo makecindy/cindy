@@ -5,8 +5,6 @@ import sharp from 'sharp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readHandoffPicture } from '../pictureRef.js';
 
-// PR #8083 review: ask_owner(kind="scan") must not read a file outside the task
-// folder without the task's file grant (media.import_image applies the same rule).
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
@@ -32,17 +30,12 @@ describe('代输入 screenshot read', () => {
     expect(outside).toEqual({ ok: false, errorCode: 'PERMISSION_DENIED', message: 'Not granted for this task.' });
     expect(authorize).toHaveBeenCalledTimes(1);
 
-    // A relative path climbing out of the task folder is outside too.
     authorize.mockResolvedValueOnce({ allowed: true } as never);
     const granted = await readHandoffPicture(path.relative(task, path.join(elsewhere, 'shot.png')), task, authorize);
     expect(granted.ok && granted.bytes.toString()).toBe('outside');
     expect(authorize).toHaveBeenCalledTimes(2);
   });
 
-  // 2026-11-25 real run: Cindy's browser screenshots are WebP and were refused ("PNG or JPEG"), and a path that
-  // only exists where a remote agent runs got the same "pass a PNG or JPEG" message, hiding the real cause.
-  // Entry: readHandoffPicture (the bytes go to the QR reader, which only decodes PNG/JPEG). Unit tier, real sharp.
-  // Minimal failing input: a .webp in the task folder (was NOT_AN_IMAGE), and an absolute path that does not exist.
   it('hands WebP to the QR reader as PNG, and says when the file is not on this computer', async () => {
     const task = tempDir();
     await sharp({ create: { width: 8, height: 8, channels: 3, background: '#000' } }).webp().toFile(path.join(task, 'shot.webp'));
@@ -56,8 +49,6 @@ describe('代输入 screenshot read', () => {
     expect(!missing.ok && missing.message).toContain('on the computer running Cindy');
   });
 
-  // PR #12772 review (greptile, r4691724318): a folder Cindy may not read is not a missing file.
-  // POSIX only: Windows does not deny reads through chmod, so the denied folder cannot be built there.
   it.skipIf(process.platform === 'win32')('does not call an unreadable folder a file missing from this computer', async () => {
     const task = tempDir();
     const authorize = vi.fn(async () => ({ allowed: true as const }));

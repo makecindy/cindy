@@ -1,6 +1,3 @@
-/**
- * 首页顶栏图标钮:iOS 26+ 走系统 Liquid Glass(UIGlassEffect),其它环境回退成无底图标热区。
- */
 import { GlassView } from "expo-glass-effect";
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
@@ -10,19 +7,23 @@ import { navigationChrome, radius } from "@/theme/tokens";
 
 export function HomeHeaderGlassButton({
   accessibilityLabel,
+  accessibilityValue,
   children,
   onPress,
   testID,
   disabled = false,
+  expanded,
   prominent = false,
   floatingFallback = false,
   size = navigationChrome.target,
 }: {
   accessibilityLabel: string;
+  accessibilityValue?: string;
   children: ReactNode;
   onPress(): void;
   testID: string;
   disabled?: boolean;
+  expanded?: boolean;
   prominent?: boolean;
   floatingFallback?: boolean;
   size?: number;
@@ -35,9 +36,10 @@ export function HomeHeaderGlassButton({
   return (
     <Pressable
       accessibilityLabel={accessibilityLabel}
+      accessibilityValue={accessibilityValue ? { text: accessibilityValue } : undefined}
       accessibilityRole="button"
       disabled={disabled}
-      accessibilityState={{ disabled }}
+      accessibilityState={{ disabled, ...(expanded !== undefined ? { expanded } : null) }}
       onPress={onPress}
       style={({ pressed }) => [styles.hit, { width: size, height: size }, prominent && { backgroundColor: colors.cta, borderRadius: radius.pill }, pressed && styles.pressed, disabled && styles.disabled]}
       testID={testID}

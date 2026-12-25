@@ -25,10 +25,8 @@ const file = createOverrideSettingsFile<Holds>({
   maxBytes: 256 * 1024,
 });
 
-// Publish a rejection synchronously, including while its durable write is taking the file lock.
 interface PendingChange {
   hold: Hold | null;
-  // Shared by successive mutations for this connection. Advance only after an actual commit.
   durable: { version: string | null };
   retry?: () => void;
 }
@@ -69,12 +67,8 @@ function update(providerId: string, hold: Hold | null, previous: Hold | null, ne
         });
         if (applied) durable.version = hold?.version ?? null;
       }
-      // A CAS miss exposes the other writer's state. Later queued writes still compare
-      // against our last real commit, so an old recovery cannot clear that other rejection.
       if (pending.get(key) === change) pending.delete(key);
     }).catch(() => {
-      // Keep blocking in memory on I/O failure. Retry on the next access, at most once
-      // while that write is in flight. The notification can also persist the full hold.
       change.retry = () => enqueue(true);
       log.warn('could not persist scheduled billing state');
     });
@@ -82,7 +76,6 @@ function update(providerId: string, hold: Hold | null, previous: Hold | null, ne
   enqueue(!newRejection);
 }
 
-/** Each rejection invalidates success evidence from requests already in flight. */
 export function rejectScheduledBilling(providerId: string): void {
   const previous = scheduledBillingHold(providerId);
   update(providerId, { version: randomUUID(), notified: previous?.notified ?? false }, previous, true);

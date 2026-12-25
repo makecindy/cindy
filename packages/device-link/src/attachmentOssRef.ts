@@ -1,20 +1,8 @@
-/**
- * Device Link 端到端附件 OSS 引用。
- *
- * relay 只转发承载本引用的 InvokePayload.args，不解析其中业务字段；因此契约归属于
- * desktop/mobile 共用的客户端协议包，而不是 relay wire protocol。
- */
-
 export const ATTACH_OSS_SCHEME = 'cindy-oss-attach';
-/** 品牌迁移前的旧 scheme；解析面永久保留，混合版本 rollout 期间发送端继续使用。 */
 export const LEGACY_ATTACH_OSS_SCHEME = 'xdt-oss-attach';
 
 const SHARED_TASK_MEDIA_KEY_PREFIX = 'cindy/device-link/shared-task/';
 
-/**
- * 共享任务附件的资源命名空间。V1 普通对象由原官方媒体接口授权；
- * V2 的 an3- 不透明回执由 Agent-Net 媒体后端截获，不能送进普通 OSS 请求。
- */
 export function isSharedTaskMediaKey(key: unknown): boolean {
   return typeof key === 'string' && key.startsWith(SHARED_TASK_MEDIA_KEY_PREFIX);
 }
@@ -24,17 +12,11 @@ const LEGACY_ATTACH_OSS_PREFIX = `${LEGACY_ATTACH_OSS_SCHEME}://m/`;
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
 
-/** 发送端对实际上传字节作出的完整性声明；两个字段必须同时存在。 */
 export interface AttachmentIntegrity {
-  /** 实际上传字节数。 */
   size: number;
-  /** 实际上传字节的 SHA-256，小写十六进制。 */
   sha256: string;
 }
 
-/**
- * 附件中转引用。size/sha256 可选仅用于兼容旧客户端；新发送端必须同时写入二者。
- */
 export interface AttachmentOssRef {
   ossKey: string;
   mimeType?: string;
@@ -43,7 +25,6 @@ export interface AttachmentOssRef {
   sha256?: string;
 }
 
-/** 判断一组可选完整性字段是否是合法的完整声明。 */
 export function isValidAttachmentIntegrity(value: {
   size?: unknown;
   sha256?: unknown;
@@ -57,12 +38,10 @@ export function isValidAttachmentIntegrity(value: {
   );
 }
 
-/** 组装 OSS 附件引用串；拒绝半套或非法完整性元数据。 */
 export function buildAttachmentOssRef(ref: AttachmentOssRef): string {
   return buildAttachmentOssRefWithScheme(ref, ATTACH_OSS_SCHEME);
 }
 
-/** Rollout-safe sender form: old clients only understand xdt-oss-attach. */
 export function buildLegacyAttachmentOssRef(ref: AttachmentOssRef): string {
   return buildAttachmentOssRefWithScheme(ref, LEGACY_ATTACH_OSS_SCHEME);
 }
@@ -79,7 +58,6 @@ function buildAttachmentOssRefWithScheme(ref: AttachmentOssRef, scheme: string):
   return `${scheme}://m/${toBase64Url(JSON.stringify(ref))}`;
 }
 
-/** 判断字符串是否使用附件 OSS 引用 scheme。 */
 export function isAttachmentOssRef(value: unknown): value is string {
   return (
     typeof value === 'string' &&
@@ -88,9 +66,6 @@ export function isAttachmentOssRef(value: unknown): value is string {
   );
 }
 
-/**
- * 解析附件引用。旧引用（没有 size/sha256）继续接受；半套或非法完整性声明返回 null。
- */
 export function parseAttachmentOssRef(value: string): AttachmentOssRef | null {
   const prefix = value.startsWith(ATTACH_OSS_PREFIX)
     ? ATTACH_OSS_PREFIX
@@ -135,7 +110,6 @@ function fromBase64Url(input: string): string {
   return utf8String(base64Decode(padded));
 }
 
-/** React Native/Hermes 也可用的 UTF-8 编码，避免依赖 TextEncoder 全局对象。 */
 function utf8Bytes(input: string): Uint8Array {
   const escaped = encodeURIComponent(input);
   const bytes: number[] = [];
@@ -151,7 +125,6 @@ function utf8Bytes(input: string): Uint8Array {
   return Uint8Array.from(bytes);
 }
 
-/** React Native/Hermes 也可用的 UTF-8 解码，输入只来自本模块生成的合法引用。 */
 function utf8String(bytes: Uint8Array): string {
   return decodeURIComponent(
     Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, '0')}`).join(''),

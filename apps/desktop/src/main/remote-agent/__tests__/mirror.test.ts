@@ -1,8 +1,3 @@
-/**
- * 影子目录按你这台的真实路径逐级镜像：上级目录里的说明文件放在对应的上级，个人配置
- * (Claude Code 的 ~/.claude、Codex 的 CODEX_HOME)随任务同步到那台；那台给出的影子路径逐级
- * 映射回你这台的真实路径。
- */
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -31,6 +26,7 @@ import { createRemoteAgentHost, mirrorSegments, type HostedStartInput } from '..
 import { createProviderShareMemberPurger, hostedStartOptions } from '../host/service';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { managedSkillDigest } from '../managedSkillDigest';
+import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS, namedWorkspaceSegments, twinWorkspaceDir } from '../workspaceNames';
 import { MAX_ANCESTOR_LEVELS, MAX_MANAGED_SKILLS, decodeOpenPayload } from '../wire';
 
 const RG = path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg');
@@ -64,9 +60,6 @@ it('propagates strict standby cleanup failure without an owner usage-ledger entr
   await expect(purge(peer => peer === controller, true)).rejects.toThrow('standby history busy');
 });
 
-// Unit tier: real membership ledger, host cleanup adapter and disk index. Controlled
-// legacy purge models its documented best-effort failure, which previously let a
-// reapproved member revive old native IDs / pending relay tombstones after restart.
 describe('reapproved member cleanup admission', () => {
   it('cannot fork an old native session after a reused member ID is admitted again', async () => {
     const ledger = path.join(root, 'usage.json');
@@ -111,9 +104,6 @@ describe('reapproved member cleanup admission', () => {
       });
       await starting;
       const index = path.join(root, 'remote-agent', 'guest-sessions.json');
-      // Open acceptance precedes native-session registration. Hold startup so
-      // this regression waits for the production started handshake, not a
-      // one-second filesystem deadline that can expire under Windows CI load.
       expect(fs.readFileSync(index, 'utf8')).not.toContain('sdk-1');
       releaseStart();
       await opened;
@@ -158,7 +148,6 @@ describe('reapproved member cleanup admission', () => {
       isCurrent: () => true, hasAccess: () => usage.memberGenerationReady(member, 'g2') });
     await expect(makePurger()(() => true)).rejects.toThrow('legacy history cleanup is still pending');
     expect(usage.memberGenerationReady(member, 'g2')).toBe(false);
-    // A pending relay forget must not be converted back to a live relayDevices entry.
     expect(JSON.parse(fs.readFileSync(index, 'utf8')).old.forgetPending).toEqual(['M']);
     write(path.join(home, 'native-history'), 'failed legacy directory deletion');
     purgeControllers.mockImplementation(async () => { fs.rmSync(index); });
@@ -179,7 +168,7 @@ describe('reapproved member cleanup admission', () => {
     expect(usage.memberGenerationReady(member, 'g2')).toBe(true);
     const purger = makePurger();
     purgeControllers.mockImplementation(async (match) => { expect(match(controller)).toBe(false); });
-    await purger(() => true); // delayed duplicate must not delete a new g2 task
+    await purger(() => true);
   });
 });
 
@@ -233,6 +222,55 @@ describe('shadowAliases', () => {
     expect(workspace.resolve(workspace.toAgentPath(path.join(project, 'src', 'index.ts')))).toBe(path.join(project, 'src', 'index.ts'));
   });
 
+  it.each(['/runs', 'C:\\runs'])('reads history from both directory layouts whichever one %s uses now', async (runs) => {
+    const native = runs.startsWith('C:') ? path.win32 : path.posix;
+    const project = path.join(root, 'team', 'project');
+    const skill = path.join(root, 'skills', 's1');
+    write(path.join(project, 'src', 'index.ts'), 'original file');
+    write(path.join(root, 'team', 'shared.md'), 'team file');
+    write(path.join(skill, 'SKILL.md'), 'skill file');
+    const controllerKey = '0123456789abcdef';
+    const roots = ['task-child', 'task-other'].map((id) => native.join(runs, 'workspaces', controllerKey, id, 'fs'));
+    const legacy = (mirrorRoot: string) => native.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    const named = (mirrorRoot: string) => native.join(mirrorRoot, 'workspace', ...namedWorkspaceSegments(controllerKey));
+    const open = (...connections: string[]) => {
+      const workspace = new ExecutorWorkspace({ workingDir: project });
+      for (const shadowDir of connections) {
+        workspace.addAliases(shadowAliases({ shadowDir, mirrorRoot: roots[0], virtualWorkspace: true, previousMirrorRoots: [roots[1]] },
+          project, [{ relative: '.claude/skills/s1', local: skill }]));
+        workspace.setVirtualRoot(roots[0], [roots[1]]);
+      }
+      return { workspace, current: connections.at(-1)! };
+    };
+    const [p, n] = [legacy(roots[0]), named(roots[0])];
+    const layouts = [open(p), open(n), open(n, p), open(p, n), open(n, p, n)];
+    for (const { workspace } of layouts) {
+      for (const dir of roots.flatMap((mirrorRoot) => [legacy(mirrorRoot), named(mirrorRoot)])) {
+        const read = (...parts: string[]) => fs.readFileSync(workspace.resolve(native.join(dir, ...parts)), 'utf8');
+        expect(read('src', 'index.ts')).toBe('original file');
+        expect(read('..', 'shared.md')).toBe('team file');
+        expect(read('.claude', 'skills', 's1', 'SKILL.md')).toBe('skill file');
+        expect(workspace.contains(workspace.resolve(native.join(dir, '..', 'shared.md')))).toBe(false);
+      }
+    }
+    const slashed = (value: string) => value.replaceAll('\\', '/');
+    for (const { workspace, current } of layouts) {
+      const projection = await workspace.prepareAgentProjection();
+      const expected: Array<[string, string]> = [
+        [path.join(project, 'src', 'index.ts'), native.join(current, 'src', 'index.ts')],
+        [path.join(root, 'team', 'shared.md'), native.join(current, '..', 'shared.md')],
+        [path.join(skill, 'SKILL.md'), native.join(current, '.claude', 'skills', 's1', 'SKILL.md')],
+      ];
+      for (const [local, remote] of expected) {
+        for (const view of [workspace, projection]) {
+          expect(slashed(view.toAgentPath(local))).toBe(slashed(remote));
+          expect(slashed(view.mapTextForAgent(`see ${local} now`))).toBe(`see ${slashed(remote)} now`);
+        }
+      }
+      expect(workspace.virtualizeDirs([project]).map(slashed)).toEqual([slashed(current)]);
+    }
+  });
+
   it('only maps the shadow itself when the other computer did not mirror the path', () => {
     expect(shadowAliases({ shadowDir: '/runs/shadow' }, '/Users/me/proj', [])).toEqual([
       { from: '/runs/shadow', to: '/Users/me/proj' },
@@ -248,6 +286,25 @@ describe('shadowAliases', () => {
     );
     expect(aliases.map((alias) => alias.to)).toEqual(['/Users/me/proj', '/Users/me', '/Users']);
     expect(aliases.at(-1)?.from).toBe('C:/runs/fs/Users');
+  });
+
+  it('never aliases filesystem roots as virtual ancestors even for depth-1 workspaces', () => {
+    const mirrorRoot = '/Users/host/Library/Application Support/Cindy/remote-agent/workspaces/c/s/fs';
+    const suffix = ['workspace', ...Array.from({ length: MAX_ANCESTOR_LEVELS }, () => 'p')].join('/');
+    const shadowDir = `${mirrorRoot}/${suffix}`;
+    const winDepth1 = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, 'C:\\dst-guide-tool', []);
+    expect(winDepth1.some((alias) => /^[A-Za-z]:[\\/]?$/.test(alias.to))).toBe(false);
+    expect(winDepth1).toContainEqual({ from: shadowDir, to: 'C:\\dst-guide-tool' });
+
+    const winDepth2 = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, 'C:\\Projects\\dst-guide-tool', []);
+    expect(winDepth2.some((alias) => /^[A-Za-z]:[\\/]?$/.test(alias.to))).toBe(false);
+    expect(winDepth2).toContainEqual({ from: path.posix.dirname(shadowDir), to: 'C:\\Projects' });
+
+    const posixDepth1 = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, '/dst-guide-tool', []);
+    expect(posixDepth1.some((alias) => alias.to === '/')).toBe(false);
+
+    const uncDepth1 = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, '\\\\server\\share\\proj', []);
+    expect(uncDepth1.some((alias) => /^\\\\server\\share\\?$/i.test(alias.to))).toBe(false);
   });
 });
 
@@ -267,13 +324,11 @@ describe('collectAncestorInstructionFiles', () => {
   });
 });
 
-/** 目录链接：Windows 用 junction(不需要管理员权限)。 */
 function linkDir(target: string, link: string): void {
   fs.mkdirSync(path.dirname(link), { recursive: true });
   fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
 }
 
-/** 文件链接：没有权限创建时返回 false(没开开发者模式的 Windows)。 */
 function linkFile(target: string, link: string): boolean {
   try {
     fs.symlinkSync(target, link, 'file');
@@ -376,6 +431,25 @@ describe('what gets synced', () => {
     expect(files['.claude/skills/zz-small/SKILL.md']).toBe('small');
     expect(files['.claude/agents/helper.md']).toBe('helper');
   });
+
+  it('skips disabled project skills including nested namespace skills', async () => {
+    const project = path.join(root, 'proj-disabled-skills');
+    const kept = path.join(project, '.agents', 'skills', 'kept', 'SKILL.md');
+    const disabledTop = path.join(project, '.agents', 'skills', 'off', 'SKILL.md');
+    const disabledNested = path.join(project, '.agents', 'skills', 'team', 'off-nested', 'skill.md');
+    const keptNested = path.join(project, '.agents', 'skills', 'team', 'kept-nested', 'SKILL.md');
+    write(kept, 'kept');
+    write(disabledTop, 'off');
+    write(disabledNested, 'off nested');
+    write(keptNested, 'kept nested');
+    const files = decode(await collectProjectInstructionFiles(project, {
+      disabledSkillPaths: [disabledTop, disabledNested],
+    }));
+    expect(files).toEqual({
+      '.agents/skills/kept/SKILL.md': 'kept',
+      '.agents/skills/team/kept-nested/SKILL.md': 'kept nested',
+    });
+  });
 });
 
 describe('collectPersonalConfig', () => {
@@ -458,8 +532,58 @@ describe('collectPersonalConfig', () => {
     expect(pi.personal.files).toEqual([]);
   });
 
-  // 内置与插件带的 Skill 以本机为准：整个带过去(放不下就不带，不留半个)，停用的个人 Skill 不带；
-  // Claude Code 的还要把新运行端挪去的插件目录对应回本机，Skill 里的脚本路径才能在本机执行。
+  it('syncs repo ancestor .agents/skills up to the git root with precedence, namespace and disabled filtering', async () => {
+    const home = path.join(root, 'home-anc');
+    const repo = path.join(root, 'repo-anc');
+    const sub = path.join(repo, 'apps', 'web');
+    const outside = path.join(root, 'outside-anc');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    write(path.join(sub, '.agents', 'skills', 'shared', 'SKILL.md'), 'subdir copy');
+    write(path.join(sub, '.agents', 'skills', 'team', 'local', 'SKILL.md'), 'local nested');
+    write(path.join(repo, '.agents', 'skills', 'shared', 'SKILL.md'), 'repo copy');
+    write(path.join(repo, '.agents', 'skills', 'repo-only', 'SKILL.md'), 'repo skill');
+    write(path.join(repo, '.agents', 'skills', 'repo-off', 'SKILL.md'), 'repo disabled');
+    write(path.join(repo, '.agents', 'skills', 'team', 'repo-nested', 'SKILL.md'), 'repo nested');
+    write(path.join(repo, '.agents', 'skills', 'team', 'notes.md'), 'shared team notes');
+    write(path.join(outside, 'escaped', 'SKILL.md'), 'escaped');
+    linkDir(path.join(outside, 'escaped'), path.join(repo, '.agents', 'skills', 'escaped'));
+    write(path.join(home, '.agents', 'skills', 'repo-only', 'SKILL.md'), 'home copy');
+    write(path.join(home, '.agents', 'skills', 'home-only', 'SKILL.md'), 'home skill');
+    write(path.join(home, '.claude', 'skills', 'team', 'demo', 'SKILL.md'), 'claude nested');
+    write(path.join(home, '.claude', 'skills', 'team', 'notes.md'), 'claude shared notes');
+    write(path.join(home, '.claude', 'skills', 'team', 'deep', 'sub', 'ref.md'), 'deep ref');
+
+    const projectFiles = await collectProjectInstructionFiles(sub);
+    const result = await collectPersonalConfig('pi', projectFiles, {
+      env: {},
+      home,
+      workingDir: sub,
+      disabledSkillPaths: [path.join(repo, '.agents', 'skills', 'repo-off', 'SKILL.md')],
+    });
+    expect(decode(result.personal.files)).toEqual({
+      '.agents/skills/repo-only/SKILL.md': 'repo skill',
+      '.agents/skills/team/repo-nested/SKILL.md': 'repo nested',
+      '.agents/skills/team/notes.md': 'shared team notes',
+      '.agents/skills/home-only/SKILL.md': 'home skill',
+    });
+    expect(result.roots.sort((a, b) => a.relative.localeCompare(b.relative))).toEqual([
+      { relative: '.agents/skills/home-only', local: path.join(home, '.agents', 'skills', 'home-only') },
+      { relative: '.agents/skills/repo-only', local: path.join(repo, '.agents', 'skills', 'repo-only') },
+      { relative: '.agents/skills/team/notes.md', local: path.join(repo, '.agents', 'skills', 'team', 'notes.md') },
+      { relative: '.agents/skills/team/repo-nested', local: path.join(repo, '.agents', 'skills', 'team', 'repo-nested') },
+    ]);
+
+    const claudeResult = await collectPersonalConfig('claude-code', [], { env: {}, home });
+    expect(decode(claudeResult.personal.files)).toEqual({
+      '.claude/skills/team/demo/SKILL.md': 'claude nested',
+      '.claude/skills/team/notes.md': 'claude shared notes',
+      '.claude/skills/team/deep/sub/ref.md': 'deep ref',
+    });
+    expect(claudeResult.roots).toEqual([
+      { relative: '.claude/skills/team', local: path.join(home, '.claude', 'skills', 'team') },
+    ]);
+  });
+
   it('brings managed Skills whole where the agent looks for them and leaves out disabled personal Skills', async () => {
     const home = path.join(root, 'home');
     write(path.join(home, '.claude', 'skills', 'mine', 'SKILL.md'), 'mine');
@@ -486,14 +610,12 @@ describe('collectPersonalConfig', () => {
     ]));
 
     const codex = await collectPersonalConfig('codex', [], { env: {}, home, managedSkills: [] });
-    // 本机没有可用的托管 Skill 也要声明，对方才不会改用它自己的。
     expect(codex.personal.managedSkills).toEqual([]);
     const pi = await collectPersonalConfig('pi', [], { env: {}, home, managedSkills });
     expect(pi.personal.managedSkills).toEqual([{ command: 'cindy:pr', dir: '.agents/skills/cindy-pr' }]);
     expect(pi.roots).toEqual([{ relative: '.agents/skills/cindy-pr', local: pr, managed: true }]);
   });
 
-  // 新运行端：与它指纹相同的只报名字，其余放进单独的托管额度，不挤占个人配置。
   it('names managed Skills the agent computer already has and sends the rest outside the personal budget', async () => {
     const home = path.join(root, 'home');
     write(path.join(home, '.claude', 'skills', 'mine', 'SKILL.md'), 'mine');
@@ -515,8 +637,6 @@ describe('collectPersonalConfig', () => {
     expect(decode(personal.managedFiles ?? [])).toEqual({ '.claude/skills/cindy-learn/SKILL.md': 'learn skill' });
   });
 
-  // 整个带或整个不带：有单个过大的文件、或受邀者任务里的凭证类文件，该 Skill 整个不带(不留只有 SKILL.md 的半个)；
-  // 名字里带 `-` 的两个命令拍平后相同，也各自得到不同的目录，不会有一个被悄悄丢掉。
   it('never sends half a managed Skill and gives commands that flatten alike different directories', async () => {
     const home = path.join(root, 'home');
     const make = (name: string, files: Record<string, string>) => {
@@ -526,7 +646,6 @@ describe('collectPersonalConfig', () => {
     };
     const big = make('big', { 'SKILL.md': 'big', 'references/huge.txt': 'x'.repeat(600 * 1024) });
     const secret = make('secret', { 'SKILL.md': 'secret', '.env': 'TOKEN=1' });
-    // 超过清单深度上限(与指纹同一份)：整个 Skill 不带，不是只丢掉最深的文件。
     const deep = make('deep', { 'SKILL.md': 'deep', 'a/b/c/d/e/f/g/h/i/leaf.txt': 'leaf' });
     const a = make('a', { 'SKILL.md': 'a' });
     const b = make('b', { 'SKILL.md': 'b' });
@@ -542,14 +661,12 @@ describe('collectPersonalConfig', () => {
     const dirs = shared.personal.managedSkills!.map((skill) => skill.dir);
     expect(new Set(dirs).size).toBe(2);
     expect(decode(shared.personal.files)).toEqual({ [`${dirs[0]}/SKILL.md`]: 'a', [`${dirs[1]}/SKILL.md`]: 'b' });
-    // 自己的任务(不是受邀者)里 .env 也是 Skill 的一部分，整个带过去。
     const own = await collectPersonalConfig('claude-code', [], { env: {}, home, managedSkills: [managedSkills[1]] });
     expect(Object.keys(decode(own.personal.files)).sort()).toEqual([
       `${own.personal.managedSkills![0].dir}/.env`, `${own.personal.managedSkills![0].dir}/SKILL.md`,
     ]);
   });
 
-  // 连回时托管 Skill 的映射以这次为准：更新过的指向新目录，上次有、这次已停用的撤掉，个人 Skill 的映射不动。
   it('replaces managed Skill aliases on reconnect, including ones that went away', () => {
     const roots = (list: Array<[string, string, boolean]>) => list.map(([relative, local, managed]) => ({ relative, local, ...(managed ? { managed: true as const } : {}) }));
     const shadow = path.join(root, 'shadow');
@@ -562,19 +679,15 @@ describe('collectPersonalConfig', () => {
     workspace.setAliases(shadowAliases(projection, project, first));
     workspace.setVirtualRoot(path.dirname(shadow));
     const previous = managedAliasSources(shadow, first);
-    // 重连：pr 更新到新目录、learn 被停用。
     const second = roots([['.claude/skills/cindy-pr', dirs['pr-v2'], true], ['.claude/skills/mine', dirs.mine, false]]);
     const current = managedAliasSources(shadow, second);
     workspace.addAliases(shadowAliases(projection, project, second), new Set([...previous, ...current]));
     const localOf = (relative: string) => path.normalize(workspace.mapTextFromAgent(`${shadow}/${relative}`));
     expect(localOf('.claude/skills/cindy-pr/run.mjs')).toBe(path.join(dirs['pr-v2'], 'run.mjs'));
     expect(localOf('.claude/skills/mine/a.md')).toBe(path.join(dirs.mine, 'a.md'));
-    // 已停用的不再指向它原来的本机目录，只剩工作区的普通映射。
     expect(localOf('.claude/skills/cindy-learn/x.md')).toBe(path.join(project, '.claude/skills/cindy-learn/x.md'));
   });
 
-  // 本机里托管的 `cindy:pr` 与个人的 `cindy-pr` 是两个命令：暂存目录撞名时共存，不丢掉托管的；
-  // 条目数不超过线上上限，否则对方拒绝整个打开。
   it('keeps a managed Skill next to a personal one with the staging name, and caps the entries', async () => {
     const home = path.join(root, 'home');
     write(path.join(home, '.claude', 'skills', 'cindy-pr', 'SKILL.md'), 'personal cindy-pr');
@@ -694,7 +807,6 @@ function idleHandle(input: HostedStartInput): AgentSessionHandle {
     async close() {},
     events: () => ({
       async *[Symbol.asyncIterator](): AsyncIterator<AgentEvent> {
-        // 不产生事件。
       },
     }),
     getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
@@ -703,6 +815,59 @@ function idleHandle(input: HostedStartInput): AgentSessionHandle {
 }
 
 describe('shadow on the other computer', () => {
+  it('never reuses a removed directory path when reopening a task with fewer extra directories', async () => {
+    const project = path.join(root, 'Main Project');
+    const first = path.join(root, 'Demo Project');
+    const second = path.join(root, 'Demo Project Copy');
+    const file = 'report draft.txt';
+    fs.mkdirSync(project);
+    write(path.join(first, file), 'first');
+    write(path.join(second, file), 'second');
+    const inputs: HostedStartInput[] = [];
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        inputs.push(input);
+        return idleHandle(input);
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host'),
+    });
+    const open = async (extraDirs: string[]) => {
+      const handle = await startRemoteAgentSession('claude-code', {
+        sessionId: 'task-1', workingDir: project, extraDirs, model: 'claude-opus', permissionMode: 'default',
+      }, {
+        invoke: async (args) => host.handle('controller-1', args[0]),
+        rgPath: RG,
+        prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+        collectProjectFiles: async () => [],
+        isGitRepo: async () => false,
+        newId: randomUUID,
+      });
+      await handle.close({ reason: 'navigation' });
+      const input = inputs.at(-1)!;
+      const workspace = new ExecutorWorkspace({ workingDir: project, extraDirs });
+      workspace.setAliases(shadowAliases({ ...input, virtualWorkspace: true }, project, [], { extraDirs, writableDirs: [] }));
+      workspace.setVirtualRoot(input.mirrorRoot);
+      return workspace;
+    };
+    try {
+      const before = await open([first, second]);
+      const removed = before.toAgentPath(path.join(first, file));
+      const retained = before.toAgentPath(path.join(second, file));
+      const after = await open([second]);
+      expect(() => after.resolve(removed)).toThrow(/virtual workspace root/);
+      const legacy = path.join(inputs[0].mirrorRoot, 'additional', 'dir-0', file);
+      expect(() => after.resolve(legacy)).toThrow(/virtual workspace root/);
+      expect(after.resolve(retained)).toBe(path.join(second, file));
+      expect(after.toAgentPath(path.join(second, file))).toBe(retained);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it('places ancestor instructions at mirrored levels and personal config without overriding the project', async () => {
     const project = path.join(root, 'work', 'team', 'proj');
     fs.mkdirSync(project, { recursive: true });
@@ -758,13 +923,11 @@ describe('shadow on the other computer', () => {
     const read = (file: string) => fs.readFileSync(file, 'utf8');
     expect(input.shadowDir.startsWith(`${input.mirrorRoot}${path.sep}`)).toBe(true);
     expect(input.shadowDir).not.toContain(project);
-    expect(path.relative(input.mirrorRoot, input.shadowDir).split(path.sep)).toHaveLength(MAX_ANCESTOR_LEVELS + 1);
+    expect(path.relative(input.mirrorRoot, input.shadowDir).split(path.sep)).toHaveLength(NAMED_WORKSPACE_LEVELS + 1);
     expect(read(path.join(input.shadowDir, 'CLAUDE.md'))).toBe('project rules');
     expect(read(path.join(path.dirname(input.shadowDir), 'AGENTS.md'))).toBe('team rules');
     expect(read(path.join(path.dirname(path.dirname(input.shadowDir)), 'CLAUDE.md'))).toBe('work rules');
-    // 个人说明放在镜像根之外的任务根目录(对应个人配置，不对应项目的任何上级)。
     expect(read(path.join(path.dirname(input.mirrorRoot), 'CLAUDE.md'))).toBe('personal memory');
-    // 项目里已有的同名文件以项目为准；项目没有的个人文件补上。
     expect(read(path.join(input.shadowDir, '.claude', 'commands', 'go.md'))).toBe('project go');
     expect(read(path.join(input.shadowDir, '.claude', 'agents', 'helper.md'))).toBe('personal helper');
     expect(JSON.parse(read(path.join(input.shadowDir, '.claude', 'settings.local.json')))).toEqual({
@@ -772,7 +935,10 @@ describe('shadow on the other computer', () => {
     });
     expect(input.personalInstructions).toBe('personal instructions');
     expect(input.extraDirs?.[0]).toBe(path.join(input.shadowDir, 'src'));
-    expect(input.extraDirs?.[1]).toBe(path.join(input.mirrorRoot, 'additional', 'dir-1'));
+    const external = path.join(root, 'external');
+    const key = process.platform === 'win32' ? external.toLowerCase() : external;
+    const directoryId = createHash('sha256').update(key).digest('hex').slice(0, 24);
+    expect(input.extraDirs?.[1]).toBe(path.join(input.mirrorRoot, 'additional', 'dir-v2-' + directoryId));
     expect(input.writableDirs?.[0]).toBe(input.extraDirs?.[1]);
     expect(input.workspace.homeDir).toBe(os.homedir());
     expect(input.options.userPrompt).toBe(`Please inspect ${path.join(input.shadowDir, 'src', 'index.ts')}.`);
@@ -802,8 +968,6 @@ describe('shadow on the other computer', () => {
     host.dispose();
   });
 
-  // 2026-10-22 远程供应商调查：Codex 沿虚拟工作区逐级查找，虚拟垫层与任务电脑已报「没有」的标记可以本机回答。
-  // 镜像外的隐藏文件可能在任务电脑同一路径真实存在(#6844 review)，没有确认不存在的一律照常转发。
   it('answers lookups the task computer cannot map on this computer and forwards the rest', async () => {
     const project = path.join(root, 'work', 'proj');
     const external = path.join(root, 'external');
@@ -811,7 +975,6 @@ describe('shadow on the other computer', () => {
     write(path.join(project, 'hello.txt'), 'hi');
     write(path.join(root, 'work', '.git', 'HEAD'), 'ref: refs/heads/main\n');
     write(path.join(root, '.bashrc'), 'export TASK_SHELL_CONFIG=1\n');
-    // Regression: ancestor absence must preserve existing plugin roots, including their files.
     const pluginMarkers = ['.codex-plugin', '.claude-plugin', '.cursor-plugin'];
     for (const marker of pluginMarkers) {
       write(path.join(root, 'work', marker, 'plugin.json'), JSON.stringify({ name: 'qa-plugin' }));
@@ -823,7 +986,6 @@ describe('shadow on the other computer', () => {
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         inputs.push(input);
-        // 事件流一直开着，任务(和它的隧道)活到测试结束。
         return {
           ...idleHandle(input),
           async close() { stop(); },
@@ -852,7 +1014,6 @@ describe('shadow on the other computer', () => {
     }, {
       invoke: async (args) => {
         const request = JSON.parse(JSON.stringify(args[0])) as { op: string };
-        // 本测试只看哪些消息到了任务所在电脑：不让控制端关掉这条连接(Claude Code 的控制端没有 exec-server 中继)。
         if (request.op === 'push') return {};
         const result = JSON.parse(JSON.stringify(await host.handle('controller-1', request) ?? null)) as { runs?: Array<{ data?: string }> } | null;
         for (const run of request.op === 'poll' ? result?.runs ?? [] : []) {
@@ -871,7 +1032,6 @@ describe('shadow on the other computer', () => {
       newId: randomUUID,
     });
     const [input] = inputs;
-    // 任务所在电脑上的映射(控制端实际使用的那一份)：有对应目录的最上一级是项目的真实根目录。
     const mapped = new ExecutorWorkspace({ workingDir: project, aliases: shadowAliases(
       { ...input, virtualWorkspace: true }, project, [], { extraDirs: [external], writableDirs: [] },
     ) });
@@ -881,12 +1041,10 @@ describe('shadow on the other computer', () => {
     expect(padded.startsWith(path.join(input.mirrorRoot, 'workspace'))).toBe(true);
     const parent = path.dirname(input.shadowDir);
     const grandparent = path.dirname(parent);
-    // Windows 的生产路径映射不区分大小写；原矩阵只有小写，遗漏了会把已存在目录误报 -32004 的输入。
-    // 同一 standard fixture 经真实 Host/隧道验证 HOME、TMP、ADDITIONAL，并确认原执行器能解析到现有目录。
     const mappedCaseVariants = process.platform === 'win32' ? [
       path.join(input.mirrorRoot, 'HOME'),
       path.join(input.mirrorRoot, 'TMP'),
-      path.join(input.mirrorRoot, 'ADDITIONAL', 'dir-0'),
+      path.join(input.mirrorRoot, 'ADDITIONAL', path.basename(input.extraDirs![0]).toUpperCase()),
     ] : [];
     for (const target of mappedCaseVariants) expect(fs.existsSync(mapped.resolve(target))).toBe(true);
     const cases = [
@@ -902,7 +1060,6 @@ describe('shadow on the other computer', () => {
       { target: path.join(top, 'not-a-marker'), local: false },
       { target: path.join(input.mirrorRoot, 'home', '.agents', 'skills'), local: false },
       { target: path.join(path.parse(input.mirrorRoot).root, 'not-a-cindy-dir', 'tool'), local: false },
-      // 镜像外的绝对路径会原样交给任务电脑；同一路径下的隐藏文件/已存在标记不能凭点前缀判不存在。
       { target: path.join(root, '.bashrc'), local: false },
       { target: path.join(root, 'work', '.git', 'HEAD'), local: false },
       { target: path.join(root, '.codex-plugin', 'plugin.json'), local: true },
@@ -929,7 +1086,6 @@ describe('shadow on the other computer', () => {
         expect([...forwarded].sort((a, b) => a - b)).toEqual(forwardedIds);
       });
       for (const id of localIds) expect(replies.get(id)?.error?.code).toBe(EXEC_SERVER_NOT_FOUND_CODE);
-      // 映射不到的绝对路径会原样转发；本机回答的所有目标在任务电脑上都确实不存在。
       for (const { target } of cases.filter(({ local }) => local)) {
         const real = mapped.localPathFromAgent(target) ?? target;
         expect(fs.existsSync(real)).toBe(false);
@@ -937,6 +1093,265 @@ describe('shadow on the other computer', () => {
       expect(fs.existsSync(mapped.localPathFromAgent(path.join(parent, '.git', 'HEAD'))!)).toBe(true);
       expect(fs.readFileSync(path.join(root, '.bashrc'), 'utf8')).toContain('TASK_SHELL_CONFIG');
     } finally {
+      ws.close();
+      await handle.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
+
+  it.each([
+    { direction: 'upgrade', resumeSessionId: undefined, expectLegacyActive: false },
+    { direction: 'downgrade', resumeSessionId: 'native-before-update', expectLegacyActive: true },
+  ])('forwards historical twin workspace lookups over /ws/exec-server across $direction', async ({ direction, resumeSessionId, expectLegacyActive }) => {
+    const project = path.join(root, 'work', 'proj');
+    write(path.join(project, 'hello.txt'), 'hello twin');
+    write(path.join(project, 'src', 'entry.ts'), 'export const ok = true;\n');
+    write(path.join(root, 'work', 'shared.md'), 'shared parent\n');
+    const inputs: HostedStartInput[] = [];
+    let stop!: () => void;
+    const stopped = new Promise<void>((resolve) => { stop = resolve; });
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        inputs.push(input);
+        return {
+          ...idleHandle(input),
+          async close() { stop(); },
+          events: () => ({
+            [Symbol.asyncIterator]: (): AsyncIterator<AgentEvent> => ({
+              next: async () => {
+                await stopped;
+                return { done: true, value: undefined };
+              },
+            }),
+          }),
+        };
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host'),
+    });
+    const forwarded = new Set<number>();
+    const handle = await startRemoteAgentSession('claude-code', {
+      sessionId: `twin-lookups-${direction}`,
+      workingDir: project,
+      model: 'claude-opus',
+      permissionMode: 'default',
+      ...(resumeSessionId ? { resumeSessionId } : {}),
+    }, {
+      invoke: async (args) => {
+        const request = JSON.parse(JSON.stringify(args[0])) as { op: string };
+        if (request.op === 'push') return {};
+        const result = JSON.parse(JSON.stringify(await host.handle('controller-1', request) ?? null)) as { runs?: Array<{ data?: string }> } | null;
+        for (const run of request.op === 'poll' ? result?.runs ?? [] : []) {
+          for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
+            const item = JSON.parse(line) as { t?: string; kind?: string; data?: string };
+            if (item.t === 'ws' && item.kind === 'message' && item.data) forwarded.add((JSON.parse(item.data) as { id: number }).id);
+          }
+        }
+        return result;
+      },
+      rgPath: RG,
+      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+      collectProjectFiles: async () => [],
+      collectAncestorMarkers,
+      isGitRepo: async () => false,
+      newId: randomUUID,
+    });
+    const [input] = inputs;
+    const activeIsLegacy = path.relative(path.join(input.mirrorRoot, 'workspace'), input.shadowDir).split(path.sep).every((seg) => seg === 'p');
+    expect(activeIsLegacy).toBe(expectLegacyActive);
+    const twinDirRaw = twinWorkspaceDir(input.shadowDir, input.mirrorRoot);
+    expect(twinDirRaw).not.toBeNull();
+    const twinDir = path.resolve(twinDirRaw!);
+    const mapped = new ExecutorWorkspace({
+      workingDir: project,
+      aliases: shadowAliases({ ...input, virtualWorkspace: true }, project, []),
+    });
+    let twinTop = twinDir;
+    while (mapped.localPathFromAgent(path.dirname(twinTop)) !== null && path.dirname(twinTop) !== twinTop) twinTop = path.dirname(twinTop);
+    const twinPadded = path.dirname(twinTop);
+    expect(twinPadded.startsWith(path.join(input.mirrorRoot, 'workspace'))).toBe(true);
+    expect(fs.readFileSync(mapped.resolve(path.join(twinDir, 'hello.txt')), 'utf8')).toBe('hello twin');
+    expect(fs.readFileSync(mapped.resolve(path.join(path.dirname(twinDir), 'shared.md')), 'utf8')).toBe('shared parent\n');
+    expect(mapped.localPathFromAgent(path.join(twinPadded, '.git'))).toBeNull();
+
+    const messages: Array<{ id: number; payload: object; local: boolean }> = [
+      { id: 1, payload: { id: 1, method: 'fs/readFile', params: { path: pathToFileURL(path.join(twinDir, 'hello.txt')).href } }, local: false },
+      { id: 2, payload: { id: 2, method: 'fs/getMetadata', params: { path: pathToFileURL(path.join(twinDir, 'hello.txt')).href } }, local: false },
+      { id: 3, payload: { id: 3, method: 'fs/canonicalize', params: { path: pathToFileURL(path.join(twinDir, 'hello.txt')).href } }, local: false },
+      { id: 4, payload: { id: 4, method: 'fs/readDirectory', params: { path: pathToFileURL(path.join(twinDir, 'src')).href } }, local: false },
+      { id: 5, payload: { id: 5, method: 'fs/getMetadata', params: { path: pathToFileURL(path.join(path.dirname(twinDir), 'shared.md')).href } }, local: false },
+      { id: 6, payload: { id: 6, method: 'fs/getMetadata', params: { path: pathToFileURL(path.join(twinTop, 'not-a-marker')).href } }, local: false },
+      {
+        id: 7,
+        payload: {
+          id: 7,
+          method: 'fs/getMetadataBatch',
+          params: {
+            paths: [
+              pathToFileURL(path.join(twinPadded, '.git')).href,
+              pathToFileURL(path.join(twinDir, 'hello.txt')).href,
+            ],
+          },
+        },
+        local: false,
+      },
+      { id: 8, payload: { id: 8, method: 'fs/getMetadata', params: { path: pathToFileURL(path.join(twinPadded, '.git')).href } }, local: true },
+      { id: 9, payload: { id: 9, method: 'fs/readFile', params: { path: pathToFileURL(path.join(twinPadded, 'nope.txt')).href } }, local: true },
+      { id: 10, payload: { id: 10, method: 'fs/getMetadata', params: { path: pathToFileURL(path.join(input.mirrorRoot, 'workspace', '.git')).href } }, local: true },
+      {
+        id: 11,
+        payload: {
+          id: 11,
+          method: 'fs/getMetadataBatch',
+          params: {
+            paths: [
+              pathToFileURL(path.join(twinPadded, '.git')).href,
+              pathToFileURL(path.join(input.mirrorRoot, 'workspace', '.git')).href,
+            ],
+          },
+        },
+        local: true,
+      },
+    ];
+    const ws = new WebSocket(`${input.tunnel.url.replace(/^http/, 'ws')}/ws/exec-server`, { headers: { authorization: `Bearer ${input.tunnel.token}` } });
+    const replies = new Map<number, { error?: { code?: number }; result?: { results?: Array<{ Err?: { code?: number } }> } }>();
+    ws.on('message', (data) => {
+      const message = JSON.parse(String(data)) as { id: number; error?: { code?: number }; result?: { results?: Array<{ Err?: { code?: number } }> } };
+      replies.set(message.id, message);
+    });
+    await once(ws, 'open');
+    try {
+      for (const item of messages) ws.send(JSON.stringify(item.payload));
+      const localIds = messages.filter((item) => item.local).map((item) => item.id);
+      const forwardedIds = messages.filter((item) => !item.local).map((item) => item.id);
+      await vi.waitFor(() => {
+        expect([...replies.keys()].sort((a, b) => a - b)).toEqual(localIds);
+        expect([...forwarded].sort((a, b) => a - b)).toEqual(forwardedIds);
+      });
+      for (const id of [8, 9, 10]) expect(replies.get(id)?.error?.code).toBe(EXEC_SERVER_NOT_FOUND_CODE);
+      expect(replies.get(11)?.result?.results?.every((entry) => entry.Err?.code === EXEC_SERVER_NOT_FOUND_CODE)).toBe(true);
+    } finally {
+      ws.close();
+      await handle.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
+
+  it('re-arms manifest batching during hosted send turns and records link progress for synthetic replies', async () => {
+    const project = path.join(root, 'turn-batch-project');
+    fs.mkdirSync(path.join(project, '.agents', 'skills', 's1'), { recursive: true });
+    let hostInput!: HostedStartInput;
+    let stop!: () => void;
+    const stopped = new Promise<void>((resolve) => { stop = resolve; });
+    let sendEntered!: () => void;
+    const sendStarted = new Promise<void>((resolve) => { sendEntered = resolve; });
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>((resolve) => { releaseSend = resolve; });
+    let clock = 10_000;
+    const host = createRemoteAgentHost({
+      now: () => clock,
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        hostInput = input;
+        return {
+          ...idleHandle(input),
+          async send() {
+            sendEntered();
+            await sendGate;
+          },
+          async close() { stop(); },
+          events: () => ({
+            [Symbol.asyncIterator]: (): AsyncIterator<AgentEvent> => ({
+              next: async () => {
+                await stopped;
+                return { done: true, value: undefined };
+              },
+            }),
+          }),
+        };
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host-turn-batch'),
+    });
+    const forwarded: Array<{ runId: string; connId: string; rpc: { id: string | number; method: string; params?: { path?: string } } }> = [];
+    const handle = await startRemoteAgentSession('claude-code', {
+      sessionId: 'turn-batch-session',
+      workingDir: project,
+      model: 'claude-opus',
+      permissionMode: 'default',
+    }, {
+      invoke: async (args) => {
+        const request = JSON.parse(JSON.stringify(args[0])) as { op: string };
+        if (request.op === 'push') return {};
+        const result = JSON.parse(JSON.stringify(await host.handle('controller-1', request) ?? null)) as { runs?: Array<{ runId: string; data?: string }> } | null;
+        for (const run of request.op === 'poll' ? result?.runs ?? [] : []) {
+          for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
+            const item = JSON.parse(line) as { t?: string; kind?: string; connId?: string; data?: string };
+            if (item.t === 'ws' && item.kind === 'message' && item.connId && item.data) {
+              forwarded.push({ runId: run.runId, connId: item.connId, rpc: JSON.parse(item.data) });
+            }
+          }
+        }
+        return result;
+      },
+      rgPath: RG,
+      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+      collectProjectFiles: async () => [],
+      collectAncestorMarkers,
+      isGitRepo: async () => false,
+      newId: randomUUID,
+    });
+    const ws = new WebSocket(`${hostInput.tunnel.url.replace(/^http/, 'ws')}/ws/exec-server`, {
+      headers: { authorization: `Bearer ${hostInput.tunnel.token}` },
+    });
+    const replies = new Map<number, { error?: { code?: number } }>();
+    ws.on('message', (data) => {
+      const message = JSON.parse(String(data)) as { id: number; error?: { code?: number } };
+      replies.set(message.id, message);
+    });
+    await once(ws, 'open');
+    let pushSeq = 1;
+    const pushReply = async (runId: string, connId: string, id: string | number) => {
+      await host.handle('controller-1', {
+        op: 'push',
+        runId,
+        seq: pushSeq++,
+        frames: [{ connId, kind: 'message', data: JSON.stringify({ id, error: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'missing' } }) }],
+      });
+    };
+    try {
+      const skillDir = path.join(hostInput.shadowDir, '.agents', 'skills', 's1');
+      const primaryUri = pathToFileURL(path.join(skillDir, '.codex-plugin', 'plugin.json')).href;
+      const siblingUri = pathToFileURL(path.join(skillDir, '.claude-plugin', 'plugin.json')).href;
+      const sendPromise = handle.send({ type: 'user', content: 'start turn' });
+      await sendStarted;
+      ws.send(JSON.stringify({ id: 1, method: 'fs/getMetadata', params: { path: primaryUri, sandbox: null } }));
+      await vi.waitFor(() => {
+        expect(forwarded.some((item) => typeof item.rpc.id === 'string' && item.rpc.id.startsWith('cindy-startup-') && item.rpc.params?.path === siblingUri)).toBe(true);
+      });
+      const siblingForward = forwarded.find((item) => typeof item.rpc.id === 'string' && item.rpc.params?.path === siblingUri)!;
+      const primaryForward = forwarded.find((item) => typeof item.rpc.id === 'string' && item.rpc.params?.path === primaryUri)!;
+      const activityBefore = hostInput.tunnel.linkActivity?.().lastActivityAt ?? 0;
+      clock += 5_000;
+      await pushReply(siblingForward.runId, siblingForward.connId, siblingForward.rpc.id);
+      expect(hostInput.tunnel.linkActivity?.().lastActivityAt).toBe(clock);
+      expect(hostInput.tunnel.linkActivity?.().lastActivityAt).toBeGreaterThan(activityBefore);
+      expect(replies.has(1)).toBe(false);
+      await pushReply(primaryForward.runId, primaryForward.connId, primaryForward.rpc.id);
+      await vi.waitFor(() => expect(replies.get(1)?.error?.code).toBe(EXEC_SERVER_NOT_FOUND_CODE));
+      ws.send(JSON.stringify({ id: 2, method: 'fs/getMetadata', params: { path: siblingUri, sandbox: null } }));
+      await vi.waitFor(() => expect(replies.get(2)?.error?.code).toBe(EXEC_SERVER_NOT_FOUND_CODE));
+      releaseSend();
+      await sendPromise;
+      ws.send(JSON.stringify({ id: 3, method: 'fs/getMetadata', params: { path: siblingUri, sandbox: null } }));
+      await vi.waitFor(() => expect(forwarded.some((item) => item.rpc.id === 3)).toBe(true));
+    } finally {
+      releaseSend();
       ws.close();
       await handle.close({ reason: 'navigation' });
       host.dispose();

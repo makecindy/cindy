@@ -3,6 +3,7 @@ import { getGhostManager, getGhostSetupAssessment, isGhostAvailableForActiveSess
 import { canUseGithubHostCredentials } from '../../cindy-brain/GhostManager.js';
 import { isGhostDisabledForWorkdir } from '../../cindy-brain/ghostWorkdirPrefs.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
+import { ghostSecretExplicitInjectHosts } from '../../../shared/ghost.js';
 import { getSessionFsSnapshot } from '../../localDb/ipc/sessions.js';
 import { getSharedGhCliTokenSource } from '../../git-context/ghCliTokenSource.js';
 import { githubConnection } from '../../git-context/githubConnection.js';
@@ -10,7 +11,6 @@ import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
 import { readGhostSecret } from '../../secrets/providerSecretStore.js';
 import { createGithubAuthRecovery } from './githubRecovery.js';
 
-/** Reuse each approved plugin's gh-cli -> same-instance PAT credential precedence. */
 export const resolveGithubAuthRecovery = createGithubAuthRecovery({
   ownerKey: () => {
     const owner = getActiveAppSession();
@@ -26,8 +26,7 @@ export const resolveGithubAuthRecovery = createGithubAuthRecovery({
   setupReady: (instanceId) => getGhostSetupAssessment(instanceId).state === 'ready',
   connected: async (ghost, isCurrent) => {
     const secrets = ghost.manifest.network?.secrets?.filter((secret) =>
-      secret.source === 'gh-cli' && secret.inject.hosts?.includes('api.github.com')) ?? [];
-    // Unknown/custom credential contracts are left to the plugin itself.
+      secret.source === 'gh-cli' && ghostSecretExplicitInjectHosts(secret.inject).some((host) => host === 'api.github.com')) ?? [];
     if (secrets.length !== 1 || !isCurrent()) return false;
     const instanceId = installedGhostStoragePart(ghost);
     const result = await githubConnection({

@@ -1,16 +1,10 @@
 import Foundation
 import WidgetKit
 
-// Bridges one JSON command from the N-API shim (addon.mm) to WidgetKit for the Mac desktop
-// widgets. WidgetKit takes reload requests from the containing app itself, so this runs in
-// the Electron main process. Called on the main thread.
-
 private struct Command: Decodable {
   var action: String
 }
 
-/// How many of this app's widgets are on the desktop. WidgetKit answers asynchronously, so
-/// `status` reports the last answer (nil before the first) and asks again.
 private enum Configurations {
   static let lock = NSLock()
   static var count: Int?
@@ -28,7 +22,6 @@ private enum Configurations {
       lock.lock()
       defer { lock.unlock() }
       asking = false
-      // A failed query keeps the previous answer rather than reporting none.
       if case .success(let infos) = result { count = infos.count }
     }
   }
@@ -52,8 +45,6 @@ public func cindyDesktopWidgetsApply(_ input: UnsafePointer<CChar>) -> UnsafeMut
   }
   switch command.action {
   case "status":
-    // Written into the app's Info.plist by build.mjs together with the extension, so an app
-    // without the extension never writes widget data.
     let dataPath = Bundle.main.object(forInfoDictionaryKey: "CindyDesktopWidgetDataPath") as? String
     Configurations.refresh()
     return reply([

@@ -60,9 +60,6 @@ describe('compaction settings store', () => {
     fs.mkdirSync(tempRoot, { recursive: true });
   });
 
-  // Unit: production store read/write/reset, not previously covered for Codex.
-  // Minimal regression: save false, clear cache, reread; explicit true differs from
-  // native-default null so enabling can restore a saved summary thread.
   it('persists explicit Codex on/off separately from the native default and other harnesses', () => {
     expect(readCodexCompactionState()).toMatchObject({ isCustomized: false, value: { serverEnabled: null } });
     writeCompactionPct(75);

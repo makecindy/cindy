@@ -1,17 +1,10 @@
-/**
- * 受邀者申请弹窗(设计稿场景 4；产品规则 §4.1)。由分享链接唤起(深链、粘贴或系统通知)：
- *
- *   读取链接 → 确认申请(说明分享者是谁、运行方式、隐私与身份) → 等待同意(显示配对码)
- *   → 已同意 / 被拒绝 / 已过期；链接失效、自己的供应商、已在使用、跨区域等给出说明。
- *
- * 只有点「发送申请」才真正提交；取消或关闭都不产生申请。等待期间关掉弹窗不影响申请，
- * 有结果时由全局宿主用 toast 告知(见 isProviderShareRequestTrackedByDialog)。
- */
 import { Check, CircleSlash, Eye, Folder, Info, Link2Off, Monitor, ShieldCheck } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { ProviderShareLinkPreview, ProviderShareRequestState } from '@cindy/device-link';
+
+import type { ProviderShareSettledEvent } from '../../../shared/providerShare';
 
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -38,14 +31,18 @@ export type ProviderShareApplyView =
   | { kind: 'used' | 'self' | 'member' | 'region' | 'invalid'; preview: Preview | null }
   | { kind: 'error'; preview: Preview | null; message: string; retry: 'preview' | 'send' };
 
-// 正在由某个打开的申请弹窗跟踪的申请：结果直接显示在弹窗里，全局宿主不再弹 toast。
 const trackedRequests = new Set<string>();
 
 export function isProviderShareRequestTrackedByDialog(requestId: string): boolean {
   return trackedRequests.has(requestId);
 }
 
-/** 申请当前状态 → 弹窗状态(发送后立即有结果，或推送到达时)。 */
+const sendsInFlight = new Set<Promise<string | null>>();
+
+export function providerShareDialogSendsInFlight(): readonly Promise<string | null>[] {
+  return [...sendsInFlight];
+}
+
 function viewForRequest(state: ProviderShareRequestState, preview: Preview | null): ProviderShareApplyView | null {
   switch (state.status) {
     case 'pending':
@@ -68,15 +65,15 @@ export function ProviderShareApplyDialog({
 }: {
   link: string;
   onClose: () => void;
-  /** 「新建任务」：去新任务页(模型列表在那里)。 */
   onNewTask: () => void;
 }) {
   const { t } = useTranslation();
   const [view, setView] = useState<ProviderShareApplyView>({ kind: 'loading' });
   const [busy, setBusy] = useState<'send' | 'withdraw' | null>(null);
   const mounted = useRef(true);
+  const settledDuringSend = useRef(new Map<string, ProviderShareSettledEvent>());
+  const sentRequestId = useRef<string | null>(null);
   const waitingRequestId = view.kind === 'wait' ? view.request.requestId : null;
-  // 读链接只跟链接走：切换界面语言不能重新读取(更不能重置已发出的申请)。
   const tRef = useRef(t);
   tRef.current = t;
 
@@ -109,7 +106,6 @@ export function ProviderShareApplyDialog({
     };
   }, [loadPreview]);
 
-  // 等待中的申请登记给全局宿主；离开等待态或关闭弹窗即注销。
   useEffect(() => {
     if (!waitingRequestId) return;
     trackedRequests.add(waitingRequestId);
@@ -119,26 +115,39 @@ export function ProviderShareApplyDialog({
   }, [waitingRequestId]);
 
   useEffect(() => {
-    if (!waitingRequestId) return;
+    if (busy !== 'send') return;
+    const sent = Promise.withResolvers<string | null>();
+    sendsInFlight.add(sent.promise);
+    return () => {
+      sendsInFlight.delete(sent.promise);
+      sent.resolve(sentRequestId.current);
+    };
+  }, [busy]);
+
+  useEffect(() => {
     return window.electronAPI.providerShare.onSettled((event) => {
-      if (event.state.requestId !== waitingRequestId) return;
+      settledDuringSend.current.set(event.state.requestId, event);
       setView((current) => {
         if (current.kind !== 'wait' || current.request.requestId !== event.state.requestId) return current;
         return viewForRequest(event.state, current.preview ?? event.preview) ?? current;
       });
     });
-  }, [waitingRequestId]);
+  }, []);
 
   const preview = view.kind === 'loading' ? null : view.preview;
 
   const send = useCallback(async () => {
     if (busy) return;
     const current = preview;
+    settledDuringSend.current.clear();
+    sentRequestId.current = null;
     setBusy('send');
     try {
       const state = await window.electronAPI.providerShare.command({ action: 'send-request', link });
       if (!mounted.current) return;
-      const next = viewForRequest(state, current);
+      sentRequestId.current = state.requestId;
+      const settled = state.status === 'pending' ? settledDuringSend.current.get(state.requestId) : undefined;
+      const next = viewForRequest(settled?.state ?? state, current ?? settled?.preview ?? null);
       if (next) setView(next);
       else onClose();
     } catch (error) {
@@ -186,7 +195,6 @@ export function ProviderShareApplyDialog({
             <ShareAvatar displayName={owner} avatarUrl={view.preview.owner.avatarUrl} size="lg" />
             <div className="flex min-w-0 flex-col gap-0.5">
               <span className="truncate text-14 font-medium text-[var(--text-primary)]">{owner}</span>
-              {/* 只写分享的是哪个供应商，不写分享者的电脑名(provider-sharing.md §4.1、§6)。 */}
               <span className="truncate text-12 text-[var(--text-secondary)]">{provider}</span>
             </div>
           </div>

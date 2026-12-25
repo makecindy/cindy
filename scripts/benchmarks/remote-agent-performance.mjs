@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Opt-in performance experiment, never part of unit tests. No credentials or real providers.
-// Collectors/poller are bundled from this checkout. Upload variants reconstruct the pinned
-// baseline and measured experiment. Production files are never changed. See the report.
 import assert from "node:assert/strict";
 import { uploadCandidate } from "./remote-agent-upload-candidate.mjs";
 import { createRequire } from "node:module";
@@ -54,7 +51,7 @@ function summary(values) {
 }
 async function compare(name, variants, n, meta = {}) {
   const times = Object.fromEntries(Object.keys(variants).map((k) => [k, []]));
-  for (const fn of Object.values(variants)) await fn(); // warmup, excluded
+  for (const fn of Object.values(variants)) await fn();
   for (let i = 0; i < n; i++) {
     const entries = Object.entries(variants);
     if (i % 2) entries.reverse();
@@ -115,7 +112,6 @@ export {parseRemoteAgentRequest} from ${JSON.stringify(path.join(repo, "packages
   });
   return import(pathToFileURL(target).href);
 }
-// Real persistent loopback WebSocket. Delay is controlled, per-direction latency, NOT a WAN measurement.
 async function link(rtt, handler) {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await new Promise((r) => server.once("listening", r));
@@ -230,8 +226,6 @@ try {
       return { p, a, m, g, personal, imports };
     }
     const expected = await collect(false);
-    // A TMPDIR inside a real project would pull its parent instruction files
-    // (and their imports) into the samples; abort instead of mixing them in.
     assert.equal(
       expected.a.length,
       0,
@@ -316,8 +310,6 @@ try {
       await conn.close();
     }
   }
-  // Same transport and event bytes; production poller/EventLog vs an experimental push reference.
-  // This measures delivery lag under a sustained stream, NOT model/tool-turn latency.
   for (const rtt of uploadOnly ? [] : [0, 50, 150]) {
     const lags = { poll: [], push: [] };
     let requests = 0;

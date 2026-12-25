@@ -14,6 +14,7 @@ import type {
 } from '../../../shared/pluginContributions';
 import type { PluginMarketDetail } from '../../../shared/pluginMarket';
 import { GhostPluginIcon } from './GhostPluginIcon';
+import { useCachedServerIcon } from './lib/usePluginMarketIcon';
 import { PluginDetailRecordRow } from './PluginDetailRecord';
 import { PluginPermissionList, usePluginPermissionFacts } from './PluginPermissionList';
 import './plugin-publish-versions.css';
@@ -146,7 +147,6 @@ export function restorePluginVersionSelection(versions: ReturnType<typeof buildP
   const row = versions.rows.find(entry => entry.key === key);
   if (row) return row;
   if (key === versions.listedKey) return versions.listedSubmission;
-  // A page of submissions may absorb an event-only row. Keep it selected when the match is unambiguous.
   const matching = versions.rows.filter(entry =>
     entry.kind === 'submission' && entry.events.length > 0 && historyRowKey(entry.version) === key);
   return matching.length === 1 ? matching[0] : undefined;
@@ -234,7 +234,6 @@ function VersionNotes({ value, state }: { value: unknown; state?: 'loading' | 's
       const lineHeight = Number.parseFloat(getComputedStyle(paragraph).lineHeight);
       if (!width || !Number.isFinite(lineHeight)) return;
 
-      // A clamped Chromium paragraph can report only its visible height.
       const measurement = paragraph.cloneNode(true) as HTMLParagraphElement;
       measurement.removeAttribute('id');
       measurement.classList.remove('line-clamp-10');
@@ -280,15 +279,30 @@ function VersionNotes({ value, state }: { value: unknown; state?: 'loading' | 's
   );
 }
 
-function VersionIntroduction({ content, icon, id }: {
+function VersionIntroduction({ content, icon, iconSha256, id }: {
   content: { name: string; description?: string };
   icon?: string | null;
+  iconSha256?: string | null;
   id: string;
 }) {
+  const cachedIcon = useCachedServerIcon(
+    icon !== undefined && (icon || iconSha256) ? { sha256: iconSha256, url: icon } : null,
+  );
   return (
     <div className="space-y-2">
       <div className="flex min-w-0 items-center gap-2.5 text-14 font-medium text-[var(--text-primary)]">
-        {icon !== undefined ? <GhostPluginIcon iconDataUrl={icon ?? undefined} iconId={id} iconName={content.name} size="sm" /> : null}
+        {icon !== undefined ? (
+          <GhostPluginIcon
+            iconContainerRef={cachedIcon.containerRef}
+            iconDataUrl={cachedIcon.iconDataUrl}
+            placeholderIconDataUrl={cachedIcon.placeholderIconDataUrl}
+            iconId={id}
+            iconName={content.name}
+            size="sm"
+            onIconLoad={cachedIcon.onIconLoad}
+            onIconLoadError={() => cachedIcon.onIconLoadError()}
+          />
+        ) : null}
         <span className="min-w-0 [overflow-wrap:anywhere]">{content.name}</span>
       </div>
       {content.description ? (
@@ -325,7 +339,7 @@ function VersionTechnicalFields({ release }: { release: ContributionReleaseView 
 function VersionSubmittedContent({ release, loading }: { release?: ContributionReleaseView; loading: boolean }) {
   const { t } = useTranslation();
   const content = release?.content;
-  const permissions = usePluginPermissionFacts(content?.permissions ?? []);
+  const permissions = usePluginPermissionFacts(content?.permissions ?? [], 'public');
   const notes = content?.manifestView.releaseNotes;
   if (loading) return <p role="status">{t(`${copy}.loading`)}</p>;
   return (
@@ -409,6 +423,7 @@ interface LocalDraft {
 
 interface VersionCardProps extends VersionSnapshots {
   row: VersionRow;
+  publicReleaseNotes?: string;
   plugin: MyPluginView;
   status: string;
   statusLabel: string;
@@ -419,13 +434,11 @@ interface VersionCardProps extends VersionSnapshots {
   draft: LocalDraft;
   published: PluginMarketDetail | null;
   publishedLoading: boolean;
-  cancelAction: ReactNode;
-  cancelMessage?: string;
 }
 
 function VersionCard({
-  row, plugin, status, statusLabel, release, primarySubmissionId,
-  installation, installationText, draft, published, publishedLoading, cancelAction, cancelMessage, ...snapshots
+  row, plugin, status, statusLabel, release, primarySubmissionId, publicReleaseNotes,
+  installation, installationText, draft, published, publishedLoading, ...snapshots
 }: VersionCardProps) {
   const { t } = useTranslation();
   const { detailTime, snapshotLoading } = snapshots;
@@ -433,7 +446,7 @@ function VersionCard({
   const marketContent = row.kind === 'published' ? published : null;
   const preview = row.kind === 'local' ? draft.prepared : undefined;
   const content = release?.content;
-  const permissions = usePluginPermissionFacts(content?.permissions ?? (marketContent ? ghostPermissionItems(marketContent.manifest) : []));
+  const permissions = usePluginPermissionFacts(content?.permissions ?? (marketContent ? ghostPermissionItems(marketContent.manifest) : []), 'public');
   const reasons = [...new Set([release?.reason, ...events.map(event => event.reason)]
     .map(reason => reason?.trim()).filter((reason): reason is string => Boolean(reason)))];
   const alreadySubmitted = installation && status !== 'pending' && row.kind !== 'local' && row.kind !== 'market' &&
@@ -444,8 +457,8 @@ function VersionCard({
     ? publishedLoading ? 'loading' : 'publishedContentUnavailable'
     : (row.kind === 'submission' || row.kind === 'history') && !content
       ? submissionLoading ? 'loading' : 'snapshotUnavailable' : undefined;
-  const notes = row.kind === 'published' ? marketContent?.manifest.releaseNotes
-    : row.kind === 'local' ? preview?.releaseNotes : content?.manifestView.releaseNotes;
+  const notes = row.kind === 'published' ? marketContent?.manifest.releaseNotes ?? publicReleaseNotes
+    : row.kind === 'local' ? preview?.releaseNotes : content?.manifestView.releaseNotes ?? publicReleaseNotes;
   const fallbackTimes = release && !events.length ? [
     { key: 'submittedAt', at: release.submittedAt },
     ...(release.reviewStatus === 'approved' ? [{ key: 'approvedAt', at: release.approvedAt ?? null }] : []),
@@ -468,7 +481,6 @@ function VersionCard({
             </span>
           ) : null}
         </div>
-        {cancelAction}
       </div>
       {row.kind === 'market' ? (
         <ul className="mt-3 grid gap-3">
@@ -505,7 +517,6 @@ function VersionCard({
           {alreadySubmittedMessage ? <p className="mt-2 text-13 leading-normal text-[var(--text-secondary)]">{alreadySubmittedMessage}</p> : null}
         </div>
       ) : null}
-      {cancelMessage ? <p role="status" className="mt-3 text-13 leading-normal text-[var(--text-secondary)]">{cancelMessage}</p> : null}
       {row.kind === 'local' && (draft.error || draft.preparing || draft.blocker) ? (
         <p role={draft.error ? 'alert' : 'status'} className="mt-[18px] rounded-lg bg-[var(--surface-chip)] px-3.5 py-3 text-14 leading-[1.6] text-[var(--text-secondary)]">
           {draft.error ? t(draft.error) : draft.blocker ?? t(`${copy}.preparing`)}
@@ -528,7 +539,7 @@ function VersionCard({
             {content && release ? <VersionIntroduction content={content} icon={content.iconUrl} id={release.releaseId} />
               : marketContent ? <VersionIntroduction content={{
                 name: marketContent.name, description: marketContent.description || marketContent.manifest.description,
-              }} icon={marketContent.icon?.url ?? null} id={marketContent.pluginId} />
+              }} icon={marketContent.icon?.url ?? null} iconSha256={marketContent.icon?.sha256 ?? null} id={marketContent.pluginId} />
               : preview ? <VersionIntroduction content={preview} id={preview.ghostId} /> : null}
           </PluginDetailRecordRow>
         ) : null}
@@ -543,11 +554,12 @@ function VersionCard({
 export function PluginPublishVersions({
   plugin, rows, selected, installedKey, installed, installationState, installationPicker,
   unreadKey, unreadTone, unreadAction, versionFailure, rowRelease, primarySubmissionId,
-  draft, published, publishedLoading, cancelAction, cancelMessage, loadMore, loadingMore, onSelect, ...snapshots
+  draft, published, publishedLoading, collapsed, loadMore, loadingMore, onSelect, ...snapshots
 }: VersionSnapshots & {
   plugin: MyPluginView;
   rows: readonly VersionRow[];
   selected?: VersionRow;
+  collapsed: boolean;
   installedKey?: string;
   installed: MyPluginLocalInstance | null;
   installationState?: 'missing' | 'unavailable';
@@ -561,8 +573,6 @@ export function PluginPublishVersions({
   draft: LocalDraft;
   published: PluginMarketDetail | null;
   publishedLoading: boolean;
-  cancelAction: ReactNode;
-  cancelMessage?: string;
   loadMore?: () => void;
   loadingMore: boolean;
   onSelect: (key: string) => void;
@@ -570,8 +580,6 @@ export function PluginPublishVersions({
   const { t, i18n } = useTranslation();
   const titleId = useId();
   const panelId = useId();
-  const rail = useRef<HTMLElement>(null);
-  const selectedButton = useRef<HTMLButtonElement>(null);
   const installationText = installed
     ? `${t(`settings.ghosts.page.origin.${installed.origin}`)} · ${t(`${copy}.${installed.enabled ? 'localEnabled' : 'localDisabled'}`)}`
     : null;
@@ -581,61 +589,59 @@ export function PluginPublishVersions({
   const statusLabel = (row: VersionRow, status: string) => row.kind === 'local' ? installationText ?? ''
     : t(`${copy}.${row.kind === 'history' || row.kind === 'market' ? 'event' : 'review'}.${status}`);
 
-  useLayoutEffect(() => {
-    const container = rail.current;
-    const button = selectedButton.current;
-    if (!container || !button) return;
-    const keepSelectedVisible = () => {
-      if (container.scrollWidth <= container.clientWidth) return;
-      const bounds = container.getBoundingClientRect();
-      const selectedBounds = button.getBoundingClientRect();
-      const delta = selectedBounds.left < bounds.left ? selectedBounds.left - bounds.left
-        : selectedBounds.right > bounds.right ? selectedBounds.right - bounds.right : 0;
-      if (delta) container.scrollLeft += delta;
-    };
-    keepSelectedVisible();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(keepSelectedVisible);
-    observer.observe(container);
-    return () => observer.disconnect();
-  }, [selected?.key, rows.length, locale]);
-
-  const selectedStatus = selected ? rowStatus(selected, plugin.market) : null;
   return (
-    <section aria-label={t(`${copy}.versionManagement`)} className="plugin-publish-versions mt-11">
+    <section aria-label={t(`${copy}.versionManagement`)} className="plugin-publish-versions mt-8 border-t border-[var(--border-default)] pt-6">
       <h2 id={titleId} className="mb-3.5 text-16 font-medium leading-normal text-[var(--text-primary)]">{t(`${copy}.history`)}</h2>
       {versionFailure ? <p role="alert" className="mb-3 text-13 text-[var(--text-secondary)]">
         {t(versionFailure, { defaultValue: t(`${copy}.loadFailed`) })}
       </p> : null}
-      <div className="plugin-publish-versions-grid">
-        <nav ref={rail} aria-labelledby={titleId} className="plugin-publish-versions-rail">
+      <div>
+        <nav aria-labelledby={titleId}>
           {unreadAction}
           {installationPicker}
           {rows.map(row => {
             const status = rowStatus(row, plugin.market);
-            const date = rowDate(row, status);
+            const update = row.kind === 'published' || (row.kind === 'submission' &&
+              row.release.reviewStatus === 'approved' && row.release.revisionState === 'current')
+              ? published?.updates?.find(item => item.version === row.version) : undefined;
+            const date = status === 'published' ? published?.publishedAt ?? rowDate(row, status)
+              : update?.publishedAt ?? rowDate(row, status);
             const time = date ? new Date(date) : null;
             const current = row.key === selected?.key;
+            const expanded = current && !collapsed;
+            const notes = row.kind === 'local' ? draft.prepared?.releaseNotes
+              : status === 'published' ? published?.manifest.releaseNotes ?? update?.releaseNotes
+                : row.kind === 'submission' ? row.release.content?.manifestView.releaseNotes ?? update?.releaseNotes : null;
             return (
-              <button key={row.key} ref={current ? selectedButton : undefined} type="button"
-                aria-current={current || undefined} aria-controls={panelId}
-                className="plugin-publish-version-row rounded-lg transition-colors duration-[var(--motion-fast)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
-                onClick={() => onSelect(row.key)}>
-                <VersionStatusIcon status={status} size={16} />
-                <span className="min-w-0">
-                  <span className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-14 font-medium leading-[1.429] tabular-nums text-[var(--text-primary)]">
-                    <span className="min-w-0 [overflow-wrap:anywhere]">{versionLabel(row)}</span>
-                    {row.key === installedKey ? <span className="text-12 font-normal leading-normal text-[var(--text-tertiary)]">
-                      {t('settings.devices.thisDevice')}
-                    </span> : null}
-                    {row.key === unreadKey ? <span role="img" aria-label={t(`${copy}.unreadReview`)} className="inline-flex self-center"><AttentionDot tone={unreadTone} /></span> : null}
+              <div key={row.key} className="min-w-0 border-t border-[var(--border-default)]">
+                <button type="button" aria-current={current || undefined} aria-expanded={expanded}
+                  aria-controls={expanded ? panelId : undefined}
+                  className="plugin-publish-version-row text-14 hover:bg-[var(--surface-hover-soft)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+                  onClick={() => onSelect(row.key)}>
+                  <span className="flex flex-wrap items-center gap-1.5 tabular-nums [overflow-wrap:anywhere]">
+                    <span>{versionLabel(row)}</span>
+                    {row.key === installedKey ? <span className="text-12 text-[var(--text-tertiary)]">{t('settings.devices.thisDevice')}</span> : null}
+                    {row.key === unreadKey ? <span role="img" aria-label={t(`${copy}.unreadReview`)}><AttentionDot tone={unreadTone} /></span> : null}
                   </span>
-                  <span className="plugin-publish-version-row-status block text-12 leading-normal tabular-nums [overflow-wrap:anywhere]">
-                    {statusLabel(row, status)}
-                    {time && Number.isFinite(time.getTime()) ? <> · <time dateTime={date!}>{shortDate.format(time)}</time></> : null}
+                  <span className="flex items-center gap-1.5 text-13 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                    <VersionStatusIcon status={status} size={15} />{statusLabel(row, status)}
                   </span>
-                </span>
-              </button>
+                  <span className="plugin-publish-summary truncate text-13 text-[var(--text-secondary)]">
+                    {!expanded && typeof notes === 'string' ? notes : null}
+                  </span>
+                  <span className="text-end text-12 tabular-nums text-[var(--text-tertiary)]">
+                    {time && Number.isFinite(time.getTime()) ? <time dateTime={date!}>{shortDate.format(time)}</time> : null}
+                  </span>
+                  <ChevronDown aria-hidden size={14} className={expanded ? 'rotate-180' : ''} />
+                </button>
+                {expanded ? <article id={panelId} aria-label={versionLabel(row)} className="plugin-publish-version-card">
+                  <VersionCard {...snapshots} row={row} status={status} statusLabel={statusLabel(row, status)}
+                    plugin={plugin} release={rowRelease} primarySubmissionId={primarySubmissionId} publicReleaseNotes={update?.releaseNotes}
+                    installation={row.key === installedKey ? installed : null}
+                    installationText={row.key === installedKey ? installationText : null} draft={draft}
+                    published={published} publishedLoading={publishedLoading} />
+                </article> : null}
+              </div>
             );
           })}
           {installationState ? (
@@ -649,15 +655,7 @@ export function PluginPublishVersions({
               loading={loadingMore} disabled={loadingMore} onClick={loadMore}>{t(`${copy}.loadMore`)}</Button>
           ) : null}
         </nav>
-        {selected && selectedStatus ? (
-          <article id={panelId} aria-label={versionLabel(selected)} className="plugin-publish-version-card">
-            <VersionCard key={selected.key} {...snapshots} row={selected} status={selectedStatus}
-              statusLabel={statusLabel(selected, selectedStatus)} plugin={plugin} release={rowRelease}
-              primarySubmissionId={primarySubmissionId} installation={selected.key === installedKey ? installed : null}
-              installationText={selected.key === installedKey ? installationText : null} draft={draft}
-              published={published} publishedLoading={publishedLoading} cancelAction={cancelAction} cancelMessage={cancelMessage} />
-          </article>
-        ) : <p id={panelId} className="text-14 text-[var(--text-tertiary)]">{t(`${copy}.noSubmission`)}</p>}
+        {rows.length ? null : <p id={panelId} className="text-14 text-[var(--text-tertiary)]">{t(`${copy}.noSubmission`)}</p>}
       </div>
     </section>
   );

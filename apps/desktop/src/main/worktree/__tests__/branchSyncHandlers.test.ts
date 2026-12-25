@@ -1,8 +1,3 @@
-/** Test value: new privileged IPC endpoints must reject untrusted frames and invalid
- * payloads before invoking Git, and never leak credential-bearing Git stderr.
- * No existing handler covers this capability. Minimal inputs: untrusted event,
- * option-shaped ref, credential URL in failure. Tier: unit, injected identity.
- */
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createBranchSyncHandlers } from '../branchSyncHandlers';
@@ -49,6 +44,27 @@ it('accepts the authenticated device-link context without treating its synthetic
   expect(assertSender).not.toHaveBeenCalled();
   expect(calls.sync).toHaveBeenCalledWith(req);
 });
+it('shares overlapping previews within a caller scope and rechecks after an update', async () => {
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  calls.status.mockReturnValue(gate);
+  calls.sync.mockResolvedValue({ updated: 1 });
+  const first = handlers.status({}, req);
+  const second = handlers.status({}, req);
+  expect(calls.status).toHaveBeenCalledOnce();
+  expect(assertSender).toHaveBeenCalledTimes(2);
+  scope.mockReturnValue('owner:1:device-b');
+  const other = handlers.status({}, req);
+  expect(calls.status).toHaveBeenCalledTimes(2);
+  await handlers.sync({}, req);
+  const next = handlers.status({}, req);
+  expect(calls.status).toHaveBeenCalledTimes(3);
+  finish();
+  await Promise.all([first, second, other, next]);
+  await handlers.status({}, req);
+  expect(calls.status).toHaveBeenCalledTimes(4);
+});
+
 it('returns a readable reason without leaking Git credentials or output', async () => {
   calls.sync.mockRejectedValue(
     new GitExecError({
@@ -62,9 +78,6 @@ it('returns a readable reason without leaking Git credentials or output', async 
   await expect(handlers.sync({}, req)).rejects.not.toThrow('secret');
 });
 
-// Regression: a healthy download outlives the 90s device-link invoke. Exercise
-// the real IPC handlers with fake time; previous cases only await final replies.
-// Minimum input: one pending sync and continuations from two controller scopes.
 it('waits across multiple bounded replies without rerunning Git, scoped to owner, device and repository', async () => {
   vi.useFakeTimers();
   let finish!: (value: { updated: number }) => void;
@@ -128,9 +141,6 @@ it('retains a sanitized failure for continuations without unhandled rejections o
   await vi.advanceTimersByTimeAsync(5 * 60_000);
 });
 
-// PR #7464: completed results consumed the active-operation quota. Unit tier:
-// keep one real handler operation pending while 65 others finish (including
-// failures); completed cache pressure must neither block starts nor evict it.
 it('does not let retained terminal results block new work or evict an active operation', async () => {
   vi.useFakeTimers();
   let finish!: (value: { updated: number }) => void;
@@ -180,4 +190,96 @@ it('validates and forwards explicit rebase strategy on sync requests', async () 
     syncedMode: 'rebase',
   });
   expect(calls.sync).toHaveBeenCalledWith({ ...req, strategy: 'rebase' });
+});
+
+it('holds a polled error until resultReady settles while preserving timeout and error category', async () => {
+  vi.useFakeTimers();
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => { release = resolve; });
+  const waited = createBranchSyncHandlers({
+    assertTrustedAppRendererEvent: assertSender,
+    isDeviceLinkInvoke: remote,
+    getCallerScope: scope,
+    resultReady: () => ready,
+  });
+  calls.sync.mockRejectedValueOnce(new GitExecError({
+    args: ['fetch'],
+    exitCode: 128,
+    stdout: '',
+    stderr: 'could not resolve host',
+  }));
+  const first = waited.sync({}, { ...req, waitForResult: true });
+  await vi.advanceTimersByTimeAsync(10_000);
+  const pending = await first;
+  if (!('operationId' in pending)) throw new Error('expected continuation');
+
+  const second = waited.sync({}, { ...req, waitForResult: true, operationId: pending.operationId });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(await second).toEqual(pending);
+
+  release();
+  await expect(waited.sync({}, { ...req, waitForResult: true, operationId: pending.operationId }))
+    .rejects.toThrow('branch-sync:network');
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+});
+
+it.each(['retention', 'capacity'])('does not evict a sync waiting for project release under %s pressure', async pressure => {
+  vi.useFakeTimers();
+  const release = Promise.withResolvers<void>();
+  let blockedId: string | undefined;
+  const tracked = createBranchSyncHandlers({
+    assertTrustedAppRendererEvent: assertSender,
+    isDeviceLinkInvoke: remote,
+    getCallerScope: scope,
+    resultReady: id => {
+      blockedId ??= id;
+      return id === blockedId ? release.promise : undefined;
+    },
+  });
+  const request = { ...req, waitForResult: true };
+  calls.sync.mockResolvedValueOnce({ updated: 3 }).mockResolvedValue({ updated: 1 });
+  const first = tracked.sync({}, request);
+  await vi.advanceTimersByTimeAsync(10_000);
+  const pending = await first;
+  if (!('operationId' in pending)) throw new Error('expected continuation');
+  const poll = () => tracked.sync({}, { ...request, operationId: pending.operationId });
+  if (pressure === 'retention') {
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+  } else {
+    for (let i = 0; i < 64; i++) expect(await tracked.sync({}, request)).toEqual({ updated: 1 });
+  }
+  const waiting = poll();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(await waiting).toEqual(pending);
+  release.resolve();
+  expect(await poll()).toEqual({ updated: 3 });
+  await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+  expect(await poll()).toEqual({ updated: 3 });
+  expect(calls.sync).toHaveBeenCalledTimes(pressure === 'capacity' ? 65 : 1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(poll).toThrow('branch-sync:changed');
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('counts unreleased results against the active operation limit', async () => {
+  vi.useFakeTimers();
+  const release = Promise.withResolvers<void>();
+  const tracked = createBranchSyncHandlers({
+    assertTrustedAppRendererEvent: assertSender,
+    isDeviceLinkInvoke: remote,
+    getCallerScope: scope,
+    resultReady: () => release.promise,
+  });
+  const request = { ...req, waitForResult: true };
+  calls.sync.mockResolvedValue({ updated: 1 });
+  const replies = Array.from({ length: 64 }, () => tracked.sync({}, request));
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect((await Promise.all(replies)).every(reply => 'operationId' in reply)).toBe(true);
+  expect(() => tracked.sync({}, request)).toThrow('branch-sync:busy');
+  expect(calls.sync).toHaveBeenCalledTimes(64);
+  release.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(await tracked.sync({}, request)).toEqual({ updated: 1 });
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  expect(vi.getTimerCount()).toBe(0);
 });

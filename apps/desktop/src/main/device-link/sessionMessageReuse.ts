@@ -6,7 +6,6 @@ import {
   MESSAGE_BODY_FORMAT,
 } from '@cindy/device-link';
 
-/** The digest covers the exact sanitized wire body, not its sidebar preview. */
 export function versionMessageBody(row: Record<string, unknown>): Record<string, unknown> {
   return isReusableMessage(row)
     ? {
@@ -16,7 +15,6 @@ export function versionMessageBody(row: Record<string, unknown>): Record<string,
     : row;
 }
 
-/** Opt-in compression after authorization and sanitization; metadata always stays fresh. */
 export function encodeMessageBodies(
   channel: string | undefined,
   args: unknown[] | undefined,

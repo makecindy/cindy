@@ -10,10 +10,6 @@ interface Settlement {
 }
 export interface PendingSamplingSettlement extends Settlement { file: string }
 
-/** One immutable intent per file: independent writers cannot overwrite each other.
- * The owner's DB update is idempotent; acknowledge only this intent after it succeeds.
- * These small writes happen at sampling boundaries, never on text deltas.
- */
 export function createAssistantSamplingSettlementStore(directory: () => string) {
   return {
     put(entry: Settlement): PendingSamplingSettlement {
@@ -26,7 +22,6 @@ export function createAssistantSamplingSettlementStore(directory: () => string) 
       let names: string[];
       try { names = fs.readdirSync(root); }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
-      // The atomic writer can leave only a backup after an interrupted replacement.
       const files = new Set(names.filter(name => /^[0-9a-f-]{36}\.json(?:\.bak)?$/.test(name)).map(name => name.replace(/\.bak$/, '')));
       return [...files].flatMap(name => {
         const file = path.join(root, name);
@@ -41,7 +36,6 @@ export function createAssistantSamplingSettlementStore(directory: () => string) 
       });
     },
     acknowledge(entry: PendingSamplingSettlement): void {
-      // Exact file captured at enqueue, not a path re-resolved after an account switch.
       fs.rmSync(entry.file, { force: true });
     },
   };

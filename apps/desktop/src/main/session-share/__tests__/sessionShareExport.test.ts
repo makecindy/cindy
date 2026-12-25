@@ -1,7 +1,3 @@
-/**
- * 导出编排集成测试:mock DB / bridge / 媒体 store,用 temp projectsRoot 放真实
- * jsonl,走完整 exportSessionShare → openPayload → JSZip 解包验证内容。
- */
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { promises as fsp } from 'node:fs';
@@ -15,10 +11,8 @@ const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'xdtshare-export-test-'));
 const projectsRoot = path.join(tmpRoot, 'claude-home', 'projects');
 const workingDir = path.join(tmpRoot, 'proj');
 
-// ── mocks ──
 const sessionRowRef: { row: Record<string, unknown> | null } = { row: null };
 const messagesRef: { rows: Array<Record<string, unknown>> } = { rows: [] };
-// orca:active team / worker 列表 / worker 会话行与消息(按 SQL 分发)
 const activeTeamRef: { row: Record<string, unknown> | null } = { row: null };
 const getActiveTeamByLeadMock = vi.fn(async () => activeTeamRef.row);
 const workerRowsRef: { rows: Array<Record<string, unknown>> } = { rows: [] };
@@ -37,7 +31,6 @@ vi.mock('../../localDb/client/current.js', () => ({
       }
       return sessionRowRef.row;
     },
-    // 模拟 readMessageRows 的 clearedAt 过滤(真实 SQL 是 created_at > ?)
     query: async (sql: string, params: unknown[]) => {
       if (typeof sql === 'string' && sql.includes('FROM orca_workers')) return workerRowsRef.rows;
       const sessionId = params?.[0];
@@ -204,7 +197,6 @@ describe('exportSessionShare', () => {
     rmSync(tmpRoot, { recursive: true, force: true });
   });
 
-  // Standard regression: export must include histories outside the default CLI home.
   it.each([false, true])('cc full export: transcripts + media + manifest roundtrip (encrypted, secondary=%s)', async (secondary) => {
     if (secondary) {
       readBoundClaudeConfigDirMock.mockReturnValue(path.join(tmpRoot, 'claude-home'));
@@ -249,7 +241,6 @@ describe('exportSessionShare', () => {
   });
 
   it('cc transcript lookup falls back through all config dir candidates', async () => {
-    // 第一个候选目录存在但没有该会话 jsonl,jsonl 落在第二个候选——不应记缺失。
     const emptyHome = path.join(tmpRoot, 'empty-claude-home');
     await fsp.mkdir(path.join(emptyHome, 'projects'), { recursive: true });
     configDirCandidatesRef.dirs = [emptyHome, path.join(tmpRoot, 'claude-home')];
@@ -264,7 +255,6 @@ describe('exportSessionShare', () => {
   it.each([false, true])('cc partial: missing fork-chain jsonl downgrades fidelity and reports id (secondary=%s)', async (secondary) => {
     const projKey = workingDir.replace(/[^a-zA-Z0-9]/g, '-');
     if (secondary) {
-      // A same-id transcript in the default profile must not replace the bound one.
       readBoundClaudeConfigDirMock.mockImplementation((id) =>
         id === 'sid-a' ? path.join(tmpRoot, 'missing-secondary-profile') : undefined);
     } else {
@@ -292,7 +282,6 @@ describe('exportSessionShare', () => {
   });
 
   it('codex export reads multi-account history from the thread location index', async () => {
-    // 多账号线程的历史在 codex-accounts/<owner>/<账号>/ 下,只有 thread-index 知道位置。
     const storage = {
       historyHome: path.join(tmpRoot, 'codex-accounts', 'owner', 'openai-a'),
       sqliteHome: path.join(tmpRoot, 'codex-accounts', 'owner', 'openai-a'),
@@ -310,7 +299,6 @@ describe('exportSessionShare', () => {
   });
 
   it('codex export never substitutes legacy history when the location index is unreadable', async () => {
-    // 记录存在却读不出:旧 HOME 可能留着同一线程的过期副本,不得回退去拿。
     readCodexThreadStorageReadOnlyMock.mockRejectedValue(new Error('Invalid Codex thread location'));
     sessionRowRef.row = { ...baseSession(), agentKind: 'codex', sdkSessionId: 'thread-1' };
     const outcome = await exportSessionShare({
@@ -444,7 +432,6 @@ describe('exportSessionShare', () => {
     it('streams large transcripts beside the package and keeps small ones inside', async () => {
       await fsp.writeFile(path.join(tmpRoot, 'rollout-1-thread-1.jsonl'), rollout);
       sessionRowRef.row = { ...baseSession(), agentKind: 'codex', sdkSessionId: 'thread-1' };
-      // The limit admits the messages but not the rollout: only in-memory bytes count.
       const { dir, outcome: pending } = exportExternal('codex-external', { sizeLimitBytes: 4096 });
       const outcome = await pending;
       expect(outcome.status).toBe('ok');
@@ -468,7 +455,6 @@ describe('exportSessionShare', () => {
       expect(manifest.entries.some((entry) => entry.path === zipPath)).toBe(false);
       expect(outcome.unpackedBytes).toBeLessThan(4096);
 
-      // Claude transcripts under the threshold stay in the zip as before.
       sessionRowRef.row = baseSession();
       const small = exportExternal('cc-small');
       const smallOutcome = await small.outcome;
@@ -508,7 +494,6 @@ describe('exportSessionShare', () => {
       await expect(fsp.stat(dir)).rejects.toThrow();
     });
 
-    // Permission bits do not restrict Windows or root.
     it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
       'fails instead of reporting missing context when the copy cannot be written',
       async () => {
@@ -573,19 +558,16 @@ describe('exportSessionShare', () => {
       entries: Array<{ url: string; zipPath: string | null }>;
     };
     const byUrl = new Map(mediaMap.entries.map((e) => [e.url, e.zipPath]));
-    // user 文本里的 loose URL 只可能是粘贴/导入内容(真实附件在 files[]),不豁免
     expect(byUrl.get(pastedUrl)).toBeNull();
-    expect(byUrl.get(plantedUrl)).toBeNull(); // assistant 输出的任意路径:拒绝
-    expect(byUrl.get(managedUrl)).toMatch(/^media\/loose\//); // 受管媒体区:放行
+    expect(byUrl.get(plantedUrl)).toBeNull();
+    expect(byUrl.get(managedUrl)).toMatch(/^media\/loose\//);
     expect(byUrl.get(absentUrl)).toBeNull();
     if (outcome.status !== 'ok') return;
     expect(outcome.mediaMissing).toBe(3);
-    // 源机器上真实存在却被拦下的两份才算丢失;本就不存在的示例地址不算。
     expect(outcome.mediaDropped).toBe(2);
   });
 
   it('cleared session: pre-clear messages and their fork transcripts stay out of the bundle', async () => {
-    // m1(pre-clear,引用 sid-a fork)在 clearedAt 之前,m2(post-clear,sid-b)之后。
     sessionRowRef.row = { ...baseSession(), clearedAt: 1700000000150 };
     messagesRef.rows = [
       { ...baseMessages()[0], agentMeta: '{"sdkSessionId":"sid-a"}' },
@@ -595,14 +577,14 @@ describe('exportSessionShare', () => {
     const outcome = await exportSessionShare({ sessionId: 'xdt-session-1', targetPath: target });
     expect(outcome.status).toBe('ok');
     if (outcome.status !== 'ok') return;
-    expect(outcome.fidelity).toBe('full'); // post-clear 链完整即 full,不因排除旧 fork 降档
+    expect(outcome.fidelity).toBe('full');
     const zip = await unzipOf(target);
     const manifest = validateManifest(JSON.parse(await zip.file('manifest.json')!.async('string')));
     expect(manifest.sdkSessionIds).toEqual(['sid-b']);
-    expect(zip.file('transcripts/claude/sid-a.jsonl')).toBeNull(); // 旧 fork 不落包
+    expect(zip.file('transcripts/claude/sid-a.jsonl')).toBeNull();
     expect(zip.file('transcripts/claude/sid-b.jsonl')).toBeTruthy();
     const messagesJsonl = await zip.file('messages.jsonl')!.async('string');
-    expect(messagesJsonl.split('\n')).toHaveLength(1); // 只有 post-clear 消息
+    expect(messagesJsonl.split('\n')).toHaveLength(1);
     expect(messagesJsonl).not.toContain('sid-a');
   });
 
@@ -613,7 +595,6 @@ describe('exportSessionShare', () => {
     expect(outcome.status).toBe('ok');
     if (outcome.status !== 'ok') return;
     expect(outcome.mediaMissing).toBe(1);
-    // 源端本就缺失:复制不会让它更缺,迁移不应据此拦截。
     expect(outcome.mediaDropped).toBe(0);
     const zip = await unzipOf(target);
     const mediaMap = JSON.parse(await zip.file('media-map.json')!.async('string'));
@@ -652,11 +633,6 @@ describe('exportSessionShare', () => {
     await expect(fsp.stat(target)).rejects.toThrow();
   });
 
-  // Regression: remote suppliers used to reject export altogether. Existing local-history
-  // cases cannot detect accidentally bundling a stale local transcript with the same native id.
-  // Production entry: exportSessionShare; minimal input: a remote agent + persisted messages.
-  // Unit tier: mocked DB/stores and private temporary files, no remote connection required.
-  // Standalone file: 2.27s on Windows (27 passed, 2 existing platform skips).
   it.each(['cc', 'codex', 'pi'] as const)(
     'exports a remote %s supplier task as message history without local native history',
     async (agentKind) => {
@@ -704,8 +680,6 @@ describe('exportSessionShare', () => {
     const zip = await unzipOf(target);
     const messages = (await zip.file('messages.jsonl')!.async('string')).split('\n').map(line => JSON.parse(line));
     const boundary = messages.find(message => message.role === 'agent_switch');
-    // Import keeps this content. A null binding prevents findParkedEngineSession and
-    // historical forks from resuming the source task's unbundled native session.
     expect(JSON.parse(boundary.content)).toEqual({ ...switchContent, fromSdkSessionId: null });
     expect(messages.slice(0, 2).map(message => message.content)).toEqual(baseMessages().map(message => message.content));
   });
@@ -721,7 +695,6 @@ describe('exportSessionShare', () => {
       exportSessionShare({ sessionId: 'xdt-session-1', targetPath: path.join(tmpRoot, 'remote-migration'), migration: true }),
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
 
-    // Worker 子会话拒绝直接导出(入口应是所属 lead)
     sessionRowRef.row = { ...baseSession(), orcaRole: 'worker' };
     await expect(
       exportSessionShare({ sessionId: 'xdt-session-1', targetPath: path.join(tmpRoot, 'x2') }),
@@ -789,7 +762,6 @@ describe('exportSessionShare', () => {
       activeTeamRef.row = { id: 'team-1', status: 'active' };
       workerRowsRef.rows = [
         { sessionId: 'worker-s-1', status: 'done', label: 'dev-1', role: 'developer', focused: 1 },
-        // 已归档 Worker 不在当前协同列表中,导出也应排除,避免导入后复活。
         {
           sessionId: 'worker-s-archived',
           status: 'done',
@@ -845,7 +817,7 @@ describe('exportSessionShare', () => {
       );
       expect(manifest.formatVersion).toBe(2);
       expect(manifest.minReaderVersion).toBe(2);
-      expect(manifest.agentKind).toBe('cc'); // 顶层仍描述 lead
+      expect(manifest.agentKind).toBe('cc');
       expect(manifest.orca).toBeDefined();
       expect(manifest.orca!.teamStatus).toBe('active');
       expect(manifest.orca!.workers).toHaveLength(migration ? 2 : 1);
@@ -865,7 +837,6 @@ describe('exportSessionShare', () => {
         },
       ]);
 
-      // Worker 数据落在前缀目录下,lead 顶层结构保持不变
       expect(zip.file('orca/workers/0/session.json')).toBeTruthy();
       expect(zip.file('orca/workers/0/messages.jsonl')).toBeTruthy();
       expect(zip.file('orca/workers/0/transcripts/codex/rollout-1-thread-1.jsonl')).toBeTruthy();

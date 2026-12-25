@@ -1,11 +1,3 @@
-/**
- * Restart-stable remote Pi proxy authentication.
- *
- * The HMAC key is owner-scoped and encrypted by Electron safeStorage. Only a
- * derived per-session token is passed to the remote Pi daemon; the host key
- * never leaves Desktop. Account-boundary secret clearing rotates the key and
- * invalidates the process cache so an old owner's daemon cannot authenticate.
- */
 import { createHmac, randomBytes } from 'node:crypto';
 
 import {
@@ -49,7 +41,6 @@ export function derivePiProxySessionToken(sessionId: string): string {
   return createHmac('sha256', key).update(sessionId).digest('base64url');
 }
 
-/** Test-only process restart simulation; does not delete the persisted key. */
 export function resetPiProxyDerivationKeyCacheForTests(): void {
   cachedKey = undefined;
   unregisterClearListener?.();

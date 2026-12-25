@@ -6,6 +6,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { AppearanceSection } from '../AppearanceSection';
 
+const liveView = vi.hoisted(() => ({ available: true, enabled: false, toggle: vi.fn() }));
+vi.mock('@/lib/liveView', () => ({ useLiveView: () => liveView }));
+
 const themeState = vi.hoisted(() => ({ familyId: 'cindy' }));
 const themeCreation = vi.hoisted(() => ({ navigate: vi.fn(), prepareDraft: vi.fn(), error: vi.fn() }));
 
@@ -111,14 +114,46 @@ vi.mock('../FontFamilyPicker', () => ({ FontFamilyPicker: () => null, FontFamily
 vi.mock('../LayoutResetControl', () => ({ LayoutResetControl: () => null }));
 
 describe('AppearanceSection accessibility', () => {
-  // Unit: the appearance action must take the user to an editable task draft;
-  // existing mode/font coverage never exercised a creation entry.
+  it('offers a single live window switch with a privacy notice and tracks window state', () => {
+    const { rerender } = render(<AppearanceSection />);
+    const selector = { name: 'settings.appearance.liveView.label' };
+    const control = screen.getByRole('switch', selector);
+    expect(control.getAttribute('aria-checked')).toBe('false');
+    expect(control.getAttribute('aria-describedby')).toBe(screen.getByText('settings.appearance.liveView.hint').id);
+    fireEvent.click(control);
+    expect(liveView.toggle).toHaveBeenCalledTimes(1);
+    try {
+      liveView.enabled = true;
+      rerender(<AppearanceSection />);
+      expect(screen.getByRole('switch', selector).getAttribute('aria-checked')).toBe('true');
+      liveView.available = false;
+      rerender(<AppearanceSection />);
+      expect(screen.queryByRole('switch', selector)).toBeNull();
+      expect(screen.queryByText('settings.appearance.liveView.hint')).toBeNull();
+    } finally {
+      liveView.available = true;
+      liveView.enabled = false;
+    }
+  });
+
   it('opens the theme creation draft from the named theme action', async () => {
     themeCreation.navigate.mockClear();
     themeCreation.prepareDraft.mockResolvedValue('prepared');
     render(<AppearanceSection />);
     fireEvent.click(screen.getByRole('button', { name: 'settings.appearance.createTheme.label' }));
-    await waitFor(() => expect(themeCreation.navigate).toHaveBeenCalledWith('/cc-agent/new'));
+    await waitFor(() =>
+      expect(themeCreation.navigate).toHaveBeenCalledWith('/cc-agent/new', {
+        state: expect.objectContaining({
+          workspacePrompt: 'dialogue',
+          workspaceTargetRequest: expect.objectContaining({
+            deviceId: null,
+            deviceName: null,
+            workingDir: null,
+            explicitNoProject: true,
+          }),
+        }),
+      }),
+    );
   });
 
   it('keeps the user in appearance settings when the creation Skill is unavailable', async () => {

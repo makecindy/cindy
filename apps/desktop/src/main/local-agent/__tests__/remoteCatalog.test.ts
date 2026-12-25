@@ -1,8 +1,5 @@
-/** Unit: production directory reader with device-link responses, no accounts or network.
- * Protects the missing remote/share choices, model access and account-switch fence. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 const mock = vi.hoisted(() => ({ devices: [] as unknown[], shares: [] as unknown[], invoke: vi.fn(), api: vi.fn() }));
-// This catalog fixture has no signed-in owner or persisted disable preferences.
 vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => ({ disabledModels: {}, disabledProviders: {} }) }));
 vi.mock('../../device-link/index.js', () => ({ deviceLinkApiBase: 'https://example.invalid', remoteBackgroundInvoke: mock.invoke }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({ getReceivedShares: () => mock.shares }));
@@ -23,8 +20,6 @@ function setup() {
   mock.invoke.mockImplementation(async (_device, channel) => ({ ok: true, result: channel === 'maker:list-available-agents' ? ['pi'] : { providers: [provider, { ...provider, id: 'private', remoteInvocationEnabled: false }] } }));
 }
 describe('application remote catalog', () => {
-  // PR #7697: /models must use the same group projection as the model picker.
-  // One online group hides a device/share member; losing the owner exposes them.
   it('collapses online group members and restores them when their group is unavailable', async () => {
     setup();
     mock.devices.push({ deviceId: 'member', name: 'member', online: true, remoteControlEnabled: true });
@@ -43,9 +38,6 @@ describe('application remote catalog', () => {
       engine: 'pi', model: 'm', efforts: [], images: false, isDefault: true }];
     expect(await remoteLocalAgentModels(() => true, { openai: local }, localModels)).toEqual([]);
   });
-  // PR #7697 / 4401270755: a configured group is not necessarily a usable
-  // /models entry. Existing tests only covered a reachable local group.
-  // Unit: missing local connection, runtime, or model must retain remote choices.
   it.each(['disconnected', 'engine-missing', 'model-missing', 'available'] as const)(
     'only hides members represented by an available local choice (%s)', async state => {
       setup();
@@ -60,6 +52,20 @@ describe('application remote catalog', () => {
       expect(models.map(model => model[LOCAL_AGENT_ROUTE]?.deviceId)).toEqual(
         state === 'available' ? [] : ['device', 'share:active']);
     });
+  it('does not widen an empty share scope or publish a directory after retirement', async () => {
+    setup();
+    mock.devices = [];
+    mock.shares = [{ status: 'active', shareId: 'single', providerId: '', owner: { displayName: 'Synthetic' } }];
+    expect(await remoteLocalAgentModels(() => true)).toEqual([]);
+    setup();
+    let current = true;
+    const invoke = mock.invoke.getMockImplementation()!;
+    mock.invoke.mockImplementation((...args) => {
+      current = false;
+      return invoke(...args);
+    });
+    expect(await remoteLocalAgentModels(() => current)).toEqual([]);
+  });
   it('uses remote runtime availability and keeps device/share identities and source names', async () => {
     setup();
     const models = await remoteLocalAgentModels(() => true);
@@ -67,6 +73,14 @@ describe('application remote catalog', () => {
     expect(models.map(m => m[LOCAL_AGENT_ROUTE])).toEqual([{ deviceId: 'device', providerId: 'openai' }, { deviceId: 'share:active', providerId: 'openai' }]);
     expect(models.every(m => m.engine === 'pi')).toBe(true);
     expect(new Set(mock.invoke.mock.calls.map(args => args[0]))).toEqual(new Set(['device', 'share:active']));
+  });
+  it('isolates an invalid model projection to the malformed peer', async () => {
+    setup();
+    const invoke = mock.invoke.getMockImplementation()!;
+    const malformed = { ...provider, models: { pi: [{ id: 'bad', name: 'Bad', efforts: {} }] } };
+    mock.invoke.mockImplementation((device, channel, ...args) => device === 'device' && channel === 'maker:provider:list'
+      ? Promise.resolve({ ok: true, result: { providers: [malformed] } }) : invoke(device, channel, ...args));
+    expect((await remoteLocalAgentModels(() => true)).map(m => m.providerLabel)).toEqual(['OpenAI · 来自 LiZi 的分享']);
   });
   it('drops one unavailable peer without dropping healthy suppliers', async () => {
     setup();

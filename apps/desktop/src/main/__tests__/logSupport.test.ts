@@ -2,6 +2,7 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  lstat: vi.fn(),
   mkdir: vi.fn(),
   openPath: vi.fn(),
   getLogDir: vi.fn(),
@@ -9,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   showMessageBox: vi.fn(),
   warn: vi.fn(),
 }));
-vi.mock('node:fs/promises', () => ({ mkdir: mocks.mkdir }));
+vi.mock('node:fs/promises', () => ({ lstat: mocks.lstat, mkdir: mocks.mkdir }));
 vi.mock('electron', () => ({
   app: { getPath: mocks.getPath },
   shell: { openPath: mocks.openPath },
@@ -21,7 +22,7 @@ vi.mock('../logger', () => ({
 }));
 vi.mock('../i18n.desktop', () => ({ t: (key: string) => key }));
 
-import { createOpenLogsMenuItem, openLogsDirectory } from '../logSupport';
+import { createOpenLogsMenuItem, openLogsDirectory, openSubagentRunsDirectory } from '../logSupport';
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -83,5 +84,25 @@ describe('local log support', () => {
         }),
       ),
     );
+  });
+
+  it('opens pi-subagent-runs without mutating files and skips symlinks', async () => {
+    const runsDir = path.join('user-data', 'pi-agent-home', 'runtime', 'pi-subagent-runs');
+    mocks.lstat.mockImplementation(async (target: string) => {
+      if (target === runsDir) return { isSymbolicLink: () => false, isDirectory: () => true };
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+    expect(await openSubagentRunsDirectory()).toEqual({ success: true });
+    expect(mocks.openPath).toHaveBeenCalledWith(runsDir);
+    expect(mocks.mkdir).not.toHaveBeenCalled();
+
+    mocks.openPath.mockClear();
+    mocks.lstat.mockImplementation(async (target: string) => {
+      if (target === runsDir) return { isSymbolicLink: () => true, isDirectory: () => true };
+      if (target === 'user-data') return { isSymbolicLink: () => false, isDirectory: () => true };
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+    expect(await openSubagentRunsDirectory()).toEqual({ success: true });
+    expect(mocks.openPath).toHaveBeenCalledWith('user-data');
   });
 });

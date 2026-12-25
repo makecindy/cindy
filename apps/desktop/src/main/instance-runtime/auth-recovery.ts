@@ -9,11 +9,8 @@ export const authRecoveryRequest = z.strictObject({
   version: z.literal(1), requestId: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),
   deviceId: z.string(), membershipId: z.string(),
   expiresAtMs: z.number().int().positive(), refreshToken: z.string().min(1).max(4096),
-  /** The owner's explicit login access token (CIS sends it only to runtimes advertising
-   * `explicit-access-token`); it lets a removed device register again with device-link. */
   accessToken: z.string().min(1).max(8192).optional(),
 });
-/** Advertised in the runtime status so CIS knows the optional `accessToken` is accepted. */
 export const AUTH_RECOVERY_CAPABILITIES = ['explicit-access-token'] as const;
 export type AuthRecoveryRequest = z.infer<typeof authRecoveryRequest>;
 
@@ -38,9 +35,6 @@ async function removeStaleSocket(socket: string): Promise<void> {
   fs.unlinkSync(socket);
 }
 
-/** Pod-local, owner-only control plane. No TCP listener, renderer IPC or URLs
- * containing secrets. Credential validation and atomic persistence stay in the
- * running auth manager, the sole writer of the instance profile. */
 export async function startAuthRecoveryControl(options: {
   identity: { deviceId: string; membershipId: string };
   recover(input: AuthRecoveryRequest): Promise<void>;
@@ -51,7 +45,6 @@ export async function startAuthRecoveryControl(options: {
   const parent = fs.lstatSync(directory);
   if (!parent.isDirectory() || parent.isSymbolicLink() || parent.uid !== process.getuid?.()
     || (parent.mode & 0o077) !== 0) throw new Error('INSTANCE_RECOVERY_DIRECTORY_INVALID');
-  // An app crash can leave the socket in /tmp; never unlink a live listener.
   await removeStaleSocket(socket);
   let closing = false;
   let active: string | null = null;
@@ -80,12 +73,10 @@ export async function startAuthRecoveryControl(options: {
       try {
         if (!options.recovered(input)) await options.recover(input);
         if (!options.recovered(input)) throw new Error('INSTANCE_RECOVERY_UNVERIFIED');
-        // Exactly the receipt CIS parses; the caller may pass its whole instance config as identity.
         reply(200, { version: 1, requestId: input.requestId, deviceId: options.identity.deviceId,
           membershipId: options.identity.membershipId, status: 'applied' });
       } finally { active = null; input.refreshToken = ''; if (input.accessToken) input.accessToken = ''; }
     } catch {
-      // Never emit dependency errors (which may contain upstream credentials).
       reply(409, { error: { code: 'INSTANCE_RECOVERY_UNVERIFIED' } });
     }
   });

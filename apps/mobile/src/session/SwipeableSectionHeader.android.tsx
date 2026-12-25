@@ -1,10 +1,11 @@
-import { memo, useCallback, useEffect, useRef } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Pressable, StyleSheet, View } from 'react-native';
 import { Ellipsis } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { ClassicSwipeable, type ClassicSwipeableMethods } from '@/platform/gestureHandler';
 import { iconSize, iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { radius, spacing } from '@/theme/tokens';
+import { useWallpaper } from '@/theme/wallpaper';
 import { usePaneEdgeInset } from './SessionPaneDivider';
 import type { SwipeableSectionHeaderProps } from './SwipeableSectionHeader';
 
@@ -14,7 +15,6 @@ const ACTION_SIZE = 56;
 const GAP = spacing.md;
 const TRAILING_WIDTH = ACTION_SIZE + GAP * 2;
 
-/** Android section header shares task/project-row scroll arbitration via ClassicSwipeable. */
 export const SwipeableSectionHeader = memo(function SwipeableSectionHeader({
   rowKey,
   registry,
@@ -30,10 +30,14 @@ export const SwipeableSectionHeader = memo(function SwipeableSectionHeader({
   const styles = useThemedStyles(makeStyles);
   const edgeInset = usePaneEdgeInset();
   const methods = useRef<ClassicSwipeableMethods | null>(null);
+  const { selected } = useWallpaper();
+  const [swipingKey, setSwipingKey] = useState<string | null>(null);
+  const surface = selected === 'none' || swipingKey === rowKey ? styles.surface : undefined;
   const close = useCallback(() => methods.current?.close(), []);
 
   useEffect(() => {
     methods.current?.reset();
+    setSwipingKey(null);
     return () => {
       registry?.onRowClose(rowKey);
     };
@@ -89,13 +93,19 @@ export const SwipeableSectionHeader = memo(function SwipeableSectionHeader({
     <ClassicSwipeable
       ref={methods}
       testID={testID}
-      containerStyle={styles.surface}
-      childrenContainerStyle={styles.surface}
+      containerStyle={surface}
+      childrenContainerStyle={surface}
       hitSlop={{ left: -spacing.xl, right: -edgeInset }}
       overshootRight={false}
       useNativeAnimations={false}
-      onSwipeableOpenStartDrag={() => registry.onRowOpen(rowKey, close)}
-      onSwipeableClose={() => registry.onRowClose(rowKey)}
+      onSwipeableOpenStartDrag={() => {
+        if (selected !== 'none') setSwipingKey(rowKey);
+        registry.onRowOpen(rowKey, close);
+      }}
+      onSwipeableClose={() => {
+        setSwipingKey(null);
+        registry.onRowClose(rowKey);
+      }}
       renderRightActions={renderRightActions}
     >
       {children}

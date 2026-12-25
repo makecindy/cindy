@@ -8,9 +8,8 @@ export type VoiceInputReadinessRecovery = {
     | 'settings.voiceInput.serviceSource.credentialError.gatewayMissing'
     | 'settings.voiceInput.serviceSource.credentialError.customAsrConfigMissing'
     | 'settings.voiceInput.serviceSource.credentialError.customAsrKeyMissing'
-    | 'settings.voiceInput.serviceSource.credentialError.codexRealtimeUnsupported'
-    | 'settings.voiceInput.serviceSource.credentialError.localAsrModelMissing'
-    | 'settings.voiceInput.serviceSource.credentialError.localAsrUnsupported';
+    | 'settings.voiceInput.serviceSource.credentialError.customAsrProviderUnavailable'
+    | 'settings.voiceInput.serviceSource.credentialError.codexRealtimeUnsupported';
   settingsTab: VoiceInputRecoverySettingsTab;
 };
 
@@ -20,16 +19,10 @@ type VoiceInputReadinessLike = {
   failureReason?:
     | 'custom-asr-config-missing'
     | 'custom-asr-key-missing'
-    | 'codex-realtime-unsupported'
-    | 'local-asr-model-missing'
-    | 'local-asr-unsupported';
+    | 'custom-asr-provider-unavailable'
+    | 'codex-realtime-unsupported';
 };
 
-/**
- * Turns the main-process readiness result into a deterministic recovery path.
- * Managed-service failures return to Voice Input settings so users can retry
- * or opt into BYOK; BYOK credential failures go to the provider catalog.
- */
 export function resolveVoiceInputReadinessRecovery(
   readiness: VoiceInputReadinessLike,
   serviceMode: 'cindy' | 'byok',
@@ -52,21 +45,9 @@ export function resolveVoiceInputReadinessRecovery(
       settingsTab: 'voice-input',
     };
   }
-  if (readiness.failureReason === 'local-asr-model-missing') {
+  if (readiness.failureReason === 'custom-asr-provider-unavailable') {
     return {
-      messageKey: 'settings.voiceInput.serviceSource.credentialError.localAsrModelMissing',
-      settingsTab: 'voice-input',
-    };
-  }
-  if (readiness.failureReason === 'local-asr-unsupported') {
-    return {
-      messageKey: 'settings.voiceInput.serviceSource.credentialError.localAsrUnsupported',
-      settingsTab: 'voice-input',
-    };
-  }
-  if (readiness.auth === 'local') {
-    return {
-      messageKey: 'settings.voiceInput.serviceSource.credentialError.localAsrModelMissing',
+      messageKey: 'settings.voiceInput.serviceSource.credentialError.customAsrProviderUnavailable',
       settingsTab: 'voice-input',
     };
   }
@@ -85,9 +66,6 @@ export function resolveVoiceInputReadinessRecovery(
   if (readiness.provider.startsWith('elevenlabs')) {
     return {
       messageKey: 'settings.voiceInput.serviceSource.credentialError.elevenlabsMissing',
-      // Direct ElevenLabs reads an environment variable rather than a model
-      // provider credential. Voice Input settings explains that requirement
-      // and lets the user switch to another ASR/service source.
       settingsTab: 'voice-input',
     };
   }

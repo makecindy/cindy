@@ -1,4 +1,3 @@
-/** Real Electron, isolated profile. Dialog stubs exist only inside this verifier. */
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';

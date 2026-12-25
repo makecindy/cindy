@@ -85,7 +85,6 @@ describe('CindyVoiceRunContext', () => {
     expect(context.refineRequestBudget()).toEqual({ sessionKey: '', limit: 2 });
     await context.createAsrConnection('qwen-asr-flash-realtime');
     expect(context.refineRequestBudget()).toEqual({ sessionKey: 'session-1', limit: 2 });
-    // A reconnect allocates a new session; refines go to it, so its limit applies.
     await context.createAsrConnection('qwen-asr-flash-realtime');
     expect(context.refineRequestBudget()).toEqual({ sessionKey: 'session-2', limit: 8 });
   });
@@ -103,11 +102,9 @@ describe('CindyVoiceRunContext', () => {
         authorizationToken: SESSION.ticket,
       }),
     );
-    // The retry drops managed refinement so ASR still works...
     expect(serverApiFetch).toHaveBeenCalledTimes(2);
     const retryBody = (serverApiFetch.mock.calls[1][1] as { body: { refinerProvider?: string } }).body;
     expect(retryBody.refinerProvider).toBeUndefined();
-    // ...and refine/warmup fail fast instead of hitting a server without the contract.
     await expect(context.createRefinerTarget('auto')).rejects.toThrow('does not support managed refinement');
     await expect(
       context.warmRefiner({ system: 's', user: {}, promptCacheKey: 'k' }),
@@ -124,9 +121,6 @@ describe('CindyVoiceRunContext', () => {
   });
 
   it('keeps trying managed refinement on later ASR candidates when the retry also fails', async () => {
-    // A 400 caused by the ASR candidate itself (not the 'auto' marker) fails
-    // the no-refiner retry too; the next candidate on the same run context
-    // must still request managed refinement.
     serverApiFetch.mockReset();
     serverApiFetch
       .mockRejectedValueOnce(new ServerApiError('INVALID_PARAMS', 400, 'unsupported ASR provider'))
@@ -193,11 +187,6 @@ describe('CindyVoiceRunContext', () => {
     expect(context.supportsRefinementContextField('unknownField')).toBe(false);
   });
 
-  // 测试价值：验证服务端 maxSessionMs 与预留单步 Upgrade 响应头协商可动态更新会话上限与预算。
-  // 依据：长语音主动无感会话轮换与单步 WS Upgrade 预留能力要求响应头可覆盖 sessionId/maxSessionMs/maxRefineRequests。
-  // 缺口：既有用例未覆盖 maxSessionMs() 及 onUpgradeResponse 头解析与代次隔离。
-  // 最小输入：带 maxSessionMs 的会话响应与包含 X-Voice-* 响应头的 upgrade 回调。
-  // tier: unit，mock serverApiFetch，耗时 <10ms。
   it('tracks server-reported maxSessionMs and applies single-step WS upgrade response headers', async () => {
     serverApiFetch.mockReset();
     serverApiFetch.mockResolvedValueOnce({

@@ -4,7 +4,6 @@ import { makerChatStore, type PendingAppPermission } from '@/lib/makerChatStore'
 import { Button } from '@/components/ui/button';
 const EMPTY: PendingAppPermission[] = [];
 
-/** Both surfaces answer the same Host request; neither owns a separate approval. */
 export function McpAppPermissionPrompt({
   sessionId,
   clientId,

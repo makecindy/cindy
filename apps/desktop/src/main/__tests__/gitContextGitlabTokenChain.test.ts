@@ -21,7 +21,7 @@ describe('GitLab token chain', () => {
     const source = glab({ ok: true, token: 'glab-token' });
     const pluginToken = vi.fn((host: string) => (host === 'git.example.com' ? 'plugin-token' : null));
     const chain = createGitlabTokenChain({ glab: source, pluginToken });
-    await expect(chain.readTokenDetailed('Git.Example.com')).resolves.toEqual({ ok: true, token: 'plugin-token' });
+    await expect(chain.readTokenDetailed('Git.Example.com')).resolves.toEqual({ ok: true, token: 'plugin-token', authHeader: 'PRIVATE-TOKEN' });
     expect(pluginToken).toHaveBeenCalledWith('git.example.com');
     expect(source.readTokenDetailed).not.toHaveBeenCalled();
   });
@@ -53,16 +53,20 @@ describe('GitLab token chain', () => {
     let now = 1_000;
     const source = glab({ ok: false, reason: 'glab-missing' });
     const chain = createGitlabTokenChain({ glab: source, pluginToken: () => 'plugin-token', now: () => now });
-    await expect(chain.readTokenDetailed('git.example.com')).resolves.toEqual({ ok: true, token: 'plugin-token' });
+    await expect(chain.readTokenDetailed('git.example.com')).resolves.toEqual({ ok: true, token: 'plugin-token', authHeader: 'PRIVATE-TOKEN' });
     chain.rejectToken('git.example.com');
     expect(source.rejectToken).not.toHaveBeenCalled();
-    await expect(chain.readTokenDetailed('git.example.com')).resolves.toEqual({ ok: false, reason: 'glab-missing' });
+    await expect(chain.readTokenDetailed('git.example.com')).resolves.toEqual({
+      ok: false,
+      reason: 'glab-missing',
+      authExpired: true,
+    });
     now += 31_000;
-    await expect(chain.readTokenDetailed('git.example.com')).resolves.toEqual({ ok: true, token: 'plugin-token' });
+    await expect(chain.readTokenDetailed('git.example.com')).resolves.toEqual({ ok: true, token: 'plugin-token', authHeader: 'PRIVATE-TOKEN' });
     chain.rejectToken('git.example.com');
     chain.invalidateNegativeCache();
     expect(source.invalidateNegativeCache).toHaveBeenCalled();
-    await expect(chain.readTokenDetailed('git.example.com')).resolves.toEqual({ ok: true, token: 'plugin-token' });
+    await expect(chain.readTokenDetailed('git.example.com')).resolves.toEqual({ ok: true, token: 'plugin-token', authHeader: 'PRIVATE-TOKEN' });
   });
 
   it('a rejected glab token is reported to glab', async () => {

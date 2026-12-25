@@ -1,4 +1,3 @@
-/** Cached-first Claude subscription quota; Main owns account identity and expiry. */
 import type { ClaudeSubscriptionUsageSnapshot } from '../../shared/claudeSubscriptionUsage';
 import { createSubscriptionUsageCache } from './subscriptionUsageCache';
 export type { ClaudeSubscriptionUsageSnapshot };
@@ -7,7 +6,6 @@ function isSnapshot(v: unknown): v is ClaudeSubscriptionUsageSnapshot {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 }
 
-/** push payload → 下一个缓存值(纯函数, 供单测): null 清空, 快照覆盖, 异常保留。 */
 export function reduceClaudeSubscriptionPush(
   current: ClaudeSubscriptionUsageSnapshot | null,
   payload: unknown,

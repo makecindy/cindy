@@ -63,7 +63,6 @@ describe('Electron HTTP stream adapter', () => {
     const pending = requestResponse('https://publisher.test/file', {});
     request.emit('response', incoming);
     const response = await pending;
-    // Yield between chunks so the web-stream adapter can pull from the source.
     let accepted = 0;
     for (; accepted < 100; accepted++) {
       const more = incoming.write(Buffer.alloc(16 * 1024));

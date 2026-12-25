@@ -1,5 +1,3 @@
-/** Renderer 侧相互独立的 XD 实际报价与非 XD Catalog 参考价快照。 */
-
 import { useEffect, useState } from 'react';
 
 import {
@@ -100,19 +98,6 @@ function isValidCatalog(value: unknown, kind: PricingKind): value is ModelPricin
   );
 }
 
-/**
- * 报价读写都经过这一层防御性取值:preload 面缺这几个方法时**降级为「没有报价」**,
- * 而不是让整个消费页崩掉。
- *
- * 为什么必须在这里挡:`load()` 下面那个 `.catch` 抓不到 —— 直接解引用
- * `usage.getModelPricing` 是**同步抛出**,发生在 `.then` 链建立之前。同理
- * `subscribePricing` 一抛就会打断 effect,连卸载清理都不会注册。
- *
- * 什么时候真会缺:升级窗口期的旧 preload,以及只投影部分能力的宿主。同一条哲学见
- * `useCodexRateLimits` 的 `readCodexRateLimitsSafely`(「Missing/older preload ...
- * degrade to no extra tooltip rows」)——价格是**装饰性信息**,拿不到就不显示,
- * 不该把它的缺失升级成页面级故障。
- */
 function pricingApi(): {
   getModelPricing?: () => Promise<unknown>;
   getReferenceModelPricing?: () => Promise<unknown>;
@@ -229,12 +214,10 @@ function usePricing(kind: PricingKind): ModelPricingCatalog | null {
   return snapshot.ownerGeneration === owner.generation ? snapshot.pricing : source.cache;
 }
 
-/** Cindy AI `/models` 下发的实际报价。 */
 export function useGatewayModelPricing(): ModelPricingCatalog | null {
   return usePricing('gateway');
 }
 
-/** 非 XD Provider 的 Catalog 参考价与用户覆盖。 */
 export function useReferenceModelPricing(): ModelPricingCatalog | null {
   return usePricing('reference');
 }

@@ -15,7 +15,6 @@ type StartupStage =
   | 'start_cue_released'
   | 'mute_finished';
 
-/** One attempt's local clock, starting at the UI action; never records audio or text. */
 export function createVoiceInputStartupTimeline(
   source: 'inline' | 'overlay',
   startedAt = performance.now(),

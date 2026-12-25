@@ -51,7 +51,6 @@ describe('createBotGroupPlanDecider', () => {
       needsPlan: true,
       steps: [{ botId: 'mimi', task: '策划' }, { botId: 'abu', task: '写代码' }],
     });
-    // The automatic gate holds back ordinary replies, so its first candidate gets 5s (was 20s).
     expect(requestText.mock.calls[0]![1]).toMatchObject({ disableReasoning: true, timeoutMs: 5_000 });
   });
 
@@ -70,7 +69,6 @@ describe('createBotGroupPlanDecider', () => {
       const requestText = vi.fn((_prompt: string, opts: { signal: AbortSignal; beforeDispatch: () => Promise<boolean> }) => {
         signal = opts.signal; beforeDispatch = opts.beforeDispatch;
         return new Promise(resolve => {
-          // A first candidate that answers too slowly, then a fallback that is still running at the budget.
           setTimeout(async () => { dispatched.push(await opts.beforeDispatch()); }, 5_000);
           opts.signal.addEventListener('abort', () => resolve({ ok: false, reason: 'cancelled', attempts: [] }));
         });
@@ -82,7 +80,6 @@ describe('createBotGroupPlanDecider', () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(signal.aborted).toBe(true);
       expect(await decision).toBeNull();
-      // The fallback was still allowed to start inside the budget; nothing starts after it.
       expect(dispatched).toEqual([true]);
       expect(await beforeDispatch()).toBe(false);
       expect(caller.signal.aborted).toBe(false);

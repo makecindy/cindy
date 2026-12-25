@@ -33,8 +33,8 @@ vi.mock('../contexts/AuthContext', () => ({
   AuthProvider: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock('../cindy-brain/ghostPanels', () => ({ ensureGhostPanelsRegistered: vi.fn() }));
-// Model UI is unrelated to the real entry's palette/font/wallpaper synchronization.
 vi.mock('../cindy-brain/PluginModelPickerHost', () => ({ PluginModelPickerHost: () => null }));
+vi.mock('../components/MainConfirmationHost', () => ({ MainConfirmationHost: () => null }));
 vi.mock('../components/layout/SidebarWindowLayout', () => ({
   SidebarWindowLayout: () => <div>sidebar host</div>,
 }));
@@ -54,6 +54,12 @@ afterEach(async () => {
   gateWindow.__xdtHiddenAnimationGateDisposer?.();
   delete gateWindow.__xdtHiddenAnimationGateLastHidden;
   document.documentElement.classList.remove('dark');
+  document.documentElement.removeAttribute('data-own-bubble-color');
+  for (const mode of ['light', 'dark'] as const) {
+    for (const role of ['background', 'foreground', 'border', 'secondary'] as const) {
+      document.documentElement.style.removeProperty(`--own-bubble-${mode}-${role}`);
+    }
+  }
   localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -65,6 +71,7 @@ it.each(['sidebar'] as const)(
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     localStorage.setItem('theme', 'light');
     localStorage.setItem('theme.familyId', 'cindy');
+    localStorage.setItem('appearance.userBubbleColor', 'sage');
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
     const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
@@ -86,7 +93,6 @@ it.each(['sidebar'] as const)(
       wallpaperMotion: 'dynamic' as const } as AppearanceSettings;
     const getSync = vi.fn(() => snapshot);
     const addListener = vi.spyOn(window, 'addEventListener');
-    // Electron can report visible while a prewarmed native window is hidden.
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
     vi.stubGlobal('electronAPI', {
@@ -119,6 +125,14 @@ it.each(['sidebar'] as const)(
     });
     expect(document.body.textContent).toContain('sidebar host');
     expect(addListener.mock.calls.filter(([event]) => event === 'storage')).toHaveLength(1);
+    expect(document.documentElement.hasAttribute('data-own-bubble-color')).toBe(true);
+    const initialBubbleBg = document.documentElement.style.getPropertyValue('--own-bubble-light-background');
+    expect(initialBubbleBg).not.toBe('');
+    localStorage.setItem('appearance.userBubbleColor', 'peach');
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'appearance.userBubbleColor', newValue: 'peach' }));
+    });
+    expect(document.documentElement.style.getPropertyValue('--own-bubble-light-background')).not.toBe(initialBubbleBg);
     expect(document.documentElement.dataset.wallpaperActive).toBe('true');
     expect(document.querySelectorAll('video')).toHaveLength(1);
     expect(document.querySelector('video')?.getAttribute('src')).toBe(videoUrl);
@@ -159,10 +173,6 @@ it.each(['sidebar'] as const)(
     await act(async () => changed(DEFAULT_APPEARANCE_SETTINGS));
     expect(document.documentElement.dataset.wallpaperActive).toBeUndefined();
 
-    // Unit, real sidebar entry/palette/font/presenter/wallpaper. #9817 let live
-    // appearance snapshots update while its palette stayed at the startup family.
-    // Existing entry coverage stubbed themes; one already-open window plus three
-    // storage selections is the minimal input (no module resets or real waits).
     const reads = getSync.mock.calls.length;
     for (const [family, expectedTheme, settings] of [
       ['paper-local', 'paper-light-local', { ...DEFAULT_APPEARANCE_SETTINGS,

@@ -1,10 +1,8 @@
+import { parsePluginUiInterests, parsePluginUiUpdates } from '../pluginUiInterests.js';
+import { pluginUiInterestKey } from '../../../shared/pluginUi.js';
 import { expect, it, vi } from 'vitest';
 import { NativePluginUiState } from '../nativeState.js';
 
-// 生产入口：NativePluginUiState 的订阅/发布/释放，观察真实投递与数据构造次数。
-// 规则：无消费者不通信、按对象投递、旧 owner/批准不复用；原 App frame 测试不覆盖原生控件。
-// 最小失败输入：最后一个窗口替换同一订阅，或切换 owner 后新窗口请求相同键。
-// tier: unit，边界仅替换 renderer/pipe send；单文件实测 233ms（含先红用例）。
 function fixture() {
   let owner = 'owner';
   let authority: object | undefined = {};
@@ -15,8 +13,6 @@ function fixture() {
 }
 const interest = { instanceId: 'plugin', id: 'progress', sessionId: 'task-a' };
 
-// Unit: dynamic native lists reuse the same subscribed source and authority;
-// arbitrary tool/view fields in an item never become action declarations.
 it('publishes actual item lists and exposes them only to the current subscribed caller', async () => {
   const f = fixture();
   f.state.subscribe('window-a', 'one', [interest]);
@@ -86,4 +82,71 @@ it('keeps an unchanged consumer snapshot across atomic replacement and discards 
   expect(f.state.subscribe('window-b', 'three', [interest])).toEqual([]);
   f.revoke();
   expect(f.state.consumers('plugin')).toBeUndefined();
+});
+
+it('isolates remote status targets and retires queued and late updates across control loss', async () => {
+  const send = vi.fn(), authority = {};
+  let online = true;
+  const state = new NativePluginUiState({ owner: () => 'owner', authority: () => authority, send, demand: vi.fn(),
+    remoteAvailable: () => online });
+  const a = { ...interest, deviceId: 'a' }, b = { ...interest, deviceId: 'b' };
+  expect(pluginUiInterestKey(interest)).toBe('["plugin","progress","task-a",null]');
+  state.subscribe('view', '1', parsePluginUiInterests([interest, a, b]));
+  const targets = state.consumers('plugin')!;
+  expect(targets).toHaveLength(3);
+  const first = targets.find(entry => entry.deviceId === 'a')!;
+  const publish = (target: typeof first) => {
+    const [update] = parsePluginUiUpdates('plugin', { updates: [{ id: interest.id, target, state: { title: 'A' } }] });
+    return state.publish('plugin', update.id, update.target, () => update.state);
+  };
+  state.publish('plugin', 'progress', undefined, () => ({ title: 'Local' }));
+  expect(state.snapshot('view', a)).toBeUndefined();
+  expect(publish(first)).toBe(true);
+  expect(state.snapshot('view', a)?.title).toBe('A');
+  expect(state.snapshot('view', b)).toBeUndefined();
+  online = false;
+  state.refreshRemote();
+  await Promise.resolve();
+  expect(state.snapshot('view', a)).toBeUndefined();
+  expect(state.consumers('plugin')).toEqual([interest]);
+  expect(send.mock.calls.flatMap(call => call[2])).toContainEqual(expect.objectContaining({ key: pluginUiInterestKey(a), state: { visible: false } }));
+  expect(JSON.stringify(send.mock.calls)).not.toContain('"title":"A"');
+  expect(publish(first)).toBe(false);
+  online = true;
+  state.refreshRemote();
+  expect(publish(first)).toBe(false);
+  expect(publish(state.consumers('plugin')!.find(entry => entry.deviceId === 'a')!)).toBe(true);
+  expect(state.snapshot('view', interest)?.title).toBe('Local');
+});
+
+it('rejects malformed remote targets without downgrading them to local subscriptions', () => {
+  for (const deviceId of ['', null, 5, 'x'.repeat(129)]) {
+    expect(() => parsePluginUiInterests([{ ...interest, deviceId }])).toThrow();
+  }
+  expect(() => parsePluginUiInterests([{ ...interest, sessionId: null, deviceId: 'a' }])).toThrow();
+  const f = fixture();
+  f.state.subscribe('view', '1', [{ ...interest, deviceId: 'a' }]);
+  expect(f.state.consumers('plugin')).toBeUndefined();
+});
+
+it('withdraws revoked plugin demand from all windows and renews the target on approval', () => {
+  let approval: object | undefined = {};
+  const demand = vi.fn(), send = vi.fn();
+  const state = new NativePluginUiState({ owner: () => 'owner', authority: () => approval, send, demand,
+    remoteAvailable: () => true });
+  const a = { ...interest, deviceId: 'a' };
+  expect(state.subscribe('first', '1', [a])).toEqual([expect.objectContaining({ state: {} })]);
+  state.subscribe('second', '2', [a]);
+  const old = state.consumers('plugin')![0];
+  approval = undefined;
+  state.refreshRemote();
+  expect(demand.mock.calls.slice(1)).toEqual([['plugin', []]]);
+  expect(send.mock.calls.map(call => call[0])).toEqual(['first', 'second']);
+  approval = {};
+  state.refreshRemote();
+  expect(state.publish('plugin', 'progress', old, () => ({ title: 'Old' }))).toBe(false);
+  const restored = state.consumers('plugin')![0];
+  approval = {};
+  state.refreshRemote();
+  expect(state.publish('plugin', 'progress', restored, () => ({ title: 'Old' }))).toBe(false);
 });

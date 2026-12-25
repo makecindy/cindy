@@ -18,8 +18,6 @@ function RemoteDesktopShortcut({
 }) {
   const { t } = useTranslation();
   const availability = useRemoteDesktopAvailability(deviceId);
-  // The shortcut is only visible while its row is hovered or focused, so an
-  // interrupted check is repeated exactly when the user is about to read it.
   const { retryable, retry } = availability;
   useEffect(() => {
     revealRef.current = retryable ? retry : null;
@@ -132,8 +130,6 @@ export function DeviceSectionHeader({
       {children}
       {hasActions && (
         <>
-          {/* Hover/focus-only spacer keeps the button row full width at rest so
-              the trailing status dot aligns with project, group, and task rows. */}
           <div
             aria-hidden
             className={cn(
